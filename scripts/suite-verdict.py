@@ -712,6 +712,80 @@ def span_slack_check(suite, before_line, after_line, details):
     return credit, "; ".join(grown) or None
 
 
+def slab_slack_growth_limit_pages():
+    """The runner's per-class slab slack growth bound (DEV-158(2)(a))."""
+    source = REPO / 'libs/libbreenix/src/suite_memory.rs'
+    values = re.findall(r'^pub const SLAB_SLACK_GROWTH_LIMIT_PAGES: u64 = (\d+);$', source.read_text(), re.M)
+    if len(values) != 1:
+        raise ValueError('memory source must define SLAB_SLACK_GROWTH_LIMIT_PAGES once')
+    return int(values[0])
+
+
+def slab_slack_check(suite, before_line, after_line, details):
+    """(credit, problem) for the slab size classes' slack between two MEMORY lines (DEV-158(2)).
+
+    Each line's `slab_slack` is its side's total; `details` are the serial's
+    `SUITE_MEMORY_DETAIL <suite> <side> slab class=<size> slabs=<n> live=<objects> empty=<n> slack=<p>`
+    rows (`memory_details`). Lines without `slab_slack` predate the count and credit 0, so
+    their slab pages count whole. `credit` is the pages that come off the free count's
+    shortfall: per class, its slack growth, but no more than the slab pages it newly took,
+    the runner's `slab_credit` (a free inside a slab that stays gives back no frame, so it
+    earns no credit; live objects filling slabs already held lower the slack and add).
+    `problem` is a string that fails the reading: rows missing or inconsistent, class sets
+    that differ, or a class whose slack grew by more than the runner's bound, which it
+    names. Lines that carry `slab_slack` with no rows given get a problem."""
+    totals = [re.search(r' slab_slack=(\d+)(?: |$)', line) for line in (before_line, after_line)]
+    if not any(totals):
+        return 0, None
+    if not all(totals):
+        return 0, "only one of MEMORY before and after carries slab_slack"
+    before_total, after_total = (int(match.group(1)) for match in totals)
+    if details is None:
+        return 0, "the MEMORY lines carry slab_slack but the scorer was given no slab class rows"
+    shape = re.compile(rf"^SUITE_MEMORY_DETAIL {re.escape(suite)} (before|after) slab class=(\d+)"
+                       r" slabs=(\d+) live=(\d+) empty=(\d+) slack=(\d+)$")
+    sides = {"before": {}, "after": {}}
+    for line in details:
+        if not re.match(rf"SUITE_MEMORY_DETAIL {re.escape(suite)} (?:before|after) slab ", line):
+            continue
+        match = shape.match(line)
+        if not match:
+            return 0, f"a slab class row is malformed: {line[:200]}"
+        side = match.group(1)
+        size, slabs, live, _empty, slack = map(int, match.groups()[1:])
+        if size in sides[side]:
+            return 0, f"slab class {size} has two {side} rows"
+        if slack != slabs - -(-live * size // 4096) or slack < 0:
+            return 0, f"slab class {size}'s {side} slack {slack} is not its slabs less its live pages"
+        sides[side][size] = (slabs, slack)
+    for side, total in (("before", before_total), ("after", after_total)):
+        if not sides[side]:
+            return 0, f"the {side} reading has no slab class rows"
+        if sum(slack for _, slack in sides[side].values()) != total:
+            return 0, f"the {side} slab class rows do not sum to its slab_slack={total}"
+    if list(sides["before"]) != list(sides["after"]):
+        return 0, "the slab classes differ between the readings"
+    credit = sum(min(sides["after"][size][1] - old_slack, max(0, sides["after"][size][0] - old_slabs))
+                 for size, (old_slabs, old_slack) in sides["before"].items())
+    try:
+        limit = slab_slack_growth_limit_pages()
+    except (OSError, ValueError) as error:
+        return credit, f"cannot read the slab slack bound: {error}"
+    grown = [f"slab class {size} slack grew {sides['after'][size][1] - old} pages ({old} to {sides['after'][size][1]}), "
+             f"more than {limit}"
+             for size, (_, old) in sides["before"].items() if sides["after"][size][1] - old > limit]
+    return credit, "; ".join(grown) or None
+
+
+def memory_credit(suite, before_line, after_line, details):
+    """(span credit, slab credit, problem) between two MEMORY lines: `span_slack_check` and
+    `slab_slack_check` together, their problems joined. The counted shortfall is the free
+    count's fall less both credits."""
+    span, span_problem = span_slack_check(suite, before_line, after_line, details)
+    slab, slab_problem = slab_slack_check(suite, before_line, after_line, details)
+    return span, slab, "; ".join(problem for problem in (span_problem, slab_problem) if problem) or None
+
+
 def memory_details(text, suite):
     """The serial's SUITE_MEMORY_DETAIL lines for `suite`, which carry its span slack
     rows, for `memory_problem`."""
@@ -750,8 +824,8 @@ def memory_problem(records, details=None):
     if (free_before, free_after) != (int(b.group(2)), int(a.group(2))):
         return False, f"{reclaimed[len('SUITE '):]} does not repeat the free counts of its MEMORY before and after lines"
     suite = b.string.split()[1]
-    credit, problem = span_slack_check(suite, b.string, a.string, details)
-    counted = free_before - free_after - credit
+    credit, slab_credit, problem = memory_credit(suite, b.string, a.string, details)
+    counted = free_before - free_after - credit - slab_credit
     totals_pass = counted <= allowance
     if passed and (problem or not totals_pass):
         return False, (f"{reclaimed[len('SUITE '):]} contradicts its own figures"
@@ -759,7 +833,9 @@ def memory_problem(records, details=None):
     if not passed and totals_pass and not problem:
         return False, f"{reclaimed[len('SUITE '):]} contradicts its own figures"
     if not passed:
-        slack = f", span credit {credit} pages, {counted} counted" if credit or " span_slack=" in a.string else ""
+        slack = (f", span credit {credit} pages" if credit or " span_slack=" in a.string else "") + (
+            f", slab credit {slab_credit} pages" if slab_credit or " slab_slack=" in a.string else "")
+        slack += f", {counted} counted" if slack else ""
         return False, (f"memory not reclaimed: {free_before - free_after} pages short after the reap{slack}, "
                        f"allowance {allowance}" + (f"; {problem}" if problem else "") + f": {a.string[len('SUITE '):]}")
     return True, reclaimed[len("SUITE "):]

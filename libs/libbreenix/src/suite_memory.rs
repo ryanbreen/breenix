@@ -44,13 +44,27 @@
 //!   it held still across, the after reading at its closing release, so a
 //!   live allocator's block held at one of the before releases offsets no
 //!   leak in its arena.
+//! - Kernel heap objects up to a page live in one-page slabs, one size class
+//!   each, and the free count sees a slab whole: a page holding one live
+//!   object reads as a page, whichever page the magazines handed it out
+//!   from. The same release stamps each class's slabs, live objects (handed
+//!   out by the slabs and in no magazine) and empty slabs
+//!   (`/proc/breenix/kmem`'s `slab_stamp_<size>` rows), and a class's slack
+//!   is its slabs less `ceil(live * size / 4096)` (DEV-158(2)). The record
+//!   carries the classes' total as `slab_slack`, and a
+//!   `SUITE_MEMORY_DETAIL <id> <when> slab class=...` line per class. The
+//!   before reading counts each class at the closing release's slabs and the
+//!   fewest live objects among the releases it held still across.
 //! - The suite's memory is reclaimed when `free_after`, plus the span credit
-//!   (each arena's slack growth, at most the span pages it newly mapped), is
-//!   at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`, and no
-//!   arena's slack grew by more than [`SPAN_SLACK_GROWTH_LIMIT_PAGES`]. So
-//!   live span bytes count page for page, a span mapped for a few live bytes
-//!   does not, a free inside a span that stays mapped earns no credit, and
-//!   slack spread over spans is bounded per arena. `reclaimed=FAIL`
+//!   (each arena's slack growth, at most the span pages it newly mapped) and
+//!   the slab credit (each class's slack growth, at most the slab pages it
+//!   newly took), is at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below
+//!   `free_before`, no arena's slack grew by more than
+//!   [`SPAN_SLACK_GROWTH_LIMIT_PAGES`], and no class's by more than
+//!   [`SLAB_SLACK_GROWTH_LIMIT_PAGES`]. So live span and slab bytes count
+//!   page for page, a span or slab taken for a few live bytes does not, a
+//!   free inside a span or slab that stays earns no credit, and slack is
+//!   bounded per arena and per class. `reclaimed=FAIL`
 //!   fails the suite like a failing case (`scripts/suite-verdict.py`), which also
 //!   refuses a record whose allowance differs from this constant (G35(3)).
 //! - A record that cannot be read is a `SUITE <id> ERROR memory ...` line, and
@@ -75,6 +89,16 @@ pub const MEMORY_RECLAIM_ALLOWANCE_PAGES: u64 = 48;
 /// span's pages (DEV-144(2)). More fails the reading, naming the arena.
 /// Host scorers read this definition.
 pub const SPAN_SLACK_GROWTH_LIMIT_PAGES: u64 = 512;
+
+/// The most one slab size class's slack may grow between a suite's
+/// readings (DEV-158(2)(a)). More fails the reading, naming the class.
+/// Every slab is one page, so a slab's size gives no bound per class; slack
+/// grows where live objects sit on pages their transient neighbours left,
+/// which the magazines hand out in free order, so the bound is the rounds
+/// one CPU's loaded and previous magazines hold at the starting magazine
+/// size (2 x 15, `ROUNDS[0]` in kernel/src/memory/magazine.rs). Host
+/// scorers read this definition.
+pub const SLAB_SLACK_GROWTH_LIMIT_PAGES: u64 = 30;
 
 /// Pages per span, and the page size slack is counted in.
 const SPAN_PAGES: u64 = 512;
@@ -114,6 +138,34 @@ pub struct Sample {
     /// and spans; set by [`settled`]. The before reading counts these
     /// ([`Sample::counted`]).
     floor: Option<Vec<ArenaSlack>>,
+    /// Each slab size class's shape at the same release as `arenas`
+    /// (DEV-158(2)(a)); empty from a kernel that stamps no class.
+    classes: Vec<ClassSlack>,
+    /// Each class at the closing release's slabs and the fewest live
+    /// objects among the releases the reading held still across; set by
+    /// [`settled`] and counted by the before reading.
+    class_floor: Vec<ClassSlack>,
+}
+
+/// One slab size class's slabs, live objects, empty slabs and slack pages
+/// (slabs less ceil(live * size / 4096)), as the kernel stamped them at a
+/// complete reading release (DEV-158(2)(a)).
+#[derive(Clone)]
+struct ClassSlack {
+    size: u64,
+    slabs: u64,
+    live: u64,
+    empty: u64,
+    slack: u64,
+}
+
+impl ClassSlack {
+    /// The class with `live` objects in the same slabs.
+    fn with_live(&self, live: u64) -> Result<ClassSlack, String> {
+        let slack = self.slabs.checked_sub((live * self.size).div_ceil(PAGE_BYTES))
+            .ok_or_else(|| std::format!("slab class {}'s {} live objects do not fit its {} slabs", self.size, live, self.slabs))?;
+        Ok(ClassSlack { live, slack, ..self.clone() })
+    }
 }
 
 /// One span arena's spans, block bytes and slack pages, as the kernel
@@ -126,17 +178,23 @@ struct ArenaSlack {
     slack: u64,
 }
 
+/// A complete reading release's stamp: its free count, the span arenas
+/// and the slab size classes.
+type Stamp = (u64, Vec<ArenaSlack>, Vec<ClassSlack>);
+
 /// The last complete reading release's stamp in `/proc/breenix/kmem`: the
-/// free pages it recorded after it (`span_release ... free_pages=`) and the
-/// span arenas' slack rows. Absent unless the last reading release was
-/// complete and each row carries its epoch. A row whose slack is not its
-/// spans' pages less its used pages, or a release row without its free
-/// count, is an error.
-fn release_stamp(kmem: &str) -> Result<Option<(u64, Vec<ArenaSlack>)>, String> {
+/// free pages it recorded after it (`span_release ... free_pages=`), the
+/// span arenas' slack rows and the slab size classes' stamp rows
+/// (`slab_stamp_<size>`, DEV-158(2)(a)). Absent unless the last reading
+/// release was complete and each row carries its epoch. A row whose slack
+/// is not its spans' pages less its used pages, or its slabs less its live
+/// pages, or a release row without its free count, is an error.
+fn release_stamp(kmem: &str) -> Result<Option<Stamp>, String> {
     let field = |words: &[&str], key: &str| words.iter()
         .find_map(|word| word.strip_prefix(key)?.strip_prefix('=')?.parse::<u64>().ok());
     let mut release = None;
     let mut arenas = Vec::new();
+    let mut classes = Vec::new();
     for line in kmem.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.split_first() {
@@ -154,14 +212,31 @@ fn release_stamp(kmem: &str) -> Result<Option<(u64, Vec<ArenaSlack>)>, String> {
                 }
                 arenas.push((epoch, ArenaSlack { name, spans, used, slack }));
             }
+            Some((row, rest)) if row.starts_with("slab_stamp_") => {
+                let size = row["slab_stamp_".len()..].parse::<u64>().map_err(|_| std::format!("bad slab stamp row {line:?}"))?;
+                let [epoch, slabs, live, empty, slack] = ["epoch", "slabs", "live", "empty", "slack"].map(|key| field(rest, key));
+                let (Some(epoch), Some(slabs), Some(live), Some(empty), Some(slack)) = (epoch, slabs, live, empty, slack) else {
+                    return Err(std::format!("bad slab stamp row {line:?}"));
+                };
+                if Some(slack) != slabs.checked_sub((live * size).div_ceil(PAGE_BYTES)) {
+                    return Err(std::format!("slab class {size}'s slack {slack} is not its slabs less its live pages: {line:?}"));
+                }
+                classes.push((epoch, ClassSlack { size, slabs, live, empty, slack }));
+            }
             _ => {}
         }
     }
     let (last, complete, free) = release.ok_or("/proc/breenix/kmem has no span_release row")?;
-    if last != complete || complete == 0 || arenas.iter().any(|(epoch, _)| *epoch != complete) {
+    if last != complete || complete == 0 || arenas.iter().any(|(epoch, _)| *epoch != complete)
+        || classes.iter().any(|(epoch, _)| *epoch != complete)
+    {
         return Ok(None);
     }
-    Ok(Some((free, arenas.into_iter().map(|(_, arena)| arena).collect())))
+    Ok(Some((
+        free,
+        arenas.into_iter().map(|(_, arena)| arena).collect(),
+        classes.into_iter().map(|(_, class)| class).collect(),
+    )))
 }
 
 /// MemFree in pages and KernelHeapFree in kB from `/proc/meminfo`, and the owner
@@ -200,11 +275,14 @@ fn read() -> Result<Sample, String> {
     let reclaim_outstanding = reclaim_outstanding.ok_or("/proc/breenix/frames has no reclaim outstanding row")?;
     let kmem = std::fs::read_to_string("/proc/breenix/kmem")
         .map_err(|error| std::format!("reading /proc/breenix/kmem failed: {error}"))?;
-    let (free, arenas) = match release_stamp(&kmem)? {
-        Some((free, arenas)) => (free, Some(arenas)),
-        None => (mem_free, None),
+    let (free, arenas, classes) = match release_stamp(&kmem)? {
+        Some((free, arenas, classes)) => (free, Some(arenas), classes),
+        None => (mem_free, None, Vec::new()),
     };
-    Ok(Sample { free, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0, arenas, floor: None })
+    Ok(Sample {
+        free, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0, arenas, floor: None,
+        classes, class_floor: Vec::new(),
+    })
 }
 
 /// Return unused arena pages before counting the runner's resident memory.
@@ -260,18 +338,21 @@ fn mapping_moved(held: &[ArenaSlack], now: &[ArenaSlack]) -> Option<String> {
 /// too, and they include a block allocated from a mapped span's slack after
 /// `sample`'s release, which that release's stamps miss (the review of
 /// e2542277f: 2 short where the coherent reading is 51).
-fn closing_stamp(sample: &Sample) -> Result<Vec<ArenaSlack>, String> {
+fn closing_stamp(sample: &Sample) -> Result<(Vec<ArenaSlack>, Vec<ClassSlack>), String> {
     release_caches().map_err(|error| std::format!("the closing release was not complete: {error}"))?;
     let kmem = std::fs::read_to_string("/proc/breenix/kmem")
         .map_err(|error| std::format!("reading /proc/breenix/kmem failed: {error}"))?;
-    let (free, arenas) = release_stamp(&kmem)?.ok_or("the closing release's stamp was not from one complete release")?;
+    let (free, arenas, classes) = release_stamp(&kmem)?.ok_or("the closing release's stamp was not from one complete release")?;
     let held = sample.arenas.as_deref().ok_or("the reading's span arenas were not from one complete release")?;
     if free != sample.free {
         return Err(std::format!("the free count moved from {} to {}", sample.free, free));
     }
+    if sample.classes.iter().map(|class| class.size).ne(classes.iter().map(|class| class.size)) {
+        return Err(String::from("the slab classes differ"));
+    }
     match mapping_moved(held, &arenas) {
         Some(moved) => Err(moved),
-        None => Ok(arenas),
+        None => Ok((arenas, classes)),
     }
 }
 
@@ -281,16 +362,33 @@ fn closing_stamp(sample: &Sample) -> Result<Vec<ArenaSlack>, String> {
 /// passes them here only once [`closing_stamp`] and [`mapping_moved`]
 /// found the same free count and spans in each, so each describes that
 /// free count, and they differ only in bytes inside mapped spans.
-fn hold(mut sample: Sample, held: &[&[ArenaSlack]], closing: Vec<ArenaSlack>, begun: u64) -> Sample {
+///
+/// Each slab class's floor is the closing release's slabs with the fewest
+/// live objects among the releases (DEV-158(2)(a)). The closing slabs go
+/// with the reading's free count, which every one of those releases
+/// recorded; fewer live objects in the same slabs is more slack before,
+/// so less credit and a larger counted shortfall, never a smaller one.
+fn hold(mut sample: Sample, held: &[&[ArenaSlack]], held_classes: &[&[ClassSlack]], closing: (Vec<ArenaSlack>, Vec<ClassSlack>), begun: u64) -> Result<Sample, String> {
+    let (closing, closing_classes) = closing;
     let floor = closing.iter().enumerate()
         .map(|(index, last)| held.iter().filter_map(|stamps| stamps.get(index))
             .fold(last, |least, arena| if arena.used < least.used { arena } else { least })
             .clone())
         .collect();
+    let class_floor = closing_classes.iter().enumerate()
+        .map(|(index, last)| {
+            let live = held_classes.iter().filter_map(|stamps| stamps.get(index))
+                .filter(|class| class.size == last.size)
+                .fold(last.live, |least, class| least.min(class.live));
+            last.with_live(live)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     sample.arenas = Some(closing);
     sample.floor = Some(floor);
+    sample.classes = closing_classes;
+    sample.class_floor = class_floor;
     sample.settle_ms = monotonic_ms().saturating_sub(begun);
-    sample
+    Ok(sample)
 }
 
 /// A reading once boot's own work is over (or after [`BOOT_SETTLE_MS`]) and
@@ -320,9 +418,10 @@ pub fn settled() -> Result<Sample, String> {
             let Some(held) = last.arenas.clone() else {
                 return Err(std::format!("the span arenas' slack was not from one complete release after {waited} ms"));
             };
+            let held_classes = last.classes.clone();
             let closing = closing_stamp(&last).map_err(|why| std::format!(
                 "the free count or the span arenas' spans changed after the reading's release after {waited} ms: {why}"))?;
-            return Ok(hold(last, &[held.as_slice()], closing, begun));
+            return hold(last, &[held.as_slice()], &[held_classes.as_slice()], closing, begun);
         }
         let _ = time::sleep_ms(SETTLE_STEP_MS);
         let now_released = release_caches();
@@ -331,15 +430,18 @@ pub fn settled() -> Result<Sample, String> {
             && now.receipts == 0 && last.receipts == 0
             && now.reclaim_outstanding == 0 && last.reclaim_outstanding == 0
             && now.free == last.free
+            && now.classes.iter().map(|class| class.size).eq(last.classes.iter().map(|class| class.size))
             && match (&now.arenas, &last.arenas) {
                 (Some(now), Some(last)) => mapping_moved(last, now).is_none(),
                 _ => false,
             };
-        let previous = std::mem::replace(&mut last, now).arenas;
+        let previous = std::mem::replace(&mut last, now);
         released = now_released;
         if still {
-            if let (Ok(closing), Some(previous), Some(held)) = (closing_stamp(&last), &previous, last.arenas.clone()) {
-                return Ok(hold(last, &[previous.as_slice(), held.as_slice()], closing, begun));
+            if let (Ok(closing), Some(previous_arenas), Some(held)) = (closing_stamp(&last), &previous.arenas, last.arenas.clone()) {
+                let held_classes = last.classes.clone();
+                return hold(last, &[previous_arenas.as_slice(), held.as_slice()],
+                    &[previous.classes.as_slice(), held_classes.as_slice()], closing, begun);
             }
         }
     }
@@ -352,18 +454,42 @@ impl Sample {
         for (owner, count) in &self.owners {
             line.push_str(&std::format!(" {owner}={count}"));
         }
-        line.push_str(&std::format!(" span_slack={} receipts={} settle_ms={}", self.span_slack(when), self.receipts, self.settle_ms));
+        line.push_str(&std::format!(" span_slack={}", self.span_slack(when)));
+        if !self.classes.is_empty() {
+            line.push_str(&std::format!(" slab_slack={}", self.slab_slack(when)));
+        }
+        line.push_str(&std::format!(" receipts={} settle_ms={}", self.receipts, self.settle_ms));
         line
     }
 
     /// `SUITE_MEMORY_DETAIL <id> <when> slack arena=<name> spans=<n>
     /// used_bytes=<bytes> slack=<pages>`, one per span arena, the stamps
-    /// this reading counts on its side of the verdict (DEV-144(2)).
+    /// this reading counts on its side of the verdict (DEV-144(2)); then
+    /// `SUITE_MEMORY_DETAIL <id> <when> slab class=<size> slabs=<n>
+    /// live=<objects> empty=<n> slack=<pages>`, one per slab size class
+    /// (DEV-158(2)(b)).
     pub fn slack_records(&self, id: &str, when: &str) -> Vec<String> {
-        self.counted(when).into_iter().flatten().map(|arena| std::format!(
+        let arenas = self.counted(when).into_iter().flatten().map(|arena| std::format!(
             "SUITE_MEMORY_DETAIL {id} {when} slack arena={} spans={} used_bytes={} slack={}",
             arena.name, arena.spans, arena.used, arena.slack,
-        )).collect()
+        ));
+        let classes = self.counted_classes(when).iter().map(|class| std::format!(
+            "SUITE_MEMORY_DETAIL {id} {when} slab class={} slabs={} live={} empty={} slack={}",
+            class.size, class.slabs, class.live, class.empty, class.slack,
+        ));
+        arenas.chain(classes).collect()
+    }
+
+    /// The slab classes' total slack in pages, as `when`'s side counts it.
+    fn slab_slack(&self, when: &str) -> u64 {
+        self.counted_classes(when).iter().map(|class| class.slack).sum()
+    }
+
+    /// The slab class stamps the verdict counts for this reading as its
+    /// `when` side: the before reading its floor ([`hold`]), the after
+    /// reading its closing stamps, as [`Sample::counted`] for the arenas.
+    fn counted_classes(&self, when: &str) -> &[ClassSlack] {
+        if when == "before" { &self.class_floor } else { &self.classes }
     }
 
     /// The span arenas' total slack in pages, as `when`'s side counts it.
@@ -422,21 +548,71 @@ fn span_credit(before: &Sample, after: &Sample) -> i64 {
     }).sum()
 }
 
+/// Why the slab classes' slack fails a reading pair, naming each class
+/// whose slack grew by more than [`SLAB_SLACK_GROWTH_LIMIT_PAGES`], if any
+/// (DEV-158(2)(a)). Two readings with different class sets, or one with
+/// classes and one without, fail too.
+pub fn slab_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
+    let (old, new) = (before.counted_classes("before"), after.counted_classes("after"));
+    if old.iter().map(|class| class.size).ne(new.iter().map(|class| class.size)) {
+        return Some(String::from("the slab classes differ between the readings"));
+    }
+    let grown: Vec<String> = old.iter().zip(new)
+        .filter(|(old, new)| new.slack > old.slack + SLAB_SLACK_GROWTH_LIMIT_PAGES)
+        .map(|(old, new)| std::format!("slab class {} slack grew {} pages ({} to {}), more than {}",
+            new.size, new.slack - old.slack, old.slack, new.slack, SLAB_SLACK_GROWTH_LIMIT_PAGES))
+        .collect();
+    (!grown.is_empty()).then(|| grown.join("; "))
+}
+
+/// The pages the slab classes' slack takes off the free count's shortfall
+/// (DEV-158(2)(a)): per class, its slack growth, but no more than the slab
+/// pages it newly took. A slab page holding a live object reads as a whole
+/// page in the free count, whichever page the magazines handed the object
+/// out from; its unused room comes off. Live bytes count page for page: a
+/// fall in slack, live objects filling slabs already held, is credited in
+/// full, so it adds. Objects freed inside slabs that stay give back no
+/// frame, so they earn no credit against a leak the free count saw. 0 when
+/// the classes differ between the readings, which fails the verdict anyway.
+fn slab_credit(before: &Sample, after: &Sample) -> i64 {
+    let (old, new) = (before.counted_classes("before"), after.counted_classes("after"));
+    if old.iter().map(|class| class.size).ne(new.iter().map(|class| class.size)) {
+        return 0;
+    }
+    old.iter().zip(new).map(|(old, new)| {
+        let grown = new.slack as i64 - old.slack as i64;
+        let taken = new.slabs as i64 - old.slabs as i64;
+        grown.min(taken.max(0))
+    }).sum()
+}
+
 /// The pages a suite left behind as the verdict counts them: the fall in
-/// free pages less the span credit ([`span_credit`]), so span blocks count
-/// by their bytes (DEV-144(2)). Negative when the suite gave memory back.
+/// free pages less the span credit ([`span_credit`]) and the slab credit
+/// ([`slab_credit`]), so span blocks count by their bytes (DEV-144(2)) and
+/// slab objects by theirs (DEV-158(2)). Negative when the suite gave memory
+/// back.
 pub fn counted_shortfall(before: &Sample, after: &Sample) -> i64 {
-    (before.free as i64 - after.free as i64) - span_credit(before, after)
+    (before.free as i64 - after.free as i64) - span_credit(before, after) - slab_credit(before, after)
+}
+
+/// Why the reading pair fails apart from its count: the span arenas' or the
+/// slab classes' slack problems, joined.
+fn slack_problem(before: &Sample, after: &Sample) -> Option<String> {
+    let problems: Vec<String> = [span_slack_problem(before, after), slab_slack_problem(before, after)]
+        .into_iter().flatten().collect();
+    (!problems.is_empty()).then(|| problems.join("; "))
 }
 
 /// `SUITE_MEMORY_DETAIL <id> verdict ...`: the verdict's figures, and the
-/// span slack problem if there is one.
+/// span and slab slack problems if there are any.
 pub fn verdict_detail(id: &str, before: &Sample, after: &Sample) -> String {
     let mut line = std::format!(
-        "SUITE_MEMORY_DETAIL {id} verdict free_short={} span_slack_before={} span_slack_after={} counted_short={}",
-        before.free as i64 - after.free as i64, before.span_slack("before"), after.span_slack("after"), counted_shortfall(before, after),
+        "SUITE_MEMORY_DETAIL {id} verdict free_short={} span_slack_before={} span_slack_after={} \
+         slab_slack_before={} slab_slack_after={} slab_credit={} counted_short={}",
+        before.free as i64 - after.free as i64, before.span_slack("before"), after.span_slack("after"),
+        before.slab_slack("before"), after.slab_slack("after"), slab_credit(before, after), counted_shortfall(before, after),
     );
-    if let Some(problem) = span_slack_problem(before, after) {
+    if let Some(problem) = slack_problem(before, after) {
         line.push_str(" problem: ");
         line.push_str(&problem);
     }
@@ -447,7 +623,7 @@ pub fn verdict_detail(id: &str, before: &Sample, after: &Sample) -> String {
 /// be read counts as 0 free pages and the verdict is FAIL.
 pub fn verdict(id: &str, before: Option<&Sample>, after: Option<&Sample>) -> (String, bool) {
     let reclaimed = match (before, after) {
-        (Some(before), Some(after)) => span_slack_problem(before, after).is_none()
+        (Some(before), Some(after)) => slack_problem(before, after).is_none()
             && counted_shortfall(before, after) <= MEMORY_RECLAIM_ALLOWANCE_PAGES as i64,
         _ => false,
     };
