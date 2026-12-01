@@ -1856,25 +1856,39 @@ fn write_record_with(mut write: impl FnMut(&[u8]) -> Result<usize, Error>, mut b
     Ok(())
 }
 
-/// A record could not be written. Say so on the console device, or on
-/// stderr when the console cannot be opened or written, and exit with
-/// status 1. As PID 1 that ends the run where the failure happened. It does
-/// not allocate, since the sequence's records are written without
-/// allocating.
+/// A record could not be written. Say so on the first sink that takes the
+/// line: the console device (root's, and on serial), the controlling
+/// terminal, or stderr when it is neither the failed descriptor nor the null
+/// device. Then exit with `RECORD_WRITE_FAILED_STATUS`, which still names the
+/// cause to whoever waits when no sink took the line. As PID 1 that ends the
+/// run where the failure happened. It does not allocate, since the
+/// sequence's records are written without allocating.
 fn record_write_failed(sys: &mut impl RecordIo, fd: Fd, error: Error) -> ! {
     let Error::Os(errno) = error;
     let mut buf = [0u8; 128];
     let line = record_failure_line(&mut buf, fd.raw(), errno as i64);
-    let on_console = sys.open(Sink::Console).is_some_and(|console| {
-        let written = write_record_with(|rest| sys.write(console, rest), line).is_ok();
-        sys.close(console);
-        written
-    });
-    if !on_console {
-        let _ = write_record_with(|rest| sys.write(Fd::STDERR, rest), line);
+    fn opened(sys: &mut impl RecordIo, sink: Sink, line: &[u8]) -> bool {
+        sys.open(sink).is_some_and(|out| {
+            let written = write_record_with(|rest| sys.write(out, rest), line).is_ok();
+            sys.close(out);
+            written
+        })
     }
-    sys.exit(1)
+    // Stderr last, and only when it is not the descriptor that failed or the
+    // null device, where a case process's stderr goes.
+    let _ = opened(sys, Sink::Console, line)
+        || opened(sys, Sink::Terminal, line)
+        || (fd != Fd::STDERR
+            && !sys.discards(Fd::STDERR)
+            && write_record_with(|rest| sys.write(Fd::STDERR, rest), line).is_ok());
+    sys.exit(RECORD_WRITE_FAILED_STATUS)
 }
+
+/// The exit status of a process that stopped because a record could not be
+/// written. It is neither 0 nor a failing suite's 1, so whoever waits for the
+/// process can name the cause when no line reached any sink: the runner fails
+/// a case that exits with it saying so (`exit_status_message`).
+const RECORD_WRITE_FAILED_STATUS: i32 = 117;
 
 /// The line `record_write_failed` prints, built in `buf` without allocating.
 fn record_failure_line(buf: &mut [u8; 128], fd: u64, errno: i64) -> &[u8] {
@@ -2684,6 +2698,9 @@ fn exited(status: i32, reader: Fd, ms: u64) -> Outcome {
 
 /// What a case that exited with `code` before reporting is failed with.
 fn exit_status_message(code: i32) -> String {
+    if code == RECORD_WRITE_FAILED_STATUS {
+        return std::format!("the case could not write a record and stopped (SUITE_RECORD_WRITE_FAILED, status {code})");
+    }
     std::format!("the case exited with status {code} before reporting")
 }
 
