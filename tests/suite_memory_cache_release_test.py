@@ -8,6 +8,12 @@ its clean, unpinned block-cache entries, as it already releases the runner's
 own allocation cache. Memory the cache cannot give back (pinned, dirty or
 leaked) must still count, so a leak above the allowance still fails.
 
+A reading counts only after a complete release. If the before reading kept
+pages a later release frees (a busy slab lock, an entry in use or dirty), the
+after reading's release frees them and they offset a leak: 20 surviving pages
+let a 49-page leak read 29 short and pass the 48-page allowance. So an
+incomplete or refused release, on either side, is no reading.
+
 The production reader and settle loop run here with a virtual clock and
 fixture proc files; no guest is involved.
 """
@@ -42,6 +48,12 @@ mod fixture {
     pub static RELEASES: AtomicU64 = AtomicU64::new(0);
     pub fn now() -> u64 { NOW.load(Ordering::Relaxed) }
     pub fn advance(ms: u64) { NOW.fetch_add(ms, Ordering::Relaxed); }
+    /// Pages a release could not reach while a lock was busy or an entry in
+    /// use: the first complete release gives them back.
+    pub static STUCK: AtomicU64 = AtomicU64::new(0);
+    /// Releases still to report incomplete (EAGAIN), as the kernel does when
+    /// it skipped something a later release could free.
+    pub static BUSY: AtomicU64 = AtomicU64::new(0);
     /// The kernel refuses the release, as a boot without test controls does.
     pub static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     pub fn release_caches() -> Result<u64, String> {
@@ -49,10 +61,22 @@ mod fixture {
         if REFUSE.load(Ordering::Relaxed) {
             return Err(String::from("ENOSYS"));
         }
-        Ok(CACHED.swap(0, Ordering::Relaxed))
+        let released = CACHED.swap(0, Ordering::Relaxed);
+        if BUSY.load(Ordering::Relaxed) > 0 {
+            BUSY.fetch_sub(1, Ordering::Relaxed);
+            return Err(String::from("EAGAIN"));
+        }
+        Ok(released + STUCK.swap(0, Ordering::Relaxed))
+    }
+    /// A fresh kernel for the next scenario; the clock runs on.
+    pub fn reset() {
+        for count in [&CACHED, &HELD, &STUCK, &BUSY] {
+            count.store(0, Ordering::Relaxed);
+        }
+        REFUSE.store(false, Ordering::Relaxed);
     }
     pub fn read_to_string(path: &str) -> std::io::Result<String> {
-        let used = CACHED.load(Ordering::Relaxed) + HELD.load(Ordering::Relaxed);
+        let used = CACHED.load(Ordering::Relaxed) + HELD.load(Ordering::Relaxed) + STUCK.load(Ordering::Relaxed);
         match path {
             "/proc/meminfo" => Ok(format!("MemFree: {} kB\nKernelHeapFree: 1024 kB\n", (1000 - used) * 4)),
             "/proc/breenix/frames" => Ok(format!(
@@ -62,11 +86,28 @@ mod fixture {
     }
 }
 mod memory {
+// The runner's other helpers (the failure detail's) have no caller here.
+#![allow(dead_code)]
 @SOURCE@
 }
 use std::sync::atomic::Ordering;
 
+/// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
+fn readings() {
+    let scenarios: [(&str, fn()); 4] = [
+        ("clean cache", clean_cache_is_released_and_a_leak_still_fails),
+        ("incomplete baseline", an_incomplete_baseline_release_cannot_hide_a_leak),
+        ("transient busy", a_reading_waits_for_a_complete_release),
+        ("refused", a_refused_release_is_no_reading_on_either_side),
+    ];
+    for (name, scenario) in scenarios {
+        println!("scenario: {name}");
+        fixture::reset();
+        scenario();
+    }
+}
+
 fn clean_cache_is_released_and_a_leak_still_fails() {
     // Referenced here so the fixture also builds against a runner that never
     // calls it, which is how this check fails on the old code.
@@ -94,17 +135,58 @@ fn clean_cache_is_released_and_a_leak_still_fails() {
     assert_eq!(leaked.free, 1000 - memory::MEMORY_RECLAIM_ALLOWANCE_PAGES - 1);
     let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&leaked));
     assert!(!reclaimed, "a leak one page above the allowance passed: {line}");
-    assert_eq!(memory::cache_release_failure(), None);
+}
 
-    // A refused release leaves the cache counted, which can only fail the
-    // suite, and the failure detail names the refusal.
+/// The review of #3421: 20 pages the before reading's release could not
+/// reach, released before the after reading, must not offset a 49-page leak.
+fn an_incomplete_baseline_release_cannot_hide_a_leak() {
+    // Every release in the before reading's settle skips a busy lock.
+    fixture::STUCK.store(20, Ordering::Relaxed);
+    fixture::BUSY.store(u64::MAX, Ordering::Relaxed);
+    let before = memory::settled();
+    // The suite leaks 49 pages; the after reading's release is complete and
+    // gives the 20 pages back.
+    fixture::BUSY.store(0, Ordering::Relaxed);
+    fixture::HELD.store(memory::MEMORY_RECLAIM_ALLOWANCE_PAGES + 1, Ordering::Relaxed);
+    let after = memory::settled().unwrap();
+    let (line, reclaimed) = memory::verdict("fixture", before.as_ref().ok(), Some(&after));
+    assert!(!reclaimed, "an incomplete baseline release hid a 49-page leak: {line}");
+    let error = before.err().expect("a reading after an incomplete release was taken as the baseline");
+    assert!(error.contains("EAGAIN"), "the error does not name the incomplete release: {error}");
+}
+
+/// A release that is busy for a few steps and then completes gives a reading
+/// that counts the pages it first could not reach as given back.
+fn a_reading_waits_for_a_complete_release() {
+    fixture::STUCK.store(20, Ordering::Relaxed);
+    fixture::BUSY.store(3, Ordering::Relaxed);
+    let before = memory::settled().unwrap();
+    assert_eq!(before.free, 1000, "the reading did not wait for a complete release");
+    fixture::HELD.store(memory::MEMORY_RECLAIM_ALLOWANCE_PAGES + 1, Ordering::Relaxed);
+    let after = memory::settled().unwrap();
+    assert!(!memory::verdict("fixture", Some(&before), Some(&after)).1);
+}
+
+/// A refused release is no reading on either side, so the refusal is named
+/// and the suite fails, whichever side it falls on.
+fn a_refused_release_is_no_reading_on_either_side() {
+    fixture::CACHED.store(20, Ordering::Relaxed);
+    fixture::REFUSE.store(true, Ordering::Relaxed);
+    let before = memory::settled();
+    fixture::REFUSE.store(false, Ordering::Relaxed);
+    fixture::HELD.store(memory::MEMORY_RECLAIM_ALLOWANCE_PAGES + 1, Ordering::Relaxed);
+    let after = memory::settled().unwrap();
+    let (line, reclaimed) = memory::verdict("fixture", before.as_ref().ok(), Some(&after));
+    assert!(!reclaimed, "a refused baseline release hid a 49-page leak: {line}");
+    assert!(before.err().expect("a refused release was taken as the baseline").contains("ENOSYS"));
+
     fixture::HELD.store(0, Ordering::Relaxed);
+    let before = memory::settled().unwrap();
     fixture::CACHED.store(600, Ordering::Relaxed);
     fixture::REFUSE.store(true, Ordering::Relaxed);
-    let refused = memory::settled().unwrap();
-    assert_eq!(refused.free, 400, "a refused release must leave the cache counted");
-    assert!(!memory::verdict("fixture", Some(&before), Some(&refused)).1);
-    assert_eq!(memory::cache_release_failure().as_deref(), Some("ENOSYS"));
+    let after = memory::settled();
+    assert!(!memory::verdict("fixture", Some(&before), after.as_ref().ok()).1);
+    assert!(after.err().expect("a refused release was taken as a reading").contains("ENOSYS"));
 }
 '''.replace('@SOURCE@', source))
 

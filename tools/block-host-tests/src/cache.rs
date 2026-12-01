@@ -631,8 +631,15 @@ fn shrink_drops_clean_unpinned_entries_from_the_cold_end() {
 /// charge, so memory the cache cannot give back still counts. Each released
 /// entry's buffer is dropped: the resident charge falls only when its
 /// `Buffer` does.
+///
+/// The release also says what it kept: an entry in use, in flight or dirty
+/// could be given back before the next reading, so a reading taken after a
+/// release that kept one is no baseline (the review of #3421). For a dirty
+/// entry it asks the holder for a commit, as a full cache does, so the
+/// entry can become clean and go at the next release.
 #[test]
 fn release_clean_drops_every_clean_unpinned_entry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     const SECTORS: u64 = 150;
     let device = Arc::new(RecordingDevice::with_blocks(SECTORS + 1));
     let cache = BufferCache::with_capacity(HostWait::new(device.clone()), 256 * CHARGED_SIZE);
@@ -642,11 +649,17 @@ fn release_clean_drops_every_clean_unpinned_entry() {
     }
     // Block 1 at the cold end and block 100 within the walk are pinned; 3 is dirty.
     let pins = [cache.pin(&*device, 1).unwrap(), cache.pin(&*device, 100).unwrap()];
-    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    let commits = Arc::new(AtomicUsize::new(0));
+    let requests = commits.clone();
+    let group = WriteGroup::hold(&*device, Arc::new(move || {
+        requests.fetch_add(1, Ordering::Relaxed);
+    }));
     cache.write(&*device, group, 3, &[3; SIZE]).unwrap();
     assert_eq!(cache.resident_bytes(), SECTORS as usize * CHARGED_SIZE);
 
-    assert_eq!(cache.release_clean(), SECTORS as usize - 3);
+    let release = cache.release_clean();
+    assert_eq!((release.released, release.kept), (SECTORS as usize - 3, 3), "2 pinned and 1 dirty entry stay");
+    assert_eq!(commits.load(Ordering::Relaxed), 1, "the release did not ask the dirty entry's holder for a commit");
     for block in 1..=SECTORS {
         let status = match block {
             1 | 100 => Some(BufferStatus::Clean),
@@ -660,10 +673,12 @@ fn release_clean_drops_every_clean_unpinned_entry() {
 
     // Unpinned, the two clean entries go too; the dirty one stays.
     drop(pins);
-    assert_eq!(cache.release_clean(), 2);
+    let release = cache.release_clean();
+    assert_eq!((release.released, release.kept), (2, 1));
     assert_eq!(cache.resident_bytes(), CHARGED_SIZE);
     assert_eq!(cache.status(&*device, 3), Some(BufferStatus::Dirty));
-    assert_eq!(cache.release_clean(), 0);
+    let release = cache.release_clean();
+    assert_eq!((release.released, release.kept), (0, 1), "a dirty entry is kept until its commit");
 }
 
 /// A device of 16 KiB blocks, as BreenFS's node view is: block n holds n.
