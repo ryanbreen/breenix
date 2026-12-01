@@ -9,6 +9,61 @@ extern crate self as libbreenix;
 pub mod alloc_cache;
 
 #[cfg(not(test))]
+pub mod host_arenas {
+    use std::{
+        alloc::{alloc_zeroed, dealloc, Layout},
+        cell::Cell,
+    };
+
+    thread_local! {
+        static MAPPINGS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn layout(len: usize) -> Layout {
+        Layout::from_size_align(len.next_multiple_of(4096), 4096).unwrap()
+    }
+
+    pub fn live_mappings() -> usize {
+        MAPPINGS.get()
+    }
+
+    pub fn map(len: usize) -> *mut u8 {
+        let ptr = unsafe { alloc_zeroed(layout(len)) };
+        assert!(!ptr.is_null());
+        MAPPINGS.set(MAPPINGS.get() + 1);
+        ptr
+    }
+
+    /// `ptr` must be a live allocation from `map` with the same `len`.
+    pub unsafe fn unmap(ptr: *mut u8, len: usize) -> bool {
+        unsafe { dealloc(ptr, layout(len)) };
+        MAPPINGS.set(MAPPINGS.get() - 1);
+        true
+    }
+}
+
+#[cfg(not(test))]
+struct HostThreadCache(alloc_cache::ThreadCache);
+
+#[cfg(not(test))]
+impl Drop for HostThreadCache {
+    fn drop(&mut self) {
+        // The allocator links this descriptor while the thread owns cached slots.
+        assert!(unsafe {
+            alloc_cache::close_thread_cache(&self.0, false, |ptr, len| host_arenas::unmap(ptr, len))
+        });
+    }
+}
+
+#[cfg(not(test))]
+fn malloc_thread_cache() -> *const alloc_cache::ThreadCache {
+    thread_local! {
+        static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::new()) };
+    }
+    CACHE.with(|cache| &raw const cache.0)
+}
+
+#[cfg(not(test))]
 pub mod syscall {
     pub mod nr {
         pub const FUTEX: u64 = 1;

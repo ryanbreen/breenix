@@ -576,6 +576,15 @@ These were held by DEV-121. Each was checked against the 16 ranked fixes, and 0 
 
 Each item names its rows and their predicted ratios from section 6. Each gets its ARM64 before/after pair. An item that misses its prediction is re-attributed before the next item starts (DEV-121(4)).
 
+## DEV-144(3): Host test repairs
+
+- The BreenFS replay fixture invalidates the pathname attribute slot before the clean backend lookup and after the synthetic touch because `8719c40ec` lets a valid slot answer without entering the replay path.
+- The GT710 output perturbation fixture doubles both dimensions of its EDID timing because `f0385e26f` requires an exact 2:1 scale-2 viewport relative to that raster.
+- The E1-12 set-ID ordering check follows `populate_for_mmap` because E3-11 (`22f92eea6`) moved eager population under that helper while keeping any population refusal before the inode update.
+- The allocation inventory follows the moved descriptor and boot-probe sites and records the added packet, profiler and boot-measurement sites because their reservations or test-only build scopes already govern those calls.
+- Packet-pool publication keeps spare capacity in the bounded slot array because boxing a partially filled array can reallocate after DMA backing has been provisioned.
+- The SMB daemon host fixture uses a thread-local descriptor and the cached allocation APIs because `238ccd93c` moved normal allocation and cache draining onto that path.
+
 ## Appendix: artifacts
 
 - Breenix profile: `/Users/wrb/Library/Caches/fastr-rollout/2026-11-30/speed-attribution-0830/out/breenix/`

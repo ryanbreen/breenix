@@ -65,8 +65,9 @@ impl<const N: usize> FramePoolBuilder<N> {
     pub fn finish<const PROGRESS: usize>(self) -> FramePool<PROGRESS> {
         // Slots stay at stable addresses for the boot, just like their DMA
         // backing. Frame references travel independently through TCP and DMA.
+        // Keep the reserved allocation even if DMA provisioning stopped early.
         FramePool {
-            slots: alloc::boxed::Box::leak(self.slots.into_boxed_slice()),
+            slots: self.slots.leak(),
             ..FramePool::empty()
         }
     }

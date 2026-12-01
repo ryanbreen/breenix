@@ -174,6 +174,8 @@ fn clean_inode_lookup_does_not_allocate_a_replay_page() {
     let before = fs.getattr(2).unwrap().times.atime;
     let frozen = fs.freeze(&mut fs.inner.state.lock(), 0).unwrap();
 
+    // Warm the backend inode above, but take the backend path for this lookup.
+    fs.inner.path_cache.invalidate_attrs(2);
     let (attrs, largest) = super::dirty_heap_bound::largest_allocation(|| fs.getattr(2));
     assert_eq!(attrs.unwrap().times.atime, before);
     assert_eq!(largest, 0, "a clean cached inode needed replay storage");
@@ -183,6 +185,8 @@ fn clean_inode_lookup_does_not_allocate_a_replay_page() {
     let touched = &node.pin::<NodePin<NoWait>>().unwrap().touched;
     let generation = fs.inner.generation.load(Ordering::Acquire) - 1;
     touched.record(generation, true, 90_001);
+    // The synthetic stamp bypasses the invalidation in BreenFs::touch.
+    fs.inner.path_cache.invalidate_attrs(2);
     assert_eq!(touched.for_publication(generation).access, 90_001);
     assert!(!touched.pending());
     let refused = super::dirty_heap_bound::fail_allocation(15 * 272, 1, || fs.getattr(2));

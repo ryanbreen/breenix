@@ -122,7 +122,8 @@ fn main() {
     if !cfg!(target_arch = "x86_64") {return;}
     let t=edid::Timing {width:1280,height:1024,clock_khz:108000,hsync_start:1328,
         hsync_end:1440,htotal:1688,vsync_start:1025,vsync_end:1028,vtotal:1066,flags:30};
-    MODEL.lock().methods=modeset::logical_head_methods(&t,0,0,1,0x08000000,10240,2560,1600)
+    let (width, height) = (2 * t.width, 2 * t.height);
+    MODEL.lock().methods=modeset::logical_head_methods(&t,0,0,1,0x08000000,u64::from(width)*4,width,height)
         .unwrap().into_iter().collect();
     for old in [0,0x82,0x84,0x101] {
         MODEL.lock().methods.insert(0x4a0,old);
