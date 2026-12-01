@@ -1086,3 +1086,9 @@ The fixes follow the current production code through its original assertions.
   each context's `warm_required`, and `547f6c9d3` added the prepared-wait
   guard. The fixture supplies the field and models an already braked caller
   because its clock measures fence completion and presentation deadlines.
+- `gt710_core_ownership`. `f0385e26f` added the mode table to native install,
+  `ae9b3e5db` guarded recovery with a canvas hold, and `843fe1705` moved CE
+  case reservation and proc formatting to fallible helpers. The fixture
+  supplies the mode table and canvas boundary, compiles the production
+  formatting, and ends the CE slice at case reservation because the outcome
+  being checked is the ownership refusal before probe work.
