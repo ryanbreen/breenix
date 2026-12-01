@@ -9,7 +9,7 @@ from suite_sequence_roles_test import ROOT, STUBS
 
 CHECKS = r'''
         #[test] fn records_appends_and_changes_separately() {
-            let mut reset = Reset { removed: 0, changed: Vec::new(), appended: Vec::new() };
+            let mut reset = Reset { removed: 0, changed: Vec::new(), appended: Vec::new(), retained: Vec::new() };
             assert_eq!(reset.record("time"), "SUITE_SEQUENCE RESET time removed=0 changed=0 appended=0");
             reset.appended.push(String::from("/var/log/auth.log"));
             assert_eq!(reset.record("time"), "SUITE_SEQUENCE RESET time removed=0 changed=0 appended=1 logs=/var/log/auth.log");
