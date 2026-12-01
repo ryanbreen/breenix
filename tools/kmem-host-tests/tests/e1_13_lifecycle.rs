@@ -326,6 +326,71 @@ fn spawn_builds_its_row_with_the_fallible_constructor() {
     assert!(failures.is_empty(), "a runtime row builder can stop the kernel on a refusal:\n{}", failures.join("\n"));
 }
 
+/// DEV-138: init and a spawned child have no table to inherit, so each
+/// starts with descriptors 0, 1 and 2 on the console, as `Process::new`'s
+/// table gave them before #3371. #3371 built both architectures' rows with
+/// `FdTable::try_empty`, so PID 1's writes to fd 1 (the suite records)
+/// failed with EBADF. Init (`create_process_with_argv`) and spawn
+/// (`spawn_process`) build through `build_process_with_argv_at`, which
+/// hands `Process::try_new` a table from one `FdTable` constructor. That
+/// constructor's table, followed into `FdTableInner`, installs the three
+/// console descriptors, and neither the build nor `finish_build` replaces
+/// the row's table afterwards.
+#[test]
+fn init_and_spawn_rows_start_with_console_descriptors() {
+    let manager = code("kernel/src/process/manager.rs");
+    let fd = code("kernel/src/ipc/fd.rs");
+    let inner_impl = &fd[fd.find("impl FdTableInner {").expect("no impl FdTableInner")..];
+    let table_impl = &fd[fd.find("impl FdTable {").expect("no impl FdTable")..];
+    let mut failures = Vec::new();
+    for caller in ["create_process_with_argv", "spawn_process"] {
+        // Both take an `impl Into<ProcessImage<'a>>`: `fn name<'a>(`.
+        let found = bodies(&manager.replace(&format!("fn {caller}<'a>("), &format!("fn {caller}(")), caller);
+        if found.len() != 2 {
+            failures.push(format!("{} {caller} bodies, not one per architecture", found.len()));
+        }
+        for (index, body) in found.iter().enumerate() {
+            if !body.contains(".build_process_with_argv_at(") {
+                failures.push(format!("{caller} #{index}: does not build through build_process_with_argv_at"));
+            }
+        }
+    }
+    let builds = bodies(&manager, "build_process_with_argv_at");
+    assert_eq!(builds.len(), 2, "one build_process_with_argv_at per architecture");
+    let finish = function(&manager, "finish_build");
+    for (label, body) in builds.iter().map(|b| ("build_process_with_argv_at", b.as_str())).chain([("finish_build", finish)]) {
+        if flat(body).contains(".fd_table=") {
+            failures.push(format!("{label}: replaces the row's descriptor table"));
+        }
+    }
+    for (index, body) in builds.iter().enumerate() {
+        let label = format!("build_process_with_argv_at #{index}");
+        let made: Vec<&str> = body
+            .match_indices("FdTable::")
+            .map(|(at, prefix)| {
+                let rest = &body[at + prefix.len()..];
+                &rest[..rest.find('(').unwrap_or(0)]
+            })
+            .collect();
+        let [constructor] = made[..] else {
+            failures.push(format!("{label}: {} FdTable constructions, not one: {made:?}", made.len()));
+            continue;
+        };
+        let mut table = function(table_impl, constructor).to_string();
+        if let Some(at) = table.find("FdTableInner::") {
+            let rest = &table[at + "FdTableInner::".len()..];
+            let inner = rest[..rest.find('(').unwrap_or(0)].to_string();
+            table.push_str(function(inner_impl, &inner));
+        }
+        for stdio in ["STDIN", "STDOUT", "STDERR"] {
+            if !flat(&table).contains(&format!("FdKind::StdIo({stdio})")) {
+                failures.push(format!("{label}: FdTable::{constructor} installs no {stdio} console descriptor"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "init or a spawned child starts without descriptors 0, 1 and 2:\n{}", failures.join("\n"));
+}
+
 /// #3371 review: fork and fork-style clone snapshot the parent's thread
 /// and name with fallible copies. `Thread::clone` copies the thread's owned
 /// name infallibly, and so does `String::clone`.
