@@ -576,6 +576,10 @@ These were held by DEV-121. Each was checked against the 16 ranked fixes, and 0 
 
 Each item names its rows and their predicted ratios from section 6. Each gets its ARM64 before/after pair. An item that misses its prediction is re-attributed before the next item starts (DEV-121(4)).
 
+## DEV-144(3): Host test repairs
+
+- The BreenFS replay fixture invalidates the pathname attribute slot before the clean backend lookup and after the synthetic touch because `8719c40ec` lets a valid slot answer without entering the replay path.
+
 ## Appendix: artifacts
 
 - Breenix profile: `/Users/wrb/Library/Caches/fastr-rollout/2026-11-30/speed-attribution-0830/out/breenix/`
