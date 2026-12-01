@@ -61,7 +61,7 @@ pub mod gpu {
         #[derive(Clone, Copy)] pub enum Tag { Sync(u64) }
         pub struct Done {pub tag:Tag,pub fence:Option<u64>,pub native_fence:Option<u64>,pub answer:u32,pub echoed:u64,pub fenced:bool}
         impl Done {pub fn matches_fence(&self,f:u64)->bool {crate::gpu_completion::matches_echo(self.fence,self.native_fence,self.echoed,self.fenced,f)}}
-        pub enum Reap {Empty,Done(Done),Fault,Reset(Tag)}
+        pub enum Reap {Empty,Accepted(Tag),Done(Done),Fault,Reset(Tag)}
         pub enum Request {Gk208(crate::gk208::adapter::Request),Other}
         pub enum Device {Gk208(crate::gk208::adapter::Device),Other}
         impl Device {
@@ -93,9 +93,15 @@ pub mod gk208 {
                 pub fn error_trap(&self)->Result<Option<super::error::Trap>, &'static str>{Ok(None)}
                 pub fn acknowledge_error(&mut self,_:super::error::Trap,_:u32)->Result<(), &'static str>{panic!("producer does not inject PGRAPH traps")}
                 pub fn healthy(&self)->Result<(), &'static str>{Ok(())}
+                pub fn wait_pri(&self) -> Result<(), &'static str> {
+                    panic!("core producer fixture does not inject pending PRI errors")
+                }
                 pub fn published(&self,sequence:u32)->bool{self.sample.consumed==sequence}
                 pub fn publish(&mut self,sequence:u32,_:&Operation)->Result<(),&'static str>{self.published+=1;self.final_sample=None;self.polls=0;self.sample=CeSample{context:0x123000,epoch:17,sequence,consumed:sequence,healthy:true};self.drain=0;Ok(())}
-                pub fn present(&mut self,_:crate::gk208::present::Surface)->Result<(),&'static str>{
+                pub fn present(&mut self,_:crate::gk208::present::Surface,_:bool)->Result<(),&'static str>{
+                    panic!("core producer does not bind a scanout")
+                }
+                pub fn present_complete(&mut self, _: crate::gk208::present::Surface) -> Result<bool, &'static str> {
                     panic!("core producer does not bind a scanout")
                 }
                 pub fn publish_draw(&mut self,_:u32,_:&crate::gk208::adapter::EncodedDraw)->Result<(),&'static str>{
@@ -120,6 +126,9 @@ pub mod gk208 {
                     self.polls+=1;
                     // A consumed stream can precede the engine release.
                     if self.drain==0 && self.polls<=3 {Ok(CeSample{sequence:0,..self.sample})} else {Ok(self.sample)}
+                }
+                pub fn sample_wait(&mut self, sequence: u32) -> Result<CeSample, &'static str> {
+                    self.sample(sequence)
                 }
                 pub fn transfer_drain(&mut self,sequence:u32)->Result<CeSample,&'static str>{
                     let mut sample=self.sample(sequence)?;sample.sequence=self.drain;Ok(sample)

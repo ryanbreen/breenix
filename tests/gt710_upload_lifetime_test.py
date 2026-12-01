@@ -23,15 +23,28 @@ CORE = runpy.run_path(str(ROOT / 'tests/gt710_core_report_test.py'))
 class UploadLifetime(unittest.TestCase):
     def test_suite_entry_points_capture_startup_before_the_one_use_upload(self):
         harness = r'''
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+#[cfg(console_fixture)]
+use std::sync::OnceLock;
 static EVENTS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+#[cfg(console_fixture)]
 static LOGIN_CREDENTIALS: OnceLock<()> = OnceLock::new();
+#[cfg(console_fixture)]
 fn login_credentials() {}
+#[cfg(console_fixture)]
+fn read_console_check(_: &str) -> std::io::Result<String> { Ok(String::new()) }
 pub mod libbreenix { pub mod gpu {
-    pub fn caps() -> (i64, ()) {
-        super::super::EVENTS.lock().unwrap().push("startup-row"); (0, ())
+    pub mod abi { pub mod backend { pub const GK208: u32 = 6; } }
+    pub struct Caps { pub backend: u32 }
+    pub fn caps() -> (i64, Caps) {
+        let mut events = super::super::EVENTS.lock().unwrap();
+        if !events.contains(&"startup-row") {
+            events.push("startup-row");
+        }
+        (0, Caps { backend: abi::backend::GK208 })
     }
 } }
+#[cfg(console_fixture)]
 pub mod gt710_wait_probe {
     pub fn run() {
         let mut events = super::EVENTS.lock().unwrap();
@@ -39,17 +52,34 @@ pub mod gt710_wait_probe {
         events.push("CE-checks");
     }
 }
+#[cfg(not(console_fixture))]
+pub mod gt710_heap {
+    pub fn prepare(_: usize) -> Result<(), &'static str> { Ok(()) }
+    pub fn encode() -> Result<[u8; 0], &'static str> { Ok([]) }
+}
 pub mod gt710_artifacts {
-    pub fn upload_slot(caps: Option<&()>, final_slot: bool) -> Result<(), &'static str> {
+    use super::libbreenix::gpu::Caps;
+
+    #[cfg(console_fixture)]
+    pub fn upload_slot(caps: Option<&Caps>, final_slot: bool) -> Result<(), &'static str> {
         if final_slot {
             assert!(caps.is_none());
-            let mut events = super::EVENTS.lock().unwrap();
-            assert_eq!(events.last(),Some(&"cases-and-memory"));
-            assert!(!events.contains(&"final-upload"));
-            events.push("final-upload");return Ok(());
+            return finish();
         }
         assert!(caps.is_some());
         upload()
+    }
+    #[cfg(not(console_fixture))]
+    pub fn upload_slot_with(caps: Option<&Caps>, final_slot: bool, _: &[u8]) -> Result<(), &'static str> {
+        assert!(caps.is_some() && final_slot);
+        finish()
+    }
+    fn finish() -> Result<(), &'static str> {
+        let mut events = super::EVENTS.lock().unwrap();
+        assert_eq!(events.last(), Some(&"cases-and-memory"));
+        assert!(!events.contains(&"final-upload"));
+        events.push("final-upload");
+        Ok(())
     }
     pub fn upload() -> Result<(), &'static str> {
         let mut events = super::EVENTS.lock().unwrap();
@@ -58,36 +88,53 @@ pub mod gt710_artifacts {
         events.push("upload"); Ok(())
     }
 }
-struct Suite;
-static SUITE: Suite = Suite;
-impl Suite { fn run(&self) {
-    let events = EVENTS.lock().unwrap();
-    assert!(events.ends_with(&["startup-row", "upload"]), "suite starts without retained startup evidence: {events:?}");
+#[cfg(not(console_fixture))]
+struct Category { cases: &'static [()] }
+struct Suite {
+    id: &'static str,
+    #[cfg(not(console_fixture))]
+    categories: &'static [Category],
+    finalizer: Option<fn()>,
 }
- fn run_with_finalizer(&self,f:impl FnOnce()) {
-    self.run();EVENTS.lock().unwrap().push("cases-and-memory");f();
-    assert_eq!(EVENTS.lock().unwrap().last(),Some(&"final-upload"));
- }
+static SUITE: Suite = Suite {
+    id: "fixture",
+    #[cfg(not(console_fixture))]
+    categories: &[Category { cases: &[()] }],
+    finalizer: Some(FINALIZER),
+};
+impl Suite {
+    // SUITE METHODS
+    fn run_with_finalizer(&self, finalize: impl FnOnce()) -> ! {
+        {
+            let mut events = EVENTS.lock().unwrap();
+            assert!(events.ends_with(&["startup-row", "upload"]), "suite starts without retained startup evidence: {events:?}");
+            events.push("cases-and-memory");
+        }
+        finalize();
+        assert_eq!(EVENTS.lock().unwrap().last(), Some(&"final-upload"));
+        std::process::exit(0);
+    }
 }
-// ENTRY
-fn main() { producer_main(); }
+// ENTRY POINT
 '''
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
+        runner = (ROOT / 'libs/libbreenix/src/suite.rs').read_text()
+        methods = '\n'.join(item(runner, marker) for marker in ('pub fn setup(', 'pub fn run(&self) -> !'))
+        harness = harness.replace('// SUITE METHODS', methods)
         for name in ['console', 'gpu']:
             with self.subTest(suite=name), tempfile.TemporaryDirectory() as tmp:
                 source = (ROOT / f'userspace/programs/src/suite_{name}.rs').read_text()
-                entry = item(source, 'fn main()').replace('fn main()', 'fn producer_main()')
-                entry = entry.replace('#[cfg(target_arch="x86_64")]', '').replace('#[cfg(target_arch="aarch64")]', '#[cfg(any())]')
-                fixture = harness
-                if name == 'gpu':
-                    fixture = fixture.replace(item(fixture,' fn run_with_finalizer('), '')
-                    # These items belong only to the console's entry point.
-                    fixture = fixture.replace('use std::sync::{Mutex, OnceLock};', 'use std::sync::Mutex;')
-                    fixture = fixture.replace('static LOGIN_CREDENTIALS: OnceLock<()> = OnceLock::new();\nfn login_credentials() {}\n', '')
-                    fixture = fixture.replace('pub ' + item(fixture, 'mod gt710_wait_probe'), '')
+                suite_declaration = source.split('static SUITE: Suite = ', 1)[1].split(';\n', 1)[0]
+                finalizer = suite_declaration.split('.with_finalizer(', 1)[1].split(')', 1)[0]
+                prepare = item(source, 'fn prepare()').replace('std::fs::read_to_string', 'read_console_check')
+                entry = '\n'.join((prepare, item(source, f'fn {finalizer}()'), item(source, 'fn main()')))
+                # Exercise the native entry on either host architecture.
+                entry = entry.replace('#[cfg(target_arch="x86_64")]', '')
+                fixture = harness.replace('FINALIZER', finalizer).replace('// ENTRY POINT', entry)
+                cfg = ['--cfg', 'console_fixture'] if name == 'console' else []
                 path = Path(tmp)
-                (path / 'entry.rs').write_text(fixture.replace('// ENTRY', entry))
-                subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', str(path / 'entry.rs'),
+                (path / 'entry.rs').write_text(fixture)
+                subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', *cfg, str(path / 'entry.rs'),
                                            '-o', str(path / 'entry')], check=True)
                 subprocess.run([str(path / 'entry')], check=True)
 
@@ -114,12 +161,15 @@ fn main() { producer_main(); }
     def test_gpu_companion_authenticates_and_retains_startup_bulk(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
+            # Synthetic parser inputs, using the successful companion shape.
+            resources = runpy.run_path(str(ROOT / 'tests/gt710_resources_report_test.py'))
             row = b'GT710_CORE_STARTUP {"schema":1,"irq_masked_max_us":37,"ready":true}\n'
             anchor = f'{len(row)} {hashlib.sha256(row).hexdigest()}\n'
-            serial = 'GT710_CORE_STARTUP_BULK ' + anchor + 'GT710_BULK ' + anchor + CORE['gpu_serial']()
+            serial = ('GT710_CORE_STARTUP_BULK ' + anchor + 'GT710_BULK ' + anchor
+                      + resources['transcript'](all_pass=True))
             files = {'run.json': json.dumps(CORE['gpu_boot']()), 'serial.txt': serial,
                      'events.jsonl': '{"event":"final-marker"}\n', 'ended': '1',
-                     'exit-status': '1', 'dirty': '0', 'commit': CORE['SHA']}
+                     'exit-status': '0', 'dirty': '0', 'commit': CORE['SHA']}
             for name, text in files.items():
                 (path / name).write_text(text)
             (path / 'gt710-pixels.rle').write_bytes(row)
