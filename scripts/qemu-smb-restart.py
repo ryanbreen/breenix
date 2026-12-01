@@ -4,110 +4,94 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import runpy
 import select
 import shlex
 import signal
-import sys
 import subprocess
 import time
+
+from vm_site import (QEMU_SMB_CONNECT, QEMU_SMB_INSTANCE, QEMU_SMB_LISTEN, QEMU_SMB_STATE, load_site,
+                     qemu_smb_host_guard, qemu_smb_ssh_host)
 
 ROOT = Path(__file__).resolve().parent
 patterns = runpy.run_path(str(ROOT / 'metal/smb-restart'))
 GUI_REQUEST = patterns['GUI_REQUEST']
 REQUEST = patterns['REQUEST']
-# This is the same admission lock claim_lease takes before inspecting lease.json.
-# Hold it until the QEMU process and SMB recovery have both finished. Do not
-# create a machine lease: QEMU is not a powered metal boot or a reaper client.
-LEASE_CHECK = '''import fcntl, os, sys
+# Run inside the dedicated QEMU SMB container. Keep its flock through every
+# service action and EOF recovery. The lock file is persistent and its lock
+# belongs to the connection, so a disconnected owner cannot leave a stale lease.
+REMOTE = '''import fcntl, re, signal, subprocess, sys
 from pathlib import Path
-state = Path(os.environ.get('BREENIX_METAL_STATE', '/var/lib/breenix-metal'))
-if not state.is_dir():
-    raise SystemExit('boot state unavailable')
-with (state / 'lease.lock').open('a') as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if (state / 'lease.json').exists():
-        raise SystemExit('metal boot lease is active')
-    print('clear', flush=True)
-    sys.stdin.read()
-'''
 
-# Run on the boot host. Service actions and final recovery belong to this
-# connection, so an EOF restores smbd before releasing machine admission.
-REMOTE = '''import os, select, signal, subprocess, sys
-if EXPECTED_INSTANCE is not None and os.environ['SMB_TEST_INSTANCE'] != EXPECTED_INSTANCE:
-    raise SystemExit('SMB site differs from boot host')
-lock = subprocess.Popen(['sudo', '-n', 'incus', 'exec', os.environ['METAL_INSTANCE'],
-                         '--', 'python3', '-u', '-c', LOCK_CODE],
-                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-stopped = False
 def execute(action):
-    return subprocess.run(['sudo', '-n', 'incus', 'exec', os.environ['SMB_TEST_INSTANCE'],
-                           '--', 'systemctl', action, 'smbd'],
+    return subprocess.run(['systemctl', action, 'smbd'],
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, timeout=30).returncode
+
 def finish(*args):
     raise SystemExit(143)
+
 signal.signal(signal.SIGTERM, finish)
-try:
-    if lock.stdout.readline().strip() != 'clear':
-        raise SystemExit('metal admission unavailable')
+signal.signal(signal.SIGHUP, finish)
+signal.signal(signal.SIGINT, finish)
+with (Path(STATE) / 'lease.lock').open('a') as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print('busy', flush=True)
+        sys.exit(1)
+    if not (Path(STATE) / 'ready').is_file():
+        raise SystemExit('QEMU SMB fixture has not been installed')
+    stopped = False
     print('clear', flush=True)
-    while lock.poll() is None:
-        if not select.select([sys.stdin], [], [], .2)[0]:
-            continue
-        line = sys.stdin.readline()
-        if not line:
-            break
-        action = line.strip()
-        if lock.poll() is not None:
-            raise SystemExit('lost admission')
-        if action.startswith('restart '):
-            seq = action[8:]
-            if not seq.isdecimal() or len(seq) > 20:
-                raise SystemExit('invalid sequence')
-            status = execute('restart')
-            if status == 0:
-                status = subprocess.run(['sudo', '-n', 'incus', 'exec', os.environ['SMB_TEST_INSTANCE'],
-                                         '--', 'install', '-m', '0644', '/dev/null', '/srv/smb/rw/.restarted-' + seq],
-                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL, timeout=30).returncode
-        elif action in ('start', 'stop'):
-            if action == 'stop': stopped = True
-            status = execute(action)
-            if action == 'start' and status == 0: stopped = False
-        else:
-            raise SystemExit('invalid request')
-        print(status, flush=True)
-finally:
-    if stopped and lock.poll() is None:
-        execute('start')
-    lock.stdin.close()
-    lock.wait()
+    try:
+        for line in sys.stdin:
+            action = line.strip()
+            restart = re.fullmatch(r'restart ([0-9]{1,20})', action)
+            if restart:
+                status = execute('restart')
+                if status == 0:
+                    marker = Path('/srv/smb/rw') / ('.restarted-' + restart[1])
+                    try:
+                        marker.touch(mode=0o644, exist_ok=False)
+                    except OSError:
+                        status = 1
+            elif action in ('start', 'stop'):
+                if action == 'stop':
+                    stopped = True
+                status = execute(action)
+                if action == 'start' and status == 0:
+                    stopped = False
+            else:
+                raise SystemExit('invalid request')
+            print(status, flush=True)
+    finally:
+        if stopped and execute('start'):
+            raise SystemExit('SMB recovery failed')
 '''
 
 
 class Admission:
-    def __init__(self, instance=None):
-        # The SSH alias lives with the QEMU site's other private SMB settings;
-        # the container names come from the boot host's authoritative host.env.
-        sys.path.insert(0, str(ROOT))
-        from vm_site import load_site
-        host = load_site()['SMB_TEST_SSH_HOST']
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,252}', host):
-            raise ValueError('invalid SMB SSH host')
-        program = ('LOCK_CODE = ' + repr(LEASE_CHECK) + '\n'
-                   + 'EXPECTED_INSTANCE = ' + repr(instance) + '\n' + REMOTE)
-        command = ('set -a; . ~/.config/breenix-metal/host.env; set +a; '
-                   'exec python3 -u -c ' + shlex.quote(program))
+    def __init__(self):
+        host = qemu_smb_ssh_host(load_site())
+        program = 'STATE = ' + repr(QEMU_SMB_STATE) + '\n' + REMOTE
+        command = (qemu_smb_host_guard()
+                   + f'[ "$(sudo -n incus config get {QEMU_SMB_INSTANCE} user.breenix.qemu-smb)" = 1 ]; '
+                   + f'[ "$(sudo -n incus config device get {QEMU_SMB_INSTANCE} smb listen)" = {QEMU_SMB_LISTEN} ]; '
+                   + f'[ "$(sudo -n incus config device get {QEMU_SMB_INSTANCE} smb connect)" = {QEMU_SMB_CONNECT} ]; '
+                   + f'exec sudo -n incus exec {QEMU_SMB_INSTANCE} -- python3 -u -c '
+                   + shlex.quote(program))
         self.process = subprocess.Popen(['ssh', '-S', 'none', '-o', 'BatchMode=yes',
                                          '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3',
                                          host, command], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         try:
-            if self.reply() != 'clear':
-                raise RuntimeError('metal boot lease or admission lock is active or unavailable')
+            reply = self.reply()
+            if reply == 'busy':
+                raise RuntimeError('QEMU SMB admission lock is already held')
+            if reply != 'clear':
+                raise RuntimeError('invalid QEMU SMB admission response')
         except BaseException:
             self.close()
             raise
@@ -136,14 +120,16 @@ class Admission:
             self.process.stdout.close()
 
 
-def check():
-    admission = Admission()
-    admission.close()
+def reset(admission):
+    # Exercise the same transitions used by gui-apps without launching a guest.
+    for action in ('stop', 'start'):
+        status = admission.execute(action)
+        if status:
+            raise RuntimeError(f'QEMU SMB {action} failed (exit {status})')
+    print('QEMU SMB admission granted and stop/start completed')
 
 
-def watch(serial, instance, admission, process=None):
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,62}', instance):
-        raise ValueError('invalid SMB instance')
+def watch(serial, admission, process=None):
     records = {'requests': []}
     path = Path(str(serial) + '.smb-restart.json')
     stopped = False
@@ -228,23 +214,23 @@ def watch(serial, instance, admission, process=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    sub.add_parser('check')
+    sub.add_parser('check', help='check QEMU SMB admission')
+    sub.add_parser('reset', help='admit and stop/start QEMU SMB without a guest')
     for name in ('watch', 'run'):
         watcher = sub.add_parser(name)
         watcher.add_argument('--serial', type=Path, required=True)
-        watcher.add_argument('--instance', required=True)
         if name == 'run':
             watcher.add_argument('argv', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
-        if args.command == 'check':
-            check()
-            return 0
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,62}', args.instance):
-            raise ValueError('invalid SMB instance')
-        admission = Admission(args.instance)
+        admission = Admission()
         process = None
         try:
+            if args.command == 'check':
+                return 0
+            if args.command == 'reset':
+                reset(admission)
+                return 0
             if args.command == 'run':
                 command = args.argv[1:] if args.argv[:1] == ['--'] else args.argv
                 if not command:
@@ -253,7 +239,7 @@ def main():
                 args.serial.touch()
                 process = subprocess.Popen(command, start_new_session=True,
                     env=dict(os.environ, BREENIX_QEMU_SMB_GUARDED='1'))
-            status = watch(args.serial, args.instance, admission, process)
+            status = watch(args.serial, admission, process)
             return status or (process.returncode if process is not None else 0)
         finally:
             admission.close()

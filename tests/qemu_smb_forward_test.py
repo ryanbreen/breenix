@@ -63,7 +63,7 @@ fi
                     debugfs, = metal_root.require_e2fsprogs('debugfs')
                     host, port = subprocess.check_output([debugfs, '-R', 'cat /etc/breenix/smb-test-server', str(image)], stderr=subprocess.DEVNULL, text=True).split()
                     self.assertEqual(host, '10.0.2.2')
-                    self.assertIn(f'127.0.0.1:{port}:fixture.invalid:445', (tmp / 'args').read_text())
+                    self.assertIn(f'127.0.0.1:{port}:127.0.0.1:1445', (tmp / 'args').read_text())
                     self.assertIn('ssh-fixture', (tmp / 'args').read_text().splitlines())
                     self.assertTrue((tmp / 'stopped').exists())
                 else:
