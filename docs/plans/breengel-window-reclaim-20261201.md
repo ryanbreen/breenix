@@ -1,0 +1,228 @@
+# breengel windows: buffers freed when the copy ends, churn read after op 6, the console's rows (DEV-141(2)(5), (6), DEV-144(2)(b))
+
+Phase 2's second pass (main cf1496f15, `~/Library/Caches/fastr-rollout/2026-12-01/phase2-report-2.md`)
+failed two breengel cases, and #3426's census boots left breengel's 816-byte and 2048-byte slab
+growth to this item (DEV-144(2)(b)).
+
+## Failure 5: windows/capture-across-destroy (class R, fixed)
+
+"After 20 windows of 2 MiB were destroyed under captures, 2068 kB fewer are free; the buffers are
+freed when the copy ends (docs/gui/breengel.md section 17.3)." #3426's boots read 2072, 1040 and
+2128 kB for the same case: the last window's buffers, whole or in part, still held at the case's
+reading, and back by the suite's after-reading.
+
+### The cause, from the code
+
+A window buffer is a GPU target (`gpu::window_targets::Target`). Its `Drop` ended the window's hold
+on the core resource. With no other hold, `retire_if_unused` queued the device's RESOURCE_UNREF,
+whose request keeps the backing frames (`virgl::resource_unref` sets `keep`) until the device answers
+and `kgpu` reaps the answer. `Target::drop` discarded the unref's receipt. So DESTROY returned, and a
+capture whose pin held the last reference returned, while the frames sat in a queued or unanswered
+request. The case reads MemFree right after the last round, a window destroyed before its capture
+began.
+
+### The fix
+
+`window_targets::release` lets go of buffer references. `Arc::into_inner` hands the last reference
+to exactly one releasing holder, which ends the target (removes the owner's handle and the window's
+hold) and waits, killably, for the unref's receipt: the one queued now, or the one reserved at
+creation (`console::resource_with`) that the last device hold's end queues. The VirGL reap drops the
+request, and with it the backing, under the core lock before `sync_ended` removes the receipt, so the
+frames are free when the wait ends. A reference dropped instead of released keeps the old
+queue-and-return behavior; that is how a replay's or a composite's transient reference ends.
+
+DESTROY, RESIZE (the replaced buffers) and RELEASE_REMNANT release through it. CAPTURE ends its pin
+with `Pin::finish` once the copy ends, successful or not.
+
+Check: `tests/window_target_release_test.py`, red at 45e2444eb (3 of 3 orders returned with 512
+frames held; the source check named destroy, capture, resize and release_remnant).
+
+### The review of 450cfad8f: a capture that is not the last holder, signals, a failed reset
+
+Two Majors, both closed check-first (73b1f8b2e red in 4 of 8 cases and both source checks; fixed
+in e9fd5e742):
+
+- **A capture ending inside DESTROY's unmapping.** DESTROY takes the window out of the registry,
+  then unmaps its buffers holding their references. A capture whose copy ended in that interval
+  was not the last holder, so `Arc::into_inner` gave the wait to DESTROY and the capture returned
+  with the frames held. Each `Target` now carries a `Retire` record, allocated before its resource,
+  that its readers share past their references: a let-go flag, which DESTROY, RESIZE and
+  RELEASE_REMNANT set while they hold the registry, and the unref's receipt, which the holder that
+  ends the buffer publishes. `Pin::finish` goes through `window_targets::finish_read`: the last
+  holder ends the buffer and waits as before; any other reader of a let-go buffer waits on the
+  published receipt.
+- **The wait.** `wait_freed` no longer ends on a caught signal: the operation has already let go,
+  and returning would report it with the frames held. The watchdog bounds it (an unanswered unref
+  is marked hung and the device quarantined for reset; a reset that completes ends the requests
+  from before it). A kill ends it with EINTR, which no caller sees. A reset that failed keeps the
+  receipts (`Core::reset_failed`), since the device may still use the frames, so the wait ends
+  there with EIO instead of waiting with no end.
+
+### The review of 9593f4c20: another reader, the sleep, a receipt removed on a wedged device
+
+Three Majors, each closed check-first:
+
+- **A capture waiting for another reader.** A capture that was not the last holder waited for
+  whichever holder was last, which could be a second capture whose copy to user memory does not
+  end, with no unref queued for the watchdog to bound. `Retire` now also records that the
+  operation that let go has released its reference (`window_targets::release` sets it after
+  `end` has published any receipt). A capture that is not the last holder waits for that, then
+  for a receipt published by then; if no receipt was published, the remaining holder is another reader,
+  which as the last holder frees the frames itself. Check `tests/window_target_release_test.py`.
+- **The sleep under a caught signal.** `wait_for` with `interruptible` false slept through
+  `wait_event`, whose prepared sleep returns at once, before releasing the system call's
+  preemption level, while a caught signal is pending; the loop then spun with the level held,
+  so on one CPU `kgpu` did not run (the check: 0 runs in 100,000 passes). A non-interruptible `wait_for` now sleeps through
+  `wait_event_killable`, which uses the existing `blocking_io::wait_prepared_killable`: it
+  releases the level with the signal pending, and only a kill ends it. That also covers the
+  other non-interruptible GPU waits (the display's acquire wait, and the wait after an
+  interrupted composite). Check `tests/gpu_uninterrupted_wait_test.py`.
+- **A receipt removed on a wedged device.** After a failed reset, `Core::queue_retirement`
+  could not queue the unref, removed its receipt, and `Core::unsendable` kept the request and its
+  backing for DMA safety; the wait then read the missing receipt as freed. While the device is
+  wedged, `queue_retirement` now keeps the receipt with the request, so the wait ends with EIO.
+  On a device whose reset was confirmed, or that did not wedge, the receipt goes as before.
+  Check `tests/window_target_release_test.py`, whose stand-in core now refuses to queue while
+  wedged and compiles production's `unsendable`.
+
+The check's new cases: a second thread plays DESTROY and lets go of buffer a only once the
+capture has returned or is waiting; a caught signal pending before the device answers; a kill; a
+wedged device.
+
+## Failure 6: windows/churn (class T)
+
+"After 100 cycles 36 kB fewer are free; frames gained by allocation site: 4 at memory/anon_map.rs:165,
+5 at memory/kmem.rs:164." The baseline b31413d1c read 0 kB; #3426's boots read 16 kB (4 anon pages).
+
+The 9 pages are 5 + 4, and neither group is the window path's:
+
+- **5 slab pages** (`KernelPages::take_page`): the slab layer (c89b1dfee, b75200e4c) keeps freed
+  objects' pages in its CPUs' magazines, a cache test control op 6 RELEASE_CACHES gives back (#3421,
+  DEV-139).
+- **4 anon pages** (a user page's first touch): the case's own report buffer. `vec![0u8; 64 KiB]` is
+  a calloc. Since e31394b91 libc's calloc returns a fresh mapping untouched instead of zeroing it with
+  memset, so `frames_into(&mut sites[0])` took the buffer's pages between the two MemFree readings.
+
+The three DEV-124(2) items: the commits that changed the observation are c89b1dfee and b75200e4c, and
+e31394b91. The new behavior is correct: magazines are a cache their release gives back, and calloc
+returns cleared memory (ISO C 7.22.3.2), which a fresh anonymous mapping already is. The old
+assertion read MemFree with the magazines' pages counted and the case's own buffer touched inside the
+measured span.
+
+The rewrite asks for op 6 before both readings (EAGAIN fails the case), writes the report buffers
+through before the baseline, and drops the 16 kB slack, so one retained frame fails.
+
+Check: `tests/breengel_churn_reading_test.py`, red at 480a96d84 (3 of 4: the stand-in kernel read 36
+kB with no frame retained, phase 2's figure; one retained frame passed; EAGAIN passed).
+
+### The review of 450cfad8f: a frame offset elsewhere, and the warm-up's release
+
+Two Majors, both closed check-first (79bd8b872 red in 2 of 6 scenarios; fixed in e6c31dc73):
+
+- MemFree is system-wide, and the first acceptance boot's MemFree rose 4 kB across the cycles, so
+  one retained 4 KiB frame there would have read as no change and passed. The case now also fails
+  when the frames report shows any allocation site gaining frames between the readings. That names
+  a retained frame at its site whatever another owner frees (the second acceptance boot's failure
+  read "1 at memory/kmem.rs:164" that way).
+- The warm-up's op 6 release discarded EAGAIN. It is now held to the readings' rule and fails the
+  case.
+
+## The remainder: the 816-byte class is the console's row records
+
+#3426's census attributes the 816-byte growth to `render_thread`: 0 to 41 live blocks of 700 to 816
+bytes (census2 boot), 41 to 41 when the console was already drawn at breengel's before-reading
+(census boot). `Screen::update` recorded each row it drew as a new `Vec<grid::Cell>` of the grid's
+columns (about 200 cells of 4 bytes) and freed the old one. The console's heap so depended on whether
+the screen was drawn at a reading, and the redraws spread the class over 21 to 30 slabs for 43 live
+objects.
+
+`ShownRows` holds the cells of the screen's rows in one allocation made when the render thread starts, and a
+redraw records its row in place. Check: `tests/console_shown_rows_test.py`, red at 9dbc48fda
+("redrawing row 1 took 1 heap allocations").
+
+The 2048-byte class: the census chains in that class are steady across breengel (the panic screen's
+prepared command buffers, 8 and 3 blocks; the render thread's row table, 1), except one block each in
+the GPU core's process table (`create_proc`, item A4's table growth) and the inode cache
+(`pin_loaded_inode`). Its slab count rose with 2 more live blocks (20 to 28 slabs for 35 to 37
+objects, census2 boot). No render-path owner of live 2048-byte blocks is left in the census for this
+item to fix. claim-lint:ok: census_class.py over ~/Library/Caches/fastr-rollout/2026-12-01/heapmem/census-boot and census2-boot, 1025 to 2048 bytes.
+
+## The first acceptance boot, and the tables a peak leaves behind
+
+The first acceptance boot at 788d634cb (breengel alone, ARM64 QEMU, 12:16 to 12:30 PM ET, evidence in
+`~/Library/Caches/fastr-rollout/2026-12-01/breengelwin/accept-boot/`) read 401 of 401 cases:
+capture-across-destroy -4 kB and churn +4 kB. The 816-byte class ended at 4 slabs and 18 objects. But
+memory/reclaimed read 52 pages short against 48: other +46, user_pages +6, page_tables +2, user_stacks -4.
+
+#3426's census2 boot names live heap growth across breengel in the window and GPU path, beside the
+console's rows: tables whose capacity grew to the suite's peak and stayed there. They are `insert_res`,
+the GPU core's resources (+59392 B against -29696 B, one doubling); `queue_sync`, the core's sync
+receipts and answers (+40960/-20480 B and +34816/-8704 B); and the window registry's `create`
+(+31232 B). Each is a `gpu::rows::Rows`, a sorted `Vec` that did not shrink.
+
+Tried and reverted (14fa41462, reverted in 14e8e825f): `Rows::release_spare`, which gave that
+capacity back once a table's rows filled a quarter of it or less, at the removal sites whose table had
+no reservation outstanding. The second acceptance boot at 9c3a11af2 (12:38 to 12:49 PM ET, evidence in
+`breengelwin/accept2-boot/`) read memory/reclaimed 53 short with `other` +46 as before, churn failed
+by one slab page (memory/kmem.rs:164), and capture-across-destroy read -8 kB. A table past a page lives
+in a span arena, and on main freeing it leaves the span's pages mapped, so a shrink returns no frame,
+while the shrunk table can take a fresh slab page. The bytes a table gives back inside a span count only
+under #3426's slack rule (DEV-144(2)(a)); with that on main the release is worth measuring again.
+
+What is left of breengel's shortfall belongs to other items: the console's suite model in the 32-byte
+class and the render thread's copy of it (#3426), the daemons' user pages (blogd, item A4), and the
+window and GPU tables' span bytes (#3426's slack rule).
+
+## Open: the GPU process table's 2048-byte block (review of 450cfad8f, Major 5)
+
+The review's census reading stands: `Core::create_proc` grows `procs` (a `gpu::rows::Rows`, a sorted
+`Vec` of `(tgid, Proc)` rows) through `Rows::try_insert`, reached from `prepare_window_renderer_for`
+when a window's process first uses the GPU, and `Core::reclaim` removes the row but keeps the
+table's capacity. So the table holds the capacity of the suite's peak number of GPU processes. This
+PR does not close it:
+
+- Giving the capacity back when rows go is the same mechanism as the reverted `Rows::release_spare`,
+  which the second acceptance boot measured on main: no frame back, one slab page more, churn red.
+- A table that frees its storage as rows go (a node per row, or storage sized once at the bound of
+  GPU processes) changes the GPU core's process table, a data structure: under DEV-39(2) that is a
+  coordinator ruling, not a builder's detail.
+- breengel's memory/reclaimed read 52 pages short against 48 at 788d634cb, across several owners.
+  This block is at most one page of that; the rest is named above (#3426's counting, A4's daemon
+  pages).
+
+DEV-149(3) ruled this item Minor: the capacity is a high-water mark that `create_proc` reuses,
+and giving it back returned no frame. It goes through DEV-139(3)'s owner mechanism only if
+breengel still reads over its allowance after #3426 and A4 are on main.
+
+## Acceptance result
+
+The kernel and userspace trees at this branch's head match 788d634cb, the first acceptance boot's head
+(Vigil 20261201T172631Z-qemu-93118). Scored with `scripts/suite-sequence.py score breengel <serial>
+--arch aarch64`: FAIL. 401 of 401 cases pass (capture-across-destroy -4 kB, churn +4 kB), and
+memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15 read 57 in phase 2).
+
+## Deviations (DEV-39(2))
+
+- The churn case's reading is the highest of 3 MemFree samples, each after a complete op 6, rather
+  than one sample. A page the cycles retain lowers 3 of 3 samples, so the verdict stays exact; a
+  passing allocation in another process (blogd's 250 ms snapshot read) lowers fewer.
+- The release wait ends only on a kill (EINTR) or a failed reset (EIO), not on a caught signal
+  (superseding the first round's killable-and-interruptible wait, which the review found let CAPTURE
+  report success with the frames held). It is bounded by the GPU watchdog and reset, as a device
+  request is.
+- After a failed reset, DESTROY, RESIZE, CAPTURE and RELEASE_REMNANT return EIO after their own
+  effect: the window is gone, the new buffers are published, or the copy is made, but the frames
+  they let go of stay with a device that may still use them. RESIZE's EIO follows its RESIZED
+  event, because the alternative, success, would report frames freed that are not.
+- A capture of a let-go buffer that is not the last holder waits for the operation that let go
+  (DESTROY or RESIZE unmapping it) and for any unref receipt published by then, but not for
+  another reader still holding the buffer, which frees the frames itself when its copy ends
+  (review of 9593f4c20: a reader's copy to user memory has no device bound, so waiting for it
+  had no bound).
+- On GK208, which reserves no unref at creation (`reserve_unref`), a buffer ended while device
+  work still holds it publishes no receipt, so a capture of it does not wait for the device's
+  answer. That backend is x86-metal only; the failure this item fixes is VirGL's.
+- The churn case's frames report is one read on each side, not three samples like MemFree: a page
+  another process gains at its own site during that read fails the case. That is the stricter
+  error, and the suite is quiet then.
+

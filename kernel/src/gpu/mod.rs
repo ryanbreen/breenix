@@ -1356,7 +1356,11 @@ impl Core {
     fn queue_retirement(&mut self, epoch: u64, serial: u64, req: Request) -> Option<u64> {
         self.retirement_slots -= 1;
         if !self.can_queue(&req) {
-            self.syncs.remove(&serial);
+            // A wedged device may still use what the request names, which `unsendable` keeps:
+            // so does its receipt, and a wait for it ends on the wedge (EIO), not as freed.
+            if self.wedged.is_none() {
+                self.syncs.remove(&serial);
+            }
             self.unsendable(req);
             return None;
         }
@@ -2553,7 +2557,7 @@ fn wait_for_traced<T>(deadline: Option<u64>, interruptible: bool, mut f: impl Fn
         let blocked = trace.map(|_| (now_ns(), crate::time::get_ticks()));
         #[cfg(target_arch = "x86_64")]
         let sleeping = submit_trace.map(|t| t.scope(SubmitPhase::AdmissionSleep));
-        let woke = wait_event(seen, wake);
+        let woke = if interruptible { wait_event(seen, wake) } else { wait_event_killable(seen, wake) };
         #[cfg(target_arch = "x86_64")]
         drop(sleeping);
         #[cfg(target_arch = "x86_64")]
@@ -2579,7 +2583,26 @@ fn wait_for_traced<T>(deadline: Option<u64>, interruptible: bool, mut f: impl Fn
 fn wait_event(seen: u64, wake: Option<u64>) -> Result<(), i32> {
     wait_event_prepared(seen, wake, false)
 }
+/// As `wait_event`, for a wait that no caught signal ends (`wait_for` with `interruptible`
+/// false): the sleep releases the preemption level with the signal pending, for the system
+/// call's return to deliver, and only a kill ends the wait (EINTR). Returning at once, as
+/// `wait_event` does for a caught signal, sends the caller back into its loop with its
+/// preemption level held, so on one CPU `kgpu` does not run.
+fn wait_event_killable(seen: u64, wake: Option<u64>) -> Result<(), i32> {
+    if !publish_event_wait(seen, wake, false)? {
+        return Ok(());
+    }
+    crate::syscall::blocking_io::wait_prepared_killable(&WAITERS, PrepareOutcome::Queued)
+}
 fn wait_event_prepared(seen: u64, wake: Option<u64>, fine: bool) -> Result<(), i32> {
+    if !publish_event_wait(seen, wake, fine)? {
+        return Ok(());
+    }
+    crate::syscall::blocking_io::wait_prepared(&WAITERS, PrepareOutcome::Queued)
+}
+/// Join `WAITERS` and publish the blocked state. False when an event after `seen` has already
+/// come, which ends the wait.
+fn publish_event_wait(seen: u64, wake: Option<u64>, fine: bool) -> Result<bool, i32> {
     let Some(tid) = crate::task::scheduler::current_thread_id() else {
         return Err(crate::syscall::errno::ESRCH);
     };
@@ -2595,9 +2618,9 @@ fn wait_event_prepared(seen: u64, wake: Option<u64>, fine: bool) -> Result<(), i
     if fine { if let Some(at) = wake { crate::time::wakeup::arm(at); } }
     if EVENTS.load(Ordering::Acquire) != seen {
         WAITERS.finish_wait_for(tid);
-        return Ok(());
+        return Ok(false);
     }
-    crate::syscall::blocking_io::wait_prepared(&WAITERS, PrepareOutcome::Queued)
+    Ok(true)
 }
 
 /// Send synchronous request `serial` (built with `Tag::Sync(serial)`) in device context
