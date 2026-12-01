@@ -235,13 +235,16 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
         // dirty, or a busy slab lock), a later one could give back and so
         // offset a leak between two readings, so an incomplete release is
         // EAGAIN and the runner takes no reading until one is complete.
+        // The GPU core's tables give back the room a peak left (DEV-144(2)(b))
+        // before the slab release, which then frees the pages that leaves.
         tc_op::RELEASE_CACHES => {
             if arg != 0 || len != 0 {
                 return err(EINVAL);
             }
             let block = crate::block::cache_kernel::release_clean();
+            let gpu = crate::gpu::release_table_spare();
             let slab = crate::memory::kmem::release_slab_caches();
-            if block.kept != 0 || !slab {
+            if block.kept != 0 || !gpu || !slab {
                 return err(EAGAIN);
             }
             SyscallResult::Ok(block.released as u64)

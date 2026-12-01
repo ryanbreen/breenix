@@ -32,7 +32,7 @@ mod tracing { pub mod providers {
     pub mod gpu { pub fn reset_irq_masked(){} }
     pub mod window { pub fn reset_irq_masked(){} }
 } }
-mod gpu { pub mod dev {
+mod gpu { pub fn release_table_spare()->bool { true } pub mod dev {
     use std::sync::atomic::{AtomicU32,Ordering};
     static BACKEND:AtomicU32=AtomicU32::new(6);
     pub fn backend()->u32 { BACKEND.load(Ordering::Relaxed) }

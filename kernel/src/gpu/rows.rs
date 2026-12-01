@@ -66,6 +66,26 @@ impl<K: Ord, V> Rows<K, V> {
         self.0.len()
     }
 
+    pub fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
+    /// Keep room for the rows and no more. False when the smaller allocation fails; the
+    /// table then keeps its memory and its rows. Call it only where no reservation of this
+    /// table is outstanding: it takes reserved room back.
+    pub fn release_spare(&mut self) -> bool {
+        if self.0.capacity() == self.0.len() {
+            return true;
+        }
+        let mut exact = Vec::new();
+        if exact.try_reserve_exact(self.0.len()).is_err() {
+            return false;
+        }
+        exact.append(&mut self.0);
+        self.0 = exact;
+        true
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
