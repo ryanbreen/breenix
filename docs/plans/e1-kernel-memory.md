@@ -3838,21 +3838,23 @@ across breengel it went from 153 to 796 objects, 329 of them the console's suite
 render thread's copy of that model, which it takes on each panel update and keeps in its panel.
 
 Fixes:
-- Test control op 6 gives back, last, each arena's kept empty span when the arena holds another span
+- Test control op 6 gives back, last, each arena's kept empty span, the arena's only span included
   (`Arena::release_retained`), and flushes the span window so the frames are free before the reading.
-  An arena's only span stays, empty or not: both readings hold it alike. A busy arena or window lock
-  leaves the span kept and the op returns EAGAIN, so no reading is taken from it (DEV-139's rule). A
-  span holding a live block stays.
+  A busy arena or window lock leaves the span kept and the op returns EAGAIN, so no reading is taken
+  from it (DEV-139's rule). A span holding a live block stays. (Until the review of #3426 an arena's
+  only span stayed; see below.)
 - The console's suite model keeps its case names end to end in one string, with a vector of where each
   ends and a vector of outcomes, so the render thread's copy is 4 blocks whatever the case count.
-- smbfsd discards the whole pages of its two 64 KiB I/O buffers that the last request and reply used
-  before each blocking read. Growth in a daemon that lives through both readings is the suite's memory
+- smbfsd writes each page of its two 64 KiB I/O buffers before its first request, so they are
+  resident at both readings. Growth in a daemon that lives through both readings is the suite's memory
   (DEV-141(3)); gui-apps' large saves and reads had left up to 16 more pages of each buffer resident.
+  (Until the review of #3426 the daemon gave the used pages back before each blocking read; see below.)
 
 Tried and taken out, each on one boot's evidence:
 - Releasing an arena's only span (f071b36f4): the before reading left arena 2 with no span, and the
   suite's first long-lived blocks on CPU 2 mapped a new one, which held 6 KiB at the after reading:
-  processes read 527 short.
+  processes read 527 short. (Restored after the review of #3426, under Deviations: the release it
+  replaced was not complete.)
 - Serving slab refills from the fullest partial slab (bf62de1ec): breengel read 76 short with 70 more
   heap frames, against 54 in the first census boot without it.
 - Releasing blogd's freed allocator pages before each sleep (7d93092b2): blogd read 11 user pages at
@@ -3869,9 +3871,11 @@ Class T (DEV-124(2)), for the span release, which DEV-140(3a)'s reading of #3421
    under pressure. At most one per arena is kept, 512 pages each.
 3. Why the old reading no longer measures what it meant to: the free count falls by 512 pages when a
    suite's peak needs one more span on a CPU whose arena kept no span, however little the suite retains. The
-   census boot read 569 short with 101 KB more live. A leak inside a span still counts, since the
-   release gives back only a kept empty span beside another and keeps a span with a live block
-   (`a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one`).
+   census boot read 569 short with 101 KB more live. A leak that fills a span still counts, since the
+   release gives back only kept empty spans, keeps a span with a live block, and keeps no empty span
+   through the before reading that a leak could fill unseen
+   (`a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one`,
+   `a_leak_filling_the_kept_span_reads_a_span_short`).
 
 Deviations (DEV-39(2)):
 - DEV-141(3) allows releasing a by-design cache or giving it a bounded owner. The kept span is released,
@@ -3879,7 +3883,19 @@ Deviations (DEV-39(2)):
   arena's own count, which a release does not.
 - The smbfsd check is `tests/smbfsd_idle_io_pages_test.py`, which builds the production request loop
   alone, because `tools/ui-host-tests` does not build on main since 238ccd93c (its harness lacks
-  `malloc_thread_cache`). The existing `smbfsd_idle_memory.rs` there gains the loop's new argument.
+  `malloc_thread_cache`). It reads page residency from the host kernel (`mincore`) under an allocator
+  that maps each block of 32 KiB or more on its own, because the loop's effect is which pages are
+  resident and no fixture callback can show that.
+- The review of #3426 (two Majors): smbfsd's buffers are made resident once rather than released
+  before each wait, because a release the daemon runs on its own schedule has no completion the
+  sampler can require on both sides (#3421's rule); resident from the start, both readings hold them
+  alike. Each smbfsd keeps 32 pages resident for its lifetime.
+- The review of #3426 (a Major): an arena's only empty span is now released too, because a kept
+  span is capacity a leak fills without a frame mapped, so a release that kept it was not complete.
+  This undoes the f071b36f4 lesson below on purpose: the count is again span-granular for span
+  blocks, and a suite whose long-lived blocks land in a span no arena held at the before reading reads
+  512 pages short. Counting span blocks by their bytes instead would change how the check counts
+  memory, which DEV-139(3) puts under its owner rule; that is left for the coordinator.
 
 Left for other items, and reported:
 - The 32 kernel-stack pages in the first census boot's processes reading: on ARM64 a switch to an idle
@@ -3897,15 +3913,21 @@ Checks:
 - `kmem-host-tests a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one`: a busy window keeps
   the span and reports the release incomplete; a free one gives back exactly the kept span, whose 512
   frames come back after the flush; a span holding a live block is not offered (its unmap would panic),
-  and an arena's only span stays though it is empty. It does not build at 7f893514a; its only-span
-  step is red at 7cf4877e2 ("the arena's only span was released").
+  and an arena's only span is given back when it is empty. It does not build at 7f893514a; its
+  only-span step is red at c6145e5de's parent 9737460cb ("the arena's only empty span was kept
+  through the release").
+- `kmem-host-tests a_leak_filling_the_kept_span_reads_a_span_short`: the review's sequence, an only
+  empty span through the before reading, six never-freed 300 KiB blocks filling a span and scratch
+  that maps and frees a second; the after reading must hold one span more than the before reading.
+  Red at 9737460cb (1 span at both readings).
 - `tests/console_status_test.rs a_copy_of_a_large_suite_takes_a_few_blocks`: a copy of a 401-case model
   takes at most 4 allocations and gives the same counts, current case and outcomes. Red at b18985501:
   "a copy of a 401-case suite took 403 allocations".
-- `tests/smbfsd_idle_io_pages_test.py`: after a 60,000-byte request and reply, each whole page either
-  used is discarded before the next read, and no discard leaves the buffers. It does not build at
-  7f893514a; with the output buffer's discard removed it fails ("reply buffer: page ... is still
-  resident").
+- `tests/smbfsd_idle_io_pages_test.py`: at the daemon's first blocking read and again after a
+  60,000-byte request and reply, its two I/O buffers are its only mapped blocks and the host kernel
+  reports 5 of 5 host pages of each resident. Red at 9737460cb, with the old fixture
+  discard a no-op: "at the first wait: 0 of an I/O buffer's 5 pages are resident". A `make_resident`
+  that writes nothing fails the same way.
 
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 

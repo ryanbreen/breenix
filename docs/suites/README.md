@@ -297,21 +297,24 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   objects within its RAM/32 bound, so they count in `other`: the console suite's getty and chvt
   cases left 610 to 635 pages of them. Released, their slab pages stay in the CPUs' magazines and
   the depot until those go back to the slabs (79 pages short with the release alone). Last, the
-  op gives back each span arena's kept empty 2 MiB span when the arena holds another span
-  (DEV-141(3)): an arena keeps one by design, so a suite whose peak needed one more span on a
-  CPU left it kept, 512 pages, with about 100 KiB more live (processes and gui-apps). An
-  arena's only span stays, empty or not, since both readings hold it alike; released, the
-  suite's first long-lived block on that CPU maps a new span (527 short for 6 KiB live). A
-  span holding a live block stays and counts. The page caches are not touched, so both
-  readings hold them alike. Live kernel objects still count.
+  op gives back each span arena's kept empty 2 MiB span (DEV-141(3)): an arena keeps one by
+  design, so a suite whose peak needed one more span on a CPU left it kept, 512 pages, with
+  about 100 KiB more live (processes and gui-apps). An arena's only span goes too when it is
+  empty: kept through the before reading, it is 2 MiB a leak can fill without mapping a frame
+  (the review of #3426). So the count sees span blocks a span at a time: a suite whose
+  long-lived blocks land in a span no arena held at the before reading reads 512 pages short
+  (527 for 6 KiB live in one boot). A span holding a live block stays and counts. The page
+  caches are not touched, so both readings hold them alike. Live kernel objects still count.
 - Both readings print the heap's shape as `SUITE_MEMORY_DETAIL <id> before|after kmem` lines:
   `heap_live_bytes`, `heap_frames`, the spans mapped and unmapped, the vmap blocks, and a
   `span_arena_<cpu>` or `span_arena_shared` row per arena with its spans, `kept` (whether one of
   them is its kept empty span) and `used_bytes`.
-- A daemon that lives through both readings is the suite's memory, so a daemon gives back
-  what a suite's requests left it holding: smbfsd discards the pages of its two 64 KiB I/O
-  buffers that the last request and reply used before it waits (gui-apps' SMB cases took the
-  read-write mount's smbfsd from 15 to 48 user pages).
+- A daemon that lives through both readings is the suite's memory, so a daemon's resident
+  set must not grow with what a suite asks of it: smbfsd writes each page of its two 64 KiB
+  I/O buffers before its first request, so they are resident at both readings (gui-apps' SMB
+  cases had taken the read-write mount's smbfsd from 15 to 48 user pages as large requests
+  wrote more of them). A release the sampler cannot see complete, such as giving the pages
+  back before each wait, could hold them at one reading and not the other.
 - A reading is taken only after a complete release. The op returns EAGAIN when the block
   cache kept an entry (in use, in flight or dirty; it asks a dirty entry's holder for a commit),
   a busy slab lock left rounds or an empty slab behind, or a busy arena or span-window lock
