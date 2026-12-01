@@ -392,8 +392,9 @@ pub fn note_fault_out_of_memory() {
 
 /// Lines `write_stats` writes, for a reader that reserves its buffer first:
 /// 3 heap lines, 18 allocator and slab lines, a row per class, the kernel
-/// windows' 14 and the span and vmap layers' 5.
-pub const STATS_LINES: usize = 3 + 18 + CLASS_COUNT + 14 + 5;
+/// windows' 14, the span and vmap layers' 5, and a row per span arena for
+/// up to 8 CPUs and the shared one (more grow the buffer).
+pub const STATS_LINES: usize = 3 + 18 + CLASS_COUNT + 14 + 5 + 9;
 
 /// The heap's size, the slow path's counts, and a row per size class, as
 /// `name value` lines.

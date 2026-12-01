@@ -1725,12 +1725,29 @@ fn memory_sample(id: &str, when: &str, census_status: &mut Option<i64>) -> Optio
                 *census_status = Some(gui_memory_census(action));
             }
             emit(&sample.record(id, when));
+            memory_heap_detail(id, when);
             Some(sample)
         }
         Err(why) => {
             emit(&std::format!("SUITE {id} ERROR memory {when}: {}", plain(&why)));
             None
         }
+    }
+}
+
+/// The kernel heap's shape beside each reading, before and after alike: its
+/// live bytes and frames, the spans mapped and unmapped, the vmap blocks,
+/// and each span arena's spans, kept empty span and bytes (DEV-141(3)). The
+/// free count sees heap growth only a span at a time, so these lines say
+/// whether a shortfall is a span mapped, kept or filled between the readings.
+fn memory_heap_detail(id: &str, when: &str) {
+    match std::fs::read_to_string("/proc/breenix/kmem") {
+        Ok(kmem) => {
+            for line in kmem.lines().filter(|line| ["heap_", "span_", "vmap_"].iter().any(|name| line.starts_with(name))) {
+                emit(&std::format!("SUITE_MEMORY_DETAIL {id} {when} kmem {line}"));
+            }
+        }
+        Err(error) => emit(&std::format!("SUITE_MEMORY_DETAIL {id} {when} kmem unavailable={error}")),
     }
 }
 

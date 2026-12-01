@@ -611,11 +611,32 @@ pub fn self_check() -> Result<SelfCheck, &'static str> {
     })
 }
 
-/// The layers' counts as `name value` lines for `/proc/breenix/kmem`.
+/// One arena's spans, whether it keeps an empty one, and its blocks' bytes,
+/// read under its lock, which is waited for with interrupts masked.
+fn arena_shape(id: usize) -> (usize, bool, usize) {
+    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes())).unwrap_or((0, false, 0))
+}
+
+/// The layers' counts as `name value` lines for `/proc/breenix/kmem`, then a
+/// `span_arena_<cpu>` or `span_arena_shared` row per installed arena: its
+/// spans, whether one of them is its kept empty span, and its blocks' bytes.
+/// A suite's memory readings print these on both sides, so a span mapped,
+/// kept or filled between them is named by arena (DEV-141(3)).
 pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(out, "span_spans_mapped {}", SPANS_MAPPED.load(Ordering::Relaxed))?;
     writeln!(out, "span_spans_unmapped {}", SPANS_UNMAPPED.load(Ordering::Relaxed))?;
     writeln!(out, "vmap_live {}", VMAP_LIVE.load(Ordering::Relaxed))?;
     writeln!(out, "vmap_bytes {}", VMAP_BYTES.load(Ordering::Relaxed))?;
-    writeln!(out, "vmap_moves {}", VMAP_MOVES.load(Ordering::Relaxed))
+    writeln!(out, "vmap_moves {}", VMAP_MOVES.load(Ordering::Relaxed))?;
+    for id in arena_ids() {
+        // Read before writing: `out` allocates, and may need this arena.
+        let (spans, kept, used) = arena_shape(id);
+        let kept = u8::from(kept);
+        if id == SHARED {
+            writeln!(out, "span_arena_shared spans={spans} kept={kept} used_bytes={used}")?;
+        } else {
+            writeln!(out, "span_arena_{id} spans={spans} kept={kept} used_bytes={used}")?;
+        }
+    }
+    Ok(())
 }
