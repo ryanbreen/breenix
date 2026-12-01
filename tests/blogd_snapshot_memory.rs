@@ -243,3 +243,16 @@ fn a_malformed_or_oversized_snapshot_is_refused() {
         Ok(())
     }).unwrap();
 }
+
+/// The buffer is sized from the kernel's ring: a larger ring would make each snapshot
+/// one blogd refuses.
+#[test]
+fn the_ring_size_is_the_kernels() {
+    let source = include_str!("../kernel/src/log_buffer.rs");
+    let size = source
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("const LOG_BUFFER_SIZE: usize = ")?.strip_suffix(';'))
+        .expect("kernel/src/log_buffer.rs declares LOG_BUFFER_SIZE");
+    let bytes: usize = size.split('*').map(|factor| factor.trim().parse::<usize>().expect("a product of integers")).product();
+    assert_eq!(KMSG_RING_BYTES, bytes - 1, "KMSG_RING_BYTES is not the kernel ring's payload ({size} less 1)");
+}
