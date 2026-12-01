@@ -1082,3 +1082,7 @@ The fixes follow the current production code through its original assertions.
   policy, and `f87aa4b48` replaced the replay send closure with a prepared
   request loop. The fixture runs the park release and reads the wait policy
   from that loop because receipt progress still uses the native polling path.
+- `gt710_worker_fence_wait`. `c48b19b96` made warm-up deadlines depend on
+  each context's `warm_required`, and `547f6c9d3` added the prepared-wait
+  guard. The fixture supplies the field and models an already braked caller
+  because its clock measures fence completion and presentation deadlines.

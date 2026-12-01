@@ -24,6 +24,7 @@ class WorkerFenceWait(unittest.TestCase):
         src = source('kernel/src/gpu/mod.rs')
         wait = item(src, 'fn wait_for_completion<')
         deadline = item(src, 'fn next_deadline(')
+        warm_required = 'warm_required:u32,' if 'x.warm_required' in deadline else ''
         block = item(src, 'fn reaper_block(')
         period = re.search(r'const POLL_NS: u64 = ([0-9_]+);', src if 'const POLL_NS:' in src else (ROOT / 'kernel/src/gpu/completion_timing.rs').read_text()).group(1)
         modern = 'enum CompletionWait' in src
@@ -48,9 +49,9 @@ fn now_ns()->u64{CLOCK.with(Cell::get)}
 fn advance(ns:u64){CLOCK.with(|c|c.set(c.get()+ns));}
 fn charge(ns:u64){CPU.with(|c|c.set(c.get()+ns));advance(ns);}
 struct Req{published:bool,failed:bool,sent_ns:Option<u64>,progress_ns:Option<u64>}
-struct Context{warm_catalogue:bool,state:CtxState,dropped:bool,warm:u64,warm_after:u64}
+struct Context{warm_catalogue:bool,state:CtxState,dropped:bool,warm:u32,WARM_REQUIREDwarm_after:u64}
 #[derive(PartialEq)]enum CtxState{Live}
-fn catalogue_mask()->u64{0}
+fn catalogue_mask()->u32{0}
 struct Device;impl Device{fn outstanding(&self)->usize{usize::from(!DONE.with(Cell::get))}}
 struct Core{subs:BTreeMap<u64,Req>,syncs:BTreeMap<u64,Req>,contexts:BTreeMap<u64,Context>,quarantined_at:Option<u64>,last_progress:u64,dev:Option<Device>,stalled:bool}
 impl Core{
@@ -69,7 +70,14 @@ fn wake_reaper(){}
 mod syscall {pub fn check_signals_for_wait()->Option<()>{crate::SIGNAL.with(|s|s.get().then_some(()))}}
 mod per_cpu {pub fn preempt_count()->u32{1}pub fn preempt_disable(){}pub fn preempt_enable(){}}
 mod time {pub mod wakeup {pub fn arm(at:u64)->bool{crate::ARMED.with(|c|c.set(at));true}}}
-mod task {pub mod scheduler {
+mod task {
+ // This caller already holds its syscall baseline.
+ pub mod park {
+  pub struct Braked;
+  impl Drop for Braked {fn drop(&mut self){}}
+  pub fn braked_for_prepared_wait()->Option<Braked>{None}
+ }
+ pub mod scheduler {
  pub struct Sched;impl Sched{pub fn block_current_for_io_with_timeout(&mut self,wake:Option<u64>){crate::NEXT.with(|n|n.set(wake.unwrap()));}pub fn unblock(&mut self,_:u64){}}
  pub fn with_scheduler<T>(f:impl FnOnce(&mut Sched)->T)->Option<T>{Some(f(&mut Sched))}
  pub fn yield_current(){crate::WORKER.with(|c|c.set(crate::NEXT.with(std::cell::Cell::get)));}
@@ -162,7 +170,7 @@ fn publication(latch:u64)->u64{
  assert_eq!(wait_for_completion(Some(1_000_000),true,WORKER_MODE,|_|DONE.with(Cell::get).then_some(7)),Ok(7));VIRTUAL.with(|c|c.set(false));
  SIGNAL.with(|c|c.set(true));assert_eq!(wait_for_completion(None,true,FENCE,|_|None::<u8>),Err(Stop::Interrupted));
 }
-'''.replace('POLL_VALUE',period).replace('POLICY',policy).replace('@MODE@',mode).replace('DEADLINE',deadline).replace('BLOCK',block).replace('WAIT',wait).replace('FENCE',fence_mode).replace('WORKER_MODE',worker_mode).replace('CONTENT_MODE',content_mode)
+'''.replace('POLL_VALUE',period).replace('POLICY',policy).replace('@MODE@',mode).replace('WARM_REQUIRED',warm_required).replace('DEADLINE',deadline).replace('BLOCK',block).replace('WAIT',wait).replace('FENCE',fence_mode).replace('WORKER_MODE',worker_mode).replace('CONTENT_MODE',content_mode)
         with tempfile.TemporaryDirectory(prefix='worker-fence-') as directory:
             p = Path(directory)
             (p / 'check.rs').write_text(fixture)
