@@ -250,6 +250,27 @@ which is a change to the userspace case. That is outside this kernel lane. One b
 whether gui-apps' 55 comes from this change: the change moves only where an exact table copy lands
 and adds a slab release, and its user_pages growth is not slab memory.
 
+### The review of 800bf3fb6: a retried op 6, churn's page, gui-apps
+
+Three Majors.
+
+- **An incomplete first drain (closed).** Op 6 copied the GPU core's tables even when its first
+  slab release had left a magazine with a CPU (`Kmem::drain` misses a busy lock). The copy could
+  take a round from that magazine and keep its page; op 6 answered EAGAIN, and the retry, finding
+  the tables exact, skipped the copy and reported complete with the page held. The check now runs
+  the reading's first op 6 with each class's depot lock held for its first slab release only:
+  red at 9d0e7d9e7 (10 of 192 churns, each with that release incomplete). Fix 3e0f205bb: the copy
+  runs only after a complete first release (`magazines && release_table_spare()`), so the retry
+  drains first and then copies. 192 of 192 pass.
+- **windows/churn still fails (open).** Unchanged from the acceptance boot above: the page's
+  slab class and owner are not in the records. The 3e0f205bb change does not reach it: an
+  incomplete op 6 fails the case with "the kernel's cache release (test control op 6) was not
+  complete" (`settled_free_kb`), not with the -4 kB figure.
+- **gui-apps memory/reclaimed, 55 against 48 (open).** The capture does not attribute it.
+  Its user_pages +8 is not slab memory, so op 6 cannot move it. gui-apps' readings at nearby
+  heads span 42 to 93 counted (ledger lines 548, 556, 579 and 582). DEV-152(2) already sends a
+  gui-apps failure in the phase 2 order to a census boot whose owner fix is its own item.
+
 ## Acceptance result
 
 The kernel and userspace trees at this branch's head match 788d634cb, the first acceptance boot's head
