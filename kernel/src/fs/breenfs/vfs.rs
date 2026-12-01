@@ -3854,7 +3854,15 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     fn foreground_lock(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
         let _wait = self.inner.costs.span(CostOp::Foreground, CostPhase::MountExclusion);
-        Ok(self.materialized(self.inner.state.lock_interruptible()?))
+        #[cfg(feature = "profile")]
+        let wait = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundLockWait);
+        let guard = self.inner.state.lock_interruptible();
+        #[cfg(feature = "profile")]
+        drop(wait);
+        let guard = guard?;
+        #[cfg(feature = "profile")]
+        let _materialize = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundMaterialize);
+        Ok(self.materialized(guard))
     }
 
     /// Run a read-only operation in no-wait passes (design 7.2). Each pass
