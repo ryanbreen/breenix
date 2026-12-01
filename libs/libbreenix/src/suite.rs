@@ -894,11 +894,17 @@ pub const RECORDS_PER_CASE: u32 = 12;
 
 /// Print one record for the running case; nothing outside a case or past the cap.
 fn record(kind: &str, rest: &str) {
+    let _ = record_with(kind, rest, || Ok(()));
+}
+
+/// Prepare any accompanying evidence after reserving a record slot.
+fn record_with(kind: &str, rest: &str, prepare: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     let fd = RECORD_FD.load(Ordering::Relaxed);
-    let Some((prefix, name)) = RECORD_NAMES.get() else { return };
+    let Some((prefix, name)) = RECORD_NAMES.get() else { return Ok(()) };
     if fd < 0 || RECORDS.fetch_add(1, Ordering::Relaxed) >= RECORDS_PER_CASE {
-        return;
+        return Ok(());
     }
+    let prepared = prepare();
     let line = std::format!("{prefix}{kind} {name} {rest}");
     emit_to(Fd::from_raw(fd as u64), &line);
     if kind == "VALUE" && JUDGED_ENABLED.load(Ordering::Relaxed) {
@@ -911,6 +917,7 @@ fn record(kind: &str, rest: &str) {
         // One write of a short line: whole or not at all, and never blocking the case.
         let _ = io::write(Fd::from_raw(live as u64), std::format!("{line}\n").as_bytes());
     }
+    prepared
 }
 
 /// Report bounded UI retention metadata through the case's serial descriptor.
@@ -920,8 +927,16 @@ pub fn evidence_bundle(label: &str, bytes: usize, hash: &str, result: &str, path
             return Err("invalid evidence record field".into());
         }
     }
-    record("EVIDENCE bundle", &std::format!("label={label} bytes={bytes} sha256={hash} result={result} path={path}"));
-    Ok(())
+    let fields = std::format!("label={label} bytes={bytes} sha256={hash} result={result} path={path}");
+    record_with("EVIDENCE bundle", &fields, || {
+        if bytes != 0 && result.starts_with("disk-only:") {
+            // The artifact writer synced the bundle before retain() read its bytes.
+            // Publish the record even if marking fails so the scorer checks the disk.
+            let marker = std::path::Path::new(path).join(sequence::DISK_ONLY_MARKER);
+            std::fs::write(marker, []).map_err(|error| std::format!("mark disk-only evidence: {error}"))?;
+        }
+        Ok(())
+    })
 }
 
 static HOSTKEY_METHOD: OnceLock<String> = OnceLock::new();
