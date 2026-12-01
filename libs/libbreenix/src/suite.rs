@@ -1771,21 +1771,74 @@ fn memory_failure_detail(id: &str) {
 /// a newline so it always begins a line of its own.
 pub(super) fn emit(line: &str) { emit_to(transcript_output(), line) }
 
-fn emit_to(fd: Fd, line: &str) {
+fn emit_to(fd: Fd, line: &str) { emit_through(&mut SystemIo, fd, line) }
+
+/// `emit_to` through `sys`.
+fn emit_through(sys: &mut impl RecordIo, fd: Fd, line: &str) {
     let mut bytes = Vec::with_capacity(line.len() + 2);
     bytes.push(b'\n');
     bytes.extend_from_slice(line.as_bytes());
     bytes.push(b'\n');
-    write_record(fd, &bytes);
+    write_record_through(sys, fd, &bytes);
 }
 
 /// Write one whole record to `fd`, or stop this process saying why
 /// (`record_write_failed`): a record lost on the way to the host must not look like
 /// a run that went quiet (DEV-138).
-pub(super) fn write_record(fd: Fd, bytes: &[u8]) {
-    if let Err(error) = write_record_with(|rest| io::write(fd, rest), bytes) {
-        record_write_failed(fd, error);
+pub(super) fn write_record(fd: Fd, bytes: &[u8]) { write_record_through(&mut SystemIo, fd, bytes) }
+
+/// `write_record` through `sys`.
+fn write_record_through(sys: &mut impl RecordIo, fd: Fd, bytes: &[u8]) {
+    if let Err(error) = write_record_with(|rest| sys.write(fd, rest), bytes) {
+        record_write_failed(sys, fd, error);
     }
+}
+
+/// Where `record_write_failed` can report a lost record, besides stderr.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sink {
+    /// `/dev/console`, which reaches serial; root's.
+    Console,
+    /// `/dev/tty`, the caller's controlling terminal.
+    Terminal,
+}
+
+/// The system calls a record write and its failure report make, which a
+/// host test replaces (`record_write_tests`).
+trait RecordIo {
+    fn write(&mut self, fd: Fd, bytes: &[u8]) -> Result<usize, Error>;
+    /// Open `sink` for writing, or `None` when it cannot be.
+    fn open(&mut self, sink: Sink) -> Option<Fd>;
+    fn close(&mut self, fd: Fd);
+    /// Whether writes to `fd` are thrown away (the null device).
+    fn discards(&mut self, fd: Fd) -> bool;
+    fn exit(&mut self, status: i32) -> !;
+}
+
+/// The running process's own system calls.
+struct SystemIo;
+
+impl RecordIo for SystemIo {
+    fn write(&mut self, fd: Fd, bytes: &[u8]) -> Result<usize, Error> { io::write(fd, bytes) }
+    fn open(&mut self, sink: Sink) -> Option<Fd> {
+        // `O_NOCTTY`, as `console_takes_screen` opens the console.
+        const O_NOCTTY: u32 = 0o400;
+        match sink {
+            Sink::Console => fs::open("/dev/console", fs::O_WRONLY | O_NOCTTY).ok(),
+            Sink::Terminal => fs::open("/dev/tty", fs::O_WRONLY).ok(),
+        }
+    }
+    fn close(&mut self, fd: Fd) { let _ = io::close(fd); }
+    fn discards(&mut self, fd: Fd) -> bool {
+        const S_IFMT: u32 = 0o170000;
+        let identity = |stat: fs::Stat| (stat.st_mode & S_IFMT, stat.st_rdev);
+        let Ok(target) = fs::fstat(fd) else { return false };
+        let Ok(null) = fs::open("/dev/null", fs::O_WRONLY) else { return false };
+        let null_identity = fs::fstat(null).map(identity);
+        let _ = io::close(null);
+        null_identity.is_ok_and(|null| null == identity(target))
+    }
+    fn exit(&mut self, status: i32) -> ! { process::exit(status) }
 }
 
 /// Write `bytes` whole with `write`, going on after a short write and
@@ -1808,21 +1861,19 @@ fn write_record_with(mut write: impl FnMut(&[u8]) -> Result<usize, Error>, mut b
 /// status 1. As PID 1 that ends the run where the failure happened. It does
 /// not allocate, since the sequence's records are written without
 /// allocating.
-fn record_write_failed(fd: Fd, error: Error) -> ! {
-    // `O_NOCTTY`, as `console_takes_screen` opens the console.
-    const O_NOCTTY: u32 = 0o400;
+fn record_write_failed(sys: &mut impl RecordIo, fd: Fd, error: Error) -> ! {
     let Error::Os(errno) = error;
     let mut buf = [0u8; 128];
     let line = record_failure_line(&mut buf, fd.raw(), errno as i64);
-    let on_console = fs::open("/dev/console", fs::O_WRONLY | O_NOCTTY).is_ok_and(|console| {
-        let written = write_record_with(|rest| io::write(console, rest), line).is_ok();
-        let _ = io::close(console);
+    let on_console = sys.open(Sink::Console).is_some_and(|console| {
+        let written = write_record_with(|rest| sys.write(console, rest), line).is_ok();
+        sys.close(console);
         written
     });
     if !on_console {
-        let _ = write_record_with(|rest| io::write(Fd::STDERR, rest), line);
+        let _ = write_record_with(|rest| sys.write(Fd::STDERR, rest), line);
     }
-    process::exit(1)
+    sys.exit(1)
 }
 
 /// The line `record_write_failed` prints, built in `buf` without allocating.
@@ -2624,11 +2675,16 @@ fn exited(status: i32, reader: Fd, ms: u64) -> Outcome {
     let msg = if process::wifsignaled(status) {
         std::format!("the case crashed: killed by signal {}", process::wtermsig(status))
     } else if process::wifexited(status) {
-        std::format!("the case exited with status {} before reporting", process::wexitstatus(status))
+        exit_status_message(process::wexitstatus(status))
     } else {
         String::from("the case ended abnormally")
     };
     Outcome::Fail { ms, msg }
+}
+
+/// What a case that exited with `code` before reporting is failed with.
+fn exit_status_message(code: i32) -> String {
+    std::format!("the case exited with status {code} before reporting")
 }
 
 /// Reap any children forever; the final panel stays on screen, its clocks ticking.
