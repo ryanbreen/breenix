@@ -83,6 +83,30 @@ the GPU core's process table (`create_proc`, item A4's table growth) and the ino
 objects, census2 boot). No render-path owner of live 2048-byte blocks is left in the census for this
 item to fix. claim-lint:ok: census_class.py over ~/Library/Caches/fastr-rollout/2026-12-01/heapmem/census-boot and census2-boot, 1025 to 2048 bytes.
 
+## The first acceptance boot, and the tables a peak leaves behind
+
+The first acceptance boot at 788d634cb (breengel alone, ARM64 QEMU, 12:16 to 12:30 PM ET, evidence in
+`~/Library/Caches/fastr-rollout/2026-12-01/breengelwin/accept-boot/`) read 401 of 401 cases:
+capture-across-destroy -4 kB and churn +4 kB. The 816-byte class ended at 4 slabs and 18 objects. But
+memory/reclaimed read 52 pages short against 48: other +46, user_pages +6, page_tables +2, user_stacks -4.
+
+#3426's census2 boot names live heap growth across breengel in the window and GPU path, beside the
+console's rows: tables whose capacity grew to the suite's peak and stayed there. They are `insert_res`,
+the GPU core's resources (+59392 B against -29696 B, one doubling); `queue_sync`, the core's sync
+receipts and answers (+40960/-20480 B and +34816/-8704 B); and the window registry's `create`
+(+31232 B). Each is a `gpu::rows::Rows`, a sorted `Vec` that did not shrink.
+
+`Rows::release_spare` gives that capacity back once a table's rows fill a quarter of it or less,
+keeping twice their number (at least 8). It runs where a removal leaves no reservation of the table
+outstanding: the core's resources (`retire_if_unused`), sync receipts (`sync_ended`) and answers
+(`abandon`, `take_done`), and the window registry (DESTROY, `group_gone`). A process's handle table and
+the remnant table keep their capacity, since a reservation there is made in one critical section and
+used in a later one. Check: `tests/rows_release_spare_test.py`, red at 788d634cb ("a table drained from
+200 rows to 4 keeps capacity for 256"; the source check named 6 of 6 sites).
+
+Not this item's: user_pages +6 is the daemons' growth (blogd, item A4), and the 32-byte class's
+console suite model is #3426's.
+
 ## Deviations (DEV-39(2))
 
 - The churn case's reading is the highest of 3 MemFree samples, each after a complete op 6, rather
