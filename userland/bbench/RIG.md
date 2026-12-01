@@ -117,6 +117,20 @@ black box that we boot, run and time.
 scripts/bench-qemu-arm64.sh run --run qemu-20261127-main
 ```
 
+To measure detached `origin/main` with the rig from a separate branch, run
+`build-breenix` in the detached tree first. Then run both guests and record their
+series together with Vigil:
+
+```sh
+~/.claude/tools/deploy-lock.sh run breenix-bench-sitting -- \
+    scripts/bench-qemu-sitting.sh rig-toolchain-20261201 /path/to/detached-main
+```
+
+The sitting uses the detached tree's stamped image, bbench binaries and source
+commit. Before starting each guest, the rig waits for the one-minute load
+average from `sysctl -n vm.loadavg` to be below 4, for `pgrep -x restic` to find
+no process, and for the time in New York to be outside 02:00–02:20.
+
 The launcher takes the Mac's boot slot and the host-wide ARM64 QEMU lock. It
 waits for a quiet host, then runs `rig.py`. The rig boots both guests and keeps
 both up. For each case it takes sample 1 on Linux, then on Breenix, then sample
@@ -221,8 +235,16 @@ hosted build of the fork at `/usr/libexec/breenix/rustc`, with the
 `aarch64-breenix` target and the settings of the cargo suite's invocation
 (`RUSTC`, the sysroot, `bld`, `libc.a` and `linker.ld`). Both build with
 `CARGO_BUILD_JOBS=4`. The Breenix series' toolchain field and note record that it
-runs the fork, 16 commits ahead of Linux's nightly. The rig does not yet build the
-toolchain workspace, so the four self-host rows are deferred on both systems.
+runs the fork, 16 commits ahead of Linux's nightly.
+
+The `bobj`, `bld`, `bmake` and `bcc` rows use the R240 recipe. Each timed
+command builds one package in the `toolchain` workspace with Cargo's `selfhost`
+profile, offline and frozen, in a fresh target directory. The source archive
+comes from the same stamped commit for both guests. Each guest uses its native
+toolchain and target. The filesystem cache is left in its natural state. By
+default there are five samples per package and one for `bcc`, as on the R240.
+The ARM64 QEMU geomean's row set grows from 31 to 35 starting with the first
+series that measures these rows.
 
 The disk rows (sequential, small-files, walk and fsync) run on the filesystem
 each system targets, which is each guest's root: BreenFS on Breenix (as on the

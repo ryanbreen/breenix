@@ -76,6 +76,8 @@ class RecordingGuest:
     def ssh(self, words, **kwargs):
         words = list(map(str, words))
         self.argvs.append(words)
+        if words[:2] == ["/bin/test", "-e"]:
+            return rig.subprocess.CompletedProcess(words, 1, b"", b"")
         sample = next(word for word in words if word.startswith("qemu-vol-"))
         receipt = {"sample": sample, "argv": [], "wall_ns": 1, "metrics": {}, "error": None}
         return rig.subprocess.CompletedProcess(words, 0, json.dumps(receipt).encode(), b"")
@@ -106,6 +108,30 @@ class BreenixCompileRows(unittest.TestCase):
         self.assertEqual(sorted(order), sorted((case, 1, system) for case in rig.COMPILE
                                                for system in rig.SYSTEMS))
         self.assertFalse(set(rig.COMPILE) & set(rig.DEFERRED["breenix"]))
+
+    def test_selfhost_rows_take_cold_build_samples_on_both_guests(self):
+        packages = ("bobj", "bld", "bmake", "bcc")
+        order = rig.schedule(rig.CASES, 5, rig.SYSTEMS, rig.SKIP)
+        for system in ("linux", "breenix"):
+            self.assertEqual([(case, n) for case, n, guest in order
+                              if guest == system and case in packages],
+                             [(case, n) for case in packages
+                              for n in range(1, 2 if case == "bcc" else 6)])
+            self.assertFalse(set(packages) & rig.DEFERRED[system].keys())
+            home = rig.LINUX_HOME if system == "linux" else rig.BREENIX_HOME
+            fixture = rig.LINUX_TOOLCHAIN if system == "linux" else f"{self.FIXTURE}/bin"
+            for case in packages:
+                argv = sampled_argv(self, system, case)
+                command = argv[argv.index("command"):]
+                self.assertEqual(command[:12], [
+                    "command", f"{home}/src/toolchain", f"{fixture}/cargo", "build",
+                    "--offline", "--frozen", "--profile", "selfhost", "-p", case,
+                    "--target-dir", f"{home}/bbench/data/qemu-vol/qemu-vol-{case}-1-artifacts",
+                ])
+                self.assertIn("CARGO_BUILD_JOBS=4", argv)
+                self.assertEqual(command[12:], [] if system == "linux" else [
+                    "--target", f"{self.FIXTURE}/targets/aarch64-breenix.json",
+                ])
 
     def test_breenix_compiles_with_the_staged_fork_not_the_linux_toolchain(self):
         target = f"{self.FIXTURE}/targets/aarch64-breenix.json"
@@ -323,7 +349,7 @@ class RestartThatFailsSetup(unittest.TestCase):
         bench.setup = setup
         bench.endpoint = type("Endpoint", (), {"server_address": ("127.0.0.1", 9)})()
         bench.bbench = mock.Mock(side_effect=AssertionError("sampled a guest that failed setup"))
-        with mock.patch("sys.stdout"):
+        with mock.patch("sys.stdout"), mock.patch.object(rig, "wait_for_bench_host"):
             bench.sample("getpid", 2, "breenix")
         self.assertFalse(guest.alive())
         [receipt] = rig.collect_receipts(out, ["rig"], "scp-upload")["getpid"]
