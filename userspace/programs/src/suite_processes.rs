@@ -32,6 +32,11 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
+#[cfg(not(target_arch = "x86_64"))]
+mod exec_kill_recovery;
+#[cfg(not(target_arch = "x86_64"))]
+use exec_kill_recovery::{recovered, ExecMemory};
+
 static SIGNALS: AtomicUsize = AtomicUsize::new(0);
 static HANDLER_STACK: AtomicUsize = AtomicUsize::new(0);
 /// The siginfo_t and ucontext_t the last `child_exited_info` was passed.
@@ -398,6 +403,8 @@ mod nr {
     pub const UNLINKAT: u64 = 35;
     pub const SETITIMER: u64 = 103;
     pub const GETITIMER: u64 = 102;
+    pub const FADVISE: u64 = 223;
+    pub const MINCORE: u64 = 232;
 }
 
 const EPERM: i64 = 1;
@@ -1544,6 +1551,68 @@ fn kill_inside_exec(path: &CString, what: &str) -> Result<bool, CaseError> {
     Ok(true)
 }
 
+/// Read the page-table owner's frame count after deferred retirement drains.
+/// Page-cache frames and free space in slab arenas cannot mask growth here.
+#[cfg(not(target_arch = "x86_64"))]
+fn exec_memory_recovered(before: Option<ExecMemory>, heap_slack_kb: u64) -> Result<ExecMemory, CaseError> {
+    const FRAMES: &str = "/proc/breenix/frames";
+    let start = now_ms();
+    let mut drained = false;
+    loop {
+        let census = std::fs::read_to_string(FRAMES).map_err(|e| format!("{FRAMES}: {e}"))?;
+        let count = |prefix| -> Result<u64, CaseError> {
+            census.lines().find_map(|line| line.strip_prefix(prefix))
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| CaseError::Fail(format!("{FRAMES} has no count for {prefix}")))
+        };
+        let outstanding = count("reclaim outstanding=")?;
+        let after = ExecMemory {
+            heap_free_kb: kernel_heap_free_kb()?,
+            page_tables: count("owner page_tables ")?,
+        };
+        // The census scans frames before it reads the receipt count. A
+        // receipt reported as settled may have retired during that scan.
+        if drained && outstanding == 0 && before.is_none_or(|before| recovered(before, after, heap_slack_kb)) {
+            return Ok(after);
+        }
+        drained = outstanding == 0;
+        if now_ms().saturating_sub(start) >= bounded(1000, REPORT_MS) {
+            if let Some(before) = before {
+                return Err(CaseError::Fail(format!(
+                    "killed execs left {} page-table frames ({} before) and {} kB heap free ({} before), with {outstanding} outstanding retirements",
+                    after.page_tables, before.page_tables, after.heap_free_kb, before.heap_free_kb,
+                )));
+            }
+            return Err(CaseError::Fail(format!("exec warm-up did not yield a drained frame census ({outstanding} retirements outstanding)")));
+        }
+        nap();
+    }
+}
+
+/// A retained exec load denies a writer. A retained page claim keeps clean
+/// pages resident through DONTNEED. Use the case's private copy for both checks.
+#[cfg(not(target_arch = "x86_64"))]
+fn check_exec_file_released(path: &str) -> CaseResult {
+    use std::os::fd::AsRawFd;
+
+    const POSIX_FADV_DONTNEED: u64 = 4;
+    const PAGE: usize = 4096;
+    let writer = fs::open(path, fs::O_WRONLY).map_err(|e| format!("open for writing after killed execs: {e}"))?;
+    io::close(writer)?;
+
+    let file = std::fs::File::open(path).map_err(|e| format!("open exec fixture: {e}"))?;
+    let len = file.metadata().map_err(|e| format!("stat exec fixture: {e}"))?.len() as usize;
+    let fd = file.as_raw_fd();
+    want("DONTNEED on the exec fixture", sc(nr::FADVISE, &[fd as u64, 0, 0, POSIX_FADV_DONTNEED]))?;
+    let mut residency = vec![0; len.div_ceil(PAGE)];
+    let mapping = memory::mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, fd, 0)?;
+    let read = sc(nr::MINCORE, &[mapping as u64, len as u64, residency.as_mut_ptr() as u64]);
+    memory::munmap(mapping, len)?;
+    want("mincore on the exec fixture", read)?;
+    let resident = residency.iter().filter(|&&page| page != 0).count();
+    check(resident == 0, &format!("{resident} exec fixture pages remained resident after DONTNEED"))
+}
+
 /// SIGKILL children inside an exec, while it holds the new program's pages.
 /// Killed there, a thread used to leave the old image and the new one's
 /// partly read data behind, about 46 KiB each.
@@ -1552,7 +1621,8 @@ fn kill_inside_exec(path: &CString, what: &str) -> Result<bool, CaseError> {
 /// its image population, and each of the 16 kills counts only when the kernel
 /// reports that it ended that hold. A child whose exec ran to its end without
 /// being held is replaced by a new one, up to 4 times per kill. The 16 killed
-/// execs must leave the kernel heap within 256 KiB of where it was.
+/// execs must leave the kernel heap within 256 KiB of where it was, return
+/// their page tables, and release their file admissions and page claims.
 ///
 /// Until E3-3 the case lengthened each exec by padding the helper to 8 MiB
 /// and killed a child seen blocked, or still running 5 ms after its last
@@ -1566,11 +1636,15 @@ fn kill_execs() -> CaseResult {
     const EXECS: usize = 16;
     const TRIES: usize = 4;
     const SLACK_KB: u64 = 256;
-    let path = cpath(HELPER);
+    let tmp = Tmp::new()?;
+    let fixture = helper_copy(&tmp, "exec", 0, 0, 0o755)?;
+    std::fs::File::open(&fixture).and_then(|file| file.sync_all())
+        .map_err(|e| format!("sync exec fixture: {e}"))?;
+    let path = cpath(&fixture);
     // One unmeasured exec first: the first exec of a file sets up what the
     // kernel keeps for it while it stays resident, which no kill leaves behind.
-    kill_inside_exec(&path, "first exec")?;
-    let before = kernel_heap_free_kb()?;
+    check(kill_inside_exec(&path, "first exec")?, "the first exec was not held")?;
+    let before = exec_memory_recovered(None, SLACK_KB)?;
     for round in 0..EXECS {
         let what = format!("exec {round}");
         let mut killed = false;
@@ -1582,7 +1656,8 @@ fn kill_execs() -> CaseResult {
         }
         check(killed, &format!("{what}: the child's exec ran to its end without being held in all {TRIES} tries"))?;
     }
-    heap_back_within(before, SLACK_KB, &format!("{EXECS} execs killed while held"))
+    exec_memory_recovered(Some(before), SLACK_KB)?;
+    check_exec_file_released(&fixture)
 }
 
 fn fork_kill_heap() -> CaseResult {

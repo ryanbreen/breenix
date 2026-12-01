@@ -6,6 +6,7 @@ pub(crate) struct ExecMemory {
 
 pub(crate) fn recovered(before: ExecMemory, after: ExecMemory, heap_slack_kb: u64) -> bool {
     before.heap_free_kb.saturating_sub(after.heap_free_kb) <= heap_slack_kb
+        && after.page_tables <= before.page_tables
 }
 
 #[cfg(test)]

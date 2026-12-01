@@ -33,7 +33,9 @@ stricter than the old case. claim-lint:ok: the case's own message, from 1 of 1 p
   both now cover op 7. Section 21 lists op 7, and init's sweep text says 0 through 7.
 - The case: for each child the parent arms op 7 for the child's process ID, then lets the child exec the
   helper. Once the kernel reports the exec held, the parent SIGKILLs the child, reaps it, and requires
-  the kernel to report that the kill ended the hold. It keeps 16 kills, 4 tries and the 256 KiB slack.
+  the kernel to report that the kill ended the hold. It keeps 16 kills, 4 tries and the 256 KiB heap slack.
+  It also checks that the page-table frame count does not grow after deferred retirement drains, that
+  a writer can open the private helper, and that its pages can be evicted with DONTNEED.
 - The 8 MiB padding goes. `git grep` at 4368ed171 finds `padded_helper` only in the case, and
   `padded_elf` only in the case and in the host test that checked the padded copy
   (`tests/exec_segments.rs` `padded_exec_helper_reads_its_padding`), so `padded_elf.rs` and that test go
@@ -58,12 +60,16 @@ delivered while the exec is held (a fixed interleaving).
   kernel heap bytes and host frames where they were.
 - A seeded leak, the population forgotten on the kill path, fails that check.
 - Only the armed process is held, and a release lets its exec go on.
+- The host image target substitutes the new page table and its ownership. The guest case drives
+  `MappedElf::load` and `KernelImage`, and its frame check rejects even one extra page-table frame
+  with heap usage inside the 256 KiB allowance. The comparison is covered by the focused host
+  test in `exec_kill_recovery.rs`.
 
 ## Deviations (DEV-39(2))
 
-- The deterministic kernel test is a host test of the production kernel code, because the VFS host tests
-  already compile `ExecImage`, the loader and BreenFS unchanged. Only the process ID, the park and the
-  private pages are host stand-ins, so no boot is needed to force the interleaving.
+- The deterministic host test shares `Headers::load_image`, `ExecImage` and BreenFS because the VFS
+  host tests already compile them, and supplies the process ID, park, image target and page table
+  used to force the interleaving.
 - `STALL_EXEC`'s action and state constants are in `gpu_abi::stall_exec`, not inside `test_control`,
   because `tests/test_control_abi_test.py` reads each `u32` constant in `test_control` as an op.
 - The point is in the cached path (`ExecImage::populate`), the path E3-3 made the case miss. An exec that
@@ -75,3 +81,6 @@ delivered while the exec is held (a fixed interleaving).
   `Child`'s drop, which ends the hold.
 - The slot packs the process ID and state in one atomic word, so arming, holding and releasing are each
   one compare-and-swap, with no lock on the exec path.
+- The review uses the page-table owner's count from `/proc/breenix/frames` because cache and slab
+  movement can obscure changes to overall free memory, and uses a synced private helper so it can
+  test write admission and the eviction of clean pages on the same inode the exec held.
