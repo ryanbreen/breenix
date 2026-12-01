@@ -841,10 +841,78 @@ pub fn start() {
 }
 
 /// A text row as last drawn.
-#[derive(Clone, PartialEq, Eq)]
-struct Shown {
-    text: Vec<grid::Cell>,
+#[derive(Clone, Copy)]
+struct Shown<'a> {
+    text: &'a [grid::Cell],
     cursor: Option<usize>,
+}
+
+/// What each text row of the screen shows, once it is drawn: the rows' cells in one
+/// allocation made with the screen, so a redraw records its row in place. A row allocated
+/// per redraw made the console's heap depend on whether the screen was drawn when a suite
+/// read memory, and spread the rows' size class over the suite's slabs (DEV-144(2)(b)).
+struct ShownRows {
+    cols: usize,
+    cells: Vec<grid::Cell>,
+    /// Per row: unset until drawn, then the cursor column it was drawn with.
+    drawn: Vec<Option<Option<usize>>>,
+}
+
+impl ShownRows {
+    fn new(rows: usize, cols: usize) -> Option<Self> {
+        let mut cells = Vec::new();
+        let mut drawn = Vec::new();
+        cells.try_reserve_exact(rows.checked_mul(cols)?).ok()?;
+        drawn.try_reserve_exact(rows).ok()?;
+        cells.resize(rows * cols, grid::BLANK);
+        drawn.resize(rows, None);
+        Some(Self { cols, cells, drawn })
+    }
+
+    fn len(&self) -> usize {
+        self.drawn.len()
+    }
+
+    /// Row `row` as drawn, if it is.
+    fn get(&self, row: usize) -> Option<Shown<'_>> {
+        let cursor = (*self.drawn.get(row)?)?;
+        Some(Shown { text: &self.cells[row * self.cols..(row + 1) * self.cols], cursor })
+    }
+
+    /// Record row `row` as drawn with `text` (one row of the grid) and `cursor`.
+    fn set(&mut self, row: usize, text: &[grid::Cell], cursor: Option<usize>) {
+        if row >= self.len() || text.len() != self.cols {
+            return;
+        }
+        self.cells[row * self.cols..(row + 1) * self.cols].copy_from_slice(text);
+        self.drawn[row] = Some(cursor);
+    }
+
+    /// Row `row` must be drawn again.
+    fn clear(&mut self, row: usize) {
+        if let Some(drawn) = self.drawn.get_mut(row) {
+            *drawn = None;
+        }
+    }
+
+    fn clear_all(&mut self) {
+        self.drawn.fill(None);
+    }
+
+    fn all_drawn(&self) -> bool {
+        self.drawn.iter().all(Option::is_some)
+    }
+
+    /// The drawn rows, in order.
+    fn rows(&self) -> impl Iterator<Item = Shown<'_>> {
+        (0..self.len()).filter_map(|row| self.get(row))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn heap_bytes(&self) -> usize {
+        self.cells.capacity() * core::mem::size_of::<grid::Cell>()
+            + self.drawn.capacity() * core::mem::size_of::<Option<Option<usize>>>()
+    }
 }
 
 struct Screen {
@@ -852,7 +920,7 @@ struct Screen {
     layout: Layout,
     shadow: Shadow,
     /// What each text row of the screen shows, once it is drawn.
-    shown: Vec<Option<Shown>>,
+    shown: ShownRows,
     cleared: bool,
     /// Passes that left each row of the screen written and flushed.
     frames: u64,
@@ -934,13 +1002,12 @@ fn render_thread(display: &'static Display, attached: Attached) {
     let layout = display.layout();
     let (cols, rows) = with_grid(|console| (console.vts[0].grid.cols(), console.vts[0].grid.rows())).unwrap_or((0, 0));
     let mut cells = Vec::new();
-    let mut shown = Vec::new();
-    if cells.try_reserve_exact(cols * rows).is_err() || shown.try_reserve_exact(rows).is_err() {
+    let shown = ShownRows::new(rows, cols);
+    let (true, Some(shown)) = (cells.try_reserve_exact(cols * rows).is_ok(), shown) else {
         say!(error, "{} renderer metadata allocation failed", TAG);
         return;
-    }
+    };
     cells.resize(cols * rows, grid::BLANK);
-    shown.resize_with(rows, || None);
     let mut snapshot = Snapshot {
         cols,
         rows,
@@ -1045,7 +1112,7 @@ fn render_thread(display: &'static Display, attached: Attached) {
         if REDRAW.swap(false, Ordering::AcqRel) {
             screen.cleared = false;
             screen.complete = false;
-            screen.shown.fill(None);
+            screen.shown.clear_all();
             // A full repaint, such as the one after a display give-back, draws the ribbon
             // afresh: test point 15 drops a stage from it until the next one.
             {
@@ -1370,34 +1437,21 @@ impl Screen {
         for row in 0..snapshot.rows {
             let (cursor_row, cursor_col) = snapshot.cursor;
             let cursor = (snapshot.cursor_visible && cursor_row == row).then_some(cursor_col);
-            if self.shown[row].as_ref().is_some_and(|s| s.cursor == cursor && s.text == snapshot.row(row)) {
+            let text = snapshot.row(row);
+            if self.shown.get(row).is_some_and(|s| s.cursor == cursor && s.text == text) {
                 continue;
             }
-            let mut text = Vec::new();
-            if text.try_reserve_exact(snapshot.cols).is_err() {
-                self.last_failure = Some("console row allocation");
-                failed = true;
-                continue;
-            }
-            text.extend_from_slice(snapshot.row(row));
-            let wanted = Shown {
-                text,
-                cursor,
-            };
-            if self.shown[row].as_ref() == Some(&wanted) {
-                continue;
-            }
-            raster::draw_row(&mut self.shadow, &self.layout, row, &wanted.text, wanted.cursor);
+            raster::draw_row(&mut self.shadow, &self.layout, row, text, cursor);
             let band = self.layout.band(row);
             if self.display.write(&self.shadow, band.clone(), may_draw) {
-                self.shown[row] = Some(wanted);
+                self.shown.set(row, text, cursor);
                 drawn += 1;
                 dirty = Some(match dirty {
                     Some(lines) => lines.start.min(band.start)..lines.end.max(band.end),
                     None => band,
                 });
             } else {
-                self.shown[row] = None;
+                self.shown.clear(row);
                 self.last_failure = Some("the screen band could not write its backing");
                 failed = true;
             }
@@ -1409,8 +1463,8 @@ impl Screen {
                 self.last_failure = Some(error);
                 // The rows are drawn and flushed again on the next pass.
                 let line_height = self.layout.font.line_height();
-                for shown in &mut self.shown[lines.start / line_height..lines.end.div_ceil(line_height)] {
-                    *shown = None;
+                for row in lines.start / line_height..lines.end.div_ceil(line_height) {
+                    self.shown.clear(row);
                 }
                 failed = true;
             }
@@ -1434,14 +1488,13 @@ impl Screen {
                 } else { self.panel_dirty = false; }
             } else { self.panel_dirty = false; }
         }
-        self.complete = !failed && self.shown.iter().all(Option::is_some);
+        self.complete = !failed && self.shown.all_drawn();
         if self.complete {
             self.last_failure = None;
             self.frames += 1;
         }
         #[cfg(target_arch="x86_64")]
-        SHOWN_HEAP_BYTES.store(self.shown.capacity() * core::mem::size_of::<Option<Shown>>()
-            + self.shown.iter().flatten().map(|r| r.text.capacity() * core::mem::size_of::<grid::Cell>()).sum::<usize>(), Ordering::Relaxed);
+        SHOWN_HEAP_BYTES.store(self.shown.heap_bytes(), Ordering::Relaxed);
         drawn
     }
 
@@ -1479,11 +1532,11 @@ impl Screen {
                     }
                 }
                 let row = y / font.line_height();
-                let shown = self.shown.get(row).and_then(Option::as_ref);
+                let shown = self.shown.get(row);
                 for (x, pixel) in line.chunks_exact(bpp).enumerate() {
                     let expected = match shown {
                         Some(shown) => {
-                            raster::expected_colour(font, &shown.text, shown.cursor, x, y % font.line_height())
+                            raster::expected_colour(font, shown.text, shown.cursor, x, y % font.line_height())
                         }
                         None => raster::PALETTE[0],
                     };
@@ -1495,14 +1548,14 @@ impl Screen {
                 }
             }
         }
-        let glyph_cells = self.shown.iter().flatten()
+        let glyph_cells = self.shown.rows()
             .map(|row| row.text.iter().filter(|&&cell| cell.glyph != b' ' as u16).count())
             .sum();
         let mut rows = Vec::new();
         if rows.try_reserve_exact(self.shown.len()).is_err() {
             source = Err("console check text allocation");
         } else {
-            for row in self.shown.iter().flatten() {
+            for row in self.shown.rows() {
                 let end = row.text.iter().rposition(|&cell| cell.glyph != b' ' as u16).map_or(0, |last| last + 1);
                 if end == 0 { continue; }
                 let mut text = Vec::new();
