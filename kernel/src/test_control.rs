@@ -229,14 +229,14 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
         }
         // A suite's memory reading counts what the suite retained, not what
         // the kernel's caches keep by design (DEV-139): the block cache's
-        // clean entries, then what the reclaim path gives back, which
-        // includes the slab pages those entries' release left in magazines.
+        // clean entries, then the slab pages their release left in the
+        // magazines.
         tc_op::RELEASE_CACHES => {
             if arg != 0 || len != 0 {
                 return err(EINVAL);
             }
             let released = crate::block::cache_kernel::release_clean();
-            crate::memory::kmem::reclaim_reclaimable();
+            crate::memory::kmem::release_slab_caches();
             SyscallResult::Ok(released as u64)
         }
         // Op 4 is reserved. There is no operation that changes the latch.

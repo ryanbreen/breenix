@@ -341,14 +341,21 @@ fn slab_scan(target: usize, _ctx: ReclaimCtx) -> usize {
     pages + super::slab::release_empty()
 }
 
-/// The reclaim path a failed frame allocation takes (7.2 steps 1-4), with
-/// the managed frame count as its target: the CPUs' magazines drained,
-/// then the shrinkers in cost order, then the freed blocks' pages. Returns the frames
-/// given back. A suite's memory reading calls it after the block cache's
-/// release (DEV-139), whose freed entries otherwise stay in magazines and
-/// keep their slabs' pages, so the reading counts what reclaim cannot free.
-pub fn reclaim_reclaimable() -> usize {
-    super::heap::reclaim_frames(super::frame_allocator::memory_stats().managed_frames)
+/// The slab layer's cached objects back to the page layer, as reclaim's
+/// `release_freed` gives them back but from each CPU and with no target:
+/// each CPU's magazines into the depots (`try_lock`, so a busy CPU keeps
+/// its rounds), the depot magazines to their slabs, then the empty slabs.
+/// Returns the pages given back. A suite's memory reading calls it after
+/// the block cache's release (DEV-139), whose freed entries otherwise stay
+/// in magazines and keep their slabs' pages. It leaves the span arenas'
+/// kept spans and the page caches alone, so both readings hold them alike.
+pub fn release_slab_caches() -> usize {
+    crate::arch_without_interrupts(|| {
+        for cpu in 0..KMEM.slot_count() {
+            KMEM.drain(cpu, false);
+        }
+        KMEM.shrink(usize::MAX) + super::slab::release_empty()
+    })
 }
 
 /// The slab shrinker, the cheapest (7.3): depot magazines back to their

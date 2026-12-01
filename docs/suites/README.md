@@ -292,13 +292,15 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   publication and receipts temporarily removed from the queues by a drain.
 - A cache's clean contents are not the suite's. Before each reading the runner releases its own
   allocation cache and asks the kernel, through test control op 6 `RELEASE_CACHES`, to drop
-  the block cache's clean, unpinned entries and then run its reclaim path, the one a failed
-  frame allocation runs (DEV-139). ext2 reads go through that cache as 512-byte device sectors,
-  which it keeps as slab objects within its RAM/32 bound, so they count in `other`: the console
-  suite's getty and chvt cases left 610 to 635 pages of them. Released, their slab pages stay in
-  magazines until reclaim returns them (79 pages short with the release alone). Memory reclaim
-  cannot give back (pinned, dirty or in-flight entries, and live kernel objects) still counts. A
-  refused release leaves the caches counted, and a failing record's detail names it
+  the block cache's clean, unpinned entries and then give back the slab layer's cached objects
+  (DEV-139). ext2 reads go through that cache as 512-byte device sectors, which it keeps as slab
+  objects within its RAM/32 bound, so they count in `other`: the console suite's getty and chvt
+  cases left 610 to 635 pages of them. Released, their slab pages stay in the CPUs' magazines and
+  the depot until those go back to the slabs (79 pages short with the release alone). The span
+  arenas' kept spans and the page caches are not touched, so both readings hold them alike; the
+  kernel's full reclaim path also gives back a kept 2 MiB span, which made one reading 546 pages
+  short. Pinned, dirty and in-flight entries, and live kernel objects, still count. A refused
+  release leaves the caches counted, and a failing record's detail names it
   (`cache_release_refused=`) and adds `/proc/breenix/kmem`'s lines.
 - The verdict is PASS when `free_after` is at most `allowance` pages below `free_before`.
   The allowance is `MEMORY_RECLAIM_ALLOWANCE_PAGES` in `libs/libbreenix/src/suite_memory.rs`,

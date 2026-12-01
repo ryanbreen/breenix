@@ -132,7 +132,7 @@ fn release_allocation_cache() {
 static CACHE_RELEASE_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Have the kernel give back its block cache's clean, unpinned entries and
-/// then run its reclaim path, so a reading counts what the suite retained
+/// then its slab layer's cached objects, so a reading counts what the suite retained
 /// and not the sectors the cache keeps by design within its bound, nor the
 /// slab pages their release leaves in magazines (DEV-139). Pinned, dirty and
 /// leaked memory stays counted. A refused release leaves the caches counted,

@@ -36,8 +36,8 @@ pub fn disarm_all() -> Result<u64, Error> {
 }
 
 /// `RELEASE_CACHES`: have the kernel drop its block cache's clean,
-/// unpinned entries and then run its reclaim path; how many entries it
-/// dropped.
+/// unpinned entries and then give its slab layer's cached objects back; how
+/// many entries it dropped.
 pub fn release_caches() -> Result<u64, Error> {
     use crate::gpu::abi::test_control::RELEASE_CACHES;
     // SAFETY: RELEASE_CACHES takes no argument.

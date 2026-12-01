@@ -27,7 +27,7 @@ mod syscall {
 }
 fn arch_without_interrupts<T>(f:impl FnOnce()->T)->T { f() }
 mod block { pub mod cache_kernel { pub fn release_clean()->usize { 0 } } }
-mod memory { pub mod kmem { pub fn reclaim_reclaimable()->usize { 0 } } }
+mod memory { pub mod kmem { pub fn release_slab_caches()->usize { 0 } } }
 mod tracing { pub mod providers {
     pub mod gpu { pub fn reset_irq_masked(){} }
     pub mod window { pub fn reset_irq_masked(){} }

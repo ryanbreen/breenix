@@ -3746,16 +3746,23 @@ heap lowers MemFree) and daa37b47f (E3-10, the cache at RAM/32 with sub-frame en
 The fix gives back what the cache keeps by design before counting. `BufferCache::release_clean` drops the
 clean, unpinned entries with no waiter, by the shrinker's rule over the whole LRU, in batches of 64 per
 hold of the state lock. Test control op 6 `RELEASE_CACHES` (suite boots, root, `arg` and `len` 0)
-calls it and then `kmem::reclaim_reclaimable`, the reclaim path a failed frame allocation runs (7.2 steps
-1-4) with the managed frame count as its target, and `suite_memory::settled` calls the op beside the runner's own
-allocation-cache release before each reading. The count and the allowance do not change. What reclaim
-cannot give back (pinned, dirty and in-flight entries, and live kernel objects) still counts. A refused
-release leaves the caches counted, and the failure detail names it and prints `/proc/breenix/kmem`.
+calls it and then `kmem::release_slab_caches` (each CPU's magazines to the depots, the depot to the slabs,
+the empty slabs to the page layer, as reclaim's `release_freed` does with no target), and
+`suite_memory::settled` calls the op beside the runner's own allocation-cache release before each
+reading. The count and the allowance do not change. Pinned, dirty and in-flight entries, and live kernel
+objects, still count. A refused release leaves the caches counted, and the failure detail names it and
+prints `/proc/breenix/kmem`.
 
-The first acceptance boot, at adff44a42 with the cache release alone, ran 88 of 88 cases and was 79
-pages short: the live heap grew 51 KB, and the released entries' slab pages stayed in the magazines and
-depot, which return them only when reclaim runs (`kmem::slab_scan`, `Magazines::shrink`). Hence the
-reclaim step.
+Two acceptance boots of the console suite, each 88 of 88 cases, shaped the release:
+- At adff44a42, with the cache release alone: 79 pages short. The live heap grew 51 KB, and the released
+  entries' slab pages stayed in the magazines and depot, which give them back only when reclaim runs
+  (`kmem::slab_scan`, `Magazines::shrink`).
+- At 1d31e017c, with the kernel's full reclaim path (`heap::reclaim_frames`) after the release: 546 pages
+  short. Slab frames after the suite fell from 959 to 177, but the before reading's reclaim also gave
+  back a span arena's kept empty 2 MiB span (`large.rs` `drain_retained`), and the suite's heap growth
+  mapped one again, which the after reading could not give back while it held live blocks. So the release
+  returns only the slab layer's cached objects, and the spans and page caches stay as both readings find
+  them.
 
 Deviations (DEV-39(2)):
 - DEV-139(3) names an owner the check verifies is bounded. The reading releases the cache instead,
