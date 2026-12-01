@@ -76,6 +76,14 @@ on main a freed span block's pages stay mapped, so under free-page counting it r
 Under #3426's count of span bytes, the per-arena slack credit counts an arena's live bytes, and an
 exact capacity at both readings makes those bytes equal when the rows are.
 
+Recorded limit: the exact allocation lands in the span arena of the CPU op 6 runs on. When a
+suite's two readings run their release on different CPUs, the tables' bytes move between arenas,
+and #3426's per-arena count credits no arena for the bytes that left it. That is no more than the
+tables' exact size. Without the release the same move happens at a peak's size, wherever the
+growth reallocated them (at 0a18839c5 gui-apps' arena slack moved -37, -10 and +13 pages). Fixing
+the arena a table is placed in would change the heap's allocation interface, which is not this
+item's (DEV-39(2)).
+
 Check: `tests/gpu_core_table_release_test.py` compiles `rows.rs` unchanged and the core's
 `release_spare` against a stand-in core: exact capacity after a 256-row peak, equal capacity for
 equal rows whatever the peak, retirement slots that fit with allocation refused, and an
