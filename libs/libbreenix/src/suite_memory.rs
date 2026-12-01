@@ -213,13 +213,29 @@ fn release_caches() -> Result<(), String> {
     crate::test_control::release_caches().map(|_| ()).map_err(|error| std::format!("{error}"))
 }
 
+/// Whether a release after `sample`'s free count stamps the span arenas as
+/// `sample` holds them. `sample`'s stamp comes from the release before its
+/// free count, so an arena that changed in between (a block allocated from
+/// a mapped span's slack moves no free page) would pair a free count with a
+/// stamp from before the change. Equal stamps on both sides of the free
+/// count make the reading one state (the review of e2542277f).
+fn stamp_holds(sample: &Sample) -> bool {
+    if release_caches().is_err() {
+        return false;
+    }
+    let closing = std::fs::read_to_string("/proc/breenix/kmem").ok().and_then(|kmem| span_slack(&kmem).ok().flatten());
+    closing.is_some() && closing == sample.arenas
+}
+
 /// A reading once boot's own work is over (or after [`BOOT_SETTLE_MS`]) and
 /// reclamation has settled (or after a further [`SETTLE_MS`] of waiting).
 /// `settle_ms` counts both waits. Each reading first releases the runner's
 /// allocation cache and the kernel's caches, and the reading holds still
-/// only when both of its last two releases were complete. A release still
-/// refused or incomplete when the wait ends is an error, so neither side of
-/// the verdict is read from it.
+/// only when both of its last two releases were complete and a further
+/// complete release after its free count stamps the span arenas as its own
+/// did ([`stamp_holds`]). A release still refused or incomplete when the
+/// wait ends, or arenas that changed across the last free count, is an
+/// error, so neither side of the verdict is read from it.
 pub fn settled() -> Result<Sample, String> {
     let begun = monotonic_ms();
     while !boot_settled() && monotonic_ms().saturating_sub(begun) < BOOT_SETTLE_MS {
@@ -235,6 +251,9 @@ pub fn settled() -> Result<Sample, String> {
             if last.arenas.is_none() {
                 return Err(std::format!("the span arenas' slack was not from one complete release after {waited} ms"));
             }
+            if !stamp_holds(&last) {
+                return Err(std::format!("the span arenas changed across the reading's free count after {waited} ms"));
+            }
             last.settle_ms = monotonic_ms().saturating_sub(begun);
             return Ok(last);
         }
@@ -248,7 +267,7 @@ pub fn settled() -> Result<Sample, String> {
             && now.arenas.is_some() && now.arenas == last.arenas;
         last = now;
         released = now_released;
-        if still {
+        if still && stamp_holds(&last) {
             last.settle_ms = monotonic_ms().saturating_sub(begun);
             return Ok(last);
         }
