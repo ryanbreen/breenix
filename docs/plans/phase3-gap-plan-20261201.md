@@ -1,0 +1,770 @@
+# Phase 3 box-speed gap plan: each ARM64 row to at most 1.2x Linux
+
+Written December 1, 2026, about 5:00 to 7:00 PM ET, under rulings DEV-125(3) and DEV-153(4). This is a plan. It changes no code and ran no boots.
+
+## 1. Summary
+
+- **Where we are.** The newest ARM64 QEMU pair (`rig-toolchain-20261201`, kernel and userland at 7fdee0ac4, recorded 9:10 AM ET) measured 35 rows in both halves. 13 rows are at or under 1.2x. 22 are over. The geometric mean of the 35 ratios is **1.686x**.
+- **What still costs the time** (each is attributed to code in section 5):
+  - **BreenFS metadata.**
+    - The name and attribute cache that F10 added holds 512 names and 1,024 attribute records. Each commit install invalidates the whole cache. The small-files case touches 10,000 files.
+    - Each create or unlink still takes about 23 µs of kernel CPU in B-tree edits, node re-packing and replay.
+    - Each fsync re-reads about as many metadata blocks as it writes.
+  - **Mapping churn in the compile rows.**
+    - bcc makes 69,068 mmaps, 67,968 munmaps and 20,972 mprotects. Linux makes 507, 222 and 199 for the same build.
+    - Each of our calls is O(number of mappings): 26 to 37 µs per call in bcc.
+    - Our libc gives each block over 32 KiB, and each over-aligned block, a mapping of its own, and unmaps it on free.
+  - **The dynamic loader.** librustc_driver carries 281,474 RELATIVE and 16,148 symbolic relocations with BIND_NOW. ld-breenix pushes each through a generic per-entry path. That is about 6 ms of the 9.3 ms `rustc -vV` row.
+  - **Our libc's futex traffic.**
+    - `pthread_cond_signal` issues a FUTEX_WAKE even when no thread waits.
+    - Rust std on Breenix routes its Mutex, Condvar and thread parking through pthread.
+    - The cargo build makes 54,251 futex calls on Breenix against 1,712 on Linux.
+  - **Copies and writeback.**
+    - Kernel/user copies move one 8-byte word per loop iteration.
+    - Block writeback copies through 4 KiB bounce frames allocated and freed per request, in 64 KiB runs, with 512 KiB in flight.
+  - **Compiler user time.** bcc spends 9.3 user CPU-s on Breenix against 7.4 on Linux. The two rows run different builds of the compiler, so part of this may not be the OS at all (measurement T-C).
+- **The plan:** 18 fixes in two lanes that share no subsystem, plus six targeted measurements (section 9).
+  - Top five by geomean drop per hour: **D1** (RAM-sized name and attribute cache), **L1** (loader relocation fast paths), **K1** (wide user copies), **M2** (malloc fast path) and **K5** (fault path).
+  - The model predicts the geomean at **1.370x** after those five and **1.077x** after the whole list.
+- **What the plan cannot promise** (section 8): after the whole list, the model still leaves 14 of the 22 rows over 1.2x.
+  - 7 of them land between 1.21x and 1.27x, which is inside the model's error.
+  - 7 are clearly over: `disk.unlink`, `disk.create`, `memory.driver-mmap`, `disk.sequential-write`, `compile.yes-dev-box` and both scp rows. The reasons:
+    - The metadata engine needs the on-disk format decision (D3) and still predicts about 1.75x.
+    - Half of driver-mmap's 7 µs is unexplained by the instrument.
+    - The scp rows have no Breenix profile.
+    - The sequential-write comparison rests on a noisy Linux half.
+    - The compile rows depend on the compiler-build question.
+
+## 2. Inputs, coverage and method
+
+- **Breenix profile:** `phase3-attrib-out/breenix/SUMMARY.md` and the per-row `report.json` beside it.
+  - Run `prof3-20261201a` on main 65d531d4a, 5:02 to 5:04 PM ET, with the merged ARM64 profiler (`profile` feature).
+  - The profiler records 4 kHz PC samples, per-syscall counts and entry-to-exit CNTVCT time, page faults by kind, and context switches.
+  - 20 of 22 rows over 1.2x are profiled. The profiler's overhead on rows was 0.77x to 1.23x.
+- **Missing on the Breenix side: `network.scp-upload` and `network.scp-download`.** Profile mode cannot wrap a transfer driven from the Mac (`PROFILE_CASES`, `userland/bbench/profile_rig.py`). Those two rows are attributed only from the unprofiled pair and from code. Measurement T-F is the fix.
+- **Linux black box:** `phase3-attrib-out/linux/SUMMARY.md`. 22 of 22 rows are covered, each by one plain run, one `strace -c -f` run and one `perf stat` run (software events only).
+  - Linux was measured only by running its binaries. No Linux, BSD, glibc, musl or BusyBox source was read for this plan.
+  - `strace -c` slows each call and includes time blocked, so its seconds compare call counts and gross shape, not per-call cost. Row walls come from the plain runs.
+  - Linux counters cover the bench process tree. Breenix's profile is system-wide, so its tables also show daemons (blogd's sleeps, bsshd). The comparison tables below drop `nanosleep`, `ppoll` and `wait4` for that reason.
+- **Ratio history:** Vigil's ARM64 QEMU series, 104 pairs from Nov 27 6:34 PM ET to Dec 1 9:10 AM ET (`vigil-cli breenix bench show`, JSON in `phase3-attrib-out/bench-show.json`). The four self-host build rows (`compile.bcc`, `bld`, `bmake`, `bobj`) first appeared in the newest pair (#3429).
+- **Previous plan:** `docs/plans/speed-gap-plan-20261130.md`. What landed is in section 4.
+- **Instrument bias:** on the profile kernel, munmap, mprotect, fixed mmap and execve run `profile::MappingChange` inside their timed scope (`kernel/src/arch_impl/aarch64/syscall_entry.rs:135`, `167-177`, `262`, `273`). Its `images_of` walk is 11.1% of bcc's kernel samples. The compile figures below are net of it.
+- **Model:** `phase3-attrib-out/plan-work/model.py`.
+  - Each row over 1.2x is split into shares of its Breenix time, from the profile.
+  - Each fix multiplies the shares it reaches. Predictions floor at parity (1.0x), as in the previous plan.
+  - Fixes are ranked greedily by drop in the 35-row log geometric mean per hour. A fix whose prediction rests on an unsettled measurement is ranked at half weight.
+  - The shares and multipliers are judgements from the profile and the code. Read each predicted ratio as ±15%.
+- **Rulings followed:** DEV-27 (general mechanisms only: no QEMU- or benchmark-specific shortcuts, no weakened durability) and DEV-121, DEV-125 and DEV-153.
+
+## 3. The 35 measured rows
+
+Ratio = Breenix/Linux for time rows, Linux/Breenix for MB/s rows, so above 1 is slower than Linux. "First" and "best" come from Vigil's ARM64 QEMU pairs.
+
+| # | Row | Breenix median | Linux median | Ratio now | At or under 1.2x | First ARM64 pair | Best pair | Pairs | Plan's predicted ratio |
+|---:|---|---:|---:|---:|:---:|---:|---:|---:|---:|
+| 1 | `disk.stat` | 71 ms | 5.62 ms | **12.64x** |  | 81.09x (11-27) | 10.47x | 84 | 1.24x |
+| 2 | `disk.unlink` | 273 ms | 27.5 ms | **9.96x** |  | 49.13x (11-27) | 9.72x | 84 | 1.74x |
+| 3 | `disk.create` | 350 ms | 43 ms | **8.15x** |  | 32.86x (11-27) | 8.13x | 84 | 1.75x |
+| 4 | `memory.driver-mmap` | 7.17 µs | 1.12 µs | **6.37x** |  | 269220.37x (11-27) | 3.06x | 68 | 4.22x |
+| 5 | `disk.fsync` | 2.61 ms | 0.649 ms | **4.03x** |  | 8.34x (11-27) | 2.45x | 80 | 1.25x |
+| 6 | `disk.sequential-write` | 1.32 s | 350 ms | **3.77x** |  | 28.00x (11-27) | 2.37x | 77 | 1.53x |
+| 7 | `compile.rustc-vv` | 9.33 ms | 3.38 ms | **2.76x** |  | 70.92x (11-27) | 2.47x | 80 | 1.27x |
+| 8 | `process.rustc-first-output` | 7.73 ms | 2.81 ms | **2.75x** |  | 83.41x (11-27) | 2.42x | 80 | 1.03x |
+| 9 | `disk.walk` | 3.29 ms | 1.28 ms | **2.58x** |  | 6.11x (11-27) | 2.58x | 73 | 1.21x |
+| 10 | `memory.malloc-1t` | 11.3 ms | 5.35 ms | **2.12x** |  | 178.53x (11-27) | 2.02x | 72 | 1.21x |
+| 11 | `network.scp-upload` | 146 ms | 70.8 ms | **2.06x** |  | 2.15x (11-27) | 1.11x | 68 | 1.73x |
+| 12 | `compile.yes-dev-box` | 262 ms | 128 ms | **2.05x** |  | 33.99x (11-27) | 1.99x | 79 | 1.42x |
+| 13 | `compile.hello-object` | 17.4 ms | 8.74 ms | **1.99x** |  | 45.48x (11-27) | 1.88x | 80 | 1.22x |
+| 14 | `compile.bcc` | 14.6 s | 7.38 s | **1.97x** |  | 1.97x (12-01) | 1.97x | 1 | 1.14x |
+| 15 | `memory.malloc-4t` | 12.9 ms | 6.65 ms | **1.94x** |  | 758.29x (11-27) | 1.73x | 68 | 1.14x |
+| 16 | `disk.sequential-read` | 83.3 ms | 43.8 ms | **1.90x** |  | 89.53x (11-27) | 1.56x | 77 | 1.00x |
+| 17 | `network.scp-download` | 167 ms | 99.3 ms | **1.68x** |  | 2.87x (11-27) | 1.45x | 68 | 1.49x |
+| 18 | `compile.bobj` | 517 ms | 312 ms | **1.66x** |  | 1.66x (12-01) | 1.66x | 1 | 1.21x |
+| 19 | `compile.bld` | 3.91 s | 2.54 s | **1.54x** |  | 1.54x (12-01) | 1.54x | 1 | 1.09x |
+| 20 | `compile.bmake` | 4.97 s | 3.28 s | **1.52x** |  | 1.52x (12-01) | 1.52x | 1 | 1.07x |
+| 21 | `network.tcp-host-to-guest` | 692.5 MB/s | 996.2 MB/s | **1.44x** |  | 11.15x (11-27) | 1.27x | 68 | 1.02x |
+| 22 | `memory.anonymous-touch` | 45.4 ms | 33.6 ms | **1.35x** |  | 2.28x (11-27) | 1.10x | 68 | 1.00x |
+| 23 | `compile.cargo-noop` | 6.38 ms | 5.88 ms | **1.08x** | yes | 67.56x (11-27) | 1.00x | 75 | unchanged |
+| 24 | `ssh.hmac-sha256-o3` | 336 MB/s | 354.4 MB/s | **1.05x** | yes | 1.12x (11-27) | 0.98x | 68 | unchanged |
+| 25 | `ssh.hmac-sha256-oz` | 343.2 MB/s | 348.7 MB/s | **1.02x** | yes | 1.07x (11-27) | 0.87x | 68 | unchanged |
+| 26 | `network.tcp-guest-to-host` | 382.5 MB/s | 387.3 MB/s | **1.01x** | yes | 6.17x (11-27) | 1.00x | 68 | unchanged |
+| 27 | `memory.copy-bytes` | 18.7 ms | 18.5 ms | **1.01x** | yes | 1.02x (11-27) | 0.92x | 69 | unchanged |
+| 28 | `ssh.aes256-gcm-o3` | 99.39 MB/s | 99.74 MB/s | **1.00x** | yes | 1.04x (11-27) | 0.95x | 68 | unchanged |
+| 29 | `ssh.aes256-gcm-oz` | 72.45 MB/s | 72.35 MB/s | **1.00x** | yes | 1.06x (11-27) | 0.96x | 68 | unchanged |
+| 30 | `process.getpid` | 80 ms | 107 ms | **0.75x** | yes | 4.30x (11-27) | 0.73x | 73 | unchanged |
+| 31 | `compile.yes-release` | 624 ms | 1.06 s | **0.59x** | yes | 14.98x (11-27) | 0.58x | 78 | unchanged |
+| 32 | `memory.driver-map-touch` | 1.04 ms | 1.83 ms | **0.57x** | yes | 156.54x (11-27) | 0.49x | 68 | unchanged |
+| 33 | `memory.driver-touch` | 1.03 ms | 1.83 ms | **0.57x** | yes | 3.01x (11-27) | 0.49x | 68 | unchanged |
+| 34 | `process.fork-exec` | 0.1 ms | 0.187 ms | **0.53x** | yes | 12.06x (11-27) | 0.49x | 83 | unchanged |
+| 35 | `ssh.round-trip` | 17.2 ms | 55.5 ms | **0.31x** | yes | 0.62x (11-27) | 0.27x | 68 | unchanged |
+| - | `memory.copy` | deferred | deferred | not measured | | | | | - |
+| - | `network.bsync-upload` | deferred | deferred | not measured | | | | | - |
+
+A note on the history. Several rows' best ratio came from a pair whose Linux half ran slow, not from a faster Breenix:
+
+| Row | Breenix median over the last six pairs | Linux median over the last six pairs |
+|---|---|---|
+| `disk.sequential-write` | 1.29–1.38 s | 0.35–0.58 s |
+| `network.scp-upload` | 0.145–0.149 s | 0.071–0.132 s |
+
+`disk.fsync` on Breenix drifted from 1.94 ms (F10's after half, 4525eaef) to 2.61 ms (7fdee0ac).
+
+- The eight merges between them change no BreenFS file. Their one block-cache change (#3421, DEV-139) adds a clean-cache release that only the suite memory reading calls (`kernel/src/test_control.rs:249`).
+- This plan therefore treats the drift as run-to-run spread; the newest pair's samples span 2.34 to 2.86 ms.
+- Measurement T-G covers this and the Linux-half spread above.
+
+## 4. The previous plan: what landed and what it predicted
+
+| Fix | PR | Merged (ET) | Status |
+|---|---|---|---|
+| F1 libc.so ships current libc | #3399 | Nov 30 11:05 AM | landed |
+| F2 kernel mem routines | #3400 | Nov 30 11:24 AM | landed |
+| F8 ld-breenix GNU hash | #3401 | Nov 30 1:23 PM | landed |
+| F4 async lifecycle records | #3403 | Nov 30 1:28 PM | landed |
+| F9 libc thread caches | #3407 | Nov 30 4:23 PM | landed |
+| F6 lazy mmap, fault-around | #3406 | Nov 30 4:24 PM | landed |
+| F16 rwlock without sched_getscheduler | #3411 | Nov 30 7:28 PM | landed |
+| F5 hardware CRC-32C | #3408 | Nov 30 8:16 PM | landed |
+| F3 lean syscall return | #3412 | Nov 30 10:10 PM | landed |
+| F13 virtio-blk notify | #3416 | Nov 30 11:56 PM | landed |
+| F10 name and attribute cache | #3417 | Dec 1 12:23 AM | landed |
+| F7 lazy exec, F11 BreenFS foreground waits, F12 fsync log tree, F14 virtio-net RX, F15 direct cache copies | - | - | not started; DEV-137 closed phase 1 at about 1.66x without them |
+
+Against that plan's "after the whole list" column:
+
+- **Met or beaten:**
+  - `process.fork-exec` 0.53x (predicted 1.80x); `compile.yes-release` 0.59x (1.73x); `process.getpid` 0.75x (2.15x); `compile.cargo-noop` 1.08x (2.36x).
+  - `compile.rustc-vv` 2.76x (3.47x); `compile.yes-dev-box` 2.05x (2.90x); `compile.hello-object` 1.99x (2.16x).
+  - `disk.walk` 2.58x (3.02x); `disk.sequential-write` 3.77x (4.56x); `memory.malloc-4t` 1.94x (1.92x).
+- **Missed:**
+  - `disk.stat` 12.64x (predicted 5.67x). F10's cache is far smaller than the working set and is invalidated at each commit install (section 5, S1).
+  - `disk.create` 8.15x (4.54x) and `disk.unlink` 9.96x (7.89x). F11 did not run.
+  - `memory.driver-mmap` 6.37x (2.14x). See section 6.
+  - `memory.malloc-1t` 2.12x (1.50x). The fast path's own cost (section 5, U2).
+  - `disk.sequential-read` 1.90x (1.32x). F15 did not run, and the copy routine (K1) was not on that list.
+  - `network.tcp-host-to-guest` 1.44x (1.14x). F14 did not run.
+  - `memory.anonymous-touch` 1.35x (1.20x).
+
+## 5. Mechanisms, attributed code-first
+
+Each mechanism below is read from our source. Line numbers are at main 65d531d4a.
+
+### U1. libc maps large and over-aligned blocks one by one
+
+- `libs/libbreenix-libc/src/stdlib/malloc.rs:52-69`. A request over the largest size class goes straight to `map(size + HEADER)`. The classes are 16 B to 32 KiB (`alloc_cache.rs:12`, `CLASSES = 12`).
+- `malloc.rs:103-109`. `free` unmaps it immediately.
+- `malloc.rs:150-175`. An alignment above 16 bytes, from posix_memalign, aligned_alloc or memalign, gets a mapping of its own, whatever its size. Rust's `System` allocator sends over-aligned layouts there.
+- `malloc.rs:140-145`. `realloc` of a mapped block allocates a new mapping, copies and unmaps. It does not grow in place.
+- Effect: each fresh mapping is zero-filled again on first touch. bcc takes 816,927 anonymous zero-fill faults on Breenix, against 167,175 page faults in total on Linux. Which callers issue bcc's 69,068 mmaps is not recorded by the profiler (measurement T-A). 20,972 mprotects do not come from malloc at all: libc's only internal mprotect is the thread-stack guard (`pthread.rs:288`).
+
+### U2. The malloc fast path pays atomics and headers on each call
+
+- `libs/libbreenix-libc/src/stdlib/alloc_cache.rs:128-133`. Each pop and push enters the thread cache with an acquire compare-exchange and leaves it with a release store, because a raw clone can share the thread's descriptor (`alloc_cache.rs:125-126`).
+- `malloc.rs:55-58`. Each block also carries a 16-byte header (size and tag), and `free` reads it back (`malloc.rs:99-102`).
+- `malloc-1t` spends 23 of 46 user samples in `free` and 17 in `allocate`. That is 11.3 ns per malloc/free pair against Linux's 5.3 ns.
+
+### U3. Futex traffic from our libc and from std's pthread path
+
+- `libs/libbreenix-libc/src/pthread.rs:2159-2166`. `cond_wake` increments the sequence and calls `FUTEX_WAKE` without first reading `waiting`, the waiter count it maintains at `2208` and `2229`.
+- `pthread.rs:1633-1686`. `plain_take` sets the waiter bit and sleeps after a single failed compare-exchange. It does not spin first, so a lock held for a few hundred nanoseconds costs a sleep and a wake.
+- The Rust fork's `library/std/src/sys/sync/mutex/mod.rs:2-22` lists the targets that use std's futex Mutex. `breenix` is not among them and falls to `pthread`, and Condvar, RwLock and thread parking follow the same selection. So std's locks and park/unpark calls in cargo and rustc go through the two paths above.
+- The allocator's central lock uses the same sleep-at-once protocol (`alloc_cache.rs:213-265`).
+- Counts: Breenix vs Linux futex calls are yes-dev-box 54,251 vs 1,712; bobj 7,210 vs 936; bcc 19,015 vs 1,494; hello-object 1,002 vs 507.
+
+### U4. ld-breenix relocates through a generic per-entry path
+
+- `libs/ld-breenix/src/object.rs:766-830`. For each RELA and PLT entry, `relocate_impl` decodes the entry with bounds checks, maps its address through `Image::address`, matches the relocation kind and calls a write closure. RELATIVE entries take the same path as symbolic ones.
+- `object.rs:524-559`. Symbolic entries go through `lookup_symbol` with a name compare per candidate.
+- The staged `librustc_driver-0db8d0877f796b37.so` (llvm-readelf on the stage input) has FLAGS `BIND_NOW` and RELACOUNT 281,474: 281,474 RELATIVE, 10,515 JUMP_SLOT, 4,465 ABS64, 1,168 GLOB_DAT and 6 TLSDESC.
+- User samples in `rustc -vV`: 25 of 29 are in ld-breenix (`Object::symbol` 7, `OnceCell::try_init` 5, `Image::address` 4, `lookup_symbol` 4, `bcmp` 3), about 6.3 ms. Linux's whole invocation used 0.98 ms of user CPU.
+
+### K-a. Kernel/user copies move one word per iteration
+
+`kernel/src/syscall/userptr.rs:97-143` (read from user) and `144-193` (write to user). The ARM64 routines copy 8 bytes per iteration with `LDTR`/`STTR`, which have no pair form, and check for a page edge at each 4 KiB boundary. The 1 GiB `sequential-read` row is 1,129 read calls that are pure copy: 80 ms of sampled CPU, about 13 GB/s. `memory.copy-bytes` shows user-mode memcpy on the same VM at about 54 GB/s, at parity with Linux.
+
+### K-b. Mapping calls scan the whole VMA list
+
+- `kernel/src/memory/address_space.rs:32`. The VMAs are a sorted `Vec<Vma>`.
+- Each mmap computes `mapped_bytes` and `data_bytes` by summing the whole VMA list (`kernel/src/process/limits.rs:190-200`, `213-227`; called from `syscall/mmap.rs:375-394`). It also scans the whole list in `range_is_mapped` and `covered_bytes` (`mmap.rs:349-367`).
+- `unmap_range` iterates the whole list several times (`mmap.rs:1050`, `1080`, `1101`, `1126`, `1132`), and `Vec::remove` and `insert` shift it (`1110-1112`).
+- The per-call cost grows with the process's mapping count: mmap is 2.3 µs and munmap 5.1 µs in yes-dev-box, against 26.2 µs and 36.6 µs in bcc.
+- The top kernel functions in bcc are `unmap_range` (27.9%), `clear_for_mapping` (19.0%), `images_of` (11.1%, instrument only), `within_limits` (8.7%) and `SpaceMut::data_bytes` (2.9%).
+
+### K-c. Anonymous faults: one page per exception, zeroed on the spot
+
+`kernel/src/memory/anon_map.rs:164-178` allocates and zeroes a frame inside the fault. Each 4 KiB first touch is one synchronous exception. The VMA lookup is already a binary search (`anon_map.rs:149-152`).
+
+- `memory.anonymous-touch`: 65,559 zero-fill faults at 0.574 µs is 37.6 ms of the 45.4 ms row. Linux takes 65,673 faults in about 31.6 ms of system time, about 0.48 µs each.
+
+### K-d. No user-mode clock
+
+`libs/libbreenix-libc/src/lib.rs:1568-1580`. `clock_gettime` makes a syscall on each call. `Instant::now()` therefore enters the kernel twice around each timed interval. Linux's strace shows no clock_gettime calls for the same binaries.
+
+### K-e. TCP receive returns per lease and wakes per segment
+
+`kernel/src/socket/tcp.rs:155-201`. `recv_user` delivers one lease and returns unless `MSG_WAITALL` is set. `tcp-host-to-guest` makes 19,204 `recv_from` calls for 32 MB (1.7 KB each) against Linux's 516 (62 KB each). `TcpSock::recv_user` itself is 49.6% of kernel samples, and interrupts are 20.9% of the window's CPU.
+
+### S1. The name and attribute cache is a fixed 512 + 1,024 entries and is dropped at each install
+
+- `kernel/src/fs/vfs/path_cache.rs:17-19`: `WAYS = 4`, `NAME_SETS = 128`, `INODE_SETS = 256`. That is 512 name bindings and 1,024 attribute records, system-wide, in static arrays.
+- `path_cache.rs:154-156`. `invalidate_view` bumps the mount revision, which retires the whole cache. BreenFS calls it each time replay installs a new open view (`kernel/src/fs/breenfs/vfs.rs:2081`, `2093`). That happens at each commit while the 10,000-file create runs.
+- `newfstatat` therefore still averages 7.6 µs in the kernel. Linux's whole stat row is 0.56 µs per file.
+
+### S2. Foreground metadata edits: lock passes, replay and per-edit node work
+
+- `kernel/src/fs/breenfs/vfs.rs:3864-3878`. Each operation pass takes the mount state lock and materializes first.
+- `vfs.rs:3886-3930`. Read-only operations run in passes.
+- `vfs.rs:2065-2110`. Replay re-applies each accepted edit to the next generation's view.
+- The edits themselves decode, change, re-pack and re-checksum whole 16 KiB nodes (`format.rs:6`): `btree::Edit::pack`, `rebalance` and `plan`, `OrderedMap` operations, and `breenix_kmem_memcpy` (11.3% of small-files' kernel samples).
+- DEV-134's warm measurement at 35dc0836a counted 411,696 `foreground_lock` acquisitions for 10,105 creates (about 40 per create), with 17 µs of lock wait per create.
+- Now: `unlinkat` uses 23 µs and `openat(O_CREAT)` 22 µs of sampled kernel CPU per call. The small-files window switches context 33,712 times for about 30,000 operations.
+
+### S3. Committed nodes are read back from the device
+
+- `kernel/src/fs/breenfs/node_cache.rs:424-436`. After a commit, `retire_overwritten` only removes old entries.
+- `node_cache.rs:459`. A view sees the pending commit's buffers only while it is unpublished.
+- The decoded cache is filled only by reads, so the newly written nodes are not in it. The decoded cache is also capped at 4 MiB system-wide (`node_cache.rs:24`, about 256 nodes of 16 KiB).
+- `disk.fsync` makes 514 read requests (8.0 MiB) and 587 write requests (8.4 MiB) for 34 fsyncs of 4 KiB appends. That is about 15 node reads per fsync, matching about 17 node writes. `decode_verified_node` is 9.1% of that case's kernel samples.
+
+### S4. A commit writes a whole generation with two flushes
+
+`kernel/src/fs/breenfs/commit.rs:515-656` writes data runs, nodes and the superblock ring:
+
+- the data and nodes go out, then they are flushed;
+- the superblock writes go out, then a second flush.
+
+The ordering is what makes the commit durable. Each 4 KiB fsync therefore costs about 17 node writes, 2 flushes and the read-back from S3. The fsync window is 88% idle.
+
+### S5. Writeback copies through bounce frames in small runs
+
+- `kernel/src/drivers/virtio/block_mmio.rs:3-8`. Each chain slot owns data frames "allocated one by one".
+- `block_mmio.rs:512-518`. Frames are 4 KiB (`DMA_DATA_SIZE`), and at most 512 KiB is in flight (`DATA_BUDGET_BYTES`).
+- `kernel/src/block/cache.rs:163`. Writes are cut into 64 KiB runs (`RUN_BYTES`). File data goes through `write_uncached` → `write_direct` (`cache.rs:1588-1618`; `commit.rs:582-586`).
+- `sequential-write` sends 16,630 write requests for 1,029 MiB (63 KiB average) with 669 ms of summed wait. Its kernel-thread CPU (0.644 CPU-s of a 1.33 s row) is led by:
+  - `memory::large::deallocate` 17.0%
+  - `breenix_kmem_memcpy` 16.8%
+  - `crc32c::update_hardware` 16.0%
+  - `frame_allocator::allocate_claimed` 13.8%
+
+### S6. CRC-32C runs as a single dependency chain
+
+`kernel/src/fs/breenfs/crc32c.rs:161-166`. `update_hardware` folds the buffer through one chain of `crc32cx` instructions. Each instruction waits on the previous result.
+
+### S7. Each getdents runs a full operation pass
+
+`kernel/src/fs/breenfs/vfs.rs:6815-6825` (and `3972`, `7802`). Each `getdents64` takes the lock-and-pass path and range-scans the directory's B-tree from the cookie. `OrderedMap::range` is the third kernel function in `disk.walk`'s profile.
+
+### T1. The compile rows compare different compiler builds
+
+The rows run two different compiler builds:
+
+- **Breenix:** our fork a763a7dd7 (`rustc 1.90.0-dev`), built by our toolchain pipeline. `toolchain/rust-host` has no profile-guided-optimization setting.
+- **Linux:** the Rust project's distributed nightly 706f244db, which is our fork's upstream base.
+
+User CPU for the same work is 9.33 s vs 7.40 s for bcc (1.26x), 3.42 vs 2.92 s for bld (1.17x), 4.34 vs 3.69 s for bmake (1.18x) and 0.42 vs 0.30 s for bobj (1.38x). ld-breenix and libc.so account for only about 4% of those user samples. How the distributed binary was optimized is a property of that build, not of Linux. Measurement T-C separates the two causes.
+
+### N1. bsshd's ChaCha20 is scalar (unprofiled rows)
+
+`libs/libbreenix/src/ssh/kex.rs:36` offers ChaCha20-Poly1305 first. `libs/libbreenix/src/crypto/chacha20.rs:16-41` computes one 64-byte block at a time in scalar code. A search of `libs/`, `userland/` and `userspace/` finds no use of NEON or the ARMv8 crypto instructions. This is the only code-level lead for the scp rows, and its size is unmeasured.
+
+## 6. Each row over 1.2x
+
+Each table lists Breenix's top non-sleep syscalls by sampled CPU, with Linux's count for the same call. Breenix CPU is the whole profiled case window on 4 CPUs. Rows that share a case share its tables.
+
+### disk.stat, 12.64x (71.0 ms vs 5.62 ms)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 693 ms, 4 CPUs) | 6.3 ms | 561.2 / 0.7 / 258.4 / 16.2 ms | 1924 ms | 33,712 | zero-fill 1,022, file 0, COW 18 |
+| Linux (bench process tree) | 5.9 ms | 74.3 ms system (perf stat) | - | 11 | 605 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| unlinkat | 10,101 | 269.86 ms | 26.72 µs | 234.9 ms | 10,101 | 72.93 ms |
+| openat | 10,134 | 287.33 ms | 28.35 µs | 225.0 ms | 10,131 | 75.90 ms |
+| newfstatat | 10,011 | 76.09 ms | 7.60 µs | 62.2 ms | 10,019 | 37.21 ms |
+| write | 10,004 | 36.82 ms | 3.68 µs | 30.9 ms | 10,002 | 48.10 ms |
+| fsync | 8 | 87.74 ms | 10966.92 µs | 1.9 ms | 2 | 0.08 ms |
+| close | 10,131 | 2.48 ms | 0.25 µs | 2.4 ms | 10,123 | 33.76 ms |
+| mkdirat | 102 | 2.21 ms | 21.63 µs | 1.4 ms | 101 | 1.20 ms |
+| renameat | 2 | 2.47 ms | 1237.42 µs | 0.7 ms | 1 | 0.02 ms |
+
+1. **Where the time goes.** The row is 10,000 `newfstatat` calls at 7.6 µs each in the kernel. Linux's whole row is 0.56 µs per stat. The call count matches Linux's `statx` count, so the gap is per-call cost. User time is negligible on both sides.
+2. **Mechanism:** S1. With 512 name slots for 10,000 files and a full invalidation at each install, most stats miss and walks BreenFS through S2's lock-and-pass path.
+3. **Design (D1):**
+   - Name and attribute caches sized from RAM, grown and shrunk with memory pressure: hash tables with per-bucket LRU, not static sets.
+   - Writers keep invalidating by name and inode (`invalidate_name`, `invalidate_attrs`).
+   - A writable mount's install moves no name: replay re-applies edits already reflected in the cache. So the install need not bump the revision. A read-only observer's view change and a failed replay still invalidate the whole cache.
+   - Prediction: a hit costs entry, 2-3 hashed component lookups, an attribute copy and the 128-byte copy-out, about 0.6–0.7 µs. **12.64x → 1.24x.**
+
+### disk.unlink, 9.96x (273 ms vs 27.5 ms) and disk.create, 8.15x (350 ms vs 43.0 ms)
+
+These share the small-files case and its tables with `disk.stat`.
+
+1. **Where the time goes.**
+   - `unlinkat`: 10,101 calls, 26.7 µs mean, 23 µs sampled CPU per call.
+   - `openat` (mostly O_CREAT): 10,134 calls, 28.4 µs mean, 22 µs CPU per call.
+   - Linux's rows are 2.7 µs per unlink and 4.1 µs per create (with its 128-byte write).
+   - Call counts match Linux's. Breenix switches context 33,712 times in the case window; Linux switches 11 times in the whole invocation.
+   - BreenFS kernel threads use 0.26 CPU-s, and block I/O shows 778 reads (12.2 MiB) and 1,084 writes (51.8 MiB) for 10,000 files of 128 bytes each (1.3 MB of payload).
+2. **Mechanism:** S2 (per-edit node work, replay, lock passes), plus S1 for the path lookups and S3 for re-reads.
+3. **Design:**
+   - D1 removes the lookups.
+   - D4 removes the re-reads.
+   - **D2:** foreground edits on decoded, mutable nodes. Encoding and checksums happen once per node per commit, not once per edit. The commit snapshot shares unchanged nodes by reference instead of replaying edits onto a copy. The commit worker does not hold the foreground lock while it prepares.
+   - **D3:** a logical metadata intent log. Foreground operations append a record and update in-memory structures; the commit worker applies records to the B-trees in batches. This is F12 widened, and it is an on-disk format change (format v2), so it waits on the coordinator's call under DEV-125(3).
+   - Prediction: **unlink 9.96x → 1.74x, create 8.15x → 1.75x** after D1, D4, D2 and D3.
+
+### memory.driver-mmap, 6.37x (7.2 µs vs 1.1 µs)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 7 ms, 4 CPUs) | 0.0 ms | 0.6 / 1.1 / 2.7 / 0.4 ms | 23 ms | 215 | zero-fill 23, file 1,025, COW 18 |
+| Linux (bench process tree) | 0.6 ms | 3.1 ms system (perf stat) | - | 3 | 1,163 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| munmap | 1 | 0.44 ms | 438.33 µs | 0.4 ms | 10 | 0.77 ms |
+| fsync | 2 | 4.40 ms | 2199.46 µs | 0.0 ms | 2 | 0.09 ms |
+| openat | 26 | 0.12 ms | 4.54 µs | 0.2 ms | 32 | 0.31 ms |
+| newfstatat | 4 | 0.20 ms | 50.30 µs | 0.0 ms | 20 | 0.15 ms |
+| mkdirat | 1 | 0.15 ms | 154.42 µs | 0.0 ms | 1 | 0.05 ms |
+| renameat | 1 | 0.14 ms | 144.08 µs | 0.0 ms | 1 | 0.02 ms |
+| read | 34 | 0.13 ms | 3.93 µs | 0.0 ms | 99 | 0.68 ms |
+| exec | 1 | 0.10 ms | 95.04 µs | 0.0 ms | 2 | 0.07 ms |
+
+1. **Where the time goes.**
+   - The row is one `mmap` of a 64 MiB file between two `Instant::now()` calls (`userland/bbench/src/main.rs:127-132`; `userland/crates/bu-sys/src/bench.rs:68-90`).
+   - The case's 13 mmaps have a maximum of 2.9 µs entry to exit. Two `clock_get_time` syscalls cost well under 1 µs together.
+   - **About 4 µs of the 7.2 µs is not inside any accounted syscall**, and the 4 kHz sampler cannot see a 7 µs interval.
+2. **Mechanism:**
+   - K-d: two clock syscalls where Linux reads the clock in user mode.
+   - The file mmap path: the process manager lookup (`syscall/mmap.rs:509-518`) and K-b's whole-list scans.
+   - The rest is unattributed.
+3. **Design (K2):**
+   - A read-only time data page mapped into each process, plus libc clock reads from `CNTVCT_EL0` (enabled for EL0 through `CNTKCTL_EL1`), with a sequence counter for updates.
+   - A lean file-mmap path that resolves the current process directly.
+   - Prediction: **6.37x → 4.22x.** The plan cannot predict below that until T-D explains the missing 4 µs.
+
+### disk.fsync, 4.03x (2.61 ms vs 0.65 ms per call)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 77 ms, 4 CPUs) | 0.3 ms | 2.2 / 0.3 / 27.0 / 6.0 ms | 273 ms | 3,528 | zero-fill 23, file 0, COW 18 |
+| Linux (bench process tree) | 1.2 ms | 0.3 ms system (perf stat) | - | 67 | 141 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| fsync | 34 | 68.86 ms | 2025.16 µs | 0.4 ms | 34 | 0.61 ms |
+| write | 34 | 6.61 ms | 194.50 µs | 1.1 ms | 34 | 0.23 ms |
+| newfstatat | 4 | 0.21 ms | 53.15 µs | 0.3 ms | 19 | 0.05 ms |
+| mkdirat | 1 | 0.22 ms | 223.29 µs | 0.1 ms | 1 | 0.04 ms |
+| unlinkat | 2 | 0.19 ms | 97.42 µs | 0.1 ms | 2 | 0.00 ms |
+| get_tid | 2 | 0.00 ms | 0.98 µs | 0.1 ms | 0 | 0.00 ms |
+| exit_group | 1 | 0.00 ms | 0.00 µs | 0.1 ms | 0 | 0.00 ms |
+| openat | 26 | 0.25 ms | 9.61 µs | 0.0 ms | 32 | 0.12 ms |
+
+1. **Where the time goes.**
+   - 34 fsyncs at 2.03 ms each (profiled). The window is 88% idle: the time is device waits and handoffs, not CPU.
+   - Per fsync: about 15 block reads, 17 writes and 2 flushes; 3,528 context switches for 34 fsyncs.
+   - Linux's fsync costs 18 µs of strace-reported time per call and 0.57 ms of row wall.
+2. **Mechanism:** S3 (read-back), S4 (whole-generation commit with two flushes) and S2's handoffs.
+3. **Design:**
+   - D4 adopts the nodes a commit writes into the decoded cache as the next generation's clean copy, and derives the cache budget from RAM instead of the 4 MiB cap.
+   - D3 turns an fsync into one log append and one flush, with the tree apply in the background. Durability is unchanged: the log record is on stable storage before fsync returns.
+   - Prediction: **4.03x → 3.26x after D4, 1.25x after D3.**
+
+### disk.sequential-write, 3.77x (1.32 s vs 0.35 s) and disk.sequential-read, 1.90x (83 ms vs 44 ms)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 1444 ms, 4 CPUs) | 0.8 ms | 289.2 / 0.5 / 644.3 / 112.6 ms | 4727 ms | 69,116 | zero-fill 537, file 0, COW 20 |
+| Linux (bench process tree) | 1.0 ms | 255.5 ms system (perf stat) | - | 222 | 656 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| write | 1,036 | 1162.19 ms | 1121.80 µs | 181.9 ms | 1,026 | 166.65 ms |
+| fsync | 16 | 1991.78 ms | 124486.42 µs | 0.2 ms | 3 | 6.27 ms |
+| read | 1,129 | 80.18 ms | 71.02 µs | 80.1 ms | 1,124 | 50.14 ms |
+| unlinkat | 2 | 19.68 ms | 9838.10 µs | 19.9 ms | 2 | 33.28 ms |
+| openat | 46 | 4.73 ms | 102.84 µs | 2.7 ms | 33 | 0.27 ms |
+| newfstatat | 18 | 6.16 ms | 342.34 µs | 2.3 ms | 19 | 0.09 ms |
+| mkdirat | 2 | 0.82 ms | 410.92 µs | 0.7 ms | 1 | 0.04 ms |
+| renameat | 2 | 0.33 ms | 167.33 µs | 0.5 ms | 1 | 0.02 ms |
+
+1. **Where the time goes.**
+   - Write: 1,036 `write` calls at 1.12 ms mean (max 299 ms: throttled at the dirty limit), so the writer waits on writeback. Writeback is one kernel thread at 0.644 CPU-s plus 669 ms of device wait in a 1.33 s row: they run in series. Linux's write row is 0.35 s, with 256 ms of system CPU for the whole invocation.
+   - Read: 1,129 `read` calls of about 1 MiB, 80 ms of sampled CPU, spent copying. No block reads in the window.
+2. **Mechanism:** S5 (bounce frames, per-request frame allocation, 64 KiB runs, 512 KiB in flight), S6 (single-chain CRC) and K-a (word copies) for both rows.
+3. **Design:**
+   - **W1:** DMA straight from page-cache frames, with the frames pinned while the request is in flight. Scatter-gather descriptors up to the device's segment limit. Runs sized by the device's limits, not 64 KiB. An in-flight budget large enough to keep the queue full.
+   - **W2:** CRC-32C over three interleaved streams, combined at the end.
+   - **K1:** copies of 64 bytes per iteration with `LDP`/`STP`. Clear PAN for the duration of a copy whose user range is already checked against the user address space, keep the same fault fix-up contract, and use `FEAT_MOPS`'s unprivileged copy when the CPU reports it.
+   - Data checksums and fsync ordering stay as they are.
+   - Prediction: **sequential-write 3.77x → 1.53x; sequential-read 1.90x → 1.00x** (the copy alone predicts below parity; the model floors at 1.0).
+
+### compile.rustc-vv, 2.76x (9.3 ms vs 3.4 ms) and process.rustc-first-output, 2.75x (7.7 ms vs 2.8 ms)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 16 ms, 4 CPUs) | 7.6 ms | 0.8 / 3.1 / 3.4 / 0.8 ms | 49 ms | 440 | zero-fill 391, file 926, COW 1,392 |
+| Linux (bench process tree) | 1.0 ms | 3.5 ms system (perf stat) | - | 9 | 2,338 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| read | 61 | 12.58 ms | 206.21 µs | 0.0 ms | 128 | 0.59 ms |
+| fsync | 3 | 6.76 ms | 2253.71 µs | 0.2 ms | 2 | 0.07 ms |
+| openat | 33 | 0.22 ms | 6.76 µs | 0.4 ms | 53 | 0.28 ms |
+| get_random | 1 | 0.00 ms | 2.29 µs | 0.3 ms | 3 | 0.01 ms |
+| newfstatat | 13 | 0.90 ms | 68.88 µs | 0.0 ms | 21 | 0.10 ms |
+| exec | 3 | 0.24 ms | 79.25 µs | 0.0 ms | 3 | 0.11 ms |
+| renameat | 1 | 0.19 ms | 193.92 µs | 0.0 ms | 1 | 0.01 ms |
+| unlinkat | 1 | 0.14 ms | 141.75 µs | 0.0 ms | 1 | 0.03 ms |
+
+1. **Where the time goes.** User CPU is 7.6 ms on Breenix (25 of 29 samples in ld-breenix) against 0.98 ms on Linux. Faults are about 3 ms on Breenix (2,709 faults, 1,392 of them COW from relocation writes) against 2,338 on Linux. The difference between the two rows is exit and teardown: 1.6 ms on Breenix vs 0.6 ms on Linux.
+2. **Mechanism:** U4, plus fault cost (K-c).
+3. **Design (L1):**
+   - Apply the first RELACOUNT entries, which the ELF ABI places first as RELATIVE, in a tight loop that checks bounds once per segment.
+   - Cache the segment that the last address fell in.
+   - Resolve each symbolic relocation's symbol once per index, using the GNU hash Bloom filter to skip objects that cannot define it.
+   - K5 lowers the remaining fault cost.
+   - Prediction: **rustc-vv 2.76x → 1.27x; first-output 2.75x → 1.03x.**
+
+### disk.walk, 2.58x (3.3 ms vs 1.3 ms)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 691 ms, 4 CPUs) | 3.6 ms | 646.4 / 1.2 / 69.2 / 9.9 ms | 2029 ms | 8,994 | zero-fill 1,031, file 0, COW 18 |
+| Linux (bench process tree) | 4.0 ms | 59.4 ms system (perf stat) | - | 5 | 705 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| unlinkat | 10,107 | 512.92 ms | 50.75 µs | 489.9 ms | 10,107 | 66.17 ms |
+| openat | 10,247 | 150.28 ms | 14.67 µs | 138.3 ms | 10,243 | 77.01 ms |
+| getdents64 | 428 | 11.13 ms | 25.99 µs | 9.3 ms | 426 | 3.78 ms |
+| close | 10,244 | 2.10 ms | 0.20 µs | 3.4 ms | 10,235 | 35.16 ms |
+| mkdirat | 114 | 11.03 ms | 96.72 µs | 2.7 ms | 113 | 1.25 ms |
+| fsync | 9 | 43.40 ms | 4822.23 µs | 0.2 ms | 2 | 0.07 ms |
+| munmap | 312 | 0.57 ms | 1.83 µs | 0.7 ms | 10 | 0.06 ms |
+| renameat | 2 | 1.16 ms | 578.19 µs | 0.6 ms | 1 | 0.03 ms |
+
+1. **Where the time goes.** The row is the directory enumeration only (about 100 directories, 10,000 entries). The case's 428 `getdents64` calls average 26 µs. Linux makes 426 calls. The case's syscall table also covers setup and cleanup, which create and remove the tree, so it cannot split the row's share exactly (T-E).
+2. **Mechanism:** S7 (a pass per getdents), plus S1 for opening directories.
+3. **Design (D6):** serve getdents from a decoded per-directory entry run, built once per directory and invalidated on that directory's edits. No foreground pass per call. Plus D1. Prediction: **2.58x → 1.21x.** Evidence is thin.
+
+### memory.malloc-1t, 2.12x and memory.malloc-4t, 1.94x
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 19 ms, 4 CPUs) | 10.5 ms | 1.5 / 0.0 / 3.8 / 1.0 ms | 56 ms | 439 | zero-fill 26, file 0, COW 18 |
+| Linux (bench process tree) | 6.4 ms | 0.0 ms system (perf stat) | - | 5 | 144 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| futex | 3 | 12.56 ms | 4186.40 µs | 0.0 ms | 3 | 1.15 ms |
+| unlinkat | 1 | 0.19 ms | 189.50 µs | 0.5 ms | 1 | 0.01 ms |
+| close | 24 | 0.01 ms | 0.30 µs | 0.5 ms | 23 | 0.08 ms |
+| fsync | 3 | 7.30 ms | 2434.86 µs | 0.0 ms | 2 | 0.03 ms |
+| renameat | 1 | 0.25 ms | 252.29 µs | 0.3 ms | 1 | 0.01 ms |
+| exit_group | 1 | 0.00 ms | 0.00 µs | 0.3 ms | 0 | 0.00 ms |
+| newfstatat | 5 | 0.54 ms | 108.97 µs | 0.0 ms | 19 | 0.07 ms |
+| read | 53 | 0.21 ms | 3.88 µs | 0.0 ms | 99 | 0.34 ms |
+
+1. **Where the time goes.** User CPU, in `free` and `allocate`: 11.3 ns per pair vs 5.3 ns on Linux. The 4-thread row is the same per thread. No syscalls or faults in the loop on either side.
+2. **Mechanism:** U2.
+3. **Design (M2):**
+   - Give each raw clone its own allocator state when it is created, so a thread's cache has one owner. The cache guard can then be a plain flag plus a compiler signal fence, not an atomic read-modify-write.
+   - Derive the size class of a small block from its arena (page-aligned arena header), not from a per-block header.
+   - Prediction: **1t 2.12x → 1.21x; 4t 1.94x → 1.14x.** This needs an instruction count of the fast path before and after (a host check); no boot is needed to settle it.
+
+### compile.yes-dev-box, 2.05x (0.26 s vs 0.13 s)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 279 ms, 4 CPUs) | 249.2 ms | 103.1 / 69.3 / 17.4 / 4.8 ms | 654 ms | 6,837 | zero-fill 50,975, file 9,670, COW 9,299 |
+| Linux (bench process tree) | 168.5 ms | 57.3 ms system (perf stat) | - | 353 | 53,966 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| futex | 54,251 | 1022.03 ms | 18.84 µs | 26.2 ms | 1,712 | 367.89 ms |
+| read | 1,492 | 523.05 ms | 350.57 µs | 8.2 ms | 3,660 | 24.78 ms |
+| munmap | 4,359 | 22.00 ms | 5.05 µs | 19.1 ms | 279 | 4.03 ms |
+| clone | 85 | 12.06 ms | 141.84 µs | 11.9 ms | 74 | 2.21 ms |
+| mmap | 5,504 | 12.84 ms | 2.33 µs | 11.7 ms | 584 | 3.07 ms |
+| mprotect | 1,516 | 5.64 ms | 3.72 µs | 7.2 ms | 254 | 1.47 ms |
+| newfstatat | 1,122 | 4.66 ms | 4.16 µs | 4.7 ms | 682 | 2.16 ms |
+| openat | 340 | 5.78 ms | 16.99 µs | 3.2 ms | 564 | 2.48 ms |
+
+1. **Where the time goes.**
+   - Breenix is busy for 0.46 CPU-s, against Linux's 0.22 task-clock.
+   - User: 0.25 vs 0.17 s. About 30 ms of that is ld-breenix.
+   - Kernel: 0.19 vs 0.06 s.
+   - futex: 54,251 calls vs 1,712. mmap: 5,504 vs 584. munmap: 4,359 vs 279. mprotect: 1,516 vs 254.
+   - Fault counts are close: 70,000 on Breenix vs 54,000 on Linux.
+2. **Mechanism:** U3, U1 and K-b, U4, K-c, and T1 for the remaining user time.
+3. **Design:** T1 (futex economy), L1, M1, K4, K5 and C1. Prediction: **2.05x → 1.42x.** It stays over 1.2x because user CPU in cargo and rustc dominates once the kernel shares shrink.
+
+### compile.hello-object, 1.99x (17.4 ms vs 8.7 ms)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 24 ms, 4 CPUs) | 10.9 ms | 3.3 / 2.7 / 5.5 / 0.8 ms | 72 ms | 597 | zero-fill 1,766, file 1,992, COW 1,393 |
+| Linux (bench process tree) | 6.1 ms | 4.1 ms system (perf stat) | - | 22 | 5,804 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| futex | 1,002 | 23.00 ms | 22.96 µs | 0.3 ms | 507 | 18.82 ms |
+| read | 67 | 27.11 ms | 404.58 µs | 0.0 ms | 126 | 0.10 ms |
+| newfstatat | 60 | 0.45 ms | 7.47 µs | 1.2 ms | 40 | 0.07 ms |
+| munmap | 185 | 0.69 ms | 3.75 µs | 0.6 ms | 38 | 0.21 ms |
+| openat | 45 | 0.69 ms | 15.34 µs | 0.4 ms | 63 | 0.18 ms |
+| fsync | 3 | 8.78 ms | 2927.26 µs | 0.0 ms | 2 | 0.07 ms |
+| mmap | 351 | 0.43 ms | 1.22 µs | 0.3 ms | 99 | 0.40 ms |
+| unlinkat | 4 | 0.27 ms | 66.42 µs | 0.3 ms | 4 | 0.03 ms |
+
+1. **Where the time goes.** User 11 ms (6.3 ms of it ld-breenix) vs Linux's 6.1 ms. 5.5 ms of BreenFS kernel-thread work (the object write and the wrapper's fsyncs). 1,002 futex calls vs 507. Fault counts are similar (5,151 vs 5,804).
+2. **Mechanism:** U4, S2 and S3, U3, K-c.
+3. **Design:** L1, D4, D2, T1, K5 and C1. Prediction: **1.99x → 1.22x.**
+
+### compile.bcc 1.97x, bld 1.54x, bmake 1.52x, bobj 1.66x
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 14967 ms, 4 CPUs) | 9325.0 ms | 5081.4 / 572.4 / 106.7 / 89.1 ms | 44678 ms | 43,144 | zero-fill 816,927, file 9,886, COW 9,263 |
+| Linux (bench process tree) | 7404.6 ms | 147.7 ms system (perf stat) | - | 153 | 167,175 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| futex | 19,015 | 93425.98 ms | 4913.28 µs | 25.3 ms | 1,494 | 927.07 ms |
+| munmap | 67,968 | 2490.50 ms | 36.64 µs | 2497.2 ms | 222 | 2.82 ms |
+| mmap | 69,068 | 1812.72 ms | 26.25 µs | 1829.4 ms | 507 | 2.68 ms |
+| read | 6,998 | 29869.01 ms | 4268.22 µs | 9.5 ms | 11,183 | 33.68 ms |
+| mprotect | 20,972 | 667.65 ms | 31.84 µs | 665.4 ms | 199 | 1.22 ms |
+| openat | 422 | 26.53 ms | 62.87 µs | 21.2 ms | 551 | 2.51 ms |
+| clone | 33 | 10.90 ms | 330.16 µs | 10.8 ms | 30 | 1.05 ms |
+| newfstatat | 1,929 | 9.51 ms | 4.93 µs | 8.3 ms | 951 | 2.22 ms |
+
+1. **Where the time goes** (bcc). These builds run nearly serially, so wall time tracks busy CPU.
+   - Busy CPU: 14.55 CPU-s on Breenix (net of the instrument) against 7.55 s on Linux.
+   - User: 9.33 vs 7.40 s.
+   - mmap, munmap and mprotect: 4.35 CPU-s net. Linux spends 0.15 s of system time on everything.
+   - Zero-fill faults: 0.48 s.
+   - bld, bmake and bobj have the same shape at smaller scale. Their mapping share is 14%, 14% and 8%, and their user ratios are 1.17x, 1.18x and 1.38x.
+2. **Mechanism:** K-b (per-call cost grows with mapping count), U1 (call count and re-zeroing), K-c, U3, and T1 for the user-time gap.
+3. **Design:**
+   - **K4:** keep the VMAs in an ordered tree keyed by start, and keep running totals for RLIMIT_AS and RLIMIT_DATA, updated on insert, remove, split and protection change. `range_is_mapped`, `covered_bytes` and `unmap_range` then touch only the overlapping VMAs.
+   - **M1:**
+     - Keep freed large blocks in size-segregated caches with a byte bound and time decay, releasing pages with `MADV_DONTNEED` rather than unmapping.
+     - Serve alignments up to the page size from the size-class arenas.
+     - Grow realloc in place when the next pages are free, or move it with `mremap`.
+   - T1, K5 and M2 as above.
+   - **C1:** build the Breenix-hosted compiler with profile-guided optimization from a training run on Breenix, if T-C shows that the user gap follows the compiler build.
+   - Predictions: **bcc 1.97x → 1.14x, bld 1.54x → 1.09x, bmake 1.52x → 1.07x, bobj 1.66x → 1.21x.**
+   - Without C1, the model leaves them at 1.33x, 1.26x, 1.24x and 1.39x (and yes-dev-box at 1.55x, hello-object at 1.28x). The 35-row geomean is then 1.099x instead of 1.077x.
+
+### network.tcp-host-to-guest, 1.44x (693 MB/s vs 996 MB/s)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 61 ms, 4 CPUs) | 1.0 ms | 44.7 / 0.0 / 6.3 / 50.6 ms | 167 ms | 1,038 | zero-fill 57, file 0, COW 18 |
+| Linux (bench process tree) | 0.5 ms | 5.1 ms system (perf stat) | - | 519 | 148 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| recv_from | 19,204 | 47.31 ms | 2.46 µs | 43.9 ms | 516 | 6.04 ms |
+| fsync | 3 | 34.35 ms | 11449.39 µs | 0.0 ms | 2 | 0.05 ms |
+| write | 3 | 0.05 ms | 16.69 µs | 0.5 ms | 2 | 0.03 ms |
+| unlinkat | 1 | 0.05 ms | 45.29 µs | 0.2 ms | 1 | 0.03 ms |
+| newfstatat | 5 | 0.30 ms | 60.21 µs | 0.0 ms | 19 | 0.10 ms |
+| mkdirat | 1 | 0.23 ms | 228.96 µs | 0.0 ms | 1 | 0.04 ms |
+| connect | 1 | 0.22 ms | 220.21 µs | 0.0 ms | 1 | 0.04 ms |
+| renameat | 1 | 0.20 ms | 201.00 µs | 0.0 ms | 1 | 0.01 ms |
+
+1. **Where the time goes.** 19,204 `recv_from` calls at 2.46 µs vs Linux's 516. Interrupts take 21% of the window's CPU. The receiver is not CPU-bound (69% idle), so the cost is wake latency per small read.
+2. **Mechanism:** K-e.
+3. **Design (N1, the old F14):** wake the reader once per receive batch (after the NAPI poll that queued data), not per segment. Deliver everything queued in order up to the caller's length. Enlarge the RX ring and its poll budget. K1 speeds the copy. Prediction: **1.44x → 1.02x.**
+
+### memory.anonymous-touch, 1.35x (45 ms vs 34 ms)
+
+| side | user CPU | kernel CPU (syscalls / faults / kernel threads / IRQ) | idle | context switches | page faults |
+|---|---:|---|---:|---:|---|
+| Breenix (case window 59 ms, 4 CPUs) | 1.4 ms | 4.5 / 44.1 / 6.4 / 1.2 ms | 178 ms | 603 | zero-fill 65,559, file 0, COW 18 |
+| Linux (bench process tree) | 5.0 ms | 31.6 ms system (perf stat) | - | 5 | 65,675 minor |
+
+| syscall | Breenix calls | Breenix entry-to-exit total | Breenix mean | Breenix sampled CPU | Linux calls | Linux strace -c seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| munmap | 1 | 3.74 ms | 3736.00 µs | 3.6 ms | 9 | 6.29 ms |
+| openat | 26 | 0.20 ms | 7.51 µs | 0.5 ms | 31 | 0.16 ms |
+| fsync | 3 | 8.70 ms | 2900.94 µs | 0.0 ms | 2 | 0.07 ms |
+| newfstatat | 5 | 0.34 ms | 67.97 µs | 0.2 ms | 19 | 0.07 ms |
+| mkdirat | 1 | 0.17 ms | 169.17 µs | 0.2 ms | 1 | 0.00 ms |
+| read | 53 | 0.17 ms | 3.19 µs | 0.0 ms | 99 | 0.45 ms |
+| unlinkat | 1 | 0.16 ms | 157.79 µs | 0.0 ms | 1 | 0.03 ms |
+| renameat | 1 | 0.15 ms | 148.00 µs | 0.0 ms | 1 | 0.02 ms |
+
+1. **Where the time goes.** 65,559 zero-fill faults at 0.574 µs (37.6 ms) vs Linux's 65,673 faults in about 31.6 ms of system time.
+2. **Mechanism:** K-c.
+3. **Design (K5):**
+   - Fault-ahead for anonymous memory: when a fault lands right after the previous one in the same VMA, map the next few zeroed pages too, bounded by the VMA and by a small window that doubles on each sequential hit.
+   - Keep a pool of pre-zeroed frames, refilled by an idle-priority thread.
+   - Sparse access patterns keep one page per fault.
+   - Prediction: **1.35x → 1.00x.**
+
+### network.scp-upload, 2.06x (146 ms vs 71 ms) and network.scp-download, 1.68x (167 ms vs 99 ms)
+
+No Breenix profile (see the row's section).
+
+Linux sftp-server child: user 0.0 ms, system 9.0 ms, 112 context switches, 1,538 minor faults.
+
+| syscall (Linux) | calls | strace -c seconds |
+|---|---:|---:|
+| ppoll | 511 | 4.03 ms |
+| read | 500 | 4.35 ms |
+| write | 68 | 2.32 ms |
+| lseek | 32 | 0.23 ms |
+| mmap | 22 | 0.08 ms |
+
+1. **Where the time goes.** No Breenix profile exists (section 2).
+   - The unprofiled pair shows 8 MB at 55 MB/s up and 48 MB/s down. Raw TCP on the same VM runs at 693 and 382 MB/s, and `ssh.round-trip` is 0.31x, so neither the network path nor session setup explains it.
+   - Linux's sftp-server child uses 9 ms of system CPU and 500 reads for the upload.
+2. **Mechanism:** unattributed. Leads:
+   - N1 (scalar ChaCha20 in bsshd);
+   - K-e on upload's receive side;
+   - S5 and K-a for the file write and read;
+   - bsshd's channel window and packet sizes (`libs/libbreenix/src/ssh/channel.rs:15-18`).
+3. **Design:** T-F first. Then N1 (receive), N2 (four-block NEON ChaCha20 and 64-bit-limb Poly1305; NEON is part of the ARMv8-A base architecture) and W1. Prediction: **upload 2.06x → 1.73x, download 1.68x → 1.49x.** 65–75% of these rows is unattributed and carries no prediction.
+
+## 7. Ranked fix list
+
+Ranked by drop in the 35-row geometric mean per hour of work, each step evaluated after the fixes above it. "Drop per hour" is the unweighted figure. Hours cover:
+
+- the change;
+- its check-first host tests;
+- one acceptance boot of what it reaches;
+- its ARM64 before/after pair.
+
+The geomean now is 1.686x.
+
+| Rank | Fix | Lane | Rows it moves (ratio before → after, in plan order) | Size | Risk | Depends on | Geomean after | Drop per hour |
+|---:|---|:---:|---|---|---|---|---:|---:|
+| 1 | **D1** Name and attribute cache sized to RAM, kept across commit installs | S | `disk.stat` 12.64→1.24; `disk.unlink` 9.96→8.27; `disk.create` 8.15→7.11; `disk.walk` 2.58→2.13 | 2 PR, 12 h | medium (stale-answer paths) | - | 1.555 | 0.674% |
+| 2 | **L1** ld-breenix: RELACOUNT fast loop, per-object segment cache, cached symbolic binds | P | `process.rustc-first-output` 2.75→1.22; `compile.rustc-vv` 2.76→1.54; `compile.hello-object` 1.99→1.61; `compile.yes-dev-box` 2.05→1.95; `compile.bobj` 1.66→1.59; `compile.bld` 1.54→1.53; `compile.bmake` 1.52→1.51; `compile.bcc` 1.97→1.97 | 2 PR, 10 h | low-medium | - | 1.481 | 0.487% |
+| 3 | **K1** Wide kernel/user copies (LDP/STP under a PAN window, FEAT_MOPS when present) | P | `disk.sequential-read` 1.90→1.00; `disk.sequential-write` 3.77→3.58; `disk.create` 7.11→6.99; `network.tcp-host-to-guest` 1.44→1.40; `network.scp-download` 1.68→1.64 | 1 PR, 6 h | medium (uaccess fault fix-ups) | - | 1.449 | 0.360% |
+| 4 | **M2** malloc fast path: no atomic RMW per call, headerless small classes | P | `memory.malloc-1t` 2.12→1.21; `memory.malloc-4t` 1.94→1.14; `compile.yes-dev-box` 1.95→1.91; `compile.bld` 1.53→1.51; `compile.bmake` 1.51→1.49; `compile.bcc` 1.97→1.95; `compile.bobj` 1.59→1.58 | 1 PR, 12 h | medium (fork and signal reentry) | - | 1.402 | 0.274% |
+| 5 | **K5** Fault path: anonymous fault-ahead and idle pre-zeroed frames | P | `memory.anonymous-touch` 1.35→1.00; `compile.rustc-vv` 1.54→1.27; `process.rustc-first-output` 1.22→1.03; `compile.yes-dev-box` 1.91→1.82; `compile.hello-object` 1.61→1.54; `compile.bobj` 1.58→1.55; `compile.bcc` 1.95→1.93; `compile.bld` 1.51→1.49; `compile.bmake` 1.49→1.47 | 2 PR, 12 h | medium-high (fault path) | - | 1.370 | 0.194% |
+| 6 | **W1** virtio-blk writeback: DMA from cache frames, larger runs, deeper window | S | `disk.sequential-write` 3.58→1.73; `disk.fsync` 4.03→3.87; `network.scp-upload` 2.06→1.99 | 2 PR, 16 h | medium (DMA lifetime of cache frames) | - | 1.339 | 0.142% |
+| 7 | **K4** VMA index: ordered tree plus running AS/DATA totals for mmap, munmap, mprotect | P | `compile.bcc` 1.93→1.40; `memory.driver-mmap` 6.37→5.99; `compile.bmake` 1.47→1.28; `compile.bld` 1.49→1.31; `compile.bobj` 1.55→1.46; `compile.yes-dev-box` 1.82→1.79 | 2 PR, 16 h | medium (the mapping paths) | - | 1.312 | 0.130% |
+| 8 | **D4** BreenFS: adopt committed nodes into the decoded cache; budget from RAM | S | `disk.fsync` 3.87→3.11; `disk.unlink` 8.27→8.09; `disk.create` 6.99→6.84; `compile.hello-object` 1.54→1.49 | 1 PR, 8 h | medium (cache coherence across generations) | - | 1.301 | 0.105% |
+| 9 | **D2** BreenFS foreground edits on decoded nodes, no replay copy, no commit-lock waits (F11) | S | `disk.unlink` 8.09→3.39; `disk.create` 6.84→3.26; `disk.fsync` 3.11→2.84; `compile.hello-object` 1.49→1.37 | 3 PR, 30 h | high (metadata engine) | D4 | 1.236 | 0.170% |
+| 10 | **D6** readdir from a decoded per-directory entry run, no pass per getdents | S | `disk.walk` 2.13→1.21 | 1 PR, 8 h | medium | T-E (ranked at half weight: rests on T-E) | 1.216 | 0.203% |
+| 11 | **D3** Metadata intent log with batched tree apply (F12 widened; on-disk format v2) | S | `disk.unlink` 3.39→1.74; `disk.fsync` 2.84→1.25; `disk.create` 3.26→1.75 | 5 PR, 60 h | high (format change; coordinator decision) | D2 | 1.145 | 0.101% |
+| 12 | **W2** CRC-32C over three interleaved streams | S | `disk.sequential-write` 1.73→1.53 | 1 PR, 4 h | low | - | 1.141 | 0.089% |
+| 13 | **N1** TCP receive: one wake per batch, drain the queued bytes, larger RX ring (F14) | P | `network.tcp-host-to-guest` 1.40→1.02; `network.scp-upload` 1.99→1.91 | 2 PR, 12 h | medium | - | 1.129 | 0.086% |
+| 14 | **K2** User-mode clock reads (vDSO-style data page) and a lean mmap path | P | `memory.driver-mmap` 5.99→4.22 | 2 PR, 10 h | medium (new user ABI page) | T-D (ranked at half weight: rests on T-D) | 1.118 | 0.100% |
+| 15 | **T1** Futex economy: condvar wakes only with waiters, bounded spin, std on futex | P | `compile.yes-dev-box` 1.79→1.67; `compile.hello-object` 1.37→1.28; `compile.bobj` 1.46→1.43; `compile.bld` 1.31→1.30; `compile.bmake` 1.28→1.27; `compile.bcc` 1.40→1.39 | 2 PR, 10 h | medium (sync primitives; std needs a toolchain restage) | - | 1.112 | 0.050% |
+| 16 | **N2** bsshd ChaCha20 four-block NEON and 64-bit-limb Poly1305 | P | `network.scp-upload` 1.91→1.73; `network.scp-download` 1.64→1.49 | 1 PR, 8 h | low-medium | T-F (ranked at half weight: rests on T-F) | 1.106 | 0.071% |
+| 17 | **C1** Build the Breenix-hosted rustc with profile-guided optimization | P | `compile.bcc` 1.39→1.21; `compile.bobj` 1.43→1.26; `compile.bld` 1.30→1.12; `compile.bmake` 1.27→1.10; `compile.yes-dev-box` 1.67→1.54; `compile.hello-object` 1.28→1.22 | 2 PR, 30 h | medium (toolchain build pipeline) | T-C (ranked at half weight: rests on T-C) | 1.084 | 0.066% |
+| 18 | **M1** libc keeps freed large and over-aligned blocks; realloc grows in place | P | `compile.yes-dev-box` 1.54→1.42; `compile.bcc` 1.21→1.14; `compile.bobj` 1.26→1.21; `compile.bmake` 1.10→1.07; `compile.bld` 1.12→1.09 | 2 PR, 12 h | medium (suite memory readings) | T-A (ranked at half weight: rests on T-A) | 1.077 | 0.054% |
+
+### Two lanes that share no subsystem
+
+- **Lane P (processes and memory: kernel memory, copies and network; libc, loader, std, toolchain, bsshd)**, 138 h in rank order: L1 (10 h) → K1 (6 h) → M2 (12 h) → K5 (12 h) → K4 (16 h) → N1 (12 h) → K2 (10 h) → T1 (10 h) → N2 (8 h) → C1 (30 h) → M1 (12 h).
+- **Lane S (storage: BreenFS, block cache, virtio-blk)**, 138 h in rank order: D1 (12 h) → W1 (16 h) → D4 (8 h) → D2 (30 h) → D6 (8 h) → D3 (60 h) → W2 (4 h).
+
+- **Lane P** touches:
+  - kernel memory management: `memory/`, `process/limits.rs`, `syscall/mmap.rs`;
+  - the uaccess routines: `syscall/userptr.rs`;
+  - the time page and the socket/TCP receive path;
+  - libc, ld-breenix, the Rust fork's `sys/sync` selection, bsshd's crypto and the toolchain build.
+- **Lane S** touches `fs/breenfs/`, `fs/vfs/path_cache.rs`, `block/` and `drivers/virtio/block_mmio.rs`.
+- The lanes meet at one point. K1 and W1 both speed `sequential-write`, through different code, so their before/after pairs must not overlap.
+- Within Lane P, the std half of T1, and C1, need a toolchain restage before they reach the compile rows. The libc and ld-breenix halves reach them through the shipped `libc.so` (F1) and the loader.
+- The six measurements (section 9) go first in the lane that needs them. Each is a single targeted profile or host check.
+
+### Predicted ratio of each row over 1.2x after the whole list
+
+| Row | Now | After the list | Under 1.2x | Fixes that move it |
+|---|---:|---:|:---:|---|
+| `disk.stat` | 12.64x | 1.24x | **no** | D1 |
+| `disk.unlink` | 9.96x | 1.74x | **no** | D1, D4, D2, D3 |
+| `disk.create` | 8.15x | 1.75x | **no** | D1, K1, D4, D2, D3 |
+| `memory.driver-mmap` | 6.37x | 4.22x | **no** | K4, K2 |
+| `disk.fsync` | 4.03x | 1.25x | **no** | W1, D4, D2, D3 |
+| `disk.sequential-write` | 3.77x | 1.53x | **no** | K1, W1, W2 |
+| `compile.rustc-vv` | 2.76x | 1.27x | **no** | L1, K5 |
+| `process.rustc-first-output` | 2.75x | 1.03x | yes | L1, K5 |
+| `disk.walk` | 2.58x | 1.21x | **no** | D1, D6 |
+| `memory.malloc-1t` | 2.12x | 1.21x | **no** | M2 |
+| `network.scp-upload` | 2.06x | 1.73x | **no** | W1, N1, N2 |
+| `compile.yes-dev-box` | 2.05x | 1.42x | **no** | L1, M2, K5, K4, T1, C1, M1 |
+| `compile.hello-object` | 1.99x | 1.22x | **no** | L1, K5, D4, D2, T1, C1 |
+| `compile.bcc` | 1.97x | 1.14x | yes | L1, M2, K5, K4, T1, C1, M1 |
+| `memory.malloc-4t` | 1.94x | 1.14x | yes | M2 |
+| `disk.sequential-read` | 1.90x | 1.00x | yes | K1 |
+| `network.scp-download` | 1.68x | 1.49x | **no** | K1, N2 |
+| `compile.bobj` | 1.66x | 1.21x | **no** | L1, M2, K5, K4, T1, C1, M1 |
+| `compile.bld` | 1.54x | 1.09x | yes | L1, M2, K5, K4, T1, C1, M1 |
+| `compile.bmake` | 1.52x | 1.07x | yes | L1, M2, K5, K4, T1, C1, M1 |
+| `network.tcp-host-to-guest` | 1.44x | 1.02x | yes | K1, N1 |
+| `memory.anonymous-touch` | 1.35x | 1.00x | yes | K5 |
+
+## 8. Rows the plan cannot bring under 1.2x, and why
+
+Clearly over after the whole list:
+
+- **`disk.unlink` (1.74x) and `disk.create` (1.75x).** Even with D3, the model keeps several microseconds per operation of node and allocator work that it cannot remove on evidence. Reaching 1.2x needs about 3.3 µs per unlink and 5 µs per create, all-in. I can name no design in this tree that has been shown to reach that. D3 is also an on-disk format change that needs the coordinator's decision.
+- **`memory.driver-mmap` (4.22x).** About 4 µs of the 7.2 µs row lies outside the syscalls the instrument accounts. No fix can be aimed at it until T-D says where it goes.
+- **`disk.sequential-write` (1.53x).**
+  - After W1, W2 and K1, the row is bounded by the device's service time.
+  - The Linux half has ranged from 0.35 to 0.58 s across the last six pairs, so the ratio this plan is judged against is unstable.
+  - Against the six-pair Linux median (about 0.37 s), the predicted ratio is about 1.45x.
+- **`network.scp-upload` (1.73x) and `network.scp-download` (1.49x).** Unprofiled. Most of each row is unattributed.
+- **`compile.yes-dev-box` (1.42x).** Once the kernel shares shrink, user CPU in cargo and rustc dominates. Its 1.5x user ratio is larger than C1's predicted gain.
+
+Inside the model's error (1.21x to 1.27x), so not promised: `disk.stat` 1.24x, `disk.fsync` 1.25x (needs D3), `compile.rustc-vv` 1.27x, `compile.hello-object` 1.22x, `disk.walk` 1.21x, `memory.malloc-1t` 1.21x and `compile.bobj` 1.21x.
+
+## 9. Thin evidence, and the one measurement that settles each point
+
+- **T-A (decides M1's size).** Who issues bcc's 69,068 mmaps, 67,968 munmaps and 20,972 mprotects? Measure: one profiled bcc with the profiler recording, per mapping syscall, its length, flags and the two user return addresses above the libc wrapper, symbolized on the Mac. A dominant libc `malloc`/`posix_memalign` caller confirms M1. A different library (for example a stack-growth helper) moves the fix there.
+- **T-B (confirms D1's hit rate).** Path-cache hit, miss and whole-view invalidation counters over one small-files profile. A hit rate above 95% after D1 is the prediction.
+- **T-C (decides C1).** Is the compile rows' user gap the compiler build or Breenix?
+  - Measure on the Linux reference guest, black box: time bcc with the distributed nightly against a Linux-hosted build of our fork at a763a7dd7 with the ak5 build configuration.
+  - If ours is about 1.2x slower in user time on Linux too, the gap is the build, and C1 closes it. If they match, the gap is on Breenix, and the next profile looks at TLB and cache behaviour.
+- **T-D (explains driver-mmap).** Record CNTVCT at the bbench thread's exception entry and return and at the two clock reads around `map_ns`, in a per-thread event ring, for one file-map run. Settles where the 4 unaccounted µs go.
+- **T-E (splits compound rows).** bbench marks each row's start and end so the profiler can bracket its syscall and fault tables per row. One profile of small-files, walk and sequential then attributes create, stat, unlink, walk, write and read exactly. Today they share a case window with setup and cleanup.
+- **T-F (makes the scp rows attributable).** A profile-mode path that holds a capture open around a host-driven transfer. Then one profile of each scp direction.
+- **T-G (stabilizes the bar).** The Linux half of `sequential-write` and `scp-upload` varies by up to 1.9x between pairs. Take ten Linux samples per row in phase 3's baseline pair, and report those rows' ratios against that median.
+
+Also thin:
+
+- The shares in section 6 for `disk.walk`, `compile.hello-object` and the scp rows. T-E and T-F settle them.
+- `TcpSock::recv_user`'s 49.6% self time, which is unexplained by its body. It may be the inlined `wait_until` spinning. N1's acceptance pair will show it.
+
+## 10. Order of work proposed to the coordinator
+
+1. Start the two lanes at once:
+   - Lane S with D1, which ranks first and stands on code facts alone.
+   - Lane P with L1, then K1 and M2.
+2. Run T-A, T-C and T-E early. They cost one profile or host check each and decide M1, C1, D6 and the walk prediction.
+3. Bring D3 (format v2) to the coordinator when D2 has landed and its pair is in. It is the only path in this plan that takes `disk.fsync` near 1.2x and `disk.unlink` and `disk.create` below 2x.
+4. Each fix carries:
+   - its rows and predicted ratios from section 7;
+   - its check-first host tests;
+   - one acceptance boot;
+   - the DEV-101(3) boot gate;
+   - its ARM64 before/after pair.
+
+   A fix that misses its prediction is re-attributed before the next one starts (DEV-121(4)).
+
+## Appendix: artifacts
+
+Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
+
+- `breenix/` (profile, per-row `report.json`)
+- `linux/` (black box)
+- `bench-show.json` and `pair-rows.json` (Vigil)
+- `plan-work/`:
+  - `history.py` (ratio history)
+  - `model.py` and `model-out.json` (ranking)
+  - `rowtables.py` (per-row tables)
+  - `build.py` (this document)
