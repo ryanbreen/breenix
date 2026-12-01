@@ -33,6 +33,7 @@ extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut u8;
     fn munmap(addr: *mut u8, len: usize) -> i32;
     fn mincore(addr: *mut u8, len: usize, vec: *mut u8) -> i32;
+    fn getpagesize() -> i32;
 }
 const PROT_READ_WRITE: i32 = 1 | 2;
 const MAP_PRIVATE: i32 = 2;
@@ -82,6 +83,23 @@ unsafe impl GlobalAlloc for Lazy {
         ptr
     }
 
+    /// A fresh mapping is already zero, so a zeroed block of one is not written. Breenix's
+    /// calloc writes only its 16-byte header there, so the block's other pages are not
+    /// resident yet; this one writes no header, so none is.
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if mapped(layout) {
+            unsafe { self.alloc(layout) }
+        } else {
+            let _ = WATCH.try_with(|watch| {
+                if let Some(mut w) = watch.get() {
+                    w.largest = w.largest.max(layout.size());
+                    watch.set(Some(w));
+                }
+            });
+            unsafe { System.alloc_zeroed(layout) }
+        }
+    }
+
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if !mapped(layout) {
             return unsafe { System.dealloc(ptr, layout) };
@@ -107,9 +125,10 @@ fn live_blocks() -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// Resident pages of the block at `addr`, and its pages.
+/// Resident host pages of the block at `addr`, and its host pages (16 KiB on Apple
+/// silicon, whose kernel reports one entry for each).
 fn residency(addr: usize, len: usize) -> (usize, usize) {
-    let pages = len.div_ceil(PAGE);
+    let pages = len.div_ceil(unsafe { getpagesize() } as usize);
     let mut vec = vec![0u8; pages];
     assert_eq!(unsafe { mincore(addr as *mut u8, len, vec.as_mut_ptr()) }, 0, "mincore");
     (vec.iter().filter(|&&page| page & 1 != 0).count(), pages)
