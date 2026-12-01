@@ -319,6 +319,46 @@ slab pages (+19, +30, +40) and in slack that grew inside spans that stayed mappe
 5, 0, 6 pages). The records hold no per-class slab count at either reading, so which classes
 hold breengel's extra pages is not in them.
 
+### The review of 291c8bdff: both Majors stay open, for a coordinator call
+
+No code changed this round, and no boot ran. Both Majors come down to how the slab layer places
+retained objects, which is the E1 allocator's design or the reading's unit. Neither is a detail
+this branch can settle under DEV-39(2).
+
+The records do carry the slab layer's live bytes. `heap_live_bytes` is slab objects handed out
+and not in a magazine, plus span blocks, vmap blocks and the reserve (`kmem::heap_stats`). So
+slab live bytes are `heap_live_bytes` less the span arenas' `used_bytes` less `vmap_bytes`.
+Slab pages are `heap_frames` less 512 per live span (`span_spans_mapped` less
+`span_spans_unmapped`). `vmap_bytes` was 20,744,896 at 12 of the 12 readings below (before and after, 2 suites, 3 boots). The figures come
+from each suite's first before and after record (`churnslab/r3/slablive.py`):
+
+| suite | boot | slab live bytes, change | slab pages, change | counted |
+|---|---|---|---|---|
+| breengel | third pass (65d531d4a) | +13,696 | +19 | 44 |
+| breengel | boot1 (89b20c961) | +21,344 | +30 | 47 |
+| breengel | r2 (67b74ee80) | +21,344 | +40 | 63 |
+| gui-apps | third pass | +22,512 | +35 | 42 |
+| gui-apps | boot1 | +23,120 | +43 | 55 |
+| gui-apps | r2 | +20,256 | +30 | 39 |
+
+- **breengel memory/reclaimed, 63 against 48 (open).** boot1 and r2 retained the same slab
+  bytes across breengel, +21,344, about 5 pages' worth. Those bytes held 30 pages in one boot
+  and 40 in the other. The 16 counted pages between 47 and 63 are where the same retained
+  objects landed, not more retention. After a complete op 6 the slab layer holds exactly the
+  pages with a live object in them. A CPU's magazine hands out rounds in free order, whatever
+  their page, so an object kept past the suite stays on a page its transient neighbours have
+  left. The second slab release cannot give that page back. Bringing this reading under 48 needs
+  one of two things. Either the slab layer places long-lived objects differently, which is the
+  E1 magazine and partial-slab design. Or the reading counts slab memory in live bytes rather
+  than pages, which is the unit of the shared reading in `libs/libbreenix/src/suite_memory.rs`. Both are coordinator calls.
+- **windows/churn's page (open).** Churn's one diagnostic boot passed, so no class was named.
+  DEV-156(3) allows no further boot without a fix in hand. Churn's check is system-wide:
+  MemFree and the frames-by-site report are counts for the whole system, not for one process. So the held page can
+  come from churn's own cycles, or from a long-lived object another process places on a new page
+  during them. These are the same placement effect, one page in size. The code alone cannot
+  tell them apart, and a fix chosen without the class would be a guess. The class report from
+  67b74ee80 names the class the next time a run holds the page.
+
 ## Acceptance result of 788d634cb (an earlier round)
 
 The kernel and userspace trees at 788d634cb, the first acceptance boot's head
