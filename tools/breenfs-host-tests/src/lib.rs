@@ -341,6 +341,7 @@ pub mod sleep_lock;
 #[cfg(test)]
 pub mod sync {
     pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
+    pub type SpinLock<T> = spin::Mutex<T>;
 }
 #[cfg(test)]
 pub mod irq_safe_mutex {

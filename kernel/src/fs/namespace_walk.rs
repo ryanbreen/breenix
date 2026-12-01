@@ -6,7 +6,7 @@ pub(super) fn namespace_root() -> Node {
     Node::Fs(mount, mount.root_inode())
 }
 pub(super) fn top(stack: &[Frame]) -> Node {
-    stack.last().map_or(namespace_root(), |frame| frame.node)
+    stack.last().map_or_else(namespace_root, |frame| frame.node)
 }
 
 pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {

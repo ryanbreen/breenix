@@ -45,6 +45,12 @@ pub(super) enum Phase {
     Cleanup,
     Completion,
     MountExcluded,
+    #[cfg(not(test))]
+    #[cfg(feature = "profile")]
+    ForegroundLockWait,
+    #[cfg(not(test))]
+    #[cfg(feature = "profile")]
+    ForegroundMaterialize,
 }
 const OPS: &[&str] = &[
     "create",
@@ -79,6 +85,12 @@ const PHASES: &[&str] = &[
     "cleanup",
     "completion",
     "mount-excluded",
+    #[cfg(not(test))]
+    #[cfg(feature = "profile")]
+    "foreground-lock-wait",
+    #[cfg(not(test))]
+    #[cfg(feature = "profile")]
+    "foreground-materialize",
 ];
 struct Slot {
     started: AtomicU64,

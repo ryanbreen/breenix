@@ -32,7 +32,7 @@
 //! symlinks are.
 
 use crate::fs::vfs::mount as mounts;
-use crate::fs::vfs::{NodeAttrs, NodeKind, VNode};
+use crate::fs::vfs::{path_cache, NodeAttrs, NodeKind, VNode};
 use crate::syscall::errno::{EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -413,14 +413,15 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
         // the whole root filesystem lock here makes even /proc/net/pnp wait
         // behind unrelated file writes. Other callers still check the real
         // directory's search permissions below.
-        let virtual_cover = match top(&stack) {
+        let current = top(&stack);
+        let virtual_cover = match current {
             Node::Fs(mount, dir) => mounts::virtual_cover((mount.0, dir), &name),
             _ => None,
         };
         let entering_virtual_mount = virtual_cover.is_some();
         let searched_inode = if entering_virtual_mount && cred.euid == 0 {
             None
-        } else if let Node::Fs(mount, dir) = top(&stack) {
+        } else if let Node::Fs(mount, dir) = current {
             let node = match stack.last().and_then(|f| f.pin.clone()) {
                 Some(node) => node,
                 None => mounts::filesystem(mount.0)?.open(dir)?,
@@ -430,7 +431,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                 return Err(crate::syscall::errno::EACCES as u64);
             }
             Some((node, inode))
-        } else if let Node::User(mount, node) = top(&stack) {
+        } else if let Node::User(mount, node) = current {
             let attr = super::ufs::path::getattr(mount, node)?;
             let attrs = super::ufs::path::attrs(attr);
             if !attrs.is_dir() { return Err(ENOTDIR as u64); }
@@ -461,7 +462,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
             }
             _ => last = Last::Name,
         }
-        match top(&stack) {
+        match current {
             Node::User(mount, dir) => {
                 match super::ufs::path::lookup(mount, dir, &name) {
                     Ok(attr) => {
@@ -531,13 +532,9 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                     continue;
                 }
                 let (parent_node, dir_inode) = searched_inode.ok_or(ENOTDIR as u64)?;
-                let fs = parent_node.filesystem.clone();
-                let found = match fs.lookup_open(&parent_node, &name) {
-                    Ok(node) => Some(node),
-                    Err(error) if error.0 == ENOENT => None,
-                    Err(error) => return Err(error.into()),
-                };
-                let Some(node) = found else {
+                let fs = &parent_node.filesystem;
+                let found = path_cache::lookup_open(&parent_node, &name)?;
+                let Some((node, inode)) = found else {
                     if !is_final {
                         return Err(ENOENT as u64);
                     }
@@ -564,7 +561,6 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                     });
                 };
                 let ino = node.ino;
-                let inode = fs.getattr(ino)?;
                 if inode.kind == NodeKind::Directory {
                     if let Some(entered) = mounts::enter((mount.0, ino)) {
                         stack.try_reserve(1).map_err(|_| 12u64)?;
@@ -631,7 +627,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
             };
             // The final name's directory is the frame below it, on the same
             // filesystem unless the name is a filesystem root.
-            let below = stack.len().checked_sub(2).map_or(namespace_root(), |i| stack[i].node);
+            let below = stack.len().checked_sub(2).map_or_else(namespace_root, |i| stack[i].node);
             let entry_dir = match (mode, last, below) {
                 (Mode::Rename | Mode::Entry, Last::Name, Node::Fs(dir_mount, dir))
                     if dir_mount == mount =>

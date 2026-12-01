@@ -2,8 +2,7 @@
 //! Attribute policy tests pass explicit credentials instead of using current().
 pub mod process {
     pub use crate::credentials;
-    pub struct Cwd;
-    impl Cwd { pub fn umask(&self) -> u32 { 0 } }
+    pub use super::super::HostCwd as Cwd;
     pub struct Process {
         pub cred: credentials::ProcessCredentials,
         pub cwd: Cwd,
@@ -12,7 +11,13 @@ pub mod process {
     impl Manager {
         pub fn find_process_by_thread(&self, _tid: u64) -> Option<(u64, &Process)> { None }
     }
-    pub fn manager() -> Option<Manager> { None }
+    pub struct ManagerGuard(Option<Manager>);
+    impl core::ops::Deref for ManagerGuard {
+        type Target = Option<Manager>;
+
+        fn deref(&self) -> &Self::Target { &self.0 }
+    }
+    pub fn manager() -> ManagerGuard { ManagerGuard(None) }
 }
 pub mod task {
     pub mod thread {

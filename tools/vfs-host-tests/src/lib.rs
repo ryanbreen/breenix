@@ -47,8 +47,16 @@ pub mod ext2 {
     }
 }
 pub mod fs {
-    pub use crate::{attrs, breenfs, errno, ext2, vfs, permissions};
-    pub use crate::statfs_support::{namei, ufs};
+    pub use crate::{attrs, breenfs, errno, ext2, permissions};
+    pub use crate::namei_support::{devfs, devptsfs, procfs, ufs};
+    pub use crate::statfs_support::namei;
+
+    pub mod vfs {
+        pub use crate::statfs_support::mount;
+        pub use crate::vfs::*;
+    }
+
+    pub use crate::native_namei_wrapper::native_namei;
 }
 pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()
@@ -93,6 +101,7 @@ pub mod permissions;
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;
 mod attribute_support;
+pub use fs::native_namei::SharedWorkingDir as HostCwd;
 pub use attribute_support::{process, task, test_control};
 
 #[path = "../../../kernel/src/fs/vfs/exec.rs"]
@@ -113,6 +122,12 @@ mod memory_device;
 mod boot_namespace_tests;
 
 pub mod statfs_support;
+mod namei_support;
+pub use namei_support::ipc;
+#[path = "native_namei.rs"]
+mod native_namei_wrapper;
+#[path = "../tests/name_cache.rs"]
+mod name_cache;
 
 #[path = "breenfs.rs"]
 pub mod breenfs;
@@ -126,6 +141,7 @@ pub mod validator;
 pub mod sleep_lock;
 pub mod sync {
     pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
+    pub type SpinLock<T> = spin::Mutex<T>;
 }
 pub mod irq_safe_mutex {
     // Host tests run on OS threads and have no guest interrupts to mask.
