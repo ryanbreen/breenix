@@ -124,6 +124,28 @@ fn stat(path: &[u8], cred: &Credentials) -> Result<NodeAttrs, u64> {
 }
 
 #[test]
+fn commit_keeps_unchanged_name_and_attribute_entries() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"dir");
+    let ino = root.file(dir, b"keep");
+    let parent = root.fs.open(dir).unwrap();
+    let (held, attrs) = crate::vfs::path_cache::lookup_open(&parent, b"keep")
+        .unwrap()
+        .unwrap();
+    assert_eq!(attrs.ino, ino);
+    root.file(root.root, b"other");
+    root.fs.sync().unwrap();
+
+    let before = root.passes();
+    let (node, current) = crate::vfs::path_cache::lookup_open(&parent, b"keep")
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&node, &held));
+    assert_eq!(current, attrs);
+    assert_eq!(root.passes() - before, 0, "commit evicted an unchanged entry");
+}
+
+#[test]
 fn repeated_deep_stat_uses_at_most_three_mount_passes() {
     let (_registry, root) = fixture();
     let mut dir = root.root;
@@ -208,6 +230,9 @@ fn next_walk_sees_directory_overwrite() {
     assert_eq!(stat(b"/b/to", &cred).unwrap().ino, from);
     assert_eq!(stat(b"/b/to/leaf", &cred).unwrap().ino, leaf);
     assert_eq!(stat(b"/a/from", &cred), Err(ENOENT as u64));
+    root.fs.sync().unwrap();
+    assert_eq!(stat(b"/a/from/leaf", &cred), Err(ENOENT as u64));
+    assert_eq!(stat(b"/b/to/leaf", &cred).unwrap().ino, leaf);
 }
 
 #[test]
@@ -265,8 +290,12 @@ fn link_count_and_timestamps_change_through_both_names() {
         .unwrap();
     assert_eq!(stat(b"/file", &cred).unwrap().times.mtime, modified);
     assert_eq!(stat(b"/alias", &cred).unwrap().times.mtime, modified);
+    root.fs.sync().unwrap();
+    assert_eq!(stat(b"/file", &cred).unwrap().nlink, 2);
+    assert_eq!(stat(b"/alias", &cred).unwrap().times.mtime, modified);
     root.remove(root.root, b"alias", file, false);
     assert_eq!(stat(b"/file", &cred).unwrap().nlink, 1);
+    assert_eq!(stat(b"/alias", &cred), Err(ENOENT as u64));
 }
 
 #[test]
@@ -320,6 +349,8 @@ fn writes_and_truncate_are_visible_to_stat() {
         .unwrap();
     assert_eq!(stat(b"/file", &cred).unwrap().size, 4);
     root.fs.resize(&node, 2, false, &|_| Ok(())).unwrap();
+    assert_eq!(stat(b"/file", &cred).unwrap().size, 2);
+    root.fs.sync().unwrap();
     assert_eq!(stat(b"/file", &cred).unwrap().size, 2);
 }
 
