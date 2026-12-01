@@ -449,6 +449,11 @@ impl BufferIndex {
         Self { leaves: VecDeque::new() }
     }
 
+    /// The entries in the index, clean, dirty and in flight.
+    fn len(&self) -> usize {
+        self.leaves.iter().map(|leaf| leaf.len()).sum()
+    }
+
     fn lower_bound(&self, bound: Bound<Key>) -> (usize, usize) {
         let before = |key| match bound {
             Bound::Included(start) => key < start,
@@ -755,6 +760,14 @@ impl State {
 /// Entries a shrink may visit beyond its target, so a few pinned entries at
 /// the cold end do not end it before it frees anything.
 pub const SHRINK_BATCH: usize = 8;
+/// What `BufferCache::release_clean` did: the entries it dropped, and the
+/// entries left in the cache (in use, in flight or dirty) when it finished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Release {
+    pub released: usize,
+    pub kept: usize,
+}
+
 /// Entries `release_clean` drops per hold of the state lock, so a release
 /// of a full cache does not keep interrupts masked for its whole walk.
 const RELEASE_BATCH: usize = 64;
@@ -1703,18 +1716,29 @@ impl<W: Wait> BufferCache<W> {
     }
 
     /// Give back the cache's clean, unpinned entries with no waiter, by the
-    /// shrinker's rule but over the whole LRU, and return how many were
-    /// dropped. A suite's memory reading calls this first (DEV-139), so the
-    /// reading counts memory the cache cannot give back (pinned, dirty or
-    /// in-flight entries) and not entries it keeps by design. It waits for
-    /// the state lock, and takes it once per `RELEASE_BATCH` entries.
-    pub fn release_clean(&self) -> usize {
-        let mut total = 0;
+    /// shrinker's rule but over the whole LRU. A suite's memory reading calls
+    /// this first (DEV-139), so the reading counts memory the cache cannot
+    /// give back and not entries it keeps by design. It waits for the state
+    /// lock, and takes it once per `RELEASE_BATCH` entries.
+    ///
+    /// It returns how many entries it dropped and how many it kept. A kept
+    /// entry (in use, in flight or dirty) could go at a later release and so
+    /// offset a leak between two readings, so a reading needs 0 kept (the
+    /// review of #3421). A dirty entry's holder is asked for a commit, as a
+    /// full cache asks, so the entry can become clean before the next try.
+    pub fn release_clean(&self) -> Release {
+        let mut released = 0;
         loop {
-            let (released, more) = self.with(|state| state.release_clean(RELEASE_BATCH));
-            total += released;
-            if !more {
-                return total;
+            let (dropped, kept) = self.with(|state| {
+                let (dropped, more) = state.release_clean(RELEASE_BATCH);
+                (dropped, (!more).then(|| state.buffers.len()))
+            });
+            released += dropped;
+            if let Some(kept) = kept {
+                if kept != 0 {
+                    self.request_commits();
+                }
+                return Release { released, kept };
             }
         }
     }

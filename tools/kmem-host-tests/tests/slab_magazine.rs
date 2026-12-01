@@ -831,11 +831,11 @@ fn a_frame_request_with_no_frame_gets_back_pages_other_cpus_magazines_hold() {
 }
 
 /// A suite's memory reading (DEV-139) counts only after a release that
-/// reached every cached object (the review of #3421): what it skipped, a
+/// reached the cached objects (the review of #3421): what it skipped, a
 /// later release could give back and so offset a leak. With the 64-byte class's depot
 /// lock busy, CPU 1's magazines stay with the CPU and the release reports
 /// itself incomplete; once the lock is free, a release reaches them and
-/// leaves nothing the shrinker could still give back.
+/// leaves 0 pages the shrinker could still give back (`reclaimable`).
 #[test]
 fn a_release_that_meets_a_busy_depot_lock_is_incomplete() {
     let world = World::registered(2);

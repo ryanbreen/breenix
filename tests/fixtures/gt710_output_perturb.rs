@@ -20,14 +20,14 @@ pub trait Plain:Copy {}
 impl Plain for TcArm {} impl Plain for TcFired {}
 mod syscall {
     #[derive(Debug,PartialEq)] pub enum SyscallResult { Ok(u64),Err(u64) }
-    pub mod errno { pub const ENOSYS:i32=38; pub const EPERM:i32=1; pub const EINVAL:i32=22; pub const EFAULT:i32=14; }
+    pub mod errno { pub const ENOSYS:i32=38; pub const EPERM:i32=1; pub const EINVAL:i32=22; pub const EFAULT:i32=14; pub const EAGAIN:i32=11; }
     pub mod userptr {
         pub fn copy_to_user<T:Copy>(p:*mut T,v:&T)->Result<(),()> { unsafe{*p=*v;} Ok(()) }
     }
 }
 fn arch_without_interrupts<T>(f:impl FnOnce()->T)->T { f() }
-mod block { pub mod cache_kernel { pub fn release_clean()->usize { 0 } } }
-mod memory { pub mod kmem { pub fn release_slab_caches()->usize { 0 } } }
+mod block { pub mod cache_kernel { pub struct Release { pub released:usize, pub kept:usize } pub fn release_clean()->Release { Release { released:0, kept:0 } } } }
+mod memory { pub mod kmem { pub fn release_slab_caches()->bool { true } } }
 mod tracing { pub mod providers {
     pub mod gpu { pub fn reset_irq_masked(){} }
     pub mod window { pub fn reset_irq_masked(){} }
@@ -47,7 +47,7 @@ mod gpu { pub mod dev {
 } }
 mod test_control {
     use super::{tc_point,test_point,Plain,TcArm,TcFired,syscall::SyscallResult};
-    use super::syscall::errno::{EINVAL,EFAULT,ENOSYS,EPERM};
+    use super::syscall::errno::{EAGAIN,EINVAL,EFAULT,ENOSYS,EPERM};
     use crate::test_control as tc_op;
     pub const STATE:u32=0; pub const ARM:u32=1; pub const DISARM_ALL:u32=2; pub const FIRED:u32=3;
     pub const RESIDENT_CENSUS:u32=5; pub const RELEASE_CACHES:u32=6;

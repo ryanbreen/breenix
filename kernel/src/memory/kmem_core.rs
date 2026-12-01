@@ -537,7 +537,8 @@ pub trait Small {
     /// only when `wait` is false.
     fn drain_own(&self, wait: bool);
     /// 7.2 step 2: CPU `cpu`'s magazines into the depots, taking its lock
-    /// with `try_lock`. Returns false when that lock was busy.
+    /// with `try_lock`. Returns false when that lock was busy, or a busy
+    /// depot left a magazine with the CPU.
     fn drain(&self, cpu: usize) -> bool;
     /// The CPUs the per-CPU slot table describes.
     fn cpus(&self) -> usize;
