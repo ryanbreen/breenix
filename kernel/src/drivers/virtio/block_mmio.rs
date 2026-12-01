@@ -583,7 +583,7 @@ static mut BLOCK_DEVICES: [Option<BlockDeviceState>; MAX_BLOCK_DEVICES] =
     [const { None }; MAX_BLOCK_DEVICES];
 
 struct BlockDeviceState {
-    base: u64,
+    device: VirtioMmioDevice,
     capacity: u64,
     device_features: u64,
     slot: usize,
@@ -847,10 +847,10 @@ pub fn init() -> Result<(), &'static str> {
             break;
         }
         let base = VIRTIO_MMIO_BASE + (i as u64) * VIRTIO_MMIO_SIZE;
-        if let Some(mut device) = VirtioMmioDevice::probe(base) {
+        if let Some(device) = VirtioMmioDevice::probe(base) {
             if device.device_id() == device_id::BLOCK {
                 crate::serial_println!("[virtio-blk] Found block device {} at {:#x}", found, base);
-                init_device(&mut device, base, found, i)?;
+                init_device(device, found, i)?;
                 found += 1;
                 DEVICE_COUNT.store(found, core::sync::atomic::Ordering::Release);
                 crate::drivers::device_class::storage_initialized("virtio-blk", found);
@@ -869,8 +869,7 @@ pub fn init() -> Result<(), &'static str> {
 }
 
 fn init_device(
-    device: &mut VirtioMmioDevice,
-    base: u64,
+    mut device: VirtioMmioDevice,
     device_index: usize,
     slot: usize,
 ) -> Result<(), &'static str> {
@@ -979,7 +978,7 @@ fn init_device(
     unsafe {
         let ptr = &raw mut BLOCK_DEVICES;
         (*ptr)[device_index] = Some(BlockDeviceState {
-            base,
+            device,
             capacity,
             device_features,
             slot,
@@ -1204,16 +1203,7 @@ fn transfer(
             }
         }
         if published && with_engine(device_index, |engine| engine.publish()) == Some(true) {
-            match VirtioMmioDevice::probe(state.base) {
-                Some(device) => device.notify_queue(0),
-                None => {
-                    // The published chains are the device's now; the driver
-                    // cannot tell whether it will complete them.
-                    let reason = "Device disappeared";
-                    stop_device(device_index, guard);
-                    return Err(TransferFailure { reason, stage: "submit", slot: None, sector: start_sector });
-                }
-            }
+            state.device.notify_queue(0);
         }
         if count == 0 {
             break;
@@ -1414,7 +1404,7 @@ pub fn get_irq(device_index: usize) -> Option<u32> {
 
 #[inline]
 fn block_mmio_virt_base(state: &BlockDeviceState) -> u64 {
-    crate::memory::physical_memory_offset().as_u64() + state.base
+    state.device.base()
 }
 
 /// The device can no longer complete the requests it was given: it asks for
