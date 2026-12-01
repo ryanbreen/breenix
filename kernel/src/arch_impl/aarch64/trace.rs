@@ -52,6 +52,11 @@ pub static EXEC_TRACE_IDX: AtomicUsize = AtomicUsize::new(0);
 /// * `marker` - Single byte marker (e.g., b'E' for exec entry)
 #[inline(always)]
 pub fn trace_exec(marker: u8) {
+    // Once the buffer is full the shared index is only read: the syscall
+    // return calls this once per syscall, on any CPU.
+    if EXEC_TRACE_IDX.load(Ordering::Relaxed) >= 256 {
+        return;
+    }
     let idx = EXEC_TRACE_IDX.fetch_add(1, Ordering::Relaxed);
     if idx < 256 {
         // SAFETY: We're the only writer to this index (atomic increment ensures uniqueness)

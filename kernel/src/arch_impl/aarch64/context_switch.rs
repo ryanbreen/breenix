@@ -5257,11 +5257,20 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
     // The syscall return masks just before this call; the IRQ return is
     // already counted from its entry.
     super::irq_mask_account::opened();
-    crate::task::process_task::drain_deferred_fault_sigsegv_exits();
+    let cpu_id_early = Aarch64PerCpu::cpu_id() as usize;
+    // A fault exit or a deferred requeue this return may owe is announced in
+    // this CPU's pending-work word (`return_work`), read here by one load; a
+    // clear word skips both, and the word is not written. A bit is taken
+    // before its work is looked for.
+    let return_work = super::return_work::pending(cpu_id_early);
+    if return_work & super::return_work::FAULT_EXITS != 0
+        && super::return_work::take(cpu_id_early, super::return_work::FAULT_EXITS) != 0
+    {
+        crate::task::process_task::drain_deferred_fault_sigsegv_exits();
+    }
 
     // ── Lock-free pre-checks ──────────────────────────────────────
     let preempt_count = Aarch64PerCpu::preempt_count();
-    let cpu_id_early = Aarch64PerCpu::cpu_id() as usize;
     if !from_el0 {
         trace_kernel_resume_irq(frame);
     }
@@ -5301,8 +5310,12 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
     // permanently lost in the DEFERRED_REQUEUE slot. By processing deferred
     // requeues here, threads are returned to the ready queue even when we
     // can't do a full context switch.
-    let cpu_id = Aarch64PerCpu::cpu_id() as usize;
-    let deferred_tid = if cpu_id < DEFERRED_REQUEUE.len() {
+    // The slot is read only when its store posted `return_work::REQUEUE`.
+    let cpu_id = cpu_id_early;
+    let deferred_tid = if return_work & super::return_work::REQUEUE != 0
+        && super::return_work::take(cpu_id, super::return_work::REQUEUE) != 0
+        && cpu_id < DEFERRED_REQUEUE.len()
+    {
         DEFERRED_REQUEUE[cpu_id].swap(0, Ordering::Acquire)
     } else {
         0
@@ -5341,6 +5354,7 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
             true
         } else {
             DEFERRED_REQUEUE[cpu_id].store(deferred_tid, Ordering::Release);
+            super::return_work::post(cpu_id, super::return_work::REQUEUE);
             return 0;
         }
     } else {
@@ -5753,6 +5767,7 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
     //    this CPU's next exception, which runs on another stack.
     if staged_frame.is_none() && cpu_id < DEFERRED_REQUEUE.len() {
         let previous = DEFERRED_REQUEUE[cpu_id].swap(old_id, Ordering::AcqRel);
+        super::return_work::post(cpu_id, super::return_work::REQUEUE);
         let old_thread = sched.get_thread(old_id);
         trace_defer_requeue(TRACE_DEFER_REQUEUE_STORE, old_id, previous, old_thread);
         if let Some(thread) = old_thread {
