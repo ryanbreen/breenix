@@ -28,3 +28,21 @@ lines and failed mounts are reported on standard error; other entries are still
 attempted and the command exits with status 1 if any failed. A missing
 `/etc/shares` is silently accepted. Running `mount` without arguments lists
 current mounts.
+
+## QEMU suite fixture
+
+`gui-apps` selections that use Gus Kit SMB and the `network-shares` suite
+use the dedicated `breenix-qemu-smb` instance on the boot host. Provision it
+with `python3 scripts/qemu-smb-install.py`. The installer uses the SSH alias
+and SMB credentials already in the private VM site file (default
+`~/.config/breenix/vm-site`). It is safe to run again when the fixture is idle.
+
+The QEMU launcher forwards its local port over SSH to the boot host's
+`127.0.0.1:1445` proxy for that instance. The guest continues to mount
+through `10.0.2.2` and the forwarded port. The admission helper holds
+`/var/lib/breenix-qemu-smb/lease.lock` inside the instance through guest
+shutdown and SMB recovery. Another QEMU admission fails while the lock is
+held.
+
+To check admission and exercise the stop/start used by `gui-apps` without a
+guest, run `python3 scripts/qemu-smb-restart.py reset`.

@@ -4,6 +4,7 @@ import argparse
 import os
 import secrets
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -13,6 +14,33 @@ import metal_root
 REQUIRED = ('OPERATOR_USER', 'OPERATOR_UID', 'OPERATOR_PASSWORD',
             'OPERATOR_PASSWORD_HASH', 'OPERATOR_SSH_PUBLIC_KEY',
             'CONSOLE_USER', 'CONSOLE_PASSWORD', 'SNTP_SERVERS', 'ROOT_PASSWORD_HASH')
+
+QEMU_SMB_INSTANCE = 'breenix-qemu-smb'
+QEMU_SMB_PORT = 1445
+QEMU_SMB_STATE = '/var/lib/breenix-qemu-smb'
+QEMU_SMB_LISTEN = f'tcp:127.0.0.1:{QEMU_SMB_PORT}'
+QEMU_SMB_CONNECT = 'tcp:127.0.0.1:445'
+
+
+def qemu_smb_ssh_host(site):
+    host = site.get('SMB_TEST_SSH_HOST', '')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,252}', host):
+        raise ValueError('VM site needs a valid SMB_TEST_SSH_HOST')
+    return host
+
+
+def qemu_smb_host_guard():
+    # Fail closed if the reserved QEMU name is in use by metal.
+    return ('set -eu; . ~/.config/breenix-metal/host.env; '
+            f'[ "$SMB_TEST_INSTANCE" != {QEMU_SMB_INSTANCE} ]; '
+            f'[ "$METAL_INSTANCE" != {QEMU_SMB_INSTANCE} ]; ')
+
+
+def qemu_smb_credentials(site):
+    user, password = (site.get(key, '') for key in ('SMB_TEST_USER', 'SMB_TEST_PASSWORD'))
+    if not user or not password or any(c in user + password for c in '\r\n\x00'):
+        raise ValueError('VM site needs valid SMB_TEST_USER and SMB_TEST_PASSWORD fields')
+    return user, password
 
 
 def load_site(path=None):

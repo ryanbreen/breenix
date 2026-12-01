@@ -648,26 +648,20 @@ if [ "$MODE" = suite ]; then
         "$ROOT/userspace/programs/aarch64/suite-${SUITE%%,*}.elf" "$SEQUENCE" "$ONLY" "$PACE" "$ROOT_FS" \
         "$ROOT/userspace/programs/target/hosted/aarch64-breenix-hosted/release/suite-cxx-runtime"
 fi
-SMB_INSTANCE=
-if [ "$MODE" = suite ] && { [[ ",$SUITE," == *,gui-apps,* ]] || [[ ",$SUITE," == *,network-shares,* ]]; }; then
-    SMB_INSTANCE=$(PYTHONPATH="$ROOT/scripts:$ROOT/scripts/metal" python3 - "$SUITE" "$ONLY" <<'PYSMB'
-import sys
-from metal.metal_root import smb_gui_selection
-from vm_site import load_site
-if smb_gui_selection('suite', sys.argv[1], sys.argv[2] or None) or 'network-shares' in sys.argv[1].split(','):
-    print(load_site()['SMB_TEST_INSTANCE'])
-PYSMB
-)
-    if [ -n "$SMB_INSTANCE" ]; then
-        if [ "${BREENIX_QEMU_SMB_GUARDED:-}" != 1 ]; then
-            exec python3 "$ROOT/scripts/qemu-smb-restart.py" run --serial "$SERIAL_LOG" --instance "$SMB_INSTANCE" -- \
-                "$ROOT/scripts/boot-interactive.sh" "${BOOT_ARGS[@]}" --no-build --serial-log "$SERIAL_LOG"
-        fi
-    fi
-fi
 source "$ROOT/scripts/qemu-smb-forward.sh"
 trap 'qemu_smb_forward_stop; cleanup_transfer' EXIT
 if [ "$MODE" = suite ] && { [[ ",$SUITE," == *,gui-apps,* ]] || [[ ",$SUITE," == *,network-shares,* ]]; }; then
+    SMB_SELECTED=$(PYTHONPATH="$ROOT/scripts:$ROOT/scripts/metal" python3 - "$SUITE" "$ONLY" <<'PYSMB'
+import sys
+from metal.metal_root import smb_gui_selection
+if smb_gui_selection('suite', sys.argv[1], sys.argv[2] or None) or 'network-shares' in sys.argv[1].split(','):
+    print('yes')
+PYSMB
+)
+    if [ -n "$SMB_SELECTED" ] && [ "${BREENIX_QEMU_SMB_GUARDED:-}" != 1 ]; then
+        exec python3 "$ROOT/scripts/qemu-smb-restart.py" run --serial "$SERIAL_LOG" -- \
+            "$ROOT/scripts/boot-interactive.sh" "${BOOT_ARGS[@]}" --no-build --serial-log "$SERIAL_LOG"
+    fi
     qemu_smb_forward_start "$MODE" "$SUITE" "$ONLY"
     python3 "$ROOT/scripts/qemu-desktop-stage.py" "$WRITABLE" "$SUITE" "$ONLY" --forward-port "$SMB_FORWARD_PORT"
 fi
