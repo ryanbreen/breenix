@@ -3094,6 +3094,10 @@ mod intent;
 #[path = "../../../tests/suite_intent_test.rs"]
 mod intent_tests;
 
+#[cfg(test)]
+#[path = "../../../tests/suite_record_write_test.rs"]
+mod record_write_tests;
+
 /// Record a whole-scanout checkpoint after a completed present. Names are lowercase
 /// hyphenated words; `end` and `intent` are reserved. Performance cases cannot call it.
 /// The runner prints the digest after CASE, independently of the case verdict.
