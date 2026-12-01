@@ -4025,6 +4025,27 @@ Checks added for the review of 03982e437, each committed before its fix:
   residual and raises (ab4c5041f; test-only, red with the residual's old `loss - pages`, which accepts
   it as 47).
 
+Checks added for the review of f498c4d71, committed before the fix (2b0891f60, red at 3f341df71):
+`tests/span_release_interleaving_test.py` compiles large.rs's span map, unmap, drain, release and
+`write_stats` against stand-in frames, windows and one arena, and runs two host threads through each
+two-switch schedule at the stand-ins and large.rs's atomics. A record the runner would accept must
+carry the free count its own release measured, and that count, the frames outside spans and 512 per
+stamped span must add up to the model's 100,000 frames.
+- A span map straddling a release left 512 frames outside the stamps ("account for 99488 of 100000
+  frames"): `map_span` took the frames before it counted the span, and the arena adopted it later.
+- A span unmap straddling a release did the same: `unmap_span` counted the span before its frames
+  went back.
+- Two overlapping releases published epoch 2's arena rows with a free count of 99,488 that only epoch
+  1 measured (epoch 2 measured 99,481).
+- 7.2's drain against a release passes on the old code, because the drain holds the arena lock through
+  its unmap; it stays as a control, with a release run alone before and after each operation.
+
+The fix (c65d14fc3) holds a `SpanOp` from before a span's first frame or arena change to after its
+last: around `span_allocate`'s map and adopt, from inside `span_free`'s arena lock hold through its
+unmap, and around `try_unmap_kept`. A release is complete only when the begun and ended counts were
+equal at its start and the begun count grew by its own unmaps alone before its free count. A
+`ReleaseTurn` lets one release run at a time.
+
 Acceptance boot (DEV-144(2)(b)), one ARM64 QEMU boot of processes, breengel and gui-apps at
 fd30936b3, 9:01-9:07 AM ET, Dec 1. The 9737460cb figures are recounted the same way from its
 `span_arena_<arena>` detail rows (spans and used bytes, the live rows):
@@ -4078,6 +4099,14 @@ Deviations (DEV-39(2)):
   03982e437). The figure is the same (`MemoryStats::free_kb` serves both), op 6's interface is
   unchanged, and the frame owners are still read from `/proc/breenix/frames` after the release, as
   they were read after MemFree before.
+- A release's completeness counts span operations begun and ended (`SpanOp`) instead of comparing
+  `SPANS_MAPPED` and `SPANS_UNMAPPED`, because those counters move at one point inside a map or unmap
+  while its frames and the arena move at others (the review of f498c4d71); the two counters stay as
+  `/proc/breenix/kmem` rows.
+- A second reading release that finds one running returns EAGAIN at once (`ReleaseTurn`, one
+  compare-exchange and no wait, so it adds no lock-order edge), because two releases interleaving
+  their stores could publish one's free count under the other's epoch (the review of f498c4d71); op
+  6's interface is unchanged and the runner already retries EAGAIN.
 
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 
