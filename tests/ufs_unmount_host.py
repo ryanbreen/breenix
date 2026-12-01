@@ -87,7 +87,6 @@ fn daemon_exits_cleanly_if_detach_races_a_reply() {
                 (Ok(b"data".to_vec()), 0)
             },
             || {},
-            |_: *mut u8, _: usize| {},
         );
         assert_eq!(result.is_ok(), clean, "{result:?}");
         assert!(dev.read && dev.wrote);

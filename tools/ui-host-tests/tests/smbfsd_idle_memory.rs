@@ -105,7 +105,6 @@ fn idle_returns_freed_pages_and_keeps_live_data() {
         || {
             release_cache();
         },
-        |_, _| {},
     )
     .unwrap();
     assert!(unsafe { std::slice::from_raw_parts(live, 256) }

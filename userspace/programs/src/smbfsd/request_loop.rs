@@ -7,31 +7,35 @@ use ufs_abi::{Reply, Request, MAX_MESSAGE};
 
 const PAGE: usize = 4096;
 
-/// Give the whole pages of `buffer`'s first `used` bytes to `discard`, and
-/// reset `used`. Only pages inside the buffer's bounds are given, since the
-/// allocator may place other data beside it.
-fn discard_used(buffer: &mut [u8], used: &mut usize, discard: &mut impl FnMut(*mut u8, usize)) {
-    let start = buffer.as_mut_ptr() as usize;
-    let first = start.next_multiple_of(PAGE);
-    let end = (start + core::mem::take(used)).next_multiple_of(PAGE).min((start + buffer.len()) & !(PAGE - 1));
-    if end > first {
-        discard(first as *mut u8, end - first);
+/// Write each page of `buffer`, so each of its pages is resident from now on.
+/// A zero-filled block this large is its own mapping, whose pages become
+/// resident only when written; the I/O buffers live as long as the daemon,
+/// so written up front, its resident set does not depend on the size of the
+/// last request or reply when a suite's memory is read (DEV-141(3)).
+fn make_resident(buffer: &mut [u8]) {
+    let base = buffer.as_mut_ptr();
+    // Each PAGE-th byte, then the last: one byte in each page the buffer spans.
+    for offset in (0..buffer.len()).step_by(PAGE).chain(buffer.len().checked_sub(1)) {
+        // SAFETY: `offset` is below `buffer.len()`. A volatile write, which
+        // the compiler keeps though the byte already reads 0.
+        unsafe { base.add(offset).write_volatile(0) };
     }
 }
 
-/// Serve requests until the device ends. `discard` gives a whole-page range
-/// of the daemon's I/O buffers back to the system (MADV_DONTNEED): their
-/// contents are scratch between requests.
+/// Serve requests until the device ends.
 pub(super) fn serve_requests(
     dev: &mut (impl Read + Write),
     mut serve: impl FnMut(&Request<'_>, u64) -> (Result<Vec<u8>, i32>, u64),
     mut release_cache: impl FnMut(),
-    mut discard: impl FnMut(*mut u8, usize),
 ) -> Result<(), String> {
     let start = Instant::now();
     let mut input = vec![0; MAX_MESSAGE];
     let mut output = vec![0; MAX_MESSAGE];
-    let (mut input_used, mut output_used) = (0, 0);
+    // A large request or reply wrote up to 16 more pages of each buffer,
+    // which then stayed resident: 33 pages over a suite's large saves and
+    // reads (DEV-141(3)). Written now, they are resident at both readings.
+    make_resident(&mut input);
+    make_resident(&mut output);
     let mut reported_recoveries = 0;
     loop {
         // The daemon can wait here indefinitely. Return freed protocol/name
@@ -39,17 +43,12 @@ pub(super) fn serve_requests(
         // The preceding iteration's reply payload has already been dropped;
         // live namespace entries and the reusable I/O buffers remain owned.
         release_cache();
-        // A large request or reply leaves up to 16 more pages of each buffer
-        // resident; a suite's large saves and reads left 33 (DEV-141(3)).
-        discard_used(&mut input, &mut input_used, &mut discard);
-        discard_used(&mut output, &mut output_used, &mut discard);
         let n = match dev.read(&mut input) {
             Ok(0) => return Ok(()),
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(format!("read /dev/ufs: {e}")),
         };
-        input_used = n;
         let req = Request::decode(&input[..n]).map_err(|_| "invalid ufs request")?;
         let now = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         let (result, recoveries) = serve(&req, now);
@@ -68,7 +67,6 @@ pub(super) fn serve_requests(
         }
         .encode(&mut output)
         .map_err(|_| "invalid ufs reply")?;
-        output_used = n;
         let written = loop {
             match dev.write(&output[..n]) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,

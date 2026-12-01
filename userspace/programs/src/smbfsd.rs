@@ -56,15 +56,6 @@ fn run() -> Result<(), String> {
             }
             __breenix_malloc_release_cached();
         },
-        |ptr, len| {
-            // The pages are the I/O buffers' scratch; a failed discard only
-            // leaves them resident.
-            const MADV_DONTNEED: u64 = 4;
-            // SAFETY: the loop passes whole pages inside its own buffers.
-            let _ = unsafe {
-                libbreenix::raw::syscall3(libbreenix::syscall::nr::MADVISE, ptr as u64, len as u64, MADV_DONTNEED)
-            };
-        },
     )
 }
 

@@ -170,7 +170,6 @@ fn the_io_buffers_are_resident_at_every_wait() {
         &mut device,
         |request, _| (Ok(vec![9; request.payload.len()]), 0),
         || {},
-        |_: *mut u8, _: usize| {},
     )
     .unwrap();
     assert_eq!(device.reads, 2, "the daemon never waited for a second request");
