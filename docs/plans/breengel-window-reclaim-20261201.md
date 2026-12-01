@@ -96,16 +96,25 @@ the GPU core's resources (+59392 B against -29696 B, one doubling); `queue_sync`
 receipts and answers (+40960/-20480 B and +34816/-8704 B); and the window registry's `create`
 (+31232 B). Each is a `gpu::rows::Rows`, a sorted `Vec` that did not shrink.
 
-`Rows::release_spare` gives that capacity back once a table's rows fill a quarter of it or less,
-keeping twice their number (at least 8). It runs where a removal leaves no reservation of the table
-outstanding: the core's resources (`retire_if_unused`), sync receipts (`sync_ended`) and answers
-(`abandon`, `take_done`), and the window registry (DESTROY, `group_gone`). A process's handle table and
-the remnant table keep their capacity, since a reservation there is made in one critical section and
-used in a later one. Check: `tests/rows_release_spare_test.py`, red at 788d634cb ("a table drained from
-200 rows to 4 keeps capacity for 256"; the source check named 6 of 6 sites).
+Tried and reverted (14fa41462, reverted in 14e8e825f): `Rows::release_spare`, which gave that
+capacity back once a table's rows filled a quarter of it or less, at the removal sites whose table had
+no reservation outstanding. The second acceptance boot at 9c3a11af2 (12:38 to 12:49 PM ET, evidence in
+`breengelwin/accept2-boot/`) read memory/reclaimed 53 short with `other` +46 as before, churn failed
+by one slab page (memory/kmem.rs:164), and capture-across-destroy read -8 kB. A table past a page lives
+in a span arena, and on main freeing it leaves the span's pages mapped, so a shrink returns no frame,
+while the shrunk table can take a fresh slab page. The bytes a table gives back inside a span count only
+under #3426's slack rule (DEV-144(2)(a)); with that on main the release is worth measuring again.
 
-Not this item's: user_pages +6 is the daemons' growth (blogd, item A4), and the 32-byte class's
-console suite model is #3426's.
+What is left of breengel's shortfall belongs to other items: the console's suite model in the 32-byte
+class and the render thread's copy of it (#3426), the daemons' user pages (blogd, item A4), and the
+window and GPU tables' span bytes (#3426's slack rule).
+
+## Acceptance result
+
+The kernel and userspace trees at this branch's head match 788d634cb, the first acceptance boot's head
+(Vigil 20261201T172631Z-qemu-93118). Scored with `scripts/suite-sequence.py score breengel <serial>
+--arch aarch64`: FAIL. 401 of 401 cases pass (capture-across-destroy -4 kB, churn +4 kB), and
+memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15 read 57 in phase 2).
 
 ## Deviations (DEV-39(2))
 
@@ -115,7 +124,3 @@ console suite model is #3426's.
 - The release wait is killable. A signal ends it with DESTROY's or CAPTURE's result unchanged, and
   the frames are freed when the device's answer is reaped, as before this change.
 
-## Acceptance
-
-One ARM64 QEMU boot of the breengel suite at the final head, scored with
-`scripts/suite-sequence.py score breengel <serial> --arch aarch64`.
