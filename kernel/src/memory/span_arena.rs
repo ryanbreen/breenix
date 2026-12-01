@@ -355,18 +355,14 @@ impl<T: Copy> Arena<T> {
         }
     }
 
-    /// Give the kept empty span to `unmap` when the arena holds another
-    /// span, for a suite's memory reading (DEV-141(3)): that span is what a
-    /// suite's peak mapped. An arena's only span is its working set, which
-    /// both readings hold alike, so it stays even when empty; released, the
-    /// suite's first long-lived block on this CPU would map a new one. An
+    /// Give the kept empty span to `unmap`, for a suite's memory reading
+    /// (DEV-141(3)), the arena's only span included: a kept span is capacity
+    /// a later block fills without mapping a frame, so a reading that kept
+    /// one could not see a leak that fills it (the review of #3426). An
     /// `unmap` that cannot run now (its window's lock busy) returns the
     /// span, which the arena keeps again. Returns whether the release was
     /// complete. Spans holding a block stay.
     pub fn release_retained(&mut self, unmap: impl FnOnce(Unmapped<T>) -> Result<(), Unmapped<T>>) -> bool {
-        if self.spans < 2 {
-            return true;
-        }
         let Some(span) = self.take_retained() else { return true };
         match unmap(span) {
             Ok(()) => true,

@@ -236,8 +236,8 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
         // EAGAIN and the runner takes no reading until one is complete.
         // Last, each span arena's kept empty span beside another span
         // (DEV-141(3)): a suite whose peak needed one more span on a CPU
-        // leaves one kept, 512 pages, by design. An arena's only span and
-        // spans holding a live block stay and count.
+        // leaves one kept, 512 pages, by design. An arena's only span goes
+        // too when it is empty; spans holding a live block stay and count.
         tc_op::RELEASE_CACHES => {
             if arg != 0 || len != 0 {
                 return err(EINVAL);

@@ -419,7 +419,7 @@ fn a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one() {
 /// before reading, a suite could fill it with a 2 MiB leak, then map a
 /// second span for scratch and free it. The after reading gives the scratch
 /// span back, so both readings would hold one span and the leak would pass.
-/// Every kept empty span goes at each reading, so the leak's span is one the
+/// Each kept empty span goes at each reading, so the leak's span is one the
 /// before reading did not hold: 512 pages short.
 #[test]
 fn a_leak_filling_the_kept_span_reads_a_span_short() {
@@ -442,7 +442,7 @@ fn a_leak_filling_the_kept_span_reads_a_span_short() {
     let spans_before = arena.spans();
     world.flush();
 
-    // The suite: six 300 KiB blocks it never frees fill a span, then three
+    // The suite: six 300 KiB blocks it does not free fill a span, then three
     // scratch blocks map a second span and are freed.
     let _leak: Vec<NonNull<u8>> = (0..6).map(|_| span_alloc(&world, &mut arena, block, &mut mapped)).collect();
     let scratch: Vec<NonNull<u8>> = (0..3).map(|_| span_alloc(&world, &mut arena, block, &mut mapped)).collect();

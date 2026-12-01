@@ -296,13 +296,13 @@ fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocati
     }
 }
 
-/// Each arena's kept empty span back to the span window when the arena
-/// holds another span, and the window's pending frames back to the frame
-/// allocator, for a suite's memory reading (DEV-141(3)). An arena keeps one
-/// empty span by design (6.4), so a suite whose peak needed one more span
-/// on a CPU leaves it kept: 512 pages short with no retained object. An
-/// arena's only span stays, as both readings hold it (`release_retained`).
-/// Spans holding a live block stay and count.
+/// Each arena's kept empty span back to the span window, and the window's
+/// pending frames back to the frame allocator, for a suite's memory reading
+/// (DEV-141(3)). An arena keeps one empty span by design (6.4), so a suite
+/// whose peak needed one more span on a CPU leaves it kept: 512 pages short
+/// with no retained object. An arena's only span goes too when it is empty
+/// (`release_retained`): kept, it is capacity a leak fills unseen. Spans
+/// holding a live block stay and count.
 ///
 /// The arenas' locks and the window's are taken with `try_lock`, as the
 /// drain takes them. Returns whether the release was complete: false when
