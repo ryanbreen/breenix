@@ -147,12 +147,16 @@ pub struct Target {
 }
 
 /// What a window buffer's readers share past their own references (section 17.3): whether its
-/// window let go of it, and, once a holder has ended it, the receipt of the unref that frees
-/// its backing. A capture whose copy ends while DESTROY or RESIZE still holds the buffer to
-/// unmap it is not the last holder, and waits on this.
+/// window let go of it, whether the operation that let go has given up its reference, and,
+/// once a holder has ended it, the receipt of the unref that frees its backing. A capture whose
+/// copy ends while DESTROY or RESIZE still holds the buffer to unmap it is not the last holder,
+/// and waits on this.
 #[derive(Default)]
 struct Retire {
     let_go: AtomicBool,
+    /// Set by [`release`] after it has ended the buffer or found another holder: from then on
+    /// a reader waits only for a receipt already published.
+    released: AtomicBool,
     receipt: AtomicU64,
 }
 
@@ -172,9 +176,9 @@ pub fn release(targets: impl IntoIterator<Item = Arc<Target>>) -> Result<(), i32
     let mut n = 0;
     let mut ended = Ok(());
     for target in targets {
+        let retire = target.retire.clone();
         // `into_inner` hands the value to exactly one of the holders releasing it.
-        let Some(mut target) = Arc::into_inner(target) else { continue };
-        if let Some(serial) = target.end() {
+        if let Some(serial) = Arc::into_inner(target).and_then(|mut target| target.end()) {
             if n == receipts.len() {
                 ended = ended.and(wait_receipts(&receipts[..n]));
                 n = 0;
@@ -182,6 +186,8 @@ pub fn release(targets: impl IntoIterator<Item = Arc<Target>>) -> Result<(), i32
             receipts[n] = serial;
             n += 1;
         }
+        // After `end` published the receipt, so a reader that sees this sees the receipt.
+        retire.released.store(true, Ordering::Release);
     }
     ended.and(wait_receipts(&receipts[..n]))
 }
@@ -189,7 +195,10 @@ pub fn release(targets: impl IntoIterator<Item = Arc<Target>>) -> Result<(), i32
 /// A capture's copy of `target` has ended, and its pin is gone: let go of the pin's
 /// reference. When the window let go of the buffer meanwhile, return once its frames are
 /// free, whether this reference was the last or DESTROY or RESIZE still holds the buffer to
-/// unmap it; that holder ends it and publishes the unref's receipt in `Retire`.
+/// unmap it; that holder ends it and publishes the unref's receipt in `Retire`. When that
+/// operation lets go and another reader still holds the buffer (a second capture still
+/// copying it), this returns: that reader's copy to user memory has no device bound for the
+/// watchdog to end, and as the last holder it frees the frames before it returns.
 pub fn finish_read(target: Arc<Target>) -> Result<(), i32> {
     let retire = target.retire.clone();
     if let Some(mut target) = Arc::into_inner(target) {
@@ -198,10 +207,14 @@ pub fn finish_read(target: Arc<Target>) -> Result<(), i32> {
     if !retire.let_go.load(Ordering::Acquire) {
         return Ok(());
     }
-    wait_freed(|c| match retire.receipt.load(Ordering::Acquire) {
-        NOT_ENDED => false,
-        NO_RECEIPT => true,
-        serial => !c.syncs.contains_key(&serial),
+    wait_freed(|c| {
+        // Read before the receipt: `release` publishes the receipt first.
+        let released = retire.released.load(Ordering::Acquire);
+        match retire.receipt.load(Ordering::Acquire) {
+            NOT_ENDED => released,
+            NO_RECEIPT => true,
+            serial => !c.syncs.contains_key(&serial),
+        }
     })
 }
 

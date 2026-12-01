@@ -185,10 +185,11 @@ memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15
   effect: the window is gone, the new buffers are published, or the copy is made, but the frames
   they let go of stay with a device that may still use them. RESIZE's EIO follows its RESIZED
   event, because the alternative, success, would report frames freed that are not.
-- A capture of a let-go buffer that is not the last holder waits for the buffer's unref whoever
-  holds it: DESTROY or RESIZE unmapping it, device work, or another capture still copying it. The
-  spec frees the buffer "when the copy ends", and the frames are free only when the last reader
-  ends.
+- A capture of a let-go buffer that is not the last holder waits for the operation that let go
+  (DESTROY or RESIZE unmapping it) and for any unref receipt published by then, but not for
+  another reader still holding the buffer, which frees the frames itself when its copy ends
+  (review of 9593f4c20: a reader's copy to user memory has no device bound, so waiting for it
+  had no bound).
 - On GK208, which reserves no unref at creation (`reserve_unref`), a buffer ended while device
   work still holds it publishes no receipt, so a capture of it does not wait for the device's
   answer. That backend is x86-metal only; the failure this item fixes is VirGL's.
