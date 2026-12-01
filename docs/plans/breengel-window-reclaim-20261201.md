@@ -194,6 +194,34 @@ DEV-149(3) ruled this item Minor: the capacity is a high-water mark that `create
 and giving it back returned no frame. It goes through DEV-139(3)'s owner mechanism only if
 breengel still reads over its allowance after #3426 and A4 are on main.
 
+## DEV-153(3): op 6's table copy kept a slab page
+
+Phase 2's third pass at main 65d531d4a (phase2-report-3.md, FAILURES 1) read churn as "after 100
+cycles MemFree changed by -4 kB; frames gained by allocation site: 1 at memory/kmem.rs:164", the
+figure the reverted 14fa41462 read at 9c3a11af2. #3440's 638c707bb had put the same kind of copy into
+test-control op 6: `gpu::release_table_spare()` ran before `kmem::release_slab_caches()`.
+
+The mechanism, from the code. `Rows::release_spare` (kernel/src/gpu/rows.rs) allocates an exact
+table and then frees the old one. Below a page the exact table is a slab object, and
+`Kmem::alloc` (memory/magazine.rs) pops it from the calling CPU's loaded magazine: the last object
+of that class freed on this CPU, wherever its page is. A churn cycle grows the table, which frees
+its exact block into the magazine, and its transient objects of the same class can spill into a
+fresh slab page and be freed after it. The copy then takes a round in that fresh page. The slab
+release would have given the page back. The page the old exact block shared with other live
+objects stays held, so the reading holds one page more with the same rows.
+
+Check: `tests/gpu_table_release_slab_page_test.py` compiles slab_cache.rs, magazine.rs and rows.rs
+unchanged, routes the test thread's small allocations through that slab layer on one registered
+CPU, and replays op 6 in the order test_control.rs gives it. Red at 65d531d4a: 12 of 72 churns held
+one page more after the second op 6 than after the first, every one with the transients freed in
+allocation order, so the last freed round sat in the fresh page.
+
+Fix: op 6 releases the slab caches, moves the GPU core's tables, then releases the slab caches
+again. With the magazines empty the copy comes from `SlabCache::take`, which takes a partial slab
+(one already holding live objects) before an empty or new one. The second release returns the
+magazine the allocation built and anything the move freed. Either slab release being incomplete is
+EAGAIN. tests/gpu_core_table_release_test.py (the 256-row peak given back) still passes.
+
 ## Acceptance result
 
 The kernel and userspace trees at this branch's head match 788d634cb, the first acceptance boot's head
@@ -222,6 +250,12 @@ memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15
 - On GK208, which reserves no unref at creation (`reserve_unref`), a buffer ended while device
   work still holds it publishes no receipt, so a capture of it does not wait for the device's
   answer. That backend is x86-metal only; the failure this item fixes is VirGL's.
+- Op 6 holds preemption off from its first slab release until the GPU tables are copied, so no
+  other thread refills this CPU's magazines in between. Interrupts stay enabled: `with_core`
+  takes the GPU core's spin lock with them enabled, and masking them around that lock would
+  change its discipline, which this item does not do. An
+  interrupt handler that frees an object of the copy's class on this CPU inside that window can
+  still place the copy in that object's page.
 - The churn case's frames report is one read on each side, not three samples like MemFree: a page
   another process gains at its own site during that read fails the case. That is the stricter
   error, and the suite is quiet then.
