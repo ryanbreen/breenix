@@ -11669,7 +11669,12 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         "pub fn launder(thread: &mut Thread, state: ThreadState) { thread.state = state; }",
     );
     assert!(validate_blocked_state_publications(&broken_opaque_store).is_ok());
-    assert!(validate_opaque_thread_state_stores(&broken_opaque_store).is_err());
+    assert_eq!(
+        validate_opaque_thread_state_stores(&broken_opaque_store).unwrap_err(),
+        ["+ kernel/src/task/synthetic_state_laundering.rs :: fn launder  \
+         (1 occurrences, expected none)"],
+        "the injected store must be the only mismatch"
+    );
 
     // #650 shape 1: a thread *constructed* already blocked is a publication that
     // neither census A nor census B can see — the byte before the path is `:`,
