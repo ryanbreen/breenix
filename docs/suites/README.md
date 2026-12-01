@@ -301,10 +301,23 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   design, so a suite whose peak needed one more span on a CPU left it kept, 512 pages, with
   about 100 KiB more live (processes and gui-apps). An arena's only span goes too when it is
   empty: kept through the before reading, it is 2 MiB a leak can fill without mapping a frame
-  (the review of #3426). So the count sees span blocks a span at a time: a suite whose
-  long-lived blocks land in a span no arena held at the before reading reads 512 pages short
-  (527 for 6 KiB live in one boot). A span holding a live block stays and counts. The page
-  caches are not touched, so both readings hold them alike. Live kernel objects still count.
+  (the review of #3426). A span holding a live block stays. The page caches are not touched,
+  so both readings hold them alike. Live kernel objects still count.
+- Span blocks count by their bytes (DEV-144(2)). A span is mapped whole, so the free count
+  alone sees span blocks a span at a time: a suite whose long-lived blocks land in a span no
+  arena held at the before reading would read 512 pages short (527 for 6 KiB live in one boot),
+  and a leak that fills a span already mapped would move no free page. So the complete release
+  has each arena record its slack, its spans' pages less `ceil(used_bytes / 4096)`, in the same
+  lock hold, and `/proc/breenix/kmem` prints it (`span_release last= complete=` and a
+  `span_slack_<arena> epoch= spans= used_bytes= slack=` row per arena). The MEMORY lines carry the
+  total as `span_slack=`, each side prints `SUITE_MEMORY_DETAIL <id> <when> slack arena=<name>
+  spans=<n> used_bytes=<bytes> slack=<pages>` per arena, and before its verdict the runner prints
+  `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before= span_slack_after=
+  counted_short=`. The verdict passes when `counted_short`, the fall in free pages less the
+  growth in total slack, is within the allowance, and fails the reading, naming the arena, when
+  one arena's slack grew by more than one span (`SPAN_SLACK_GROWTH_LIMIT_PAGES`, 512).
+  `scripts/suite-verdict.py` recomputes each row, each side's total, the arena set, the bound
+  and the verdict.
 - Both readings print the heap's shape as `SUITE_MEMORY_DETAIL <id> before|after kmem` lines:
   `heap_live_bytes`, `heap_frames`, the spans mapped and unmapped, the vmap blocks, and a
   `span_arena_<cpu>` or `span_arena_shared` row per arena with its spans, `kept` (whether one of

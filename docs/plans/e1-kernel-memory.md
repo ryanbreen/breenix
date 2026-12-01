@@ -3982,6 +3982,31 @@ with the span kept through the before reading and with op 6 having given it back
 growing by two spans fails, and the scorer names the arena. Red at 24e5d8b17: the runner read "6 KiB
 live in a new span failed the reading" and the scorer failed four cases.
 
+Acceptance boot (DEV-144(2)(b)), one ARM64 QEMU boot of processes, breengel and gui-apps at
+fd30936b3, 9:01-9:07 AM ET, Dec 1. The 9737460cb figures are recounted the same way from its
+`span_arena_<arena>` detail rows (spans and used bytes, the live rows):
+
+| head | count | processes | breengel | gui-apps |
+|---|---|---|---|---|
+| 9737460cb | free pages (its verdict) | 27 | 76 | 53 |
+| 9737460cb | span bytes (recounted) | 50 | 112 | 89 |
+| fd30936b3 | free pages | 27 | 42 | 58 |
+| fd30936b3 | span bytes (its verdict) | 34 PASS | 79 FAIL | 93 FAIL |
+
+- processes passes. No span was mapped between its readings on any arena (each arena held one span
+  at both); live span bytes grew 7 pages net.
+- breengel improved on both counts. Its live span bytes grew 37 pages (arena 0 +27, arenas 2 and 3
+  +7 and +10, arena 1 -7), which the free count could not see because those spans were mapped at
+  both readings; `other` +37 is the slab pages left for A3. Its capture-across-destroy case still
+  fails (A3).
+- gui-apps is 4 to 5 pages worse on either count. Its kernel side improved (`other` +36 against +39,
+  span bytes 35 against 36) and smbfsd grew 1 page each against 3 and 1, but blogd grew 16 user pages
+  (34 to 50) against 8. blogd is item A4's; this boot does not show why its high-water mark grew
+  more. Its 74 cases pass; its `ERROR runner exited code 1` is the runner's exit status after the
+  failed memory case, as at 9737460cb.
+- The bar in DEV-144(2)(b) is in free pages at 9737460cb; the verdict now counts span bytes. Whether
+  breengel's 79 meets "no worse than 76", and gui-apps' remainder, are the coordinator's rulings.
+
 Deviations (DEV-39(2)):
 - The slack is taken at op 6's release, not when `/proc/breenix/kmem` is read, because the reader's
   buffer is itself a span block (above); op 6's interface is unchanged and no op is added.
