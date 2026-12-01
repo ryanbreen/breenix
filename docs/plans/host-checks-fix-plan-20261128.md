@@ -1030,3 +1030,9 @@ Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
   the BreenFS format test appends a `/../../` suffix to `CARGO_MANIFEST_DIR`.
 - The GIC startup check uses the kernel's version-neutral serial marker in full POST and
   interrupt mode because both modes had the same stale GICv2 pattern.
+
+## DEV-146(3) GT 710 host fixtures, 2026-12-01
+
+- The core adapter fixture follows the PRI sampling API from `9267f979b` and the
+  asynchronous presentation API from `c125f5bc0` because the producer still
+  exercises the same completion and refusal controls without presenting or injecting PRI errors.
