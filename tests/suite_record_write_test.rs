@@ -100,7 +100,7 @@ impl Fake {
         self.written.get(&fd.raw()).map_or(&[], |bytes| &bytes[..])
     }
 
-    /// Run `record` through this fake: `None` when it returns, or the status
+    /// Run `record` through this fake: no status when it returns, or the status
     /// it exited with.
     fn run(&mut self, record: impl FnOnce(&mut Self)) -> Option<i32> {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(self))) {
@@ -173,7 +173,7 @@ fn a_runner_without_the_console_reports_on_its_terminal_when_stderr_fails_too() 
 #[test]
 fn a_null_stderr_is_not_where_a_lost_record_is_reported() {
     // A case process: no console, no terminal, stderr on /dev/null. The line
-    // has nowhere to go, so the exit status carries it to the runner.
+    // reaches no sink, so the exit status carries the cause to the runner.
     let mut fake = Fake { null_stderr: true, ..Fake::new(Errno::ENOSPC) };
     let status = fake.run(|fake| emit_through(fake, Fd::STDOUT, "SUITE console VALUE a/b n=1"));
     assert_record_write_status(status);

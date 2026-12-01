@@ -511,7 +511,7 @@ fn a_table_with_no_parent_starts_with_the_console_descriptors() {
 /// #3420 review, Critical: a spawned child's table (`FdTable::try_for_new_program`
 /// given the parent's table) holds only the parent's descriptors 0, 1 and 2
 /// that neither `FD_CLOEXEC` nor `FD_CLOFORK` closes, on the parent's own open
-/// file descriptions, and never a console descriptor of its own. A parent
+/// file descriptions, and not a console descriptor of its own. A parent
 /// whose fd 0 is a FIFO, fd 1 close-on-exec, fd 2 close-on-fork and fd 3 open
 /// gives a child with only that FIFO, at fd 0, counted as one more reader and
 /// writer. Short of memory, the copy refuses with ENOMEM and adds no count.

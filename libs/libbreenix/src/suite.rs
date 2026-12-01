@@ -1807,7 +1807,7 @@ enum Sink {
 /// host test replaces (`record_write_tests`).
 trait RecordIo {
     fn write(&mut self, fd: Fd, bytes: &[u8]) -> Result<usize, Error>;
-    /// Open `sink` for writing, or `None` when it cannot be.
+    /// Open `sink` for writing; no descriptor when it cannot be opened.
     fn open(&mut self, sink: Sink) -> Option<Fd>;
     fn close(&mut self, fd: Fd);
     /// Whether writes to `fd` are thrown away (the null device).

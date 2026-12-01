@@ -328,10 +328,10 @@ fn spawn_builds_its_row_with_the_fallible_constructor() {
 
 /// DEV-138 and the #3420 review's Critical: PID 1 starts with descriptors
 /// 0, 1 and 2 on the console, and a spawned child starts with its parent's
-/// descriptors 0, 1 and 2, never with a console grant of its own. #3371
+/// descriptors 0, 1 and 2, not with a console grant of its own. #3371
 /// built both architectures' rows with `FdTable::try_empty`, so PID 1's
 /// writes to fd 1 (the suite records) failed with EBADF; the first fix gave
-/// every spawned child fresh console descriptors, so a non-root child in any
+/// a spawned child fresh console descriptors, so a non-root child in any
 /// session could read tty1's input, which `/dev/console`'s root-only open
 /// refuses. Init (`create_process_with_argv`) and spawn (`spawn_process`)
 /// build through `build_process_with_argv_at`, which hands `Process::try_new`
