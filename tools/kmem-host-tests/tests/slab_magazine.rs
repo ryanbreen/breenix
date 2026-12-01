@@ -859,3 +859,64 @@ fn a_release_that_meets_a_busy_depot_lock_is_incomplete() {
     assert_eq!((stats.cpu_rounds, stats.depot_rounds, stats.slabs.slabs), (0, 0, 0));
     assert_eq!(world.kmem.reclaimable(), 0, "the release left pages the shrinker could give back");
 }
+
+/// Objects come from the fullest partial slab, so a burst's slabs can drain
+/// to empty (DEV-141(3)). In a census boot the breengel suite ended with the
+/// 816-byte class at 23 slabs for 43 objects, against 10 slabs for 44 at
+/// its start: survivors and new long-lived objects landed in the burst's
+/// slabs, so no complete release could give those pages back, and the suite
+/// read about 57 pages short. Here a full slab of long-lived objects gives 3
+/// back, a burst of 10 slabs is freed down to one survivor each, 3 new
+/// long-lived objects arrive, and then the survivors go. The long-lived
+/// objects must end in one slab, beside the one empty slab a cache keeps.
+#[test]
+fn refills_come_from_the_fullest_partial_slab_so_a_burst_drains() {
+    let pages = SimPages {
+        limit: Cell::new(64),
+        in_use: RefCell::new(HashSet::new()),
+        slabs: RefCell::new(HashMap::new()),
+        now: Cell::new(0),
+        frame_lock_held: Cell::new(false),
+        frame_waits: Cell::new(0),
+    };
+    let descriptors = slab_cache::SlabCache::descriptors();
+    let cache = slab_cache::SlabCache::new("frag-816", 816);
+    let per_slab = cache.stats().per_slab;
+    assert_eq!(per_slab, 5);
+    let take = |count: usize| -> Vec<*mut u8> {
+        let mut out = vec![std::ptr::null_mut(); count];
+        let mut taken = 0;
+        while taken < count {
+            taken += cache.take(&mut out[taken..], true, &pages, &descriptors).unwrap();
+        }
+        out
+    };
+    let page_of = |object: *mut u8| object as usize & !(PAGE - 1);
+
+    let long_lived = take(per_slab);
+    let burst = take(10 * per_slab);
+    assert_eq!(cache.stats().slabs, 11);
+    // Three long-lived objects go, then the burst is freed slab by slab down
+    // to one survivor each.
+    cache.put(&long_lived[..3], &pages, &descriptors);
+    let mut survivors = Vec::new();
+    for slab in burst.chunks(per_slab) {
+        cache.put(&slab[1..], &pages, &descriptors);
+        survivors.push(slab[0]);
+    }
+    // New long-lived objects arrive while the survivors live.
+    let new = take(3);
+    for &object in &new {
+        assert_eq!(page_of(object), page_of(long_lived[3]), "a new long-lived object went to a burst slab, not the fullest");
+    }
+    // The survivors go: every burst slab empties.
+    cache.put(&survivors, &pages, &descriptors);
+    let stats = cache.stats();
+    assert_eq!((stats.slabs - stats.empty, stats.empty), (1, 1), "long-lived objects hold {} slabs", stats.slabs - stats.empty);
+
+    cache.put(&long_lived[3..], &pages, &descriptors);
+    cache.put(&new, &pages, &descriptors);
+    cache.release_empty(&pages, &descriptors);
+    descriptors.release_empty(&pages, &descriptors);
+    assert!(pages.in_use.borrow().is_empty(), "the fixture's pages were not all given back");
+}
