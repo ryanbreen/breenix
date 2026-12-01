@@ -899,6 +899,15 @@ pub struct MemoryStats {
     pub free_frames: usize,
 }
 
+impl MemoryStats {
+    /// `/proc/meminfo`'s MemFree in kB: the total less the frames in use.
+    /// Op 6's reading release records the same figure (`large.rs`).
+    pub fn free_kb(&self) -> u64 {
+        let used_kb = self.managed_frames.saturating_sub(self.free_frames) as u64 * 4;
+        (self.total_bytes / 1024).saturating_sub(used_kb)
+    }
+}
+
 /// Get current memory statistics for procfs /proc/meminfo
 ///
 /// Returns total usable memory, the frames the zones manage and the frames

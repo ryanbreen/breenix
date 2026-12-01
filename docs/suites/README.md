@@ -269,7 +269,8 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
 - What the runner keeps for its final panel exists before `MEMORY before`, so both samples
   count it: a framebuffer suite's mapping of the display, and the GPU suite's view, a GPU
   context and its 2560x1600 scanout target (4013 pages).
-- `free` is `/proc/meminfo`'s MemFree in 4 KiB pages and `heap_free_kb` its KernelHeapFree.
+- `free` is MemFree in 4 KiB pages as the reading's op 6 release recorded it (below), and
+  `heap_free_kb` is `/proc/meminfo`'s KernelHeapFree.
   The owners are the `owner` rows of `/proc/breenix/frames`: allocated frames by what holds
   them, from the source of the code that allocated them. `user_stacks` are the stack pages
   exec and process creation map, `user_pages` the other pages mapped into processes (program,
@@ -296,13 +297,63 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   (DEV-139). ext2 reads go through that cache as 512-byte device sectors, which it keeps as slab
   objects within its RAM/32 bound, so they count in `other`: the console suite's getty and chvt
   cases left 610 to 635 pages of them. Released, their slab pages stay in the CPUs' magazines and
-  the depot until those go back to the slabs (79 pages short with the release alone). The span
-  arenas' kept spans and the page caches are not touched, so both readings hold them alike; the
-  kernel's full reclaim path also gives back a kept 2 MiB span, which made one reading 546 pages
-  short. Live kernel objects still count.
+  the depot until those go back to the slabs (79 pages short with the release alone). Last, the
+  op gives back each span arena's kept empty 2 MiB span (DEV-141(3)): an arena keeps one by
+  design, so a suite whose peak needed one more span on a CPU left it kept, 512 pages, with
+  about 100 KiB more live (processes and gui-apps). An arena's only span goes too when it is
+  empty: kept through the before reading, it is 2 MiB a leak can fill without mapping a frame
+  (the review of #3426). A span holding a live block stays. The page caches are not touched,
+  so both readings hold them alike. Live kernel objects still count.
+- Span blocks count by their bytes (DEV-144(2)). A span is mapped whole, so the free count
+  alone sees span blocks a span at a time: a suite whose long-lived blocks land in a span no
+  arena held at the before reading would read 512 pages short (527 for 6 KiB live in one boot),
+  and a leak that fills a span already mapped would move no free page. So the complete release
+  has each arena record its slack, its spans' pages less `ceil(used_bytes / 4096)`, in the same
+  lock hold, then records MemFree's figure after its flush, and `/proc/breenix/kmem` prints
+  them (`span_release last= complete= free_pages=` and a
+  `span_slack_<arena> epoch= spans= used_bytes= slack=` row per arena). That free count is the
+  reading's `free`: read later from `/proc/meminfo`, it could hold a span mapped after the
+  release and given back by the next one, which moves neither release's stamps. A release
+  during which anyone else mapped or unmapped a span is not complete. The MEMORY lines carry the
+  total as `span_slack=`, each side prints `SUITE_MEMORY_DETAIL <id> <when> slack arena=<name>
+  spans=<n> used_bytes=<bytes> slack=<pages>` per arena, and before its verdict the runner prints
+  `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before= span_slack_after=
+  counted_short=`. The verdict passes when `counted_short` is within the allowance: the fall
+  in free pages less the span credit, which is each arena's slack growth but no more than the
+  span pages it newly mapped. A fresh span's unused pages come off; live bytes filling mapped
+  spans count page for page; blocks freed inside a span that stays mapped give back no frame,
+  so they earn no credit against a leak elsewhere. It fails the reading, naming the arena, when
+  one arena's slack grew by more than one span (`SPAN_SLACK_GROWTH_LIMIT_PAGES`, 512).
+  The runner takes a reading only when two complete releases in a row and a further one record
+  the same free count and the same spans in each arena, and the reading takes that further
+  release's stamps: a block allocated from a mapped span after the reading's release would
+  otherwise be missed. Block bytes inside a mapped span are not compared, because they move no
+  frame and kernel threads that run through a suite (the console's render thread among them)
+  move them between releases; compared, neither of the console suite's 2 readings held still
+  (DEV-149(2)). When the wait ends, the error names what moved: the free count, an arena's
+  spans, or the closing release that was not complete. The verdict counts the before reading
+  at each arena's floor, the fewest block bytes among the releases it held still across, and
+  the after reading at its closing release; the before side's detail rows and `span_slack`
+  print the floor. A live allocator's block held at the before reading's closing release and
+  not at another of its releases then offsets no leak in its arena: counted at the closing
+  release, it let 49 pages count as 46 and pass (the review of dbb163603).
+  `scripts/suite-verdict.py` recomputes each row, each side's total, the arena set, the credit,
+  the bound and the verdict. A record whose MEMORY lines carry `span_slack` fails a scorer
+  given no slack rows (`memory_details` gives a caller them), so the GT710 tools pass theirs.
+- Both readings print the heap's shape as `SUITE_MEMORY_DETAIL <id> before|after kmem` lines:
+  `heap_live_bytes`, `heap_frames`, the spans mapped and unmapped, the vmap blocks, and a
+  `span_arena_<cpu>` or `span_arena_shared` row per arena with its spans, `kept` (whether one of
+  them is its kept empty span) and `used_bytes`.
+- A daemon that lives through both readings is the suite's memory, so a daemon's resident
+  set must not grow with what a suite asks of it: smbfsd writes each page of its two 64 KiB
+  I/O buffers before its first request, so they are resident at both readings (gui-apps' SMB
+  cases had taken the read-write mount's smbfsd from 15 to 48 user pages as large requests
+  wrote more of them). A release the sampler cannot see complete, such as giving the pages
+  back before each wait, could hold them at one reading and not the other.
 - A reading is taken only after a complete release. The op returns EAGAIN when the block
-  cache kept an entry (in use, in flight or dirty; it asks a dirty entry's holder for a commit)
-  or a busy slab lock left rounds or an empty slab behind. A later release could give those
+  cache kept an entry (in use, in flight or dirty; it asks a dirty entry's holder for a commit),
+  a busy slab lock left rounds or an empty slab behind, or a busy arena or span-window lock
+  left a kept span. A later release could give those
   back and offset a leak: 20 pages kept at the before reading would let a 49-page leak read
   29 short and pass. The settle loop releases at each step and holds still only after two
   complete releases in a row. A release still refused or incomplete when the 5-second wait

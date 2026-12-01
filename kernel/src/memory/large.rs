@@ -22,7 +22,7 @@
 
 use core::alloc::Layout;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use spin::Mutex;
 
@@ -42,11 +42,24 @@ type SpanArena = Arena<Allocation>;
 struct Locked {
     arena: SpanArena,
     case: CaseCounts,
+    /// The arena's shape at its last complete reading release.
+    released: Released,
+}
+
+/// An arena's spans, block bytes and slack pages as a reading release left
+/// them, read under the arena's lock in the same hold as the release, and
+/// the release's epoch (DEV-144(2)).
+#[derive(Clone, Copy)]
+struct Released {
+    epoch: u64,
+    spans: usize,
+    used: usize,
+    slack: usize,
 }
 
 impl Locked {
     const fn new(id: usize) -> Self {
-        Self { arena: Arena::new(id), case: CaseCounts::new() }
+        Self { arena: Arena::new(id), case: CaseCounts::new(), released: Released { epoch: 0, spans: 0, used: 0, slack: 0 } }
     }
 }
 
@@ -66,6 +79,57 @@ static VMAP_LIVE: AtomicU64 = AtomicU64::new(0);
 static VMAP_MOVES: AtomicU64 = AtomicU64::new(0);
 /// The live vmap blocks' sizes, as their callers asked for them.
 static VMAP_BYTES: AtomicU64 = AtomicU64::new(0);
+/// The last reading release's epoch, and the last one that was complete.
+static RELEASE_LAST: AtomicU64 = AtomicU64::new(0);
+static RELEASE_COMPLETE: AtomicU64 = AtomicU64::new(0);
+/// MemFree in pages as the last complete reading release left it.
+static RELEASE_FREE: AtomicU64 = AtomicU64::new(0);
+/// Whether a reading release is running (`ReleaseTurn`).
+static RELEASING: AtomicBool = AtomicBool::new(false);
+/// Span operations begun and ended (`SpanOp`).
+static SPAN_OPS_BEGUN: AtomicU64 = AtomicU64::new(0);
+static SPAN_OPS_ENDED: AtomicU64 = AtomicU64::new(0);
+
+/// One span map or unmap in progress: from before it changes a span's
+/// frames or an arena's spans until after its last such change, the arena
+/// adopting a new span included. A reading release is complete only when
+/// the begun and ended counts were equal at its start and the begun count
+/// grew by its own unmaps alone before it read its free count: an operation
+/// straddling it moves the free count by a span its stamps do not show (the
+/// review of f498c4d71).
+struct SpanOp(());
+
+impl SpanOp {
+    fn begin() -> Self {
+        SPAN_OPS_BEGUN.fetch_add(1, Ordering::SeqCst);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        SpanOp(())
+    }
+}
+
+impl Drop for SpanOp {
+    fn drop(&mut self) {
+        SPAN_OPS_ENDED.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The running reading release's turn, taken with one compare-exchange; a
+/// release that finds another running returns incomplete (EAGAIN) at once
+/// rather than wait. So a published free count, epoch and arena rows come
+/// from one release (the review of f498c4d71).
+struct ReleaseTurn(());
+
+impl ReleaseTurn {
+    fn take() -> Option<Self> {
+        RELEASING.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).ok().map(|_| ReleaseTurn(()))
+    }
+}
+
+impl Drop for ReleaseTurn {
+    fn drop(&mut self) {
+        RELEASING.store(false, Ordering::SeqCst);
+    }
+}
 
 /// Span frames per span.
 const SPAN_FRAMES: isize = (SPAN_BYTES / 4096) as isize;
@@ -127,6 +191,11 @@ fn local_arena() -> usize {
 /// `Option`. While a suite case is active, the wait for the lock and the
 /// `heap_index` walk of `f`'s allocation are counted (`heap_case.rs`).
 fn with_arena<R>(id: usize, wait: bool, f: impl FnOnce(&mut SpanArena) -> R) -> Option<R> {
+    with_locked(id, wait, |locked| f(&mut locked.arena))
+}
+
+/// `with_arena`, with the arena's whole locked record.
+fn with_locked<R>(id: usize, wait: bool, f: impl FnOnce(&mut Locked) -> R) -> Option<R> {
     crate::arch_without_interrupts(|| {
         let mutex = arena(id);
         let mut timed = LockWait::new();
@@ -139,7 +208,7 @@ fn with_arena<R>(id: usize, wait: bool, f: impl FnOnce(&mut SpanArena) -> R) -> 
             None => return None,
         };
         timed.acquired();
-        let result = f(&mut locked.arena);
+        let result = f(&mut *locked);
         let walk = locked.arena.take_walk();
         locked.case.record(timed, walk);
         Some(result)
@@ -268,16 +337,11 @@ fn drain_retained() -> usize {
     for id in arena_ids() {
         freed += with_arena(id, false, |arena| {
             let Some(span) = arena.take_retained() else { return 0 };
-            let base = span.base;
-            match kva::try_release(WindowId::Span, span.token) {
-                Ok(frames) => {
-                    SPANS_UNMAPPED.fetch_add(1, Ordering::Relaxed);
-                    kmem::note_heap_frames(-SPAN_FRAMES);
-                    frames
-                }
-                Err(token) => {
+            match try_unmap_kept(span) {
+                Ok(frames) => frames,
+                Err(span) => {
                     // SAFETY: the span is still mapped and its record intact.
-                    unsafe { arena.restore(Unmapped { base, token }) };
+                    unsafe { arena.restore(span) };
                     0
                 }
             }
@@ -285,6 +349,87 @@ fn drain_retained() -> usize {
         .unwrap_or(0);
     }
     freed
+}
+
+/// Give a kept empty span back to the span window with `try_lock`.
+/// Returns the frames free now; a busy window returns the span.
+fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocation>> {
+    let _op = SpanOp::begin();
+    let base = span.base;
+    match kva::try_release(WindowId::Span, span.token) {
+        Ok(frames) => {
+            SPANS_UNMAPPED.fetch_add(1, Ordering::Relaxed);
+            kmem::note_heap_frames(-SPAN_FRAMES);
+            Ok(frames)
+        }
+        Err(token) => Err(Unmapped { base, token }),
+    }
+}
+
+/// Each arena's kept empty span back to the span window, and the window's
+/// pending frames back to the frame allocator, for a suite's memory reading
+/// (DEV-141(3)). An arena keeps one empty span by design (6.4), so a suite
+/// whose peak needed one more span on a CPU leaves it kept: 512 pages short
+/// with no retained object. An arena's only span goes too when it is empty
+/// (`release_retained`): kept, it is capacity a leak fills unseen. Spans
+/// holding a live block stay and count.
+///
+/// The arenas' locks and the window's are taken with `try_lock`, as the
+/// drain takes them. Returns whether the release was complete: false when
+/// a busy lock left a kept span a later release could give back, which
+/// would offset a leak between two readings (#3421's rule).
+///
+/// Each arena whose release was complete records, in the same lock hold,
+/// its spans, block bytes and slack with this release's epoch, and a
+/// complete release publishes its epoch (`write_stats`'s `span_release`
+/// and `span_slack_<arena>` rows). A reading counts span blocks by those
+/// bytes (DEV-144(2)). They are taken here rather than when the reader asks
+/// because the reader's own buffer is a span block: read live, it would sit
+/// in some arena's bytes, or map a span the free count read before it had
+/// not seen.
+///
+/// A complete release also records MemFree's figure after its flush
+/// (`span_release ... free_pages=`), which a reading takes as its free
+/// count. Read later from `/proc/meminfo`, the free count could include a
+/// span mapped after this release and given back by the next one, which
+/// moves neither release's stamps (the review of 03982e437). A span map or
+/// unmap by anyone else in progress at the start of this pass, or begun
+/// before its free count, could have moved that count by a span no
+/// arena's stamp shows (`SpanOp`), so the release is then not complete;
+/// so is a release that finds another one running (`ReleaseTurn`).
+pub fn release_kept_spans() -> bool {
+    let Some(_turn) = ReleaseTurn::take() else { return false };
+    let epoch = RELEASE_LAST.fetch_add(1, Ordering::SeqCst) + 1;
+    // Ended before begun: equal counts mean 0 operations in progress here.
+    let ended = SPAN_OPS_ENDED.load(Ordering::SeqCst);
+    let begun = SPAN_OPS_BEGUN.load(Ordering::SeqCst);
+    let mut own = 0;
+    let mut complete = begun == ended;
+    for id in arena_ids() {
+        complete &= with_locked(id, false, |locked| {
+            let done = locked.arena.release_retained(|span| {
+                own += 1;
+                try_unmap_kept(span).map(|_| ())
+            });
+            if done {
+                let arena = &locked.arena;
+                locked.released = Released { epoch, spans: arena.spans(), used: arena.used_bytes(), slack: arena.slack_pages() };
+            }
+            done
+        })
+        .unwrap_or(false);
+    }
+    // x86 gives an unmapped span's frames back only at the window's flush,
+    // and ARM64's flush in `try_release` is skipped when the lock is busy.
+    kva::flush(WindowId::Span);
+    let free = frame_allocator::memory_stats().free_kb() / 4;
+    core::sync::atomic::fence(Ordering::SeqCst);
+    complete &= SPAN_OPS_BEGUN.load(Ordering::SeqCst) == begun + own;
+    if complete {
+        RELEASE_FREE.store(free, Ordering::SeqCst);
+        RELEASE_COMPLETE.store(epoch, Ordering::SeqCst);
+    }
+    complete
 }
 
 /// The vmap window's size, the alignment bound of 6.1 row 3.
@@ -312,6 +457,8 @@ fn span_allocate(layout: Layout, ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
         Some(Err(Miss::NeedSpan)) => {}
         None => return Err(kmem::STATS.refuse(ctx)),
     }
+    // Held through the adopt, or the unmap of a span it refused.
+    let _op = SpanOp::begin();
     let span = map_span(ctx)?;
     // SAFETY: a new span, mapped and owned by this arena from here on.
     match with_arena(id, true, |arena| unsafe { arena.adopt(span.base, span.token, layout) }) {
@@ -347,10 +494,14 @@ pub unsafe fn deallocate(ptr: NonNull<u8>, layout: Layout) {
 
 unsafe fn span_free(ptr: NonNull<u8>, layout: Layout) {
     let id = unsafe { span_arena::owner::<Allocation>(ptr) };
-    let result = with_arena(id, true, |arena| unsafe { arena.free(ptr, layout.size()) })
-        .expect("a waiting arena lock is always taken");
+    // A span the free takes from the arena begins its unmap in the same
+    // lock hold, so no reading release stamps the arena between the two.
+    let result = with_arena(id, true, |arena| {
+        unsafe { arena.free(ptr, layout.size()) }.map(|span| span.map(|span| (span, SpanOp::begin())))
+    })
+    .expect("a waiting arena lock is always taken");
     match result {
-        Ok(Some(span)) => unmap_span(span, Ctx::Normal),
+        Ok(Some((span, _op))) => unmap_span(span, Ctx::Normal),
         Ok(None) => {}
         Err(mismatch) => panic!(
             "span arena: block {:#x} holds {} bytes, freed as {} bytes",
@@ -611,11 +762,54 @@ pub fn self_check() -> Result<SelfCheck, &'static str> {
     })
 }
 
-/// The layers' counts as `name value` lines for `/proc/breenix/kmem`.
+/// One arena's spans, whether it keeps an empty one, and its blocks' bytes,
+/// read under its lock, which is waited for with interrupts masked.
+fn arena_shape(id: usize) -> (usize, bool, usize) {
+    with_arena(id, true, |arena| (arena.spans(), arena.has_retained(), arena.used_bytes())).unwrap_or((0, false, 0))
+}
+
+/// The layers' counts as `name value` lines for `/proc/breenix/kmem`, then a
+/// `span_arena_<cpu>` or `span_arena_shared` row per installed arena: its
+/// spans, whether one of them is its kept empty span, and its blocks' bytes.
+/// A suite's memory readings print these on both sides, so a span mapped,
+/// kept or filled between them is named by arena (DEV-141(3)). Last, the
+/// reading release's epochs and the free count the last complete one
+/// recorded (`span_release last= complete= free_pages=`), and a
+/// `span_slack_<arena>` row per arena: its shape at its last complete
+/// reading release and that release's epoch, which a reading counts
+/// (DEV-144(2)).
 pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(out, "span_spans_mapped {}", SPANS_MAPPED.load(Ordering::Relaxed))?;
     writeln!(out, "span_spans_unmapped {}", SPANS_UNMAPPED.load(Ordering::Relaxed))?;
     writeln!(out, "vmap_live {}", VMAP_LIVE.load(Ordering::Relaxed))?;
     writeln!(out, "vmap_bytes {}", VMAP_BYTES.load(Ordering::Relaxed))?;
-    writeln!(out, "vmap_moves {}", VMAP_MOVES.load(Ordering::Relaxed))
+    writeln!(out, "vmap_moves {}", VMAP_MOVES.load(Ordering::Relaxed))?;
+    for id in arena_ids() {
+        // Read before writing: `out` allocates, and may need this arena.
+        let (spans, kept, used) = arena_shape(id);
+        let kept = u8::from(kept);
+        if id == SHARED {
+            writeln!(out, "span_arena_shared spans={spans} kept={kept} used_bytes={used}")?;
+        } else {
+            writeln!(out, "span_arena_{id} spans={spans} kept={kept} used_bytes={used}")?;
+        }
+    }
+    // One release runs at a time (`ReleaseTurn`). It counts its epoch, then
+    // stores its free count, then publishes its epoch: read in the other
+    // order, `last` equals `complete` only when no release has begun since
+    // `free` was stored with that epoch.
+    let complete = RELEASE_COMPLETE.load(Ordering::SeqCst);
+    let free = RELEASE_FREE.load(Ordering::SeqCst);
+    let last = RELEASE_LAST.load(Ordering::SeqCst);
+    writeln!(out, "span_release last={last} complete={complete} free_pages={free}")?;
+    for id in arena_ids() {
+        let Released { epoch, spans, used, slack } = with_locked(id, true, |locked| locked.released)
+            .unwrap_or(Released { epoch: 0, spans: 0, used: 0, slack: 0 });
+        if id == SHARED {
+            writeln!(out, "span_slack_shared epoch={epoch} spans={spans} used_bytes={used} slack={slack}")?;
+        } else {
+            writeln!(out, "span_slack_{id} epoch={epoch} spans={spans} used_bytes={used} slack={slack}")?;
+        }
+    }
+    Ok(())
 }

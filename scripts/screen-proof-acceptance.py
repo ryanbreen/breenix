@@ -355,13 +355,20 @@ def r240_health(suite, serial):
             or re.search(r'^GT710_CLOCK_(?:FALLBACK|GUARD|CRITICAL) ', serial, re.M)):
         raise ValueError('R240 requires full clocks')
     pattern = rf'^SUITE {re.escape(suite)} MEMORY '
-    before = re.findall(pattern + r'before free=([0-9]+) [^\n]+$', serial, re.M)
-    after = re.findall(pattern + r'after free=([0-9]+) [^\n]+$', serial, re.M)
+    before = re.findall(pattern + r'(before free=([0-9]+) [^\n]+)$', serial, re.M)
+    after = re.findall(pattern + r'(after free=([0-9]+) [^\n]+)$', serial, re.M)
     reclaimed = re.findall(pattern + r'reclaimed=PASS free_before=([0-9]+) free_after=([0-9]+) allowance=([0-9]+)$', serial, re.M)
-    allowance = runpy.run_path(str(ROOT / 'scripts/suite-verdict.py'))['memory_reclaim_allowance_pages']()
-    if (len(before) != 1 or len(after) != 1 or len(reclaimed) != 1 or
-            tuple(map(int, reclaimed[0])) != (int(before[0]), int(after[0]), allowance) or
-            int(after[0]) + allowance < int(before[0])):
+    scorer = runpy.run_path(str(ROOT / 'scripts/suite-verdict.py'))
+    allowance = scorer['memory_reclaim_allowance_pages']()
+    if len(before) != 1 or len(after) != 1 or len(reclaimed) != 1:
+        raise ValueError('R240 requires memory PASS with matching counts and allowance')
+    # Span blocks count by their bytes: each arena's slack growth, up to the
+    # span pages it newly mapped, comes off the shortfall, and no arena's
+    # slack may grow by more than a span (DEV-144(2)).
+    details = re.findall(rf'^SUITE_MEMORY_DETAIL {re.escape(suite)} .*$', serial, re.M)
+    credit, problem = scorer['span_slack_check'](suite, ' ' + before[0][0], ' ' + after[0][0], details)
+    if (tuple(map(int, reclaimed[0])) != (int(before[0][1]), int(after[0][1]), allowance) or problem
+            or int(before[0][1]) - int(after[0][1]) - credit > allowance):
         raise ValueError('R240 requires memory PASS with matching counts and allowance')
 
 

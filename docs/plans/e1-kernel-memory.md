@@ -3811,6 +3811,378 @@ Checks:
   magazines stay with it and the release reports itself incomplete; with the lock free, the release is
   complete, the class holds 0 slabs and `Kmem::reclaimable` reads 0. It does not build at bcd52f619.
 
+#### DEV-141(3): kept spans, the console's suite model and smbfsd's I/O pages
+
+On main at cf1496f15 the phase 2 boot's processes, breengel and gui-apps memory cases read 510, 57 and
+583 pages short against the 48-page allowance, most of it in `other`. Only a failing after-reading
+printed the heap's counts, so the first change makes both readings print `/proc/breenix/kmem`'s heap,
+span and vmap lines, and `/proc/breenix/kmem` gains a row per span arena (its spans, whether one is its
+kept empty span, its blocks' bytes).
+
+Two local census boots (not pushed) ran processes, breengel and gui-apps with a table of live heap
+blocks and their frame-pointer call chains, printed at both readings. The first (Vigil
+20261201T104740Z-qemu-23154, on main plus the rows) tracked blocks above 512 bytes:
+- processes, 569 short: arena 0 went from `spans=1 kept=0` to `spans=2 kept=1`, 512 pages, while
+  `heap_live_bytes` rose 101 KB. The suite's peak needed a second span on CPU 0, and the arena kept it
+  empty afterwards, as an arena does by design (6.4). The rest: 32 kernel-stack pages (below) and
+  about 25 pages of slab frames, page tables and buffers.
+- gui-apps, 582 short: arena 1 the same, 512 pages, with the live heap up 197 KB. The read-write SMB
+  mount's smbfsd went from 15 to 48 user pages, as in the phase 2 boot, and slab frames rose about 33.
+- breengel, 29 short, but the 32-page kernel stack processes left was freed during it, so its own
+  shortfall was about 61, as in phase 2 (57). Its heap frames rose 54 with the live blocks above
+  512 bytes steady in count.
+
+Both census boots tracked the 32-byte class across breengel: the first went from 153 to 796 objects,
+the second, at this branch's head before the console change, from 151 to 795. The second's symbolized
+chains name the owners: +329 objects in the console's suite model (`console::status::SuiteStatus::observe`,
+a string per case name, freed at the next suite's START) and +245 in the render thread's copy of that
+model, which it takes on each panel update and keeps in its panel.
+
+Fixes:
+- Test control op 6 gives back, last, each arena's kept empty span, the arena's only span included
+  (`Arena::release_retained`), and flushes the span window so the frames are free before the reading.
+  A busy arena or window lock leaves the span kept and the op returns EAGAIN, so no reading is taken
+  from it (DEV-139's rule). A span holding a live block stays. (Until the review of #3426 an arena's
+  only span stayed; see below.)
+- The console's suite model keeps its case names end to end in one string, with a vector of where each
+  ends and a vector of outcomes, so the render thread's copy is 4 blocks whatever the case count.
+- smbfsd writes each page of its two 64 KiB I/O buffers before its first request, so they are
+  resident at both readings. Growth in a daemon that lives through both readings is the suite's memory
+  (DEV-141(3)); gui-apps' large saves and reads had left up to 16 more pages of each buffer resident.
+  (Until the review of #3426 the daemon gave the used pages back before each blocking read; see below.)
+
+Tried and taken out, each on one boot's evidence:
+- Releasing an arena's only span (f071b36f4): the before reading left arena 2 with no span, and the
+  suite's first long-lived blocks on CPU 2 mapped a new one, which held 6 KiB at the after reading:
+  processes read 527 short. (Restored after the review of #3426, under Deviations: the release it
+  replaced was not complete.)
+- Serving slab refills from the fullest partial slab (bf62de1ec): breengel read 76 short with 70 more
+  heap frames, against 54 in the first census boot without it.
+- Releasing blogd's freed allocator pages before each sleep (7d93092b2): blogd read 11 user pages at
+  gui-apps' before reading and 37 at its after reading, since each 250 ms pass rebuilds the whole log
+  snapshot and a reading lands anywhere in that cycle. Without the release blogd sits at a steady
+  high-water mark that both readings see.
+
+Class T (DEV-124(2)), for the span release, which DEV-140(3a)'s reading of #3421 may not need:
+1. The commit that changed the observation: 4f91621ad (E1-9) routes the heap to span arenas backed by
+   frames that MemFree counts. Before it the heap was a fixed carve-out: at b31413d1c `other` held 130
+   pages before and after each suite.
+2. The behavior is correct by the design: `span_arena.rs` gives a span back when its last block is
+   freed "except one empty span the arena keeps" (6.4), and 7.2 step 2's drain gives that span back
+   under pressure. At most one per arena is kept, 512 pages each.
+3. Why the old reading no longer measures what it meant to: the free count falls by 512 pages when a
+   suite's peak needs one more span on a CPU whose arena kept no span, however little the suite retains. The
+   census boot read 569 short with 101 KB more live. A leak that fills a span still counts, since the
+   release gives back only kept empty spans, keeps a span with a live block, and keeps no empty span
+   through the before reading that a leak could fill unseen
+   (`a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one`,
+   `a_leak_filling_the_kept_span_reads_a_span_short`).
+
+Deviations (DEV-39(2)):
+- DEV-141(3) allows releasing a by-design cache or giving it a bounded owner. The kept span is released,
+  as #3421 released the block cache, because it holds 0 objects and an owner credit would trust the
+  arena's own count, which a release does not.
+- The smbfsd check is `tests/smbfsd_idle_io_pages_test.py`, which builds the production request loop
+  alone, because `tools/ui-host-tests` did not build on main from 238ccd93c until #3428 (its harness lacked
+  `malloc_thread_cache`). It reads page residency from the host kernel (`mincore`) under an allocator
+  that maps each block of 32 KiB or more on its own, because the loop's effect is which pages are
+  resident and no fixture callback can show that.
+- The review of #3426 (two Majors): smbfsd's buffers are made resident once rather than released
+  before each wait, because a release the daemon runs on its own schedule has no completion the
+  sampler can require on both sides (#3421's rule); resident from the start, both readings hold them
+  alike. Each smbfsd keeps 32 pages resident for its lifetime.
+- The review of #3426 (a Major): an arena's only empty span is now released too, because a kept
+  span is capacity a leak fills without a frame mapped, so a release that kept it was not complete.
+  This undoes the f071b36f4 lesson below on purpose: the count is again span-granular for span
+  blocks, and a suite whose long-lived blocks land in a span no arena held at the before reading reads
+  512 pages short. Counting span blocks by their bytes instead would change how the check counts
+  memory, which DEV-139(3) puts under its owner rule; DEV-144(2) approved it (below).
+
+Left for other items, and reported:
+- The 32 kernel-stack pages in the first census boot's processes reading: on ARM64 a switch to an idle
+  thread with no kernel stack of its own leaves the CPU's `kernel_stack_top` naming the last thread's
+  stack (`arch_impl/aarch64/context_switch.rs`, `set_kernel_stack_top` only on `Some`), and
+  `is_kernel_stack_slot_live` then keeps that exited thread's stack until another thread runs on the
+  CPU. Its receipts and `reclaim outstanding` read 0, so the settle loop does not wait for it. This is
+  scheduler code, beside item A2 (threads' reclaim).
+- blogd's high-water mark grows as the kernel log ring fills (37 to 45 over gui-apps in phase 2).
+- Breengel's remaining slab growth outside the 32-byte class: in the census boots the 816-byte class went
+  from 10 to 23 slabs and the 2048-byte class from 20 to 26 with the live blocks above 512 bytes steady
+  in count, most of them the console render thread's per-update buffers.
+
+Checks:
+- `kmem-host-tests a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one`: a busy window keeps
+  the span and reports the release incomplete; a free one gives back exactly the kept span, whose 512
+  frames come back after the flush; a span holding a live block is not offered (its unmap would panic),
+  and an arena's only span is given back when it is empty. It does not build at 7f893514a; its
+  only-span step is red at c6145e5de's parent 9737460cb ("the arena's only empty span was kept
+  through the release").
+- `kmem-host-tests a_leak_filling_the_kept_span_reads_a_span_short`: the review's sequence, an only
+  empty span through the before reading, six never-freed 300 KiB blocks filling a span and scratch
+  that maps and frees a second; the after reading must hold one span more than the before reading.
+  Red at 9737460cb (1 span at both readings).
+- `tests/console_status_test.rs a_copy_of_a_large_suite_takes_a_few_blocks`: a copy of a 401-case model
+  takes at most 4 allocations and gives the same counts, current case and outcomes. Red at b18985501:
+  "a copy of a 401-case suite took 403 allocations".
+- `tests/smbfsd_idle_io_pages_test.py`: at the daemon's first blocking read and again after a
+  60,000-byte request and reply, its two I/O buffers are its only mapped blocks and the host kernel
+  reports 5 of 5 host pages of each resident. Red at 9737460cb, with the old fixture
+  discard a no-op: "at the first wait: 0 of an I/O buffer's 5 pages are resident". A `make_resident`
+  that writes nothing fails the same way.
+
+#### DEV-144(2): span blocks counted by their bytes
+
+DEV-144(2)(a) approved the count left open above, under DEV-139(3)'s owner rule, as a class-T change.
+At each reading, after op 6's complete release (no empty span left mapped, or EAGAIN fails the
+reading), each span arena reports its slack: its spans' mapped pages less `ceil(used_bytes / 4096)`.
+The verdict takes the span credit off the free count's shortfall: each arena's slack growth between
+the readings, but no more than the span pages it newly mapped (the ruling wrote the growth in total
+slack; see Deviations). It fails the reading, naming the arena, when one arena's slack grows by more
+than one span (512 pages). The allowance stays 48.
+
+How it is measured:
+- `Arena::slack_pages` is `spans * 512 - ceil(used / 4096)`. `map_span` maps a span whole
+  (512 order-0 frames, counted in MemFree), and `used` is the live blocks' bytes with `heap_index`'s
+  header and rounding, kept by `alloc` and `free` under the arena's lock. So slack is exactly the
+  mapped span pages no block's bytes need, and the rest of the shortfall is live bytes page for page.
+- The arena records its spans, bytes and slack in the same lock hold as op 6's release
+  (`release_kept_spans`), stamped with the release's epoch; a complete release publishes its epoch.
+  `/proc/breenix/kmem` prints `span_release last= complete=` and a `span_slack_<arena>` row per arena.
+  The reader takes these rather than the live `span_arena_<arena>` rows because its own kmem buffer
+  (more than a page) is a span block: read live, it would sit in some arena's bytes, or map a span
+  the free count read before it had not seen.
+- The same release records MemFree's figure (`MemoryStats::free_kb`, which `/proc/meminfo` prints)
+  after its flush, as `span_release ... free_pages=`, and that is the reading's free count. It
+  compares the span window's map and unmap counts at its start and end: a span anyone else mapped or
+  unmapped during the pass could have moved the free count after an arena's stamp, so the release is
+  then not complete.
+- A reading holds still only when two in a row have the same free count and the same spans in each
+  arena, from complete releases, and a further complete release records them again; the reading
+  takes that closing release's stamps (DEV-149(2), below). Without the closing release, a block
+  allocated from a mapped span after the stamp would pair it with a stamp from before it (the
+  review of e2542277f: 2 short, where the coherent reading is 51). When the settle wait ends, a
+  reading whose free count or spans changed after its release is an error naming what moved. Its MEMORY line carries the total
+  as `span_slack=`, and a `SUITE_MEMORY_DETAIL <id> <when> slack arena=...` line per arena; before
+  its verdict it prints `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before=
+  span_slack_after= counted_short=`, with the arena problem if any.
+- The credit (`span_credit` in the runner, `span_slack_check` in the scorer) is, per arena,
+  `min(slack growth, max(0, newly mapped spans * 512))`. A fresh span's unused pages are what the
+  free count lost to mapping it whole, so they come off; a fall in slack (live bytes filling mapped
+  spans) is credited in full, so it adds; blocks freed inside a span that stays mapped give back no
+  frame, so they earn no credit against a leak elsewhere. With no span newly mapped, the counted
+  shortfall is at least the free count's. Within one arena that maps a span between the readings,
+  frees in its other spans can still offset bytes in the new one; telling them apart needs each
+  span's bytes in the stamp.
+- `scripts/suite-verdict.py` recomputes it: each row's slack from its spans and bytes, each side's
+  rows against its `span_slack`, the same arenas on both sides, the credit, the per-arena bound read
+  from `SPAN_SLACK_GROWTH_LIMIT_PAGES`, and the verdict from the counted shortfall. A record whose
+  MEMORY lines carry `span_slack` fails a caller that gives no slack rows; `memory_details` gives a
+  caller them, and the GT710 tools (core producer, BreenGL, resources, step capture) pass the rows
+  from their serial. GT710's BreenGL failure-reason exception checks `span_slack` apart from the
+  frame owners, raises on a slack problem, and takes its residual from the counted shortfall.
+  `scripts/screen-proof-acceptance.py`'s R240 memory check counts the same way.
+
+Class T (DEV-124(2)):
+1. The commit that changed the observation: 4f91621ad (E1-9) put kernel heap blocks above a page in
+   2 MiB span arenas, each span mapped whole from frames MemFree counts. Before it the heap was a fixed
+   carve-out (at b31413d1c `other` held 130 pages before and after each suite).
+2. The new count is exact: slack is computed from the arena's own span count and block bytes under its
+   lock, at the release the reading counts, and the scorer recomputes it from the printed spans and
+   bytes. A live block counts `ceil` of its bytes, header included, so the count takes off at most
+   the mapped pages no block holds.
+3. Why counting mapped spans no longer measures leaks: a span is 512 pages whatever it holds. A suite
+   whose long-lived blocks land on a CPU whose arena held no span at the before reading maps one, so
+   processes read 527 short at f071b36f4 for 6 KiB live; and a leak that fills a span already mapped
+   moves no free page at all (the review's 510 pages in a kept span). Counting bytes fails the second
+   and passes the first.
+
+Checks (`tests/suite_memory_span_slack_test.py`, the production runner against fixture proc files and
+the production scorer against the runner's records): a 49-page live leak fails; 6 KiB live in a span
+mapped after the before reading passes; the review's 510-page live leak in a kept span fails, both
+with the span kept through the before reading and with op 6 having given it back; one arena's slack
+growing by two spans fails, and the scorer names the arena. Red at 24e5d8b17: the runner read "6 KiB
+live in a new span failed the reading" and the scorer failed four cases.
+
+Checks added for the review of e2542277f, each committed before its fix:
+- 49 pages allocated from a fresh span between the after reading's second stamp and its free count
+  fail at 51 counted (c18e20bec; red at e2542277f, PASS at 2 short). The fixture kernel now prints
+  the stamp op 6 took, not the arenas' live shape.
+- A page freed inside a span mapped on both sides offsets no 49-page leak outside the spans: the
+  runner and the scorer fail it at 49 counted (db1c28fbb; red at eb2769bdb, PASS at 48).
+- GT710's BreenGL exception keeps its accounted result (2 reason pages, 47 residual) with valid slack
+  rows on both samples, and a producer PASS whose arena 0 slack grew 1,019 pages fails naming the arena
+  (f62430159; red at 04c567d75, the owner-key check raised and the PASS was accepted).
+- The slack-row check starts from a raw-pass control and asserts the row-specific reasons, and 49 live
+  pages inside a span mapped on both sides fail while 48 pass (b7e985f76; test-only, red against
+  24e5d8b17's scorer).
+
+Checks added for the review of 03982e437, each committed before its fix:
+- A worker's span mapped after each of the before reading's releases and given back by the next one
+  hides no 49-page leak: the reading counts 49 and fails (03047ae9b; red at 03982e437, PASS with
+  `free_before` 512 pages low).
+- GT710's BreenGL exception takes its residual from the counted shortfall: with arena 0's live bytes
+  grown 2 pages inside its mapped span (span credit -2), a 49-page loss less 2 reason pages is 49
+  residual and raises (ab4c5041f; test-only, red with the residual's old `loss - pages`, which accepts
+  it as 47).
+
+Checks added for the review of f498c4d71, committed before the fix (2b0891f60, red at 3f341df71):
+`tests/span_release_interleaving_test.py` compiles large.rs's span map, unmap, drain, release and
+`write_stats` against stand-in frames, windows and one arena, and runs two host threads through each
+two-switch schedule at the stand-ins and large.rs's atomics. A record the runner would accept must
+carry the free count its own release measured, and that count, the frames outside spans and 512 per
+stamped span must add up to the model's 100,000 frames.
+- A span map straddling a release left 512 frames outside the stamps ("account for 99488 of 100000
+  frames"): `map_span` took the frames before it counted the span, and the arena adopted it later.
+- A span unmap straddling a release did the same: `unmap_span` counted the span before its frames
+  went back.
+- Two overlapping releases published epoch 2's arena rows with a free count of 99,488 that only epoch
+  1 measured (epoch 2 measured 99,481).
+- 7.2's drain against a release passes on the old code, because the drain holds the arena lock through
+  its unmap; it stays as a control, with a release run alone before and after each operation.
+
+The fix (c65d14fc3) holds a `SpanOp` from before a span's first frame or arena change to after its
+last: around `span_allocate`'s map and adopt, from inside `span_free`'s arena lock hold through its
+unmap, and around `try_unmap_kept`. A release is complete only when the begun and ended counts were
+equal at its start and the begun count grew by its own unmaps alone before its free count. A
+`ReleaseTurn` lets one release run at a time.
+
+The boot gate at ef485d47d (DEV-149(2)): the ARM64 console suite ran 88 of 88 cases, and both
+readings scored ERROR, "the free count or the span arenas changed after the reading's release
+after 5038 ms".
+- Cause, from the code: `settled` held a reading still only when three complete releases in a row
+  stamped each of its 5 arenas alike, `used_bytes` and slack included (`now.arenas == last.arenas`, then
+  `stamp_holds`). Bytes inside a mapped span move no frame, and kernel threads that run through a
+  suite allocate and free there between releases: the console's render thread sleeps 20 ms
+  between drawing passes and rebuilds its panel model up to four times a second (`refresh_panel`,
+  `kernel/src/console/mod.rs`). So on a live system the stamps rarely match three times running.
+  In DEV-147(2)'s boot of processes, breengel and gui-apps at 0a18839c5 they did, each reading
+  within 102 to 403 ms.
+- The serial's after detail does not show which field moved. Its live `span_arena_1` row reads
+  38,216 bytes against the stamp's 29,856. The difference, 8,360 bytes, is the detail reader's own
+  `/proc/breenix/kmem` buffer: (3 + `STATS_LINES` 84) × 96 bytes plus an 8-byte block header, live
+  while that row is written. The runner's error now names what moved: the free count, an arena's
+  spans, or a closing release that was not complete.
+- Check 0b5f81c56, `tests/suite_memory_live_settle_test.py`: the production reader, settle loop and
+  verdict against a fixture kernel whose live allocator holds an 8,360-byte block in arena 1's
+  mapped span at alternate releases. Both readings must settle before the wait ends, a suite that
+  left no memory passes, and 49 frames outside the spans or 49 live pages in arena 0's mapped span
+  fail beside it. Two controls still end the wait in an error: a span mapped at alternate releases
+  with the free count held still, and a free count one page apart at alternate releases. Red at
+  b81b0c844 (the runner as at ef485d47d), with the gate's own message.
+- The fix (526d85dbc: `libs/libbreenix/src/suite_memory.rs`, and the rule in
+  `docs/suites/README.md`): the settle compares, between its two releases and against the closing
+  one, the free count and each arena's spans, which is what the free count can see. It no longer compares bytes inside a mapped span. The reading takes the
+  closing release's stamps. Each complete release records its free count and stamps as one state.
+  Equal free counts and spans mean no frame moved between the two releases. So the closing stamps
+  describe the reading's free count, and they include a block allocated from a mapped span after
+  the reading's own release; the review of e2542277f's 51-page case still counts 51.
+- Mutation check: with the spans comparison removed, the flapping-span control is red; with the
+  reading keeping its own release's stamps, `suite_memory_span_slack_test`'s "49 pages between
+  the stamp and the free count" is red at 2 short.
+- What it keeps. The verdict, op 6 and the kernel's release are unchanged, so a span map or unmap
+  straddling a release still makes it incomplete (EAGAIN). Overlapping releases still cannot pair
+  one's free count with another's epoch. The verdict's leak cases still fail, and the wait still
+  ends at `SETTLE_MS`.
+- An allocation still growing inside a mapped span when the free count and spans have held still
+  is counted as far as the closing release saw it, as the free count reads a frame allocation that
+  pauses for one 100 ms step.
+
+The review of dbb163603 (Major): a real 49-page leak in the live allocator's own arena passed.
+- Cause, from the code: both readings counted their closing release's stamps. The fixture's
+  allocator holds its 8,360-byte block at alternate releases, so it is present at the before
+  reading's closing release (its third) and absent at the after reading's (its sixth). Arena 1's
+  used pages then read 3 more at before than the suite left them, and 49 leaked pages there
+  counted as 46 against the 48-page allowance. 526d85dbc had recorded this as an accepted limit.
+- Check 8a8ccea2b: the live-settle fixture's "49 span pages in its own arena" scenario. Red at
+  dbb163603 with `reclaimed=PASS free_before=97952 free_after=97952 allowance=48`.
+- The fix (`libs/libbreenix/src/suite_memory.rs`, and the rule in `docs/suites/README.md`): a
+  reading keeps, beside its closing stamps, a floor, which is each arena's stamp with the fewest
+  block bytes among the releases it held still across (`hold`). Each of those releases recorded the
+  reading's free count and the same spans, so each describes that free count. The verdict counts
+  the before reading at its floor and the after reading at its closing stamps (`Sample::counted`),
+  and the before side's detail rows and `span_slack` print the floor, so
+  `scripts/suite-verdict.py` recomputes the same figures unchanged. The floor only lowers the
+  before side's bytes, so against the closing stamps it can only add to the counted shortfall.
+  The after reading keeps its closing stamps because the review of e2542277f's 51-page case
+  allocates after the after reading's own release.
+- What stays as DEV-146(2)(b) ruled it: the check measures each arena's net live bytes. A block
+  held at the before reading's 2 or 3 releases and absent at the after reading's is a fall in
+  those bytes, which the runner cannot tell apart from a block the suite freed in that arena, so
+  it still offsets the arena's own bytes; telling them apart needs per-allocation ownership in the
+  stamp, a data-structure change. A free inside a mapped span still earns no credit against frames
+  outside the spans or against another arena.
+
+Acceptance boot (DEV-144(2)(b)), one ARM64 QEMU boot of processes, breengel and gui-apps at
+fd30936b3, 9:01-9:07 AM ET, Dec 1. The 9737460cb figures are recounted the same way from its
+`span_arena_<arena>` detail rows (spans and used bytes, the live rows):
+
+| head | count | processes | breengel | gui-apps |
+|---|---|---|---|---|
+| 9737460cb | free pages (its verdict) | 27 | 76 | 53 |
+| 9737460cb | span bytes, total slack growth (recounted) | 50 | 112 | 89 |
+| 9737460cb | span bytes, per-arena credit (recounted) | 50 | 125 | 89 |
+| fd30936b3 | free pages | 27 | 42 | 58 |
+| fd30936b3 | span bytes, total slack growth (its verdict) | 34 PASS | 79 FAIL | 93 FAIL |
+| fd30936b3 | span bytes, per-arena credit (recounted) | 34 PASS | 86 FAIL | 98 FAIL |
+
+The per-arena rows are recounted from the same serials, with no new boot (`review3/recount.py`):
+fd30936b3 from its slack rows, 9737460cb from its live `span_arena_<arena>` rows (fd30936b3's live
+rows give 37, 88 and 97). DEV-145(3) restated the bars as 112 and 89 in the total-growth count and
+accepted A1 at 79 and 93. In the per-arena count, the same boots read breengel 86 against 125 and
+gui-apps 98 against 89: gui-apps is 9 pages over, of which blogd's extra growth is 8 (16 user pages
+against 8). Its span side reads 39 to 40 pages against 36, because arena 2 freed 5 pages that the
+total-growth count credited and the per-arena count does not (at 9737460cb no arena freed), and
+`other` reads 36 against 39.
+
+- processes passes. No span was mapped between its readings on any arena (each arena held one span
+  at both); live span bytes grew 7 pages net.
+- breengel improved on both counts. Its live span bytes grew 37 pages (arena 0 +27, arenas 2 and 3
+  +7 and +10, arena 1 -7), which the free count could not see because those spans were mapped at
+  both readings; `other` +37 is the slab pages left for A3. Its capture-across-destroy case still
+  fails (A3).
+- gui-apps is 4 to 5 pages worse on either count. Its kernel side improved (`other` +36 against +39,
+  span bytes 35 against 36) and smbfsd grew 1 page each against 3 and 1, but blogd grew 16 user pages
+  (34 to 50) against 8. blogd is item A4's; this boot does not show why its high-water mark grew
+  more. Its 74 cases pass; its `ERROR runner exited code 1` is the runner's exit status after the
+  failed memory case, as at 9737460cb.
+- The bar in DEV-144(2)(b) is in free pages at 9737460cb; DEV-145(3) restated it in the total-growth
+  count and accepted. The per-arena credit changes the figures above, so whether gui-apps' 98 against
+  89 (blogd's 8 pages and 1 more) still meets that acceptance is the coordinator's ruling.
+
+Deviations (DEV-39(2)):
+- The slack is taken at op 6's release, not when `/proc/breenix/kmem` is read, because the reader's
+  buffer is itself a span block (above); op 6's interface is unchanged and no op is added.
+- The MEMORY verdict line keeps its format, because a dozen scorers anchor on it; the slack travels on
+  the MEMORY before and after lines (`span_slack=`, which their field pattern already admits) and in
+  the detail lines.
+- The credit is per arena, its slack growth but no more than the span pages it newly mapped, not the
+  growth in total slack DEV-144(2)(a) wrote, because a free inside a span that stays mapped gives back
+  no frame and the total let it offset a 49-page leak elsewhere (the review of e2542277f), against the
+  same ruling's requirement that a real leak of the same size still fails.
+- The reading's free count is MemFree's figure as op 6's release recorded it with the stamps, not
+  `/proc/meminfo` read after the release, because a span mapped after one release and given back by
+  the next moved MemFree without moving either stamp and hid a 49-page leak (the review of
+  03982e437). The figure is the same (`MemoryStats::free_kb` serves both), op 6's interface is
+  unchanged, and the frame owners are still read from `/proc/breenix/frames` after the release, as
+  they were read after MemFree before.
+- A release's completeness counts span operations begun and ended (`SpanOp`) instead of comparing
+  `SPANS_MAPPED` and `SPANS_UNMAPPED`, because those counters move at one point inside a map or unmap
+  while its frames and the arena move at others (the review of f498c4d71); the two counters stay as
+  `/proc/breenix/kmem` rows.
+- A second reading release that finds one running returns EAGAIN at once (`ReleaseTurn`, one
+  compare-exchange and no wait, so it adds no lock-order edge), because two releases interleaving
+  their stores could publish one's free count under the other's epoch (the review of f498c4d71); op
+  6's interface is unchanged and the runner already retries EAGAIN.
+- The settle's stillness compares the free count and each arena's spans, not its bytes or slack,
+  and the reading takes the closing release's stamps rather than its own release's (DEV-149(2)),
+  because bytes inside a mapped span move no frame, and live kernel allocators kept the console
+  suite's readings from ever holding still; the kernel, op 6, the record format and the verdict are
+  unchanged.
+- The verdict counts the before reading at each arena's fewest block bytes among the releases it
+  held still across, and the after reading at its closing release (the review of dbb163603),
+  because a live allocator's block held at the before reading's closing release offset a leak in
+  its own arena; the record format, the host scorer, op 6 and the kernel are unchanged.
+
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 
 Issue #3369 was filed at 8faaf018e. There, `Completion::sleep` published `BlockedOnIO` with a

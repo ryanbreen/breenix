@@ -31,7 +31,14 @@ pub struct SuiteStatus {
     passed: usize,
     failed: usize,
     skipped: usize,
-    cases: Vec<(String, Outcome)>,
+    /// The observed cases' names end to end, where each ends in `names`,
+    /// and their outcomes, in serial order. Three blocks whatever the case
+    /// count: the render thread copies the model on each panel update, and
+    /// a string per name made that copy one small allocation per case
+    /// (DEV-141(3)).
+    names: String,
+    ends: Vec<u32>,
+    outcomes: Vec<Outcome>,
     started_ms: u64,
     done_ms: Option<u64>,
 }
@@ -39,12 +46,22 @@ pub struct SuiteStatus {
 impl SuiteStatus {
     pub const fn new() -> Self {
         Self { suite: String::new(), total: 0, passed: 0, failed: 0, skipped: 0,
-            cases: Vec::new(), started_ms: 0, done_ms: None }
+            names: String::new(), ends: Vec::new(), outcomes: Vec::new(), started_ms: 0, done_ms: None }
     }
 
     pub fn judged(&self) -> impl Iterator<Item = bool> + '_ {
-        self.cases.iter().filter(|(_, o)| *o != Outcome::Skip)
-            .map(|(_, o)| *o == Outcome::Fail)
+        self.outcomes.iter().filter(|o| **o != Outcome::Skip)
+            .map(|o| *o == Outcome::Fail)
+    }
+
+    /// The observed cases' names, in serial order.
+    fn case_names(&self) -> impl Iterator<Item = &str> + '_ {
+        let starts = core::iter::once(0).chain(self.ends.iter().copied());
+        starts.zip(self.ends.iter().copied()).map(|(start, end)| &self.names[start as usize..end as usize])
+    }
+
+    fn cases(&self) -> usize {
+        self.outcomes.len()
     }
 
     /// Observe one complete captured serial line, timestamped by a monotonic clock.
@@ -68,28 +85,32 @@ impl SuiteStatus {
             Record::Case { id, name, outcome } => {
                 if id != self.suite
                     || self.done_ms.is_some()
-                    || self.cases.len() >= self.total
-                    || self.cases.iter().any(|(seen, _)| seen == name)
+                    || self.cases() >= self.total
+                    || self.case_names().any(|seen| seen == name)
                 {
                     return false;
                 }
-                let mut case = String::new();
-                if case.try_reserve_exact(name.len()).is_err() || self.cases.try_reserve(1).is_err() {
+                let Ok(end) = u32::try_from(self.names.len() + name.len()) else { return false };
+                if self.names.try_reserve(name.len()).is_err()
+                    || self.ends.try_reserve(1).is_err()
+                    || self.outcomes.try_reserve(1).is_err()
+                {
                     return false;
                 }
-                case.push_str(name);
                 match outcome {
                     Outcome::Pass => self.passed += 1,
                     Outcome::Fail => self.failed += 1,
                     Outcome::Skip => self.skipped += 1,
                 }
-                self.cases.push((case, outcome));
+                self.names.push_str(name);
+                self.ends.push(end);
+                self.outcomes.push(outcome);
             }
             Record::Done { id, counts } => {
                 if id != self.suite
                     || self.done_ms.is_some()
                     || counts != [self.passed, self.failed, self.skipped, self.total]
-                    || self.cases.len() != self.total
+                    || self.cases() != self.total
                 {
                     return false;
                 }
@@ -112,11 +133,13 @@ impl SuiteStatus {
         self.total
     }
     pub fn pending(&self) -> usize {
-        self.total - self.cases.len()
+        self.total - self.cases()
     }
     /// CASE lines report results; this is the latest observed case, not a prediction.
     pub fn current_case(&self) -> Option<&str> {
-        self.cases.last().map(|(name, _)| name.as_str())
+        let end = *self.ends.last()? as usize;
+        let start = self.ends.len().checked_sub(2).map_or(0, |index| self.ends[index] as usize);
+        Some(&self.names[start..end])
     }
     pub fn elapsed(&self, now_ms: u64) -> (u64, u64) {
         let seconds = if self.suite.is_empty() {
@@ -396,10 +419,10 @@ impl PanelGeometry {
         if state.total == 0 {
             return Some(PENDING);
         }
-        for (i, (_, outcome)) in state
-            .cases
+        for (i, outcome) in state
+            .outcomes
             .iter()
-            .filter(|(_, o)| *o != Outcome::Skip)
+            .filter(|o| **o != Outcome::Skip)
             .enumerate()
         {
             if (fraction(width, i, state.total)..fraction(width, i + 1, state.total)).contains(&x) {

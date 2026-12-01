@@ -4,6 +4,65 @@ pub mod status;
 
 use status::{PanelGeometry, PanelMode, Rect, SuiteStatus};
 
+/// The system allocator, counting the allocations of a thread that asks.
+struct Counting;
+
+thread_local! {
+    static COUNTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        if COUNTING.with(|on| on.get()) {
+            COUNT.with(|count| count.set(count.get() + 1));
+        }
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The allocations `f` makes on this thread.
+fn allocations<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    COUNT.with(|count| count.set(0));
+    COUNTING.with(|on| on.set(true));
+    let result = f();
+    COUNTING.with(|on| on.set(false));
+    (result, COUNT.with(|count| count.get()))
+}
+
+/// The console's render thread copies the suite model on each panel update,
+/// and the copy stays live in the panel until the next. A model holding a
+/// heap string per case made that copy about 400 small allocations for
+/// breengel's 401 cases, and held a second copy of each name: in a census
+/// boot the 32-byte slab class went from 153 to 796 objects across the
+/// breengel suite, half of them the render thread's copy (DEV-141(3)). The
+/// copy must take a few blocks whatever the case count, and keep the
+/// counts, current case and outcomes the model gives.
+#[test]
+fn a_copy_of_a_large_suite_takes_a_few_blocks() {
+    let mut status = SuiteStatus::new();
+    assert!(status.observe(b"SUITE breengel START cases=401", 1_000));
+    for case in 0..401 {
+        let outcome = if case % 7 == 3 { "FAIL ms=1 msg=wrong pixel" } else if case % 11 == 5 { "SKIP msg=no layer" } else { "PASS ms=1" };
+        let line = format!("SUITE breengel CASE windows/case-{case:03} {outcome}");
+        assert!(status.observe(line.as_bytes(), 2_000), "{line}");
+    }
+    assert!(!status.observe(b"SUITE breengel CASE windows/case-200 PASS ms=1", 2_000), "a duplicate case was taken");
+    let (copy, count) = allocations(|| status.clone());
+    assert!(count <= 4, "a copy of a 401-case suite took {count} allocations");
+    assert_eq!(copy, status);
+    assert_eq!(copy.current_case(), Some("windows/case-400"));
+    assert_eq!((copy.passed(), copy.failed(), copy.skipped(), copy.pending()), (status.passed(), status.failed(), status.skipped(), 0));
+    assert!(copy.judged().eq(status.judged()));
+    assert_eq!(copy.judged().filter(|failed| *failed).count(), status.failed());
+}
+
 #[test]
 fn serial_results_drive_counts_current_case_and_elapsed() {
     let mut s = SuiteStatus::default();
