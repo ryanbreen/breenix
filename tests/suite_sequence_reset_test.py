@@ -143,12 +143,15 @@ class SequenceReset(unittest.TestCase):
             fs::create_dir(&removed[2]).unwrap();
             fs::write(removed[2].join("screen.png"), b"screen").unwrap();
             fs::create_dir_all(removed[3].join("retention.bundle")).unwrap();
+            fs::write(removed[3].join("retention.disk-only"), b"").unwrap();
             fs::create_dir(&removed[4]).unwrap();
             symlink(&bundle, removed[4].join("retention.bundle")).unwrap();
+            fs::write(removed[4].join("retention.disk-only"), b"").unwrap();
             for dir in &removed[5..] {
                 let case_dir = dir.join("ui-testing/diagnosis/artifacts-on-mismatch");
                 fs::create_dir_all(&case_dir).unwrap();
                 fs::write(case_dir.join("retention.bundle"), b"unrelated").unwrap();
+                fs::write(case_dir.join("retention.disk-only"), b"").unwrap();
             }
 
             let result = reset(root_path).unwrap();
