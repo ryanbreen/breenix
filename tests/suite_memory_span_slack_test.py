@@ -40,13 +40,14 @@ mod time {
     pub fn sleep_ms(ms: u64) -> Result<(), ()> { crate::fixture::advance(ms); Ok(()) }
 }
 /// A kernel whose memory is `OTHER` pages outside the span arenas plus each
-/// arena's spans, 512 frames apiece. A release gives back no empty span (each
-/// scenario sets the state op 6 leaves), and stamps each arena's shape with
-/// the release's epoch, as the kernel's complete release does: kmem prints
-/// the stamp, not the arenas' live shape.
+/// arena's spans, 512 frames apiece. A release gives back no empty span of
+/// the arenas (each scenario sets the state op 6 leaves), only a worker's
+/// transient one, and stamps each arena's shape and the free count with the
+/// release's epoch, as the kernel's complete release does: kmem prints the
+/// stamp, not the arenas' live shape.
 mod fixture {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     static NOW: AtomicU64 = AtomicU64::new(0);
     static EPOCH: AtomicU64 = AtomicU64::new(0);
     pub static OTHER: AtomicU64 = AtomicU64::new(0);
@@ -54,6 +55,13 @@ mod fixture {
     pub static ARENAS: Mutex<[(u64, u64); 4]> = Mutex::new([(0, 0); 4]);
     /// The arenas as the last release stamped them.
     static STAMP: Mutex<[(u64, u64); 4]> = Mutex::new([(0, 0); 4]);
+    /// The free pages the last release recorded with its stamp.
+    static STAMP_FREE: AtomicU64 = AtomicU64::new(0);
+    /// A worker's span, mapped for a large kernel block and kept empty after
+    /// its free: op 6 gives it back.
+    static TRANSIENT: AtomicU64 = AtomicU64::new(0);
+    /// The worker maps its span again as each MemFree read starts.
+    static TRANSIENT_AT_READ: AtomicBool = AtomicBool::new(false);
     /// Another thread's step, run as the given free-count read (counting
     /// from 1) starts, after the release before it has stamped the arenas.
     static AT_FREE_READ: Mutex<Option<(u32, fn())>> = Mutex::new(None);
@@ -62,17 +70,30 @@ mod fixture {
     pub fn advance(ms: u64) { NOW.fetch_add(ms, Ordering::Relaxed); }
     pub fn set(arena: usize, spans: u64, used: u64) { ARENAS.lock().unwrap()[arena] = (spans, used); }
     pub fn at_free_read(read: u32, step: fn()) { *AT_FREE_READ.lock().unwrap() = Some((read, step)); }
+    pub fn transient_span_at_each_read(on: bool) { TRANSIENT_AT_READ.store(on, Ordering::Relaxed); }
     pub fn reset() {
         OTHER.store(0, Ordering::Relaxed);
+        TRANSIENT.store(0, Ordering::Relaxed);
+        TRANSIENT_AT_READ.store(false, Ordering::Relaxed);
         *ARENAS.lock().unwrap() = [(0, 0); 4];
         *AT_FREE_READ.lock().unwrap() = None;
     }
+    fn free_now() -> u64 {
+        let spans: u64 = ARENAS.lock().unwrap().iter().map(|(spans, _)| spans).sum::<u64>()
+            + TRANSIENT.load(Ordering::Relaxed);
+        TOTAL - OTHER.load(Ordering::Relaxed) - 512 * spans
+    }
     pub fn release_caches() -> Result<u64, String> {
+        TRANSIENT.store(0, Ordering::Relaxed);
         EPOCH.fetch_add(1, Ordering::Relaxed);
         *STAMP.lock().unwrap() = *ARENAS.lock().unwrap();
+        STAMP_FREE.store(free_now(), Ordering::Relaxed);
         Ok(0)
     }
     pub fn read_to_string(path: &str) -> std::io::Result<String> {
+        if path == "/proc/meminfo" && TRANSIENT_AT_READ.load(Ordering::Relaxed) {
+            TRANSIENT.store(1, Ordering::Relaxed);
+        }
         if path == "/proc/meminfo" {
             let mut hook = AT_FREE_READ.lock().unwrap();
             let fire = match hook.as_mut() {
@@ -86,19 +107,17 @@ mod fixture {
                 step();
             }
         }
-        let live = *ARENAS.lock().unwrap();
         let arenas = *STAMP.lock().unwrap();
-        let other = OTHER.load(Ordering::Relaxed);
-        let spans: u64 = live.iter().map(|(spans, _)| spans).sum();
+        let free = free_now();
         let epoch = EPOCH.load(Ordering::Relaxed);
         match path {
-            "/proc/meminfo" => Ok(format!("MemFree: {} kB\nKernelHeapFree: 1024 kB\n",
-                (TOTAL - other - 512 * spans) * 4)),
+            "/proc/meminfo" => Ok(format!("MemFree: {} kB\nKernelHeapFree: 1024 kB\n", free * 4)),
             "/proc/breenix/frames" => Ok(format!(
                 "owner other {}\nreceipts pending=0 parked=0\nreclaim outstanding=0\nboot settled=1\n",
-                other + 512 * spans)),
+                TOTAL - free)),
             "/proc/breenix/kmem" => {
-                let mut text = format!("heap_live_bytes 0\nspan_release last={epoch} complete={epoch}\n");
+                let mut text = format!("heap_live_bytes 0\nspan_release last={epoch} complete={epoch} free_pages={}\n",
+                    STAMP_FREE.load(Ordering::Relaxed));
                 for (index, (spans, used)) in arenas.iter().enumerate() {
                     let name = if index == 3 { String::from("shared") } else { index.to_string() };
                     let slack = spans * 512 - used.div_ceil(4096);
@@ -121,13 +140,14 @@ const PAGE: u64 = 4096;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 6] = [
+    let scenarios: [(&str, fn()); 7] = [
         ("49-page live leak", a_live_leak_one_page_over_fails),
         ("6 KiB in a fresh span", six_kib_in_a_span_mapped_after_the_before_reading_passes),
         ("510 pages in a kept span", the_reviews_leak_in_a_kept_span_fails),
         ("two spans of slack", slack_growth_above_one_span_in_one_arena_fails),
         ("49 pages between the stamp and the free count", an_allocation_between_the_stamp_and_the_free_count_counts),
         ("a free inside a mapped span", a_free_inside_a_mapped_span_offsets_no_leak_elsewhere),
+        ("a span mapped between releases", a_span_mapped_between_releases_hides_no_leak),
     ];
     for (name, scenario) in scenarios {
         println!("scenario: {name}");
@@ -223,6 +243,23 @@ fn a_free_inside_a_mapped_span_offsets_no_leak_elsewhere() {
     let after = reading();
     let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
     assert!(!reclaimed, "a page freed inside a mapped span offset a 49-page leak: {line}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 49, "{line}");
+}
+
+/// The review of 03982e437: through the before reading a worker maps a span
+/// for a large kernel block after each release and frees it, and the next
+/// release gives the kept empty span back. Every release stamps the arenas
+/// alike, but every MemFree read after one is 512 pages low. 49 frames then
+/// leak outside the spans: the reading is 49 short and fails.
+fn a_span_mapped_between_releases_hides_no_leak() {
+    fixture::set(1, 1, 3 * PAGE);
+    fixture::transient_span_at_each_read(true);
+    let before = reading();
+    fixture::transient_span_at_each_read(false);
+    fixture::OTHER.fetch_add(memory::MEMORY_RECLAIM_ALLOWANCE_PAGES + 1, Ordering::Relaxed);
+    let after = reading();
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "a span mapped between the before reading's releases hid a 49-page leak: {line}");
     assert_eq!(memory::counted_shortfall(&before, &after), 49, "{line}");
 }
 '''.replace('@SOURCE@', source))
