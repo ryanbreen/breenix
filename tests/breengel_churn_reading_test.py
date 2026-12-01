@@ -35,6 +35,11 @@ The review of 450cfad8f added two:
     free elsewhere does not offset it;
   - op 6 answering EAGAIN to the warm-up's release only: FAIL.
 
+DEV-156(3) added one: a retained slab page fails the case, and the failure report names
+its size class beside the frames report's site, comparing each class's slabs, live
+objects and empty slabs from /proc/breenix/kmem (the suite memory record's source)
+before and after the 100 cycles. Diagnostic output only; the pass condition is unchanged.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -59,7 +64,7 @@ def block(source, marker):
 windows_rs = (ROOT / "userspace/programs/src/suite_breengel/window_cases/windows.rs").read_text()
 names = ["windows_churn", "frame_sites", "moved_sites"]
 # A reading helper the case may define for its samples.
-names += [n for n in ["settled_free_kb"] if "fn " + n + "(" in windows_rs]
+names += [n for n in ["settled_free_kb", "slab_rows", "moved_slabs"] if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
 
 harness = r'''
@@ -196,6 +201,22 @@ fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
     Ok(text.len())
 }
 
+/// `/proc/breenix/kmem`'s slab rows as the kernel writes them (memory/kmem.rs write_stats):
+/// the CPU rows, the overhead pages, and two classes. A retained frame is a slab page of the
+/// 192-byte class holding one live object; the magazines' pages are rounds of the 64-byte class.
+fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
+    let retained = RETAINED.with(|r| r.get());
+    let rounds = MAGAZINES.with(|m| m.get()) / 4 * 64;
+    let text = format!(
+        "heap_live_bytes 1000\nslab_cpu_slots 4\nslab_cpus_registered 4\nslab_overhead_pages 3\n\
+         slab_64 slabs={} objects={} empty=0 cpu_rounds={rounds} depot_rounds=0 magazine=32\n\
+         slab_192 slabs={} objects={} empty=0 cpu_rounds=0 depot_rounds=0 magazine=16\n",
+        10 + rounds / 64, 600 + rounds, 7 + retained, 140 + retained).into_bytes();
+    if text.len() > buf.len() { return Err(String::from("report larger than its buffer")); }
+    buf[..text.len()].copy_from_slice(&text);
+    Ok(text.len())
+}
+
 /// A window of the case: CREATE counts its buffers; the kernel work of each cycle leaves a
 /// slab page in the magazines every 20 cycles past the warm-up, up to 5, and the
 /// scenario's retained frames are taken half way through the measured cycles.
@@ -269,6 +290,15 @@ fn an_incomplete_cache_release_fails_the_case() {
 fn one_retained_frame_fails_though_another_owner_frees_a_page() {
     let s = Scenario { magazines: false, retained_frames: 1, report_bytes: 100, eagain_calls: 0, freed_elsewhere: 1 };
     assert!(run(s).is_err(), "100 cycles that retained one 4 KiB frame passed because another owner freed a page");
+}
+
+#[test]
+fn a_retained_slab_page_names_its_class() {
+    let s = Scenario { magazines: true, retained_frames: 1, report_bytes: 14_000, eagain_calls: 0, freed_elsewhere: 0 };
+    let Err(CaseError::Fail(msg)) = run(s) else { panic!("100 cycles that retained a slab page passed the case") };
+    assert!(msg.contains("1 at memory/kmem.rs:164"), "the frames report's site is missing: {msg}");
+    assert!(msg.contains("slab_192 7/140/0 -> 8/141/0"), "the failure report does not name the retained slab class: {msg}");
+    assert!(!msg.contains("slab_64 ") && !msg.contains("slab_overhead"), "the failure report names a class that did not move: {msg}");
 }
 
 #[test]
