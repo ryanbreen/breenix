@@ -3935,9 +3935,10 @@ Checks:
 DEV-144(2)(a) approved the count left open above, under DEV-139(3)'s owner rule, as a class-T change.
 At each reading, after op 6's complete release (no empty span left mapped, or EAGAIN fails the
 reading), each span arena reports its slack: its spans' mapped pages less `ceil(used_bytes / 4096)`.
-The verdict takes the growth in total slack between the readings off the free count's shortfall, and
-fails the reading, naming the arena, when one arena's slack grows by more than one span (512 pages).
-The allowance stays 48.
+The verdict takes the span credit off the free count's shortfall: each arena's slack growth between
+the readings, but no more than the span pages it newly mapped (the ruling wrote the growth in total
+slack; see Deviations). It fails the reading, naming the arena, when one arena's slack grows by more
+than one span (512 pages). The allowance stays 48.
 
 How it is measured:
 - `Arena::slack_pages` is `spans * 512 - ceil(used / 4096)`. `map_span` maps a span whole
@@ -3951,15 +3952,31 @@ How it is measured:
   (more than a page) is a span block: read live, it would sit in some arena's bytes, or map a span
   the free count read before it had not seen.
 - The runner reads them with the free count. A reading holds still only when two in a row have the
-  same free count and the same arena slack, from complete releases. Its MEMORY line carries the total
+  same free count and the same arena slack, from complete releases, and a further complete release
+  after the second free count stamps the arenas as that reading's own release did. The stamp is
+  taken before the free count, so without the closing stamp a block allocated from a mapped span in
+  between would pair a free count with a stamp from before it (the review of e2542277f: 2 short,
+  where the coherent reading is 51). When the settle wait ends, a reading whose arenas changed across
+  its free count is an error. Its MEMORY line carries the total
   as `span_slack=`, and a `SUITE_MEMORY_DETAIL <id> <when> slack arena=...` line per arena; before
   its verdict it prints `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before=
   span_slack_after= counted_short=`, with the arena problem if any.
+- The credit (`span_credit` in the runner, `span_slack_check` in the scorer) is, per arena,
+  `min(slack growth, max(0, newly mapped spans * 512))`. A fresh span's unused pages are what the
+  free count lost to mapping it whole, so they come off; a fall in slack (live bytes filling mapped
+  spans) is credited in full, so it adds; blocks freed inside a span that stays mapped give back no
+  frame, so they earn no credit against a leak elsewhere. With no span newly mapped, the counted
+  shortfall is at least the free count's. Within one arena that maps a span between the readings,
+  frees in its other spans can still offset bytes in the new one; telling them apart needs each
+  span's bytes in the stamp.
 - `scripts/suite-verdict.py` recomputes it: each row's slack from its spans and bytes, each side's
-  rows against its `span_slack`, the same arenas on both sides, the per-arena bound read from
-  `SPAN_SLACK_GROWTH_LIMIT_PAGES`, and the verdict from the counted shortfall. Callers that pass only
-  records (the GT710 tools) check the totals. `scripts/screen-proof-acceptance.py`'s R240 memory check
-  counts the same way.
+  rows against its `span_slack`, the same arenas on both sides, the credit, the per-arena bound read
+  from `SPAN_SLACK_GROWTH_LIMIT_PAGES`, and the verdict from the counted shortfall. A record whose
+  MEMORY lines carry `span_slack` fails a caller that gives no slack rows; `memory_details` gives a
+  caller them, and the GT710 tools (core producer, BreenGL, resources, step capture) pass the rows
+  from their serial. GT710's BreenGL failure-reason exception checks `span_slack` apart from the
+  frame owners, raises on a slack problem, and takes its residual from the counted shortfall.
+  `scripts/screen-proof-acceptance.py`'s R240 memory check counts the same way.
 
 Class T (DEV-124(2)):
 1. The commit that changed the observation: 4f91621ad (E1-9) put kernel heap blocks above a page in
@@ -3982,6 +3999,19 @@ with the span kept through the before reading and with op 6 having given it back
 growing by two spans fails, and the scorer names the arena. Red at 24e5d8b17: the runner read "6 KiB
 live in a new span failed the reading" and the scorer failed four cases.
 
+Checks added for the review of e2542277f, each committed before its fix:
+- 49 pages allocated from a fresh span between the after reading's second stamp and its free count
+  fail at 51 counted (c18e20bec; red at e2542277f, PASS at 2 short). The fixture kernel now prints
+  the stamp op 6 took, not the arenas' live shape.
+- A page freed inside a span mapped on both sides offsets no 49-page leak outside the spans: the
+  runner and the scorer fail it at 49 counted (db1c28fbb; red at eb2769bdb, PASS at 48).
+- GT710's BreenGL exception keeps its accounted result (2 reason pages, 47 residual) with valid slack
+  rows on both samples, and a producer PASS whose arena 0 slack grew 1,019 pages fails naming the arena
+  (f62430159; red at 04c567d75, the owner-key check raised and the PASS was accepted).
+- The slack-row check starts from a raw-pass control and asserts the row-specific reasons, and 49 live
+  pages inside a span mapped on both sides fail while 48 pass (b7e985f76; test-only, red against
+  24e5d8b17's scorer).
+
 Acceptance boot (DEV-144(2)(b)), one ARM64 QEMU boot of processes, breengel and gui-apps at
 fd30936b3, 9:01-9:07 AM ET, Dec 1. The 9737460cb figures are recounted the same way from its
 `span_arena_<arena>` detail rows (spans and used bytes, the live rows):
@@ -3989,9 +4019,20 @@ fd30936b3, 9:01-9:07 AM ET, Dec 1. The 9737460cb figures are recounted the same 
 | head | count | processes | breengel | gui-apps |
 |---|---|---|---|---|
 | 9737460cb | free pages (its verdict) | 27 | 76 | 53 |
-| 9737460cb | span bytes (recounted) | 50 | 112 | 89 |
+| 9737460cb | span bytes, total slack growth (recounted) | 50 | 112 | 89 |
+| 9737460cb | span bytes, per-arena credit (recounted) | 50 | 125 | 89 |
 | fd30936b3 | free pages | 27 | 42 | 58 |
-| fd30936b3 | span bytes (its verdict) | 34 PASS | 79 FAIL | 93 FAIL |
+| fd30936b3 | span bytes, total slack growth (its verdict) | 34 PASS | 79 FAIL | 93 FAIL |
+| fd30936b3 | span bytes, per-arena credit (recounted) | 34 PASS | 86 FAIL | 98 FAIL |
+
+The per-arena rows are recounted from the same serials, with no new boot (`review3/recount.py`):
+fd30936b3 from its slack rows, 9737460cb from its live `span_arena_<arena>` rows (fd30936b3's live
+rows give 37, 88 and 97). DEV-145(3) restated the bars as 112 and 89 in the total-growth count and
+accepted A1 at 79 and 93. In the per-arena count, the same boots read breengel 86 against 125 and
+gui-apps 98 against 89: gui-apps is 9 pages over, of which blogd's extra growth is 8 (16 user pages
+against 8). Its span side reads 39 to 40 pages against 36, because arena 2 freed 5 pages that the
+total-growth count credited and the per-arena count does not (at 9737460cb no arena freed), and
+`other` reads 36 against 39.
 
 - processes passes. No span was mapped between its readings on any arena (each arena held one span
   at both); live span bytes grew 7 pages net.
@@ -4004,8 +4045,9 @@ fd30936b3, 9:01-9:07 AM ET, Dec 1. The 9737460cb figures are recounted the same 
   (34 to 50) against 8. blogd is item A4's; this boot does not show why its high-water mark grew
   more. Its 74 cases pass; its `ERROR runner exited code 1` is the runner's exit status after the
   failed memory case, as at 9737460cb.
-- The bar in DEV-144(2)(b) is in free pages at 9737460cb; the verdict now counts span bytes. Whether
-  breengel's 79 meets "no worse than 76", and gui-apps' remainder, are the coordinator's rulings.
+- The bar in DEV-144(2)(b) is in free pages at 9737460cb; DEV-145(3) restated it in the total-growth
+  count and accepted. The per-arena credit changes the figures above, so whether gui-apps' 98 against
+  89 (blogd's 8 pages and 1 more) still meets that acceptance is the coordinator's ruling.
 
 Deviations (DEV-39(2)):
 - The slack is taken at op 6's release, not when `/proc/breenix/kmem` is read, because the reader's

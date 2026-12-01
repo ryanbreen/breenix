@@ -663,7 +663,7 @@ def span_slack_check(suite, before_line, after_line, details):
     `credit` is the pages that come off the free count's shortfall: per arena, its
     slack growth, but no more than the span pages it newly mapped, the runner's
     `span_credit` (a free inside a span that stays mapped gives back no frame, so it
-    offsets nothing). `problem` is a string that fails the reading: rows missing or
+    earns no credit). `problem` is a string that fails the reading: rows missing or
     inconsistent, or an arena whose slack grew by more than the runner's bound,
     which it names. A caller that gives no rows (details None) for lines that carry
     `span_slack` gets a problem: the totals alone cannot apply the per-arena credit

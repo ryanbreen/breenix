@@ -213,7 +213,7 @@ fn an_allocation_between_the_stamp_and_the_free_count_counts() {
 /// The review of e2542277f: a span stays mapped on both sides, the suite
 /// frees one page of its pre-existing blocks, and 49 frames leak outside
 /// the spans. The free inside the span gives no frame back, so it offsets
-/// nothing the free count saw: the reading is 49 short and fails, as the
+/// no frame the free count saw: the reading is 49 short and fails, as the
 /// free count alone failed it.
 fn a_free_inside_a_mapped_span_offsets_no_leak_elsewhere() {
     fixture::set(0, 1, 3 * PAGE);
@@ -315,7 +315,7 @@ class ScorerVerdict(unittest.TestCase):
                     self.assertIn('49 counted', why)
 
     def test_slack_rows_must_match_the_reading(self):
-        # A raw-pass control: nothing moves, so the free counts alone pass the reading and
+        # A raw-pass control: the readings are equal, so the free counts alone pass it and
         # only the rows can fail it (the review of e2542277f).
         text = serial(ARENAS, ARENAS, 'PASS')
         ok, why = score(text)

@@ -313,11 +313,18 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   total as `span_slack=`, each side prints `SUITE_MEMORY_DETAIL <id> <when> slack arena=<name>
   spans=<n> used_bytes=<bytes> slack=<pages>` per arena, and before its verdict the runner prints
   `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before= span_slack_after=
-  counted_short=`. The verdict passes when `counted_short`, the fall in free pages less the
-  growth in total slack, is within the allowance, and fails the reading, naming the arena, when
+  counted_short=`. The verdict passes when `counted_short` is within the allowance: the fall
+  in free pages less the span credit, which is each arena's slack growth but no more than the
+  span pages it newly mapped. A fresh span's unused pages come off; live bytes filling mapped
+  spans count page for page; blocks freed inside a span that stays mapped give back no frame,
+  so they earn no credit against a leak elsewhere. It fails the reading, naming the arena, when
   one arena's slack grew by more than one span (`SPAN_SLACK_GROWTH_LIMIT_PAGES`, 512).
-  `scripts/suite-verdict.py` recomputes each row, each side's total, the arena set, the bound
-  and the verdict.
+  The stamp comes from the release before the free count, so the runner takes a reading only
+  when a further complete release after its free count stamps the arenas the same way: a block
+  allocated from a mapped span between the stamp and the free count would otherwise be missed.
+  `scripts/suite-verdict.py` recomputes each row, each side's total, the arena set, the credit,
+  the bound and the verdict. A record whose MEMORY lines carry `span_slack` fails a scorer
+  given no slack rows (`memory_details` gives a caller them), so the GT710 tools pass theirs.
 - Both readings print the heap's shape as `SUITE_MEMORY_DETAIL <id> before|after kmem` lines:
   `heap_live_bytes`, `heap_frames`, the spans mapped and unmapped, the vmap blocks, and a
   `span_arena_<cpu>` or `span_arena_shared` row per arena with its spans, `kept` (whether one of

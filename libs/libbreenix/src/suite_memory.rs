@@ -43,7 +43,7 @@
 //!   at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`, and no
 //!   arena's slack grew by more than [`SPAN_SLACK_GROWTH_LIMIT_PAGES`]. So
 //!   live span bytes count page for page, a span mapped for a few live bytes
-//!   does not, a free inside a span that stays mapped offsets nothing, and
+//!   does not, a free inside a span that stays mapped earns no credit, and
 //!   slack spread over spans is bounded per arena. `reclaimed=FAIL`
 //!   fails the suite like a failing case (`scripts/suite-verdict.py`), which also
 //!   refuses a record whose allowance differs from this constant (G35(3)).
@@ -323,10 +323,10 @@ pub fn span_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
 /// per arena, its slack growth, but no more than the span pages it newly
 /// mapped. A fresh span's unused pages are what the free count lost to
 /// mapping it whole, so they come off; blocks freed inside a span that
-/// stays mapped give back no frame, so they offset nothing the free count
-/// saw (the review of e2542277f). A fall in slack, live bytes filling
-/// mapped spans, always counts. 0 when the arenas differ between the
-/// readings, which fails the verdict anyway.
+/// stays mapped give back no frame, so they earn no credit against a leak
+/// the free count saw (the review of e2542277f). A fall in slack, live
+/// bytes filling mapped spans, is credited in full, so it adds. 0 when the
+/// arenas differ between the readings, which fails the verdict anyway.
 fn span_credit(before: &Sample, after: &Sample) -> i64 {
     let (Some(old), Some(new)) = (&before.arenas, &after.arenas) else { return 0 };
     if old.iter().map(|arena| &arena.name).ne(new.iter().map(|arena| &arena.name)) {
