@@ -4,7 +4,7 @@ use crate::{
     block::cache::BufferCache,
     breenfs::vfs::BreenFs,
     errno::Errno,
-    fs::native_namei::{resolve_from, resolve_rename_from, Resolved, Target},
+    fs::native_namei::{resolve_create_from, resolve_entry_from, resolve_from, resolve_rename_from, Resolved, Target, WorkingDir},
     model::image,
     permissions::Credentials,
     read_conformance::{Disk, NoWait},
@@ -20,16 +20,21 @@ struct Mount {
     id: usize,
     fs: Arc<BreenFs<NoWait>>,
     root: u64,
+    disk: Arc<Disk>,
 }
 
 impl Mount {
     fn new(path: &[u8], cover: Option<(usize, u64)>, parent: Option<(usize, u64)>) -> Self {
         let id = mount::allocate_id().unwrap();
+        Self::from_image(id, image(), path, cover, parent)
+    }
+
+    fn from_image(id: usize, bytes: Vec<u8>, path: &[u8], cover: Option<(usize, u64)>, parent: Option<(usize, u64)>) -> Self {
         let disk = Arc::new(Disk {
-            bytes: Mutex::new(image()),
+            bytes: Mutex::new(bytes),
             writable: true,
         });
-        let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(NoWait)), id, 1).unwrap();
+        let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), id, 1).unwrap();
         let root = fs.root().unwrap();
         mount::register(mount::MountPoint::new(
             id,
@@ -42,7 +47,7 @@ impl Mount {
             parent,
         ))
         .unwrap();
-        Self { id, fs, root }
+        Self { id, fs, root, disk }
     }
 
     fn dir(&self, parent: u64, name: &[u8]) -> u64 {
@@ -136,6 +141,141 @@ fn stat(path: &[u8], cred: &Credentials) -> Result<NodeAttrs, u64> {
 
 fn terminal_attrs(parent: &crate::vfs::VNode, name: &[u8]) -> Result<Option<NodeAttrs>, Errno> {
     crate::vfs::path_cache::lookup_attrs(parent, name)
+}
+
+fn caller_attrs(path: &[u8], follow: bool, start: Option<WorkingDir>, cred: &Credentials) -> Result<NodeAttrs, u64> {
+    let resolved = resolve_from(path, follow, start, cred)?;
+    let node = resolved.handle().ok_or(ENOENT as u64)?;
+    Ok(node.filesystem.getattr(node.ino)?)
+}
+
+fn assert_callers(root: &Mount, name: &[u8], expected: Option<NodeAttrs>, check_passes: bool) {
+    use crate::fs::native_namei::Mount as MountId;
+
+    let mut path = b"/d/".to_vec();
+    path.extend_from_slice(name);
+    let cred = Credentials::kernel();
+    let mut unprivileged = Credentials::kernel();
+    unprivileged.euid = 1000;
+    unprivileged.egid = 1000;
+    let dir = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(root.root).unwrap() };
+    let expected_attrs = expected.ok_or(ENOENT as u64);
+    // This root frame is absent from the absolute walk's stack, so the
+    // walker may spend one pass opening it. A warm terminal hit costs none.
+    let mut passes = Vec::new();
+    for (operation, follow, start) in [
+        ("stat", true, None),
+        ("lstat", false, None),
+        ("fstatat", true, Some(dir)),
+    ] {
+        let input = if start.is_some() { &path[1..] } else { &path };
+        let before = root.passes();
+        assert_eq!(caller_attrs(input, follow, start, &cred), expected_attrs, "{operation}");
+        passes.push((operation, root.passes() - before));
+    }
+    let before = root.passes();
+    let access = |attrs: NodeAttrs| unprivileged.may(attrs.attrs, 4);
+    assert_eq!(caller_attrs(&path, true, None, &unprivileged).map(access), expected_attrs.map(access));
+    passes.push(("access", root.passes() - before));
+    let before = root.passes();
+    let create = resolve_create_from(&path, None, &cred).unwrap();
+    passes.push(("create", root.passes() - before));
+    let before = root.passes();
+    let unlink = resolve_entry_from(&path, None, &cred).unwrap();
+    passes.push(("unlink", root.passes() - before));
+    for entry in [&create, &unlink] {
+        match (entry.target, expected) {
+            (Target::Inode { ino, file_type, .. }, Some(expected)) => {
+                assert_eq!((ino, file_type), (expected.ino, expected.kind));
+            }
+            (Target::Absent { .. }, None) => {}
+            (target, expected) => panic!("entry resolves to {target:?}, expected {expected:?}"),
+        }
+    }
+    if check_passes {
+        assert!(passes.iter().all(|&(_, passes)| passes <= 1), "warm caller mount passes: {passes:?}");
+    }
+}
+
+#[test]
+fn pathname_callers_keep_metadata_hits_across_commit_install() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    drop(walk(b"/d", &Credentials::kernel()).unwrap());
+    let ino = root.file(dir, b"file");
+    assert_eq!(root.assert_entry(dir, b"file").unwrap().ino, ino);
+    root.file(root.root, b"unrelated");
+    root.fs.sync().unwrap();
+    root.fs.getattr(root.root).unwrap();
+    let expected = Some(root.fs.read_attrs(ino).unwrap());
+    assert_callers(&root, b"file", expected, true);
+}
+
+#[test]
+fn pathname_callers_match_full_walk_after_edits_and_recovery() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let from = root.file(dir, b"from");
+    let replaced = root.file(dir, b"to");
+    root.fs.sync().unwrap();
+    let prior = root.disk.bytes.lock().unwrap().clone();
+    let old = root.assert_entry(dir, b"to").unwrap();
+    assert_eq!(old.ino, replaced);
+    assert_callers(&root, b"to", Some(old), false);
+    root.assert_entry(dir, b"from").unwrap();
+    root.fs.rename(dir, b"from", dir, b"to", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    root.fs.setattr(from, SetAttr { mode: Some(0o600), ..SetAttr::default() }).unwrap();
+    let node = root.fs.open(from).unwrap();
+    let write = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    root.fs.write(&node, write, b"data").unwrap();
+    root.fs.resize(&node, 2, false, &|_| Ok(())).unwrap();
+    drop(node);
+    let changed = root.fs.read_attrs(from).unwrap();
+    assert_callers(&root, b"to", Some(changed), false);
+    assert_callers(&root, b"from", None, false);
+    root.fs.sync().unwrap();
+    let installed = root.disk.bytes.lock().unwrap().clone();
+    root.remove(dir, b"to", from, false);
+    assert_callers(&root, b"to", None, false);
+    let new = root.file(dir, b"to");
+    assert_callers(&root, b"to", Some(root.fs.read_attrs(new).unwrap()), false);
+    let id = root.id;
+    drop(root);
+
+    for (bytes, expected) in [(prior, old), (installed, changed)] {
+        let recovered = Mount::from_image(id, bytes, b"/", None, None);
+        let dir = recovered.fs.lookup(recovered.root, b"d").unwrap();
+        // Read the inode independently of the name and attribute caches.
+        assert_eq!(recovered.fs.read_attrs(recovered.fs.lookup(dir, b"to").unwrap()), Ok(expected));
+        assert_callers(&recovered, b"to", Some(expected), false);
+        assert_callers(&recovered, b"to", Some(expected), true);
+    }
+}
+
+#[test]
+fn pathname_caller_retries_when_the_candidate_name_is_invalidated() {
+    use crate::vfs::path_cache::terminal_test;
+
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let old = root.file(dir, b"to");
+    let replacement = root.file(dir, b"from");
+    root.fs.link(old, dir, b"kept", &|_, _| Ok(())).unwrap();
+    drop(walk(b"/d", &Credentials::kernel()).unwrap());
+    root.assert_entry(dir, b"to").unwrap();
+
+    let fs = root.fs.clone();
+    terminal_test::after_binding(move || {
+        fs.rename(dir, b"from", dir, b"to", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+        // Keep the old inode live and its new attributes cacheable. Returning
+        // those attributes under the old name would join two different views.
+        fs.getattr(old).unwrap();
+    });
+    let actual = caller_attrs(b"/d/to", true, None, &Credentials::kernel());
+    let ran = terminal_test::take().is_none();
+    assert!(ran, "pathname lookup did not examine its cached terminal binding");
+    assert_eq!(actual, Ok(root.fs.read_attrs(replacement).unwrap()));
+    assert_eq!(stat(b"/d/to", &Credentials::kernel()), actual);
 }
 
 #[test]

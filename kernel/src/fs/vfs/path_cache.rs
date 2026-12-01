@@ -604,6 +604,24 @@ fn uncached(parent: &VNode, name: &[u8]) -> Result<Option<(Arc<VNode>, NodeAttrs
 /// Resolve a terminal name whose caller only needs its attributes. Validate
 /// the binding again after copying the attributes so a concurrent rename
 /// cannot combine the old name with metadata from after it stopped naming it.
+#[cfg(test)]
+pub mod terminal_test {
+    use alloc::boxed::Box;
+    use core::cell::RefCell;
+
+    std::thread_local! {
+        static AFTER_BINDING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub fn after_binding(run: impl FnOnce() + 'static) {
+        AFTER_BINDING.with(|hook| assert!(hook.replace(Some(Box::new(run))).is_none()));
+    }
+
+    pub fn take() -> Option<Box<dyn FnOnce()>> {
+        AFTER_BINDING.with(|hook| hook.take())
+    }
+}
+
 pub fn lookup_attrs(parent: &VNode, name: &[u8]) -> Result<Option<NodeAttrs>, Errno> {
     let Some(cache) = parent
         .filesystem
@@ -622,6 +640,10 @@ pub fn lookup_attrs(parent: &VNode, name: &[u8]) -> Result<Option<NodeAttrs>, Er
                 .map(|entry| (entry.ino, revision))
         };
         if let Some((ino, revision)) = candidate {
+            #[cfg(test)]
+            if let Some(interleave) = terminal_test::take() {
+                interleave();
+            }
             if let Some(attrs) = cache.cached_attrs(cache.key(ino), view) {
                 if slot.lock().revision == revision && cache.view() == Some(view) {
                     HITS.fetch_add(1, Ordering::Relaxed);
