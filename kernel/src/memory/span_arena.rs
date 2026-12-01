@@ -135,6 +135,14 @@ impl<T: Copy> Arena<T> {
         self.used
     }
 
+    /// The arena's slack in pages: its spans' mapped pages less the pages
+    /// its blocks' bytes need, `ceil(used / 4096)` (DEV-144(2)). A span is
+    /// mapped whole, so this is exactly the mapped heap pages no block
+    /// holds; a suite's memory reading counts the rest page for page.
+    pub fn slack_pages(&self) -> usize {
+        self.spans * (SPAN_BYTES / 4096) - self.used.div_ceil(4096)
+    }
+
     /// The class heads visited since the last call, and start again at 0.
     pub fn take_walk(&mut self) -> u32 {
         core::mem::take(&mut self.walk)
@@ -352,6 +360,25 @@ impl<T: Copy> Arena<T> {
         self.spans += 1;
         if self.retained.is_null() {
             self.retained = span;
+        }
+    }
+
+    /// Give the kept empty span to `unmap`, for a suite's memory reading
+    /// (DEV-141(3)), the arena's only span included: a kept span is capacity
+    /// a later block fills without mapping a frame, so a reading that kept
+    /// one could not see a leak that fills it (the review of #3426). An
+    /// `unmap` that cannot run now (its window's lock busy) returns the
+    /// span, which the arena keeps again. Returns whether the release was
+    /// complete. Spans holding a block stay.
+    pub fn release_retained(&mut self, unmap: impl FnOnce(Unmapped<T>) -> Result<(), Unmapped<T>>) -> bool {
+        let Some(span) = self.take_retained() else { return true };
+        match unmap(span) {
+            Ok(()) => true,
+            Err(span) => {
+                // SAFETY: the span came from `take_retained` and is still mapped.
+                unsafe { self.restore(span) };
+                false
+            }
         }
     }
 

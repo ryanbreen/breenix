@@ -1970,7 +1970,8 @@ def core_producer(serial, caps, boot):
             if match:
                 memory_records.append((kind,match,line))
                 break
-    memory = runpy.run_path(str(root / 'scripts/suite-verdict.py'))['memory_problem'](memory_records)
+    verdict_api = runpy.run_path(str(root / 'scripts/suite-verdict.py'))
+    memory = verdict_api['memory_problem'](memory_records, verdict_api['memory_details'](serial, 'gpu'))
     if not memory[0]:
         raise ValueError('core producer ' + memory[1])
     return int(elapsed[1])
@@ -2269,7 +2270,8 @@ def breengel_memory_accounting(serial):
     if re.search(r'^BREENGEL TABLES ', serial, re.M):
         parse_breengel_tables(serial)
     scorer = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'scripts/suite-verdict.py'))
-    ok, why = scorer['memory_problem'](parsed)
+    details = scorer['memory_details'](serial, 'breengel')
+    ok, why = scorer['memory_problem'](parsed, details)
     if ok:
         return dict(status='PASS', reason_pages=0)
     # The common validator has already checked order, counts and the actual
@@ -2293,13 +2295,20 @@ def breengel_memory_accounting(serial):
         raise ValueError('allocation tracking was incomplete')
     samples = {m[1]: {k: int(v) for k, v in re.findall(r'([a-z_]+)=(\d+)', line)}
                for kind, m, line in parsed if kind == 'MEMORY'}
+    lines = {m[1]: line for kind, m, line in parsed if kind == 'MEMORY'}
     before, after = samples['before'], samples['after']
     fields = {'free', 'heap_free_kb', 'user_stacks', 'user_pages', 'page_tables',
               'page_cache', 'kernel_stacks', 'buffers', 'other', 'receipts', 'settle_ms'}
     allowance = scorer['memory_reclaim_allowance_pages']()
-    if (set(before) != fields or set(after) != fields
+    # span_slack (DEV-144(2)) is the span arenas' metadata, not a frame owner: it is
+    # checked against its rows here, and the owner checks below stay exact.
+    if (set(before) - {'span_slack'} != fields or set(after) - {'span_slack'} != fields
+            or ('span_slack' in before) != ('span_slack' in after)
             or before['receipts'] or after['receipts']):
         raise ValueError('memory accounting requires complete settled native frame ownership')
+    credit, slack_problem = scorer['span_slack_check']('breengel', lines['before'], lines['after'], details)
+    if slack_problem:
+        raise ValueError('BreenGL ' + slack_problem)
     owner_fields = fields - {'free', 'heap_free_kb', 'receipts', 'settle_ms'}
     loss = before['free'] - after['free']
     if (sum(after[k]-before[k] for k in owner_fields) != loss
@@ -2333,7 +2342,8 @@ def breengel_memory_accounting(serial):
         used.add(pointer);requested += size;reason_bytes += len(text)
         credited.append(dict(case=name, bytes=len(text), requested=size, mapped_pages=1))
     pages = len(credited)
-    residual = loss - pages
+    # The residual is the verdict's counted shortfall (span blocks by their bytes).
+    residual = loss - credit - pages
     if after['user_pages'] - before['user_pages'] < pages or not 0 <= residual <= allowance:
         raise ValueError('unreclaimed memory remains beyond measured reasons and the original allowance')
     return dict(status='ACCOUNTED_FAILURE_REASONS', raw_verdict='FAIL', lost_pages=loss,
@@ -2542,7 +2552,8 @@ def resources_suite(serial, boot, selection='gt710-step-8-2.json'):
         if kind == 'VALUE' and (not start_at < i < done_at or m[1] not in names
                                or (m[6] is not None and m[6] != m[3])):
             raise ValueError('resources VALUE outside cases or with invalid unit')
-    ok, why = runpy.run_path(str(root / 'scripts/suite-verdict.py'))['memory_problem'](parsed)
+    verdict_api = runpy.run_path(str(root / 'scripts/suite-verdict.py'))
+    ok, why = verdict_api['memory_problem'](parsed, verdict_api['memory_details'](serial, 'gpu'))
     if not ok:
         raise ValueError('resources GPU ' + why)
     if selection == STEP_SELECTIONS['performance']:
@@ -4303,7 +4314,7 @@ def step_capture(directory, sha, step_number, suite, prefix, max_step):
     problem = verdict_api['result_problem'](manifest, parsed, names)
     if problem:
         raise ValueError(problem)
-    memory = verdict_api['memory_problem'](parsed)
+    memory = verdict_api['memory_problem'](parsed, verdict_api['memory_details'](text, suite))
     if not memory[0]:
         raise ValueError(memory[1])
     start_at = text.index(records[0][2])

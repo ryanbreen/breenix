@@ -40,6 +40,15 @@ impl Pin {
     pub fn mem(&self) -> &Target {
         &self.mem
     }
+
+    /// Unpin, and when the buffer's window let go of it meanwhile (destroyed or resized),
+    /// return once its frames are free (section 17.3), even while the operation that let go
+    /// still holds it to unmap it. EIO: the device's reset failed and it keeps the frames.
+    pub fn finish(self) -> Result<(), i32> {
+        let mem = self.mem.clone();
+        drop(self);
+        crate::gpu::window_targets::finish_read(mem)
+    }
 }
 
 impl Drop for Pin {

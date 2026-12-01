@@ -5,6 +5,24 @@ use std::{
 };
 use ufs_abi::{Reply, Request, MAX_MESSAGE};
 
+const PAGE: usize = 4096;
+
+/// Write each page of `buffer`, so each of its pages is resident from now on.
+/// A zero-filled block this large is its own mapping, whose pages become
+/// resident only when written; the I/O buffers live as long as the daemon,
+/// so written up front, its resident set does not depend on the size of the
+/// last request or reply when a suite's memory is read (DEV-141(3)).
+fn make_resident(buffer: &mut [u8]) {
+    let base = buffer.as_mut_ptr();
+    // Each PAGE-th byte, then the last: one byte in each page the buffer spans.
+    for offset in (0..buffer.len()).step_by(PAGE).chain(buffer.len().checked_sub(1)) {
+        // SAFETY: `offset` is below `buffer.len()`. A volatile write, which
+        // the compiler keeps though the byte already reads 0.
+        unsafe { base.add(offset).write_volatile(0) };
+    }
+}
+
+/// Serve requests until the device ends.
 pub(super) fn serve_requests(
     dev: &mut (impl Read + Write),
     mut serve: impl FnMut(&Request<'_>, u64) -> (Result<Vec<u8>, i32>, u64),
@@ -13,6 +31,11 @@ pub(super) fn serve_requests(
     let start = Instant::now();
     let mut input = vec![0; MAX_MESSAGE];
     let mut output = vec![0; MAX_MESSAGE];
+    // A large request or reply wrote up to 16 more pages of each buffer,
+    // which then stayed resident: 33 pages over a suite's large saves and
+    // reads (DEV-141(3)). Written now, they are resident at both readings.
+    make_resident(&mut input);
+    make_resident(&mut output);
     let mut reported_recoveries = 0;
     loop {
         // The daemon can wait here indefinitely. Return freed protocol/name

@@ -1238,20 +1238,24 @@ fn windows_churn() -> CaseResult {
     };
     drain()?;
     // The frames by allocation site beside each free-memory sample, as its owners: read
-    // into buffers made before the baseline, so the reads do not allocate between them.
-    let mut sites = [vec![0u8; 1 << 16], vec![0u8; 1 << 16]];
+    // into buffers made and written through before the baseline, so the reads neither
+    // allocate nor take a page between the samples. A zeroed vector is a calloc, whose
+    // fresh pages arrive on first write (e31394b91), so these are filled with a nonzero byte.
+    let mut sites = [vec![0xA5u8; 1 << 16], vec![0xA5u8; 1 << 16]];
     frames_into(&mut sites[1]).cite("17.2")?;
     let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
+    // The warm-up's release is held to the readings' rule: EAGAIN fails the case.
+    settled_free_kb().cite("17.2")?;
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
     let vm_before = vm_size().cite("17.2")?;
-    let free_before = mem_free_kb().cite("17.2")?;
+    let free_before = settled_free_kb().cite("17.2")?;
     let read_before = frames_into(&mut sites[0]).cite("17.2")?;
     for _ in 0..100 {
         cycle()?;
     }
     drain()?;
-    let free_after = mem_free_kb().cite("17.2")?;
+    let free_after = settled_free_kb().cite("17.2")?;
     let read_after = frames_into(&mut sites[1]).cite("17.2")?;
     let vm_after = vm_size().cite("17.2")?;
     let moved = moved_sites(&frame_sites(&sites[0][..read_before]), &frame_sites(&sites[1][..read_after]));
@@ -1262,8 +1266,31 @@ fn windows_churn() -> CaseResult {
     ensure(vm_after == vm_before, "17.2", "after 100 create and destroy cycles VmSize differs from its baseline")?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
     let held: Vec<String> = moved.iter().filter(|(_, pages)| *pages > 0).map(|(site, pages)| format!("{pages} at {site}")).collect();
-    ensure(free_after + 16 >= free_before, "17.2", format!("after 100 cycles {} kB fewer are free; frames gained by allocation site: {}",
-        free_before.saturating_sub(free_after), if held.is_empty() { String::from("none") } else { held.join(", ") }))
+    // With the caches given back on both sides, a single retained frame fails. MemFree is
+    // system-wide, so a page another owner frees can offset a retained frame there; the
+    // frames report names the retained frame at its allocation site whatever else is freed.
+    ensure(free_after >= free_before && held.is_empty(), "17.2", format!(
+        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}",
+        free_after as i64 - free_before as i64, if held.is_empty() { String::from("none") } else { held.join(", ") }))
+}
+
+/// MemFree, in kB, as the highest of three samples, each taken after a complete
+/// RELEASE_CACHES (test control op 6): a reading counts what is retained, not the slab
+/// pages the kernel's magazines keep by design (DEV-141(2)(6)). An incomplete release
+/// (EAGAIN) fails the reading, since a later one could offset a retained page. A page
+/// retained between two readings lowers 3 of 3 samples; another process's passing
+/// allocation lowers fewer.
+fn settled_free_kb() -> Result<u64, String> {
+    let mut highest = 0;
+    for sample in 0..3 {
+        if sample > 0 {
+            let _ = time::sleep_ms(5);
+        }
+        libbreenix::test_control::release_caches()
+            .map_err(|e| format!("the kernel's cache release (test control op 6) was not complete: {e}"))?;
+        highest = highest.max(mem_free_kb()?);
+    }
+    Ok(highest)
 }
 
 /// `/proc/breenix/frames` read into `buf`, which is not grown: the bytes read.

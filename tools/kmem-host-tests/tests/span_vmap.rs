@@ -342,6 +342,123 @@ fn spans_are_mapped_on_demand_unmapped_when_empty_and_freed_after_the_flush() {
     assert!(unsafe { arena.free(again, block.size()) }.unwrap().is_none());
 }
 
+/// A suite's memory reading gives back each arena's kept empty span
+/// (DEV-141(3)): the processes and gui-apps suites each left one, 512 pages
+/// short with about 100 KiB more live. A span holding a live block stays, so
+/// a leak in it still counts. An unmap that cannot run now (its window busy)
+/// leaves the span kept and the release incomplete, so the reading waits.
+#[test]
+fn a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one() {
+    let world = World::new(WindowId::Span, 300, 3 * 512);
+    let mut arena = SpanArena::new(0);
+    let block = Layout::from_size_align(300 << 10, 4096).unwrap();
+    let mut mapped = 0;
+    let first: Vec<NonNull<u8>> = (0..6).map(|_| span_alloc(&world, &mut arena, block, &mut mapped)).collect();
+    let peak: Vec<NonNull<u8>> = (0..3).map(|_| span_alloc(&world, &mut arena, block, &mut mapped)).collect();
+    assert_eq!((mapped, arena.spans()), (2, 2));
+    // The suite's peak passes; its span empties and the arena keeps it.
+    for &ptr in &peak {
+        assert!(unsafe { arena.free(ptr, block.size()) }.unwrap().is_none());
+    }
+    assert!(arena.has_retained());
+    let kept = peak[0].as_ptr() as usize & !(SPAN_BYTES - 1);
+
+    // The window's lock is busy: the span is kept again, and the release
+    // says it was incomplete.
+    let mut tried = 0;
+    let complete = arena.release_retained(|span| {
+        tried += 1;
+        Err(span)
+    });
+    assert!(!complete, "a release that left the kept span was reported complete");
+    assert_eq!((tried, arena.spans()), (1, 2));
+    assert!(arena.has_retained(), "a span whose unmap could not run was lost from the arena");
+
+    // With the window free, the kept span goes and its frames come back
+    // after the flush; the span with live blocks stays, and so do its bytes.
+    unsafe { first[0].as_ptr().write_bytes(0x5a, block.size()) };
+    let mut released = Vec::new();
+    let complete = arena.release_retained(|span| {
+        released.push(span.base.as_ptr() as usize);
+        world.unmap_span(span);
+        Ok(())
+    });
+    assert!(complete);
+    assert_eq!(released, [kept], "the release gave back a span other than the kept one");
+    assert_eq!((arena.spans(), arena.has_retained()), (1, false));
+    assert_eq!(world.flush(), 512, "the kept span's frames did not come back");
+    assert!(unsafe { std::slice::from_raw_parts(first[0].as_ptr(), block.size()) }.iter().all(|&byte| byte == 0x5a));
+
+    // With no kept span the release is complete and calls no unmap. A span
+    // holding one live block is not given back, so live growth in it counts.
+    for &ptr in &first[1..] {
+        assert!(unsafe { arena.free(ptr, block.size()) }.unwrap().is_none());
+    }
+    assert!(arena.release_retained(|_| panic!("a span with a live block was released")));
+    assert_eq!(arena.spans(), 1);
+    assert!(unsafe { arena.free(first[0], block.size()) }.unwrap().is_none());
+    assert!(arena.has_retained(), "the emptied span is the arena's kept span again");
+
+    // The arena's only span goes too when it is empty: a kept span is
+    // capacity a later block fills without mapping a frame, so a release
+    // that kept it would not be complete (#3421's rule, the review of #3426).
+    let only = first[0].as_ptr() as usize & !(SPAN_BYTES - 1);
+    let mut released = Vec::new();
+    let complete = arena.release_retained(|span| {
+        released.push(span.base.as_ptr() as usize);
+        world.unmap_span(span);
+        Ok(())
+    });
+    assert!(complete);
+    assert_eq!(released, [only], "the arena's only empty span was kept through the release");
+    assert_eq!((arena.spans(), arena.has_retained()), (0, false));
+    assert_eq!(world.flush(), 512, "the only span's frames did not come back");
+}
+
+/// The review of #3426: with an arena's only empty span kept through the
+/// before reading, a suite could fill it with a 2 MiB leak, then map a
+/// second span for scratch and free it. The after reading gives the scratch
+/// span back, so both readings would hold one span and the leak would pass.
+/// Each kept empty span goes at each reading, so the leak's span is one the
+/// before reading did not hold: 512 pages short.
+#[test]
+fn a_leak_filling_the_kept_span_reads_a_span_short() {
+    let world = World::new(WindowId::Span, 300, 3 * 512);
+    let mut arena = SpanArena::new(0);
+    let block = Layout::from_size_align(300 << 10, 4096).unwrap();
+    let mut mapped = 0;
+    let early = span_alloc(&world, &mut arena, block, &mut mapped);
+    assert!(unsafe { arena.free(early, block.size()) }.unwrap().is_none());
+    assert_eq!((arena.spans(), arena.has_retained()), (1, true));
+
+    // The before reading.
+    let release = |arena: &mut SpanArena| {
+        arena.release_retained(|span| {
+            world.unmap_span(span);
+            Ok(())
+        })
+    };
+    assert!(release(&mut arena));
+    let spans_before = arena.spans();
+    world.flush();
+
+    // The suite: six 300 KiB blocks it does not free fill a span, then three
+    // scratch blocks map a second span and are freed.
+    let _leak: Vec<NonNull<u8>> = (0..6).map(|_| span_alloc(&world, &mut arena, block, &mut mapped)).collect();
+    let scratch: Vec<NonNull<u8>> = (0..3).map(|_| span_alloc(&world, &mut arena, block, &mut mapped)).collect();
+    for &ptr in &scratch {
+        assert!(unsafe { arena.free(ptr, block.size()) }.unwrap().is_none());
+    }
+
+    // The after reading.
+    assert!(release(&mut arena));
+    assert_eq!(
+        arena.spans(),
+        spans_before + 1,
+        "a 2 MiB leak in the span the before reading kept read as no growth"
+    );
+}
+
 /// A span block with a free block after it grows and shrinks in place
 /// through its arena, keeping its bytes (6.4, 6.6).
 #[test]

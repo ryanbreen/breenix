@@ -236,7 +236,12 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
         // offset a leak between two readings, so an incomplete release is
         // EAGAIN and the runner takes no reading until one is complete.
         // The GPU core's tables give back the room a peak left (DEV-144(2)(b))
-        // before the slab release, which then frees the pages that leaves.
+        // before the slab and span releases, which then free what that leaves.
+        // Last, each span arena's kept empty span beside another span
+        // (DEV-141(3)): a suite whose peak needed one more span on a CPU
+        // leaves one kept, 512 pages, by design. An arena's only span goes
+        // too when it is empty; spans holding a live block stay, and each
+        // arena records its slack for the reading (DEV-144(2)).
         tc_op::RELEASE_CACHES => {
             if arg != 0 || len != 0 {
                 return err(EINVAL);
@@ -244,7 +249,8 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
             let block = crate::block::cache_kernel::release_clean();
             let gpu = crate::gpu::release_table_spare();
             let slab = crate::memory::kmem::release_slab_caches();
-            if block.kept != 0 || !gpu || !slab {
+            let spans = crate::memory::large::release_kept_spans();
+            if block.kept != 0 || !gpu || !slab || !spans {
                 return err(EAGAIN);
             }
             SyscallResult::Ok(block.released as u64)
