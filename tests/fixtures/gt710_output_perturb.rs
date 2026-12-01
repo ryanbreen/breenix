@@ -28,6 +28,7 @@ mod syscall {
 fn arch_without_interrupts<T>(f:impl FnOnce()->T)->T { f() }
 mod block { pub mod cache_kernel { pub struct Release { pub released:usize, pub kept:usize } pub fn release_clean()->Release { Release { released:0, kept:0 } } } }
 mod memory { pub mod kmem { pub fn release_slab_caches()->bool { true } } pub mod large { pub fn release_kept_spans()->bool { true } } }
+mod per_cpu { pub fn preempt_disable(){} pub fn preempt_enable(){} }
 mod tracing { pub mod providers {
     pub mod gpu { pub fn reset_irq_masked(){} }
     pub mod window { pub fn reset_irq_masked(){} }
