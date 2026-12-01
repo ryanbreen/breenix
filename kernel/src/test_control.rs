@@ -273,27 +273,30 @@ const _: () = {
 /// `STALL_EXEC` (root, `arg` a `TcStallExec`): arm a process, report its
 /// state, or release it. One process is armed at a time.
 fn stall_exec_control(arg: u64, len: u64) -> SyscallResult {
-    use gpu_abi::stall_exec as action;
-    let mut s: gpu_abi::TcStallExec = match read_arg(arg, len) {
-        Ok(s) => s,
+    use gpu_abi::{stall_exec as action, TcStallExec};
+    let request: TcStallExec = match read_arg(arg, len) {
+        Ok(request) => request,
         Err(e) => return err(e),
     };
-    if s.state != 0 {
+    if request.state != 0 {
         return err(EINVAL);
     }
-    match s.action {
+    match request.action {
         action::ARM => {
-            if s.pid == 0 || s.pid > exec_stall::MAX_PID {
+            if request.pid == 0 || request.pid > exec_stall::MAX_PID {
                 return err(EINVAL);
             }
-            match EXEC_STALL.arm(s.pid) {
+            match EXEC_STALL.arm(request.pid) {
                 Ok(()) => SyscallResult::Ok(0),
                 Err(exec_stall::Busy) => err(EBUSY),
             }
         }
         action::STATE => {
-            s.state = EXEC_STALL.state(s.pid);
-            match crate::syscall::userptr::copy_to_user(arg as *mut gpu_abi::TcStallExec, &s) {
+            let reply = TcStallExec {
+                state: EXEC_STALL.state(request.pid),
+                ..request
+            };
+            match crate::syscall::userptr::copy_to_user(arg as *mut TcStallExec, &reply) {
                 Ok(()) => SyscallResult::Ok(0),
                 Err(_) => err(EFAULT),
             }

@@ -270,19 +270,32 @@ pub fn uncreate(caller: &Caller, id: u64) {
 
 /// `DESTROY`: remove the window and unmap its buffers from the owner.
 pub fn destroy(caller: &Caller, id: u64) -> Result<u64, i32> {
-    let w = {
+    let mut w = {
         let mut reg = REGISTRY.lock();
         reg.window(id, caller, who::owner)?;
         let w = reg.windows.remove(&id).ok_or(ENOENT)?;
         super::pipeline::record(17, w.id, w.owner, 0);
         if w.registered { reg.geometry_changed(); }
         reg.present.uncover(w.present.shown);
+        // A capture whose copy ends from here on waits for the frames.
+        for b in &w.buffers { b.mem.let_go(); }
         w
     };
     unmap_all(&w.buffers, Some((&w.tree, w.tree_addr)));
     w.waits.acquire.wake_up();
     w.waits.events.wake_up();
+    // A buffer no capture still copies is freed before DESTROY returns.
+    release_targets(core::mem::take(&mut w.buffers))?;
     Ok(0)
+}
+
+/// Let go of buffers the window no longer has, which the caller marked let go while holding
+/// the registry: each one's frames are free on return unless something else still reads it.
+/// A capture still copying it frees them before it returns (section 17.3); a replay or
+/// composite queues their release when it ends. EIO: the device's reset failed and it keeps
+/// the frames.
+fn release_targets(buffers: Vec<Buffer>) -> Result<(), i32> {
+    crate::gpu::window_targets::release(buffers.into_iter().map(|b| b.mem))
 }
 
 /// Copy a title in and check it: at most 64 bytes of UTF-8.
@@ -941,18 +954,25 @@ pub fn capture(caller: &Caller, c: &mut Capture) -> Result<u64, i32> {
         };
         (pin, tree_pin, w.tree.clone(), tree_offset, tree_len, w.width, w.height, commit_id)
     };
-    let need = buffer_bytes(width, height);
-    mem::probe_writable(c.dst, need)?;
-    if c.tree_dst != 0 {
-        mem::probe_writable(c.tree_dst, tree_len)?;
-    }
-    let pause_at = crate::test_control::take(breengel_abi::tc_point::CAPTURE_STALL, c.id).map(|_| height as u64 / 2);
-    pixels_out(pin.as_ref().map(|p| p.mem()), width, height, c.dst, pause_at)?;
-    if c.tree_dst != 0 {
-        bytes_out(&tree, tree_offset, tree_len, c.tree_dst)?;
-    }
+    let copied: Result<(), i32> = (|| {
+        let need = buffer_bytes(width, height);
+        mem::probe_writable(c.dst, need)?;
+        if c.tree_dst != 0 {
+            mem::probe_writable(c.tree_dst, tree_len)?;
+        }
+        let pause_at = crate::test_control::take(breengel_abi::tc_point::CAPTURE_STALL, c.id).map(|_| height as u64 / 2);
+        pixels_out(pin.as_ref().map(|p| p.mem()), width, height, c.dst, pause_at)?;
+        if c.tree_dst != 0 {
+            bytes_out(&tree, tree_offset, tree_len, c.tree_dst)?;
+        }
+        Ok(())
+    })();
     drop(tree_pin);
-    drop(pin);
+    // The copy has ended: a buffer its window let go of meanwhile is freed before the
+    // capture returns, whether or not the copy succeeded.
+    let finished = pin.map_or(Ok(()), |pin| pin.finish());
+    copied?;
+    finished?;
     c.commit_id = commit_id;
     c.width = width;
     c.height = height;
@@ -1085,6 +1105,8 @@ pub fn resize(caller: &Caller, r: &mut Resize, out: u64) -> Result<u64, i32> {
             w.accepted_pixel_gen = w.pixel_gen;
         }
         let old = core::mem::replace(&mut w.buffers, core::mem::take(&mut buffers));
+        // A capture of a replaced buffer whose copy ends from here on waits for the frames.
+        for b in &old { b.mem.let_go(); }
         w.front = front;
         w.width = r.width;
         w.height = r.height;
@@ -1103,6 +1125,7 @@ pub fn resize(caller: &Caller, r: &mut Resize, out: u64) -> Result<u64, i32> {
     unmap_all(&old, None);
     waits.acquire.wake_up();
     waits.events.wake_up();
+    release_targets(old)?;
     Ok(0)
 }
 
@@ -1504,12 +1527,17 @@ pub fn release_remnant(caller: &Caller, id: u64) -> Result<u64, i32> {
     }
     let removed = {
         let mut reg = REGISTRY.lock();
-        match reg.remnants.get(&id) {
+        let removed = match reg.remnants.get(&id) {
             Some(r) if r.holder == caller.tgid => reg.remnants.remove(&id),
             _ => return Err(ENOENT),
-        }
+        };
+        // A capture of the remnant whose copy ends from here on waits for the frames.
+        if let Some(p) = removed.as_ref().and_then(|r| r.pixels.as_ref()) { p.let_go(); }
+        removed
     };
-    drop(removed);
+    if let Some(pixels) = removed.and_then(|r| r.pixels) {
+        crate::gpu::window_targets::release([pixels])?;
+    }
     Ok(0)
 }
 

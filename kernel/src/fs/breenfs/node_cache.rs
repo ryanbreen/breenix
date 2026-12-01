@@ -31,16 +31,16 @@ static DECODED_HEAP: CacheBudget = CacheBudget::new();
 /// decoded nodes of the checks running beside it (as `metadata_ram_bytes`
 /// keeps them independent of the runner's memory).
 #[cfg(any(target_os = "none", target_os = "breenix"))]
-fn decoded_heap() -> &'static CacheBudget {
-    &DECODED_HEAP
+fn charge_decoded_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
+    DECODED_HEAP.charge(bytes, limit)
 }
 #[cfg(not(any(target_os = "none", target_os = "breenix")))]
-fn decoded_heap() -> &'static CacheBudget {
+fn charge_decoded_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
     extern crate std;
     std::thread_local! {
-        static BUDGET: &'static CacheBudget = std::boxed::Box::leak(std::boxed::Box::new(CacheBudget::new()));
+        static BUDGET: Arc<CacheBudget> = Arc::new(CacheBudget::new());
     }
-    BUDGET.with(|budget| *budget)
+    BUDGET.with(|budget| CacheCharge::new(BudgetRef::Shared(Arc::clone(budget)), bytes, limit))
 }
 
 pub(super) fn metadata_ram_bytes() -> usize {
@@ -63,27 +63,50 @@ impl CacheBudget {
         Self(AtomicUsize::new(0))
     }
 
+    // The host core library does not compile the VFS inode cache.
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
     pub(super) fn charge(&'static self, bytes: usize, limit: usize) -> Option<CacheCharge> {
-        self.0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(bytes).filter(|&total| total <= limit)
-            })
-            .ok()?;
-        Some(CacheCharge {
-            budget: self,
-            bytes,
-        })
+        CacheCharge::new(BudgetRef::Static(self), bytes, limit)
+    }
+}
+
+enum BudgetRef {
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    Static(&'static CacheBudget),
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    Shared(Arc<CacheBudget>),
+}
+
+impl BudgetRef {
+    fn counter(&self) -> &AtomicUsize {
+        match self {
+            #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+            Self::Static(budget) => &budget.0,
+            #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+            Self::Shared(budget) => &budget.0,
+        }
     }
 }
 
 pub(super) struct CacheCharge {
-    budget: &'static CacheBudget,
+    budget: BudgetRef,
     bytes: usize,
+}
+
+impl CacheCharge {
+    fn new(budget: BudgetRef, bytes: usize, limit: usize) -> Option<Self> {
+        budget.counter()
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(bytes).filter(|&total| total <= limit)
+            })
+            .ok()?;
+        Some(Self { budget, bytes })
+    }
 }
 
 impl Drop for CacheCharge {
     fn drop(&mut self) {
-        self.budget.0.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.budget.counter().fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 
@@ -351,7 +374,7 @@ impl DecodedNodes {
         }
         let mut state = self.state.lock();
         if state.table.is_none() {
-            let Some(charge) = decoded_heap().charge(table_bytes, self.limit) else {
+            let Some(charge) = charge_decoded_heap(table_bytes, self.limit) else {
                 return;
             };
             if state.entries.try_reserve_exact(slots).is_err() {
@@ -378,7 +401,7 @@ impl DecodedNodes {
             };
             state.bytes -= state.entries.remove(index).charge.bytes;
         }
-        let Some(charge) = decoded_heap().charge(bytes, self.limit) else {
+        let Some(charge) = charge_decoded_heap(bytes, self.limit) else {
             return;
         };
         let Err(index) = state.entries.binary_search_by_key(&key, DecodedEntry::key) else {
