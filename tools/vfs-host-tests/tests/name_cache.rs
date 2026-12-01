@@ -3,12 +3,13 @@ use crate::{
     attrs::{InodeAttrs, MountFlags},
     block::cache::BufferCache,
     breenfs::vfs::BreenFs,
+    errno::Errno,
     fs::native_namei::{resolve_from, resolve_rename_from, Resolved, Target},
     model::image,
     permissions::Credentials,
     read_conformance::{Disk, NoWait},
     statfs_support::{mount, TEST_MOUNTS},
-    syscall_errno::{EACCES, ENOENT},
+    syscall_errno::{EACCES, EBUSY, ENOENT},
     vfs::{
         FileSystem, NewNode, NodeAttrs, Remove, RenameMode, SetAttr, Timestamp, WriteAt, WriteReq,
     },
@@ -136,6 +137,7 @@ fn repeated_deep_stat_uses_at_most_three_mount_passes() {
     let before = root.passes();
     assert_eq!(stat(path, &cred).unwrap().ino, ino);
     let passes = root.passes() - before;
+    eprintln!("second stat used {passes} BreenFS mount passes");
     assert!(
         passes <= 3,
         "second stat used {passes} BreenFS mount passes"
@@ -186,8 +188,22 @@ fn unlink_and_rmdir_drop_positive_entries_and_allow_name_reuse() {
     let file = root.file(dir, b"file");
     let cred = Credentials::kernel();
     assert_eq!(stat(b"/d/file", &cred).unwrap().ino, file);
+    let open = walk(b"/d/file", &cred).unwrap();
     root.remove(dir, b"file", file, false);
     assert_eq!(stat(b"/d/file", &cred), Err(ENOENT as u64));
+    assert_eq!(root.fs.getattr(file).unwrap().nlink, 0);
+    drop(open);
+    assert_eq!(root.fs.getattr(file), Err(Errno(ENOENT)));
+
+    let open = walk(b"/d", &cred).unwrap();
+    let remove = Remove {
+        directory: true,
+        expected: dir,
+        owner: root.fs.getattr(dir).unwrap().attrs.uid,
+        parent: root.fs.getattr(root.root).unwrap().attrs,
+    };
+    assert_eq!(root.fs.remove(root.root, b"d", remove), Err(Errno(EBUSY)));
+    drop(open);
     root.remove(root.root, b"d", dir, true);
     assert_eq!(stat(b"/d", &cred), Err(ENOENT as u64));
     let replacement = root.file(root.root, b"d");
