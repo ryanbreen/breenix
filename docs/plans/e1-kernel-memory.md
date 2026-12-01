@@ -3674,6 +3674,38 @@ Check first, two checks, red on e79b2f6e7:
 No boot: the change has no timing, hardware or publication-order effect those checks leave open
 (DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
 
+#### E1-13, DEV-138: init and spawned children start on the console descriptors
+
+#3371 made `build_process_with_argv_at` fallible on both architectures by building the row with
+`FdTable::try_empty`. `Process::new`'s table had held descriptors 0, 1 and 2 on the console, and init and
+spawn have no parent table to copy, so PID 1 lost its stdout and the suite runner's records failed with
+EBADF. The runner dropped the error, and a boot of 18 suites reached serial with 0 SUITE lines
+(phase 2's first pass). `FdTable::try_with_console` is the fallible form of `FdTable::new` (the slots and
+three StdIo open file descriptions, `ENOMEM` before publication), and both bodies use it. Fork and clone
+keep `try_empty`, since they copy the parent's descriptors into it. The suite runner's record writes
+(`write_record`) now stop the process with a `SUITE_RECORD_WRITE_FAILED` line on the console device, or on
+stderr when the console cannot be opened or written.
+
+Deviations (DEV-39(2)):
+- The constructor is in `kernel/src/ipc/fd.rs`, beside `FdTable::new` and `try_empty`, and its host test is
+  in `tools/ipc-host-tests`, outside the lane's `kernel/src/process`: the table's private `FdTableInner`
+  can only be built there, and ipc-host-tests already compiles that file.
+- The runner writes the failure on the console device first and on stderr second: a case process's stderr
+  is `/dev/null`, where the line would be lost.
+- The runner check is red on 86bfc963f because the record write loop it drives does not exist there, so
+  the breenix-suite tests do not build. The old loop called `io::write` directly, which the host cannot run.
+
+Checks:
+- `e1_13_lifecycle init_and_spawn_rows_start_with_console_descriptors`: init and spawn on both
+  architectures build through `build_process_with_argv_at`, which takes its table from one `FdTable`
+  constructor; followed into `FdTableInner`, that constructor installs StdIo 0, 1 and 2, and neither the
+  build nor `finish_build` replaces the table. On 86bfc963f it reported 6 findings (3 descriptors in 2
+  bodies).
+- `ipc-host-tests a_table_with_no_parent_starts_with_the_console_descriptors`: under each allocation budget
+  the constructor refuses with `ENOMEM` or builds exactly the three descriptors `FdTable::new` makes.
+- `breenix-suite record_write_tests`: a refused or 0-byte write is an error, a record is written whole
+  past short and EINTR writes, and the failure line names the descriptor and errno.
+
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 
 Issue #3369 was filed at 8faaf018e. There, `Completion::sleep` published `BlockedOnIO` with a
