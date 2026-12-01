@@ -50,9 +50,10 @@ mod test_control {
     use super::syscall::errno::{EAGAIN,EINVAL,EFAULT,ENOSYS,EPERM};
     use crate::test_control as tc_op;
     pub const STATE:u32=0; pub const ARM:u32=1; pub const DISARM_ALL:u32=2; pub const FIRED:u32=3;
-    pub const RESIDENT_CENSUS:u32=5; pub const RELEASE_CACHES:u32=6;
+    pub const RESIDENT_CENSUS:u32=5; pub const RELEASE_CACHES:u32=6; pub const STALL_EXEC:u32=7;
     // The dispatch's other ops; this fixture measures only point arming.
     mod resident_census { pub fn control(_:u64,_:u64)->super::SyscallResult { super::SyscallResult::Ok(0) } }
+    fn stall_exec_control(_:u64,_:u64)->SyscallResult { SyscallResult::Ok(0) }
     #[path="POINT"] mod point;
     use point::Point;
     const POINTS:usize=tc_point::LAST as usize+1;

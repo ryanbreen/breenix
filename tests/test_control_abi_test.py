@@ -55,8 +55,14 @@ fn main() {{
         doc = (ROOT / "docs/gui/breengel.md").read_text()
         section = doc.split("\n## 21. Suite-mode test controls\n", 1)[1].split("\n## 22.", 1)[0]
         documented = re.findall(r"\b[Oo]p (\d+) `([A-Z_]+)\b", section)
-        self.assertCountEqual(documented, [(value, name) for name, value in self.ops])
+        # `LAST` names the highest op (#3421); it is not an op of its own.
+        ops = [(name, value) for name, value in self.ops if name != "LAST"]
+        self.assertCountEqual(documented, [(value, name) for name, value in ops])
         self.assertRegex(section, r"\b[Oo]p 4 is reserved\b")
+        last = dict(self.ops)["LAST"]
+        highest = max(ops, key=lambda op: int(op[1]))
+        self.assertEqual(last, highest[0], "test_control::LAST is not the highest defined op")
+        self.assertRegex(section, rf"\b[Oo]p {highest[1]} is `test_control::LAST`")
 
 
 if __name__ == "__main__":
