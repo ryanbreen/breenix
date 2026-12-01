@@ -1408,11 +1408,8 @@ fn generate_meminfo() -> Result<String, i32> {
         0
     };
     let used_kb = (used_frames as u64) * 4096 / 1024;
-    let free_kb = if total_kb > used_kb {
-        total_kb - used_kb
-    } else {
-        0
-    };
+    // The figure op 6's reading release records with its span stamps.
+    let free_kb = stats.free_kb();
 
     // Slab memory: the pages the slab layer holds, the size classes', the
     // named caches' and its descriptors' and magazines'.

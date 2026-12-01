@@ -81,9 +81,11 @@ mod fixture {
                 if retained != 0 { 44 } else { 0 },
                 if retained != 0 { 12 } else { 0 },
                 u8::from(now() < 300), MANAGER.lock().unwrap().outstanding_retirement_receipts())),
-            // A kernel with no span blocks: one arena, no spans, as a complete release left it.
-            "/proc/breenix/kmem" => Ok(String::from(
-                "span_release last=1 complete=1\nspan_slack_shared epoch=1 spans=0 used_bytes=0 slack=0\n")),
+            // A kernel with no span blocks: one arena, no spans, as a complete release left it,
+            // and the free count it recorded (nothing changes between a release and its read).
+            "/proc/breenix/kmem" => Ok(format!(
+                "span_release last=1 complete=1 free_pages={}\nspan_slack_shared epoch=1 spans=0 used_bytes=0 slack=0\n",
+                1000 - retained)),
             _ => panic!("unexpected path {path}"),
         }
     }

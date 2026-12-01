@@ -217,9 +217,10 @@ fn slack_growth_above_one_span_in_one_arena_fails() {
 
 /// The review of e2542277f: a fresh span holds 6 KiB at both of the after
 /// reading's stamps, and a worker allocates 49 more pages from it after the
-/// second stamp and before that reading's free count. The free count cannot
-/// see it (the span is mapped) and the stamps are equal, so a reading that
-/// pairs that free count with those stamps reads 2 short. Coherent, it is 51.
+/// second stamp, as that reading reads MemFree. The free count cannot see it
+/// (the span is mapped) and the stamps are equal, so a reading that pairs
+/// that free count with those stamps reads 2 short. Coherent, it is 51: the
+/// closing release stamps the new bytes, and the reading waits for them.
 fn an_allocation_between_the_stamp_and_the_free_count_counts() {
     let before = reading();
     fixture::set(2, 1, 6 << 10);

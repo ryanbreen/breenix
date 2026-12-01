@@ -82,6 +82,8 @@ static VMAP_BYTES: AtomicU64 = AtomicU64::new(0);
 /// The last reading release's epoch, and the last one that was complete.
 static RELEASE_LAST: AtomicU64 = AtomicU64::new(0);
 static RELEASE_COMPLETE: AtomicU64 = AtomicU64::new(0);
+/// MemFree in pages as the last complete reading release left it.
+static RELEASE_FREE: AtomicU64 = AtomicU64::new(0);
 
 /// Span frames per span.
 const SPAN_FRAMES: isize = (SPAN_BYTES / 4096) as isize;
@@ -338,12 +340,23 @@ fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocati
 /// because the reader's own buffer is a span block: read live, it would sit
 /// in some arena's bytes, or map a span the free count read before it had
 /// not seen.
+///
+/// A complete release also records MemFree's figure after its flush
+/// (`span_release ... free_pages=`), which a reading takes as its free
+/// count. Read later from `/proc/meminfo`, the free count could include a
+/// span mapped after this release and given back by the next one, which
+/// moves neither release's stamps (the review of 03982e437). A span mapped
+/// or unmapped by anyone else during this pass could have moved the free
+/// count after an arena's stamp, so the release is then not complete.
 pub fn release_kept_spans() -> bool {
-    let epoch = RELEASE_LAST.fetch_add(1, Ordering::Relaxed) + 1;
+    let epoch = RELEASE_LAST.fetch_add(1, Ordering::SeqCst) + 1;
+    let mapped = SPANS_MAPPED.load(Ordering::SeqCst);
+    let unmapped = SPANS_UNMAPPED.load(Ordering::SeqCst);
+    let mut own = 0;
     let mut complete = true;
     for id in arena_ids() {
         complete &= with_locked(id, false, |locked| {
-            let done = locked.arena.release_retained(|span| try_unmap_kept(span).map(drop));
+            let done = locked.arena.release_retained(|span| try_unmap_kept(span).map(|_| own += 1));
             if done {
                 let arena = &locked.arena;
                 locked.released = Released { epoch, spans: arena.spans(), used: arena.used_bytes(), slack: arena.slack_pages() };
@@ -355,8 +368,12 @@ pub fn release_kept_spans() -> bool {
     // x86 gives an unmapped span's frames back only at the window's flush,
     // and ARM64's flush in `try_release` is skipped when the lock is busy.
     kva::flush(WindowId::Span);
+    let free = frame_allocator::memory_stats().free_kb() / 4;
+    complete &= SPANS_MAPPED.load(Ordering::SeqCst) == mapped
+        && SPANS_UNMAPPED.load(Ordering::SeqCst) == unmapped + own;
     if complete {
-        RELEASE_COMPLETE.store(epoch, Ordering::Release);
+        RELEASE_FREE.store(free, Ordering::SeqCst);
+        RELEASE_COMPLETE.store(epoch, Ordering::SeqCst);
     }
     complete
 }
@@ -696,7 +713,8 @@ fn arena_shape(id: usize) -> (usize, bool, usize) {
 /// spans, whether one of them is its kept empty span, and its blocks' bytes.
 /// A suite's memory readings print these on both sides, so a span mapped,
 /// kept or filled between them is named by arena (DEV-141(3)). Last, the
-/// reading release's epochs (`span_release last= complete=`) and a
+/// reading release's epochs and the free count the last complete one
+/// recorded (`span_release last= complete= free_pages=`), and a
 /// `span_slack_<arena>` row per arena: its shape at its last complete
 /// reading release and that release's epoch, which a reading counts
 /// (DEV-144(2)).
@@ -716,8 +734,14 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
             writeln!(out, "span_arena_{id} spans={spans} kept={kept} used_bytes={used}")?;
         }
     }
-    writeln!(out, "span_release last={} complete={}",
-        RELEASE_LAST.load(Ordering::Relaxed), RELEASE_COMPLETE.load(Ordering::Acquire))?;
+    // A release stores its free count before it publishes its epoch, and
+    // counts its epoch before either: read in the other order, `last`
+    // equals `complete` only when no release has begun since `free` was
+    // stored with that epoch.
+    let complete = RELEASE_COMPLETE.load(Ordering::SeqCst);
+    let free = RELEASE_FREE.load(Ordering::SeqCst);
+    let last = RELEASE_LAST.load(Ordering::SeqCst);
+    writeln!(out, "span_release last={last} complete={complete} free_pages={free}")?;
     for id in arena_ids() {
         let Released { epoch, spans, used, slack } = with_locked(id, true, |locked| locked.released)
             .unwrap_or(Released { epoch: 0, spans: 0, used: 0, slack: 0 });

@@ -37,7 +37,9 @@
 //!   `ceil(used_bytes / 4096)`, read from `/proc/breenix/kmem`'s
 //!   `span_slack_<arena>` rows; the record carries the total as `span_slack`,
 //!   and a `SUITE_MEMORY_DETAIL <id> <when> slack arena=...` line per arena
-//!   (DEV-144(2)).
+//!   (DEV-144(2)). The same release records MemFree's figure after it
+//!   (`span_release ... free_pages=`), and that is the reading's `free`, so
+//!   the free count and the arenas' slack describe one state.
 //! - The suite's memory is reclaimed when `free_after`, plus the span credit
 //!   (each arena's slack growth, at most the span pages it newly mapped), is
 //!   at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`, and no
@@ -99,7 +101,9 @@ pub struct Sample {
     reclaim_outstanding: u64,
     settle_ms: u64,
     /// Each span arena's shape at the last complete reading release;
-    /// absent when the last release was not complete.
+    /// absent when the last release was not complete. When present, `free`
+    /// is the free count that release recorded; when absent, `free` is
+    /// MemFree as read, and [`settled`] returns no such sample.
     arenas: Option<Vec<ArenaSlack>>,
 }
 
@@ -113,10 +117,13 @@ struct ArenaSlack {
     slack: u64,
 }
 
-/// The span arenas' slack rows of `/proc/breenix/kmem`: absent unless the
-/// last reading release was complete and each row carries its epoch. A row whose slack
-/// is not its spans' pages less its used pages is an error.
-fn span_slack(kmem: &str) -> Result<Option<Vec<ArenaSlack>>, String> {
+/// The last complete reading release's stamp in `/proc/breenix/kmem`: the
+/// free pages it recorded after it (`span_release ... free_pages=`) and the
+/// span arenas' slack rows. Absent unless the last reading release was
+/// complete and each row carries its epoch. A row whose slack is not its
+/// spans' pages less its used pages, or a release row without its free
+/// count, is an error.
+fn release_stamp(kmem: &str) -> Result<Option<(u64, Vec<ArenaSlack>)>, String> {
     let field = |words: &[&str], key: &str| words.iter()
         .find_map(|word| word.strip_prefix(key)?.strip_prefix('=')?.parse::<u64>().ok());
     let mut release = None;
@@ -124,7 +131,10 @@ fn span_slack(kmem: &str) -> Result<Option<Vec<ArenaSlack>>, String> {
     for line in kmem.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.split_first() {
-            Some((&"span_release", rest)) => release = field(rest, "last").zip(field(rest, "complete")),
+            Some((&"span_release", rest)) => {
+                let free = field(rest, "free_pages").ok_or_else(|| std::format!("the span_release row has no free_pages: {line:?}"))?;
+                release = field(rest, "last").zip(field(rest, "complete")).map(|(last, complete)| (last, complete, free));
+            }
             Some((row, rest)) if row.starts_with("span_slack_") => {
                 let bad = || std::format!("bad span slack row {line:?}");
                 let name = String::from(&row["span_slack_".len()..]);
@@ -138,11 +148,11 @@ fn span_slack(kmem: &str) -> Result<Option<Vec<ArenaSlack>>, String> {
             _ => {}
         }
     }
-    let (last, complete) = release.ok_or("/proc/breenix/kmem has no span_release row")?;
+    let (last, complete, free) = release.ok_or("/proc/breenix/kmem has no span_release row")?;
     if last != complete || complete == 0 || arenas.iter().any(|(epoch, _)| *epoch != complete) {
         return Ok(None);
     }
-    Ok(Some(arenas.into_iter().map(|(_, arena)| arena).collect()))
+    Ok(Some((free, arenas.into_iter().map(|(_, arena)| arena).collect())))
 }
 
 /// MemFree in pages and KernelHeapFree in kB from `/proc/meminfo`, and the owner
@@ -152,7 +162,7 @@ fn read() -> Result<Sample, String> {
     let field = |name: &str| meminfo.lines()
         .find_map(|line| line.strip_prefix(name)?.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
         .ok_or_else(|| std::format!("/proc/meminfo has no {name} line"));
-    let free = field("MemFree:")? / 4;
+    let mem_free = field("MemFree:")? / 4;
     let heap_free_kb = field("KernelHeapFree:")?;
     let frames = std::fs::read_to_string("/proc/breenix/frames")
         .map_err(|error| std::format!("reading /proc/breenix/frames failed: {error}"))?;
@@ -181,7 +191,10 @@ fn read() -> Result<Sample, String> {
     let reclaim_outstanding = reclaim_outstanding.ok_or("/proc/breenix/frames has no reclaim outstanding row")?;
     let kmem = std::fs::read_to_string("/proc/breenix/kmem")
         .map_err(|error| std::format!("reading /proc/breenix/kmem failed: {error}"))?;
-    let arenas = span_slack(&kmem)?;
+    let (free, arenas) = match release_stamp(&kmem)? {
+        Some((free, arenas)) => (free, Some(arenas)),
+        None => (mem_free, None),
+    };
     Ok(Sample { free, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0, arenas })
 }
 
@@ -214,29 +227,33 @@ fn release_caches() -> Result<(), String> {
     crate::test_control::release_caches().map(|_| ()).map_err(|error| std::format!("{error}"))
 }
 
-/// Whether a release after `sample`'s free count stamps the span arenas as
-/// `sample` holds them. `sample`'s stamp comes from the release before its
-/// free count, so an arena that changed in between (a block allocated from
-/// a mapped span's slack moves no free page) would pair a free count with a
-/// stamp from before the change. Equal stamps on both sides of the free
-/// count make the reading one state (the review of e2542277f).
+/// Whether a further complete release records the free count and stamps
+/// the span arenas as `sample` holds them. An arena that changed after
+/// `sample`'s release (a block allocated from a mapped span's slack moves
+/// no free page) would pair its stamp with a state it no longer describes
+/// (the review of e2542277f). Both releases recording the same free count
+/// and stamps make the reading one state the kernel was in twice.
 fn stamp_holds(sample: &Sample) -> bool {
     if release_caches().is_err() {
         return false;
     }
-    let closing = std::fs::read_to_string("/proc/breenix/kmem").ok().and_then(|kmem| span_slack(&kmem).ok().flatten());
-    closing.is_some() && closing == sample.arenas
+    let closing = std::fs::read_to_string("/proc/breenix/kmem").ok().and_then(|kmem| release_stamp(&kmem).ok().flatten());
+    match (closing, &sample.arenas) {
+        (Some((free, arenas)), Some(held)) => free == sample.free && arenas == *held,
+        _ => false,
+    }
 }
 
 /// A reading once boot's own work is over (or after [`BOOT_SETTLE_MS`]) and
 /// reclamation has settled (or after a further [`SETTLE_MS`] of waiting).
 /// `settle_ms` counts both waits. Each reading first releases the runner's
-/// allocation cache and the kernel's caches, and the reading holds still
-/// only when both of its last two releases were complete and a further
-/// complete release after its free count stamps the span arenas as its own
-/// did ([`stamp_holds`]). A release still refused or incomplete when the
-/// wait ends, or arenas that changed across the last free count, is an
-/// error, so neither side of the verdict is read from it.
+/// allocation cache and the kernel's caches, and takes the free count that
+/// release recorded with its span stamps. The reading holds still only when
+/// both of its last two releases were complete and recorded the same free
+/// count and stamps, and a further complete release records them again
+/// ([`stamp_holds`]). A release still refused or incomplete when the wait
+/// ends, or a free count or arenas that changed after the reading's
+/// release, is an error, so neither side of the verdict is read from it.
 pub fn settled() -> Result<Sample, String> {
     let begun = monotonic_ms();
     while !boot_settled() && monotonic_ms().saturating_sub(begun) < BOOT_SETTLE_MS {
@@ -253,7 +270,7 @@ pub fn settled() -> Result<Sample, String> {
                 return Err(std::format!("the span arenas' slack was not from one complete release after {waited} ms"));
             }
             if !stamp_holds(&last) {
-                return Err(std::format!("the span arenas changed across the reading's free count after {waited} ms"));
+                return Err(std::format!("the free count or the span arenas changed after the reading's release after {waited} ms"));
             }
             last.settle_ms = monotonic_ms().saturating_sub(begun);
             return Ok(last);
