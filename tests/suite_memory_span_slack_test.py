@@ -1,0 +1,253 @@
+"""A memory reading counts span blocks by their bytes, not by the spans mapped (DEV-144(2)).
+
+Kernel heap blocks above a page live in 2 MiB spans (E1-9, 4f91621ad), each mapped
+with all 512 of its frames. A suite whose long-lived blocks land on a CPU whose
+arena held no span at the before reading maps one, so the free count falls 512
+pages for 6 KiB live. DEV-144(2)(a) has each arena report its slack at the
+reading, after op 6's complete release: mapped span pages minus
+ceil(used_bytes / 4096). The verdict takes the growth in total slack off the
+shortfall, so live bytes count page for page, and fails the reading, naming the
+arena, when one arena's slack grows by more than one span (512 pages).
+
+The production reader, settle loop and verdict run here against fixture proc
+files (the Rust half), and the production scorer against the serial the runner
+prints (the Python half). No guest is involved.
+"""
+import json
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+
+from suite_collection_test import run_rust
+
+ROOT = Path(__file__).resolve().parents[1]
+SCORER = runpy.run_path(str(ROOT / 'scripts/suite-verdict.py'))
+MANIFEST = json.loads((ROOT / 'tests/fixtures/suite-verdict/manifest.json').read_text())
+SPAN_PAGES = 512
+
+
+class RunnerVerdict(unittest.TestCase):
+    def test_span_blocks_count_by_bytes(self):
+        source = (ROOT / 'libs/libbreenix/src/suite_memory.rs').read_text()
+        source = source.replace('std::fs::read_to_string', 'crate::fixture::read_to_string')
+        source = source.replace('crate::test_control::release_caches', 'crate::fixture::release_caches')
+        run_rust(self, r'''
+mod time {
+    pub struct Stamp(u64);
+    impl Stamp { pub fn as_nanos(&self) -> u128 { self.0 as u128 * 1_000_000 } }
+    pub fn now_monotonic() -> Result<Stamp, ()> { Ok(Stamp(crate::fixture::now())) }
+    pub fn sleep_ms(ms: u64) -> Result<(), ()> { crate::fixture::advance(ms); Ok(()) }
+}
+/// A kernel whose memory is `OTHER` pages outside the span arenas plus each
+/// arena's spans, 512 frames apiece. A release gives back no empty span (each
+/// scenario sets the state op 6 leaves), and stamps each arena's shape with
+/// the release's epoch, as the kernel's complete release does.
+mod fixture {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NOW: AtomicU64 = AtomicU64::new(0);
+    static EPOCH: AtomicU64 = AtomicU64::new(0);
+    pub static OTHER: AtomicU64 = AtomicU64::new(0);
+    /// Arenas 0, 1, 2 and the shared one: (spans, used bytes).
+    pub static ARENAS: Mutex<[(u64, u64); 4]> = Mutex::new([(0, 0); 4]);
+    const TOTAL: u64 = 100_000;
+    pub fn now() -> u64 { NOW.load(Ordering::Relaxed) }
+    pub fn advance(ms: u64) { NOW.fetch_add(ms, Ordering::Relaxed); }
+    pub fn set(arena: usize, spans: u64, used: u64) { ARENAS.lock().unwrap()[arena] = (spans, used); }
+    pub fn reset() {
+        OTHER.store(0, Ordering::Relaxed);
+        *ARENAS.lock().unwrap() = [(0, 0); 4];
+    }
+    pub fn release_caches() -> Result<u64, String> {
+        EPOCH.fetch_add(1, Ordering::Relaxed);
+        Ok(0)
+    }
+    pub fn read_to_string(path: &str) -> std::io::Result<String> {
+        let arenas = *ARENAS.lock().unwrap();
+        let other = OTHER.load(Ordering::Relaxed);
+        let spans: u64 = arenas.iter().map(|(spans, _)| spans).sum();
+        let epoch = EPOCH.load(Ordering::Relaxed);
+        match path {
+            "/proc/meminfo" => Ok(format!("MemFree: {} kB\nKernelHeapFree: 1024 kB\n",
+                (TOTAL - other - 512 * spans) * 4)),
+            "/proc/breenix/frames" => Ok(format!(
+                "owner other {}\nreceipts pending=0 parked=0\nreclaim outstanding=0\nboot settled=1\n",
+                other + 512 * spans)),
+            "/proc/breenix/kmem" => {
+                let mut text = format!("heap_live_bytes 0\nspan_release last={epoch} complete={epoch}\n");
+                for (index, (spans, used)) in arenas.iter().enumerate() {
+                    let name = if index == 3 { String::from("shared") } else { index.to_string() };
+                    let slack = spans * 512 - used.div_ceil(4096);
+                    text.push_str(&format!("span_slack_{name} epoch={epoch} spans={spans} used_bytes={used} slack={slack}\n"));
+                }
+                Ok(text)
+            }
+            _ => panic!("unexpected path {path}"),
+        }
+    }
+}
+mod memory {
+#![allow(dead_code)]
+@SOURCE@
+}
+use std::sync::atomic::Ordering;
+
+const PAGE: u64 = 4096;
+
+/// The scenarios share the fixture kernel, so they run in order on one thread.
+#[test]
+fn readings() {
+    let scenarios: [(&str, fn()); 4] = [
+        ("49-page live leak", a_live_leak_one_page_over_fails),
+        ("6 KiB in a fresh span", six_kib_in_a_span_mapped_after_the_before_reading_passes),
+        ("510 pages in a kept span", the_reviews_leak_in_a_kept_span_fails),
+        ("two spans of slack", slack_growth_above_one_span_in_one_arena_fails),
+    ];
+    for (name, scenario) in scenarios {
+        println!("scenario: {name}");
+        fixture::reset();
+        scenario();
+    }
+}
+
+fn reading() -> memory::Sample {
+    memory::settled().expect("a complete release gives a reading")
+}
+
+fn a_live_leak_one_page_over_fails() {
+    fixture::set(1, 1, 3 * PAGE);
+    let before = reading();
+    fixture::OTHER.fetch_add(memory::MEMORY_RECLAIM_ALLOWANCE_PAGES + 1, Ordering::Relaxed);
+    let after = reading();
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "a 49-page live leak passed: {line}");
+}
+
+/// processes at f071b36f4: CPU 2's arena held no span at the before reading,
+/// and the suite's first long-lived blocks on CPU 2 mapped one.
+fn six_kib_in_a_span_mapped_after_the_before_reading_passes() {
+    let before = reading();
+    fixture::set(2, 1, 6 << 10);
+    let after = reading();
+    assert_eq!(before.free - after.free, 512, "the fixture maps a whole span");
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(reclaimed, "6 KiB live in a new span failed the reading: {line}");
+    let record = after.record("fixture", "after");
+    assert!(record.contains(" span_slack=510 "), "the after record does not carry the arenas' slack: {record}");
+}
+
+/// The review of #3426: 510 pages of live blocks fill a span the before
+/// reading saw empty, with scratch mapped in a second span and given back.
+/// Op 6 now leaves no empty span at a reading, but the count must not lean
+/// on that: here the span is kept through the before reading, and in the
+/// second step op 6 has given it back and the leak maps a new one.
+fn the_reviews_leak_in_a_kept_span_fails() {
+    fixture::set(3, 1, 0);
+    let before = reading();
+    fixture::set(3, 1, 510 * PAGE);
+    let after = reading();
+    assert_eq!(before.free, after.free, "the leak fills the kept span without a frame mapped");
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "510 live pages in a kept span passed: {line}");
+
+    fixture::set(3, 0, 0);
+    let before = reading();
+    fixture::set(3, 1, 510 * PAGE);
+    let after = reading();
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "510 live pages in a new span passed: {line}");
+}
+
+/// Two more spans on one CPU, each nearly empty: 6 pages live, but the
+/// arena's slack grows by 1,019 pages, more than one span.
+fn slack_growth_above_one_span_in_one_arena_fails() {
+    fixture::set(0, 1, PAGE);
+    let before = reading();
+    fixture::set(0, 3, 6 * PAGE);
+    let after = reading();
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "an arena's slack grew by two spans and the reading passed: {line}");
+}
+'''.replace('@SOURCE@', source))
+
+
+def serial(before, after, reclaimed, *, other=(10, 10)):
+    """The runner's records for one reading pair. `before` and `after` map an
+    arena name to (spans, used bytes)."""
+    def side(when, arenas, free, others):
+        slack = {name: spans * SPAN_PAGES - -(-used // 4096) for name, (spans, used) in arenas.items()}
+        lines = [f'SUITE fixture MEMORY {when} free={free} heap_free_kb=500 other={others} '
+                 f'span_slack={sum(slack.values())} receipts=0 settle_ms=100']
+        lines += [f'SUITE_MEMORY_DETAIL fixture {when} slack arena={name} spans={spans} used_bytes={used} slack={slack[name]}'
+                  for name, (spans, used) in arenas.items()]
+        return lines
+
+    def free(arenas, others):
+        return 100_000 - others - SPAN_PAGES * sum(spans for spans, _ in arenas.values())
+
+    free_before, free_after = free(before, other[0]), free(after, other[1])
+    return '\n'.join([
+        'SUITE fixture START cases=3',
+        *side('before', before, free_before, other[0]),
+        'SUITE fixture CASE first/one PASS ms=1',
+        'SUITE fixture CASE first/two PASS ms=1',
+        'SUITE fixture CASE second/three PASS ms=1',
+        'SUITE fixture DONE passed=3 failed=0 skipped=0 total=3',
+        *side('after', after, free_after, other[1]),
+        f'SUITE fixture MEMORY reclaimed={reclaimed} free_before={free_before} free_after={free_after} allowance=48',
+    ]) + '\n'
+
+
+def score(text):
+    with tempfile.TemporaryDirectory() as directory:
+        log = Path(directory) / 'serial.txt'
+        log.write_text(text)
+        return SCORER['verdict'](MANIFEST, log, [log], arch='aarch64')
+
+
+ARENAS = {'0': (1, 4096), '1': (0, 0), '2': (0, 0), 'shared': (1, 8192)}
+
+
+class ScorerVerdict(unittest.TestCase):
+    def test_a_live_leak_one_page_over_fails(self):
+        ok, why = score(serial(ARENAS, ARENAS, 'FAIL', other=(10, 59)))
+        self.assertFalse(ok, why)
+        self.assertIn('memory not reclaimed', why)
+
+    def test_six_kib_in_a_span_mapped_after_the_before_reading_passes(self):
+        ok, why = score(serial(ARENAS, {**ARENAS, '2': (1, 6 << 10)}, 'PASS'))
+        self.assertTrue(ok, why)
+
+    def test_the_reviews_leak_in_a_kept_span_fails(self):
+        for start in ((1, 0), (0, 0)):
+            with self.subTest(start=start):
+                ok, why = score(serial({**ARENAS, '2': start}, {**ARENAS, '2': (1, 510 * 4096)}, 'FAIL'))
+                self.assertFalse(ok, why)
+                self.assertIn('memory not reclaimed', why)
+                # A runner that passed it is contradicted by its own figures.
+                ok, why = score(serial({**ARENAS, '2': start}, {**ARENAS, '2': (1, 510 * 4096)}, 'PASS'))
+                self.assertFalse(ok, why)
+
+    def test_slack_growth_above_one_span_in_one_arena_fails_naming_it(self):
+        after = {**ARENAS, '0': (3, 6 * 4096)}
+        for runner in ('FAIL', 'PASS'):
+            with self.subTest(runner=runner):
+                ok, why = score(serial(ARENAS, after, runner))
+                self.assertFalse(ok, why)
+                self.assertIn('span arena 0', why)
+
+    def test_slack_rows_must_match_the_reading(self):
+        text = serial(ARENAS, {**ARENAS, '2': (1, 6 << 10)}, 'PASS')
+        # An arena row whose slack is not its spans' pages less its used pages.
+        ok, why = score(text.replace('after slack arena=2 spans=1 used_bytes=6144 slack=510',
+                                     'after slack arena=2 spans=1 used_bytes=6144 slack=511'))
+        self.assertFalse(ok, why)
+        # A side without its arena rows.
+        ok, why = score('\n'.join(line for line in text.splitlines()
+                                  if not line.startswith('SUITE_MEMORY_DETAIL fixture after ')) + '\n')
+        self.assertFalse(ok, why)
+
+
+if __name__ == '__main__':
+    unittest.main()
