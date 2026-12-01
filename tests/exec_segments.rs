@@ -7,8 +7,6 @@ extern crate alloc;
 mod exec;
 #[path = "../kernel/src/exec_elf.rs"]
 mod exec_elf;
-#[path = "../userspace/programs/src/padded_elf.rs"]
-mod padded_elf;
 
 /// Heap bytes this thread holds, and the most it has held since `begin`.
 mod heap {
@@ -638,47 +636,4 @@ fn staged_programs_load_the_same_bytes_as_the_whole_file_copy() {
         }
         println!("{arch}: {ordinary} programs, llc and llvm-mc load identically");
     }
-}
-
-/// The processes suite's kill-heap case pads its exec helper with zeros so the
-/// exec lasts long enough to be killed inside. exec reads only PT_LOAD bytes,
-/// so the padding must be a PT_LOAD of its own: the patched helper loads its
-/// program unchanged and reads its padding through the same bounded reads.
-#[test]
-fn padded_exec_helper_reads_its_padding() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let helper = root.join("userspace/programs/target/aarch64-breenix/release/processes-exec_test");
-    let image = match std::fs::read(&helper) {
-        Ok(image) => image,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("SKIP: missing {}", helper.display());
-            return;
-        }
-        Err(error) => panic!("read {}: {error}", helper.display()),
-    };
-    let size = 1 << 20;
-    assert!(image.len() * 2 <= size);
-    let mut padded = image.clone();
-    padded.resize(size, 0);
-    let (offset, header) = padded_elf::padding_load(&image, size as u64).unwrap();
-    let offset = offset as usize;
-    padded[offset..offset + PHDR].copy_from_slice(&header);
-    let path = std::env::temp_dir().join(format!("breenix-padded-helper-{}", std::process::id()));
-    std::fs::write(&path, &padded).unwrap();
-    let (pages, read) = chunked_image(&path, 183, 0x0001_0000_0000_0000);
-    std::fs::remove_file(&path).unwrap();
-    assert!(pages == whole_file_image(&padded), "the patched helper does not load as its whole-file copy");
-    // The program header table is loaded with the first segment, so the one
-    // rewritten header shows there; the rest of the program's pages equal
-    // the original's.
-    let mut program_pages = whole_file_image(&image);
-    let slot = 0x4000_0000 + offset as u64;
-    assert_eq!(&image[..8], &program_pages[&0x4000_0000][..8], "the first PT_LOAD maps file offset 0");
-    program_pages.get_mut(&(slot & !4095)).unwrap()[(slot & 4095) as usize..][..PHDR].copy_from_slice(&header);
-    for (address, page) in program_pages {
-        assert_eq!(pages[&address], page, "program page {address:#x} changed");
-    }
-    let padding = size - ((image.len() + 4095) & !4095);
-    let (_, program) = chunked_image(&helper, 183, 0x0001_0000_0000_0000);
-    assert_eq!(read, program + padding, "exec read {read} bytes of a {size}-byte padded helper");
 }

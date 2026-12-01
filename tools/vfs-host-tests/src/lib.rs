@@ -110,6 +110,8 @@ pub mod exec;
 pub mod exec_elf;
 #[path = "../tests/exec_cache.rs"]
 mod exec_cache;
+#[path = "../tests/exec_stall.rs"]
+mod exec_stall;
 
 pub use vfs::format;
 #[path = "../../../kernel/src/fs/ext2/format.rs"]
