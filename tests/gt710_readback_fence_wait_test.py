@@ -45,15 +45,19 @@ class ReadbackFenceWait(unittest.TestCase):
     def test_window_replay_completes_without_a_tick_handoff(self):
         source = (ROOT / 'kernel/src/gpu/window_targets.rs').read_text()
         execute = item(source, '    fn execute_taken(')
-        send = execute.split('let mut send =', 1)[1].split('match chunks', 1)[0]
-        if 'replay_request(' in send:
-            wait = item(source, 'fn replay_request(')
-            policy = re.search(r'await_sync_traced\(serial,\s*#\[cfg\(target_arch = "x86_64"\)\] None,\s*#\[cfg\(target_arch = "x86_64"\)\] (true|false)', wait)
-            self.assertIsNotNone(policy, 'run the production replay request wait policy')
-            self.run_receipt_wait(policy[1])
+        if 'let mut send =' in execute:
+            send = execute.split('let mut send =', 1)[1].split('match chunks', 1)[0]
+            if 'replay_request(' not in send:
+                self.assertIn('exec_req(', send)
+                self.run_receipt_wait('false')
+                return
+            replay = item(source, 'fn replay_request(')
         else:
-            self.assertIn('exec_req(', send)
-            self.run_receipt_wait('false')
+            replay = item(execute, 'for (request, serial, fence) in requests {')
+            self.assertIn('send_sync(serial, request,', replay)
+        policy = re.search(r'await_sync_traced\(serial,\s*#\[cfg\(target_arch = "x86_64"\)\] None,\s*#\[cfg\(target_arch = "x86_64"\)\] (true|false)', replay)
+        self.assertIsNotNone(policy, 'run the production replay request wait policy')
+        self.run_receipt_wait(policy[1])
 
     def test_window_source_attachment_uses_replay_receipt_wait(self):
         source = (ROOT / 'kernel/src/gpu/window_targets.rs').read_text()
@@ -72,6 +76,10 @@ class ReadbackFenceWait(unittest.TestCase):
             policy += ', None'
         arch = (ROOT / 'kernel/src/gpu/arch.rs').read_text()
         pause = item(arch, 'pub(super) fn poll_pause(') if 'pub(super) fn poll_pause(' in arch else ''
+        park = (ROOT / 'kernel/src/task/park.rs').read_text()
+        release = '\n'.join(item(park, marker) for marker in (
+            'pub(crate) fn release_baseline(', 'pub(crate) fn retake_baseline(',
+            'pub fn with_baseline_released<'))
         fixture = r'''
 use std::{cell::{Cell,RefCell},collections::VecDeque,sync::atomic::{AtomicU64,Ordering}};
 const SPIN_POLL_NS:u64=1_000_000;
@@ -88,6 +96,17 @@ mod per_cpu {
  pub fn preempt_disable(){crate::PREEMPT.with(|c|c.set(c.get()+1));}
  pub fn preempt_enable(){crate::PREEMPT.with(|c|{assert!(c.get()>0);c.set(c.get()-1);});crate::now_ns();}
 }
+mod task { pub mod park {
+ // This harness models sleepable syscalls at baseline 1.
+ fn baseline()->u32{assert_eq!(crate::per_cpu::preempt_count(),1);1}
+ #[derive(PartialEq)] enum ParkContext{Sleepable}
+ fn context()->ParkContext{ParkContext::Sleepable}
+ pub(crate) struct BaselineRelease(u32);
+ // RELEASE_BASELINE
+ pub struct Braked;
+ impl Drop for Braked {fn drop(&mut self){}}
+ pub fn braked_for_prepared_wait()->Option<Braked>{None}
+}}
 mod arch {
  pub fn with_interrupts<R>(f:impl FnOnce()->R)->R {
   let was=crate::IRQS.with(std::cell::Cell::get);
@@ -150,6 +169,8 @@ fn wait_event(_:u64,_:Option<u64>)->Result<(),i32>{
  // A deadline shorter than a tick cannot dispatch the interrupt-free worker.
  CLOCK.with(|c|c.set((c.get()/5_000_000+1)*5_000_000));Ok(())
 }
+// The same modeled scheduler dispatches either prepared-wait policy.
+fn wait_event_killable(seen:u64,wake:Option<u64>)->Result<(),i32>{wait_event(seen,wake)}
 // WAIT
 fn main(){
  // Both queued continuations and a receipt beyond the old 1 ms spin window.
@@ -182,7 +203,7 @@ fn main(){
   assert!(SLEEPS.with(Cell::get)>0,"virtual/recovery waits must retain their blocking path");
  }
 }
-'''.replace('// WAIT', wait).replace('// PAUSE', pause).replace('POLICY', policy)
+'''.replace('// WAIT', wait).replace('// PAUSE', pause).replace('// RELEASE_BASELINE', release).replace('POLICY', policy)
         if not pause:
             fixture = fixture[:fixture.index('mod arch {')] + fixture[fixture.index('mod syscall {'):]
         if main_override is not None:

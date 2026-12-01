@@ -1077,3 +1077,8 @@ The fixes follow the current production code through its original assertions.
   fallible. Extract through the start of setup and use the production fence
   reservation and rows because the replay still measures successful admissions
   and receipt handoffs. The wait bindings match `547f6c9d3` and `28fb2b4a2`.
+- `gt710_readback_fence_wait`. `547f6c9d3` moved the native poll's preemption
+  release to `task::park`, `28fb2b4a2` split the prepared wait by signal
+  policy, and `f87aa4b48` replaced the replay send closure with a prepared
+  request loop. The fixture runs the park release and reads the wait policy
+  from that loop because receipt progress still uses the native polling path.
