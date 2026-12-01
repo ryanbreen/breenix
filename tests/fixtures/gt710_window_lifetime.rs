@@ -1,11 +1,14 @@
 #![allow(dead_code)] // Production records include fields exercised by the other native harnesses.
 #![feature(allocator_api)]
 extern crate alloc;
-use std::{cell::{Cell,RefCell},collections::BTreeMap,sync::{Arc,Mutex,MutexGuard,atomic::{AtomicU64,Ordering}}};
+use std::{cell::{Cell,RefCell},collections::BTreeMap,sync::{Arc,Mutex,MutexGuard,atomic::{AtomicBool,AtomicU64,Ordering}}};
+#[path="ROOT/kernel/src/gpu/rows.rs"] mod rows;
+use rows::Rows;
 const PAGE:usize=4096;
 const EINVAL:i64=22;
 const ENODEV:i64=19;
 const ENOMEM:i64=12; const EIO:i64=5; const EAGAIN:i64=11; const RESOURCE_QUOTA:usize=4096;
+const EINTR:i64=4;
 const MEMORY_QUOTA:u64=128<<20;
 thread_local! {
     static BACKEND:Cell<u32>=const {Cell::new(6)};
@@ -13,7 +16,7 @@ thread_local! {
         RefCell::new((gk208::resource::Resources::new(),gk208::memory::allocator::Allocator::new(1<<30,&[]).unwrap(),Model::default()));
     static CORE:RefCell<Core>=RefCell::default();
     static PROCESS:RefCell<process::ProcessManager>=RefCell::new(process::ProcessManager::new());
-    static RECEIPTS:RefCell<Vec<gk208::adapter::Request>>=RefCell::default();
+    static RECEIPTS:RefCell<Vec<(u64,gk208::adapter::Request)>>=RefCell::default();
     static CLOCK:Cell<u64>=const {Cell::new(0)};
     static COMPLETE_AT:Cell<u64>=const {Cell::new(25)};
     static CONTEXT_DROPS:Cell<usize>=const {Cell::new(0)};
@@ -22,29 +25,76 @@ thread_local! {
     static NEXT:Cell<u32>=const {Cell::new(1)};
 }
 #[derive(Default)] struct Totals{device_errors:u64}
-#[derive(Default)] struct Proc {totals:Totals,quota:gpu::quota::Quota,resources:BTreeMap<u64,u32>,contexts:BTreeMap<u64,u32>,prepared_context:Option<u64>}
+#[derive(Default)]
+struct Proc {
+    totals: Totals,
+    quota: gpu::quota::Quota,
+    resources: Rows<u64, u32>,
+    contexts: Rows<u64, u32>,
+    prepared_context: Option<u64>,
+    creating: bool,
+    framebuffer: Option<()>,
+    presents: u64,
+}
 #[derive(PartialEq)] enum CtxState {Live,Creating,Quarantined}
 struct Scratch{id:u32}
-struct Ctx {totals:Totals,errors_in_row:u32,owner:u64,state:CtxState,dropped:bool,device_alive:bool,busy:bool,inflight:Vec<u64>,vertex_arena:Option<Scratch>,private_scratch:Vec<Scratch>,vb:u32,scratch:u32,scratch_texture:u32}
-struct Resource {owner:u64,backing:Arc<Pages>,holds:u32,writers:u32,reading:bool,cpu_reading:bool,progress_context:Option<u32>,invalid:bool,invalidated_by:u64,window_owner_hold:bool,dropped:bool,lost:bool,epoch:u64}
-#[derive(Default)] struct SyncReq{ctx:u32,warm:Option<u64>,upload:Option<(u32,u64)>,holds:Vec<u32>,reading:Vec<u32>,abandoned:bool}
+struct Ctx {totals:Totals,errors_in_row:u32,owner:u64,state:CtxState,dropped:bool,device_alive:bool,busy:bool,inflight:Vec<u64>,vertex_arena:Option<Scratch>,private_scratch:Vec<Scratch>,vb:u32,scratch:u32,scratch_texture:u32,destroy:Option<(u64,dev::Retirement)>}
+struct Resource {owner:u64,backing:Arc<Pages>,holds:u32,writers:u32,reading:bool,cpu_reading:bool,progress_context:Option<u32>,invalid:bool,invalidated_by:u64,window_owner_hold:bool,dropped:bool,lost:bool,epoch:u64,unref:Option<(u64,dev::Retirement)>}
+#[derive(Default)] struct SyncReq{ctx:u32,warm:Option<u64>,upload:Option<(u32,u64)>,holds:Vec<u32>,reading:Vec<u32>,created:Option<u32>}
 struct Done{answer:u32}
 impl Done{fn matches_fence(&self,_:u64)->bool{true}fn none(_:Tag)->Self{panic!("fixture models answered requests");}}
 mod completion{pub fn finish_write(_: &mut bool,_: &mut u64,_:u64,_:bool,_:bool){panic!("fixture does not submit uploads");}}
-#[derive(Default)] struct Core {syncs:BTreeMap<u64,SyncReq>,done:BTreeMap<u64,Done>,canvas:Vec<(u32,())>,procs:BTreeMap<u64,Proc>,resources:BTreeMap<u32,Resource>,contexts:BTreeMap<u32,Ctx>}
+#[derive(Default)]
+struct Core {
+    syncs: BTreeMap<u64, SyncReq>,
+    done: BTreeMap<u64, Option<Done>>,
+    canvas: Vec<(u32, ())>,
+    procs: Rows<u64, Proc>,
+    resources: BTreeMap<u32, Resource>,
+    contexts: BTreeMap<u32, Ctx>,
+    epoch: u64,
+    retirement_slots: usize,
+    wedged: Option<()>,
+    serial: u64,
+}
 impl Core {
     fn fault(&mut self){panic!("unexpected device fault");}
     fn warm_returned(&mut self,_:Option<bool>){panic!("fixture does not warm contexts");}
     fn handle(&mut self)->u64{NEXT.with(|n|{let id=n.get();n.set(id+1);u64::from(id)+20000})}
-    fn proc_mut(&mut self,owner:u64)->&mut Proc {self.procs.entry(owner).or_default()}
+    // CREATE_PROC
+    // RESERVE_HANDLE
     fn ctx_of(&self,owner:u64,h:u64)->Option<u32>{self.procs.get(&owner)?.contexts.get(&h).copied()}
     // SETTLE
     fn background(&mut self,r:gk208::adapter::Request){self.background_in(0,r);}
-    fn background_in(&mut self,_:u64,r:gk208::adapter::Request)->Option<u64>{RECEIPTS.with(|q|q.borrow_mut().push(r));Some(1)}
+    fn background_in(&mut self,_:u64,r:gk208::adapter::Request)->Option<u64>{
+        self.serial+=1;
+        self.syncs.insert(self.serial,SyncReq::default());
+        RECEIPTS.with(|q|q.borrow_mut().push((self.serial,r)));
+        Some(self.serial)
+    }
+    fn queue_retirement(&mut self,_:u64,_:u64,_:gk208::adapter::Request)->Option<u64>{
+        unreachable!("GK208 has no reserved VirGL or SVGA retirement")
+    }
     // CORE_LIFETIME
 }
 fn with_core<T>(f:impl FnOnce(&mut Core)->T)->Option<T>{Some(CORE.with(|c|f(&mut c.borrow_mut())))}
 fn notify(){}
+fn wait_for<T>(
+    deadline: Option<u64>,
+    interruptible: bool,
+    mut ready: impl FnMut(&mut Core) -> Option<T>,
+) -> Result<T, ()> {
+    assert_eq!(deadline, None);
+    assert!(!interruptible);
+    for _ in 0..=1000 {
+        if let Some(value) = with_core(&mut ready).flatten() {
+            return Ok(value);
+        }
+        time::sleep_ms(1).unwrap();
+    }
+    panic!("modeled native retirement never completed");
+}
+mod syscall {pub fn fatal_signal_pending()->bool{false}}
 mod display {pub fn ended(_: &mut super::Core,_:u64){}}
 static GPU_RESOURCES:u8=0; static GPU_CONTEXTS:u8=1;
 fn gauge(kind: &u8,n:i64){assert_eq!(n,-1);if *kind==0{RESOURCE_DROPS.with(|c|c.set(c.get()+1));}else{CONTEXT_DROPS.with(|c|c.set(c.get()+1));}}
@@ -61,7 +111,7 @@ fn create_context_with_catalogue(owner:u64,warm:bool)->Result<(u64,u32),i64>{
     assert!(!warm);
     let id=NEXT.with(|n|{let id=n.get();n.set(id+1);id});let h=u64::from(id)+10000;
     drop(gk208::resource::ctx_create(Tag::Background,id).unwrap());
-    with_core(|c|{c.contexts.insert(id,Ctx{totals:Totals::default(),errors_in_row:0,owner,state:CtxState::Live,dropped:false,device_alive:true,busy:false,inflight:vec![],vertex_arena:None,private_scratch:vec![],vb:0,scratch:0,scratch_texture:0});c.proc_mut(owner).contexts.insert(h,id);});
+    with_core(|c|{c.contexts.insert(id,Ctx{totals:Totals::default(),errors_in_row:0,owner,state:CtxState::Live,dropped:false,device_alive:true,busy:false,inflight:vec![],vertex_arena:None,private_scratch:vec![],vb:0,scratch:0,scratch_texture:0,destroy:None});c.create_proc(owner).unwrap().contexts.try_insert(h,id).unwrap();});
     Ok((h,0))
 }
 struct CreationGuard;
@@ -70,30 +120,93 @@ fn attach_all(_: &[(u32,u32)])->Result<Vec<Result<(),i64>>,i64>{Ok(vec![Ok(())])
 mod tracing {pub mod providers {pub mod gpu {
     pub static GPU_RESOURCE_BYTES:()=(); pub fn gauge(_: &(),_:i64){}
 }}}
-mod memory{pub mod vma{pub struct Vma{pub bytes:std::cell::Cell<u64>}impl Vma{pub fn size(&self)->u64{self.bytes.get()}}}}
+mod memory {
+    pub mod vma {pub struct Vma{pub bytes:std::cell::Cell<u64>}impl Vma{pub fn size(&self)->u64{self.bytes.get()}}}
+    pub mod address_space {
+        use crate::{process::limits::Limits, Arc, Cell, Lock, MutexGuard};
+        use super::vma::Vma;
+
+        pub struct Mapping {
+            pub image_size: u64,
+            pub heap_start: u64,
+            pub heap_end: u64,
+            pub vmas: Vec<Vma>,
+            pub group: u64,
+            pub limits: Arc<Limits>,
+        }
+        #[derive(Default)]
+        pub struct Tables {
+            pub stack_top: u64,
+            pub stack_bottom: u64,
+        }
+        pub struct AddressSpace {
+            mapping: Lock<Mapping>,
+            tables: Lock<Tables>,
+        }
+        impl AddressSpace {
+            pub fn new(group: u64) -> Self {
+                Self {
+                    mapping: Lock::new(Mapping {
+                        image_size: 0,
+                        heap_start: 0,
+                        heap_end: 0,
+                        vmas: vec![Vma { bytes: Cell::new(0) }],
+                        group,
+                        limits: Arc::default(),
+                    }),
+                    tables: Lock::new(Tables::default()),
+                }
+            }
+            pub fn read(&self)->MutexGuard<'_,Mapping>{self.mapping.lock()}
+            pub fn write(&self)->MutexGuard<'_,Mapping>{self.mapping.lock()}
+            pub fn tables(&self)->MutexGuard<'_,Tables>{self.tables.lock()}
+        }
+        pub fn space_of(tgid:u64)->Option<Arc<AddressSpace>>{
+            crate::PROCESS.with(|p|p.borrow().rows.get(&tgid).map(|row|row.space.clone()))
+        }
+        // SPACE_RESERVE
+    }
+}
 mod process {
     use super::*;
     #[derive(Clone,Copy,PartialEq)] pub struct ProcessId(u64);
     impl ProcessId{pub fn new(id:u64)->Self{Self(id)}pub fn as_u64(self)->u64{self.0}}
     pub mod limits {
         use super::*;
+        use crate::memory::address_space::{Mapping,Tables};
         pub const AS:usize=0;
         #[derive(Default)] pub struct Limits{pub gpu_bytes:AtomicU64}
         pub struct Limit{pub soft:u64}
-        impl Limits {pub fn release_gpu_bytes(&self,b:u64){self.gpu_bytes.fetch_sub(b,Ordering::AcqRel);}pub fn get(&self,_:usize)->Limit{Limit{soft:u64::MAX}}}
+        impl Limits {
+            // LIMITS_RELEASE
+            pub fn get(&self, resource: usize) -> Limit {
+                assert_eq!(resource, AS);
+                Limit { soft: u64::MAX }
+            }
+        }
+        // MAPPED_BYTES
+        // LIMITS_RESERVE
     }
-    pub struct Process{pub id:ProcessId,pub image_size:u64,pub heap_end:u64,pub heap_start:u64,pub user_stack_top:u64,pub user_stack_bottom:u64,pub vmas:Vec<crate::memory::vma::Vma>,pub limits:Arc<limits::Limits>,pub thread_group_id:Option<u64>,pub exit_started:bool,pub group_exit_code:Option<i32>,pub terminated:bool}
+    use crate::memory::address_space::AddressSpace;
+    pub struct Process{pub space:Arc<AddressSpace>,pub thread_group_id:Option<u64>,pub exit_started:bool,pub group_exit_code:Option<i32>,pub terminated:bool}
     impl Process {
         pub fn is_terminated(&self)->bool{self.terminated}
-        // MAPPED_BYTES
-        pub fn reserve_gpu_bytes(&self,b:u64)->bool{self.limits.gpu_bytes.fetch_add(b,Ordering::AcqRel);true}
     }
     pub struct ProcessManager{pub rows:BTreeMap<u64,Process>}
     impl ProcessManager {
-        pub fn new()->Self{let mut rows=BTreeMap::new();for id in [7,8,9]{rows.insert(id,Process{id:ProcessId(id),image_size:0,heap_end:0,heap_start:0,user_stack_top:0,user_stack_bottom:0,vmas:vec![crate::memory::vma::Vma{bytes:Cell::new(0)}],limits:Default::default(),thread_group_id:Some(if id==9{7}else{id}),exit_started:false,group_exit_code:None,terminated:false});}Self{rows}}
+        pub fn new()->Self{
+            let owner=Arc::new(AddressSpace::new(7));
+            let holder=Arc::new(AddressSpace::new(8));
+            let rows=[(7,7,owner.clone()),(8,8,holder),(9,7,owner)].into_iter().map(|(id,group,space)|
+                (id,Process{space,thread_group_id:Some(group),exit_started:false,group_exit_code:None,terminated:false})).collect();
+            Self{rows}
+        }
         pub fn get_process(&self,id:ProcessId)->Option<&Process>{self.rows.get(&id.0)}
         pub fn find_process_by_thread(&self,tid:u64)->Option<(ProcessId,&Process)>{self.rows.get(&tid).map(|p|(ProcessId(tid),p))}
-        pub fn thread_group_peers(&self,pid:ProcessId)->Vec<ProcessId>{let g=self.rows[&pid.0].thread_group_id;self.rows.iter().filter(|(id,p)|**id!=pid.0 && p.thread_group_id==g).map(|(id,_)|ProcessId(*id)).collect()}
+        pub fn thread_group_peer_ids(&self,pid:ProcessId)->impl Iterator<Item=ProcessId>+'_{
+            let group=self.rows[&pid.0].thread_group_id;
+            self.rows.iter().filter(move |(id,p)|**id!=pid.0 && p.thread_group_id==group).map(|(id,_)|ProcessId(*id))
+        }
     }
     pub fn with_process_manager<T>(f:impl FnOnce(&ProcessManager)->T)->Option<T>{Some(PROCESS.with(|p|f(&p.borrow())))}
 }
@@ -104,8 +217,15 @@ mod format {pub const B8G8R8A8:u32=0;pub fn bytes(f:u32)->u32{if f==2{1}else{4}}
 mod gpu {
     pub(crate) use crate::quota;
     pub(crate) use crate::targets as window_targets;
+    #[path="ROOT/kernel/src/gpu/text.rs"] pub mod text;
     pub mod dev {
         pub enum Tag {Background,Sync(u64)}
+        // Only the virtual backends preallocate retirement commands.
+        pub enum Retirement {}
+        impl Retirement {
+            pub fn resource(self,_:u64,_:u32,_:std::sync::Arc<super::dma::Pages>)->crate::gk208::adapter::Request{match self{}}
+            pub fn context(self,_:u64,_:u32)->crate::gk208::adapter::Request{match self{}}
+        }
         pub(crate) use crate::gk208::resource::ctx_destroy;
         pub fn ok(answer:u32)->bool{answer==0x60000000}
         pub fn resource_unref(tag:Tag,id:u32,backing:Option<std::sync::Arc<super::dma::Pages>>)->Option<crate::gk208::adapter::Request>{
@@ -136,7 +256,7 @@ mod console {
         let id=NEXT.with(|n|{let id=n.get();n.set(id+1);id});
         gk208::resource::resource_create(dev::Tag::Background,id,k,f,w,h,scanout).ok_or(ENOMEM)?;
         drop(gk208::resource::attach_backing(dev::Tag::Background,id,pages.clone()).ok_or(ENOMEM)?);
-        with_core(|c|{c.resources.insert(id,Resource{owner:0,backing:pages,holds:1,writers:0,reading:false,cpu_reading:false,progress_context:None,invalid:false,invalidated_by:0,window_owner_hold:false,dropped:false,lost:false,epoch:0});});
+        with_core(|c|{c.resources.insert(id,Resource{owner:0,backing:pages,holds:1,writers:0,reading:false,cpu_reading:false,progress_context:None,invalid:false,invalidated_by:0,window_owner_hold:false,dropped:false,lost:false,epoch:c.epoch,unref:None});});
         Ok(id)
     }
     pub(super) fn target_pitch(w:u32)->u32{pitch_of(kind::TARGET,format::B8G8R8A8,w)}
@@ -149,9 +269,14 @@ impl<T> Lock<T>{const fn new(t:T)->Self{Self(Mutex::new(t))}fn lock(&self)->Mute
 mod targets {
     use super::*;
     // CONTEXT
+    // RETIRE_CONSTANTS
+    // RETIRE
+    // TARGET_RELEASE
     // TARGET_RECORD
     impl Target {
         // TARGET_MAKE
+        // TARGET_END
+        // TARGET_LET_GO
         // TARGET_REVOKE
         pub fn len(&self)->u64{self.bytes}
         pub fn clear(&self)->Result<(),i64>{Ok(())}
@@ -198,6 +323,7 @@ mod gk208 {
 }
 mod window {
     use super::*;
+    use mem::Mem;
     use breengel_abi::{errno::{EPERM,ENOENT},limits};
     pub struct Caller{pub tgid:u64}
     impl Caller{pub fn current()->Result<Self,i32>{Ok(Self{tgid:7})}pub fn is_root(&self)->bool{true}}
@@ -207,35 +333,43 @@ mod window {
     pub struct Buffer{pub mem:Arc<Target>}
     pub struct Tree{pub bytes:Vec<u8>}
     impl Tree{fn len(&self)->u64{self.bytes.len() as u64}}
-    pub struct Window{pub tree_addr:u64,pub id:u64,pub owner:u64,pub holder:Option<u64>,pub front:Option<usize>,pub buffers:Vec<Buffer>,pub tree:Arc<Tree>,pub width:u32,pub height:u32,pub front_commit:u64,pub waits:Arc<Waits>,pub present:Present}
+    pub struct Window{pub tree_addr:u64,pub id:u64,pub owner:u64,pub holder:Option<u64>,pub front:Option<usize>,pub buffers:Vec<Buffer>,pub tree:Arc<Tree>,pub width:u32,pub height:u32,pub front_commit:u64,pub waits:Arc<Waits>,pub present:Present,pub registered:bool}
     impl Window{fn tree_len(&self)->u64{64*1024}}
     pub struct Present{pub shown:()}
     pub struct State;
     impl State{fn uncover(&mut self,_:()){}}
     #[derive(Clone,Copy)] pub struct Claim{pub holder:u64}
     // REMNANT
-    pub struct Registry{pub windows:BTreeMap<u64,Window>,pub remnants:BTreeMap<u64,Remnant>,pub claim:Option<Claim>,pub present:State}
-    impl Registry{fn window(&mut self,id:u64,c:&Caller,allow:fn(bool,bool,&Caller)->bool)->Result<&mut Window,i32>{
+    pub struct Registry{pub windows:BTreeMap<u64,Window>,pub remnants:Rows<u64,Remnant>,pub claim:Option<Claim>,pub present:State}
+    impl Registry{
+    fn geometry_changed(&mut self){}
+    fn window(&mut self,id:u64,c:&Caller,allow:fn(bool,bool,&Caller)->bool)->Result<&mut Window,i32>{
         let w=self.windows.get_mut(&id).ok_or(ENOENT)?;
         if !allow(w.owner==c.tgid,false,c){return Err(EPERM);}Ok(w)
     }}
     mod who{use super::Caller;pub fn owner(o:bool,_:bool,_:&Caller)->bool{o}}
     pub mod mem{
         pub use super::Tree as Mem;
-        pub fn unmap(_: &Mem,_:u64){crate::PROCESS.with(|p|p.borrow().rows[&7].vmas[0].bytes.set(0));}
+        pub fn unmap(tree:&Mem,_:u64){
+            let space=crate::space_of(7).unwrap();
+            let mapping=space.write();
+            let bytes=&mapping.vmas[0].bytes;
+            bytes.set(bytes.get()-tree.len());
+        }
         pub fn unmapped_len(_: &Mem,_:u64,_:&[crate::memory::vma::Vma])->u64{0}
     }
     // CHARGED_BYTES
-    pub static REGISTRY:Lock<Registry>=Lock::new(Registry{windows:BTreeMap::new(),remnants:BTreeMap::new(),claim:None,present:State});
+    pub static REGISTRY:Lock<Registry>=Lock::new(Registry{windows:BTreeMap::new(),remnants:Rows::new(),claim:None,present:State});
+    mod pipeline {pub fn record(_:u32,_:u64,_:u64,_:u64){}}
     pub mod scene{pub fn invalidate(_:u64){} pub fn changed(){}}
     fn end_claim(reg: &mut Registry)->Vec<Arc<Waits>>{reg.claim=None;vec![]}
     fn claim_ended(_:Vec<Arc<Waits>>){}
     pub mod ops{
         use super::*;
         fn publish_ready(){} // No pending submissions in this teardown harness.
-        use super::mem::Mem;
         // UNMAP_ALL
         // DESTROY_WINDOW
+        // RELEASE_TARGETS
         // GROUP_GONE
         // ROOM_OF
         // RELEASE_REMNANT
@@ -246,7 +380,10 @@ mod window {
 // device boundary (receipt arrival) is modeled. No direct counter reset.
 fn advance_device(){
     if CLOCK.with(Cell::get)>=COMPLETE_AT.with(Cell::get){
-        RECEIPTS.with(|q|q.borrow_mut().clear());
+        for (serial,request) in RECEIPTS.with(|q|std::mem::take(&mut *q.borrow_mut())){
+            drop(request);
+            with_core(|c|c.sync_ended(serial,Some(Done{answer:0x60000000})));
+        }
     }
 }
 fn now_ms()->u64{CLOCK.with(Cell::get)}
@@ -267,9 +404,12 @@ fn b12_drain(gpu_baseline:gpu_checks::Counters)->CaseResult{
     drain()
 }
 fn usage(owner:u64)->u64{
-    process::with_process_manager(|m|m.get_process(process::ProcessId::new(owner)).unwrap().mapped_bytes()).unwrap()
-
+    let space=space_of(owner).unwrap();
+    let mapping=space.read();
+    let tables=space.tables();
+    process::limits::mapped_bytes(&mapping,&tables)
 }
+use memory::address_space::{space_of,AddressSpace};
 fn add_window(id:u64,holder:Option<u64>)->(u32,std::sync::Weak<Target>,std::sync::Weak<window::Tree>){
     add_window_sized(id,holder,128,64)
 }
@@ -280,11 +420,17 @@ fn add_window_sized(id:u64,holder:Option<u64>,width:u32,height:u32)->(u32,std::s
     // A later, uncommitted tree is deliberately different from the front.
     bytes[2*64*1024..2*64*1024+16].copy_from_slice(b"pending-not-kept");
     let tree=Arc::new(window::Tree{bytes});let weak=Arc::downgrade(&tree);
-    PROCESS.with(|p|p.borrow().rows[&7].vmas[0].bytes.set(p.borrow().rows[&7].vmas[0].bytes.get()+tree.bytes.len() as u64));
-    window::REGISTRY.lock().windows.insert(id,window::Window{tree_addr:0,id,owner:7,holder,front:Some(1),buffers,tree,width,height,front_commit:42,waits:Default::default(),present:window::Present{shown:()}});
+    let space=space_of(7).unwrap();
+    let mapping=space.write();
+    let mapped=&mapping.vmas[0].bytes;
+    mapped.set(mapped.get()+tree.bytes.len() as u64);
+    let mut registry=window::REGISTRY.lock();
+    let pending_remnants = registry.windows.len() + 1;
+    registry.remnants.try_reserve(pending_remnants).unwrap();
+    registry.windows.insert(id,window::Window{tree_addr:0,id,owner:7,holder,front:Some(1),buffers,tree,width,height,front_commit:42,waits:Default::default(),present:window::Present{shown:()},registered:true});
     (rid,front,weak)
 }
-fn end_gpu_owner(){with_core(|c|c.reclaim(7));PROCESS.with(|p|p.borrow().rows[&7].vmas[0].bytes.set(0));}
+fn end_gpu_owner(){with_core(|c|c.reclaim(7));space_of(7).unwrap().write().vmas[0].bytes.set(0);}
 fn counts()->(usize,usize){(CONTEXT_DROPS.with(Cell::get),RESOURCE_DROPS.with(Cell::get))}
 fn drain_receipts(){CLOCK.with(|c|c.set(COMPLETE_AT.with(Cell::get)));advance_device();}
 fn stop_peer(){PROCESS.with(|p|p.borrow_mut().rows.get_mut(&9).unwrap().terminated=true);}
@@ -311,12 +457,15 @@ fn exec_creates_no_remnant_and_new_image_has_independent_accounting(){
     let baseline=gk208::resource::try_ownership_census().unwrap();
     let (_,front,tree)=add_window(1,Some(8));
     // Exec commits its new address space before these production cleanup hooks.
+    let old_space=space_of(7).unwrap();
+    let old_limits=old_space.read().limits.clone();
+    let old_usage=||process::limits::mapped_bytes(&old_space.read(),&old_space.tables());
+    PROCESS.with(|p|p.borrow_mut().rows.get_mut(&7).unwrap().space=Arc::new(AddressSpace::new(7)));
     window::exec_done_current();end_gpu_owner();
     assert!(front.upgrade().is_none()&&tree.upgrade().is_none());
     assert!(window::REGISTRY.lock().remnants.is_empty());assert_eq!(counts(),(1,3));
-    assert_eq!(usage(8),0);assert_eq!(usage(7),98_304,"old device receipts still own their charge");
-    let old_limits=PROCESS.with(|p|p.borrow().rows[&7].limits.clone());
-    PROCESS.with(|p|p.borrow_mut().rows.get_mut(&7).unwrap().limits=Default::default());
+    assert_eq!(usage(8),0);assert_eq!(old_limits.gpu_bytes.load(Ordering::Acquire),98_304,"old device receipts still own their charge");
+    assert_eq!(old_usage(),98_304+196_608,"the retained old mapping still accounts for its tree");
     let target=Target::new(7,128,64);
     assert_eq!(usage(7),32_768);
     drain_receipts();assert_eq!(old_limits.gpu_bytes.load(Ordering::Acquire),0);
@@ -338,7 +487,7 @@ fn sixteen_remnants_keep_only_published_front_and_release_all_charges(){
     assert_eq!(counts(),(2,35),"private context handles must end even while remnants retain Targets");
     for (id,(_,front,tree)) in (1..=17).zip(&weak){
         if id==17 {assert!(front.upgrade().is_none()&&tree.upgrade().is_none());continue;}
-        let reg=window::REGISTRY.lock();let r=&reg.remnants[&id];
+        let reg=window::REGISTRY.lock();let r=reg.remnants.get(&id).unwrap();
         assert_eq!(r.commit_id,42);assert_eq!(r.tree_offset,64*1024);
         assert!(Arc::ptr_eq(r.pixels.as_ref().unwrap(),&front.upgrade().unwrap()));
         assert!(Arc::ptr_eq(&r.tree,&tree.upgrade().unwrap()));
@@ -366,11 +515,16 @@ fn hundred_native_window_destroys_use_b12_bounded_wait(){
     let warm=Target::new(7,128,64);drop(warm);drain_receipts();
     let baseline=gk208::resource::try_ownership_census().unwrap();
     COMPLETE_AT.with(|t|t.set(50));
-    let quota=with_core(|c|c.proc_mut(7).quota.clone()).unwrap();
+    let quota=with_core(|c|c.create_proc(7).unwrap().quota.clone()).unwrap();
     let gpu_baseline=gpu_checks::counters().unwrap();
     for id in 1..=100 {
         add_window(id,None);
+        // A reader can outlive DESTROY. Its eventual plain drop leaves real
+        // device receipts for the suite's asynchronous drain to observe.
+        let pins:Vec<_>=window::REGISTRY.lock().windows[&id].buffers.iter()
+            .map(|buffer|buffer.mem.clone()).collect();
         window::ops::destroy(&window::Caller{tgid:7},id).unwrap();
+        drop(pins);
     }
     assert!(window::REGISTRY.lock().windows.is_empty());
     assert_eq!(quota.resource_bytes(),100*98_304);assert_eq!(usage(7),100*98_304);
@@ -382,7 +536,7 @@ fn hundred_native_window_destroys_use_b12_bounded_wait(){
 }
 #[test]
 fn b12_timeout_does_not_forge_completion_or_drop_charge(){
-    let quota=with_core(|c|c.proc_mut(7).quota.clone()).unwrap();
+    let quota=with_core(|c|c.create_proc(7).unwrap().quota.clone()).unwrap();
     let baseline=gpu_checks::counters().unwrap();let target=Target::new(7,128,64);drop(target);
     COMPLETE_AT.with(|t|t.set(1_005));
     assert!(b12_drain(baseline).unwrap_err().contains("one second"));

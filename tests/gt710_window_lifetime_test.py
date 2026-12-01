@@ -15,6 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
+from console_gpu_admission_test import x86
 
 
 class WindowLifetimes(unittest.TestCase):
@@ -45,6 +46,8 @@ class WindowLifetimes(unittest.TestCase):
         target = (ROOT / 'kernel/src/gpu/window_targets.rs').read_text()
         ops = (ROOT / 'kernel/src/window/ops.rs').read_text()
         window = (ROOT / 'kernel/src/window/mod.rs').read_text()
+        limits = (ROOT / 'kernel/src/process/limits.rs').read_text()
+        space = (ROOT / 'kernel/src/memory/address_space.rs').read_text()
         native = (ROOT / 'kernel/src/gpu/gk208/resource.rs').read_text()
         fixture = (ROOT / 'tests/fixtures/gt710_window_lifetime.rs').read_text()
         fixture = fixture.replace('// CORE_LIFETIME', '\n'.join(item(core, m) for m in (
@@ -52,25 +55,36 @@ class WindowLifetimes(unittest.TestCase):
             '    fn end_reading(', '    fn sync_ended(')))
         for marker, body in {
             '// SETTLE': item(core, '    fn settle('),
-            '// MAPPED_BYTES': item((ROOT / 'kernel/src/process/limits.rs').read_text(), '    pub fn mapped_bytes('),
+            '// MAPPED_BYTES': item(limits, 'pub fn mapped_bytes('),
+            '// LIMITS_RESERVE': item(limits, 'pub fn reserve_gpu_bytes('),
+            '// LIMITS_RELEASE': item(limits, '    pub fn release_gpu_bytes('),
+            '// SPACE_RESERVE': item(space, 'pub fn reserve_gpu_bytes('),
             '// CHARGED_BYTES': item(window, 'pub fn charged_bytes('),
             '// UNMAP_ALL': item(ops, 'fn unmap_all('),
             '// DESTROY_WINDOW': item(ops, 'pub fn destroy('),
+            '// RELEASE_TARGETS': item(ops, 'fn release_targets('),
             '// DESTROY_RESOURCE': item(core, 'fn destroy_resource('),
             '// DESTROY_CONTEXT': item(core, 'fn destroy_context('),
+            '// CREATE_PROC': item(core, '    fn create_proc('),
+            '// RESERVE_HANDLE': item(core, '    fn reserve_handle('),
             '// BACKING_LEN': item(target, 'pub fn backing_len('),
             '// DEVICE_FRAMES': item(core, 'fn device_frames('),
             '// PITCH': 'pub(super) ' + item((ROOT / 'kernel/src/gpu/console.rs').read_text(), 'fn pitch_of('),
             '// CHARGE_COPY': item((ROOT / 'kernel/src/gpu/dma.rs').read_text(), '    pub(super) fn charge_copy('),
-            '// CONTEXT': target[target.index('static CONTEXTS:'):target.index(';', target.index('static CONTEXTS:'))+1] + '\n' + '\n'.join(item(target, m) for m in ('struct Context {', 'impl Context {', 'impl Drop for Context {', 'pub fn release_context(')),
+            '// CONTEXT': target[target.index('static CONTEXTS:'):target.index('fn remove_cached_context(')] + '\n' + '\n'.join(item(target, m) for m in ('fn remove_cached_context(', 'struct Context {', 'impl Context {', 'impl Drop for Context {', 'pub fn release_context(')),
+            '// RETIRE_CONSTANTS': target[target.index('const NOT_ENDED:'):target.index('/// Let go of window buffers.')],
+            '// RETIRE': '#[derive(Default)]\n' + item(target, 'struct Retire {'),
+            '// TARGET_RELEASE': '\n'.join(item(target, m) for m in ('pub fn release(', 'fn wait_receipts(', 'fn wait_freed(')),
             '// TARGET_RECORD': item(target, 'pub struct Target {'),
             '// TARGET_MAKE': item(target, '    fn make('),
+            '// TARGET_END': item(target, '    fn end('),
+            '// TARGET_LET_GO': item(target, '    pub fn let_go('),
             '// TARGET_REVOKE': item(target, '    pub fn revoke('),
             '// TARGET_DROP': item(target, 'impl Drop for Target {'),
             '// GROUP_GONE': item(ops, 'pub fn group_gone('),
             '// ROOM_OF': item(ops, 'fn room_of('),
             '// RELEASE_REMNANT': item(ops, 'pub fn release_remnant('),
-            '// REMNANT': item(window, 'pub struct Remnant {').replace('Arc<Mem>', 'Arc<Tree>'),
+            '// REMNANT': item(window, 'pub struct Remnant {'),
             '// EXIT_HOOKS': '\n'.join(item(window, m) for m in ('pub fn thread_exit(', 'pub fn row_exit(', 'pub fn exec_done_current(')),
             '// STORAGE_REQUEST': item((ROOT / 'kernel/src/gpu/gk208/adapter.rs').read_text(), 'pub struct Request {'),
             '// STORAGE_CONSTRUCTOR': item((ROOT / 'kernel/src/gpu/gk208/adapter.rs').read_text(), '    pub(crate) fn storage('),
@@ -90,14 +104,14 @@ class WindowLifetimes(unittest.TestCase):
         drain = churn[churn.index('    let drain ='):churn.index('    drain()?;')]
         fixture = fixture.replace('// B12_DRAIN', drain)
         entry_points = '\n'.join(item(native, m) for m in ('    pub fn ctx_create(', '    pub fn ctx_destroy(', '    pub fn resource_create(',
-            '    pub fn attach_backing(', '    pub fn resource_unref(', '    pub(crate) fn ownership_census('))
+            '    pub fn attach_backing(', '    pub fn resource_unref(', '    pub(crate) fn try_ownership_census('))
         with tempfile.TemporaryDirectory(prefix='gt710-lifetime-') as tmp:
             p = Path(tmp)
             resource = native.replace('#[path = "present.rs"]', f'#[path = "{ROOT / "kernel/src/gpu/gk208/present.rs"}"]')
             resource += '\nmod host_entry_points {\nuse super::*;\nuse crate::gpu::{dev::Tag,dma::Pages};\nuse crate::gk208::{ce,adapter::Request};\n' + entry_points + '\n}\npub(crate) use host_entry_points::*;\n'
             (p / 'resource.rs').write_text(resource)
             fixture = fixture.replace('// RESOURCE_MODULE', f'#[allow(dead_code)] // Full native storage module; hardware entry points are modeled.\n#[path="{p / "resource.rs"}"] pub mod resource;')
-            fixture = fixture.replace('ROOT', str(ROOT)).replace('pub(super)', 'pub(crate)')
+            fixture = x86(fixture.replace('ROOT', str(ROOT)).replace('pub(super)', 'pub(crate)'))
             (p / 'lifetime.rs').write_text(fixture)
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
             subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'breengel_abi',
