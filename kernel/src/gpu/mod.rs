@@ -1356,7 +1356,11 @@ impl Core {
     fn queue_retirement(&mut self, epoch: u64, serial: u64, req: Request) -> Option<u64> {
         self.retirement_slots -= 1;
         if !self.can_queue(&req) {
-            self.syncs.remove(&serial);
+            // A wedged device may still use what the request names, which `unsendable` keeps:
+            // so does its receipt, and a wait for it ends on the wedge (EIO), not as freed.
+            if self.wedged.is_none() {
+                self.syncs.remove(&serial);
+            }
             self.unsendable(req);
             return None;
         }

@@ -77,6 +77,13 @@ Three Majors, each closed check-first:
   releases the level with the signal pending, and only a kill ends it. That also covers the
   other non-interruptible GPU waits (the display's acquire wait, and the wait after an
   interrupted composite). Check `tests/gpu_uninterrupted_wait_test.py`.
+- **A receipt removed on a wedged device.** After a failed reset, `Core::queue_retirement`
+  could not queue the unref, removed its receipt, and `Core::unsendable` kept the request and its
+  backing for DMA safety; the wait then read the missing receipt as freed. While the device is
+  wedged, `queue_retirement` now keeps the receipt with the request, so the wait ends with EIO.
+  On a device whose reset was confirmed, or that never wedged, the receipt goes as before.
+  Check `tests/window_target_release_test.py`, whose stand-in core now refuses to queue while
+  wedged and compiles production's `unsendable`.
 
 The check's new cases: a second thread plays DESTROY and lets go of buffer a only once the
 capture has returned or is waiting; a caught signal pending before the device answers; a kill; a
