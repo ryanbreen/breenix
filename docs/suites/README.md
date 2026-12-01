@@ -331,7 +331,12 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   frame and kernel threads that run through a suite (the console's render thread among them)
   move them between releases; compared, neither of the console suite's 2 readings held still
   (DEV-149(2)). When the wait ends, the error names what moved: the free count, an arena's
-  spans, or the closing release that was not complete.
+  spans, or the closing release that was not complete. The verdict counts the before reading
+  at each arena's floor, the fewest block bytes among the releases it held still across, and
+  the after reading at its closing release; the before side's detail rows and `span_slack`
+  print the floor. A live allocator's block held at the before reading's closing release and
+  not at another of its releases then offsets no leak in its arena: counted at the closing
+  release, it let 49 pages count as 46 and pass (the review of dbb163603).
   `scripts/suite-verdict.py` recomputes each row, each side's total, the arena set, the credit,
   the bound and the verdict. A record whose MEMORY lines carry `span_slack` fails a scorer
   given no slack rows (`memory_details` gives a caller them), so the GT710 tools pass theirs.

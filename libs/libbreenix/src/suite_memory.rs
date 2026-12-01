@@ -39,7 +39,11 @@
 //!   and a `SUITE_MEMORY_DETAIL <id> <when> slack arena=...` line per arena
 //!   (DEV-144(2)). The same release records MemFree's figure after it
 //!   (`span_release ... free_pages=`), and that is the reading's `free`, so
-//!   the free count and the arenas' slack describe one state.
+//!   the free count and the arenas' slack describe one state. The before
+//!   reading counts each arena at the fewest block bytes among the releases
+//!   it held still across, the after reading at its closing release, so a
+//!   live allocator's block held at one of the before releases offsets no
+//!   leak in its arena.
 //! - The suite's memory is reclaimed when `free_after`, plus the span credit
 //!   (each arena's slack growth, at most the span pages it newly mapped), is
 //!   at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`, and no
@@ -105,6 +109,11 @@ pub struct Sample {
     /// is the free count that release recorded; when absent, `free` is
     /// MemFree as read, and [`settled`] returns no such sample.
     arenas: Option<Vec<ArenaSlack>>,
+    /// Each arena's stamp with the fewest block bytes among the releases
+    /// the reading held still across, each of which recorded its free count
+    /// and spans; set by [`settled`]. The before reading counts these
+    /// ([`Sample::counted`]).
+    floor: Option<Vec<ArenaSlack>>,
 }
 
 /// One span arena's spans, block bytes and slack pages, as the kernel
@@ -195,7 +204,7 @@ fn read() -> Result<Sample, String> {
         Some((free, arenas)) => (free, Some(arenas)),
         None => (mem_free, None),
     };
-    Ok(Sample { free, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0, arenas })
+    Ok(Sample { free, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0, arenas, floor: None })
 }
 
 /// Return unused arena pages before counting the runner's resident memory.
@@ -266,6 +275,24 @@ fn closing_stamp(sample: &Sample) -> Result<Vec<ArenaSlack>, String> {
     }
 }
 
+/// `sample` once it held still across the releases whose stamps are
+/// `held` and `closing`: it carries the closing stamps, and as its floor
+/// each arena's stamp with the fewest block bytes among them. [`settled`]
+/// passes them here only once [`closing_stamp`] and [`mapping_moved`]
+/// found the same free count and spans in each, so each describes that
+/// free count, and they differ only in bytes inside mapped spans.
+fn hold(mut sample: Sample, held: &[&[ArenaSlack]], closing: Vec<ArenaSlack>, begun: u64) -> Sample {
+    let floor = closing.iter().enumerate()
+        .map(|(index, last)| held.iter().filter_map(|stamps| stamps.get(index))
+            .fold(last, |least, arena| if arena.used < least.used { arena } else { least })
+            .clone())
+        .collect();
+    sample.arenas = Some(closing);
+    sample.floor = Some(floor);
+    sample.settle_ms = monotonic_ms().saturating_sub(begun);
+    sample
+}
+
 /// A reading once boot's own work is over (or after [`BOOT_SETTLE_MS`]) and
 /// reclamation has settled (or after a further [`SETTLE_MS`] of waiting).
 /// `settle_ms` counts both waits. Each reading first releases the runner's
@@ -274,7 +301,8 @@ fn closing_stamp(sample: &Sample) -> Result<Vec<ArenaSlack>, String> {
 /// both of its last two releases were complete and recorded the same free
 /// count and the same spans in each arena, and a further complete release
 /// records them again; the reading takes that release's stamps
-/// ([`closing_stamp`]). A release still refused or incomplete when the wait
+/// ([`closing_stamp`]), and as its floor each arena's least block bytes
+/// among those releases ([`hold`]). A release still refused or incomplete when the wait
 /// ends, or a free count or spans that changed after the reading's
 /// release, is an error, so neither side of the verdict is read from it.
 pub fn settled() -> Result<Sample, String> {
@@ -289,14 +317,12 @@ pub fn settled() -> Result<Sample, String> {
         let waited = monotonic_ms().saturating_sub(start);
         if waited >= SETTLE_MS {
             released.map_err(|error| std::format!("the kernel's cache release before the reading was not complete after {waited} ms: {error}"))?;
-            if last.arenas.is_none() {
+            let Some(held) = last.arenas.clone() else {
                 return Err(std::format!("the span arenas' slack was not from one complete release after {waited} ms"));
-            }
-            let arenas = closing_stamp(&last).map_err(|why| std::format!(
+            };
+            let closing = closing_stamp(&last).map_err(|why| std::format!(
                 "the free count or the span arenas' spans changed after the reading's release after {waited} ms: {why}"))?;
-            last.arenas = Some(arenas);
-            last.settle_ms = monotonic_ms().saturating_sub(begun);
-            return Ok(last);
+            return Ok(hold(last, &[held.as_slice()], closing, begun));
         }
         let _ = time::sleep_ms(SETTLE_STEP_MS);
         let now_released = release_caches();
@@ -309,13 +335,11 @@ pub fn settled() -> Result<Sample, String> {
                 (Some(now), Some(last)) => mapping_moved(last, now).is_none(),
                 _ => false,
             };
-        last = now;
+        let previous = std::mem::replace(&mut last, now).arenas;
         released = now_released;
         if still {
-            if let Ok(arenas) = closing_stamp(&last) {
-                last.arenas = Some(arenas);
-                last.settle_ms = monotonic_ms().saturating_sub(begun);
-                return Ok(last);
+            if let (Ok(closing), Some(previous), Some(held)) = (closing_stamp(&last), &previous, last.arenas.clone()) {
+                return Ok(hold(last, &[previous.as_slice(), held.as_slice()], closing, begun));
             }
         }
     }
@@ -328,30 +352,43 @@ impl Sample {
         for (owner, count) in &self.owners {
             line.push_str(&std::format!(" {owner}={count}"));
         }
-        line.push_str(&std::format!(" span_slack={} receipts={} settle_ms={}", self.span_slack(), self.receipts, self.settle_ms));
+        line.push_str(&std::format!(" span_slack={} receipts={} settle_ms={}", self.span_slack(when), self.receipts, self.settle_ms));
         line
     }
 
     /// `SUITE_MEMORY_DETAIL <id> <when> slack arena=<name> spans=<n>
-    /// used_bytes=<bytes> slack=<pages>`, one per span arena, from the
-    /// release this reading counted (DEV-144(2)).
+    /// used_bytes=<bytes> slack=<pages>`, one per span arena, the stamps
+    /// this reading counts on its side of the verdict (DEV-144(2)).
     pub fn slack_records(&self, id: &str, when: &str) -> Vec<String> {
-        self.arenas.iter().flatten().map(|arena| std::format!(
+        self.counted(when).into_iter().flatten().map(|arena| std::format!(
             "SUITE_MEMORY_DETAIL {id} {when} slack arena={} spans={} used_bytes={} slack={}",
             arena.name, arena.spans, arena.used, arena.slack,
         )).collect()
     }
 
-    /// The span arenas' total slack in pages.
-    fn span_slack(&self) -> u64 {
-        self.arenas.iter().flatten().map(|arena| arena.slack).sum()
+    /// The span arenas' total slack in pages, as `when`'s side counts it.
+    fn span_slack(&self, when: &str) -> u64 {
+        self.counted(when).into_iter().flatten().map(|arena| arena.slack).sum()
+    }
+
+    /// The arena stamps the verdict counts for this reading as its `when`
+    /// side. The before reading counts its floor ([`hold`]): a block a live
+    /// allocator held at its closing release but not at another of its
+    /// releases is not the suite's to keep, and counted there it offset a
+    /// leak in the same arena (the review of dbb163603: 49 pages counted
+    /// 46). The after reading counts its closing stamps, which include a
+    /// block allocated after its own release (the review of e2542277f).
+    /// The floor only lowers the before side's bytes, so it can add to the
+    /// counted shortfall and cannot take from it (`span_credit`: a smaller before slack is a larger growth).
+    fn counted(&self, when: &str) -> Option<&Vec<ArenaSlack>> {
+        if when == "before" { self.floor.as_ref() } else { self.arenas.as_ref() }
     }
 }
 
 /// Why the span arenas' slack fails a reading pair, naming each arena whose
 /// slack grew by more than [`SPAN_SLACK_GROWTH_LIMIT_PAGES`], if any.
 pub fn span_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
-    let (Some(old), Some(new)) = (&before.arenas, &after.arenas) else {
+    let (Some(old), Some(new)) = (before.counted("before"), after.counted("after")) else {
         return Some(String::from("a reading has no span arena slack from a complete release"));
     };
     if old.iter().map(|arena| &arena.name).ne(new.iter().map(|arena| &arena.name)) {
@@ -374,7 +411,7 @@ pub fn span_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
 /// bytes filling mapped spans, is credited in full, so it adds. 0 when the
 /// arenas differ between the readings, which fails the verdict anyway.
 fn span_credit(before: &Sample, after: &Sample) -> i64 {
-    let (Some(old), Some(new)) = (&before.arenas, &after.arenas) else { return 0 };
+    let (Some(old), Some(new)) = (before.counted("before"), after.counted("after")) else { return 0 };
     if old.iter().map(|arena| &arena.name).ne(new.iter().map(|arena| &arena.name)) {
         return 0;
     }
@@ -397,7 +434,7 @@ pub fn counted_shortfall(before: &Sample, after: &Sample) -> i64 {
 pub fn verdict_detail(id: &str, before: &Sample, after: &Sample) -> String {
     let mut line = std::format!(
         "SUITE_MEMORY_DETAIL {id} verdict free_short={} span_slack_before={} span_slack_after={} counted_short={}",
-        before.free as i64 - after.free as i64, before.span_slack(), after.span_slack(), counted_shortfall(before, after),
+        before.free as i64 - after.free as i64, before.span_slack("before"), after.span_slack("after"), counted_shortfall(before, after),
     );
     if let Some(problem) = span_slack_problem(before, after) {
         line.push_str(" problem: ");
