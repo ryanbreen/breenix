@@ -105,10 +105,10 @@ fn read(fs: &Fs, node: &VNode, byte: u8) -> bool {
 
 #[test]
 fn path_cache_reads_the_namespace_and_attributes_selected_by_crash_recovery() {
-    use crate::fs::vfs::path_cache::lookup_open;
+    use crate::fs::vfs::path_cache::{lookup_attrs, lookup_open};
 
     fn check(fs: &Fs, root: &VNode, name: &[u8]) -> Option<NodeAttrs> {
-        let attrs = lookup_open(root, name).unwrap().map(|(_, attrs)| attrs);
+        let attrs = lookup_attrs(root, name).unwrap();
         let full = match fs.lookup_open(root, name) {
             Ok(node) => Some(fs.read_attrs(node.ino).unwrap()),
             Err(Errno(ENOENT)) => None,

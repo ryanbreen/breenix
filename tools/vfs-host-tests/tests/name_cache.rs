@@ -135,7 +135,7 @@ fn stat(path: &[u8], cred: &Credentials) -> Result<NodeAttrs, u64> {
 }
 
 fn terminal_attrs(parent: &crate::vfs::VNode, name: &[u8]) -> Result<Option<NodeAttrs>, Errno> {
-    crate::vfs::path_cache::lookup_open(parent, name).map(|result| result.map(|(_, attrs)| attrs))
+    crate::vfs::path_cache::lookup_attrs(parent, name)
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn terminal_attrs_match_full_walk_across_data_and_attribute_edits() {
 
 #[test]
 fn attribute_fill_does_not_undo_an_invalidation() {
-    use crate::vfs::path_cache::PathCache;
+    use crate::vfs::path_cache::{AttrSnapshot, PathCache};
     use std::sync::mpsc::sync_channel;
 
     let (_registry, root) = fixture();
@@ -248,7 +248,7 @@ fn attribute_fill_does_not_undo_an_invalidation() {
             cache.getattr(old.ino, || {
                 reading.send(()).unwrap();
                 write_finished.recv().unwrap();
-                Ok(old)
+                Ok(AttrSnapshot { value: old, touch: None })
             })
         });
         read_started.recv().unwrap();
@@ -256,7 +256,7 @@ fn attribute_fill_does_not_undo_an_invalidation() {
         written.send(()).unwrap();
         assert_eq!(reader.join().unwrap(), Ok(old));
     });
-    assert_eq!(cache.getattr(old.ino, || Ok(new)), Ok(new));
+    assert_eq!(cache.getattr(old.ino, || Ok(AttrSnapshot { value: new, touch: None })), Ok(new));
 }
 
 #[test]

@@ -597,7 +597,12 @@ pub fn report(report: Report) -> Result<String, Errno> {
 /// Counter transport used by failure observations, without backend state locks.
 #[cfg(not(test))]
 pub fn mutation_costs() -> Result<String, Errno> {
+    use core::fmt::Write;
     let mut text = String::new();
+    text.try_reserve(192).map_err(|_| Errno(ENOMEM))?;
+    let (hits, misses, invalidations, view_invalidations) = super::path_cache::counters();
+    writeln!(text, "path_cache hits={hits} misses={misses} invalidations={invalidations} view_invalidations={view_invalidations}")
+        .map_err(|_| Errno(EIO))?;
     for (id, fs) in storage()? {
         let info = super::mount::get_mount_info(id).ok_or(Errno(EIO))?;
         let name = match info.0.as_str() {

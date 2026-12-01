@@ -295,6 +295,7 @@ Each table lists Breenix's top non-sleep syscalls by sampled CPU, with Linux's c
    - Name and attribute caches sized from RAM, grown and shrunk with memory pressure: hash tables with per-bucket LRU, not static sets.
    - Writers keep invalidating by name and inode (`invalidate_name`, `invalidate_attrs`).
    - A writable mount's install moves no name: replay re-applies edits already reflected in the cache. So the install need not bump the revision. A read-only observer's view change and a failed replay still invalidate the whole cache.
+   - D1 uses an install-time list of deferred timestamp and trim changes because the foreground view already counts dirty pages in `st_blocks` and the install must stay constant-time under mount exclusion. A moved directory's descendants remain keyed by their immediate parents, so invalidating the old and new bindings cuts off the old path without traversing the subtree.
    - Prediction: a hit costs entry, 2-3 hashed component lookups, an attribute copy and the 128-byte copy-out, about 0.6–0.7 µs. **12.64x → 1.24x.**
 
 ### disk.unlink, 9.96x (273 ms vs 27.5 ms) and disk.create, 8.15x (350 ms vs 43.0 ms)

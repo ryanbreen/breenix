@@ -49,7 +49,7 @@ use crate::{
         cache::{BufferCache, Wait, WriteGroup},
         BlockDevice, BlockError,
     },
-    fs::{attrs::InodeAttrs, errno::Errno, vfs::{path_cache::PathCache, *}},
+    fs::{attrs::InodeAttrs, errno::Errno, vfs::{path_cache::{AttrSnapshot, PathCache, TouchVersion}, *}},
     memory::file_map::{FillBatch, FillPage, GenFrame, MapState, MapWeak},
     syscall::errno::*,
 };
@@ -2078,7 +2078,6 @@ impl<W: Wait> MountState<W> {
                     // becomes the open view.
                     if let Some(next) = self.next_files.take() {
                         self.memory_wait = None;
-                        self.path_cache.invalidate_view();
                         let scratch = core::mem::replace(&mut self.files.files, next);
                         self.files.log = None;
                         self.files.replay_bounds = None;
@@ -2108,6 +2107,9 @@ impl<W: Wait> MountState<W> {
         while steps < MATERIALIZE_STEPS {
             preemption_point();
             let Some(ino) = self.refresh.pop_first() else { break; };
+            if self.path_cache.publication_affects(ino) {
+                self.path_cache.invalidate_attrs(ino);
+            }
             self.inodes.invalidate(ino);
             steps += 1;
             #[cfg(test)] measurement::materialized();
@@ -2119,7 +2121,11 @@ impl<W: Wait> MountState<W> {
             }
             self.prune_node(ino);
         }
-        !self.replaying() && self.refresh.is_empty()
+        let complete = !self.replaying() && self.refresh.is_empty();
+        if complete {
+            self.path_cache.finish_publication();
+        }
+        complete
     }
     /// Whether N+1's record still awaits replay onto installed N.
     fn replaying(&self) -> bool {
@@ -3295,6 +3301,18 @@ impl<W: Wait + 'static> BreenFs<W> {
         })
     }
 
+    fn read_attr_snapshot(&self, ino: u64) -> Result<AttrSnapshot, Errno> {
+        self.passes(&mut Plain {
+            run: |_: &Self, state: &mut MountState<W>| {
+                let touch = state.nodes.get(&ino).and_then(|node| node.touched.as_ref())
+                    .map(|clock| TouchVersion::capture(clock.clone()));
+                let value = state.attrs(ino)?;
+                Ok(AttrSnapshot { value, touch })
+            },
+            reflects_touches: true,
+        })
+    }
+
     /// Recovery is read-only: no abandoned-slot erasure, repair or orphan work.
     pub fn mount(
         device: Arc<dyn BlockDevice>,
@@ -4270,7 +4288,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         let entry = state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
         entry.node = Arc::downgrade(&node);
         entry.links = inode.nlink;
-        entry.touched = Some(node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched.clone());
+        let touched = &node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched;
+        entry.touched = Some(touched.clone());
+        if self.inner.writable && !staged(ino) {
+            state.path_cache.opened(ino, TouchVersion::capture(touched.clone()));
+        }
         state.files.set_inode_open(ino, true).map_err(errno)?;
         // A refused share stays queued for the next holder.
         let _ = state.retain_open();
@@ -4831,6 +4853,20 @@ impl<W: Wait + 'static> BreenFs<W> {
         measurement::part_copied();
         state.share_pages(node.ino, written);
         state.path_cache.invalidate_attrs(node.ino);
+        if inode.nblocks == 0 && state.frozen_pages().is_none_or(|frozen| !frozen.nodes.contains_key(&node.ino)) {
+            if let (Some(cache), Some(pin)) = (self.pathname_cache(node.ino), node.pin::<NodePin<W>>()) {
+                let touch = TouchVersion::capture(pin.touched.clone());
+                if !pin.touched.pending() && !pin.touched.pending_frozen(open_generation - 1) {
+                    // With no disk or frozen extent to merge, the open
+                    // generation's page count is the full st_blocks value.
+                    let mut inode = inode;
+                    inode.nblocks = state.dirty.get(&node.ino).map_or(0, |open| open.pages.bytes() / BLOCK_SIZE as u64);
+                    if let Ok(value) = attributes(node.ino, inode) {
+                        cache.publish_attrs(node.ino, AttrSnapshot { value, touch: Some(touch) });
+                    }
+                }
+            }
+        }
         self.inner.costs.record_write(length);
         return Ok(WriteResult {
             offset,
@@ -5288,7 +5324,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Foreground callers keep running on N+1 and read frozen N's pages.
         preemption_point();
         let PreparedGeneration {
-            next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, touched,
+            next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, mut touched,
         } = match self.prepare_frozen(&mut frozen, prepared_slot) {
                 Ok(prepared) => prepared,
                 // DEV-88(3): only the preparation's copy is lost.
@@ -5348,9 +5384,12 @@ impl<W: Wait + 'static> BreenFs<W> {
             )
         };
         let mut refresh = core::mem::take(&mut frozen.dirty_nodes);
-        for ino in touched { refresh.insert_reserved(ino); }
+        touched.sort_unstable();
+        touched.dedup();
+        for &ino in &touched { refresh.insert_reserved(ino); }
         // INSTALL (601(4)): the second exclusion section. Swap the published
         // view to N and drop the frozen layer's reference: constant work.
+        let mut retired_attrs = Vec::new();
         let (retired, abandoned_replay, adopted) = {
             let mut guard = self.mutation_lock(CostOp::Commit);
             // 583(x10): start after acquisition; stop before releasing this
@@ -5363,7 +5402,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 #[cfg(test)]
                 measurement::published();
                 let sb = prepared.superblock();
-                state.path_cache.invalidate_view();
+                // Draining pages preserves the union of dirty pages and
+                // extents reported as st_blocks. Only a deferred timestamp
+                // or a trim batch can change the attributes readers saw in N.
+                retired_attrs = state.path_cache.begin_publication(touched);
                 if let Some(committer) = state.committer.as_mut() {
                     committer.install(sb);
                 }
@@ -5423,6 +5465,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 (Some((next, replay_copy)), state.files.detach_replay(), false)
             }
         };
+        drop(retired_attrs);
         drop(publication);
         // After the exclusion, on the worker, in this order (601(4)): wake N's
         // receipts, then release N's grants.
@@ -6740,10 +6783,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok((1 << 63) - 4096)
     }
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
-        let read = || self.read_attrs(ino);
         match self.pathname_cache(ino) {
-            Some(cache) => cache.getattr(ino, read),
-            None => read(),
+            Some(cache) => cache.getattr(ino, || self.read_attr_snapshot(ino)),
+            None => self.read_attrs(ino),
         }
     }
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno> {
@@ -6808,7 +6850,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             generation = current;
         }
         self.inner.events.push(&pin.touched);
-        self.inner.path_cache.invalidate_attrs(node.ino);
+        pin.touched.invalidate_cache();
+        PathCache::touch_invalidated();
     }
     fn parent(&self, dir: u64) -> Result<u64, Errno> {
         self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
@@ -6982,13 +7025,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _operation = self.inner.costs.span(CostOp::Create, CostPhase::Operation);
         let state = self.mutation_admission_lock(CostOp::Create)?;
         state.writable()?;
-        let (mut state, (attrs, bits, grant)) = self.reserve_with_pressure(CostOp::Create, state, || self.mutation_admission_lock(CostOp::Create), |state| {
+        let (mut state, (attrs, bits, grant, parent_incarnation)) = self.reserve_with_pressure(CostOp::Create, state, || self.mutation_admission_lock(CostOp::Create), |state| {
             match state.files.lookup(dir, name) {
                 Ok(_) => return Err(Errno(EEXIST).into()),
                 Err(ops::Error::ENOENT) => (),
                 Err(e) => return state.observed(Err(e)).map_err(Into::into),
             }
             let attrs = check(state.directory(dir)?)?;
+            let parent_incarnation = state.inode(dir)?.created_generation;
             let bits = match kind {
                 NodeKind::Regular => 0o100000,
                 NodeKind::Socket => 0o140000,
@@ -6998,7 +7042,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             state.files.make_room(2).map_err(errno)?;
             state.root_change(dir, &self.inner.root_frozen)?;
             let grant = state.reserve_create(dir, false)?;
-            Ok((attrs, bits, grant))
+            Ok((attrs, bits, grant, parent_incarnation))
         })?;
         // Room for the new file's cache-index, node and open-set entries,
         // before the namespace edit (review M2).
@@ -7027,7 +7071,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             |ino, inode| {
                 let result = self.new_node(ino, inode, epoch, None).and_then(|node| {
                     prepare(node.clone())?;
-                    prepared = Some((node, inode.nlink));
+                    prepared = Some((node, inode));
                     Ok(())
                 });
                 result.map_err(|e| {
@@ -7041,7 +7085,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             return Err(e);
         }
         let ino = state.finish_metadata(&[dir], grant, result)?;
-        let (node, links) = prepared.ok_or(Errno(EIO))?;
+        let (node, inode) = prepared.ok_or(Errno(EIO))?;
         // A new incarnation: any cache an earlier one of the number left is
         // not its. The room was reserved above, under this lock.
         state.caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
@@ -7050,11 +7094,19 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         node.map.note_change(state.open_generation());
         let entry = state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
         entry.node = Arc::downgrade(&node);
-        entry.links = links;
-        entry.touched = Some(node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched.clone());
+        entry.links = inode.nlink;
+        let touched = &node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched;
+        entry.touched = Some(touched.clone());
         state.files.set_inode_open(ino, true).map_err(errno)?;
         // A refused share stays queued for the next holder.
         let _ = state.retain_open();
+        if !staged(dir) {
+            state.path_cache.publish_open(dir, parent_incarnation, name, &node, kind);
+            if let Ok(value) = attributes(ino, inode) {
+                let touch = Some(TouchVersion::capture(touched.clone()));
+                state.path_cache.publish_attrs(ino, AttrSnapshot { value, touch });
+            }
+        }
         Ok(())
     }
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno> {

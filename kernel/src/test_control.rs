@@ -248,6 +248,7 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
             }
             let block = crate::block::cache_kernel::release_clean();
             let gpu = crate::gpu::release_table_spare();
+            if !crate::fs::vfs::path_cache::release() { return err(EAGAIN); }
             let slab = crate::memory::kmem::release_slab_caches();
             let spans = crate::memory::large::release_kept_spans();
             if block.kept != 0 || !gpu || !slab || !spans {

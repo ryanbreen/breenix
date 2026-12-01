@@ -11,16 +11,57 @@
 
 use super::{NodeAttrs, NodeKind, VNode};
 use crate::{fs::errno::Errno, sync::SpinLock, syscall::errno::ENOENT};
-use alloc::sync::{Arc, Weak};
-use core::sync::atomic::{AtomicU64, Ordering};
+use alloc::{
+    sync::{Arc, Weak},
+    vec::Vec,
+};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-const WAYS: usize = 4;
-const NAME_SETS: usize = 128;
-const INODE_SETS: usize = 256;
+const NAME_WAYS: usize = 12;
+const ATTR_WAYS: usize = 16;
+const MAX_SETS: usize = 4096;
 const MAX_NAME: usize = 255;
 const DETACHED: u64 = 1 << 63;
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
 static TOPOLOGY: AtomicU64 = AtomicU64::new(0);
+static SETS: AtomicUsize = AtomicUsize::new(if cfg!(test) { 2048 } else { 0 });
+static RESIDENT: AtomicUsize = AtomicUsize::new(0);
+static RELEASING: AtomicBool = AtomicBool::new(false);
+static HITS: AtomicU64 = AtomicU64::new(0);
+static MISSES: AtomicU64 = AtomicU64::new(0);
+static INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+static VIEW_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(not(test))]
+#[path = "path_cache_page.rs"]
+mod page;
+#[cfg(test)]
+use alloc::boxed::Box as Page;
+#[cfg(not(test))]
+use page::Page;
+
+fn new_page<T>(entries: T) -> Option<Page<T>> {
+    if RELEASING.load(Ordering::Acquire) {
+        return None;
+    }
+    Page::try_new(entries).ok()
+}
+
+#[cfg(not(test))]
+fn initialize() {
+    if SETS.load(Ordering::Acquire) == 0 {
+        // Each set can use two pages. The maximum is 1/128 of usable RAM,
+        // capped at 32 MiB, and pages are allocated only as sets are used.
+        let bytes = crate::memory::frame_allocator::memory_stats().total_bytes;
+        let sets = (bytes >> 20).clamp(1, MAX_SETS as u64) as usize;
+        if SETS
+            .compare_exchange(0, sets, Ordering::Release, Ordering::Relaxed)
+            .is_ok()
+        {
+            crate::memory::kmem::register_shrinker(&SHRINKER);
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct View {
@@ -54,6 +95,8 @@ struct Binding {
     len: u8,
     name: [u8; MAX_NAME],
     view: View,
+    ino: u64,
+    used: u64,
     child: Handle,
 }
 
@@ -65,38 +108,94 @@ impl Binding {
 
 struct NameSlot {
     revision: u64,
-    next: usize,
-    bindings: [Option<Binding>; WAYS],
+    clock: u64,
+    bindings: Option<Page<[Option<Binding>; NAME_WAYS]>>,
 }
 
-static NAME_SLOTS: [SpinLock<NameSlot>; NAME_SETS] = [const {
+impl NameSlot {
+    fn find(
+        &mut self,
+        key: InodeKey,
+        incarnation: u64,
+        name: &[u8],
+        view: View,
+    ) -> Option<&Binding> {
+        let entry = self.bindings.as_mut()?.iter_mut().flatten().find(|entry| {
+            entry.view == view && entry.incarnation == incarnation && entry.names(key, name)
+        })?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.used = self.clock;
+        Some(entry)
+    }
+}
+
+static NAME_SLOTS: [SpinLock<NameSlot>; MAX_SETS] = [const {
     SpinLock::new(NameSlot {
         revision: 0,
-        next: 0,
-        bindings: [const { None }; WAYS],
+        clock: 0,
+        bindings: None,
     })
-}; NAME_SETS];
+}; MAX_SETS];
 
 struct Attributes {
     key: InodeKey,
     view: View,
-    revision: u64,
+    observed_generation: u64,
+    change_generation: u64,
+    used: u64,
+    touch: Option<TouchVersion>,
     value: NodeAttrs,
 }
 
-struct AttrSlot {
-    // Stream timestamps may be recorded while the process manager or a FIFO
-    // lock is held. Invalidation from those contexts is an atomic increment.
-    revision: AtomicU64,
-    attrs: SpinLock<[Option<Attributes>; WAYS]>,
+impl Attributes {
+    fn current(&self) -> bool {
+        self.observed_generation == self.change_generation
+            && self.touch.as_ref().is_none_or(TouchVersion::current)
+    }
 }
 
-static ATTR_SLOTS: [AttrSlot; INODE_SETS] = [const {
-    AttrSlot {
-        revision: AtomicU64::new(0),
-        attrs: SpinLock::new([const { None }; WAYS]),
+/// The clock belongs to the backend notification, separate from the VNode.
+/// Stream events advance it while holding the FIFO or process-manager lock.
+pub(crate) trait TouchClock: Send + Sync {
+    fn generation(&self) -> u64;
+}
+
+pub(crate) struct TouchVersion {
+    clock: Arc<dyn TouchClock>,
+    generation: u64,
+}
+
+impl TouchVersion {
+    pub(crate) fn capture(clock: Arc<dyn TouchClock>) -> Self {
+        Self {
+            generation: clock.generation(),
+            clock,
+        }
     }
-}; INODE_SETS];
+
+    fn current(&self) -> bool {
+        self.clock.generation() == self.generation
+    }
+}
+
+pub(crate) struct AttrSnapshot {
+    pub value: NodeAttrs,
+    pub touch: Option<TouchVersion>,
+}
+
+struct AttrState {
+    generation: u64,
+    clock: u64,
+    attrs: Option<Page<[Option<Attributes>; ATTR_WAYS]>>,
+}
+
+static ATTR_SLOTS: [SpinLock<AttrState>; MAX_SETS] = [const {
+    SpinLock::new(AttrState {
+        generation: 0,
+        clock: 0,
+        attrs: None,
+    })
+}; MAX_SETS];
 
 impl InodeKey {
     fn hash(self) -> u64 {
@@ -105,8 +204,8 @@ impl InodeKey {
         hash ^ (hash >> 27)
     }
 
-    fn attrs(self) -> &'static AttrSlot {
-        &ATTR_SLOTS[self.hash() as usize % INODE_SETS]
+    fn attrs(self) -> &'static SpinLock<AttrState> {
+        &ATTR_SLOTS[self.hash() as usize % SETS.load(Ordering::Acquire)]
     }
 
     fn name(self, name: &[u8]) -> &'static SpinLock<NameSlot> {
@@ -114,7 +213,7 @@ impl InodeKey {
         for &byte in name {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
         }
-        &NAME_SLOTS[((hash ^ (hash >> 32)) as usize) % NAME_SETS]
+        &NAME_SLOTS[((hash ^ (hash >> 32)) as usize) % SETS.load(Ordering::Acquire)]
     }
 }
 
@@ -125,14 +224,20 @@ pub struct PathCache {
     mount: usize,
     instance: u64,
     revision: AtomicU64,
+    publishing: AtomicBool,
+    publication_attrs: SpinLock<Vec<u64>>,
 }
 
 impl PathCache {
     pub(crate) fn new(mount: usize) -> Self {
+        #[cfg(not(test))]
+        initialize();
         Self {
             mount,
             instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             revision: AtomicU64::new(0),
+            publishing: AtomicBool::new(false),
+            publication_attrs: SpinLock::new(Vec::new()),
         }
     }
 
@@ -153,13 +258,87 @@ impl PathCache {
 
     pub(crate) fn invalidate_view(&self) {
         self.revision.fetch_add(1, Ordering::Release);
+        VIEW_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The backend publishes the sorted list under its view exclusion,
+    /// before a new view can change one of these attributes. Hits on other
+    /// identities continue while the backend finishes installing its view.
+    pub(crate) fn begin_publication(&self, mut changed: Vec<u64>) -> Vec<u64> {
+        let mut pending = self.publication_attrs.lock();
+        core::mem::swap(&mut *pending, &mut changed);
+        self.publishing
+            .store(!pending.is_empty(), Ordering::Release);
+        changed
+    }
+
+    pub(crate) fn publication_affects(&self, ino: u64) -> bool {
+        self.publishing.load(Ordering::Acquire)
+            && self.publication_attrs.lock().binary_search(&ino).is_ok()
+    }
+
+    /// Called after all affected entries have been invalidated in the
+    /// same view exclusion.
+    pub(crate) fn finish_publication(&self) {
+        if self.publishing.swap(false, Ordering::Release) {
+            let retired = core::mem::take(&mut *self.publication_attrs.lock());
+            drop(retired);
+        }
     }
 
     pub(crate) fn invalidate_attrs(&self, ino: u64) {
-        self.key(ino)
-            .attrs()
-            .revision
-            .fetch_add(1, Ordering::Release);
+        let key = self.key(ino);
+        let mut state = key.attrs().lock();
+        state.generation = state.generation.wrapping_add(1);
+        let generation = state.generation;
+        if let Some(record) = state
+            .attrs
+            .iter_mut()
+            .flat_map(|page| page.iter_mut())
+            .flatten()
+            .find(|record| record.key == key)
+        {
+            record.change_generation = generation;
+        }
+        INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn touch_invalidated() {
+        INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A new VNode can produce touches. Move the cached inode's clock with
+    /// it and reject fills which observed the previous source under exclusion.
+    pub(crate) fn opened(&self, ino: u64, touch: TouchVersion) {
+        let key = self.key(ino);
+        let mut slot = key.attrs().lock();
+        slot.generation = slot.generation.wrapping_add(1);
+        if let Some(attrs) = slot
+            .attrs
+            .iter_mut()
+            .flat_map(|page| page.iter_mut())
+            .flatten()
+            .find(|attrs| attrs.key == key && attrs.current())
+        {
+            attrs.touch = Some(touch);
+        }
+    }
+
+    fn cached_attrs(&self, key: InodeKey, view: View) -> Option<NodeAttrs> {
+        if self.publication_affects(key.ino) {
+            return None;
+        }
+        let mut state = key.attrs().lock();
+        state.clock = state.clock.wrapping_add(1);
+        let clock = state.clock;
+        let attrs = state
+            .attrs
+            .as_mut()?
+            .iter_mut()
+            .flatten()
+            .find(|attrs| attrs.key == key && attrs.view == view && attrs.current())?;
+        attrs.used = clock;
+        Some(attrs.value)
     }
 
     /// Called under backend exclusion before an entry can cease to name its
@@ -169,11 +348,12 @@ impl PathCache {
         let key = self.key(dir);
         let mut slot = key.name(name).lock();
         slot.revision = slot.revision.wrapping_add(1);
-        for binding in &mut slot.bindings {
+        for binding in slot.bindings.iter_mut().flat_map(|page| page.iter_mut()) {
             if binding.as_ref().is_some_and(|entry| entry.names(key, name)) {
                 *binding = None;
             }
         }
+        INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
     }
 
     /// After registry removal, stop old walks from repopulating this cache
@@ -183,9 +363,11 @@ impl PathCache {
             return;
         }
         self.revision.fetch_or(DETACHED, Ordering::Release);
-        for slot in &NAME_SLOTS {
+        VIEW_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+        let sets = SETS.load(Ordering::Acquire);
+        for slot in &NAME_SLOTS[..sets] {
             let mut slot = slot.lock();
-            for binding in &mut slot.bindings {
+            for binding in slot.bindings.iter_mut().flat_map(|page| page.iter_mut()) {
                 if binding
                     .as_ref()
                     .is_some_and(|entry| entry.parent.mount == self.instance)
@@ -194,61 +376,217 @@ impl PathCache {
                 }
             }
         }
+        for slot in &ATTR_SLOTS[..sets] {
+            let mut slot = slot.lock();
+            for entry in slot.attrs.iter_mut().flat_map(|page| page.iter_mut()) {
+                if entry
+                    .as_ref()
+                    .is_some_and(|attrs| attrs.key.mount == self.instance)
+                {
+                    *entry = None;
+                }
+            }
+        }
     }
 
     pub(crate) fn getattr(
         &self,
         ino: u64,
-        read: impl FnOnce() -> Result<NodeAttrs, Errno>,
+        read: impl FnOnce() -> Result<AttrSnapshot, Errno>,
     ) -> Result<NodeAttrs, Errno> {
         let key = self.key(ino);
-        let slot = key.attrs();
-        let revision = slot.revision.load(Ordering::Acquire);
         let Some(view) = self.view() else {
-            return read();
+            return read().map(|attrs| attrs.value);
         };
-        if let Some(attrs) = slot
-            .attrs
-            .lock()
-            .iter()
-            .flatten()
-            .find(|attrs| attrs.key == key && attrs.view == view && attrs.revision == revision)
-        {
-            return Ok(attrs.value);
+        if let Some(attrs) = self.cached_attrs(key, view) {
+            return Ok(attrs);
         }
 
-        let value = read()?;
+        let generation = key.attrs().lock().generation;
+        let snapshot = read()?;
+        let value = snapshot.value;
         // The last real reference to an orphan can close without a namespace
         // edit. Its attributes remain an answer only while it is pinned.
         if value.nlink == 0 {
             return Ok(value);
         }
-        let mut entries = slot.attrs.lock();
-        if self.view() == Some(view) && slot.revision.load(Ordering::Acquire) == revision {
-            // Fills go to the front. Hits leave the set untouched.
-            let end = entries
-                .iter()
-                .position(|entry| {
-                    entry
-                        .as_ref()
-                        .is_none_or(|attrs| attrs.key == key || attrs.revision != revision)
-                })
-                .unwrap_or(WAYS - 1);
-            entries[..=end].rotate_right(1);
-            entries[0] = Some(Attributes {
-                key,
-                view,
-                revision,
-                value,
-            });
-        }
+        self.fill_attrs(key, view, generation, snapshot);
         Ok(value)
+    }
+
+    /// Install a snapshot the mutator can derive without more I/O. The
+    /// snapshot must already account for any queued touch.
+    pub(crate) fn publish_attrs(&self, ino: u64, snapshot: AttrSnapshot) {
+        if snapshot.value.nlink == 0 {
+            return;
+        }
+        let Some(view) = self.view() else {
+            return;
+        };
+        let key = self.key(ino);
+        let generation = key.attrs().lock().generation;
+        self.fill_attrs(key, view, generation, snapshot);
+    }
+
+    /// Record the identity obtained while the backend still excludes name
+    /// mutations. The caller holds the new inode for its open description.
+    pub(crate) fn publish_open(
+        &self,
+        dir: u64,
+        incarnation: u64,
+        name: &[u8],
+        node: &Arc<VNode>,
+        kind: NodeKind,
+    ) {
+        if name.len() > MAX_NAME {
+            return;
+        }
+        let Some(view) = self.view() else {
+            return;
+        };
+        let key = self.key(dir);
+        let revision = key.name(name).lock().revision;
+        fill_name(self, key, incarnation, name, view, revision, node, kind);
+    }
+
+    fn fill_attrs(&self, key: InodeKey, view: View, generation: u64, snapshot: AttrSnapshot) {
+        let slot = key.attrs();
+        let mut state = slot.lock();
+        if state.attrs.is_none() {
+            drop(state);
+            let Some(page) = new_page([const { None }; ATTR_WAYS]) else {
+                return;
+            };
+            state = slot.lock();
+            if state.attrs.is_none()
+                && state.generation == generation
+                && !RELEASING.load(Ordering::Acquire)
+            {
+                state.attrs = Some(page);
+                RESIDENT.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if state.generation != generation
+            || self.view() != Some(view)
+            || self.publication_affects(key.ino)
+            || snapshot
+                .touch
+                .as_ref()
+                .is_some_and(|touch| !touch.current())
+        {
+            return;
+        }
+        state.clock = state.clock.wrapping_add(1);
+        let clock = state.clock;
+        let Some(entries) = state.attrs.as_mut() else {
+            return;
+        };
+        let index = entries
+            .iter()
+            .position(|entry| entry.as_ref().is_some_and(|attrs| attrs.key == key))
+            .or_else(|| {
+                entries.iter().position(|entry| {
+                    entry.as_ref().is_none_or(|attrs| {
+                        !attrs.current() || attrs.view.topology != view.topology
+                    })
+                })
+            })
+            .unwrap_or_else(|| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, entry)| entry.as_ref().map_or(0, |attrs| attrs.used))
+                    .map_or(0, |(index, _)| index)
+            });
+        entries[index] = Some(Attributes {
+            key,
+            view,
+            observed_generation: generation,
+            change_generation: generation,
+            used: clock,
+            touch: snapshot.touch,
+            value: snapshot.value,
+        });
     }
 }
 
 /// Retire cached observations when the registry publishes a namespace change.
 pub fn topology_changed() {
     TOPOLOGY.fetch_add(1, Ordering::Release);
+    VIEW_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[cfg(not(test))]
+static SHRINKER: crate::memory::kmem::Shrinker = crate::memory::kmem::Shrinker::new(
+    "vfs-path-cache",
+    25,
+    || RESIDENT.load(Ordering::Relaxed),
+    shrink,
+);
+
+fn release_names(slot: &mut NameSlot) -> usize {
+    slot.revision = slot.revision.wrapping_add(1);
+    let freed = usize::from(slot.bindings.take().is_some());
+    RESIDENT.fetch_sub(freed, Ordering::Relaxed);
+    freed
+}
+
+fn release_attrs(slot: &mut AttrState) -> usize {
+    slot.generation = slot.generation.wrapping_add(1);
+    let freed = usize::from(slot.attrs.take().is_some());
+    RESIDENT.fetch_sub(freed, Ordering::Relaxed);
+    freed
+}
+
+#[cfg(not(test))]
+fn shrink(target: usize, _: crate::memory::kmem::ReclaimCtx) -> usize {
+    static CURSOR: AtomicUsize = AtomicUsize::new(0);
+    let sets = SETS.load(Ordering::Acquire);
+    let steps = target.saturating_add(32).min(2 * sets);
+    let start = CURSOR.fetch_add(steps, Ordering::Relaxed);
+    let mut freed = 0;
+    for offset in 0..steps {
+        if freed >= target {
+            break;
+        }
+        let index = start.wrapping_add(offset) % (2 * sets);
+        if index < sets {
+            if let Some(mut slot) = NAME_SLOTS[index].try_lock() {
+                // Held file references are weak and cached directories
+                // keep no dirty file pages. Detach takes the same lock
+                // before it can drop its filesystem reference.
+                freed += release_names(&mut slot);
+            }
+        } else if let Some(mut slot) = ATTR_SLOTS[index - sets].try_lock() {
+            freed += release_attrs(&mut slot);
+        }
+    }
+    freed
+}
+
+/// Give back all cache pages before test-control takes a memory reading.
+pub fn release() -> bool {
+    if RELEASING.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let sets = SETS.load(Ordering::Acquire);
+    for slot in &NAME_SLOTS[..sets] {
+        release_names(&mut slot.lock());
+    }
+    for slot in &ATTR_SLOTS[..sets] {
+        release_attrs(&mut slot.lock());
+    }
+    RELEASING.store(false, Ordering::Release);
+    true
+}
+
+pub fn counters() -> (u64, u64, u64, u64) {
+    (
+        HITS.load(Ordering::Relaxed),
+        MISSES.load(Ordering::Relaxed),
+        INVALIDATIONS.load(Ordering::Relaxed),
+        VIEW_INVALIDATIONS.load(Ordering::Relaxed),
+    )
 }
 
 fn uncached(parent: &VNode, name: &[u8]) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
@@ -263,10 +601,48 @@ fn uncached(parent: &VNode, name: &[u8]) -> Result<Option<(Arc<VNode>, NodeAttrs
     }
 }
 
+/// Resolve a terminal name whose caller only needs its attributes. Validate
+/// the binding again after copying the attributes so a concurrent rename
+/// cannot combine the old name with metadata from after it stopped naming it.
+pub fn lookup_attrs(parent: &VNode, name: &[u8]) -> Result<Option<NodeAttrs>, Errno> {
+    let Some(cache) = parent
+        .filesystem
+        .pathname_cache(parent.ino)
+        .filter(|_| name.len() <= MAX_NAME)
+    else {
+        return uncached(parent, name).map(|found| found.map(|(_, attrs)| attrs));
+    };
+    if let Some(view) = cache.view() {
+        let key = cache.key(parent.ino);
+        let slot = key.name(name);
+        let candidate = {
+            let mut slot = slot.lock();
+            let revision = slot.revision;
+            slot.find(key, parent.incarnation, name, view)
+                .map(|entry| (entry.ino, revision))
+        };
+        if let Some((ino, revision)) = candidate {
+            if let Some(attrs) = cache.cached_attrs(cache.key(ino), view) {
+                if slot.lock().revision == revision && cache.view() == Some(view) {
+                    HITS.fetch_add(1, Ordering::Relaxed);
+                    return Ok(Some(attrs));
+                }
+            }
+        }
+    }
+    MISSES.fetch_add(1, Ordering::Relaxed);
+    lookup_entry(parent, name, false).map(|found| found.map(|(_, attrs)| attrs))
+}
+
 /// Resolve a positive component and retain the selected child for the walk.
-pub fn lookup_open(
+pub fn lookup_open(parent: &VNode, name: &[u8]) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
+    lookup_entry(parent, name, true)
+}
+
+fn lookup_entry(
     parent: &VNode,
     name: &[u8],
+    count: bool,
 ) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
     let fs = &parent.filesystem;
     let Some(cache) = fs
@@ -281,48 +657,100 @@ pub fn lookup_open(
         return uncached(parent, name);
     };
     let (revision, node) = {
-        let slot = slot.lock();
+        let mut slot = slot.lock();
         let node = slot
-            .bindings
-            .iter()
-            .flatten()
-            .find(|entry| {
-                entry.view == view
-                    && entry.incarnation == parent.incarnation
-                    && entry.names(key, name)
-            })
+            .find(key, parent.incarnation, name, view)
             .and_then(|entry| entry.child.open());
         (slot.revision, node)
     };
     if let Some(node) = node {
+        if count {
+            HITS.fetch_add(1, Ordering::Relaxed);
+        }
         let attrs = fs.getattr(node.ino)?;
         return Ok(Some((node, attrs)));
+    }
+    if count {
+        MISSES.fetch_add(1, Ordering::Relaxed);
     }
 
     let Some((node, attrs)) = uncached(parent, name)? else {
         return Ok(None);
     };
-    let mut slot = slot.lock();
-    if slot.revision == revision && cache.view() == Some(view) {
+    fill_name(
+        cache,
+        key,
+        parent.incarnation,
+        name,
+        view,
+        revision,
+        &node,
+        attrs.kind,
+    );
+    Ok(Some((node, attrs)))
+}
+
+fn fill_name(
+    cache: &PathCache,
+    parent: InodeKey,
+    incarnation: u64,
+    name: &[u8],
+    view: View,
+    revision: u64,
+    node: &Arc<VNode>,
+    kind: NodeKind,
+) {
+    let slot = parent.name(name);
+    let mut state = slot.lock();
+    if state.bindings.is_none() {
+        drop(state);
+        let Some(page) = new_page([const { None }; NAME_WAYS]) else {
+            return;
+        };
+        state = slot.lock();
+        if state.bindings.is_none()
+            && state.revision == revision
+            && !RELEASING.load(Ordering::Acquire)
+        {
+            state.bindings = Some(page);
+            RESIDENT.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    if state.revision == revision && cache.view() == Some(view) {
         // Prefer empty and invalid entries, then weak handles. A stream of
         // file names leaves live directory bindings in its set resident.
-        let directory = attrs.kind == NodeKind::Directory;
-        let reusable = slot.bindings.iter().position(|binding| {
-            binding.as_ref().is_none_or(|entry| {
-                entry.names(key, name)
-                    || entry.view.topology != view.topology
-                    || entry.parent.mount == key.mount && entry.view != view
+        let directory = kind == NodeKind::Directory;
+        state.clock = state.clock.wrapping_add(1);
+        let clock = state.clock;
+        let Some(bindings) = state.bindings.as_mut() else {
+            return;
+        };
+        let reusable = bindings
+            .iter()
+            .position(|binding| {
+                binding
+                    .as_ref()
+                    .is_some_and(|entry| entry.names(parent, name))
             })
-        });
-        let victim = reusable.or_else(|| {
-            (0..WAYS)
-                .map(|step| (slot.next + step) % WAYS)
-                .find(|&index| {
-                    directory
-                        || slot.bindings[index]
-                            .as_ref()
-                            .is_some_and(|entry| matches!(entry.child, Handle::File(_)))
+            .or_else(|| {
+                bindings.iter().position(|binding| {
+                    binding.as_ref().is_none_or(|entry| {
+                        entry.view.topology != view.topology
+                            || entry.parent.mount == parent.mount && entry.view != view
+                    })
                 })
+            });
+        let victim = reusable.or_else(|| {
+            bindings
+                .iter()
+                .enumerate()
+                .filter_map(|(index, entry)| {
+                    let entry = entry.as_ref()?;
+                    (directory || matches!(entry.child, Handle::File(_)))
+                        .then_some((index, entry.used))
+                })
+                .min_by_key(|&(_, used)| used)
+                .map(|(index, _)| index)
         });
         if let Some(index) = victim {
             let child = if directory {
@@ -332,16 +760,16 @@ pub fn lookup_open(
             };
             let mut bytes = [0; MAX_NAME];
             bytes[..name.len()].copy_from_slice(name);
-            slot.bindings[index] = Some(Binding {
-                parent: key,
-                incarnation: parent.incarnation,
+            bindings[index] = Some(Binding {
+                parent,
+                incarnation,
                 len: name.len() as u8,
                 name: bytes,
                 view,
+                ino: node.ino,
+                used: clock,
                 child,
             });
-            slot.next = (index + 1) % WAYS;
         }
     }
-    Ok(Some((node, attrs)))
 }
