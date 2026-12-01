@@ -5,27 +5,30 @@ breengel's windows/churn read, at 65d531d4a, "after 100 cycles MemFree changed b
 frames gained by allocation site: 1 at memory/kmem.rs:164": one more slab page after the
 second reading's test-control op 6 than after the first, with the live objects the same.
 
-#3440's 638c707bb put `gpu::release_table_spare()` into op 6. `Rows::release_spare`
-moves a table whose capacity grew past its rows into a fresh exact allocation, and below
-a page that allocation is a slab object. When op 6 runs the table release before
-`kmem::release_slab_caches()`, the allocation pops the CPU's magazine, whose top round
-is the last object of that class freed on this CPU, wherever its page is. A churn's
-transient objects can leave that round in a slab page that holds no other live object:
-the release would have given that page back, and the table now keeps it.
+#3440's 638c707bb put `gpu::release_table_spare()` into op 6. The GPU core's release
+(`Core::release_spare`, kernel/src/gpu/mod.rs) moves each table whose capacity grew past its
+rows into a fresh exact allocation (`Rows::release_spare`, and the backlog's `VecDeque`),
+and below a page that allocation is a slab object. It comes from the CPU's magazine, whose
+top round is the last object of that class freed on this CPU, or one the magazine's refill
+just took from a page the slab layer grew for it, wherever its page is. Such a round can sit
+in a slab page that holds no other live object: the slab release would have given that page
+back, and the table now keeps it.
 
 This test compiles the production slab layer (kernel/src/memory/slab_cache.rs and
-magazine.rs) and kernel/src/gpu/rows.rs unchanged. A global allocator routes the test
-thread's small allocations to that slab layer, on one registered CPU, over a page layer
-that counts its pages. Op 6 is replayed in the order kernel/src/test_control.rs gives its
-RELEASE_CACHES arm: each `release_table_spare()` is the table's `release_spare` and each
-`release_slab_caches()` is `Kmem::release_cached`.
+magazine.rs), kernel/src/gpu/rows.rs and the core's own `release_spare` (extracted from
+kernel/src/gpu/mod.rs) unchanged, against a stand-in core with the same tables whose exact
+copies share a size class. A global allocator routes the test thread's small allocations to
+that slab layer, on one registered CPU, over a page layer that counts its pages. Op 6 is
+replayed in the order kernel/src/test_control.rs gives its RELEASE_CACHES arm: each
+`release_slab_caches()` is `Kmem::release_cached`, and `release_table_spare(..)` is the
+core's release, given `Kmem::release_cached` where op 6 passes `release_slab_caches`.
 
-For a family of churns (neighbors sharing the table's page, transient objects of the
-table's exact class, both free orders, one or several cycles), each cycle growing the
+For a family of churns (objects of the exact tables' class sharing their pages, transient
+objects of that class, both free orders, one or several cycles), each cycle growing every
 table by a row and removing it again, it checks:
-- after a complete op 6 the slab holds no more pages than after the complete op 6
-  before the churn, whose rows were the same;
-- the release still gives the table's spare capacity back, with its rows intact.
+- after a complete op 6 the slab holds no more pages than after the complete op 6 before
+  the churn, whose rows were the same;
+- the release still gives every table's spare capacity back, with its rows intact.
 
 Run with the repository's toolchain (rust-toolchain.toml).
 """
@@ -49,23 +52,38 @@ def block(source, marker):
 
 
 control_rs = (ROOT / "kernel/src/test_control.rs").read_text()
+gpu_rs = (ROOT / "kernel/src/gpu/mod.rs").read_text()
 op6 = block(control_rs, "tc_op::RELEASE_CACHES =>")
-steps = re.findall(r"crate::gpu::release_table_spare\(\)|crate::memory::kmem::release_slab_caches\(\)", op6)
+release = block(gpu_rs, "fn release_spare(&mut self")
+takes_callback = release.index(")") > release.index("&mut self") + len("&mut self")
 problems = []
-if not any("gpu" in step for step in steps):
+lines = []
+for step in re.finditer(r"crate::gpu::release_table_spare\(([^)]*)\)|crate::memory::kmem::release_slab_caches\(\)", op6):
+    if step.group(0).startswith("crate::memory"):
+        lines.append("    complete &= slab_release(k);")
+        continue
+    argument = step.group(1).strip()
+    if not takes_callback:
+        lines.append("    complete &= routed(|| core.release_spare());")
+    elif argument == "crate::memory::kmem::release_slab_caches":
+        lines.append("    complete &= routed(|| core.release_spare(&mut || slab_release(k)));")
+    else:
+        problems.append(f"op 6 passes the core's release an argument this test does not model: {argument!r}")
+if not any("release_spare" in line for line in lines):
     problems.append("op 6 does not release the GPU core's tables")
-if not any("kmem" in step for step in steps):
+if not any("slab_release" in line for line in lines):
     problems.append("op 6 does not release the slab caches")
-replay = "\n".join(
-    "    complete &= table_release(table);" if "gpu" in step else "    complete &= slab_release(k);"
-    for step in steps
-)
-
+if takes_callback:
+    entry = block(gpu_rs, "pub fn release_table_spare(")
+    if "c.release_spare(" not in entry:
+        problems.append("release_table_spare does not run the core's release")
+replay = "\n".join(lines)
 HARNESS = r'''
 #![allow(dead_code, unused_imports)]
 extern crate alloc;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, Ordering::SeqCst};
 
@@ -203,26 +221,71 @@ fn routed<R>(f: impl FnOnce() -> R) -> R {
 }
 
 /// A row of 64 bytes: three rows are a 192-byte table, the peak's six a 400-byte one.
-type Row = [u8; 60];
-type Table = Rows<u32, Row>;
+// The core's tables, with rows of 64 bytes: three rows make a 192-byte table, the six a
+// cycle's growth leaves room for a 400-byte one, so every exact copy shares one class.
+type Row32 = [u8; 60];
+type Row64 = [u8; 56];
 
-fn row(key: u32) -> Row {
-    [key as u8; 60]
+struct Core {
+    procs: Rows<u64, Row64>,
+    contexts: Rows<u32, Row32>,
+    resources: Rows<u32, Row32>,
+    subs: Rows<u64, Row64>,
+    syncs: Rows<u64, Row64>,
+    done: Rows<u64, Option<[u8; 48]>>,
+    backlog: VecDeque<(u64, Row64)>,
+    retirement_slots: usize,
+}
+
+impl Core {
+@@RELEASE@@
 }
 
 fn slab_release(k: &Kmem<SimPages>) -> bool {
     k.release_cached().1
 }
 
-fn table_release(table: &mut Table) -> bool {
-    routed(|| table.release_spare())
-}
-
 /// Op 6 in kernel/src/test_control.rs's order.
-fn op6(k: &Kmem<SimPages>, table: &mut Table) -> bool {
+fn op6(k: &Kmem<SimPages>, core: &mut Core) -> bool {
     let mut complete = true;
 @@REPLAY@@
     complete
+}
+
+const ROWS: u64 = 3;
+
+fn grow(core: &mut Core, key: u64) {
+    let k32 = key as u32;
+    core.procs.try_insert(key, [key as u8; 56]).unwrap();
+    core.contexts.try_insert(k32, [key as u8; 60]).unwrap();
+    core.resources.try_insert(k32, [key as u8; 60]).unwrap();
+    core.subs.try_insert(key, [key as u8; 56]).unwrap();
+    core.syncs.try_insert(key, [key as u8; 56]).unwrap();
+    core.done.try_insert(key, Some([key as u8; 48])).unwrap();
+    core.backlog.try_reserve(1).unwrap();
+    core.backlog.push_back((key, [key as u8; 56]));
+}
+
+fn shrink(core: &mut Core, key: u64) {
+    let k32 = key as u32;
+    assert!(core.procs.remove(&key).is_some() && core.contexts.remove(&k32).is_some());
+    assert!(core.resources.remove(&k32).is_some() && core.subs.remove(&key).is_some());
+    assert!(core.syncs.remove(&key).is_some() && core.done.remove(&key).is_some());
+    assert_eq!(core.backlog.pop_back().map(|(k, _)| k), Some(key));
+}
+
+fn capacities(c: &Core) -> [usize; 7] {
+    [c.procs.capacity(), c.contexts.capacity(), c.resources.capacity(), c.subs.capacity(),
+     c.syncs.capacity(), c.done.capacity(), c.backlog.capacity()]
+}
+
+fn intact(c: &Core) {
+    let keys = || 0..ROWS;
+    assert!(c.procs.iter().map(|(&k, v)| (k, *v)).eq(keys().map(|k| (k, [k as u8; 56]))), "the processes changed");
+    assert!(c.contexts.iter().map(|(&k, v)| (u64::from(k), *v)).eq(keys().map(|k| (k, [k as u8; 60]))), "the contexts changed");
+    assert!(c.resources.iter().map(|(&k, v)| (u64::from(k), *v)).eq(keys().map(|k| (k, [k as u8; 60]))), "the resources changed");
+    assert!(c.done.iter().map(|(&k, v)| (k, *v)).eq(keys().map(|k| (k, Some([k as u8; 48])))), "the answers changed");
+    assert!(c.backlog.iter().map(|(k, _)| *k).eq(keys()), "the backlog changed");
 }
 
 struct Churn {
@@ -235,27 +298,31 @@ struct Churn {
 /// Pages after the reading before the churn and after the reading after it.
 fn readings(c: &Churn) -> (usize, usize) {
     let k = world_new();
-    let mut table: Table = Rows::new();
-    // Live through both readings: the table's three rows, and objects of the exact
-    // table's class that share its slab page.
-    let neighbors: Vec<Box<[u8; 192]>> = routed(|| {
+    // Live through both readings: the core's three rows in each table, and objects of the
+    // exact tables' class that share their slab pages.
+    let (mut core, neighbors): (Core, Vec<Box<[u8; 192]>>) = routed(|| {
+        let mut core = Core {
+            procs: Rows::new(), contexts: Rows::new(), resources: Rows::new(), subs: Rows::new(),
+            syncs: Rows::new(), done: Rows::new(), backlog: VecDeque::new(), retirement_slots: 0,
+        };
         let mut held = Vec::with_capacity(c.neighbors);
-        for key in 0..3 {
-            table.try_insert(key, row(key)).unwrap();
+        for key in 0..ROWS {
+            grow(&mut core, key);
         }
         for _ in 0..c.neighbors {
             held.push(Box::new([7u8; 192]));
         }
-        held
+        (core, held)
     });
-    assert!(op6(k, &mut table), "the first op 6 was incomplete");
-    assert_eq!(table.capacity(), 3, "the release kept spare capacity");
+    assert!(op6(k, &mut core), "the first op 6 was incomplete");
+    assert_eq!(capacities(&core), [ROWS as usize; 7], "the release kept spare capacity");
     let before = k.backing().held();
     let mut transients: Vec<Box<[u8; 192]>> = routed(|| Vec::with_capacity(c.transients));
     for cycle in 0..c.cycles {
         routed(|| {
-            // A window's rows: the table grows past its exact size, so its exact block is freed.
-            table.try_insert(100 + cycle as u32, row(9)).unwrap();
+            // A window's rows: each table grows past its exact size, so its exact block is freed.
+            let key = 100 + cycle as u64;
+            grow(&mut core, key);
             for _ in 0..c.transients {
                 transients.push(Box::new([1u8; 192]));
             }
@@ -264,15 +331,15 @@ fn readings(c: &Churn) -> (usize, usize) {
             } else {
                 transients.drain(..).for_each(drop);
             }
-            assert_eq!(table.remove(&(100 + cycle as u32)), Some(row(9)));
+            shrink(&mut core, key);
         });
     }
     routed(|| drop(transients));
-    assert!(op6(k, &mut table), "the second op 6 was incomplete");
-    assert_eq!(table.capacity(), 3, "the release kept the churn's spare capacity");
-    assert!(table.iter().map(|(&key, value)| (key, *value)).eq((0..3).map(|key| (key, row(key)))), "the rows changed");
+    assert!(op6(k, &mut core), "the second op 6 was incomplete");
+    assert_eq!(capacities(&core), [ROWS as usize; 7], "the release kept the churn's spare capacity");
+    intact(&core);
     let after = k.backing().held();
-    routed(|| drop(neighbors));
+    routed(|| drop((core, neighbors)));
     (before, after)
 }
 
@@ -280,7 +347,7 @@ fn readings(c: &Churn) -> (usize, usize) {
 fn a_release_with_the_same_rows_holds_no_more_slab_pages() {
     let mut gained = Vec::new();
     let mut cases = 0;
-    for neighbors in [1, 5, 19] {
+    for neighbors in [1, 5, 13, 19] {
         for transients in [0, 1, 4, 16, 20, 40] {
             for reverse in [false, true] {
                 for cycles in [1, 3] {
@@ -300,7 +367,8 @@ fn a_release_with_the_same_rows_holds_no_more_slab_pages() {
 }
 '''
 
-harness = HARNESS.replace("@@ROOT@@", str(ROOT)).replace("@@REPLAY@@", replay)
+harness = (HARNESS.replace("@@ROOT@@", str(ROOT)).replace("@@REPLAY@@", replay)
+           .replace("@@RELEASE@@", release))
 behavior = 1
 if not problems:
     with tempfile.TemporaryDirectory(prefix="breenix-gpu-table-slab-") as tmp:
