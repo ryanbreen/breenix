@@ -3,7 +3,7 @@
 //! The slicing-by-8 table and the CPU's CRC-32C instruction must agree with
 //! a bit-at-a-time reference for lengths 0 to 4096 at 16 offsets, and
 //! `checksum` must run the routine `crc32c.rs` documents for this build.
-//! Every case runs on any CPU: on one without the instruction, the hardware
+//! The 5 cases run on a CPU with or without the instruction; without it, the hardware
 //! case checks that `checksum` runs the table instead.
 use breenfs_host_tests::crc32c::{
     checksum, hardware_available, routine, update_hardware, update_table, Crc32c, Routine,
