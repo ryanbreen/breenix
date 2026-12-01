@@ -3,8 +3,8 @@
 //! The slicing-by-8 table and the CPU's CRC-32C instruction must agree with
 //! a bit-at-a-time reference for lengths 0 to 4096 at 16 offsets, and
 //! `checksum` must run the routine `crc32c.rs` documents for this build.
-//! The table cases need no instruction; only the hardware case needs the
-//! instruction.
+//! Every case runs on any CPU: on one without the instruction, the hardware
+//! case checks that `checksum` runs the table instead.
 use breenfs_host_tests::crc32c::{
     checksum, hardware_available, routine, update_hardware, update_table, Crc32c, Routine,
 };
@@ -110,12 +110,19 @@ fn table_agrees_with_the_reference_at_every_length_and_alignment() {
     agrees_everywhere("table", update_table);
 }
 
+/// On a CPU with the instruction, the hardware routine against the
+/// reference. On one without it the instruction cannot run, and BreenFS's
+/// supported path there is the table, which `table_agrees_...` checks: this
+/// case then checks that the table is the routine `checksum` runs.
 #[test]
-fn hardware_agrees_with_the_reference_at_every_length_and_alignment() {
-    assert!(
-        hardware_present(),
-        "this host reports no CRC-32C instruction, so the hardware routine goes unchecked here"
-    );
+fn hardware_agrees_with_the_reference_where_the_cpu_has_it() {
+    if !hardware_present() {
+        assert!(
+            std::ptr::fn_addr_eq(routine(), update_table as Routine),
+            "this CPU has no CRC-32C instruction, but checksum does not run the table"
+        );
+        return;
+    }
     // SAFETY: hardware_present() reported the instruction.
     agrees_everywhere("hardware", |crc, bytes| unsafe { update_hardware(crc, bytes) });
 }
