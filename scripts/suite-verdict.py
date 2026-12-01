@@ -659,24 +659,23 @@ def span_slack_check(suite, before_line, after_line, details):
 
     Each line's `span_slack` is its side's total; `details` are the serial's
     `SUITE_MEMORY_DETAIL <suite> <side> slack arena=<name> spans=<n> used_bytes=<b> slack=<p>`
-    rows, or None when the caller has no serial beyond its records. Lines without
-    `span_slack` predate the count and credit 0. `credit` is the pages that come off
-    the free count's shortfall: per arena, its slack growth, but no more than the
-    span pages it newly mapped, the runner's `span_credit` (a free inside a span that
-    stays mapped gives back no frame, so it offsets nothing). `problem` is a string
-    that fails the reading: inconsistent rows, or an arena whose slack grew by more
-    than the runner's bound, which it names. With details None the credit is the
-    total growth and the bound is not checked here (the runner checks it), and
-    `problem` is None for consistent totals."""
+    rows (`memory_details`). Lines without `span_slack` predate the count and credit 0.
+    `credit` is the pages that come off the free count's shortfall: per arena, its
+    slack growth, but no more than the span pages it newly mapped, the runner's
+    `span_credit` (a free inside a span that stays mapped gives back no frame, so it
+    offsets nothing). `problem` is a string that fails the reading: rows missing or
+    inconsistent, or an arena whose slack grew by more than the runner's bound,
+    which it names. A caller that gives no rows (details None) for lines that carry
+    `span_slack` gets a problem: the totals alone cannot apply the per-arena credit
+    or bound (the review of e2542277f)."""
     totals = [re.search(r' span_slack=(\d+)(?: |$)', line) for line in (before_line, after_line)]
     if not any(totals):
         return 0, None
     if not all(totals):
         return 0, "only one of MEMORY before and after carries span_slack"
     before_total, after_total = (int(match.group(1)) for match in totals)
-    growth = after_total - before_total
     if details is None:
-        return growth, None
+        return 0, "the MEMORY lines carry span_slack but the scorer was given no span slack rows"
     prefix = f"SUITE_MEMORY_DETAIL {suite} "
     shape = re.compile(rf"^SUITE_MEMORY_DETAIL {re.escape(suite)} (before|after) slack arena=(\S+)"
                        r" spans=(\d+) used_bytes=(\d+) slack=(\d+)$")
@@ -686,20 +685,20 @@ def span_slack_check(suite, before_line, after_line, details):
             continue
         match = shape.match(line)
         if not match:
-            return growth, f"a span slack row is malformed: {line[:200]}"
+            return 0, f"a span slack row is malformed: {line[:200]}"
         side, name, spans, used, slack = match.group(1), match.group(2), *map(int, match.groups()[2:])
         if name in sides[side]:
-            return growth, f"span arena {name} has two {side} slack rows"
+            return 0, f"span arena {name} has two {side} slack rows"
         if slack != spans * SPAN_PAGES - -(-used // 4096):
-            return growth, f"span arena {name}'s {side} slack {slack} is not its spans' pages less its used pages"
+            return 0, f"span arena {name}'s {side} slack {slack} is not its spans' pages less its used pages"
         sides[side][name] = (spans, slack)
     for side, total in (("before", before_total), ("after", after_total)):
         if not sides[side]:
-            return growth, f"the {side} reading has no span slack rows"
+            return 0, f"the {side} reading has no span slack rows"
         if sum(slack for _, slack in sides[side].values()) != total:
-            return growth, f"the {side} span slack rows do not sum to its span_slack={total}"
+            return 0, f"the {side} span slack rows do not sum to its span_slack={total}"
     if list(sides["before"]) != list(sides["after"]):
-        return growth, "the span arenas differ between the readings"
+        return 0, "the span arenas differ between the readings"
     credit = sum(min(sides["after"][name][1] - old_slack,
                      max(0, (sides["after"][name][0] - old_spans) * SPAN_PAGES))
                  for name, (old_spans, old_slack) in sides["before"].items())
@@ -713,12 +712,18 @@ def span_slack_check(suite, before_line, after_line, details):
     return credit, "; ".join(grown) or None
 
 
+def memory_details(text, suite):
+    """The serial's SUITE_MEMORY_DETAIL lines for `suite`, which carry its span slack
+    rows, for `memory_problem`."""
+    return [line for line in text.splitlines() if line.startswith(f"SUITE_MEMORY_DETAIL {suite} ")]
+
+
 def memory_problem(records, details=None):
     """(reclaimed, detail) for a full run's memory record, in serial order among its other records.
 
-    `details` are the serial's SUITE_MEMORY_DETAIL lines for the suite, which carry
-    the span arenas' slack rows (span_slack_check); callers without them check
-    the totals only."""
+    `details` are the serial's SUITE_MEMORY_DETAIL lines for the suite (`memory_details`),
+    which carry the span arenas' slack rows (span_slack_check). A record whose MEMORY
+    lines carry `span_slack` fails without them."""
     kinds = [kind for kind, _, _ in records]
     lines = {kind: [(index, match, line) for index, (k, match, line) in enumerate(records) if k == kind]
              for kind in ("MEMORY", "RECLAIMED")}
@@ -751,14 +756,12 @@ def memory_problem(records, details=None):
     if passed and (problem or not totals_pass):
         return False, (f"{reclaimed[len('SUITE '):]} contradicts its own figures"
                        + (f": {problem}" if problem else ""))
-    if not passed and totals_pass and not problem and details is not None:
+    if not passed and totals_pass and not problem:
         return False, f"{reclaimed[len('SUITE '):]} contradicts its own figures"
     if not passed:
         slack = f", span credit {credit} pages, {counted} counted" if credit or " span_slack=" in a.string else ""
-        why = problem or ("the runner failed the reading on its span arenas' slack, whose rows were not given"
-                          if totals_pass else None)
         return False, (f"memory not reclaimed: {free_before - free_after} pages short after the reap{slack}, "
-                       f"allowance {allowance}" + (f"; {why}" if why else "") + f": {a.string[len('SUITE '):]}")
+                       f"allowance {allowance}" + (f"; {problem}" if problem else "") + f": {a.string[len('SUITE '):]}")
     return True, reclaimed[len("SUITE "):]
 
 
