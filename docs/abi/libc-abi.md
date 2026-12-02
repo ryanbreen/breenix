@@ -1,0 +1,37 @@
+# Breenix libc: what it relies on beyond ISO C and POSIX
+
+Breenix's C library (`libs/libbreenix-libc`) is written from ISO C, POSIX and
+the Linux man pages. This page lists the Breenix-specific kernel interfaces
+it depends on, so a change to one of them is checked against libc.
+
+## AArch64: the malloc thread cache's owner is the thread in TPIDRRO_EL0
+
+Added December 2, 2026 (ruling DEV-178(1), PR #3468). The kernel side is in
+the [kernel user ABI](kernel-user-abi.md).
+
+- Each thread descriptor holds a malloc thread cache
+  (`libs/libbreenix-libc/src/stdlib/alloc_cache.rs`). On AArch64 the cache
+  records its owner's thread ID, read from TPIDRRO_EL0, and `malloc`, `free`
+  and `realloc` use it only when the caller's TPIDRRO_EL0 holds that ID.
+  Other callers allocate from the central heap. Because only one live
+  thread runs under an ID, the cache's guard is a plain flag with compiler
+  fences: no atomic read-modify-write and no release store per call.
+- libc binds a cache to the calling thread at three points: in `startup`
+  for the main thread, first thing in a pthread's `entry`, and in the fork
+  child hook (`__breenix_after_fork`, through `alloc_cache::after_fork`),
+  which rebinds the survivor's cache to the child's new ID.
+- What reaches the central heap instead of the cache, correctly and more
+  slowly:
+  - a raw `clone` without `CLONE_SETTLS`, which keeps its creator's thread
+    pointer and so finds its creator's descriptor, but runs under its own ID;
+  - a child of the bare `fork` system call, which skips libc's fork hook, so
+    its survivor's cache stays bound to the parent's ID;
+  - a signal handler that interrupts its own thread inside a cache edit,
+    which sees the cache busy;
+  - any thread that reads 0 from TPIDRRO_EL0 (an ID of 0 binds no owner).
+- Code a thread runs on a stack it switched to itself (rustc's `stacker`
+  segments, `sigaltstack` handlers) is still that thread and keeps its
+  cache.
+- On x86-64 libc does not read a thread register for this: the cache is
+  guarded by an acquire compare-exchange and a release store, and a fork
+  child recovers idle sibling caches.
