@@ -2325,6 +2325,7 @@ impl<W: Wait> MountState<W> {
         // Refresh only inodes this edit can change. Closed dirty entries stay
         // indexed until publication, without making later edits scan them.
         let _refresh = i7::exception("refresh");
+        let generation = self.open_generation();
         for (index, &ino) in objects.iter().enumerate() {
             if objects[..index].contains(&ino) { continue; }
             self.path_cache.invalidate_attrs(ino);
@@ -2340,14 +2341,29 @@ impl<W: Wait> MountState<W> {
                 if let Ok(inode) = self.files.inode(ino) {
                     entry.links = inode.nlink;
                     node.size.store(inode.size, Ordering::Release);
-                    *node.times.lock() = attributes(ino, inode)?.times;
+                    let value = attributes(ino, inode)?;
+                    *node.times.lock() = value.times;
+                    // Directories have no dirty file pages to merge into
+                    // st_blocks. Reuse the refreshed inode in the resident
+                    // path record when no deferred touch or refresh is owed.
+                    if result.is_ok() && value.kind == NodeKind::Directory && value.nlink != 0
+                        && !staged(ino) && !self.refresh.contains(&ino)
+                    {
+                        if let Some(clock) = &entry.touched {
+                            let touch = TouchVersion::capture(clock.clone());
+                            if !clock.pending() && !clock.pending_frozen(generation - 1) {
+                                self.path_cache.replace_attrs(ino, Some(AttrSnapshot {
+                                    value, touch: Some(touch), cacheable: true,
+                                }));
+                            }
+                        }
+                    }
                 }
             }
         }
         if result.is_ok() {
             // The generation that last changed each object's file (docs/plans/
             // e3-page-cache.md 11.6), for fsync's shortcut.
-            let generation = self.open_generation();
             for ino in objects {
                 if let Some(kept) = self.caches.get(ino) {
                     kept.map.note_change(generation);
