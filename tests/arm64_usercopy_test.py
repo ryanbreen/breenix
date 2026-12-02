@@ -56,6 +56,9 @@ enum { WORD = 8, PAGE = 4096, MSS = 1460, GUARD = 32, FILL = 0xa5 };
 // Probes add to the counts; an access that reaches first_bad traps.
 struct counts { size_t words, bytes, crossing_words; uintptr_t first_bad; };
 struct counts host_counts;
+// When set, the first trap moves first_bad here: another thread's mprotect
+// that revokes the buffer between a fault and the copy's retry of it.
+uintptr_t revoke_to;
 typedef size_t copy_fn(void *, const void *, size_t);
 extern copy_fn breenix_uaccess_read, breenix_uaccess_write;
 #ifdef HAVE_MOPS
@@ -84,6 +87,10 @@ static void fault(int signal, siginfo_t *info, void *context) {
     uintptr_t resume = host_fixup(at, address);
     if (!resume)
         _exit(100 + signal);
+    if (signal == SIGTRAP && revoke_to) {
+        host_counts.first_bad = revoke_to;
+        revoke_to = 0;
+    }
     *pc = resume;
 }
 
@@ -181,6 +188,56 @@ static void check_injected_faults(void) {
                                   w, user, kernel, lens[l], off, lens[l]);
                     }
     printf("injected faults: %zu exact remainders\n", cases);
+}
+
+// (2) A fault after which the whole user buffer turns inaccessible before the
+// copy retries any of it still returns exactly the bytes not copied: the
+// destination holds the source for exactly the bytes reported copied, none
+// past the first fault, and nothing after them is written. The destination
+// starts zeroed, which the source pattern (1..251) never holds.
+static void check_revoked_faults(void) {
+    static const size_t lens[] = {64, 65, 71, 127, 128, 130, 200};
+    static const size_t kas[] = {0, 1, 5};
+    unsigned char *map = map_pages(2, 2);
+    // Within a page, and from just before a 4 KiB boundary across it.
+    unsigned char *places[2] = {map + 64, map + PAGE - 72};
+    size_t cases = 0;
+    for (int w = 0; w <= 1; ++w)
+        for (int place = 0; place < 2; ++place)
+            for (size_t l = 0; l < sizeof lens / sizeof *lens; ++l)
+                for (size_t ua = 0; ua < 16; ++ua)
+                    for (size_t k = 0; k < sizeof kas / sizeof *kas; ++k)
+                        for (size_t off = 0; off < lens[l]; ++off, ++cases) {
+                            size_t len = lens[l];
+                            unsigned char *user = places[place] + ua;
+                            unsigned char *kernel = kernel_buf + 64 + kas[k];
+                            unsigned char *dst = w ? user : kernel, *src = w ? kernel : user;
+                            for (size_t i = 0; i < len; ++i)
+                                src[i] = pattern(i + len);
+                            memset(dst - GUARD, 0, len + 2 * GUARD);
+                            host_counts.first_bad = (uintptr_t)user + off;
+                            revoke_to = (uintptr_t)user;
+                            size_t left = (w ? breenix_uaccess_write : breenix_uaccess_read)(dst, src, len);
+                            host_counts.first_bad = 0;
+                            revoke_to = 0;
+                            if (left > len || len - left > off)
+                                fail("bytes not copied (past the fault)", "revoked", len,
+                                     (uintptr_t)user, (uintptr_t)kernel, len - off, left);
+                            size_t copied = len - left;
+                            for (size_t i = 0; i < copied; ++i)
+                                if (dst[i] != src[i])
+                                    fail("copied byte", "revoked", len, (uintptr_t)user,
+                                         (uintptr_t)kernel, i, ~(size_t)0);
+                            for (size_t i = copied; i < len; ++i)
+                                if (dst[i] != 0)
+                                    fail("byte past the reported count written", "revoked", len,
+                                         (uintptr_t)user, (uintptr_t)kernel, copied, i);
+                            for (size_t i = 0; i < GUARD; ++i)
+                                if (dst[-1 - (long)i] != 0 || dst[len + i] != 0)
+                                    fail("guard byte written", "revoked", len, (uintptr_t)user,
+                                         (uintptr_t)kernel, i, i);
+                        }
+    printf("revoked after a fault: %zu exact remainders\n", cases);
 }
 
 // (2) The same with a real inaccessible page after the user buffer.
@@ -344,7 +401,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(mode, "faults")) {
         check_injected_faults();
         check_guard_faults("word path", breenix_uaccess_read, breenix_uaccess_write);
-    } else if (!strcmp(mode, "words"))
+    } else if (!strcmp(mode, "revoked"))
+        check_revoked_faults();
+    else if (!strcmp(mode, "words"))
         check_words();
 #ifdef HAVE_MOPS
     else if (!strcmp(mode, "resume"))
@@ -574,6 +633,11 @@ class Arm64UserCopy(unittest.TestCase):
 
     def test_fault_returns_exact_remainder(self):
         self.run_host("probed", "faults")
+
+    def test_fault_then_revocation_reports_exact_count(self):
+        # A retry that faults earlier than the first fault (the buffer was
+        # revoked in between) must not report fewer bytes than were written.
+        self.run_host("probed", "revoked")
 
     def test_routines_never_touch_pan(self):
         # The user side stays unprivileged on each path, so no copy instruction
