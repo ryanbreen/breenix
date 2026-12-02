@@ -12,8 +12,8 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
-use super::magazine::{CpuCaches, Kmem};
-use super::slab_cache::{class_of, Backing, Short, Slab, SlabCache, CLASSES, CLASS_COUNT};
+use super::magazine::{ClassLive, CpuCaches, Kmem};
+use super::slab_cache::{class_of, Backing, Short, Slab, SlabCache, SpinLock, CLASSES, CLASS_COUNT, PAGE};
 
 #[path = "kmem_core.rs"]
 pub(super) mod core_impl;
@@ -50,6 +50,68 @@ pub(super) fn note_heap_frames(delta: isize) {
 /// The frames the heap holds now and at most since boot.
 pub fn heap_frames() -> (usize, usize) {
     (HEAP_FRAMES.load(Ordering::Relaxed), HEAP_PEAK_FRAMES.load(Ordering::Relaxed))
+}
+
+/// Slab pages taken from the page layer or given back to it, counted once
+/// the frame has moved, so a reading release can tell whether one moved
+/// between its stamp and its free count (`release_slab_stamp_begin`).
+static SLAB_PAGE_OPS: AtomicU64 = AtomicU64::new(0);
+
+/// Each size class's slabs, live objects and empty slabs at the last
+/// reading release that stamped them, with that release's epoch
+/// (`stamp_slab_classes`).
+struct SlabStamp {
+    epoch: u64,
+    classes: [ClassLive; CLASS_COUNT],
+}
+
+static SLAB_STAMP: SpinLock<SlabStamp> = SpinLock::new(SlabStamp { epoch: 0, classes: [ClassLive::ZERO; CLASS_COUNT] });
+
+/// The slab page count a reading release reads before its stamp, and
+/// compares after its free count (`slab_pages_still`).
+pub(super) fn release_slab_stamp_begin() -> u64 {
+    SLAB_PAGE_OPS.load(Ordering::SeqCst)
+}
+
+/// Whether no slab page was taken or given back since `begin`.
+pub(super) fn slab_pages_still(begin: u64) -> bool {
+    SLAB_PAGE_OPS.load(Ordering::SeqCst) == begin
+}
+
+/// Count a slab page about to be taken or given back, before its frame
+/// moves (the review of e0ba6976a: counted after, a release could read the
+/// free count with the frame moved and its check before the count, and so
+/// call a stale stamp complete). The fence pairs with the release's fence
+/// between its free count and its check (`release_kept_spans`): a free
+/// count that sees this frame move then comes with a check that sees this
+/// count. A take that finds no frame was still counted, which only leaves
+/// a release incomplete.
+fn count_slab_page_op() {
+    SLAB_PAGE_OPS.fetch_add(1, Ordering::SeqCst);
+    core::sync::atomic::fence(Ordering::SeqCst);
+}
+
+/// Stamp each size class's slabs, live objects and empty slabs for the
+/// reading release `epoch` (DEV-158(2)(a)). A suite memory reading counts
+/// the slab layer by these live objects, as it counts span blocks by their
+/// bytes: a slab page holding one live object reads as a whole page in the
+/// free count, whichever page the magazines handed it out from. Returns
+/// false, with no stamp stored, when a class's locks were busy or a retire was
+/// in progress (`Kmem::class_live`), so the release is not complete. The
+/// named caches, descriptors and magazines are not in the stamp: their
+/// pages count page for page.
+pub(super) fn stamp_slab_classes(epoch: u64) -> bool {
+    crate::arch_without_interrupts(|| {
+        let mut classes = [ClassLive::ZERO; CLASS_COUNT];
+        for (class, stamp) in classes.iter_mut().enumerate() {
+            match KMEM.class_live(class) {
+                Some(live) => *stamp = live,
+                None => return false,
+            }
+        }
+        *SLAB_STAMP.lock() = SlabStamp { epoch, classes };
+        true
+    })
 }
 
 /// The heap's size, as `kmem::stats()` of the plan's 6.6 gives it to
@@ -161,6 +223,7 @@ impl Backing for KernelPages {
     fn take_page(&self, wait: bool) -> Result<NonNull<u8>, Short> {
         use super::frame_allocator::SlabFrameMiss;
         let offset = super::direct_map_offset().ok_or(Short::NoPage)?;
+        count_slab_page_op();
         let frame = super::frame_allocator::allocate_slab_frame(wait).map_err(|miss| match miss {
             SlabFrameMiss::Busy => Short::Busy,
             SlabFrameMiss::Exhausted => Short::NoPage,
@@ -171,6 +234,7 @@ impl Backing for KernelPages {
 
     fn give_page(&self, page: NonNull<u8>) {
         if let Some(frame) = frame_of(page) {
+            count_slab_page_op();
             super::frame_allocator::deallocate_slab_frame(frame);
             note_heap_frames(-1);
         }
@@ -394,8 +458,8 @@ pub fn note_fault_out_of_memory() {
 /// 3 heap lines, 18 allocator and slab lines, a row per class, the kernel
 /// windows' 14, the span and vmap layers' 5, a row per span arena for up to
 /// 8 CPUs and the shared one (more grow the buffer), the reading release's
-/// row, and a slack row per arena for the same 9.
-pub const STATS_LINES: usize = 3 + 18 + CLASS_COUNT + 14 + 5 + 9 + 1 + 9;
+/// row, a slack row per arena for the same 9, and a stamp row per class.
+pub const STATS_LINES: usize = 3 + 18 + CLASS_COUNT + 14 + 5 + 9 + 1 + 9 + CLASS_COUNT;
 
 /// The heap's size, the slow path's counts, and a row per size class, as
 /// `name value` lines.
@@ -434,7 +498,29 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     }
     super::frame_allocator::write_zone_stats(out)?;
     super::kva::write_stats(out)?;
-    super::large::write_stats(out)
+    super::large::write_stats(out)?;
+    write_slab_stamp(out)
+}
+
+/// `slab_stamp_<size> epoch= slabs= live= empty= slack=` per class: the
+/// last reading release's stamp, with its slack, slabs less
+/// ceil(live / (4096 / size)): a size class's slab holds `PAGE / size`
+/// objects (`SlabCache::new`), so each live object takes that share of a
+/// slab, the slab's unused tail included. A reading counts it only when its
+/// epoch is the last complete release's (`span_release ... complete=`).
+fn write_slab_stamp(out: &mut impl core::fmt::Write) -> core::fmt::Result {
+    let (epoch, classes) = crate::arch_without_interrupts(|| {
+        let stamp = SLAB_STAMP.lock();
+        (stamp.epoch, stamp.classes)
+    });
+    for (class, size) in CLASSES.iter().enumerate() {
+        let ClassLive { slabs, live, empty } = classes[class];
+        // A live count past its slabs' room is impossible; written as 0 slack, the
+        // reader's check of slack against slabs and live then refuses the row.
+        let slack = slabs.saturating_sub(live.div_ceil(PAGE / size));
+        writeln!(out, "slab_stamp_{size} epoch={epoch} slabs={slabs} live={live} empty={empty} slack={slack}")?;
+    }
+    Ok(())
 }
 
 /// Queue an item in space already reserved by a caller's prepare phase.

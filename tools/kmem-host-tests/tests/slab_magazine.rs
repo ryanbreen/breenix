@@ -859,3 +859,107 @@ fn a_release_that_meets_a_busy_depot_lock_is_incomplete() {
     assert_eq!((stats.cpu_rounds, stats.depot_rounds, stats.slabs.slabs), (0, 0, 0));
     assert_eq!(world.kmem.reclaimable(), 0, "the release left pages the shrinker could give back");
 }
+
+/// DEV-158(2)(a): a suite memory reading counts the slab layer by each class's live
+/// objects, so the stamp a reading release takes must be exact for them. CPU 1 holds 40
+/// of 100 64-byte objects; the other 60 are rounds in its magazines and the depot,
+/// handed out by the slabs but free. The stamp counts 40 live, whatever the rounds, and
+/// the slabs and empty slabs the class's own counts give, before and after a release.
+/// A busy depot lock, a busy CPU lock, or rounds a retire has taken off the depot's
+/// count but not yet put back into the slabs, leave no stamp: read then, the live
+/// count would be wrong by those rounds.
+#[test]
+fn a_reading_stamp_counts_a_class_by_its_live_objects() {
+    let world = World::registered(2);
+    let layout = bytes(64);
+    let class = class_of(64, 8).unwrap();
+    world.on(1);
+    let objects: Vec<_> = (0..100).map(|_| world.alloc(layout)).collect();
+    let (kept, freed) = objects.split_at(40);
+    for &object in freed {
+        world.free(object, layout);
+    }
+    let stats = world.kmem.class_stats(class);
+    assert!(stats.cpu_rounds + stats.depot_rounds > 0, "the fixture left no rounds in the magazines");
+    let stamp = world.kmem.class_live(class).expect("a stamp with every lock free");
+    assert_eq!(
+        (stamp.slabs, stamp.live, stamp.empty),
+        (stats.slabs.slabs, kept.len(), stats.slabs.empty),
+        "the stamp is not the class's slabs, live objects and empty slabs"
+    );
+    let (_, complete) = world.kmem.release_cached();
+    assert!(complete);
+    let stats = world.kmem.class_stats(class);
+    let stamp = world.kmem.class_live(class).expect("a stamp with every lock free");
+    assert_eq!((stamp.slabs, stamp.live, stamp.empty), (stats.slabs.slabs, kept.len(), stats.slabs.empty));
+    {
+        let _busy = world.kmem.hold_depot(class);
+        assert!(world.kmem.class_live(class).is_none(), "a stamp read past a busy depot lock");
+    }
+    {
+        let _busy = world.kmem.hold_cpu(1);
+        assert!(world.kmem.class_live(class).is_none(), "a stamp read past a busy CPU lock");
+    }
+    {
+        let _retiring = world.kmem.hold_retire(class);
+        assert!(world.kmem.class_live(class).is_none(), "a stamp read while a retire held rounds outside both counts");
+    }
+    assert!(world.kmem.class_live(class).is_some());
+    for &object in kept {
+        world.free(object, layout);
+    }
+}
+
+/// The review of e0ba6976a: a stamp that reads one CPU's magazines and lets its lock go
+/// before it reads the next CPU's. Once CPU 0's rounds are read, CPU 0 allocates an
+/// object out of its loaded magazine and CPU 1 frees a live object into its own: the live
+/// count is the same before and after, but the stamp counts CPU 0's popped round and CPU
+/// 1's pushed one as rounds and reads one live object short. In the 4096-byte class one
+/// object is a page of slack credited against a leak. Each CPU moves a round only under
+/// its own lock, so the stamp must keep each CPU's lock it took until its last CPU is
+/// read; a CPU whose lock the stamp holds does its allocation or free after the stamp.
+#[test]
+fn a_reading_stamp_holds_every_cpus_magazines_until_it_has_read_them_all() {
+    let world = World::registered(2);
+    let layout = bytes(4096);
+    let class = class_of(4096, 8).unwrap();
+    // Each CPU's first allocation fills its loaded magazine; CPU 1's second leaves it room.
+    world.on(0);
+    let first = world.alloc(layout);
+    world.on(1);
+    let freed_later = world.alloc(layout);
+    let second = world.alloc(layout);
+    let live = 3;
+    let stamp_before = world.kmem.class_live(class).expect("a stamp with every lock free");
+    assert_eq!(stamp_before.live, live, "the fixture's stamp before the moves");
+
+    let mut moved = None;
+    let stamp = world.kmem.class_live_observed(class, |cpu| {
+        if cpu != 0 || moved.is_some() {
+            return;
+        }
+        // CPU 0's next allocation and CPU 1's next free, each if its CPU's lock is free.
+        let free_now = |cpu| world.kmem.try_hold_cpu(cpu).is_some();
+        if free_now(0) && free_now(1) {
+            world.on(0);
+            let object = world.alloc(layout);
+            world.on(1);
+            world.free(freed_later, layout);
+            moved = Some(object);
+        }
+    }).expect("a stamp with every lock free");
+    assert_eq!(stamp.live, live, "the stamp is not the class's live objects, before or after the other CPUs' moves");
+
+    world.on(1);
+    match moved {
+        Some(object) => {
+            world.on(0);
+            world.free(object, layout);
+        }
+        None => world.free(freed_later, layout),
+    }
+    world.on(0);
+    world.free(first, layout);
+    world.on(1);
+    world.free(second, layout);
+}

@@ -236,7 +236,18 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
         // offset a leak between two readings, so an incomplete release is
         // EAGAIN and the runner takes no reading until one is complete.
         // The GPU core's tables give back the room a peak left (DEV-144(2)(b))
-        // before the slab and span releases, which then free what that leaves.
+        // between two slab releases (DEV-153(3)). A table's exact copy below a
+        // page is a slab object, and from a CPU's magazine it would take the
+        // last object of its class freed there, whose page the slab release
+        // could otherwise give back. With the magazines released first, it
+        // comes from a slab that already holds live objects where one has
+        // room. Preemption stays off until the copy, so no thread fills this
+        // CPU's magazines in between. A first release that left a magazine
+        // with a CPU skips the copy: the copy could take a round from it and
+        // keep that page, and the retry after EAGAIN, finding the tables
+        // exact, would not copy again and so would not give it back. The
+        // second slab release and the span release then free what the copies
+        // left.
         // Last, each span arena's kept empty span beside another span
         // (DEV-141(3)): a suite whose peak needed one more span on a CPU
         // leaves one kept, 512 pages, by design. An arena's only span goes
@@ -247,11 +258,16 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
                 return err(EINVAL);
             }
             let block = crate::block::cache_kernel::release_clean();
-            let gpu = crate::gpu::release_table_spare();
-            if !crate::fs::vfs::release_path_cache() { return err(EAGAIN); }
+            if !crate::fs::vfs::release_path_cache() {
+                return err(EAGAIN);
+            }
+            crate::per_cpu::preempt_disable();
+            let magazines = crate::memory::kmem::release_slab_caches();
+            let gpu = magazines && crate::gpu::release_table_spare();
+            crate::per_cpu::preempt_enable();
             let slab = crate::memory::kmem::release_slab_caches();
             let spans = crate::memory::large::release_kept_spans();
-            if block.kept != 0 || !gpu || !slab || !spans {
+            if block.kept != 0 || !magazines || !gpu || !slab || !spans {
                 return err(EAGAIN);
             }
             SyscallResult::Ok(block.released as u64)

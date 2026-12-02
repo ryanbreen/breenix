@@ -461,6 +461,17 @@ mod kmem {
         }
     }
     pub static STATS: Stats = Stats;
+    // The slab classes' reading stamp (DEV-158(2)(a)): no slab layer here, so the
+    // stamp is always taken and no slab page moves.
+    pub fn release_slab_stamp_begin() -> u64 {
+        0
+    }
+    pub fn stamp_slab_classes(_epoch: u64) -> bool {
+        true
+    }
+    pub fn slab_pages_still(_begin: u64) -> bool {
+        true
+    }
 }
 
 mod span_arena {

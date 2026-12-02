@@ -2300,13 +2300,16 @@ def breengel_memory_accounting(serial):
     fields = {'free', 'heap_free_kb', 'user_stacks', 'user_pages', 'page_tables',
               'page_cache', 'kernel_stacks', 'buffers', 'other', 'receipts', 'settle_ms'}
     allowance = scorer['memory_reclaim_allowance_pages']()
-    # span_slack (DEV-144(2)) is the span arenas' metadata, not a frame owner: it is
-    # checked against its rows here, and the owner checks below stay exact.
-    if (set(before) - {'span_slack'} != fields or set(after) - {'span_slack'} != fields
-            or ('span_slack' in before) != ('span_slack' in after)
+    # span_slack (DEV-144(2)) and slab_slack (DEV-158(2)) are the span arenas' and the
+    # slab classes' metadata, not frame owners: they are checked against their rows
+    # here, and the owner checks below stay exact.
+    slack_keys = {'span_slack', 'slab_slack'}
+    if (set(before) - slack_keys != fields or set(after) - slack_keys != fields
+            or any((key in before) != (key in after) for key in slack_keys)
             or before['receipts'] or after['receipts']):
         raise ValueError('memory accounting requires complete settled native frame ownership')
-    credit, slack_problem = scorer['span_slack_check']('breengel', lines['before'], lines['after'], details)
+    span_credit, slab_credit, slack_problem = scorer['memory_credit']('breengel', lines['before'], lines['after'], details)
+    credit = span_credit + slab_credit
     if slack_problem:
         raise ValueError('BreenGL ' + slack_problem)
     owner_fields = fields - {'free', 'heap_free_kb', 'receipts', 'settle_ms'}
@@ -2342,7 +2345,7 @@ def breengel_memory_accounting(serial):
         used.add(pointer);requested += size;reason_bytes += len(text)
         credited.append(dict(case=name, bytes=len(text), requested=size, mapped_pages=1))
     pages = len(credited)
-    # The residual is the verdict's counted shortfall (span blocks by their bytes).
+    # The residual is the verdict's counted shortfall (span blocks and slab objects by their bytes).
     residual = loss - credit - pages
     if after['user_pages'] - before['user_pages'] < pages or not 0 <= residual <= allowance:
         raise ValueError('unreclaimed memory remains beyond measured reasons and the original allowance')

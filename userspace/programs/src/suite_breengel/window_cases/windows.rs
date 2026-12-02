@@ -1237,26 +1237,40 @@ fn windows_churn() -> CaseResult {
         }
     };
     drain()?;
-    // The frames by allocation site beside each free-memory sample, as its owners: read
-    // into buffers made and written through before the baseline, so the reads neither
-    // allocate nor take a page between the samples. A zeroed vector is a calloc, whose
-    // fresh pages arrive on first write (e31394b91), so these are filled with a nonzero byte.
+    // The frames by allocation site and the slab classes' reading stamp beside each
+    // free-memory sample: read into buffers made and written through before the baseline,
+    // so the reads neither allocate nor take a page between the samples. A zeroed vector is
+    // a calloc, whose fresh pages arrive on first write (e31394b91), so these are filled
+    // with a nonzero byte.
     let mut sites = [vec![0xA5u8; 1 << 16], vec![0xA5u8; 1 << 16]];
     frames_into(&mut sites[1]).cite("17.2")?;
+    let mut slabs = [vec![0xA5u8; 1 << 14], vec![0xA5u8; 1 << 14]];
+    kmem_into(&mut slabs[1]).cite("17.2")?;
     let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
-    // The warm-up's release is held to the readings' rule: EAGAIN fails the case.
-    settled_free_kb().cite("17.2")?;
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
     let vm_before = vm_size().cite("17.2")?;
-    let free_before = settled_free_kb().cite("17.2")?;
-    let read_before = frames_into(&mut sites[0]).cite("17.2")?;
+    // The warm-up's release is held to the readings' rule: EAGAIN fails the case. The
+    // baseline reports are read after `free_before`'s last release and before its last
+    // MemFree sample, so a frame that release gives back is in neither the reports nor
+    // MemFree (the review of e0ba6976a: read before those releases, a cached frame the
+    // report counted hid a kept frame at its site), and the kmem stamp is that release's
+    // own. The after reports are read after `free_after`'s samples. Both are outside the
+    // measured interval (DEV-158(2)(c)).
+    settled_free_kb().cite("17.2")?;
+    let (mut read_before, mut slabs_before) = (0, 0);
+    let free_before = settled_free_kb_then(|| {
+        read_before = frames_into(&mut sites[0])?;
+        slabs_before = kmem_into(&mut slabs[0])?;
+        Ok(())
+    }).cite("17.2")?;
     for _ in 0..100 {
         cycle()?;
     }
     drain()?;
     let free_after = settled_free_kb().cite("17.2")?;
     let read_after = frames_into(&mut sites[1]).cite("17.2")?;
+    let slabs_after = kmem_into(&mut slabs[1]).cite("17.2")?;
     let vm_after = vm_size().cite("17.2")?;
     let moved = moved_sites(&frame_sites(&sites[0][..read_before]), &frame_sites(&sites[1][..read_after]));
     let allocs = counter("window_buffer_allocs").cite("18")? - allocs_before;
@@ -1265,13 +1279,92 @@ fn windows_churn() -> CaseResult {
     ensure(list().cite("17.2")?.len() == listed_before, "17.2", "after 100 create and destroy cycles the registry lists a different number of windows")?;
     ensure(vm_after == vm_before, "17.2", "after 100 create and destroy cycles VmSize differs from its baseline")?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
-    let held: Vec<String> = moved.iter().filter(|(_, pages)| *pages > 0).map(|(site, pages)| format!("{pages} at {site}")).collect();
-    // With the caches given back on both sides, a single retained frame fails. MemFree is
-    // system-wide, so a page another owner frees can offset a retained frame there; the
-    // frames report names the retained frame at its allocation site whatever else is freed.
-    ensure(free_after >= free_before && held.is_empty(), "17.2", format!(
-        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}",
-        free_after as i64 - free_before as i64, if held.is_empty() { String::from("none") } else { held.join(", ") }))
+    let changes = class_changes(&slab_stamps(&slabs[0][..slabs_before]).cite("17.2")?, &slab_stamps(&slabs[1][..slabs_after]).cite("17.2")?);
+    // With the caches given back on both sides, a single retained frame fails at each
+    // allocation site but the slab page source. MemFree is system-wide, so a page another
+    // owner frees can offset a retained frame there; the frames report names the retained
+    // frame at its allocation site whatever else is freed.
+    let gained: Vec<&(String, i64)> = moved.iter().filter(|(_, pages)| *pages > 0).collect();
+    let held = gained.iter().any(|(site, _)| !slab_site(site));
+    // Which slab page a live object lands on follows the magazines' free order
+    // (c89b1dfee, b75200e4c), so the slab page source is judged by the size classes' live
+    // objects at op 6's stamps (DEV-158(2)(c)):
+    // - the classes together may not gain `SLAB_LIVE_LIMIT` live objects, which one object
+    //   per two cycles reaches in whatever classes (the review of e0ba6976a: bounded per
+    //   class, one per cycle split 33/34/33 over three classes passed);
+    // - the slab page source's net change may not exceed the classes' net change in slabs,
+    //   so a named cache's, descriptor's or magazine's page (no class row) fails, and a
+    //   class that gives a slab back cannot cover one (the review of e0ba6976a: counted by
+    //   the classes' gains alone, it could);
+    // - MemFree may fall by no more than the frames the reports gained, net: a frame the
+    //   reports saw given back must show in MemFree. A frame a baseline report counted that
+    //   no MemFree sample saw then fails rather than offsetting a kept frame at its site
+    //   (the review of e0ba6976a).
+    // The other sites stay exact: any frame gained there fails.
+    const SLAB_LIVE_LIMIT: i64 = 50;
+    let site_net: i64 = moved.iter().filter(|(site, _)| slab_site(site)).map(|(_, pages)| *pages).sum();
+    let reports_net: i64 = moved.iter().map(|(_, pages)| *pages).sum();
+    let class_net: i64 = changes.iter().map(|(_, before, after)| after[0] - before[0]).sum();
+    let live_gained: i64 = changes.iter().map(|(_, before, after)| (after[1] - before[1]).max(0)).sum();
+    let grown: Vec<String> = changes.iter().filter(|(_, before, after)| after[1] > before[1])
+        .map(|(size, before, after)| format!("slab_{size} +{}", after[1] - before[1])).collect();
+    let fell_kb = free_before as i64 - free_after as i64;
+    let retained = !held && live_gained < SLAB_LIVE_LIMIT && site_net <= class_net && fell_kb <= 4 * reports_net;
+    let classes: Vec<String> = changes.iter().map(|(size, b, a)| format!("slab_{size} {}/{}/{} -> {}/{}/{}", b[0], b[1], b[2], a[0], a[1], a[2])).collect();
+    ensure(retained, "17.2", format!(
+        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; slab classes changed \
+         (slabs/live objects/empty slabs, before->after): {}; live objects gained {live_gained} of a limit of \
+         {SLAB_LIVE_LIMIT}, by class: {}; slab page source net {site_net}, size classes' slabs net {class_net}; \
+         the reports' frames net {reports_net}",
+        -fell_kb,
+        if gained.is_empty() { String::from("none") } else { gained.iter().map(|(site, pages)| format!("{pages} at {site}")).collect::<Vec<_>>().join(", ") },
+        if classes.is_empty() { String::from("none") } else { classes.join(", ") },
+        if grown.is_empty() { String::from("none") } else { grown.join(", ") }))
+}
+
+/// Whether a frames report site is the slab page source, `KernelPages::take_page` in
+/// kernel/src/memory/kmem.rs, the only frame site in that file.
+fn slab_site(site: &str) -> bool {
+    site.rsplit_once(':').is_some_and(|(file, _)| file.ends_with("memory/kmem.rs"))
+}
+
+/// Each slab size class's slabs, live objects and empty slabs as the last complete op 6
+/// stamped them (`slab_stamp_<size>` rows of `/proc/breenix/kmem`, DEV-158(2)(a)), whose
+/// epoch must be the `span_release` row's `complete`. A stamp row from another release, or
+/// a report without one, is an error: the case cannot judge the slab pages without one.
+fn slab_stamps(report: &[u8]) -> Result<Vec<(u64, [i64; 3])>, String> {
+    let text = String::from_utf8_lossy(report);
+    let field = |words: &[&str], key: &str| words.iter().find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse::<i64>().ok());
+    let mut complete = None;
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.split_first() {
+            Some((&"span_release", rest)) => complete = field(rest, "complete"),
+            Some((row, rest)) if row.starts_with("slab_stamp_") => {
+                let bad = || format!("bad slab stamp row {line:?}");
+                let size = row["slab_stamp_".len()..].parse::<u64>().map_err(|_| bad())?;
+                let [epoch, slabs, live, empty] = ["epoch", "slabs", "live", "empty"].map(|key| field(rest, key));
+                let (Some(epoch), Some(slabs), Some(live), Some(empty)) = (epoch, slabs, live, empty) else { return Err(bad()) };
+                rows.push((epoch, size, [slabs, live, empty]));
+            }
+            _ => {}
+        }
+    }
+    let complete = complete.ok_or("/proc/breenix/kmem has no span_release row")?;
+    if rows.is_empty() || rows.iter().any(|(epoch, _, _)| *epoch != complete) {
+        return Err(format!("/proc/breenix/kmem has no slab class stamp from the last complete release ({complete})"));
+    }
+    Ok(rows.into_iter().map(|(_, size, row)| (size, row)).collect())
+}
+
+/// Each class whose slabs, live objects or empty slabs differ from `before` to `after`.
+fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(u64, [i64; 3], [i64; 3])> {
+    let row = |rows: &[(u64, [i64; 3])], size: u64| rows.iter().find(|(s, _)| *s == size).map_or([0; 3], |(_, r)| *r);
+    let mut sizes: Vec<u64> = before.iter().chain(after).map(|(size, _)| *size).collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    sizes.into_iter().map(|size| (size, row(before, size), row(after, size))).filter(|(_, b, a)| b != a).collect()
 }
 
 /// MemFree, in kB, as the highest of three samples, each taken after a complete
@@ -1281,6 +1374,11 @@ fn windows_churn() -> CaseResult {
 /// retained between two readings lowers 3 of 3 samples; another process's passing
 /// allocation lowers fewer.
 fn settled_free_kb() -> Result<u64, String> {
+    settled_free_kb_then(|| Ok(()))
+}
+
+/// `settled_free_kb`, running `read` after the last op 6 and before its MemFree sample.
+fn settled_free_kb_then(mut read: impl FnMut() -> Result<(), String>) -> Result<u64, String> {
     let mut highest = 0;
     for sample in 0..3 {
         if sample > 0 {
@@ -1288,6 +1386,9 @@ fn settled_free_kb() -> Result<u64, String> {
         }
         libbreenix::test_control::release_caches()
             .map_err(|e| format!("the kernel's cache release (test control op 6) was not complete: {e}"))?;
+        if sample == 2 {
+            read()?;
+        }
         highest = highest.max(mem_free_kb()?);
     }
     Ok(highest)
@@ -1295,17 +1396,27 @@ fn settled_free_kb() -> Result<u64, String> {
 
 /// `/proc/breenix/frames` read into `buf`, which is not grown: the bytes read.
 fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
+    proc_into("/proc/breenix/frames", buf)
+}
+
+/// `/proc/breenix/kmem` read into `buf`, which is not grown: the bytes read.
+fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
+    proc_into("/proc/breenix/kmem", buf)
+}
+
+/// The proc file at `path` read into `buf`, which is not grown: the bytes read.
+fn proc_into(path: &str, buf: &mut [u8]) -> Result<usize, String> {
     use std::io::Read;
-    let mut file = std::fs::File::open("/proc/breenix/frames").map_err(|e| format!("open /proc/breenix/frames: {e}"))?;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("open {path}: {e}"))?;
     let mut n = 0;
     loop {
         if n == buf.len() {
-            return Err(String::from("/proc/breenix/frames is larger than its buffer"));
+            return Err(format!("{path} is larger than its buffer"));
         }
         match file.read(&mut buf[n..]) {
             Ok(0) => return Ok(n),
             Ok(k) => n += k,
-            Err(e) => return Err(format!("read /proc/breenix/frames: {e}")),
+            Err(e) => return Err(format!("read {path}: {e}")),
         }
     }
 }
