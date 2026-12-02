@@ -14,10 +14,17 @@ one owner needs none of them (STEP_BOUND). origin/main at d20731aa9 has an
 acquire compare-exchange loop around each cache edit and a release store to
 leave it.
 
-It also runs a million malloc(64)/free pairs on one thread and prints the best
-of seven runs' retired instructions and time per pair (macOS proc_pid_rusage);
-those are reported, not bounded, because the expensive steps are few
-instructions each.
+Because that scan stops at the two functions, it also runs a million
+malloc(64)/free pairs on one thread and bounds the best of seven runs' retired
+instructions per pair (macOS proc_pid_rusage) at PAIR_BOUND. A warm pair that
+reached an out-of-line path, such as the central heap's lock and arena walk,
+would exceed it. The fixture then measures the same pairs with the cache
+bypassed, and the check requires that central pair to exceed the bound, so the
+bound is shown to separate the two paths in the build it checks. origin/main
+passes the instruction bound (113 per pair on this host) and fails the step
+bound; its cost is in the few exclusive and release instructions, which is why
+both bounds are needed. Time per pair is printed, not bounded: it depends on
+the host's load.
 """
 from pathlib import Path
 import platform
@@ -30,6 +37,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ROOT / "libs/libbreenix-libc/src/stdlib"
 FIXTURE = ROOT / "tests/fixtures/libc_malloc_cost.rs"
 STEP_BOUND = 0
+# Head retires 121 instructions per warm pair on this host, the central path
+# about 270.
+PAIR_BOUND = 140
 # Exclusive and atomic read-modify-write forms, and store-release.
 ATOMIC_STEP = re.compile(
     r"^\s*[0-9a-f]+:\s+(ld[a]?xr[bh]?|ld[a]?xp|st[l]?xr[bh]?|st[l]?xp|cas\w*|swp\w*"
@@ -89,7 +99,17 @@ def main():
     if failed:
         print("FAIL: the fast pair still pays atomic or release steps")
         return 1
-    print("ok")
+    cached = int(re.search(r"^instructions per malloc/free pair: (\d+)$", output, re.M).group(1))
+    central = int(re.search(r"^instructions per central malloc/free pair: (\d+)$", output,
+                            re.M).group(1))
+    if cached > PAIR_BOUND:
+        print(f"FAIL: a warm pair retires {cached} instructions, over the bound of {PAIR_BOUND}")
+        return 1
+    if central <= PAIR_BOUND:
+        print(f"FAIL: the central pair retires {central} instructions, within the bound of "
+              f"{PAIR_BOUND}, so the bound cannot tell a warm pair from one that leaves the cache")
+        return 1
+    print(f"ok: {cached} instructions per warm pair (bound {PAIR_BOUND}; central pair {central})")
     return 0
 
 

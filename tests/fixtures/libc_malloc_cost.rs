@@ -103,15 +103,16 @@ fn instructions() -> u64 {
     info[31]
 }
 
-fn install_cache() {
+fn install_cache() -> &'static stdlib::alloc_cache::ThreadCache {
     let cache = Box::leak(Box::new(stdlib::alloc_cache::ThreadCache::for_stack(0, usize::MAX)));
     unsafe { DESCRIPTOR = cache };
     READY.store(true, Release);
+    cache
 }
 
-fn main() {
+/// Best of seven runs of a million warm pairs: instructions and ns per pair.
+fn measure() -> (u64, f64) {
     const PAIRS: u64 = 1_000_000;
-    install_cache();
     let malloc: unsafe extern "C" fn(usize) -> *mut u8 = std::hint::black_box(stdlib::malloc::malloc);
     let free: unsafe extern "C" fn(*mut u8) = std::hint::black_box(stdlib::malloc::free);
     let size = std::hint::black_box(64usize);
@@ -135,6 +136,18 @@ fn main() {
         best_ns = best_ns.min(clock.elapsed().as_nanos() as f64 / PAIRS as f64);
         best = best.min(spent / PAIRS);
     }
-    println!("instructions per malloc/free pair: {best}");
-    println!("ns per pair on this host: {best_ns:.2}");
+    (best, best_ns)
+}
+
+fn main() {
+    let cache = install_cache();
+    let (cached, cached_ns) = measure();
+    println!("instructions per malloc/free pair: {cached}");
+    println!("ns per pair on this host: {cached_ns:.2}");
+    // The same pairs with the cache bypassed: each takes the central heap's
+    // lock and arena path, the out-of-line work a warm pair must not reach.
+    cache.bind_stack(0, 0);
+    let (central, central_ns) = measure();
+    println!("instructions per central malloc/free pair: {central}");
+    println!("ns per central pair on this host: {central_ns:.2}");
 }
