@@ -3911,9 +3911,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(not(test))]
         #[cfg(feature = "profile")]
         let wait = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundLockWait);
-        #[cfg(all(not(test), feature = "profile"))]
-        let guard = self.inner.state.profile_foreground();
-        #[cfg(any(test, not(feature = "profile")))]
         let guard = self.inner.state.lock_interruptible();
         #[cfg(not(test))]
         #[cfg(feature = "profile")]
@@ -4234,15 +4231,8 @@ impl<W: Wait + 'static> BreenFs<W> {
     // Install sets the flag and the last share clears it, both under the
     // exclusion: the flag is set while replay or refresh remains (x11c M2).
     fn materialized<'a>(&self, mut state: MountGuard<'a, MountState<W>>) -> MountGuard<'a, MountState<W>> {
-        if self.inner.materialize.load(Ordering::Acquire) {
-            #[cfg(all(not(test), feature = "profile"))]
-            let previous = state.profile_materialize();
-            let done = state.materialize();
-            #[cfg(all(not(test), feature = "profile"))]
-            state.profile_restore(previous);
-            if done {
-                self.inner.materialize.store(false, Ordering::Release);
-            }
+        if self.inner.materialize.load(Ordering::Acquire) && state.materialize() {
+            self.inner.materialize.store(false, Ordering::Release);
         }
         state
     }
@@ -6590,8 +6580,6 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     // from a caller's flag (design 7.3).
                     if let Some(inner) = mount.upgrade() {
                         inner.worker.store(thread_token(), Ordering::Release);
-                        #[cfg(feature = "profile")]
-                        inner.state.profile_worker(thread_token());
                     }
                     loop {
                         let observed = signal.worker.epoch();
@@ -6634,8 +6622,6 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     }
                     if let Some(inner) = mount.upgrade() {
                         inner.worker.store(0, Ordering::Release);
-                        #[cfg(feature = "profile")]
-                        inner.state.profile_worker(0);
                     }
                     signal.started.store(false, Ordering::Release);
                     signal.wake_waiters();
@@ -6875,8 +6861,6 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         use core::fmt::Write;
         let text = &mut format::Appender(text);
         writeln!(text, "{name} breenfs mutation_costs=1 write_bytes={}", self.inner.costs.write_bytes()).map_err(|_| Errno(ENOMEM))?;
-        #[cfg(all(not(test), feature = "profile"))]
-        self.inner.state.profile_report(self.inner.id, text).map_err(|_| Errno(ENOMEM))?;
         self.inner.costs.report(self.inner.id, self.inner.root_id, text).map_err(|_| Errno(ENOMEM))
     }
     fn failure(&self) -> Option<(&'static str, i32)> {

@@ -12,42 +12,8 @@ use crate::sync::{SleepGuard, SleepLock};
 use crate::{fs::errno::Errno, syscall::errno::EINTR};
 use core::ops::{Deref, DerefMut};
 
-#[cfg(all(not(test), feature = "profile"))]
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-
-#[cfg(all(not(test), feature = "profile"))]
-struct Profile {
-    worker: AtomicUsize,
-    owner: AtomicUsize,
-    totals: [(AtomicU64, AtomicU64); 5],
-}
-
-#[cfg(all(not(test), feature = "profile"))]
-impl Profile {
-    fn new() -> Self {
-        Self {
-            worker: AtomicUsize::new(0),
-            owner: AtomicUsize::new(0),
-            totals: [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 5],
-        }
-    }
-}
-
-#[cfg(all(not(test), feature = "profile"))]
-struct ProfileOwner<'a>(&'a AtomicUsize);
-
-#[cfg(all(not(test), feature = "profile"))]
-impl Drop for ProfileOwner<'_> {
-    fn drop(&mut self) {
-        self.0.store(0, Ordering::Release);
-    }
-}
-
-
 pub struct MountLock<T> {
     inner: SleepLock<T>,
-    #[cfg(all(not(test), feature = "profile"))]
-    profile: Profile,
     // Host checks: whether the I7 guard counts this lock's holders. The
     // device's PublishToken (vfs.rs) is built on this lock and is not one.
     #[cfg(test)]
@@ -57,8 +23,6 @@ pub struct MountLock<T> {
 #[must_use]
 pub struct MountGuard<'a, T> {
     // Dropped first: the exclusion is released before the custody below.
-    #[cfg(all(not(test), feature = "profile"))]
-    owner: ProfileOwner<'a>,
     inner: SleepGuard<'a, T>,
     #[cfg(test)]
     lock: &'a MountLock<T>,
@@ -67,16 +31,6 @@ pub struct MountGuard<'a, T> {
 }
 
 impl<T> MountGuard<'_, T> {
-    #[cfg(all(not(test), feature = "profile"))]
-    pub(super) fn profile_materialize(&self) -> usize {
-        self.owner.0.swap(3, Ordering::AcqRel)
-    }
-
-    #[cfg(all(not(test), feature = "profile"))]
-    pub(super) fn profile_restore(&self, previous: usize) {
-        self.owner.0.store(previous, Ordering::Release);
-    }
-
     /// An admitted edit can need another metadata read after its first change.
     /// Let the edit finish before a pending kill unwinds the syscall.
     pub(super) fn protect_edit(&mut self) -> Result<(), Errno> {
@@ -97,8 +51,6 @@ impl<T> MountLock<T> {
     pub fn new(value: T) -> Self {
         Self {
             inner: SleepLock::new(value),
-            #[cfg(all(not(test), feature = "profile"))]
-            profile: Profile::new(),
             #[cfg(test)]
             counted: true,
         }
@@ -110,8 +62,6 @@ impl<T> MountLock<T> {
     pub fn uncounted(value: T) -> Self {
         Self {
             inner: SleepLock::new(value),
-            #[cfg(all(not(test), feature = "profile"))]
-            profile: Profile::new(),
             #[cfg(test)]
             counted: false,
         }
@@ -128,39 +78,6 @@ impl<T> MountLock<T> {
         Ok(self.guard(inner))
     }
 
-    #[cfg(all(not(test), feature = "profile"))]
-    pub(super) fn profile_worker(&self, thread: usize) {
-        self.profile.worker.store(thread, Ordering::Release);
-    }
-
-    #[cfg(all(not(test), feature = "profile"))]
-    pub(super) fn profile_foreground(&self) -> Result<MountGuard<'_, T>, Errno> {
-        let start = super::commit_signal::monotonic_ns();
-        let owner = self.profile.owner.load(Ordering::Acquire);
-        let class = if owner != 0 {
-            owner
-        } else {
-            usize::from(self.inner.is_locked()) * 4
-        };
-        let result = self.lock_interruptible();
-        let elapsed = super::commit_signal::monotonic_ns().saturating_sub(start);
-        let (count, ns) = &self.profile.totals[class];
-        count.fetch_add(1, Ordering::Relaxed);
-        ns.fetch_add(elapsed, Ordering::Relaxed);
-        result
-    }
-
-    #[cfg(all(not(test), feature = "profile"))]
-    pub(super) fn profile_report(&self, mount: usize, text: &mut impl core::fmt::Write) -> core::fmt::Result {
-        for (name, (count, ns)) in ["initially-free", "foreground", "commit-worker", "materialize", "transition"]
-            .into_iter().zip(&self.profile.totals)
-        {
-            writeln!(text, "mount_lock mount={mount} holder={name} count={} total_ns={}",
-                count.load(Ordering::Relaxed), ns.load(Ordering::Relaxed))?;
-        }
-        Ok(())
-    }
-
     pub fn try_lock(&self) -> Option<MountGuard<'_, T>> {
         let inner = self.inner.try_lock()?;
         Some(self.guard(inner))
@@ -173,16 +90,7 @@ impl<T> MountLock<T> {
         }
         #[cfg(test)]
         super::preempt::context::observe(super::preempt::context::Event::Acquire(self as *const Self as usize));
-        #[cfg(all(not(test), feature = "profile"))]
-        let owner = {
-            let worker = self.profile.worker.load(Ordering::Acquire);
-            let class = if worker != 0 && worker == super::node_cache::thread_token() { 2 } else { 1 };
-            self.profile.owner.store(class, Ordering::Release);
-            ProfileOwner(&self.profile.owner)
-        };
         MountGuard {
-            #[cfg(all(not(test), feature = "profile"))]
-            owner,
             inner,
             #[cfg(test)]
             lock: self,
