@@ -357,3 +357,34 @@ fn repeated_symbol_index_binds_to_the_first_definition_in_scope() {
         }
     }
 }
+
+#[test]
+fn weak_undefined_symbol_resolves_to_zero_at_each_record() {
+    for arch in ["aarch64", "x86_64"] {
+        let inner = Elf::read(arch, "lib/private/libinner.so");
+        let mut outer = Elf::read(arch, "lib/libouter.so");
+        // weak_slot's word record (ABS64 or R_X86_64_64) is S + A. The GOT
+        // record for the same index comes first; give the word an addend.
+        let word = record_at(&outer, "weak_slot");
+        let at = outer.rela(word);
+        outer.put(at + 16, 16);
+        let index = outer.word(at + 8) >> 32;
+        let count = (outer.word(outer.tag(DT_RELASZ)) / RELA_SIZE) as usize;
+        let got: Vec<_> = (0..count)
+            .filter(|&record| record != word && outer.word(outer.rela(record) + 8) >> 32 == index)
+            .collect();
+        assert_eq!(got.len(), 1, "{arch}: one GLOB_DAT record for missing_weak");
+        let scope = [
+            Object::parse(OUTER, &outer.bytes, OUTER_BIAS).unwrap(),
+            Object::parse(INNER, &inner.bytes, INNER_BIAS).unwrap(),
+        ];
+        let slots: BTreeMap<_, _> = relocate(&scope, 0)
+            .unwrap()
+            .into_iter()
+            .map(|patch| (patch.address, patch.value))
+            .collect();
+        let target = |record: usize| OUTER_BIAS + outer.word(outer.rela(record));
+        assert_eq!(slots[&target(got[0])], 0, "{arch}: GLOB_DAT of an unresolved weak");
+        assert_eq!(slots[&target(word)], 16, "{arch}: S + A with S = 0");
+    }
+}
