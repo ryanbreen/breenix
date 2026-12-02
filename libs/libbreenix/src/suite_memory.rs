@@ -658,8 +658,8 @@ pub fn slab_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
 /// pages, each times `unit`; `cap` is the credit's cap in pages. L is
 /// rounded against the credit: an object gained takes `1 / (4096 / size)`
 /// of a slab, the slab's tail included, and one freed gives back
-/// `size / 4096` of a page, its bytes. None when the classes differ between
-/// the readings, which fails the verdict anyway.
+/// `size / 4096` of a page, its bytes. `slab_net` gives no value when the
+/// classes differ between the readings, which fails the verdict anyway.
 struct SlabNet {
     unit: i128,
     slabs: i128,
@@ -706,7 +706,7 @@ fn slab_net(before: &Sample, after: &Sample) -> Option<SlabNet> {
 ///   (Major 2: a leak-free redistribution past one class's bound).
 ///
 /// The fall in free pages is S plus the pages kept outside the slab layer,
-/// and the credit is never more than `S - max(L, 0)`, so the count is at
+/// and the credit is at most `S - max(L, 0)`, so the count is at
 /// least the pages kept outside the slab layer plus `max(L, 0)`. 0 when
 /// the classes differ between the readings, which fails the verdict anyway.
 fn slab_credit(before: &Sample, after: &Sample) -> i64 {

@@ -967,7 +967,7 @@ fn a_reading_stamp_holds_every_cpus_magazines_until_it_has_read_them_all() {
 /// The round 2 review of #3443, Major 7: the stamp's limit counted the whole slot table,
 /// null slots included. On x86-64 the table is sized from the firmware's raw MADT entry
 /// count (`init_cpu_slots`), which can exceed the CPUs the scheduler brings up, so a
-/// 257-entry table with two CPUs registered refused every stamp and left every reading
+/// 257-entry table with two CPUs registered refused each stamp and left each reading
 /// release incomplete. The limit is on the CPUs whose magazines the stamp holds.
 #[test]
 fn a_reading_stamp_counts_populated_slots_not_the_table() {

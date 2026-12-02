@@ -275,7 +275,7 @@ fn named() -> [&'static SlabCache; 2] {
 }
 
 /// Each named cache's name and the slab pages it holds; a cache of objects
-/// above a page holds none (its objects are span blocks).
+/// above a page holds 0 (its objects are span blocks).
 pub(super) fn slab_pages() -> [(&'static str, usize); 2] {
     named().map(|cache| {
         let pages = match &cache.objects {

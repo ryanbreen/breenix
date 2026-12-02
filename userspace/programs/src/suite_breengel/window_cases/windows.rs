@@ -1237,10 +1237,10 @@ fn windows_churn() -> CaseResult {
         }
     };
     drain()?;
-    // Cycles in each half of the measured interval (DEV-162(3)(b)): 100 in all.
+    // Cycles in each half of the measured interval (DEV-162(3)(b)): 100 across the two.
     const CHURN_HALF_CYCLES: usize = 50;
     // The live objects the classes together may gain from the baseline to the end, which
-    // one object every two cycles reaches (the review of e0ba6976a).
+    // one object per two cycles reaches (the review of e0ba6976a).
     const SLAB_LIVE_LIMIT: i64 = 50;
     // The live objects any class, or the classes' gains summed, and the pages any slab
     // page kind may gain in the second half: under one object per two cycles, so one per
@@ -1374,8 +1374,8 @@ fn slab_site(site: &str) -> bool {
 
 /// The pages each kind of slab page outside the size classes holds as `/proc/breenix/kmem`
 /// read them (`slab_pages_<kind> <pages>` rows: each named cache, the descriptors and the
-/// magazines). A kernel that writes none gives none, and the slab page source's rest
-/// then holds them.
+/// magazines). A kernel without the rows gives an empty list, and the slab page source's
+/// rest then holds those pages.
 fn slab_kinds(report: &[u8]) -> Vec<(String, i64)> {
     let text = String::from_utf8_lossy(report);
     text.lines().filter_map(|line| {

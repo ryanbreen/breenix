@@ -75,8 +75,8 @@ pub(super) fn release_slab_stamp_begin() -> u64 {
     SLAB_PAGES_MOVED.load(Ordering::SeqCst)
 }
 
-/// Whether no slab page was taken or given back since `begin`, and none is
-/// being: no operation is in flight now, and none moved a frame since.
+/// Whether the slab pages held still since `begin`: 0 operations are in
+/// flight now, and the moved count still equals `begin`.
 ///
 /// An operation in flight when the release read `begin` either is still in
 /// flight now or has ended, and it counts a moved frame before it ends, so
