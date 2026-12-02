@@ -555,8 +555,10 @@ windows/churn keeps 10 warm-up and 100 measured cycles, run as two halves of 50,
 four points (warm-up, baseline, midpoint, end) by one function, `sample_point`: three
 complete op 6 releases, then MemFree, the frames report, `/proc/breenix/kmem`, MemFree, both
 reports again and MemFree, taken only when the three MemFree samples are equal and each
-second report agrees with the first (the frames report byte for byte, kmem in each slab
-class's and kind's pages), up to 16 tries (the review of f6fb77e57, Major 6). The verdict:
+second report agrees with the first (the frames report in each site's frames, kmem in each
+slab class's and kind's pages), up to 16 tries (the review of f6fb77e57, Major 6; the review
+of e4a8b6b46, Major 2). Then one more complete op 6 and a kmem read, whose stamp the classes
+are judged by (the review of e4a8b6b46, Major 1). The verdict:
 
 - Each exact site (each site but the slab page source) ends with no more frames than the
   fewest it held at the warm-up, baseline or midpoint (Major 6's leak).
@@ -568,7 +570,9 @@ class's and kind's pages), up to 16 tries (the review of f6fb77e57, Major 6). Th
 - In each half, from the baseline to the midpoint and from the midpoint to the end, no class
   and not the classes' gains summed gain more than 24 live objects, and no kind gains more
   than 24 pages, so one leaked object per cycle (50 in a half) fails unless one-time frees in
-  both halves absorb it (Major 4's second witness; the review of f6fb77e57, Major 4).
+  both halves absorb it (Major 4's second witness; the review of f6fb77e57, Major 4). A
+  class's first-half gain counts no more than the live objects it holds at the end (the
+  review of e4a8b6b46, Major 3).
 - The slab page source's rest is its frames less the classes' slabs and the kinds' pages
   from the kmem report read in the same point's bracket, not from op 6's stamp.
 
@@ -815,6 +819,47 @@ repeat boot runs at the fix's head.
 Major 1's limit, as DEV-166(2) accepts it: a leak whose objects each pin a fresh slab counts
 by its live bytes, not by the pages it pins, until the slack it adds passes the 750-page
 cap. 49 such 1024-byte objects count 13 (`slabslope-r2/recredit.py`).
+
+### The review of e4a8b6b46: 3 Majors, each fixed check-first
+
+gpt-6.2-sol's review of e4a8b6b46 raised 3 Majors, 3 of 3 in windows/churn. Each check is red at
+the head before its fix, in `tests/breengel_churn_reading_test.py`:
+
+| Major | Check, red at | Fix |
+|---|---|---|
+| 2: other processes' teardowns move the frames report's mapped counts and owner rows between two reads, while each site's frames, MemFree and the slab pages agree; the byte-for-byte compare spent all 16 tries | 529da0734, at e4a8b6b46 (28 of 29) | 5332a0e6f, a point's two frames reports compared by each site row's frames and location (`same_frame_sites`) |
+| 3: a 512-byte class, empty at the baseline, holds 25 live objects at the midpoint and 0 at the end; the first half's bound of 24 failed it | d94ec034b, at 5332a0e6f (29 of 30) | 7eae480b0, a class's first-half gain counts no more than its live objects at the end |
+| 1: 50 live 256-byte objects in 3 new slabs, kept after the end's op 6 stamp and before its reports; the reports showed the slabs, the stamp the case judged did not | bebfa9f72, at 7eae480b0 (30 of 31) | 51fc78456, each point's classes stamped by one more complete op 6 after its reports |
+
+Why Major 3's bound holds against a leak: an object leaked in the first half is still live
+at the end, so the first half's leaked objects number no more than the class's live objects
+at the end. The f6fb77e57 review's Major 4 witness (one object per cycle beside 63 frees in
+the second half) ends with 177 live objects in its class and still fails on its first
+half's 50. With one-time frees only in the first half, the second half's bound is unchanged.
+
+After 51fc78456 a clean run's points make 4 op 6 calls each (0-3, 4-7, 8-11, 12-15 in the
+stand-in): 3 before the reports and 1 after. The stand-in's fixtures keyed to call numbers
+moved to the same points (`transient_owner` gives its frame back after the seventh call, the
+EAGAIN tests take calls 9 and 13 for the midpoint's and the end's three), and the clean
+EAGAIN test adds calls 3 and 15, the warm-up's and the end's post-report releases.
+
+Deviations (DEV-39(2)), each a test-shape detail with the architecture unchanged:
+
+- DEV-162(3)(c)'s fixed order gains a step: after the reports and MemFree, one complete op 6
+  and a kmem read for the stamp. The stamp before the reports cannot count objects kept
+  after it that the reports show, and no stamp is taken without an op 6.
+- DEV-166(1) accepted "agreeing double reads" for Major 6; the frames reports now agree in
+  each site's frames and location rather than byte for byte, because those are what the
+  verdict reads and teardowns elsewhere move the rest.
+- The first-half bound of 27b5fb0b7 (DEV-166(1)) now caps each class's gain by its live
+  objects at the end. That is stricter than DEV-162(3)(b)'s second half alone and passes
+  only first-half gains the end stamp shows were not kept.
+
+Host tests run once at 51fc78456: `tests/breengel_churn_reading_test.py` 31 of 31. The
+suite-breengel bin builds for aarch64 and x86_64 with 0 warnings. No boot was run for this
+round (DEV-30); whether each point's post-report op 6 completes within its 200 calls on a
+guest is the acceptance boot's to show, and churn's `incomplete-releases` value counts any
+it waited out.
 
 ## Acceptance result of 788d634cb (an earlier round)
 
