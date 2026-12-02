@@ -13,9 +13,10 @@
 //! there that the handler cannot resolve as it would for a user-mode access
 //! (a copy-on-write write, or user-stack growth) resumes at the routine's
 //! fixup, so a bad pointer becomes EFAULT instead of a kernel fault.
-//! On aarch64 the routine uses the unprivileged `ldtr`/`sttr` forms, so
-//! the page must also be readable or writable from EL0; on x86_64 CR0.WP makes
-//! a write to a read-only page fault.
+//! On aarch64 the routine uses the unprivileged `ldtr`/`sttr` forms (and,
+//! where the CPU has FEAT_MOPS, the copies whose user side is unprivileged),
+//! so the page must also be readable or writable from EL0; on x86_64 CR0.WP
+//! makes a write to a read-only page fault.
 
 use super::SyscallResult;
 
@@ -74,12 +75,49 @@ breenix_uaccess_fixup:
 // faulting word byte by byte from its start. Both pointers and x2 (bytes left)
 // advance only after a successful store, so the byte fixup returns the exact
 // remainder.
+//
+// Copies of 64 bytes or more take a wide path first. The user side stays
+// unprivileged, so EL0's permissions still decide each user access: a
+// PROT_NONE page is mapped valid for EL1 (`anon_map::page_flags`), and a
+// privileged pair access would read or write it where LDTR/STTR fault. A byte
+// head aligns the user pointer to 8, so no user word crosses a page; each
+// iteration then moves 64 bytes as eight unprivileged user words and four
+// kernel pairs (LDP/STP). A fault on a user word resumes the narrow routine at
+// the start of its 64-byte block, which finishes the copy or stops at the exact
+// first byte it cannot reach. A write so resumed stores the block's earlier
+// words again with the same bytes.
+//
+// With FEAT_MOPS the Rust callers use the forward-only copy instead, with
+// unprivileged reads (CPYF*RT) or writes (CPYF*WT). A fault the handler cannot
+// resolve, or a Memory Copy exception taken because the copy moved to a CPU
+// using the other algorithm (Arm ARM, CPYFP* option A or B), resumes the narrow
+// routine from the progress the CPY registers record: option A's main and
+// epilogue hold minus the bytes left in Xn and the end addresses in Xd and Xs;
+// option B, and a prologue fault in either option, hold the bytes left and the
+// next addresses.
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
     r#"
     .pushsection .text.breenix_uaccess, "ax"
+    .arch_extension mops
     .global breenix_uaccess_read
     .global breenix_uaccess_write
+    .global breenix_uaccess_read_narrow
+    .global breenix_uaccess_write_narrow
+    .global breenix_uaccess_load_head
+    .global breenix_uaccess_load_block
+    .global breenix_uaccess_load_block_end
+    .global breenix_uaccess_store_head
+    .global breenix_uaccess_store_block
+    .global breenix_uaccess_store_block_end
+    .global breenix_uaccess_read_mops
+    .global breenix_uaccess_read_mops_start
+    .global breenix_uaccess_read_mops_end
+    .global breenix_uaccess_read_mops_resume
+    .global breenix_uaccess_write_mops
+    .global breenix_uaccess_write_mops_start
+    .global breenix_uaccess_write_mops_end
+    .global breenix_uaccess_write_mops_resume
     .global breenix_uaccess_load8
     .global breenix_uaccess_load8_fixup
     .global breenix_uaccess_load
@@ -95,6 +133,9 @@ core::arch::global_asm!(
     .global breenix_uaccess_fixup
 // breenix_uaccess_read(dst: x0 kernel, src: x1 user, len: x2) -> x0 (the bytes not copied)
 breenix_uaccess_read:
+    cmp x2, #64
+    b.hs .Lread_wide
+breenix_uaccess_read_narrow:
     cmp x2, #8
     b.lo .Lread_tail
     neg x4, x0
@@ -141,8 +182,62 @@ breenix_uaccess_load:
 .Lread_done:
     mov x0, #0
     ret
+.Lread_wide:
+    ands x4, x1, #7
+    b.eq .Lread_block
+    mov x5, #8
+    sub x4, x5, x4
+.Lread_head:
+breenix_uaccess_load_head:
+    ldtrb w3, [x1]
+    strb w3, [x0], #1
+    add x1, x1, #1
+    sub x2, x2, #1
+    subs x4, x4, #1
+    b.ne .Lread_head
+    cmp x2, #64
+    b.lo breenix_uaccess_read_narrow
+.Lread_block:
+breenix_uaccess_load_block:
+    ldtr x3, [x1]
+    ldtr x4, [x1, #8]
+    ldtr x5, [x1, #16]
+    ldtr x6, [x1, #24]
+    ldtr x7, [x1, #32]
+    ldtr x8, [x1, #40]
+    ldtr x9, [x1, #48]
+    ldtr x10, [x1, #56]
+breenix_uaccess_load_block_end:
+    stp x3, x4, [x0]
+    stp x5, x6, [x0, #16]
+    stp x7, x8, [x0, #32]
+    stp x9, x10, [x0, #48]
+    add x0, x0, #64
+    add x1, x1, #64
+    sub x2, x2, #64
+    cmp x2, #64
+    b.hs .Lread_block
+    b breenix_uaccess_read_narrow
+// breenix_uaccess_read_mops(dst: x0 kernel, src: x1 user, len: x2) -> x0 (the bytes not copied)
+breenix_uaccess_read_mops:
+breenix_uaccess_read_mops_start:
+    cpyfprt [x0]!, [x1]!, x2!
+    cpyfmrt [x0]!, [x1]!, x2!
+    cpyfert [x0]!, [x1]!, x2!
+breenix_uaccess_read_mops_end:
+    mov x0, #0
+    ret
+breenix_uaccess_read_mops_resume:
+    tbz x2, #63, breenix_uaccess_read_narrow
+    add x0, x0, x2
+    add x1, x1, x2
+    neg x2, x2
+    b breenix_uaccess_read_narrow
 // breenix_uaccess_write(dst: x0 user, src: x1 kernel, len: x2) -> x0 (the bytes not copied)
 breenix_uaccess_write:
+    cmp x2, #64
+    b.hs .Lwrite_wide
+breenix_uaccess_write_narrow:
     cmp x2, #8
     b.lo .Lwrite_tail
     neg x4, x1
@@ -191,6 +286,58 @@ breenix_uaccess_store:
 .Lwrite_done:
     mov x0, #0
     ret
+.Lwrite_wide:
+    ands x4, x0, #7
+    b.eq .Lwrite_block
+    mov x5, #8
+    sub x4, x5, x4
+.Lwrite_head:
+    ldrb w3, [x1]
+breenix_uaccess_store_head:
+    sttrb w3, [x0]
+    add x0, x0, #1
+    add x1, x1, #1
+    sub x2, x2, #1
+    subs x4, x4, #1
+    b.ne .Lwrite_head
+    cmp x2, #64
+    b.lo breenix_uaccess_write_narrow
+.Lwrite_block:
+    ldp x3, x4, [x1]
+    ldp x5, x6, [x1, #16]
+    ldp x7, x8, [x1, #32]
+    ldp x9, x10, [x1, #48]
+breenix_uaccess_store_block:
+    sttr x3, [x0]
+    sttr x4, [x0, #8]
+    sttr x5, [x0, #16]
+    sttr x6, [x0, #24]
+    sttr x7, [x0, #32]
+    sttr x8, [x0, #40]
+    sttr x9, [x0, #48]
+    sttr x10, [x0, #56]
+breenix_uaccess_store_block_end:
+    add x0, x0, #64
+    add x1, x1, #64
+    sub x2, x2, #64
+    cmp x2, #64
+    b.hs .Lwrite_block
+    b breenix_uaccess_write_narrow
+// breenix_uaccess_write_mops(dst: x0 user, src: x1 kernel, len: x2) -> x0 (the bytes not copied)
+breenix_uaccess_write_mops:
+breenix_uaccess_write_mops_start:
+    cpyfpwt [x0]!, [x1]!, x2!
+    cpyfmwt [x0]!, [x1]!, x2!
+    cpyfewt [x0]!, [x1]!, x2!
+breenix_uaccess_write_mops_end:
+    mov x0, #0
+    ret
+breenix_uaccess_write_mops_resume:
+    tbz x2, #63, breenix_uaccess_write_narrow
+    add x0, x0, x2
+    add x1, x1, x2
+    neg x2, x2
+    b breenix_uaccess_write_narrow
 // breenix_uaccess_cmpxchg(word: x0 user, expected: w1, new: w2, seen: x3 kernel)
 //     -> x0 (0 = done, 1 = faulted); *seen = the value the word held.
 // The exclusive pair runs with EL1's permissions (PAN is clear); the caller
@@ -238,6 +385,38 @@ extern "C" {
     #[cfg(target_arch = "aarch64")]
     fn breenix_uaccess_write(dst: *mut u8, src: *const u8, len: usize) -> usize;
     #[cfg(target_arch = "aarch64")]
+    fn breenix_uaccess_read_mops(dst: *mut u8, src: *const u8, len: usize) -> usize;
+    #[cfg(target_arch = "aarch64")]
+    fn breenix_uaccess_write_mops(dst: *mut u8, src: *const u8, len: usize) -> usize;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_read_narrow: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_write_narrow: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_load_head: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_load_block: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_load_block_end: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_head: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_block: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_block_end: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_read_mops_start: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_write_mops_start: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_read_mops_end: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_read_mops_resume: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_write_mops_end: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_write_mops_resume: u8;
+    #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load8: u8;
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load8_fixup: u8;
@@ -270,6 +449,8 @@ pub fn uaccess_fixup(pc: u64, addr: u64) -> Option<u64> {
         return None;
     }
     // A word fault resumes at the byte loop with the same pointers and count.
+    // A wide block's word fault resumes the narrow routine at the block's
+    // start, and a FEAT_MOPS copy's fault at the progress its registers hold.
     #[cfg(target_arch = "aarch64")]
     {
         if pc == core::ptr::addr_of!(breenix_uaccess_load8) as u64 {
@@ -277,6 +458,26 @@ pub fn uaccess_fixup(pc: u64, addr: u64) -> Option<u64> {
         }
         if pc == core::ptr::addr_of!(breenix_uaccess_store8) as u64 {
             return Some(core::ptr::addr_of!(breenix_uaccess_store8_fixup) as u64);
+        }
+        let blocks = [
+            (
+                core::ptr::addr_of!(breenix_uaccess_load_block),
+                core::ptr::addr_of!(breenix_uaccess_load_block_end),
+                core::ptr::addr_of!(breenix_uaccess_read_narrow),
+            ),
+            (
+                core::ptr::addr_of!(breenix_uaccess_store_block),
+                core::ptr::addr_of!(breenix_uaccess_store_block_end),
+                core::ptr::addr_of!(breenix_uaccess_write_narrow),
+            ),
+        ];
+        for (start, end, resume) in blocks {
+            if pc >= start as u64 && pc < end as u64 {
+                return Some(resume as u64);
+            }
+        }
+        if let Some(resume) = uaccess_mops_resume(pc) {
+            return Some(resume);
         }
     }
     // Only the addresses of these assembly labels are taken. A copy's fault
@@ -292,6 +493,8 @@ pub fn uaccess_fixup(pc: u64, addr: u64) -> Option<u64> {
     let copies = [
         core::ptr::addr_of!(breenix_uaccess_load),
         core::ptr::addr_of!(breenix_uaccess_store),
+        core::ptr::addr_of!(breenix_uaccess_load_head),
+        core::ptr::addr_of!(breenix_uaccess_store_head),
     ];
     #[cfg(target_arch = "aarch64")]
     let others = [
@@ -306,6 +509,66 @@ pub fn uaccess_fixup(pc: u64, addr: u64) -> Option<u64> {
     } else {
         None
     }
+}
+
+/// Where a copy resumes if `pc` is one of the FEAT_MOPS copy instructions:
+/// for a fault there (`uaccess_fixup`), and for the Memory Copy exception
+/// (EC 0x27) or an undefined-instruction exception taken there, which a copy
+/// that moved to a CPU using the other algorithm, or lacking FEAT_MOPS, raises.
+/// Called from the exception handlers: no locks, no allocation, no output.
+#[cfg(target_arch = "aarch64")]
+pub fn uaccess_mops_resume(pc: u64) -> Option<u64> {
+    let copies = [
+        (
+            core::ptr::addr_of!(breenix_uaccess_read_mops_start),
+            core::ptr::addr_of!(breenix_uaccess_read_mops_end),
+            core::ptr::addr_of!(breenix_uaccess_read_mops_resume),
+        ),
+        (
+            core::ptr::addr_of!(breenix_uaccess_write_mops_start),
+            core::ptr::addr_of!(breenix_uaccess_write_mops_end),
+            core::ptr::addr_of!(breenix_uaccess_write_mops_resume),
+        ),
+    ];
+    copies
+        .into_iter()
+        .find(|&(start, end, _)| pc >= start as u64 && pc < end as u64)
+        .map(|(_, _, resume)| resume as u64)
+}
+
+/// Whether copies of 64 bytes or more use FEAT_MOPS. Each CPU reports its
+/// ID_AA64ISAR2_EL1.MOPS field as it comes online: the boot CPU's sets this,
+/// and a CPU without the feature clears it for good.
+#[cfg(target_arch = "aarch64")]
+static UACCESS_MOPS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+#[cfg(target_arch = "aarch64")]
+const MOPS_SEEN: u8 = 1;
+#[cfg(target_arch = "aarch64")]
+const MOPS_ABSENT: u8 = 2;
+
+/// The copies of at least this many bytes take the wide paths.
+#[cfg(target_arch = "aarch64")]
+const WIDE_COPY: usize = 64;
+
+/// Record this CPU's copy features (ID_AA64ISAR2_EL1.MOPS, bits [19:16];
+/// Arm ARM: 0b0001 means the CPY* and SET* instructions are implemented).
+/// Each CPU calls this once as it comes online.
+#[cfg(target_arch = "aarch64")]
+pub fn note_cpu_copy_features() {
+    let isar2: u64;
+    // SAFETY: ID_AA64ISAR2_EL1 is in the ID register space, whose unallocated
+    // encodings read as 0 on CPUs that predate it (Arm ARM, RAZ ID registers).
+    unsafe {
+        core::arch::asm!("mrs {}, s3_0_c0_c6_2", out(reg) isar2, options(nomem, nostack, preserves_flags));
+    }
+    let bit = if (isar2 >> 16) & 0xf != 0 { MOPS_SEEN } else { MOPS_ABSENT };
+    UACCESS_MOPS.fetch_or(bit, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn use_mops(len: usize) -> bool {
+    len >= WIDE_COPY && UACCESS_MOPS.load(core::sync::atomic::Ordering::Relaxed) == MOPS_SEEN
 }
 
 /// Copy `len` bytes from user address `src` into the kernel buffer `dst`. The
@@ -325,7 +588,13 @@ pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
     #[cfg(target_arch = "x86_64")]
     let left = unsafe { breenix_uaccess_copy(dst, src as *const u8, len) };
     #[cfg(target_arch = "aarch64")]
-    let left = unsafe { breenix_uaccess_read(dst, src as *const u8, len) };
+    let left = unsafe {
+        if use_mops(len) {
+            breenix_uaccess_read_mops(dst, src as *const u8, len)
+        } else {
+            breenix_uaccess_read(dst, src as *const u8, len)
+        }
+    };
     if left == 0 {
         Ok(())
     } else {
@@ -389,7 +658,13 @@ pub fn write_user_prefix(dst: u64, src: *const u8, len: usize) -> usize {
     #[cfg(target_arch = "x86_64")]
     let left = unsafe { breenix_uaccess_copy(dst as *mut u8, src, len) };
     #[cfg(target_arch = "aarch64")]
-    let left = unsafe { breenix_uaccess_write(dst as *mut u8, src, len) };
+    let left = unsafe {
+        if use_mops(len) {
+            breenix_uaccess_write_mops(dst as *mut u8, src, len)
+        } else {
+            breenix_uaccess_write(dst as *mut u8, src, len)
+        }
+    };
     len - left
 }
 
