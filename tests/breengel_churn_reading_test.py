@@ -203,16 +203,16 @@ fn leak_one(index: usize) {
 /// (Major 6's passed leak).
 #[derive(Clone, Copy)]
 struct Scenario {
-    magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, freed_elsewhere: i64,
-    slab_fragment: bool, leak_per_cycle: bool, outside_page: bool,
+    magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, eagain_once_at: u32,
+    freed_elsewhere: i64, slab_fragment: bool, leak_per_cycle: bool, outside_page: bool,
     split_leak: bool, offset_classes: bool, transient_cache: bool, transient_owner: bool,
     leak_once: bool, free_baseline: bool, named_swap_once: bool, named_swap_per_cycle: bool,
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
-        magazines: false, retained_frames: 0, report_bytes: 100, eagain_calls: 0, freed_elsewhere: 0,
-        slab_fragment: false, leak_per_cycle: false, outside_page: false,
+        magazines: false, retained_frames: 0, report_bytes: 100, eagain_calls: 0, eagain_once_at: u32::MAX,
+        freed_elsewhere: 0, slab_fragment: false, leak_per_cycle: false, outside_page: false,
         split_leak: false, offset_classes: false, transient_cache: false, transient_owner: false,
         leak_once: false, free_baseline: false, named_swap_once: false, named_swap_per_cycle: false,
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
@@ -290,7 +290,7 @@ mod libbreenix {
         pub fn release_caches() -> Result<u64, String> {
             let call = super::super::RELEASES.with(|c| { let n = c.get(); c.set(n + 1); n });
             let scenario = super::super::SCENARIO.with(|s| s.get());
-            if call < scenario.eagain_calls {
+            if call < scenario.eagain_calls || call == scenario.eagain_once_at {
                 return Err(String::from("EAGAIN"));
             }
             let kept = super::super::MAGAZINES.with(|m| m.replace(0));
@@ -516,10 +516,40 @@ fn one_retained_frame_fails_though_another_owner_frees_a_page() {
     assert!(run(s).is_err(), "100 cycles that retained one 4 KiB frame passed because another owner freed a page");
 }
 
+/// The review of 450cfad8f: the warm-up's release may not discard EAGAIN. A warm-up whose
+/// releases stay incomplete far past any wait (10,000 calls) fails the case.
 #[test]
-fn an_incomplete_warm_up_release_fails_the_case() {
-    let s = Scenario { eagain_calls: 1, ..Scenario::CLEAN };
-    assert!(run(s).is_err(), "the case passed though the warm-up's RELEASE_CACHES answered EAGAIN");
+fn a_warm_up_release_that_never_completes_fails_the_case() {
+    let s = Scenario { eagain_calls: 10_000, ..Scenario::CLEAN };
+    assert!(run(s).is_err(), "the case passed though the warm-up's RELEASE_CACHES answered EAGAIN 10,000 times");
+}
+
+/// Op 6 answers EAGAIN for a state that passes (a busy lock, a page operation in flight,
+/// the GPU table copy skipped while a magazine stayed with a CPU), and a later release
+/// gives back what it kept; the suite readings wait for a complete one (DEV-139). The
+/// slab slope acceptance boot's churn failed on one such EAGAIN at its first point
+/// (7279987c2, 128 ms). A point samples only after three complete releases in a row, so
+/// one incomplete release before them, at the warm-up's first call, inside a point's
+/// three (call 1) or at the end's (call 10), leaves a clean run passing.
+#[test]
+fn an_incomplete_release_followed_by_complete_ones_passes() {
+    for (eagain_calls, eagain_once_at) in [(1, u32::MAX), (3, u32::MAX), (0, 1), (0, 10)] {
+        let s = Scenario { eagain_calls, eagain_once_at, ..Scenario::CLEAN };
+        if let Err(e) = run(s) {
+            panic!("a clean run failed on an incomplete release (first {eagain_calls} calls, or call {eagain_once_at}): {e:?}");
+        }
+    }
+}
+
+/// An incomplete release inside a point restarts its three: a magazine page kept by the
+/// incomplete call is given back by a later complete one before the sample, and a frame
+/// the cycles keep still fails.
+#[test]
+fn a_retained_frame_fails_whatever_releases_were_incomplete() {
+    for eagain_once_at in [1, 7, 10] {
+        let s = Scenario { magazines: true, retained_frames: 1, report_bytes: 14_000, eagain_once_at, ..Scenario::CLEAN };
+        assert!(run(s).is_err(), "a retained frame passed beside an incomplete release at call {eagain_once_at}");
+    }
 }
 
 /// DEV-158(2)(e): one slab page more after the cycles, holding no new live object, as the
