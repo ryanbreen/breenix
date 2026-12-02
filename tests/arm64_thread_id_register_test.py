@@ -110,15 +110,22 @@ class ThreadIdRegister(unittest.TestCase):
 
     def test_every_call_names_one_thread(self):
         """A call outside the listed dispatch functions must also pass a
-        thread's own pointer and ID."""
+        thread's own pointer and ID. The pattern that finds those calls must
+        find the listed dispatches' calls too, so a tree with no calls, or a
+        pattern that misses them, fails rather than passing with nothing to
+        inspect."""
         helper = item(self.context_switch, HELPER) or ''
-        text = self.context_switch.replace(helper, '')
+        everywhere = self.context_switch.replace(helper, '')
+        text = everywhere
         for signature in INSTALLERS:
             text = text.replace(item(self.context_switch, signature) or '', '')
         for path, source in kernel_sources():
             if path != ROOT / CONTEXT_SWITCH:
                 text += code_only(source)
-        for call in re.findall(r'install_thread_registers\(([^;]*)\);', text):
+        call = re.compile(r'install_thread_registers\(([^;]*)\);')
+        self.assertGreaterEqual(len(call.findall(everywhere)), len(INSTALLERS),
+                                'the call pattern finds fewer calls than there are dispatches')
+        for call in call.findall(text):
             parts = tuple(part.strip() for part in call.split(','))
             self.assertRegex(parts[0], r'^(\w+)\.context\.tpidr_el0$', call)
             owner = parts[0].split('.', 1)[0]
