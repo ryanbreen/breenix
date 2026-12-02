@@ -90,11 +90,12 @@ breenix_uaccess_fixup:
 // registers. x16 holds the user address up to which the destination already
 // holds the copy (the head word's 8 bytes, or the bytes the last block
 // overlaps). A fault on a block's user word resumes the narrow routine at the
-// later of x16 and the end of the block's words already stored (none for a
-// read; the words before the faulting one for a write), which finishes the
-// copy or stops at the exact first byte it cannot reach. The count returned
-// therefore covers every byte written, even when the buffer is revoked
-// between the fault and the retry.
+// later of x16 and the end of the block's words already stored (a read block
+// stores after its loads; a write block has stored the words before the
+// faulting one), which finishes the copy or stops at the exact first byte it
+// cannot reach. The count returned therefore matches the bytes written, even
+// when the buffer is revoked between the fault and the retry
+// (tests/arm64_usercopy_test.py, `revoked`).
 //
 // With FEAT_MOPS the Rust callers use the forward-only copy instead, with
 // unprivileged reads (CPYF*RT) or writes (CPYF*WT). A fault the handler cannot
@@ -268,10 +269,10 @@ breenix_uaccess_load_block_end:
     add x0, x0, x4
     mov x2, #64
     b .Lread_block
-// A fault on a block's user word: none of the block has reached the kernel
-// buffer, which holds the user bytes up to x16 (the head word's, or the bytes
-// the last block overlaps) or up to the block's start. The narrow routine
-// resumes at the later of the two.
+// A fault on a block's user word: the block's loaded words are not yet in the
+// kernel buffer, which holds the user bytes up to x16 (the head word's, or the
+// bytes the last block overlaps) or up to the block's start. The narrow
+// routine resumes at the later of the two.
 breenix_uaccess_load_block_fixup:
     cmp x16, x1
     csel x3, x16, x1, hi
