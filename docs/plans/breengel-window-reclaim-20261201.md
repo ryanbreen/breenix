@@ -452,6 +452,29 @@ place (`Sample::refresh`), so the round's new sample and `hold`'s copies live on
 between releases; the timeout path takes its closing release before it copies the
 stamps. The second boot tests this reading of the code.
 
+### Acceptance boot 2 at e296a0d74: 3 of 3 suites pass
+
+One ARM64 QEMU boot, the same three suites and launch, 7:22 to 7:28 PM ET, evidence in
+`churnslab/r4/boot2/` (`r4/prediction2.md` written before it). Scored with
+`scripts/suite-sequence.py score processes,breengel,gui-apps <serial> --arch aarch64`:
+PASS, 3 of 3 suites.
+
+- processes 154 of 154; breengel 401 of 401 with windows/churn PASS (MemFree change 0 kB);
+  gui-apps 74 of 74.
+- The six readings settled in 103 to 404 ms; 0 of 6 ended with the free count moving.
+- Memory readings, each with 25 class rows per side (`r4/boot2-classrows.txt`):
+
+| suite | free short | slab credit | counted | largest class slack growth |
+|---|---|---|---|---|
+| processes | 18 | 3 | 24 | +1 |
+| breengel | 43 | 29 | 41 | +6 (2048-byte class) |
+| gui-apps | 50 | 28 | 27 | +17 (64-byte class) |
+
+breengel's 41 is over the predicted 20 to 40: its span slack fell by 15 pages, so live span
+bytes count page for page (span credit -27, #3426's rule), beside a slab credit of 29 spread
+over 11 classes. Its classes' slabs moved +33 and their slack +29; the largest live rise
+is the 32-byte class's 70 objects (2,240 bytes).
+
 ## Acceptance result of 788d634cb (an earlier round)
 
 The kernel and userspace trees at 788d634cb, the first acceptance boot's head
