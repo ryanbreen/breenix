@@ -2803,9 +2803,11 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   (`a_pinned_generation_keeps_its_released_blocks_pending` and
   `a_publication_hold_lets_a_reader_finish_while_commits_keep_arriving`) published a write of a file
   while a `read` of that file was in the device. From E3-7 that write waits for the read's I/O lock
-  (7.3), so on the writer's own mount their reader A is a population of the page, a fill that holds no
-  I/O lock and can still meet that commit; their read-only variants keep `read`. The first also drops
-  the page its warm-up read read ahead, so A's request is still the data block.
+  (7.3), so the writable block-reuse check uses a population and drops the page its warm-up read
+  prefetched; both read-only variants keep `read`.
+  For #3476 (DEV-39(2)), the writable publication-hold check drives `fill` with a private batch and
+  gates each current data block because the old gate stopped `open` on metadata, letting the writer
+  make the target page resident before the population could start a fill.
 - **E3-7, the bytes past a read's count (7.1).** Snapshot views' passes (`ViewRead`) also stop filling
   the buffer past the bytes they read, so a BreenFS read writes only within its count, and the
   `vfs-host-tests` checks that pinned the old fill of that tail (`trait_adapter`'s EOF tail, `equal_bytes` in
