@@ -460,12 +460,14 @@ fn the_faulting_pages_failures_are_unchanged() {
 }
 
 #[test]
-fn only_private_anonymous_writable_non_stack_vmas_go_ahead() {
+fn only_private_anonymous_writable_non_executable_non_stack_vmas_go_ahead() {
     let private = MAP_PRIVATE | MAP_ANONYMOUS;
     let rw = PROT_READ | PROT_WRITE;
     assert!(goes_ahead(private, rw, false));
-    assert!(goes_ahead(private, rw | PROT_EXEC, false));
     for (name, flags, prot, shm) in [
+        // A page mapped ahead of a data fault would be published executable
+        // with no instruction-cache maintenance for its recycled frame.
+        ("executable (PROT_EXEC)", private, rw | PROT_EXEC, false),
         ("shared anonymous", MAP_SHARED | MAP_ANONYMOUS, rw, false),
         ("private file", MAP_PRIVATE, rw, false),
         ("read-only", private, PROT_READ, false),
