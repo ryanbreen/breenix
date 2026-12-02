@@ -380,22 +380,25 @@ and scorers (53d4b6294) and the churn case (ae1f30a82).
   retained.
 - **Why the new count is exact for live objects.** A class's live objects are the objects its
   slabs have handed out less the rounds in each CPU's loaded and previous magazines and in
-  its depot (`Magazines::class_live`). It reads them with the depot lock, the class's list
-  lock and each CPU's magazine lock held (each by `try_lock`; a busy one leaves the release
-  incomplete), so no round moves between the two counts. `retire()` moves detached magazines'
+  its depot (`Kmem::class_live`). It reads them with the depot lock, the class's list
+  lock and each CPU's magazine lock held, the CPUs' locks kept until the last CPU is read
+  (each by `try_lock`; a busy one leaves the release incomplete), so no round moves between
+  the counts. `retire()` moves detached magazines'
   rounds back into the slabs after they leave the depot's count and outside the depot
   lock; it counts itself in `Depot::retiring` meanwhile, and a stamp taken while it runs is
   refused. The stamp is taken inside
   `release_kept_spans`, just before the free count, and a slab page taken or given back
-  between them (`SLAB_PAGE_OPS`) leaves the release incomplete, so the stamp and the free
-  count describe one state. The host check `a_reading_stamp_counts_a_class_by_its_live_objects`
+  between them (`SLAB_PAGE_OPS`, counted before the frame moves) leaves the release
+  incomplete, so the stamp and the free count describe one state. The host check `a_reading_stamp_counts_a_class_by_its_live_objects`
   (tools/kmem-host-tests/tests/slab_magazine.rs) holds the count against rounds left in two
   magazines and the depot.
 
 ### Decisions
 
 - **The reading (DEV-158(2)(a), (b)).** A class's slack is its slabs less
-  `ceil(live * size / 4096)`. Its credit is `min(slack growth, max(0, slab growth))`: a
+  `ceil(live / (4096 / size))`, each object taking its share of a slab (review of
+  e0ba6976a, below). Its credit is `min(slack growth, max(0, slab growth))`, exact per
+  class and rounded down only in the sum: a
   fragmented class's extra pages come off, live objects that fill slabs already held lower
   the slack and so count page for page, and objects freed inside slabs that stay earn
   no credit. Both records print a row per class, and the scorer recomputes rows, totals,
@@ -407,10 +410,12 @@ and scorers (53d4b6294) and the churn case (ae1f30a82).
 - **Churn (DEV-158(2)(c)).** The class check applies to the 25 size classes (`CLASSES` in
   kernel/src/memory/slab_cache.rs), a superset of the window path's classes. The slab page
   source's frames may grow only by the size classes' new slabs, so a page from a named cache, a slab descriptor or a magazine (no class
-  row) still fails. MemFree may fall by those slab pages alone; the anonymous, span and
-  page-table sites stay exact. The before stamp is the warm-up release's, and the frames and
-  kmem reports are read after it and after the closing release, outside the measured
-  interval (the Minor from the review of 291c8bdff).
+  row) still fails. The anonymous, span and page-table sites stay exact. As revised by the
+  review of e0ba6976a (below): the live bound applies to the classes together, the slab page
+  source is compared with the classes' net slab change, MemFree may fall by no more than
+  the reports' net frames, and the baseline reports are read after `free_before`'s last
+  release and before its last MemFree sample, still outside the measured interval (the
+  Minor from the review of 291c8bdff).
 
 ### The third pass under the new count (DEV-158(2)(f))
 
@@ -475,6 +480,22 @@ bytes count page for page (span credit -27, #3426's rule), beside a slab credit 
 over 11 classes. Its classes' slabs moved +33 and their slack +29; the largest live rise
 is the 32-byte class's 70 objects (2,240 bytes).
 
+### The review of e0ba6976a: 8 Majors, 7 fixed check-first, 1 rebutted
+
+gpt-6.2-sol reviewed the T call as its adversary (DEV-158(3)). Each fix has its check in the
+commit before it, red at e0ba6976a.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | 490 live 400-byte objects in 49 new slabs read 48: the tails were credited as slack | Fixed: a class's slack is its slabs less `ceil(live / (4096 / size))` in the kernel row, the runner and the scorer, so each object takes its share of a slab (check 9e2c4a8c3, fix 8bc8eab06) |
+| 2 | 49 live pages across the 1024- and 2048-byte classes read 48: each class rounded its ends | Fixed: each class's credit is exact, in objects' room, and only the sum is rounded, down (same commits) |
+| 3 | A 49-page leak in one class passes at 48 when another class returns a full slab | Rebutted: the returned slab earns no credit (`min(0, max(-1, 0))`), so the 48 is the free count's net fall, which main's verdict (`counted_shortfall` at 968850bea, `before.free - after.free - span_credit`) reads as 48 too; the reading measures the suite's net memory by design, and live slab objects still count page for page |
+| 4 | Churn passes one leaked object that forces a slab, and one object per cycle split 34/33/33 | Fixed for the split: the live bound applies to the classes together (check 732a055de, fix d12e6ad8f). Rebutted for the single object: DEV-158(2)(c) sets "a bound that a per-cycle leak cannot meet", not 0, and (e) passes a single page fragment; one object once is under that bound by the ruling's design |
+| 5 | Churn misses a named cache's page when one class gains two slabs and another returns one | Fixed: the slab page source's net change may not exceed the classes' net slab change (same commits) |
+| 6 | Churn's baseline frames report, read before the final baseline releases, can hide a leak | Fixed: the baseline reports are read after `free_before`'s last op 6 and before its last MemFree sample, and MemFree may fall by no more than the reports' net frames, so a frame a report counted but no sample saw cannot offset a kept frame (same commits) |
+| 7 | The stamp let each CPU's lock go before reading the next: one live object short | Fixed: `Kmem::class_live` keeps each CPU's lock it took until the last CPU is read (check 39b52521b, fix 7e0161cdc) |
+| 8 | `give_page` freed the frame before counting it in `SLAB_PAGE_OPS` | Fixed: `KernelPages` counts the page, then fences, before the frame moves (same commits) |
+
 ## Acceptance result of 788d634cb (an earlier round)
 
 The kernel and userspace trees at 788d634cb, the first acceptance boot's head
@@ -521,4 +542,24 @@ memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15
 - DEV-158(2)(c) names the window-path classes; churn checks the 25 size classes against the
   live-object bound (50, one object per two cycles), because the classes a window path
   touches are not listed in the code and a superset is at least as strict.
+- DEV-158(2)(a) counts live bytes as objects times the class size; the reading counts each
+  object as `1 / (4096 / size)` of a slab instead, because a slab's tail past its last
+  object can hold no object, and counted as slack it credited a 400-byte class's full slabs
+  (review of e0ba6976a, Major 1).
+- DEV-158(2)(a) rounds live bytes up to pages per class; the verdict counts each class's
+  slack exactly and rounds only the classes' summed credit, down, because rounding each class
+  at each end lost up to a page of live growth per class (Major 2). The rows still print
+  whole pages.
+- DEV-158(2)(c) bounds each class's live growth; churn bounds the classes' summed growth
+  instead, because a per-class bound passed one object per cycle split over three classes
+  (Major 4). The sum is at least as strict.
+- DEV-158(2)(c) keeps churn's MemFree condition; it now also requires MemFree to fall by no
+  more than the reports' net frames, because a frame a baseline report counted that no MemFree
+  sample saw offset a kept frame at its site (Major 6). In the strict direction this fails
+  the case when a frame present at a baseline read is given back before that sample.
+- A reading stamp keeps each CPU's magazine lock until its last CPU is read. Each is still a
+  `try_lock` taken under the depot and class locks the stamp already held, so the stamp
+  waits for no lock it did not wait for before and the lock order is unchanged (Major 7).
+  The guards sit in a fixed array of 256, the kernel's largest `MAX_CPUS`; a larger slot
+  table refuses the stamp, which leaves the release incomplete rather than wrong.
 
