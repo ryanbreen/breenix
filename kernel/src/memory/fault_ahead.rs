@@ -10,12 +10,12 @@ use core::sync::atomic::{AtomicU64, Ordering};
 /// The page size this sequence maps in.
 pub const PAGE: u64 = 4096;
 
-/// The largest run one fault maps, the faulting page included: one page, as
-/// `anon_map::handle_fault` maps on main (no fault-ahead yet).
-pub const MAX_RUN: usize = 1;
+/// The largest run one fault maps, the faulting page included: 64 KiB, the
+/// span of the ARM64 contiguous hint at a 4 KiB granule (section 17).
+pub const MAX_RUN: usize = 16;
 
 /// log2 of `MAX_RUN`.
-const MAX_LOG: u64 = 0;
+const MAX_LOG: u64 = 4;
 
 /// The low bits of a `FaultAhead` word that hold the last window's log2.
 const LOG_MASK: u64 = PAGE - 1;

@@ -16,8 +16,10 @@ use x86_64::{
 /// The frame is allocated and zeroed under the mapping lock alone and
 /// installed under the page-table lock only if the page is still absent
 /// (`install_absent`): another fault on the same page may have installed it
-/// first. No PROCESS_MANAGER, and no sleep: the signal of an access that
-/// cannot complete is the caller's to raise.
+/// first. A private anonymous fault that continues its VMA's last forward
+/// run maps the pages after it too (`fault_ahead`). No PROCESS_MANAGER, and
+/// no sleep: the signal of an access that cannot complete is the caller's to
+/// raise.
 pub(crate) fn handle_fault(
     space: &super::address_space::AddressSpace,
     mapping: &super::address_space::Mapping,
@@ -29,7 +31,6 @@ pub(crate) fn handle_fault(
         return FaultOutcome::NotFile;
     };
     let one = core::slice::from_ref(vma);
-    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
     if let Some((object, offset, prot)) = crate::ipc::shmem::population_snapshot(one, address) {
         let prepared = if permitted(prot, access) {
             object.ensure_page(offset)
@@ -51,44 +52,101 @@ pub(crate) fn handle_fault(
     let Some(prot) = anonymous_protection(one, address) else {
         return FaultOutcome::NotFile;
     };
-    {
-        let tables = space.tables();
-        let Some(table) = tables.table.as_deref() else {
-            return FaultOutcome::NotFile;
-        };
-        if reserved_and_absent(table, one, address) {
-            return FaultOutcome::Resolved;
-        }
-        if !permitted(prot, access) {
-            return FaultOutcome::Signal(crate::signal::constants::SIGSEGV);
-        }
-        if table.translate(page.start_address()).is_some() {
-            // Present and permitted: copy-on-write's, or a stale entry.
-            return FaultOutcome::NotFile;
+    // A reserved VMA's fill ends before it plans a run (`fault_ahead::fill`).
+    let region = super::fault_ahead::Region {
+        end: vma.end.as_u64(),
+        reserved: vma.reservation != 0,
+        ahead: super::fault_ahead::goes_ahead(vma.flags.bits(), prot.bits(), vma.shm.is_some())
+            .then_some(&vma.ahead),
+    };
+    let anon = Anon { space, flags: page_flags(prot) };
+    match super::fault_ahead::fill(&anon, &region, address, permitted(prot, access)) {
+        super::fault_ahead::Fill::Resolved => FaultOutcome::Resolved,
+        super::fault_ahead::Fill::NotFile => FaultOutcome::NotFile,
+        super::fault_ahead::Fill::Denied => FaultOutcome::Signal(crate::signal::constants::SIGSEGV),
+        super::fault_ahead::Fill::OutOfMemory => out_of_memory(),
+    }
+}
+
+/// A private anonymous VMA's zero-fill (`fault_ahead::fill`) in `space`,
+/// mapping with `flags`: main's lock, frame, install and flush for the
+/// faulting page, and frames taken without reclaim for the pages ahead.
+struct Anon<'a> {
+    space: &'a super::address_space::AddressSpace,
+    flags: PageTableFlags,
+}
+
+impl super::fault_ahead::ZeroFill for Anon<'_> {
+    type Frame = PhysFrame<Size4KiB>;
+    type Table<'t>
+        = Install<'t>
+    where
+        Self: 't;
+
+    fn with_table<R>(&self, f: impl FnOnce(&mut Install<'_>) -> R) -> Option<R> {
+        let mut tables = self.space.tables();
+        let table = tables.table.as_deref_mut()?;
+        Some(f(&mut Install { table, flags: self.flags }))
+    }
+
+    fn zeroed_frame(&self) -> Option<Self::Frame> {
+        zeroed_frame()
+    }
+
+    fn ahead_headroom(&self) -> u64 {
+        super::frame_allocator::fault_ahead_headroom()
+    }
+
+    fn ahead_frame(&self) -> Option<Self::Frame> {
+        super::frame_allocator::allocate_frame_no_reclaim()
+    }
+
+    fn zero(&self, frame: Self::Frame) {
+        let offset = super::physical_memory_offset();
+        // SAFETY: the allocator gave this frame to this fault alone, and the
+        // direct map covers it.
+        unsafe {
+            core::ptr::write_bytes((offset + frame.start_address().as_u64()).as_mut_ptr::<u8>(), 0, 4096);
         }
     }
-    let Some(frame) = zeroed_frame() else {
-        return out_of_memory();
-    };
-    let mut tables = space.tables();
-    let Some(table) = tables.table.as_deref_mut() else {
+
+    fn publish(&self) {
+        // SAFETY: a barrier only. x86 orders the stores already.
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
+        }
+    }
+
+    fn free(&self, frame: Self::Frame) {
         let _ = super::frame_allocator::deallocate_leaf_frame(frame);
-        return FaultOutcome::NotFile;
-    };
-    let mut install = Install { table, flags: page_flags(prot) };
-    match super::address_space::install_absent(&mut install, address, frame) {
-        super::address_space::Installed::Installed => {
-            crate::syscall::memory_common::flush_new_mapping(page.start_address());
-            FaultOutcome::Resolved
+    }
+
+    fn flush(&self, first: u64, pages: usize) {
+        if pages == 1 {
+            crate::syscall::memory_common::flush_new_mapping(VirtAddr::new(first));
+        } else {
+            flush_new_run(first, pages);
         }
-        super::address_space::Installed::AlreadyMapped(frame) => {
-            let _ = super::frame_allocator::deallocate_leaf_frame(frame);
-            FaultOutcome::Resolved
+    }
+}
+
+/// Flush a run of newly mapped pages from `first`: one broadcast with shared
+/// barriers on ARM64 (`tlb::flush_pages`), each page on x86, where
+/// `flush_new_mapping` drops only this CPU's entry.
+fn flush_new_run(first: u64, pages: usize) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let mut run = [0u64; super::fault_ahead::MAX_RUN];
+        let pages = pages.min(run.len());
+        for (index, page) in run[..pages].iter_mut().enumerate() {
+            *page = first + index as u64 * super::fault_ahead::PAGE;
         }
-        super::address_space::Installed::Failed(frame) => {
-            let _ = super::frame_allocator::deallocate_leaf_frame(frame);
-            out_of_memory()
-        }
+        super::arch_stub::tlb::flush_pages(&run[..pages]);
+    }
+    #[cfg(target_arch = "x86_64")]
+    for index in 0..pages as u64 {
+        crate::syscall::memory_common::flush_new_mapping(VirtAddr::new(first + index * super::fault_ahead::PAGE));
     }
 }
 
@@ -125,6 +183,20 @@ pub(crate) fn fault_info(signal: u32, address: u64) -> crate::signal::types::Sig
         }
         _ => crate::signal::types::SigInfo::kernel(),
     }
+}
+
+/// `reserved_and_absent` for a fault on `space` whose mapping lock the caller
+/// holds, taking the page-table lock only when the VMA is reserved. Only an
+/// exclusive holder of the mapping lock writes `Vma::reservation`, so it
+/// needs no page-table lock to read, and a fault in an unreserved VMA skips
+/// that lock pass.
+pub(crate) fn reserved_page_absent(
+    space: &super::address_space::AddressSpace,
+    vmas: &[super::vma::Vma],
+    address: u64,
+) -> bool {
+    covering_vma(vmas, address).is_some_and(|v| v.reservation != 0)
+        && space.tables().table.as_deref().is_some_and(|table| table.translate(VirtAddr::new(address)).is_none())
 }
 
 /// Whether `address` lies in a VMA whose pages `map_prepared_frames` is still

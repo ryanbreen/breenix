@@ -109,6 +109,10 @@ pub struct Vma {
     /// pages: the token of that call. Faults and kernel copies into a page it
     /// has not installed yet retry, and the pieces a split leaves keep it.
     pub reservation: u64,
+    /// Where this VMA's next forward fault would land, and its window
+    /// (`memory::fault_ahead`). Each piece of a split and each fork copy
+    /// starts afresh.
+    pub ahead: super::fault_ahead::FaultAhead,
 }
 
 impl Vma {
@@ -123,6 +127,7 @@ impl Vma {
             shm: None,
             shm_offset: 0,
             reservation: 0,
+            ahead: super::fault_ahead::FaultAhead::new(),
         }
     }
 

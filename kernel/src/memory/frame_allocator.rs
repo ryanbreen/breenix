@@ -192,6 +192,7 @@ struct ZoneMirror {
     present: AtomicU64,
     free: AtomicU64,
     min: AtomicU64,
+    low: AtomicU64,
     reserve: AtomicU64,
     pressure: AtomicBool,
 }
@@ -202,6 +203,7 @@ impl ZoneMirror {
             present: AtomicU64::new(0),
             free: AtomicU64::new(0),
             min: AtomicU64::new(0),
+            low: AtomicU64::new(0),
             reserve: AtomicU64::new(0),
             pressure: AtomicBool::new(false),
         }
@@ -211,9 +213,22 @@ impl ZoneMirror {
         self.present.store(zone.buddy.present_frames(), Ordering::Relaxed);
         self.free.store(zone.free_frames(), Ordering::Relaxed);
         self.min.store(zone.marks().min, Ordering::Relaxed);
+        self.low.store(zone.marks().low, Ordering::Relaxed);
         self.reserve.store(zone.reserve_frames(), Ordering::Relaxed);
         self.pressure.store(zone.pressure(), Ordering::Relaxed);
     }
+}
+
+/// The frames a fault may map ahead of itself (`memory::fault_ahead`): in
+/// each zone, the free frames above its low watermark and its fallback
+/// reserve, as the zone's last lock hold left them. Lock-free; the frames in
+/// the CPUs' page caches are not counted, so it errs low.
+pub(crate) fn fault_ahead_headroom() -> u64 {
+    super::fault_ahead::headroom(ZONE_MIRROR.iter().map(|mirror| super::fault_ahead::ZoneLevel {
+        free: mirror.free.load(Ordering::Relaxed),
+        low: mirror.low.load(Ordering::Relaxed),
+        reserve: mirror.reserve.load(Ordering::Relaxed),
+    }))
 }
 
 static ZONE_MIRROR: [ZoneMirror; ZONES] = [ZoneMirror::new(), ZoneMirror::new()];
@@ -662,6 +677,19 @@ pub(crate) fn allocate_heap_run(count: usize) -> Option<u64> {
 pub fn allocate_frame() -> Option<PhysFrame> {
     let site = frame_site(Location::caller());
     allocate_for_site(site, 0, site_class(site)).map(FrameLease::frame)
+}
+
+/// `allocate_frame` without the slow path: one attempt, no draining and no
+/// shrinkers. For a page a fault maps ahead of itself (`memory::fault_ahead`),
+/// whose run stops at a miss instead of making memory for it. The testing
+/// build's simulated exhaustion applies.
+#[track_caller]
+pub(crate) fn allocate_frame_no_reclaim() -> Option<PhysFrame> {
+    if simulated_oom() {
+        return None;
+    }
+    let site = frame_site(Location::caller());
+    allocate_claimed(site, 0, site_class(site), Want::Any, frame_ctx(), false).ok().map(FrameLease::frame)
 }
 
 /// `count` physically contiguous frames, exactly (5.6), within `limit`,

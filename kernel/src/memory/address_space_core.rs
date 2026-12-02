@@ -531,34 +531,6 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     }
 }
 
-/// A page table a fault installs into: whether a page is mapped, and an
-/// install that hands the frame back on failure.
-pub trait PageInstall {
-    type Frame;
-    fn mapped(&self, address: u64) -> bool;
-    fn install(&mut self, address: u64, frame: Self::Frame) -> Result<(), Self::Frame>;
-}
-
-/// What `install_absent` did with the fault's frame.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Installed<F> {
-    /// The frame now backs the page.
-    Installed,
-    /// Another fault installed the page first; the frame is the caller's to free.
-    AlreadyMapped(F),
-    /// The install failed (no memory for a table); the frame is the caller's.
-    Failed(F),
-}
-
-/// Install `frame` at `address` under the page-table lock, unless another
-/// fault on the same page did so after this one looked: shared-mode faults
-/// prepare their frames outside the lock, so each rechecks the entry here.
-pub fn install_absent<P: PageInstall>(table: &mut P, address: u64, frame: P::Frame) -> Installed<P::Frame> {
-    if table.mapped(address) {
-        return Installed::AlreadyMapped(frame);
-    }
-    match table.install(address, frame) {
-        Ok(()) => Installed::Installed,
-        Err(frame) => Installed::Failed(frame),
-    }
-}
+/// A fault's install into a page table, defined with the zero-fill that runs
+/// it (`fault_ahead`), which the host test drives.
+pub use super::fault_ahead::{install_absent, Installed, PageInstall};
