@@ -60,6 +60,16 @@ struct Fake {
     /// Another fault (or its run ahead) maps this page after this fault was
     /// taken and before its first lock section.
     mapped_before_lookup: Cell<Option<u64>>,
+    /// An install at this page needs a frame from the pool for its page
+    /// table, and fails while the pool is empty.
+    table_frame_at: Cell<Option<u64>>,
+    /// Frames the pool gave to page tables.
+    table_frames: Cell<u64>,
+    /// The zones ahead frames come from, in the allocator's order; empty for
+    /// one zone with no watermark.
+    zones: RefCell<Vec<ZoneLevel>>,
+    /// The zone each ahead frame came from.
+    frame_zone: RefCell<BTreeMap<usize, usize>>,
     work: RefCell<Work>,
     /// Pages mapped by each fault.
     runs: RefCell<Vec<usize>>,
@@ -101,7 +111,7 @@ impl Fake {
         for (&page, &frame) in table.iter() {
             assert!(frames[frame].zeroed && frames[frame].live, "page {page:#x} maps a dirty or freed frame");
         }
-        assert_eq!(self.pool.get() + live as u64, total, "frames leaked");
+        assert_eq!(self.pool.get() + live as u64 + self.table_frames.get(), total, "frames leaked");
     }
 
     fn mapped_pages(&self) -> Vec<u64> {
@@ -125,6 +135,14 @@ impl PageInstall for Table<'_> {
         self.fake.work.borrow_mut().installs += 1;
         if self.fake.fail_install.get() == Some(address) {
             return Err(frame);
+        }
+        if self.fake.table_frame_at.get() == Some(address) {
+            if self.fake.pool.get() == 0 {
+                return Err(frame);
+            }
+            self.fake.pool.set(self.fake.pool.get() - 1);
+            self.fake.table_frames.set(self.fake.table_frames.get() + 1);
+            self.fake.table_frame_at.set(None);
         }
         let state = self.fake.frames.borrow()[frame];
         assert!(state.live && state.zeroed && state.published, "installed frame {frame} is {state:?}");
@@ -168,7 +186,10 @@ impl ZeroFill for Fake {
         self.above_low.get()
     }
 
-    fn ahead_frame(&self) -> Option<usize> {
+    /// Like the kernel's allocator without reclaim: the first zone in order
+    /// with a free frame gives it, down to that zone's minimum (0 here),
+    /// which lies below its low watermark.
+    fn ahead_frame(&self) -> Option<(usize, ZoneLevel)> {
         let taken = {
             let mut work = self.work.borrow_mut();
             work.ahead_frames += 1;
@@ -177,7 +198,15 @@ impl ZeroFill for Fake {
         if self.ahead_limit.get().is_some_and(|limit| taken > limit) {
             return None;
         }
-        self.take(false)
+        let mut zones = self.zones.borrow_mut();
+        if zones.is_empty() {
+            return self.take(false).map(|frame| (frame, ZoneLevel { free: u64::MAX, low: 0, reserve: 0 }));
+        }
+        let zone = zones.iter().position(|zone| zone.free > 0)?;
+        let frame = self.take(false)?;
+        zones[zone].free -= 1;
+        self.frame_zone.borrow_mut().insert(frame, zone);
+        Some((frame, zones[zone]))
     }
 
     fn zero(&self, frame: usize) {
@@ -198,6 +227,9 @@ impl ZeroFill for Fake {
         assert!(frames[frame].live, "frame {frame} freed twice");
         frames[frame].live = false;
         self.pool.set(self.pool.get() + 1);
+        if let Some(zone) = self.frame_zone.borrow_mut().remove(&frame) {
+            self.zones.borrow_mut()[zone].free += 1;
+        }
     }
 
     fn flush(&self, first: u64, pages: usize) {
@@ -406,6 +438,56 @@ fn ahead_frames_come_only_from_above_the_low_watermark() {
     assert_eq!(fill(&fake, &vma.region(), BASE + 3 * PAGE, true, true), Fill::Resolved);
     assert_eq!(*fake.runs.borrow().last().unwrap(), 1);
     fake.assert_accounted(used + 1);
+}
+
+#[test]
+fn no_ahead_frame_is_kept_from_a_zone_below_its_low_watermark() {
+    // The first zone in the allocator's order is below its low watermark
+    // (but above its minimum); the second has plenty. The sum over zones
+    // leaves headroom, yet each frame the first zone gives goes back and
+    // the run stops: speculation takes nothing a zone keeps for its own
+    // faults.
+    let fake = Fake::new(1 << 20);
+    fake.zones.replace(vec![ZoneLevel { free: 200, low: 250, reserve: 0 }, ZoneLevel { free: 100_000, low: 250, reserve: 0 }]);
+    let vma = Vma::new(64, true);
+    touch(&fake, &vma, 0..64);
+    assert!(fake.runs.borrow().iter().all(|&run| run == 1), "runs {:?}", fake.runs.borrow());
+    assert_eq!(fake.zones.borrow()[0].free, 200, "a frame below the first zone's low watermark was kept");
+    fake.assert_accounted(1 << 20);
+
+    // A zone that the take leaves at its low watermark plus its fallback
+    // reserve gives its frame; one more would go under.
+    let fake = Fake::new(1 << 20);
+    let vma = Vma::new(64, true);
+    // Runs of 1 and 2 pages; the fault on page 3 plans 4, so 3 ahead frames.
+    touch(&fake, &vma, 0..3);
+    fake.zones.replace(vec![ZoneLevel { free: 253, low: 250, reserve: 1 }]);
+    assert_eq!(fill(&fake, &vma.region(), BASE + 3 * PAGE, true, true), Fill::Resolved);
+    assert_eq!(*fake.runs.borrow().last().unwrap(), 3, "two ahead frames down to low + reserve");
+    assert_eq!(fake.zones.borrow()[0].free, 251);
+    fake.assert_accounted(1 << 20);
+}
+
+#[test]
+fn ahead_frames_never_cost_the_faulting_page_its_table() {
+    // The faulting page needs a page-table frame. The ahead frames took the
+    // last free ones before the install section, so the first install
+    // fails. Main, with no ahead frames, would have mapped the page; so
+    // must this fault, by giving the ahead frames back and installing once
+    // more.
+    let fake = Fake::new(1 << 20);
+    let vma = Vma::new(64, true);
+    touch(&fake, &vma, 0..1);
+    // One live frame (page 0) and two free: the faulting page's frame and
+    // its table's, as main needs. The hit plans two pages, so one ahead
+    // frame takes the table's.
+    fake.pool.set(2);
+    let total = 3;
+    fake.table_frame_at.set(Some(BASE + PAGE));
+    assert_eq!(fill(&fake, &vma.region(), BASE + PAGE, true, true), Fill::Resolved);
+    assert!(fake.table.borrow().contains_key(&(BASE + PAGE)), "the faulting page was not mapped");
+    assert_eq!(fake.table_frames.get(), 1);
+    fake.assert_accounted(total);
 }
 
 #[test]
