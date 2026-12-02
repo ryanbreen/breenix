@@ -1262,6 +1262,7 @@ fn windows_churn() -> CaseResult {
     let vm_before = vm_size().cite("17.2")?;
     let (warm, base, mid, end) = (0, 1, 2, 3);
     let mut points = [(0, 0, 0); 4];
+    let mut incomplete = 0;
     for point in [warm, base, mid, end] {
         if point == mid || point == end {
             for _ in 0..CHURN_HALF_CYCLES {
@@ -1269,7 +1270,15 @@ fn windows_churn() -> CaseResult {
             }
             drain()?;
         }
-        points[point] = sample_point(&mut sites[point], &mut slabs[point]).cite("17.2")?;
+        points[point] = sample_point(&mut sites[point], &mut slabs[point], &mut incomplete).cite("17.2")?;
+    }
+    // Diagnostics, recorded on each run: the incomplete releases the points waited out,
+    // and the kernel's reading releases whose slab stamp was taken again or did not hold
+    // still in its tries (`span_release ... slab_stamp_retries= slab_stamp_failed=`) up
+    // to the end.
+    value("incomplete-releases", incomplete, "", None);
+    for (name, count) in release_stamp_counts(&slabs[end][..points[end].0]) {
+        value(name, count, "", None);
     }
     let vm_after = vm_size().cite("17.2")?;
     let (free_before, free_after) = (points[base].2, points[end].2);
@@ -1376,6 +1385,21 @@ fn slab_kinds(report: &[u8]) -> Vec<(String, i64)> {
     }).collect()
 }
 
+/// The kernel's reading releases whose slab stamp was taken again, and whose stamp did not
+/// hold still in its tries, as the `span_release` row of `/proc/breenix/kmem` counts them
+/// (`slab_stamp_retries=`, `slab_stamp_failed=`), as VALUE names. A kernel row without
+/// the fields gives an empty list.
+fn release_stamp_counts(report: &[u8]) -> Vec<(&'static str, i64)> {
+    let text = String::from_utf8_lossy(report);
+    let Some(row) = text.lines().find(|line| line.starts_with("span_release ")) else { return Vec::new() };
+    [("slab_stamp_retries", "slab-stamp-retries"), ("slab_stamp_failed", "slab-stamp-failed")].into_iter()
+        .filter_map(|(field, name)| {
+            let count = row.split_whitespace().find_map(|w| w.strip_prefix(field)?.strip_prefix('=')?.parse().ok())?;
+            Some((name, count))
+        })
+        .collect()
+}
+
 /// Each slab size class's slabs, live objects and empty slabs as the last complete op 6
 /// stamped them (`slab_stamp_<size>` rows of `/proc/breenix/kmem`, DEV-158(2)(a)), whose
 /// epoch must be the `span_release` row's `complete`. A stamp row from another release, or
@@ -1416,28 +1440,55 @@ fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(
 }
 
 /// One of windows/churn's sample points (DEV-162(3)(b), (c)), each taken in one fixed
-/// order: three complete RELEASE_CACHES (test control op 6), so a reading counts what is
-/// retained, not the slab pages the kernel's magazines keep by design (DEV-141(2)(6));
-/// then `/proc/breenix/kmem` into `kmem`, whose slab class stamp is the last release's;
-/// then the frames report into `frames`, with MemFree read just before and just after
-/// it. Returns the kmem bytes, the frames bytes and MemFree in kB.
+/// order: three complete RELEASE_CACHES (test control op 6) in a row, so a reading counts
+/// what is retained, not the slab pages the kernel's magazines keep by design
+/// (DEV-141(2)(6)); then `/proc/breenix/kmem` into `kmem`, whose slab class stamp is the
+/// last release's; then the frames report into `frames`, with MemFree read just before
+/// and just after it. Returns the kmem bytes, the frames bytes and MemFree in kB, and
+/// adds the incomplete releases it waited out to `incomplete`.
+///
+/// Op 6 answers EAGAIN when it kept something a later release could give back (a busy
+/// lock, a page operation in flight, the GPU table copy skipped), which could offset a
+/// retained page, so a point samples only after three complete releases in a row, as the
+/// suite readings wait for a complete one (DEV-139). An incomplete release restarts the
+/// three, 5 ms later; a point whose releases are not complete three in a row within
+/// `RELEASE_CALLS` calls fails, and the kernel's release row says how its last ones went.
 ///
 /// The verdict compares a point's frames report only with that point's MemFree, the
 /// sample after it. A frame taken or given back between the report and the sample would
 /// set them apart (the round 2 review of #3443, Major 6: a frame given back after the
 /// baseline's report and before its MemFree sample failed a clean run, the reports
 /// showing one frame given back that no MemFree sample saw), so the report is read again
-/// until MemFree reads the same on both sides of it. An incomplete release (EAGAIN) fails
-/// the point, since a later one could offset a retained page, as does MemFree moving
-/// across the report at each of `POINT_TRIES` reads.
-fn sample_point(frames: &mut [u8], kmem: &mut [u8]) -> Result<(usize, usize, u64), String> {
+/// until MemFree reads the same on both sides of it, failing the point when MemFree
+/// moves across the report at each of `POINT_TRIES` reads.
+fn sample_point(frames: &mut [u8], kmem: &mut [u8], incomplete: &mut i64) -> Result<(usize, usize, u64), String> {
     const POINT_TRIES: usize = 8;
-    for release in 0..3 {
-        if release > 0 {
+    const RELEASE_CALLS: usize = 200;
+    let mut in_a_row = 0;
+    let mut last_error = String::new();
+    for call in 0..RELEASE_CALLS {
+        if call > 0 {
             let _ = time::sleep_ms(5);
         }
-        libbreenix::test_control::release_caches()
-            .map_err(|e| format!("the kernel's cache release (test control op 6) was not complete: {e}"))?;
+        match libbreenix::test_control::release_caches() {
+            Ok(_) => in_a_row += 1,
+            Err(e) => {
+                in_a_row = 0;
+                *incomplete += 1;
+                last_error = format!("{e}");
+            }
+        }
+        if in_a_row == 3 {
+            break;
+        }
+    }
+    if in_a_row < 3 {
+        let row = kmem_into(kmem).ok().and_then(|n| {
+            String::from_utf8_lossy(&kmem[..n]).lines().find(|line| line.starts_with("span_release ")).map(String::from)
+        });
+        return Err(format!(
+            "the kernel's cache release (test control op 6) was not complete three times in a row in {RELEASE_CALLS} \
+             calls: {last_error}; {}", row.as_deref().unwrap_or("no span_release row")));
     }
     let kmem_read = kmem_into(kmem)?;
     for _ in 0..POINT_TRIES {

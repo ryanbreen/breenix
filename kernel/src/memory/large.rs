@@ -87,6 +87,12 @@ static RELEASE_FREE: AtomicU64 = AtomicU64::new(0);
 /// The times a reading release takes the slab classes' stamp and its free
 /// count while a slab page operation moved, or was in flight, between them.
 const SLAB_STAMP_TRIES: usize = 4;
+/// The stamps reading releases took again after the first, and the releases
+/// whose stamp did not hold still in its tries (`span_release ... slab_stamp_retries=
+/// slab_stamp_failed=`), so a run can tell an incomplete release this step
+/// made from the others.
+static SLAB_STAMP_RETRIES: AtomicU64 = AtomicU64::new(0);
+static SLAB_STAMP_FAILED: AtomicU64 = AtomicU64::new(0);
 /// Whether a reading release is running (`ReleaseTurn`).
 static RELEASING: AtomicBool = AtomicBool::new(false);
 /// Span operations begun and ended (`SpanOp`).
@@ -442,7 +448,10 @@ pub fn release_kept_spans() -> bool {
     // try leaves the release incomplete.
     let mut free = 0;
     let mut slab_stamped = false;
-    for _ in 0..SLAB_STAMP_TRIES {
+    for attempt in 0..SLAB_STAMP_TRIES {
+        if attempt > 0 {
+            SLAB_STAMP_RETRIES.fetch_add(1, Ordering::Relaxed);
+        }
         let slab_ops = kmem::release_slab_stamp_begin();
         let stamped = kmem::stamp_slab_classes(epoch);
         free = frame_allocator::memory_stats().free_kb() / 4;
@@ -452,6 +461,9 @@ pub fn release_kept_spans() -> bool {
             break;
         }
         core::hint::spin_loop();
+    }
+    if !slab_stamped {
+        SLAB_STAMP_FAILED.fetch_add(1, Ordering::Relaxed);
     }
     complete &= slab_stamped;
     complete &= SPAN_OPS_BEGUN.load(Ordering::SeqCst) == begun + own;
@@ -831,7 +843,9 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     let complete = RELEASE_COMPLETE.load(Ordering::SeqCst);
     let free = RELEASE_FREE.load(Ordering::SeqCst);
     let last = RELEASE_LAST.load(Ordering::SeqCst);
-    writeln!(out, "span_release last={last} complete={complete} free_pages={free}")?;
+    let retries = SLAB_STAMP_RETRIES.load(Ordering::Relaxed);
+    let failed = SLAB_STAMP_FAILED.load(Ordering::Relaxed);
+    writeln!(out, "span_release last={last} complete={complete} free_pages={free} slab_stamp_retries={retries} slab_stamp_failed={failed}")?;
     for id in arena_ids() {
         let Released { epoch, spans, used, slack } = with_locked(id, true, |locked| locked.released)
             .unwrap_or(Released { epoch: 0, spans: 0, used: 0, slack: 0 });
