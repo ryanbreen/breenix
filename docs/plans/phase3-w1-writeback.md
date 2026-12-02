@@ -121,18 +121,14 @@ at most a 16 KiB node at a time, and both rig geometries support a whole
 4 KiB superblock. The pooled path already held a lone data extent by
 reference. Its growing copy required two adjacent extents in the prepared
 generation. These paths and the replay provide no source attribution for
-the rig delta. The targeted pair remains gated on that attribution and
-the red request-budget check.
+the rig delta. DEV-173 authorized the targeted pair on the identical
+request traces. The all-rows fsync request increase stays in #3463.
 
-The adjacent-extent copy is independently reproducible. On a pooled
-device, submit each prepared data extent straight from its CRC-covered
-bytes, splitting at the device window when necessary. A single large
-extent can still fill multiple chains. Adjacent extents are now separate
-cache calls on the pooled path, which avoids a second copy and an
-additional heap allocation. The fallback device path retains the
-existing bounded 64 KiB join. A host check observes the actual input
-slices at the fake device and fails on the old join when it receives an
-8 KiB allocation in place of the two prepared pages.
+At `c48cb3fc5`, each pooled data extent went straight from its
+CRC-covered bytes, splitting at the device window when necessary.
+A single large extent could still fill multiple chains. The fallback
+device path kept the 64 KiB join. `79a850457` checked that the pooled
+path sent the original slices separately.
 
 Store the pool's physical base before leaking each DMA allocation for
 the device lifetime. The fallback stores physical bases and the queue's
@@ -167,16 +163,44 @@ enabled, recorded a median of 547 small-files device write calls. That
 sitting used a different case order and guest reuse. The measured walk
 increase in the DEV-173 pair has no separate code attribution.
 
-DEV-172(2b) calls for removing the staging copy. Restoring the 64 KiB
-join on pooled devices would reintroduce a copy before the pool fill.
+DEV-172(2b) called for removing the staging copy. Restoring the 64 KiB
+join on pooled devices reintroduces a copy before the pool fill.
 `PreparedCommit` holds separate extent allocations, and both
 `BufferCache::write_uncached` and `BlockDevice::write_blocks` accept a
 single contiguous slice. The MMIO transfer copies that slice into a
 reserved slot before publishing the chain. Filling one slot from several
 prepared extents would require a multi-slice submission contract across
-the filesystem and block layer. DEV-39(2) leaves that interface decision
-to the coordinator. The alternative is explicit approval to restore the
-bounded staging copy.
+the filesystem and block layer. DEV-174 authorizes the bounded staging copy
+and leaves multi-slice submission for a later decision.
+
+### DEV-174 bounded join
+
+The publisher joins adjacent short extents into at most 64 KiB of
+scratch on either device path. The frozen generation takes the writable
+mount's scratch buffer at freeze and returns it on successful install,
+using the existing mount exclusion. It reserves the buffer on first
+use and falls back to individual writes if the reservation fails.
+Joined bytes are copies of the prepared CRC-covered bytes. Each write
+completes before the publisher clears the scratch for the next run.
+Large extents continue to use the device's write window directly.
+
+The host replay uses bbench's 100 shards of 100 files and its 128-byte
+payload. A fixed worker tick after each shard makes publication
+deterministic without using wall time. Main `71732f370` issued 12,810
+device writes. The same replay with pooled geometry at `c48cb3fc5`
+issued 22,084, including 15,188 during create versus main's 5,914.
+The replacement join check at `5b44e9414` saw a 128 KiB data request
+for 32 adjacent blocks. It drives two pooled commits and checks the
+write shapes, exact device bytes and allocation on the second commit.
+The allocation check ends at each data submission because the cache
+allocates separate metadata scratch after the data writes.
+
+The targeted ARM64 sitting follows the all-rows disk order, fsync,
+small-files, walk, sequential, with ten samples per case per half on
+one guest per half. The expected effects are fewer small-files writes
+and lower create and unlink medians, with less spillover into walk.
+Fsync runs before small-files. The full sequential extent path keeps
+the device window and should retain at least half the original log drop.
 
 ## W1b: direct DMA from cache frames
 

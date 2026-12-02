@@ -175,7 +175,7 @@ impl BlockDevice for Recorder {
 /// block, block count).
 struct WriteRequests {
     bytes: HostMutex<Vec<u8>>,
-    writes: HostMutex<Vec<(u64, usize)>>,
+    writes: HostMutex<Vec<(u64, usize, usize)>>,
     write_window: usize,
 }
 impl BlockDevice for WriteRequests {
@@ -190,7 +190,7 @@ impl BlockDevice for WriteRequests {
     fn write_blocks(&self, block: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         let at = block as usize * BS;
         self.bytes.lock().unwrap()[at..at + count * BS].copy_from_slice(&bytes[..count * BS]);
-        self.writes.lock().unwrap().push((block, count));
+        self.writes.lock().unwrap().push((block, count, super::dirty_heap_bound::allocation_peak()));
         Ok(())
     }
     fn max_write_window_bytes(&self) -> usize { self.write_window }
@@ -239,9 +239,22 @@ fn check_small_file_joins(write_window: usize, generations: &[u8]) {
             node
         }).collect();
         device.writes.lock().unwrap().clear();
-        let (published, largest) = super::dirty_heap_bound::largest_allocation(
-            || fs.fsync(&nodes[0], false),
-        );
+        // Measure from the start of write-cached up to each data submission.
+        // The cache's subsequent metadata batch allocates its own scratch.
+        use super::dirty_heap_bound::{reset_allocation_peak, restore_allocation_peak};
+        use super::super::preempt::context::{self, Event};
+        let mut previous = 0;
+        context::observer(Some(Box::new(move |event| match event {
+            Event::Phase { op: "commit", phase: "write-cached", begin: true } => {
+                previous = reset_allocation_peak();
+            }
+            Event::Phase { op: "commit", phase: "write-cached", begin: false } => {
+                restore_allocation_peak(previous);
+            }
+            _ => {}
+        })));
+        let published = fs.fsync(&nodes[0], false);
+        context::observer(None);
         published.unwrap();
 
         let mut blocks = BTreeMap::new();
@@ -259,11 +272,11 @@ fn check_small_file_joins(write_window: usize, generations: &[u8]) {
             }
         }).0;
         let data: Vec<_> = device.writes.lock().unwrap().iter().copied()
-            .filter(|&(start, count)| (start..start + count as u64).any(|block| blocks.contains_key(&block)))
+            .filter(|&(start, count, _)| (start..start + count as u64).any(|block| blocks.contains_key(&block)))
             .collect();
-        assert!(data.iter().all(|&(_, count)| count <= JOIN_BLOCKS),
+        assert!(data.iter().all(|&(_, count, _)| count <= JOIN_BLOCKS),
             "joined data request exceeds 64 KiB: {data:?}");
-        assert!(data.iter().all(|&(start, count)| (start..start + count as u64).all(|block| blocks.contains_key(&block))),
+        assert!(data.iter().all(|&(start, count, _)| (start..start + count as u64).all(|block| blocks.contains_key(&block))),
             "a data request also wrote metadata: {data:?}");
         assert_eq!(data.len(), runs, "data write requests for {runs} runs of adjacent blocks: {data:?}");
         let disk = device.bytes.lock().unwrap();
@@ -272,7 +285,8 @@ fn check_small_file_joins(write_window: usize, generations: &[u8]) {
             assert_eq!(&disk[at..at + BS], &[payload; BS], "data block {block}");
         }
         if generation != 0 {
-            assert!(largest < 64 * 1024, "second commit allocated {largest} bytes instead of reusing its join buffer");
+            assert!(data.iter().all(|&(_, _, peak)| peak < 64 * 1024),
+                "second publication allocated a join-sized buffer before a data write: {data:?}");
         }
     }
 }

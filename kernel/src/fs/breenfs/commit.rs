@@ -517,6 +517,7 @@ impl PreparedCommit {
         cache: &BufferCache<W>,
         device: &dyn BlockDevice,
         group: &WriteGroup,
+        joined: &mut Vec<u8>,
         #[cfg(feature = "breenfs_commit_window")]
         window: Option<faults::Window>,
         #[cfg(feature = "breenfs_corrupt_inject")]
@@ -577,9 +578,9 @@ impl PreparedCommit {
         // 11.3, 14). Each run of it goes to the device under the cache's
         // admission, which orders it with the staged nodes and retires any
         // stale copy of its blocks; the group's submit and the data flush
-        // below still precede the superblock writes. Pooled devices take
-        // the prepared extent bytes directly. Keep the bounded join for
-        // adjacent short runs on the fallback path.
+        // below still precede the superblock writes. Join adjacent short
+        // extents up to RUN_BYTES. Large extents use their prepared bytes
+        // directly and can fill the device's write window.
         let write_data = |start: u64, bytes: &[u8]| {
             let mut block = start;
             for run in bytes.chunks(run_bytes) {
@@ -589,8 +590,10 @@ impl PreparedCommit {
             }
             Ok::<(), PublicationError>(())
         };
-        let mut joined = Vec::new();
-        let join = write_window == 0 && joined.try_reserve_exact(RUN_BYTES).is_ok();
+        joined.clear();
+        let join = joined.capacity() >= RUN_BYTES
+            || (self.data.iter().any(|(_, bytes)| bytes.len() < RUN_BYTES)
+                && joined.try_reserve_exact(RUN_BYTES).is_ok());
         let mut joined_start = 0;
         for (&addr, bytes) in self.data.iter() {
             preemption_point();
@@ -615,7 +618,7 @@ impl PreparedCommit {
                     joined.extend_from_slice(bytes);
                     continue;
                 }
-                write_data(joined_start, &joined)?;
+                write_data(joined_start, joined)?;
                 joined.clear();
             }
             if bytes.len() >= RUN_BYTES {
@@ -626,7 +629,8 @@ impl PreparedCommit {
             }
         }
         if !joined.is_empty() {
-            write_data(joined_start, &joined)?;
+            write_data(joined_start, joined)?;
+            joined.clear();
         }
         cache.submit(device, group).wait().map_err(at(DataWrite))?;
         #[cfg(feature = "breenfs_commit_window")]

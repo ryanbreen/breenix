@@ -57,11 +57,20 @@ fn note_size(size: usize) {
         let _ = VMAP_SIZED.try_with(|count| count.set(count.get().map(|n| n + 1)));
     }
 }
+pub(super) fn allocation_peak() -> usize {
+    LARGEST.with(Cell::get)
+}
+pub(super) fn reset_allocation_peak() -> usize {
+    LARGEST.with(|largest| largest.replace(0))
+}
+pub(super) fn restore_allocation_peak(previous: usize) -> usize {
+    LARGEST.with(|largest| largest.replace(previous.max(largest.get())))
+}
 /// The largest single block `run` asked this thread's heap for.
 pub(super) fn largest_allocation<T>(run: impl FnOnce() -> T) -> (T, usize) {
-    let previous = LARGEST.with(|largest| largest.replace(0));
+    let previous = reset_allocation_peak();
     let result = run();
-    (result, LARGEST.with(|largest| largest.replace(previous.max(largest.get()))))
+    (result, restore_allocation_peak(previous))
 }
 fn reject(size: usize) -> bool {
     if ALLOCATION_SWEEP.try_with(|sweep| {
