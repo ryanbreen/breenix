@@ -388,3 +388,35 @@ fn weak_undefined_symbol_resolves_to_zero_at_each_record() {
         assert_eq!(slots[&target(word)], 16, "{arch}: S + A with S = 0");
     }
 }
+
+#[test]
+fn relocation_searches_the_loads_once_per_segment_change() {
+    use crate::elf::LOAD_SEARCHES;
+    for arch in ["aarch64", "x86_64"] {
+        let inner = Elf::read(arch, "lib/private/libinner.so");
+        let mut outer = Elf::read(arch, "lib/libouter.so");
+        relative_run(&mut outer, arch);
+        outer.set_relacount(4);
+        let writable = outer.writable();
+        let scope = [
+            Object::parse(OUTER, &outer.bytes, OUTER_BIAS).unwrap(),
+            Object::parse(INNER, &inner.bytes, INNER_BIAS).unwrap(),
+        ];
+        LOAD_SEARCHES.set(0);
+        let patches = relocate(&scope, 0).unwrap();
+        let searches = LOAD_SEARCHES.get();
+        let segments: Vec<_> = patches
+            .iter()
+            .map(|patch| {
+                let link = patch.address - OUTER_BIAS;
+                writable.iter().position(|&(start, end)| (start..end).contains(&link)).unwrap()
+            })
+            .collect();
+        let changes = 1 + segments.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert_eq!(
+            searches, changes,
+            "{arch}: {} records in segments {segments:?}",
+            patches.len()
+        );
+    }
+}
