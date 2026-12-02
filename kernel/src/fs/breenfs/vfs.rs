@@ -4857,7 +4857,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(test)]
         measurement::part_copied();
         state.share_pages(node.ino, written);
-        state.path_cache.invalidate_attrs(node.ino);
         let snapshot = if inode.nblocks == 0 && self.pathname_cache(node.ino).is_some()
             && state.publication_trim != Some(node.ino)
             && state.frozen_pages().is_none_or(|frozen| !frozen.nodes.contains_key(&node.ino))
