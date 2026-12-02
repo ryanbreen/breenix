@@ -98,6 +98,10 @@ impl BlockDevice for Partition {
         self.disk.max_single_write_bytes()
     }
 
+    fn max_write_window_bytes(&self) -> usize {
+        self.disk.max_write_window_bytes()
+    }
+
     fn block_size(&self) -> usize {
         self.disk.block_size()
     }

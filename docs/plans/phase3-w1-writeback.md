@@ -1,9 +1,77 @@
 # Phase 3 W1 writeback addendum
 
-DEV-170(2), lane S. Source inspected at `71732f370`. Implementation is
-blocked pending a ruling on the memory-side writeback contract.
+DEV-171, lane S. W1a keeps the BreenFS generation copy and sends it
+through reused, driver-owned DMA frames. W1b is tracked in
+[#3462](https://github.com/ryanbreen/breenix/issues/3462) and returns with
+the E3-8b decision, after K5.
 
-## Why the current cache contract blocks direct DMA
+## W1a
+
+- The old MMIO engine already allocated its 512 KiB of DMA frames at
+  device setup. Submission copied into them and completion freed the
+  **slot**. The S5 allocator samples therefore cannot be attributed to
+  MMIO request allocation. BreenFS preparation allocates dirty-run
+  scratch, a zeroed block-alignment buffer and the private extent copy.
+  Reuse the dirty-run scratch across runs and borrow already aligned runs
+  while preparing their private extents. Retain the private extent bytes
+  through validation, I/O and publication.
+- Size the MMIO pool from managed RAM and the direct descriptor ring,
+  with header and status credits reserved for every slot. Allow one
+  256th of managed RAM per device and one 128th across the new pools.
+  Allocate
+  contiguous runs of frames at device setup so adjacent pages can share
+  a segment up to the device's `size_max`. Bound each chain by
+  `seg_max`, its descriptor credits and its share of the pool. Use
+  the existing small-chain path when the pool cannot be allocated.
+- Give each slot exclusive custody of its storage from reservation to
+  used-ring retirement and result collection. A valid used entry with
+  a media error retires that attempt. A retry reserves its own slot.
+  A stopped queue retains any unaccounted DMA storage until device reset
+  proves quiescence. The existing stop path has no runtime reset.
+- Send up to a window's worth of consecutive file data per cache-admitted
+  call on the pooled MMIO path. Join physical neighbors only when needed.
+  Publish the first chain while later chains are still being copied. The
+  reservation keeps that copy outside the engine lock and IRQ mask. Each chain's sector advances by its submitted bytes
+  divided by 512. Retain the existing 64 KiB path for other backends.
+- Keep the 256-block REF bound, tail preservation and CRC calculation on
+  the generation's copied bytes. Drain all data chains and the staged
+  node writes before the first flush. Write the superblocks, issue the
+  second flush and install the generation. [Virtio 1.2, sections 2.4,
+  2.7 and 5.2](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
+
+## Prediction before builds
+
+| Row | Phase 3 starting ratio | W1a predicted ratio |
+| --- | ---: | ---: |
+| `disk.sequential-write` | 3.58 | 2.78 |
+| `disk.fsync` | 4.03 | 3.95 |
+| `network.scp-upload` | 2.06 | 2.03 |
+
+Sequential write uses the plan's post-K1 reference. S5 measured 644 ms of
+writeback CPU and 669 ms of summed wait in about 1.33 s. Use half of the
+30.8% allocator CPU share (99 ms) for removing throw-away preparation
+buffers and assume wider submission and overlap hide 30% of the wait
+(201 ms). Keep the sampled copy and CRC costs. The 300 ms estimate gives
+2.78x. The allocator and wait fractions are estimates, since the profile
+does not isolate each allocation site or show how much I/O overlaps.
+
+The fsync window is 88% idle and each iteration writes one 4 KiB data
+block. Its metadata reads and two flushes remain. Credit roughly one
+sixth of the 12% active share (2% of wall) for less staging and device
+handoff, giving 3.95x. The upload row has no Breenix profile. Use half of
+the original W1 model's 3.4% reduction for the retained-copy path, giving
+2.03x. Its file-write share is an assumption from the gap plan.
+
+## Checks and measurement
+
+Each host check lands in its own commit with a red result. Run the three
+checks once at the final head. Run one ARM64 QEMU acceptance boot and an
+all-row matched sitting with a detached `origin/main` and the lane head.
+Use each half's own Linux series, the DEV-123 sitting lock and the quiet
+host rules. Record the four series in Vigil and apply the DEV-82,
+DEV-105 and DEV-114 rules. Profile named misses.
+
+## W1b: direct DMA from cache frames
 
 [`GenFrame::copy_to`](../../kernel/src/memory/file_map.rs#L753) holds the
 generation slot lock for a CPU copy. [`CacheWrite::give_copy`](../../kernel/src/memory/file_map.rs#L830)
@@ -34,7 +102,7 @@ late-binding case for a frame shared by `write()` as still open, so the
 draft by itself does not supply W1's contract.
 [E3-8b draft and scope](https://github.com/ryanbreen/breenix/pull/3396).
 
-## Proposed design for the ruling
+### Deferred design
 
 - Acquire an owned read-only pin on the generation frame. While pinned, later
   writes and EOF tail edits use a replacement live frame. Writable shared
@@ -65,28 +133,3 @@ draft by itself does not supply W1's contract.
   superblocks, issue the second flush and install the generation. Retain the
   existing backend path for devices without the MMIO frame-write capability.
   See [`PreparedCommit::write_cached`](../../kernel/src/fs/breenfs/commit.rs#L515).
-
-## Checks and measurement
-
-Commit each host check on its own and record its red result before
-implementation. Pause a fake device with a submitted frame and drive an
-overwrite, truncation or eviction, then an error and retry. Assert the
-frame identity and bytes throughout each in-flight interval, including a
-store through a shared writable mapping. Drive a
-fragmented write across a small device segment cap and assert the bytes and
-sector offsets at the fake device. Hold one earlier write outstanding after
-another has returned, then assert that fsync completes only after they
-both retire and the existing flush and publication sequence runs.
-
-| Row | Phase 3 starting ratio | W1 predicted ratio |
-| --- | ---: | ---: |
-| `disk.sequential-write` | 3.58 | 1.73 |
-| `disk.fsync` | 4.03 | 3.87 |
-| `network.scp-upload` | 2.06 | 1.99 |
-
-Measured before and after ratios are pending. After the final host checks,
-run one targeted ARM64 acceptance boot and one all-row matched sitting with
-the current detached `origin/main` and the lane head. Calculate ratios
-against each half's own Linux series. Use the DEV-123 sitting lock and
-quiet-host rules and record both halves in Vigil. Apply the DEV-82,
-DEV-105 and DEV-114 regression rules and profile named misses.

@@ -540,6 +540,10 @@ pub trait BlockDevice: Send + Sync {
     /// Return 0 to keep the caller on the sector path.
     fn max_single_write_bytes(&self) -> usize { 0 }
 
+    /// Consecutive bytes that can keep multiple preallocated write chains in
+    /// flight in one call, or zero for the default buffered write path.
+    fn max_write_window_bytes(&self) -> usize { 0 }
+
     /// Get the block size in bytes
     ///
     /// This is the native block size for this device. For raw sector devices,

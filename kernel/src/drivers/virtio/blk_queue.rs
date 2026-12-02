@@ -6,9 +6,9 @@
 //! descriptor to the chain slot that issued it, and the used-ring cursor. The
 //! free list and each chain's links live in driver memory, so a device that
 //! writes the descriptor table cannot redirect them. Each chain slot owns its
-//! header, its status byte and its data frames (individually allocated kernel
-//! frames, one descriptor each unless physically adjacent) from submission
-//! until its waiter takes the result, or for good once the queue stops.
+//! header, its status byte and its pool frames from reservation until its
+//! waiter takes the result, or for good once the queue stops. Adjacent
+//! frames can share a descriptor.
 //!
 //! Submission writes the chain's descriptors and its available-ring entry
 //! and leaves the chain staged; `publish` then orders them before the one
@@ -135,10 +135,26 @@ pub struct ChainStorage {
     pub status: u64,
     pub frames: [u64; MAX_SEGMENTS],
     pub frame_count: usize,
+    contiguous_bytes: usize,
 }
 
 impl ChainStorage {
-    pub const EMPTY: Self = Self { header: 0, status: 0, frames: [0; MAX_SEGMENTS], frame_count: 0 };
+    pub const EMPTY: Self = Self {
+        header: 0, status: 0, frames: [0; MAX_SEGMENTS], frame_count: 0, contiguous_bytes: 0,
+    };
+
+    #[cfg(all(target_arch = "aarch64", not(test)))]
+    pub fn contiguous(header: u64, status: u64, base: u64, bytes: usize) -> Self {
+        let mut storage = Self { header, status, frame_count: 1, contiguous_bytes: bytes, ..Self::EMPTY };
+        storage.frames[0] = base;
+        storage
+    }
+
+    fn regions(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
+        let bytes = if self.contiguous_bytes == 0 { FRAME_BYTES } else { self.contiguous_bytes };
+        self.frames[..self.frame_count].iter().map(move |&base| (base, bytes))
+    }
+
 }
 
 /// What the device negotiated.
@@ -156,12 +172,13 @@ pub struct Limits {
 impl Limits {
     /// Data descriptors one chain may carry.
     pub fn segment_cap(self) -> usize {
-        if self.seg_max == 0 { MAX_SEGMENTS } else { (self.seg_max as usize).min(MAX_SEGMENTS) }
+        if self.seg_max == 0 { usize::MAX } else { self.seg_max as usize }
     }
 
     /// Bytes one data descriptor may carry, in whole sectors.
     pub fn descriptor_cap(self) -> usize {
-        if self.size_max == 0 { usize::MAX } else { self.size_max as usize / SECTOR_BYTES * SECTOR_BYTES }
+        let cap = if self.size_max == 0 { u32::MAX } else { self.size_max };
+        cap as usize / SECTOR_BYTES * SECTOR_BYTES
     }
 
     /// Data descriptors and bytes a chain of `frames` frames carries when no
@@ -175,15 +192,30 @@ impl Limits {
         let mut descriptors = 0;
         let mut bytes = 0;
         for _ in 0..frames {
-            let room = self.segment_cap() - descriptors;
+            let room = self.segment_cap().min(MAX_SEGMENTS) - descriptors;
             if room == 0 {
                 break;
             }
             let pieces = per_frame.min(room);
             descriptors += pieces;
-            bytes += (pieces * cap).min(FRAME_BYTES);
+            bytes += (pieces * cap.min(FRAME_BYTES)).min(FRAME_BYTES);
         }
         (descriptors, bytes)
+    }
+
+    /// Divide one device's RAM allowance and ring credits among its slots.
+    /// The smallest device bounds can yield a sub-page transfer per slot.
+    #[cfg(all(target_arch = "aarch64", not(test)))]
+    pub fn pool_plan(self, size: u16, budget_bytes: usize) -> Option<(usize, usize)> {
+        let chains = MAX_CHAINS.min(size as usize / 3).min(budget_bytes / FRAME_BYTES);
+        if chains == 0 {
+            return None;
+        }
+        let descriptors = self.segment_cap().min(size as usize / chains - 2);
+        let bytes = (budget_bytes / chains / FRAME_BYTES * FRAME_BYTES)
+            .min(descriptors.saturating_mul(self.descriptor_cap()))
+            .min((u32::MAX as usize - 1) / SECTOR_BYTES * SECTOR_BYTES);
+        (bytes >= SECTOR_BYTES).then_some((chains, bytes))
     }
 
     /// Chain slots of `frames` frames each that fit together in a ring of `size`.
@@ -339,7 +371,21 @@ impl<R: RingMemory> BlkQueue<R> {
             if chain.frame_count == 0 || chain.frame_count > MAX_SEGMENTS {
                 return Err(SetupError::NoChains);
             }
-            let (data_descriptors, bytes) = limits.chain_shape(chain.frame_count);
+            let mut data_descriptors = 0;
+            let mut bytes = 0;
+            let storage_cap = if chain.contiguous_bytes == 0 { MAX_SEGMENTS } else { usize::MAX };
+            let max_descriptors = limits.segment_cap().min(storage_cap).min(size.saturating_sub(2) as usize);
+            let descriptor_bytes = limits.descriptor_cap();
+            if descriptor_bytes == 0 {
+                return Err(SetupError::SegmentLimit);
+            }
+            let capacity = chain.regions().map(|(_, bytes)| bytes).sum();
+            Self::for_each_segment(chain, capacity, descriptor_bytes, |_, len| {
+                if data_descriptors < max_descriptors {
+                    data_descriptors += 1;
+                    bytes += len as usize;
+                }
+            });
             if bytes < SECTOR_BYTES {
                 return Err(SetupError::SegmentLimit);
             }
@@ -457,11 +503,49 @@ impl<R: RingMemory> BlkQueue<R> {
         }
     }
 
+    /// Only the reservation holder may copy into this run. Stop never
+    /// reassigns reservations; submit checks the stopped state after the copy.
+    #[cfg(all(target_arch = "aarch64", not(test)))]
+    pub fn reserved_write_buffer(&self, slot: usize, len: usize) -> Option<u64> {
+        let storage = &self.storage[slot];
+        (self.slots[slot] == Slot::Reserved && len <= storage.contiguous_bytes)
+            .then_some(storage.frames[0])
+    }
+
+    #[cfg(all(target_arch = "aarch64", not(test)))]
+    pub fn submit_copied_write(
+        &mut self,
+        dma: &mut impl DmaMemory,
+        slot: usize,
+        sector: u64,
+        len: usize,
+    ) -> Result<u16, SubmitError> {
+        if self.reserved_write_buffer(slot, len).is_none() {
+            return Err(SubmitError::NotReserved);
+        }
+        self.submit_chain(dma, slot, request_type::OUT, sector, None, len)
+    }
+
     /// Build a reserved slot's chain and its available-ring entry: `kind` is a
     /// `request_type`, with `len` data bytes at `sector` (no data for a flush). A
     /// write's bytes are copied into the slot's frames first. The device sees
     /// the chain only after `publish`.
     pub fn submit(
+        &mut self,
+        dma: &mut impl DmaMemory,
+        slot: usize,
+        kind: u32,
+        sector: u64,
+        write_data: Option<&[u8]>,
+        len: usize,
+    ) -> Result<u16, SubmitError> {
+        if (kind == request_type::OUT) != write_data.is_some() || write_data.is_some_and(|data| data.len() != len) {
+            return Err(SubmitError::Length);
+        }
+        self.submit_chain(dma, slot, kind, sector, write_data, len)
+    }
+
+    fn submit_chain(
         &mut self,
         dma: &mut impl DmaMemory,
         slot: usize,
@@ -480,12 +564,10 @@ impl<R: RingMemory> BlkQueue<R> {
         if flush != (len == 0) || len % SECTOR_BYTES != 0 || len > self.slot_bytes[slot] {
             return Err(SubmitError::Length);
         }
-        if (kind == request_type::OUT) != write_data.is_some() || write_data.is_some_and(|data| data.len() != len) {
-            return Err(SubmitError::Length);
-        }
         let storage = self.storage[slot];
+        let descriptor_bytes = self.limits.descriptor_cap();
         let mut data_descriptors = 0usize;
-        self.for_each_segment(&storage, len, |_, _| data_descriptors += 1);
+        Self::for_each_segment(&storage, len, descriptor_bytes, |_, _| data_descriptors += 1);
         if data_descriptors > self.limits.segment_cap() {
             return Err(SubmitError::Length);
         }
@@ -501,8 +583,12 @@ impl<R: RingMemory> BlkQueue<R> {
         dma.write_bytes(storage.header, &header);
         dma.write_bytes(storage.status, &[STATUS_UNWRITTEN]);
         if let Some(data) = write_data {
-            for (chunk, frame) in data.chunks(FRAME_BYTES).zip(storage.frames.iter()) {
-                dma.write_bytes(*frame, chunk);
+            let mut rest = data;
+            for (addr, bytes) in storage.regions() {
+                if rest.is_empty() { break; }
+                let (chunk, tail) = rest.split_at(rest.len().min(bytes));
+                dma.write_bytes(addr, chunk);
+                rest = tail;
             }
         }
 
@@ -516,15 +602,9 @@ impl<R: RingMemory> BlkQueue<R> {
             current = next;
         };
         emit(self, storage.header, HEADER_BYTES, 0, false);
-        let mut segments = [(0u64, 0u32); MAX_SEGMENTS];
-        let mut count = 0;
-        self.for_each_segment(&storage, len, |addr, bytes| {
-            segments[count] = (addr, bytes);
-            count += 1;
-        });
-        for &(addr, bytes) in &segments[..count] {
+        Self::for_each_segment(&storage, len, descriptor_bytes, |addr, bytes| {
             emit(self, addr, bytes, data_flags, false);
-        }
+        });
         emit(self, storage.status, 1, DESC_F_WRITE, true);
 
         self.chain_len[head as usize] = needed;
@@ -617,8 +697,12 @@ impl<R: RingMemory> BlkQueue<R> {
         if kind == request_type::IN {
             let out = read_out.filter(|out| out.len() == data_len).ok_or(RequestError::NotIssued)?;
             let storage = self.storage[slot];
-            for (chunk, frame) in out.chunks_mut(FRAME_BYTES).zip(storage.frames.iter()) {
-                dma.read_bytes(*frame, chunk);
+            let mut rest = out;
+            for (addr, bytes) in storage.regions() {
+                if rest.is_empty() { break; }
+                let (chunk, tail) = rest.split_at_mut(rest.len().min(bytes));
+                dma.read_bytes(addr, chunk);
+                rest = tail;
             }
         }
         Ok(())
@@ -641,15 +725,14 @@ impl<R: RingMemory> BlkQueue<R> {
     /// The data descriptors for the first `len` bytes of a slot's frames:
     /// physically adjacent frames share a descriptor up to size_max, and a
     /// frame larger than size_max is split.
-    fn for_each_segment(&self, storage: &ChainStorage, len: usize, mut emit: impl FnMut(u64, u32)) {
-        let cap = self.limits.descriptor_cap();
+    fn for_each_segment(storage: &ChainStorage, len: usize, cap: usize, mut emit: impl FnMut(u64, u32)) {
         let mut pending: Option<(u64, usize)> = None;
         let mut left = len;
-        for &frame in &storage.frames[..storage.frame_count] {
+        for (base, bytes) in storage.regions() {
             let mut offset = 0;
-            while left > 0 && offset < FRAME_BYTES {
-                let addr = frame + offset as u64;
-                let mut take = left.min(FRAME_BYTES - offset);
+            while left > 0 && offset < bytes {
+                let addr = base + offset as u64;
+                let mut take = left.min(bytes - offset);
                 if let Some((start, bytes)) = pending {
                     if start + bytes as u64 == addr && bytes < cap {
                         let grow = take.min(cap - bytes);
