@@ -52,6 +52,14 @@ esac
 "$lld" -shared --hash-style="$hash_style" -z relro -z now -o libtls.so tls.o
 set -- "$@" libtls.so
 
+for name in collide-first collide-second; do
+    "$clang" --target="$arch-unknown-none-elf" -std=c17 -ffreestanding \
+        -nostdinc -fno-stack-protector -fPIC -Wall -Wextra -Werror \
+        -c "$src/$name.c" -o "$name.o"
+    "$lld" -shared --hash-style="$hash_style" -z relro -z now -o "lib$name.so" "$name.o"
+done
+set -- "$@" libcollide-first.so libcollide-second.so
+
 for file do
     "$readelf" -W -r -d -l "$file" > "$file.readelf"
     "$nm" -P --defined-only "$file" > "$file.nm"

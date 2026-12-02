@@ -850,3 +850,97 @@ mod aarch64 {
         );
     }
 }
+
+/// The stack a function's prologue reserves in an interpreter build: AArch64
+/// pre-indexed register saves and `sub sp, sp`, or x86-64 pushes and
+/// `sub rsp`. Neither build probes its stack, so a frame past the guard
+/// page writes beyond it.
+fn prologue_frame(path: &std::path::Path, function: &str) -> u64 {
+    let tool = |setting: &str, fallback: &str| {
+        std::env::var_os(setting).unwrap_or_else(|| fallback.into())
+    };
+    let run = |command: &mut Command| {
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let symbols = run(Command::new(tool("BREENIX_TOOLCHAIN_NM", "llvm-nm"))
+        .args(["--demangle", "--defined-only"])
+        .arg(path));
+    let prefix = format!("ld_breenix::runtime::dl::{function}::h");
+    let starts: Vec<u64> = symbols
+        .lines()
+        .filter(|line| {
+            line.split_once(" t ")
+                .is_some_and(|(_, name)| name.starts_with(&prefix))
+        })
+        .map(|line| hex(line.split_whitespace().next().unwrap()))
+        .collect();
+    assert_eq!(starts.len(), 1, "{prefix} in {}", path.display());
+    let code = run(Command::new(tool("BREENIX_TOOLCHAIN_OBJDUMP", "llvm-objdump"))
+        .args(["-d", "--no-show-raw-insn", "-M", "intel"])
+        .arg(format!("--start-address={:#x}", starts[0]))
+        .arg(format!("--stop-address={:#x}", starts[0] + 64))
+        .arg(path));
+    let immediate = |text: &str| {
+        let text = text.trim_start_matches('#');
+        match text.strip_prefix("0x") {
+            Some(digits) => u64::from_str_radix(digits, 16).unwrap(),
+            None => text.parse().unwrap(),
+        }
+    };
+    let mut frame = 0;
+    for line in code.lines() {
+        let Some((_, instruction)) = line.split_once('\t') else {
+            continue;
+        };
+        let fields: Vec<_> = instruction
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|field| !field.is_empty())
+            .collect();
+        let saved = |amount: &str| {
+            amount
+                .strip_prefix("#-")
+                .and_then(|amount| amount.strip_suffix("]!"))
+                .map_or(0, immediate)
+        };
+        frame += match fields.as_slice() {
+            ["push", _] => 8,
+            ["sub", "rsp", amount] => immediate(amount),
+            ["sub", "sp", "sp", amount] => immediate(amount),
+            ["sub", "sp", "sp", amount, "lsl", "#12"] => immediate(amount) << 12,
+            ["stp", _, _, "[sp", amount] | ["str", _, "[sp", amount] => saved(amount),
+            _ => 0,
+        };
+    }
+    frame
+}
+
+#[test]
+fn dlopen_null_stays_out_of_the_load_frame() {
+    // runtime::dl::open's whole frame at origin/main 1cb0a8425, before L1.
+    for (setting, build, before) in [
+        ("BREENIX_LD_BREENIX", "kd/ld-breenix.so", 98_056),
+        ("BREENIX_LD_BREENIX_AARCH64", "kd/aarch64/ld-breenix.so", 98_256),
+    ] {
+        let path = std::env::var_os(setting)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../userspace/programs/target")
+                    .join(build)
+            });
+        assert!(path.is_file(), "build the interpreter first: {}", path.display());
+        // dlopen(NULL) needs only the global handle, so its entry frame
+        // must fit a thread that has little stack left.
+        let entry = prologue_frame(&path, "open");
+        assert!(entry <= 512, "{build}: dlopen's entry reserves {entry} bytes");
+        // A real load runs in the entry and the load frame. Together they
+        // stay within the entry frame from before L1.
+        let load = prologue_frame(&path, "load");
+        assert!(
+            entry + load <= before,
+            "{build}: dlopen reserves {entry} + {load} bytes, against {before} before L1"
+        );
+    }
+}
