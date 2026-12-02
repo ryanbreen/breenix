@@ -820,3 +820,18 @@ fn dev161_fsync_publishes_without_a_pathname_cache_index() {
         event != CacheWork::PublicationIndex && event != CacheWork::RetireAttrs(ino)
     }), "fsync reprocessed attributes for an unchanged cache identity: {work:?}");
 }
+
+#[test]
+fn dev161_unlink_routes_a_transient_refusal_to_the_existing_retry_path() {
+    let (_registry, root) = fixture();
+    let ino = root.file(root.root, b"file");
+    let result = crate::fs::native_namei::unlink_from(
+        b"/file", None, &Credentials::kernel(), &|parent, name| {
+            parent.filesystem.unlink_file(parent.ino, name, &|_, _| {
+                Err(Errno(crate::syscall_errno::EAGAIN))
+            })
+        },
+    ).unwrap().expect("the VFS must be able to retry the unlink");
+    assert!(matches!(result.target, Target::Inode { ino: found, .. } if found == ino));
+    assert_eq!(root.assert_entry(root.root, b"file").unwrap().ino, ino);
+}
