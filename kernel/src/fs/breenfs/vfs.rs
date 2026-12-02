@@ -5454,6 +5454,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 injection,
             )
         };
+        let sb = prepared.superblock().clone();
+        if result.is_ok() {
+            self.inner.decoded.adopt_committed(&prepared);
+        }
+        // The next view's pending reference is weak. Once installed its
+        // reads use the decoded cache, including nodes just adopted above.
+        drop(prepared);
         let mut refresh = core::mem::take(&mut frozen.dirty_nodes);
         for ino in touched { refresh.insert_reserved(ino); }
         // INSTALL (601(4)): the second exclusion section. Swap the published
@@ -5469,7 +5476,6 @@ impl<W: Wait + 'static> BreenFs<W> {
             if result.is_ok() {
                 #[cfg(test)]
                 measurement::published();
-                let sb = prepared.superblock();
                 // Dirty-page drainage preserves the visible block count.
                 // A touch already retires its snapshot at the producer, and
                 // the scratch read applies that stamp before it can refill.
@@ -5480,7 +5486,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 state.publication_trim = trimmed_inode;
                 if let Some(committer) = state.committer.as_mut() {
-                    committer.install(sb);
+                    committer.install(&sb);
                 }
                 state.write_join = core::mem::take(&mut frozen.write_join);
                 state.memory_wait = None;

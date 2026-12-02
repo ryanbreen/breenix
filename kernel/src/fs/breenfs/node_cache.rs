@@ -19,9 +19,8 @@ use core::{
 };
 use spin::Mutex;
 
-// Until E1, retained metadata shares the kernel heap. Each class has a
-// system-wide ceiling as well as a budget derived from usable physical RAM.
-const DECODED_HEAP_CAP: usize = 4 * 1024 * 1024;
+// The decoded caches share this fraction of usable physical RAM.
+const DECODED_RAM_DIVISOR: usize = 128;
 const MIN_NODE_CHARGE: usize = NODE_SIZE / 4;
 #[cfg(any(target_os = "none", target_os = "breenix"))]
 static DECODED_HEAP: CacheBudget = CacheBudget::new();
@@ -289,7 +288,7 @@ fn payload_buffers(node: &Node) -> usize {
 impl DecodedNodes {
     pub fn new(ram: usize) -> Self {
         Self {
-            limit: (ram / 128).min(DECODED_HEAP_CAP),
+            limit: ram / DECODED_RAM_DIVISOR,
             state: Mutex::default(),
             pass: Mutex::default(),
             owner: AtomicUsize::new(0),
@@ -390,7 +389,13 @@ impl DecodedNodes {
         {
             return;
         }
-        while state.bytes + bytes + table_bytes > self.limit {
+        let charge = loop {
+            if state.bytes + bytes <= self.limit - table_bytes {
+                if let Some(charge) = charge_decoded_heap(bytes, self.limit) {
+                    break charge;
+                }
+            }
+            // Both this mount and the shared budget can be under pressure.
             let Some((index, _)) = state
                 .entries
                 .iter()
@@ -400,9 +405,6 @@ impl DecodedNodes {
                 return;
             };
             state.bytes -= state.entries.remove(index).charge.bytes;
-        }
-        let Some(charge) = charge_decoded_heap(bytes, self.limit) else {
-            return;
         };
         let Err(index) = state.entries.binary_search_by_key(&key, DecodedEntry::key) else {
             return;
@@ -435,6 +437,18 @@ impl DecodedNodes {
         state.bytes -= released;
     }
 
+    /// Only after a successful publication's final flush, with no mount
+    /// exclusion held. The encoder computed the checksum on these bytes.
+    /// A refused decode or cache charge leaves the normal device miss path.
+    pub fn adopt_committed(&self, prepared: &commit::PreparedCommit) {
+        for (ptr, bytes) in prepared.encoded_nodes() {
+            super::preempt::preemption_point();
+            if let Ok(node) = btree::decode_verified_node(bytes, ptr) {
+                self.insert(ptr, &node);
+            }
+        }
+    }
+
     pub fn clear(&self) {
         *self.state.lock() = DecodedState::default();
     }
@@ -448,9 +462,8 @@ pub struct CachedNodeStore<'a, W: Wait> {
     device: NodeDevice<'a>,
     fs_uuid: [u8; 16],
     generation: u64,
-    // The mount owns the generation being published. Once it is durable the
-    // mount drops it, its buffers are freed and its nodes are read from the
-    // device (E24 coordinator ledger line 309, C3).
+    // Only preparation reads these private buffers. Once publication drops
+    // them the installed view uses its mount's decoded cache and the device.
     pending: Option<Weak<commit::PreparedCommit>>,
     decoded: Arc<DecodedNodes>,
 }

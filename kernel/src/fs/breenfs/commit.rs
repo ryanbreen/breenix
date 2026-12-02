@@ -408,19 +408,12 @@ impl FrozenCommit {
             fill(node.private_ptr(), &mut nodes, &mut filled, &mut visiting,
                 generation, self.durable.fs_uuid)?;
         }
-        let mut encoded = OrderedMap::new();
-        encoded.reserve_inserts(filled.len()).map_err(refused)?;
-        while let Some((addr, (_, bytes))) = filled.pop_first() {
-            preemption_point();
-            encoded.insert_reserved(addr, bytes);
-        }
-
         // Validate ranges before issuing step 3, including disjoint node/data
         // extents. Allocation/reuse itself is owned by txn.rs and space.rs.
         let mut end = 20;
         let mut ranges = Vec::new();
-        ranges.try_reserve_exact(encoded.len() + data.count()).map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
-        ranges.extend(encoded.iter().map(|(&addr, bytes)| (addr, bytes.len()))
+        ranges.try_reserve_exact(filled.len() + data.count()).map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
+        ranges.extend(filled.iter().map(|(&addr, (_, bytes))| (addr, bytes.len()))
             .chain(data.runs())
             .inspect(|_| preemption_point()));
         ranges.sort_unstable_by(|a, b| { preemption_point(); a.cmp(b) });
@@ -438,7 +431,7 @@ impl FrozenCommit {
         }
         Ok(PreparedCommit {
             sb,
-            nodes: encoded,
+            nodes: filled,
             data: OrderedMap::new(),
             formatting: self.durable.generation == 0,
         })
@@ -449,7 +442,7 @@ impl FrozenCommit {
 /// publication builds G's next Files view. Receipts stay with FrozenCommit.
 pub struct PreparedCommit {
     sb: Superblock,
-    nodes: OrderedMap<u64, Vec<u8>>,
+    nodes: OrderedMap<u64, (BlockPtr, Vec<u8>)>,
     data: OrderedMap<u64, Vec<u8>>,
     formatting: bool,
 }
@@ -474,7 +467,11 @@ impl PreparedCommit {
         &self.sb
     }
     pub fn node(&self, addr: u64) -> Option<&[u8]> {
-        self.nodes.get(&addr).map(Vec::as_slice)
+        self.nodes.get(&addr).map(|(_, bytes)| bytes.as_slice())
+    }
+    /// Final pointers and the immutable encoder output submitted to the device.
+    pub(super) fn encoded_nodes(&self) -> impl Iterator<Item = (BlockPtr, &[u8])> + '_ {
+        self.nodes.values().map(|(ptr, bytes)| (*ptr, bytes.as_slice()))
     }
     /// Whether this publication writes any block of a cached four-block node.
     /// Preparation has already checked that the write ranges are disjoint.
@@ -491,7 +488,7 @@ impl PreparedCommit {
         device: &dyn BlockDevice,
         data: &impl DataRuns,
     ) -> Result<(), Error> {
-        for (addr, bytes) in self.nodes.iter().map(|(&addr, bytes)| (addr, bytes.as_slice())).chain(data.each()) {
+        for (addr, bytes) in self.encoded_nodes().map(|(ptr, bytes)| (ptr.addr, bytes)).chain(data.each()) {
             write(device, addr, bytes)?;
         }
         device.flush().map_err(|_| Error::EIO)?;
@@ -570,9 +567,9 @@ impl PreparedCommit {
             }
             Ok::<(), PublicationError>(())
         };
-        for (&addr, bytes) in self.nodes.iter() {
+        for (ptr, bytes) in self.encoded_nodes() {
             preemption_point();
-            write_range(addr * (BLOCK_SIZE / sector) as u64, bytes)?;
+            write_range(ptr.addr * (BLOCK_SIZE / sector) as u64, bytes)?;
         }
         // File data does not enter the block cache (docs/plans/e3-page-cache.md
         // 11.3, 14). Each run of it goes to the device under the cache's
