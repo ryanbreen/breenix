@@ -800,13 +800,14 @@ fn fill(
                 entry.child_csum = fill(child, pending, done, visiting, generation, uuid)?.csum;
             }
         } else {
-            for (key, bytes) in &mut node.items {
+            for i in 0..node.items.len() {
                 preemption_point();
                 #[cfg(test)] btree::measurement::edit_cost(|c| c.slots += 1);
+                let (key, bytes) = &node.items[i];
                 if key.item_type == format::ROOT {
                     let mut root = Root::decode(bytes)?;
                     root.root = fill(root.root, pending, done, visiting, generation, uuid)?;
-                    *bytes = btree::Value::copy(&root.encode()?)?;
+                    node.replace_payload(i, btree::Value::copy(&root.encode()?)?);
                 }
             }
         }

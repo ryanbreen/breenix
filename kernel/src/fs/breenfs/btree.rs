@@ -271,8 +271,26 @@ pub struct Node {
     pub(super) header: NodeHeader,
     pub(super) items: Vec<(Key, Value)>,
     pub(super) children: Vec<InternalEntry>,
+    // Encoded leaf payload length, excluding the fixed-width item headers.
+    payload_bytes: usize,
 }
 impl Node {
+    fn empty(header: NodeHeader) -> Self {
+        Self { header, items: Vec::new(), children: Vec::new(), payload_bytes: 0 }
+    }
+
+    pub(super) fn leaf(header: NodeHeader, items: Vec<(Key, Value)>) -> Self {
+        debug_assert_eq!(header.level, 0);
+        let payload_bytes = items.iter().map(|(_, value)| value.len()).sum();
+        Self { header, items, children: Vec::new(), payload_bytes }
+    }
+
+    pub(super) fn replace_payload(&mut self, index: usize, value: Value) {
+        let old = &mut self.items[index].1;
+        self.payload_bytes = self.payload_bytes - old.len() + value.len();
+        *old = value;
+    }
+
     /// A copy whose item and child lists are allocated fallibly. The items
     /// share their values' buffers.
     pub fn try_clone(&self) -> Result<Self, Error> {
@@ -283,7 +301,7 @@ impl Node {
         let mut children = Vec::new();
         children.try_reserve_exact(self.children.len()).map_err(refused)?;
         children.extend_from_slice(&self.children);
-        Ok(Self { header: self.header, items, children })
+        Ok(Self { header: self.header, items, children, payload_bytes: self.payload_bytes })
     }
 }
 
@@ -396,7 +414,11 @@ impl Node {
         }
     }
     fn used(&self) -> usize {
-        (0..self.len()).map(|i| self.weight(i)).sum()
+        if self.header.level == 0 {
+            21 * self.items.len() + self.payload_bytes
+        } else {
+            37 * self.children.len()
+        }
     }
     fn fits(&self) -> bool {
         self.used() <= CAPACITY && (self.header.level == 0 || self.len() <= MAX_INTERNAL)
@@ -420,6 +442,10 @@ impl Node {
             level: self.header.level, csum: 0 }
     }
     pub(super) fn encode(&self) -> Result<(BlockPtr, Vec<u8>), Error> {
+        debug_assert_eq!(
+            self.payload_bytes,
+            self.items.iter().map(|(_, value)| value.len()).sum::<usize>(),
+        );
         if !self.fits() || self.header.level >= MAX_HEIGHT {
             return Err(Error::InvalidNode);
         }
@@ -510,11 +536,7 @@ fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error
     }
     let mut used = node_buffer(header.addr, false)?;
     used[..end].fill(true);
-    let mut node = Node {
-        header,
-        items: Vec::new(),
-        children: Vec::new(),
-    };
+    let mut node = Node::empty(header);
     let reserved = if header.level == 0 { node.items.try_reserve_exact(n) }
         else { node.children.try_reserve_exact(n) };
     reserved.map_err(|_| Error::allocation(header.addr))?;
@@ -545,6 +567,7 @@ fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error
             used[lo..hi].fill(true);
             let payloads = payloads.as_ref().ok_or(Error::InvalidNode)?;
             node.items.push((key, Value::range(payloads, lo - end, hi - end)));
+            node.payload_bytes += hi - lo;
         } else {
             let entry = InternalEntry::decode(&bytes[start..start + 37])?;
             if entry.child_generation > header.generation {
@@ -606,11 +629,10 @@ pub fn new_leaf(tree: u8, fs_uuid: [u8; 16], generation: u64, key: Key, value: &
     let mut items = Vec::new();
     items.try_reserve_exact(1).map_err(|_| refused)?;
     items.push((key, Value::copy(value)?));
-    Arc::try_new(Node {
-        header: NodeHeader { tree, fs_uuid, generation, addr: 0, level: 0, nitems: 0 },
+    Arc::try_new(Node::leaf(
+        NodeHeader { tree, fs_uuid, generation, addr: 0, level: 0, nitems: 0 },
         items,
-        children: Vec::new(),
-    }).map_err(|_| refused)
+    )).map_err(|_| refused)
 }
 /// Give `new_leaf`'s node its address and stage it as a tree's root.
 pub fn place_leaf<S: NodeStore>(store: &mut S, mut node: Arc<Node>, key: Key, value: &[u8]) -> Result<BlockPtr, Error> {
@@ -637,18 +659,14 @@ pub fn create<S: NodeStore>(
     if !(1..=2).contains(&tree) || generation == 0 {
         return Err(Error::InvalidNode);
     }
-    let node = Node {
-        header: NodeHeader {
-            tree,
-            fs_uuid,
-            generation,
-            addr: store.alloc()?,
-            level: 0,
-            nitems: 0,
-        },
-        items: Vec::new(),
-        children: Vec::new(),
-    };
+    let node = Node::empty(NodeHeader {
+        tree,
+        fs_uuid,
+        generation,
+        addr: store.alloc()?,
+        level: 0,
+        nitems: 0,
+    });
     let ptr = if store.stages_decoded() {
         let ptr = node.private_ptr();
         store.put_decoded(node)?;
@@ -958,8 +976,7 @@ impl EditPool {
         let more = self.want_shells.saturating_sub(self.shells.len());
         self.shells.try_reserve(more).map_err(|_| refused)?;
         while self.shells.len() < self.want_shells {
-            self.shells.push(Arc::try_new(Node { header: NodeHeader::default(), items: Vec::new(),
-                children: Vec::new() }).map_err(|_| refused)?);
+            self.shells.push(Arc::try_new(Node::empty(NodeHeader::default())).map_err(|_| refused)?);
         }
         Ok(())
     }
@@ -981,7 +998,7 @@ impl EditPool {
         }
         spares.try_reserve(wanted.saturating_sub(spares.len())).map_err(|_| refused)?;
         while spares.len() < wanted {
-            let mut spare = Node { header: NodeHeader::default(), items: Vec::new(), children: Vec::new() };
+            let mut spare = Node::empty(NodeHeader::default());
             let room = if kind == 0 { spare.items.try_reserve_exact(needed) }
                 else { spare.children.try_reserve_exact(needed) };
             room.map_err(|_| refused)?;
@@ -1144,11 +1161,8 @@ impl<S: NodeStore> Edit<'_, S> {
         match self.pool.as_mut().and_then(|pool| pool.take_value(value)) { Some(value) => Ok(value), None => Value::copy(value) }
     }
     fn spare(&mut self, level: u8, room: usize) -> Node {
-        self.pool.as_mut().and_then(|pool| pool.take_spare(level, room)).unwrap_or(Node {
-            header: NodeHeader::default(),
-            items: Vec::new(),
-            children: Vec::new(),
-        })
+        self.pool.as_mut().and_then(|pool| pool.take_spare(level, room))
+            .unwrap_or_else(|| Node::empty(NodeHeader::default()))
     }
     fn save(&mut self, node: Node) -> Result<InternalEntry, Error> {
         #[cfg(test)]
@@ -1190,12 +1204,12 @@ impl<S: NodeStore> Edit<'_, S> {
                 && (node.header.level == 0 || (i <= MAX_INTERNAL && node.len() - i <= MAX_INTERNAL))
             {
                 let score = left.abs_diff(right);
-                if best.is_none_or(|(_, old)| score < old) {
-                    best = Some((i, score));
+                if best.is_none_or(|(_, old, _)| score < old) {
+                    best = Some((i, score, left));
                 }
             }
         }
-        let cut = best.ok_or(Error::InvalidNode)?.0;
+        let (cut, _, left_used) = best.ok_or(Error::InvalidNode)?;
         let moved = node.len() - cut;
         let mut right = self.spare(node.header.level, moved);
         right.header = NodeHeader { addr: right_addr, ..node.header };
@@ -1203,6 +1217,8 @@ impl<S: NodeStore> Edit<'_, S> {
         if node.header.level == 0 {
             right.items.try_reserve(moved).map_err(|_| Error::allocation(addr))?;
             right.items.extend(node.items.drain(cut..));
+            node.payload_bytes = left_used - 21 * cut;
+            right.payload_bytes = total - left_used - 21 * moved;
         } else {
             right.children.try_reserve(moved).map_err(|_| Error::allocation(addr))?;
             right.children.extend(node.children.drain(cut..));
@@ -1268,6 +1284,7 @@ impl<S: NodeStore> Edit<'_, S> {
         left.children.try_reserve(right.children.len()).map_err(|_| Error::allocation(addr))?;
         left.items.append(&mut right.items);
         left.children.append(&mut right.children);
+        left.payload_bytes += core::mem::take(&mut right.payload_bytes);
         if !left.fits() {
             let right_addr = right.header.addr;
             let split = self.split(&mut left, right_addr)?;
@@ -1286,6 +1303,7 @@ impl<S: NodeStore> Edit<'_, S> {
         if let Some(pool) = self.pool.as_mut() {
             node.items.clear();
             node.children.clear();
+            node.payload_bytes = 0;
             let spares = &mut pool.spares[usize::from(node.header.level != 0)];
             if spares.len() < spares.capacity() {
                 spares.push(node);
@@ -1308,9 +1326,10 @@ impl<S: NodeStore> Edit<'_, S> {
                 Ok(i) => {
                     old = Some(node.items[i].1.clone());
                     if let Some(value) = value {
-                        node.items[i].1 = self.value(value)?;
+                        node.replace_payload(i, self.value(value)?);
                     } else {
-                        node.items.remove(i);
+                        let (_, value) = node.items.remove(i);
+                        node.payload_bytes -= value.len();
                     }
                 }
                 Err(i) => {
@@ -1318,6 +1337,7 @@ impl<S: NodeStore> Edit<'_, S> {
                     if let Some(value) = value {
                         node.items.try_reserve(1).map_err(|_| Error::allocation(node.header.addr))?;
                         let value = self.value(value)?;
+                        node.payload_bytes += value.len();
                         node.items.insert(i, (key, value));
                     }
                 }
@@ -1395,14 +1415,10 @@ fn edit_tree<S: NodeStore>(
     let (links, old) = edit.change(original, true, None, key, value)?;
     let mut new_root = match links.len {
         0 => {
-            let empty = Node {
-                header: NodeHeader {
-                    level: 0,
-                    ..edit.empty_root.take().ok_or(Error::InvalidNode)?
-                },
-                items: Vec::new(),
-                children: Vec::new(),
-            };
+            let empty = Node::empty(NodeHeader {
+                level: 0,
+                ..edit.empty_root.take().ok_or(Error::InvalidNode)?
+            });
             let link = edit.save(empty)?;
             child_ptr(link, 0)
         }
@@ -1624,11 +1640,12 @@ fn reserve_node<S: NodeStore>(
 fn copy_into(pool: &mut EditPool, node: &Node, room: usize) -> Result<(), ()> {
     #[cfg(test)] measurement::edit_cost(|c| { c.copies += 1; c.slots += node.len() as u64; });
     let (items, children) = if node.header.level == 0 { (room, 0) } else { (0, room) };
-    let mut copy = Node { header: node.header, items: Vec::new(), children: Vec::new() };
+    let mut copy = Node::empty(node.header);
     copy.items.try_reserve_exact(node.items.len() + items).map_err(|_| ())?;
     copy.children.try_reserve_exact(node.children.len() + children).map_err(|_| ())?;
     copy.items.extend(node.items.iter().cloned());
     copy.children.extend_from_slice(&node.children);
+    copy.payload_bytes = node.payload_bytes;
     pool.copies.try_reserve(1).map_err(|_| ())?;
     pool.copies.push(Arc::try_new(copy).map_err(|_| ())?);
     Ok(())

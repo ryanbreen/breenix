@@ -1051,11 +1051,7 @@ impl<T: ?Sized> Deref for Retained<'_, T> {
 #[cfg(test)]
 #[test]
 fn d4_eviction_visits_the_same_number_of_entries_at_4k_and_64k() {
-    let node = Arc::new(Node {
-        header: NodeHeader::default(),
-        items: Vec::new(),
-        children: Vec::new(),
-    });
+    let node = Arc::new(Node::leaf(NodeHeader::default(), Vec::new()));
     assert_eq!(decoded_bytes(&node), MIN_NODE_CHARGE);
 
     let eviction = |count| {
