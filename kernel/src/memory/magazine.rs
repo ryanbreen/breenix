@@ -708,6 +708,13 @@ impl<B: Backing> Kmem<B> {
         self.slot(cpu).expect("a registered CPU").lock.lock()
     }
 
+    /// CPU `cpu`'s magazine lock if it is free now, as that CPU's next
+    /// allocation or free would find it.
+    #[cfg(test)]
+    pub fn try_hold_cpu(&self, cpu: usize) -> Option<impl Sized + '_> {
+        self.slot(cpu).expect("a registered CPU").lock.try_lock()
+    }
+
     /// Count a retire of class `class` in progress until the guard drops, as
     /// one between its rounds leaving the depot's count and reaching the slabs.
     #[cfg(test)]
@@ -739,15 +746,25 @@ impl<B: Backing> Kmem<B> {
     /// locks; one in progress (`retiring`, read after the rounds) would have
     /// the read count those rounds live, so it gives no state.
     pub fn class_live(&self, class: usize) -> Option<ClassLive> {
+        self.class_live_observed(class, |_| {})
+    }
+
+    /// `class_live`, calling `between(cpu)` after it reads CPU `cpu`'s
+    /// rounds and before the next CPU's: where the host model puts other
+    /// CPUs' allocations and frees.
+    pub fn class_live_observed(&self, class: usize, mut between: impl FnMut(usize)) -> Option<ClassLive> {
         let depot = &self.depots[class];
         let _depot = depot.state.try_lock()?;
         self.classes[class].read_locked(|stats| {
             let mut held = depot.rounds.load(Ordering::SeqCst);
             for cpu in 0..self.slot_count() {
                 let Some(caches) = self.slot(cpu) else { continue };
-                let pairs = caches.lock.try_lock()?;
-                // SAFETY: the magazines are the CPU's, under its lock.
-                held += unsafe { rounds(pairs[class].loaded) + rounds(pairs[class].previous) };
+                {
+                    let pairs = caches.lock.try_lock()?;
+                    // SAFETY: the magazines are the CPU's, under its lock.
+                    held += unsafe { rounds(pairs[class].loaded) + rounds(pairs[class].previous) };
+                }
+                between(cpu);
             }
             if depot.retiring.load(Ordering::SeqCst) != 0 {
                 return None;
