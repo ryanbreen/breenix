@@ -6,11 +6,13 @@
 //! fetched. Fault-ahead maps zeroed pages a process has not touched, under a
 //! protection without execute, and mprotect can later add execute.
 //!
-//! These six paths give a user mapping execute permission over a frame the
+//! These seven paths give a user mapping execute permission over a frame the
 //! kernel filled, and each must go through `anon_map::sync_for_execution`
 //! before the entry that allows the fetch is written:
 //! - mprotect, for each resident page that gains execute;
 //! - an eager anonymous mmap with PROT_EXEC;
+//! - an eager anonymous mmap's later pages, when mprotect added execute
+//!   to them while it was mapping (review round 3);
 //! - brk, whose heap is mapped without NO_EXECUTE;
 //! - mlock/MAP_POPULATE population of an executable anonymous VMA;
 //! - a shared-memory first touch through an executable mapping;
@@ -70,6 +72,20 @@ fn an_eager_executable_mmap_syncs_its_frames_before_mapping_them() {
     let body = function(&mmap, "sys_mmap");
     let zeroed = body.find("allocate_zeroed_frames(").expect("sys_mmap's eager frames");
     sync_before(&body[zeroed..], "map_prepared_frames(", "sys_mmap (eager anonymous)");
+}
+
+/// Review round 3, Critical (a): sys_mmap syncs its eager frames only when
+/// the mapping is asked for with PROT_EXEC, but mprotect can add execute to
+/// part of the range between two of `map_prepared_frames`' lock sections,
+/// and it syncs only the pages already mapped. Each later page is mapped
+/// with its VMA's new protection, so `map_prepared_frames` syncs a frame
+/// whose flags allow execute when the caller's flags did not.
+#[test]
+fn an_eager_mmap_syncs_a_frame_that_mprotect_made_executable_before_mapping_it() {
+    let common = source("kernel/src/syscall/memory_common.rs");
+    let body = function(&common, "map_prepared_frames");
+    let owner = body.find("owner.prot").expect("map_prepared_frames reads its VMA's protection");
+    sync_before(&body[owner..], ".map_page(", "map_prepared_frames (protection changed meanwhile)");
 }
 
 #[test]
