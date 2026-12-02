@@ -365,8 +365,8 @@ def r240_health(suite, serial):
     # Span blocks count by their bytes: each arena's slack growth, up to the
     # span pages it newly mapped, comes off the shortfall, and no arena's
     # slack may grow by more than a span (DEV-144(2)). Slab objects count by
-    # theirs: each size class's slack growth, up to the slab pages it newly
-    # took, and no class's slack may grow past its bound (DEV-158(2)).
+    # theirs: the classes' net slabs less their live growth, capped at the
+    # classes' bounds summed (DEV-158(2), DEV-162(3)(a)).
     details = re.findall(rf'^SUITE_MEMORY_DETAIL {re.escape(suite)} .*$', serial, re.M)
     credit, slab_credit, problem = scorer['memory_credit'](suite, ' ' + before[0][0], ' ' + after[0][0], details)
     if (tuple(map(int, reclaimed[0])) != (int(before[0][1]), int(after[0][1]), allowance) or problem

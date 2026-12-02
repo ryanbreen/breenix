@@ -52,22 +52,28 @@
 //!   (`/proc/breenix/kmem`'s `slab_stamp_<size>` rows), and a class's slack
 //!   is its slabs less `ceil(live / (4096 / size))` (DEV-158(2)): each live
 //!   object takes its share of a slab, the slab's unused tail included. The
-//!   verdict counts slack exactly, in objects' room, and rounds only the
-//!   classes' summed credit, down (the review of e0ba6976a). The record
-//!   carries the classes' total as `slab_slack`, and a
+//!   record carries the classes' total as `slab_slack`, and a
 //!   `SUITE_MEMORY_DETAIL <id> <when> slab class=...` line per class. The
 //!   before reading counts each class at the closing release's slabs and the
 //!   fewest live objects among the releases it held still across.
+//! - The slab credit is one aggregate over the classes (DEV-162(3)(a)): with
+//!   S the classes' net change in slabs and L their net change in live
+//!   objects as pages, it is `S - max(L, 0)`, at most the classes' bounds
+//!   summed ([`SLAB_SLACK_GROWTH_LIMIT_PAGES`] each). L is exact and rounded
+//!   against the credit: an object gained takes its share of a slab, its
+//!   tail included, and one freed gives back its bytes; only the credit is
+//!   rounded, down. So the counted shortfall is at least the pages kept
+//!   outside the slab layer plus `max(L, 0)`: a non-slab leak counts in full
+//!   whenever the slab layer's net pages do not grow, a live slab leak counts
+//!   page for page, and slack past the cap counts as pages.
 //! - The suite's memory is reclaimed when `free_after`, plus the span credit
 //!   (each arena's slack growth, at most the span pages it newly mapped) and
-//!   the slab credit (each class's slack growth, at most the slab pages it
-//!   newly took), is at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below
-//!   `free_before`, no arena's slack grew by more than
-//!   [`SPAN_SLACK_GROWTH_LIMIT_PAGES`], and no class's by more than
-//!   [`SLAB_SLACK_GROWTH_LIMIT_PAGES`]. So live span and slab bytes count
+//!   the slab credit, is at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below
+//!   `free_before`, and no arena's slack grew by more than
+//!   [`SPAN_SLACK_GROWTH_LIMIT_PAGES`]. So live span and slab bytes count
 //!   page for page, a span or slab taken for a few live bytes does not, a
 //!   free inside a span or slab that stays earns no credit, and slack is
-//!   bounded per arena and per class. `reclaimed=FAIL`
+//!   bounded per arena and, summed, over the classes. `reclaimed=FAIL`
 //!   fails the suite like a failing case (`scripts/suite-verdict.py`), which also
 //!   refuses a record whose allowance differs from this constant (G35(3)).
 //! - A record that cannot be read is a `SUITE <id> ERROR memory ...` line, and
@@ -93,14 +99,14 @@ pub const MEMORY_RECLAIM_ALLOWANCE_PAGES: u64 = 48;
 /// Host scorers read this definition.
 pub const SPAN_SLACK_GROWTH_LIMIT_PAGES: u64 = 512;
 
-/// The most one slab size class's slack may grow between a suite's
-/// readings (DEV-158(2)(a)). More fails the reading, naming the class.
-/// Slabs are one page in each class, so a slab's size gives no bound per class; slack
-/// grows where live objects sit on pages their transient neighbours left,
-/// which the magazines hand out in free order, so the bound is the rounds
-/// one CPU's loaded and previous magazines hold at the starting magazine
-/// size (2 x 15, `ROUNDS[0]` in kernel/src/memory/magazine.rs). Host
-/// scorers read this definition.
+/// Each slab size class's share of the slab credit's cap (DEV-158(2)(a),
+/// DEV-162(3)(a)): the credit is at most this times the classes' count, and
+/// slack past that counts as pages. Slabs are one page in each class, so a
+/// slab's size gives no bound per class; slack grows where live objects sit
+/// on pages their transient neighbours left, which the magazines hand out
+/// in free order, so the bound is the rounds one CPU's loaded and previous
+/// magazines hold at the starting magazine size (2 x 15, `ROUNDS[0]` in
+/// kernel/src/memory/magazine.rs). Host scorers read this definition.
 pub const SLAB_SLACK_GROWTH_LIMIT_PAGES: u64 = 30;
 
 /// Pages per span, and the page size slack is counted in.
@@ -188,16 +194,11 @@ impl ClassSlack {
     fn per_slab(&self) -> u64 {
         PAGE_BYTES / self.size
     }
-
-    /// The class's exact slack, in objects' room: the objects its slabs
-    /// hold room for less its live ones.
-    fn room(&self) -> i128 {
-        (self.slabs * self.per_slab()) as i128 - self.live as i128
-    }
 }
 
 /// The least common multiple of the classes' objects per slab: a
-/// denominator in which each class's slack is a whole number.
+/// denominator in which each class's share of a slab per object is a whole
+/// number.
 fn slab_unit(classes: &[ClassSlack]) -> i128 {
     fn gcd(a: i128, b: i128) -> i128 {
         if b == 0 { a } else { gcd(b, a % b) }
@@ -641,50 +642,76 @@ fn span_credit(before: &Sample, after: &Sample) -> i64 {
     }).sum()
 }
 
-/// Why the slab classes' slack fails a reading pair, naming each class
-/// whose slack grew by more than [`SLAB_SLACK_GROWTH_LIMIT_PAGES`], if any
-/// (DEV-158(2)(a)). Two readings with different class sets, or one with
-/// classes and one without, fail too.
+/// Why the slab classes fail a reading pair: two readings with different
+/// class sets, or one with classes and one without. No class's slack fails
+/// a reading on its own; slack past the credit's cap counts as pages
+/// ([`slab_credit`], DEV-162(3)(a)).
 pub fn slab_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
     let (old, new) = (before.counted_classes("before"), after.counted_classes("after"));
-    if old.iter().map(|class| class.size).ne(new.iter().map(|class| class.size)) {
-        return Some(String::from("the slab classes differ between the readings"));
-    }
-    // Exact, in objects' room: a class's slack grows past the bound when its
-    // room grows by more than the bound's slabs hold.
-    let grown: Vec<String> = old.iter().zip(new)
-        .filter(|(old, new)| new.room() - old.room() > (SLAB_SLACK_GROWTH_LIMIT_PAGES * new.per_slab()) as i128)
-        .map(|(old, new)| std::format!("slab class {} slack grew {} objects' room, {} slabs' worth ({} to {} pages), more than {}",
-            new.size, new.room() - old.room(), (new.room() - old.room()) / new.per_slab() as i128,
-            old.slack, new.slack, SLAB_SLACK_GROWTH_LIMIT_PAGES))
-        .collect();
-    (!grown.is_empty()).then(|| grown.join("; "))
+    old.iter().map(|class| class.size).ne(new.iter().map(|class| class.size))
+        .then(|| String::from("the slab classes differ between the readings"))
 }
 
-/// The pages the slab classes' slack takes off the free count's shortfall
-/// (DEV-158(2)(a)): per class, its slack growth, but no more than the slab
-/// pages it newly took. A slab page holding a live object reads as a whole
-/// page in the free count, whichever page the magazines handed the object
-/// out from; its unused room comes off. Live objects count by their share
-/// of a slab, the slab's tail included: a fall in slack, live objects
-/// filling slabs already held, is credited in full, so it adds. Objects
-/// freed inside slabs that stay give back no frame, so they earn no credit
-/// against a leak the free count saw. Each class's credit is exact, in
-/// objects' room, and only the sum is rounded, down, so no class's rounding
-/// takes a fraction of a live page off (the review of e0ba6976a). 0 when
-/// the classes differ between the readings, which fails the verdict anyway.
-fn slab_credit(before: &Sample, after: &Sample) -> i64 {
+/// The slab classes' aggregate change between a reading pair, in a unit
+/// that makes each part a whole number (DEV-162(3)(a)): `slabs` is S, the
+/// net change in slabs, and `live` is L, the net change in live objects as
+/// pages, each times `unit`; `cap` is the credit's cap in pages. L is
+/// rounded against the credit: an object gained takes `1 / (4096 / size)`
+/// of a slab, the slab's tail included, and one freed gives back
+/// `size / 4096` of a page, its bytes. `slab_net` gives no value when the
+/// classes differ between the readings, which fails the verdict anyway.
+struct SlabNet {
+    unit: i128,
+    slabs: i128,
+    live: i128,
+    cap: i128,
+}
+
+fn slab_net(before: &Sample, after: &Sample) -> Option<SlabNet> {
     let (old, new) = (before.counted_classes("before"), after.counted_classes("after"));
     if old.iter().map(|class| class.size).ne(new.iter().map(|class| class.size)) {
-        return 0;
+        return None;
     }
-    let unit = slab_unit(old);
-    let credit: i128 = old.iter().zip(new).map(|(old, new)| {
-        let grown = (new.room() - old.room()) * (unit / old.per_slab() as i128);
-        let taken = (new.slabs as i128 - old.slabs as i128) * unit;
-        grown.min(taken.max(0))
-    }).sum();
-    credit.div_euclid(unit) as i64
+    // A multiple of each class's objects per slab and of the page size.
+    let unit = slab_unit(old) * PAGE_BYTES as i128;
+    let (mut slabs, mut live) = (0, 0);
+    for (old, new) in old.iter().zip(new) {
+        slabs += (new.slabs as i128 - old.slabs as i128) * unit;
+        let gained = new.live as i128 - old.live as i128;
+        live += if gained > 0 {
+            gained * (unit / old.per_slab() as i128)
+        } else {
+            gained * old.size as i128 * (unit / PAGE_BYTES as i128)
+        };
+    }
+    let cap = old.len() as i128 * SLAB_SLACK_GROWTH_LIMIT_PAGES as i128;
+    Some(SlabNet { unit, slabs, live, cap })
+}
+
+/// The pages the slab classes take off the free count's shortfall, one
+/// aggregate credit (DEV-162(3)(a), the round 2 review of #3443): S less
+/// L's growth, `S - max(L, 0)`, at most the classes' bounds summed, rounded
+/// down. A slab page holding a live object reads as a whole page in the
+/// free count, whichever page the magazines handed the object out from; the
+/// slabs the classes took beyond their live growth come off. So:
+/// - a live slab leak counts page for page: the credit is at most S less it,
+///   and below 0, live objects filling slabs already held, it adds;
+/// - a non-slab leak counts in full whenever the slab layer's net pages do
+///   not grow: S at or below 0 is a credit at or below 0, so a slab given
+///   back offsets no frame kept elsewhere, and no class's fragment can
+///   offset a slab another class gave back (Major 3);
+/// - objects freed inside slabs that stay give back no frame, so they earn
+///   no credit: a fall in L is not credited;
+/// - slack past the cap counts as pages, and fails no reading on its own
+///   (Major 2: a leak-free redistribution past one class's bound).
+///
+/// The fall in free pages is S plus the pages kept outside the slab layer,
+/// and the credit is at most `S - max(L, 0)`, so the count is at
+/// least the pages kept outside the slab layer plus `max(L, 0)`. 0 when
+/// the classes differ between the readings, which fails the verdict anyway.
+fn slab_credit(before: &Sample, after: &Sample) -> i64 {
+    let Some(net) = slab_net(before, after) else { return 0 };
+    (net.slabs - net.live.max(0)).min(net.cap * net.unit).div_euclid(net.unit) as i64
 }
 
 /// The pages a suite left behind as the verdict counts them: the fall in
@@ -707,11 +734,18 @@ fn slack_problem(before: &Sample, after: &Sample) -> Option<String> {
 /// `SUITE_MEMORY_DETAIL <id> verdict ...`: the verdict's figures, and the
 /// span and slab slack problems if there are any.
 pub fn verdict_detail(id: &str, before: &Sample, after: &Sample) -> String {
+    // S, L and the cap in pages, L to two places (DEV-162(3)(a)).
+    let (slabs_net, live_net, cap) = slab_net(before, after).map_or((0, 0, 0), |net| {
+        (net.slabs / net.unit, net.live * 100 / net.unit, net.cap)
+    });
     let mut line = std::format!(
         "SUITE_MEMORY_DETAIL {id} verdict free_short={} span_slack_before={} span_slack_after={} \
-         slab_slack_before={} slab_slack_after={} slab_credit={} counted_short={}",
+         slab_slack_before={} slab_slack_after={} slab_pages_net={slabs_net} slab_live_pages_net={}{}.{:02} \
+         slab_credit_cap={cap} slab_credit={} counted_short={}",
         before.free as i64 - after.free as i64, before.span_slack("before"), after.span_slack("after"),
-        before.slab_slack("before"), after.slab_slack("after"), slab_credit(before, after), counted_shortfall(before, after),
+        before.slab_slack("before"), after.slab_slack("after"),
+        if live_net < 0 { "-" } else { "" }, live_net.abs() / 100, live_net.abs() % 100,
+        slab_credit(before, after), counted_shortfall(before, after),
     );
     if let Some(problem) = slack_problem(before, after) {
         line.push_str(" problem: ");

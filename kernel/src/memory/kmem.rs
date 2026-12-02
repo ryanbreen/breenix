@@ -52,10 +52,12 @@ pub fn heap_frames() -> (usize, usize) {
     (HEAP_FRAMES.load(Ordering::Relaxed), HEAP_PEAK_FRAMES.load(Ordering::Relaxed))
 }
 
-/// Slab pages taken from the page layer or given back to it, counted once
-/// the frame has moved, so a reading release can tell whether one moved
-/// between its stamp and its free count (`release_slab_stamp_begin`).
-static SLAB_PAGE_OPS: AtomicU64 = AtomicU64::new(0);
+/// Slab page operations begun and not yet ended (`begin_slab_page_op`),
+/// and slab pages taken from the page layer or given back to it, so a
+/// reading release can tell whether one moved, or could have, between its
+/// stamp and its free count (`release_slab_stamp_begin`).
+static SLAB_PAGE_OPS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
+static SLAB_PAGES_MOVED: AtomicU64 = AtomicU64::new(0);
 
 /// Each size class's slabs, live objects and empty slabs at the last
 /// reading release that stamped them, with that release's epoch
@@ -67,28 +69,73 @@ struct SlabStamp {
 
 static SLAB_STAMP: SpinLock<SlabStamp> = SpinLock::new(SlabStamp { epoch: 0, classes: [ClassLive::ZERO; CLASS_COUNT] });
 
-/// The slab page count a reading release reads before its stamp, and
-/// compares after its free count (`slab_pages_still`).
+/// The slab pages moved, which a reading release reads before its stamp
+/// and compares after its free count (`slab_pages_settled`).
 pub(super) fn release_slab_stamp_begin() -> u64 {
-    SLAB_PAGE_OPS.load(Ordering::SeqCst)
+    SLAB_PAGES_MOVED.load(Ordering::SeqCst)
 }
 
-/// Whether no slab page was taken or given back since `begin`.
-pub(super) fn slab_pages_still(begin: u64) -> bool {
-    SLAB_PAGE_OPS.load(Ordering::SeqCst) == begin
+/// Whether the slab pages held still since `begin`: the moved count still
+/// equals `begin` once 0 operations are in flight. While one is, and the
+/// moved count is unchanged, `wait` is called and the check asked again; `wait`
+/// answering false ends the check, not still.
+///
+/// An operation in flight when the release read `begin` either is still in
+/// flight now or has ended, and it counts a moved frame before it ends, so
+/// it is seen either way (the round 2 review of #3443, Major 8: with one
+/// counter bumped before the frame moved, an operation counted before the
+/// release's first read and moving its frame after it was missed). The
+/// in-flight count is read first: an operation seen ended here has its
+/// moved frame counted already. An operation still in flight may yet find
+/// no frame and so move no page, and the check waits for it to end rather than
+/// call the pages moved (the review of f6fb77e57, Major 8: four takes in
+/// flight at the check, each finding no frame, spent the release's tries).
+pub(super) fn slab_pages_settled(begin: u64, mut wait: impl FnMut() -> bool) -> bool {
+    loop {
+        let in_flight = SLAB_PAGE_OPS_IN_FLIGHT.load(Ordering::SeqCst);
+        if SLAB_PAGES_MOVED.load(Ordering::SeqCst) != begin {
+            return false;
+        }
+        if in_flight == 0 {
+            return true;
+        }
+        if !wait() {
+            return false;
+        }
+    }
 }
 
-/// Count a slab page about to be taken or given back, before its frame
-/// moves (the review of e0ba6976a: counted after, a release could read the
-/// free count with the frame moved and its check before the count, and so
-/// call a stale stamp complete). The fence pairs with the release's fence
-/// between its free count and its check (`release_kept_spans`): a free
-/// count that sees this frame move then comes with a check that sees this
-/// count. A take that finds no frame was still counted, which only leaves
-/// a release incomplete.
-fn count_slab_page_op() {
-    SLAB_PAGE_OPS.fetch_add(1, Ordering::SeqCst);
+/// A slab page operation in flight, from before its frame can move until
+/// after it has; dropping it ends the operation.
+struct SlabPageOp;
+
+/// Begin a slab page operation, before its frame can move (the review of
+/// e0ba6976a: counted after, a release could read the free count with the
+/// frame moved and its check before the count, and so call a stale stamp
+/// complete). The fence pairs with the release's fence between its free
+/// count and its check (`release_kept_spans`): a free count that sees this
+/// operation's frame move then comes with a check that sees it in flight,
+/// or ended with its frame counted.
+fn begin_slab_page_op() -> SlabPageOp {
+    SLAB_PAGE_OPS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     core::sync::atomic::fence(Ordering::SeqCst);
+    SlabPageOp
+}
+
+impl SlabPageOp {
+    /// Count the operation's frame as moved, once it has, before the
+    /// operation ends. A take that finds no frame does not call this, nor does
+    /// a return the frame allocator refuses, so neither leaves a release
+    /// incomplete once it ends (Major 8, and the review of f6fb77e57's Minor).
+    fn moved(self) {
+        SLAB_PAGES_MOVED.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Drop for SlabPageOp {
+    fn drop(&mut self) {
+        SLAB_PAGE_OPS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Stamp each size class's slabs, live objects and empty slabs for the
@@ -223,19 +270,26 @@ impl Backing for KernelPages {
     fn take_page(&self, wait: bool) -> Result<NonNull<u8>, Short> {
         use super::frame_allocator::SlabFrameMiss;
         let offset = super::direct_map_offset().ok_or(Short::NoPage)?;
-        count_slab_page_op();
+        let op = begin_slab_page_op();
         let frame = super::frame_allocator::allocate_slab_frame(wait).map_err(|miss| match miss {
             SlabFrameMiss::Busy => Short::Busy,
             SlabFrameMiss::Exhausted => Short::NoPage,
         })?;
+        op.moved();
         note_heap_frames(1);
         NonNull::new((offset + frame.start_address().as_u64()) as *mut u8).ok_or(Short::NoPage)
     }
 
     fn give_page(&self, page: NonNull<u8>) {
         if let Some(frame) = frame_of(page) {
-            count_slab_page_op();
-            super::frame_allocator::deallocate_slab_frame(frame);
+            let op = begin_slab_page_op();
+            // A refused return (a stale or double release) moves no frame, so it
+            // leaves no release incomplete (the review of f6fb77e57's Minor).
+            if super::frame_allocator::deallocate_slab_frame(frame)
+                == super::frame_allocator::ReturnOutcome::Returned
+            {
+                op.moved();
+            }
             note_heap_frames(-1);
         }
     }
@@ -458,8 +512,10 @@ pub fn note_fault_out_of_memory() {
 /// 3 heap lines, 18 allocator and slab lines, a row per class, the kernel
 /// windows' 14, the span and vmap layers' 5, a row per span arena for up to
 /// 8 CPUs and the shared one (more grow the buffer), the reading release's
-/// row, a slack row per arena for the same 9, and a stamp row per class.
-pub const STATS_LINES: usize = 3 + 18 + CLASS_COUNT + 14 + 5 + 9 + 1 + 9 + CLASS_COUNT;
+/// row, a slack row per arena for the same 9, and a stamp row per class;
+/// and a page row for the descriptors, the magazines and each of the 2
+/// named caches.
+pub const STATS_LINES: usize = 3 + 18 + CLASS_COUNT + 14 + 5 + 9 + 1 + 9 + CLASS_COUNT + 4;
 
 /// The heap's size, the slow path's counts, and a row per size class, as
 /// `name value` lines.
@@ -483,6 +539,14 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(out, "slab_cpus_registered {}", load(&CPUS_REGISTERED))?;
     writeln!(out, "slab_cpus_shared {}", load(&CPUS_UNREGISTERED))?;
     writeln!(out, "slab_overhead_pages {}", KMEM.overhead_pages())?;
+    // The slab page source's pages outside the size classes, by kind, so a
+    // reader can tell one kind's page from another's at the frames report's
+    // shared site (the round 2 review of #3443, Major 5).
+    writeln!(out, "slab_pages_descriptors {}", KMEM.descriptor_pages())?;
+    writeln!(out, "slab_pages_magazines {}", KMEM.magazine_pages())?;
+    for (name, pages) in super::slab::slab_pages() {
+        writeln!(out, "slab_pages_named_{name} {pages}")?;
+    }
     for (class, size) in CLASSES.iter().enumerate() {
         let stats = class_stats(class);
         writeln!(

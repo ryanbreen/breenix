@@ -84,6 +84,25 @@ static RELEASE_LAST: AtomicU64 = AtomicU64::new(0);
 static RELEASE_COMPLETE: AtomicU64 = AtomicU64::new(0);
 /// MemFree in pages as the last complete reading release left it.
 static RELEASE_FREE: AtomicU64 = AtomicU64::new(0);
+/// The times a reading release takes the slab classes' stamp and its free
+/// count while a slab page operation moved, or was in flight, between them.
+const SLAB_STAMP_TRIES: usize = 4;
+/// The spins a reading release waits, across its tries, for slab page
+/// operations in flight at its check to end (`kmem::slab_pages_settled`).
+/// A take or return holds its operation for one frame allocator call; past
+/// this bound the release stays incomplete, as it did before it waited.
+const SLAB_SETTLE_SPINS: usize = 1 << 16;
+/// The stamps reading releases took again after the first, and the releases
+/// whose stamp did not hold still in its tries (`span_release ... slab_stamp_retries=
+/// slab_stamp_failed=`), so a run can tell an incomplete release this step
+/// made from the others.
+static SLAB_STAMP_RETRIES: AtomicU64 = AtomicU64::new(0);
+static SLAB_STAMP_FAILED: AtomicU64 = AtomicU64::new(0);
+/// The spins reading releases waited for slab page operations in flight, in
+/// total and the most in one release (`span_release ... slab_settle_spins=
+/// slab_settle_spins_max=`), against `SLAB_SETTLE_SPINS` (DEV-166(5)).
+static SLAB_SETTLE_SPUN: AtomicU64 = AtomicU64::new(0);
+static SLAB_SETTLE_SPUN_MAX: AtomicU64 = AtomicU64::new(0);
 /// Whether a reading release is running (`ReleaseTurn`).
 static RELEASING: AtomicBool = AtomicBool::new(false);
 /// Span operations begun and ended (`SpanOp`).
@@ -400,8 +419,10 @@ fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocati
 ///
 /// Just before its free count it also stamps each slab size class's slabs,
 /// live objects and empty slabs with its epoch (`kmem::stamp_slab_classes`,
-/// DEV-158(2)(a)); a stamp refused, or a slab page taken or given back
-/// between the stamp and the free count, leaves the release incomplete.
+/// DEV-158(2)(a)). A stamp refused, or a slab page taken or given back
+/// between the stamp and the free count or still being, takes both again,
+/// up to [`SLAB_STAMP_TRIES`] times; the last try's failure leaves the
+/// release incomplete.
 pub fn release_kept_spans() -> bool {
     let Some(_turn) = ReleaseTurn::take() else { return false };
     let epoch = RELEASE_LAST.fetch_add(1, Ordering::SeqCst) + 1;
@@ -429,14 +450,43 @@ pub fn release_kept_spans() -> bool {
     kva::flush(WindowId::Span);
     // The size classes' slabs and live objects with the same free count
     // (DEV-158(2)(a)): a slab page taken or given back by anyone between the
-    // stamp and the free count could move that count by a page no class's
-    // stamp shows, so the release is then not complete.
-    let slab_ops = kmem::release_slab_stamp_begin();
-    complete &= kmem::stamp_slab_classes(epoch);
-    let free = frame_allocator::memory_stats().free_kb() / 4;
-    core::sync::atomic::fence(Ordering::SeqCst);
+    // stamp and the free count, or an operation still in flight, could move
+    // that count by a page no class's stamp shows. The stamp and the free
+    // count are then taken again, up to `SLAB_STAMP_TRIES` times, so an
+    // operation that ends finds the release retrying rather than missed
+    // (the round 2 review of #3443, Major 8); one still moving at the last
+    // try leaves the release incomplete. An operation in flight at the check
+    // that has moved no page is waited out, for up to `SLAB_SETTLE_SPINS`
+    // spins across the tries, rather than spending a try: a take may yet find
+    // no frame (the review of f6fb77e57, Major 8).
+    let mut free = 0;
+    let mut slab_stamped = false;
+    let mut settle_spins = 0;
+    for attempt in 0..SLAB_STAMP_TRIES {
+        if attempt > 0 {
+            SLAB_STAMP_RETRIES.fetch_add(1, Ordering::Relaxed);
+        }
+        let slab_ops = kmem::release_slab_stamp_begin();
+        let stamped = kmem::stamp_slab_classes(epoch);
+        free = frame_allocator::memory_stats().free_kb() / 4;
+        core::sync::atomic::fence(Ordering::SeqCst);
+        slab_stamped = stamped && kmem::slab_pages_settled(slab_ops, || {
+            settle_spins += 1;
+            core::hint::spin_loop();
+            settle_spins <= SLAB_SETTLE_SPINS
+        });
+        if slab_stamped {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    if !slab_stamped {
+        SLAB_STAMP_FAILED.fetch_add(1, Ordering::Relaxed);
+    }
+    SLAB_SETTLE_SPUN.fetch_add(settle_spins as u64, Ordering::Relaxed);
+    SLAB_SETTLE_SPUN_MAX.fetch_max(settle_spins as u64, Ordering::Relaxed);
+    complete &= slab_stamped;
     complete &= SPAN_OPS_BEGUN.load(Ordering::SeqCst) == begun + own;
-    complete &= kmem::slab_pages_still(slab_ops);
     if complete {
         RELEASE_FREE.store(free, Ordering::SeqCst);
         RELEASE_COMPLETE.store(epoch, Ordering::SeqCst);
@@ -813,7 +863,15 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     let complete = RELEASE_COMPLETE.load(Ordering::SeqCst);
     let free = RELEASE_FREE.load(Ordering::SeqCst);
     let last = RELEASE_LAST.load(Ordering::SeqCst);
-    writeln!(out, "span_release last={last} complete={complete} free_pages={free}")?;
+    let retries = SLAB_STAMP_RETRIES.load(Ordering::Relaxed);
+    let failed = SLAB_STAMP_FAILED.load(Ordering::Relaxed);
+    let spun = SLAB_SETTLE_SPUN.load(Ordering::Relaxed);
+    let spun_max = SLAB_SETTLE_SPUN_MAX.load(Ordering::Relaxed);
+    writeln!(
+        out,
+        "span_release last={last} complete={complete} free_pages={free} slab_stamp_retries={retries} \
+         slab_stamp_failed={failed} slab_settle_spins={spun} slab_settle_spins_max={spun_max}"
+    )?;
     for id in arena_ids() {
         let Released { epoch, spans, used, slack } = with_locked(id, true, |locked| locked.released)
             .unwrap_or(Released { epoch: 0, spans: 0, used: 0, slack: 0 });

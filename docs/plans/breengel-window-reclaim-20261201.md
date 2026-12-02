@@ -496,6 +496,371 @@ commit before it, red at e0ba6976a.
 | 7 | The stamp let each CPU's lock go before reading the next: one live object short | Fixed: `Kmem::class_live` keeps each CPU's lock it took until the last CPU is read (check 39b52521b, fix 7e0161cdc) |
 | 8 | `give_page` freed the frame before counting it in `SLAB_PAGE_OPS` | Fixed: `KernelPages` counts the page, then fences, before the frame moves (same commits) |
 
+## DEV-162(3): one aggregate slab credit, churn judged on its second half (class T)
+
+gpt-6.2-sol's round 2 review of #3443 (at ea9c328fd) found counterexamples to both
+DEV-160(2) rebuttals, a leak-free failure in the per-class bound, a sampling order that can
+pass a leak or fail a clean run, a slot limit that refuses each stamp on a 257-entry table,
+and a page-op counter that misses an operation in flight. DEV-162 answers each. Checks first,
+each red at ea9c328fd: cbcdda147 (the reading), 5d4027483 (churn), 9e55266b5 (the stamp's
+slots), 73caf888b (page operations in flight). Fixes: 7c49c055e (slots), 4bb5062f1 (page
+operations), 90548d1db (the reading), 321f475d7 (churn) and 65aa0fef4 (the kmem kind rows
+churn reads).
+
+### DEV-124(2), as this round leaves it
+
+- **What changed the observation.** Unchanged: the E1 slab layer's magazines hand objects
+  out in free order, so a retained object's page follows its transient neighbours, and op 6
+  cannot give that page back. A count by whole slab pages measures placement.
+- **Why the old count measures placement, and why per-class credit did not fix it.** The
+  per-class credit (DEV-158) summed each class's positive slack growth, so a fragment in one
+  class offset a slab another class gave back and hid frames kept outside the slab layer
+  (Major 3), and its per-class bound failed a leak-free redistribution (Major 2). The reading
+  now credits the slab layer once, as a whole.
+- **Why the new count is exact for live objects.** The stamp still reads each class's live
+  objects with the depot, list and CPUs' magazine locks held. It now holds a guard for each
+  registered CPU, at most 256, not each slot of the table (Major 7). A slab page operation is
+  counted in flight from before its frame can move until it returns, and counted as moved
+  only when a frame moved; the release reads the in-flight count first and the moved count
+  second, before its stamp and after its free count, and retries up to
+  `SLAB_STAMP_TRIES` (4) times before it reports itself incomplete (Major 8). A take that
+  finds no frame does not count as moved and leaves the release complete.
+
+### The reading: one credit, and its invariant
+
+Let S be the size classes' net change in slabs, in pages, and L their net change in live
+objects, as pages: an object gained counts `1 / (4096 / size)` of a slab (its share,
+the slab's tail included), an object freed counts `size / 4096`. Each choice makes L as large
+as the objects allow, so it rounds against the credit. The credit is
+
+    slab_credit = floor(min(S - max(L, 0), cap)),  cap = classes x SLAB_SLACK_GROWTH_LIMIT_PAGES
+
+and `counted = free_short - span_credit - slab_credit`, as before.
+
+**Invariant.** Write `free_short = N + S`, N being the frames the suite kept outside the size
+classes' slabs (named caches, descriptors, magazines and other sites count there, page for
+page). Since `floor(x) <= x` and `min(a, b) <= a`, `slab_credit <= S - max(L, 0)`, so
+
+    counted >= N + max(L, 0) - span_credit.
+
+So a frame kept outside the slab layer counts in full whatever the slab layer did (in
+particular whenever its net pages do not grow), live slab growth counts page for page, and
+no more than `cap` pages of slack growth earn credit; slack beyond that counts as pages. A
+leak-free run (N = 0, L <= 0) with slack growth under the cap reads `S - floor(S) = 0`. The
+host check `suite_memory_slab_live_test.py` holds the bound over a grid of S, L and N.
+
+### Churn: two halves, four points sampled one way
+
+windows/churn keeps 10 warm-up and 100 measured cycles, run as two halves of 50, and samples
+four points (warm-up, baseline, midpoint, end) by one function, `sample_point`: three
+complete op 6 releases, then MemFree, the frames report, `/proc/breenix/kmem`, MemFree, both
+reports again and MemFree, taken only when the three MemFree samples are equal and each
+second report agrees with the first (the frames report in each site's frames, kmem in each
+slab class's and kind's pages), up to 16 tries (the review of f6fb77e57, Major 6; the review
+of e4a8b6b46, Major 2). Then one more complete op 6 and a kmem read, whose stamp the classes
+are judged by (the review of e4a8b6b46, Major 1). The verdict:
+
+- Each exact site (each site but the slab page source) ends with no more frames than the
+  fewest it held at the warm-up, baseline or midpoint (Major 6's leak).
+- MemFree falls by no more than the frames the reports gained net, the baseline's and the
+  end's each against the MemFree read at its own point (Major 6's clean run).
+- Against the baseline, no slab page kind (each named cache, the descriptors, the magazines,
+  and the rest of the slab page source) gains a page (Major 5), and the classes together gain
+  fewer than 50 live objects.
+- In each half, from the baseline to the midpoint and from the midpoint to the end, no class
+  and not the classes' gains summed gain more than 24 live objects, and no kind gains more
+  than 24 pages, so one leaked object per cycle (50 in a half) fails unless one-time frees in
+  both halves absorb it (Major 4's second witness; the review of f6fb77e57, Major 4). A
+  class's first-half gain counts no more than the live objects it holds at the end (the
+  review of e4a8b6b46, Major 3).
+- The slab page source's rest is its frames less the classes' slabs and the kinds' pages
+  from the kmem report read in the same point's bracket, not from op 6's stamp.
+
+### The review's witnesses
+
+Old is main's verdict at 968850bea; #3443 is ea9c328fd; new is this branch. Each "new"
+answer is a host check that runs the production verdict; each check whose answer differs at
+ea9c328fd is red there.
+
+| Witness | Old | #3443 | New | Check |
+|---|---|---|---|---|
+| M1: 490 live 400-byte objects in 49 new slabs | FAIL 49 | FAIL 49 | FAIL 49 | suite_memory_slab_live_test |
+| M2: leak-free 1024-byte redistribution, (16, 62) to (46, 61) | PASS | FAIL (class bound) | PASS, 0 counted | suite_memory_slab_live_test |
+| M3 first: 196 objects in 50 new 1024-byte slabs, a full 2048-byte slab returned | FAIL 49 | PASS 48 | PASS 48 (by design: the suite's net memory is 48 pages) | suite_memory_slab_live_test |
+| M3 second: 49 frames outside the slab layer, a fragment offsetting a returned slab | FAIL 49 | PASS 48 | FAIL 49 | suite_memory_slab_live_test |
+| Slack 48 or 49 pages past the cap, no live growth | FAIL, FAIL (slab pages counted whole) | FAIL, FAIL (class bound) | PASS 48, FAIL 49 | suite_memory_slab_live_test |
+| 49 frames outside the slab layer beside two slabs given back | PASS 47 | PASS 47 | FAIL 49 | suite_memory_slab_live_test |
+| M4 first: one 192-byte object kept once | FAIL | PASS | PASS (by design: under DEV-158(2)(c)'s per-cycle bound) | breengel_churn_reading_test |
+| M4 second: one object per cycle beside 63 baseline objects freed | FAIL | PASS | FAIL (second half +50) | breengel_churn_reading_test |
+| M5: a named cache's page offset by another's and a class fragment | FAIL | PASS | FAIL (named cache +1) | breengel_churn_reading_test |
+| M5, objects: a named cache's per-cycle leak offset by another's | FAIL | PASS | FAIL (named cache +100) | breengel_churn_reading_test |
+| M6 leak: another owner's frame taken after the warm-up's report, given back, the leak in its place | PASS (its report follows its 3 baseline samples) | PASS | FAIL (the site above its fewest earlier) | breengel_churn_reading_test |
+| M6 clean: a frame given back between a report and its MemFree sample | PASS | FAIL (0 <= -4) | PASS | breengel_churn_reading_test |
+| M7: a 257-entry slot table with two registered CPUs | n/a (no stamp) | stamp refused | stamped, live 2 | slab_magazine.rs |
+| M8: a page operation in flight at the release's start, given back or taken | n/a (no stamp) | release complete on a moved frame | the frame seen, release retried | slab_page_ops_order_test |
+| M8: a take that finds no frame (busy or exhausted) | n/a (no stamp) | release incomplete (EAGAIN) | release complete | slab_page_ops_order_test |
+
+The old column's M6 answers are from reading 968850bea's churn (each site exact, the
+report read after all three baseline samples); the review gave its leak against e0ba6976a.
+
+### Limits left
+
+- A frame another owner held at the warm-up, baseline and midpoint and gave back in the same
+  half that the cycles kept one at its site reads the same at each point; snapshots cannot
+  tell the two frames apart.
+- One-time frees of 26 or more baseline objects of one class in each half can absorb a
+  per-cycle leak in that class below the slope bound, since the classes count net live
+  objects.
+- The frames census is not atomic against concurrent allocation (`frame_census`). A point
+  is taken when two consecutive reads of both reports agree with MemFree equal at three
+  samples; frame operations that leave both censuses wrong in the same way pass a point.
+- The release waits for slab page operations in flight up to 65,536 spins across its tries;
+  past that it is incomplete, and churn waits it out as before.
+- A leak whose objects each pin a fresh slab counts by its live bytes, not by the pages it
+  pins, until its slack passes the 750-page cap: 49 objects each alone on a new 1024-byte
+  slab count 13 (the review of f6fb77e57's Major 1, a stated limit under DEV-166(2)).
+- A clean run whose snapshots equal a leak's fails (DEV-166(3)'s tie rule): another owner
+  filling free slots in held slabs, a redistribution past the cap, and another owner's frame
+  taken after the warm-up's report each fail the reading or churn.
+
+### Decisions and deviations (DEV-39(2))
+
+- The credit drops DEV-162's outer `max(0, ...)`: with it, live objects filling slabs already
+  held (L > S) or a frame kept outside the slab layer beside slabs given back (S < 0) earned a
+  credit of 0 where the invariant needs a negative one. By that arithmetic, 49 live pages in
+  slabs already held read 0 counted and a 49-page leak beside two slabs given back read 47;
+  this credit reads 49 for both (claim-lint:ok: arithmetic; tests/suite_memory_slab_live_test.py
+  scenarios "49 live pages in slabs already held" and "a non-slab leak beside slabs given back").
+- L counts an object gained at `1 / (4096 / size)` of a slab and one freed at `size / 4096`,
+  so each object is rounded against the credit.
+- Churn holds each slab page kind to its baseline (no page gained), stricter than DEV-162's
+  second-half slope for kinds, because a named cache's single page offset by another's is one
+  page and a slope bound of 24 does not see it (Major 5). A legitimate one-time named-cache
+  page during the cycles would fail the case; the acceptance boot below reads the kinds.
+- Churn compares each exact site with the fewest frames it held at three earlier points, not
+  with the baseline alone, so an owner's frame taken after the warm-up or given back before
+  the midpoint cannot cover a kept frame (Major 6).
+- A point reads MemFree, frames, kmem, MemFree, frames, kmem and MemFree, and is taken only
+  when the MemFree samples are equal and the second reads agree with the first (up to 16
+  tries), so the reports and MemFree describe one state (Major 6's clean run; the review of
+  f6fb77e57, Major 6: a census counting one of a cancelling free and take, and a slab given
+  back between the kmem and frames reads). DEV-162(3)(c) asks for one fixed order; this
+  reads both reports twice in it, because one read of a census that is not atomic cannot
+  show that it missed a frame operation.
+- The slope bound applies to each half, not only the second as DEV-162(3)(b) has it, because
+  63 one-time frees inside the second half netted a one-object-per-cycle leak to -13 there
+  (the review of f6fb77e57, Major 4); the first half then shows it whole. Each half's bound
+  is 24 objects or pages, under one per two cycles of the half.
+- The rest of the slab page source subtracts the classes' slabs from the `slab_<size>
+  slabs=` rows of the kmem report read in the point's bracket, not from op 6's stamp, which
+  a slab given back after op 6 leaves a page apart from the frames report.
+- Churn's kmem buffers are twice the report's bytes as read before the first point, at least
+  16 KiB, because x86 sizes the span arena table from the raw MADT count and 257 arenas'
+  rows alone pass 16 KiB (the review of f6fb77e57, Major 7).
+- The release retries its stamp and free count up to 4 times when a slab page moved, then
+  reports itself incomplete. An operation in flight at the check that has moved no page is
+  waited out first, up to 65,536 spins across the tries (`SLAB_SETTLE_SPINS`), because a
+  take in flight may yet find no frame (the review of f6fb77e57, Major 8).
+- `/proc/breenix/kmem` gains a page row per slab page kind outside the classes
+  (`slab_pages_descriptors`, `slab_pages_magazines`, `slab_pages_named_<name>`), which churn
+  needs to hold each kind separately.
+- A churn point waits out an incomplete op 6 release: it samples only after three complete
+  releases in a row, up to 200 calls 5 ms apart, rather than failing on the first EAGAIN.
+  Op 6 answers EAGAIN for states a later release clears, as the suite readings already
+  allow, and each sample still follows complete releases (acceptance boot 1, below).
+
+### Acceptance boot 1 at 7279987c2: churn failed on one incomplete release
+
+One ARM64 QEMU boot of processes, breengel and gui-apps in one sequence, 10:26 to 10:32 PM ET,
+built and launched by copies of churnslab/r4's `build.sh` and `run.sh`, evidence in
+`slabslope/boot1/` (`slabslope/prediction.md` written before it). Scored with
+`scripts/suite-sequence.py score processes,breengel,gui-apps <serial> --arch aarch64`: 2 of 3.
+processes 154 of 154 and gui-apps 74 of 74 passed; breengel passed 400 of 401, failing
+windows/churn after 128 ms: "the kernel's cache release (test control op 6) was not complete:
+EAGAIN". The three memory readings passed with 25 class rows a side (counted 23, 44 and 27).
+
+The cause, from the code: churn's `sample_point` failed on the first incomplete op 6, where
+op 6 answers EAGAIN for any of five states a later release can clear (block cache, the
+magazines, the GPU table copy, the slab release, the span release and its slab stamp), and
+the suite readings retry it (breengel's after reading settled in 206 ms in that boot). The
+code cannot say which state answered; the slab stamp's retry loop (4bb5062f1) is one. The
+check 1f903d9df (red at 7279987c2: a clean run with one incomplete release fails) and the
+fix e1e2ba1e3 make each point wait for three complete releases in a row, and add the kernel
+counters `slab_stamp_retries=` and `slab_stamp_failed=` to the `span_release` row, which
+churn reports, so the next boot says whether the stamp loop made a release incomplete.
+
+### Acceptance boot 2 at e1e2ba1e3: 3 of 3 suites pass
+
+The same three suites and launch, 10:42 to 10:47 PM ET, evidence in `slabslope/boot2/`
+(`slabslope/prediction2.md` written before it). Scored the same way: PASS, 3 of 3 suites.
+
+- processes 154 of 154; breengel 401 of 401 with windows/churn PASS (196 ms, MemFree change
+  0 kB, `incomplete-releases=0`, `second-half-live-objects=1`); gui-apps 74 of 74.
+- `slab-stamp-retries=0` and `slab-stamp-failed=0` up to churn's end: in this boot the stamp
+  loop took no stamp again and made no release incomplete. With 0 incomplete releases at
+  churn's points, this boot did not exercise the wait; the host check does.
+- The six readings settled in 101 to 406 ms. Memory readings, each with 25 class rows a side:
+
+| suite | free short | span credit | slab credit | counted | slab_pages_net | slab_live_pages_net |
+|---|---|---|---|---|---|---|
+| processes | 17 | -10 | 7 | 20 | 11 | 3.56 |
+| breengel | 41 | -21 | 24 | 38 | 30 | 5.21 |
+| gui-apps | 48 | -6 | 29 | 25 | 35 | 5.37 |
+
+### The review of f6fb77e57 (#3454): 4 Majors fixed, 2 answered, 3 for a coordinator ruling
+
+gpt-6.2-sol's review (https://github.com/ryanbreen/breenix/pull/3454#issuecomment-7334427059)
+raised 8 Majors. Four are fixed, each check red at the head before its fix:
+
+| Major | Check, red at | Fix |
+|---|---|---|
+| 4, first witness: the 63 baseline frees at cycle 75, in the second half, beside one object kept per cycle | 5a9618f4d, at f6fb77e57 (22 of 23) | 27b5fb0b7, each half bounded |
+| 6: a slab given back between a point's kmem and frames reads (`rest +1`); a census counting one of a cancelling free and take | 96d008a9c, at 27b5fb0b7 (23 of 25) | fc4b0b99d, both reports read twice in one MemFree bracket |
+| 7: 257 span arenas' kmem rows past churn's 16 KiB buffer | d8203a45c, at fc4b0b99d (25 of 26) | a0dbce5f1, buffers twice the report |
+| 8: a take in flight at the release's check that finds no frame | 5e713aa5e, at a0dbce5f1 (6 of 7) | 12cee6a4a, the check waits it out |
+
+Two are answered without a code change:
+
+- **Major 1** (49 objects, each alone on a new 1024-byte slab, counted 13). The only
+  snapshot measure that fails it charges each gained object a whole slab, up to its class's
+  new slabs. Recomputed from the per-class rows of the two acceptance boots above
+  (`slabslope-r2/recredit.py`), that charge fails both: boot 2 reads breengel 38 to 53 and
+  gui-apps 25 to 54, boot 1 breengel 44 to 60 and gui-apps 27 to 55, against 48. Leak-free
+  runs gain live objects across 21 to 38 newly held slabs. That is the placement DEV-158(1)
+  ruled is not a leak, and DEV-162(3)(a) counts live slab growth by its bytes.
+- **Major 4, second witness** (two objects kept on consecutive cycles, pinning one new
+  128-byte slab). Two objects in total are inside DEV-158(2)(c)'s bound, as DEV-160(2)
+  accepted for one, and the page they pin is the placement DEV-158(2)(c) stopped checking
+  frame for frame.
+
+Three conflict with another requirement of DEV-158 or DEV-162 on identical snapshots, so
+closing any of them takes a coordinator ruling. The PR is a draft until one is made:
+
+- **Major 2** (another owner fills 49 pages of free slots in slabs already held; counted
+  49). S = 0 and L = +49 pages is the state of `a_live_leak_in_partly_filled_slabs_fails`,
+  the DEV-158(2)(a) witness that a live leak in held slabs counts page for page. The signed
+  credit fails both at 49. DEV-162(3)(a)'s outer `max(0, ...)` passes both at 0, as main's
+  verdict at 968850bea does. The ruling must choose which one the reading passes.
+- **Major 3** (799 slabs of leak-free fragmentation, 49 counted past the 750-page cap).
+  The same class rows arise when 799 objects leak, each onto a new slab, while 799 baseline
+  objects are freed inside full slabs. A credit with no cap hides that leak without bound,
+  and 968850bea fails the clean case at 799. The cap is DEV-162(3)(a)'s.
+- **Major 5** (another owner's page-table frame taken after the warm-up's frames report
+  and held to the end). Its four snapshots equal those of the round 2 Major 6 leak in
+  `a_leak_replacing_another_owners_frame_fails`, schedules (40, 40) and (80, 80), which
+  DEV-162(3)(c) requires to fail. No cycle runs between the warm-up and the baseline, so
+  the frame must arrive inside one `sample_point`. Passing it reopens that leak.
+
+### DEV-166: the tie rule for Majors 2, 3 and 5, and the Minors
+
+DEV-166(3) rules that when a leak and a clean run give identical snapshots, the verdict
+fails: a false failure shows on a boot and is diagnosed from the code, and a passed leak is
+silent. The signed credit, the 750-page cap and churn's warm-up minimum stay; DEV-162(3)(a)'s
+outer `max(0, ...)` is withdrawn. One host test per Major builds the review's clean run and
+its leak twin through the production verdicts, asserts the two are identical and asserts
+both fail. In each of the 3 pairs the records are identical, so the tie rule applies to each
+and no verdict changed:
+
+| Major | Clean run | Leak twin | Test | Answer |
+|---|---|---|---|---|
+| 2 | another owner takes 196 free slots in 66 held 1024-byte slabs while the suite frees its 100 | the suite keeps those 196 | `held_slab_growth_ties_a_leak_and_fails`, runner and scorer (f18e6cfd8) | both FAIL at 49 |
+| 3 | 1,200 objects go from 300 full 1024-byte slabs to 1,099 nonempty ones | 799 frees in full slabs beside 799 leaked objects, each alone on a new slab | `a_redistribution_past_the_cap_ties_a_leak_and_fails`, runner and scorer (f18e6cfd8) | both FAIL at 49 |
+| 5 | another owner takes a page-table frame after the warm-up's report and holds it to the end | round 2's Major 6 schedules (40, 40) and (80, 80) | `another_owners_frame_held_from_the_warm_up_ties_a_leak_and_fails` (cd58604f9) | 3 of 3 FAIL at the page-table site |
+
+The runner and scorer fixtures model each class as slabs of objects with owners
+(`Occupancy`), and the reading sees only slabs and live objects. The churn stand-in records
+each op 6 answer, MemFree sample and report the production case reads, and the clean run's
+record equals each twin's. The slab fixtures now hold the kernel's 25 size classes, so the
+cap they reach is the kernel's 750 (DEV-39(2): the fixture had 6 classes and a cap of 180,
+which could not build the review's Major 3 record).
+
+The Minors (DEV-166(4)):
+
+- `give_page` counts its frame as moved only when `deallocate_slab_frame` answers
+  `Returned`. Check 6bedbc0a7, red at 68fe555a2 (7 of 8: a return refused as
+  `RefusedDoubleRelease` left the release incomplete); fix 907add3e0. The heap frame count
+  is unchanged.
+- The warm-up comment in `windows_churn` now says its releases wait out EAGAIN like each
+  of the 4 points' (de2912248); 68fe555a2 had not corrected it.
+- The fixture-realism Minor (named slab rows the kernel's two named caches cannot emit; the
+  cap fixture's empty slabs reported as nonempty) is #3457.
+
+For DEV-166(5) the acceptance boot reports what host tests cannot settle: churn records
+the try each point took to read its reports twice alike (`point-tries-warm-up`, `-baseline`,
+`-midpoint`, `-end`), and the `span_release` row of `/proc/breenix/kmem` prints the spins
+reading releases waited for slab page operations in flight, in total and the most in one
+release (`slab_settle_spins=`, `slab_settle_spins_max=`), which churn records as
+`slab-settle-spins` and `slab-settle-spins-max` (de2912248).
+
+### DEV-166(5) acceptance boot 1 at 71ce838ad: 2 of 3, churn PASS
+
+71ce838ad merges origin/main cc5a546f8 (#3456) into 6096b8ed0. One ARM64 QEMU boot of
+processes, breengel and gui-apps (slabtie/boot1), scored 2 of 3:
+
+- processes 154 of 154 and gui-apps 74 of 74. The three memory readings PASS, counting 22,
+  36 and 27 pages (slab credit 4, 25 and 29 against `slab_credit_cap=750`).
+- windows/churn PASS in 232 ms: `incomplete-releases=0`, each of the 4 points held still on
+  its 2nd try, `slab-stamp-retries=0`, `slab-stamp-failed=0`, `slab-settle-spins=0`,
+  `slab-settle-spins-max=0`, `first-half-live-objects=1`, MemFree change +4 kB.
+- breengel 400 of 401: `windows/two-buffer-capture-load` waited 75 ms in one ACQUIRE, past
+  its bound of the longest capture (64 ms) plus 10 ms. Neither the case nor
+  `kernel/src/window/` changed since e1e2ba1e3, whose boot read 18 ms, and this branch's
+  only runtime change outside op 6 since then is `give_page`'s comparison of
+  `deallocate_slab_frame`'s answer. Filed as #3459 with the evidence; the case and its bound
+  are the window lane's.
+
+The boot also showed a defect of de2912248: churn made 13 VALUE records and
+`libbreenix::suite` prints 12 a case (`RECORDS_PER_CASE`), so `second-half-live-objects` was
+dropped. Check 56ba3caed, red at 71ce838ad (27 of 28); fix 894f97d82 drops the
+`buffer-allocs` VALUE (DEV-39(2): a passing run reads 200 by construction and a failing one
+names its count, so that slot carries the least; its check is unchanged). DEV-166(5)'s one
+repeat boot runs at the fix's head.
+
+Major 1's limit, as DEV-166(2) accepts it: a leak whose objects each pin a fresh slab counts
+by its live bytes, not by the pages it pins, until the slack it adds passes the 750-page
+cap. 49 such 1024-byte objects count 13 (`slabslope-r2/recredit.py`).
+
+### The review of e4a8b6b46: 3 Majors, each fixed check-first
+
+gpt-6.2-sol's review of e4a8b6b46 raised 3 Majors, 3 of 3 in windows/churn. Each check is red at
+the head before its fix, in `tests/breengel_churn_reading_test.py`:
+
+| Major | Check, red at | Fix |
+|---|---|---|
+| 2: other processes' teardowns move the frames report's mapped counts and owner rows between two reads, while each site's frames, MemFree and the slab pages agree; the byte-for-byte compare spent all 16 tries | 529da0734, at e4a8b6b46 (28 of 29) | 5332a0e6f, a point's two frames reports compared by each site row's frames and location (`same_frame_sites`) |
+| 3: a 512-byte class, empty at the baseline, holds 25 live objects at the midpoint and 0 at the end; the first half's bound of 24 failed it | d94ec034b, at 5332a0e6f (29 of 30) | 7eae480b0, a class's first-half gain counts no more than its live objects at the end |
+| 1: 50 live 256-byte objects in 3 new slabs, kept after the end's op 6 stamp and before its reports; the reports showed the slabs, the stamp the case judged did not | bebfa9f72, at 7eae480b0 (30 of 31) | 51fc78456, each point's classes stamped by one more complete op 6 after its reports |
+
+Why Major 3's bound holds against a leak: an object leaked in the first half is still live
+at the end, so the first half's leaked objects number no more than the class's live objects
+at the end. The f6fb77e57 review's Major 4 witness (one object per cycle beside 63 frees in
+the second half) ends with 177 live objects in its class and still fails on its first
+half's 50. With one-time frees only in the first half, the second half's bound is unchanged.
+
+After 51fc78456 a clean run's points make 4 op 6 calls each (0-3, 4-7, 8-11, 12-15 in the
+stand-in): 3 before the reports and 1 after. The stand-in's fixtures keyed to call numbers
+moved to the same points (`transient_owner` gives its frame back after the seventh call, the
+EAGAIN tests take calls 9 and 13 for the midpoint's and the end's three), and the clean
+EAGAIN test adds calls 3 and 15, the warm-up's and the end's post-report releases.
+
+Deviations (DEV-39(2)), each a test-shape detail with the architecture unchanged:
+
+- DEV-162(3)(c)'s fixed order gains a step: after the reports and MemFree, one complete op 6
+  and a kmem read for the stamp. The stamp before the reports cannot count objects kept
+  after it that the reports show, and no stamp is taken without an op 6.
+- DEV-166(1) accepted "agreeing double reads" for Major 6; the frames reports now agree in
+  each site's frames and location rather than byte for byte, because those are what the
+  verdict reads and teardowns elsewhere move the rest.
+- The first-half bound of 27b5fb0b7 (DEV-166(1)) now caps each class's gain by its live
+  objects at the end. That is stricter than DEV-162(3)(b)'s second half alone and passes
+  only first-half gains the end stamp shows were not kept.
+
+Host tests run once at 51fc78456: `tests/breengel_churn_reading_test.py` 31 of 31. The
+suite-breengel bin builds for aarch64 and x86_64 with 0 warnings. No boot was run for this
+round (DEV-30); whether each point's post-report op 6 completes within its 200 calls on a
+guest is the acceptance boot's to show, and churn's `incomplete-releases` value counts any
+it waited out.
+
 ## Acceptance result of 788d634cb (an earlier round)
 
 The kernel and userspace trees at 788d634cb, the first acceptance boot's head
@@ -538,7 +903,9 @@ memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15
   (`heapmem/census-boot`, each suite's first before and after row) show the 64-byte class's
   slack growing by 17 pages across gui-apps with no leak named there. The bound is 30 pages, the rounds
   one CPU's loaded and previous magazines hold at the starting magazine size (2 x 15), which is
-  how many objects the magazines can scatter across fresh pages without a leak.
+  how many objects the magazines can scatter across fresh pages without a leak. Since
+  DEV-162(3)(a) no class fails a reading on its own: the 30 pages are each class's share of
+  the aggregate credit's cap.
 - DEV-158(2)(c) names the window-path classes; churn checks the 25 size classes against the
   live-object bound (50, one object per two cycles), because the classes a window path
   touches are not listed in the code and a superset is at least as strict.
@@ -549,7 +916,8 @@ memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15
 - DEV-158(2)(a) rounds live bytes up to pages per class; the verdict counts each class's
   slack exactly and rounds only the classes' summed credit, down, because rounding each class
   at each end lost up to a page of live growth per class (Major 2). The rows still print
-  whole pages.
+  whole pages. Since DEV-162(3)(a) the credit is one aggregate over the classes, rounded
+  down once (above).
 - DEV-158(2)(c) bounds each class's live growth; churn bounds the classes' summed growth
   instead, because a per-class bound passed one object per cycle split over three classes
   (Major 4). The sum is at least as strict.
@@ -560,6 +928,8 @@ memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15
 - A reading stamp keeps each CPU's magazine lock until its last CPU is read. Each is still a
   `try_lock` taken under the depot and class locks the stamp already held, so the stamp
   waits for no lock it did not wait for before and the lock order is unchanged (Major 7).
-  The guards sit in a fixed array of 256, the kernel's largest `MAX_CPUS`; a larger slot
-  table refuses the stamp, which leaves the release incomplete rather than wrong.
+  The guards sit in a fixed array of 256, the kernel's largest `MAX_CPUS`, indexed by
+  registered CPU rather than by slot (DEV-162(3)(d)): a slot table of any length stamps, and
+  only more than 256 registered CPUs refuse the stamp, which leaves the release incomplete
+  rather than wrong.
 

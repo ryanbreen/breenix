@@ -1237,95 +1237,217 @@ fn windows_churn() -> CaseResult {
         }
     };
     drain()?;
-    // The frames by allocation site and the slab classes' reading stamp beside each
-    // free-memory sample: read into buffers made and written through before the baseline,
-    // so the reads neither allocate nor take a page between the samples. A zeroed vector is
-    // a calloc, whose fresh pages arrive on first write (e31394b91), so these are filled
-    // with a nonzero byte.
-    let mut sites = [vec![0xA5u8; 1 << 16], vec![0xA5u8; 1 << 16]];
-    frames_into(&mut sites[1]).cite("17.2")?;
-    let mut slabs = [vec![0xA5u8; 1 << 14], vec![0xA5u8; 1 << 14]];
-    kmem_into(&mut slabs[1]).cite("17.2")?;
+    // Cycles in each half of the measured interval (DEV-162(3)(b)): 100 across the two.
+    const CHURN_HALF_CYCLES: usize = 50;
+    // The live objects the classes together may gain from the baseline to the end, which
+    // one object per two cycles reaches (the review of e0ba6976a).
+    const SLAB_LIVE_LIMIT: i64 = 50;
+    // The live objects any class, or the classes' gains summed, and the pages any slab
+    // page kind may gain in either half: under one object per two cycles, so one per
+    // cycle (50) fails.
+    const CHURN_SLOPE_LIMIT: i64 = 24;
+    // Four sample points, each taken the same way (`sample_point`): the warm-up, the
+    // baseline, the midpoint after the first half of the cycles and the end after the
+    // second (DEV-162(3)(b)). Each point's reports go into buffers made and written through
+    // before the first point, so the reads neither allocate nor take a page between the
+    // points, and they are parsed only after the end. A zeroed vector is a calloc, whose
+    // fresh pages arrive on first write (e31394b91), so these are filled with a nonzero
+    // byte. The warm-up point's releases are held to the readings' rule: like each of
+    // the 4 points', they wait out EAGAIN, and fail the case when they are not complete
+    // three in a row within `sample_point`'s calls. `scratch` takes each point's second
+    // read of either report. The kmem report has two rows per span arena, and x86 sizes the arena table from the raw MADT count
+    // (kmem.rs), so its buffers are twice the report as read here, and at least 16 KiB
+    // (the review of f6fb77e57, Major 7: 257 arenas' rows alone pass 16 KiB). `stamps`
+    // takes each point's kmem report read after its reports' op 6, whose class stamp the
+    // verdict judges.
+    let kmem_bytes = report_bytes(kmem_into).cite("17.2")?;
+    let mut sites = [(); 4].map(|_| vec![0xA5u8; 1 << 16]);
+    let mut slabs = [(); 4].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
+    let mut stamps = [(); 4].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
+    let mut scratch = vec![0xA5u8; sites[0].len().max(slabs[0].len())];
     let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
     let vm_before = vm_size().cite("17.2")?;
-    // The warm-up's release is held to the readings' rule: EAGAIN fails the case. The
-    // baseline reports are read after `free_before`'s last release and before its last
-    // MemFree sample, so a frame that release gives back is in neither the reports nor
-    // MemFree (the review of e0ba6976a: read before those releases, a cached frame the
-    // report counted hid a kept frame at its site), and the kmem stamp is that release's
-    // own. The after reports are read after `free_after`'s samples. Both are outside the
-    // measured interval (DEV-158(2)(c)).
-    settled_free_kb().cite("17.2")?;
-    let (mut read_before, mut slabs_before) = (0, 0);
-    let free_before = settled_free_kb_then(|| {
-        read_before = frames_into(&mut sites[0])?;
-        slabs_before = kmem_into(&mut slabs[0])?;
-        Ok(())
-    }).cite("17.2")?;
-    for _ in 0..100 {
-        cycle()?;
+    let (warm, base, mid, end) = (0, 1, 2, 3);
+    let mut points = [(0, 0, 0, 0); 4];
+    let mut tries = [0; 4];
+    let mut incomplete = 0;
+    for point in [warm, base, mid, end] {
+        if point == mid || point == end {
+            for _ in 0..CHURN_HALF_CYCLES {
+                cycle()?;
+            }
+            drain()?;
+        }
+        (points[point], tries[point]) =
+            sample_point(&mut sites[point], &mut slabs[point], &mut stamps[point], &mut scratch, &mut incomplete)
+                .cite("17.2")?;
     }
-    drain()?;
-    let free_after = settled_free_kb().cite("17.2")?;
-    let read_after = frames_into(&mut sites[1]).cite("17.2")?;
-    let slabs_after = kmem_into(&mut slabs[1]).cite("17.2")?;
+    // Diagnostics, recorded on each run: the incomplete releases the points waited out,
+    // the tries each point took to read its reports twice alike (DEV-166(5)), and the
+    // kernel's reading releases whose slab stamp was taken again or did not hold still in
+    // its tries, and the spins they waited for slab page operations in flight
+    // (`span_release ... slab_stamp_retries= slab_stamp_failed= slab_settle_spins=
+    // slab_settle_spins_max=`), up to the end.
+    value("incomplete-releases", incomplete, "", None);
+    for (name, point) in [("point-tries-warm-up", warm), ("point-tries-baseline", base), ("point-tries-midpoint", mid),
+                          ("point-tries-end", end)] {
+        value(name, tries[point] as i64, "", None);
+    }
+    for (name, count) in release_stamp_counts(&stamps[end][..points[end].3]) {
+        value(name, count, "", None);
+    }
     let vm_after = vm_size().cite("17.2")?;
-    let moved = moved_sites(&frame_sites(&sites[0][..read_before]), &frame_sites(&sites[1][..read_after]));
+    let (free_before, free_after) = (points[base].2, points[end].2);
+    let site_rows: Vec<Vec<(String, i64)>> = (0..4).map(|p| frame_sites(&sites[p][..points[p].1])).collect();
+    let class_rows = (0..4).map(|p| slab_stamps(&stamps[p][..points[p].3])).collect::<Result<Vec<_>, _>>().cite("17.2")?;
+    let kind_rows: Vec<Vec<(String, i64)>> = (0..4).map(|p| slab_kinds(&slabs[p][..points[p].0])).collect();
     let allocs = counter("window_buffer_allocs").cite("18")? - allocs_before;
-    value("buffer-allocs", allocs as i64, "", Some((200, 200)));
+    // No VALUE for it: a passing run reads 200, a failing one names its count below, and
+    // a case prints at most 12 records (`RECORDS_PER_CASE`), which the diagnostics fill.
     ensure(allocs == 200, "18", format!("100 two-buffer windows counted {allocs} buffer allocations; each counts 2"))?;
     ensure(list().cite("17.2")?.len() == listed_before, "17.2", "after 100 create and destroy cycles the registry lists a different number of windows")?;
     ensure(vm_after == vm_before, "17.2", "after 100 create and destroy cycles VmSize differs from its baseline")?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
-    let changes = class_changes(&slab_stamps(&slabs[0][..slabs_before]).cite("17.2")?, &slab_stamps(&slabs[1][..slabs_after]).cite("17.2")?);
-    // With the caches given back on both sides, a single retained frame fails at each
-    // allocation site but the slab page source. MemFree is system-wide, so a page another
-    // owner frees can offset a retained frame there; the frames report names the retained
-    // frame at its allocation site whatever else is freed.
-    let gained: Vec<&(String, i64)> = moved.iter().filter(|(_, pages)| *pages > 0).collect();
-    let held = gained.iter().any(|(site, _)| !slab_site(site));
-    // Which slab page a live object lands on follows the magazines' free order
-    // (c89b1dfee, b75200e4c), so the slab page source is judged by the size classes' live
-    // objects at op 6's stamps (DEV-158(2)(c)):
-    // - the classes together may not gain `SLAB_LIVE_LIMIT` live objects, which one object
-    //   per two cycles reaches in whatever classes (the review of e0ba6976a: bounded per
-    //   class, one per cycle split 33/34/33 over three classes passed);
-    // - the slab page source's net change may not exceed the classes' net change in slabs,
-    //   so a named cache's, descriptor's or magazine's page (no class row) fails, and a
-    //   class that gives a slab back cannot cover one (the review of e0ba6976a: counted by
-    //   the classes' gains alone, it could);
-    // - MemFree may fall by no more than the frames the reports gained, net: a frame the
-    //   reports saw given back must show in MemFree. A frame a baseline report counted that
-    //   no MemFree sample saw then fails rather than offsetting a kept frame at its site
-    //   (the review of e0ba6976a).
-    // The other sites stay exact: any frame gained there fails.
-    const SLAB_LIVE_LIMIT: i64 = 50;
-    let site_net: i64 = moved.iter().filter(|(site, _)| slab_site(site)).map(|(_, pages)| *pages).sum();
+    let count = |rows: &[(String, i64)], name: &str| rows.iter().find(|(n, _)| n == name).map_or(0, |(_, n)| *n);
+    // The frames each site gained from the baseline to the end, and the classes that moved.
+    let moved = moved_sites(&site_rows[base], &site_rows[end]);
+    let changes = class_changes(&class_rows[base], &class_rows[end]);
+    // A single retained frame fails at each allocation site but the slab page source: the
+    // site may end with no more frames than the fewest it held at any earlier point. A
+    // frame another owner held at the baseline and gave back before the cycles kept one
+    // at its site then still fails, unless the owner held it at the warm-up and the
+    // midpoint too (the round 2 review of #3443, Major 6).
+    let held: Vec<String> = site_rows[end].iter().filter(|(site, _)| !slab_site(site)).filter_map(|(site, pages)| {
+        let fewest = [warm, base, mid].iter().map(|&p| count(&site_rows[p], site)).min().unwrap_or(0);
+        (*pages > fewest).then(|| format!("{} at {site} (fewest earlier {fewest})", pages - fewest))
+    }).collect();
+    // MemFree may fall by no more than the frames the reports gained, net, the baseline's
+    // and the end's each against MemFree read at the same point (DEV-162(3)(c)): a frame
+    // the reports saw given back must show in MemFree.
     let reports_net: i64 = moved.iter().map(|(_, pages)| *pages).sum();
-    let class_net: i64 = changes.iter().map(|(_, before, after)| after[0] - before[0]).sum();
+    let fell_kb = free_before as i64 - free_after as i64;
+    // The slab page source holds the size classes' slabs, the named caches', the
+    // descriptors' and the magazines' pages (`slab_pages_<kind>` rows). Against the
+    // baseline no kind may gain a page, nor the rest of the source beyond them, so a named
+    // cache's page fails whatever another named cache gives back (Major 5). The classes'
+    // slabs follow their live objects, judged below. The rest is the frames report's
+    // source less the classes' slabs and the kinds' pages as the kmem report read at the
+    // same point gives them (`slab_class_pages`), not as op 6 stamped them: a slab given
+    // back between the stamp and the frames report then moves both sides (the review of
+    // f6fb77e57, Major 6).
+    let rest = |p: usize| {
+        let classes = slab_class_pages(&slabs[p][..points[p].0]);
+        let kinds: i64 = kind_rows[p].iter().map(|(_, pages)| *pages).sum();
+        site_rows[p].iter().filter(|(site, _)| slab_site(site)).map(|(_, pages)| *pages).sum::<i64>() - classes - kinds
+    };
+    let kind_growth = |from: usize, to: usize| -> Vec<(String, i64)> {
+        let mut names: Vec<&String> = kind_rows[from].iter().chain(&kind_rows[to]).map(|(n, _)| n).collect();
+        names.sort();
+        names.dedup();
+        let mut grown: Vec<(String, i64)> = names.into_iter()
+            .map(|n| (n.clone(), count(&kind_rows[to], n) - count(&kind_rows[from], n))).collect();
+        grown.push((String::from("rest"), rest(to) - rest(from)));
+        grown.retain(|(_, pages)| *pages > 0);
+        grown
+    };
+    let kinds_grown = kind_growth(base, end);
+    // Which slab page a live object lands on follows the magazines' free order
+    // (c89b1dfee, b75200e4c), so the classes are judged by their live objects at op 6's
+    // stamps (DEV-158(2)(c)), each taken after its point's reports (`sample_point`), so an
+    // object the reports show retained is live in the stamp (the review of e4a8b6b46,
+    // Major 1). Against the baseline the classes together may not gain
+    // `SLAB_LIVE_LIMIT` live objects. A per-cycle leak is judged on each half of the
+    // cycles alone (DEV-162(3)(b)): from the baseline to the midpoint and from the midpoint
+    // to the end, no class, nor the classes' gains summed, may gain more than
+    // `CHURN_SLOPE_LIMIT` live objects, and no kind more than that many pages. One-time
+    // frees, fragmentation and transient frames inside one half then cannot absorb a leak
+    // of one object per cycle, which the other half shows whole (the review of f6fb77e57,
+    // Major 4: 63 frees in the second half netted it to -13 there). An object leaked in the
+    // first half is still live at the end, so a class's first-half gain counts only up to
+    // the live objects it holds at the end: a class that ends with fewer held fewer that
+    // long (the review of e4a8b6b46, Major 3: 0, 25 and 0 at the baseline, midpoint and
+    // end). That leak beside 63 second-half frees ends with 177 live objects in its class,
+    // so its first half still counts 50.
     let live_gained: i64 = changes.iter().map(|(_, before, after)| (after[1] - before[1]).max(0)).sum();
     let grown: Vec<String> = changes.iter().filter(|(_, before, after)| after[1] > before[1])
         .map(|(size, before, after)| format!("slab_{size} +{}", after[1] - before[1])).collect();
-    let fell_kb = free_before as i64 - free_after as i64;
-    let retained = !held && live_gained < SLAB_LIVE_LIMIT && site_net <= class_net && fell_kb <= 4 * reports_net;
+    let live_at = |point: usize, size: u64| class_rows[point].iter().find(|(s, _)| *s == size).map_or(0, |(_, row)| row[1]);
+    // One half's live objects gained, the classes that gained them, the kinds that gained
+    // pages, and whether any of them passed `CHURN_SLOPE_LIMIT`; with `kept`, each class's
+    // gain no more than its live objects at that point.
+    let half = |from: usize, to: usize, kept: Option<usize>| {
+        let moved: Vec<(u64, i64)> = class_changes(&class_rows[from], &class_rows[to]).into_iter()
+            .map(|(size, before, after)| {
+                let gain = after[1] - before[1];
+                (size, kept.map_or(gain, |point| gain.min(live_at(point, size))))
+            })
+            .filter(|(_, gain)| *gain > 0).collect();
+        let gained: i64 = moved.iter().map(|(_, gain)| gain).sum();
+        let grown: Vec<String> = moved.iter().map(|(size, gain)| format!("slab_{size} +{gain}")).collect();
+        let kinds = kind_growth(from, to);
+        let sloped = gained > CHURN_SLOPE_LIMIT
+            || moved.iter().any(|(_, gain)| *gain > CHURN_SLOPE_LIMIT)
+            || kinds.iter().any(|(_, pages)| *pages > CHURN_SLOPE_LIMIT);
+        (gained, grown, kinds, sloped)
+    };
+    let (first_gained, first_grown, first_kinds, first_sloped) = half(base, mid, Some(end));
+    let (second_gained, second_grown, second_kinds, second_sloped) = half(mid, end, None);
+    value("first-half-live-objects", first_gained, "", None);
+    value("second-half-live-objects", second_gained, "", None);
+    let retained = held.is_empty() && fell_kb <= 4 * reports_net && kinds_grown.is_empty()
+        && live_gained < SLAB_LIVE_LIMIT && !first_sloped && !second_sloped;
+    let listed = |items: Vec<String>| if items.is_empty() { String::from("none") } else { items.join(", ") };
+    let gained: Vec<String> = moved.iter().filter(|(_, pages)| *pages > 0).map(|(site, pages)| format!("{pages} at {site}")).collect();
     let classes: Vec<String> = changes.iter().map(|(size, b, a)| format!("slab_{size} {}/{}/{} -> {}/{}/{}", b[0], b[1], b[2], a[0], a[1], a[2])).collect();
+    let kinds = |grown: &[(String, i64)]| listed(grown.iter().map(|(n, pages)| format!("{n} +{pages}")).collect());
     ensure(retained, "17.2", format!(
-        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; slab classes changed \
-         (slabs/live objects/empty slabs, before->after): {}; live objects gained {live_gained} of a limit of \
-         {SLAB_LIVE_LIMIT}, by class: {}; slab page source net {site_net}, size classes' slabs net {class_net}; \
-         the reports' frames net {reports_net}",
-        -fell_kb,
-        if gained.is_empty() { String::from("none") } else { gained.iter().map(|(site, pages)| format!("{pages} at {site}")).collect::<Vec<_>>().join(", ") },
-        if classes.is_empty() { String::from("none") } else { classes.join(", ") },
-        if grown.is_empty() { String::from("none") } else { grown.join(", ") }))
+        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; sites above their fewest \
+         earlier frames: {}; the reports' frames net {reports_net}; slab classes changed (slabs/live objects/empty \
+         slabs, before->after): {}; live objects gained {live_gained} of a limit of {SLAB_LIVE_LIMIT}, by class: {}; \
+         slab page kinds gained: {}; first half (cycles 1-{}): live objects gained {first_gained}, by class: {}, \
+         kinds: {}; second half (cycles {}-{}): live objects gained {second_gained}, by class: {}, kinds: {}; \
+         each half limited to {CHURN_SLOPE_LIMIT}",
+        -fell_kb, listed(gained), listed(held), listed(classes), listed(grown), kinds(&kinds_grown),
+        CHURN_HALF_CYCLES, listed(first_grown), kinds(&first_kinds),
+        CHURN_HALF_CYCLES + 1, 2 * CHURN_HALF_CYCLES, listed(second_grown), kinds(&second_kinds)))
 }
 
 /// Whether a frames report site is the slab page source, `KernelPages::take_page` in
 /// kernel/src/memory/kmem.rs, the only frame site in that file.
 fn slab_site(site: &str) -> bool {
     site.rsplit_once(':').is_some_and(|(file, _)| file.ends_with("memory/kmem.rs"))
+}
+
+/// The pages each kind of slab page outside the size classes holds as `/proc/breenix/kmem`
+/// read them (`slab_pages_<kind> <pages>` rows: each named cache, the descriptors and the
+/// magazines). A kernel without the rows gives an empty list, and the slab page source's
+/// rest then holds those pages.
+fn slab_kinds(report: &[u8]) -> Vec<(String, i64)> {
+    let text = String::from_utf8_lossy(report);
+    text.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        let kind = words.next()?.strip_prefix("slab_pages_")?;
+        Some((kind.to_string(), words.next()?.parse().ok()?))
+    }).collect()
+}
+
+/// The kernel's reading releases whose slab stamp was taken again, and whose stamp did not
+/// hold still in its tries, and the spins they waited for slab page operations in flight,
+/// in total and the most in one release, as the `span_release` row of `/proc/breenix/kmem`
+/// counts them (`slab_stamp_retries=`, `slab_stamp_failed=`, `slab_settle_spins=`,
+/// `slab_settle_spins_max=`), as VALUE names. A field the kernel row lacks is left out.
+fn release_stamp_counts(report: &[u8]) -> Vec<(&'static str, i64)> {
+    let text = String::from_utf8_lossy(report);
+    let Some(row) = text.lines().find(|line| line.starts_with("span_release ")) else { return Vec::new() };
+    [("slab_stamp_retries", "slab-stamp-retries"), ("slab_stamp_failed", "slab-stamp-failed"),
+     ("slab_settle_spins", "slab-settle-spins"), ("slab_settle_spins_max", "slab-settle-spins-max")].into_iter()
+        .filter_map(|(field, name)| {
+            let count = row.split_whitespace().find_map(|w| w.strip_prefix(field)?.strip_prefix('=')?.parse().ok())?;
+            Some((name, count))
+        })
+        .collect()
 }
 
 /// Each slab size class's slabs, live objects and empty slabs as the last complete op 6
@@ -1367,31 +1489,159 @@ fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(
     sizes.into_iter().map(|size| (size, row(before, size), row(after, size))).filter(|(_, b, a)| b != a).collect()
 }
 
-/// MemFree, in kB, as the highest of three samples, each taken after a complete
-/// RELEASE_CACHES (test control op 6): a reading counts what is retained, not the slab
-/// pages the kernel's magazines keep by design (DEV-141(2)(6)). An incomplete release
-/// (EAGAIN) fails the reading, since a later one could offset a retained page. A page
-/// retained between two readings lowers 3 of 3 samples; another process's passing
-/// allocation lowers fewer.
-fn settled_free_kb() -> Result<u64, String> {
-    settled_free_kb_then(|| Ok(()))
+/// One of windows/churn's sample points (DEV-162(3)(b), (c)), each taken in one fixed
+/// order: three complete RELEASE_CACHES (test control op 6) in a row, so a reading counts
+/// what is retained, not the slab pages the kernel's magazines keep by design
+/// (DEV-141(2)(6)); then MemFree, the frames report into `frames`, `/proc/breenix/kmem`
+/// into `kmem` (its slab class stamp is the last release's), MemFree, both reports again
+/// into `scratch`, and MemFree. Returns the kmem bytes, the frames bytes and MemFree in
+/// kB with the tries the reads took, and adds the incomplete releases it waited out to
+/// `incomplete`.
+///
+/// Op 6 answers EAGAIN when it kept something a later release could give back (a busy
+/// lock, a page operation in flight, the GPU table copy skipped), which could offset a
+/// retained page, so a point samples only after three complete releases in a row, as the
+/// suite readings wait for a complete one (DEV-139). An incomplete release restarts the
+/// three, 5 ms later; a point whose releases are not complete three in a row within
+/// `RELEASE_CALLS` calls fails, and the kernel's release row says how its last ones went.
+///
+/// The verdict compares a point's frames report only with that point's MemFree, the
+/// sample after it. A frame taken or given back between the report and the sample would
+/// set them apart (the round 2 review of #3443, Major 6: a frame given back after the
+/// baseline's report and before its MemFree sample failed a clean run, the reports
+/// showing one frame given back that no MemFree sample saw). The frames census is not
+/// atomic against concurrent allocation, so an equal MemFree on both sides of one census
+/// still allows a free it counted and a take it missed (the review of f6fb77e57, Major
+/// 6), and a slab given back between the kmem and frames reads sets the slab page
+/// source's rows apart from its frames. So a point is taken only when MemFree reads the
+/// same at each of the three samples, the second frames report gives each site the
+/// first's frames (`same_frame_sites`), and the second kmem report gives each slab class
+/// and slab page kind the same pages (`same_slab_pages`); otherwise both reports and
+/// MemFree are read again, failing the point when no try of `POINT_TRIES` holds still.
+/// The frames reports are compared by the site frames the verdict reads, not byte for
+/// byte: a teardown elsewhere moves their mapped counts and owner rows with no frame
+/// moving (the review of e4a8b6b46, Major 2).
+///
+/// Once the reports hold still, one more complete op 6 stamps the classes, and
+/// `/proc/breenix/kmem` is read into `stamp`, whose stamp the verdict judges the classes
+/// by. Stamped after the reports, it counts live each object the reports show retained:
+/// with the stamp of the releases before them, objects kept between that stamp and the
+/// reports showed in the reports' slabs and in no class's live objects (the review of
+/// e4a8b6b46, Major 1: 50 objects in 3 new slabs passed). The objects the reads
+/// themselves took and freed are given back by that op 6 and are not live in its stamp.
+/// Returns the stamp's kmem bytes as the fourth part.
+fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &mut [u8], incomplete: &mut i64)
+    -> Result<((usize, usize, u64, usize), usize), String>
+{
+    const POINT_TRIES: usize = 16;
+    const RELEASE_CALLS: usize = 200;
+    // Op 6 until `want` complete releases in a row, within `RELEASE_CALLS` calls, 5 ms
+    // apart; an incomplete one restarts the count.
+    let mut releases = |want: usize, report: &mut [u8]| -> Result<(), String> {
+        let mut in_a_row = 0;
+        let mut last_error = String::new();
+        for call in 0..RELEASE_CALLS {
+            if call > 0 {
+                let _ = time::sleep_ms(5);
+            }
+            match libbreenix::test_control::release_caches() {
+                Ok(_) => in_a_row += 1,
+                Err(e) => {
+                    in_a_row = 0;
+                    *incomplete += 1;
+                    last_error = format!("{e}");
+                }
+            }
+            if in_a_row == want {
+                return Ok(());
+            }
+        }
+        let row = kmem_into(report).ok().and_then(|n| {
+            String::from_utf8_lossy(&report[..n]).lines().find(|line| line.starts_with("span_release ")).map(String::from)
+        });
+        Err(format!(
+            "the kernel's cache release (test control op 6) was not complete {want} time(s) in a row in {RELEASE_CALLS} \
+             calls: {last_error}; {}", row.as_deref().unwrap_or("no span_release row")))
+    };
+    releases(3, kmem)?;
+    for try_number in 1..=POINT_TRIES {
+        let free_first = mem_free_kb()?;
+        let frames_read = frames_into(frames)?;
+        let kmem_read = kmem_into(kmem)?;
+        let free_between = mem_free_kb()?;
+        let again = frames_into(scratch)?;
+        let frames_held = same_frame_sites(&frames[..frames_read], &scratch[..again]);
+        let again = kmem_into(scratch)?;
+        let kmem_held = same_slab_pages(&kmem[..kmem_read], &scratch[..again]);
+        let free_last = mem_free_kb()?;
+        if free_first == free_between && free_between == free_last && frames_held && kmem_held {
+            releases(1, stamp)?;
+            let stamp_read = kmem_into(stamp)?;
+            return Ok(((kmem_read, frames_read, free_last, stamp_read), try_number));
+        }
+    }
+    Err(format!("the frames and kmem reports did not hold still across two reads, with MemFree, in {POINT_TRIES} tries"))
 }
 
-/// `settled_free_kb`, running `read` after the last op 6 and before its MemFree sample.
-fn settled_free_kb_then(mut read: impl FnMut() -> Result<(), String>) -> Result<u64, String> {
-    let mut highest = 0;
-    for sample in 0..3 {
-        if sample > 0 {
-            let _ = time::sleep_ms(5);
+/// The bytes a report `read` gives now, read into buffers from 16 KiB, each twice the
+/// last, up to 16 MiB, while the read says its buffer is too small.
+fn report_bytes(read: fn(&mut [u8]) -> Result<usize, String>) -> Result<usize, String> {
+    let mut room = 1 << 14;
+    loop {
+        match read(&mut vec![0xA5u8; room]) {
+            Err(e) if e.contains("larger than its buffer") && room < 1 << 24 => room *= 2,
+            result => return result,
         }
-        libbreenix::test_control::release_caches()
-            .map_err(|e| format!("the kernel's cache release (test control op 6) was not complete: {e}"))?;
-        if sample == 2 {
-            read()?;
-        }
-        highest = highest.max(mem_free_kb()?);
     }
-    Ok(highest)
+}
+
+/// Whether two frames reports give each allocation site the same frames: the frames and
+/// the location of each `site` row (`frame_sites`), in order. Compared in place, so the
+/// check takes no page between a point's reads.
+fn same_frame_sites(first: &[u8], second: &[u8]) -> bool {
+    match (core::str::from_utf8(first), core::str::from_utf8(second)) {
+        (Ok(first), Ok(second)) => site_frame_words(first).eq(site_frame_words(second)),
+        _ => false,
+    }
+}
+
+/// The frames and the location of each `site` row of a frames report.
+fn site_frame_words(report: &str) -> impl Iterator<Item = (Option<&str>, Option<&str>)> + '_ {
+    report.lines().filter(|line| line.starts_with("site ")).map(|line| {
+        let mut words = line.split_whitespace();
+        (words.nth(1), words.last())
+    })
+}
+
+/// Whether two kmem reports give each slab class and slab page kind the same pages: the
+/// first two words of each `slab_` row, the stamp rows aside (a class's `slabs=`, a
+/// kind's pages, the slot and CPU counts). Compared in place, so the check takes no page
+/// between a point's reads.
+fn same_slab_pages(first: &[u8], second: &[u8]) -> bool {
+    match (core::str::from_utf8(first), core::str::from_utf8(second)) {
+        (Ok(first), Ok(second)) => slab_page_words(first).eq(slab_page_words(second)),
+        _ => false,
+    }
+}
+
+/// The first two words of each `slab_` row of a kmem report but the stamp rows.
+fn slab_page_words(report: &str) -> impl Iterator<Item = (Option<&str>, Option<&str>)> + '_ {
+    report.lines().filter(|line| line.starts_with("slab_") && !line.starts_with("slab_stamp_")).map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next(), words.next())
+    })
+}
+
+/// The slabs the size classes hold as a kmem report read them (`slab_<size> slabs=<n>`
+/// rows, `kmem::write_stats`), summed.
+fn slab_class_pages(report: &[u8]) -> i64 {
+    let text = String::from_utf8_lossy(report);
+    text.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        let size = words.next()?.strip_prefix("slab_")?;
+        size.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+        words.next()?.strip_prefix("slabs=")?.parse::<i64>().ok()
+    }).sum()
 }
 
 /// `/proc/breenix/frames` read into `buf`, which is not grown: the bytes read.
