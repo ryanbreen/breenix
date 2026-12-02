@@ -9,6 +9,17 @@
 /// # Safety
 /// `page_va` must be the page-aligned HHDM address of a mapped frame.
 pub(crate) unsafe fn sync_user_page(page_va: u64) {
+    clean_page_to_pou(page_va);
+    invalidate_icache_all();
+}
+
+/// Clean a page's data cache lines to the point of unification, the first
+/// half of `sync_user_page`. Several pages may be cleaned before one
+/// `invalidate_icache_all` covers the lot.
+///
+/// # Safety
+/// `page_va` must be the page-aligned HHDM address of a mapped frame.
+pub(crate) unsafe fn clean_page_to_pou(page_va: u64) {
     let ctr: u64;
     core::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack));
     let line = 4u64 << ((ctr >> 16) & 0xF);
@@ -17,13 +28,21 @@ pub(crate) unsafe fn sync_user_page(page_va: u64) {
         core::arch::asm!("dc cvau, {}", in(reg) addr, options(nostack, preserves_flags));
         addr += line;
     }
-    core::arch::asm!(
-        "dsb ish",
-        "ic ialluis",
-        "dsb ish",
-        "isb",
-        options(nostack, preserves_flags)
-    );
+}
+
+/// Wait for the cleans before it, then invalidate each CPU's instruction
+/// cache, the second half of `sync_user_page`.
+pub(crate) fn invalidate_icache_all() {
+    // SAFETY: barriers and an I-cache invalidate only.
+    unsafe {
+        core::arch::asm!(
+            "dsb ish",
+            "ic ialluis",
+            "dsb ish",
+            "isb",
+            options(nostack, preserves_flags)
+        );
+    }
 }
 
 /// SCTLR_EL1 bits that let EL0 read CTR_EL0 (UCT) and run DC CVAU, DC CVAC,

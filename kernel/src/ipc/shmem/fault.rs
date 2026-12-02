@@ -1,13 +1,13 @@
 //! Shm first-touch and private CoW resolution; called with PM held.
 use crate::memory::anon_map::page_flags;
 #[cfg(target_arch = "aarch64")]
-use crate::memory::arch_stub::{Page, Size4KiB, VirtAddr};
+use crate::memory::arch_stub::{Page, PageTableFlags, Size4KiB, VirtAddr};
 use crate::memory::file_map::{Access, FaultOutcome};
 use crate::memory::vma::{MmapFlags, Protection};
 use crate::syscall::memory_common::PAGE_SIZE;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
-    structures::paging::{Page, Size4KiB},
+    structures::paging::{Page, PageTableFlags, Size4KiB},
     VirtAddr,
 };
 pub(crate) fn resolve_page(
@@ -56,6 +56,9 @@ pub(crate) fn resolve_page(
     } else {
         page_flags(vma.prot)
     };
+    if !flags.contains(PageTableFlags::NO_EXECUTE) {
+        crate::memory::anon_map::sync_for_execution([frame]);
+    }
     let mapped = table.map_page(page, frame, flags).is_ok();
     crate::ipc::shmem::release_frame(frame);
     if !mapped {

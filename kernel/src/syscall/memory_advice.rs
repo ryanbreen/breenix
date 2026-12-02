@@ -238,12 +238,12 @@ fn populate_page(
     let Some(frame) = prepared.as_ref() else {
         return Ok(Population::Anonymous);
     };
+    let flags = crate::memory::anon_map::page_flags(vma.prot);
+    if !flags.contains(PageTableFlags::NO_EXECUTE) {
+        crate::memory::anon_map::sync_for_execution([frame.frame]);
+    }
     table
-        .map_page(
-            page,
-            frame.frame,
-            crate::memory::anon_map::page_flags(vma.prot),
-        )
+        .map_page(page, frame.frame, flags)
         .map_err(|_| ENOMEM as u64)?;
     prepared.take().expect("prepared anonymous frame").publish();
     super::memory_common::flush_new_mapping(page.start_address());

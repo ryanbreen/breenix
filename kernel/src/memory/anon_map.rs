@@ -94,7 +94,7 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
     fn zeroed_frame(&self) -> Option<Self::Frame> {
         let frame = zeroed_frame()?;
         if !self.flags.contains(PageTableFlags::NO_EXECUTE) {
-            sync_executable(frame);
+            sync_for_execution([frame]);
         }
         Some(frame)
     }
@@ -255,19 +255,31 @@ fn zeroed_frame() -> Option<PhysFrame<Size4KiB>> {
     Some(frame)
 }
 
-/// Make a zeroed frame safe to map executable: its previous owner may have
-/// run code from it, and on ARM64 the instruction cache need not see the
-/// zeroing stores (`cache::sync_user_page`, as `file_map` does for its
-/// executable pages). x86 keeps instruction fetch coherent with stores.
-#[cfg(target_arch = "aarch64")]
-fn sync_executable(frame: PhysFrame<Size4KiB>) {
-    let address = super::physical_memory_offset().as_u64() + frame.start_address().as_u64();
-    // SAFETY: `address` is the HHDM alias of a frame this fault holds.
-    unsafe { crate::arch_impl::aarch64::cache::sync_user_page(address) };
+/// Make frames the kernel zeroed or copied safe to map executable, before
+/// an entry that lets a user mapping fetch from them is written: a frame's
+/// previous owner may have run code from it, and on ARM64 the instruction
+/// cache need not see the kernel's stores. Each frame's data lines are
+/// cleaned to the point of unification, then each CPU's instruction cache
+/// is invalidated once (`cache::sync_user_page` for one page, as `file_map`
+/// does for its executable pages). x86 keeps instruction fetch coherent
+/// with stores. The caller holds each frame, so it cannot be freed meanwhile.
+pub(crate) fn sync_for_execution(frames: impl IntoIterator<Item = PhysFrame<Size4KiB>>) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let offset = super::physical_memory_offset().as_u64();
+        let mut cleaned = false;
+        for frame in frames {
+            // SAFETY: the HHDM alias of a frame the caller holds.
+            unsafe { crate::arch_impl::aarch64::cache::clean_page_to_pou(offset + frame.start_address().as_u64()) };
+            cleaned = true;
+        }
+        if cleaned {
+            crate::arch_impl::aarch64::cache::invalidate_icache_all();
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    let _ = frames;
 }
-
-#[cfg(target_arch = "x86_64")]
-fn sync_executable(_: PhysFrame<Size4KiB>) {}
 
 /// Install the VMA's execute permission as well as its write permission.
 pub(crate) fn page_flags(prot: Protection) -> PageTableFlags {
