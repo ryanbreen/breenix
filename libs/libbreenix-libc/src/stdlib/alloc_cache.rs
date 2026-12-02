@@ -1190,6 +1190,69 @@ mod tests {
         unsafe { drain(unmap, no_discard) };
     }
 
+    #[test]
+    fn a_raw_clone_on_a_stack_inside_its_creators_never_uses_its_creators_cache() {
+        let lock = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        let outcome = std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            let shared = cache.expose_provenance();
+            // A raw clone without CLONE_SETTLS reaches its creator's cache
+            // through the shared thread pointer. Its stack was carved from
+            // inside the creator's own stack, which the kernel accepts, so its
+            // stack pointer lies inside the range bound to the creator.
+            let (sp_sent, clone_sp) = std::sync::mpsc::sync_channel(0);
+            let (go, start) = std::sync::mpsc::sync_channel::<()>(0);
+            let clone = std::thread::spawn(move || {
+                let marker = 0u8;
+                sp_sent.send((&raw const marker).addr()).unwrap();
+                start.recv().unwrap();
+                crate::CACHE_ALIAS.with(|alias| alias.set(Some(shared)));
+                let blocks: Vec<usize> = (0..16)
+                    .map(|_| {
+                        let (p, tag) = take_cached(class, map, 0).unwrap();
+                        p.write_bytes(0x77, 64);
+                        put_cached(tag, p, 64, unmap);
+                        p.addr()
+                    })
+                    .collect();
+                crate::CACHE_ALIAS.with(|alias| alias.set(None));
+                blocks
+            });
+            let inner = clone_sp.recv().unwrap();
+            let marker = 0u8;
+            let here = (&raw const marker).addr();
+            let low = here.min(inner) - 64 * 1024;
+            let high = here.max(inner) + 64 * 1024;
+            (*cache).bind_stack(low, high - low);
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let before = bin_of(cache, class);
+            assert!(!before.is_empty());
+            // The creator stays out of its cache while the clone runs, so the
+            // clone entering it is the precondition for the race, not the
+            // race itself: with a plain flag, a creator on another CPU could
+            // load IDLE at the same moment, and both would pop the same entry.
+            go.send(()).unwrap();
+            let clone_blocks = clone.join().unwrap();
+            let after = bin_of(cache, class);
+            drain(unmap, no_discard);
+            (clone_blocks, before, after)
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+        // Checked after the allocator is drained and the lock released, so a
+        // failure here leaves the other checks' state and lock whole.
+        drop(lock);
+        let (clone_blocks, before, after) = outcome;
+        assert!(
+            clone_blocks.iter().all(|p| !before.contains(p)),
+            "the clone took blocks cached for its creator: {clone_blocks:x?} from {before:x?}"
+        );
+        assert_eq!(after, before, "the clone edited its creator's cache");
+    }
+
     static HANDLER_BLOCKS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
     extern "C" fn allocating_handler(_: i32) {
