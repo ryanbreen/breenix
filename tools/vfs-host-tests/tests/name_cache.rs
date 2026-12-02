@@ -653,6 +653,22 @@ fn chmod_and_chown_change_search_permission_for_the_next_walk() {
 }
 
 #[test]
+fn d1_review_write_replaces_cached_attributes_once() {
+    let (_registry, root) = fixture();
+    let file = root.file(root.root, b"file");
+    let parent = root.fs.open(root.root).unwrap();
+    let node = root.fs.open(file).unwrap();
+    assert_eq!(terminal_attrs(&parent, b"file").unwrap().unwrap().size, 0);
+
+    let (_, _, before, _) = crate::vfs::path_cache::counters();
+    let write = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    root.fs.write(&node, write, b"data").unwrap();
+    let (_, _, after, _) = crate::vfs::path_cache::counters();
+    assert_eq!(terminal_attrs(&parent, b"file").unwrap().unwrap().size, 4);
+    assert_eq!(after - before, 1, "one successful write retires the previous snapshot once");
+}
+
+#[test]
 fn writes_and_truncate_are_visible_to_stat() {
     let (_registry, root) = fixture();
     let file = root.file(root.root, b"file");
