@@ -252,8 +252,16 @@ fn thread_id_register() -> u64 {
     unsafe {
         core::arch::asm!("mrs {}, tpidrro_el0", out(reg) id, options(nomem, nostack, preserves_flags));
     }
+    #[cfg(test)]
+    let id = id ^ TEST_FORK_CHILD_ID.load(Relaxed);
     id
 }
+
+// Host tests only. A host fork child's thread keeps its register value, where
+// a Breenix fork child runs under the new ID the kernel gives it. A test sets
+// this in a fork child to model that.
+#[cfg(all(test, target_arch = "aarch64"))]
+static TEST_FORK_CHILD_ID: AtomicU64 = AtomicU64::new(0);
 
 fn batch(class: usize) -> usize {
     // Limit both the descriptor size and the memory kept in each bin.
@@ -1554,6 +1562,23 @@ mod tests {
         unsafe { drain(unmap, no_discard) };
     }
 
+    /// The fork syscall as libbreenix's fork makes it. In the child, the
+    /// survivor runs under a new thread ID (on AArch64, as the kernel installs
+    /// one), and the hook can learn the ID its thread had in the parent.
+    unsafe fn fork_as_libbreenix() -> i32 {
+        #[cfg(target_arch = "aarch64")]
+        let forked_by = thread_id_register();
+        let pid = fork();
+        #[cfg(target_arch = "aarch64")]
+        {
+            if pid == 0 {
+                TEST_FORK_CHILD_ID.store(1 << 62, Relaxed);
+                crate::FORK_PARENT_THREAD.store(forked_by, Relaxed);
+            }
+        }
+        pid
+    }
+
     #[test]
     fn a_fork_child_owns_and_uses_its_survivors_cache() {
         let _test = TEST_LOCK.lock().unwrap();
@@ -1565,7 +1590,7 @@ mod tests {
             let cached = bin_of(cache, class);
             for through_libc_fork in [true, false] {
                 let fork_guard = if through_libc_fork { before_fork() } else { None };
-                let pid = fork();
+                let pid = fork_as_libbreenix();
                 if pid == 0 {
                     core::mem::forget(fork_guard);
                     after_fork(crate::getpid() as u32);
@@ -1595,6 +1620,100 @@ mod tests {
         .join()
         .unwrap();
         unsafe { drain(unmap, no_discard) };
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_bare_fork_child_takes_the_central_heap() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let cached = bin_of(cache, class);
+            assert!(!cached.is_empty());
+            // The fork syscall made directly: no libc or libbreenix wrapper,
+            // so no child hook. The kernel gives the survivor a new ID.
+            let pid = fork();
+            if pid == 0 {
+                TEST_FORK_CHILD_ID.store(1 << 62, Relaxed);
+                let mut central = true;
+                for _ in 0..16 {
+                    let (p, tag) = take_cached(class, map, 0).unwrap();
+                    central &= !cached.contains(&p.addr());
+                    p.write_bytes(0x5a, 64);
+                    put_cached(tag, p, 64, unmap);
+                }
+                let whole = bin_of(cache, class) == cached;
+                _exit(i32::from(!central) | i32::from(!whole) << 1);
+            }
+            assert_eq!(wait_for(pid), 0, "child status: 1 took a cached block, 2 edited the bin (<<8)");
+            drain(unmap, no_discard);
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+    }
+
+    // A raw clone without CLONE_SETTLS reaches its creator's cache. When it
+    // forks, the child's survivor must not take that cache over, whether its
+    // creator was between edits or inside one (BUSY).
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_raw_clones_fork_child_never_adopts_its_creators_cache() {
+        let lock = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        let statuses = [false, true].map(|creator_busy| {
+            let status = std::thread::spawn(move || unsafe {
+                let cache = crate::malloc_thread_cache();
+                (*cache).bind_to_caller();
+                let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+                put_cached(warm_tag, warm, 64, unmap);
+                let before = bin_of(cache, class);
+                assert!(!before.is_empty());
+                let hold = if creator_busy { (*cache).enter() } else { None };
+                assert_eq!(hold.is_some(), creator_busy);
+                let shared = cache.expose_provenance();
+                let status = std::thread::spawn(move || {
+                    crate::CACHE_ALIAS.with(|alias| alias.set(Some(shared)));
+                    let cache: *const ThreadCache = ptr::with_exposed_provenance(shared);
+                    let pid = fork_as_libbreenix();
+                    if pid == 0 {
+                        after_fork(crate::getpid() as u32);
+                        let adopted = (*cache).owner.load(Relaxed) == thread_id_register();
+                        let mut central = true;
+                        for _ in 0..16 {
+                            let (p, tag) = take_cached(class, map, 0).unwrap();
+                            central &= !before.contains(&p.addr());
+                            p.write_bytes(0x77, 64);
+                            put_cached(tag, p, 64, unmap);
+                        }
+                        let whole = bin_of(cache, class) == before;
+                        _exit(i32::from(adopted) | i32::from(!central) << 1 | i32::from(!whole) << 2);
+                    }
+                    crate::CACHE_ALIAS.with(|alias| alias.set(None));
+                    wait_for(pid)
+                })
+                .join()
+                .unwrap();
+                drop(hold);
+                drain(unmap, no_discard);
+                status
+            })
+            .join()
+            .unwrap();
+            (creator_busy, status)
+        });
+        unsafe { drain(unmap, no_discard) };
+        // Checked after the allocator is drained and the lock released, so a
+        // failure here leaves the other checks' state and lock whole.
+        drop(lock);
+        assert_eq!(
+            statuses,
+            [(false, 0), (true, 0)],
+            "(creator busy, child status): 1 adopted, 2 took a cached block, 4 edited the bin (<<8)"
+        );
     }
 
     #[test]
