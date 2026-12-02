@@ -121,7 +121,8 @@ windows_rs = (ROOT / "userspace/programs/src/suite_breengel/window_cases/windows
 names = ["windows_churn", "frame_sites", "moved_sites"]
 # A reading helper the case may define for its samples.
 names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "moved_slabs", "slab_stamps",
-                      "class_changes", "slab_site", "sample_point", "slab_kinds", "release_stamp_counts"]
+                      "class_changes", "slab_site", "sample_point", "slab_kinds", "release_stamp_counts",
+                      "same_slab_pages", "slab_page_words", "slab_class_pages"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
 
