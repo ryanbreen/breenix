@@ -79,13 +79,18 @@ breenix_uaccess_fixup:
 // Copies of 64 bytes or more take a wide path first. The user side stays
 // unprivileged, so EL0's permissions still decide each user access: a
 // PROT_NONE page is mapped valid for EL1 (`anon_map::page_flags`), and a
-// privileged pair access would read or write it where LDTR/STTR fault. A byte
-// head aligns the user pointer to 8, so no user word crosses a page; each
-// iteration then moves 64 bytes as eight unprivileged user words and four
-// kernel pairs (LDP/STP). A fault on a user word resumes the narrow routine at
-// the start of its 64-byte block, which finishes the copy or stops at the exact
-// first byte it cannot reach. A write so resumed stores the block's earlier
-// words again with the same bytes.
+// privileged pair access would read or write it where LDTR/STTR fault. One
+// user word copies up to the next 8-byte user boundary (the first block copies
+// its extra bytes again), or bytes do so within 8 bytes of a page edge, so no
+// user word crosses a page; each iteration then moves 64 bytes as eight
+// unprivileged user words and four kernel pairs (LDP/STP). The last 0..63
+// bytes are one block ending at the copy's end, overlapping bytes already
+// copied, when that block lies within one page; otherwise the narrow routine
+// finishes. A fault on the head word resumes the byte head with the same
+// registers. A fault on a block's user word resumes the narrow routine at the
+// start of that block, which finishes the copy or stops at the exact first
+// byte it cannot reach. A write so resumed stores the block's earlier words
+// again with the same bytes.
 //
 // With FEAT_MOPS the Rust callers use the forward-only copy instead, with
 // unprivileged reads (CPYF*RT) or writes (CPYF*WT). A fault the handler cannot
@@ -105,9 +110,13 @@ core::arch::global_asm!(
     .global breenix_uaccess_read_narrow
     .global breenix_uaccess_write_narrow
     .global breenix_uaccess_load_head
+    .global breenix_uaccess_load_head8
+    .global breenix_uaccess_load_head8_fixup
     .global breenix_uaccess_load_block
     .global breenix_uaccess_load_block_end
     .global breenix_uaccess_store_head
+    .global breenix_uaccess_store_head8
+    .global breenix_uaccess_store_head8_fixup
     .global breenix_uaccess_store_block
     .global breenix_uaccess_store_block_end
     .global breenix_uaccess_read_mops
@@ -187,6 +196,17 @@ breenix_uaccess_load:
     b.eq .Lread_block
     mov x5, #8
     sub x4, x5, x4
+    and x5, x1, #0xfff
+    cmp x5, #0xff8
+    b.hi .Lread_head
+breenix_uaccess_load_head8:
+    ldtr x3, [x1]
+    str x3, [x0]
+    add x0, x0, x4
+    add x1, x1, x4
+    sub x2, x2, x4
+    b .Lread_more
+breenix_uaccess_load_head8_fixup:
 .Lread_head:
 breenix_uaccess_load_head:
     ldtrb w3, [x1]
@@ -195,8 +215,9 @@ breenix_uaccess_load_head:
     sub x2, x2, #1
     subs x4, x4, #1
     b.ne .Lread_head
+.Lread_more:
     cmp x2, #64
-    b.lo breenix_uaccess_read_narrow
+    b.lo .Lread_last
 .Lread_block:
 breenix_uaccess_load_block:
     ldtr x3, [x1]
@@ -217,7 +238,19 @@ breenix_uaccess_load_block_end:
     sub x2, x2, #64
     cmp x2, #64
     b.hs .Lread_block
-    b breenix_uaccess_read_narrow
+// The last 0..63 bytes: one block ending at the copy's end, overlapping bytes
+// already copied, when that block lies within one page.
+.Lread_last:
+    cbz x2, .Lread_done
+    sub x4, x2, #64
+    add x5, x1, x4
+    and x5, x5, #0xfff
+    cmp x5, #0xfc0
+    b.hi breenix_uaccess_read_narrow
+    add x1, x1, x4
+    add x0, x0, x4
+    mov x2, #64
+    b .Lread_block
 // breenix_uaccess_read_mops(dst: x0 kernel, src: x1 user, len: x2) -> x0 (the bytes not copied)
 breenix_uaccess_read_mops:
 breenix_uaccess_read_mops_start:
@@ -291,6 +324,17 @@ breenix_uaccess_store:
     b.eq .Lwrite_block
     mov x5, #8
     sub x4, x5, x4
+    and x5, x0, #0xfff
+    cmp x5, #0xff8
+    b.hi .Lwrite_head
+    ldr x3, [x1]
+breenix_uaccess_store_head8:
+    sttr x3, [x0]
+    add x0, x0, x4
+    add x1, x1, x4
+    sub x2, x2, x4
+    b .Lwrite_more
+breenix_uaccess_store_head8_fixup:
 .Lwrite_head:
     ldrb w3, [x1]
 breenix_uaccess_store_head:
@@ -300,8 +344,9 @@ breenix_uaccess_store_head:
     sub x2, x2, #1
     subs x4, x4, #1
     b.ne .Lwrite_head
+.Lwrite_more:
     cmp x2, #64
-    b.lo breenix_uaccess_write_narrow
+    b.lo .Lwrite_last
 .Lwrite_block:
     ldp x3, x4, [x1]
     ldp x5, x6, [x1, #16]
@@ -322,7 +367,19 @@ breenix_uaccess_store_block_end:
     sub x2, x2, #64
     cmp x2, #64
     b.hs .Lwrite_block
-    b breenix_uaccess_write_narrow
+// The last 0..63 bytes: one block ending at the copy's end, overlapping bytes
+// already copied, when that block lies within one page.
+.Lwrite_last:
+    cbz x2, .Lwrite_done
+    sub x4, x2, #64
+    add x5, x0, x4
+    and x5, x5, #0xfff
+    cmp x5, #0xfc0
+    b.hi breenix_uaccess_write_narrow
+    add x0, x0, x4
+    add x1, x1, x4
+    mov x2, #64
+    b .Lwrite_block
 // breenix_uaccess_write_mops(dst: x0 user, src: x1 kernel, len: x2) -> x0 (the bytes not copied)
 breenix_uaccess_write_mops:
 breenix_uaccess_write_mops_start:
@@ -395,11 +452,19 @@ extern "C" {
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load_head: u8;
     #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_load_head8: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_load_head8_fixup: u8;
+    #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load_block: u8;
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load_block_end: u8;
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_store_head: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_head8: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_head8_fixup: u8;
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_store_block: u8;
     #[cfg(target_arch = "aarch64")]
@@ -458,6 +523,12 @@ pub fn uaccess_fixup(pc: u64, addr: u64) -> Option<u64> {
         }
         if pc == core::ptr::addr_of!(breenix_uaccess_store8) as u64 {
             return Some(core::ptr::addr_of!(breenix_uaccess_store8_fixup) as u64);
+        }
+        if pc == core::ptr::addr_of!(breenix_uaccess_load_head8) as u64 {
+            return Some(core::ptr::addr_of!(breenix_uaccess_load_head8_fixup) as u64);
+        }
+        if pc == core::ptr::addr_of!(breenix_uaccess_store_head8) as u64 {
+            return Some(core::ptr::addr_of!(breenix_uaccess_store_head8_fixup) as u64);
         }
         let blocks = [
             (
