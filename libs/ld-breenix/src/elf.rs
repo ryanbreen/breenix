@@ -385,7 +385,7 @@ impl<'a> Image<'a> {
         source: u64,
     ) -> Result<u64, Error<'a>> {
         self.load_span(address, size, flags, source)?;
-        // Image::parse validated the biased end of every load.
+        // validate_loads checked that no biased PT_LOAD end overflows.
         Ok(self.bias + address)
     }
 
@@ -402,7 +402,7 @@ impl<'a> Image<'a> {
         #[cfg(test)]
         LOAD_SEARCHES.set(LOAD_SEARCHES.get() + 1);
         if let Some(ranges) = self.load_ranges {
-            // Writable loads are usually last. Every matching range gives
+            // Writable loads are usually last. Any matching range gives
             // the same address because the image has one validated bias.
             for range in ranges.rchunks_exact(LOAD_RANGE_SIZE) {
                 let start = u64::from_ne_bytes(range[..8].try_into().unwrap());

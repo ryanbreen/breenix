@@ -930,7 +930,7 @@ impl Target {
         if !inside {
             self.span = image.load_span(address, size, PF_W, source)?;
         }
-        // Image::parse validated the biased end of every load.
+        // validate_loads checked that no biased PT_LOAD end overflows.
         Ok(image.bias + address)
     }
 }
@@ -938,7 +938,7 @@ impl Target {
 const BINDING_SLOTS: usize = 256;
 
 /// S for recently resolved symbol indices of one object, direct-mapped by
-/// index. Index 0 is never stored, so it marks an empty slot.
+/// index. Index 0 is not stored, so it marks an empty slot.
 struct Bindings {
     slots: [(u64, u64); BINDING_SLOTS],
 }

@@ -167,7 +167,7 @@ fn relacount_run_writes_what_the_generic_path_writes() {
         let mut outer = Elf::read(arch, "lib/libouter.so");
         let run = relative_run(&mut outer, arch);
         let mut results = Vec::new();
-        // 0 leaves every record to the generic path. 4 is the run itself.
+        // 0 leaves the records to the generic path. 4 is the run itself.
         for count in [0, 4] {
             outer.set_relacount(count);
             let outer_bytes = outer.bytes.clone();
@@ -255,7 +255,7 @@ fn relacount_past_the_relative_records_leaves_symbolic_records_symbolic() {
         interleaved.bytes[four..four + 24].copy_from_slice(&first);
         for elf in [&mut outer, &mut interleaved] {
             let mut results = Vec::new();
-            // 6 counts every .rela.dyn record and 7, 1000 and u64::MAX count
+            // 6 counts the 6 .rela.dyn records and 7, 1000 and u64::MAX count
             // past the table. 2 stops inside the RELATIVE records.
             for count in [0, 2, 4, 6, 7, 1000, u64::MAX] {
                 elf.set_relacount(count);
