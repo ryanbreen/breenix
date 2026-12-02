@@ -169,7 +169,7 @@ pub fn allocate(
 }
 
 /// Up to `out.len()` order-0 frames of `class` for pages a fault maps ahead
-/// of itself (`memory::fault_ahead`), written to `out` from the front, with
+/// of itself (`memory::fault_ahead`), stored in `out` from the front, with
 /// no slow path. Each zone in `want`'s order is read and taken from under
 /// one hold of its lock, and gives frames only while it holds its low
 /// watermark plus its fallback reserve: first the frames already on CPU
@@ -209,7 +209,7 @@ pub fn allocate_ahead(
     taken
 }
 
-/// `allocate_ahead` in one zone, under one hold of its lock: nothing while
+/// `allocate_ahead` in one zone, under one hold of its lock: 0 frames while
 /// the zone is below its low watermark plus its reserve, else `cache`'s
 /// frames of `class` first, then the zone's down to that floor.
 fn take_ahead(

@@ -680,7 +680,7 @@ pub fn allocate_frame() -> Option<PhysFrame> {
 }
 
 /// Frames for the pages a fault maps ahead of itself (`memory::fault_ahead`),
-/// written to `out` from the front, each claimed for the caller's site:
+/// stored in `out` from the front, each claimed for the caller's site:
 /// `page_cache_cpu::allocate_ahead`, with no slow path, so the run stops
 /// where frames run short instead of making memory for them. The testing
 /// build's simulated exhaustion applies. Returns how many were written; at

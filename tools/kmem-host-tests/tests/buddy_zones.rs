@@ -666,7 +666,7 @@ fn take_down_to(world: &World, zone: usize, free: u64) {
 /// checked under the zone's lock, and the take refills no CPU's cache. A
 /// refill moves `batch` frames toward `min` before any level is read, and a
 /// frame that is then refused goes back to the cache with the rest, so the
-/// zone stays below low with nothing to bring it back.
+/// zone stays below low while those frames sit in one CPU's cache.
 #[test]
 fn an_ahead_take_stops_at_low_and_refills_no_cache() {
     let world = one_zone(4096, Mobility::Movable);
@@ -690,8 +690,8 @@ fn an_ahead_take_stops_at_low_and_refills_no_cache() {
     world.check(&caches);
 }
 
-/// The same floor in fallback order: `NORMAL` at its low watermark gives
-/// nothing, and `DMA32` gives frames only down to its low watermark plus the
+/// The same floor in fallback order: `NORMAL` at its low watermark gives 0
+/// frames, and `DMA32` gives frames only down to its low watermark plus the
 /// reserve it keeps against `NORMAL`'s fallback requests.
 #[test]
 fn an_ahead_take_keeps_each_zones_low_and_the_fallback_reserve() {

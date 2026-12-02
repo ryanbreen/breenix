@@ -161,8 +161,8 @@ pub trait ZeroFill {
     fn zeroed_frame(&self) -> Option<Self::Frame>;
     /// The frames above the low watermark (`headroom`): a cap on the run.
     fn ahead_headroom(&self) -> u64;
-    /// Frames for the pages ahead of the fault, written to `frames` from the
-    /// front: no reclaim, not zeroed, and none that takes its zone below its
+    /// Frames for the pages ahead of the fault, stored in `frames` from the
+    /// front: no reclaim, not zeroed, and not one that takes its zone below its
     /// low watermark plus its fallback reserve. Returns how many.
     fn ahead_frames(&self, frames: &mut [Option<Self::Frame>]) -> usize;
     /// Clear an ahead frame's bytes; `publish` orders the stores.
