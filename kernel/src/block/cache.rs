@@ -753,6 +753,10 @@ impl State {
                 released += 1;
             }
         }
+        // An empty directory can return its allocation without a realloc.
+        if self.buffers.leaves.is_empty() {
+            self.buffers.leaves = VecDeque::new();
+        }
         (released, false)
     }
 }
@@ -1747,6 +1751,12 @@ impl<W: Wait> BufferCache<W> {
     /// bytes, which also count dirty, in-flight and pinned entries.
     pub fn reclaimable_frames(&self) -> usize {
         self.resident_bytes() / FRAME_BYTES
+    }
+
+    /// Heap bytes reserved for the directory's leaf records.
+    #[cfg(test)]
+    pub fn leaf_directory_bytes(&self) -> usize {
+        self.with(|state| state.buffers.leaves.capacity() * core::mem::size_of::<CacheLeaf>())
     }
 
     /// Hold the state lock, as a caller inside the cache holds it.
