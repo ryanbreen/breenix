@@ -825,6 +825,30 @@ Decisions and deviations from the K1 design in section 6, each with its reason (
 - **A fault inside a 64-byte block resumes the word routine at the block's start.** For a read, no kernel byte of the block has been stored. For a write, the block's earlier words are stored again with the same bytes. The returned count is the word routine's, exact to the byte. A fault on the head word resumes the byte head with the same registers; the faulting word stored no byte.
 - **Where FEAT_MOPS is tested.** This Mac's CPU (and so the HVF rig guest) does not report FEAT_MOPS, so the rig runs the word path. The MOPS path is checked by the same host harness under QEMU's user-mode `-cpu max` in an arm64 container: the 131 lengths 0 to 130 at 16 user and 16 kernel alignments (134,144 copies), 1,608 real guard-page faults, and 24 resumptions from both algorithms' register forms.
 
+### K1's matched pair (December 2, ARM64 QEMU rig)
+
+The pair of record ran 3:23 to 3:43 AM ET: `k1widecopy-before-20261202-r3` at origin/main 71732f370 and `k1widecopy-after-20261202-r3` at 098ec8fe9 (origin/main merged in), each half with its own Linux run. Two earlier pairs against 51377924e (at f688d4e05 and at 9b0e18ccd) are kept for pooling. A miss is a ratio drop of less than half the predicted drop in log terms (DEV-168(2)).
+
+| Row | Ratio before | Predicted | Ratio after | Breenix before → after | Verdict |
+|---|---:|---:|---:|---:|---|
+| disk.sequential-read | 2.54 | 1.90 → 1.00 | 1.83 | 106.3 → 77.0 ms | hit (log drop 0.33, half the predicted 0.32) |
+| disk.sequential-write | 3.59 | 3.77 → 3.58 | 3.07 | 1.253 → 1.267 s | hit on the ratio; Breenix is flat and the paired Linux run moved 0.349 → 0.412 s |
+| disk.create | 7.34 | 7.11 → 6.99 | 7.50 | 299.5 → 305.0 ms | miss |
+| network.tcp-host-to-guest | 1.51 | 1.44 → 1.40 | 1.62 | 660.8 → 603.0 MB/s | miss |
+| network.scp-download | 1.68 | 1.68 → 1.64 | 1.72 | 166.4 → 167.2 ms | miss |
+
+Where the missed rows' time goes, from `scripts/bench-qemu-arm64.sh profile --run k1widecopy-miss-20261202 --warmup` at 098ec8fe9:
+
+- **disk.create** is openat (10,135 calls, 23.5 µs mean, 171 sampled CPU-ms) and, in the same case, unlinkat (244 CPU-ms): BreenFS B-tree edits (`rebalance`, `pack`, `search`), the kernel allocator and `breenix_kmem_memcpy` (10.2% of kernel samples). Its user copies are path names and small payloads below 64 bytes, which stay on the word routine; the only user-copy symbol among the top 40 kernel functions is that routine's byte loop at 0.6%. The prediction assumed create's user copies were wide.
+- **network.tcp-host-to-guest** is 19,062 recv_from calls of about 1.7 KB at 2.4 µs each. `TcpSock::recv_user`'s own code (the inlined receive reservation and lease) takes 47.5% of kernel samples, `breenix_kmem_memcpy` 12.2%, and IRQ handling 21.9% of the window's CPU time. The K1 copy blocks take 5 of 221 kernel samples (2.3%), so a change in their cost cannot move the row by more than a few percent. Breenix's own median across the three pairs moved -7.4%, +9.6% and -8.7%; the pooled ratio is 1.64 → 1.62.
+- **network.scp-download** is the composite network case, which the profiler does not run. Its guest-to-host transfer uses the send path, and in the `tcp-send` profile freeing packet fragments (`drop_in_place<Fragments>`) takes 90.4% of kernel samples, with no user-copy symbol among them.
+
+Rows over 3% worse in the pair of record, each against its own Linux run, and why each is not a K1 regression:
+
+- Rows K1 does not reach (DEV-114(1)): memory.anonymous-touch, memory.driver-mmap, memory.driver-touch, memory.driver-map-touch and memory.malloc-4t. Their faults are EL0 faults, and the fault handler consults the copy fixup tables only for EL1 faults (`exception.rs` checks `!el0` and `from_el0` first). disk.fsync times only `sync_all`; its 4 KiB write lies outside the timed region. fsync's pooled ratio is +2.6%.
+- Rows where the Breenix median is within 3% and the ratio moved with the paired Linux run (as in DEV-82(1) and (2)): disk.stat (Breenix -1.1%), network.scp-upload (-0.2%), compile.yes-dev-box (+2.9%).
+- Split rows, whose direction differs between the three pairs and whose pooled ratio moved at most 3.4% (DEV-105(1)): disk.unlink (+3.4% pooled, Breenix +0.6% pooled), ssh.round-trip (0.30 → 0.30), network.tcp-host-to-guest (above).
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
