@@ -1403,6 +1403,36 @@ fn m3_a_crash_between_trim_batches_resumes_at_mount() {
     assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back after remount");
 }
 
+#[test]
+fn replayed_truncate_keeps_cached_blocks_equal_to_full_lookup() {
+    use crate::fs::vfs::path_cache::lookup_attrs;
+
+    let (_, fs) = mount(image(16384, 4096, &[(b"file", 0, 0)]), true, 2_415_156_202);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let node = open(&fs, b"file");
+    // One extent per dirty page after the drain, more than one trim batch.
+    for page in 0..40 {
+        let offset = 2 * page * BLOCK_SIZE as u64;
+        assert_eq!(write_at(&fs, &node, offset, &[FRAGMENT; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    }
+
+    let (live, parent, handle) = (fs.clone(), root.clone(), node.clone());
+    commit_with(&fs, "publication", true, move || {
+        live.resize(&handle, 0, false, &|_| Ok(())).unwrap();
+        let scratch = live.read_attrs(handle.ino).unwrap();
+        assert_eq!((scratch.size, scratch.blocks), (0, 0));
+        assert_eq!(lookup_attrs(&parent, b"file"), Ok(Some(scratch)));
+        assert_eq!(live.getattr(handle.ino), Ok(scratch));
+    });
+
+    let full = fs.read_attrs(node.ino).unwrap();
+    assert_eq!(full.size, 0);
+    assert!(full.blocks > 0, "the replay left no extents for the next trim batch");
+    let by_path = lookup_attrs(&root, b"file").unwrap().unwrap();
+    let by_inode = fs.getattr(node.ino).unwrap();
+    assert_eq!((by_path, by_inode), (full, full));
+}
+
 // Review C1 on #3362: N+1 shrinks a file whose pages frozen N still holds,
 // then writes past the new end. N's drain maps those pages, so N+1's trim,
 // replayed onto N's installed view, leaves extents pending that N+1's view

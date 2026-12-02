@@ -258,6 +258,9 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
                 return err(EINVAL);
             }
             let block = crate::block::cache_kernel::release_clean();
+            if !crate::fs::vfs::release_path_cache() {
+                return err(EAGAIN);
+            }
             crate::per_cpu::preempt_disable();
             let magazines = crate::memory::kmem::release_slab_caches();
             let gpu = magazines && crate::gpu::release_table_spare();

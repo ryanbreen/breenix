@@ -326,13 +326,8 @@ fn sys_open_create(
     mount_flags: crate::fs::attrs::MountFlags,
 ) -> Result<crate::ipc::fd::FileDescriptor, crate::fs::errno::Errno> {
     use crate::fs::{attrs::InodeAttrs, errno::Errno, vfs::{names, file::OpenFile}};
-    use super::errno::{EEXIST, ENOENT};
     let (fs, parent) = names::lookup_parent(resolved)?;
-    match fs.lookup(parent.ino, resolved.final_name()) {
-        Err(Errno(ENOENT)) => {},
-        Ok(_) => return Err(Errno(EEXIST)),
-        Err(error) => return Err(error),
-    }
+    // create_open rechecks the absent terminal name under mutation exclusion.
     let mut entry = None;
     fs.create_open(parent.ino, resolved.final_name(), crate::fs::vfs::NodeKind::Regular, &|parent| {
         let gid = super::fifo_policy::check_parent_access(parent.attrs, parent.nlink, cred, None)
@@ -480,7 +475,14 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     };
     // Bound namespace contention so the syscall returns to signal delivery.
     for _ in 0..16 {
-        let resolved = match super::metadata::resolve_at(dirfd, &raw, follow, &cred) {
+        let resolve = if want_creat && want_excl {
+            super::metadata::resolve_attrs_at
+        } else if !want_creat && flags & O_DIRECTORY != 0 {
+            super::metadata::resolve_directory_open_at
+        } else {
+            super::metadata::resolve_at
+        };
+        let resolved = match resolve(dirfd, &raw, follow, &cred) {
             Ok(r) => r,
             Err(e) => return SyscallResult::Err(e),
         };
@@ -568,7 +570,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             Ok(open) => open,
             Err(error) => return SyscallResult::Err(error.into()),
         };
-        let attrs = match fs.getattr(node.ino) {
+        let attrs = match resolved.terminal_attrs.map(|(_, attrs)| Ok(attrs))
+            .unwrap_or_else(|| fs.getattr(node.ino)) {
             Ok(attrs) => attrs,
             Err(error) => return SyscallResult::Err(error.into()),
         };
@@ -1261,11 +1264,30 @@ pub fn sys_unlink(pathname: u64) -> SyscallResult {
 }
 fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
     use super::errno::{EISDIR, ENOENT, EPERM};
-    use crate::fs::namei::{Last, Target};
+    use crate::fs::{errno::Errno, namei::{self, Last, Target}};
 
-    let resolved = match resolve_user_entry_at(dirfd, pathname) {
-        Ok(r) => r,
-        Err(e) => return e,
+    let raw = match super::userptr::copy_path_bytes_from_user(pathname) {
+        Ok(path) => path,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let start = match super::at_path::directory_start(dirfd, raw.starts_with(b"/"), super::metadata::directory) {
+        Ok(start) => start,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let cred = match current_file_credentials() {
+        Ok(cred) => cred,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let resolved = match namei::unlink_from(&raw, start, &cred, &|parent, name| {
+        parent.filesystem.unlink_file(parent.ino, name, &|attrs, owner| {
+            super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, &cred, Some(owner))
+                .map(|_| ())
+                .map_err(|errno| Errno(errno as i32))
+        })
+    }) {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) => return SyscallResult::Ok(0),
+        Err(errno) => return SyscallResult::Err(errno),
     };
     let path = resolved.virtual_path().unwrap_or("");
 
@@ -1283,7 +1305,6 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
     }
     match resolved.target {
         Target::User { mount, node, parent } => {
-            let cred = match current_file_credentials() { Ok(c) => c, Err(e) => return SyscallResult::Err(e) };
             return ufs_status(crate::fs::ufs::path::remove(mount, node, parent, resolved.final_name(), false, &cred));
         }
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
@@ -1291,10 +1312,6 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
         Target::Inode { .. } => {},
     }
 
-    let cred = match current_file_credentials() {
-        Ok(cred) => cred,
-        Err(errno) => return SyscallResult::Err(errno),
-    };
     let unlink_result = remove_entry(&resolved, false, &cred);
 
     match unlink_result {
@@ -1317,17 +1334,21 @@ fn remove_entry(
     directory: bool,
     cred: &FileCredentials,
 ) -> Result<(), crate::fs::errno::Errno> {
-    use crate::fs::{errno::Errno, vfs::{names, Remove}};
+    use crate::fs::{errno::Errno, vfs::{names, path_cache, Remove}};
     // Bound namespace contention so the syscall returns to signal delivery.
+    let mut walked = resolved.terminal_attrs.map(|(_, attrs)| attrs);
     for _ in 0..16 {
         let (fs, parent, attrs) = names::entry_dir(resolved)?;
-        let expected = fs.lookup(parent.ino, resolved.final_name())?;
-        let victim = fs.getattr(expected)?;
+        let victim = match walked.take() {
+            Some(victim) => victim,
+            None => path_cache::lookup_attrs(&parent, resolved.final_name())?
+                .ok_or(Errno(super::errno::ENOENT))?,
+        };
         super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, cred, Some(victim.attrs.uid))
             .map_err(|errno| Errno(errno as i32))?;
         match fs.remove(parent.ino, resolved.final_name(), Remove {
             directory,
-            expected,
+            expected: victim.ino,
             owner: victim.attrs.uid,
             parent: attrs.attrs,
         }) {
@@ -1987,13 +2008,8 @@ fn access_resolved(
             };
         }
     };
-    let (fs, node) = match crate::fs::vfs::names::target(resolved) {
-        Ok(open) => open,
-        Err(error) => return SyscallResult::Err(error.into()),
-    };
-    let attrs = match fs.getattr(node.ino) {
-        Ok(attrs) => attrs,
-        Err(error) => return SyscallResult::Err(error.into()),
+    let Some((_, attrs)) = resolved.terminal_attrs else {
+        return SyscallResult::Err(super::errno::EIO as u64);
     };
     if cred.may(attrs.attrs, mode) {
         SyscallResult::Ok(0)
@@ -3614,14 +3630,70 @@ fn install_fifo_descriptor(
     result
 }
 
+#[cfg(feature = "profile")]
+pub(crate) mod stat_measurement {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    static CACHE_ONLY: AtomicU64 = AtomicU64::new(0);
+    static CACHE_ONLY_NS: AtomicU64 = AtomicU64::new(0);
+    static WALKED: AtomicU64 = AtomicU64::new(0);
+    static WALKED_NS: AtomicU64 = AtomicU64::new(0);
+
+    fn timestamp() -> u64 {
+        let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+        seconds as u64 * 1_000_000_000 + nanos as u64
+    }
+
+    pub(crate) struct StatMeasurement {
+        started: u64,
+        cache_only: bool,
+    }
+
+    impl StatMeasurement {
+        pub(crate) fn start() -> Self {
+            Self { started: timestamp(), cache_only: false }
+        }
+
+        pub(crate) fn cache_only(&mut self) {
+            self.cache_only = true;
+        }
+    }
+
+    impl Drop for StatMeasurement {
+        fn drop(&mut self) {
+            let elapsed = timestamp().saturating_sub(self.started);
+            let (count, total) = if self.cache_only {
+                (&CACHE_ONLY, &CACHE_ONLY_NS)
+            } else {
+                (&WALKED, &WALKED_NS)
+            };
+            total.fetch_add(elapsed, Ordering::Relaxed);
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn stat_counters() -> (u64, u64, u64, u64) {
+        (
+            CACHE_ONLY.load(Ordering::Relaxed),
+            CACHE_ONLY_NS.load(Ordering::Relaxed),
+            WALKED.load(Ordering::Relaxed),
+            WALKED_NS.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// newfstatat(dirfd, pathname, statbuf, flags) - Get file status by path
 ///
 /// Linux syscall 262. Supports AT_FDCWD (-100) as dirfd to stat relative
 /// to the current working directory. Required by musl libc.
 pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> SyscallResult {
     use super::errno::{EFAULT, ENOENT};
+    use super::metadata::StatTarget;
     use super::userptr::{copy_path_bytes_from_user, copy_to_user};
     use crate::fs::namei::Target;
+
+    #[cfg(feature = "profile")]
+    let mut measurement = stat_measurement::StatMeasurement::start();
 
     if statbuf == 0 {
         return SyscallResult::Err(EFAULT as u64);
@@ -3636,13 +3708,18 @@ pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> Sy
         Err(e) => return SyscallResult::Err(e as u64),
     };
 
-    let resolved = match current_file_credentials().and_then(|cred| super::metadata::resolve_at(
+    let resolved = match current_file_credentials().and_then(|cred| super::metadata::resolve_stat_at(
         dirfd,
         &path,
         flags & AT_SYMLINK_NOFOLLOW == 0,
         &cred,
     )) {
-        Ok(r) => r,
+        Ok(StatTarget::Cached(device, attrs)) => {
+            #[cfg(feature = "profile")]
+            measurement.cache_only();
+            return copy_native_stat(statbuf, device, &attrs);
+        }
+        Ok(StatTarget::Walked(resolved)) => resolved,
         Err(errno) => return SyscallResult::Err(errno),
     };
     let full_path = resolved.virtual_path().unwrap_or("");
@@ -3724,19 +3801,18 @@ pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> Sy
             return result;
         }
     };
+    let Some((device, attrs)) = resolved.terminal_attrs else {
+        return SyscallResult::Err(super::errno::EIO as u64);
+    };
+    copy_native_stat(statbuf, device, &attrs)
+}
+
+fn copy_native_stat(statbuf: u64, device: usize, attrs: &crate::fs::vfs::NodeAttrs) -> SyscallResult {
     let mut stat = Stat::zeroed();
     stat.st_blksize = 4096;
-    let (fs, node) = match crate::fs::vfs::names::target(&resolved) {
-        Ok(target) => target,
-        Err(error) => return SyscallResult::Err(error.into()),
-    };
-    let attrs = match fs.getattr(node.ino) {
-        Ok(attrs) => attrs,
-        Err(error) => return SyscallResult::Err(error.into()),
-    };
-    fill_node_stat(&mut stat, &attrs, node.mount);
+    fill_node_stat(&mut stat, attrs, device);
 
-    if let Err(errno) = copy_to_user(statbuf as *mut Stat, &stat) {
+    if let Err(errno) = super::userptr::copy_to_user(statbuf as *mut Stat, &stat) {
         return SyscallResult::Err(errno);
     }
 
@@ -3776,7 +3852,7 @@ pub fn sys_faccessat(dirfd: i32, pathname: u64, mode: u32, flags: u32) -> Syscal
         Err(errno) => return SyscallResult::Err(errno),
     };
     let resolved =
-        match super::metadata::resolve_at(dirfd, &path, flags & AT_SYMLINK_NOFOLLOW == 0, &cred) {
+        match super::metadata::resolve_attrs_at(dirfd, &path, flags & AT_SYMLINK_NOFOLLOW == 0, &cred) {
             Ok(r) => r,
             Err(errno) => return SyscallResult::Err(errno),
         };

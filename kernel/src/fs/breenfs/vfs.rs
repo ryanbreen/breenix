@@ -49,7 +49,7 @@ use crate::{
         cache::{BufferCache, Wait, WriteGroup},
         BlockDevice, BlockError,
     },
-    fs::{attrs::InodeAttrs, errno::Errno, vfs::{path_cache::PathCache, *}},
+    fs::{attrs::InodeAttrs, errno::Errno, vfs::{path_cache::{AttrSnapshot, PathCache, TouchVersion}, *}},
     memory::file_map::{FillBatch, FillPage, GenFrame, MapState, MapWeak},
     syscall::errno::*,
 };
@@ -79,6 +79,9 @@ pub mod measurement {
         static REFUSED_RECEIPT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         static SYNC_TIMEOUT: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnOnce()>>> =
             const { core::cell::RefCell::new(None) };
+    }
+    pub fn mount_excluded() -> bool {
+        super::super::mount_lock::held_by_current_thread() != 0
     }
     /// Run `hook` once on this thread when a sync's receipt wait next reaches
     /// its deadline, with no mount lock held, before the sync returns.
@@ -840,6 +843,8 @@ struct MountState<W: Wait + 'static> {
     // of the exclusion replays a bounded share (x11c M2). A refusal drops
     // it; the replay starts again from the seed once memory frees.
     next_files: Option<FilesView<W>>,
+    // A preparation trim keeps st_blocks uncached until the scratch-view swap.
+    publication_trim: Option<u64>,
     // The next record of the log the replay applies to `next_files`.
     replay_cursor: ReplayCursor,
     // Frozen N whose preparation the heap refused, unchanged since its
@@ -2078,7 +2083,7 @@ impl<W: Wait> MountState<W> {
                     // becomes the open view.
                     if let Some(next) = self.next_files.take() {
                         self.memory_wait = None;
-                        self.path_cache.invalidate_view();
+                        self.publication_trim = None;
                         let scratch = core::mem::replace(&mut self.files.files, next);
                         self.files.log = None;
                         self.files.replay_bounds = None;
@@ -2088,6 +2093,7 @@ impl<W: Wait> MountState<W> {
                 }
                 Replayed::More => return false,
                 Replayed::Failed(error) => {
+                    self.publication_trim = None;
                     // The next view contains only the replay prefix that succeeded.
                     if let Some(next) = self.next_files.take().or_else(|| self.replay_seed.take()) {
                         self.path_cache.invalidate_view();
@@ -3203,6 +3209,7 @@ struct PreparedGeneration<W: Wait + 'static> {
     // Inodes whose notifications preparation consumed, and a trimmed file:
     // refreshed or pruned after install.
     touched: Vec<u64>,
+    trimmed: Option<u64>,
 }
 /// The step a preparation stopped at, and why.
 type PreparationError = (&'static str, Errno);
@@ -3288,6 +3295,31 @@ impl<W: Wait + 'static> Clone for BreenFs<W> {
     }
 }
 impl<W: Wait + 'static> BreenFs<W> {
+    pub(crate) fn read_attrs(&self, ino: u64) -> Result<NodeAttrs, Errno> {
+        self.passes(&mut Plain {
+            run: |_: &Self, state: &mut MountState<W>| state.attrs(ino),
+            reflects_touches: true,
+        })
+    }
+
+    fn read_attr_snapshot(&self, ino: u64) -> Result<AttrSnapshot, Errno> {
+        self.passes(&mut Plain {
+            run: |_: &Self, state: &mut MountState<W>| {
+                let touch = state.nodes.get(&ino).and_then(|node| node.touched.as_ref())
+                    .map(|clock| TouchVersion::capture(clock.clone()));
+                let value = state.attrs(ino)?;
+                // A shrink invalidated this inode when it hid frozen pages.
+                // The drain can turn those pages into extents that survive
+                // the replayed trim's first batch, changing st_blocks.
+                let cacheable = state.publication_trim != Some(ino)
+                    && !(state.frozen_pages().is_some_and(|pages| pages.nodes.contains_key(&ino))
+                        && state.dirty.get(&ino).is_some_and(|open| open.hide_frozen_from.is_some()));
+                Ok(AttrSnapshot { value, touch, cacheable })
+            },
+            reflects_touches: true,
+        })
+    }
+
     /// Recovery is read-only: no abandoned-slot erasure, repair or orphan work.
     pub fn mount(
         device: Arc<dyn BlockDevice>,
@@ -3714,6 +3746,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 path_cache,
                 replay_seed: None,
                 next_files: None,
+                publication_trim: None,
                 replay_cursor: ReplayCursor::default(),
                 parked: None,
                 memory_wait: None,
@@ -4263,11 +4296,67 @@ impl<W: Wait + 'static> BreenFs<W> {
         let entry = state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
         entry.node = Arc::downgrade(&node);
         entry.links = inode.nlink;
-        entry.touched = Some(node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched.clone());
+        let touched = &node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched;
+        entry.touched = Some(touched.clone());
+        if self.inner.writable && !staged(ino) {
+            state.path_cache.opened(ino, TouchVersion::capture(touched.clone()));
+        }
         state.files.set_inode_open(ino, true).map_err(errno)?;
         // A refused share stays queued for the next holder.
         let _ = state.retain_open();
         Ok(node)
+    }
+    fn remove_entry(
+        &self,
+        dir: u64,
+        name: &[u8],
+        directory: bool,
+        check: impl Fn(NodeAttrs, u64, u32) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let _mutation = i7::exception("mutation");
+        let cost = if directory { CostOp::Rmdir } else { CostOp::Unlink };
+        let _operation = self.inner.costs.span(cost, CostPhase::Operation);
+        let state = self.mutation_admission_lock(cost)?;
+        state.writable()?;
+        let (mut state, (grant, victim)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
+            let parent = state.directory(dir)?;
+            let result = state.files.lookup(dir, name);
+            let victim = state.observed(result)?;
+            let inode = state.inode(victim)?;
+            let victim_kind = kind(inode.mode)?;
+            if !directory && victim_kind == NodeKind::Directory {
+                return Err(Errno(EISDIR).into());
+            }
+            check(parent, victim, inode.uid)?;
+            // Match ext2's held-directory policy before testing emptiness.
+            if directory && victim_kind == NodeKind::Directory {
+                state.path_cache.invalidate_name(dir, name, true);
+                if state.nodes.get(&victim).is_some_and(|entry| entry.node.strong_count() != 0) {
+                    return Err(Errno(EBUSY).into());
+                }
+            }
+            state.root_change(dir, &self.inner.root_frozen)?;
+            let grant = state.reserve_metadata(
+                &[dir, victim], 5, false, !directory,
+                if directory { Operation::Rmdir } else { Operation::Unlink },
+            )?;
+            Ok((grant, victim))
+        })?;
+        let _edit = self.inner.costs.span(cost, CostPhase::Edit);
+        if !directory {
+            state.path_cache.invalidate_name(dir, name, false);
+        }
+        let result = if directory {
+            state.files.rmdir(dir, name, now())
+        } else {
+            state.files.unlink(dir, name, now())
+        };
+        state.finish_metadata(&[dir, victim], grant, result)?;
+        let orphan = Self::take_orphan_cache_pin(&mut state, victim);
+        state.forget_unlinked_cache(victim);
+        drop(state);
+        drop(orphan);
+        Ok(())
     }
     /// Release the namespace's cache pin after a successful last-link edit.
     /// The returned pin drops outside mount exclusion, where it may free the
@@ -4823,7 +4912,26 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(test)]
         measurement::part_copied();
         state.share_pages(node.ino, written);
-        state.path_cache.invalidate_attrs(node.ino);
+        let snapshot = if inode.nblocks == 0 && self.pathname_cache(node.ino).is_some()
+            && state.publication_trim != Some(node.ino)
+            && state.frozen_pages().is_none_or(|frozen| !frozen.nodes.contains_key(&node.ino))
+        {
+            node.pin::<NodePin<W>>().and_then(|pin| {
+                let touch = TouchVersion::capture(pin.touched.clone());
+                if pin.touched.pending() || pin.touched.pending_frozen(open_generation - 1) {
+                    return None;
+                }
+                // With no disk or frozen extent to merge, the open
+                // generation's page count is the full st_blocks value.
+                let mut inode = inode;
+                inode.nblocks = state.dirty.get(&node.ino).map_or(0, |open| open.pages.bytes() / BLOCK_SIZE as u64);
+                let value = attributes(node.ino, inode).ok()?;
+                Some(AttrSnapshot { value, touch: Some(touch), cacheable: true })
+            })
+        } else {
+            None
+        };
+        state.path_cache.replace_attrs(node.ino, snapshot);
         self.inner.costs.record_write(length);
         return Ok(WriteResult {
             offset,
@@ -5282,6 +5390,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         preemption_point();
         let PreparedGeneration {
             next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, touched,
+            trimmed: trimmed_inode,
         } = match self.prepare_frozen(&mut frozen, prepared_slot) {
                 Ok(prepared) => prepared,
                 // DEV-88(3): only the preparation's copy is lost.
@@ -5356,7 +5465,15 @@ impl<W: Wait + 'static> BreenFs<W> {
                 #[cfg(test)]
                 measurement::published();
                 let sb = prepared.superblock();
-                state.path_cache.invalidate_view();
+                // Dirty-page drainage preserves the visible block count.
+                // A touch already retires its snapshot at the producer, and
+                // the scratch read applies that stamp before it can refill.
+                // Invalidate the one preparation trim here so a stat can
+                // help adopt it. Scratch reads cannot refill it meanwhile.
+                if let Some(ino) = trimmed_inode {
+                    state.path_cache.invalidate_attrs(ino);
+                }
+                state.publication_trim = trimmed_inode;
                 if let Some(committer) = state.committer.as_mut() {
                     committer.install(sb);
                 }
@@ -5387,6 +5504,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 } else {
                     // N+1 made no change while N was frozen: N's next view is
                     // N+1's view as it stands.
+                    state.publication_trim = None;
                     state.files.log = None;
                     state.files.replay_bounds = None;
                     Some((core::mem::replace(&mut state.files.files, next), replay_copy))
@@ -5490,6 +5608,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // the ledger grants the batch's blocks; a refused grant leaves the
         // trim pending for a later generation (DEV-97(3)).
         let mut trim = None;
+        let mut trimmed = None;
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
             #[cfg(test)] let _phase = publication_phases::Phase::new("prepare_reap");
@@ -5501,7 +5620,6 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
             }
             // Releases a pinned reader can still reach stay PENDING (design 7.1).
-            let mut trimmed = None;
             let batch = trim.is_some().then_some(&mut trimmed);
             let txn = files.prepare_commit_trimming(self.inner.mounted_root.device.reuse_bound(), batch)?;
             // Install refreshes the trimmed file's cached inode, whose
@@ -5566,7 +5684,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         match rest {
             Ok((dead_remaining, prepared, durable_pending, replay_copy)) => Ok(PreparedGeneration {
                 trims_remaining: files.has_trims(),
-                next: files, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, touched,
+                next: files, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed,
             }),
             Err(error) => {
                 if let Some(grant) = reap { frozen.ledger.release(grant); }
@@ -6733,13 +6851,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok((1 << 63) - 4096)
     }
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
-        let read = || self.passes(&mut Plain {
-            run: |_: &Self, state: &mut MountState<W>| state.attrs(ino),
-            reflects_touches: true,
-        });
         match self.pathname_cache(ino) {
-            Some(cache) => cache.getattr(ino, read),
-            None => read(),
+            Some(cache) => cache.getattr(ino, || self.read_attr_snapshot(ino)),
+            None => self.read_attrs(ino),
+        }
+    }
+    fn getattr_for_directory_open(&self, ino: u64) -> Result<NodeAttrs, Errno> {
+        match self.pathname_cache(ino).and_then(|cache| cache.attrs_for_directory_open(ino)) {
+            Some(attrs) => Ok(attrs),
+            None => self.read_attrs(ino),
         }
     }
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno> {
@@ -6763,6 +6883,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // A read-only observer must check for a new publication on storage
         // access. The staging tree's opens are serialized with its detach.
         (self.inner.writable && !staged(ino)).then_some(&self.inner.path_cache)
+    }
+    fn release_path_pins(&self) -> Result<(), Errno> {
+        if self.inner.writable {
+            let mut state = self.foreground_lock()?;
+            while {
+                state.retain_open()?;
+                !state.retained_events.is_empty() || !state.events.is_empty()
+            } {}
+        }
+        Ok(())
     }
     fn touch(&self, node: &VNode, read: bool) {
         if !self.inner.writable || self.check_node(node).is_err() {
@@ -6804,7 +6934,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             generation = current;
         }
         self.inner.events.push(&pin.touched);
-        self.inner.path_cache.invalidate_attrs(node.ino);
+        pin.touched.invalidate_cache();
+        PathCache::touch_invalidated();
     }
     fn parent(&self, dir: u64) -> Result<u64, Errno> {
         self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
@@ -6978,13 +7109,18 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _operation = self.inner.costs.span(CostOp::Create, CostPhase::Operation);
         let state = self.mutation_admission_lock(CostOp::Create)?;
         state.writable()?;
-        let (mut state, (attrs, bits, grant)) = self.reserve_with_pressure(CostOp::Create, state, || self.mutation_admission_lock(CostOp::Create), |state| {
+        let (mut state, (attrs, bits, grant, parent_incarnation)) = self.reserve_with_pressure(CostOp::Create, state, || self.mutation_admission_lock(CostOp::Create), |state| {
             match state.files.lookup(dir, name) {
                 Ok(_) => return Err(Errno(EEXIST).into()),
                 Err(ops::Error::ENOENT) => (),
                 Err(e) => return state.observed(Err(e)).map_err(Into::into),
             }
-            let attrs = check(state.directory(dir)?)?;
+            let parent = state.inode(dir)?;
+            let directory = attributes(dir, parent)?;
+            if directory.kind != NodeKind::Directory {
+                return Err(Errno(ENOTDIR).into());
+            }
+            let attrs = check(directory)?;
             let bits = match kind {
                 NodeKind::Regular => 0o100000,
                 NodeKind::Socket => 0o140000,
@@ -6994,7 +7130,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             state.files.make_room(2).map_err(errno)?;
             state.root_change(dir, &self.inner.root_frozen)?;
             let grant = state.reserve_create(dir, false)?;
-            Ok((attrs, bits, grant))
+            Ok((attrs, bits, grant, parent.created_generation))
         })?;
         // Room for the new file's cache-index, node and open-set entries,
         // before the namespace edit (review M2).
@@ -7023,7 +7159,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             |ino, inode| {
                 let result = self.new_node(ino, inode, epoch, None).and_then(|node| {
                     prepare(node.clone())?;
-                    prepared = Some((node, inode.nlink));
+                    prepared = Some((node, inode));
                     Ok(())
                 });
                 result.map_err(|e| {
@@ -7037,7 +7173,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             return Err(e);
         }
         let ino = state.finish_metadata(&[dir], grant, result)?;
-        let (node, links) = prepared.ok_or(Errno(EIO))?;
+        let (node, inode) = prepared.ok_or(Errno(EIO))?;
         // A new incarnation: any cache an earlier one of the number left is
         // not its. The room was reserved above, under this lock.
         state.caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
@@ -7046,11 +7182,24 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         node.map.note_change(state.open_generation());
         let entry = state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
         entry.node = Arc::downgrade(&node);
-        entry.links = links;
-        entry.touched = Some(node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched.clone());
+        entry.links = inode.nlink;
+        let touched = &node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched;
+        entry.touched = Some(touched.clone());
         state.files.set_inode_open(ino, true).map_err(errno)?;
         // A refused share stays queued for the next holder.
         let _ = state.retain_open();
+        let publication = (!staged(dir))
+            .then(|| self.inner.path_cache.capture_created(dir, parent_incarnation, name, ino))
+            .flatten()
+            .zip(attributes(ino, inode).ok())
+            .map(|(created, value)| {
+                let touch = Some(TouchVersion::capture(touched.clone()));
+                (created, AttrSnapshot { value, touch, cacheable: true })
+            });
+        drop(state);
+        if let Some((created, snapshot)) = publication {
+            created.publish(name, &node, snapshot);
+        }
         Ok(())
     }
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno> {
@@ -7078,54 +7227,22 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         state.finish_metadata(&[ino, dir], grant, result)
     }
     fn remove(&self, dir: u64, name: &[u8], which: Remove) -> Result<(), Errno> {
-        let _mutation = i7::exception("mutation");
-        let cost = if which.directory { CostOp::Rmdir } else { CostOp::Unlink };
-        let _operation = self.inner.costs.span(cost, CostPhase::Operation);
-        let state = self.mutation_admission_lock(cost)?;
-        state.writable()?;
-        let (mut state, (grant, victim)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
-            let parent = state.directory(dir)?;
-            let result = state.files.lookup(dir, name);
-            let victim = state.observed(result)?;
-            let attrs = state.attrs(victim)?;
-            if !which.directory && attrs.kind == NodeKind::Directory {
-                return Err(Errno(EISDIR).into());
+        self.remove_entry(dir, name, which.directory, |parent, victim, owner| {
+            if which.expected != victim || which.owner != owner || which.parent != parent.attrs {
+                return Err(Errno(EAGAIN));
             }
-            if which.expected != victim
-                || which.owner != attrs.attrs.uid
-                || which.parent != parent.attrs
-            {
-                return Err(Errno(EAGAIN).into());
-            }
-            // Match ext2's held-directory policy before testing emptiness.
-            if which.directory && attrs.kind == NodeKind::Directory {
-                state.path_cache.invalidate_name(dir, name);
-                if state.nodes.get(&victim).is_some_and(|entry| entry.node.strong_count() != 0) {
-                    return Err(Errno(EBUSY).into());
-                }
-            }
-            state.root_change(dir, &self.inner.root_frozen)?;
-            let grant = state.reserve_metadata(
-                &[dir, victim], 5, false, !which.directory,
-                if which.directory { Operation::Rmdir } else { Operation::Unlink },
-            )?;
-            Ok((grant, victim))
-        })?;
-        let _edit = self.inner.costs.span(cost, CostPhase::Edit);
-        if !which.directory {
-            state.path_cache.invalidate_name(dir, name);
+            Ok(())
+        })
+    }
+    fn unlink_file(
+        &self, dir: u64, name: &[u8], check: &dyn Fn(NodeAttrs, u32) -> Result<(), Errno>,
+    ) -> Option<Result<(), Errno>> {
+        self.pathname_cache(dir)?;
+        match self.remove_entry(dir, name, false, |parent, _, owner| check(parent, owner)) {
+            // The ordinary walk handles directory covers and the VFS retry.
+            Err(Errno(EISDIR | EAGAIN)) => None,
+            result => Some(result),
         }
-        let result = if which.directory {
-            state.files.rmdir(dir, name, now())
-        } else {
-            state.files.unlink(dir, name, now())
-        };
-        state.finish_metadata(&[dir, victim], grant, result)?;
-        let orphan = Self::take_orphan_cache_pin(&mut state, victim);
-        state.forget_unlinked_cache(victim);
-        drop(state);
-        drop(orphan);
-        Ok(())
     }
     fn rename(
         &self,
@@ -7171,8 +7288,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             Ok((grant, objects, dest.map(|dest| dest.ino)))
         })?;
         let _edit = self.inner.costs.span(CostOp::Rename, CostPhase::Edit);
-        state.path_cache.invalidate_name(from_dir, from);
-        state.path_cache.invalidate_name(to_dir, to);
+        state.path_cache.invalidate_name(from_dir, from, true);
+        state.path_cache.invalidate_name(to_dir, to, true);
         let result = state.files.rename(from_dir, from, to_dir, to, now());
         state.finish_metadata(&objects, grant, result)?;
         let orphan = replaced.and_then(|ino| Self::take_orphan_cache_pin(&mut state, ino));

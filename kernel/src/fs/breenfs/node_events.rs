@@ -30,6 +30,7 @@ struct FrozenStamps {
 // takes are SeqCst for that handshake.
 pub(super) struct TouchedTimes {
     pub ino: u64,
+    cache_generation: AtomicU64,
     access: [AtomicU64; 2],
     modify: [AtomicU64; 2],
     frozen: FrozenLock<FrozenStamps>,
@@ -38,12 +39,15 @@ pub(super) struct TouchedTimes {
 }
 impl TouchedTimes {
     pub fn new(ino: u64) -> Self {
-        Self { ino, access: [const { AtomicU64::new(0) }; 2], modify: [const { AtomicU64::new(0) }; 2],
+        Self { ino, cache_generation: AtomicU64::new(0), access: [const { AtomicU64::new(0) }; 2], modify: [const { AtomicU64::new(0) }; 2],
             frozen: FrozenLock::new(FrozenStamps::default()),
             queued: AtomicBool::new(false), next: AtomicPtr::new(ptr::null_mut()) }
     }
     pub fn pending(&self) -> bool {
         self.access.iter().chain(&self.modify).any(|slot| slot.load(Ordering::Acquire) != 0)
+    }
+    pub fn invalidate_cache(&self) {
+        self.cache_generation.fetch_add(1, Ordering::Release);
     }
     /// Record a coarse time (seconds + 1) for `generation`.
     pub fn record(&self, generation: u64, read: bool, stamp: u64) {
@@ -94,9 +98,19 @@ impl TouchedTimes {
         }
     }
 }
+
+impl crate::fs::vfs::path_cache::TouchClock for TouchedTimes {
+    fn generation(&self) -> u64 {
+        self.cache_generation.load(Ordering::Acquire)
+    }
+}
 #[derive(Default)]
 pub(super) struct NodeEvents(AtomicPtr<TouchedTimes>);
 impl NodeEvents {
+    pub fn is_empty(&self) -> bool {
+        self.0.load(Ordering::Acquire).is_null()
+    }
+
     // The queue owns one Arc per linked notification. The queued bit permits
     // only its producer to write next until the consumer has read that link.
     // Arc cloning and atomic links require neither allocation nor a lock.

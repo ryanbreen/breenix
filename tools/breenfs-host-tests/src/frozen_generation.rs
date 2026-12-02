@@ -102,6 +102,62 @@ fn read(fs: &Fs, node: &VNode, byte: u8) -> bool {
     let mut bytes = [0; BLOCK_SIZE];
     fs.read(node, 0, &mut bytes) == Ok(BLOCK_SIZE) && bytes == [byte; BLOCK_SIZE]
 }
+
+#[test]
+fn path_cache_reads_the_namespace_and_attributes_selected_by_crash_recovery() {
+    use crate::fs::vfs::path_cache::{lookup_attrs, lookup_open};
+
+    fn check(fs: &Fs, root: &VNode, name: &[u8]) -> Option<NodeAttrs> {
+        let attrs = lookup_attrs(root, name).unwrap();
+        let full = match fs.lookup_open(root, name) {
+            Ok(node) => Some(fs.read_attrs(node.ino).unwrap()),
+            Err(Errno(ENOENT)) => None,
+            Err(error) => panic!("full lookup of {name:?} failed: {error:?}"),
+        };
+        assert_eq!(attrs, full);
+        attrs
+    }
+
+    let disk = Arc::new(Disk::new(incremental_files_view::populated_image(2, 1, 16384)));
+    let id = 630_506;
+    let fs = mount(disk.clone(), true, id);
+    let root = fs.open(2).unwrap();
+    let (before, old_attrs) = lookup_open(&root, b"file-0000").unwrap().unwrap();
+    assert_eq!(check(&fs, &root, b"file-0000"), Some(old_attrs));
+    let (replaced, _) = lookup_open(&root, b"file-0001").unwrap().unwrap();
+    let generation = fs.inner.state.lock().durable.generation;
+    let old_image = disk.image();
+
+    fs.rename(2, b"file-0000", 2, b"file-0001", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    let offset = old_attrs.size;
+    let req = WriteReq { at: WriteAt::Offset(offset), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(&before, req, b"new").unwrap().bytes, 3);
+    fs.setattr(before.ino, SetAttr { mode: Some(0o640), ..SetAttr::default() }).unwrap();
+    let (live, changed) = lookup_open(&root, b"file-0001").unwrap().unwrap();
+    assert!(Arc::ptr_eq(&live, &before));
+    assert!(lookup_open(&root, b"file-0000").unwrap().is_none());
+    assert_eq!(changed.size, offset + 3);
+    assert_eq!(changed.attrs.mode & 0o777, 0o640);
+    assert_eq!(fs.getattr(replaced.ino).unwrap().nlink, 0);
+    assert!(fs.commit_generation_up_to(0, generation + 1, true).unwrap());
+    assert_eq!(check(&fs, &root, b"file-0001"), Some(changed));
+
+    // The same VFS mount number can see either crash image. The old
+    // mount's warm entries cannot answer on either recovered mount.
+    let prior = mount(Arc::new(Disk::new(old_image)), true, id);
+    let prior_root = prior.open(2).unwrap();
+    assert_eq!(check(&prior, &prior_root, b"file-0000"), Some(old_attrs));
+    assert_eq!(check(&prior, &prior_root, b"file-0001").unwrap().ino, replaced.ino);
+    let recovered = mount(Arc::new(Disk::new(disk.image())), true, id);
+    let recovered_root = recovered.open(2).unwrap();
+    assert_eq!(check(&recovered, &recovered_root, b"file-0000"), None);
+    assert_eq!(check(&recovered, &recovered_root, b"file-0001"), Some(changed));
+    let (node, attrs) = lookup_open(&recovered_root, b"file-0001").unwrap().unwrap();
+    assert_eq!(attrs, changed);
+    let mut data = [0; 3];
+    assert_eq!(recovered.read(&node, offset, &mut data), Ok(data.len()));
+    assert_eq!(&data, b"new");
+}
 #[derive(Default, Debug)]
 struct Observed {
     sections: Vec<u64>,

@@ -403,6 +403,11 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     }
     // Inode
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno>;
+    /// Read the metadata needed for a directory open without populating the
+    /// pathname cache. Backends without that cache use their usual lookup.
+    fn getattr_for_directory_open(&self, ino: u64) -> Result<NodeAttrs, Errno> {
+        self.getattr(ino)
+    }
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno>;
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno>;
     // Names
@@ -412,6 +417,8 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn lookup_open(&self, dir: &VNode, name: &[u8]) -> Result<Arc<VNode>, Errno>;
     /// Only backends that invalidate cached observations opt in.
     fn pathname_cache(&self, _ino: u64) -> Option<&path_cache::PathCache> { None }
+    /// Consume bookkeeping for directory pins just released by the VFS.
+    fn release_path_pins(&self) -> Result<(), Errno> { Ok(()) }
     /// Queue stream timestamps without I/O, allocation or blocking locks.
     /// Safe while the caller holds a FIFO entry lock, including under PM.
     fn touch(&self, node: &VNode, read: bool);
@@ -442,6 +449,12 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// Refuse directory hard links with EPERM. Check VFS policy before mutation.
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno>;
     fn remove(&self, dir: u64, name: &[u8], which: Remove) -> Result<(), Errno>;
+    /// An ordinary unlink can authorize and remove a non-directory in the
+    /// backend walk. Decline for directories that may cover mounts or
+    /// when this backend needs the regular VFS lookup.
+    fn unlink_file(
+        &self, _dir: u64, _name: &[u8], _check: &dyn Fn(NodeAttrs, u32) -> Result<(), Errno>,
+    ) -> Option<Result<(), Errno>> { None }
     /// Refuse a directory moved into itself or a descendant with EINVAL.
     /// Check VFS policy after waits and before changing either entry.
     fn rename(
