@@ -281,6 +281,8 @@ impl PathCache {
         #[cfg(test)]
         work_test::record(work_test::Work::RetireAttrs(ino));
         let key = self.key(ino);
+        #[cfg(test)]
+        cost_test::record(cost_test::Event::AttrRetireLock);
         let mut state = key.attrs().lock();
         state.generation = state.generation.wrapping_add(1);
         let generation = state.generation;
@@ -288,6 +290,10 @@ impl PathCache {
             .attrs
             .iter_mut()
             .flat_map(|page| page.iter_mut())
+            .inspect(|_| {
+                #[cfg(test)]
+                cost_test::record(cost_test::Event::AttrRetireProbe);
+            })
             .flatten()
             .find(|record| record.key == key)
         {
@@ -333,7 +339,10 @@ impl PathCache {
         state.clock = state.clock.wrapping_add(1);
         let clock = state.clock;
         let value = state.attrs.as_mut().and_then(|entries| {
-            let attrs = entries.iter_mut().flatten()
+            let attrs = entries.iter_mut().inspect(|_| {
+                #[cfg(test)]
+                cost_test::record(cost_test::Event::AttrSearchProbe);
+            }).flatten()
                 .find(|attrs| attrs.key == key && attrs.view == view && attrs.current())?;
             attrs.used = clock;
             Some(attrs.value)
@@ -349,9 +358,13 @@ impl PathCache {
         work_test::record(work_test::Work::RetireName(dir));
         let key = self.key(dir);
         let set = key.name(name);
+        #[cfg(test)]
+        cost_test::record(cost_test::Event::NameRetireLock);
         let mut slot = set.state.lock();
         set.revision.fetch_add(1, Ordering::Release);
         for binding in slot.bindings.iter_mut().flat_map(|page| page.iter_mut()) {
+            #[cfg(test)]
+            cost_test::record(cost_test::Event::NameRetireProbe);
             if binding.as_ref().is_some_and(|entry| entry.names(key, name)) {
                 // Fills replace an existing binding before choosing another way.
                 *binding = None;
@@ -441,6 +454,8 @@ impl PathCache {
     fn fill_attrs(&self, key: InodeKey, view: View, generation: u64, snapshot: AttrSnapshot) {
         #[cfg(test)]
         work_test::record(work_test::Work::FillAttrs(key.ino));
+        #[cfg(test)]
+        cost_test::record(cost_test::Event::Fill);
         if !snapshot.cacheable {
             return;
         }
@@ -695,6 +710,39 @@ pub fn cached_step(
 }
 
 #[cfg(test)]
+pub mod cost_test {
+    use core::cell::RefCell;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Event {
+        AttrRetireLock,
+        NameRetireLock,
+        AttrRetireProbe,
+        NameRetireProbe,
+        AttrSearchProbe,
+        Fill,
+    }
+
+    std::thread_local! {
+        static EVENTS: RefCell<Option<alloc::vec::Vec<Event>>> = const { RefCell::new(None) };
+    }
+
+    pub fn capture(run: impl FnOnce()) -> alloc::vec::Vec<Event> {
+        EVENTS.with(|events| assert!(events.replace(Some(alloc::vec::Vec::new())).is_none()));
+        run();
+        EVENTS.with(|events| events.take().unwrap())
+    }
+
+    pub(super) fn record(event: Event) {
+        EVENTS.with(|events| {
+            if let Some(events) = events.borrow_mut().as_mut() {
+                events.push(event);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
 pub mod work_test {
     use alloc::boxed::Box;
     use core::cell::RefCell;
@@ -863,6 +911,8 @@ fn fill_name(
 ) {
     #[cfg(test)]
     work_test::record(work_test::Work::FillName(node.ino));
+    #[cfg(test)]
+    cost_test::record(cost_test::Event::Fill);
     let slot = parent.name(name);
     let mut state = slot.state.lock();
     if state.bindings.is_none() {

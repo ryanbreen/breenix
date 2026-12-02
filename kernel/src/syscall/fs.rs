@@ -477,6 +477,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     for _ in 0..16 {
         let resolve = if want_creat && want_excl {
             super::metadata::resolve_attrs_at
+        } else if !want_creat && flags & O_DIRECTORY != 0 {
+            super::metadata::resolve_directory_open_at
         } else {
             super::metadata::resolve_at
         };

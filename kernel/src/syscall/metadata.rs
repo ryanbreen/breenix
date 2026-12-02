@@ -68,6 +68,16 @@ pub(crate) fn resolve_attrs_at(
     namei::resolve_attrs_from(path, follow, start, cred)
 }
 
+pub(crate) fn resolve_directory_open_at(
+    fd: i32,
+    path: &[u8],
+    follow: bool,
+    cred: &Credentials,
+) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
+    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    namei::resolve_directory_open_from(path, follow, start, cred)
+}
+
 pub(crate) enum StatTarget {
     Cached(usize, crate::fs::vfs::NodeAttrs),
     Walked(namei::Resolved<alloc::vec::Vec<u8>>),

@@ -852,3 +852,47 @@ fn dev161_unlink_routes_a_transient_refusal_to_the_existing_retry_path() {
     assert!(matches!(result.target, Target::Inode { ino: found, .. } if found == ino));
     assert_eq!(root.assert_entry(root.root, b"file").unwrap().ino, ino);
 }
+
+#[test]
+fn dev163_unlink_retires_resident_records_by_index() {
+    use crate::vfs::path_cache::cost_test::{self, Event};
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let ino = root.file(dir, b"file");
+    let cred = Credentials::kernel();
+    assert_eq!(stat(b"/d/file", &cred).unwrap().ino, ino);
+
+    let work = cost_test::capture(|| {
+        assert_eq!(root.fs.unlink_file(dir, b"file", &|_, _| Ok(())), Some(Ok(())));
+    });
+    assert_eq!(work, [Event::NameRetireLock, Event::NameRetireProbe]);
+    assert_eq!(root.assert_entry(dir, b"file"), None);
+}
+
+#[test]
+fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
+    use crate::vfs::path_cache::cost_test::{self, Event};
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let warm = root.dir(dir, b"warm");
+    let cold = root.dir(dir, b"cold");
+    let cred = Credentials::kernel();
+    let held = walk(b"/d/warm", &cred).unwrap();
+
+    let resolve = |path, ino| {
+        cost_test::capture(|| {
+            let resolved = crate::fs::native_namei::resolve_directory_open_from(path, true, None, &cred)
+                .unwrap();
+            assert_eq!(resolved.handle().unwrap().ino, ino);
+        })
+    };
+    let warm_work = resolve(b"/d/warm", warm);
+    let cold_work = resolve(b"/d/cold", cold);
+    let search_or_fill = |events: Vec<_>| {
+        let probes = events.iter().filter(|&&event| event == Event::AttrSearchProbe).count();
+        let fills = events.iter().filter(|&&event| event == Event::Fill).count();
+        (probes, fills)
+    };
+    assert_eq!([search_or_fill(warm_work), search_or_fill(cold_work)], [(0, 0), (0, 0)]);
+    assert_eq!(held.handle().unwrap().ino, warm);
+}

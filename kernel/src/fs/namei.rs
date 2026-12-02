@@ -338,6 +338,15 @@ pub(crate) fn resolve_from(
     walk_bytes(path, Mode::Lookup { follow }, start, cred)
 }
 
+pub(crate) fn resolve_directory_open_from(
+    path: &[u8],
+    follow: bool,
+    start: Option<WorkingDir>,
+    cred: &super::permissions::Credentials,
+) -> Result<Resolved<Vec<u8>>, u64> {
+    resolve_from(path, follow, start, cred)
+}
+
 pub(crate) fn resolve_attrs_from(
     path: &[u8],
     follow: bool,
