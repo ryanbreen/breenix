@@ -143,6 +143,32 @@ fn d4_commit_adopts_nodes_without_device_reads() {
 }
 
 #[test]
+fn d4_adopted_nodes_match_device_decoding_byte_for_byte() {
+    let (fs, disk, inodes) = fixture(256);
+    chmod(&fs, inodes[0], 0o644);
+    fs.sync().unwrap();
+
+    let state = fs.inner.state.lock();
+    let durable = state.durable.clone();
+    let root = state.files.root_pointer();
+    drop(state);
+    assert!(root.level > 0);
+    let store = fs.inner.cache.store(disk.clone(), &durable, &fs.inner.decoded);
+    let device = DeviceStore(disk.as_ref());
+    for ptr in [durable.space_root, root, leaf(&disk, root, inodes[0])] {
+        assert_eq!(ptr.generation, durable.generation);
+        let from_disk = device.read_node(ptr).unwrap();
+        let bytes = device.get(ptr.addr).unwrap();
+        let reads = disk.reads.load(Ordering::Relaxed);
+        let adopted = store.read_node(ptr).unwrap();
+        assert_eq!(adopted.header, from_disk.header);
+        assert_eq!(adopted.items, from_disk.items);
+        assert_eq!(adopted.encode().unwrap(), (ptr, bytes), "node {ptr:?}");
+        assert_eq!(disk.reads.load(Ordering::Relaxed), reads, "node was read back");
+    }
+}
+
+#[test]
 fn metadata_cache_keeps_an_unchanged_leaf_across_install() {
     let (fs, disk, inodes) = fixture(256);
     let unchanged = inodes[129];
