@@ -498,6 +498,21 @@ fn node_buffer<T: Copy>(addr: u64, initial: T) -> Result<Vec<T>, Error> {
     Ok(buffer)
 }
 
+#[cfg(test)]
+#[test]
+fn encode_rejects_wrong_leaf_payload_bytes() {
+    let mut leaf = new_leaf(1, [0; 16], 1, Key::default(), b"x").unwrap();
+    let node = Arc::get_mut(&mut leaf).unwrap();
+    node.header.addr = NODE_SIZE as u64;
+    for wrong_count in [0, 2] {
+        node.payload_bytes = wrong_count;
+        assert!(
+            matches!(node.encode(), Err(Error::InvalidNode)),
+            "encode accepted a cached count of {wrong_count} for a one-byte payload",
+        );
+    }
+}
+
 fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error> {
     #[cfg(test)]
     measurement::decoded();
