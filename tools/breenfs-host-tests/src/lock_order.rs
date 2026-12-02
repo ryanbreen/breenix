@@ -485,7 +485,7 @@ fn publication_hold(read_only: bool) {
     let a = spawn("reader-a", move || reader_a(&reader, inos.f, 0, read_only));
     // Each time A is in the device, publish a generation that moves the
     // block it is reading, so its next pass needs the device again.
-    let mut refused = 0;
+    let mut attempts = Vec::new();
     let mut round = 0;
     while !a.is_finished() {
         round += 1;
@@ -498,20 +498,26 @@ fn publication_hold(read_only: bool) {
         if a.is_finished() {
             break;
         }
+        let held = fs.inner.mounted_root.device.publication_held();
         let writer = fs.clone();
-        let published = bounded("writer", move || {
+        let (published, resident) = bounded("writer", move || {
             let node = writer.open(inos.f).unwrap();
             writer.write(&node, at(0), &pattern(20 + round as u8, BLOCK_SIZE)).unwrap();
             writer.inner.signal.requested.store(true, Ordering::Release);
-            measurement::service(&writer).unwrap()
+            let published = measurement::service(&writer).unwrap();
+            let resident = node.map.resident_indices().contains(&0);
+            (published, resident)
         });
-        refused += u32::from(!published);
+        attempts.push((held, published, resident));
         disk.admit();
     }
     disk.release();
     let read = join(a, "reader A did not finish").unwrap();
     assert_eq!(read, BLOCK_SIZE);
-    assert!(refused != 0, "no publication waited for the reader's hold");
+    assert!(
+        attempts.iter().any(|&(held, published, _)| held && !published),
+        "no publication waited for the reader's hold; attempts (held, published, resident): {attempts:?}"
+    );
 }
 
 /// A getdents64-shaped reply: records appended until `budget` of them fit.
