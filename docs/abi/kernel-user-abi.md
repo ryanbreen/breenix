@@ -18,9 +18,11 @@ Added December 2, 2026 (ruling DEV-178(1), PR #3468).
 - **When the kernel writes it.** Each time the kernel puts a thread on a CPU
   it writes the thread's thread pointer to TPIDR_EL0 and its ID to
   TPIDRRO_EL0 together (`install_thread_registers` in
-  `kernel/src/arch_impl/aarch64/context_switch.rs`): after a context switch,
-  at a new thread's first entry to user mode (a `clone` or `fork` child, and
-  a program's first thread) and on the ret-based dispatch paths. Signal
+  `kernel/src/arch_impl/aarch64/context_switch.rs`): in the context-switch
+  restores, which also dispatch a `clone` or `fork` child for the first
+  time (the kernel creates both children ready to resume), at the first
+  entry to user mode of a thread created unstarted, and on the ret-based
+  dispatch paths. Signal
   delivery, signal return and `execve` return to the same thread and leave
   the register as it was installed. No other kernel code writes it
   (`tests/arm64_thread_id_register_test.py`).
