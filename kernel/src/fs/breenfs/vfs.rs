@@ -7233,7 +7233,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     ) -> Option<Result<(), Errno>> {
         self.pathname_cache(dir)?;
         match self.remove_entry(dir, name, false, |parent, _, owner| check(parent, owner)) {
-            Err(Errno(EISDIR)) => None,
+            // The ordinary walk handles directory covers and the VFS retry.
+            Err(Errno(EISDIR | EAGAIN)) => None,
             result => Some(result),
         }
     }
