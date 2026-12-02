@@ -201,6 +201,10 @@ fn d4_failed_and_rolled_back_commit_keeps_its_nodes_out_of_the_cache() {
     chmod(&fs, inodes[0], 0o644);
     fs.sync().unwrap();
     let durable = fs.inner.state.lock().durable.clone();
+    // Sample the successful case before preparing the failed one, which
+    // would itself read the previous root and could warm it on old code.
+    let control = fs.inner.cache.store(Arc::new(Disk::new(Vec::new())), &durable, &fs.inner.decoded)
+        .read_node(durable.space_root);
 
     // Keep the successfully flushed nodes. Roll back the superblock writes
     // when their flush fails, so the written nodes cannot be found via recovery.
@@ -238,9 +242,7 @@ fn d4_failed_and_rolled_back_commit_keeps_its_nodes_out_of_the_cache() {
         store.read_node(ptr).unwrap();
         assert_eq!(disk.reads.load(Ordering::Relaxed) - reads, 1, "failed commit node was adopted");
     }
-    let reads = disk.reads.load(Ordering::Relaxed);
-    store.read_node(durable.space_root).unwrap();
-    assert_eq!(disk.reads.load(Ordering::Relaxed), reads, "successful commit control was not adopted");
+    assert!(control.is_ok(), "successful commit control was not adopted");
 }
 
 #[test]
