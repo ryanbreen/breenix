@@ -96,6 +96,11 @@ The same review's Major 6, two clean runs, each red at f6fb77e57:
     the same on both sides of the census, so the census was taken, and its frames net
     one fewer than MemFree: FAIL.
 
+And its Major 7, red at f6fb77e57: a kmem report that 257 span arenas take past 16 KiB.
+x86 sizes the arena table from the raw MADT count, and each arena prints two rows, at
+least 24,195 bytes for those rows alone. Churn's fixed 16 KiB kmem buffer refused the
+read, failing a clean run.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -228,7 +233,8 @@ fn leak_one(index: usize) {
 /// and give it back at the first MemFree read after the sixth op 6, after the baseline's
 /// kmem read. `census_cancel` has the first frames report after the twelfth op 6, the
 /// end's, count an anonymous frame another owner frees during it and miss a slab page the
-/// 128-byte class takes during it (its Major 6).
+/// 128-byte class takes during it (its Major 6). `arena_rows` adds that many span arenas'
+/// two rows each to the kmem report (its Major 7).
 #[derive(Clone, Copy)]
 struct Scenario {
     magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, eagain_once_at: u32,
@@ -236,7 +242,7 @@ struct Scenario {
     split_leak: bool, offset_classes: bool, transient_cache: bool, transient_owner: bool,
     leak_once: bool, free_baseline: bool, named_swap_once: bool, named_swap_per_cycle: bool,
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
-    free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool,
+    free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool, arena_rows: usize,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -245,7 +251,7 @@ impl Scenario {
         split_leak: false, offset_classes: false, transient_cache: false, transient_owner: false,
         leak_once: false, free_baseline: false, named_swap_once: false, named_swap_per_cycle: false,
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
-        free_baseline_late: false, slab_return_before_report: false, census_cancel: false,
+        free_baseline_late: false, slab_return_before_report: false, census_cancel: false, arena_rows: 0,
     };
 }
 
@@ -418,6 +424,11 @@ fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
     for i in 0..3 {
         text.push_str(&format!("slab_{} slabs={} objects={} empty=0 cpu_rounds=0 depot_rounds=0 magazine=16\n",
             SIZES[i], BASE[i].0 + slabs[i], BASE[i].1 + live[i]));
+    }
+    // Each span arena's two rows, as large.rs writes them, for `arena_rows` arenas.
+    for arena in 0..SCENARIO.with(|s| s.get()).arena_rows {
+        text.push_str(&format!("span_arena_{arena} spans=1 kept=0 used_bytes=4096\n\
+                                span_slack_{arena} epoch=0 spans=1 used_bytes=4096 slack=511\n"));
     }
     text.push_str(&format!("span_release last={epoch} complete={epoch} free_pages=1000\n\
                             slab_stamp_64 epoch={epoch} slabs=10 live=600 empty=0 slack=0\n"));
@@ -782,6 +793,16 @@ fn a_slab_given_back_between_a_points_kmem_and_frames_reads_passes() {
     let s = Scenario { slab_return_before_report: true, ..Scenario::CLEAN };
     if let Err(e) = run(s) {
         panic!("100 cycles that retain nothing failed beside a slab given back between two reports: {e:?}");
+    }
+}
+
+/// The review of f6fb77e57, Major 7: 257 span arenas' rows take the kmem report past 16
+/// KiB. Nothing is kept; the case passes.
+#[test]
+fn a_kmem_report_of_257_span_arenas_is_read() {
+    let s = Scenario { arena_rows: 257, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed beside 257 span arenas' kmem rows: {e:?}");
     }
 }
 
