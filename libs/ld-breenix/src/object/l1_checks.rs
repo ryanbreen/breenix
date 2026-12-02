@@ -1,0 +1,200 @@
+//! Checks for the L1 relocation fast paths (phase 3 gap plan, U4). Each
+//! fixture is a real linker output whose RELA records or DT_RELACOUNT are
+//! rewritten in memory to reach one case.
+use super::*;
+use std::{
+    collections::BTreeMap,
+    format,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    string::{String, ToString},
+    sync::OnceLock,
+    vec::Vec,
+};
+
+const DT_RELACOUNT: u64 = 0x6fff_fff9;
+const OUTER: &[u8] = b"/outer.so";
+const INNER: &[u8] = b"/inner.so";
+const OUTER_BIAS: u64 = 0x4000_0000;
+const INNER_BIAS: u64 = 0x5000_0000;
+
+fn fixtures(arch: &'static str) -> &'static Path {
+    static AARCH64: OnceLock<PathBuf> = OnceLock::new();
+    static X86_64: OnceLock<PathBuf> = OnceLock::new();
+    let (cell, hash) = match arch {
+        "aarch64" => (&AARCH64, "both"),
+        _ => (&X86_64, "sysv"),
+    };
+    cell.get_or_init(|| {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("l1-fixtures-{arch}-{}", std::process::id()));
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/dynamic/build.sh");
+        let result = Command::new(script).arg(&path).arg(arch).arg(hash).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        path
+    })
+}
+
+/// A fixture's bytes, with the few ELF64 fields these checks rewrite.
+struct Elf {
+    bytes: Vec<u8>,
+    symbols: BTreeMap<String, u64>,
+}
+
+impl Elf {
+    fn read(arch: &'static str, name: &str) -> Self {
+        let dir = fixtures(arch);
+        let symbols = fs::read_to_string(dir.join(format!("{name}.nm")))
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                (fields[0].to_string(), u64::from_str_radix(fields[2], 16).unwrap())
+            })
+            .collect();
+        Self { bytes: fs::read(dir.join(name)).unwrap(), symbols }
+    }
+
+    fn word(&self, offset: usize) -> u64 {
+        u64::from_le_bytes(self.bytes[offset..offset + 8].try_into().unwrap())
+    }
+
+    fn put(&mut self, offset: usize, value: u64) {
+        self.bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// (kind, flags, file offset, address, file size, memory size) per header.
+    fn headers(&self) -> Vec<(u32, u32, u64, u64, u64, u64)> {
+        let phoff = self.word(32) as usize;
+        let count = u16::from_le_bytes(self.bytes[56..58].try_into().unwrap()) as usize;
+        (0..count)
+            .map(|index| {
+                let at = phoff + index * 56;
+                let kind = u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap());
+                let flags = u32::from_le_bytes(self.bytes[at + 4..at + 8].try_into().unwrap());
+                (kind, flags, self.word(at + 8), self.word(at + 16), self.word(at + 32), self.word(at + 40))
+            })
+            .collect()
+    }
+
+    /// The link-time [start, end) of each writable PT_LOAD, in header order.
+    fn writable(&self) -> Vec<(u64, u64)> {
+        self.headers()
+            .into_iter()
+            .filter(|&(kind, flags, ..)| kind == 1 && flags & 2 != 0)
+            .map(|(_, _, _, address, _, size)| (address, address + size))
+            .collect()
+    }
+
+    fn file_offset(&self, address: u64) -> usize {
+        self.headers()
+            .into_iter()
+            .find(|&(kind, _, _, start, size, _)| kind == 1 && (start..start + size).contains(&address))
+            .map(|(_, _, offset, start, ..)| (offset + address - start) as usize)
+            .unwrap()
+    }
+
+    /// The file offset of the value word of a dynamic tag.
+    fn tag(&self, tag: u64) -> usize {
+        let (_, _, start, ..) = self.headers().into_iter().find(|header| header.0 == 2).unwrap();
+        (start as usize..)
+            .step_by(16)
+            .take_while(|&at| self.word(at) != 0)
+            .find(|&at| self.word(at) == tag)
+            .map(|at| at + 8)
+            .unwrap()
+    }
+
+    /// The file offset of `.rela.dyn` record `index`.
+    fn rela(&self, index: usize) -> usize {
+        let start = self.file_offset(self.word(self.tag(DT_RELA)));
+        assert!(index < (self.word(self.tag(DT_RELASZ)) / RELA_SIZE) as usize);
+        start + index * RELA_SIZE as usize
+    }
+
+    fn set_rela(&mut self, index: usize, offset: u64, info: u64, addend: i64) {
+        let at = self.rela(index);
+        self.put(at, offset);
+        self.put(at + 8, info);
+        self.put(at + 16, addend as u64);
+    }
+
+    fn set_relacount(&mut self, count: u64) {
+        let at = self.tag(DT_RELACOUNT);
+        self.put(at, count);
+    }
+}
+
+fn relative(arch: &str) -> u64 {
+    match arch {
+        "aarch64" => u64::from(R_AARCH64_RELATIVE),
+        _ => u64::from(R_X86_64_RELATIVE),
+    }
+}
+
+fn relocate<'a>(scope: &[Object<'a>], slot: usize) -> Result<Vec<Patch>, Error<'a>> {
+    let mut patches = Vec::new();
+    scope[slot].relocate(scope, |patch| patches.push(patch))?;
+    Ok(patches)
+}
+
+/// Rewrite the first four `.rela.dyn` records of libouter.so as RELATIVE
+/// records that start and end each writable PT_LOAD, and return their
+/// (target, addend) pairs. Records 4 and 5 stay the linker's symbolic ones.
+fn relative_run(outer: &mut Elf, arch: &str) -> [(u64, i64); 4] {
+    let writable = outer.writable();
+    assert_eq!(writable.len(), 2, "libouter.so has two writable loads");
+    let last = |(_, end): (u64, u64)| (end - 8) & !7;
+    let run = [
+        (writable[0].0, 0x40),
+        (last(writable[0]), -8),
+        (writable[1].0, 0x7fff_0000),
+        (last(writable[1]), 0),
+    ];
+    for (index, &(target, addend)) in run.iter().enumerate() {
+        outer.set_rela(index, target, relative(arch), addend);
+    }
+    run
+}
+
+#[test]
+fn relacount_run_writes_what_the_generic_path_writes() {
+    for arch in ["aarch64", "x86_64"] {
+        let inner = Elf::read(arch, "lib/private/libinner.so");
+        let mut outer = Elf::read(arch, "lib/libouter.so");
+        let run = relative_run(&mut outer, arch);
+        let mut results = Vec::new();
+        // 0 leaves every record to the generic path. 4 is the run itself.
+        for count in [0, 4] {
+            outer.set_relacount(count);
+            let outer_bytes = outer.bytes.clone();
+            let scope = [
+                Object::parse(OUTER, &outer_bytes, OUTER_BIAS).unwrap(),
+                Object::parse(INNER, &inner.bytes, INNER_BIAS).unwrap(),
+            ];
+            let patches = relocate(&scope, 0).unwrap();
+            for (patch, &(target, addend)) in patches.iter().zip(&run) {
+                assert_eq!(
+                    *patch,
+                    Patch {
+                        address: OUTER_BIAS + target,
+                        value: OUTER_BIAS.wrapping_add_signed(addend),
+                    },
+                    "{arch} RELACOUNT {count}"
+                );
+            }
+            results.push(patches);
+        }
+        assert_eq!(results[0].len(), 7, "{arch}: 6 RELA and 1 PLT record");
+        assert_eq!(results[0], results[1], "{arch}");
+        if arch == "aarch64" {
+            // Records 4 and 5 are libouter's own GLOB_DAT for outer_data and choice.
+            let own = |name: &str| OUTER_BIAS + outer.symbols[name];
+            assert_eq!(results[1][4].value, own("outer_data"));
+            assert_eq!(results[1][5].value, own("choice"));
+        }
+    }
+}

@@ -3,6 +3,8 @@ use crate::{Error, ErrorKind};
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static PROGRAM_HEADERS_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// Searches of the PT_LOAD ranges for an in-memory span.
+    pub(crate) static LOAD_SEARCHES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 const ELF_HEADER_SIZE: u64 = 64;
@@ -380,6 +382,8 @@ impl<'a> Image<'a> {
         flags: u32,
         source: u64,
     ) -> Result<u64, Error<'a>> {
+        #[cfg(test)]
+        LOAD_SEARCHES.set(LOAD_SEARCHES.get() + 1);
         if let Some(ranges) = self.load_ranges {
             // Writable loads are usually last. Every matching range gives
             // the same result because the image has one validated bias.
