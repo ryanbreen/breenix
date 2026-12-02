@@ -200,11 +200,10 @@ fn d4_delayed_adoption_cannot_resurrect_a_reused_block() {
         ..Superblock::default()
     };
     let encoding = |addr, generation, payload| {
-        btree::Node {
-            header: NodeHeader { fs_uuid: durable.fs_uuid, addr, generation, tree: 1, ..NodeHeader::default() },
-            items: vec![(Key::default(), btree::Value::copy(payload).unwrap())],
-            children: Vec::new(),
-        }.encode().unwrap()
+        btree::Node::leaf(
+            NodeHeader { fs_uuid: durable.fs_uuid, addr, generation, tree: 1, ..NodeHeader::default() },
+            vec![(Key::default(), btree::Value::copy(payload).unwrap())],
+        ).encode().unwrap()
     };
     let (old, old_bytes) = encoding(20, 1, b"old");
     let (untouched, untouched_bytes) = encoding(30, 1, b"untouched");
@@ -388,11 +387,10 @@ fn d4_decoded_budget_scales_with_ram_and_evicts_cold_nodes() {
         ..Superblock::default()
     };
     let disk = Arc::new(Disk::new(vec![0; 64 * 1024 * 1024]));
-    let mut node = btree::Node {
-        header: NodeHeader { fs_uuid: durable.fs_uuid, generation: 1, tree: 1, ..NodeHeader::default() },
-        items: vec![(Key::default(), btree::Value::copy(b"payload").unwrap())],
-        children: Vec::new(),
-    };
+    let mut node = btree::Node::leaf(
+        NodeHeader { fs_uuid: durable.fs_uuid, generation: 1, tree: 1, ..NodeHeader::default() },
+        vec![(Key::default(), btree::Value::copy(b"payload").unwrap())],
+    );
     // A decoded leaf retains its payload buffer, so these nodes consume
     // more than 4 MiB. The same working set goes through both budgets.
     let pointers: Vec<_> = (0..300).map(|i| {
