@@ -86,6 +86,16 @@ baseline objects freed once at cycle 75 of the measured interval, in the second 
 beside one live object kept per cycle. The second half reads 50 - 63 = -13, the whole
 interval +37: PASS. The first half reads +50, so judging each half fails it.
 
+The same review's Major 6, two clean runs, each red at f6fb77e57:
+  - an empty 192-byte slab the class held at the baseline's op 6 stamp is given back
+    after the baseline's kmem read and before its frames report. The baseline's slab
+    page source then reads one page under its kmem rows, and the end shows `rest +1`
+    with no change in the reports or MemFree: FAIL;
+  - at the end, while the frames census walks, another owner frees an anonymous frame
+    the census counts and the slab layer takes a page the census does not. MemFree reads
+    the same on both sides of the census, so the census was taken, and its frames net
+    one fewer than MemFree: FAIL.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -161,6 +171,10 @@ thread_local! {
     /// Major 6), and whether it was taken yet.
     static OWNED: Cell<i64> = const { Cell::new(0) };
     static OWNED_TAKEN: Cell<bool> = const { Cell::new(false) };
+    /// Whether the `slab_return_before_report` slab went back, and whether the
+    /// `census_cancel` pair happened.
+    static RETURNED: Cell<bool> = const { Cell::new(false) };
+    static CANCELLED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The classes whose stamps move, their baselines (slabs, live objects; the 192-byte
@@ -209,6 +223,11 @@ fn leak_one(index: usize) {
 ///
 /// The review of f6fb77e57 added `free_baseline_late`: `free_baseline`'s frees at cycle
 /// 85, cycle 75 of the measured interval, in the second half (its Major 4).
+/// `slab_return_before_report` has the 192-byte class hold one empty slab from the start
+/// and give it back at the first MemFree read after the sixth op 6, after the baseline's
+/// kmem read. `census_cancel` has the first frames report after the twelfth op 6, the
+/// end's, count an anonymous frame another owner frees during it and miss a slab page the
+/// 128-byte class takes during it (its Major 6).
 #[derive(Clone, Copy)]
 struct Scenario {
     magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, eagain_once_at: u32,
@@ -216,7 +235,7 @@ struct Scenario {
     split_leak: bool, offset_classes: bool, transient_cache: bool, transient_owner: bool,
     leak_once: bool, free_baseline: bool, named_swap_once: bool, named_swap_per_cycle: bool,
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
-    free_baseline_late: bool,
+    free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -225,7 +244,7 @@ impl Scenario {
         split_leak: false, offset_classes: false, transient_cache: false, transient_owner: false,
         leak_once: false, free_baseline: false, named_swap_once: false, named_swap_per_cycle: false,
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
-        free_baseline_late: false,
+        free_baseline_late: false, slab_return_before_report: false, census_cancel: false,
     };
 }
 
@@ -334,6 +353,13 @@ fn counter(name: &str) -> Result<u64, String> {
 }
 fn vm_size() -> Result<u64, String> { Ok(1 << 30) }
 fn mem_free_kb() -> Result<u64, String> {
+    // The `slab_return_before_report` slab goes back at the first read after the sixth op 6.
+    if SCENARIO.with(|s| s.get()).slab_return_before_report && RELEASES.with(|c| c.get()) >= 6
+        && !RETURNED.with(|r| r.replace(true))
+    {
+        SLABS.with(|c| { let mut v = c.get(); v[1] -= 1; c.set(v) });
+        FREE.with(|f| f.set(f.get() + 4));
+    }
     // The owner of a `transient_owner` frame gives it back just before the sample that
     // follows the sixth op 6.
     if SCENARIO.with(|s| s.get()).transient_owner && RELEASES.with(|c| c.get()) == 6
@@ -355,7 +381,14 @@ fn mem_free_kb() -> Result<u64, String> {
 fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
     let s = SCENARIO.with(|s| s.get());
     FRAMES_READS.with(|c| c.set(c.get() + 1));
-    let kmem = 10 + MAGAZINES.with(|m| m.get()) / 4 + SLABS.with(|c| c.get()).iter().sum::<i64>() + OUTSIDE_PAGES.with(|c| c.get())
+    // The `census_cancel` pair: an anonymous frame freed, counted, and a slab page taken,
+    // not counted; MemFree nets them to 0.
+    let missed = s.census_cancel && RELEASES.with(|c| c.get()) >= 12 && !CANCELLED.with(|c| c.replace(true));
+    if missed {
+        FREED_ELSEWHERE.with(|f| f.set(f.get() + 1));
+        SLABS.with(|c| { let mut v = c.get(); v[0] += 1; c.set(v) });
+    }
+    let kmem = -i64::from(missed) + 10 + MAGAZINES.with(|m| m.get()) / 4 + SLABS.with(|c| c.get()).iter().sum::<i64>() + OUTSIDE_PAGES.with(|c| c.get())
         + NAMED_B.with(|c| c.get());
     let anon = 20 - FREED_ELSEWHERE.with(|f| f.get());
     let tables = 30 + RETAINED.with(|r| r.get()) + TRANSIENT.with(|t| t.get()) + OWNED.with(|o| o.get());
@@ -483,6 +516,13 @@ fn run(s: Scenario) -> CaseResult {
     NAMED_B.with(|c| c.set(0));
     FRAMES_READS.with(|c| c.set(0));
     OWNED_TAKEN.with(|t| t.set(false));
+    RETURNED.with(|r| r.set(false));
+    CANCELLED.with(|c| c.set(false));
+    // A `slab_return_before_report` slab is held from the start.
+    if s.slab_return_before_report {
+        SLABS.with(|c| c.set([0, 1, 0]));
+        FREE.with(|f| f.set(f.get() - 4));
+    }
     // An `owned_until_report` frame is held from the start.
     OWNED.with(|o| o.set(i64::from(s.owned_until_report)));
     FREE.with(|f| f.set(f.get() - 4 * i64::from(s.owned_until_report)));
@@ -731,6 +771,26 @@ fn a_leak_replacing_another_owners_frame_fails() {
             panic!("a frame kept at cycle {leak_at} passed beside another owner's frame given back at cycle {free_at}")
         };
         assert!(msg.contains("memory/paging.rs:77"), "the failure report does not name the site: {msg}");
+    }
+}
+
+/// The review of f6fb77e57, Major 6: a class slab given back after the baseline's kmem
+/// read and before its frames report. Nothing is kept; the case passes.
+#[test]
+fn a_slab_given_back_between_a_points_kmem_and_frames_reads_passes() {
+    let s = Scenario { slab_return_before_report: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed beside a slab given back between two reports: {e:?}");
+    }
+}
+
+/// The review of f6fb77e57, Major 6: a census that counts one of a free and a take that
+/// cancel in MemFree, and misses the other. Nothing is kept; the case passes.
+#[test]
+fn a_census_that_sees_one_of_a_cancelling_pair_passes() {
+    let s = Scenario { census_cancel: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed on a census that missed one of a cancelling pair: {e:?}");
     }
 }
 '''
