@@ -230,9 +230,17 @@ fn live_directory(attrs: NodeAttrs) -> Result<NodeAttrs, u64> {
     Ok(attrs)
 }
 
-fn walk_node(frame: Option<&Frame>, mount: Mount, ino: u64) -> Result<(Arc<VNode>, NodeAttrs), u64> {
+fn walk_node(
+    frame: Option<&Frame>,
+    mount: Mount,
+    ino: u64,
+    component_attrs: Option<NodeAttrs>,
+) -> Result<(Arc<VNode>, NodeAttrs), u64> {
     if let Some(node) = frame.and_then(|frame| frame.pin.clone()) {
-        let attrs = node.filesystem.getattr(node.ino)?;
+        let attrs = match component_attrs {
+            Some(attrs) => attrs,
+            None => node.filesystem.getattr(node.ino)?,
+        };
         return Ok((node, attrs));
     }
     let fs = mounts::filesystem(mount.0)?;
@@ -454,6 +462,32 @@ pub(crate) fn resolve_socket_path(path: &[u8], create: bool, cred: &super::permi
     walk_bytes(path, if create { Mode::Create } else { Mode::Lookup { follow: true } }, None, cred)
 }
 fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::permissions::Credentials) -> Result<Resolved<Vec<u8>>, u64> {
+    walk_with_unlink(path, mode, start, cred, None)
+        .map(|resolved| resolved.expect("ordinary walks always resolve a pathname"))
+}
+
+type TerminalUnlink<'a> =
+    dyn Fn(&VNode, &[u8]) -> Option<Result<(), crate::fs::errno::Errno>> + 'a;
+
+/// For plain unlink, let native storage authorize and edit the terminal
+/// entry in one lookup. Existing directory, mount and virtual handling
+/// remains the fallback when the backend cannot complete the unlink.
+pub(crate) fn unlink_from(
+    path: &[u8],
+    start: Option<WorkingDir>,
+    cred: &super::permissions::Credentials,
+    unlink: &TerminalUnlink<'_>,
+) -> Result<Option<Resolved<Vec<u8>>>, u64> {
+    walk_with_unlink(path, Mode::Entry, start, cred, Some(unlink))
+}
+
+fn walk_with_unlink(
+    path: &[u8],
+    mode: Mode,
+    start: Option<WorkingDir>,
+    cred: &super::permissions::Credentials,
+    unlink: Option<&TerminalUnlink<'_>>,
+) -> Result<Option<Resolved<Vec<u8>>>, u64> {
     if path.is_empty() {
         return Err(ENOENT as u64);
     }
@@ -495,9 +529,11 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
     let mut virtual_absent = false;
     let mut terminal_attrs = None;
     let mut terminal_parent = None;
+    let mut component_attrs = None;
 
     while let Some(name) = pending.pop() {
         let is_final = pending.is_empty();
+        let previous_attrs = component_attrs.take();
         if !top_is_dir {
             return Err(ENOTDIR as u64);
         }
@@ -515,7 +551,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
         let searched_inode = if entering_virtual_mount && cred.euid == 0 {
             None
         } else if let Node::Fs(mount, dir) = current {
-            let (node, inode) = walk_node(stack.last(), mount, dir)?;
+            let (node, inode) = walk_node(stack.last(), mount, dir, previous_attrs)?;
             let inode = live_directory(inode)?;
             if !cred.may(inode.attrs, 1) {
                 return Err(crate::syscall::errno::EACCES as u64);
@@ -566,9 +602,9 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                         if !stack.is_empty() { path.push(b'/'); }
                         path.extend_from_slice(&name);
                         if path.len() >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
-                        return Ok(Resolved { path, target: Target::User { mount, node: 0, parent: Some(dir) },
+                        return Ok(Some(Resolved { path, target: Target::User { mount, node: 0, parent: Some(dir) },
                             last, trailing_slash, virtual_absent: false, terminal_attrs: None,
-                            pin: None, entry_dir: None });
+                            pin: None, entry_dir: None }));
                     }
                     Err(errno) => return Err(errno),
                 }
@@ -623,6 +659,20 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                     continue;
                 }
                 let (parent_node, dir_inode) = searched_inode.ok_or(ENOTDIR as u64)?;
+                if let Some(unlink) = unlink.filter(|_| is_final && !trailing_slash) {
+                    // The edit can skip allocating the physical pathname,
+                    // but must respect its limit after symlink expansion.
+                    let length = stack.iter().fold(name.len() + 1, |size, frame| {
+                        size.saturating_add(frame.name.len() + 1)
+                    });
+                    if length >= PATH_MAX {
+                        return Err(ENAMETOOLONG as u64);
+                    }
+                    if let Some(result) = unlink(&parent_node, &name) {
+                        result?;
+                        return Ok(None);
+                    }
+                }
                 let fs = &parent_node.filesystem;
                 let terminal = is_final && mode.uses_terminal_attrs();
                 let found = if terminal {
@@ -647,7 +697,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                         absent.push(b'/');
                     }
                     absent.extend_from_slice(&name);
-                    return Ok(Resolved {
+                    return Ok(Some(Resolved {
                         path: absent,
                         target: Target::Absent { mount, parent: dir },
                         last,
@@ -656,7 +706,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                         terminal_attrs: None,
                         pin,
                         entry_dir,
-                    });
+                    }));
                 };
                 let ino = inode.ino;
                 if inode.kind == NodeKind::Directory {
@@ -696,6 +746,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                     continue;
                 }
                 top_is_dir = inode.kind == NodeKind::Directory;
+                component_attrs = Some(inode);
                 if terminal {
                     let device = node.as_ref().map_or(parent_node.mount, |node| node.mount);
                     terminal_attrs = Some((device, inode));
@@ -721,7 +772,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
             let (inode, pin) = match terminal_attrs {
                 Some((_, attrs)) => (attrs, None),
                 None => {
-                    let (node, inode) = walk_node(stack.last(), mount, ino)?;
+                    let (node, inode) = walk_node(stack.last(), mount, ino, component_attrs)?;
                     if mode.uses_terminal_attrs() {
                         terminal_attrs = Some((node.mount, inode));
                     }
@@ -759,7 +810,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
         }
         Node::Virtual => (Target::Virtual, None, None),
     };
-    Ok(Resolved {
+    Ok(Some(Resolved {
         path: join(&stack)?,
         target,
         last,
@@ -768,7 +819,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
         terminal_attrs,
         pin,
         entry_dir,
-    })
+    }))
 }
 
 /// Resolve `path`, following symlinks, to an existing filesystem inode, as a

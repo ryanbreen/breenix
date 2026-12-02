@@ -354,7 +354,9 @@ impl PathCache {
         set.revision.fetch_add(1, Ordering::Release);
         for binding in slot.bindings.iter_mut().flat_map(|page| page.iter_mut()) {
             if binding.as_ref().is_some_and(|entry| entry.names(key, name)) {
+                // Fills replace an existing binding before choosing another way.
                 *binding = None;
+                break;
             }
         }
         INVALIDATIONS.fetch_add(1, Ordering::Relaxed);

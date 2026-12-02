@@ -4306,6 +4306,58 @@ impl<W: Wait + 'static> BreenFs<W> {
         let _ = state.retain_open();
         Ok(node)
     }
+    fn remove_entry(
+        &self,
+        dir: u64,
+        name: &[u8],
+        directory: bool,
+        check: impl Fn(NodeAttrs, u64, u32) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let _mutation = i7::exception("mutation");
+        let cost = if directory { CostOp::Rmdir } else { CostOp::Unlink };
+        let _operation = self.inner.costs.span(cost, CostPhase::Operation);
+        let state = self.mutation_admission_lock(cost)?;
+        state.writable()?;
+        let (mut state, (grant, victim)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
+            let parent = state.directory(dir)?;
+            let result = state.files.lookup(dir, name);
+            let victim = state.observed(result)?;
+            let inode = state.inode(victim)?;
+            let victim_kind = kind(inode.mode)?;
+            if !directory && victim_kind == NodeKind::Directory {
+                return Err(Errno(EISDIR).into());
+            }
+            check(parent, victim, inode.uid)?;
+            // Match ext2's held-directory policy before testing emptiness.
+            if directory && victim_kind == NodeKind::Directory {
+                state.path_cache.invalidate_name(dir, name);
+                if state.nodes.get(&victim).is_some_and(|entry| entry.node.strong_count() != 0) {
+                    return Err(Errno(EBUSY).into());
+                }
+            }
+            state.root_change(dir, &self.inner.root_frozen)?;
+            let grant = state.reserve_metadata(
+                &[dir, victim], 5, false, !directory,
+                if directory { Operation::Rmdir } else { Operation::Unlink },
+            )?;
+            Ok((grant, victim))
+        })?;
+        let _edit = self.inner.costs.span(cost, CostPhase::Edit);
+        if !directory {
+            state.path_cache.invalidate_name(dir, name);
+        }
+        let result = if directory {
+            state.files.rmdir(dir, name, now())
+        } else {
+            state.files.unlink(dir, name, now())
+        };
+        state.finish_metadata(&[dir, victim], grant, result)?;
+        let orphan = Self::take_orphan_cache_pin(&mut state, victim);
+        state.forget_unlinked_cache(victim);
+        drop(state);
+        drop(orphan);
+        Ok(())
+    }
     /// Release the namespace's cache pin after a successful last-link edit.
     /// The returned pin drops outside mount exclusion, where it may free the
     /// entire file cache. Descriptors and bindings retain the orphan until
@@ -5452,6 +5504,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 } else {
                     // N+1 made no change while N was frozen: N's next view is
                     // N+1's view as it stands.
+                    state.publication_trim = None;
                     state.files.log = None;
                     state.files.replay_bounds = None;
                     Some((core::mem::replace(&mut state.files.files, next), replay_copy))
@@ -6828,10 +6881,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn release_path_pins(&self) -> Result<(), Errno> {
         if self.inner.writable {
             let mut state = self.foreground_lock()?;
-            state.retain_open()?;
-            if !state.retained_events.is_empty() || !state.events.is_empty() {
-                return Err(Errno(EAGAIN));
-            }
+            while {
+                state.retain_open()?;
+                !state.retained_events.is_empty() || !state.events.is_empty()
+            } {}
         }
         Ok(())
     }
@@ -7168,55 +7221,21 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         state.finish_metadata(&[ino, dir], grant, result)
     }
     fn remove(&self, dir: u64, name: &[u8], which: Remove) -> Result<(), Errno> {
-        let _mutation = i7::exception("mutation");
-        let cost = if which.directory { CostOp::Rmdir } else { CostOp::Unlink };
-        let _operation = self.inner.costs.span(cost, CostPhase::Operation);
-        let state = self.mutation_admission_lock(cost)?;
-        state.writable()?;
-        let (mut state, (grant, victim)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
-            let parent = state.directory(dir)?;
-            let result = state.files.lookup(dir, name);
-            let victim = state.observed(result)?;
-            let inode = state.inode(victim)?;
-            let victim_kind = kind(inode.mode)?;
-            if !which.directory && victim_kind == NodeKind::Directory {
-                return Err(Errno(EISDIR).into());
+        self.remove_entry(dir, name, which.directory, |parent, victim, owner| {
+            if which.expected != victim || which.owner != owner || which.parent != parent.attrs {
+                return Err(Errno(EAGAIN));
             }
-            if which.expected != victim
-                || which.owner != inode.uid
-                || which.parent != parent.attrs
-            {
-                return Err(Errno(EAGAIN).into());
-            }
-            // Match ext2's held-directory policy before testing emptiness.
-            if which.directory && victim_kind == NodeKind::Directory {
-                state.path_cache.invalidate_name(dir, name);
-                if state.nodes.get(&victim).is_some_and(|entry| entry.node.strong_count() != 0) {
-                    return Err(Errno(EBUSY).into());
-                }
-            }
-            state.root_change(dir, &self.inner.root_frozen)?;
-            let grant = state.reserve_metadata(
-                &[dir, victim], 5, false, !which.directory,
-                if which.directory { Operation::Rmdir } else { Operation::Unlink },
-            )?;
-            Ok((grant, victim))
-        })?;
-        let _edit = self.inner.costs.span(cost, CostPhase::Edit);
-        if !which.directory {
-            state.path_cache.invalidate_name(dir, name);
+            Ok(())
+        })
+    }
+    fn unlink_file(
+        &self, dir: u64, name: &[u8], check: &dyn Fn(NodeAttrs, u32) -> Result<(), Errno>,
+    ) -> Option<Result<(), Errno>> {
+        self.pathname_cache(dir)?;
+        match self.remove_entry(dir, name, false, |parent, _, owner| check(parent, owner)) {
+            Err(Errno(EISDIR)) => None,
+            result => Some(result),
         }
-        let result = if which.directory {
-            state.files.rmdir(dir, name, now())
-        } else {
-            state.files.unlink(dir, name, now())
-        };
-        state.finish_metadata(&[dir, victim], grant, result)?;
-        let orphan = Self::take_orphan_cache_pin(&mut state, victim);
-        state.forget_unlinked_cache(victim);
-        drop(state);
-        drop(orphan);
-        Ok(())
     }
     fn rename(
         &self,

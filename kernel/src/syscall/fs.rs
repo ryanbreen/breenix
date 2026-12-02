@@ -1261,11 +1261,30 @@ pub fn sys_unlink(pathname: u64) -> SyscallResult {
 }
 fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
     use super::errno::{EISDIR, ENOENT, EPERM};
-    use crate::fs::namei::{Last, Target};
+    use crate::fs::{errno::Errno, namei::{self, Last, Target}};
 
-    let resolved = match resolve_user_entry_at(dirfd, pathname) {
-        Ok(r) => r,
-        Err(e) => return e,
+    let raw = match super::userptr::copy_path_bytes_from_user(pathname) {
+        Ok(path) => path,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let start = match super::at_path::directory_start(dirfd, raw.starts_with(b"/"), super::metadata::directory) {
+        Ok(start) => start,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let cred = match current_file_credentials() {
+        Ok(cred) => cred,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let resolved = match namei::unlink_from(&raw, start, &cred, &|parent, name| {
+        parent.filesystem.unlink_file(parent.ino, name, &|attrs, owner| {
+            super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, &cred, Some(owner))
+                .map(|_| ())
+                .map_err(|errno| Errno(errno as i32))
+        })
+    }) {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) => return SyscallResult::Ok(0),
+        Err(errno) => return SyscallResult::Err(errno),
     };
     let path = resolved.virtual_path().unwrap_or("");
 
@@ -1283,7 +1302,6 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
     }
     match resolved.target {
         Target::User { mount, node, parent } => {
-            let cred = match current_file_credentials() { Ok(c) => c, Err(e) => return SyscallResult::Err(e) };
             return ufs_status(crate::fs::ufs::path::remove(mount, node, parent, resolved.final_name(), false, &cred));
         }
         Target::Absent { .. } => return SyscallResult::Err(ENOENT as u64),
@@ -1291,10 +1309,6 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
         Target::Inode { .. } => {},
     }
 
-    let cred = match current_file_credentials() {
-        Ok(cred) => cred,
-        Err(errno) => return SyscallResult::Err(errno),
-    };
     let unlink_result = remove_entry(&resolved, false, &cred);
 
     match unlink_result {

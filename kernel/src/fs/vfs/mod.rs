@@ -444,6 +444,12 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// Refuse directory hard links with EPERM. Check VFS policy before mutation.
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno>;
     fn remove(&self, dir: u64, name: &[u8], which: Remove) -> Result<(), Errno>;
+    /// An ordinary unlink can authorize and remove a non-directory in the
+    /// backend walk. Decline for directories that may cover mounts or
+    /// when this backend needs the regular VFS lookup.
+    fn unlink_file(
+        &self, _dir: u64, _name: &[u8], _check: &dyn Fn(NodeAttrs, u32) -> Result<(), Errno>,
+    ) -> Option<Result<(), Errno>> { None }
     /// Refuse a directory moved into itself or a descendant with EINVAL.
     /// Check VFS policy after waits and before changing either entry.
     fn rename(

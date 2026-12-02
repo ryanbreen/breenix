@@ -140,6 +140,10 @@ the VMs in windows. Receipts, serial logs and QEMU command lines go to
 `~/Library/Caches/breenix-bench/runs/<run>/`. The rig stops only the QEMU
 processes it started, by the pid it recorded.
 
+For a targeted comparison of Breenix commits in one sitting, set
+`BREENIX_BENCH_BREENIX_ONLY=1` for both runs. The rig uses the same stamped
+Breenix inputs and guest shape, and writes just the Breenix series for each run.
+
 After both guests stop and both series are written, the rig removes
 `breenix-disk.raw` and `linux-disk.raw`. Receipts, serials, QEMU argv, logs and
 series stay available. To remove those same disks from existing runs whose

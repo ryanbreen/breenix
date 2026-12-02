@@ -740,13 +740,10 @@ fn dev161_unlink_only_retires_the_victim_name_and_two_attribute_records() {
     assert_eq!(stat(b"/d/file", &cred).unwrap().ino, ino);
 
     let work = cache_work(|| {
-        let entry = resolve_entry_from(b"/d/file", None, &cred).unwrap();
-        let parent = entry.entry_dir().unwrap();
-        let (_, victim) = entry.terminal_attrs.unwrap();
-        let directory = root.fs.read_attrs(parent.ino).unwrap();
-        root.fs.remove(parent.ino, entry.final_name(), Remove {
-            directory: false, expected: victim.ino, owner: victim.attrs.uid, parent: directory.attrs,
+        let result = crate::fs::native_namei::unlink_from(b"/d/file", None, &cred, &|parent, name| {
+            parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
         }).unwrap();
+        assert!(result.is_none(), "native unlink should complete during the walk");
     });
     let terminal: Vec<_> = work.into_iter().filter(|&(work, _)| match work {
         CacheWork::ReadAttrs(read) | CacheWork::FillName(read) | CacheWork::FillAttrs(read) => read == ino,
@@ -757,6 +754,7 @@ fn dev161_unlink_only_retires_the_victim_name_and_two_attribute_records() {
         (CacheWork::RetireAttrs(dir), true),
         (CacheWork::RetireAttrs(ino), true),
     ]);
+    assert_eq!(root.assert_entry(dir, b"file"), None);
 }
 
 #[test]
