@@ -196,11 +196,12 @@ pub enum Fill {
 }
 
 /// Resolve a first touch at `address` in `region`, an access its protection
-/// allows when `permitted`. The faulting page's checks, frame and install are
-/// main's; a fault on a hit (`FaultAhead::plan`)
-/// also maps the pages after it while they are absent, frames are available
-/// above the low watermark and the VMA lasts.
-pub fn fill<S: ZeroFill>(space: &S, region: &Region<'_>, address: u64, permitted: bool) -> Fill {
+/// allows when `permitted`, by a fault taken on an absent entry when
+/// `absent` (x86's P bit clear, an ARM64 translation fault). The faulting
+/// page's checks, frame and install are main's; a fault on a hit
+/// (`FaultAhead::plan`) also maps the pages after it while they are absent,
+/// frames are available above the low watermark and the VMA lasts.
+pub fn fill<S: ZeroFill>(space: &S, region: &Region<'_>, address: u64, permitted: bool, absent: bool) -> Fill {
     let page = address & !(PAGE - 1);
     let checked = space.with_table(|table| {
         if region.reserved && !table.mapped(page) {
@@ -210,8 +211,12 @@ pub fn fill<S: ZeroFill>(space: &S, region: &Region<'_>, address: u64, permitted
             return Some(Fill::Denied);
         }
         if table.mapped(page) {
-            // Present and permitted: copy-on-write's, or a stale entry.
-            return Some(Fill::NotFile);
+            // Taken on an absent entry: another fault, or another fault's
+            // run ahead, mapped it since. Invalid entries are not cached, so
+            // the access runs again on the new entry, and a permission fault
+            // it still takes comes back as one. Taken on a present entry:
+            // copy-on-write's, or a stale entry.
+            return Some(if absent { Fill::Resolved } else { Fill::NotFile });
         }
         None
     });

@@ -2882,7 +2882,9 @@ fn file_mapping_fault(
     let Some(space) = fault_space() else {
         return FaultOutcome::NotFile;
     };
-    crate::memory::fault::outcome_of(from_el0, crate::memory::fault::mapping_fault(regime, space, far, access, from_el0))
+    // A translation fault (status 0x04 to 0x07) found no valid entry.
+    let absent = (0x04..=0x07).contains(&(iss & 0x3F));
+    crate::memory::fault::outcome_of(from_el0, crate::memory::fault::mapping_fault(regime, space, far, access, absent, from_el0))
 }
 
 /// Grow the faulting process's user stack down to `far`.

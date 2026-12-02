@@ -106,11 +106,16 @@ pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
 /// runs here once `resolve` has dropped the mapping lock, and the access runs
 /// again and maps the page. A fault that may not park takes `absent_bound`'s
 /// SIGBUS, which a kernel copy turns into EFAULT through its fixup.
+///
+/// `absent` says the fault was taken on an absent entry (x86's P bit clear,
+/// an ARM64 translation fault), so a page another fault has mapped since is
+/// the access's to run again (`anon_map::handle_fault`).
 pub(crate) fn mapping_fault(
     regime: &Regime,
     space: &AddressSpace,
     address: u64,
     access: Access,
+    absent: bool,
     from_user: bool,
 ) -> Resolution {
     let may_fill = regime.mode == FaultMode::Sleepable;
@@ -121,7 +126,7 @@ pub(crate) fn mapping_fault(
         if super::anon_map::reserved_page_absent(space, &mapping.vmas, address) {
             return Lookup::WaitMapping;
         }
-        lookup_of(match super::anon_map::handle_fault(space, mapping, address, access) {
+        lookup_of(match super::anon_map::handle_fault(space, mapping, address, access, absent) {
             FaultOutcome::NotFile => {
                 let slot = if may_fill { Some(&mut fill) } else { None };
                 let outcome = super::file_map::handle_fault(space, mapping, address, access, slot);

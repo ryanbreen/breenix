@@ -19,12 +19,14 @@ use x86_64::{
 /// first. A private anonymous fault that continues its VMA's last forward
 /// run maps the pages after it too (`fault_ahead`). No PROCESS_MANAGER, and
 /// no sleep: the signal of an access that cannot complete is the caller's to
-/// raise.
+/// raise. A fault taken on an absent entry (`absent`) whose page another
+/// fault has mapped since runs again (`fault_ahead::fill`).
 pub(crate) fn handle_fault(
     space: &super::address_space::AddressSpace,
     mapping: &super::address_space::Mapping,
     address: u64,
     access: Access,
+    absent: bool,
 ) -> FaultOutcome {
     let vmas = &mapping.vmas;
     let Some(vma) = covering_vma(vmas, address) else {
@@ -60,7 +62,7 @@ pub(crate) fn handle_fault(
             .then_some(&vma.ahead),
     };
     let anon = Anon { space, flags: page_flags(prot) };
-    match super::fault_ahead::fill(&anon, &region, address, permitted(prot, access)) {
+    match super::fault_ahead::fill(&anon, &region, address, permitted(prot, access), absent) {
         super::fault_ahead::Fill::Resolved => FaultOutcome::Resolved,
         super::fault_ahead::Fill::NotFile => FaultOutcome::NotFile,
         super::fault_ahead::Fill::Denied => FaultOutcome::Signal(crate::signal::constants::SIGSEGV),
