@@ -434,6 +434,21 @@ fn commit_keeps_unchanged_name_and_attribute_entries() {
 }
 
 #[test]
+fn warm_absolute_stat_uses_no_backend_passes() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"dir");
+    let ino = root.file(dir, b"leaf");
+    let cred = Credentials::kernel();
+
+    let path = b"/dir/leaf";
+    let expected = root.fs.read_attrs(ino).unwrap();
+    assert_eq!(caller_attrs(path, true, None, &cred), Ok(expected));
+    let before = root.passes();
+    assert_eq!(caller_attrs(path, true, None, &cred), Ok(expected));
+    assert_eq!(root.passes() - before, 0, "warm stat entered BreenFS");
+}
+
+#[test]
 fn repeated_deep_stat_uses_at_most_three_mount_passes() {
     let (_registry, root) = fixture();
     let mut dir = root.root;
