@@ -1,8 +1,8 @@
 //! The production queue against the host device.
 
 use crate::blk_queue::{
-    request_type, status, Admission, BlkQueue, ChainStorage, Drain, Limits, RangeTable, RequestError,
-    SubmitError, split_layout, split_queue_size, SplitLayout, MAX_SEGMENTS,
+    request_type, status, Admission, BlkQueue, ChainStorage, DmaMemory, Drain, Limits, RangeTable,
+    RequestError, SubmitError, split_layout, split_queue_size, SplitLayout, FRAME_BYTES, MAX_SEGMENTS,
 };
 use crate::device::{self, Device, Dma, Handle, Ring, Taken};
 
@@ -454,4 +454,143 @@ fn a_small_ring_gets_a_shorter_chain_instead_of_no_device() {
     assert_eq!(queue.finish(&mut dma, slot, None), Ok(()));
     assert_eq!(queue.free_descriptors(), SIZE);
     assert_eq!(&dev.disk[..len], &data[..]);
+}
+
+#[test]
+fn pooled_frames_stay_with_each_attempt_through_retirement_or_stop() {
+    let mem = device::shared(SIZE);
+    let mut dev = Device::new(&mem, DISK_SECTORS);
+    let mut dma = Dma(mem.clone());
+    let storage: Vec<_> = (0..4).map(|slot| {
+        let mut chain = ChainStorage::EMPTY;
+        chain.header = 0x1000 + 16 * slot as u64;
+        chain.status = 0x2000 + 16 * slot as u64;
+        let base = 0x10_000 + 0x4_000 * slot as u64;
+        chain.frames[..3].copy_from_slice(&[base, base + 4096, base + 8192]);
+        chain.frame_count = 3;
+        chain
+    }).collect();
+    let mut queue = BlkQueue::new(Ring(mem.clone()), SIZE, MODERN, &storage)
+        .expect("four contiguous three-frame slots need twelve descriptors");
+    let source = pattern(3, 0, 3 * 4096);
+    let slots: Vec<_> = (1..=4).map(|tag| {
+        let slot = queue.reserve(tag).unwrap();
+        queue.submit(&mut dma, slot, request_type::OUT, 32 * tag as u64,
+            Some(&source), source.len()).unwrap();
+        slot
+    }).collect();
+    assert!(queue.publish());
+    let taken = dev.take();
+    assert_eq!(taken.len(), 4);
+    assert_eq!(queue.reserve(5), None);
+    assert_eq!(queue.finish(&mut dma, slots[0], None), Err(RequestError::Pending));
+
+    dev.complete(&taken[1], status::IOERR, None);
+    assert_eq!(queue.drain(&mut dma, |_, _| {}), Drain::Completed(1));
+    assert_eq!(queue.finish(&mut dma, slots[1], None), Err(RequestError::Media));
+    let retry = queue.reserve(5).unwrap();
+    assert_eq!(retry, slots[1]);
+    let replacement = pattern(4, 1, source.len());
+    queue.submit(&mut dma, retry, request_type::OUT, taken[1].sector,
+        Some(&replacement), replacement.len()).unwrap();
+    assert!(queue.publish());
+    let attempt = dev.take().pop().unwrap();
+    assert_eq!(attempt.data[0].addr, taken[1].data[0].addr);
+    for chain in [&taken[0], &taken[2], &taken[3]] {
+        let mut observed = vec![0; source.len()];
+        mem.borrow().bus.load(chain.data[0].addr, &mut observed);
+        assert_eq!(observed, source);
+    }
+
+    queue.stop();
+    dev.complete(&attempt, status::OK, None);
+    assert_eq!(queue.drain(&mut dma, |_, _| panic!("stopped queue retired a chain")), Drain::Stopped);
+    for slot in slots {
+        assert_eq!(queue.finish(&mut dma, slot, None), Err(RequestError::Lost));
+    }
+    assert_eq!(queue.reserve(6), None, "unaccounted frames need a reset");
+    let start = attempt.sector as usize * 512;
+    assert_eq!(&dev.disk[start..start + replacement.len()], &replacement);
+}
+
+#[test]
+fn pooled_writes_split_at_segment_and_size_limits() {
+    let mem = device::shared(SIZE);
+    let mut dev = Device::new(&mem, DISK_SECTORS);
+    let mut dma = Dma(mem.clone());
+    let mut storage = storage()[1]; // two physically adjacent pages
+    storage.frames[2] = storage.frames[1] + 4096;
+    storage.frame_count = 3;
+    let limits = Limits { seg_max: 3, size_max: 3584, exact_used_len: true };
+    let mut queue = BlkQueue::new(Ring(mem), SIZE, limits, &[storage]).unwrap();
+    // Three 3.5 KiB segments fit, even across physical frame boundaries.
+    let source = pattern(8, 7, 23 * 512);
+    let mut sector = 17;
+    let mut writes = Vec::new();
+    for bytes in source.chunks(queue.chain_bytes()) {
+        let slot = queue.reserve(1).unwrap();
+        queue.submit(&mut dma, slot, request_type::OUT, sector, Some(bytes), bytes.len()).unwrap();
+        assert!(queue.publish());
+        let chain = dev.take().pop().unwrap();
+        writes.push((chain.sector, chain.data.iter().map(|desc| desc.len).collect::<Vec<_>>()));
+        dev.complete(&chain, status::OK, None);
+        assert_eq!(queue.drain(&mut dma, |_, _| {}), Drain::Completed(1));
+        assert_eq!(queue.finish(&mut dma, slot, None), Ok(()));
+        sector += (bytes.len() / 512) as u64;
+    }
+    assert_eq!(writes, [(17, vec![3584, 3584, 3584]), (38, vec![1024])]);
+    assert_eq!(&dev.disk[17 * 512..40 * 512], &source);
+    assert_eq!(dev.disk[17 * 512 - 1], 0);
+    assert_eq!(dev.disk[40 * 512], 0);
+}
+
+#[test]
+fn pooled_write_uses_planned_contiguous_storage() {
+    let budget = 2 * 1024 * 1024;
+    assert_eq!(MODERN.pool_plan(256, budget), Some((16, 128 * 1024)));
+    assert_eq!(MODERN.pool_plan(2, budget), None);
+    assert_eq!(MODERN.pool_plan(256, FRAME_BYTES - 1), None);
+    assert_eq!(MODERN.pool_plan(256, FRAME_BYTES), Some((1, FRAME_BYTES)));
+
+    let limits = Limits { seg_max: 3, size_max: 3584, ..MODERN };
+    // Two slots each get two data descriptors after the header and status.
+    let (chains, bytes) = limits.pool_plan(8, budget).unwrap();
+    assert_eq!((chains, bytes), (2, 7168));
+    assert_eq!(limits.pool_plan(16, budget), Some((5, 3584)));
+    assert_eq!(limits.pool_plan(256, budget), Some((16, 10_752)));
+    assert_eq!(Limits { size_max: 256, ..limits }.pool_plan(8, budget), None);
+
+    let mem = device::shared(8);
+    let mut dev = Device::new(&mem, DISK_SECTORS);
+    let mut dma = Dma(mem.clone());
+    let storage = [
+        ChainStorage::contiguous(0x1000, 0x2000, 0x10_000, bytes),
+        ChainStorage::contiguous(0x1010, 0x2010, 0x12_000, bytes),
+    ];
+    let mut queue = BlkQueue::new(Ring(mem.clone()), 8, limits, &storage).unwrap();
+    assert_eq!(queue.chain_bytes(), bytes);
+    for (index, base) in [0x10_000, 0x12_000].into_iter().enumerate() {
+        let slot = queue.reserve(index as u32 + 1).unwrap();
+        let addr = queue.reserved_write_buffer(slot, bytes).unwrap();
+        assert_eq!(addr, base);
+        dma.write_bytes(addr, &pattern(5, index, bytes));
+        queue.submit_copied_write(&mut dma, slot, 32 * index as u64, bytes).unwrap();
+    }
+    assert_eq!(queue.free_descriptors(), 0);
+    assert!(queue.publish());
+    let taken = dev.take();
+    assert_eq!(taken.len(), chains);
+    for (index, chain) in taken.iter().enumerate() {
+        let base = [0x10_000, 0x12_000][index];
+        let segments: Vec<_> = chain.data.iter().map(|desc| (desc.addr, desc.len)).collect();
+        assert_eq!(segments, [(base, 3584), (base + 3584, 3584)]);
+        dev.complete(chain, status::OK, None);
+        let start = index * 32 * 512;
+        assert_eq!(&dev.disk[start..start + bytes], &pattern(5, index, bytes));
+    }
+    assert_eq!(queue.drain(&mut dma, |_, _| {}), Drain::Completed(chains));
+    for slot in 0..chains {
+        assert_eq!(queue.finish(&mut dma, slot, None), Ok(()));
+    }
+    assert_eq!(queue.free_descriptors(), 8);
 }

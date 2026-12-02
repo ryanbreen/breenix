@@ -255,6 +255,10 @@ impl BlockDevice for VirtioBlockWrapper {
         block_driver::max_single_write_bytes(self.device_index)
     }
 
+    fn max_write_window_bytes(&self) -> usize {
+        block_driver::max_write_window_bytes(self.device_index)
+    }
+
     fn block_size(&self) -> usize {
         self.block_size
     }

@@ -175,7 +175,8 @@ impl BlockDevice for Recorder {
 /// block, block count).
 struct WriteRequests {
     bytes: HostMutex<Vec<u8>>,
-    writes: HostMutex<Vec<(u64, usize)>>,
+    writes: HostMutex<Vec<(u64, usize, usize)>>,
+    write_window: usize,
 }
 impl BlockDevice for WriteRequests {
     fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
@@ -189,9 +190,10 @@ impl BlockDevice for WriteRequests {
     fn write_blocks(&self, block: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         let at = block as usize * BS;
         self.bytes.lock().unwrap()[at..at + count * BS].copy_from_slice(&bytes[..count * BS]);
-        self.writes.lock().unwrap().push((block, count));
+        self.writes.lock().unwrap().push((block, count, super::dirty_heap_bound::allocation_peak()));
         Ok(())
     }
+    fn max_write_window_bytes(&self) -> usize { self.write_window }
     fn block_size(&self) -> usize { BS }
     fn num_blocks(&self) -> u64 { 16_384 }
     fn flush(&self) -> Result<(), BlockError> { Ok(()) }
@@ -204,40 +206,89 @@ impl BlockDevice for WriteRequests {
 /// each file's run on its own: 64 requests for 64 adjacent blocks.
 #[test]
 fn a_commit_joins_adjacent_small_files_into_one_request_per_run() {
+    check_small_file_joins(0, &[64]);
+}
+
+/// DEV-174: a pooled device joins adjacent extents up to 64 KiB and a
+/// second commit, with more extents, reuses the buffer from the first.
+#[test]
+fn pooled_small_file_joins_are_bounded_and_reused() {
+    check_small_file_joins(8 * crate::block::cache::RUN_BYTES, &[32, 64]);
+}
+
+fn check_small_file_joins(write_window: usize, generations: &[u8]) {
+    const JOIN_BLOCKS: usize = (64 * 1024) / BS;
     let device = Arc::new(WriteRequests {
         bytes: HostMutex::new(vec![0; 16_384 * BS]),
         writes: HostMutex::new(Vec::new()),
+        write_window,
     });
     let sb = superblock(0x84);
     let mut files = Files::format(DeviceStore(device.as_ref()), &sb).unwrap();
     files.fsync(device.as_ref(), &mut Committer::format(sb)).unwrap();
     drop(files);
-    let fs = BreenFs::mount_writable(device.clone(), Arc::new(BufferCache::new(YieldWait)), 3_410_003, 1).unwrap();
-    let nodes: Vec<_> = (0..64u8).map(|n| {
-        let node = create(&fs, &[b'f', b'0' + n / 10, b'0' + n % 10]);
-        write_at(&fs, &node, 0, &[n; BS]);
-        node
-    }).collect();
-    device.writes.lock().unwrap().clear();
-    fs.fsync(&nodes[0], false).unwrap();
-    let mut blocks = alloc::collections::BTreeSet::new();
-    for node in &nodes {
-        let extents = fs.inner.state.lock().files.extents(node.ino).unwrap();
-        blocks.extend(super::fill_interface::data_blocks(&extents));
-    }
-    assert_eq!(blocks.len(), 64, "each file holds one data block");
-    let runs = blocks.iter().fold((0, None), |(runs, last): (usize, Option<(u64, usize)>), &block| {
-        match last {
-            Some((end, len)) if end == block && len < crate::block::cache::RUN_BYTES / BS => (runs, Some((block + 1, len + 1))),
-            _ => (runs + 1, Some((block + 1, 1))),
+    let mount = 3_410_003 + usize::from(write_window != 0);
+    let fs = BreenFs::mount_writable(
+        device.clone(), Arc::new(BufferCache::new(YieldWait)), mount, 1,
+    ).unwrap();
+    for (generation, &count) in generations.iter().enumerate() {
+        let nodes: Vec<_> = (0..count).map(|n| {
+            let name = alloc::format!("f{generation}-{n:02}");
+            let node = create(&fs, name.as_bytes());
+            write_at(&fs, &node, 0, &[n; BS]);
+            node
+        }).collect();
+        device.writes.lock().unwrap().clear();
+        // Measure from the start of write-cached up to each data submission.
+        // The cache's subsequent metadata batch allocates its own scratch.
+        use super::dirty_heap_bound::{reset_allocation_peak, restore_allocation_peak};
+        use super::super::preempt::context::{self, Event};
+        let mut previous = 0;
+        context::observer(Some(Box::new(move |event| match event {
+            Event::Phase { op: "commit", phase: "write-cached", begin: true } => {
+                previous = reset_allocation_peak();
+            }
+            Event::Phase { op: "commit", phase: "write-cached", begin: false } => {
+                restore_allocation_peak(previous);
+            }
+            _ => {}
+        })));
+        let published = fs.fsync(&nodes[0], false);
+        context::observer(None);
+        published.unwrap();
+
+        let mut blocks = BTreeMap::new();
+        for (payload, node) in nodes.iter().enumerate() {
+            let extents = fs.inner.state.lock().files.extents(node.ino).unwrap();
+            for block in super::fill_interface::data_blocks(&extents) {
+                assert!(blocks.insert(block, payload as u8).is_none());
+            }
         }
-    }).0;
-    let data: Vec<_> = device.writes.lock().unwrap().iter().copied()
-        .filter(|&(start, count)| (start..start + count as u64).any(|block| blocks.contains(&block)))
-        .collect();
-    assert!(data.iter().all(|&(start, count)| (start..start + count as u64).all(|block| blocks.contains(&block))),
-        "a data request also wrote metadata: {data:?}");
-    assert_eq!(data.len(), runs, "data write requests for {runs} runs of adjacent blocks: {data:?}");
+        assert_eq!(blocks.len(), count as usize, "each file holds one data block");
+        let runs = blocks.keys().fold((0, None), |(runs, last): (usize, Option<(u64, usize)>), &block| {
+            match last {
+                Some((end, len)) if end == block && len < JOIN_BLOCKS => (runs, Some((block + 1, len + 1))),
+                _ => (runs + 1, Some((block + 1, 1))),
+            }
+        }).0;
+        let data: Vec<_> = device.writes.lock().unwrap().iter().copied()
+            .filter(|&(start, count, _)| (start..start + count as u64).any(|block| blocks.contains_key(&block)))
+            .collect();
+        assert!(data.iter().all(|&(_, count, _)| count <= JOIN_BLOCKS),
+            "joined data request exceeds 64 KiB: {data:?}");
+        assert!(data.iter().all(|&(start, count, _)| (start..start + count as u64).all(|block| blocks.contains_key(&block))),
+            "a data request also wrote metadata: {data:?}");
+        assert_eq!(data.len(), runs, "data write requests for {runs} runs of adjacent blocks: {data:?}");
+        let disk = device.bytes.lock().unwrap();
+        for (block, payload) in blocks {
+            let at = block as usize * BS;
+            assert_eq!(&disk[at..at + BS], &[payload; BS], "data block {block}");
+        }
+        if generation != 0 {
+            assert!(data.iter().all(|&(_, _, peak)| peak < 64 * 1024),
+                "second publication allocated a join-sized buffer before a data write: {data:?}");
+        }
+    }
 }
 
 /// The selections of a flush window's `writes` that reach the media: all of

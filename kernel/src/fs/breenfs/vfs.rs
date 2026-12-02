@@ -850,6 +850,8 @@ struct MountState<W: Wait + 'static> {
     // Frozen N whose preparation the heap refused, unchanged since its
     // freeze, until memory frees (DEV-88(3)). Its receipts keep waiting.
     parked: Option<Box<FrozenGeneration<W>>>,
+    // Short data writes share one join buffer. Frozen N borrows it until install.
+    write_join: Vec<u8>,
     // The memory epoch of the last refused publication step, which a retry
     // waits to see change (`memory::ready`).
     memory_wait: Option<u64>,
@@ -3181,6 +3183,7 @@ struct FrozenGeneration<W: Wait + 'static> {
     // Whether N+1 recorded a change to replay (the replay log's flag).
     recorded: Arc<AtomicBool>,
     commit: FrozenCommit,
+    write_join: Vec<u8>,
     // Shared with readers through MountState.pending until install.
     pages: Arc<FrozenPages>,
     dirty_nodes: OrderedSet<u64>,
@@ -3749,6 +3752,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 publication_trim: None,
                 replay_cursor: ReplayCursor::default(),
                 parked: None,
+                write_join: Vec::new(),
                 memory_wait: None,
                 memory_waits: 0,
                 installed: None,
@@ -5443,6 +5447,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 self.inner.cache.buffers(),
                 &self.inner.costs.device(self.inner.device.as_ref()),
                 &group,
+                &mut frozen.write_join,
                 #[cfg(feature = "breenfs_commit_window")]
                 armed.and_then(|(faults, _)| faults.selected_window()),
                 #[cfg(feature = "breenfs_corrupt_inject")]
@@ -5477,6 +5482,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if let Some(committer) = state.committer.as_mut() {
                     committer.install(sb);
                 }
+                state.write_join = core::mem::take(&mut frozen.write_join);
                 state.memory_wait = None;
                 state.durable = sb.clone();
                 state.marked.retain(|&(generation, _)| generation > sb.generation);
@@ -5771,6 +5777,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             files: Some(files),
             recorded,
             commit,
+            write_join: core::mem::take(&mut state.write_join),
             pages,
             dirty_nodes: core::mem::take(&mut state.dirty_nodes),
             touches: core::mem::take(&mut state.touches),

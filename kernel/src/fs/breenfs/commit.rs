@@ -517,6 +517,7 @@ impl PreparedCommit {
         cache: &BufferCache<W>,
         device: &dyn BlockDevice,
         group: &WriteGroup,
+        joined: &mut Vec<u8>,
         #[cfg(feature = "breenfs_commit_window")]
         window: Option<faults::Window>,
         #[cfg(feature = "breenfs_corrupt_inject")]
@@ -528,6 +529,8 @@ impl PreparedCommit {
         if !matches!(group, WriteGroup::Hold(_)) || sector == 0 || BLOCK_SIZE % sector != 0 {
             return Err(at(Stage)(BlockError::IoError));
         }
+        let write_window = device.max_write_window_bytes() / sector * sector;
+        let run_bytes = if write_window == 0 { RUN_BYTES } else { write_window };
         let mut uncached = false;
         let mut write_range = |start: u64, bytes: &[u8]| {
             let mut staged = 0;
@@ -559,7 +562,7 @@ impl PreparedCommit {
                 // The batch above has completed. Write the remaining bytes
                 // without another copy when peer buffers keep the cache full.
                 let mut block = start + staged as u64;
-                for run in bytes[staged * sector..].chunks(RUN_BYTES) {
+                for run in bytes[staged * sector..].chunks(run_bytes) {
                     preemption_point();
                     cache.write_uncached(device, block, run).map_err(at(DataWrite))?;
                     block += (run.len() / sector) as u64;
@@ -575,21 +578,22 @@ impl PreparedCommit {
         // 11.3, 14). Each run of it goes to the device under the cache's
         // admission, which orders it with the staged nodes and retires any
         // stale copy of its blocks; the group's submit and the data flush
-        // below still precede the superblock writes. Short runs that are
-        // adjacent on the device are joined in `joined`, up to RUN_BYTES, so
-        // a commit of many small files writes as few requests as the staged
-        // submit did; if that buffer is refused, each run goes on its own.
+        // below still precede the superblock writes. Join adjacent short
+        // extents up to RUN_BYTES. Large extents use their prepared bytes
+        // directly and can fill the device's write window.
         let write_data = |start: u64, bytes: &[u8]| {
             let mut block = start;
-            for run in bytes.chunks(RUN_BYTES) {
+            for run in bytes.chunks(run_bytes) {
                 preemption_point();
                 cache.write_uncached(device, block, run).map_err(at(DataWrite))?;
                 block += (run.len() / sector) as u64;
             }
             Ok::<(), PublicationError>(())
         };
-        let mut joined = Vec::new();
-        let join = joined.try_reserve_exact(RUN_BYTES).is_ok();
+        joined.clear();
+        let join = joined.capacity() >= RUN_BYTES
+            || (self.data.iter().any(|(_, bytes)| bytes.len() < RUN_BYTES)
+                && joined.try_reserve_exact(RUN_BYTES).is_ok());
         let mut joined_start = 0;
         for (&addr, bytes) in self.data.iter() {
             preemption_point();
@@ -604,22 +608,29 @@ impl PreparedCommit {
                 })?;
                 continue;
             }
-            let follows = joined_start + (joined.len() / sector) as u64 == start;
-            if !joined.is_empty() && !(follows && joined.len() + bytes.len() <= RUN_BYTES) {
-                write_data(joined_start, &joined)?;
-                joined.clear();
-            }
-            if !join || bytes.len() >= RUN_BYTES {
+            if !join {
                 write_data(start, bytes)?;
                 continue;
             }
-            if joined.is_empty() {
-                joined_start = start;
+            if !joined.is_empty() {
+                let follows = joined_start + (joined.len() / sector) as u64 == start;
+                if follows && joined.len() + bytes.len() <= RUN_BYTES {
+                    joined.extend_from_slice(bytes);
+                    continue;
+                }
+                write_data(joined_start, joined)?;
+                joined.clear();
             }
-            joined.extend_from_slice(bytes);
+            if bytes.len() >= RUN_BYTES {
+                write_data(start, bytes)?;
+            } else {
+                joined_start = start;
+                joined.extend_from_slice(bytes);
+            }
         }
         if !joined.is_empty() {
-            write_data(joined_start, &joined)?;
+            write_data(joined_start, joined)?;
+            joined.clear();
         }
         cache.submit(device, group).wait().map_err(at(DataWrite))?;
         #[cfg(feature = "breenfs_commit_window")]
@@ -766,6 +777,7 @@ impl DataRuns for OrderedMap<u64, Vec<u8>> {
     fn runs(&self) -> impl Iterator<Item = (u64, usize)> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.len())) }
     fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.as_slice())) }
 }
+
 /// A transaction or SPACE failure during preparation: a refused allocation
 /// stays one (`NodeRead` with cause Allocation), so the publication can keep
 /// frozen N for a retry (DEV-88(3)); the rest are EIO.

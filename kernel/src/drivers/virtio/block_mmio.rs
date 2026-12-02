@@ -1,11 +1,10 @@
 //! VirtIO Block Device Driver for ARM64 (MMIO Transport)
 //!
 //! Several request chains run at once on queue 0 (E4.1). Each chain slot owns
-//! a header, a status byte and data frames allocated one by one; the shared
-//! `blk_queue` engine builds and drains the split ring. A synchronous
-//! multi-sector call keeps a bounded window of chains in flight and notifies
-//! once per window; callers whose sector ranges overlap, when either writes,
-//! wait for each other, and a flush waits for the requests in flight.
+//! a header, a status byte and preallocated DMA pages. The shared
+//! `blk_queue` engine builds and drains the split ring. A pooled write can
+//! start device I/O while the caller fills more slots. Overlapping ranges
+//! wait for each other when either writes, and a flush waits for prior writes.
 
 use super::{blk_config, blk_wait};
 use super::blk_queue::{
@@ -511,11 +510,10 @@ pub const SECTOR_SIZE: usize = blk_queue::SECTOR_BYTES;
 /// as a single one-frame chain, only when no data frames could be allocated.
 const DMA_DATA_SIZE: usize = 4096;
 
-/// Data frames each chain slot owns: 64 KiB, the block cache's RUN_BYTES, so
-/// one coalesced cache run is one request (E24 ledger 368, #3040).
+/// The fragmented fallback uses the original 64 KiB chains.
 const CHAIN_FRAMES: usize = MAX_SEGMENTS;
-/// Data frames one device may hold for its chains.
-const DATA_BUDGET_BYTES: usize = 512 * 1024;
+const FALLBACK_BYTES: usize = 512 * 1024;
+const READ_CHAIN_BYTES: usize = CHAIN_FRAMES * DMA_DATA_SIZE;
 /// The largest queue this driver sets up.
 const QUEUE_SIZE_LIMIT: u16 = 256;
 const QUEUE_LAYOUT: SplitLayout = split_layout(QUEUE_SIZE_LIMIT, 4096);
@@ -589,6 +587,8 @@ struct BlockDeviceState {
     slot: usize,
     /// Data bytes one chain carries, in whole sectors.
     chain_bytes: usize,
+    /// Bytes in the dedicated pool, 0 when using fragmented fallback storage.
+    write_window_bytes: usize,
 }
 
 /// One device's split ring as the engine writes and reads it.
@@ -771,6 +771,43 @@ fn stop_device(device_index: usize, guard: BlockMmioRequestGuard<'_>) {
     guard.wedge();
 }
 
+/// Give every slot its own contiguous run before exposing the queue.
+fn pooled_storage(
+    device_index: usize,
+    chains: usize,
+    mut bytes: usize,
+    out: &mut [ChainStorage; MAX_CHAINS],
+) -> Option<usize> {
+    use crate::memory::dma::{self, DmaBuffer, Limit};
+    let header = dma::bus_of(unsafe { &raw const REQ_HEADERS[device_index] } as u64);
+    let status = dma::bus_of(unsafe { &raw const STATUS_BUFS[device_index] } as u64);
+    loop {
+        let mut buffers: [Option<DmaBuffer>; MAX_CHAINS] = [const { None }; MAX_CHAINS];
+        let mut allocated = 0;
+        for slot in &mut buffers[..chains] {
+            let Some(buffer) = dma::alloc(bytes, Limit::Any) else { break };
+            *slot = Some(buffer);
+            allocated += 1;
+        }
+        if allocated == chains {
+            for (index, buffer) in buffers.into_iter().flatten().enumerate() {
+                let addr = buffer.phys();
+                buffer.leak();
+                let offset = 16 * index as u64;
+                out[index] = ChainStorage::contiguous(header + offset, status + offset, addr, bytes);
+            }
+            return Some(bytes);
+        }
+        buffers.into_iter().flatten().for_each(DmaBuffer::free);
+        if bytes <= DMA_DATA_SIZE {
+            return None;
+        }
+        // A fragmented machine can still make a smaller pool. Retry only
+        // allocations for storage that has never been exposed to the device.
+        bytes = (bytes / 2 / DMA_DATA_SIZE * DMA_DATA_SIZE).max(DMA_DATA_SIZE);
+    }
+}
+
 /// Chain storage for a device: its static headers and status bytes, and
 /// `frames` data frames per chain allocated one by one. A device that gets no
 /// frames runs one chain over its static page.
@@ -840,6 +877,8 @@ pub fn init() -> Result<(), &'static str> {
     crate::serial_println!("[virtio-blk] Searching for block devices...");
 
     let mut found = 0usize;
+    let ram = crate::memory::frame_allocator::memory_stats().total_bytes as usize;
+    let mut pool_remaining = ram / 128;
 
     // Find block devices in MMIO space
     for i in 0..VIRTIO_MMIO_COUNT {
@@ -850,7 +889,8 @@ pub fn init() -> Result<(), &'static str> {
         if let Some(device) = VirtioMmioDevice::probe(base) {
             if device.device_id() == device_id::BLOCK {
                 crate::serial_println!("[virtio-blk] Found block device {} at {:#x}", found, base);
-                init_device(device, found, i)?;
+                let budget = (ram / 256).min(pool_remaining);
+                pool_remaining -= init_device(device, found, i, budget)?;
                 found += 1;
                 DEVICE_COUNT.store(found, core::sync::atomic::Ordering::Release);
                 crate::drivers::device_class::storage_initialized("virtio-blk", found);
@@ -872,7 +912,8 @@ fn init_device(
     mut device: VirtioMmioDevice,
     device_index: usize,
     slot: usize,
-) -> Result<(), &'static str> {
+    pool_budget: usize,
+) -> Result<usize, &'static str> {
     let version = device.version();
     crate::serial_println!("[virtio-blk] Device {} version: {}", device_index, version);
 
@@ -957,14 +998,22 @@ fn init_device(
         device.set_queue_ready(true);
     }
 
-    // A small ring gets a shorter chain rather than no device.
-    let (chains, frames) = limits
-        .chain_plan(queue_size, CHAIN_FRAMES, DATA_BUDGET_BYTES / 4096)
-        .ok_or("VirtIO block queue too small for one request")?;
-
-    // Taken after the queue checks, so a refused device holds no frames.
     let mut storage = [ChainStorage::EMPTY; MAX_CHAINS];
-    let made = chain_storage(device_index, chains, frames, &mut storage);
+    let pool = (device_features & features::RO == 0)
+        .then(|| limits.pool_plan(queue_size, pool_budget))
+        .flatten()
+        .and_then(|(chains, bytes)| {
+            pooled_storage(device_index, chains, bytes, &mut storage).map(|bytes| (chains, bytes))
+        });
+    let (made, write_window_bytes, pool_bytes) = match pool {
+        Some((chains, bytes)) => (chains, chains * bytes, chains * bytes.div_ceil(DMA_DATA_SIZE) * DMA_DATA_SIZE),
+        None => {
+            let (chains, frames) = limits
+                .chain_plan(queue_size, CHAIN_FRAMES, FALLBACK_BYTES / DMA_DATA_SIZE)
+                .ok_or("VirtIO block queue too small for one request")?;
+            (chain_storage(device_index, chains, frames, &mut storage), 0, 0)
+        }
+    };
     let ring = MmioRing { base: queue_mem, avail: layout.avail, used: layout.used };
     let engine = BlkQueue::new(ring, queue_size, limits, &storage[..made])
         .map_err(|_| "VirtIO block chain storage does not fit the queue")?;
@@ -983,6 +1032,7 @@ fn init_device(
             device_features,
             slot,
             chain_bytes,
+            write_window_bytes,
         });
     }
 
@@ -1007,7 +1057,7 @@ fn init_device(
         "[virtio-blk] Block device {} initialized successfully",
         device_index
     );
-    Ok(())
+    Ok(pool_bytes)
 }
 
 fn block_device_state(device_index: usize) -> Result<&'static BlockDeviceState, &'static str> {
@@ -1125,7 +1175,7 @@ enum Data<'a> {
 }
 
 /// One synchronous request of any length: whole chains, a bounded window of
-/// them on the device at once, one notification per window. The caller holds
+/// them on the device at once. The caller holds
 /// admission for the whole range. Each chain issued is waited for, even
 /// after another has failed, so no chain outlives the call; the first failure
 /// is returned. A wait that has to be abandoned stops the device instead.
@@ -1142,7 +1192,8 @@ fn transfer(
         Data::Flush => (request_type::FLUSH, 0),
     };
     let completions = &COMPLETIONS[device_index];
-    let chunk = state.chain_bytes;
+    let chunk = if kind == request_type::IN { state.chain_bytes.min(READ_CHAIN_BYTES) } else { state.chain_bytes };
+    let pooled = kind == request_type::OUT && state.write_window_bytes != 0;
     // The boot thread's bounded polling keeps one request on the device.
     let window = if guard.io == IoContext::Sleepable { MAX_CHAINS } else { 1 };
     let chunks = if total == 0 { 1 } else { total.div_ceil(chunk) };
@@ -1153,37 +1204,68 @@ fn transfer(
     let mut failure: Option<TransferFailure> = None;
 
     loop {
-        // Fill the window, then make it visible with one index store.
-        let mut published = false;
+        // Publish the first pooled chain early. The rest share a notify.
+        let mut staged = false;
         while failure.is_none() && next < chunks && count < window {
             let offset = next * chunk;
             let len = (total - offset).min(chunk);
             let sector = start_sector + (offset / SECTOR_SIZE) as u64;
-            let submitted = with_engine(device_index, |engine| {
+            let write = match &data {
+                Data::Write(buffer) => Some(&buffer[offset..offset + len]),
+                _ => None,
+            };
+            let reserved = with_engine(device_index, |engine| {
                 if engine.is_stopped() {
                     return Err(Some(SubmitError::Stopped));
                 }
                 let token = completions.next_completion_token();
                 let slot = BlkQueue::reserve(engine, token).ok_or(None)?;
                 completions.slots[slot].completion.reset();
-                let write = match &data {
-                    Data::Write(buffer) => Some(&buffer[offset..offset + len]),
-                    _ => None,
-                };
+                if pooled {
+                    if let Some(addr) = engine.reserved_write_buffer(slot, len) {
+                        return Ok((slot, token, Some(addr)));
+                    }
+                }
                 match engine.submit(&mut DirectMap, slot, kind, sector, write, len) {
-                    Ok(_) => Ok((slot, token)),
+                    Ok(_) => Ok((slot, token, None)),
                     Err(error) => {
                         engine.unreserve(slot);
                         Err(Some(error))
                     }
                 }
             });
+            let submitted = match reserved {
+                Some(Ok((slot, token, Some(addr)))) => {
+                    // This slot stays reserved throughout the copy, even if
+                    // another caller stops the queue. No engine lock or IRQ
+                    // mask is needed to access its private storage.
+                    DirectMap.write_bytes(addr, write.expect("pooled write bytes"));
+                    with_engine(device_index, |engine| {
+                        match engine.submit_copied_write(&mut DirectMap, slot, sector, len) {
+                            Ok(_) => Ok((slot, token)),
+                            Err(error) => {
+                                engine.unreserve(slot);
+                                Err(Some(error))
+                            }
+                        }
+                    })
+                }
+                other => other.map(|r| r.map(|(slot, token, _)| (slot, token))),
+            };
             match submitted {
                 Some(Ok((slot, token))) => {
                     in_flight[(head + count) % MAX_CHAINS] = (slot, token, next);
                     count += 1;
                     next += 1;
-                    published = true;
+                    staged = true;
+                    // Start each pooled window while there is still CPU
+                    // copying to do, then batch the remaining notifications.
+                    if pooled && count == 1 {
+                        if with_engine(device_index, |engine| engine.publish()) == Some(true) {
+                            state.device.notify_queue(0);
+                        }
+                        staged = false;
+                    }
                 }
                 Some(Err(None)) if count > 0 => break,
                 Some(Err(None)) => {
@@ -1202,7 +1284,7 @@ fn transfer(
                 }
             }
         }
-        if published && with_engine(device_index, |engine| engine.publish()) == Some(true) {
+        if staged && with_engine(device_index, |engine| engine.publish()) == Some(true) {
             state.device.notify_queue(0);
         }
         if count == 0 {
@@ -1342,6 +1424,10 @@ pub fn write_sector(
 
 pub fn max_single_write_bytes(device_index: usize) -> usize {
     block_device_state(device_index).map_or(0, |state| state.chain_bytes)
+}
+
+pub fn max_write_window_bytes(device_index: usize) -> usize {
+    block_device_state(device_index).map_or(0, |state| state.write_window_bytes)
 }
 
 /// Write consecutive sectors from `buffer`, a nonzero multiple of the sector
