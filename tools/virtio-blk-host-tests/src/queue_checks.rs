@@ -512,3 +512,34 @@ fn pooled_frames_stay_with_each_attempt_through_retirement_or_stop() {
     let start = attempt.sector as usize * 512;
     assert_eq!(&dev.disk[start..start + replacement.len()], &replacement);
 }
+
+#[test]
+fn pooled_writes_split_at_segment_and_size_limits() {
+    let mem = device::shared(SIZE);
+    let mut dev = Device::new(&mem, DISK_SECTORS);
+    let mut dma = Dma(mem.clone());
+    let mut storage = storage()[1]; // two physically adjacent pages
+    storage.frames[2] = storage.frames[1] + 4096;
+    storage.frame_count = 3;
+    let limits = Limits { seg_max: 3, size_max: 3584, exact_used_len: true };
+    let mut queue = BlkQueue::new(Ring(mem), SIZE, limits, &[storage]).unwrap();
+    // Three 3.5 KiB segments fit, even across physical frame boundaries.
+    let source = pattern(8, 7, 23 * 512);
+    let mut sector = 17;
+    let mut writes = Vec::new();
+    for bytes in source.chunks(queue.chain_bytes()) {
+        let slot = queue.reserve(1).unwrap();
+        queue.submit(&mut dma, slot, request_type::OUT, sector, Some(bytes), bytes.len()).unwrap();
+        assert!(queue.publish());
+        let chain = dev.take().pop().unwrap();
+        writes.push((chain.sector, chain.data.iter().map(|desc| desc.len).collect::<Vec<_>>()));
+        dev.complete(&chain, status::OK, None);
+        assert_eq!(queue.drain(&mut dma, |_, _| {}), Drain::Completed(1));
+        assert_eq!(queue.finish(&mut dma, slot, None), Ok(()));
+        sector += (bytes.len() / 512) as u64;
+    }
+    assert_eq!(writes, [(17, vec![3584, 3584, 3584]), (38, vec![1024])]);
+    assert_eq!(&dev.disk[17 * 512..40 * 512], &source);
+    assert_eq!(dev.disk[17 * 512 - 1], 0);
+    assert_eq!(dev.disk[40 * 512], 0);
+}
