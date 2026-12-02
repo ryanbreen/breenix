@@ -456,7 +456,7 @@ Times below are milliseconds per row, except `disk.fsync`, which is per call.
 | `disk.unlink` | 167.502 / 26.501 | **6.32×** | (167.502 − 8.955) / 26.501 | **5.98×** |
 | `disk.fsync` | 1.753 / 0.5454 | **3.215×** (about 3.2×) | 0.681 / 0.5454 | **1.25×** |
 | `disk.sequential-write` | 559.776 / 447.838 | **1.250×** | (559.776 + 0.524) / 447.838 | **1.25×** |
-| `compile.hello-object` | 13.594 / 8.747 | **1.554×** | (13.594 − 1.529) / 8.747 | **1.38×** |
+| `compile.hello-object` | 13.594 / 8.747 | **1.554×** | 13.594 / 8.747 | **1.554×** |
 
 **Create and unlink.** The first D2 attribution (`d2attr-20261202`) tied
 1.36/2.04 µs per create/unlink to leaf sizing loops. DEV-185 measured gains
@@ -516,15 +516,25 @@ Report Breenix wall time and the split between bulk I/O and log waits
 alongside the paired ratio.
 [Sequential profile and W1 attribution](phase3-gap-plan-20261201.md#disksequential-write-377x-132-s-vs-035-s-and-disksequential-read-190x-83-ms-vs-44-ms)
 
-**Hello-object.** `d2lock-miss-20261202` measured two sync calls totaling
-4.42 ms in a 14.78 ms profiled run. Unlinks, mkdirs and rename totaled about
-0.20 ms. The same capture found 8.75 sampled user CPU-ms and 3.90 fault CPU-ms.
-The syscall intervals can overlap other work. Take half of the modeled
-reduction in the two syncs as effective wall savings, or
-`0.5 × (4.42 − 2 × 0.681) = 1.529 ms`. That is a one-call-equivalent credit
-for eligibility and overlap, with no credit for namespace, fault or loader
-work. If neither sync takes the fast path, the model stays at 1.55×. Do not
-reuse the early gap plan's 1.22× multi-change prediction as D3 savings.
+**Hello-object.** The rig runs `rustc --emit=obj` with an explicit output
+path. The `d2lock-miss-20261202` report records two fsync calls totaling
+4.42 ms in a 14.78 ms profiled run, or 2.21 ms per call. The report has
+aggregate times only. The output path alone gives no evidence of which
+file descriptors were synced, how much dirty data they covered, or how
+much sync time overlapped other work. The dedicated `disk.fsync` row
+passes exactly one 4 KiB write between calls and measures 1.753 ms per
+call on v1. D3's ready-group estimate applies to that workload. Prepared
+extents can require a separate home-data flush before the log append and
+its flush, and the sync can wait for multiple groups.
+
+Credit zero D3 wall-time savings with the evidence on record. A 1.38×
+ratio would require about `13.594 − 1.38 × 8.747 = 1.52 ms` of net elapsed
+savings. To price that scenario, record the file identity, dirty bytes,
+groups and prerequisite writes or flushes for each sync, then measure
+their contribution to elapsed time on the same head. The 4.42 ms sum
+does not establish that contribution.
+[Rig command](../../userland/bbench/rig.py#L772)
+[Dedicated fsync workload](../../userland/bbench/src/io_work.rs#L119)
 [Hello-object attribution](phase3-gap-plan-20261201.md#compilehello-object-199x-174-ms-vs-87-ms)
 
 ### Design sources
