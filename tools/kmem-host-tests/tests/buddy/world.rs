@@ -78,11 +78,13 @@ impl ZoneLocks for Zones {
 }
 
 /// Per-CPU caches: a slot is published or not, and a test can hold a
-/// CPU's lock to model that CPU in its fast path.
+/// CPU's lock to model that CPU in its fast path. `holds` counts the times
+/// any CPU's list was run under its lock.
 pub struct Caches {
     caches: Vec<RefCell<PageCache>>,
     published: Vec<Cell<bool>>,
     held: Vec<Cell<bool>>,
+    pub holds: Cell<usize>,
 }
 
 impl Caches {
@@ -91,6 +93,7 @@ impl Caches {
             caches: (0..cpus).map(|_| RefCell::new(PageCache::new(batch))).collect(),
             published: (0..cpus).map(|_| Cell::new(true)).collect(),
             held: (0..cpus).map(|_| Cell::new(false)).collect(),
+            holds: Cell::new(0),
         }
     }
 
@@ -124,6 +127,7 @@ impl CacheSlots for Caches {
             assert!(!wait, "a wait on a held per-CPU lock would deadlock this fixed schedule");
             return None;
         }
+        self.holds.set(self.holds.get() + 1);
         Some(f(&mut self.caches[cpu].borrow_mut()))
     }
 }

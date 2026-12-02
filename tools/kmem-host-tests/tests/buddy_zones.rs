@@ -720,6 +720,11 @@ fn an_ahead_take_keeps_each_zones_low_and_the_fallback_reserve() {
 
 /// Frames already in this CPU's cache serve the run first, without touching
 /// the zone's free count, but only while the zone itself holds its floor.
+/// The floor is read before any frame leaves the list: one hold of the
+/// list and one of the zone's lock per take, above the floor and below it.
+/// Taking each frame and then checking the zone, returning one that fails,
+/// ends in the same counts, but holds both locks once per frame above the
+/// floor and the list twice below it.
 #[test]
 fn an_ahead_take_uses_cached_frames_only_above_the_floor() {
     let world = one_zone(4096, Mobility::Movable);
@@ -734,17 +739,24 @@ fn an_ahead_take_uses_cached_frames_only_above_the_floor() {
         world.give(&caches, Some(0), pfn);
     }
     let free = world.zones.zone(DMA32).free_frames();
+    let holds = || (caches.holds.get(), world.zones.holds.get());
     let mut out = [0u64; 3];
+    let before = holds();
     let taken = page_cache_cpu::allocate_ahead(&world.map, &world.zones, &caches, Some(0), (Want::Any, Mobility::Movable, Ctx::Normal), &mut out);
+    let after = holds();
     for &pfn in &out[..taken] {
         world.claim(pfn);
     }
     assert_eq!((taken, caches.cached(), world.zones.zone(DMA32).free_frames()), (3, 2, free), "three cached frames, the zone untouched");
     assert!(out.iter().all(|pfn| held.contains(pfn)));
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1), "one list hold and one zone-lock hold for the run");
 
     let low = world.zones.zone(DMA32).marks().low;
     take_down_to(&world, DMA32, low - 1);
+    let before = holds();
     let taken = page_cache_cpu::allocate_ahead(&world.map, &world.zones, &caches, Some(0), (Want::Any, Mobility::Movable, Ctx::Normal), &mut out);
+    let after = holds();
     assert_eq!((taken, caches.cached(), world.zones.zone(DMA32).free_frames()), (0, 2, low - 1), "below low: the cache is left alone");
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1), "below low: the floor is read before a frame leaves the list");
     world.check(&caches);
 }
