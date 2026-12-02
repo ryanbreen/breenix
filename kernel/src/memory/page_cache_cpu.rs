@@ -168,6 +168,40 @@ pub fn allocate(
     Err(if busy { AllocError::Refused } else { zone::no_frames(zones, want, 0) })
 }
 
+/// Up to `out.len()` order-0 frames of `class` for pages a fault maps ahead
+/// of itself (`memory::fault_ahead`), written to `out` from the front, with
+/// no slow path: each is kept only while its zone holds its low watermark
+/// plus its fallback reserve, and a frame that would not be goes back and
+/// ends the take. Returns how many were written. Each frame is left free in
+/// its state word with order 0, for the caller to claim.
+pub fn allocate_ahead(
+    map: &FrameMetaMap,
+    zones: &impl ZoneLocks,
+    caches: &impl CacheSlots,
+    cpu: Option<usize>,
+    request: (Want, Mobility, Ctx),
+    out: &mut [u64],
+) -> usize {
+    let (want, class, ctx) = request;
+    let mut taken = 0;
+    while taken < out.len() {
+        let Ok(pfn) = allocate(map, zones, caches, cpu, want, class, ctx) else {
+            break;
+        };
+        let zone = map.entry(pfn).map_or(0, |meta| meta.zone() as usize);
+        let keeps = zones
+            .with(zone, ctx.may_wait(), |z| z.free_frames() >= z.marks().low + z.reserve_frames())
+            .unwrap_or(false);
+        if !keeps {
+            free(map, zones, caches, cpu, pfn, ctx.may_wait());
+            break;
+        }
+        out[taken] = pfn;
+        taken += 1;
+    }
+    taken
+}
+
 /// Return an order-0 frame, free in its state word, to CPU `cpu`'s list of
 /// its pageblock's class, or to the buddy when no CPU is named or its slot
 /// is unpublished.

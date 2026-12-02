@@ -103,8 +103,8 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
         super::frame_allocator::fault_ahead_headroom()
     }
 
-    fn ahead_frame(&self) -> Option<(Self::Frame, super::fault_ahead::ZoneLevel)> {
-        super::frame_allocator::allocate_frame_no_reclaim()
+    fn ahead_frames(&self, frames: &mut [Option<Self::Frame>]) -> usize {
+        super::frame_allocator::allocate_frames_ahead(frames)
     }
 
     fn zero(&self, frame: Self::Frame) {

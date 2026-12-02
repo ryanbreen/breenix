@@ -679,27 +679,39 @@ pub fn allocate_frame() -> Option<PhysFrame> {
     allocate_for_site(site, 0, site_class(site)).map(FrameLease::frame)
 }
 
-/// `allocate_frame` without the slow path: one attempt, no draining and no
-/// shrinkers. For a page a fault maps ahead of itself (`memory::fault_ahead`),
-/// whose run stops at a miss instead of making memory for it. The testing
-/// build's simulated exhaustion applies. With the frame comes its zone's
-/// level as the zone's last lock hold left it, which the run checks
-/// (`fault_ahead::keeps`): the take itself is admitted down to the zone's
-/// minimum, below its low watermark.
+/// Frames for the pages a fault maps ahead of itself (`memory::fault_ahead`),
+/// written to `out` from the front, each claimed for the caller's site:
+/// `page_cache_cpu::allocate_ahead`, with no slow path, so the run stops
+/// where frames run short instead of making memory for them. The testing
+/// build's simulated exhaustion applies. Returns how many were written; at
+/// most `fault_ahead::MAX_RUN` - 1.
 #[track_caller]
-pub(crate) fn allocate_frame_no_reclaim() -> Option<(PhysFrame, super::fault_ahead::ZoneLevel)> {
+pub(crate) fn allocate_frames_ahead(out: &mut [Option<PhysFrame>]) -> usize {
     if simulated_oom() {
-        return None;
+        return 0;
     }
-    let site = frame_site(Location::caller());
-    let frame = allocate_claimed(site, 0, site_class(site), Want::Any, frame_ctx(), false).ok()?.frame();
-    let mirror = &ZONE_MIRROR[zone_of(frame.start_address().as_u64())];
-    let level = super::fault_ahead::ZoneLevel {
-        free: mirror.free.load(Ordering::Relaxed),
-        low: mirror.low.load(Ordering::Relaxed),
-        reserve: mirror.reserve.load(Ordering::Relaxed),
+    let Some(meta) = frame_meta() else {
+        return 0;
     };
-    Some((frame, level))
+    let site = frame_site(Location::caller());
+    let mut pfns = [0u64; super::fault_ahead::MAX_RUN - 1];
+    let wanted = out.len().min(pfns.len());
+    let request = (Want::Any, site_class(site), frame_ctx());
+    let taken = crate::arch_without_interrupts(|| {
+        let cpu = super::kmem::named_cpu();
+        page_cache_cpu::allocate_ahead(meta, &KernelZones, &KernelCaches, cpu, request, &mut pfns[..wanted])
+    });
+    let mut kept = 0;
+    for &pfn in &pfns[..taken] {
+        match meta.claim(pfn, site, 0) {
+            Ok(_) => {
+                out[kept] = Some(frame_at(pfn));
+                kept += 1;
+            }
+            Err(error) => count_refused_claim(error),
+        }
+    }
+    kept
 }
 
 /// `count` physically contiguous frames, exactly (5.6), within `limit`,

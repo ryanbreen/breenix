@@ -65,11 +65,6 @@ struct Fake {
     table_frame_at: Cell<Option<u64>>,
     /// Frames the pool gave to page tables.
     table_frames: Cell<u64>,
-    /// The zones ahead frames come from, in the allocator's order; empty for
-    /// one zone with no watermark.
-    zones: RefCell<Vec<ZoneLevel>>,
-    /// The zone each ahead frame came from.
-    frame_zone: RefCell<BTreeMap<usize, usize>>,
     work: RefCell<Work>,
     /// Pages mapped by each fault.
     runs: RefCell<Vec<usize>>,
@@ -186,27 +181,27 @@ impl ZeroFill for Fake {
         self.above_low.get()
     }
 
-    /// Like the kernel's allocator without reclaim: the first zone in order
-    /// with a free frame gives it, down to that zone's minimum (0 here),
-    /// which lies below its low watermark.
-    fn ahead_frame(&self) -> Option<(usize, ZoneLevel)> {
-        let taken = {
-            let mut work = self.work.borrow_mut();
-            work.ahead_frames += 1;
-            work.ahead_frames
-        };
-        if self.ahead_limit.get().is_some_and(|limit| taken > limit) {
-            return None;
+    /// The pool's frames, until it or `ahead_limit` runs out. The zones'
+    /// floors are the allocator's (`page_cache_cpu::allocate_ahead`,
+    /// tools/kmem-host-tests).
+    fn ahead_frames(&self, frames: &mut [Option<usize>]) -> usize {
+        let mut taken = 0;
+        for slot in frames.iter_mut() {
+            let tried = {
+                let mut work = self.work.borrow_mut();
+                work.ahead_frames += 1;
+                work.ahead_frames
+            };
+            if self.ahead_limit.get().is_some_and(|limit| tried > limit) {
+                break;
+            }
+            let Some(frame) = self.take(false) else {
+                break;
+            };
+            *slot = Some(frame);
+            taken += 1;
         }
-        let mut zones = self.zones.borrow_mut();
-        if zones.is_empty() {
-            return self.take(false).map(|frame| (frame, ZoneLevel { free: u64::MAX, low: 0, reserve: 0 }));
-        }
-        let zone = zones.iter().position(|zone| zone.free > 0)?;
-        let frame = self.take(false)?;
-        zones[zone].free -= 1;
-        self.frame_zone.borrow_mut().insert(frame, zone);
-        Some((frame, zones[zone]))
+        taken
     }
 
     fn zero(&self, frame: usize) {
@@ -227,9 +222,6 @@ impl ZeroFill for Fake {
         assert!(frames[frame].live, "frame {frame} freed twice");
         frames[frame].live = false;
         self.pool.set(self.pool.get() + 1);
-        if let Some(zone) = self.frame_zone.borrow_mut().remove(&frame) {
-            self.zones.borrow_mut()[zone].free += 1;
-        }
     }
 
     fn flush(&self, first: u64, pages: usize) {
@@ -438,34 +430,6 @@ fn ahead_frames_come_only_from_above_the_low_watermark() {
     assert_eq!(fill(&fake, &vma.region(), BASE + 3 * PAGE, true, true), Fill::Resolved);
     assert_eq!(*fake.runs.borrow().last().unwrap(), 1);
     fake.assert_accounted(used + 1);
-}
-
-#[test]
-fn no_ahead_frame_is_kept_from_a_zone_below_its_low_watermark() {
-    // The first zone in the allocator's order is below its low watermark
-    // (but above its minimum); the second has plenty. The sum over zones
-    // leaves headroom, yet each frame the first zone gives goes back and
-    // the run stops: the run keeps a frame only while its zone stays at
-    // or above low plus reserve (`keeps`).
-    let fake = Fake::new(1 << 20);
-    fake.zones.replace(vec![ZoneLevel { free: 200, low: 250, reserve: 0 }, ZoneLevel { free: 100_000, low: 250, reserve: 0 }]);
-    let vma = Vma::new(64, true);
-    touch(&fake, &vma, 0..64);
-    assert!(fake.runs.borrow().iter().all(|&run| run == 1), "runs {:?}", fake.runs.borrow());
-    assert_eq!(fake.zones.borrow()[0].free, 200, "a frame below the first zone's low watermark was kept");
-    fake.assert_accounted(1 << 20);
-
-    // A zone that the take leaves at its low watermark plus its fallback
-    // reserve gives its frame; one more would go under.
-    let fake = Fake::new(1 << 20);
-    let vma = Vma::new(64, true);
-    // Runs of 1 and 2 pages; the fault on page 3 plans 4, so 3 ahead frames.
-    touch(&fake, &vma, 0..3);
-    fake.zones.replace(vec![ZoneLevel { free: 253, low: 250, reserve: 1 }]);
-    assert_eq!(fill(&fake, &vma.region(), BASE + 3 * PAGE, true, true), Fill::Resolved);
-    assert_eq!(*fake.runs.borrow().last().unwrap(), 3, "two ahead frames down to low + reserve");
-    assert_eq!(fake.zones.borrow()[0].free, 251);
-    fake.assert_accounted(1 << 20);
 }
 
 #[test]

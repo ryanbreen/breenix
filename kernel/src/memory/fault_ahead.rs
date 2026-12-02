@@ -104,20 +104,13 @@ pub struct ZoneLevel {
 
 /// The frames fault-ahead may take: in each zone, the free frames above its
 /// low watermark and its reserve. Ahead frames are taken only from there
-/// (section 17).
+/// (section 17): this sum caps a run, and the allocator holds each zone to
+/// its own floor (`page_cache_cpu::allocate_ahead`).
 pub fn headroom(zones: impl IntoIterator<Item = ZoneLevel>) -> u64 {
     zones
         .into_iter()
         .map(|zone| zone.free.saturating_sub(zone.low.saturating_add(zone.reserve)))
         .fold(0, u64::saturating_add)
-}
-
-/// Whether an ahead frame may be kept from a zone that its take left at
-/// `level`: the zone still holds its low watermark and its fallback reserve.
-/// The allocator itself admits a take down to the zone's minimum, below low,
-/// and `headroom` sums the zones, so each frame is checked against its own.
-pub fn keeps(level: ZoneLevel) -> bool {
-    level.free >= level.low.saturating_add(level.reserve)
 }
 
 /// A process page table as a fault installs into it: whether a page is
@@ -168,9 +161,10 @@ pub trait ZeroFill {
     fn zeroed_frame(&self) -> Option<Self::Frame>;
     /// The frames above the low watermark (`headroom`): a cap on the run.
     fn ahead_headroom(&self) -> u64;
-    /// A frame for a page ahead of the fault, with no reclaim, not zeroed,
-    /// and its zone's level as the take left it (`keeps`).
-    fn ahead_frame(&self) -> Option<(Self::Frame, ZoneLevel)>;
+    /// Frames for the pages ahead of the fault, written to `frames` from the
+    /// front: no reclaim, not zeroed, and none that takes its zone below its
+    /// low watermark plus its fallback reserve. Returns how many.
+    fn ahead_frames(&self, frames: &mut [Option<Self::Frame>]) -> usize;
     /// Clear an ahead frame's bytes; `publish` orders the stores.
     fn zero(&self, frame: Self::Frame);
     /// Order the clearing stores before the page-table writes that follow.
@@ -299,18 +293,9 @@ fn fill_run<S: ZeroFill>(space: &S, region: &Region<'_>, page: u64, frame: S::Fr
     let headroom = space.ahead_headroom();
     let wanted = plan.pages - 1;
     let wanted = if (wanted as u64) < headroom { wanted } else { headroom as usize };
-    let mut taken = 0;
-    while taken < wanted {
-        let Some((ahead, level)) = space.ahead_frame() else {
-            break;
-        };
-        if !keeps(level) {
-            space.free(ahead);
-            break;
-        }
+    let taken = if wanted > 0 { space.ahead_frames(&mut frames[..wanted]) } else { 0 };
+    for &ahead in frames[..taken].iter().flatten() {
         space.zero(ahead);
-        frames[taken] = Some(ahead);
-        taken += 1;
     }
     if taken > 0 {
         space.publish();
