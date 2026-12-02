@@ -5,7 +5,7 @@ A reading release (`release_kept_spans`, kernel/src/memory/large.rs) stamps each
 class's slabs and live objects (`kmem::stamp_slab_classes`), reads the free count, and is
 complete only if no slab page moved between its stamp and that read: it takes a token
 before the stamp (`release_slab_stamp_begin`) and checks it after the read
-(`slab_pages_still`). The slab layer's page layer, `KernelPages` in
+(`slab_pages_settled`). The slab layer's page layer, `KernelPages` in
 kernel/src/memory/kmem.rs, counts each page it takes or gives back.
 
 The review of e0ba6976a: `give_page` returned the frame and only then counted it. A
@@ -23,9 +23,9 @@ So an operation is visible through a begin/end sequence: in flight from before i
 can move until after it has, and counted as moved only when a frame moved.
 
 This test compiles kmem.rs's production `take_page`, `give_page`, the page-operation
-counters and helpers, `release_slab_stamp_begin` and `slab_pages_still` against a
+counters and helpers, `release_slab_stamp_begin` and `slab_pages_settled` against a
 stand-in frame allocator. At the instant a frame moves, the stand-in runs a release's
-tail: it reads the free count and asks `slab_pages_still` of a release. The release
+tail: it reads the free count and asks `slab_pages_settled` of a release. The release
 begins before the page operation, or just before the frame moves, inside it. A free count
 that has seen the move must come with a release that is not complete, at that instant and
 after the operation returns; a take that finds no frame must leave a release complete.

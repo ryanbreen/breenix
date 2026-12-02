@@ -85,7 +85,7 @@ if not any(name == "RELEASE_LAST" for name, _, _ in statics):
     sys.exit("large.rs no longer counts release epochs in RELEASE_LAST; revisit this test")
 declared = "\n".join(f'static {name}: {kind} = {kind}::named("{name}", {init});' for name, kind, init in statics)
 reset = "\n".join(f"    {name}.reset({init});" for name, _, init in statics)
-consts = "\n".join(re.findall(r"^const (?:SPAN_FRAMES|SHARED|SLAB_STAMP_TRIES): [^;]+;$", large_rs, re.M))
+consts = "\n".join(re.findall(r"^const (?:SPAN_FRAMES|SHARED|SLAB_STAMP_TRIES|SLAB_SETTLE_SPINS): [^;]+;$", large_rs, re.M))
 released = "#[derive(Clone, Copy)]\n" + item(large_rs, "struct Released {")
 functions = "\n\n".join(function(name) for name in [
     "map_span", "unmap_span", "try_unmap_kept", "drain_retained", "release_kept_spans",
@@ -469,7 +469,7 @@ mod kmem {
     pub fn stamp_slab_classes(_epoch: u64) -> bool {
         true
     }
-    pub fn slab_pages_still(_begin: u64) -> bool {
+    pub fn slab_pages_settled(_begin: u64, _wait: impl FnMut() -> bool) -> bool {
         true
     }
 }

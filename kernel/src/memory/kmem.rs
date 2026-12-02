@@ -70,13 +70,15 @@ struct SlabStamp {
 static SLAB_STAMP: SpinLock<SlabStamp> = SpinLock::new(SlabStamp { epoch: 0, classes: [ClassLive::ZERO; CLASS_COUNT] });
 
 /// The slab pages moved, which a reading release reads before its stamp
-/// and compares after its free count (`slab_pages_still`).
+/// and compares after its free count (`slab_pages_settled`).
 pub(super) fn release_slab_stamp_begin() -> u64 {
     SLAB_PAGES_MOVED.load(Ordering::SeqCst)
 }
 
-/// Whether the slab pages held still since `begin`: 0 operations are in
-/// flight now, and the moved count still equals `begin`.
+/// Whether the slab pages held still since `begin`: the moved count still
+/// equals `begin` once 0 operations are in flight. While one is, and none
+/// has moved a page, `wait` is called and the check asked again; `wait`
+/// answering false ends the check, not still.
 ///
 /// An operation in flight when the release read `begin` either is still in
 /// flight now or has ended, and it counts a moved frame before it ends, so
@@ -84,9 +86,23 @@ pub(super) fn release_slab_stamp_begin() -> u64 {
 /// counter bumped before the frame moved, an operation counted before the
 /// release's first read and moving its frame after it was missed). The
 /// in-flight count is read first: an operation seen ended here has its
-/// moved frame counted already.
-pub(super) fn slab_pages_still(begin: u64) -> bool {
-    SLAB_PAGE_OPS_IN_FLIGHT.load(Ordering::SeqCst) == 0 && SLAB_PAGES_MOVED.load(Ordering::SeqCst) == begin
+/// moved frame counted already. An operation still in flight may yet find
+/// no frame and move none, so the check waits for it to end rather than
+/// call the pages moved (the review of f6fb77e57, Major 8: four takes in
+/// flight at the check, each finding no frame, spent the release's tries).
+pub(super) fn slab_pages_settled(begin: u64, mut wait: impl FnMut() -> bool) -> bool {
+    loop {
+        let in_flight = SLAB_PAGE_OPS_IN_FLIGHT.load(Ordering::SeqCst);
+        if SLAB_PAGES_MOVED.load(Ordering::SeqCst) != begin {
+            return false;
+        }
+        if in_flight == 0 {
+            return true;
+        }
+        if !wait() {
+            return false;
+        }
+    }
 }
 
 /// A slab page operation in flight, from before its frame can move until

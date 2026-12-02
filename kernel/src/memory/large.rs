@@ -87,6 +87,11 @@ static RELEASE_FREE: AtomicU64 = AtomicU64::new(0);
 /// The times a reading release takes the slab classes' stamp and its free
 /// count while a slab page operation moved, or was in flight, between them.
 const SLAB_STAMP_TRIES: usize = 4;
+/// The spins a reading release waits, across its tries, for slab page
+/// operations in flight at its check to end (`kmem::slab_pages_settled`).
+/// A take or return holds its operation for one frame allocator call; past
+/// this bound the release stays incomplete, as it did before it waited.
+const SLAB_SETTLE_SPINS: usize = 1 << 16;
 /// The stamps reading releases took again after the first, and the releases
 /// whose stamp did not hold still in its tries (`span_release ... slab_stamp_retries=
 /// slab_stamp_failed=`), so a run can tell an incomplete release this step
@@ -445,9 +450,13 @@ pub fn release_kept_spans() -> bool {
     // count are then taken again, up to `SLAB_STAMP_TRIES` times, so an
     // operation that ends finds the release retrying rather than missed
     // (the round 2 review of #3443, Major 8); one still moving at the last
-    // try leaves the release incomplete.
+    // try leaves the release incomplete. An operation in flight at the check
+    // that has moved no page is waited out, for up to `SLAB_SETTLE_SPINS`
+    // spins across the tries, rather than spending a try: a take may yet find
+    // no frame (the review of f6fb77e57, Major 8).
     let mut free = 0;
     let mut slab_stamped = false;
+    let mut settle_spins = 0;
     for attempt in 0..SLAB_STAMP_TRIES {
         if attempt > 0 {
             SLAB_STAMP_RETRIES.fetch_add(1, Ordering::Relaxed);
@@ -456,7 +465,11 @@ pub fn release_kept_spans() -> bool {
         let stamped = kmem::stamp_slab_classes(epoch);
         free = frame_allocator::memory_stats().free_kb() / 4;
         core::sync::atomic::fence(Ordering::SeqCst);
-        slab_stamped = stamped && kmem::slab_pages_still(slab_ops);
+        slab_stamped = stamped && kmem::slab_pages_settled(slab_ops, || {
+            settle_spins += 1;
+            core::hint::spin_loop();
+            settle_spins <= SLAB_SETTLE_SPINS
+        });
         if slab_stamped {
             break;
         }
