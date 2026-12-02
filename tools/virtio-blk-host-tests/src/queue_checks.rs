@@ -455,3 +455,60 @@ fn a_small_ring_gets_a_shorter_chain_instead_of_no_device() {
     assert_eq!(queue.free_descriptors(), SIZE);
     assert_eq!(&dev.disk[..len], &data[..]);
 }
+
+#[test]
+fn pooled_frames_stay_with_each_attempt_through_retirement_or_stop() {
+    let mem = device::shared(SIZE);
+    let mut dev = Device::new(&mem, DISK_SECTORS);
+    let mut dma = Dma(mem.clone());
+    let storage: Vec<_> = (0..4).map(|slot| {
+        let mut chain = ChainStorage::EMPTY;
+        chain.header = 0x1000 + 16 * slot as u64;
+        chain.status = 0x2000 + 16 * slot as u64;
+        let base = 0x10_000 + 0x4_000 * slot as u64;
+        chain.frames[..3].copy_from_slice(&[base, base + 4096, base + 8192]);
+        chain.frame_count = 3;
+        chain
+    }).collect();
+    let mut queue = BlkQueue::new(Ring(mem.clone()), SIZE, MODERN, &storage)
+        .expect("four contiguous three-frame slots need twelve descriptors");
+    let source = pattern(3, 0, 3 * 4096);
+    let slots: Vec<_> = (1..=4).map(|tag| {
+        let slot = queue.reserve(tag).unwrap();
+        queue.submit(&mut dma, slot, request_type::OUT, 32 * tag as u64,
+            Some(&source), source.len()).unwrap();
+        slot
+    }).collect();
+    assert!(queue.publish());
+    let taken = dev.take();
+    assert_eq!(taken.len(), 4);
+    assert_eq!(queue.reserve(5), None);
+    assert_eq!(queue.finish(&mut dma, slots[0], None), Err(RequestError::Pending));
+
+    dev.complete(&taken[1], status::IOERR, None);
+    assert_eq!(queue.drain(&mut dma, |_, _| {}), Drain::Completed(1));
+    assert_eq!(queue.finish(&mut dma, slots[1], None), Err(RequestError::Media));
+    let retry = queue.reserve(5).unwrap();
+    assert_eq!(retry, slots[1]);
+    let replacement = pattern(4, 1, source.len());
+    queue.submit(&mut dma, retry, request_type::OUT, taken[1].sector,
+        Some(&replacement), replacement.len()).unwrap();
+    assert!(queue.publish());
+    let attempt = dev.take().pop().unwrap();
+    assert_eq!(attempt.data[0].addr, taken[1].data[0].addr);
+    for chain in [&taken[0], &taken[2], &taken[3]] {
+        let mut observed = vec![0; source.len()];
+        mem.borrow().bus.load(chain.data[0].addr, &mut observed);
+        assert_eq!(observed, source);
+    }
+
+    queue.stop();
+    dev.complete(&attempt, status::OK, None);
+    assert_eq!(queue.drain(&mut dma, |_, _| panic!("stopped queue retired a chain")), Drain::Stopped);
+    for slot in slots {
+        assert_eq!(queue.finish(&mut dma, slot, None), Err(RequestError::Lost));
+    }
+    assert_eq!(queue.reserve(6), None, "unaccounted frames need a reset");
+    let start = attempt.sector as usize * 512;
+    assert_eq!(&dev.disk[start..start + replacement.len()], &replacement);
+}
