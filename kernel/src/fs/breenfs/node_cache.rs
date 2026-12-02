@@ -14,6 +14,7 @@ use alloc::{
 };
 use core::{
     mem::size_of,
+    num::NonZeroUsize,
     ops::Deref,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -281,7 +282,6 @@ pub struct DecodedNodes {
     limit: usize,
     state: Mutex<DecodedState>,
     pass: Mutex<Pass>,
-    #[cfg(test)]
     pub(super) adoption_decode_errors: AtomicUsize,
     // The owner of the running pass, read on a node miss without `pass`.
     owner: AtomicUsize,
@@ -289,27 +289,169 @@ pub struct DecodedNodes {
 
 #[derive(Default)]
 struct DecodedState {
-    entries: Vec<DecodedEntry>,
+    cache: DecodedLru,
+    // Only batches whose device writes may still lead to adoption. An entry
+    // is registered at pre-write retirement, before its view can be installed.
+    adopting: Vec<Weak<commit::PreparedCommit>>,
+}
+
+type Slot = NonZeroUsize;
+
+#[derive(Clone, Copy, Default)]
+struct Links {
+    prev: Option<Slot>,
+    next: Option<Slot>,
+}
+
+#[derive(Default)]
+struct DecodedLru {
+    entries: Vec<DecodedSlot>,
+    buckets: Vec<Option<Slot>>,
+    free: Option<Slot>,
+    oldest: Option<Slot>,
+    newest: Option<Slot>,
     table: Option<CacheCharge>,
     bytes: usize,
-    clock: u64,
+}
+
+enum DecodedSlot {
+    Resident(DecodedEntry),
+    Free(Option<Slot>),
 }
 
 struct DecodedEntry {
     ptr: BlockPtr,
     node: Arc<Node>,
-    used: u64,
+    lru: Links,
+    bucket: Links,
     charge: CacheCharge,
 }
 
-impl DecodedEntry {
-    fn key(&self) -> (u64, u64) {
-        (self.ptr.addr, self.ptr.generation)
-    }
+fn table_slot_bytes() -> usize {
+    size_of::<DecodedSlot>() + size_of::<Option<Slot>>()
 }
 
-fn table_slot_bytes() -> usize {
-    size_of::<DecodedEntry>()
+impl DecodedLru {
+    fn bucket(&self, ptr: BlockPtr) -> usize {
+        // Mix the high bits of the block address back in: node addresses
+        // often advance in steps of four, and many share a generation.
+        let mixed = ptr.addr.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(27)
+            ^ ptr.generation.wrapping_mul(0xd6e8_feb8_6659_fd93);
+        (mixed % self.buckets.len() as u64) as usize
+    }
+
+    fn entry(&self, slot: Slot) -> &DecodedEntry {
+        let DecodedSlot::Resident(entry) = &self.entries[slot.get() - 1] else {
+            unreachable!("decoded node link points to a free slot");
+        };
+        entry
+    }
+
+    fn entry_mut(&mut self, slot: Slot) -> &mut DecodedEntry {
+        let DecodedSlot::Resident(entry) = &mut self.entries[slot.get() - 1] else {
+            unreachable!("decoded node link points to a free slot");
+        };
+        entry
+    }
+
+    fn find(&self, ptr: BlockPtr) -> Option<Slot> {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        let mut current = self.buckets[self.bucket(ptr)];
+        while let Some(slot) = current {
+            let entry = self.entry(slot);
+            if (entry.ptr.addr, entry.ptr.generation) == (ptr.addr, ptr.generation) {
+                return Some(slot);
+            }
+            current = entry.bucket.next;
+        }
+        None
+    }
+
+    fn unlink_lru(&mut self, links: Links) {
+        if let Some(prev) = links.prev {
+            self.entry_mut(prev).lru.next = links.next;
+        } else {
+            self.oldest = links.next;
+        }
+        if let Some(next) = links.next {
+            self.entry_mut(next).lru.prev = links.prev;
+        } else {
+            self.newest = links.prev;
+        }
+    }
+
+    fn make_newest(&mut self, slot: Slot) {
+        self.entry_mut(slot).lru = Links {
+            prev: self.newest,
+            next: None,
+        };
+        if let Some(previous) = self.newest {
+            self.entry_mut(previous).lru.next = Some(slot);
+        } else {
+            self.oldest = Some(slot);
+        }
+        self.newest = Some(slot);
+    }
+
+    fn touch(&mut self, slot: Slot) {
+        if self.newest != Some(slot) {
+            self.unlink_lru(self.entry(slot).lru);
+            self.make_newest(slot);
+        }
+    }
+
+    fn push(&mut self, mut entry: DecodedEntry) {
+        let bucket = self.bucket(entry.ptr);
+        entry.bucket.next = self.buckets[bucket];
+        let slot = if let Some(free) = self.free {
+            let previous = core::mem::replace(&mut self.entries[free.get() - 1], DecodedSlot::Resident(entry));
+            let DecodedSlot::Free(next) = previous else {
+                unreachable!("decoded node free list points to a resident slot");
+            };
+            self.free = next;
+            free
+        } else {
+            debug_assert!(self.entries.len() < self.buckets.len());
+            self.entries.push(DecodedSlot::Resident(entry));
+            Slot::new(self.entries.len()).unwrap()
+        };
+        if let Some(next) = self.buckets[bucket] {
+            self.entry_mut(next).bucket.prev = Some(slot);
+        }
+        self.buckets[bucket] = Some(slot);
+        self.make_newest(slot);
+    }
+
+    fn remove(&mut self, slot: Slot) {
+        let previous = core::mem::replace(&mut self.entries[slot.get() - 1], DecodedSlot::Free(self.free));
+        let DecodedSlot::Resident(entry) = previous else {
+            unreachable!("decoded node removal points to a free slot");
+        };
+        self.free = Some(slot);
+        self.unlink_lru(entry.lru);
+        if let Some(prev) = entry.bucket.prev {
+            self.entry_mut(prev).bucket.next = entry.bucket.next;
+        } else {
+            let bucket = self.bucket(entry.ptr);
+            self.buckets[bucket] = entry.bucket.next;
+        }
+        if let Some(next) = entry.bucket.next {
+            self.entry_mut(next).bucket.prev = entry.bucket.prev;
+        }
+        self.bytes -= entry.charge.bytes;
+    }
+
+    fn evict(&mut self) -> bool {
+        let Some(slot) = self.oldest else {
+            return false;
+        };
+        #[cfg(test)]
+        test_adoption::visit_victim();
+        self.remove(slot);
+        true
+    }
 }
 
 fn decoded_bytes(node: &Node) -> usize {
@@ -343,7 +485,6 @@ impl DecodedNodes {
             limit: ram / DECODED_RAM_DIVISOR,
             state: Mutex::default(),
             pass: Mutex::default(),
-            #[cfg(test)]
             adoption_decode_errors: AtomicUsize::new(0),
             owner: AtomicUsize::new(0),
         }
@@ -401,14 +542,10 @@ impl DecodedNodes {
 
     fn get(&self, ptr: BlockPtr) -> Option<Result<Arc<Node>, Error>> {
         let mut state = self.state.lock();
-        let index = state
-            .entries
-            .binary_search_by_key(&(ptr.addr, ptr.generation), DecodedEntry::key)
-            .ok()?;
-        state.clock = state.clock.wrapping_add(1);
-        let clock = state.clock;
-        let entry = &mut state.entries[index];
-        entry.used = clock;
+        let cache = &mut state.cache;
+        let slot = cache.find(ptr)?;
+        cache.touch(slot);
+        let entry = cache.entry(slot);
         // The cache key names the incarnation. An exact pointer still has to
         // match the checksum and level that were verified on admission.
         Some(if entry.ptr == ptr {
@@ -420,99 +557,129 @@ impl DecodedNodes {
 
     fn insert(&self, ptr: BlockPtr, node: &Arc<Node>) {
         let bytes = decoded_bytes(node);
+        self.insert_locked(&mut self.state.lock().cache, ptr, node, bytes);
+    }
+
+    fn insert_locked(&self, cache: &mut DecodedLru, ptr: BlockPtr, node: &Arc<Node>, bytes: usize) {
         let slots = self.limit / (MIN_NODE_CHARGE + table_slot_bytes());
         let table_bytes = slots * table_slot_bytes();
         if bytes > self.limit - table_bytes || slots == 0 {
             return;
         }
-        let mut state = self.state.lock();
-        if state.table.is_none() {
+        if cache.table.is_none() {
             let Some(charge) = charge_decoded_heap(table_bytes, self.limit) else {
                 return;
             };
-            if state.entries.try_reserve_exact(slots).is_err() {
+            let mut entries = Vec::new();
+            let mut buckets = Vec::new();
+            if entries.try_reserve_exact(slots).is_err() || buckets.try_reserve_exact(slots).is_err() {
                 return;
             }
-            state.table = Some(charge);
+            buckets.resize(slots, None);
+            cache.entries = entries;
+            cache.buckets = buckets;
+            cache.table = Some(charge);
         }
-        let key = (ptr.addr, ptr.generation);
-        if state
-            .entries
-            .binary_search_by_key(&key, DecodedEntry::key)
-            .is_ok()
-        {
+        if cache.find(ptr).is_some() {
             return;
         }
         let charge = loop {
-            if state.bytes + bytes <= self.limit - table_bytes {
+            if cache.bytes + bytes <= self.limit - table_bytes
+                && (cache.free.is_some() || cache.entries.len() < slots)
+            {
                 if let Some(charge) = charge_decoded_heap(bytes, self.limit) {
                     break charge;
                 }
             }
             // Both this mount and the shared budget can be under pressure.
-            let Some((index, _)) = state
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, entry)| {
-                    #[cfg(test)]
-                    test_adoption::visit_victim();
-                    entry.used
-                })
-            else {
+            if !cache.evict() {
                 return;
-            };
-            state.bytes -= state.entries.remove(index).charge.bytes;
-        };
-        let Err(index) = state.entries.binary_search_by_key(&key, DecodedEntry::key) else {
-            return;
-        };
-        state.clock = state.clock.wrapping_add(1);
-        let used = state.clock;
-        state.entries.insert(
-            index,
-            DecodedEntry {
-                ptr,
-                node: node.clone(),
-                used,
-                charge,
-            },
-        );
-        state.bytes += bytes;
-    }
-
-    pub fn retire_overwritten(&self, prepared: &commit::PreparedCommit) {
-        let mut state = self.state.lock();
-        let mut released = 0;
-        state.entries.retain(|entry| {
-            if prepared.overwrites_node(entry.ptr.addr) {
-                released += entry.charge.bytes;
-                false
-            } else {
-                true
             }
+        };
+        cache.push(DecodedEntry {
+            ptr,
+            node: node.clone(),
+            lru: Links::default(),
+            bucket: Links::default(),
+            charge,
         });
-        state.bytes -= released;
+        cache.bytes += bytes;
     }
 
-    /// Only after a successful publication's final flush, with no mount
-    /// exclusion held. The encoder computed the checksum on these bytes.
-    /// A refused decode or cache charge leaves the normal device miss path.
-    pub fn adopt_committed(&self, prepared: &commit::PreparedCommit) {
-        #[cfg(test)]
-        test_adoption::start(prepared);
-        for (ptr, bytes) in prepared.encoded_nodes() {
-            super::preempt::preemption_point();
-            #[cfg(test)]
-            let ptr = test_adoption::decode_pointer(ptr);
-            if let Ok(node) = btree::decode_verified_node(bytes, ptr) {
-                self.insert(ptr, &node);
+    pub fn retire_overwritten(&self, prepared: &Arc<commit::PreparedCommit>) {
+        let mut state = self.state.lock();
+        for batch in &state.adopting {
+            if let Some(batch) = batch.upgrade() {
+                batch.stamp_overwritten_by(prepared);
             }
+        }
+        let cache = &mut state.cache;
+        let mut current = cache.oldest;
+        while let Some(slot) = current {
+            let entry = cache.entry(slot);
+            current = entry.lru.next;
+            if prepared.overwrites_node(entry.ptr.addr) {
+                cache.remove(slot);
+            }
+        }
+        // If the heap refuses to track this batch, keep the device miss path.
+        if state.adopting.try_reserve(1).is_ok() {
+            state.adopting.push(Arc::downgrade(prepared));
         }
     }
 
+    pub fn finish_adoption(&self, prepared: &commit::PreparedCommit) {
+        self.state
+            .lock()
+            .adopting
+            .retain(|batch| !core::ptr::eq(batch.as_ptr(), prepared));
+    }
+
+    /// After install and wake, with no mount exclusion held. The encoder
+    /// computed the checksum on these bytes. Allocation refusal leaves the
+    /// device miss path, while a rejected encoding is a filesystem diagnostic.
+    pub fn adopt_committed(&self, prepared: &commit::PreparedCommit) {
+        #[cfg(test)]
+        test_adoption::start(prepared);
+        let tracked = self
+            .state
+            .lock()
+            .adopting
+            .iter()
+            .any(|batch| core::ptr::eq(batch.as_ptr(), prepared));
+        for encoded in prepared.adoption_nodes() {
+            super::preempt::preemption_point();
+            let ptr = encoded.ptr;
+            #[cfg(test)]
+            let ptr = test_adoption::decode_pointer(ptr);
+            match btree::decode_verified_node(&encoded.bytes, ptr) {
+                Ok(node) if tracked => {
+                    let bytes = decoded_bytes(&node);
+                    let mut state = self.state.lock();
+                    if !encoded.was_overwritten() {
+                        self.insert_locked(&mut state.cache, ptr, &node, bytes);
+                    }
+                }
+                Ok(_) | Err(Error::Read(ReadFailure { cause: ReadCause::Allocation, .. })) => {}
+                Err(error) => {
+                    let total = self
+                        .adoption_decode_errors
+                        .fetch_add(1, Ordering::Relaxed)
+                        .wrapping_add(1);
+                    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+                    log::error!("[breenfs] adoption decode node={} generation={} error={:?} count={}",
+                        ptr.addr, ptr.generation, error, total);
+                    #[cfg(not(any(test, target_os = "none", target_os = "breenix")))]
+                    let _ = (error, total);
+                }
+            }
+        }
+        self.finish_adoption(prepared);
+    }
+
     pub fn clear(&self) {
-        *self.state.lock() = DecodedState::default();
+        let cache = core::mem::take(&mut self.state.lock().cache);
+        drop(cache);
     }
 }
 
@@ -619,7 +786,7 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
         if ptr.generation == 0 || ptr.generation > self.generation {
             return Err(Error::InvalidNode.at_node(ptr.addr));
         }
-        if let Some(pending) = self.pending.as_ref().and_then(Weak::upgrade) {
+        if let Some(pending) = self.pending.as_ref().and_then(Weak::upgrade).filter(|p| p.is_pending()) {
             if let Some(bytes) = pending.node(ptr.addr) {
                 // A failed publication can leave these bytes off disk.
                 return btree::decode_verified_node(bytes, ptr)
@@ -665,7 +832,7 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
             })
         })?;
         bytes.resize(NODE_SIZE, 0);
-        if let Some(pending) = self.pending.as_ref().and_then(Weak::upgrade) {
+        if let Some(pending) = self.pending.as_ref().and_then(Weak::upgrade).filter(|p| p.is_pending()) {
             if let Some(node) = pending.node(addr) {
                 bytes.copy_from_slice(node);
                 return Ok(bytes);
@@ -897,7 +1064,7 @@ fn d4_eviction_visits_the_same_number_of_entries_at_4k_and_64k() {
         for i in 0..count {
             cache.insert(pointer(i), &node);
         }
-        assert_eq!(cache.state.lock().entries.len(), count);
+        assert_eq!(cache.state.lock().cache.entries.len(), count);
         assert!(cache.get(pointer(0)).unwrap().is_ok());
         assert_eq!(test_adoption::take_victim_visits(), 0);
 

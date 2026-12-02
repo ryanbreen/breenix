@@ -5455,12 +5455,6 @@ impl<W: Wait + 'static> BreenFs<W> {
             )
         };
         let sb = prepared.superblock().clone();
-        if result.is_ok() {
-            self.inner.decoded.adopt_committed(&prepared);
-        }
-        // The next view's pending reference is weak. Once installed its
-        // reads use the decoded cache, including nodes just adopted above.
-        drop(prepared);
         let mut refresh = core::mem::take(&mut frozen.dirty_nodes);
         for ino in touched { refresh.insert_reserved(ino); }
         // INSTALL (601(4)): the second exclusion section. Swap the published
@@ -5490,6 +5484,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 state.write_join = core::mem::take(&mut frozen.write_join);
                 state.memory_wait = None;
+                // Retain the encoding for deferred adoption, but the
+                // installed views must read a cache miss from the device.
+                prepared.mark_installed();
                 state.durable = sb.clone();
                 state.marked.retain(|&(generation, _)| generation > sb.generation);
                 state.durable_pending = Some(durable_pending);
@@ -5570,6 +5567,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         drop(frozen);
         preemption_point();
         self.inner.signal.wake_all();
+        if result.is_ok() {
+            self.inner.decoded.adopt_committed(&prepared);
+        } else {
+            self.inner.decoded.finish_adoption(&prepared);
+        }
         result.map(|_| true).map_err(|_| Errno(EIO))
     }
     /// The write group with its pressure callback and the shared slot of the

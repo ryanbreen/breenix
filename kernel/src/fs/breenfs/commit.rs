@@ -20,7 +20,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
 #[path = "commit_faults.rs"]
@@ -413,7 +413,7 @@ impl FrozenCommit {
         let mut end = 20;
         let mut ranges = Vec::new();
         ranges.try_reserve_exact(filled.len() + data.count()).map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
-        ranges.extend(filled.iter().map(|(&addr, (_, bytes))| (addr, bytes.len()))
+        ranges.extend(filled.iter().map(|(&addr, encoded)| (addr, encoded.bytes.len()))
             .chain(data.runs())
             .inspect(|_| preemption_point()));
         ranges.sort_unstable_by(|a, b| { preemption_point(); a.cmp(b) });
@@ -434,20 +434,39 @@ impl FrozenCommit {
             nodes: filled,
             data: OrderedMap::new(),
             formatting: self.durable.generation == 0,
+            installed: AtomicBool::new(false),
         })
     }
 }
 
 /// Prepared G: immutable nodes and data, also the backing view from which the
 /// publication builds G's next Files view. Receipts stay with FrozenCommit.
-#[cfg(test)]
-type NodeEncoding = (BlockPtr, Vec<u8>);
-
 pub struct PreparedCommit {
     sb: Superblock,
-    nodes: OrderedMap<u64, (BlockPtr, Vec<u8>)>,
+    nodes: OrderedMap<u64, EncodedNode>,
     data: OrderedMap<u64, Vec<u8>>,
     formatting: bool,
+    installed: AtomicBool,
+}
+
+/// One immutable encoding and the cache retirement stamp for its location.
+pub struct EncodedNode {
+    pub(super) ptr: BlockPtr,
+    pub(super) bytes: Vec<u8>,
+    // Accessed under DecodedNodes' lock. The pending batch bounds the
+    // lifetime of this per-location stamp.
+    retired_by: AtomicU64,
+}
+
+impl EncodedNode {
+    fn new(ptr: BlockPtr, bytes: Vec<u8>) -> Self {
+        Self { ptr, bytes, retired_by: AtomicU64::new(0) }
+    }
+
+    /// Check under the decoded-cache lock before admitting this encoding.
+    pub fn was_overwritten(&self) -> bool {
+        self.ptr.generation < self.retired_by.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -467,28 +486,55 @@ pub struct PublicationError {
 
 impl PreparedCommit {
     #[cfg(test)]
-    pub(super) fn adoption_fixture(generation: u64, nodes: impl IntoIterator<Item = NodeEncoding>) -> Arc<Self> {
+    pub(super) fn adoption_fixture(generation: u64, nodes: impl IntoIterator<Item = (BlockPtr, Vec<u8>)>) -> Arc<Self> {
         let mut map = OrderedMap::new();
         for (ptr, bytes) in nodes {
-            map.try_insert(ptr.addr, (ptr, bytes)).unwrap();
+            assert!(map.try_insert(ptr.addr, EncodedNode::new(ptr, bytes)).is_ok());
         }
         Arc::new(Self {
             sb: Superblock { generation, ..Superblock::default() },
             nodes: map,
             data: OrderedMap::new(),
             formatting: false,
+            installed: AtomicBool::new(false),
         })
     }
 
     pub fn superblock(&self) -> &Superblock {
         &self.sb
     }
+    pub fn mark_installed(&self) {
+        self.installed.store(true, Ordering::Release);
+    }
+
+    /// Whether a private view may still answer from the prepared buffers.
+    pub fn is_pending(&self) -> bool {
+        !self.installed.load(Ordering::Acquire)
+    }
+
+    /// Stamp overlapping encodings under the decoded-cache lock before writes.
+    pub fn stamp_overwritten_by(&self, later: &Self) {
+        let generation = later.sb.generation;
+        if generation > self.sb.generation {
+            for encoded in self.adoption_nodes() {
+                if later.overwrites_node(encoded.ptr.addr) {
+                    encoded.retired_by.fetch_max(generation, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Iterate the encoder output together with its cache retirement stamps.
+    pub fn adoption_nodes(&self) -> impl Iterator<Item = &EncodedNode> {
+        self.nodes.values()
+    }
+
     pub fn node(&self, addr: u64) -> Option<&[u8]> {
-        self.nodes.get(&addr).map(|(_, bytes)| bytes.as_slice())
+        self.nodes.get(&addr).map(|encoded| encoded.bytes.as_slice())
     }
     /// Final pointers and the immutable encoder output submitted to the device.
     pub(super) fn encoded_nodes(&self) -> impl Iterator<Item = (BlockPtr, &[u8])> + '_ {
-        self.nodes.values().map(|(ptr, bytes)| (*ptr, bytes.as_slice()))
+        self.adoption_nodes().map(|encoded| (encoded.ptr, encoded.bytes.as_slice()))
     }
     /// Whether this publication writes any block of a cached four-block node.
     /// Preparation has already checked that the write ranges are disjoint.
@@ -712,15 +758,15 @@ impl PreparedCommit {
 fn fill(
     ptr: BlockPtr,
     pending: &mut OrderedMap<u64, Arc<btree::Node>>,
-    done: &mut OrderedMap<u64, (BlockPtr, Vec<u8>)>,
+    done: &mut OrderedMap<u64, EncodedNode>,
     visiting: &mut OrderedSet<u64>,
     generation: u64,
     uuid: [u8; 16],
 ) -> Result<BlockPtr, Error> {
     preemption_point();
-    if let Some((filled, _)) = done.get(&ptr.addr) {
-        if ptr != (BlockPtr { csum: 0, ..*filled }) { return Err(Error::EIO); }
-        return Ok(*filled);
+    if let Some(encoded) = done.get(&ptr.addr) {
+        if ptr != (BlockPtr { csum: 0, ..encoded.ptr }) { return Err(Error::EIO); }
+        return Ok(encoded.ptr);
     }
     if !visiting.insert_reserved(ptr.addr) { return Err(Error::EIO); }
     let Some(mut node) = pending.remove(&ptr.addr) else {
@@ -766,7 +812,7 @@ fn fill(
         }
     }
     let (filled, bytes) = node.encode()?;
-    done.insert_reserved(h.addr, (filled, bytes));
+    done.insert_reserved(h.addr, EncodedNode::new(filled, bytes));
     visiting.remove(&h.addr);
     Ok(filled)
 }

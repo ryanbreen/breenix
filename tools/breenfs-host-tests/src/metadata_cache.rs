@@ -192,11 +192,11 @@ fn d4_reports_a_written_node_rejected_by_the_decoder() {
 fn d4_delayed_adoption_cannot_resurrect_a_reused_block() {
     use super::super::commit::PreparedCommit;
 
-    let disk = Arc::new(Disk::new(vec![0; 64 * BLOCK_SIZE]));
+    let disk = Arc::new(Disk::new(vec![0; 16384 * BLOCK_SIZE]));
     let mut durable = Superblock {
         fs_uuid: [43; 16],
         generation: 1,
-        total_blocks: 64,
+        total_blocks: 16384,
         ..Superblock::default()
     };
     let encoding = |addr, generation, payload| {
