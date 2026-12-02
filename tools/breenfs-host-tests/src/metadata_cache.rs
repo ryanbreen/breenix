@@ -126,6 +126,23 @@ fn chmod(fs: &BreenFs<NoWait>, ino: u64, mode: u16) {
 }
 
 #[test]
+fn d4_commit_adopts_nodes_without_device_reads() {
+    let (fs, disk, inodes) = fixture(2);
+    let previous = fs.inner.state.lock().durable.generation;
+    chmod(&fs, inodes[0], 0o644);
+    fs.sync().unwrap();
+
+    let durable = fs.inner.state.lock().durable.clone();
+    let ptr = durable.space_root;
+    assert_eq!(ptr.generation, previous + 1);
+    // Use a fresh raw-cache keyspace with the mount's decoded cache.
+    let store = fs.inner.cache.store(disk.clone(), &durable, &fs.inner.decoded);
+    let reads = disk.reads.load(Ordering::Relaxed);
+    store.read_node(ptr).unwrap();
+    assert_eq!(disk.reads.load(Ordering::Relaxed) - reads, 0);
+}
+
+#[test]
 fn metadata_cache_keeps_an_unchanged_leaf_across_install() {
     let (fs, disk, inodes) = fixture(256);
     let unchanged = inodes[129];
