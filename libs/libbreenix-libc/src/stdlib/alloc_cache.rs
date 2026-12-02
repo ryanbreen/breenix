@@ -84,6 +84,14 @@ const TAKE: usize = 0;
 const PUT: usize = 1;
 static CENTRAL: [[AtomicU64; CENTRAL_REASONS.len()]; 2] =
     [const { [const { AtomicU64::new(0) }; CENTRAL_REASONS.len()] }; 2];
+// Set at startup when BREENIX_MALLOC_STATS is in the environment; until then
+// a central call costs one load and branch for the counter.
+static COUNTING: AtomicBool = AtomicBool::new(false);
+
+/// Start counting central heap entries for this process.
+pub fn count_central_entries() {
+    COUNTING.store(true, Relaxed);
+}
 
 /// The central heap entries counted so far: `[take, put]`, each by reason in
 /// `CENTRAL_REASONS` order.
@@ -94,8 +102,10 @@ pub fn central_entries() -> [[u64; CENTRAL_REASONS.len()]; 2] {
 // Called from refill and drain_or_put only, so a call its cache serves is
 // not counted.
 #[inline]
-fn count_central(operation: usize, reason: usize) {
-    CENTRAL[operation][reason].fetch_add(1, Relaxed);
+fn count_central(operation: usize, reason: impl FnOnce() -> usize) {
+    if COUNTING.load(Relaxed) {
+        CENTRAL[operation][reason()].fetch_add(1, Relaxed);
+    }
 }
 
 /// Why `cache` turned this caller away, or `BIN` if it was the caller's own,
@@ -758,7 +768,7 @@ unsafe fn refill(
     map: impl FnOnce(usize) -> *mut u8,
     clear: usize,
 ) -> Option<(*mut u8, usize)> {
-    count_central(TAKE, central_reason(cache));
+    count_central(TAKE, || central_reason(cache));
     let guard = Guard::acquire()?;
     if DEFERRED.load(Relaxed) {
         apply_deferred();
@@ -894,7 +904,7 @@ unsafe fn drain_or_put(
     class: usize,
     mut unmap: impl FnMut(*mut u8, usize) -> bool,
 ) {
-    count_central(PUT, if size <= capacity(class) { central_reason(cache) } else { OVERSIZE });
+    count_central(PUT, || if size <= capacity(class) { central_reason(cache) } else { OVERSIZE });
     let Some(_guard) = Guard::acquire() else {
         defer_run(entry, size, class);
         return;
@@ -1814,6 +1824,8 @@ mod tests {
             let cache = crate::malloc_thread_cache();
             let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
             put_cached(warm_tag, warm, 64, unmap);
+            // As libc's startup does when BREENIX_MALLOC_STATS is set.
+            count_central_entries();
             let start = central_entries();
             // As a thread's cache is before it binds, and a fork child's
             // survivor's when its thread did not own it.

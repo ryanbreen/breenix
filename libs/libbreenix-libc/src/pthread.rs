@@ -451,6 +451,8 @@ unsafe fn initial_stack(random: usize, env_end: usize) -> Attr {
 /// initial thread's descriptor and TLS, and install its thread pointer. No
 /// compiler TLS is accessed before this runs from libc's process entry.
 pub unsafe fn startup(envp: *const *const u8) {
+    // Both entry paths set `environ` before calling this.
+    crate::stdlib::malloc_stats::init();
     let mut e = envp;
     while !(*e).is_null() {
         e = e.add(1);

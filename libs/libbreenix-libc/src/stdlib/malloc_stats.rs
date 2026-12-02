@@ -1,9 +1,10 @@
-//! BREENIX_MALLOC_STATS: at exit, append one line to the file the variable
-//! names, counting the calls that took the central heap by reason
-//! (alloc_cache::CENTRAL_REASONS). A diagnostic for measurement runs; with the
-//! variable unset, exit makes no system call for it. The line format is in
-//! docs/abi/libc-abi.md.
-use super::alloc_cache::{central_entries, CENTRAL_REASONS};
+//! BREENIX_MALLOC_STATS: when the variable is in the environment at startup,
+//! count the calls that take the central heap by reason
+//! (alloc_cache::CENTRAL_REASONS), and at exit append one line to the file the
+//! variable names. A diagnostic for measurement runs; with the variable unset,
+//! a central call pays one load and branch for it and exit makes no system
+//! call for it. The line format is in docs/abi/libc-abi.md.
+use super::alloc_cache::{central_entries, count_central_entries, CENTRAL_REASONS};
 use libbreenix::{raw, syscall::nr};
 
 const O_RDONLY: u64 = 0;
@@ -38,6 +39,13 @@ impl Line {
             }
         }
         self.text(&digits[at..]);
+    }
+}
+
+/// Called by libc's startup once the environment is set.
+pub(crate) fn init() {
+    if crate::env::getenv_bytes(b"BREENIX_MALLOC_STATS").is_some() {
+        count_central_entries();
     }
 }
 

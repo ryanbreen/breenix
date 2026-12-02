@@ -60,5 +60,8 @@ Added December 2, 2026 (ruling DEV-186(2a), PR #3468), for measurement runs.
   after the atexit handlers, in one `O_APPEND` write:
   `malloc-central pid=N comm=NAME take: no-cache=N unbound=N id-mismatch=N
   busy=N bin=N oversize=N put: ...`. A process that ends through
-  `_exit` or a fatal signal skips the report. With the variable unset, `exit` only looks the
+  `_exit` or a fatal signal skips the report.
+- libc counts only when the variable is in the environment at startup
+  (`malloc_stats::init`, from `startup`). With it unset, a central call
+  pays one load and branch for the counter, and `exit` only looks the
   variable up in the environment.
