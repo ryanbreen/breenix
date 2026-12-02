@@ -56,12 +56,17 @@ Added December 2, 2026 (ruling DEV-186(2a), PR #3468), for measurement runs.
   own batched refill or drain) and `oversize` (a free of a block larger than
   its class keeps). `unbound` and `id-mismatch` are AArch64 only. A call served
   by its own cache is not counted.
-- When `BREENIX_MALLOC_STATS` names a file, `exit` appends one line to it,
-  after the atexit handlers, in one `O_APPEND` write:
+- When `BREENIX_MALLOC_STATS` names a file at startup (`malloc_stats::init`,
+  from `startup`), libc copies the name, starts counting, and `exit` appends
+  one line to that file, after the atexit handlers, in one `O_APPEND` write:
   `malloc-central pid=N comm=NAME take: no-cache=N unbound=N id-mismatch=N
   busy=N bin=N oversize=N put: ...`. A process that ends through
   `_exit` or a fatal signal skips the report.
-- libc counts only when the variable is in the environment at startup
-  (`malloc_stats::init`, from `startup`). With it unset, a central call
-  pays one load and branch for the counter, and `exit` only looks the
-  variable up in the environment.
+- `exit` reads the name libc copied at startup, not the environment, so a
+  later `setenv` or `unsetenv` on another thread does not change the report
+  or race with it.
+- A set-ID program ignores the variable: when the auxiliary vector's
+  `AT_SECURE` is nonzero, or absent, libc neither counts nor opens the file.
+- With the variable unset or empty, or a name of 256 bytes or more, libc does
+  not count; a central call pays one load and branch for the counter, and
+  `exit` makes no system call for it.

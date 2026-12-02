@@ -1012,6 +1012,20 @@ The gate holds. The code is the DEV-184 sitting's apart from the counter's start
 
 **Central heap counters, one bmake run at 502b98d08** (`m2d186-counters-after-20261202`, the rig's bmake command with `BREENIX_MALLOC_STATS` added, Breenix guest only). 9 processes of the run wrote a line (the `comm` field does not name them, below). In 9 of 9, the `no-cache`, `unbound`, `id-mismatch` and `busy` columns are 0 for both malloc and free. The busiest process took the central heap for 1,410,524 bin refills, 912,600 bin drains and 76,482 oversize frees. The thread-binding mechanism DEV-186(2) asked about therefore does not occur in this row. origin/main has no counter, so its half has no reading. The `comm` field read `?` in 9 of 9 lines: the report's read of `/proc/self/comm` returned no bytes under this guest.
 
+## 16. M2 round 4: the stats reporter's review (lane P, December 2)
+
+Round 3's review found two faults in `malloc_stats.rs`, both from reading `BREENIX_MALLOC_STATS` from the live environment:
+
+- **Critical: a set-ID program opened the file an inherited variable named.** A static set-ID program would append to a file its caller chose, with the program's credentials. `init` now returns without counting when the auxiliary vector's `AT_SECURE` is nonzero.
+- **Major: exit read the live environment.** `report` looked the variable up after the atexit handlers, even when counting was off, so a peer's `setenv` or `unsetenv` could free the string it was reading. `init` now copies the name into a static buffer during single-threaded startup and publishes its length with a release store; `report` reads only that copy and returns at once when `init` copied no name.
+
+`tests/libc_malloc_stats_host.py` compiles `malloc_stats.rs` against recording stubs and checks both. At 8d55185cf it fails 3 of 3; at the fix it passes 3 of 3.
+
+Deviations, each with its reason (DEV-39(2)):
+
+- **No `AT_SECURE` entry counts as set.** The kernel's exec writes an `AT_SECURE` entry (`kernel/src/exec_elf.rs`), so only a broken start lacks it, and failing closed there loses only a diagnostic.
+- **Counting starts only with a usable name.** Round 3 counted whenever the variable was set and skipped the report for an empty or too-long name; counting with no report is wasted work, so both now wait for a name that fits the 256-byte buffer.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:

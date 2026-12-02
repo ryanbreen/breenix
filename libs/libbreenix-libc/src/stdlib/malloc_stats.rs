@@ -1,11 +1,16 @@
-//! BREENIX_MALLOC_STATS: when the variable is in the environment at startup,
-//! count the calls that take the central heap by reason
-//! (alloc_cache::CENTRAL_REASONS), and at exit append one line to the file the
-//! variable names. A diagnostic for measurement runs; with the variable unset,
-//! a central call pays one load and branch for it and exit makes no system
-//! call for it. The line format is in docs/abi/libc-abi.md.
+//! BREENIX_MALLOC_STATS: when the variable names a file at startup, count the
+//! calls that take the central heap by reason (alloc_cache::CENTRAL_REASONS),
+//! and at exit append one line to the file named at startup. A diagnostic for
+//! measurement runs; with the variable unset, a central call pays one load and
+//! branch for it and exit makes no system call for it. A set-ID program
+//! (AT_SECURE) ignores the variable. The line format is in
+//! docs/abi/libc-abi.md.
 use super::alloc_cache::{central_entries, count_central_entries, CENTRAL_REASONS};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicUsize, Ordering::{Acquire, Release}};
 use libbreenix::{raw, syscall::nr};
+
+const AT_SECURE: u64 = 23;
 
 const O_RDONLY: u64 = 0;
 const O_WRONLY: u64 = 1;
@@ -42,23 +47,53 @@ impl Line {
     }
 }
 
-/// Called by libc's startup once the environment is set.
-pub(crate) fn init() {
-    if crate::env::getenv_bytes(b"BREENIX_MALLOC_STATS").is_some() {
-        count_central_entries();
-    }
-}
+/// The report file named at startup, NUL-terminated. exit reads this copy, not
+/// the live environment, which another thread's setenv may be changing.
+struct ReportPath(UnsafeCell<[u8; 256]>);
 
-/// Called by exit after the atexit handlers and the stdio flush.
-pub(crate) fn report() {
+// SAFETY: only init writes the buffer, during single-threaded startup, before
+// REPORT_PATH_LEN publishes it; report only reads it after that.
+unsafe impl Sync for ReportPath {}
+
+static REPORT_PATH: ReportPath = ReportPath(UnsafeCell::new([0; 256]));
+// The length of REPORT_PATH's name; 0 when exit writes no report.
+static REPORT_PATH_LEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Called by libc's startup once the environment and the auxiliary vector are
+/// set, while the process has one thread.
+pub(crate) fn init() {
+    REPORT_PATH_LEN.store(0, Release);
+    // A set-ID program would open the file a less privileged caller named with
+    // its own credentials. No AT_SECURE entry is treated as set.
+    if crate::startup_auxv::entry(AT_SECURE) != Some(0) {
+        return;
+    }
     let Some(path) = crate::env::getenv_bytes(b"BREENIX_MALLOC_STATS") else {
         return;
     };
-    let mut name = [0u8; 256];
-    if path.is_empty() || path.len() >= name.len() {
+    if path.is_empty() || path.len() >= 256 {
         return;
     }
-    name[..path.len()].copy_from_slice(path);
+    // SAFETY: single-threaded startup; report reads the buffer only after the
+    // release store below publishes it.
+    unsafe {
+        let name = &mut *REPORT_PATH.0.get();
+        name[..path.len()].copy_from_slice(path);
+        name[path.len()] = 0;
+    }
+    REPORT_PATH_LEN.store(path.len(), Release);
+    count_central_entries();
+}
+
+/// Called by exit after the atexit handlers and the stdio flush. Reads no
+/// environment.
+pub(crate) fn report() {
+    if REPORT_PATH_LEN.load(Acquire) == 0 {
+        return;
+    }
+    // SAFETY: init wrote the NUL-terminated name before publishing its length
+    // and does not run again.
+    let name = unsafe { &*REPORT_PATH.0.get() };
     let mut line = Line { bytes: [0; 512], len: 0 };
     line.text(b"malloc-central pid=");
     line.number(crate::getpid() as u64);
