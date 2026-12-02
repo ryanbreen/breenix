@@ -194,3 +194,6 @@ fn fsync_drains_the_pooled_write_window_before_both_publication_flushes() {
     ]);
     assert_eq!(fs.inner.state.lock().durable.generation, initial + 1);
 }
+
+#[path = "small_file_writeback.rs"]
+mod small_file_writeback;
