@@ -445,8 +445,8 @@ fn no_ahead_frame_is_kept_from_a_zone_below_its_low_watermark() {
     // The first zone in the allocator's order is below its low watermark
     // (but above its minimum); the second has plenty. The sum over zones
     // leaves headroom, yet each frame the first zone gives goes back and
-    // the run stops: speculation takes nothing a zone keeps for its own
-    // faults.
+    // the run stops: the run keeps a frame only while its zone stays at
+    // or above low plus reserve (`keeps`).
     let fake = Fake::new(1 << 20);
     fake.zones.replace(vec![ZoneLevel { free: 200, low: 250, reserve: 0 }, ZoneLevel { free: 100_000, low: 250, reserve: 0 }]);
     let vma = Vma::new(64, true);

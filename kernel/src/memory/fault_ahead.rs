@@ -291,10 +291,9 @@ enum Run {
 
 /// A fill of up to `plan.pages` pages from `page`: the faulting page, then
 /// each page after it in order until one is present, an install fails, or
-/// the frames taken above the watermark run out. The ahead frames never
-/// cost the faulting page its install: if it fails for want of a table
-/// frame while they are held, they go back and the install runs once more,
-/// as main's would have.
+/// the frames taken above the watermark run out. If the faulting page's
+/// install fails for want of a table frame while ahead frames are held,
+/// they go back and the install runs once more, as main's would have.
 fn fill_run<S: ZeroFill>(space: &S, region: &Region<'_>, page: u64, frame: S::Frame, plan: Plan) -> Fill {
     let mut frames: [Option<S::Frame>; MAX_RUN - 1] = [None; MAX_RUN - 1];
     let headroom = space.ahead_headroom();
