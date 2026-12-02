@@ -602,7 +602,7 @@ pub(crate) fn fork_child_thread_id() -> u32 {
 }
 
 /// In a fork child: the thread ID the survivor had in the parent, which
-/// libbreenix's fork records; 0 when none was recorded.
+/// libbreenix's fork records; 0 when it recorded no ID.
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn fork_parent_thread_id() -> u64 {
     libbreenix::process::take_fork_parent_thread_id()

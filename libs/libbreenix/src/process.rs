@@ -69,7 +69,7 @@ fn thread_id() -> u64 {
 }
 
 /// For libc's fork child hook: the thread ID the surviving thread had in the
-/// parent, recorded by `fork()`, or 0 when it recorded none. Taking it clears
+/// parent, recorded by `fork()`, or 0 when it recorded no ID. Taking it clears
 /// it, so a later caller cannot read an earlier fork's value.
 #[cfg(target_arch = "aarch64")]
 pub fn take_fork_parent_thread_id() -> u64 {
