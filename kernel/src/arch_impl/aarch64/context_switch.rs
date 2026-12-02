@@ -3352,6 +3352,31 @@ fn read_tpidr_el0() -> u64 {
     tpidr
 }
 
+/// Install the registers that tell a thread who it is, for the thread this
+/// CPU is about to run: TPIDR_EL0, the thread pointer its program set, and
+/// TPIDRRO_EL0, its thread ID (the value gettid returns). EL0 reads
+/// TPIDRRO_EL0 and cannot write it, so a user thread learns its identity from
+/// the kernel, not from memory it shares with other threads; libc's malloc
+/// uses that to keep a raw clone out of its creator's thread cache
+/// (docs/abi/kernel-user-abi.md). The five dispatches that put a thread on a
+/// CPU call this, and no other kernel code writes either register, so a
+/// signal delivery, a signal return or an exec, which return to the same
+/// thread, leave both as they were installed.
+/// claim-lint:ok: tests/arm64_thread_id_register_test.py checks the callers
+/// and the single writer.
+#[inline(always)]
+fn install_thread_registers(tpidr_el0: u64, thread_id: u64) {
+    unsafe {
+        core::arch::asm!(
+            "msr tpidr_el0, {tls}",
+            "msr tpidrro_el0, {id}",
+            tls = in(reg) tpidr_el0,
+            id = in(reg) thread_id,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+}
+
 /// The scheduler half of the slot belonging to the CPU that is about to pivot
 /// onto it.
 ///
@@ -4339,14 +4364,9 @@ fn restore_kernel_context_inline(
         }
     }
 
-    // Restore TPIDR_EL0 (user TLS pointer) - critical for musl/libc TLS correctness
-    unsafe {
-        core::arch::asm!(
-            "msr tpidr_el0, {}",
-            in(reg) thread.context.tpidr_el0,
-            options(nomem, nostack)
-        );
-    }
+    // Restore TPIDR_EL0 (user TLS pointer) - critical for libc TLS
+    // correctness - and the thread's ID in TPIDRRO_EL0.
+    install_thread_registers(thread.context.tpidr_el0, thread.id());
 
     // Memory barrier to ensure all writes are visible
     core::sync::atomic::fence(Ordering::SeqCst);
@@ -4435,14 +4455,9 @@ fn restore_userspace_context_inline(
         );
     }
 
-    // Restore TPIDR_EL0 (user TLS pointer) - critical for musl/libc TLS correctness
-    unsafe {
-        core::arch::asm!(
-            "msr tpidr_el0, {}",
-            in(reg) thread.context.tpidr_el0,
-            options(nomem, nostack)
-        );
-    }
+    // Restore TPIDR_EL0 (user TLS pointer) - critical for libc TLS
+    // correctness - and the thread's ID in TPIDRRO_EL0.
+    install_thread_registers(thread.context.tpidr_el0, thread.id());
 
     #[cfg(all(
         target_arch = "aarch64",
@@ -4531,14 +4546,10 @@ fn setup_first_entry_inline(thread: &mut Thread, frame: &mut Aarch64ExceptionFra
     frame.x30 = 0;
 
     // Restore initial userspace TLS pointer. Subsequent context switches use
-    // the same field, so first entry must not zero it.
-    unsafe {
-        core::arch::asm!(
-            "msr tpidr_el0, {}",
-            in(reg) thread.context.tpidr_el0,
-            options(nomem, nostack)
-        );
-    }
+    // the same field, so first entry must not zero it. A new thread from
+    // clone or fork gets its ID here before its first instruction.
+    // claim-lint:ok: tests/arm64_thread_id_register_test.py
+    install_thread_registers(thread.context.tpidr_el0, thread.id());
 
     #[cfg(all(
         target_arch = "aarch64",
@@ -5886,13 +5897,8 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
                 );
             }
         }
-        unsafe {
-            core::arch::asm!(
-                "msr tpidr_el0, {}",
-                in(reg) tpidr_el0,
-                options(nomem, nostack)
-            );
-        }
+        // The record was looked up for new_id.
+        install_thread_registers(tpidr_el0, new_id);
         unsafe {
             Aarch64PerCpu::set_dispatch_elr(resume_pc);
         }
@@ -6529,13 +6535,8 @@ extern "C" fn inline_schedule_trampoline(pivot_token: PivotToken) -> ! {
                 );
             }
         }
-        unsafe {
-            core::arch::asm!(
-                "msr tpidr_el0, {}",
-                in(reg) tpidr_el0,
-                options(nomem, nostack)
-            );
-        }
+        // The record was looked up for new_id.
+        install_thread_registers(tpidr_el0, new_id);
 
         inline_schedule_breadcrumb(cpu_id, INLINE_BC_FORCE_UNLOCK_RET, 0);
         drop(guard);
