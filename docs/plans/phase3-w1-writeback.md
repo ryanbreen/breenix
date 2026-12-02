@@ -144,6 +144,40 @@ The existing pooled-publication ordering check passed in the same
 final-host run. The x86-64 and ARM64 release builds passed. ARM64 emitted
 the existing pinned Rust `core` future-compatibility notice.
 
+## Pooled small-file writeback review
+
+The Major remains open. At `c48cb3fc5`, `PreparedCommit::write_cached`
+disables the adjacent-extent join when a device advertises a write window.
+Each short extent takes its own synchronous `BufferCache::write_uncached`
+call. The `79a850457` check requires those separate original slices to
+reach the device.
+
+The ten saved DEV-173 ARM64 QEMU receipts per half give these medians.
+
+| Measure | Main `71732f370` | W1a `c48cb3fc5` |
+| --- | ---: | ---: |
+| Small-files device write calls | 994.5 | 10,314 |
+| Small-files create (ms) | 283.6 | 514.7 |
+| Small-files unlink (ms) | 263.4 | 327.7 |
+| Small-files wall time (ms) | 584.9 | 890.3 |
+| Directory walk (ms) | 2.58 | 4.53 |
+
+The earlier all-rows sitting at `7733f4dcb`, with pooled joining still
+enabled, recorded a median of 547 small-files device write calls. That
+sitting used a different case order and guest reuse. The measured walk
+increase in the DEV-173 pair has no separate code attribution.
+
+DEV-172(2b) calls for removing the staging copy. Restoring the 64 KiB
+join on pooled devices would reintroduce a copy before the pool fill.
+`PreparedCommit` holds separate extent allocations, and both
+`BufferCache::write_uncached` and `BlockDevice::write_blocks` accept a
+single contiguous slice. The MMIO transfer copies that slice into a
+reserved slot before publishing the chain. Filling one slot from several
+prepared extents would require a multi-slice submission contract across
+the filesystem and block layer. DEV-39(2) leaves that interface decision
+to the coordinator. The alternative is explicit approval to restore the
+bounded staging copy.
+
 ## W1b: direct DMA from cache frames
 
 [`GenFrame::copy_to`](../../kernel/src/memory/file_map.rs#L753) holds the
