@@ -31,6 +31,10 @@ pub(crate) fn directory(fd: i32) -> Result<namei::WorkingDir, u64> {
 
 /// The directory an open descriptor holds; ENOTDIR for a non-directory.
 pub(crate) fn directory_of(kind: FdKind) -> Result<namei::WorkingDir, u64> {
+    directory_with_cache(kind, vfs::path_cache::OpenCache::Fill)
+}
+
+fn directory_with_cache(kind: FdKind, cache: vfs::path_cache::OpenCache) -> Result<namei::WorkingDir, u64> {
     if let FdKind::Ipc(ref object) = kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !file.directory { return Err(ENOTDIR as u64); }
@@ -42,7 +46,7 @@ pub(crate) fn directory_of(kind: FdKind) -> Result<namei::WorkingDir, u64> {
     };
     let dir = dir.lock().open.node.clone();
     let mount = namei::Mount(dir.mount);
-    if dir.filesystem.getattr(dir.ino)?.kind != vfs::NodeKind::Directory {
+    if cache.attrs(dir.filesystem.as_ref(), dir.ino)?.kind != vfs::NodeKind::Directory {
         return Err(ENOTDIR as u64);
     }
     Ok(namei::WorkingDir::Fs { mount, dir })
@@ -74,7 +78,9 @@ pub(crate) fn resolve_directory_open_at(
     follow: bool,
     cred: &Credentials,
 ) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
-    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), |fd| {
+        directory_with_cache(descriptor(fd)?, vfs::path_cache::OpenCache::ExistingOnly)
+    })?;
     namei::resolve_directory_open_from(path, follow, start, cred)
 }
 

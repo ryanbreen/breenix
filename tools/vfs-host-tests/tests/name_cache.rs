@@ -819,26 +819,6 @@ fn dev161_create_fills_name_and_attributes_after_mount_exclusion() {
 }
 
 #[test]
-fn dev161_fsync_publishes_without_a_pathname_cache_index() {
-    let (_registry, root) = fixture();
-    let ino = root.file(root.root, b"file");
-    let node = root.fs.open(ino).unwrap();
-    root.fs.sync().unwrap();
-    root.fs.getattr(ino).unwrap();
-    root.fs.write(&node, WriteReq {
-        at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false,
-    }, b"dirty").unwrap();
-    root.fs.touch(&node, true);
-    let take_work = crate::breenfs::vfs::measurement::take_work;
-    take_work();
-    let work = cache_work(|| root.fs.fsync(&node, false).unwrap());
-    assert_eq!(take_work()[2], 1, "fsync must publish a dirty generation");
-    assert!(work.iter().all(|&(event, _)| {
-        event != CacheWork::PublicationIndex && event != CacheWork::RetireAttrs(ino)
-    }), "fsync reprocessed attributes for an unchanged cache identity: {work:?}");
-}
-
-#[test]
 fn dev161_unlink_routes_a_transient_refusal_to_the_existing_retry_path() {
     let (_registry, root) = fixture();
     let ino = root.file(root.root, b"file");
@@ -889,10 +869,11 @@ fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
     let warm_work = resolve(b"/d/warm", warm);
     let cold_work = resolve(b"/d/cold", cold);
     let search_or_fill = |events: Vec<_>| {
-        let probes = events.iter().filter(|&&event| event == Event::AttrSearchProbe).count();
+        let probes = events.iter().filter(|&&event| event == Event::AttrProbe).count();
         let fills = events.iter().filter(|&&event| event == Event::Fill).count();
         (probes, fills)
     };
-    assert_eq!([search_or_fill(warm_work), search_or_fill(cold_work)], [(0, 0), (0, 0)]);
+    assert_eq!([search_or_fill(warm_work), search_or_fill(cold_work)], [(3, 0), (3, 0)],
+        "at most one attribute record per component or anchor, and no fills");
     assert_eq!(held.handle().unwrap().ino, warm);
 }

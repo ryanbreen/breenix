@@ -570,7 +570,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             Ok(open) => open,
             Err(error) => return SyscallResult::Err(error.into()),
         };
-        let attrs = match fs.getattr(node.ino) {
+        let attrs = match resolved.terminal_attrs.map(|(_, attrs)| Ok(attrs))
+            .unwrap_or_else(|| fs.getattr(node.ino)) {
             Ok(attrs) => attrs,
             Err(error) => return SyscallResult::Err(error.into()),
         };

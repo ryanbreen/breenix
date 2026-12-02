@@ -6856,6 +6856,12 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             None => self.read_attrs(ino),
         }
     }
+    fn getattr_for_directory_open(&self, ino: u64) -> Result<NodeAttrs, Errno> {
+        match self.pathname_cache(ino).and_then(|cache| cache.attrs_for_directory_open(ino)) {
+            Some(attrs) => Ok(attrs),
+            None => self.read_attrs(ino),
+        }
+    }
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno> {
         self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| fs.open_locked(state, ino)))
     }

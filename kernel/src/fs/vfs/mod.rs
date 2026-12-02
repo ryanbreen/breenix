@@ -403,6 +403,11 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     }
     // Inode
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno>;
+    /// Read the metadata needed for a directory open without populating the
+    /// pathname cache. Backends without that cache use their usual lookup.
+    fn getattr_for_directory_open(&self, ino: u64) -> Result<NodeAttrs, Errno> {
+        self.getattr(ino)
+    }
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno>;
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno>;
     // Names

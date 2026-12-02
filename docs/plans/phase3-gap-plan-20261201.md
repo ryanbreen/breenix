@@ -319,6 +319,12 @@ The BreenFS-root baseline at `968850bea` reproduced both memory shortfalls (148 
 - A no-replay install clears the trim marker because its new view already incorporates the trim. Op 6 calls the existing retention share repeatedly and propagates a refusal so an incomplete reading can retry.
 - The DEV-161 sitting selects only `small-files,walk` for both Breenix guests. The same rig and stamped inputs provide the ordinary ARM64 benchmark environment for detached main and D1. No Linux sample is needed for this ruling.
 
+#### DEV-163 direct retirement and directory opens
+
+- A name hash selects a set and a bucket in its page's index. The bucket points to the resident binding, so retirement takes one set lock and checks only that key. Fills can still choose among the set's ways and retain one directory pin. An inode number and mount offset select an attribute slot directly, keeping consecutive inode numbers in consecutive slots. Retirement advances that slot's atomic generation under the existing mount exclusion. Cached reads and fills reject observations from an older generation. A bucket collision can evict a name, and an inode-slot collision can retire an unrelated attribute observation, which then falls back to storage.
+- An `O_DIRECTORY` open without creation uses existing pathname bindings and indexed attributes. The anchor and component misses use the backend without filling either pathname cache. Namei returns the pinned terminal inode and the attributes already read for it, so the syscall can check open permissions on that same observation. Directory descriptor starts, symlinks and mount crossings keep their normal resolution rules.
+- The committed fsync check was removed because the tree never emitted its publication-index event. The runner changes from `ab925cdf8` and `e84e79cd3` were reverted separately. The DEV-163 sitting uses the saved Breenix-only runner outside the tracked diff.
+
 ### disk.unlink, 9.96x (273 ms vs 27.5 ms) and disk.create, 8.15x (350 ms vs 43.0 ms)
 
 These share the small-files case and its tables with `disk.stat`.

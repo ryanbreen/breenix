@@ -235,16 +235,17 @@ fn walk_node(
     mount: Mount,
     ino: u64,
     component_attrs: Option<NodeAttrs>,
+    cache: path_cache::OpenCache,
 ) -> Result<(Arc<VNode>, NodeAttrs), u64> {
     if let Some(node) = frame.and_then(|frame| frame.pin.clone()) {
         let attrs = match component_attrs {
             Some(attrs) => attrs,
-            None => node.filesystem.getattr(node.ino)?,
+            None => cache.attrs(node.filesystem.as_ref(), node.ino)?,
         };
         return Ok((node, attrs));
     }
     let fs = mounts::filesystem(mount.0)?;
-    Ok(path_cache::open_anchor(fs.as_ref(), mount.0, ino)?)
+    Ok(path_cache::open_anchor(fs.as_ref(), mount.0, ino, cache)?)
 }
 
 /// Whether a devfs or procfs pathname names a directory (`Some(true)`),
@@ -280,6 +281,8 @@ enum Mode {
     /// Look the target up: a final symlink is followed when `follow` is set
     /// or the pathname ends in `/`. The result holds the target.
     Lookup { follow: bool },
+    /// Preserve the pin and permission checks without filling the pathname cache.
+    OpenDirectory { follow: bool },
     /// As Lookup, returning the terminal metadata snapshot instead of a pin.
     Attributes { follow: bool },
     /// Act on the directory entry itself (unlink, rmdir): a final symlink
@@ -297,6 +300,13 @@ enum Mode {
 impl Mode {
     fn uses_terminal_attrs(self) -> bool {
         matches!(self, Self::Attributes { .. } | Self::Entry | Self::Create)
+    }
+
+    fn open_cache(self) -> path_cache::OpenCache {
+        match self {
+            Self::OpenDirectory { .. } => path_cache::OpenCache::ExistingOnly,
+            _ => path_cache::OpenCache::Fill,
+        }
     }
 }
 
@@ -344,7 +354,7 @@ pub(crate) fn resolve_directory_open_from(
     start: Option<WorkingDir>,
     cred: &super::permissions::Credentials,
 ) -> Result<Resolved<Vec<u8>>, u64> {
-    resolve_from(path, follow, start, cred)
+    walk_bytes(path, Mode::OpenDirectory { follow }, start, cred)
 }
 
 pub(crate) fn resolve_attrs_from(
@@ -512,15 +522,16 @@ fn walk_with_unlink(
         (try_current_working_dir()?, WorkingDir::Root)
     };
     // The directory `/` names, which `..` does not leave.
-    let root = frames(&root)?;
+    let open_cache = mode.open_cache();
+    let root = frames_with_cache(&root, open_cache)?;
     let mut stack = if absolute {
         copy_frames(&root)?
     } else {
-        frames(&start.unwrap_or(cwd))?
+        frames_with_cache(&start.unwrap_or(cwd), open_cache)?
     };
     let mut trailing_slash = path.ends_with(b"/");
     let follow_final = match mode {
-        Mode::Lookup { follow } | Mode::Attributes { follow } => follow || trailing_slash,
+        Mode::Lookup { follow } | Mode::OpenDirectory { follow } | Mode::Attributes { follow } => follow || trailing_slash,
         Mode::Entry | Mode::Rename | Mode::Create => false,
     };
     let mut pending = Vec::new();
@@ -560,7 +571,7 @@ fn walk_with_unlink(
         let searched_inode = if entering_virtual_mount && cred.euid == 0 {
             None
         } else if let Node::Fs(mount, dir) = current {
-            let (node, inode) = walk_node(stack.last(), mount, dir, previous_attrs)?;
+            let (node, inode) = walk_node(stack.last(), mount, dir, previous_attrs, open_cache)?;
             let inode = live_directory(inode)?;
             if !cred.may(inode.attrs, 1) {
                 return Err(crate::syscall::errno::EACCES as u64);
@@ -687,15 +698,20 @@ fn walk_with_unlink(
                 let found = if terminal {
                     path_cache::lookup_terminal(&parent_node, &name, follow_final)?
                 } else {
-                    path_cache::lookup_open(&parent_node, &name)?
-                        .map(|(node, attrs)| (Some(node), attrs))
+                    let opened = match open_cache {
+                        path_cache::OpenCache::Fill => path_cache::lookup_open(&parent_node, &name),
+                        path_cache::OpenCache::ExistingOnly => {
+                            path_cache::lookup_open_with(&parent_node, &name, open_cache)
+                        }
+                    };
+                    opened?.map(|(node, attrs)| (Some(node), attrs))
                 };
                 let Some((node, inode)) = found else {
                     if !is_final {
                         return Err(ENOENT as u64);
                     }
                     let (pin, entry_dir) = match mode {
-                        Mode::Lookup { .. } | Mode::Attributes { .. } => (Some(parent_node.clone()), None),
+                        Mode::Lookup { .. } | Mode::OpenDirectory { .. } | Mode::Attributes { .. } => (Some(parent_node.clone()), None),
                         Mode::Rename => (None, Some(parent_node.clone())),
                         Mode::Create => (None, Some(parent_node.clone())),
                         Mode::Entry => (None, Some(parent_node.clone())),
@@ -781,11 +797,11 @@ fn walk_with_unlink(
             let (inode, pin) = match terminal_attrs {
                 Some((_, attrs)) => (attrs, None),
                 None => {
-                    let (node, inode) = walk_node(stack.last(), mount, ino, component_attrs)?;
-                    if mode.uses_terminal_attrs() {
+                    let (node, inode) = walk_node(stack.last(), mount, ino, component_attrs, open_cache)?;
+                    if mode.uses_terminal_attrs() || matches!(mode, Mode::OpenDirectory { .. }) {
                         terminal_attrs = Some((node.mount, inode));
                     }
-                    let pin = matches!(mode, Mode::Lookup { .. }).then_some(node);
+                    let pin = matches!(mode, Mode::Lookup { .. } | Mode::OpenDirectory { .. }).then_some(node);
                     (inode, pin)
                 }
             };
@@ -1156,6 +1172,10 @@ pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
 
 /// The physical directory stack of a working directory, retaining each ancestor.
 fn frames(dir: &WorkingDir) -> Result<Vec<Frame>, u64> {
+    frames_with_cache(dir, path_cache::OpenCache::Fill)
+}
+
+fn frames_with_cache(dir: &WorkingDir, cache: path_cache::OpenCache) -> Result<Vec<Frame>, u64> {
     match dir {
         WorkingDir::Root => Ok(Vec::new()),
         WorkingDir::Virtual(path) => {
@@ -1172,7 +1192,7 @@ fn frames(dir: &WorkingDir) -> Result<Vec<Frame>, u64> {
         }
         WorkingDir::User { mount, node, .. } => user_frames(*mount, *node),
         WorkingDir::Fs { mount, dir } => {
-            directory(dir)?;
+            live_directory(cache.attrs(dir.filesystem.as_ref(), dir.ino)?)?;
             ancestry(*mount, dir.clone())
         }
     }

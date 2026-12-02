@@ -15,6 +15,8 @@ use alloc::sync::{Arc, Weak};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 const NAME_WAYS: usize = 12;
+const NAME_INDEX: usize = 128;
+const VACANT_WAY: u8 = NAME_WAYS as u8;
 const ATTR_WAYS: usize = 16;
 const MAX_SETS: usize = 4096;
 const MAX_NAME: usize = 255;
@@ -100,10 +102,10 @@ struct Binding {
     parent: InodeKey,
     incarnation: u64,
     len: u8,
+    bucket: u8,
     name: [u8; MAX_NAME],
     view: View,
     ino: u64,
-    used: u64,
     child: Handle,
 }
 
@@ -119,24 +121,42 @@ struct NameSet {
 }
 
 struct NameSlot {
-    clock: u64,
-    bindings: Option<Page<[Option<Binding>; NAME_WAYS]>>,
+    directory_way: Option<usize>,
+    next_way: usize,
+    page: Option<Page<NamePage>>,
+}
+
+struct NamePage {
+    index: [u8; NAME_INDEX],
+    bindings: [Option<Binding>; NAME_WAYS],
+}
+
+impl NamePage {
+    fn way(&self, bucket: usize) -> Option<usize> {
+        let way = self.index[bucket];
+        (way != VACANT_WAY).then_some(usize::from(way))
+    }
+
+    fn remove(&mut self, way: usize) {
+        if let Some(binding) = self.bindings[way].take() {
+            self.index[usize::from(binding.bucket)] = VACANT_WAY;
+        }
+    }
 }
 
 impl NameSlot {
     fn find(
-        &mut self,
+        &self,
+        bucket: usize,
         key: InodeKey,
         incarnation: u64,
         name: &[u8],
         view: View,
     ) -> Option<&Binding> {
-        let entry = self.bindings.as_mut()?.iter_mut().flatten().find(|entry| {
+        let page = self.page.as_ref()?;
+        page.bindings[page.way(bucket)?].as_ref().filter(|entry| {
             entry.view == view && entry.incarnation == incarnation && entry.names(key, name)
-        })?;
-        self.clock = self.clock.wrapping_add(1);
-        entry.used = self.clock;
-        Some(entry)
+        })
     }
 }
 
@@ -144,8 +164,9 @@ static NAME_SLOTS: [NameSet; MAX_SETS] = [const {
     NameSet {
         revision: AtomicU64::new(0),
         state: SpinLock::new(NameSlot {
-            clock: 0,
-            bindings: None,
+            directory_way: None,
+            next_way: 0,
+            page: None,
         }),
     }
 }; MAX_SETS];
@@ -153,16 +174,14 @@ static NAME_SLOTS: [NameSet; MAX_SETS] = [const {
 struct Attributes {
     key: InodeKey,
     view: View,
-    observed_generation: u64,
-    change_generation: u64,
-    used: u64,
+    generation: u64,
     touch: Option<TouchVersion>,
     value: NodeAttrs,
 }
 
 impl Attributes {
-    fn current(&self) -> bool {
-        self.observed_generation == self.change_generation
+    fn current(&self, generation: u64) -> bool {
+        self.generation == generation
             && self.touch.as_ref().is_none_or(TouchVersion::current)
     }
 }
@@ -197,19 +216,26 @@ pub(crate) struct AttrSnapshot {
     pub cacheable: bool,
 }
 
-struct AttrState {
-    generation: u64,
-    clock: u64,
-    attrs: Option<Page<[Option<Attributes>; ATTR_WAYS]>>,
+type AttrPage = Page<[Option<Attributes>; ATTR_WAYS]>;
+
+struct AttrSet {
+    // Writers can retire an observation without locking or faulting in a
+    // backing page. A concurrent fill still carries the generation it read.
+    generations: [AtomicU64; ATTR_WAYS],
+    attrs: SpinLock<Option<AttrPage>>,
 }
 
-static ATTR_SLOTS: [SpinLock<AttrState>; MAX_SETS] = [const {
-    SpinLock::new(AttrState {
-        generation: 0,
-        clock: 0,
-        attrs: None,
-    })
+static ATTR_SLOTS: [AttrSet; MAX_SETS] = [const {
+    AttrSet {
+        generations: [const { AtomicU64::new(0) }; ATTR_WAYS],
+        attrs: SpinLock::new(None),
+    }
 }; MAX_SETS];
+
+fn cache_index(hash: u64, ways: usize) -> (usize, usize) {
+    let index = hash as usize % (SETS.load(Ordering::Acquire) * ways);
+    (index / ways, index % ways)
+}
 
 impl InodeKey {
     fn hash(self) -> u64 {
@@ -218,16 +244,22 @@ impl InodeKey {
         hash ^ (hash >> 27)
     }
 
-    fn attrs(self) -> &'static SpinLock<AttrState> {
-        &ATTR_SLOTS[self.hash() as usize % SETS.load(Ordering::Acquire)]
+    fn attrs(self) -> (&'static AttrSet, usize) {
+        // Consecutive inode numbers occupy consecutive records. Fold in the
+        // high namespace bits and start each mount at a different offset.
+        let hash = (self.ino ^ (self.ino >> 32))
+            .wrapping_add(self.mount.wrapping_mul(0x9e3779b97f4a7c15));
+        let (set, way) = cache_index(hash, ATTR_WAYS);
+        (&ATTR_SLOTS[set], way)
     }
 
-    fn name(self, name: &[u8]) -> &'static NameSet {
+    fn name(self, name: &[u8]) -> (&'static NameSet, usize) {
         let mut hash = self.hash();
         for &byte in name {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
         }
-        &NAME_SLOTS[((hash ^ (hash >> 32)) as usize) % SETS.load(Ordering::Acquire)]
+        let (set, bucket) = cache_index(hash ^ (hash >> 32), NAME_INDEX);
+        (&NAME_SLOTS[set], bucket)
     }
 }
 
@@ -272,41 +304,41 @@ impl PathCache {
     }
 
     pub(crate) fn invalidate_attrs(&self, ino: u64) {
-        self.replace_attrs(ino, None);
+        #[cfg(test)]
+        work_test::record(work_test::Work::RetireAttrs(ino));
+        let (set, way) = self.key(ino).attrs();
+        set.generations[way].fetch_add(1, Ordering::Release);
+        INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Invalidate a writer's old snapshot and refresh it in the same pass
-    /// over the set when the writer supplies a complete attribute snapshot.
+    /// Invalidate a writer's old snapshot and refresh its resident record
+    /// when the writer supplies a complete attribute snapshot.
     pub(crate) fn replace_attrs(&self, ino: u64, snapshot: Option<AttrSnapshot>) {
+        let Some(snapshot) = snapshot.filter(|snapshot| {
+            snapshot.cacheable && snapshot.value.nlink != 0
+                && snapshot.touch.as_ref().is_none_or(TouchVersion::current)
+        }) else {
+            self.invalidate_attrs(ino);
+            return;
+        };
         #[cfg(test)]
         work_test::record(work_test::Work::RetireAttrs(ino));
         let key = self.key(ino);
+        let (set, way) = key.attrs();
         #[cfg(test)]
         cost_test::record(cost_test::Event::AttrRetireLock);
-        let mut state = key.attrs().lock();
-        state.generation = state.generation.wrapping_add(1);
-        let generation = state.generation;
-        if let Some(record) = state
-            .attrs
-            .iter_mut()
-            .flat_map(|page| page.iter_mut())
-            .inspect(|_| {
-                #[cfg(test)]
-                cost_test::record(cost_test::Event::AttrRetireProbe);
-            })
-            .flatten()
-            .find(|record| record.key == key)
-        {
-            if let Some(snapshot) = snapshot.filter(|snapshot| {
-                snapshot.cacheable && snapshot.value.nlink != 0
-                    && snapshot.touch.as_ref().is_none_or(TouchVersion::current)
-                    && self.view() == Some(record.view)
+        let mut page = set.attrs.lock();
+        let generation = set.generations[way].fetch_add(1, Ordering::Release).wrapping_add(1);
+        if let Some(entries) = page.as_mut() {
+            #[cfg(test)]
+            cost_test::record(cost_test::Event::AttrRetireProbe);
+            if let Some(record) = entries[way].as_mut().filter(|record| {
+                record.key == key && self.view() == Some(record.view)
             }) {
                 record.value = snapshot.value;
                 record.touch = snapshot.touch;
-                record.observed_generation = generation;
+                record.generation = generation;
             }
-            record.change_generation = generation;
         }
         INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
     }
@@ -319,35 +351,30 @@ impl PathCache {
     /// it and reject fills which observed the previous source under exclusion.
     pub(crate) fn opened(&self, ino: u64, touch: TouchVersion) {
         let key = self.key(ino);
-        let mut slot = key.attrs().lock();
-        slot.generation = slot.generation.wrapping_add(1);
-        if let Some(attrs) = slot
-            .attrs
-            .iter_mut()
-            .flat_map(|page| page.iter_mut())
-            .flatten()
-            .find(|attrs| attrs.key == key && attrs.current())
+        let (set, way) = key.attrs();
+        let mut page = set.attrs.lock();
+        let previous = set.generations[way].fetch_add(1, Ordering::Release);
+        if let Some(attrs) = page.as_mut().and_then(|entries| entries[way].as_mut())
+            .filter(|attrs| attrs.key == key && attrs.current(previous))
         {
             attrs.touch = Some(touch);
+            attrs.generation = previous.wrapping_add(1);
         }
     }
 
     fn probe_attrs(&self, key: InodeKey, view: View) -> (Option<NodeAttrs>, u64) {
         #[cfg(test)]
         work_test::record(work_test::Work::ReadAttrs(key.ino));
-        let mut state = key.attrs().lock();
-        state.clock = state.clock.wrapping_add(1);
-        let clock = state.clock;
-        let value = state.attrs.as_mut().and_then(|entries| {
-            let attrs = entries.iter_mut().inspect(|_| {
-                #[cfg(test)]
-                cost_test::record(cost_test::Event::AttrSearchProbe);
-            }).flatten()
-                .find(|attrs| attrs.key == key && attrs.view == view && attrs.current())?;
-            attrs.used = clock;
-            Some(attrs.value)
-        });
-        (value, state.generation)
+        #[cfg(test)]
+        cost_test::record(cost_test::Event::AttrProbe);
+        let (set, way) = key.attrs();
+        let page = set.attrs.lock();
+        let generation = set.generations[way].load(Ordering::Acquire);
+        let value = page.as_ref()
+            .and_then(|entries| entries[way].as_ref())
+            .filter(|attrs| attrs.key == key && attrs.view == view && attrs.current(generation))
+            .map(|attrs| attrs.value);
+        (value, generation)
     }
 
     /// Called under backend exclusion before an entry can cease to name its
@@ -357,18 +384,23 @@ impl PathCache {
         #[cfg(test)]
         work_test::record(work_test::Work::RetireName(dir));
         let key = self.key(dir);
-        let set = key.name(name);
+        let (set, bucket) = key.name(name);
         #[cfg(test)]
         cost_test::record(cost_test::Event::NameRetireLock);
         let mut slot = set.state.lock();
         set.revision.fetch_add(1, Ordering::Release);
-        for binding in slot.bindings.iter_mut().flat_map(|page| page.iter_mut()) {
+        let resident = slot.page.as_mut().and_then(|page| {
+            let way = page.way(bucket)?;
+            Some((page, way))
+        });
+        if let Some((page, way)) = resident {
             #[cfg(test)]
             cost_test::record(cost_test::Event::NameRetireProbe);
-            if binding.as_ref().is_some_and(|entry| entry.names(key, name)) {
-                // Fills replace an existing binding before choosing another way.
-                *binding = None;
-                break;
+            if page.bindings[way].as_ref().is_some_and(|entry| entry.names(key, name)) {
+                page.remove(way);
+                if slot.directory_way == Some(way) {
+                    slot.directory_way = None;
+                }
             }
         }
         INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
@@ -385,18 +417,22 @@ impl PathCache {
         let sets = SETS.load(Ordering::Acquire);
         for slot in &NAME_SLOTS[..sets] {
             let mut slot = slot.state.lock();
-            for binding in slot.bindings.iter_mut().flat_map(|page| page.iter_mut()) {
-                if binding
-                    .as_ref()
-                    .is_some_and(|entry| entry.parent.mount == self.instance)
-                {
-                    *binding = None;
+            let mut directory_way = slot.directory_way;
+            if let Some(page) = slot.page.as_mut() {
+                for way in 0..NAME_WAYS {
+                    if page.bindings[way].as_ref().is_some_and(|entry| entry.parent.mount == self.instance) {
+                        page.remove(way);
+                        if directory_way == Some(way) {
+                            directory_way = None;
+                        }
+                    }
                 }
             }
+            slot.directory_way = directory_way;
         }
         for slot in &ATTR_SLOTS[..sets] {
-            let mut slot = slot.lock();
-            for entry in slot.attrs.iter_mut().flat_map(|page| page.iter_mut()) {
+            let mut page = slot.attrs.lock();
+            for entry in page.iter_mut().flat_map(|page| page.iter_mut()) {
                 if entry
                     .as_ref()
                     .is_some_and(|attrs| attrs.key.mount == self.instance)
@@ -432,6 +468,10 @@ impl PathCache {
         Ok(value)
     }
 
+    pub(crate) fn attrs_for_directory_open(&self, ino: u64) -> Option<NodeAttrs> {
+        self.probe_attrs(self.key(ino), self.view()?).0
+    }
+
     /// Take the versions under namespace exclusion. The caller can then
     /// release that exclusion before allocating pages or filling the sets.
     pub(crate) fn capture_created<'a>(
@@ -446,8 +486,9 @@ impl PathCache {
         }
         let view = self.view()?;
         let parent = self.key(dir);
-        let name_revision = parent.name(name).revision.load(Ordering::Acquire);
-        let attr_generation = self.key(ino).attrs().lock().generation;
+        let name_revision = parent.name(name).0.revision.load(Ordering::Acquire);
+        let (set, way) = self.key(ino).attrs();
+        let attr_generation = set.generations[way].load(Ordering::Acquire);
         Some(Created { cache: self, parent, incarnation, view, name_revision, attr_generation })
     }
 
@@ -459,26 +500,27 @@ impl PathCache {
         if !snapshot.cacheable {
             return;
         }
-        let slot = key.attrs();
-        let mut state = slot.lock();
-        if state.attrs.is_none() {
-            drop(state);
+        let (set, way) = key.attrs();
+        let current_generation = &set.generations[way];
+        let mut entries = set.attrs.lock();
+        if entries.is_none() {
+            drop(entries);
             let Some(_allocating) = Allocating::begin() else {
                 return;
             };
             let Ok(page) = Page::try_new([const { None }; ATTR_WAYS]) else {
                 return;
             };
-            state = slot.lock();
-            if state.attrs.is_none()
-                && state.generation == generation
+            entries = set.attrs.lock();
+            if entries.is_none()
+                && current_generation.load(Ordering::Acquire) == generation
                 && !RELEASING.load(Ordering::Acquire)
             {
-                state.attrs = Some(page);
+                *entries = Some(page);
                 RESIDENT.fetch_add(1, Ordering::Relaxed);
             }
         }
-        if state.generation != generation
+        if current_generation.load(Ordering::Acquire) != generation
             || self.view() != Some(view)
             || snapshot
                 .touch
@@ -487,34 +529,13 @@ impl PathCache {
         {
             return;
         }
-        state.clock = state.clock.wrapping_add(1);
-        let clock = state.clock;
-        let Some(entries) = state.attrs.as_mut() else {
+        let Some(entries) = entries.as_mut() else {
             return;
         };
-        let index = entries
-            .iter()
-            .position(|entry| entry.as_ref().is_some_and(|attrs| attrs.key == key))
-            .or_else(|| {
-                entries.iter().position(|entry| {
-                    entry.as_ref().is_none_or(|attrs| {
-                        !attrs.current() || attrs.view.topology != view.topology
-                    })
-                })
-            })
-            .unwrap_or_else(|| {
-                entries
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, entry)| entry.as_ref().map_or(0, |attrs| attrs.used))
-                    .map_or(0, |(index, _)| index)
-            });
-        entries[index] = Some(Attributes {
+        entries[way] = Some(Attributes {
             key,
             view,
-            observed_generation: generation,
-            change_generation: generation,
-            used: clock,
+            generation,
             touch: snapshot.touch,
             value: snapshot.value,
         });
@@ -560,14 +581,17 @@ static SHRINKER: crate::memory::kmem::Shrinker = crate::memory::kmem::Shrinker::
 
 fn release_names(set: &NameSet, slot: &mut NameSlot) -> usize {
     set.revision.fetch_add(1, Ordering::Release);
-    let freed = usize::from(slot.bindings.take().is_some());
+    slot.directory_way = None;
+    let freed = usize::from(slot.page.take().is_some());
     RESIDENT.fetch_sub(freed, Ordering::Relaxed);
     freed
 }
 
-fn release_attrs(slot: &mut AttrState) -> usize {
-    slot.generation = slot.generation.wrapping_add(1);
-    let freed = usize::from(slot.attrs.take().is_some());
+fn release_attrs(set: &AttrSet, page: &mut Option<AttrPage>) -> usize {
+    for generation in &set.generations {
+        generation.fetch_add(1, Ordering::Release);
+    }
+    let freed = usize::from(page.take().is_some());
     RESIDENT.fetch_sub(freed, Ordering::Relaxed);
     freed
 }
@@ -592,8 +616,11 @@ fn shrink(target: usize, _: crate::memory::kmem::ReclaimCtx) -> usize {
                 // before it can drop its filesystem reference.
                 freed += release_names(set, &mut slot);
             }
-        } else if let Some(mut slot) = ATTR_SLOTS[index - sets].try_lock() {
-            freed += release_attrs(&mut slot);
+        } else {
+            let set = &ATTR_SLOTS[index - sets];
+            if let Some(mut page) = set.attrs.try_lock() {
+                freed += release_attrs(set, &mut page);
+            }
         }
     }
     freed
@@ -612,8 +639,8 @@ pub fn release(drain_pins: impl FnOnce() -> bool) -> bool {
     for set in &NAME_SLOTS[..sets] {
         release_names(set, &mut set.state.lock());
     }
-    for slot in &ATTR_SLOTS[..sets] {
-        release_attrs(&mut slot.lock());
+    for set in &ATTR_SLOTS[..sets] {
+        release_attrs(set, &mut set.attrs.lock());
     }
     let complete = drain_pins();
     RELEASING.store(false, Ordering::Release);
@@ -629,11 +656,26 @@ pub fn counters() -> (u64, u64, u64, u64) {
     )
 }
 
-fn uncached(parent: &VNode, name: &[u8]) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
+#[derive(Clone, Copy)]
+pub(crate) enum OpenCache {
+    Fill,
+    ExistingOnly,
+}
+
+impl OpenCache {
+    pub(crate) fn attrs(self, fs: &dyn FileSystem, ino: u64) -> Result<NodeAttrs, Errno> {
+        match self {
+            Self::Fill => fs.getattr(ino),
+            Self::ExistingOnly => fs.getattr_for_directory_open(ino),
+        }
+    }
+}
+
+fn uncached(parent: &VNode, name: &[u8], policy: OpenCache) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
     let fs = &parent.filesystem;
     match fs.lookup_open(parent, name) {
         Ok(node) => {
-            let attrs = fs.getattr(node.ino)?;
+            let attrs = policy.attrs(fs.as_ref(), node.ino)?;
             Ok(Some((node, attrs)))
         }
         Err(Errno(ENOENT)) => Ok(None),
@@ -647,12 +689,13 @@ pub fn cached_anchor(fs: &dyn FileSystem, mount: usize, ino: u64) -> Option<Arc<
     let cache = fs.pathname_cache(ino).filter(|cache| cache.mount == mount)?;
     let key = cache.key(ino);
     let view = cache.view()?;
-    key.name(b"").state.lock().find(key, 0, b"", view)?.child.open()
+    let (set, bucket) = key.name(b"");
+    set.state.lock().find(bucket, key, 0, b"", view)?.child.open()
 }
 
-pub fn open_anchor(fs: &dyn FileSystem, mount: usize, ino: u64) -> Result<(Arc<VNode>, NodeAttrs), Errno> {
+pub(crate) fn open_anchor(fs: &dyn FileSystem, mount: usize, ino: u64, policy: OpenCache) -> Result<(Arc<VNode>, NodeAttrs), Errno> {
     let with_attrs = |node: Arc<VNode>| {
-        let attrs = node.filesystem.getattr(node.ino)?;
+        let attrs = policy.attrs(node.filesystem.as_ref(), node.ino)?;
         Ok((node, attrs))
     };
     let Some(cache) = fs.pathname_cache(ino).filter(|cache| cache.mount == mount) else {
@@ -662,17 +705,17 @@ pub fn open_anchor(fs: &dyn FileSystem, mount: usize, ino: u64) -> Result<(Arc<V
     let Some(view) = cache.view() else {
         return with_attrs(fs.open(ino)?);
     };
-    let set = key.name(b"");
+    let (set, bucket) = key.name(b"");
     let (node, revision) = {
-        let mut slot = set.state.lock();
-        let node = slot.find(key, 0, b"", view).and_then(|entry| entry.child.open());
+        let slot = set.state.lock();
+        let node = slot.find(bucket, key, 0, b"", view).and_then(|entry| entry.child.open());
         (node, set.revision.load(Ordering::Relaxed))
     };
     if let Some(node) = node {
         return with_attrs(node);
     }
     let (node, attrs) = with_attrs(fs.open(ino)?)?;
-    if attrs.kind == NodeKind::Directory {
+    if matches!(policy, OpenCache::Fill) && attrs.kind == NodeKind::Directory {
         fill_name(cache, key, 0, b"", view, revision, &node, NodeKind::Directory);
     }
     Ok((node, attrs))
@@ -693,11 +736,11 @@ pub fn cached_step(
     let cache = parent.filesystem.pathname_cache(parent.ino)?;
     let key = cache.key(parent.ino);
     let view = cache.view()?;
-    let slot = key.name(name);
+    let (slot, bucket) = key.name(name);
     let (revision, ino, child) = {
-        let mut state = slot.state.lock();
+        let state = slot.state.lock();
         let revision = slot.revision.load(Ordering::Relaxed);
-        let entry = state.find(key, parent.incarnation, name, view)?;
+        let entry = state.find(bucket, key, parent.incarnation, name, view)?;
         let child = if terminal { None } else { Some(entry.child.open()?) };
         (revision, entry.ino, child)
     };
@@ -719,7 +762,7 @@ pub mod cost_test {
         NameRetireLock,
         AttrRetireProbe,
         NameRetireProbe,
-        AttrSearchProbe,
+        AttrProbe,
         Fill,
     }
 
@@ -753,7 +796,6 @@ pub mod work_test {
         RetireName(u64),
         RetireAttrs(u64),
         ProbeTerminal,
-        PublicationIndex,
         FillName(u64),
         FillAttrs(u64),
     }
@@ -812,16 +854,16 @@ pub fn lookup_terminal(
         .pathname_cache(parent.ino)
         .filter(|_| name.len() <= MAX_NAME)
     else {
-        return uncached(parent, name).map(|found| found.map(|(node, attrs)| (Some(node), attrs)));
+        return uncached(parent, name, OpenCache::Fill).map(|found| found.map(|(node, attrs)| (Some(node), attrs)));
     };
     let Some(view) = cache.view() else {
-        return uncached(parent, name).map(|found| found.map(|(node, attrs)| (Some(node), attrs)));
+        return uncached(parent, name, OpenCache::Fill).map(|found| found.map(|(node, attrs)| (Some(node), attrs)));
     };
     let key = cache.key(parent.ino);
-    let slot = key.name(name);
+    let (slot, bucket) = key.name(name);
     let (revision, candidate) = {
-        let mut state = slot.state.lock();
-        let candidate = state.find(key, parent.incarnation, name, view).map(|entry| entry.ino);
+        let state = slot.state.lock();
+        let candidate = state.find(bucket, key, parent.incarnation, name, view).map(|entry| entry.ino);
         (slot.revision.load(Ordering::Relaxed), candidate)
     };
     if let Some(ino) = candidate {
@@ -848,32 +890,43 @@ pub fn lookup_terminal(
 
 /// Resolve a positive component and retain the selected child for the walk.
 pub fn lookup_open(parent: &VNode, name: &[u8]) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
+    lookup_open_with(parent, name, OpenCache::Fill)
+}
+
+pub(crate) fn lookup_open_with(
+    parent: &VNode,
+    name: &[u8],
+    policy: OpenCache,
+) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
     let fs = &parent.filesystem;
     let Some(cache) = fs
         .pathname_cache(parent.ino)
         .filter(|_| name.len() <= MAX_NAME)
     else {
-        return uncached(parent, name);
+        return uncached(parent, name, policy);
     };
     let key = cache.key(parent.ino);
-    let slot = key.name(name);
+    let (slot, bucket) = key.name(name);
     let Some(view) = cache.view() else {
-        return uncached(parent, name);
+        return uncached(parent, name, policy);
     };
     let (revision, node) = {
-        let mut state = slot.state.lock();
+        let state = slot.state.lock();
         let node = state
-            .find(key, parent.incarnation, name, view)
+            .find(bucket, key, parent.incarnation, name, view)
             .and_then(|entry| entry.child.open());
         (slot.revision.load(Ordering::Relaxed), node)
     };
     if let Some(node) = node {
         HITS.fetch_add(1, Ordering::Relaxed);
-        let attrs = fs.getattr(node.ino)?;
+        let attrs = policy.attrs(fs.as_ref(), node.ino)?;
         return Ok(Some((node, attrs)));
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
-    fill_on_miss(parent, name, cache, view, revision)
+    match policy {
+        OpenCache::Fill => fill_on_miss(parent, name, cache, view, revision),
+        OpenCache::ExistingOnly => uncached(parent, name, policy),
+    }
 }
 
 fn fill_on_miss(
@@ -883,7 +936,7 @@ fn fill_on_miss(
     view: View,
     revision: u64,
 ) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
-    let Some((node, attrs)) = uncached(parent, name)? else {
+    let Some((node, attrs)) = uncached(parent, name, OpenCache::Fill)? else {
         return Ok(None);
     };
     fill_name(
@@ -913,84 +966,88 @@ fn fill_name(
     work_test::record(work_test::Work::FillName(node.ino));
     #[cfg(test)]
     cost_test::record(cost_test::Event::Fill);
-    let slot = parent.name(name);
+    let (slot, bucket) = parent.name(name);
     let mut state = slot.state.lock();
-    if state.bindings.is_none() {
+    if state.page.is_none() {
         drop(state);
         let Some(_allocating) = Allocating::begin() else {
             return;
         };
-        let Ok(page) = Page::try_new([const { None }; NAME_WAYS]) else {
+        let Ok(page) = Page::try_new(NamePage {
+            index: [VACANT_WAY; NAME_INDEX],
+            bindings: [const { None }; NAME_WAYS],
+        }) else {
             return;
         };
         state = slot.state.lock();
-        if state.bindings.is_none()
+        if state.page.is_none()
             && slot.revision.load(Ordering::Relaxed) == revision
             && !RELEASING.load(Ordering::Acquire)
         {
-            state.bindings = Some(page);
+            state.page = Some(page);
             RESIDENT.fetch_add(1, Ordering::Relaxed);
         }
     }
     if slot.revision.load(Ordering::Relaxed) == revision && cache.view() == Some(view) {
-        // Prefer empty and invalid entries, then weak handles. A stream of
-        // file names leaves live directory bindings in its set resident.
+        // A name's indexed bucket identifies one resident binding. Fill can
+        // choose any free way or evict a file, keeping one directory pin.
         let directory = kind == NodeKind::Directory;
-        state.clock = state.clock.wrapping_add(1);
-        let clock = state.clock;
-        let Some(bindings) = state.bindings.as_mut() else {
+        let directory_way = state.directory_way;
+        let next_way = state.next_way;
+        let Some(page) = state.page.as_mut() else {
             return;
         };
-        let reusable = bindings
-            .iter()
-            .position(|binding| {
-                binding
-                    .as_ref()
-                    .is_some_and(|entry| entry.names(parent, name))
-            })
-            .or_else(|| {
-                directory.then(|| bindings.iter().position(|binding| {
-                    binding.as_ref().is_some_and(|entry| matches!(entry.child, Handle::Directory(_)))
-                })).flatten()
-            })
-            .or_else(|| {
-                bindings.iter().position(|binding| {
-                    binding.as_ref().is_none_or(|entry| {
-                        entry.view.topology != view.topology
-                            || entry.parent.mount == parent.mount && entry.view != view
-                    })
+        let way = if let Some(way) = page.way(bucket) {
+            if !directory && directory_way == Some(way)
+                && page.bindings[way].as_ref().is_some_and(|entry| {
+                    entry.view.topology == view.topology
+                        && (entry.parent.mount != parent.mount || entry.view == view)
+                        && !entry.names(parent, name)
                 })
-            });
-        let victim = reusable.or_else(|| {
-            bindings
-                .iter()
-                .enumerate()
-                .filter_map(|(index, entry)| {
-                    let entry = entry.as_ref()?;
-                    (directory || matches!(entry.child, Handle::File(_)))
-                        .then_some((index, entry.used))
-                })
-                .min_by_key(|&(_, used)| used)
-                .map(|(index, _)| index)
+            {
+                return;
+            }
+            way
+        } else if let Some(way) = directory_way.filter(|_| directory) {
+            way
+        } else {
+            page.bindings.iter().position(Option::is_none).unwrap_or_else(|| {
+                if directory_way == Some(next_way) {
+                    (next_way + 1) % NAME_WAYS
+                } else {
+                    next_way
+                }
+            })
+        };
+        page.remove(way);
+        if directory {
+            if let Some(old_way) = directory_way.filter(|&old_way| old_way != way) {
+                page.remove(old_way);
+            }
+        }
+        let child = if directory {
+            Handle::Directory(node.clone())
+        } else {
+            Handle::File(Arc::downgrade(node))
+        };
+        let mut bytes = [0; MAX_NAME];
+        bytes[..name.len()].copy_from_slice(name);
+        page.bindings[way] = Some(Binding {
+            parent,
+            incarnation,
+            len: name.len() as u8,
+            bucket: bucket as u8,
+            name: bytes,
+            view,
+            ino: node.ino,
+            child,
         });
-        if let Some(index) = victim {
-            let child = if directory {
-                Handle::Directory(node.clone())
-            } else {
-                Handle::File(Arc::downgrade(&node))
-            };
-            let mut bytes = [0; MAX_NAME];
-            bytes[..name.len()].copy_from_slice(name);
-            bindings[index] = Some(Binding {
-                parent,
-                incarnation,
-                len: name.len() as u8,
-                name: bytes,
-                view,
-                ino: node.ino,
-                used: clock,
-                child,
-            });
+        page.index[bucket] = way as u8;
+        state.next_way = (way + 1) % NAME_WAYS;
+        if directory {
+            state.directory_way = Some(way);
+        } else if directory_way == Some(way) {
+            state.directory_way = None;
         }
     }
 }
