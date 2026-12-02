@@ -116,6 +116,10 @@ Its Major 3, red at e4a8b6b46: a 512-byte class, empty at the baseline, holds 25
 objects at the midpoint and none at the end. The first half's bound of 24 failed it, though
 an object leaked in the first half is still live at the end, and the end holds none.
 
+Its Major 1, red at e4a8b6b46: 50 live 256-byte objects kept after the end's op 6 stamped
+the classes and before its reports. The reports show the class's 3 new slabs; the case
+judged the classes by the earlier stamp and passed.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -201,6 +205,8 @@ thread_local! {
     /// `census_cancel` pair happened.
     static RETURNED: Cell<bool> = const { Cell::new(false) };
     static CANCELLED: Cell<bool> = const { Cell::new(false) };
+    /// Whether the `leak_after_stamp` objects were kept.
+    static LATE_LEAKED: Cell<bool> = const { Cell::new(false) };
     /// Everything the case read of memory, in order: each op 6 answer, MemFree sample and
     /// report, as the case received it (DEV-166(3): a clean run and its leak twin compared).
     static OBSERVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -287,7 +293,9 @@ fn free_one_512() {
 /// count and owner row while its frames, MemFree and the slab pages stay the same (its
 /// Major 2). `reclaimed_first_half` has the 512-byte class, empty at the baseline, take
 /// one live object on each of cycles 36 to 60, 25 at the midpoint, and free one on each
-/// of cycles 61 to 85, none at the end (its Major 3).
+/// of cycles 61 to 85, none at the end (its Major 3). `leak_after_stamp` keeps 50 live
+/// 256-byte objects in 3 new slabs at the first MemFree read after the 110 cycles, after
+/// the end's op 6 stamped the classes and before its reports (its Major 1).
 #[derive(Clone, Copy)]
 struct Scenario {
     magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, eagain_once_at: u32,
@@ -296,7 +304,7 @@ struct Scenario {
     leak_once: bool, free_baseline: bool, named_swap_once: bool, named_swap_per_cycle: bool,
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
     free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool, arena_rows: usize,
-    teardowns: bool, reclaimed_first_half: bool,
+    teardowns: bool, reclaimed_first_half: bool, leak_after_stamp: bool,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -306,7 +314,7 @@ impl Scenario {
         leak_once: false, free_baseline: false, named_swap_once: false, named_swap_per_cycle: false,
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
         free_baseline_late: false, slab_return_before_report: false, census_cancel: false, arena_rows: 0,
-        teardowns: false, reclaimed_first_half: false,
+        teardowns: false, reclaimed_first_half: false, leak_after_stamp: false,
     };
 }
 
@@ -422,6 +430,15 @@ fn counter(name: &str) -> Result<u64, String> {
 }
 fn vm_size() -> Result<u64, String> { Ok(1 << 30) }
 fn mem_free_kb() -> Result<u64, String> {
+    // The `leak_after_stamp` objects are kept at the first read after the cycles: 96 + 50
+    // live in the 256-byte class need 10 slabs, 3 past its baseline's 7.
+    if SCENARIO.with(|s| s.get()).leak_after_stamp && CYCLES.with(|c| c.get()) >= 110
+        && !LATE_LEAKED.with(|l| l.replace(true))
+    {
+        for _ in 0..50 {
+            leak_one(2);
+        }
+    }
     // The `slab_return_before_report` slab goes back at the first read after the sixth op 6.
     if SCENARIO.with(|s| s.get()).slab_return_before_report && RELEASES.with(|c| c.get()) >= 6
         && !RETURNED.with(|r| r.replace(true))
@@ -605,6 +622,7 @@ fn run(s: Scenario) -> CaseResult {
     OWNED_TAKEN.with(|t| t.set(false));
     RETURNED.with(|r| r.set(false));
     CANCELLED.with(|c| c.set(false));
+    LATE_LEAKED.with(|c| c.set(false));
     OBSERVED.with(|o| o.borrow_mut().clear());
     VALUES.with(|v| v.borrow_mut().clear());
     // A `slab_return_before_report` slab is held from the start.
@@ -959,6 +977,20 @@ fn a_class_that_gains_in_the_first_half_and_ends_empty_passes() {
         panic!("25 objects taken in the first half and all freed by the end failed the case: {e:?}");
     }
     assert!(LIVE.with(|c| c.get())[3] == 0 && SLABS.with(|c| c.get())[3] == 0, "the class ended empty");
+}
+
+/// The review of e4a8b6b46, Major 1: 50 live 256-byte objects kept after the end's op 6
+/// stamped the classes and before its reports. Its frames and kmem reports show the class's
+/// 3 new slabs, which the stamp the case judged did not hold. The case fails, naming the
+/// class.
+#[test]
+fn objects_kept_after_the_end_stamp_fail() {
+    let s = Scenario { leak_after_stamp: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("50 objects kept after the end's op 6 stamp, in 3 slabs its reports show, passed the case")
+    };
+    assert!(LIVE.with(|c| c.get())[2] == 50 && SLABS.with(|c| c.get())[2] == 3, "the class kept 50 objects in 3 slabs");
+    assert!(msg.contains("slab_256 +50"), "the failure report does not name the class: {msg}");
 }
 '''
 
