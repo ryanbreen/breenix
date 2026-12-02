@@ -114,6 +114,14 @@ drop_to_el1:
     // [43:40]): MSCEn (bit 11) lets EL1 and EL0 execute the FEAT_MOPS CPY*
     // and SET* instructions the user copies use, and MCE2 (bit 10) clear
     // keeps their Memory Copy exceptions at EL1. The other controls stay 0.
+    // Only where EL3 is not implemented (ID_AA64PFR0_EL1.EL3, bits [15:12],
+    // 0): firmware at EL3 that leaves SCR_EL3.HXEn clear traps an EL2 access
+    // to HCRX_EL2 to EL3, and EL2 can neither read HXEn nor catch the trap.
+    // There HCRX_EL2 stays as firmware left it; if EL1's CPY* are then
+    // undefined, a copy resumes in the word routine.
+    mrs x0, ID_AA64PFR0_EL1
+    ubfx x0, x0, #12, #4
+    cbnz x0, .Lhcrx_done_boot
     mrs x0, ID_AA64MMFR1_EL1
     ubfx x0, x0, #40, #4
     cbz x0, .Lhcrx_done_boot
@@ -1145,6 +1153,12 @@ secondary_drop_to_el1:
     // [43:40]): MSCEn (bit 11) lets EL1 and EL0 execute the FEAT_MOPS CPY*
     // and SET* instructions the user copies use, and MCE2 (bit 10) clear
     // keeps their Memory Copy exceptions at EL1. The other controls stay 0.
+    // Only where EL3 is not implemented (ID_AA64PFR0_EL1.EL3, bits [15:12],
+    // 0), as for the boot CPU: an EL2 access to HCRX_EL2 traps to EL3 when
+    // firmware leaves SCR_EL3.HXEn clear.
+    mrs x0, ID_AA64PFR0_EL1
+    ubfx x0, x0, #12, #4
+    cbnz x0, .Lhcrx_done_secondary
     mrs x0, ID_AA64MMFR1_EL1
     ubfx x0, x0, #40, #4
     cbz x0, .Lhcrx_done_secondary
