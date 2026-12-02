@@ -4,7 +4,7 @@ use crate::{
     block::cache::BufferCache,
     breenfs::vfs::BreenFs,
     errno::Errno,
-    fs::native_namei::{resolve_from, resolve_rename_from, Resolved, Target},
+    fs::native_namei::{resolve_attrs_from, resolve_create_from, resolve_entry_from, resolve_from, resolve_rename_from, Resolved, Target, WorkingDir},
     model::image,
     permissions::Credentials,
     read_conformance::{Disk, NoWait},
@@ -20,16 +20,21 @@ struct Mount {
     id: usize,
     fs: Arc<BreenFs<NoWait>>,
     root: u64,
+    disk: Arc<Disk>,
 }
 
 impl Mount {
     fn new(path: &[u8], cover: Option<(usize, u64)>, parent: Option<(usize, u64)>) -> Self {
         let id = mount::allocate_id().unwrap();
+        Self::from_image(id, image(), path, cover, parent)
+    }
+
+    fn from_image(id: usize, bytes: Vec<u8>, path: &[u8], cover: Option<(usize, u64)>, parent: Option<(usize, u64)>) -> Self {
         let disk = Arc::new(Disk {
-            bytes: Mutex::new(image()),
+            bytes: Mutex::new(bytes),
             writable: true,
         });
-        let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(NoWait)), id, 1).unwrap();
+        let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), id, 1).unwrap();
         let root = fs.root().unwrap();
         mount::register(mount::MountPoint::new(
             id,
@@ -42,7 +47,7 @@ impl Mount {
             parent,
         ))
         .unwrap();
-        Self { id, fs, root }
+        Self { id, fs, root, disk }
     }
 
     fn dir(&self, parent: u64, name: &[u8]) -> u64 {
@@ -97,6 +102,17 @@ impl Mount {
             })
             .map_or(0, |count| count.parse().unwrap())
     }
+
+    fn assert_entry(&self, dir: u64, name: &[u8]) -> Option<NodeAttrs> {
+        let parent = self.fs.open(dir).unwrap();
+        let expected = match self.fs.lookup_open(&parent, name) {
+            Ok(node) => Some(self.fs.read_attrs(node.ino).unwrap()),
+            Err(Errno(ENOENT)) => None,
+            Err(error) => panic!("full lookup of {name:?} failed: {error:?}"),
+        };
+        assert_eq!(terminal_attrs(&parent, name).unwrap(), expected, "{name:?}");
+        expected
+    }
 }
 
 impl Drop for Mount {
@@ -121,6 +137,335 @@ fn stat(path: &[u8], cred: &Credentials) -> Result<NodeAttrs, u64> {
     let resolved = walk(path, cred)?;
     let node = resolved.handle().ok_or(ENOENT as u64)?;
     Ok(node.filesystem.getattr(node.ino)?)
+}
+
+fn terminal_attrs(parent: &crate::vfs::VNode, name: &[u8]) -> Result<Option<NodeAttrs>, Errno> {
+    crate::vfs::path_cache::lookup_attrs(parent, name)
+}
+
+fn caller_attrs(path: &[u8], follow: bool, start: Option<WorkingDir>, cred: &Credentials) -> Result<NodeAttrs, u64> {
+    let resolved = resolve_attrs_from(path, follow, start, cred)?;
+    resolved.terminal_attrs.map(|(_, attrs)| attrs).ok_or(ENOENT as u64)
+}
+
+fn assert_callers(root: &Mount, name: &[u8], expected: Option<NodeAttrs>, check_passes: bool) {
+    use crate::fs::native_namei::Mount as MountId;
+
+    let mut path = b"/d/".to_vec();
+    path.extend_from_slice(name);
+    let cred = Credentials::kernel();
+    let mut unprivileged = Credentials::kernel();
+    unprivileged.euid = 1000;
+    unprivileged.egid = 1000;
+    let dir = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(root.root).unwrap() };
+    let expected_attrs = expected.ok_or(ENOENT as u64);
+    // Allow one mount pass here for a caller that needs to open an anchor.
+    // The dedicated warm absolute stat case checks the cache-only path.
+    let mut passes = Vec::new();
+    for (operation, follow, start) in [
+        ("stat", true, None),
+        ("lstat", false, None),
+        ("fstatat", true, Some(dir)),
+        ("exclusive create", false, None),
+    ] {
+        let input = if start.is_some() { &path[1..] } else { &path };
+        let before = root.passes();
+        assert_eq!(caller_attrs(input, follow, start, &cred), expected_attrs, "{operation}");
+        passes.push((operation, root.passes() - before));
+    }
+    let before = root.passes();
+    let access = |attrs: NodeAttrs| unprivileged.may(attrs.attrs, 4);
+    assert_eq!(caller_attrs(&path, true, None, &unprivileged).map(access), expected_attrs.map(access));
+    passes.push(("access", root.passes() - before));
+    let before = root.passes();
+    let create = resolve_create_from(&path, None, &cred).unwrap();
+    passes.push(("create", root.passes() - before));
+    let before = root.passes();
+    let unlink = resolve_entry_from(&path, None, &cred).unwrap();
+    passes.push(("unlink", root.passes() - before));
+    for entry in [&create, &unlink] {
+        match (entry.target, expected) {
+            (Target::Inode { ino, file_type, .. }, Some(expected)) => {
+                assert_eq!((ino, file_type), (expected.ino, expected.kind));
+            }
+            (Target::Absent { .. }, None) => {}
+            (target, expected) => panic!("entry resolves to {target:?}, expected {expected:?}"),
+        }
+    }
+    if check_passes {
+        assert!(passes.iter().all(|&(_, passes)| passes <= 1), "warm caller mount passes: {passes:?}");
+    }
+}
+
+#[test]
+fn pathname_callers_keep_metadata_hits_across_commit_install() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let ino = root.file(dir, b"file");
+    // Creating the child updates d's own metadata. Warm its search attrs
+    // after that edit so this measures an unchanged path through install.
+    drop(walk(b"/d", &Credentials::kernel()).unwrap());
+    assert_eq!(root.assert_entry(dir, b"file").unwrap().ino, ino);
+    root.file(root.root, b"unrelated");
+    root.fs.sync().unwrap();
+    root.fs.getattr(root.root).unwrap();
+    let expected = Some(root.fs.read_attrs(ino).unwrap());
+    assert_callers(&root, b"file", expected, true);
+}
+
+#[test]
+fn pathname_callers_match_full_walk_after_edits_and_recovery() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let from = root.file(dir, b"from");
+    let replaced = root.file(dir, b"to");
+    root.fs.sync().unwrap();
+    let prior = root.disk.bytes.lock().unwrap().clone();
+    let old = root.assert_entry(dir, b"to").unwrap();
+    assert_eq!(old.ino, replaced);
+    assert_callers(&root, b"to", Some(old), false);
+    root.assert_entry(dir, b"from").unwrap();
+    root.fs.rename(dir, b"from", dir, b"to", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    root.fs.setattr(from, SetAttr { mode: Some(0o600), ..SetAttr::default() }).unwrap();
+    let node = root.fs.open(from).unwrap();
+    let write = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    root.fs.write(&node, write, b"data").unwrap();
+    root.fs.resize(&node, 2, false, &|_| Ok(())).unwrap();
+    drop(node);
+    let changed = root.fs.read_attrs(from).unwrap();
+    assert_callers(&root, b"to", Some(changed), false);
+    assert_callers(&root, b"from", None, false);
+    let link = root.fs.create(dir, b"link", NewNode::Symlink {
+        attrs: InodeAttrs::new(0o777, 0, 0),
+        target: b"to",
+    }).unwrap();
+    let cred = Credentials::kernel();
+    assert_eq!(caller_attrs(b"/d/link", false, None, &cred), Ok(root.fs.read_attrs(link).unwrap()));
+    assert_eq!(caller_attrs(b"/d/link", true, None, &cred), stat(b"/d/link", &cred));
+    root.fs.sync().unwrap();
+    let installed = root.disk.bytes.lock().unwrap().clone();
+    root.remove(dir, b"to", from, false);
+    assert_callers(&root, b"to", None, false);
+    let new = root.file(dir, b"to");
+    assert_callers(&root, b"to", Some(root.fs.read_attrs(new).unwrap()), false);
+    let id = root.id;
+    drop(root);
+
+    for (bytes, expected) in [(prior, old), (installed, changed)] {
+        let recovered = Mount::from_image(id, bytes, b"/", None, None);
+        let dir = recovered.fs.lookup(recovered.root, b"d").unwrap();
+        // Read the inode independently of the name and attribute caches.
+        assert_eq!(recovered.fs.read_attrs(recovered.fs.lookup(dir, b"to").unwrap()), Ok(expected));
+        assert_callers(&recovered, b"to", Some(expected), false);
+        assert_callers(&recovered, b"to", Some(expected), true);
+    }
+}
+
+#[test]
+fn pathname_caller_retries_when_the_candidate_name_is_invalidated() {
+    use crate::vfs::path_cache::terminal_test;
+
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let old = root.file(dir, b"to");
+    let replacement = root.file(dir, b"from");
+    root.fs.link(old, dir, b"kept", &|_, _| Ok(())).unwrap();
+    drop(walk(b"/d", &Credentials::kernel()).unwrap());
+    root.assert_entry(dir, b"to").unwrap();
+
+    let fs = root.fs.clone();
+    terminal_test::after_binding(move || {
+        fs.rename(dir, b"from", dir, b"to", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+        // Keep the old inode live and its new attributes cacheable. Returning
+        // those attributes under the old name would join two different views.
+        fs.getattr(old).unwrap();
+    });
+    let actual = caller_attrs(b"/d/to", true, None, &Credentials::kernel());
+    let ran = terminal_test::take().is_none();
+    assert!(ran, "pathname lookup did not examine its cached terminal binding");
+    assert_eq!(actual, Ok(root.fs.read_attrs(replacement).unwrap()));
+    assert_eq!(stat(b"/d/to", &Credentials::kernel()), actual);
+}
+
+#[test]
+fn terminal_attrs_outlive_the_last_file_handle() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let ino = root.file(dir, b"file");
+    let expected = root.assert_entry(dir, b"file").unwrap();
+    let parent = root.fs.open(dir).unwrap();
+    let weak = Arc::downgrade(&root.fs.open(ino).unwrap());
+    assert!(weak.upgrade().is_none());
+
+    let before = root.passes();
+    assert_eq!(terminal_attrs(&parent, b"file"), Ok(Some(expected)));
+    assert_eq!(root.passes() - before, 0, "cached stat reopened the file");
+
+    root.file(root.root, b"other");
+    root.fs.sync().unwrap();
+    let before = root.passes();
+    assert_eq!(terminal_attrs(&parent, b"file"), Ok(Some(expected)));
+    assert_eq!(root.passes() - before, 0, "commit evicted the cached stat");
+    assert_eq!(root.assert_entry(dir, b"file"), Some(expected));
+}
+
+#[test]
+fn terminal_attrs_match_full_walk_across_namespace_edits() {
+    let (_registry, root) = fixture();
+    let a = root.dir(root.root, b"a");
+    let b = root.dir(root.root, b"b");
+    let a_before = root.assert_entry(root.root, b"a");
+    assert_eq!(root.assert_entry(a, b"file"), None);
+    let file = crate::time::with_unix_time(2, || root.file(a, b"file"));
+    assert_ne!(root.assert_entry(root.root, b"a"), a_before);
+    let before = root.assert_entry(a, b"file").unwrap();
+    assert_eq!(before.ino, file);
+
+    root.fs.link(file, b, b"alias", &|_, _| Ok(())).unwrap();
+    let linked = root.assert_entry(a, b"file").unwrap();
+    assert_eq!(root.assert_entry(b, b"alias"), Some(linked));
+    assert_eq!(linked.nlink, before.nlink + 1);
+    root.remove(b, b"alias", file, false);
+    assert_eq!(root.assert_entry(b, b"alias"), None);
+    assert_eq!(root.assert_entry(a, b"file").unwrap().nlink, before.nlink);
+
+    let moved = root.dir(a, b"moved");
+    let descendant = root.file(moved, b"leaf");
+    let replaced = root.dir(b, b"target");
+    let cred = Credentials::kernel();
+    assert_eq!(stat(b"/a/moved/leaf", &cred).unwrap().ino, descendant);
+    assert_eq!(root.assert_entry(b, b"target").unwrap().ino, replaced);
+    root.fs.rename(a, b"moved", b, b"target", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    assert_eq!(root.assert_entry(a, b"moved"), None);
+    assert_eq!(root.assert_entry(b, b"target").unwrap().ino, moved);
+    assert_eq!(stat(b"/a/moved/leaf", &cred), Err(ENOENT as u64));
+    assert_eq!(Some(stat(b"/b/target/leaf", &cred).unwrap()), root.assert_entry(moved, b"leaf"));
+
+    root.remove(moved, b"leaf", descendant, false);
+    assert_eq!(root.assert_entry(moved, b"leaf"), None);
+    root.remove(b, b"target", moved, true);
+    assert_eq!(root.assert_entry(b, b"target"), None);
+    let recreated = root.dir(b, b"target");
+    assert_eq!(root.assert_entry(b, b"target").unwrap().ino, recreated);
+}
+
+#[test]
+fn terminal_attrs_match_full_walk_across_data_and_attribute_edits() {
+    let (_registry, root) = fixture();
+    let dir = root.root;
+    let ino = root.file(dir, b"file");
+    let old = root.assert_entry(dir, b"file").unwrap();
+    root.fs.setattr(ino, SetAttr { mode: Some(0o640), ..SetAttr::default() }).unwrap();
+    assert_eq!(root.assert_entry(dir, b"file").unwrap().attrs.mode & 0o777, 0o640);
+    root.fs.setattr(ino, SetAttr { uid: Some(101), gid: Some(102), ..SetAttr::default() }).unwrap();
+    let attrs = root.assert_entry(dir, b"file").unwrap().attrs;
+    assert_eq!((attrs.uid, attrs.gid), (101, 102));
+    let atime = Timestamp { sec: 42, nsec: 23 };
+    let mtime = Timestamp { sec: 64, nsec: 11 };
+    root.fs.setattr(ino, SetAttr { atime: Some(atime), mtime: Some(mtime), ..SetAttr::default() }).unwrap();
+    let times = root.assert_entry(dir, b"file").unwrap().times;
+    assert_eq!((times.atime, times.mtime), (atime, mtime));
+
+    let node = root.fs.open(ino).unwrap();
+    let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    root.fs.write(&node, req, b"data").unwrap();
+    assert_eq!(root.assert_entry(dir, b"file").unwrap().size, old.size + 4);
+    crate::time::with_unix_time(128, || root.fs.write(&node, req, b"edit")).unwrap();
+    assert_eq!(root.assert_entry(dir, b"file").unwrap().times.mtime.sec, 128);
+    root.fs.resize(&node, 1, false, &|_| Ok(())).unwrap();
+    let before = root.assert_entry(dir, b"file").unwrap();
+    assert_eq!(before.size, 1);
+    root.fs.sync().unwrap();
+    assert_eq!(root.assert_entry(dir, b"file"), Some(before));
+}
+
+#[test]
+fn attribute_fill_does_not_undo_an_invalidation() {
+    use crate::vfs::path_cache::{AttrSnapshot, PathCache};
+    use std::sync::mpsc::sync_channel;
+
+    let (_registry, root) = fixture();
+    let cache = PathCache::new(root.id);
+    let old = root.fs.read_attrs(root.root).unwrap();
+    let mut new = old;
+    new.attrs.uid += 1;
+    let (reading, read_started) = sync_channel(0);
+    let (written, write_finished) = sync_channel(0);
+    std::thread::scope(|scope| {
+        let cache = &cache;
+        let reader = scope.spawn(move || {
+            cache.getattr(old.ino, || {
+                reading.send(()).unwrap();
+                write_finished.recv().unwrap();
+                Ok(AttrSnapshot { value: old, touch: None, cacheable: true })
+            })
+        });
+        read_started.recv().unwrap();
+        cache.invalidate_attrs(old.ino);
+        written.send(()).unwrap();
+        assert_eq!(reader.join().unwrap(), Ok(old));
+    });
+    assert_eq!(
+        cache.getattr(old.ino, || Ok(AttrSnapshot { value: new, touch: None, cacheable: true })),
+        Ok(new)
+    );
+}
+
+#[test]
+fn commit_keeps_unchanged_name_and_attribute_entries() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"dir");
+    let ino = root.file(dir, b"keep");
+    let parent = root.fs.open(dir).unwrap();
+    let (held, attrs) = crate::vfs::path_cache::lookup_open(&parent, b"keep")
+        .unwrap()
+        .unwrap();
+    assert_eq!(attrs.ino, ino);
+    root.file(root.root, b"other");
+    root.fs.sync().unwrap();
+
+    let before = root.passes();
+    let (node, current) = crate::vfs::path_cache::lookup_open(&parent, b"keep")
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&node, &held));
+    assert_eq!(current, attrs);
+    assert_eq!(root.passes() - before, 0, "commit evicted an unchanged entry");
+}
+
+#[test]
+fn d1_review_cold_anchor_reads_attributes_once() {
+    let (_registry, root) = fixture();
+    // A walk can race cache release, which prevents a fill from masking
+    // a second attribute read with a cache hit.
+    let before = root.passes();
+    let mut result = None;
+    assert!(crate::vfs::path_cache::release(|| {
+        result = Some(walk(b"/", &Credentials::kernel()));
+        true
+    }));
+    let resolved = result.unwrap().unwrap();
+    assert!(matches!(resolved.target, Target::Inode { ino, .. } if ino == root.root));
+    assert_eq!(resolved.handle().unwrap().ino, root.root);
+    assert_eq!(root.passes() - before, 2, "cold anchor needs one open and one getattr");
+}
+
+#[test]
+fn warm_absolute_stat_uses_no_backend_passes() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"dir");
+    let ino = root.file(dir, b"leaf");
+    let cred = Credentials::kernel();
+
+    let path = b"/dir/leaf";
+    let expected = root.fs.read_attrs(ino).unwrap();
+    assert_eq!(caller_attrs(path, true, None, &cred), Ok(expected));
+    let before = root.passes();
+    assert_eq!(caller_attrs(path, true, None, &cred), Ok(expected));
+    assert_eq!(root.passes() - before, 0, "warm stat entered BreenFS");
+    let cached = crate::fs::native_namei::cached_stat_from(path, true, None, &cred);
+    assert_eq!(cached, Some((root.id, expected)));
+    assert_eq!(root.passes() - before, 0, "cache-only stat entered BreenFS");
 }
 
 #[test]
@@ -208,6 +553,9 @@ fn next_walk_sees_directory_overwrite() {
     assert_eq!(stat(b"/b/to", &cred).unwrap().ino, from);
     assert_eq!(stat(b"/b/to/leaf", &cred).unwrap().ino, leaf);
     assert_eq!(stat(b"/a/from", &cred), Err(ENOENT as u64));
+    root.fs.sync().unwrap();
+    assert_eq!(stat(b"/a/from/leaf", &cred), Err(ENOENT as u64));
+    assert_eq!(stat(b"/b/to/leaf", &cred).unwrap().ino, leaf);
 }
 
 #[test]
@@ -265,8 +613,12 @@ fn link_count_and_timestamps_change_through_both_names() {
         .unwrap();
     assert_eq!(stat(b"/file", &cred).unwrap().times.mtime, modified);
     assert_eq!(stat(b"/alias", &cred).unwrap().times.mtime, modified);
+    root.fs.sync().unwrap();
+    assert_eq!(stat(b"/file", &cred).unwrap().nlink, 2);
+    assert_eq!(stat(b"/alias", &cred).unwrap().times.mtime, modified);
     root.remove(root.root, b"alias", file, false);
     assert_eq!(stat(b"/file", &cred).unwrap().nlink, 1);
+    assert_eq!(stat(b"/alias", &cred), Err(ENOENT as u64));
 }
 
 #[test]
@@ -301,6 +653,22 @@ fn chmod_and_chown_change_search_permission_for_the_next_walk() {
 }
 
 #[test]
+fn d1_review_write_replaces_cached_attributes_once() {
+    let (_registry, root) = fixture();
+    let file = root.file(root.root, b"file");
+    let parent = root.fs.open(root.root).unwrap();
+    let node = root.fs.open(file).unwrap();
+    assert_eq!(terminal_attrs(&parent, b"file").unwrap().unwrap().size, 0);
+
+    let (_, _, before, _) = crate::vfs::path_cache::counters();
+    let write = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    root.fs.write(&node, write, b"data").unwrap();
+    let (_, _, after, _) = crate::vfs::path_cache::counters();
+    assert_eq!(terminal_attrs(&parent, b"file").unwrap().unwrap().size, 4);
+    assert_eq!(after - before, 1, "one successful write retires the previous snapshot once");
+}
+
+#[test]
 fn writes_and_truncate_are_visible_to_stat() {
     let (_registry, root) = fixture();
     let file = root.file(root.root, b"file");
@@ -320,6 +688,8 @@ fn writes_and_truncate_are_visible_to_stat() {
         .unwrap();
     assert_eq!(stat(b"/file", &cred).unwrap().size, 4);
     root.fs.resize(&node, 2, false, &|_| Ok(())).unwrap();
+    assert_eq!(stat(b"/file", &cred).unwrap().size, 2);
+    root.fs.sync().unwrap();
     assert_eq!(stat(b"/file", &cred).unwrap().size, 2);
 }
 
@@ -344,4 +714,371 @@ fn cached_directory_yields_to_a_mount_and_returns_on_unmount() {
         assert_eq!(stat(b"/covered/file", &cred).unwrap().ino, replacement);
     }
     assert_eq!(stat(b"/covered/file", &cred).unwrap().ino, original);
+}
+
+type CacheWork = crate::vfs::path_cache::work_test::Work;
+
+fn cache_work(run: impl FnOnce()) -> Vec<(CacheWork, bool)> {
+    use std::{cell::RefCell, rc::Rc};
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = events.clone();
+    let observe = crate::vfs::path_cache::work_test::observe;
+    observe(Some(Box::new(move |work| {
+        recorded.borrow_mut().push((work, crate::breenfs::vfs::measurement::mount_excluded()));
+    })));
+    run();
+    observe(None);
+    Rc::try_unwrap(events).unwrap().into_inner()
+}
+
+#[test]
+fn dev161_unlink_only_retires_the_victim_name_and_two_attribute_records() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let ino = root.file(dir, b"file");
+    let cred = Credentials::kernel();
+    assert_eq!(stat(b"/d/file", &cred).unwrap().ino, ino);
+
+    let work = cache_work(|| {
+        let result = crate::fs::native_namei::unlink_from(b"/d/file", None, &cred, &|parent, name| {
+            parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+        }).unwrap();
+        assert!(result.is_none(), "native unlink should complete during the walk");
+    });
+    let terminal: Vec<_> = work.into_iter().filter(|&(work, _)| match work {
+        CacheWork::ReadAttrs(read) | CacheWork::FillName(read) | CacheWork::FillAttrs(read) => read == ino,
+        _ => true,
+    }).collect();
+    assert_eq!(terminal, [
+        (CacheWork::RetireName(dir), true),
+        (CacheWork::RetireAttrs(dir), true),
+        (CacheWork::RetireAttrs(ino), true),
+    ]);
+    assert_eq!(root.assert_entry(dir, b"file"), None);
+}
+
+#[test]
+fn dev161_walk_reuses_attributes_from_the_component_walk() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let child = root.dir(dir, b"child");
+    let cred = Credentials::kernel();
+    assert_eq!(walk(b"/d/child", &cred).unwrap().handle().unwrap().ino, child);
+    let work = cache_work(|| {
+        assert_eq!(walk(b"/d/child", &cred).unwrap().handle().unwrap().ino, child);
+    });
+    assert_eq!(work, [
+        (CacheWork::ReadAttrs(root.root), false),
+        (CacheWork::ReadAttrs(dir), false),
+        (CacheWork::ReadAttrs(child), false),
+    ]);
+}
+
+#[test]
+fn directory_walk_captures_refill_generation_during_the_attribute_probe() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cred = Credentials::kernel();
+    let held = walk(b"/d", &cred).unwrap();
+    root.fs.setattr(dir, SetAttr { mode: Some(0o700), ..SetAttr::default() }).unwrap();
+
+    let work = cache_work(|| {
+        let resolved = walk(b"/d", &cred).unwrap();
+        assert!(Arc::ptr_eq(resolved.handle().unwrap(), held.handle().unwrap()));
+    });
+    let probes = work.iter().filter(|&&(event, _)| event == CacheWork::ReadAttrs(dir)).count();
+    assert_eq!(probes, 1, "the miss should capture the fill generation in the same set lock");
+    assert!(work.contains(&(CacheWork::FillAttrs(dir), false)));
+}
+
+#[test]
+fn dev161_op6_drains_more_than_one_batch_of_directory_releases() {
+    let (_registry, root) = fixture();
+    let pins: Vec<_> = (0..17).map(|index| {
+        let ino = root.dir(root.root, format!("pin-{index}").as_bytes());
+        root.fs.open(ino).unwrap()
+    }).collect();
+    drop(pins);
+    assert!(crate::vfs::path_cache::release(|| root.fs.release_path_pins().is_ok()),
+        "one op 6 release must consume all queued close notifications");
+}
+
+#[test]
+fn dev161_create_fills_name_and_attributes_after_mount_exclusion() {
+    let (_registry, root) = fixture();
+    let attrs = InodeAttrs::new(0o644, 0, 0);
+    let mut ino = 0;
+    let work = cache_work(|| {
+        root.fs.create_open(root.root, b"new", crate::vfs::NodeKind::Regular,
+            &|_| Ok(attrs), &mut |node| { ino = node.ino; Ok(()) }).unwrap();
+    });
+    let fills: Vec<_> = work.into_iter()
+        .filter(|&(work, _)| matches!(work, CacheWork::FillName(_) | CacheWork::FillAttrs(_)))
+        .collect();
+    assert_eq!(fills, [(CacheWork::FillName(ino), false), (CacheWork::FillAttrs(ino), false)]);
+}
+
+#[test]
+fn dev161_unlink_routes_a_transient_refusal_to_the_existing_retry_path() {
+    let (_registry, root) = fixture();
+    let ino = root.file(root.root, b"file");
+    let result = crate::fs::native_namei::unlink_from(
+        b"/file", None, &Credentials::kernel(), &|parent, name| {
+            parent.filesystem.unlink_file(parent.ino, name, &|_, _| {
+                Err(Errno(crate::syscall_errno::EAGAIN))
+            })
+        },
+    ).unwrap().expect("the VFS must be able to retry the unlink");
+    assert!(matches!(result.target, Target::Inode { ino: found, .. } if found == ino));
+    assert_eq!(root.assert_entry(root.root, b"file").unwrap().ino, ino);
+}
+
+#[test]
+fn dev163_unlink_retires_resident_records_by_index() {
+    use crate::vfs::path_cache::cost_test::{self, Event};
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cache = root.fs.pathname_cache(dir).unwrap();
+    let (set, bucket) = cost_test::name_location(cache, dir, b"file");
+    let collider = (0..65536).map(|i| format!("file-{i}")).find(|name| {
+        let (other_set, other_bucket) = cost_test::name_location(cache, dir, name.as_bytes());
+        other_set == set && other_bucket != bucket
+    }).unwrap();
+    let other = root.file(dir, collider.as_bytes());
+    let ino = root.file(dir, b"file");
+    let cred = Credentials::kernel();
+    assert_eq!(stat(format!("/d/{collider}").as_bytes(), &cred).unwrap().ino, other);
+    assert_eq!(stat(b"/d/file", &cred).unwrap().ino, ino);
+
+    let work = cost_test::capture(|| {
+        assert_eq!(root.fs.unlink_file(dir, b"file", &|_, _| Ok(())), Some(Ok(())));
+    });
+    assert_eq!(work, [Event::NameRetireLock, Event::NameRetireProbe]);
+    assert_eq!(root.assert_entry(dir, b"file"), None);
+}
+
+#[test]
+fn unlink_does_not_refill_the_parent_attributes_it_will_retire() {
+    use crate::vfs::path_cache::cost_test::{self, Event};
+
+    let (_registry, root) = fixture();
+    let cache = root.fs.pathname_cache(root.root).unwrap();
+    let anchor = cost_test::name_location(cache, root.root, b"");
+    let parent = (0..64)
+        .map(|i| format!("parent-{i}"))
+        .find(|name| cost_test::name_location(cache, root.root, name.as_bytes()) != anchor)
+        .unwrap();
+    let dir = root.dir(root.root, parent.as_bytes());
+    let first = root.file(dir, b"first");
+    let file = root.file(dir, b"file");
+    let cred = Credentials::kernel();
+    let path = format!("/{parent}/file");
+    assert_eq!(stat(path.as_bytes(), &cred).unwrap().ino, file);
+    root.remove(dir, b"first", first, false);
+
+    let work = cost_test::capture(|| {
+        let result = crate::fs::native_namei::unlink_from(path.as_bytes(), None, &cred, &|parent, name| {
+            parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+        }).unwrap();
+        assert!(result.is_none());
+    });
+    let operations: Vec<_> = work.into_iter()
+        .filter(|event| !matches!(event, Event::AttrLookup | Event::AttrSlot))
+        .collect();
+    assert_eq!(operations, [
+        Event::NameLookupProbe, Event::AttrProbeLock, // root
+        Event::NameLookupProbe, Event::AttrProbeLock, // parent
+        Event::NameRetireLock, Event::NameRetireProbe, // victim
+    ]);
+    assert_eq!(root.assert_entry(dir, b"file"), None);
+}
+
+#[test]
+fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
+    use crate::vfs::path_cache::{self, cost_test::{self, Event}, AttrSnapshot};
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let warm = root.dir(dir, b"warm");
+    let cold = root.dir(dir, b"cold");
+    assert!(path_cache::release(|| true));
+    let cache = root.fs.pathname_cache(warm).unwrap();
+    let location = |ino| cost_test::attr_location(cache, ino);
+    let seed_set = |ino| {
+        let (set, way) = location(ino);
+        // Populate another slot before walking the real directory. The old
+        // linear lookup must step over this entry to find a warm record.
+        let collider = (4096..262144).find(|&candidate| {
+            let (other_set, other_way) = location(candidate);
+            other_set == set && other_way != way
+                && [root.root, dir, warm, cold].iter().all(|&key| {
+                    location(key) != (other_set, other_way)
+                })
+        }).unwrap();
+        let mut value = root.fs.read_attrs(ino).unwrap();
+        value.ino = collider;
+        cache.getattr(collider, || Ok(AttrSnapshot {
+            value,
+            touch: None,
+            cacheable: true,
+        })).unwrap();
+    };
+    seed_set(warm);
+    if location(warm).0 != location(cold).0 {
+        seed_set(cold);
+    }
+    let cred = Credentials::kernel();
+    let held = walk(b"/d/warm", &cred).unwrap();
+
+    let resolve = |path, ino| {
+        cost_test::capture(|| {
+            let resolved = crate::fs::native_namei::resolve_directory_open_from(path, true, None, &cred)
+                .unwrap();
+            assert_eq!(resolved.handle().unwrap().ino, ino);
+        })
+    };
+    let check_probes = |events: Vec<_>, path| {
+        let mut slots = Vec::new();
+        let mut fills = 0;
+        for event in events {
+            match event {
+                Event::AttrLookup => slots.push(0),
+                Event::AttrSlot => *slots.last_mut().unwrap() += 1,
+                Event::Fill => fills += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(slots, [1, 1, 1], "{path}: slots examined per attribute lookup");
+        assert_eq!(fills, 0, "{path}: cache fills");
+    };
+    check_probes(resolve(b"/d/warm", warm), "warm directory");
+    check_probes(resolve(b"/d/cold", cold), "cold directory");
+    assert_eq!(held.handle().unwrap().ino, warm);
+}
+
+#[test]
+fn directory_open_keeps_a_warm_ancestor_after_a_same_set_fill() {
+    use crate::fs::native_namei::resolve_directory_open_from;
+    use crate::vfs::path_cache::cost_test::{self, Event};
+
+    let (_registry, root) = fixture();
+    let cache = root.fs.pathname_cache(root.root).unwrap();
+    let location = |parent, name: &[u8]| cost_test::name_location(cache, parent, name);
+    let anchor_set = location(root.root, b"").0;
+    let ancestor_name = (0..64)
+        .map(|i| format!("target-{i}"))
+        .find(|name| location(root.root, name.as_bytes()).0 != anchor_set)
+        .unwrap();
+    let ancestor = root.dir(root.root, ancestor_name.as_bytes());
+    let (ancestor_set, ancestor_bucket) = location(root.root, ancestor_name.as_bytes());
+    let leaf_name = (0..64)
+        .map(|i| format!("leaf-{i}"))
+        .find(|name| ![anchor_set, ancestor_set].contains(&location(ancestor, name.as_bytes()).0))
+        .unwrap();
+    let leaf = root.dir(ancestor, leaf_name.as_bytes());
+    let leaf_set = location(ancestor, leaf_name.as_bytes()).0;
+    let other_names = || (0..65536).map(|i| format!("other-{i}"));
+    let control = other_names()
+        .find(|name| ![anchor_set, ancestor_set, leaf_set].contains(&location(root.root, name.as_bytes()).0))
+        .unwrap();
+    let collision = other_names()
+        .find(|name| {
+            let (set, bucket) = location(root.root, name.as_bytes());
+            set == ancestor_set && bucket != ancestor_bucket
+        })
+        .unwrap();
+    let alias = (0..4_000_000)
+        .map(|i| format!("alias-{i}"))
+        .find(|name| location(root.root, name.as_bytes()) == (ancestor_set, ancestor_bucket))
+        .unwrap();
+    root.dir(root.root, control.as_bytes());
+    let colliding_dir = root.dir(root.root, collision.as_bytes());
+    let aliased_dir = root.dir(root.root, alias.as_bytes());
+
+    let cred = Credentials::kernel();
+    let path = format!("/{ancestor_name}/{leaf_name}");
+    drop(walk(path.as_bytes(), &cred).unwrap());
+    let open_lookups = |path: &str, ino| {
+        cost_test::capture(|| {
+            let resolved = resolve_directory_open_from(path.as_bytes(), true, None, &cred).unwrap();
+            assert_eq!(resolved.handle().unwrap().ino, ino);
+        })
+        .into_iter()
+        .filter(|event| *event == Event::BackendLookup)
+        .count()
+    };
+    assert_eq!(open_lookups(&path, leaf), 0, "warm path");
+    drop(walk(format!("/{control}").as_bytes(), &cred).unwrap());
+    assert_eq!(open_lookups(&path, leaf), 0, "after a noncolliding directory fill");
+    let colliding_path = format!("/{collision}");
+    drop(walk(colliding_path.as_bytes(), &cred).unwrap());
+    assert_eq!(
+        core::array::from_fn::<_, 4, _>(|_| open_lookups(&path, leaf)),
+        [0; 4],
+        "after a directory fill in the ancestor's set at a different bucket",
+    );
+
+    // The ancestor was read most recently. A third directory gets a pin
+    // even in the same bucket, and evicts the unrefreshed directory.
+    let aliased_path = format!("/{alias}");
+    drop(walk(aliased_path.as_bytes(), &cred).unwrap());
+    assert_eq!(open_lookups(&path, leaf), 0);
+    assert_eq!(open_lookups(&aliased_path, aliased_dir), 0);
+    assert_eq!(
+        core::array::from_fn::<_, 2, _>(|_| open_lookups(&colliding_path, colliding_dir)),
+        [1; 2],
+    );
+}
+
+#[test]
+fn rename_and_rmdir_drop_the_second_directory_pin_in_a_bucket() {
+    use crate::vfs::path_cache::cost_test::{self, Event};
+
+    let (_registry, root) = fixture();
+    let cache = root.fs.pathname_cache(root.root).unwrap();
+    let location = |name: &[u8]| cost_test::name_location(cache, root.root, name);
+    let anchor_set = location(b"").0;
+    let first = (0..64)
+        .map(|i| format!("first-{i}"))
+        .find(|name| location(name.as_bytes()).0 != anchor_set)
+        .unwrap();
+    let bucket = location(first.as_bytes());
+    let second = (0..4_000_000)
+        .map(|i| format!("second-{i}"))
+        .find(|name| location(name.as_bytes()) == bucket)
+        .unwrap();
+    let dest = (0..64)
+        .map(|i| format!("dest-{i}"))
+        .find(|name| location(name.as_bytes()).0 != bucket.0)
+        .unwrap();
+    let first_ino = root.dir(root.root, first.as_bytes());
+    let cred = Credentials::kernel();
+    let first_path = format!("/{first}");
+    let second_path = format!("/{second}");
+    drop(walk(first_path.as_bytes(), &cred).unwrap());
+
+    for rename in [true, false] {
+        let second_ino = root.dir(root.root, second.as_bytes());
+        let pinned = walk(second_path.as_bytes(), &cred).unwrap();
+        assert_eq!(pinned.handle().unwrap().ino, second_ino);
+        let pin = Arc::downgrade(pinned.handle().unwrap());
+        drop(pinned);
+        assert!(pin.upgrade().is_some(), "the cache must hold the directory pin");
+
+        let work = cost_test::capture(|| {
+            if rename {
+                root.fs.rename(root.root, second.as_bytes(), root.root, dest.as_bytes(),
+                    RenameMode::NoReplace, &|_, _, _, _| Ok(())).unwrap();
+            } else {
+                root.remove(root.root, second.as_bytes(), second_ino, true);
+            }
+        });
+        assert_eq!(work.iter().filter(|&&event| event == Event::NameRetireProbe).count(), 2);
+        assert!(pin.upgrade().is_none(), "mutation must drop the old pin");
+        assert_eq!(stat(second_path.as_bytes(), &cred), Err(ENOENT as u64));
+        assert_eq!(stat(first_path.as_bytes(), &cred).unwrap().ino, first_ino);
+        if rename {
+            // Use the backend comparison without retaining a pin in the source bucket.
+            assert_eq!(root.assert_entry(root.root, dest.as_bytes()).unwrap().ino, second_ino);
+        }
+    }
 }

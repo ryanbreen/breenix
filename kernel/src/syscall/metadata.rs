@@ -31,6 +31,10 @@ pub(crate) fn directory(fd: i32) -> Result<namei::WorkingDir, u64> {
 
 /// The directory an open descriptor holds; ENOTDIR for a non-directory.
 pub(crate) fn directory_of(kind: FdKind) -> Result<namei::WorkingDir, u64> {
+    directory_with_cache(kind, vfs::path_cache::OpenCache::Fill)
+}
+
+fn directory_with_cache(kind: FdKind, cache: vfs::path_cache::OpenCache) -> Result<namei::WorkingDir, u64> {
     if let FdKind::Ipc(ref object) = kind {
         if let Some(file) = object.as_any().downcast_ref::<crate::fs::ufs::file::UfsFile>() {
             if !file.directory { return Err(ENOTDIR as u64); }
@@ -42,7 +46,7 @@ pub(crate) fn directory_of(kind: FdKind) -> Result<namei::WorkingDir, u64> {
     };
     let dir = dir.lock().open.node.clone();
     let mount = namei::Mount(dir.mount);
-    if dir.filesystem.getattr(dir.ino)?.kind != vfs::NodeKind::Directory {
+    if cache.attrs(dir.filesystem.as_ref(), dir.ino)?.kind != vfs::NodeKind::Directory {
         return Err(ENOTDIR as u64);
     }
     Ok(namei::WorkingDir::Fs { mount, dir })
@@ -56,6 +60,46 @@ pub(crate) fn resolve_at(
 ) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
     let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
     namei::resolve_from(path, follow, start, cred)
+}
+
+pub(crate) fn resolve_attrs_at(
+    fd: i32,
+    path: &[u8],
+    follow: bool,
+    cred: &Credentials,
+) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
+    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    namei::resolve_attrs_from(path, follow, start, cred)
+}
+
+pub(crate) fn resolve_directory_open_at(
+    fd: i32,
+    path: &[u8],
+    follow: bool,
+    cred: &Credentials,
+) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
+    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), |fd| {
+        directory_with_cache(descriptor(fd)?, vfs::path_cache::OpenCache::ExistingOnly)
+    })?;
+    namei::resolve_directory_open_from(path, follow, start, cred)
+}
+
+pub(crate) enum StatTarget {
+    Cached(usize, crate::fs::vfs::NodeAttrs),
+    Walked(namei::Resolved<alloc::vec::Vec<u8>>),
+}
+
+pub(crate) fn resolve_stat_at(
+    fd: i32,
+    path: &[u8],
+    follow: bool,
+    cred: &Credentials,
+) -> Result<StatTarget, u64> {
+    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    if let Some((device, attrs)) = namei::cached_stat_from(path, follow, start.as_ref(), cred) {
+        return Ok(StatTarget::Cached(device, attrs));
+    }
+    namei::resolve_attrs_from(path, follow, start, cred).map(StatTarget::Walked)
 }
 
 pub(crate) fn resolve_create_at(fd: i32, path: &[u8], cred: &Credentials) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
