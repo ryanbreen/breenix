@@ -1250,14 +1250,20 @@ fn windows_churn() -> CaseResult {
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
     let vm_before = vm_size().cite("17.2")?;
-    // The warm-up's release is held to the readings' rule: EAGAIN fails the case. Its stamp
-    // is the slab classes' baseline. The reports are read after it and before
-    // `free_before`'s releases, and after `free_after`'s: outside the measured interval
-    // (DEV-158(2)(c)).
+    // The warm-up's release is held to the readings' rule: EAGAIN fails the case. The
+    // baseline reports are read after `free_before`'s last release and before its last
+    // MemFree sample, so a frame that release gives back is in neither the reports nor
+    // MemFree (the review of e0ba6976a: read before those releases, a cached frame the
+    // report counted hid a kept frame at its site), and the kmem stamp is that release's
+    // own. The after reports are read after `free_after`'s samples. Both are outside the
+    // measured interval (DEV-158(2)(c)).
     settled_free_kb().cite("17.2")?;
-    let read_before = frames_into(&mut sites[0]).cite("17.2")?;
-    let slabs_before = kmem_into(&mut slabs[0]).cite("17.2")?;
-    let free_before = settled_free_kb().cite("17.2")?;
+    let (mut read_before, mut slabs_before) = (0, 0);
+    let free_before = settled_free_kb_then(|| {
+        read_before = frames_into(&mut sites[0])?;
+        slabs_before = kmem_into(&mut slabs[0])?;
+        Ok(())
+    }).cite("17.2")?;
     for _ in 0..100 {
         cycle()?;
     }
@@ -1282,22 +1288,35 @@ fn windows_churn() -> CaseResult {
     let held = gained.iter().any(|(site, _)| !slab_site(site));
     // Which slab page a live object lands on follows the magazines' free order
     // (c89b1dfee, b75200e4c), so the slab page source is judged by the size classes' live
-    // objects at op 6's stamps (DEV-158(2)(c)): no class may gain `SLAB_LIVE_LIMIT` live
-    // objects, which one object per two cycles reaches, and each slab page gained must
-    // be a size class's new slab. The named caches', descriptors' and magazines' pages
-    // have no class row, so a page of theirs fails. MemFree may fall by those pages alone.
+    // objects at op 6's stamps (DEV-158(2)(c)):
+    // - the classes together may not gain `SLAB_LIVE_LIMIT` live objects, which one object
+    //   per two cycles reaches in whatever classes (the review of e0ba6976a: bounded per
+    //   class, one per cycle split 33/34/33 over three classes passed);
+    // - the slab page source's net change may not exceed the classes' net change in slabs,
+    //   so a named cache's, descriptor's or magazine's page (no class row) fails, and a
+    //   class that gives a slab back cannot cover one (the review of e0ba6976a: counted by
+    //   the classes' gains alone, it could);
+    // - MemFree may fall by no more than the frames the reports gained, net: a frame the
+    //   reports saw given back must show in MemFree. A frame a baseline report counted that
+    //   no MemFree sample saw then fails rather than offsetting a kept frame at its site
+    //   (the review of e0ba6976a).
+    // The other sites stay exact: any frame gained there fails.
     const SLAB_LIVE_LIMIT: i64 = 50;
-    let slab_pages: i64 = moved.iter().filter(|(site, _)| slab_site(site)).map(|(_, pages)| *pages).sum::<i64>().max(0);
-    let class_slabs: i64 = changes.iter().map(|(_, before, after)| (after[0] - before[0]).max(0)).sum();
-    let grown: Vec<String> = changes.iter().filter(|(_, before, after)| after[1] - before[1] >= SLAB_LIVE_LIMIT)
+    let site_net: i64 = moved.iter().filter(|(site, _)| slab_site(site)).map(|(_, pages)| *pages).sum();
+    let reports_net: i64 = moved.iter().map(|(_, pages)| *pages).sum();
+    let class_net: i64 = changes.iter().map(|(_, before, after)| after[0] - before[0]).sum();
+    let live_gained: i64 = changes.iter().map(|(_, before, after)| (after[1] - before[1]).max(0)).sum();
+    let grown: Vec<String> = changes.iter().filter(|(_, before, after)| after[1] > before[1])
         .map(|(size, before, after)| format!("slab_{size} +{}", after[1] - before[1])).collect();
-    let retained = free_after + 4 * slab_pages as u64 >= free_before && !held && grown.is_empty() && slab_pages <= class_slabs;
+    let fell_kb = free_before as i64 - free_after as i64;
+    let retained = !held && live_gained < SLAB_LIVE_LIMIT && site_net <= class_net && fell_kb <= 4 * reports_net;
     let classes: Vec<String> = changes.iter().map(|(size, b, a)| format!("slab_{size} {}/{}/{} -> {}/{}/{}", b[0], b[1], b[2], a[0], a[1], a[2])).collect();
     ensure(retained, "17.2", format!(
         "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; slab classes changed \
-         (slabs/live objects/empty slabs, before->after): {}; classes past {SLAB_LIVE_LIMIT} live objects: {}; \
-         slab pages gained {slab_pages}, size classes' new slabs {class_slabs}",
-        free_after as i64 - free_before as i64,
+         (slabs/live objects/empty slabs, before->after): {}; live objects gained {live_gained} of a limit of \
+         {SLAB_LIVE_LIMIT}, by class: {}; slab page source net {site_net}, size classes' slabs net {class_net}; \
+         the reports' frames net {reports_net}",
+        -fell_kb,
         if gained.is_empty() { String::from("none") } else { gained.iter().map(|(site, pages)| format!("{pages} at {site}")).collect::<Vec<_>>().join(", ") },
         if classes.is_empty() { String::from("none") } else { classes.join(", ") },
         if grown.is_empty() { String::from("none") } else { grown.join(", ") }))
@@ -1355,6 +1374,11 @@ fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(
 /// retained between two readings lowers 3 of 3 samples; another process's passing
 /// allocation lowers fewer.
 fn settled_free_kb() -> Result<u64, String> {
+    settled_free_kb_then(|| Ok(()))
+}
+
+/// `settled_free_kb`, running `read` after the last op 6 and before its MemFree sample.
+fn settled_free_kb_then(mut read: impl FnMut() -> Result<(), String>) -> Result<u64, String> {
     let mut highest = 0;
     for sample in 0..3 {
         if sample > 0 {
@@ -1362,6 +1386,9 @@ fn settled_free_kb() -> Result<u64, String> {
         }
         libbreenix::test_control::release_caches()
             .map_err(|e| format!("the kernel's cache release (test control op 6) was not complete: {e}"))?;
+        if sample == 2 {
+            read()?;
+        }
         highest = highest.max(mem_free_kb()?);
     }
     Ok(highest)
