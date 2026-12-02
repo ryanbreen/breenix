@@ -353,8 +353,9 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   busy lock, a retire between the depot's count and the slabs, or a slab page taken or given
   back between the stamp and the free count makes the release incomplete: a slab page
   operation counts itself in flight before its frame can move and as moved only when a frame
-  moved, and the release retries its stamp and free count up to 4 times while one was in
-  flight or moved a frame. The MEMORY lines
+  moved, and the release retries its stamp and free count up to 4 times when one moved a
+  frame, first waiting out an operation still in flight (a take may yet find no frame) for
+  up to 65,536 spins across its tries. The MEMORY lines
   carry the total as `slab_slack=`, each side prints `SUITE_MEMORY_DETAIL <id> <when> slab
   class=<size> slabs=<n> live=<objects> empty=<n> slack=<pages>` per class, and the verdict
   detail adds `slab_slack_before= slab_slack_after= slab_credit= slab_pages_net=

@@ -76,8 +76,8 @@ pub(super) fn release_slab_stamp_begin() -> u64 {
 }
 
 /// Whether the slab pages held still since `begin`: the moved count still
-/// equals `begin` once 0 operations are in flight. While one is, and none
-/// has moved a page, `wait` is called and the check asked again; `wait`
+/// equals `begin` once 0 operations are in flight. While one is, and the
+/// moved count is unchanged, `wait` is called and the check asked again; `wait`
 /// answering false ends the check, not still.
 ///
 /// An operation in flight when the release read `begin` either is still in
@@ -87,7 +87,7 @@ pub(super) fn release_slab_stamp_begin() -> u64 {
 /// release's first read and moving its frame after it was missed). The
 /// in-flight count is read first: an operation seen ended here has its
 /// moved frame counted already. An operation still in flight may yet find
-/// no frame and move none, so the check waits for it to end rather than
+/// no frame and so move no page, and the check waits for it to end rather than
 /// call the pages moved (the review of f6fb77e57, Major 8: four takes in
 /// flight at the check, each finding no frame, spent the release's tries).
 pub(super) fn slab_pages_settled(begin: u64, mut wait: impl FnMut() -> bool) -> bool {

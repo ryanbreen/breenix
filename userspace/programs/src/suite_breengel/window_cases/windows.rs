@@ -1484,10 +1484,10 @@ fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(
 /// still allows a free it counted and a take it missed (the review of f6fb77e57, Major
 /// 6), and a slab given back between the kmem and frames reads sets the slab page
 /// source's rows apart from its frames. So a point is taken only when MemFree reads the
-/// same at all three samples, the second frames report is byte for byte the first, and
-/// the second kmem report gives each slab class and slab page kind the same pages
-/// (`same_slab_pages`); otherwise all of it is read again, failing the point when none
-/// of `POINT_TRIES` tries holds still.
+/// same at each of the three samples, the second frames report is byte for byte the
+/// first, and the second kmem report gives each slab class and slab page kind the same
+/// pages (`same_slab_pages`); otherwise both reports and MemFree are read again, failing
+/// the point when no try of `POINT_TRIES` holds still.
 fn sample_point(frames: &mut [u8], kmem: &mut [u8], scratch: &mut [u8], incomplete: &mut i64)
     -> Result<(usize, usize, u64), String>
 {
