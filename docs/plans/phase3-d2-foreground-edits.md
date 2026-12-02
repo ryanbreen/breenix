@@ -72,3 +72,222 @@ The reference comes from grafting the test and its counters onto detached `origi
 | Lock acquisitions | 93,872 / 9.3872 | 93,872 / 9.3872 | 93,872 / 9.3872 |
 
 The new check is red on the original implementation because each of the 292 stat-path leaf decodes also totals its payload bytes. A trial that deferred the calculation on every decode drove the existing create fixture from 2 to 667 leaf slots examined for occupancy. The design detail under DEV-39(2) is to defer the count for no-wait read passes and their fetches because they only need keys and values, while edit-side loads and worker adoption can obtain the count within an existing decode. If an edit later needs a leaf first decoded by a reader, it computes the count on demand and caches it in the existing in-memory node using a relaxed atomic. Shared item data stays immutable. The existing create and unlink checks still measure 2 and 8 leaf slots, and both format-v1 image digests match main.
+
+## PR 2 attribution
+
+`d2replay-main-20261202` profiled `c87783fad` under the bench-sitting lock.
+The one-minute load was 3.26 at admission and 3.15 at boot. After one warm-up,
+the measured small-files run took 268.96 ms to create and write 10,000 files,
+22.28 ms to stat them and 186.91 ms to unlink them. The 494 ms profile window
+includes setup and cleanup. It retained 2,594 PC samples at 4 kHz and dropped
+none. The two rows share one dump. The headline at `3aad75ac8` pooled ten
+samples, with create at 6.280× Linux and unlink at 6.725×, fsync at 2.443× and
+hello-object at 1.328×.
+
+The create column groups `openat`, `write` and `close` (907 samples,
+222.93 CPU-ms). The unlink column uses `unlinkat` (682 samples, 165.06
+CPU-ms). These syscall contexts include some setup and cleanup calls. CPU-ms
+uses the rig's per-CPU busy-time weights. The buckets are disjoint by sampled
+symbol. Unidentified callers are kept with their sampled callee.
+
+| Sampled work | Create samples (share), CPU-ms | Unlink samples (share), CPU-ms |
+| --- | ---: | ---: |
+| Edit planning, `btree::plan`, `reserve_node`, plan counts and pool reservations | 14 (1.5%), 3.46 | 15 (2.2%), 3.63 |
+| Admission path estimates, mostly `btree::reservation_nodes` | 26 (2.9%), 6.38 | 25 (3.7%), 6.05 |
+| B-tree search and range-walk sites | 43 (4.7%), 10.53 | 56 (8.2%), 13.55 |
+| Explicit decoded-node copies, `copy_into` and clone sites | 1 (0.1%), 0.25 | 5 (0.7%), 1.21 |
+| Generic kernel copy and move routines, caller unknown | 94 (10.4%), 23.04 | 86 (12.6%), 20.81 |
+| Tree application, including pack, rebalance and staged node saves | 29 (3.2%), 7.16 | 29 (4.3%), 7.02 |
+| Direct materialization site, including refresh | 1 (0.1%), 0.25 | 0 (0.0%), 0.00 |
+| Scheduling and wake sites | 120 (13.2%), 29.64 | 53 (7.8%), 12.83 |
+| Allocator sites, caller unknown | 155 (17.1%), 38.07 | 129 (18.9%), 31.22 |
+| Remaining kernel work, including map lookups, inode decode, path cache and entry/exit | 424 (46.7%), 104.14 | 284 (41.6%), 68.74 |
+
+`Files::prepare` collects fallible item and count work before applying any
+item. It then plans each staged edit against the pre-edit root. Search work
+also repeats outside that B-tree plan. Create checks the directory and hash
+bucket in `create_node_prepared_edits`, rechecks them in
+`add_entry`'s `vacant` call, and reloads them for the staged update. Unlink
+looks up the victim at admission, then `unlink_edits` looks it up again,
+`remove_entry` rereads the parent and bucket, and `drop_link` rereads the
+victim inode. The direct `stored_inode` sites add 12 samples (1.3%,
+2.95 CPU-ms) on create and 21 (3.1%, 5.08 CPU-ms) on unlink. Both paths are
+used again by `Change::replay`. The search and inode-site totals contain
+necessary lookups as well as repeated ones.
+
+The PC profiler sees leaves of call stacks, so `materialized`'s direct PC
+samples miss time inside its callees. Kernel threads took 870 samples
+(215.88 CPU-ms), including 62 tree-search samples (7.1%), 9 planning
+samples (1.0%), 9 explicit node-copy samples (1.0%), 163 generic copy/move
+samples (18.7%) and one direct materialization sample (0.1%). Global copies
+also serve file data, payload moves, cache and device buffers. The explicit
+node-copy counts bound the work seen in those named functions only. Fitting
+the three receipt intervals to the benchmark's syscall PCs places 1,632 of
+1,649 phase-labelled PC samples in their expected intervals. Kernel threads took
+573 of 1,506 samples (38.0%) in the estimated create interval and 230 of 913
+(25.2%) in unlink. These shares include commit, device and other worker work.
+
+The root mount's counter deltas give a separate inclusive bound on replay.
+The 68,595 interruptible foreground acquisitions spent 99.25 ms acquiring
+the lock and 36.20 ms in the subsequent materialization spans, including
+fast calls and refresh. The enclosing mount-exclusion counter has 72,213
+spans and 212.15 ms. Subtracting lock acquisition and foreground
+materialization leaves 3,618 extra spans and 76.70 ms of residual time.
+`commit_generation_up_to` uses that outer counter for each bounded
+replay/refresh share before freeze. The other call sites are the extra sync
+and split-write acquisitions and the time between the nested scopes. The
+benchmark uses 128-byte writes, and the separate fsync retain-open counter
+records eight spans, so split writes and sync reacquisitions cannot account
+for thousands of extra spans. At eight records or inode refreshes per full
+share, the extra holds represent work on the scale of tens of thousands of
+steps. The 112.90 ms sum of the foreground materialization and residual
+spans is a ceiling for replay across both rows and the rest of the case
+(24.8% of combined create/unlink wall as a denominator). It includes refresh
+and accounting overhead, and some of the time overlaps benchmark execution.
+The capture has no replay-only per-row wall measurement.
+
+Other shared work includes 18 publications (201.25 ms inclusive),
+35.88 ms of dirty drain, 53.95 ms of reap and settlement, 10.27 ms of
+file-tree preparation and 87.61 ms in cached writes. The two short
+publication-exclusion scopes total 0.30 ms over 3,678 attempts and installs.
+That also bounds the first restart copy's exclusion time in this run. The
+device trace reports 53 reads / 1.71 ms, 1,121 writes / 44.08 ms and 32
+flushes / 18.95 ms. It does not charge the waits to individual rows. The
+whole capture saw 22,001 context switches.
+
+### DEV-193 remaining work
+
+Matching both spellings of Rust trait symbols moves the previously
+unmatched small-object allocator symbols into the allocator bucket. The
+corrected shares are 155 samples (17.1%, 38.07 CPU-ms) on create and 129
+(18.9%, 31.22 CPU-ms) on unlink. The remaining kernel bucket has 424
+samples (46.7%, 104.14 CPU-ms) and 284 (41.6%, 68.74 CPU-ms). The table
+ranks individual symbols by sample count. Repeated `OrderedMap` methods
+have distinct instantiations in the ELF. The kernel-thread column spans
+the entire shared window.
+
+| Rank | Create syscall contexts | Samples | Unlink syscall context | Samples | Kernel threads | Samples |
+| ---: | --- | ---: | --- | ---: | --- | ---: |
+| 1 | `OrderedMap::range` | 30 | `OrderedMap::get_mut` | 25 | `OrderedMap::get` | 77 |
+| 2 | `park::context_inputs` | 25 | `Files::stored_inode` | 21 | `crc32c::update_hardware` | 35 |
+| 3 | `slice::binary_search_by` | 18 | `need_resched` | 20 | `btree::decode_verified_node` | 26 |
+| 4 | `OrderedMap::get_mut` | 18 | `OrderedMap::range` | 20 | `Files::stored_inode` | 20 |
+| 5 | `handle_irq` | 15 | `slice::binary_search_by` | 15 | `OrderedMap::get_mut` | 16 |
+| 6 | `need_resched` | 14 | `OrderedMap::get` | 12 | `btree::visit_range_ordered::walk` | 11 |
+| 7 | `sys_open_from` | 13 | `namei::walk_with_unlink` | 10 | `BufferCache::submit_admitted` | 11 |
+| 8 | `preempt_enable` | 13 | `path_cache::lookup_open_with` | 9 | `park::context_inputs` | 10 |
+| 9 | `timer_interrupt::rearm_timer` | 13 | `OrderedMap::find` | 9 | `virtio::block_mmio::transfer` | 10 |
+| 10 | `Files::stored_inode` | 12 | `memcmp` | 9 | `OrderedMap::find` | 9 |
+| 11 | `ParkHooks::sleep` | 11 | `breenix_uaccess_load` | 8 | `OrderedMap::remove` | 9 |
+| 12 | `breenix_kmem_memset_zva` | 11 | `preempt_enable` | 8 | `breenix_kmem_memset_zva` | 8 |
+| 13 | `OrderedMap::get` | 10 | `btree::check_bounds` | 8 | `btree::check_bounds` | 8 |
+| 14 | `breenix_uaccess_load` | 9 | `park::context_inputs` | 7 | `slice::binary_search_by` | 7 |
+| 15 | `memcmp` | 8 | `MountState::retain_open` | 6 | `txn::View::read_node` | 6 |
+| 16 | `KernelHooks::end_wait` | 8 | `OrderedMap::find` | 6 | `OrderedMap::try_insert` | 6 |
+| 17 | `btree::check_bounds` | 7 | `OrderedMap::get_mut` | 6 | `memcmp` | 5 |
+| 18 | `OrderedMap::get_mut` | 7 | `txn::View::read_node` | 5 | `Arc::drop_slow` | 5 |
+| 19 | `preempt_disable` | 7 | `copy_path_bytes_from_user` | 5 | `EditStore::take_decoded` | 5 |
+| 20 | `OrderedMap::try_insert` | 7 | `NamePage::remove` | 4 | `OrderedMap::try_get_or_insert_with` | 5 |
+
+The allocator's small-object take accounts for 46 create and 17 unlink
+samples, and large-span allocation accounts for 29 and 36. Code identifies several callers. `Files::prepare` stages keys
+and encoded values. `btree::plan` reserves copies, vector capacity
+and empty shells. Commit replay calls the same namespace editors.
+During a freeze, `VfsFiles` copies names for the replay record.
+`BreenFs::new_node` allocates the vnode, cache state and touch pin,
+and the new fd allocates its description. The write allocates page-cache
+frames and metadata staging. Namei allocates copied components and walk
+stacks on both paths. Native terminal unlink allocates no new vnode or
+data page. Map removals and edit-pool drops can free storage, and a
+final orphan cache release can free pages. The leaf PCs cannot
+distinguish these callers' shares.
+
+### Acquisitions and wakes
+
+The small-files create phase includes `openat(O_CREAT|O_TRUNC)`, a
+128-byte write and close for each file. With positive bindings and attrs
+warm, it takes one read-only pass for the absent name (the lookup also
+detects an existing file or a symlink), one `create_open` mutation
+acquisition, and one small-write admission acquisition. The absent case
+installs the prepared descriptor without a second open or a truncation.
+Dropping the last vnode takes no mount lock. Plain unlink uses
+`namei::unlink_from` and the BreenFS terminal callback. One mutation
+acquisition does the victim lookup, sticky and write/search permission
+checks, admission and edit. Orphan cache drops are outside this
+acquisition. Parent or ancestor binding misses can each require a
+lookup pass and a separate attr pass. Device misses and pressure
+retries can add acquisitions.
+
+The parent directory attr often costs an extra pass per file even when
+its binding is warm. `MountState::edited` invalidates that snapshot at
+every create or unlink and then reads the updated inode when the
+directory vnode is pinned. The next walk needs current attrs.
+Publishing the complete updated directory attrs in the resident record
+can avoid the new acquisition while preserving namei and the locked
+permission checks. On a collision or absent record, the read-only
+pass is still needed. The capture's 68,595 acquisitions are per mount
+across create, unlink, stat, setup and workers that use the foreground
+entry. The 10,104 create, 10,006 write and 10,000 unlink wait spans
+identify the mutation entry for each operation.
+
+After a write, the last `NodePin::drop` queues its close notification
+and wakes the commit worker if the retained cache is dirty. The worker
+can then acquire the mount to drain notifications and again to check
+publication. Write admission requests a pass at the dirty threshold,
+and successful namespace edits wake when publication is requested.
+Plain unlink of a closed file has no last-close wake of its own. It can
+park behind a current holder. Unlock checks announced waiters and
+publishes wakeups. Device completions and generation progress also
+wake sleepers. `schedule_from_kernel` accounts for 75 create and 46
+unlink samples, and `EventQueue::pay_owed_wakes` for 27 and 3. The
+profiler's 22,001 switches cover the system during the shared case,
+about 1.10 per create or unlink together or 0.73 with stat included.
+Neither denominator assigns switches to a wake producer.
+
+The dedicated holder profile, `d2lock-holder-20261202`, started under
+the bench-sitting lock with load 3.49/4.42. It had counters for the
+initially-free observation, foreground and commit holders, bounded
+materialization, and the acquire/release gaps between the lock and its
+observer. QEMU PID 91723 stopped producing serial output while mounting
+the root and did not answer SSH within 240 seconds. The last marker was
+the BreenFS CRC-32C implementation selection, before mount completion.
+The authorized boot yielded no lock counts. The original timer includes
+both fast and contended acquisitions, so the split and holder fractions
+remain unknown.
+
+### Ranked fixes after DEV-193
+
+The ratios are standalone estimates against the DEV-191 headline.
+They use the capture's 1.447 µs inclusive mount acquisition mean as a
+budget, with a discount for overlap, fast acquisitions and cache
+replacement work. Fsync and hello-object keep their headline ratios.
+The benchmark fsync interval starts after the namespace operation.
+Hello-object makes only a few namespace edits per compile.
+
+| Rank and mechanism | `disk.create` | `disk.unlink` | `disk.fsync` | `compile.hello-object` |
+| --- | ---: | ---: | ---: | ---: |
+| 1. Update resident parent attrs with the inode BreenFS already reads after the edit | 6.09× | 6.44× | 2.443× | 1.328× |
+| 2. Reuse the validated directory, bucket and victim inputs within a planned namespace operation | 6.15× | 6.46× | 2.443× | 1.328× |
+| 3. Use sorted object fences in COW grant estimates and reuse the first path estimate | 6.17× | 6.56× | 2.443× | 1.328× |
+| 4. Reduce repeat allocations of spare nodes and shells in the fallible edit pool | 6.23× | 6.65× | 2.443× | 1.328× |
+
+Rank 1 removes at most one parent-attribute acquisition per file in
+each row, about 14.5 ms each if those holds cost the mount-wide mean.
+Budget 8 ms effective wall time per row after allowing for other
+holders, cache misses and the cost of replacing the cache record.
+BreenFS already has `PathCache::replace_attrs` and uses it under the
+same lock on writes. Reuse it for complete, current directory
+snapshots, with the existing invalidation fallback for pending touches,
+refresh or no resident record. The cache update is best effort and
+needs no allocation. Namespace permission rechecks, fallible planning,
+replay, retry and per-generation settlement stay in their existing
+paths. Format v1's encodings are untouched.
+
+Rank 2 retains the 5.4/7.5 ms estimate derived from repeated search and
+inode-read sites. Rank 3 budgets about 4.5 ms per row from reservation
+walks. Rank 4 budgets about 2 ms per row from directly sampled planning
+work. The leaf PCs give no allocator caller shares for a larger
+prediction. The first restart-copy bound remains 0.30 ms across the
+sample. DEV-193 excludes subtree carry-forward across freeze and
+install, which would require scratch reconciliation and a revised
+phase boundary.
