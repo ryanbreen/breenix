@@ -620,7 +620,9 @@ static NEXT_RESERVATION: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 /// with that VMA's protection, and only where no page is mapped yet: another
 /// thread may unmap, mprotect or populate part of the range meanwhile, and the
 /// result is as if it had done so after this call. The frames not installed
-/// are freed.
+/// are freed. The caller syncs `frames` for instruction fetch when
+/// `page_flags` allows execute (`anon_map::sync_for_execution`); a page
+/// whose VMA gained execute meanwhile is synced here, before it is mapped.
 ///
 /// New descriptors replace invalid ones, so no TLB entry needs flushing. If
 /// `map_page` fails, every frame not installed is freed and
@@ -725,6 +727,12 @@ pub fn map_prepared_frames(
             } else {
                 crate::memory::anon_map::page_flags(owner.prot)
             };
+            // mprotect added execute to this page's VMA after the caller
+            // prepared its frames without the sync (`sys_mmap`), and synced
+            // only the pages already mapped.
+            if page_flags.contains(PageTableFlags::NO_EXECUTE) && !flags.contains(PageTableFlags::NO_EXECUTE) {
+                crate::memory::anon_map::sync_for_execution([frames[next]]);
+            }
             if page_table.map_page(page, frames[next], flags).is_err() {
                 failed = true;
                 break;
