@@ -1358,25 +1358,36 @@ fn windows_churn() -> CaseResult {
     // `CHURN_SLOPE_LIMIT` live objects, and no kind more than that many pages. One-time
     // frees, fragmentation and transient frames inside one half then cannot absorb a leak
     // of one object per cycle, which the other half shows whole (the review of f6fb77e57,
-    // Major 4: 63 frees in the second half netted it to -13 there).
+    // Major 4: 63 frees in the second half netted it to -13 there). An object leaked in the
+    // first half is still live at the end, so a class's first-half gain counts only up to
+    // the live objects it holds at the end: a class that ends with fewer held fewer that
+    // long (the review of e4a8b6b46, Major 3: 0, 25 and 0 at the baseline, midpoint and
+    // end). That leak beside 63 second-half frees ends with 177 live objects in its class,
+    // so its first half still counts 50.
     let live_gained: i64 = changes.iter().map(|(_, before, after)| (after[1] - before[1]).max(0)).sum();
     let grown: Vec<String> = changes.iter().filter(|(_, before, after)| after[1] > before[1])
         .map(|(size, before, after)| format!("slab_{size} +{}", after[1] - before[1])).collect();
+    let live_at = |point: usize, size: u64| class_rows[point].iter().find(|(s, _)| *s == size).map_or(0, |(_, row)| row[1]);
     // One half's live objects gained, the classes that gained them, the kinds that gained
-    // pages, and whether any of them passed `CHURN_SLOPE_LIMIT`.
-    let half = |from: usize, to: usize| {
-        let moved = class_changes(&class_rows[from], &class_rows[to]);
-        let gained: i64 = moved.iter().map(|(_, before, after)| (after[1] - before[1]).max(0)).sum();
-        let grown: Vec<String> = moved.iter().filter(|(_, before, after)| after[1] > before[1])
-            .map(|(size, before, after)| format!("slab_{size} +{}", after[1] - before[1])).collect();
+    // pages, and whether any of them passed `CHURN_SLOPE_LIMIT`; with `kept`, each class's
+    // gain no more than its live objects at that point.
+    let half = |from: usize, to: usize, kept: Option<usize>| {
+        let moved: Vec<(u64, i64)> = class_changes(&class_rows[from], &class_rows[to]).into_iter()
+            .map(|(size, before, after)| {
+                let gain = after[1] - before[1];
+                (size, kept.map_or(gain, |point| gain.min(live_at(point, size))))
+            })
+            .filter(|(_, gain)| *gain > 0).collect();
+        let gained: i64 = moved.iter().map(|(_, gain)| gain).sum();
+        let grown: Vec<String> = moved.iter().map(|(size, gain)| format!("slab_{size} +{gain}")).collect();
         let kinds = kind_growth(from, to);
         let sloped = gained > CHURN_SLOPE_LIMIT
-            || moved.iter().any(|(_, before, after)| after[1] - before[1] > CHURN_SLOPE_LIMIT)
+            || moved.iter().any(|(_, gain)| *gain > CHURN_SLOPE_LIMIT)
             || kinds.iter().any(|(_, pages)| *pages > CHURN_SLOPE_LIMIT);
         (gained, grown, kinds, sloped)
     };
-    let (first_gained, first_grown, first_kinds, first_sloped) = half(base, mid);
-    let (second_gained, second_grown, second_kinds, second_sloped) = half(mid, end);
+    let (first_gained, first_grown, first_kinds, first_sloped) = half(base, mid, Some(end));
+    let (second_gained, second_grown, second_kinds, second_sloped) = half(mid, end, None);
     value("first-half-live-objects", first_gained, "", None);
     value("second-half-live-objects", second_gained, "", None);
     let retained = held.is_empty() && fell_kb <= 4 * reports_net && kinds_grown.is_empty()
