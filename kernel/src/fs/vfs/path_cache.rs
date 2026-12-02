@@ -307,6 +307,8 @@ impl NameSlot {
     ) -> Option<&Binding> {
         let page = self.page.as_mut()?;
         let way = page.find_way(bucket, true, |entry| {
+            #[cfg(test)]
+            cost_test::record(cost_test::Event::NameLookupProbe);
             entry.view == view && entry.incarnation == incarnation && entry.names(key, name)
         })?;
         page.touch_directory(way);
@@ -530,6 +532,8 @@ impl PathCache {
         #[cfg(test)]
         cost_test::record(cost_test::Event::AttrLookup);
         let (set, way) = key.attrs();
+        #[cfg(test)]
+        cost_test::record(cost_test::Event::AttrProbeLock);
         let page = set.attrs.lock();
         let generation = set.generations[way].load(Ordering::Acquire);
         let value = page.as_ref()
@@ -661,6 +665,8 @@ impl PathCache {
         }
         let (set, way) = key.attrs();
         let current_generation = &set.generations[way];
+        #[cfg(test)]
+        cost_test::record(cost_test::Event::AttrFillLock);
         let mut entries = set.attrs.lock();
         if entries.is_none() {
             drop(entries);
@@ -670,6 +676,8 @@ impl PathCache {
             let Ok(page) = Page::try_new([const { None }; ATTR_WAYS]) else {
                 return;
             };
+            #[cfg(test)]
+            cost_test::record(cost_test::Event::AttrFillLock);
             entries = set.attrs.lock();
             if entries.is_none()
                 && current_generation.load(Ordering::Acquire) == generation
@@ -922,6 +930,9 @@ pub mod cost_test {
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Event {
+        NameLookupProbe,
+        AttrProbeLock,
+        AttrFillLock,
         AttrRetireLock,
         NameRetireLock,
         AttrRetireProbe,

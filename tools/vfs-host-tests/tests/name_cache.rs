@@ -858,6 +858,42 @@ fn dev163_unlink_retires_resident_records_by_index() {
 }
 
 #[test]
+fn unlink_does_not_refill_the_parent_attributes_it_will_retire() {
+    use crate::vfs::path_cache::cost_test::{self, Event};
+
+    let (_registry, root) = fixture();
+    let cache = root.fs.pathname_cache(root.root).unwrap();
+    let anchor = cost_test::name_location(cache, root.root, b"");
+    let parent = (0..64)
+        .map(|i| format!("parent-{i}"))
+        .find(|name| cost_test::name_location(cache, root.root, name.as_bytes()) != anchor)
+        .unwrap();
+    let dir = root.dir(root.root, parent.as_bytes());
+    let first = root.file(dir, b"first");
+    let file = root.file(dir, b"file");
+    let cred = Credentials::kernel();
+    let path = format!("/{parent}/file");
+    assert_eq!(stat(path.as_bytes(), &cred).unwrap().ino, file);
+    root.remove(dir, b"first", first, false);
+
+    let work = cost_test::capture(|| {
+        let result = crate::fs::native_namei::unlink_from(path.as_bytes(), None, &cred, &|parent, name| {
+            parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+        }).unwrap();
+        assert!(result.is_none());
+    });
+    let operations: Vec<_> = work.into_iter()
+        .filter(|event| !matches!(event, Event::AttrLookup | Event::AttrSlot))
+        .collect();
+    assert_eq!(operations, [
+        Event::NameLookupProbe, Event::AttrProbeLock, // root
+        Event::NameLookupProbe, Event::AttrProbeLock, // parent
+        Event::NameRetireLock, Event::NameRetireProbe, // victim
+    ]);
+    assert_eq!(root.assert_entry(dir, b"file"), None);
+}
+
+#[test]
 fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
     use crate::vfs::path_cache::{self, cost_test::{self, Event}, AttrSnapshot};
     let (_registry, root) = fixture();
@@ -991,4 +1027,58 @@ fn directory_open_keeps_a_warm_ancestor_after_a_same_set_fill() {
         core::array::from_fn::<_, 2, _>(|_| open_lookups(&colliding_path, colliding_dir)),
         [1; 2],
     );
+}
+
+#[test]
+fn rename_and_rmdir_drop_the_second_directory_pin_in_a_bucket() {
+    use crate::vfs::path_cache::cost_test::{self, Event};
+
+    let (_registry, root) = fixture();
+    let cache = root.fs.pathname_cache(root.root).unwrap();
+    let location = |name: &[u8]| cost_test::name_location(cache, root.root, name);
+    let anchor_set = location(b"").0;
+    let first = (0..64)
+        .map(|i| format!("first-{i}"))
+        .find(|name| location(name.as_bytes()).0 != anchor_set)
+        .unwrap();
+    let bucket = location(first.as_bytes());
+    let second = (0..4_000_000)
+        .map(|i| format!("second-{i}"))
+        .find(|name| location(name.as_bytes()) == bucket)
+        .unwrap();
+    let dest = (0..64)
+        .map(|i| format!("dest-{i}"))
+        .find(|name| location(name.as_bytes()).0 != bucket.0)
+        .unwrap();
+    let first_ino = root.dir(root.root, first.as_bytes());
+    let cred = Credentials::kernel();
+    let first_path = format!("/{first}");
+    let second_path = format!("/{second}");
+    drop(walk(first_path.as_bytes(), &cred).unwrap());
+
+    for rename in [true, false] {
+        let second_ino = root.dir(root.root, second.as_bytes());
+        let pinned = walk(second_path.as_bytes(), &cred).unwrap();
+        assert_eq!(pinned.handle().unwrap().ino, second_ino);
+        let pin = Arc::downgrade(pinned.handle().unwrap());
+        drop(pinned);
+        assert!(pin.upgrade().is_some(), "the cache must hold the directory pin");
+
+        let work = cost_test::capture(|| {
+            if rename {
+                root.fs.rename(root.root, second.as_bytes(), root.root, dest.as_bytes(),
+                    RenameMode::NoReplace, &|_, _, _, _| Ok(())).unwrap();
+            } else {
+                root.remove(root.root, second.as_bytes(), second_ino, true);
+            }
+        });
+        assert_eq!(work.iter().filter(|&&event| event == Event::NameRetireProbe).count(), 2);
+        assert!(pin.upgrade().is_none(), "mutation must drop the old pin");
+        assert_eq!(stat(second_path.as_bytes(), &cred), Err(ENOENT as u64));
+        assert_eq!(stat(first_path.as_bytes(), &cred).unwrap().ino, first_ino);
+        if rename {
+            // Use the backend comparison without retaining a pin in the source bucket.
+            assert_eq!(root.assert_entry(root.root, dest.as_bytes()).unwrap().ino, second_ino);
+        }
+    }
 }
