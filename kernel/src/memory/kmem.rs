@@ -78,6 +78,19 @@ pub(super) fn slab_pages_still(begin: u64) -> bool {
     SLAB_PAGE_OPS.load(Ordering::SeqCst) == begin
 }
 
+/// Count a slab page about to be taken or given back, before its frame
+/// moves (the review of e0ba6976a: counted after, a release could read the
+/// free count with the frame moved and its check before the count, and so
+/// call a stale stamp complete). The fence pairs with the release's fence
+/// between its free count and its check (`release_kept_spans`): a free
+/// count that sees this frame move then comes with a check that sees this
+/// count. A take that finds no frame was still counted, which only leaves
+/// a release incomplete.
+fn count_slab_page_op() {
+    SLAB_PAGE_OPS.fetch_add(1, Ordering::SeqCst);
+    core::sync::atomic::fence(Ordering::SeqCst);
+}
+
 /// Stamp each size class's slabs, live objects and empty slabs for the
 /// reading release `epoch` (DEV-158(2)(a)). A suite memory reading counts
 /// the slab layer by these live objects, as it counts span blocks by their
@@ -210,20 +223,20 @@ impl Backing for KernelPages {
     fn take_page(&self, wait: bool) -> Result<NonNull<u8>, Short> {
         use super::frame_allocator::SlabFrameMiss;
         let offset = super::direct_map_offset().ok_or(Short::NoPage)?;
+        count_slab_page_op();
         let frame = super::frame_allocator::allocate_slab_frame(wait).map_err(|miss| match miss {
             SlabFrameMiss::Busy => Short::Busy,
             SlabFrameMiss::Exhausted => Short::NoPage,
         })?;
         note_heap_frames(1);
-        SLAB_PAGE_OPS.fetch_add(1, Ordering::SeqCst);
         NonNull::new((offset + frame.start_address().as_u64()) as *mut u8).ok_or(Short::NoPage)
     }
 
     fn give_page(&self, page: NonNull<u8>) {
         if let Some(frame) = frame_of(page) {
+            count_slab_page_op();
             super::frame_allocator::deallocate_slab_frame(frame);
             note_heap_frames(-1);
-            SLAB_PAGE_OPS.fetch_add(1, Ordering::SeqCst);
         }
     }
 

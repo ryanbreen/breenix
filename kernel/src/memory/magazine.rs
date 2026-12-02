@@ -26,7 +26,7 @@
 //! kernel's caller (`memory/kmem.rs`) masks them, so the CPU neither
 //! migrates nor reenters its own lock from an interrupt handler.
 
-use super::slab_cache::{Backing, CacheStats, Short, SlabCache, SpinLock, CLASSES, CLASS_COUNT};
+use super::slab_cache::{Backing, CacheStats, Guard, Short, SlabCache, SpinLock, CLASSES, CLASS_COUNT};
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
@@ -338,6 +338,12 @@ pub struct ClassStats {
     /// Rounds each new magazine of this class holds.
     pub magazine_rounds: usize,
 }
+
+/// The most CPUs whose magazine locks a reading stamp holds at once
+/// (`Kmem::class_live`): the largest CPU count the kernel builds for
+/// (`MAX_CPUS` in kernel/src/memory/layout.rs). A stamp of a larger slot
+/// table is refused, which leaves the reading's release incomplete.
+pub const STAMP_CPUS: usize = 256;
 
 /// One class's slabs, live objects and empty slabs as one state, as a suite
 /// memory reading's release stamps them (DEV-158(2)(a)).
@@ -738,13 +744,16 @@ impl<B: Backing> Kmem<B> {
     /// Live objects are the objects the slabs handed out less the rounds in
     /// the depot and in each CPU's magazines. The depot's lock and the
     /// class's slab lock are held for the whole read: an object then moves
-    /// between the slabs and a magazine only on a CPU holding its own lock,
-    /// which the read takes with `try_lock`, so each CPU's rounds are read
-    /// with no move of that CPU's in progress, and a move of one CPU's rounds
-    /// changes the live count by the same amount. A retire takes its rounds
-    /// off the depot's count before the slabs get them back, outside both
-    /// locks; one in progress (`retiring`, read after the rounds) would have
-    /// the read count those rounds live, so it gives no state.
+    /// between the slabs and a magazine, or out of a magazine to a caller,
+    /// only on a CPU holding its own lock. The read takes each CPU's lock
+    /// with `try_lock` and keeps it until the last CPU is read (the review of
+    /// e0ba6976a: a lock let go after its CPU was read let that CPU allocate
+    /// while a CPU not yet read freed, and the read came out one object
+    /// short), so no round moves anywhere between the counts. A retire takes
+    /// its rounds off the depot's count before the slabs get them back,
+    /// outside both locks; one in progress (`retiring`, read after the
+    /// rounds) would have the read count those rounds live, so it gives no
+    /// state. So does a table of more than [`STAMP_CPUS`] CPUs.
     pub fn class_live(&self, class: usize) -> Option<ClassLive> {
         self.class_live_observed(class, |_| {})
     }
@@ -754,16 +763,22 @@ impl<B: Backing> Kmem<B> {
     /// CPUs' allocations and frees.
     pub fn class_live_observed(&self, class: usize, mut between: impl FnMut(usize)) -> Option<ClassLive> {
         let depot = &self.depots[class];
+        let count = self.slot_count();
+        if count > STAMP_CPUS {
+            return None;
+        }
         let _depot = depot.state.try_lock()?;
         self.classes[class].read_locked(|stats| {
             let mut held = depot.rounds.load(Ordering::SeqCst);
-            for cpu in 0..self.slot_count() {
+            // Each CPU's lock, kept until the read is over. A lock is a
+            // `try_lock`, so the read waits for no CPU while it holds others.
+            let mut holds: [Option<Guard<'_, [Loaded; CLASS_COUNT]>>; STAMP_CPUS] = [const { None }; STAMP_CPUS];
+            for (cpu, hold) in holds.iter_mut().enumerate().take(count) {
                 let Some(caches) = self.slot(cpu) else { continue };
-                {
-                    let pairs = caches.lock.try_lock()?;
-                    // SAFETY: the magazines are the CPU's, under its lock.
-                    held += unsafe { rounds(pairs[class].loaded) + rounds(pairs[class].previous) };
-                }
+                let pairs = caches.lock.try_lock()?;
+                // SAFETY: the magazines are the CPU's, under its lock.
+                held += unsafe { rounds(pairs[class].loaded) + rounds(pairs[class].previous) };
+                *hold = Some(pairs);
                 between(cpu);
             }
             if depot.retiring.load(Ordering::SeqCst) != 0 {

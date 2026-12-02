@@ -54,6 +54,8 @@ production = "\n\n".join([
     item(KMEM, "fn frame_of"),
     item(KMEM, "pub(super) fn release_slab_stamp_begin"),
     item(KMEM, "pub(super) fn slab_pages_still"),
+    # Whatever helper kmem.rs counts a page operation with.
+    *[item(KMEM, marker) for marker in ["fn count_slab_page_op"] if marker in KMEM],
     # The trait's methods, as inherent ones the test can call.
     "impl KernelPages {\n    pub " + item(pages_impl, "fn take_page") + "\n\n    pub " + item(pages_impl, "fn give_page") + "\n}",
 ]).replace("pub(super) ", "pub ")
