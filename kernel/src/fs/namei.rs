@@ -327,6 +327,64 @@ pub(crate) fn resolve_attrs_from(
     walk_bytes(path, Mode::Attributes { follow }, start, cred)
 }
 
+/// Resolve simple paths from a cached namespace root without allocating a
+/// physical pathname. The full walk handles ancestry, links and crossings.
+pub(crate) fn cached_stat_from(
+    path: &[u8],
+    follow: bool,
+    start: Option<&WorkingDir>,
+    cred: &super::permissions::Credentials,
+) -> Option<(usize, NodeAttrs)> {
+    if path.len() >= PATH_MAX || ROOT_CHANGED.load(Ordering::Acquire) {
+        return None;
+    }
+    if !path.starts_with(b"/") {
+        let cwd;
+        let start = match start {
+            Some(dir) => dir,
+            None => {
+                cwd = try_current_working_dir().ok()?;
+                &cwd
+            }
+        };
+        if !matches!(start, WorkingDir::Root) {
+            return None;
+        }
+    }
+    let topology = path_cache::topology();
+    let Node::Fs(mount, ino) = namespace_root() else { return None; };
+    let fs = mounts::filesystem(mount.0).ok()?;
+    let mut parent = path_cache::cached_anchor(fs.as_ref(), mount.0, ino)?;
+    let mut parent_attrs = path_cache::cached_attrs(&parent)?;
+    let mut names = path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()).peekable();
+    let trailing_slash = path.ends_with(b"/");
+    while let Some(name) = names.next() {
+        if name.len() > NAME_MAX || matches!(name, b"." | b"..")
+            || parent_attrs.kind != NodeKind::Directory || parent_attrs.nlink == 0
+            || !cred.may(parent_attrs.attrs, 1)
+            || mounts::virtual_cover((mount.0, parent.ino), name).is_some()
+        {
+            return None;
+        }
+        let terminal = names.peek().is_none();
+        let (node, attrs) = path_cache::cached_step(&parent, name, terminal)?;
+        if attrs.kind == NodeKind::Directory && mounts::enter((mount.0, attrs.ino)).is_some() {
+            return None;
+        }
+        if terminal {
+            if (trailing_slash && attrs.kind != NodeKind::Directory)
+                || (follow && attrs.kind == NodeKind::Symlink)
+            {
+                return None;
+            }
+            return (path_cache::topology() == topology).then_some((parent.mount, attrs));
+        }
+        parent = node?;
+        parent_attrs = attrs;
+    }
+    None
+}
+
 pub(crate) fn resolve_create_from(
     path: &[u8],
     start: Option<WorkingDir>,
@@ -447,7 +505,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
         } else if let Node::Fs(mount, dir) = current {
             let node = match stack.last().and_then(|f| f.pin.clone()) {
                 Some(node) => node,
-                None => mounts::filesystem(mount.0)?.open(dir)?,
+                None => path_cache::open_anchor(mounts::filesystem(mount.0)?.as_ref(), mount.0, dir)?,
             };
             let inode = directory(&node)?;
             if !cred.may(inode.attrs, 1) {
@@ -656,7 +714,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                 None => {
                     let node = match stack.last().and_then(|f| f.pin.clone()) {
                         Some(node) => node,
-                        None => mounts::filesystem(mount.0)?.open(ino)?,
+                        None => path_cache::open_anchor(mounts::filesystem(mount.0)?.as_ref(), mount.0, ino)?,
                     };
                     let inode = node.filesystem.getattr(ino)?;
                     if mode.uses_terminal_attrs() {

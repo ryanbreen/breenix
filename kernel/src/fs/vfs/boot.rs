@@ -556,6 +556,13 @@ fn storage() -> Result<Vec<(usize, Arc<dyn FileSystem>)>, Errno> {
 }
 
 #[cfg(not(test))]
+pub(crate) fn release_path_cache() -> bool {
+    super::path_cache::release(|| {
+        storage().is_ok_and(|mounts| mounts.into_iter().all(|(_, fs)| fs.release_path_pins().is_ok()))
+    })
+}
+
+#[cfg(not(test))]
 pub fn init_services() -> Result<(), Errno> {
     for (_, fs) in storage()? {
         fs.init_service()?;
@@ -603,6 +610,12 @@ pub fn mutation_costs() -> Result<String, Errno> {
     let (hits, misses, invalidations, view_invalidations) = super::path_cache::counters();
     writeln!(text, "path_cache hits={hits} misses={misses} invalidations={invalidations} view_invalidations={view_invalidations}")
         .map_err(|_| Errno(EIO))?;
+    #[cfg(feature = "profile")]
+    {
+        let (cache_only, cache_only_ns, walked, walked_ns) = crate::syscall::fs::stat_measurement::stat_counters();
+        writeln!(text, "path_stat cache_only={cache_only} cache_only_ns={cache_only_ns} walked={walked} walked_ns={walked_ns}")
+            .map_err(|_| Errno(EIO))?;
+    }
     for (id, fs) in storage()? {
         let info = super::mount::get_mount_info(id).ok_or(Errno(EIO))?;
         let name = match info.0.as_str() {

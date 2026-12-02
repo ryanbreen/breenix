@@ -1319,10 +1319,14 @@ fn remove_entry(
 ) -> Result<(), crate::fs::errno::Errno> {
     use crate::fs::{errno::Errno, vfs::{names, path_cache, Remove}};
     // Bound namespace contention so the syscall returns to signal delivery.
+    let mut walked = resolved.terminal_attrs.map(|(_, attrs)| attrs);
     for _ in 0..16 {
         let (fs, parent, attrs) = names::entry_dir(resolved)?;
-        let victim = path_cache::lookup_attrs(&parent, resolved.final_name())?
-            .ok_or(Errno(super::errno::ENOENT))?;
+        let victim = match walked.take() {
+            Some(victim) => victim,
+            None => path_cache::lookup_attrs(&parent, resolved.final_name())?
+                .ok_or(Errno(super::errno::ENOENT))?,
+        };
         super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, cred, Some(victim.attrs.uid))
             .map_err(|errno| Errno(errno as i32))?;
         match fs.remove(parent.ino, resolved.final_name(), Remove {
@@ -3609,14 +3613,70 @@ fn install_fifo_descriptor(
     result
 }
 
+#[cfg(feature = "profile")]
+pub(crate) mod stat_measurement {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    static CACHE_ONLY: AtomicU64 = AtomicU64::new(0);
+    static CACHE_ONLY_NS: AtomicU64 = AtomicU64::new(0);
+    static WALKED: AtomicU64 = AtomicU64::new(0);
+    static WALKED_NS: AtomicU64 = AtomicU64::new(0);
+
+    fn timestamp() -> u64 {
+        let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+        seconds as u64 * 1_000_000_000 + nanos as u64
+    }
+
+    pub(crate) struct StatMeasurement {
+        started: u64,
+        cache_only: bool,
+    }
+
+    impl StatMeasurement {
+        pub(crate) fn start() -> Self {
+            Self { started: timestamp(), cache_only: false }
+        }
+
+        pub(crate) fn cache_only(&mut self) {
+            self.cache_only = true;
+        }
+    }
+
+    impl Drop for StatMeasurement {
+        fn drop(&mut self) {
+            let elapsed = timestamp().saturating_sub(self.started);
+            let (count, total) = if self.cache_only {
+                (&CACHE_ONLY, &CACHE_ONLY_NS)
+            } else {
+                (&WALKED, &WALKED_NS)
+            };
+            total.fetch_add(elapsed, Ordering::Relaxed);
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn stat_counters() -> (u64, u64, u64, u64) {
+        (
+            CACHE_ONLY.load(Ordering::Relaxed),
+            CACHE_ONLY_NS.load(Ordering::Relaxed),
+            WALKED.load(Ordering::Relaxed),
+            WALKED_NS.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// newfstatat(dirfd, pathname, statbuf, flags) - Get file status by path
 ///
 /// Linux syscall 262. Supports AT_FDCWD (-100) as dirfd to stat relative
 /// to the current working directory. Required by musl libc.
 pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> SyscallResult {
     use super::errno::{EFAULT, ENOENT};
+    use super::metadata::StatTarget;
     use super::userptr::{copy_path_bytes_from_user, copy_to_user};
     use crate::fs::namei::Target;
+
+    #[cfg(feature = "profile")]
+    let mut measurement = stat_measurement::StatMeasurement::start();
 
     if statbuf == 0 {
         return SyscallResult::Err(EFAULT as u64);
@@ -3631,13 +3691,18 @@ pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> Sy
         Err(e) => return SyscallResult::Err(e as u64),
     };
 
-    let resolved = match current_file_credentials().and_then(|cred| super::metadata::resolve_attrs_at(
+    let resolved = match current_file_credentials().and_then(|cred| super::metadata::resolve_stat_at(
         dirfd,
         &path,
         flags & AT_SYMLINK_NOFOLLOW == 0,
         &cred,
     )) {
-        Ok(r) => r,
+        Ok(StatTarget::Cached(device, attrs)) => {
+            #[cfg(feature = "profile")]
+            measurement.cache_only();
+            return copy_native_stat(statbuf, device, &attrs);
+        }
+        Ok(StatTarget::Walked(resolved)) => resolved,
         Err(errno) => return SyscallResult::Err(errno),
     };
     let full_path = resolved.virtual_path().unwrap_or("");
@@ -3719,14 +3784,18 @@ pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> Sy
             return result;
         }
     };
-    let mut stat = Stat::zeroed();
-    stat.st_blksize = 4096;
     let Some((device, attrs)) = resolved.terminal_attrs else {
         return SyscallResult::Err(super::errno::EIO as u64);
     };
-    fill_node_stat(&mut stat, &attrs, device);
+    copy_native_stat(statbuf, device, &attrs)
+}
 
-    if let Err(errno) = copy_to_user(statbuf as *mut Stat, &stat) {
+fn copy_native_stat(statbuf: u64, device: usize, attrs: &crate::fs::vfs::NodeAttrs) -> SyscallResult {
+    let mut stat = Stat::zeroed();
+    stat.st_blksize = 4096;
+    fill_node_stat(&mut stat, attrs, device);
+
+    if let Err(errno) = super::userptr::copy_to_user(statbuf as *mut Stat, &stat) {
         return SyscallResult::Err(errno);
     }
 

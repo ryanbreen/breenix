@@ -159,8 +159,8 @@ fn assert_callers(root: &Mount, name: &[u8], expected: Option<NodeAttrs>, check_
     unprivileged.egid = 1000;
     let dir = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(root.root).unwrap() };
     let expected_attrs = expected.ok_or(ENOENT as u64);
-    // This root frame is absent from the absolute walk's stack, so the
-    // walker may spend one pass opening it. A warm terminal hit costs none.
+    // Allow one mount pass here for a caller that needs to open an anchor.
+    // The dedicated warm absolute stat case checks the cache-only path.
     let mut passes = Vec::new();
     for (operation, follow, start) in [
         ("stat", true, None),
@@ -446,6 +446,9 @@ fn warm_absolute_stat_uses_no_backend_passes() {
     let before = root.passes();
     assert_eq!(caller_attrs(path, true, None, &cred), Ok(expected));
     assert_eq!(root.passes() - before, 0, "warm stat entered BreenFS");
+    let cached = crate::fs::native_namei::cached_stat_from(path, true, None, &cred);
+    assert_eq!(cached, Some((root.id, expected)));
+    assert_eq!(root.passes() - before, 0, "cache-only stat entered BreenFS");
 }
 
 #[test]

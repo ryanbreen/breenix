@@ -412,6 +412,8 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn lookup_open(&self, dir: &VNode, name: &[u8]) -> Result<Arc<VNode>, Errno>;
     /// Only backends that invalidate cached observations opt in.
     fn pathname_cache(&self, _ino: u64) -> Option<&path_cache::PathCache> { None }
+    /// Consume bookkeeping for directory pins just released by the VFS.
+    fn release_path_pins(&self) -> Result<(), Errno> { Ok(()) }
     /// Queue stream timestamps without I/O, allocation or blocking locks.
     /// Safe while the caller holds a FIFO entry lock, including under PM.
     fn touch(&self, node: &VNode, read: bool);

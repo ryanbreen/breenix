@@ -107,6 +107,10 @@ impl crate::fs::vfs::path_cache::TouchClock for TouchedTimes {
 #[derive(Default)]
 pub(super) struct NodeEvents(AtomicPtr<TouchedTimes>);
 impl NodeEvents {
+    pub fn is_empty(&self) -> bool {
+        self.0.load(Ordering::Acquire).is_null()
+    }
+
     // The queue owns one Arc per linked notification. The queued bit permits
     // only its producer to write next until the consumer has read that link.
     // Arc cloning and atomic links require neither allocation nor a lock.
