@@ -240,3 +240,42 @@ fn relative_record_outside_writable_loads_is_rejected_in_the_run() {
         }
     }
 }
+
+#[test]
+fn relacount_past_the_relative_records_leaves_symbolic_records_symbolic() {
+    for arch in ["aarch64", "x86_64"] {
+        let inner = Elf::read(arch, "lib/private/libinner.so");
+        let mut outer = Elf::read(arch, "lib/libouter.so");
+        relative_run(&mut outer, arch);
+        // A second layout puts a symbolic record inside the counted run.
+        let mut interleaved = Elf { bytes: outer.bytes.clone(), symbols: outer.symbols.clone() };
+        let (one, four) = (interleaved.rela(1), interleaved.rela(4));
+        let (first, second) = (interleaved.bytes[one..one + 24].to_vec(), interleaved.bytes[four..four + 24].to_vec());
+        interleaved.bytes[one..one + 24].copy_from_slice(&second);
+        interleaved.bytes[four..four + 24].copy_from_slice(&first);
+        for elf in [&mut outer, &mut interleaved] {
+            let mut results = Vec::new();
+            // 6 counts every .rela.dyn record and 7, 1000 and u64::MAX count
+            // past the table. 2 stops inside the RELATIVE records.
+            for count in [0, 2, 4, 6, 7, 1000, u64::MAX] {
+                elf.set_relacount(count);
+                let bytes = elf.bytes.clone();
+                let scope = [
+                    Object::parse(OUTER, &bytes, OUTER_BIAS).unwrap(),
+                    Object::parse(INNER, &inner.bytes, INNER_BIAS).unwrap(),
+                ];
+                results.push(relocate(&scope, 0).unwrap());
+            }
+            assert_eq!(results[0].len(), 7);
+            for (patches, count) in results.iter().zip([0, 2, 4, 6, 7, 1000, u64::MAX]) {
+                assert_eq!(*patches, results[0], "{arch} RELACOUNT {count}");
+            }
+            if arch == "aarch64" {
+                let data = OUTER_BIAS + elf.symbols["outer_data"];
+                let choice = OUTER_BIAS + elf.symbols["choice"];
+                let values: Vec<_> = results[0].iter().map(|patch| patch.value).collect();
+                assert!(values.contains(&data) && values.contains(&choice), "{values:x?}");
+            }
+        }
+    }
+}
