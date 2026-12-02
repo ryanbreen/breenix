@@ -788,6 +788,30 @@ reading releases waited for slab page operations in flight, in total and the mos
 release (`slab_settle_spins=`, `slab_settle_spins_max=`), which churn records as
 `slab-settle-spins` and `slab-settle-spins-max` (de2912248).
 
+### DEV-166(5) acceptance boot 1 at 71ce838ad: 2 of 3, churn PASS
+
+71ce838ad merges origin/main cc5a546f8 (#3456) into 6096b8ed0. One ARM64 QEMU boot of
+processes, breengel and gui-apps (slabtie/boot1), scored 2 of 3:
+
+- processes 154 of 154 and gui-apps 74 of 74. The three memory readings PASS, counting 22,
+  36 and 27 pages (slab credit 4, 25 and 29 against `slab_credit_cap=750`).
+- windows/churn PASS in 232 ms: `incomplete-releases=0`, each of the 4 points held still on
+  its 2nd try, `slab-stamp-retries=0`, `slab-stamp-failed=0`, `slab-settle-spins=0`,
+  `slab-settle-spins-max=0`, `first-half-live-objects=1`, MemFree change +4 kB.
+- breengel 400 of 401: `windows/two-buffer-capture-load` waited 75 ms in one ACQUIRE, past
+  its bound of the longest capture (64 ms) plus 10 ms. Neither the case nor
+  `kernel/src/window/` changed since e1e2ba1e3, whose boot read 18 ms, and this branch's
+  only runtime change outside op 6 since then is `give_page`'s comparison of
+  `deallocate_slab_frame`'s answer. Filed as #3459 with the evidence; the case and its bound
+  are the window lane's.
+
+The boot also showed a defect of de2912248: churn made 13 VALUE records and
+`libbreenix::suite` prints 12 a case (`RECORDS_PER_CASE`), so `second-half-live-objects` was
+dropped. Check 56ba3caed, red at 71ce838ad (27 of 28); fix 894f97d82 drops the
+`buffer-allocs` VALUE (DEV-39(2): a passing run reads 200 by construction and a failing one
+names its count, so that slot carries the least; its check is unchanged). DEV-166(5)'s one
+repeat boot runs at the fix's head.
+
 Major 1's limit, as DEV-166(2) accepts it: a leak whose objects each pin a fresh slab counts
 by its live bytes, not by the pages it pins, until the slack it adds passes the 750-page
 cap. 49 such 1024-byte objects count 13 (`slabslope-r2/recredit.py`).
