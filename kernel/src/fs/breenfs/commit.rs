@@ -577,9 +577,9 @@ impl PreparedCommit {
         // 11.3, 14). Each run of it goes to the device under the cache's
         // admission, which orders it with the staged nodes and retires any
         // stale copy of its blocks; the group's submit and the data flush
-        // below still precede the superblock writes. Short runs that are
-        // adjacent on the device are joined up to one transfer window.
-        // A large enough extent goes straight to the device without a join copy.
+        // below still precede the superblock writes. Pooled devices take
+        // the prepared extent bytes directly. Keep the bounded join for
+        // adjacent short runs on the fallback path.
         let write_data = |start: u64, bytes: &[u8]| {
             let mut block = start;
             for run in bytes.chunks(run_bytes) {
@@ -590,9 +590,8 @@ impl PreparedCommit {
             Ok::<(), PublicationError>(())
         };
         let mut joined = Vec::new();
-        let join = write_window != 0 || joined.try_reserve_exact(RUN_BYTES).is_ok();
+        let join = write_window == 0 && joined.try_reserve_exact(RUN_BYTES).is_ok();
         let mut joined_start = 0;
-        let mut pending: Option<(u64, &[u8])> = None;
         for (&addr, bytes) in self.data.iter() {
             preemption_point();
             let start = addr * (BLOCK_SIZE / sector) as u64;
@@ -612,38 +611,22 @@ impl PreparedCommit {
             }
             if !joined.is_empty() {
                 let follows = joined_start + (joined.len() / sector) as u64 == start;
-                if follows && joined.len() + bytes.len() <= run_bytes
-                    && joined.try_reserve(bytes.len()).is_ok()
-                {
+                if follows && joined.len() + bytes.len() <= RUN_BYTES {
                     joined.extend_from_slice(bytes);
                     continue;
                 }
                 write_data(joined_start, &joined)?;
                 joined.clear();
             }
-            if let Some((previous, prefix)) = pending.take() {
-                let follows = previous + (prefix.len() / sector) as u64 == start;
-                if follows && prefix.len() + bytes.len() <= run_bytes
-                    && joined.try_reserve(prefix.len() + bytes.len()).is_ok()
-                {
-                    joined_start = previous;
-                    joined.extend_from_slice(prefix);
-                    joined.extend_from_slice(bytes);
-                    continue;
-                }
-                write_data(previous, prefix)?;
-            }
-            if bytes.len() >= run_bytes {
+            if bytes.len() >= RUN_BYTES {
                 write_data(start, bytes)?;
             } else {
-                pending = Some((start, bytes));
+                joined_start = start;
+                joined.extend_from_slice(bytes);
             }
         }
         if !joined.is_empty() {
             write_data(joined_start, &joined)?;
-        }
-        if let Some((start, bytes)) = pending {
-            write_data(start, bytes)?;
         }
         cache.submit(device, group).wait().map_err(at(DataWrite))?;
         #[cfg(feature = "breenfs_commit_window")]

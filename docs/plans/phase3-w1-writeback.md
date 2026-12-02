@@ -28,8 +28,8 @@ the E3-8b decision, after K5.
   a media error retires that attempt. A retry reserves its own slot.
   A stopped queue retains any unaccounted DMA storage until device reset
   proves quiescence. The existing stop path has no runtime reset.
-- Send up to a window's worth of consecutive file data per cache-admitted
-  call on the pooled MMIO path. Join physical neighbors only when needed.
+- Send up to one device window from a prepared extent per cache-admitted
+  call on the pooled MMIO path.
   Publish the first chain while later chains are still being copied. The
   reservation keeps that copy outside the engine lock and IRQ mask. Each
   chain's sector advances by its submitted bytes divided by 512. Retain
@@ -77,6 +77,72 @@ The review adds a pool geometry and contiguous DMA check using the shared
 queue engine and a stop-during-reservation check using the MMIO transfer
 host harness, because the original custody fixture only used the generic
 submission path.
+
+## DEV-172 request replay and follow-up
+
+The all-rows sitting reported median device requests of 603 → 718 reads,
+696 → 812 writes and 64 flushes in both halves. Those counters come from the
+system block cache and cover the sample's workload. The saved rig receipts
+show 64–68 flushes per sample, while the bbench workload calls fsync exactly
+32 times. The working disks were discarded at the end of each rig run.
+
+For the host replay, use the production BreenFS mount and block cache over a
+512-byte fake disk. Create the probe file, then drive the 32 appends of
+4,096 bytes and the 32 description fsync calls from
+`userland/bbench/src/io_work.rs` and `userland/bbench/rig.py`. Record
+the operation, starting sector, sector count and caller. Compare
+`71732f370` with `5b44e9414` on identical initial images. Run the two
+archived pre-boot roots through both binaries with an in-memory write
+overlay, so neither the kernel comparison nor the image comparison depends
+on a previous replay's writes.
+
+| Initial image | Reads in 32 append / fsync pairs | Writes | Flushes |
+| --- | ---: | ---: | ---: |
+| Fresh formatted fixture, both builds | 62 | 158 | 64 |
+| Archived all-rows main root, both builds | 154 | 196 | 64 |
+| Archived all-rows draft root, both builds | 154 | 196 | 64 |
+
+Each matched image produced the same normalized request trace, including
+the sectors and callers, on both builds. Both archived roots produced 125
+metadata reads during append and 29 during fsync, and 100 staged node
+writes, 32 data writes and 64 superblock writes during fsync. The archived
+roots differ in their physical sector layout, with the same request counts
+for the 32 individual append / fsync pairs. The local probe, traces and
+normalizer are in `target/w1apool/round2/`. The replay starts before any
+all-rows guest activity and executes the worker synchronously. It cannot reproduce or
+attribute the extra 115 reads and 116 writes from the all-rows sitting.
+The per-fsync count comparison already passes at `5b44e9414` on these
+fixtures, so it cannot serve as the required red check.
+
+Each append covers an aligned block. Both versions skip boundary reads
+for it and invalidate the same sector keys when writing the extent. The
+node submitter retains its 64 KiB cap, the direct node fallback handles
+at most a 16 KiB node at a time, and both rig geometries support a whole
+4 KiB superblock. The pooled path already held a lone data extent by
+reference. Its growing copy required two adjacent extents in the prepared
+generation. These paths and the replay provide no source attribution for
+the rig delta. The targeted pair remains gated on that attribution and
+the red request-budget check.
+
+The adjacent-extent copy is independently reproducible. On a pooled
+device, submit each prepared data extent straight from its CRC-covered
+bytes, splitting at the device window when necessary. A single large
+extent can still fill multiple chains. Adjacent extents are now separate
+cache calls on the pooled path, which avoids a second copy and an
+additional heap allocation. The fallback device path retains the
+existing bounded 64 KiB join. A host check observes the actual input
+slices at the fake device and fails on the old join when it receives an
+8 KiB allocation in place of the two prepared pages.
+
+Store the pool's physical base before leaking each DMA allocation for
+the device lifetime. The fallback stores physical bases and the queue's
+`DirectMap` adds the direct-map offset. Keep the existing stage, submit,
+flush, superblock and install boundaries.
+
+The staging test failed with the join and passed with the direct slices.
+The existing pooled-publication ordering check passed in the same
+final-host run. The x86-64 and ARM64 release builds passed. ARM64 emitted
+the existing pinned Rust `core` future-compatibility notice.
 
 ## W1b: direct DMA from cache frames
 

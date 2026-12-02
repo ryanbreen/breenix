@@ -791,7 +791,8 @@ fn pooled_storage(
         }
         if allocated == chains {
             for (index, buffer) in buffers.into_iter().flatten().enumerate() {
-                let (_, addr) = buffer.leak();
+                let addr = buffer.phys();
+                buffer.leak();
                 let offset = 16 * index as u64;
                 out[index] = ChainStorage::contiguous(header + offset, status + offset, addr, bytes);
             }
