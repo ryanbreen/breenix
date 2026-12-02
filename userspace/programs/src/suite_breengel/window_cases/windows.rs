@@ -1243,7 +1243,7 @@ fn windows_churn() -> CaseResult {
     // one object per two cycles reaches (the review of e0ba6976a).
     const SLAB_LIVE_LIMIT: i64 = 50;
     // The live objects any class, or the classes' gains summed, and the pages any slab
-    // page kind may gain in the second half: under one object per two cycles, so one per
+    // page kind may gain in either half: under one object per two cycles, so one per
     // cycle (50) fails.
     const CHURN_SLOPE_LIMIT: i64 = 24;
     // Four sample points, each taken the same way (`sample_point`): the warm-up, the
@@ -1333,25 +1333,35 @@ fn windows_churn() -> CaseResult {
     // Which slab page a live object lands on follows the magazines' free order
     // (c89b1dfee, b75200e4c), so the classes are judged by their live objects at op 6's
     // stamps (DEV-158(2)(c)). Against the baseline the classes together may not gain
-    // `SLAB_LIVE_LIMIT` live objects. A per-cycle leak is judged on the second half alone
-    // (DEV-162(3)(b)): from the midpoint to the end no class, nor the classes' gains
-    // summed, may gain more than `CHURN_SLOPE_LIMIT` live objects, and no kind more than
-    // that many pages, so one-time frees, fragmentation and transient frames in the first
-    // half cannot absorb a leak of one object per cycle.
+    // `SLAB_LIVE_LIMIT` live objects. A per-cycle leak is judged on each half of the
+    // cycles alone (DEV-162(3)(b)): from the baseline to the midpoint and from the midpoint
+    // to the end, no class, nor the classes' gains summed, may gain more than
+    // `CHURN_SLOPE_LIMIT` live objects, and no kind more than that many pages. One-time
+    // frees, fragmentation and transient frames inside one half then cannot absorb a leak
+    // of one object per cycle, which the other half shows whole (the review of f6fb77e57,
+    // Major 4: 63 frees in the second half netted it to -13 there).
     let live_gained: i64 = changes.iter().map(|(_, before, after)| (after[1] - before[1]).max(0)).sum();
     let grown: Vec<String> = changes.iter().filter(|(_, before, after)| after[1] > before[1])
         .map(|(size, before, after)| format!("slab_{size} +{}", after[1] - before[1])).collect();
-    let second = class_changes(&class_rows[mid], &class_rows[end]);
-    let second_gained: i64 = second.iter().map(|(_, before, after)| (after[1] - before[1]).max(0)).sum();
-    let second_grown: Vec<String> = second.iter().filter(|(_, before, after)| after[1] > before[1])
-        .map(|(size, before, after)| format!("slab_{size} +{}", after[1] - before[1])).collect();
-    let second_kinds = kind_growth(mid, end);
+    // One half's live objects gained, the classes that gained them, the kinds that gained
+    // pages, and whether any of them passed `CHURN_SLOPE_LIMIT`.
+    let half = |from: usize, to: usize| {
+        let moved = class_changes(&class_rows[from], &class_rows[to]);
+        let gained: i64 = moved.iter().map(|(_, before, after)| (after[1] - before[1]).max(0)).sum();
+        let grown: Vec<String> = moved.iter().filter(|(_, before, after)| after[1] > before[1])
+            .map(|(size, before, after)| format!("slab_{size} +{}", after[1] - before[1])).collect();
+        let kinds = kind_growth(from, to);
+        let sloped = gained > CHURN_SLOPE_LIMIT
+            || moved.iter().any(|(_, before, after)| after[1] - before[1] > CHURN_SLOPE_LIMIT)
+            || kinds.iter().any(|(_, pages)| *pages > CHURN_SLOPE_LIMIT);
+        (gained, grown, kinds, sloped)
+    };
+    let (first_gained, first_grown, first_kinds, first_sloped) = half(base, mid);
+    let (second_gained, second_grown, second_kinds, second_sloped) = half(mid, end);
+    value("first-half-live-objects", first_gained, "", None);
     value("second-half-live-objects", second_gained, "", None);
-    let sloped = second_gained > CHURN_SLOPE_LIMIT
-        || second.iter().any(|(_, before, after)| after[1] - before[1] > CHURN_SLOPE_LIMIT)
-        || second_kinds.iter().any(|(_, pages)| *pages > CHURN_SLOPE_LIMIT);
     let retained = held.is_empty() && fell_kb <= 4 * reports_net && kinds_grown.is_empty()
-        && live_gained < SLAB_LIVE_LIMIT && !sloped;
+        && live_gained < SLAB_LIVE_LIMIT && !first_sloped && !second_sloped;
     let listed = |items: Vec<String>| if items.is_empty() { String::from("none") } else { items.join(", ") };
     let gained: Vec<String> = moved.iter().filter(|(_, pages)| *pages > 0).map(|(site, pages)| format!("{pages} at {site}")).collect();
     let classes: Vec<String> = changes.iter().map(|(size, b, a)| format!("slab_{size} {}/{}/{} -> {}/{}/{}", b[0], b[1], b[2], a[0], a[1], a[2])).collect();
@@ -1360,9 +1370,11 @@ fn windows_churn() -> CaseResult {
         "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; sites above their fewest \
          earlier frames: {}; the reports' frames net {reports_net}; slab classes changed (slabs/live objects/empty \
          slabs, before->after): {}; live objects gained {live_gained} of a limit of {SLAB_LIVE_LIMIT}, by class: {}; \
-         slab page kinds gained: {}; second half (cycles {}-{}): live objects gained {second_gained}, by class: {}, \
-         kinds: {}, each limited to {CHURN_SLOPE_LIMIT}",
+         slab page kinds gained: {}; first half (cycles 1-{}): live objects gained {first_gained}, by class: {}, \
+         kinds: {}; second half (cycles {}-{}): live objects gained {second_gained}, by class: {}, kinds: {}; \
+         each half limited to {CHURN_SLOPE_LIMIT}",
         -fell_kb, listed(gained), listed(held), listed(classes), listed(grown), kinds(&kinds_grown),
+        CHURN_HALF_CYCLES, listed(first_grown), kinds(&first_kinds),
         CHURN_HALF_CYCLES + 1, 2 * CHURN_HALF_CYCLES, listed(second_grown), kinds(&second_kinds)))
 }
 
