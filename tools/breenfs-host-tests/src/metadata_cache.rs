@@ -140,6 +140,32 @@ fn chmod(fs: &BreenFs<NoWait>, ino: u64, mode: u16) {
 }
 
 #[test]
+fn d4_wakes_fsync_before_starting_adoption() {
+    use super::super::node_cache::test_adoption;
+
+    let (fs, disk, inodes) = fixture(2);
+    chmod(&fs, inodes[0], 0o644);
+    let waiter = measurement::publication_waiter(&fs);
+    assert_eq!(waiter.result(), None);
+    let mount = fs.clone();
+    test_adoption::on_start(move |prepared| {
+        let durable = mount.inner.state.lock().durable.clone();
+        assert_eq!(waiter.result(), Some(Ok(())), "fsync still waiting at adoption");
+        assert_eq!(durable.generation, waiter.generation());
+        let ptr = prepared.superblock().space_root;
+
+        // The actual installed view can read the new node, but neither its
+        // pending encoder buffers nor an adopted entry can supply the bytes.
+        let reads = disk.reads.load(Ordering::Relaxed);
+        let state = mount.inner.state.lock();
+        let node = state.files.read_node_for_test(ptr).unwrap();
+        assert_eq!(node.header.generation, durable.generation);
+        assert_eq!(disk.reads.load(Ordering::Relaxed) - reads, 1);
+    });
+    fs.sync().unwrap();
+}
+
+#[test]
 fn d4_commit_adopts_nodes_without_device_reads() {
     let (fs, disk, inodes) = fixture(2);
     let previous = fs.inner.state.lock().durable.generation;

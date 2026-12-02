@@ -230,6 +230,28 @@ fn allocation(addr: u64) -> Error {
     Error::Read(ReadFailure { cause: ReadCause::Allocation, addr })
 }
 
+#[cfg(test)]
+pub(super) mod test_adoption {
+    use super::*;
+    use core::cell::RefCell;
+
+    type Start = alloc::boxed::Box<dyn FnOnce(&commit::PreparedCommit)>;
+    std::thread_local! {
+        static START: RefCell<Option<Start>> = const { RefCell::new(None) };
+    }
+
+    pub fn on_start(hook: impl FnOnce(&commit::PreparedCommit) + 'static) {
+        START.with(|slot| assert!(slot.borrow_mut().replace(alloc::boxed::Box::new(hook)).is_none()));
+    }
+
+    pub(super) fn start(prepared: &commit::PreparedCommit) {
+        let hook = START.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook(prepared);
+        }
+    }
+}
+
 /// A cache of verified durable decodings scoped to one mount.
 pub struct DecodedNodes {
     limit: usize,
@@ -441,6 +463,8 @@ impl DecodedNodes {
     /// exclusion held. The encoder computed the checksum on these bytes.
     /// A refused decode or cache charge leaves the normal device miss path.
     pub fn adopt_committed(&self, prepared: &commit::PreparedCommit) {
+        #[cfg(test)]
+        test_adoption::start(prepared);
         for (ptr, bytes) in prepared.encoded_nodes() {
             super::preempt::preemption_point();
             if let Ok(node) = btree::decode_verified_node(bytes, ptr) {
