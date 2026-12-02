@@ -54,3 +54,21 @@ The pre-build estimates of 4.9% for create and 9.1% for unlink count the leaf lo
 The byte check pins SHA-256 digests of the complete 64 MiB durable images at generations 2 and 3, captured with the same fixture and the writer from detached main `0c371a51c`. The ordinary host run checks both digests. The encoder totals payload lengths in its existing serialization loop, so a stale count returns `InvalidNode` before checksumming or publishing the node.
 
 The rig accepts `network` as the case ID for SCP upload. It also emits the companion download and SSH round-trip receipts because the rig runs those rows together.
+
+## PR 1 review round 3 (DEV-187)
+
+`small_files_stat_work_does_not_exceed_main` reuses the BreenFS small-files mount fixture. As in `userland/bbench/src/io_work.rs`, it creates all 100 hexadecimal shard directories, creates and writes 128 bytes to each `artifact-{entry:04x}.o`, then stats the same 10,000 paths in the same order. The fixture uses one in-memory mount, a fixed prefix and worker clock steps during create. It drives the production path cache's cache-only and fallback lookup calls for regular files. The host boundary omits syscall entry and mount-table traversal. A fresh host process fixes the shared cache's starting state.
+
+The reference comes from grafting the test and its counters onto detached `origin/main` at `0c371a51c` and running `cargo test --manifest-path tools/breenfs-host-tests/Cargo.toml --lib small_files_stat_work_does_not_exceed_main -- --nocapture`. The old decoder has no payload-size accumulation to instrument. The test subtracts the counters at each stat boundary, checks each aggregate against the pinned main value and verifies every file size. Acquisitions cover the path and backend spin mutexes and BreenFS sleeping mount locks.
+
+| Work | Main total / per stat | `1b4bfebc9` total / per stat | Fixed total / per stat |
+| --- | ---: | ---: | ---: |
+| Node decodes | 292 / 0.0292 | 292 / 0.0292 | 292 / 0.0292 |
+| Leaf occupancy computations | 0 / 0 | 292 / 0.0292 | 0 / 0 |
+| Decoded-node cache lookups | 2,332 / 0.2332 | 2,332 / 0.2332 | 2,332 / 0.2332 |
+| Decoded-node cache misses | 584 / 0.0584 | 584 / 0.0584 | 584 / 0.0584 |
+| Path-cache hits | 30,504 / 3.0504 | 30,504 / 3.0504 | 30,504 / 3.0504 |
+| Path-cache misses | 422 / 0.0422 | 422 / 0.0422 | 422 / 0.0422 |
+| Lock acquisitions | 93,872 / 9.3872 | 93,872 / 9.3872 | 93,872 / 9.3872 |
+
+The new check is red on the original implementation because each of the 292 stat-path leaf decodes also totals its payload bytes. A trial that deferred the calculation on every decode drove the existing create fixture from 2 to 667 leaf slots examined for occupancy. The design detail under DEV-39(2) is to defer the count for no-wait read passes and their fetches because they only need keys and values, while edit-side loads and worker adoption can obtain the count within an existing decode. If an edit later needs a leaf first decoded by a reader, it computes the count on demand and caches it in the existing in-memory node using a relaxed atomic. Shared item data stays immutable. The existing create and unlink checks still measure 2 and 8 leaf slots, and both format-v1 image digests match main.

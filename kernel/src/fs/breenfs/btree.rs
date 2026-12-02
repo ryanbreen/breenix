@@ -7,12 +7,14 @@
 use super::preempt::preemption_point;
 use super::format::{self, BlockPtr, InternalEntry, Key, LeafItemHeader, NodeHeader, NODE_SIZE};
 use alloc::{sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 const HEADER: usize = 48;
 const CAPACITY: usize = NODE_SIZE - HEADER;
 const MAX_PAYLOAD: usize = 6144;
 const MAX_INTERNAL: usize = 441;
 const MAX_HEIGHT: u8 = 8;
+const UNKNOWN_PAYLOAD_BYTES: usize = usize::MAX;
 /// The most references one FS node holds: an internal node's children, or a
 /// leaf's EXTENT items, each a 21-byte slot and a 24-byte extent (at most
 /// 363). Copying a shared node takes one reference to each (txn.rs `prepare`).
@@ -283,28 +285,56 @@ pub trait NodeStore {
     fn reserve_owned(&mut self, _: BlockPtr, _: usize) -> Result<bool, Error> { Ok(false) }
 }
 
-#[derive(Clone)]
 pub struct Node {
     pub(super) header: NodeHeader,
     pub(super) items: Vec<(Key, Value)>,
     pub(super) children: Vec<InternalEntry>,
-    // Encoded leaf payload length, excluding the fixed-width item headers.
-    payload_bytes: usize,
+    // Read-only traversals do not need occupancy. An edit initializes this
+    // length on demand, and exclusive edits maintain it thereafter.
+    payload_bytes: AtomicUsize,
+}
+impl Clone for Node {
+    fn clone(&self) -> Self {
+        Self {
+            header: self.header,
+            items: self.items.clone(),
+            children: self.children.clone(),
+            payload_bytes: AtomicUsize::new(self.payload_bytes.load(Ordering::Relaxed)),
+        }
+    }
 }
 impl Node {
     fn empty(header: NodeHeader) -> Self {
-        Self { header, items: Vec::new(), children: Vec::new(), payload_bytes: 0 }
+        Self { header, items: Vec::new(), children: Vec::new(), payload_bytes: AtomicUsize::new(0) }
     }
 
     pub(super) fn leaf(header: NodeHeader, items: Vec<(Key, Value)>) -> Self {
         debug_assert_eq!(header.level, 0);
         let payload_bytes = items.iter().map(|(_, value)| value.len()).sum();
-        Self { header, items, children: Vec::new(), payload_bytes }
+        Self { header, items, children: Vec::new(), payload_bytes: AtomicUsize::new(payload_bytes) }
+    }
+
+    fn payload_bytes(&self) -> usize {
+        let cached = self.payload_bytes.load(Ordering::Relaxed);
+        if cached != UNKNOWN_PAYLOAD_BYTES {
+            return cached;
+        }
+        #[cfg(test)]
+        {
+            measurement::leaf_occupancy();
+            measurement::edit_cost(|cost| cost.leaf_weight_slots += self.items.len() as u64);
+        }
+        let bytes = self.items.iter().map(|(_, value)| value.len()).sum();
+        // While the node is shared, its items are immutable. Any concurrent
+        // initialization computes the same length.
+        self.payload_bytes.store(bytes, Ordering::Relaxed);
+        bytes
     }
 
     pub(super) fn replace_payload(&mut self, index: usize, value: Value) {
+        let bytes = self.payload_bytes();
         let old = &mut self.items[index].1;
-        self.payload_bytes = self.payload_bytes - old.len() + value.len();
+        *self.payload_bytes.get_mut() = bytes - old.len() + value.len();
         *old = value;
     }
 
@@ -318,7 +348,8 @@ impl Node {
         let mut children = Vec::new();
         children.try_reserve_exact(self.children.len()).map_err(refused)?;
         children.extend_from_slice(&self.children);
-        Ok(Self { header: self.header, items, children, payload_bytes: self.payload_bytes })
+        Ok(Self { header: self.header, items, children,
+            payload_bytes: AtomicUsize::new(self.payload_bytes.load(Ordering::Relaxed)) })
     }
 }
 
@@ -372,12 +403,15 @@ impl core::fmt::Debug for Value {
 
 pub(crate) fn decode_node(bytes: &[u8], ptr: BlockPtr) -> Result<Arc<Node>, Error> {
     NodeHeader::decode(bytes)?;
-    decode_verified_node(bytes, ptr)
+    decode_verified_node::<true>(bytes, ptr)
 }
 
 // Only for bytes already CRC-verified by the mount's whole-node buffer cache.
-pub(super) fn decode_verified_node(bytes: &[u8], ptr: BlockPtr) -> Result<Arc<Node>, Error> {
-    Arc::try_new(decode(bytes, ptr, NodeHeader::decode_verified(bytes)?)?)
+// Edit-side loads can cache occupancy while decoding to avoid a separate walk.
+pub(super) fn decode_verified_node<const CACHE_OCCUPANCY: bool>(
+    bytes: &[u8], ptr: BlockPtr,
+) -> Result<Arc<Node>, Error> {
+    Arc::try_new(decode::<CACHE_OCCUPANCY>(bytes, ptr, NodeHeader::decode_verified(bytes)?)?)
         .map_err(|_| Error::allocation(ptr.addr))
 }
 
@@ -434,7 +468,7 @@ impl Node {
         if self.header.level == 0 {
             #[cfg(test)]
             measurement::leaf_occupancy();
-            21 * self.items.len() + self.payload_bytes
+            21 * self.items.len() + self.payload_bytes()
         } else {
             37 * self.children.len()
         }
@@ -461,7 +495,8 @@ impl Node {
             level: self.header.level, csum: 0 }
     }
     pub(super) fn encode(&self) -> Result<(BlockPtr, Vec<u8>), Error> {
-        if self.payload_bytes > CAPACITY || !self.fits() || self.header.level >= MAX_HEIGHT {
+        let cached_bytes = self.payload_bytes();
+        if cached_bytes > CAPACITY || !self.fits() || self.header.level >= MAX_HEIGHT {
             return Err(Error::InvalidNode);
         }
         #[cfg(test)]
@@ -477,7 +512,7 @@ impl Node {
                 let data_len = value.len();
                 payload_bytes += data_len;
                 // fits() reserved space for the cached count and the item headers.
-                if payload_bytes > self.payload_bytes {
+                if payload_bytes > cached_bytes {
                     return Err(Error::InvalidNode);
                 }
                 let tail = NODE_SIZE - payload_bytes;
@@ -496,7 +531,7 @@ impl Node {
                 bytes[HEADER + i * 37..HEADER + (i + 1) * 37].copy_from_slice(&entry.encode());
             }
         }
-        if payload_bytes != self.payload_bytes {
+        if payload_bytes != cached_bytes {
             return Err(Error::InvalidNode);
         }
         header.encode(&mut bytes)?;
@@ -529,7 +564,7 @@ fn encode_rejects_wrong_leaf_payload_bytes() {
     let node = Arc::get_mut(&mut leaf).unwrap();
     node.header.addr = NODE_SIZE as u64;
     for wrong_count in [0, 2] {
-        node.payload_bytes = wrong_count;
+        *node.payload_bytes.get_mut() = wrong_count;
         assert!(
             matches!(node.encode(), Err(Error::InvalidNode)),
             "encode accepted a cached count of {wrong_count} for a one-byte payload",
@@ -537,7 +572,9 @@ fn encode_rejects_wrong_leaf_payload_bytes() {
     }
 }
 
-fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error> {
+fn decode<const CACHE_OCCUPANCY: bool>(
+    bytes: &[u8], ptr: BlockPtr, header: NodeHeader,
+) -> Result<Node, Error> {
     #[cfg(test)]
     measurement::decoded();
     if bytes.len() != NODE_SIZE { return Err(Error::InvalidNode); }
@@ -582,8 +619,12 @@ fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error
     // A leaf's payloads lie after its item headers: one copy of that
     // area backs each item (DEV-88(2)).
     let payloads = if header.level == 0 && n != 0 {
-        #[cfg(test)]
-        measurement::leaf_occupancy();
+        if CACHE_OCCUPANCY {
+            #[cfg(test)]
+            measurement::leaf_occupancy();
+        } else {
+            *node.payload_bytes.get_mut() = UNKNOWN_PAYLOAD_BYTES;
+        }
         Some(Value::buffer(&bytes[end..], header.addr)?)
     } else {
         None
@@ -608,7 +649,9 @@ fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error
             used[lo..hi].fill(true);
             let payloads = payloads.as_ref().ok_or(Error::InvalidNode)?;
             node.items.push((key, Value::range(payloads, lo - end, hi - end)));
-            node.payload_bytes += hi - lo;
+            if CACHE_OCCUPANCY {
+                *node.payload_bytes.get_mut() += hi - lo;
+            }
         } else {
             let entry = InternalEntry::decode(&bytes[start..start + 37])?;
             if entry.child_generation > header.generation {
@@ -1193,6 +1236,9 @@ impl<S: NodeStore> Edit<'_, S> {
     // An unplanned edit's copy of a shared node (a preparation's): fallible,
     // so a refusal fails the edit and not the kernel.
     fn own(node: Arc<Node>) -> Result<Node, Error> {
+        // Initialize the count on the shared node, so later edits can also
+        // reuse it if this edit takes a private copy.
+        node.payload_bytes();
         Arc::try_unwrap(node).or_else(|node| {
             #[cfg(test)] measurement::edit_cost(|c| { c.copies += 1; c.slots += node.len() as u64; });
             node.try_clone()
@@ -1258,8 +1304,8 @@ impl<S: NodeStore> Edit<'_, S> {
         if node.header.level == 0 {
             right.items.try_reserve(moved).map_err(|_| Error::allocation(addr))?;
             right.items.extend(node.items.drain(cut..));
-            node.payload_bytes = left_used - 21 * cut;
-            right.payload_bytes = total - left_used - 21 * moved;
+            *node.payload_bytes.get_mut() = left_used - 21 * cut;
+            *right.payload_bytes.get_mut() = total - left_used - 21 * moved;
         } else {
             right.children.try_reserve(moved).map_err(|_| Error::allocation(addr))?;
             right.children.extend(node.children.drain(cut..));
@@ -1325,7 +1371,7 @@ impl<S: NodeStore> Edit<'_, S> {
         left.children.try_reserve(right.children.len()).map_err(|_| Error::allocation(addr))?;
         left.items.append(&mut right.items);
         left.children.append(&mut right.children);
-        left.payload_bytes += core::mem::take(&mut right.payload_bytes);
+        *left.payload_bytes.get_mut() += core::mem::take(right.payload_bytes.get_mut());
         if !left.fits() {
             let right_addr = right.header.addr;
             let split = self.split(&mut left, right_addr)?;
@@ -1344,7 +1390,7 @@ impl<S: NodeStore> Edit<'_, S> {
         if let Some(pool) = self.pool.as_mut() {
             node.items.clear();
             node.children.clear();
-            node.payload_bytes = 0;
+            *node.payload_bytes.get_mut() = 0;
             let spares = &mut pool.spares[usize::from(node.header.level != 0)];
             if spares.len() < spares.capacity() {
                 spares.push(node);
@@ -1370,7 +1416,7 @@ impl<S: NodeStore> Edit<'_, S> {
                         node.replace_payload(i, self.value(value)?);
                     } else {
                         let (_, value) = node.items.remove(i);
-                        node.payload_bytes -= value.len();
+                        *node.payload_bytes.get_mut() -= value.len();
                     }
                 }
                 Err(i) => {
@@ -1378,7 +1424,7 @@ impl<S: NodeStore> Edit<'_, S> {
                     if let Some(value) = value {
                         node.items.try_reserve(1).map_err(|_| Error::allocation(node.header.addr))?;
                         let value = self.value(value)?;
-                        node.payload_bytes += value.len();
+                        *node.payload_bytes.get_mut() += value.len();
                         node.items.insert(i, (key, value));
                     }
                 }
@@ -1686,7 +1732,7 @@ fn copy_into(pool: &mut EditPool, node: &Node, room: usize) -> Result<(), ()> {
     copy.children.try_reserve_exact(node.children.len() + children).map_err(|_| ())?;
     copy.items.extend(node.items.iter().cloned());
     copy.children.extend_from_slice(&node.children);
-    copy.payload_bytes = node.payload_bytes;
+    *copy.payload_bytes.get_mut() = node.payload_bytes();
     pool.copies.try_reserve(1).map_err(|_| ())?;
     pool.copies.push(Arc::try_new(copy).map_err(|_| ())?);
     Ok(())

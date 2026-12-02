@@ -655,7 +655,7 @@ impl DecodedNodes {
             let ptr = encoded.ptr;
             #[cfg(test)]
             let ptr = test_adoption::decode_pointer(ptr);
-            match btree::decode_verified_node(&encoded.bytes, ptr) {
+            match btree::decode_verified_node::<true>(&encoded.bytes, ptr) {
                 Ok(node) if tracked => {
                     let bytes = decoded_bytes(&node);
                     let mut state = self.state.lock();
@@ -792,8 +792,12 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
         if let Some(pending) = self.pending.as_ref().and_then(Weak::upgrade).filter(|p| p.is_pending()) {
             if let Some(bytes) = pending.node(ptr.addr) {
                 // A failed publication can leave these bytes off disk.
-                return btree::decode_verified_node(bytes, ptr)
-                    .map_err(|error| error.at_node(ptr.addr));
+                let decoded = if self.decoded.in_pass() {
+                    btree::decode_verified_node::<false>(bytes, ptr)
+                } else {
+                    btree::decode_verified_node::<true>(bytes, ptr)
+                };
+                return decoded.map_err(|error| error.at_node(ptr.addr));
             }
             if pending.overwrites_node(ptr.addr) {
                 return Err(Error::InvalidNode.at_node(ptr.addr));
@@ -813,13 +817,13 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
             let Some(buffer) = self.cache.pin(&self.device, ptr.addr) else {
                 return Err(self.decoded.defer(Some(ptr), ptr.addr, ptr.generation));
             };
-            let node = btree::decode_verified_node(&buffer, ptr).map_err(|error| error.at_node(ptr.addr))?;
+            let node = btree::decode_verified_node::<false>(&buffer, ptr).map_err(|error| error.at_node(ptr.addr))?;
             self.decoded.insert(ptr, &node);
             return Ok(node);
         }
         // The view's buffer cache verifies UUID/address/generation and CRC.
         // Decode verifies the exact pointer and the complete node layout.
-        let node = btree::decode_verified_node(&self.get(ptr.addr)?, ptr)
+        let node = btree::decode_verified_node::<true>(&self.get(ptr.addr)?, ptr)
             .map_err(|error| error.at_node(ptr.addr))?;
         self.decoded.insert(ptr, &node);
         Ok(node)
@@ -946,7 +950,7 @@ impl<W: Wait> NodeFetcher<'_, W> {
         if let Some(node) = self.decoded.get(ptr) {
             return node;
         }
-        let node = btree::decode_verified_node(&self.get(ptr.addr)?, ptr)
+        let node = btree::decode_verified_node::<false>(&self.get(ptr.addr)?, ptr)
             .map_err(|error| error.at_node(ptr.addr))?;
         self.decoded.insert(ptr, &node);
         Ok(node)

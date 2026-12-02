@@ -279,7 +279,7 @@ fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
             for ptr in [sb.space_root, restored] {
                 assert_eq!(ptr.level, 0, "the fixture requires leaf roots");
                 let bytes = store.read_at(ptr.addr, format::NODE_SIZE).unwrap();
-                let node = btree::decode_verified_node(&bytes, ptr).unwrap();
+                let node = btree::decode_verified_node::<true>(&bytes, ptr).unwrap();
                 held.hold(ptr, node).unwrap();
                 held.hold_raw(ptr.addr, sb.generation, bytes).unwrap();
             }
