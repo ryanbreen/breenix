@@ -9,10 +9,13 @@ in three boots while its slab pages moved by +19, +30 and +40, so its reading re
 
 DEV-158(2)(a): each reading release stamps every class's slabs, live objects (objects
 in use: handed out by the slabs and in no magazine) and empty slabs, and its slack,
-slabs less ceil(live * size / 4096). The verdict takes off the shortfall each class's
-slack growth, but no more than the slab pages it newly took; a class whose slack grows
-past `SLAB_SLACK_GROWTH_LIMIT_PAGES` fails the reading and is named. Live bytes count
-page for page.
+slabs less ceil(live / (4096 / size)): each object takes its share of a slab, the slab's
+unused tail included. The verdict takes off the shortfall each class's slack growth, but
+no more than the slab pages it newly took; a class whose slack grows past
+`SLAB_SLACK_GROWTH_LIMIT_PAGES` fails the reading and is named. Live objects count page
+for page: each class's credit is exact and only the sum is rounded, down (the review of
+e0ba6976a: a 400-byte class's tails, and half a page rounded away in each of two classes,
+each passed a 49-page leak at 48).
 
 The production reader, settle loop and verdict run here against fixture proc files
 (the Rust half), and the production scorer against the serial the runner prints (the
@@ -109,7 +112,8 @@ mod fixture {
                     STAMP_FREE.load(Ordering::Relaxed));
                 text.push_str(&format!("span_slack_0 epoch={epoch} spans=1 used_bytes=4096 slack=511\n"));
                 for (size, (slabs, live)) in SIZES.iter().zip(STAMP.lock().unwrap().iter()) {
-                    let slack = slabs - (live * size).div_ceil(4096);
+                    // As kmem.rs writes it: each object takes 1 / (4096 / size) of a slab.
+                    let slack = slabs - live.div_ceil(4096 / size);
                     text.push_str(&format!("slab_stamp_{size} epoch={epoch} slabs={slabs} live={live} empty=0 slack={slack}\n"));
                 }
                 Ok(text)
@@ -295,7 +299,7 @@ def serial(before, after, reclaimed, *, other=(10, 10)):
     """The runner's records for one reading pair. `before` and `after` map a class size to
     (slabs, live objects); one span arena holds one span on both sides."""
     def side(when, classes, free, others):
-        slack = {size: slabs - -(-live * size // 4096) for size, (slabs, live) in classes.items()}
+        slack = {size: slabs - -(-live // (4096 // size)) for size, (slabs, live) in classes.items()}
         lines = [f'SUITE fixture MEMORY {when} free={free} heap_free_kb=500 other={others} '
                  f'span_slack=511 slab_slack={sum(slack.values())} receipts=0 settle_ms=100',
                  f'SUITE_MEMORY_DETAIL fixture {when} slack arena=0 spans=1 used_bytes=4096 slack=511']

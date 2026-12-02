@@ -491,8 +491,10 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
 
 /// `slab_stamp_<size> epoch= slabs= live= empty= slack=` per class: the
 /// last reading release's stamp, with its slack, slabs less
-/// ceil(live * size / 4096). A reading counts it only when its epoch is the
-/// last complete release's (`span_release ... complete=`).
+/// ceil(live / (4096 / size)): a size class's slab holds `PAGE / size`
+/// objects (`SlabCache::new`), so each live object takes that share of a
+/// slab, the slab's unused tail included. A reading counts it only when its
+/// epoch is the last complete release's (`span_release ... complete=`).
 fn write_slab_stamp(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     let (epoch, classes) = crate::arch_without_interrupts(|| {
         let stamp = SLAB_STAMP.lock();
@@ -502,7 +504,7 @@ fn write_slab_stamp(out: &mut impl core::fmt::Write) -> core::fmt::Result {
         let ClassLive { slabs, live, empty } = classes[class];
         // A live count past its slabs' room is impossible; written as 0 slack, the
         // reader's check of slack against slabs and live then refuses the row.
-        let slack = slabs.saturating_sub((live * size).div_ceil(PAGE));
+        let slack = slabs.saturating_sub(live.div_ceil(PAGE / size));
         writeln!(out, "slab_stamp_{size} epoch={epoch} slabs={slabs} live={live} empty={empty} slack={slack}")?;
     }
     Ok(())

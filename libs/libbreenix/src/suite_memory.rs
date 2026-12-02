@@ -50,7 +50,10 @@
 //!   from. The same release stamps each class's slabs, live objects (handed
 //!   out by the slabs and in no magazine) and empty slabs
 //!   (`/proc/breenix/kmem`'s `slab_stamp_<size>` rows), and a class's slack
-//!   is its slabs less `ceil(live * size / 4096)` (DEV-158(2)). The record
+//!   is its slabs less `ceil(live / (4096 / size))` (DEV-158(2)): each live
+//!   object takes its share of a slab, the slab's unused tail included. The
+//!   verdict counts slack exactly, in objects' room, and rounds only the
+//!   classes' summed credit, down (the review of e0ba6976a). The record
 //!   carries the classes' total as `slab_slack`, and a
 //!   `SUITE_MEMORY_DETAIL <id> <when> slab class=...` line per class. The
 //!   before reading counts each class at the closing release's slabs and the
@@ -149,8 +152,8 @@ pub struct Sample {
 }
 
 /// One slab size class's slabs, live objects, empty slabs and slack pages
-/// (slabs less ceil(live * size / 4096)), as the kernel stamped them at a
-/// complete reading release (DEV-158(2)(a)).
+/// (slabs less ceil(live / objects per slab)), as the kernel stamped them
+/// at a complete reading release (DEV-158(2)(a)).
 #[derive(Clone)]
 struct ClassSlack {
     size: u64,
@@ -160,13 +163,46 @@ struct ClassSlack {
     slack: u64,
 }
 
+/// The slack pages of `slabs` one-page slabs of `size`-byte objects holding
+/// `live` of them: each object takes `1 / (4096 / size)` of a slab, as the
+/// size classes lay a page out (`SlabCache::new` in
+/// kernel/src/memory/slab_cache.rs: `4096 / size` objects, 0 reserved), so
+/// a slab's unused tail counts with its objects, not as slack. No result
+/// when the size is no class's or the objects do not fit the slabs.
+fn class_slack(size: u64, slabs: u64, live: u64) -> Option<u64> {
+    if size == 0 || size > PAGE_BYTES {
+        return None;
+    }
+    slabs.checked_sub(live.div_ceil(PAGE_BYTES / size))
+}
+
 impl ClassSlack {
     /// The class with `live` objects in the same slabs.
     fn with_live(&self, live: u64) -> Result<ClassSlack, String> {
-        let slack = self.slabs.checked_sub((live * self.size).div_ceil(PAGE_BYTES))
+        let slack = class_slack(self.size, self.slabs, live)
             .ok_or_else(|| std::format!("slab class {}'s {} live objects do not fit its {} slabs", self.size, live, self.slabs))?;
         Ok(ClassSlack { live, slack, ..self.clone() })
     }
+
+    /// Objects per slab.
+    fn per_slab(&self) -> u64 {
+        PAGE_BYTES / self.size
+    }
+
+    /// The class's exact slack, in objects' room: the objects its slabs
+    /// hold room for less its live ones.
+    fn room(&self) -> i128 {
+        (self.slabs * self.per_slab()) as i128 - self.live as i128
+    }
+}
+
+/// The least common multiple of the classes' objects per slab: a
+/// denominator in which each class's slack is a whole number.
+fn slab_unit(classes: &[ClassSlack]) -> i128 {
+    fn gcd(a: i128, b: i128) -> i128 {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    classes.iter().map(|class| class.per_slab() as i128).fold(1, |unit, per| unit / gcd(unit, per) * per)
 }
 
 /// One span arena's spans, block bytes and slack pages, as the kernel
@@ -219,7 +255,7 @@ fn release_stamp(kmem: &str) -> Result<Option<Stamp>, String> {
                 let (Some(epoch), Some(slabs), Some(live), Some(empty), Some(slack)) = (epoch, slabs, live, empty, slack) else {
                     return Err(std::format!("bad slab stamp row {line:?}"));
                 };
-                if Some(slack) != slabs.checked_sub((live * size).div_ceil(PAGE_BYTES)) {
+                if Some(slack) != class_slack(size, slabs, live) {
                     return Err(std::format!("slab class {size}'s slack {slack} is not its slabs less its live pages: {line:?}"));
                 }
                 classes.push((epoch, ClassSlack { size, slabs, live, empty, slack }));
@@ -614,10 +650,13 @@ pub fn slab_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
     if old.iter().map(|class| class.size).ne(new.iter().map(|class| class.size)) {
         return Some(String::from("the slab classes differ between the readings"));
     }
+    // Exact, in objects' room: a class's slack grows past the bound when its
+    // room grows by more than the bound's slabs hold.
     let grown: Vec<String> = old.iter().zip(new)
-        .filter(|(old, new)| new.slack > old.slack + SLAB_SLACK_GROWTH_LIMIT_PAGES)
-        .map(|(old, new)| std::format!("slab class {} slack grew {} pages ({} to {}), more than {}",
-            new.size, new.slack - old.slack, old.slack, new.slack, SLAB_SLACK_GROWTH_LIMIT_PAGES))
+        .filter(|(old, new)| new.room() - old.room() > (SLAB_SLACK_GROWTH_LIMIT_PAGES * new.per_slab()) as i128)
+        .map(|(old, new)| std::format!("slab class {} slack grew {} objects' room, {} slabs' worth ({} to {} pages), more than {}",
+            new.size, new.room() - old.room(), (new.room() - old.room()) / new.per_slab() as i128,
+            old.slack, new.slack, SLAB_SLACK_GROWTH_LIMIT_PAGES))
         .collect();
     (!grown.is_empty()).then(|| grown.join("; "))
 }
@@ -626,21 +665,26 @@ pub fn slab_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
 /// (DEV-158(2)(a)): per class, its slack growth, but no more than the slab
 /// pages it newly took. A slab page holding a live object reads as a whole
 /// page in the free count, whichever page the magazines handed the object
-/// out from; its unused room comes off. Live bytes count page for page: a
-/// fall in slack, live objects filling slabs already held, is credited in
-/// full, so it adds. Objects freed inside slabs that stay give back no
-/// frame, so they earn no credit against a leak the free count saw. 0 when
+/// out from; its unused room comes off. Live objects count by their share
+/// of a slab, the slab's tail included: a fall in slack, live objects
+/// filling slabs already held, is credited in full, so it adds. Objects
+/// freed inside slabs that stay give back no frame, so they earn no credit
+/// against a leak the free count saw. Each class's credit is exact, in
+/// objects' room, and only the sum is rounded, down, so no class's rounding
+/// takes a fraction of a live page off (the review of e0ba6976a). 0 when
 /// the classes differ between the readings, which fails the verdict anyway.
 fn slab_credit(before: &Sample, after: &Sample) -> i64 {
     let (old, new) = (before.counted_classes("before"), after.counted_classes("after"));
     if old.iter().map(|class| class.size).ne(new.iter().map(|class| class.size)) {
         return 0;
     }
-    old.iter().zip(new).map(|(old, new)| {
-        let grown = new.slack as i64 - old.slack as i64;
-        let taken = new.slabs as i64 - old.slabs as i64;
+    let unit = slab_unit(old);
+    let credit: i128 = old.iter().zip(new).map(|(old, new)| {
+        let grown = (new.room() - old.room()) * (unit / old.per_slab() as i128);
+        let taken = (new.slabs as i128 - old.slabs as i128) * unit;
         grown.min(taken.max(0))
-    }).sum()
+    }).sum();
+    credit.div_euclid(unit) as i64
 }
 
 /// The pages a suite left behind as the verdict counts them: the fall in

@@ -42,12 +42,14 @@ Prints "PASS: <DONE line>" or "FAIL: <reason>" and exits 0 or 1.
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
 import tempfile
 import re
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -755,25 +757,32 @@ def slab_slack_check(suite, before_line, after_line, details):
         size, slabs, live, _empty, slack = map(int, match.groups()[1:])
         if size in sides[side]:
             return 0, f"slab class {size} has two {side} rows"
-        if slack != slabs - -(-live * size // 4096) or slack < 0:
+        if not 0 < size <= 4096:
+            return 0, f"slab class {size} is not a size a slab holds"
+        # Each live object takes 1 / (4096 // size) of a slab, the slab's tail included
+        # (the runner's `class_slack`).
+        per_slab = 4096 // size
+        if slack != slabs - -(-live // per_slab) or slack < 0:
             return 0, f"slab class {size}'s {side} slack {slack} is not its slabs less its live pages"
-        sides[side][size] = (slabs, slack)
+        sides[side][size] = (slabs, slack, Fraction(slabs * per_slab - live, per_slab))
     for side, total in (("before", before_total), ("after", after_total)):
         if not sides[side]:
             return 0, f"the {side} reading has no slab class rows"
-        if sum(slack for _, slack in sides[side].values()) != total:
+        if sum(slack for _, slack, _ in sides[side].values()) != total:
             return 0, f"the {side} slab class rows do not sum to its slab_slack={total}"
     if list(sides["before"]) != list(sides["after"]):
         return 0, "the slab classes differ between the readings"
-    credit = sum(min(sides["after"][size][1] - old_slack, max(0, sides["after"][size][0] - old_slabs))
-                 for size, (old_slabs, old_slack) in sides["before"].items())
+    # Exact per class, in pages as fractions; only the sum is rounded, down (the review
+    # of e0ba6976a), as the runner's `slab_credit` does.
+    credit = math.floor(sum(min(sides["after"][size][2] - old_exact, max(0, sides["after"][size][0] - old_slabs))
+                            for size, (old_slabs, _, old_exact) in sides["before"].items()))
     try:
         limit = slab_slack_growth_limit_pages()
     except (OSError, ValueError) as error:
         return credit, f"cannot read the slab slack bound: {error}"
-    grown = [f"slab class {size} slack grew {sides['after'][size][1] - old} pages ({old} to {sides['after'][size][1]}), "
-             f"more than {limit}"
-             for size, (_, old) in sides["before"].items() if sides["after"][size][1] - old > limit]
+    grown = [f"slab class {size} slack grew {float(sides['after'][size][2] - old_exact):.2f} pages "
+             f"({old} to {sides['after'][size][1]}), more than {limit}"
+             for size, (_, old, old_exact) in sides["before"].items() if sides["after"][size][2] - old_exact > limit]
     return credit, "; ".join(grown) or None
 
 
