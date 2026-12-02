@@ -278,6 +278,8 @@ impl PathCache {
     /// Invalidate a writer's old snapshot and refresh it in the same pass
     /// over the set when the writer supplies a complete attribute snapshot.
     pub(crate) fn replace_attrs(&self, ino: u64, snapshot: Option<AttrSnapshot>) {
+        #[cfg(test)]
+        work_test::record(work_test::Work::RetireAttrs(ino));
         let key = self.key(ino);
         let mut state = key.attrs().lock();
         state.generation = state.generation.wrapping_add(1);
@@ -325,6 +327,8 @@ impl PathCache {
     }
 
     fn cached_attrs(&self, key: InodeKey, view: View) -> Option<NodeAttrs> {
+        #[cfg(test)]
+        work_test::record(work_test::Work::ReadAttrs(key.ino));
         let mut state = key.attrs().lock();
         state.clock = state.clock.wrapping_add(1);
         let clock = state.clock;
@@ -342,6 +346,8 @@ impl PathCache {
     /// old child. For rmdir, release the cache's own pin before counting the
     /// application's directory references.
     pub(crate) fn invalidate_name(&self, dir: u64, name: &[u8]) {
+        #[cfg(test)]
+        work_test::record(work_test::Work::RetireName(dir));
         let key = self.key(dir);
         let set = key.name(name);
         let mut slot = set.state.lock();
@@ -432,6 +438,8 @@ impl PathCache {
     }
 
     fn fill_attrs(&self, key: InodeKey, view: View, generation: u64, snapshot: AttrSnapshot) {
+        #[cfg(test)]
+        work_test::record(work_test::Work::FillAttrs(key.ino));
         if !snapshot.cacheable {
             return;
         }
@@ -686,6 +694,39 @@ pub fn cached_step(
 }
 
 #[cfg(test)]
+pub mod work_test {
+    use alloc::boxed::Box;
+    use core::cell::RefCell;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum Work {
+        ReadAttrs(u64),
+        RetireName(u64),
+        RetireAttrs(u64),
+        ProbeTerminal,
+        FillName(u64),
+        FillAttrs(u64),
+    }
+
+    type Observer = Box<dyn FnMut(Work)>;
+    std::thread_local! {
+        static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+    }
+
+    pub fn observe(observer: Option<Observer>) {
+        OBSERVER.with(|slot| *slot.borrow_mut() = observer);
+    }
+
+    pub(super) fn record(work: Work) {
+        OBSERVER.with(|slot| {
+            if let Some(observer) = slot.borrow_mut().as_mut() {
+                observer(work);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
 pub mod terminal_test {
     use alloc::boxed::Box;
     use core::cell::RefCell;
@@ -714,6 +755,8 @@ pub fn lookup_terminal(
     name: &[u8],
     follow: bool,
 ) -> Result<Option<(Option<Arc<VNode>>, NodeAttrs)>, Errno> {
+    #[cfg(test)]
+    work_test::record(work_test::Work::ProbeTerminal);
     let Some(cache) = parent
         .filesystem
         .pathname_cache(parent.ino)
@@ -816,6 +859,8 @@ fn fill_name(
     node: &Arc<VNode>,
     kind: NodeKind,
 ) {
+    #[cfg(test)]
+    work_test::record(work_test::Work::FillName(node.ino));
     let slot = parent.name(name);
     let mut state = slot.state.lock();
     if state.bindings.is_none() {

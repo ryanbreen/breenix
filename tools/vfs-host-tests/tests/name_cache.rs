@@ -715,3 +715,102 @@ fn cached_directory_yields_to_a_mount_and_returns_on_unmount() {
     }
     assert_eq!(stat(b"/covered/file", &cred).unwrap().ino, original);
 }
+
+type CacheWork = crate::vfs::path_cache::work_test::Work;
+
+fn cache_work(run: impl FnOnce()) -> Vec<(CacheWork, bool)> {
+    use std::{cell::RefCell, rc::Rc};
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = events.clone();
+    let observe = crate::vfs::path_cache::work_test::observe;
+    observe(Some(Box::new(move |work| {
+        recorded.borrow_mut().push((work, crate::breenfs::vfs::measurement::mount_excluded()));
+    })));
+    run();
+    observe(None);
+    Rc::try_unwrap(events).unwrap().into_inner()
+}
+
+#[test]
+fn dev161_unlink_only_retires_the_victim_name_and_two_attribute_records() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let ino = root.file(dir, b"file");
+    let cred = Credentials::kernel();
+    assert_eq!(stat(b"/d/file", &cred).unwrap().ino, ino);
+
+    let work = cache_work(|| {
+        let entry = resolve_entry_from(b"/d/file", None, &cred).unwrap();
+        let parent = entry.entry_dir().unwrap();
+        let (_, victim) = entry.terminal_attrs.unwrap();
+        let directory = root.fs.read_attrs(parent.ino).unwrap();
+        root.fs.remove(parent.ino, entry.final_name(), Remove {
+            directory: false, expected: victim.ino, owner: victim.attrs.uid, parent: directory.attrs,
+        }).unwrap();
+    });
+    let terminal: Vec<_> = work.into_iter().filter(|&(work, _)| match work {
+        CacheWork::ReadAttrs(read) | CacheWork::FillName(read) | CacheWork::FillAttrs(read) => read == ino,
+        _ => true,
+    }).collect();
+    assert_eq!(terminal, [
+        (CacheWork::RetireName(dir), true),
+        (CacheWork::RetireAttrs(dir), true),
+        (CacheWork::RetireAttrs(ino), true),
+    ]);
+}
+
+#[test]
+fn dev161_walk_reuses_attributes_from_the_component_walk() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let child = root.dir(dir, b"child");
+    let cred = Credentials::kernel();
+    assert_eq!(walk(b"/d/child", &cred).unwrap().handle().unwrap().ino, child);
+    let work = cache_work(|| {
+        assert_eq!(walk(b"/d/child", &cred).unwrap().handle().unwrap().ino, child);
+    });
+    assert_eq!(work, [
+        (CacheWork::ReadAttrs(root.root), false),
+        (CacheWork::ReadAttrs(dir), false),
+        (CacheWork::ReadAttrs(child), false),
+    ]);
+}
+
+#[test]
+fn dev161_op6_drains_more_than_one_batch_of_directory_releases() {
+    let (_registry, root) = fixture();
+    let pins: Vec<_> = (0..17).map(|index| {
+        let ino = root.dir(root.root, format!("pin-{index}").as_bytes());
+        root.fs.open(ino).unwrap()
+    }).collect();
+    drop(pins);
+    assert!(crate::vfs::path_cache::release(|| root.fs.release_path_pins().is_ok()),
+        "one op 6 release must consume all queued close notifications");
+}
+
+#[test]
+fn dev161_create_fills_name_and_attributes_after_mount_exclusion() {
+    let (_registry, root) = fixture();
+    let attrs = InodeAttrs::new(0o644, 0, 0);
+    let mut ino = 0;
+    let work = cache_work(|| {
+        root.fs.create_open(root.root, b"new", crate::vfs::NodeKind::Regular,
+            &|_| Ok(attrs), &mut |node| { ino = node.ino; Ok(()) }).unwrap();
+    });
+    let fills: Vec<_> = work.into_iter()
+        .filter(|&(work, _)| matches!(work, CacheWork::FillName(_) | CacheWork::FillAttrs(_)))
+        .collect();
+    assert_eq!(fills, [(CacheWork::FillName(ino), false), (CacheWork::FillAttrs(ino), false)]);
+}
+
+#[test]
+fn dev161_fsync_does_not_retire_a_deferred_touch_again_during_publication() {
+    let (_registry, root) = fixture();
+    let ino = root.file(root.root, b"file");
+    let node = root.fs.open(ino).unwrap();
+    root.fs.sync().unwrap();
+    root.fs.getattr(ino).unwrap();
+    root.fs.touch(&node, false);
+    let work = cache_work(|| root.fs.fsync(&node, false).unwrap());
+    assert!(!work.contains(&(CacheWork::RetireAttrs(ino), true)), "{work:?}");
+}

@@ -80,6 +80,9 @@ pub mod measurement {
         static SYNC_TIMEOUT: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnOnce()>>> =
             const { core::cell::RefCell::new(None) };
     }
+    pub fn mount_excluded() -> bool {
+        super::super::mount_lock::held_by_current_thread() != 0
+    }
     /// Run `hook` once on this thread when a sync's receipt wait next reaches
     /// its deadline, with no mount lock held, before the sync returns.
     pub fn on_sync_timeout(hook: alloc::boxed::Box<dyn FnOnce()>) {
