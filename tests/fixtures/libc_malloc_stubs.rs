@@ -133,6 +133,13 @@ fn malloc_thread_id() -> u32 {
 fn fork_child_thread_id() -> u32 {
     malloc_thread_id()
 }
+// libbreenix's fork records, in the child, the thread ID its forking thread
+// had in the parent; a host test that forks records it the same way.
+static FORK_PARENT_THREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[allow(dead_code)] // Read only by the AArch64 fork hook.
+fn fork_parent_thread_id() -> u64 {
+    FORK_PARENT_THREAD.swap(0, Relaxed)
+}
 
 struct HostThreadCache(alloc_cache::ThreadCache);
 
@@ -148,9 +155,23 @@ impl Drop for HostThreadCache {
     }
 }
 
+thread_local! {
+    // A raw clone without CLONE_SETTLS keeps its creator's thread pointer, and
+    // so reaches its creator's descriptor and cache.
+    static CACHE_ALIAS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
 fn malloc_thread_cache() -> *const alloc_cache::ThreadCache {
     thread_local! {
-        static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::new()) };
+        static CACHE: HostThreadCache = {
+            // Owned by the thread that first reaches it, as libc binds a
+            // thread's cache when the thread starts.
+            let cache = alloc_cache::ThreadCache::new();
+            cache.bind_to_caller();
+            HostThreadCache(cache)
+        };
+    }
+    if let Some(shared) = CACHE_ALIAS.with(|alias| alias.get()) {
+        return std::ptr::with_exposed_provenance(shared);
     }
     CACHE.with(|cache| &raw const cache.0)
 }

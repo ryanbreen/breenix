@@ -58,7 +58,13 @@ impl Drop for HostThreadCache {
 #[cfg(not(test))]
 fn malloc_thread_cache() -> *const alloc_cache::ThreadCache {
     thread_local! {
-        static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::new()) };
+        static CACHE: HostThreadCache = {
+            // Owned by the thread that first reaches it, as libc binds a
+            // thread's cache when the thread starts.
+            let cache = alloc_cache::ThreadCache::new();
+            cache.bind_to_caller();
+            HostThreadCache(cache)
+        };
     }
     CACHE.with(|cache| &raw const cache.0)
 }
@@ -84,6 +90,11 @@ fn malloc_thread_id() -> u32 {
 
 #[cfg(not(test))]
 fn fork_child_thread_id() -> u32 {
+    panic!("the request fixture should never fork");
+}
+
+#[cfg(all(not(test), target_arch = "aarch64"))]
+fn fork_parent_thread_id() -> u64 {
     panic!("the request fixture should never fork");
 }
 

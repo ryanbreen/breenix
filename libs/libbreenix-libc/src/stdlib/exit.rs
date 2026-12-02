@@ -158,6 +158,8 @@ pub extern "C" fn exit(status: i32) -> ! {
                 crate::stdio::flush_all();
             },
         );
+        // After the handlers, whose allocations it counts.
+        super::malloc_stats::report();
     }
     _Exit(status)
 }

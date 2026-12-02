@@ -9,6 +9,7 @@ pub(crate) mod conv;
 pub(crate) mod exit;
 pub(crate) mod floatconv;
 pub(crate) mod malloc;
+pub(crate) mod malloc_stats;
 pub(crate) mod numscan;
 pub(crate) mod rand;
 pub(crate) mod sort;

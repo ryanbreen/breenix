@@ -301,6 +301,8 @@ unsafe fn alloc_thread(guard: usize, stack: usize) -> *mut Thread {
         Thread {
             next: null_mut(),
             id: AtomicU32::new(0),
+            // On AArch64 no thread owns the cache until the thread binds it:
+            // at startup, or first thing in `entry`.
             malloc_cache: ThreadCache::new(),
             clear: AtomicU32::new(0),
             state: 0,
@@ -449,6 +451,8 @@ unsafe fn initial_stack(random: usize, env_end: usize) -> Attr {
 /// initial thread's descriptor and TLS, and install its thread pointer. No
 /// compiler TLS is accessed before this runs from libc's process entry.
 pub unsafe fn startup(envp: *const *const u8) {
+    // Both entry paths set `environ` before calling this.
+    crate::stdlib::malloc_stats::init();
     let mut e = envp;
     while !(*e).is_null() {
         e = e.add(1);
@@ -512,6 +516,7 @@ pub unsafe fn startup(envp: *const *const u8) {
         super::exit_group(127);
     }
     (*t).attr = initial_stack(random, e as usize);
+    (*t).malloc_cache.bind_to_caller();
     let id = tid();
     (*t).id.store(id, Relaxed);
     (*t).clear.store(id, Relaxed);
@@ -596,6 +601,13 @@ unsafe fn close_malloc_cache(p: *mut Thread, reaping: bool) -> bool {
 /// __breenix_after_fork has stored the child's thread ID in its descriptor.
 pub(crate) fn fork_child_thread_id() -> u32 {
     tid()
+}
+
+/// In a fork child: the thread ID the survivor had in the parent, which
+/// libbreenix's fork records; 0 when it recorded no ID.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn fork_parent_thread_id() -> u64 {
+    libbreenix::process::take_fork_parent_thread_id()
 }
 
 unsafe fn current_id() -> u32 {
@@ -861,6 +873,9 @@ pub extern "C" fn pthread_equal(a: usize, b: usize) -> i32 {
 extern "C" fn entry(arg: u64) -> ! {
     unsafe {
         let p = arg as *mut Thread;
+        // Before this thread allocates; a handler that runs first takes the
+        // central heap.
+        (*p).malloc_cache.bind_to_caller();
         // CLONE_SETTLS installed the thread pointer and CLONE_CHILD_SETTID
         // wrote this thread's ID before it was scheduled.
         (*p).id.store((*p).clear.load(Relaxed), Relaxed);
