@@ -704,6 +704,7 @@ pub mod work_test {
         RetireName(u64),
         RetireAttrs(u64),
         ProbeTerminal,
+        PublicationIndex,
         FillName(u64),
         FillAttrs(u64),
     }

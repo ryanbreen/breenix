@@ -804,13 +804,21 @@ fn dev161_create_fills_name_and_attributes_after_mount_exclusion() {
 }
 
 #[test]
-fn dev161_fsync_does_not_retire_a_deferred_touch_again_during_publication() {
+fn dev161_fsync_publishes_without_a_pathname_cache_index() {
     let (_registry, root) = fixture();
     let ino = root.file(root.root, b"file");
     let node = root.fs.open(ino).unwrap();
     root.fs.sync().unwrap();
     root.fs.getattr(ino).unwrap();
-    root.fs.touch(&node, false);
+    root.fs.write(&node, WriteReq {
+        at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false,
+    }, b"dirty").unwrap();
+    root.fs.touch(&node, true);
+    let take_work = crate::breenfs::vfs::measurement::take_work;
+    take_work();
     let work = cache_work(|| root.fs.fsync(&node, false).unwrap());
-    assert!(!work.contains(&(CacheWork::RetireAttrs(ino), true)), "{work:?}");
+    assert_eq!(take_work()[2], 1, "fsync must publish a dirty generation");
+    assert!(work.iter().all(|&(event, _)| {
+        event != CacheWork::PublicationIndex && event != CacheWork::RetireAttrs(ino)
+    }), "fsync reprocessed attributes for an unchanged cache identity: {work:?}");
 }
