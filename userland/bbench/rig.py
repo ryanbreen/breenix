@@ -221,7 +221,6 @@ def run_command(words, **kwargs):
 def wait_for_bench_host(system):
     """Wait for the same host conditions before each timed guest starts."""
     eastern = ZoneInfo("America/New_York")
-    pause = os.environ.get("BREENIX_BENCH_OVERNIGHT_PAUSE")
     while True:
         load = float(run_command(["sysctl", "-n", "vm.loadavg"], capture_output=True,
                                  text=True).stdout.split()[1])
@@ -229,9 +228,7 @@ def wait_for_bench_host(system):
         if backup.returncode not in (0, 1):
             backup.check_returncode()
         now = datetime.now(eastern)
-        overnight_ready = not pause or 6 <= now.hour < 23 or Path(pause).exists()
-        if (load < 4 and backup.returncode == 1 and overnight_ready
-                and not (now.hour == 2 and now.minute < 20)):
+        if load < 4 and backup.returncode == 1 and not (now.hour == 2 and now.minute < 20):
             print(f"{system}: start {now.isoformat(timespec='seconds')}, "
                   f"1-minute load {load:.2f}, no restic", flush=True)
             return
@@ -584,26 +581,22 @@ def failure_receipt(sample, words, error):
 
 
 class Rig:
-    systems = SYSTEMS
-
     def __init__(self, args, commit):
-        if os.environ.get("BREENIX_BENCH_BREENIX_ONLY") == "1":
-            self.systems = ("breenix",)
         self.args = args
         # The commit the stamped Breenix inputs were built from; Linux builds it too.
         self.commit = commit
         self.run_dir = CACHE / "runs" / args.run
         self.run_dir.mkdir(parents=True, exist_ok=False)
-        self.out = {system: self.run_dir / system for system in self.systems}
+        self.out = {system: self.run_dir / system for system in SYSTEMS}
         for path in self.out.values():
             path.mkdir()
         self.endpoint = TcpEndpoint()
         threading.Thread(target=self.endpoint.serve_forever, daemon=True).start()
         self.guests = {}
-        self.notes = {system: [] for system in self.systems}
+        self.notes = {system: [] for system in SYSTEMS}
         # Each guest's root mount line, as the guest reports it, by boot number: only
         # boots whose setup passed, which are the only boots that take samples.
-        self.roots = {system: {} for system in self.systems}
+        self.roots = {system: {} for system in SYSTEMS}
         # The verified build record and the run's clones of its artifacts (boot()).
         self.build = None
         self.inputs = {}
@@ -627,15 +620,14 @@ class Rig:
             self.inputs.pop(BREENIX_IMAGE).rename(disk)
         self.guests["breenix"] = Guest("breenix", self.run_dir, disk, self.args.headed,
                                         kernel=self.inputs[BREENIX_KERNEL])
-        if "linux" in self.systems:
-            linux_disk = self.run_dir / "linux-disk.raw"
-            run_command(["cp", "-c", provision_linux(), linux_disk])
-            self.guests["linux"] = Guest("linux", self.run_dir, linux_disk, self.args.headed)
-        for system in self.systems:
+        linux_disk = self.run_dir / "linux-disk.raw"
+        run_command(["cp", "-c", provision_linux(), linux_disk])
+        self.guests["linux"] = Guest("linux", self.run_dir, linux_disk, self.args.headed)
+        for system in SYSTEMS:
             wait_for_bench_host(system)
             self.guests[system].start()
             self.setup(system)
-        profiles = {system: self.guests[system].profiles[-1] for system in self.systems}
+        profiles = {system: self.guests[system].profiles[-1] for system in SYSTEMS}
         if len(set(profiles.values())) != 1:
             raise RuntimeError(f"the guests launched with different profiles: {profiles}")
         return commit
@@ -943,12 +935,12 @@ class Rig:
 
     def run(self):
         commit = self.boot()
-        before = {system: self.tcp_counters(system) for system in self.systems}
+        before = {system: self.tcp_counters(system) for system in SYSTEMS}
         cases = self.args.cases.split(",") if self.args.cases else list(CASES)
         unknown = set(cases) - set(CASES)
         if unknown:
             raise ValueError(f"unknown cases: {', '.join(sorted(unknown))}")
-        order = schedule(cases, self.args.count, self.systems, SKIP)
+        order = schedule(cases, self.args.count, SYSTEMS, SKIP)
         # Read the retransmission counters right after the last network sample, before
         # a later row can restart a guest and reset its kernel's counters.
         network = [index for index, (case, _, _) in enumerate(order) if case in NETWORK]
@@ -957,13 +949,13 @@ class Rig:
         for index, (case, number, system) in enumerate(order):
             self.sample(case, number, system)
             if index == last_network:
-                after = {system: self.tcp_counters(system) for system in self.systems}
-        after = after or dict.fromkeys(self.systems)
-        facts = {system: self.facts(system) for system in self.systems}
+                after = {system: self.tcp_counters(system) for system in SYSTEMS}
+        after = after or dict.fromkeys(SYSTEMS)
+        facts = {system: self.facts(system) for system in SYSTEMS}
         for guest in self.guests.values():
             guest.stop()
         series = [self.write(system, commit, before[system], after[system], facts[system])
-                  for system in self.systems]
+                  for system in SYSTEMS]
         remove_run_disks(self.run_dir)
         return series
 
@@ -1002,13 +994,7 @@ class Rig:
             note = (f"Production kernel and system image at {short} on a BreenFS root; bbench "
                     f"run as sshtest. Compile rows: the staged hosted fork {FORK[:9]} ({FORK_AHEAD} commits "
                     f"ahead of Linux's {FORK_BASE['channel']}).")
-        if "linux" in self.systems:
-            order = "Linux then Breenix per sample of each case; both VMs stay up and one runs a sample at a time"
-            note += " Samples alternate Linux then Breenix."
-        else:
-            order = "Breenix only, one guest, samples taken in case order"
-            note += " Breenix-only samples."
-        note += f" {tcp_summary(system, before, after)}."
+        note += f" Samples alternate Linux then Breenix. {tcp_summary(system, before, after)}."
         if self.notes[system]:
             note += f" {len(self.notes[system])} VM restart(s)."
         # Each boot's launch profile. boot() refuses guests launched with different ones,
@@ -1017,7 +1003,8 @@ class Rig:
         provenance = {
             "system": system, "commit": commit, "vmShape": vm_shape(profiles[0]),
             "launchProfiles": profiles,
-            "samples": order,
+            "samples": "Linux then Breenix per sample of each case; both VMs stay up and one "
+                       "runs a sample at a time",
             "fixture": f"{FIXTURE_BYTES // MIB} MiB file written in the guest for the "
                        "driver-map rows",
             "tcpCounters": {"atBoot": before, "afterNetworkRows": after},
