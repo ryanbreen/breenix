@@ -198,3 +198,45 @@ fn relacount_run_writes_what_the_generic_path_writes() {
         }
     }
 }
+
+#[test]
+fn relative_record_outside_writable_loads_is_rejected_in_the_run() {
+    for arch in ["aarch64", "x86_64"] {
+        let inner = Elf::read(arch, "lib/private/libinner.so");
+        let mut outer = Elf::read(arch, "lib/libouter.so");
+        relative_run(&mut outer, arch);
+        let writable = outer.writable();
+        let read_only = outer.word(outer.tag(DT_RELA));
+        let relative = relative(arch);
+        let mut cases = std::vec![
+            // (r_offset, r_info, r_addend, expected error)
+            (writable[0].1, relative, 0, ErrorKind::Bounds),
+            (writable[0].1 - 4, relative, 0, ErrorKind::Bounds),
+            (writable[1].1, relative, 0, ErrorKind::Bounds),
+            (read_only, relative, 0, ErrorKind::Bounds),
+            (u64::MAX - 7, relative, 0, ErrorKind::Bounds),
+            (writable[0].0, relative, -(OUTER_BIAS as i64) - 1, ErrorKind::InvalidRelocation),
+            (writable[0].0, relative | 1 << 32, 0, ErrorKind::InvalidRelocation),
+        ];
+        if arch == "aarch64" {
+            cases.push((writable[0].0 + 4, relative, 0, ErrorKind::InvalidRelocation));
+        }
+        let record = outer.rela(1) as u64;
+        for (target, info, addend, kind) in cases {
+            outer.set_rela(1, target, info, addend);
+            for count in [0, 4] {
+                outer.set_relacount(count);
+                let outer_bytes = outer.bytes.clone();
+                let scope = [
+                    Object::parse(OUTER, &outer_bytes, OUTER_BIAS).unwrap(),
+                    Object::parse(INNER, &inner.bytes, INNER_BIAS).unwrap(),
+                ];
+                assert_eq!(
+                    relocate(&scope, 0),
+                    Err(Error { object: OUTER, offset: record, kind, detail: b"" }),
+                    "{arch} RELACOUNT {count} target {target:#x} info {info:#x}"
+                );
+            }
+        }
+    }
+}
