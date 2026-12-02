@@ -775,6 +775,23 @@ fn dev161_walk_reuses_attributes_from_the_component_walk() {
 }
 
 #[test]
+fn directory_walk_captures_refill_generation_during_the_attribute_probe() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cred = Credentials::kernel();
+    let held = walk(b"/d", &cred).unwrap();
+    root.fs.setattr(dir, SetAttr { mode: Some(0o700), ..SetAttr::default() }).unwrap();
+
+    let work = cache_work(|| {
+        let resolved = walk(b"/d", &cred).unwrap();
+        assert!(Arc::ptr_eq(resolved.handle().unwrap(), held.handle().unwrap()));
+    });
+    let probes = work.iter().filter(|&&(event, _)| event == CacheWork::ReadAttrs(dir)).count();
+    assert_eq!(probes, 1, "the miss should capture the fill generation in the same set lock");
+    assert!(work.contains(&(CacheWork::FillAttrs(dir), false)));
+}
+
+#[test]
 fn dev161_op6_drains_more_than_one_batch_of_directory_releases() {
     let (_registry, root) = fixture();
     let pins: Vec<_> = (0..17).map(|index| {

@@ -408,6 +408,8 @@ impl PathCache {
             return Ok(attrs);
         }
 
+        #[cfg(test)]
+        work_test::record(work_test::Work::ReadAttrs(key.ino));
         let generation = key.attrs().lock().generation;
         let snapshot = read()?;
         let value = snapshot.value;
