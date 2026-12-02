@@ -36,9 +36,28 @@ is at least 1, at most `next_group`, and within one ring of it. Sequence
 numbers and checkpoint generations are monotonic. The writer refuses a new
 reservation if it would exhaust the representable sequence space.
 
-**v1 volumes use an offline, out-of-place upgrade.** The v2 mount path opens
-v1 read-only, with the original v1 recovery rules, and refuses a writable v1
-mount. Existing v1 installs keep their v1 writer until rollout is authorized.
+**PR 4 selects the format per volume.** The existing boot, persistent boot
+and explicit mount entry points keep their mount flags. After validating
+the superblock envelopes and checking that they agree on format, select the
+recovery and write path by the incompat bits of the volume.
+
+| Validated incompat bits | Writable mount path |
+| --- | --- |
+| `0x1` (v1) | Existing v1 writer |
+| `0x3` (v2) | D3 replay and intent-log writer |
+
+A valid v1 volume keeps v1 recovery on read-only and writable mounts.
+Preserve existing read-only flags, device restrictions and frozen-root
+restrictions. PR 4 opts in a volume by explicitly creating a v2 image with
+`breenfs-mkfs --format=v2`. Existing v1 roots and default image creation
+continue to use v1. Mounting a v1 volume never converts it.
+DEV-39(2) detail correction. The v1 branch retains writable mounts because
+the existing suite and persistent boot callers both request the v1 writer.
+[Boot mount](../../kernel/src/fs/breenfs/boot.rs#L26)
+[Persistent boot](../../kernel/src/fs/vfs/boot.rs#L168)
+[Current v1 slot validation](../../kernel/src/fs/breenfs/format.rs#L453)
+
+**v1 volumes use an offline, out-of-place upgrade.**
 The converter takes an offline, checked v1 source, makes a block-preserving
 copy on a detached target, and reserves a suitably aligned run from genuinely
 free space in that copy. It accounts for that range in a new space root,
@@ -400,7 +419,7 @@ conservative per-action bounds and the disk's checkpoint reserve.
 | 1 | This design and the D6 attribution | Review the exact crash cuts and the prediction arithmetic. Documentation-only, so there is no red test commit. |
 | 2 | v2 slot and group codec, safe ring reader, independent checker format layer | Feed raw v2 images with a complete group, an old-lap group, and a sector-torn tail, plus an interior gap. Compare exact recovered LSNs and diagnostic classes. V1 rejects the valid v2 fixture. Set the published packed format before enabling v2 mounts. |
 | 3 | Ordered apply, shared reservations, COW checkpoint, replay and host tooling | In the existing crash-image device, force cuts around bulk prerequisite flush, append, both checkpoint fences and wrap. Use one sequence containing a hard link, overwrite rename, append and snapshot, with an exact namespace/byte/ID model. Crash recovery itself before and after a slot write and compare the model again. The old writer cannot recover the log-only durable sequence. Force a later group's staged extent into the earliest otherwise-free run and verify earlier replay allocations skip it. |
-| 4 | Kernel foreground overlay, bounded workers and sync receipts; opt-in v2 | Drive a fixed interleaving: refuse the first append preparation, admit a newer edit while it is parked, then let append flush succeed while the checkpoint is parked separately. Assert exact old/new reader views, blocked-then-paid receipts, and one grant settlement after install. Drive the same fixture with a full ring and an admission allocation refusal. Require 0 foreground tree edits per warm create/unlink and one successful append plus one flush for a ready, dirty 4 KiB `fsync`; v1 still edits trees and waits on whole-generation publication. |
+| 4 | Kernel foreground overlay, bounded workers and sync receipts on explicitly created v2 volumes | Drive a fixed interleaving: refuse the first append preparation, admit a newer edit while it is parked, then let append flush succeed while the checkpoint is parked separately. Assert exact old/new reader views, blocked-then-paid receipts, and one grant settlement after install. Drive the same fixture with a full ring and an admission allocation refusal. Require 0 foreground tree edits per warm create/unlink and one successful append plus one flush for a ready, dirty 4 KiB `fsync`. As a control, a v1 image mounted writable through the same entry point still edits trees and waits on whole-generation publication. Remount it and verify the bytes. |
 | 5 | Offline conversion and rollout tooling | Convert a populated v1 fixture with a snapshot and writable clone. Cut the detached target at format publication and verify the v1 source still checks and matches its manifest. Validate the completed target with the independent checker and compare per-root manifests and sharing; force a reservation failure. V1 tooling cannot create a valid upgraded image. |
 
 Put each implementation oracle in its own first commit. Drive the production
