@@ -143,7 +143,7 @@ impl ChainStorage {
         header: 0, status: 0, frames: [0; MAX_SEGMENTS], frame_count: 0, contiguous_bytes: 0,
     };
 
-    #[cfg(all(target_arch = "aarch64", not(test)))]
+    /// One physically contiguous DMA run for a chain slot.
     pub fn contiguous(header: u64, status: u64, base: u64, bytes: usize) -> Self {
         let mut storage = Self { header, status, frame_count: 1, contiguous_bytes: bytes, ..Self::EMPTY };
         storage.frames[0] = base;
@@ -205,7 +205,6 @@ impl Limits {
 
     /// Divide one device's RAM allowance and ring credits among its slots.
     /// The smallest device bounds can yield a sub-page transfer per slot.
-    #[cfg(all(target_arch = "aarch64", not(test)))]
     pub fn pool_plan(self, size: u16, budget_bytes: usize) -> Option<(usize, usize)> {
         let chains = MAX_CHAINS.min(size as usize / 3).min(budget_bytes / FRAME_BYTES);
         if chains == 0 {
@@ -505,14 +504,13 @@ impl<R: RingMemory> BlkQueue<R> {
 
     /// Only the reservation holder may copy into this run. Stop never
     /// reassigns reservations; submit checks the stopped state after the copy.
-    #[cfg(all(target_arch = "aarch64", not(test)))]
     pub fn reserved_write_buffer(&self, slot: usize, len: usize) -> Option<u64> {
         let storage = &self.storage[slot];
         (self.slots[slot] == Slot::Reserved && len <= storage.contiguous_bytes)
             .then_some(storage.frames[0])
     }
 
-    #[cfg(all(target_arch = "aarch64", not(test)))]
+    /// Stage a write after its reservation holder has filled the DMA run.
     pub fn submit_copied_write(
         &mut self,
         dma: &mut impl DmaMemory,

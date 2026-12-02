@@ -73,6 +73,11 @@ Use each half's own Linux series, the DEV-123 sitting lock and the quiet
 host rules. Record the four series in Vigil and apply the DEV-82,
 DEV-105 and DEV-114 rules. Profile named misses.
 
+The review adds a pool geometry and contiguous DMA check using the shared
+queue engine and a stop-during-reservation check using the MMIO transfer
+host harness, because the original custody fixture only used the generic
+submission path.
+
 ## W1b: direct DMA from cache frames
 
 [`GenFrame::copy_to`](../../kernel/src/memory/file_map.rs#L753) holds the
