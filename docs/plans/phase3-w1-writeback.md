@@ -31,8 +31,10 @@ the E3-8b decision, after K5.
 - Send up to a window's worth of consecutive file data per cache-admitted
   call on the pooled MMIO path. Join physical neighbors only when needed.
   Publish the first chain while later chains are still being copied. The
-  reservation keeps that copy outside the engine lock and IRQ mask. Each chain's sector advances by its submitted bytes
-  divided by 512. Retain the existing 64 KiB path for other backends.
+  reservation keeps that copy outside the engine lock and IRQ mask. Each
+  chain's sector advances by its submitted bytes divided by 512. Retain
+  the 64 KiB path for other backends. The block cache visits only entries
+  present in each window during its IRQ-masked invalidation.
 - Keep the 256-block REF bound, tail preservation and CRC calculation on
   the generation's copied bytes. Drain all data chains and the staged
   node writes before the first flush. Write the superblocks, issue the
