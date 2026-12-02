@@ -434,6 +434,23 @@ fn commit_keeps_unchanged_name_and_attribute_entries() {
 }
 
 #[test]
+fn d1_review_cold_anchor_reads_attributes_once() {
+    let (_registry, root) = fixture();
+    // A walk can race cache release, which prevents a fill from masking
+    // a second attribute read with a cache hit.
+    let before = root.passes();
+    let mut result = None;
+    assert!(crate::vfs::path_cache::release(|| {
+        result = Some(walk(b"/", &Credentials::kernel()));
+        true
+    }));
+    let resolved = result.unwrap().unwrap();
+    assert!(matches!(resolved.target, Target::Inode { ino, .. } if ino == root.root));
+    assert_eq!(resolved.handle().unwrap().ino, root.root);
+    assert_eq!(root.passes() - before, 2, "cold anchor needs one open and one getattr");
+}
+
+#[test]
 fn warm_absolute_stat_uses_no_backend_passes() {
     let (_registry, root) = fixture();
     let dir = root.dir(root.root, b"dir");
