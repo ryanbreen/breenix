@@ -87,10 +87,14 @@ breenix_uaccess_fixup:
 // bytes are one block ending at the copy's end, overlapping bytes already
 // copied, when that block lies within one page; otherwise the narrow routine
 // finishes. A fault on the head word resumes the byte head with the same
-// registers. A fault on a block's user word resumes the narrow routine at the
-// start of that block, which finishes the copy or stops at the exact first
-// byte it cannot reach. A write so resumed stores the block's earlier words
-// again with the same bytes.
+// registers. x16 holds the user address up to which the destination already
+// holds the copy (the head word's 8 bytes, or the bytes the last block
+// overlaps). A fault on a block's user word resumes the narrow routine at the
+// later of x16 and the end of the block's words already stored (none for a
+// read; the words before the faulting one for a write), which finishes the
+// copy or stops at the exact first byte it cannot reach. The count returned
+// therefore covers every byte written, even when the buffer is revoked
+// between the fault and the retry.
 //
 // With FEAT_MOPS the Rust callers use the forward-only copy instead, with
 // unprivileged reads (CPYF*RT) or writes (CPYF*WT). A fault the handler cannot
@@ -114,11 +118,19 @@ core::arch::global_asm!(
     .global breenix_uaccess_load_head8_fixup
     .global breenix_uaccess_load_block
     .global breenix_uaccess_load_block_end
+    .global breenix_uaccess_load_block_fixup
     .global breenix_uaccess_store_head
     .global breenix_uaccess_store_head8
     .global breenix_uaccess_store_head8_fixup
     .global breenix_uaccess_store_block
-    .global breenix_uaccess_store_block_end
+    .global breenix_uaccess_store_block_w1
+    .global breenix_uaccess_store_block_w2
+    .global breenix_uaccess_store_block_w3
+    .global breenix_uaccess_store_block_w4
+    .global breenix_uaccess_store_block_w5
+    .global breenix_uaccess_store_block_w6
+    .global breenix_uaccess_store_block_w7
+    .global breenix_uaccess_store_block_fixup
     .global breenix_uaccess_read_mops
     .global breenix_uaccess_read_mops_start
     .global breenix_uaccess_read_mops_end
@@ -192,6 +204,7 @@ breenix_uaccess_load:
     mov x0, #0
     ret
 .Lread_wide:
+    mov x16, x1
     ands x4, x1, #7
     b.eq .Lread_block
     mov x5, #8
@@ -202,6 +215,7 @@ breenix_uaccess_load:
 breenix_uaccess_load_head8:
     ldtr x3, [x1]
     str x3, [x0]
+    add x16, x1, #8
     add x0, x0, x4
     add x1, x1, x4
     sub x2, x2, x4
@@ -239,18 +253,33 @@ breenix_uaccess_load_block_end:
     cmp x2, #64
     b.hs .Lread_block
 // The last 0..63 bytes: one block ending at the copy's end, overlapping bytes
-// already copied, when that block lies within one page.
+// already copied, when that block lies within one page. Otherwise the narrow
+// routine finishes from the end of what is already copied (the fix-up below).
 .Lread_last:
     cbz x2, .Lread_done
     sub x4, x2, #64
     add x5, x1, x4
     and x5, x5, #0xfff
     cmp x5, #0xfc0
-    b.hi breenix_uaccess_read_narrow
+    b.hi breenix_uaccess_load_block_fixup
+    cmp x1, x16
+    csel x16, x1, x16, hi
     add x1, x1, x4
     add x0, x0, x4
     mov x2, #64
     b .Lread_block
+// A fault on a block's user word: none of the block has reached the kernel
+// buffer, which holds the user bytes up to x16 (the head word's, or the bytes
+// the last block overlaps) or up to the block's start. The narrow routine
+// resumes at the later of the two.
+breenix_uaccess_load_block_fixup:
+    cmp x16, x1
+    csel x3, x16, x1, hi
+    sub x3, x3, x1
+    add x0, x0, x3
+    add x1, x1, x3
+    sub x2, x2, x3
+    b breenix_uaccess_read_narrow
 // breenix_uaccess_read_mops(dst: x0 kernel, src: x1 user, len: x2) -> x0 (the bytes not copied)
 breenix_uaccess_read_mops:
 breenix_uaccess_read_mops_start:
@@ -320,6 +349,7 @@ breenix_uaccess_store:
     mov x0, #0
     ret
 .Lwrite_wide:
+    mov x16, x0
     ands x4, x0, #7
     b.eq .Lwrite_block
     mov x5, #8
@@ -330,6 +360,7 @@ breenix_uaccess_store:
     ldr x3, [x1]
 breenix_uaccess_store_head8:
     sttr x3, [x0]
+    add x16, x0, #8
     add x0, x0, x4
     add x1, x1, x4
     sub x2, x2, x4
@@ -354,32 +385,71 @@ breenix_uaccess_store_head:
     ldp x9, x10, [x1, #48]
 breenix_uaccess_store_block:
     sttr x3, [x0]
+breenix_uaccess_store_block_w1:
     sttr x4, [x0, #8]
+breenix_uaccess_store_block_w2:
     sttr x5, [x0, #16]
+breenix_uaccess_store_block_w3:
     sttr x6, [x0, #24]
+breenix_uaccess_store_block_w4:
     sttr x7, [x0, #32]
+breenix_uaccess_store_block_w5:
     sttr x8, [x0, #40]
+breenix_uaccess_store_block_w6:
     sttr x9, [x0, #48]
+breenix_uaccess_store_block_w7:
     sttr x10, [x0, #56]
-breenix_uaccess_store_block_end:
     add x0, x0, #64
     add x1, x1, #64
     sub x2, x2, #64
     cmp x2, #64
     b.hs .Lwrite_block
 // The last 0..63 bytes: one block ending at the copy's end, overlapping bytes
-// already copied, when that block lies within one page.
+// already copied, when that block lies within one page. Otherwise the narrow
+// routine finishes from the end of what is already written (the table's
+// entry 0 below).
 .Lwrite_last:
     cbz x2, .Lwrite_done
     sub x4, x2, #64
     add x5, x0, x4
     and x5, x5, #0xfff
     cmp x5, #0xfc0
-    b.hi breenix_uaccess_write_narrow
+    b.hi breenix_uaccess_store_block_fixup
+    cmp x0, x16
+    csel x16, x0, x16, hi
     add x0, x0, x4
     add x1, x1, x4
     mov x2, #64
     b .Lwrite_block
+// A fault on a block's user word k: the block's words 0..k-1 are written, and
+// the user buffer already holds the copy up to x16 (the head word's bytes, or
+// the bytes the last block overlaps). Entry k of this table, two instructions
+// each, resumes the narrow routine at the later of the two ends.
+breenix_uaccess_store_block_fixup:
+    mov x17, #0
+    b .Lwrite_block_resume
+    mov x17, #8
+    b .Lwrite_block_resume
+    mov x17, #16
+    b .Lwrite_block_resume
+    mov x17, #24
+    b .Lwrite_block_resume
+    mov x17, #32
+    b .Lwrite_block_resume
+    mov x17, #40
+    b .Lwrite_block_resume
+    mov x17, #48
+    b .Lwrite_block_resume
+    mov x17, #56
+.Lwrite_block_resume:
+    add x17, x0, x17
+    cmp x17, x16
+    csel x17, x17, x16, hi
+    sub x17, x17, x0
+    add x0, x0, x17
+    add x1, x1, x17
+    sub x2, x2, x17
+    b breenix_uaccess_write_narrow
 // breenix_uaccess_write_mops(dst: x0 user, src: x1 kernel, len: x2) -> x0 (the bytes not copied)
 breenix_uaccess_write_mops:
 breenix_uaccess_write_mops_start:
@@ -460,6 +530,8 @@ extern "C" {
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load_block_end: u8;
     #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_load_block_fixup: u8;
+    #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_store_head: u8;
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_store_head8: u8;
@@ -468,7 +540,21 @@ extern "C" {
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_store_block: u8;
     #[cfg(target_arch = "aarch64")]
-    static breenix_uaccess_store_block_end: u8;
+    static breenix_uaccess_store_block_w1: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_block_w2: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_block_w3: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_block_w4: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_block_w5: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_block_w6: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_block_w7: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store_block_fixup: u8;
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_read_mops_start: u8;
     #[cfg(target_arch = "aarch64")]
@@ -514,8 +600,9 @@ pub fn uaccess_fixup(pc: u64, addr: u64) -> Option<u64> {
         return None;
     }
     // A word fault resumes at the byte loop with the same pointers and count.
-    // A wide block's word fault resumes the narrow routine at the block's
-    // start, and a FEAT_MOPS copy's fault at the progress its registers hold.
+    // A wide block's word fault resumes the narrow routine at the end of what
+    // the copy has written, and a FEAT_MOPS copy's fault at the progress its
+    // registers hold.
     #[cfg(target_arch = "aarch64")]
     {
         if pc == core::ptr::addr_of!(breenix_uaccess_load8) as u64 {
@@ -530,22 +617,24 @@ pub fn uaccess_fixup(pc: u64, addr: u64) -> Option<u64> {
         if pc == core::ptr::addr_of!(breenix_uaccess_store_head8) as u64 {
             return Some(core::ptr::addr_of!(breenix_uaccess_store_head8_fixup) as u64);
         }
-        let blocks = [
-            (
-                core::ptr::addr_of!(breenix_uaccess_load_block),
-                core::ptr::addr_of!(breenix_uaccess_load_block_end),
-                core::ptr::addr_of!(breenix_uaccess_read_narrow),
-            ),
-            (
-                core::ptr::addr_of!(breenix_uaccess_store_block),
-                core::ptr::addr_of!(breenix_uaccess_store_block_end),
-                core::ptr::addr_of!(breenix_uaccess_write_narrow),
-            ),
+        let load_block = core::ptr::addr_of!(breenix_uaccess_load_block) as u64;
+        if pc >= load_block && pc < core::ptr::addr_of!(breenix_uaccess_load_block_end) as u64 {
+            return Some(core::ptr::addr_of!(breenix_uaccess_load_block_fixup) as u64);
+        }
+        let store_words = [
+            core::ptr::addr_of!(breenix_uaccess_store_block),
+            core::ptr::addr_of!(breenix_uaccess_store_block_w1),
+            core::ptr::addr_of!(breenix_uaccess_store_block_w2),
+            core::ptr::addr_of!(breenix_uaccess_store_block_w3),
+            core::ptr::addr_of!(breenix_uaccess_store_block_w4),
+            core::ptr::addr_of!(breenix_uaccess_store_block_w5),
+            core::ptr::addr_of!(breenix_uaccess_store_block_w6),
+            core::ptr::addr_of!(breenix_uaccess_store_block_w7),
         ];
-        for (start, end, resume) in blocks {
-            if pc >= start as u64 && pc < end as u64 {
-                return Some(resume as u64);
-            }
+        if let Some(word) = store_words.iter().position(|&insn| pc == insn as u64) {
+            // The fix-up table's entries are two instructions (8 bytes) each.
+            let table = core::ptr::addr_of!(breenix_uaccess_store_block_fixup) as u64;
+            return Some(table + 8 * word as u64);
         }
         if let Some(resume) = uaccess_mops_resume(pc) {
             return Some(resume);
