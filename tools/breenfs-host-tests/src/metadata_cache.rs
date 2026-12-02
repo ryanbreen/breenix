@@ -22,7 +22,11 @@ impl Wait for NoWait {
 struct Disk {
     bytes: HostMutex<Vec<u8>>,
     reads: AtomicU64,
+    flush_hook: HostMutex<Option<Box<FlushHook>>>,
 }
+
+type FlushHook = dyn FnMut(&Disk) -> Result<(), BlockError> + Send;
+
 impl BlockDevice for Disk {
     fn block_size(&self) -> usize {
         BLOCK_SIZE
@@ -57,7 +61,10 @@ impl BlockDevice for Disk {
         Ok(())
     }
     fn flush(&self) -> Result<(), BlockError> {
-        Ok(())
+        match self.flush_hook.lock().unwrap().as_mut() {
+            Some(hook) => hook(self),
+            None => Ok(()),
+        }
     }
 }
 
@@ -69,6 +76,7 @@ fn fixture(count: usize) -> (Arc<BreenFs<NoWait>>, Arc<Disk>, Vec<u64>) {
     let disk = Arc::new(Disk {
         bytes: HostMutex::new(vec![0; 64 * 1024 * 1024]),
         reads: AtomicU64::new(0),
+        flush_hook: HostMutex::new(None),
     });
     let sb = Superblock {
         fs_uuid: [0x29; 16],
@@ -166,6 +174,67 @@ fn d4_adopted_nodes_match_device_decoding_byte_for_byte() {
         assert_eq!(adopted.encode().unwrap(), (ptr, bytes), "node {ptr:?}");
         assert_eq!(disk.reads.load(Ordering::Relaxed), reads, "node was read back");
     }
+}
+
+fn written_pointer(disk: &Disk, addr: u64) -> BlockPtr {
+    let bytes = DeviceStore(disk).get(addr).unwrap();
+    let header = NodeHeader::decode(&bytes).unwrap();
+    BlockPtr {
+        addr: header.addr,
+        generation: header.generation,
+        level: header.level,
+        csum: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+    }
+}
+
+#[test]
+fn d4_failed_and_rolled_back_commit_keeps_its_nodes_out_of_the_cache() {
+    use super::super::commit::publication_measurement;
+
+    let (fs, disk, inodes) = fixture(2);
+    chmod(&fs, inodes[0], 0o644);
+    fs.sync().unwrap();
+    let durable = fs.inner.state.lock().durable.clone();
+
+    // Keep the successfully flushed nodes. Roll back the superblock writes
+    // when their flush fails, so the written nodes cannot be found via recovery.
+    let mut stable = None;
+    *disk.flush_hook.lock().unwrap() = Some(Box::new(move |disk| {
+        let mut bytes = disk.bytes.lock().unwrap();
+        match stable.take() {
+            None => {
+                stable = Some(bytes.clone());
+                Ok(())
+            }
+            Some(first_flush) => {
+                *bytes = first_flush;
+                Err(BlockError::IoError)
+            }
+        }
+    }));
+    chmod(&fs, inodes[0], 0o640);
+    publication_measurement::start();
+    assert_eq!(fs.sync(), Err(Errno(EIO)));
+    let writes = publication_measurement::take().staged;
+    assert!(!writes.is_empty());
+    assert_eq!(recover::recover(disk.as_ref(), false).unwrap().generation, durable.generation);
+    assert_eq!(fs.inner.state.lock().durable.generation, durable.generation);
+
+    // Widen only this probe's generation ceiling to expose an accidental
+    // cache admission even though recovery will never name these pointers.
+    let mut probe = durable.clone();
+    probe.generation += 1;
+    let store = fs.inner.cache.store(disk.clone(), &probe, &fs.inner.decoded);
+    for (addr, _) in writes {
+        let ptr = written_pointer(&disk, addr);
+        assert_eq!(ptr.generation, probe.generation);
+        let reads = disk.reads.load(Ordering::Relaxed);
+        store.read_node(ptr).unwrap();
+        assert_eq!(disk.reads.load(Ordering::Relaxed) - reads, 1, "failed commit node was adopted");
+    }
+    let reads = disk.reads.load(Ordering::Relaxed);
+    store.read_node(durable.space_root).unwrap();
+    assert_eq!(disk.reads.load(Ordering::Relaxed), reads, "successful commit control was not adopted");
 }
 
 #[test]
