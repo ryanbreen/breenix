@@ -724,18 +724,20 @@ def slab_slack_growth_limit_pages():
 
 
 def slab_slack_check(suite, before_line, after_line, details):
-    """(credit, problem) for the slab size classes' slack between two MEMORY lines (DEV-158(2)).
+    """(credit, problem) for the slab size classes between two MEMORY lines (DEV-158(2), DEV-162(3)(a)).
 
     Each line's `slab_slack` is its side's total; `details` are the serial's
     `SUITE_MEMORY_DETAIL <suite> <side> slab class=<size> slabs=<n> live=<objects> empty=<n> slack=<p>`
     rows (`memory_details`). Lines without `slab_slack` predate the count and credit 0, so
     their slab pages count whole. `credit` is the pages that come off the free count's
-    shortfall: per class, its slack growth, but no more than the slab pages it newly took,
-    the runner's `slab_credit` (a free inside a slab that stays gives back no frame, so it
-    earns no credit; live objects filling slabs already held lower the slack and add).
-    `problem` is a string that fails the reading: rows missing or inconsistent, class sets
-    that differ, or a class whose slack grew by more than the runner's bound, which it
-    names. Lines that carry `slab_slack` with no rows given get a problem."""
+    shortfall, one aggregate over the classes, the runner's `slab_credit`: S, the classes'
+    net change in slabs, less max(L, 0), L their net change in live objects as pages (an
+    object gained takes 1 / (4096 // size) of a slab, one freed gives back size / 4096 of a
+    page), at most the classes' count times the runner's per-class bound, rounded down. So
+    the count is at least the pages kept outside the slab layer plus max(L, 0), and slack
+    past the cap counts as pages. `problem` is a string that fails the reading: rows missing
+    or inconsistent, or class sets that differ. Lines that carry `slab_slack` with no rows
+    given get a problem."""
     totals = [re.search(r' slab_slack=(\d+)(?: |$)', line) for line in (before_line, after_line)]
     if not any(totals):
         return 0, None
@@ -764,7 +766,7 @@ def slab_slack_check(suite, before_line, after_line, details):
         per_slab = 4096 // size
         if slack != slabs - -(-live // per_slab) or slack < 0:
             return 0, f"slab class {size}'s {side} slack {slack} is not its slabs less its live pages"
-        sides[side][size] = (slabs, slack, Fraction(slabs * per_slab - live, per_slab))
+        sides[side][size] = (slabs, slack, live)
     for side, total in (("before", before_total), ("after", after_total)):
         if not sides[side]:
             return 0, f"the {side} reading has no slab class rows"
@@ -772,18 +774,19 @@ def slab_slack_check(suite, before_line, after_line, details):
             return 0, f"the {side} slab class rows do not sum to its slab_slack={total}"
     if list(sides["before"]) != list(sides["after"]):
         return 0, "the slab classes differ between the readings"
-    # Exact per class, in pages as fractions; only the sum is rounded, down (the review
-    # of e0ba6976a), as the runner's `slab_credit` does.
-    credit = math.floor(sum(min(sides["after"][size][2] - old_exact, max(0, sides["after"][size][0] - old_slabs))
-                            for size, (old_slabs, _, old_exact) in sides["before"].items()))
     try:
         limit = slab_slack_growth_limit_pages()
     except (OSError, ValueError) as error:
-        return credit, f"cannot read the slab slack bound: {error}"
-    grown = [f"slab class {size} slack grew {float(sides['after'][size][2] - old_exact):.2f} pages "
-             f"({old} to {sides['after'][size][1]}), more than {limit}"
-             for size, (_, old, old_exact) in sides["before"].items() if sides["after"][size][2] - old_exact > limit]
-    return credit, "; ".join(grown) or None
+        return 0, f"cannot read the slab slack bound: {error}"
+    # One aggregate, exact in pages as fractions; only the credit is rounded, down, as the
+    # runner's `slab_credit` does (DEV-162(3)(a)).
+    slabs_net = sum(sides["after"][size][0] - old_slabs for size, (old_slabs, _, _) in sides["before"].items())
+    live_net = Fraction(0)
+    for size, (_, _, old_live) in sides["before"].items():
+        gained = sides["after"][size][2] - old_live
+        live_net += Fraction(gained, 4096 // size) if gained > 0 else Fraction(gained * size, 4096)
+    cap = len(sides["before"]) * limit
+    return math.floor(min(slabs_net - max(live_net, 0), cap)), None
 
 
 def memory_credit(suite, before_line, after_line, details):

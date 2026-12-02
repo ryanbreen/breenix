@@ -10,12 +10,11 @@ in three boots while its slab pages moved by +19, +30 and +40, so its reading re
 DEV-158(2)(a): each reading release stamps every class's slabs, live objects (objects
 in use: handed out by the slabs and in no magazine) and empty slabs, and its slack,
 slabs less ceil(live / (4096 / size)): each object takes its share of a slab, the slab's
-unused tail included. The verdict takes off the shortfall each class's slack growth, but
-no more than the slab pages it newly took; a class whose slack grows past
-`SLAB_SLACK_GROWTH_LIMIT_PAGES` fails the reading and is named. Live objects count page
-for page: each class's credit is exact and only the sum is rounded, down (the review of
-e0ba6976a: a 400-byte class's tails, and half a page rounded away in each of two classes,
-each passed a 49-page leak at 48).
+unused tail included. Live objects count page for page, exactly, and only the credit is
+rounded, down (the review of e0ba6976a: a 400-byte class's tails, and half a page rounded
+away in each of two classes, each passed a 49-page leak at 48). Until DEV-162 the credit
+was each class's slack growth, at most the slab pages it newly took, and a class whose
+slack grew past `SLAB_SLACK_GROWTH_LIMIT_PAGES` failed the reading.
 
 The production reader, settle loop and verdict run here against fixture proc files
 (the Rust half), and the production scorer against the serial the runner prints (the
