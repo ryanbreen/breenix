@@ -421,6 +421,9 @@ name = "exec_segments"
 name = "exec_victim_install_structure"
 
 [[test]]
+name = "executable_frame_sync_structure"
+
+[[test]]
 name = "exit_tally_structure"
 
 [[test]]
