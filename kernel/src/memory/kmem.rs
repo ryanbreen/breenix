@@ -490,8 +490,10 @@ pub fn note_fault_out_of_memory() {
 /// 3 heap lines, 18 allocator and slab lines, a row per class, the kernel
 /// windows' 14, the span and vmap layers' 5, a row per span arena for up to
 /// 8 CPUs and the shared one (more grow the buffer), the reading release's
-/// row, a slack row per arena for the same 9, and a stamp row per class.
-pub const STATS_LINES: usize = 3 + 18 + CLASS_COUNT + 14 + 5 + 9 + 1 + 9 + CLASS_COUNT;
+/// row, a slack row per arena for the same 9, and a stamp row per class;
+/// and a page row for the descriptors, the magazines and each of the 2
+/// named caches.
+pub const STATS_LINES: usize = 3 + 18 + CLASS_COUNT + 14 + 5 + 9 + 1 + 9 + CLASS_COUNT + 4;
 
 /// The heap's size, the slow path's counts, and a row per size class, as
 /// `name value` lines.
@@ -515,6 +517,14 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(out, "slab_cpus_registered {}", load(&CPUS_REGISTERED))?;
     writeln!(out, "slab_cpus_shared {}", load(&CPUS_UNREGISTERED))?;
     writeln!(out, "slab_overhead_pages {}", KMEM.overhead_pages())?;
+    // The slab page source's pages outside the size classes, by kind, so a
+    // reader can tell one kind's page from another's at the frames report's
+    // shared site (the round 2 review of #3443, Major 5).
+    writeln!(out, "slab_pages_descriptors {}", KMEM.descriptor_pages())?;
+    writeln!(out, "slab_pages_magazines {}", KMEM.magazine_pages())?;
+    for (name, pages) in super::slab::slab_pages() {
+        writeln!(out, "slab_pages_named_{name} {pages}")?;
+    }
     for (class, size) in CLASSES.iter().enumerate() {
         let stats = class_stats(class);
         writeln!(

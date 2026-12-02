@@ -873,7 +873,17 @@ impl<B: Backing> Kmem<B> {
 
     /// Pages held by the descriptor and magazine caches.
     pub fn overhead_pages(&self) -> usize {
-        self.descriptors.stats().slabs + self.magazines.iter().map(|cache| cache.stats().slabs).sum::<usize>()
+        self.descriptor_pages() + self.magazine_pages()
+    }
+
+    /// Pages held by the descriptor cache.
+    pub fn descriptor_pages(&self) -> usize {
+        self.descriptors.stats().slabs
+    }
+
+    /// Pages held by the magazine caches.
+    pub fn magazine_pages(&self) -> usize {
+        self.magazines.iter().map(|cache| cache.stats().slabs).sum()
     }
 
     /// Acquisitions of the locks CPUs share: each class's slab lock and

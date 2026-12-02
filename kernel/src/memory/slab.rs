@@ -274,6 +274,18 @@ fn named() -> [&'static SlabCache; 2] {
     [&FD_TABLE_SLAB, &SIGNAL_HANDLERS_SLAB]
 }
 
+/// Each named cache's name and the slab pages it holds; a cache of objects
+/// above a page holds none (its objects are span blocks).
+pub(super) fn slab_pages() -> [(&'static str, usize); 2] {
+    named().map(|cache| {
+        let pages = match &cache.objects {
+            Objects::Slabs(slabs) => slabs.stats().slabs,
+            Objects::Large(_) => 0,
+        };
+        (cache.name, pages)
+    })
+}
+
 /// Pages the named caches could give back now: their empty slabs.
 pub(super) fn reclaimable() -> usize {
     named().iter().map(|cache| cache.reclaimable()).sum()
