@@ -63,6 +63,10 @@ fn malloc_thread_id() -> u32 {
 fn fork_child_thread_id() -> u32 {
     1
 }
+#[allow(dead_code)] // Read only by the fork hook, which the cost loop never calls.
+fn fork_parent_thread_id() -> u64 {
+    0
+}
 
 // libc reads RUNTIME_READY with Acquire, then the descriptor through the
 // thread pointer. The descriptor here is one static, reached the same way.

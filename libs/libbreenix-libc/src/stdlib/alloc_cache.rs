@@ -418,22 +418,33 @@ pub(crate) fn before_fork() -> Option<ForkGuard> {
 /// store and stays valid during an edit, so the child rebuilds the back links
 /// and the partial index from those links.
 ///
-/// On AArch64 the survivor's cache is bound to the child's thread ID, and the
-/// other threads' caches stay as the fork copied them, with their
-/// reservations abandoned: each was edited only by its owner, with plain
-/// stores no other thread orders against, so a copied bin can reflect part of
-/// an edit, and releasing its entries could free a slot a different thread
-/// had already received. A child made by the bare fork syscall skips this
-/// hook, so its survivor's cache stays bound to the parent's thread ID and
-/// the child allocates from the central heap.
+/// On AArch64 the cache the survivor's thread pointer reaches is bound to the
+/// child's thread ID only if the survivor owned it in the parent, by the ID
+/// libbreenix's fork recorded there. Otherwise it is left unbound: a raw
+/// clone made without CLONE_SETTLS reaches its creator's cache, which the
+/// creator may have been editing when the fork copied it. The other threads'
+/// caches stay as the fork copied them, with their reservations abandoned:
+/// each was edited only by its owner, with plain stores no other thread
+/// orders against, so a copied bin can reflect part of an edit, and releasing
+/// its entries could free a slot a different thread had already received. A
+/// child made by the bare fork syscall skips this hook, so its survivor's
+/// cache stays bound to the parent's thread ID and the child allocates from
+/// the central heap.
 #[cfg(target_arch = "aarch64")]
 pub(crate) unsafe fn after_fork(pid: u32) {
     // libc's fork calls libbreenix's, so the hook can run twice.
     if PROCESS.load(Acquire) == pid {
         return;
     }
+    let forked_by = crate::fork_parent_thread_id();
     if let Some(survivor) = crate::malloc_thread_cache().as_ref() {
-        survivor.bind_to_caller();
+        // An owner that forked from a handler inside its own edit copied
+        // BUSY; that edit resumes in the child and leaves IDLE behind.
+        if forked_by != 0 && survivor.owner.load(Relaxed) == forked_by {
+            survivor.bind_to_caller();
+        } else {
+            survivor.owner.store(UNBOUND, Relaxed);
+        }
     }
     let owner = OWNER.load(Acquire) & !WAITERS;
     // The survivor's descriptor still holds its ID from before the fork.

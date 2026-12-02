@@ -19,11 +19,19 @@ the [kernel user ABI](kernel-user-abi.md).
 - libc binds a cache to the calling thread at three points: in `startup`
   for the main thread, first thing in a pthread's `entry`, and in the fork
   child hook (`__breenix_after_fork`, through `alloc_cache::after_fork`),
-  which rebinds the survivor's cache to the child's new ID.
+  which rebinds the survivor's cache to the child's new ID only when the
+  survivor owned it in the parent. libbreenix's `fork` reads TPIDRRO_EL0
+  before the fork system call and records it in the child, where the hook
+  takes it (`libbreenix::process::take_fork_parent_thread_id`); the
+  exported hook's signature is unchanged. A cache the survivor did not own
+  is left unbound in the child.
 - What reaches the central heap instead of the cache, correctly and more
   slowly:
   - a raw `clone` without `CLONE_SETTLS`, which keeps its creator's thread
     pointer and so finds its creator's descriptor, but runs under its own ID;
+  - a child that such a clone forks: the cache its thread pointer reaches is
+    its creator's, which the creator may have been editing when the fork
+    copied it;
   - a child of the bare `fork` system call, which skips libc's fork hook, so
     its survivor's cache stays bound to the parent's ID;
   - a signal handler that interrupts its own thread inside a cache edit,

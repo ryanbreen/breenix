@@ -93,6 +93,11 @@ fn fork_child_thread_id() -> u32 {
     panic!("the request fixture should never fork");
 }
 
+#[cfg(all(not(test), target_arch = "aarch64"))]
+fn fork_parent_thread_id() -> u64 {
+    panic!("the request fixture should never fork");
+}
+
 #[cfg(not(test))]
 mod string {
     pub unsafe fn memset(ptr: *mut u8, byte: i32, len: usize) {
