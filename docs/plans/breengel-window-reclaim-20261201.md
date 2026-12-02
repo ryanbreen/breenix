@@ -631,6 +631,48 @@ report read after all three baseline samples); the review gave its leak against 
 - `/proc/breenix/kmem` gains a page row per slab page kind outside the classes
   (`slab_pages_descriptors`, `slab_pages_magazines`, `slab_pages_named_<name>`), which churn
   needs to hold each kind separately.
+- A churn point waits out an incomplete op 6 release: it samples only after three complete
+  releases in a row, up to 200 calls 5 ms apart, rather than failing on the first EAGAIN.
+  Op 6 answers EAGAIN for states a later release clears, as the suite readings already
+  allow, and each sample still follows complete releases (acceptance boot 1, below).
+
+### Acceptance boot 1 at 7279987c2: churn failed on one incomplete release
+
+One ARM64 QEMU boot of processes, breengel and gui-apps in one sequence, 10:26 to 10:32 PM ET,
+built and launched by copies of churnslab/r4's `build.sh` and `run.sh`, evidence in
+`slabslope/boot1/` (`slabslope/prediction.md` written before it). Scored with
+`scripts/suite-sequence.py score processes,breengel,gui-apps <serial> --arch aarch64`: 2 of 3.
+processes 154 of 154 and gui-apps 74 of 74 passed; breengel passed 400 of 401, failing
+windows/churn after 128 ms: "the kernel's cache release (test control op 6) was not complete:
+EAGAIN". The three memory readings passed with 25 class rows a side (counted 23, 44 and 27).
+
+The cause, from the code: churn's `sample_point` failed on the first incomplete op 6, where
+op 6 answers EAGAIN for any of five states a later release can clear (block cache, the
+magazines, the GPU table copy, the slab release, the span release and its slab stamp), and
+the suite readings retry it (breengel's after reading settled in 206 ms in that boot). The
+code cannot say which state answered; the slab stamp's retry loop (4bb5062f1) is one. The
+check 1f903d9df (red at 7279987c2: a clean run with one incomplete release fails) and the
+fix e1e2ba1e3 make each point wait for three complete releases in a row, and add the kernel
+counters `slab_stamp_retries=` and `slab_stamp_failed=` to the `span_release` row, which
+churn reports, so the next boot says whether the stamp loop made a release incomplete.
+
+### Acceptance boot 2 at e1e2ba1e3: 3 of 3 suites pass
+
+The same three suites and launch, 10:42 to 10:47 PM ET, evidence in `slabslope/boot2/`
+(`slabslope/prediction2.md` written before it). Scored the same way: PASS, 3 of 3 suites.
+
+- processes 154 of 154; breengel 401 of 401 with windows/churn PASS (196 ms, MemFree change
+  0 kB, `incomplete-releases=0`, `second-half-live-objects=1`); gui-apps 74 of 74.
+- `slab-stamp-retries=0` and `slab-stamp-failed=0` up to churn's end: in this boot the stamp
+  loop took no stamp again and made no release incomplete. With 0 incomplete releases at
+  churn's points, this boot did not exercise the wait; the host check does.
+- The six readings settled in 101 to 406 ms. Memory readings, each with 25 class rows a side:
+
+| suite | free short | span credit | slab credit | counted | slab_pages_net | slab_live_pages_net |
+|---|---|---|---|---|---|---|
+| processes | 17 | -10 | 7 | 20 | 11 | 3.56 |
+| breengel | 41 | -21 | 24 | 38 | 30 | 5.21 |
+| gui-apps | 48 | -6 | 29 | 25 | 35 | 5.37 |
 
 ## Acceptance result of 788d634cb (an earlier round)
 
