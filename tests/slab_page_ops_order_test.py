@@ -30,6 +30,17 @@ begins before the page operation, or just before the frame moves, inside it. A f
 that has seen the move must come with a release that is not complete, at that instant and
 after the operation returns; a take that finds no frame must leave a release complete.
 
+The review of f6fb77e57 (#3454), Major 8: a take that begins after the release's free
+count, is still in flight at its check, and then finds no frame moved none, yet the check
+answered "moved" and spent one of the release's four tries; four such overlaps made op 6
+answer EAGAIN. Red at f6fb77e57: a second thread's take is held in flight at the check
+and let go once the release waits, and the release must then be complete. Its control: the
+same take finding a frame leaves the release incomplete.
+
+The check is asked through `settled(begin, wait)`: the production check given `wait`, to
+call while an operation is in flight (it answers whether to keep waiting), or, on a
+kmem.rs without a waiting check, the instant check `slab_pages_still`.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -68,15 +79,22 @@ production = "\n\n".join([
     item(KMEM, "pub(super) fn note_heap_frames"),
     item(KMEM, "fn frame_of"),
     item(KMEM, "pub(super) fn release_slab_stamp_begin"),
-    item(KMEM, "pub(super) fn slab_pages_still"),
+    *[item(KMEM, marker) for marker in ["pub(super) fn slab_pages_still", "pub(super) fn slab_pages_settled"]
+      if marker in KMEM],
     *[item(KMEM, marker) for marker in COUNTING if marker in KMEM],
     # The trait's methods, as inherent ones the test can call.
     "impl KernelPages {\n    pub " + item(pages_impl, "fn take_page") + "\n\n    pub " + item(pages_impl, "fn give_page") + "\n}",
 ]).replace("pub(super) ", "pub ")
 
+if "fn slab_pages_settled" in KMEM:
+    SETTLED = "memory::kmem::slab_pages_settled(begin, wait)"
+else:
+    SETTLED = "memory::kmem::slab_pages_still(begin)"
+
 harness = r'''
 #![allow(dead_code)]
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Begin {
@@ -102,6 +120,19 @@ thread_local! {
     /// At each frame move: the free count the release's read saw, and whether its check
     /// found no slab page moved.
     static SEEN: Cell<Option<(i64, bool)>> = const { Cell::new(None) };
+    /// A take held in flight: it says so on the first channel, then waits on the second.
+    static HOLD: RefCell<Option<(Sender<()>, Receiver<()>)>> = const { RefCell::new(None) };
+}
+
+/// The release's check of `begin`, calling `wait` while an operation is in flight.
+fn settled(begin: u64, wait: &mut dyn FnMut() -> bool) -> bool {
+    let _ = &wait;
+    @@SETTLED@@
+}
+
+/// The release's check now, waiting for nothing.
+fn still(begin: u64) -> bool {
+    settled(begin, &mut || false)
 }
 
 /// Inside a page operation, before its frame moves: a release that begins now takes its
@@ -116,7 +147,7 @@ fn release_begins_in_flight() {
 fn release_tail() {
     if let Some(begin) = BEGUN.with(Cell::get) {
         let free = FREE.with(Cell::get);
-        SEEN.with(|seen| seen.set(Some((free, memory::kmem::slab_pages_still(begin)))));
+        SEEN.with(|seen| seen.set(Some((free, still(begin)))));
     }
 }
 
@@ -143,6 +174,10 @@ mod memory {
         /// release's tail runs.
         pub fn allocate_slab_frame(_wait: bool) -> Result<PhysFrame, SlabFrameMiss> {
             release_begins_in_flight();
+            if let Some((in_flight, go)) = super::super::HOLD.with(|hold| hold.borrow_mut().take()) {
+                in_flight.send(()).expect("the test waits for the take");
+                go.recv().expect("the test lets the take go");
+            }
             match TAKE.with(|take| take.get()) {
                 Take::Busy => return Err(SlabFrameMiss::Busy),
                 Take::Exhausted => return Err(SlabFrameMiss::Exhausted),
@@ -184,7 +219,7 @@ fn release(begin: Begin) {
 
 /// The release's check now, after the page operation returned.
 fn still_after() -> bool {
-    memory::kmem::slab_pages_still(BEGUN.with(Cell::get).expect("a release began"))
+    still(BEGUN.with(Cell::get).expect("a release began"))
 }
 
 fn no_release() {
@@ -258,11 +293,56 @@ fn a_take_that_finds_no_frame_leaves_the_release_complete() {
     }
     no_release();
 }
+
+/// A release's check of a token taken before a second thread's take, made while that take
+/// is in flight; the take finds `found` once the release begins to wait. Whether the release
+/// was complete.
+fn checked_while_a_take_is_in_flight(found: Take) -> bool {
+    no_release();
+    let begin = memory::kmem::release_slab_stamp_begin();
+    let (in_flight_tx, in_flight) = channel();
+    let (go, go_rx) = channel::<()>();
+    let mut take = Some(std::thread::spawn(move || {
+        TAKE.with(|take| take.set(found));
+        HOLD.with(|hold| *hold.borrow_mut() = Some((in_flight_tx, go_rx)));
+        if let Ok(page) = KernelPages.take_page(false) {
+            KernelPages.give_page(page);
+        }
+    }));
+    in_flight.recv().expect("the take is in flight");
+    let complete = settled(begin, &mut || {
+        if let Some(take) = take.take() {
+            go.send(()).expect("the take waits");
+            take.join().expect("the take ended");
+        }
+        true
+    });
+    if let Some(take) = take.take() {
+        go.send(()).expect("the take waits");
+        take.join().expect("the take ended");
+    }
+    complete
+}
+
+/// The review of f6fb77e57, Major 8: a take in flight at the release's check that then
+/// finds no frame moved none, so the release is complete.
+#[test]
+fn a_take_in_flight_at_the_check_that_finds_no_frame_leaves_the_release_complete() {
+    for miss in [Take::Busy, Take::Exhausted] {
+        assert!(checked_while_a_take_is_in_flight(miss), "a take in flight at the check that found no frame left the release incomplete");
+    }
+}
+
+/// Its control: the same take finding a frame moves one, so the release is not complete.
+#[test]
+fn a_take_in_flight_at_the_check_that_finds_a_frame_leaves_the_release_incomplete() {
+    assert!(!checked_while_a_take_is_in_flight(Take::Frame), "a page taken by an operation in flight at the check was missed");
+}
 '''
 
 with tempfile.TemporaryDirectory(prefix="breenix-slab-page-ops-") as tmp:
     test = Path(tmp) / "slab_page_ops.rs"
-    test.write_text(harness.replace("@@PRODUCTION@@", production))
+    test.write_text(harness.replace("@@PRODUCTION@@", production).replace("@@SETTLED@@", SETTLED))
     binary = Path(tmp) / "slab_page_ops"
     subprocess.run(["rustc", "--edition=2021", "--test", "-Dwarnings", str(test), "-o", str(binary)], cwd=ROOT, check=True)
     sys.exit(subprocess.run([str(binary), "--test-threads=1", *sys.argv[1:]]).returncode)
