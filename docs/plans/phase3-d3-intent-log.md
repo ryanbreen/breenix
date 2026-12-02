@@ -50,7 +50,7 @@ A valid v1 volume keeps v1 recovery on read-only and writable mounts.
 Preserve existing read-only flags, device restrictions and frozen-root
 restrictions. PR 4 opts in a volume by explicitly creating a v2 image with
 `breenfs-mkfs --format=v2`. Existing v1 roots and default image creation
-continue to use v1. Mounting a v1 volume never converts it.
+continue to use v1. Format conversion belongs to the offline tool in PR 5.
 DEV-39(2) detail correction. The v1 branch retains writable mounts because
 the existing suite and persistent boot callers both request the v1 writer.
 [Boot mount](../../kernel/src/fs/breenfs/boot.rs#L26)
@@ -339,9 +339,9 @@ survive the failure. Leave those bytes in place for recovery.
 **Open design decision under DEV-39(2).** With a full ring and no unrelated
 reclaim, a parked checkpoint can need memory held by the admitted prefix
 that only its own install can retire. A ring-space waiter can also retain
-provisional admission memory under the current rules. Releasing that
-memory alone cannot guarantee progress when the admitted prefix consumes
-the budget. The coordinator must choose and size a protected worker
+provisional admission memory under the current rules. The admitted prefix
+can still consume the budget after that provisional memory is released.
+The coordinator must choose and size a protected worker
 reservation sufficient for the entire same-size retry, or authorize a
 change to the frozen batch boundary and specify which resources make the
 smaller retry possible. The choice must cover a sealed append that precedes
@@ -362,7 +362,7 @@ waits for space. Observe a durable install and a subsequent admission
 without an unrelated memory release. For mount, use the largest reachable
 retained prefix and durable suffix, including fragmented prepared extents,
 and verify the exact recovered bytes and IDs within the chosen memory
-bound in both mount modes. These guarantees remain open.
+bound in both mount modes. Both cases remain open.
 
 Admission reserves a slot or bytes within its already charged active slot,
 new data blocks, worst-case COW path/split and shared-tree refcount work,
@@ -444,7 +444,7 @@ conservative per-action bounds and the disk's checkpoint reserve.
 
 | PR | Change | First commit and deterministic oracle |
 | --- | --- | --- |
-| 1 | This design and the D6 attribution | Review the exact crash cuts and the prediction arithmetic. Documentation-only, so there is no red test commit. |
+| 1 | This design and the D6 attribution | Review the exact crash cuts and the prediction arithmetic. The design review checks below cover v1 mount selection and the hello-object forecast. |
 | 2 | v2 slot and group codec, safe ring reader, independent checker format layer | Feed raw v2 images with a complete group, an old-lap group, and a sector-torn tail, plus an interior gap. Compare exact recovered LSNs and diagnostic classes. V1 rejects the valid v2 fixture. Set the published packed format before enabling v2 mounts. |
 | 3 | Ordered apply, shared reservations, COW checkpoint, replay and host tooling | In the existing crash-image device, force cuts around bulk prerequisite flush, append, both checkpoint fences and wrap. Use one sequence containing a hard link, overwrite rename, append and snapshot, with an exact namespace/byte/ID model. Crash recovery itself before and after a slot write and compare the model again. The old writer cannot recover the log-only durable sequence. Force a later group's staged extent into the earliest otherwise-free run and verify earlier replay allocations skip it. |
 | 4 | Kernel foreground overlay, bounded workers and sync receipts on explicitly created v2 volumes | Drive a fixed interleaving: refuse the first append preparation, admit a newer edit while it is parked, then let append flush succeed while the checkpoint is parked separately. Assert exact old/new reader views, blocked-then-paid receipts, and one grant settlement after install. Drive the same fixture with a full ring and an admission allocation refusal. Require 0 foreground tree edits per warm create/unlink and one successful append plus one flush for a ready, dirty 4 KiB `fsync`. As a control, a v1 image mounted writable through the same entry point still edits trees and waits on whole-generation publication. Remount it and verify the bytes. |
@@ -465,7 +465,8 @@ requires the corresponding lane brief. This PR requires neither.
   writable mount, create and fsync a file, then remount and verify its bytes.
 - Recompute the hello-object row from the five successful `wall_ns` receipts
   on each guest in `d2lock-after-20261202`. With only aggregate fsync
-  timing from `d2lock-miss-20261202`, credit zero D3 wall-time savings.
+  timing from `d2lock-miss-20261202`, use the measured Breenix median
+  directly in the D3 estimate.
   The predicted ratio must equal the paired baseline to three decimal
   places.
 
@@ -555,7 +556,7 @@ call on v1. D3's ready-group estimate applies to that workload. Prepared
 extents can require a separate home-data flush before the log append and
 its flush, and the sync can wait for multiple groups.
 
-Credit zero D3 wall-time savings with the evidence on record. A 1.38×
+Use the paired baseline as the D3 estimate. A 1.38×
 ratio would require about `13.594 − 1.38 × 8.747 = 1.52 ms` of net elapsed
 savings. To price that scenario, record the file identity, dirty bytes,
 groups and prerequisite writes or flushes for each sync, then measure
