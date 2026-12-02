@@ -30,6 +30,10 @@ GLOBAL_LABEL = re.compile(r"^breenix_uaccess_\w+:\s*$")
 # Instructions per 4 KiB copy at an unaligned user and kernel pointer. The word
 # loop this bound replaces spends about six instructions per eight bytes.
 COST_BOUND = 1536
+# Instructions per 100-byte copy at the same pointers (a stat buffer or a TCP
+# segment's tail). The word loop spends about 125; a byte-at-a-time head that
+# aligns the user pointer before one block spends about 145.
+SMALL_COST_BOUND = 96
 
 HOST = r"""
 #include <assert.h>
@@ -208,10 +212,11 @@ static void check_words(void) {
             size_t bytes = host_counts.bytes - before.bytes;
             printf("%s %d-byte copy (%s): %zu words, %zu bytes\n", w ? "write" : "read", MSS,
                    crosses ? "across a page" : "within a page", words, bytes);
-            // A 6-byte head aligns the user pointer; 176 block words; the
-            // narrow tail aligns the kernel pointer with 1 byte and moves 5
-            // words and 5 bytes. No word is split at the page edge.
-            assert(words == 181 && bytes == MSS - WORD * words);
+            // One word (8 bytes, of which the first 6 are new) aligns the
+            // user pointer; 176 block words; the last 46 bytes are one
+            // 8-word block ending at the copy's end. No byte accesses, and
+            // no word is split at the page edge.
+            assert(words == 185 && bytes == 0);
         }
     assert(host_counts.crossing_words == 0);
 }
@@ -262,7 +267,7 @@ static uint64_t instructions(void) {
 }
 
 // (4) Instructions retired per 4 KiB copy, user and kernel pointers unaligned.
-static void check_cost(long bound) {
+static void check_cost(size_t len, long bound) {
     enum { RUNS = 4000 };
     unsigned char *map = map_pages(3, 3);
     for (int w = 0; w <= 1; ++w) {
@@ -273,14 +278,14 @@ static void check_cost(long bound) {
         for (int round = 0; round < 5; ++round) {
             uint64_t start = instructions();
             for (int i = 0; i < RUNS; ++i) {
-                assert(run(dst, src, PAGE) == 0);
+                assert(run(dst, src, len) == 0);
                 __asm__ volatile("" ::: "memory");
             }
             uint64_t spent = (instructions() - start) / RUNS;
             best = spent < best ? spent : best;
         }
-        printf("%s: %llu instructions per 4 KiB copy (bound %ld)\n", w ? "write" : "read",
-               (unsigned long long)best, bound);
+        printf("%s: %llu instructions per %zu-byte copy (bound %ld)\n", w ? "write" : "read",
+               (unsigned long long)best, len, bound);
         fflush(stdout);
         assert((long)best <= bound);
     }
@@ -352,7 +357,9 @@ int main(int argc, char **argv) {
 #endif
 #ifdef __APPLE__
     else if (!strcmp(mode, "cost"))
-        check_cost(COST_BOUND);
+        check_cost(PAGE, COST_BOUND);
+    else if (!strcmp(mode, "small-cost"))
+        check_cost(100, SMALL_COST_BOUND);
 #endif
 #ifdef HAVE_WRAPPERS
     else if (!strcmp(mode, "range"))
@@ -549,7 +556,7 @@ class Arm64UserCopy(unittest.TestCase):
         (root / "linux.S").write_text(host_assembly(source, darwin=False, probes=False))
         (root / "fixup.rs").write_text(rust)
         (root / "host.c").write_text(HOST)
-        defines = ["-DHAVE_WRAPPERS", f"-DCOST_BOUND={COST_BOUND}"]
+        defines = ["-DHAVE_WRAPPERS", f"-DCOST_BOUND={COST_BOUND}", f"-DSMALL_COST_BOUND={SMALL_COST_BOUND}"]
         if cls.has_mops:
             defines.append("-DHAVE_MOPS")
         cls.defines = defines
@@ -582,6 +589,9 @@ class Arm64UserCopy(unittest.TestCase):
 
     def test_page_copy_cost(self):
         self.run_host("plain", "cost")
+
+    def test_small_copy_cost(self):
+        self.run_host("plain", "small-cost")
 
     def test_mops_resume_from_either_algorithm(self):
         self.assertTrue(self.has_mops, "userptr.rs has no FEAT_MOPS copy path")
