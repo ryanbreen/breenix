@@ -166,6 +166,73 @@ fn d4_wakes_fsync_before_starting_adoption() {
 }
 
 #[test]
+fn d4_reports_a_written_node_rejected_by_the_decoder() {
+    use super::failed_mount_teardown::{init_log, messages};
+    use super::super::node_cache::test_adoption;
+
+    init_log();
+    let (fs, disk, inodes) = fixture(2);
+    test_adoption::on_start(|prepared| test_adoption::reject(prepared.superblock().space_root));
+    chmod(&fs, inodes[0], 0o644);
+    fs.sync().unwrap();
+
+    let durable = fs.inner.state.lock().durable.clone();
+    let ptr = durable.space_root;
+    assert_eq!(fs.inner.decoded.adoption_decode_errors.load(Ordering::Relaxed), 1);
+    let reports: Vec<_> = messages().into_iter().filter(|line| line.contains("adoption decode")).collect();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert!(reports[0].contains(&format!("node={} generation={}", ptr.addr, ptr.generation)));
+    let store = fs.inner.cache.store(disk.clone(), &durable, &fs.inner.decoded);
+    let reads = disk.reads.load(Ordering::Relaxed);
+    assert_eq!(store.read_node(ptr).unwrap().encode().unwrap().0, ptr);
+    assert_eq!(disk.reads.load(Ordering::Relaxed) - reads, 1);
+}
+
+#[test]
+fn d4_delayed_adoption_cannot_resurrect_a_reused_block() {
+    use super::super::commit::PreparedCommit;
+
+    let disk = Arc::new(Disk::new(vec![0; 64 * BLOCK_SIZE]));
+    let mut durable = Superblock {
+        fs_uuid: [43; 16],
+        generation: 1,
+        total_blocks: 64,
+        ..Superblock::default()
+    };
+    let encoding = |addr, generation, payload| {
+        btree::Node {
+            header: NodeHeader { fs_uuid: durable.fs_uuid, addr, generation, tree: 1, ..NodeHeader::default() },
+            items: vec![(Key::default(), btree::Value::copy(payload).unwrap())],
+            children: Vec::new(),
+        }.encode().unwrap()
+    };
+    let (old, old_bytes) = encoding(20, 1, b"old");
+    let (untouched, untouched_bytes) = encoding(30, 1, b"untouched");
+    let (new, new_bytes) = encoding(20, 4, b"new");
+    let a = PreparedCommit::adoption_fixture(1, [(old, old_bytes), (untouched, untouched_bytes)]);
+    let b = PreparedCommit::adoption_fixture(4, [(new, new_bytes.clone())]);
+    let cache = BufferCache::new(NoWait);
+    let decoded = Arc::new(DecodedNodes::new(512 << 20));
+
+    // Drive the retirement and adoption paths in the contested order, with
+    // the generations in between represented by the commit gap.
+    decoded.retire_overwritten(&a);
+    for (ptr, bytes) in a.encoded_nodes() {
+        disk.write_block(ptr.addr, bytes).unwrap();
+    }
+    decoded.retire_overwritten(&b);
+    disk.write_block(new.addr, &new_bytes).unwrap();
+    durable.generation = new.generation;
+    decoded.adopt_committed(&a);
+
+    let probe = CachedNodeStore::with_device(&cache, Arc::new(Disk::new(Vec::new())), &durable, decoded.clone());
+    assert!(probe.read_node(old).is_err(), "adoption resurrected the reused block");
+    assert!(probe.read_node(untouched).is_ok(), "adoption lost an unrelated block");
+    let store = CachedNodeStore::with_device(&cache, disk, &durable, decoded);
+    assert_eq!(store.read_node(new).unwrap().encode().unwrap(), (new, new_bytes));
+}
+
+#[test]
 fn d4_commit_adopts_nodes_without_device_reads() {
     let (fs, disk, inodes) = fixture(2);
     let previous = fs.inner.state.lock().durable.generation;

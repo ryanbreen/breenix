@@ -233,15 +233,39 @@ fn allocation(addr: u64) -> Error {
 #[cfg(test)]
 pub(super) mod test_adoption {
     use super::*;
-    use core::cell::RefCell;
+    use core::cell::{Cell, RefCell};
 
     type Start = alloc::boxed::Box<dyn FnOnce(&commit::PreparedCommit)>;
     std::thread_local! {
         static START: RefCell<Option<Start>> = const { RefCell::new(None) };
+        static REJECT: Cell<Option<BlockPtr>> = const { Cell::new(None) };
+        static VICTIM_VISITS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub fn on_start(hook: impl FnOnce(&commit::PreparedCommit) + 'static) {
         START.with(|slot| assert!(slot.borrow_mut().replace(alloc::boxed::Box::new(hook)).is_none()));
+    }
+
+    pub fn reject(ptr: BlockPtr) {
+        REJECT.with(|reject| reject.set(Some(ptr)));
+    }
+
+    pub(super) fn decode_pointer(mut ptr: BlockPtr) -> BlockPtr {
+        REJECT.with(|reject| {
+            if reject.get() == Some(ptr) {
+                reject.set(None);
+                ptr.csum ^= 1;
+            }
+        });
+        ptr
+    }
+
+    pub(super) fn visit_victim() {
+        VICTIM_VISITS.with(|visits| visits.set(visits.get() + 1));
+    }
+
+    pub(super) fn take_victim_visits() -> usize {
+        VICTIM_VISITS.with(|visits| visits.replace(0))
     }
 
     pub(super) fn start(prepared: &commit::PreparedCommit) {
@@ -257,6 +281,8 @@ pub struct DecodedNodes {
     limit: usize,
     state: Mutex<DecodedState>,
     pass: Mutex<Pass>,
+    #[cfg(test)]
+    pub(super) adoption_decode_errors: AtomicUsize,
     // The owner of the running pass, read on a node miss without `pass`.
     owner: AtomicUsize,
 }
@@ -280,6 +306,10 @@ impl DecodedEntry {
     fn key(&self) -> (u64, u64) {
         (self.ptr.addr, self.ptr.generation)
     }
+}
+
+fn table_slot_bytes() -> usize {
+    size_of::<DecodedEntry>()
 }
 
 fn decoded_bytes(node: &Node) -> usize {
@@ -313,6 +343,8 @@ impl DecodedNodes {
             limit: ram / DECODED_RAM_DIVISOR,
             state: Mutex::default(),
             pass: Mutex::default(),
+            #[cfg(test)]
+            adoption_decode_errors: AtomicUsize::new(0),
             owner: AtomicUsize::new(0),
         }
     }
@@ -388,8 +420,8 @@ impl DecodedNodes {
 
     fn insert(&self, ptr: BlockPtr, node: &Arc<Node>) {
         let bytes = decoded_bytes(node);
-        let slots = self.limit / (MIN_NODE_CHARGE + size_of::<DecodedEntry>());
-        let table_bytes = slots * size_of::<DecodedEntry>();
+        let slots = self.limit / (MIN_NODE_CHARGE + table_slot_bytes());
+        let table_bytes = slots * table_slot_bytes();
         if bytes > self.limit - table_bytes || slots == 0 {
             return;
         }
@@ -422,7 +454,11 @@ impl DecodedNodes {
                 .entries
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, entry)| entry.used)
+                .min_by_key(|(_, entry)| {
+                    #[cfg(test)]
+                    test_adoption::visit_victim();
+                    entry.used
+                })
             else {
                 return;
             };
@@ -467,6 +503,8 @@ impl DecodedNodes {
         test_adoption::start(prepared);
         for (ptr, bytes) in prepared.encoded_nodes() {
             super::preempt::preemption_point();
+            #[cfg(test)]
+            let ptr = test_adoption::decode_pointer(ptr);
             if let Ok(node) = btree::decode_verified_node(bytes, ptr) {
                 self.insert(ptr, &node);
             }
@@ -841,4 +879,34 @@ impl<T: ?Sized> Deref for Retained<'_, T> {
             Self::Shared(value) => value,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn d4_eviction_visits_the_same_number_of_entries_at_4k_and_64k() {
+    let node = Arc::new(Node {
+        header: NodeHeader::default(),
+        items: Vec::new(),
+        children: Vec::new(),
+    });
+    assert_eq!(decoded_bytes(&node), MIN_NODE_CHARGE);
+
+    let eviction = |count| {
+        let cache = DecodedNodes::new(count * (MIN_NODE_CHARGE + table_slot_bytes()) * DECODED_RAM_DIVISOR);
+        let pointer = |i| BlockPtr { addr: 20 + (i as u64) * 4, generation: 1, ..BlockPtr::default() };
+        for i in 0..count {
+            cache.insert(pointer(i), &node);
+        }
+        assert_eq!(cache.state.lock().entries.len(), count);
+        assert!(cache.get(pointer(0)).unwrap().is_ok());
+        assert_eq!(test_adoption::take_victim_visits(), 0);
+
+        cache.insert(pointer(count), &node);
+        let visits = test_adoption::take_victim_visits();
+        assert!(cache.get(pointer(0)).unwrap().is_ok());
+        assert!(cache.get(pointer(1)).is_none());
+        assert!(cache.get(pointer(count)).unwrap().is_ok());
+        visits
+    };
+    assert_eq!(eviction(4096), eviction(65536), "entries inspected for one eviction");
 }

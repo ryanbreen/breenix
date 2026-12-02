@@ -440,6 +440,9 @@ impl FrozenCommit {
 
 /// Prepared G: immutable nodes and data, also the backing view from which the
 /// publication builds G's next Files view. Receipts stay with FrozenCommit.
+#[cfg(test)]
+type NodeEncoding = (BlockPtr, Vec<u8>);
+
 pub struct PreparedCommit {
     sb: Superblock,
     nodes: OrderedMap<u64, (BlockPtr, Vec<u8>)>,
@@ -463,6 +466,20 @@ pub struct PublicationError {
 }
 
 impl PreparedCommit {
+    #[cfg(test)]
+    pub(super) fn adoption_fixture(generation: u64, nodes: impl IntoIterator<Item = NodeEncoding>) -> Arc<Self> {
+        let mut map = OrderedMap::new();
+        for (ptr, bytes) in nodes {
+            map.try_insert(ptr.addr, (ptr, bytes)).unwrap();
+        }
+        Arc::new(Self {
+            sb: Superblock { generation, ..Superblock::default() },
+            nodes: map,
+            data: OrderedMap::new(),
+            formatting: false,
+        })
+    }
+
     pub fn superblock(&self) -> &Superblock {
         &self.sb
     }
