@@ -626,27 +626,32 @@ pub fn cached_anchor(fs: &dyn FileSystem, mount: usize, ino: u64) -> Option<Arc<
     key.name(b"").state.lock().find(key, 0, b"", view)?.child.open()
 }
 
-pub fn open_anchor(fs: &dyn FileSystem, mount: usize, ino: u64) -> Result<Arc<VNode>, Errno> {
+pub fn open_anchor(fs: &dyn FileSystem, mount: usize, ino: u64) -> Result<(Arc<VNode>, NodeAttrs), Errno> {
+    let with_attrs = |node: Arc<VNode>| {
+        let attrs = node.filesystem.getattr(node.ino)?;
+        Ok((node, attrs))
+    };
     let Some(cache) = fs.pathname_cache(ino).filter(|cache| cache.mount == mount) else {
-        return fs.open(ino);
+        return with_attrs(fs.open(ino)?);
     };
     let key = cache.key(ino);
     let Some(view) = cache.view() else {
-        return fs.open(ino);
+        return with_attrs(fs.open(ino)?);
     };
     let set = key.name(b"");
-    let revision = {
+    let (node, revision) = {
         let mut slot = set.state.lock();
-        if let Some(node) = slot.find(key, 0, b"", view).and_then(|entry| entry.child.open()) {
-            return Ok(node);
-        }
-        set.revision.load(Ordering::Relaxed)
+        let node = slot.find(key, 0, b"", view).and_then(|entry| entry.child.open());
+        (node, set.revision.load(Ordering::Relaxed))
     };
-    let node = fs.open(ino)?;
-    if fs.getattr(ino)?.kind == NodeKind::Directory {
+    if let Some(node) = node {
+        return with_attrs(node);
+    }
+    let (node, attrs) = with_attrs(fs.open(ino)?)?;
+    if attrs.kind == NodeKind::Directory {
         fill_name(cache, key, 0, b"", view, revision, &node, NodeKind::Directory);
     }
-    Ok(node)
+    Ok((node, attrs))
 }
 
 pub fn cached_attrs(node: &VNode) -> Option<NodeAttrs> {

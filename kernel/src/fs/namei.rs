@@ -221,10 +221,22 @@ fn copy_string(text: &str) -> Result<String, u64> {
 
 /// Validate a live directory without retaining a backend guard.
 fn directory(node: &VNode) -> Result<NodeAttrs, u64> {
-    let attrs = node.filesystem.getattr(node.ino)?;
+    live_directory(node.filesystem.getattr(node.ino)?)
+}
+
+fn live_directory(attrs: NodeAttrs) -> Result<NodeAttrs, u64> {
     if attrs.kind != NodeKind::Directory { return Err(ENOTDIR as u64); }
     if attrs.nlink == 0 { return Err(ENOENT as u64); }
     Ok(attrs)
+}
+
+fn walk_node(frame: Option<&Frame>, mount: Mount, ino: u64) -> Result<(Arc<VNode>, NodeAttrs), u64> {
+    if let Some(node) = frame.and_then(|frame| frame.pin.clone()) {
+        let attrs = node.filesystem.getattr(node.ino)?;
+        return Ok((node, attrs));
+    }
+    let fs = mounts::filesystem(mount.0)?;
+    Ok(path_cache::open_anchor(fs.as_ref(), mount.0, ino)?)
 }
 
 /// Whether a devfs or procfs pathname names a directory (`Some(true)`),
@@ -503,11 +515,8 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
         let searched_inode = if entering_virtual_mount && cred.euid == 0 {
             None
         } else if let Node::Fs(mount, dir) = current {
-            let node = match stack.last().and_then(|f| f.pin.clone()) {
-                Some(node) => node,
-                None => path_cache::open_anchor(mounts::filesystem(mount.0)?.as_ref(), mount.0, dir)?,
-            };
-            let inode = directory(&node)?;
+            let (node, inode) = walk_node(stack.last(), mount, dir)?;
+            let inode = live_directory(inode)?;
             if !cred.may(inode.attrs, 1) {
                 return Err(crate::syscall::errno::EACCES as u64);
             }
@@ -712,11 +721,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
             let (inode, pin) = match terminal_attrs {
                 Some((_, attrs)) => (attrs, None),
                 None => {
-                    let node = match stack.last().and_then(|f| f.pin.clone()) {
-                        Some(node) => node,
-                        None => path_cache::open_anchor(mounts::filesystem(mount.0)?.as_ref(), mount.0, ino)?,
-                    };
-                    let inode = node.filesystem.getattr(ino)?;
+                    let (node, inode) = walk_node(stack.last(), mount, ino)?;
                     if mode.uses_terminal_attrs() {
                         terminal_attrs = Some((node.mount, inode));
                     }
