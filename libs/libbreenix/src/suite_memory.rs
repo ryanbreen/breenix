@@ -92,7 +92,7 @@ pub const SPAN_SLACK_GROWTH_LIMIT_PAGES: u64 = 512;
 
 /// The most one slab size class's slack may grow between a suite's
 /// readings (DEV-158(2)(a)). More fails the reading, naming the class.
-/// Every slab is one page, so a slab's size gives no bound per class; slack
+/// Slabs are one page in each class, so a slab's size gives no bound per class; slack
 /// grows where live objects sit on pages their transient neighbours left,
 /// which the magazines hand out in free order, so the bound is the rounds
 /// one CPU's loaded and previous magazines hold at the starting magazine
@@ -121,6 +121,7 @@ fn boot_settled() -> bool {
 }
 
 /// One reading of the kernel's memory figures.
+#[derive(Clone)]
 pub struct Sample {
     pub free: u64,
     heap_free_kb: u64,
@@ -365,9 +366,9 @@ fn closing_stamp(sample: &Sample) -> Result<(Vec<ArenaSlack>, Vec<ClassSlack>), 
 ///
 /// Each slab class's floor is the closing release's slabs with the fewest
 /// live objects among the releases (DEV-158(2)(a)). The closing slabs go
-/// with the reading's free count, which every one of those releases
+/// with the reading's free count, which each of those releases
 /// recorded; fewer live objects in the same slabs is more slack before,
-/// so less credit and a larger counted shortfall, never a smaller one.
+/// so less credit and a larger counted shortfall, not a smaller one.
 fn hold(mut sample: Sample, held: &[&[ArenaSlack]], held_classes: &[&[ClassSlack]], closing: (Vec<ArenaSlack>, Vec<ClassSlack>), begun: u64) -> Result<Sample, String> {
     let (closing, closing_classes) = closing;
     let floor = closing.iter().enumerate()
@@ -391,6 +392,53 @@ fn hold(mut sample: Sample, held: &[&[ArenaSlack]], held_classes: &[&[ClassSlack
     Ok(sample)
 }
 
+/// Copy `from`'s rows into `rows` in place: a row that both have keeps its
+/// heap blocks (`refresh` copies into them), and only a change in the row
+/// count allocates or frees.
+fn refresh_rows<T: Clone>(rows: &mut Vec<T>, from: &[T], refresh: impl Fn(&mut T, &T)) {
+    rows.truncate(from.len());
+    let kept = rows.len();
+    for (row, from) in rows.iter_mut().zip(from) {
+        refresh(row, from);
+    }
+    rows.extend_from_slice(&from[kept..]);
+}
+
+fn refresh_arena(arena: &mut ArenaSlack, from: &ArenaSlack) {
+    arena.name.clone_from(&from.name);
+    (arena.spans, arena.used, arena.slack) = (from.spans, from.used, from.slack);
+}
+
+impl Sample {
+    /// Make this sample a copy of `from` in its own heap blocks.
+    ///
+    /// The free count a reading release records includes the runner's own
+    /// resident pages, and the runner's allocator discards the pages around
+    /// its live slots at each release (`alloc_cache::drain` in
+    /// libs/libbreenix-libc). [`settled`] carries its last samples across each
+    /// release; built anew each round, they would sit in other slots at each
+    /// release and could keep a different number of pages resident, so the
+    /// free count would move with no change in the kernel (38f83bb17: one
+    /// page, alternating, in two suites). Refreshed in place, they hold the
+    /// same blocks at each release.
+    fn refresh(&mut self, from: &Sample) {
+        (self.free, self.heap_free_kb, self.receipts) = (from.free, from.heap_free_kb, from.receipts);
+        (self.reclaim_outstanding, self.settle_ms) = (from.reclaim_outstanding, from.settle_ms);
+        refresh_rows(&mut self.owners, &from.owners, |row, from| {
+            row.0.clone_from(&from.0);
+            row.1 = from.1;
+        });
+        for (rows, from) in [(&mut self.arenas, &from.arenas), (&mut self.floor, &from.floor)] {
+            match (rows.as_mut(), from) {
+                (Some(rows), Some(from)) => refresh_rows(rows, from, refresh_arena),
+                (_, from) => *rows = from.clone(),
+            }
+        }
+        self.classes.clone_from(&from.classes);
+        self.class_floor.clone_from(&from.class_floor);
+    }
+}
+
 /// A reading once boot's own work is over (or after [`BOOT_SETTLE_MS`]) and
 /// reclamation has settled (or after a further [`SETTLE_MS`] of waiting).
 /// `settle_ms` counts both waits. Each reading first releases the runner's
@@ -411,16 +459,21 @@ pub fn settled() -> Result<Sample, String> {
     let start = monotonic_ms();
     let mut released = release_caches();
     let mut last = read()?;
+    // `last` and `previous` are the only samples alive at a release, and each
+    // round refreshes them in place (`Sample::refresh`); the round's new
+    // sample, and the copies `hold` takes, live only between releases.
+    let mut previous = last.clone();
     loop {
         let waited = monotonic_ms().saturating_sub(start);
         if waited >= SETTLE_MS {
             released.map_err(|error| std::format!("the kernel's cache release before the reading was not complete after {waited} ms: {error}"))?;
-            let Some(held) = last.arenas.clone() else {
+            if last.arenas.is_none() {
                 return Err(std::format!("the span arenas' slack was not from one complete release after {waited} ms"));
-            };
-            let held_classes = last.classes.clone();
+            }
             let closing = closing_stamp(&last).map_err(|why| std::format!(
                 "the free count or the span arenas' spans changed after the reading's release after {waited} ms: {why}"))?;
+            let held = last.arenas.clone().unwrap_or_default();
+            let held_classes = last.classes.clone();
             return hold(last, &[held.as_slice()], &[held_classes.as_slice()], closing, begun);
         }
         let _ = time::sleep_ms(SETTLE_STEP_MS);
@@ -435,13 +488,17 @@ pub fn settled() -> Result<Sample, String> {
                 (Some(now), Some(last)) => mapping_moved(last, now).is_none(),
                 _ => false,
             };
-        let previous = std::mem::replace(&mut last, now);
+        previous.refresh(&last);
+        last.refresh(&now);
+        drop(now);
         released = now_released;
         if still {
-            if let (Ok(closing), Some(previous_arenas), Some(held)) = (closing_stamp(&last), &previous.arenas, last.arenas.clone()) {
-                let held_classes = last.classes.clone();
-                return hold(last, &[previous_arenas.as_slice(), held.as_slice()],
-                    &[previous.classes.as_slice(), held_classes.as_slice()], closing, begun);
+            if let Ok(closing) = closing_stamp(&last) {
+                if let (Some(previous_arenas), Some(held)) = (&previous.arenas, last.arenas.clone()) {
+                    let held_classes = last.classes.clone();
+                    return hold(last, &[previous_arenas.as_slice(), held.as_slice()],
+                        &[previous.classes.as_slice(), held_classes.as_slice()], closing, begun);
+                }
             }
         }
     }
