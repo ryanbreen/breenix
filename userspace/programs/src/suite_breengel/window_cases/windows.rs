@@ -1253,9 +1253,13 @@ fn windows_churn() -> CaseResult {
     // points, and they are parsed only after the end. A zeroed vector is a calloc, whose
     // fresh pages arrive on first write (e31394b91), so these are filled with a nonzero
     // byte. The warm-up point's release is held to the readings' rule: EAGAIN fails the
-    // case. `scratch` takes each point's second read of either report.
+    // case. `scratch` takes each point's second read of either report. The kmem report
+    // has two rows per span arena, and x86 sizes the arena table from the raw MADT count
+    // (kmem.rs), so its buffers are twice the report as read here, and at least 16 KiB
+    // (the review of f6fb77e57, Major 7: 257 arenas' rows alone pass 16 KiB).
+    let kmem_bytes = report_bytes(kmem_into).cite("17.2")?;
     let mut sites = [(); 4].map(|_| vec![0xA5u8; 1 << 16]);
-    let mut slabs = [(); 4].map(|_| vec![0xA5u8; 1 << 14]);
+    let mut slabs = [(); 4].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
     let mut scratch = vec![0xA5u8; sites[0].len().max(slabs[0].len())];
     let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
     let listed_before = list().cite("17.2")?.len();
@@ -1530,6 +1534,18 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], scratch: &mut [u8], incomple
         }
     }
     Err(format!("the frames and kmem reports did not hold still across two reads, with MemFree, in {POINT_TRIES} tries"))
+}
+
+/// The bytes a report `read` gives now, read into buffers from 16 KiB, each twice the
+/// last, up to 16 MiB, while the read says its buffer is too small.
+fn report_bytes(read: fn(&mut [u8]) -> Result<usize, String>) -> Result<usize, String> {
+    let mut room = 1 << 14;
+    loop {
+        match read(&mut vec![0xA5u8; room]) {
+            Err(e) if e.contains("larger than its buffer") && room < 1 << 24 => room *= 2,
+            result => return result,
+        }
+    }
 }
 
 /// Whether two kmem reports give each slab class and slab page kind the same pages: the
