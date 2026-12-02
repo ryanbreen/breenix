@@ -366,12 +366,16 @@ impl PathCache {
         #[cfg(test)]
         work_test::record(work_test::Work::ReadAttrs(key.ino));
         #[cfg(test)]
-        cost_test::record(cost_test::Event::AttrProbe);
+        cost_test::record(cost_test::Event::AttrLookup);
         let (set, way) = key.attrs();
         let page = set.attrs.lock();
         let generation = set.generations[way].load(Ordering::Acquire);
         let value = page.as_ref()
-            .and_then(|entries| entries[way].as_ref())
+            .and_then(|entries| {
+                #[cfg(test)]
+                cost_test::record(cost_test::Event::AttrSlot);
+                entries[way].as_ref()
+            })
             .filter(|attrs| attrs.key == key && attrs.view == view && attrs.current(generation))
             .map(|attrs| attrs.value);
         (value, generation)
@@ -673,6 +677,8 @@ impl OpenCache {
 
 fn uncached(parent: &VNode, name: &[u8], policy: OpenCache) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
     let fs = &parent.filesystem;
+    #[cfg(test)]
+    cost_test::record(cost_test::Event::BackendLookup);
     match fs.lookup_open(parent, name) {
         Ok(node) => {
             let attrs = policy.attrs(fs.as_ref(), node.ino)?;
@@ -762,8 +768,20 @@ pub mod cost_test {
         NameRetireLock,
         AttrRetireProbe,
         NameRetireProbe,
-        AttrProbe,
+        AttrLookup,
+        AttrSlot,
         Fill,
+        BackendLookup,
+    }
+
+    pub fn name_location(cache: &super::PathCache, parent: u64, name: &[u8]) -> (usize, usize) {
+        let (set, bucket) = cache.key(parent).name(name);
+        (core::ptr::from_ref(set) as usize, bucket)
+    }
+
+    pub fn attr_location(cache: &super::PathCache, ino: u64) -> (usize, usize) {
+        let (set, way) = cache.key(ino).attrs();
+        (core::ptr::from_ref(set) as usize, way)
     }
 
     std::thread_local! {

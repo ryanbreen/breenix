@@ -838,8 +838,16 @@ fn dev163_unlink_retires_resident_records_by_index() {
     use crate::vfs::path_cache::cost_test::{self, Event};
     let (_registry, root) = fixture();
     let dir = root.dir(root.root, b"d");
+    let cache = root.fs.pathname_cache(dir).unwrap();
+    let (set, bucket) = cost_test::name_location(cache, dir, b"file");
+    let collider = (0..65536).map(|i| format!("file-{i}")).find(|name| {
+        let (other_set, other_bucket) = cost_test::name_location(cache, dir, name.as_bytes());
+        other_set == set && other_bucket != bucket
+    }).unwrap();
+    let other = root.file(dir, collider.as_bytes());
     let ino = root.file(dir, b"file");
     let cred = Credentials::kernel();
+    assert_eq!(stat(format!("/d/{collider}").as_bytes(), &cred).unwrap().ino, other);
     assert_eq!(stat(b"/d/file", &cred).unwrap().ino, ino);
 
     let work = cost_test::capture(|| {
@@ -851,11 +859,37 @@ fn dev163_unlink_retires_resident_records_by_index() {
 
 #[test]
 fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
-    use crate::vfs::path_cache::cost_test::{self, Event};
+    use crate::vfs::path_cache::{self, cost_test::{self, Event}, AttrSnapshot};
     let (_registry, root) = fixture();
     let dir = root.dir(root.root, b"d");
     let warm = root.dir(dir, b"warm");
     let cold = root.dir(dir, b"cold");
+    assert!(path_cache::release(|| true));
+    let cache = root.fs.pathname_cache(warm).unwrap();
+    let location = |ino| cost_test::attr_location(cache, ino);
+    let seed_set = |ino| {
+        let (set, way) = location(ino);
+        // Populate another slot before walking the real directory. The old
+        // linear lookup must step over this entry to find a warm record.
+        let collider = (4096..262144).find(|&candidate| {
+            let (other_set, other_way) = location(candidate);
+            other_set == set && other_way != way
+                && [root.root, dir, warm, cold].iter().all(|&key| {
+                    location(key) != (other_set, other_way)
+                })
+        }).unwrap();
+        let mut value = root.fs.read_attrs(ino).unwrap();
+        value.ino = collider;
+        cache.getattr(collider, || Ok(AttrSnapshot {
+            value,
+            touch: None,
+            cacheable: true,
+        })).unwrap();
+    };
+    seed_set(warm);
+    if location(warm).0 != location(cold).0 {
+        seed_set(cold);
+    }
     let cred = Credentials::kernel();
     let held = walk(b"/d/warm", &cred).unwrap();
 
@@ -866,14 +900,95 @@ fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
             assert_eq!(resolved.handle().unwrap().ino, ino);
         })
     };
-    let warm_work = resolve(b"/d/warm", warm);
-    let cold_work = resolve(b"/d/cold", cold);
-    let search_or_fill = |events: Vec<_>| {
-        let probes = events.iter().filter(|&&event| event == Event::AttrProbe).count();
-        let fills = events.iter().filter(|&&event| event == Event::Fill).count();
-        (probes, fills)
+    let check_probes = |events: Vec<_>, path| {
+        let mut slots = Vec::new();
+        let mut fills = 0;
+        for event in events {
+            match event {
+                Event::AttrLookup => slots.push(0),
+                Event::AttrSlot => *slots.last_mut().unwrap() += 1,
+                Event::Fill => fills += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(slots, [1, 1, 1], "{path}: slots examined per attribute lookup");
+        assert_eq!(fills, 0, "{path}: cache fills");
     };
-    assert_eq!([search_or_fill(warm_work), search_or_fill(cold_work)], [(3, 0), (3, 0)],
-        "at most one attribute record per component or anchor, and no fills");
+    check_probes(resolve(b"/d/warm", warm), "warm directory");
+    check_probes(resolve(b"/d/cold", cold), "cold directory");
     assert_eq!(held.handle().unwrap().ino, warm);
+}
+
+#[test]
+fn directory_open_keeps_a_warm_ancestor_after_a_same_set_fill() {
+    use crate::fs::native_namei::resolve_directory_open_from;
+    use crate::vfs::path_cache::cost_test::{self, Event};
+
+    let (_registry, root) = fixture();
+    let cache = root.fs.pathname_cache(root.root).unwrap();
+    let location = |parent, name: &[u8]| cost_test::name_location(cache, parent, name);
+    let anchor_set = location(root.root, b"").0;
+    let ancestor_name = (0..64)
+        .map(|i| format!("target-{i}"))
+        .find(|name| location(root.root, name.as_bytes()).0 != anchor_set)
+        .unwrap();
+    let ancestor = root.dir(root.root, ancestor_name.as_bytes());
+    let (ancestor_set, ancestor_bucket) = location(root.root, ancestor_name.as_bytes());
+    let leaf_name = (0..64)
+        .map(|i| format!("leaf-{i}"))
+        .find(|name| ![anchor_set, ancestor_set].contains(&location(ancestor, name.as_bytes()).0))
+        .unwrap();
+    let leaf = root.dir(ancestor, leaf_name.as_bytes());
+    let leaf_set = location(ancestor, leaf_name.as_bytes()).0;
+    let other_names = || (0..65536).map(|i| format!("other-{i}"));
+    let control = other_names()
+        .find(|name| ![anchor_set, ancestor_set, leaf_set].contains(&location(root.root, name.as_bytes()).0))
+        .unwrap();
+    let collision = other_names()
+        .find(|name| {
+            let (set, bucket) = location(root.root, name.as_bytes());
+            set == ancestor_set && bucket != ancestor_bucket
+        })
+        .unwrap();
+    let alias = (0..4_000_000)
+        .map(|i| format!("alias-{i}"))
+        .find(|name| location(root.root, name.as_bytes()) == (ancestor_set, ancestor_bucket))
+        .unwrap();
+    root.dir(root.root, control.as_bytes());
+    let colliding_dir = root.dir(root.root, collision.as_bytes());
+    let aliased_dir = root.dir(root.root, alias.as_bytes());
+
+    let cred = Credentials::kernel();
+    let path = format!("/{ancestor_name}/{leaf_name}");
+    drop(walk(path.as_bytes(), &cred).unwrap());
+    let open_lookups = |path: &str, ino| {
+        cost_test::capture(|| {
+            let resolved = resolve_directory_open_from(path.as_bytes(), true, None, &cred).unwrap();
+            assert_eq!(resolved.handle().unwrap().ino, ino);
+        })
+        .into_iter()
+        .filter(|event| *event == Event::BackendLookup)
+        .count()
+    };
+    assert_eq!(open_lookups(&path, leaf), 0, "warm path");
+    drop(walk(format!("/{control}").as_bytes(), &cred).unwrap());
+    assert_eq!(open_lookups(&path, leaf), 0, "after a noncolliding directory fill");
+    let colliding_path = format!("/{collision}");
+    drop(walk(colliding_path.as_bytes(), &cred).unwrap());
+    assert_eq!(
+        core::array::from_fn::<_, 4, _>(|_| open_lookups(&path, leaf)),
+        [0; 4],
+        "after a directory fill in the ancestor's set at a different bucket",
+    );
+
+    // The ancestor was read most recently. A third directory gets a pin
+    // even in the same bucket, and evicts the unrefreshed directory.
+    let aliased_path = format!("/{alias}");
+    drop(walk(aliased_path.as_bytes(), &cred).unwrap());
+    assert_eq!(open_lookups(&path, leaf), 0);
+    assert_eq!(open_lookups(&aliased_path, aliased_dir), 0);
+    assert_eq!(
+        core::array::from_fn::<_, 2, _>(|_| open_lookups(&colliding_path, colliding_dir)),
+        [1; 2],
+    );
 }
