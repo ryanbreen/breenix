@@ -112,6 +112,10 @@ frames report's mapped counts and owner rows between any two reads while every s
 frames, MemFree and the slab pages agree. A point compared its two frames reports byte for
 byte, so no try held still and a clean run failed.
 
+Its Major 3, red at e4a8b6b46: a 512-byte class, empty at the baseline, holds 25 live
+objects at the midpoint and none at the end. The first half's bound of 24 failed it, though
+an object leaked in the first half is still live at the end, and the end holds none.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -175,12 +179,12 @@ thread_local! {
     static RELEASES: Cell<u32> = const { Cell::new(0) };
     /// The 128-, 192- and 256-byte classes' slabs and live objects beyond their baselines
     /// (`BASE`), and slab pages outside the size classes (a named cache's), as they are now.
-    static SLABS: Cell<[i64; 3]> = const { Cell::new([0; 3]) };
-    static LIVE: Cell<[i64; 3]> = const { Cell::new([0; 3]) };
+    static SLABS: Cell<[i64; 4]> = const { Cell::new([0; 4]) };
+    static LIVE: Cell<[i64; 4]> = const { Cell::new([0; 4]) };
     static OUTSIDE_PAGES: Cell<i64> = const { Cell::new(0) };
     /// The size classes as the last complete op 6 stamped them: (epoch, slabs and live
     /// objects of the three classes beyond their baselines).
-    static STAMP: Cell<(u32, [i64; 3], [i64; 3])> = const { Cell::new((0, [0; 3], [0; 3])) };
+    static STAMP: Cell<(u32, [i64; 4], [i64; 4])> = const { Cell::new((0, [0; 4], [0; 4])) };
     /// A frame at the page-table site held for a while around the baseline, by op 6's
     /// caches (`transient_cache`) or by its owner (`transient_owner`).
     static TRANSIENT: Cell<i64> = const { Cell::new(0) };
@@ -212,11 +216,11 @@ fn observe(what: String) {
 }
 
 /// The classes whose stamps move, their baselines (slabs, live objects; the 192-byte
-/// class's 7 slabs hold its 140 full, the 256-byte class's 7 have room for 16 more), and
-/// the objects a slab of each holds.
-const SIZES: [i64; 3] = [128, 192, 256];
-const BASE: [(i64, i64); 3] = [(5, 160), (7, 140), (7, 96)];
-const PER_SLAB: [i64; 3] = [32, 21, 16];
+/// class's 7 slabs hold its 140 full, the 256-byte class's 7 have room for 16 more, the
+/// 512-byte class holds none), and the objects a slab of each holds.
+const SIZES: [i64; 4] = [128, 192, 256, 512];
+const BASE: [(i64, i64); 4] = [(5, 160), (7, 140), (7, 96), (0, 0)];
+const PER_SLAB: [i64; 4] = [32, 21, 16, 8];
 
 /// One more live object of class `index`, in a new slab when its slabs are full.
 fn leak_one(index: usize) {
@@ -229,6 +233,20 @@ fn leak_one(index: usize) {
     slabs[index] += grown;
     SLABS.with(|c| c.set(slabs));
     FREE.with(|f| f.set(f.get() - 4 * grown));
+}
+
+/// One live object of the 512-byte class freed, and its slab given back once empty (the
+/// class holds no object at its baseline, so its objects pack its slabs in order).
+fn free_one_512() {
+    let mut live = LIVE.with(|c| c.get());
+    live[3] -= 1;
+    LIVE.with(|c| c.set(live));
+    let needed = (live[3] + PER_SLAB[3] - 1) / PER_SLAB[3];
+    let mut slabs = SLABS.with(|c| c.get());
+    let shrunk = (slabs[3] - needed).max(0);
+    slabs[3] -= shrunk;
+    SLABS.with(|c| c.set(slabs));
+    FREE.with(|f| f.set(f.get() + 4 * shrunk));
 }
 
 /// `retained_frames` are taken at a page-table site; `slab_fragment` adds a 192-byte slab
@@ -267,7 +285,9 @@ fn leak_one(index: usize) {
 /// The review of e4a8b6b46 added `teardowns`: other processes' teardowns complete between
 /// any two frames reports, so each report's page-table site reads a different `mapped=`
 /// count and owner row while its frames, MemFree and the slab pages stay the same (its
-/// Major 2).
+/// Major 2). `reclaimed_first_half` has the 512-byte class, empty at the baseline, take
+/// one live object on each of cycles 36 to 60, 25 at the midpoint, and free one on each
+/// of cycles 61 to 85, none at the end (its Major 3).
 #[derive(Clone, Copy)]
 struct Scenario {
     magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, eagain_once_at: u32,
@@ -276,7 +296,7 @@ struct Scenario {
     leak_once: bool, free_baseline: bool, named_swap_once: bool, named_swap_per_cycle: bool,
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
     free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool, arena_rows: usize,
-    teardowns: bool,
+    teardowns: bool, reclaimed_first_half: bool,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -286,7 +306,7 @@ impl Scenario {
         leak_once: false, free_baseline: false, named_swap_once: false, named_swap_per_cycle: false,
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
         free_baseline_late: false, slab_return_before_report: false, census_cancel: false, arena_rows: 0,
-        teardowns: false,
+        teardowns: false, reclaimed_first_half: false,
     };
 }
 
@@ -468,7 +488,7 @@ fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
          slab_pages_descriptors 2\nslab_pages_magazines 1\nslab_pages_named_a {}\nslab_pages_named_b {}\n\
          slab_64 slabs={} objects={} empty=0 cpu_rounds={rounds} depot_rounds=0 magazine=32\n",
         3 + OUTSIDE_PAGES.with(|c| c.get()), 100 + NAMED_B.with(|c| c.get()), 10 + rounds / 64, 600 + rounds);
-    for i in 0..3 {
+    for i in 0..4 {
         text.push_str(&format!("slab_{} slabs={} objects={} empty=0 cpu_rounds=0 depot_rounds=0 magazine=16\n",
             SIZES[i], BASE[i].0 + slabs[i], BASE[i].1 + live[i]));
     }
@@ -479,7 +499,7 @@ fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
     }
     text.push_str(&format!("span_release last={epoch} complete={epoch} free_pages=1000 slab_stamp_retries=0 slab_stamp_failed=0 slab_settle_spins=0 slab_settle_spins_max=0\n\
                             slab_stamp_64 epoch={epoch} slabs=10 live=600 empty=0 slack=0\n"));
-    for i in 0..3 {
+    for i in 0..4 {
         let (s, l) = (BASE[i].0 + stamp_slabs[i], BASE[i].1 + stamp_live[i]);
         let slack = s - (l + PER_SLAB[i] - 1) / PER_SLAB[i];
         text.push_str(&format!("slab_stamp_{} epoch={epoch} slabs={s} live={l} empty=0 slack={slack}\n", SIZES[i]));
@@ -551,6 +571,13 @@ impl W {
         if s.split_leak && n > 10 {
             leak_one(((n - 10) % 3) as usize);
         }
+        // 25 live 512-byte objects taken in the first half and freed in the second.
+        if s.reclaimed_first_half && (36..=60).contains(&n) {
+            leak_one(3);
+        }
+        if s.reclaimed_first_half && (61..=85).contains(&n) {
+            free_one_512();
+        }
         Ok(W { live: true })
     }
     fn register(&self, _title: &[u8]) -> i64 { 0 }
@@ -568,10 +595,10 @@ fn run(s: Scenario) -> CaseResult {
     RETAINED.with(|r| r.set(0));
     FREED_ELSEWHERE.with(|f| f.set(0));
     RELEASES.with(|c| c.set(0));
-    SLABS.with(|c| c.set([0; 3]));
-    LIVE.with(|c| c.set([0; 3]));
+    SLABS.with(|c| c.set([0; 4]));
+    LIVE.with(|c| c.set([0; 4]));
     OUTSIDE_PAGES.with(|c| c.set(0));
-    STAMP.with(|s| s.set((0, [0; 3], [0; 3])));
+    STAMP.with(|s| s.set((0, [0; 4], [0; 4])));
     TRANSIENT.with(|t| t.set(0));
     NAMED_B.with(|c| c.set(0));
     FRAMES_READS.with(|c| c.set(0));
@@ -582,7 +609,7 @@ fn run(s: Scenario) -> CaseResult {
     VALUES.with(|v| v.borrow_mut().clear());
     // A `slab_return_before_report` slab is held from the start.
     if s.slab_return_before_report {
-        SLABS.with(|c| c.set([0, 1, 0]));
+        SLABS.with(|c| c.set([0, 1, 0, 0]));
         FREE.with(|f| f.set(f.get() - 4));
     }
     // An `owned_until_report` frame is held from the start.
@@ -920,6 +947,18 @@ fn teardowns_between_two_frames_reads_pass() {
     if let Err(e) = run(s) {
         panic!("100 cycles that retain nothing failed beside teardowns that moved only mapped counts: {e:?}");
     }
+}
+
+/// The review of e4a8b6b46, Major 3: a class empty at the baseline holds 25 live objects
+/// at the midpoint and none at the end. No object of it outlives the cycles, so none was
+/// retained; the case passes.
+#[test]
+fn a_class_that_gains_in_the_first_half_and_ends_empty_passes() {
+    let s = Scenario { reclaimed_first_half: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("25 objects taken in the first half and all freed by the end failed the case: {e:?}");
+    }
+    assert!(LIVE.with(|c| c.get())[3] == 0 && SLABS.with(|c| c.get())[3] == 0, "the class ended empty");
 }
 '''
 
