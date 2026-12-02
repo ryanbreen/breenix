@@ -397,7 +397,7 @@ fn attribute_fill_does_not_undo_an_invalidation() {
             cache.getattr(old.ino, || {
                 reading.send(()).unwrap();
                 write_finished.recv().unwrap();
-                Ok(AttrSnapshot { value: old, touch: None })
+                Ok(AttrSnapshot { value: old, touch: None, cacheable: true })
             })
         });
         read_started.recv().unwrap();
@@ -405,7 +405,10 @@ fn attribute_fill_does_not_undo_an_invalidation() {
         written.send(()).unwrap();
         assert_eq!(reader.join().unwrap(), Ok(old));
     });
-    assert_eq!(cache.getattr(old.ino, || Ok(AttrSnapshot { value: new, touch: None })), Ok(new));
+    assert_eq!(
+        cache.getattr(old.ino, || Ok(AttrSnapshot { value: new, touch: None, cacheable: true })),
+        Ok(new)
+    );
 }
 
 #[test]

@@ -181,6 +181,7 @@ impl TouchVersion {
 pub(crate) struct AttrSnapshot {
     pub value: NodeAttrs,
     pub touch: Option<TouchVersion>,
+    pub cacheable: bool,
 }
 
 struct AttrState {
@@ -450,6 +451,9 @@ impl PathCache {
     }
 
     fn fill_attrs(&self, key: InodeKey, view: View, generation: u64, snapshot: AttrSnapshot) {
+        if !snapshot.cacheable {
+            return;
+        }
         let slot = key.attrs();
         let mut state = slot.lock();
         if state.attrs.is_none() {

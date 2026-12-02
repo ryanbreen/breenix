@@ -3307,7 +3307,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let touch = state.nodes.get(&ino).and_then(|node| node.touched.as_ref())
                     .map(|clock| TouchVersion::capture(clock.clone()));
                 let value = state.attrs(ino)?;
-                Ok(AttrSnapshot { value, touch })
+                // A shrink invalidated this inode when it hid frozen pages.
+                // The drain can turn those pages into extents that survive
+                // the replayed trim's first batch, changing st_blocks.
+                let cacheable = !(state.frozen_pages().is_some_and(|pages| pages.nodes.contains_key(&ino))
+                    && state.dirty.get(&ino).is_some_and(|open| open.hide_frozen_from.is_some()));
+                Ok(AttrSnapshot { value, touch, cacheable })
             },
             reflects_touches: true,
         })
@@ -4862,7 +4867,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let mut inode = inode;
                     inode.nblocks = state.dirty.get(&node.ino).map_or(0, |open| open.pages.bytes() / BLOCK_SIZE as u64);
                     if let Ok(value) = attributes(node.ino, inode) {
-                        cache.publish_attrs(node.ino, AttrSnapshot { value, touch: Some(touch) });
+                        cache.publish_attrs(node.ino, AttrSnapshot { value, touch: Some(touch), cacheable: true });
                     }
                 }
             }
@@ -7104,7 +7109,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             state.path_cache.publish_open(dir, parent_incarnation, name, &node, kind);
             if let Ok(value) = attributes(ino, inode) {
                 let touch = Some(TouchVersion::capture(touched.clone()));
-                state.path_cache.publish_attrs(ino, AttrSnapshot { value, touch });
+                state.path_cache.publish_attrs(ino, AttrSnapshot { value, touch, cacheable: true });
             }
         }
         Ok(())
