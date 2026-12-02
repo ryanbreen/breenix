@@ -37,6 +37,12 @@ answer EAGAIN. Red at f6fb77e57: a second thread's take is held in flight at the
 and let go once the release waits, and the release must then be complete. Its control: the
 same take finding a frame leaves the release incomplete.
 
+The same review's Minor (DEV-166(4)): `give_page` counted a moved frame whatever
+`deallocate_slab_frame` answered, so a return the frame allocator refused (a double or
+stale release) moved no frame yet left a release around it incomplete. Red at 68fe555a2:
+a refused return must leave the release complete. Its control: a return taken back
+leaves it incomplete.
+
 The check is asked through `settled(begin, wait)`: the production check given `wait`, to
 call while an operation is in flight (it answers whether to keep waiting), or, on a
 kmem.rs without a waiting check, the instant check `slab_pages_still`.
@@ -120,6 +126,8 @@ thread_local! {
     /// At each frame move: the free count the release's read saw, and whether its check
     /// found no slab page moved.
     static SEEN: Cell<Option<(i64, bool)>> = const { Cell::new(None) };
+    /// The refusal the stand-in's next return answers, if any.
+    static REFUSE: Cell<Option<memory::frame_allocator::ReturnOutcome>> = const { Cell::new(None) };
     /// A take held in flight: it says so on the first channel, then waits on the second.
     static HOLD: RefCell<Option<(Sender<()>, Receiver<()>)>> = const { RefCell::new(None) };
 }
@@ -187,11 +195,19 @@ mod memory {
             release_tail();
             Ok(PhysFrame(0x8000))
         }
-        /// Returns a frame: the free count rises, then the release's tail runs.
-        pub fn deallocate_slab_frame(_frame: PhysFrame) {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum ReturnOutcome { Returned, RefusedDoubleRelease, RefusedStale }
+        /// Returns a frame: the free count rises, then the release's tail runs. A return
+        /// the scenario refuses (`REFUSE`) moves no frame, as frame_allocator.rs's
+        /// generation check refuses a stale or double release.
+        pub fn deallocate_slab_frame(_frame: PhysFrame) -> ReturnOutcome {
             release_begins_in_flight();
+            if let Some(refusal) = super::super::REFUSE.with(|refuse| refuse.get()) {
+                return refusal;
+            }
             FREE.with(|free| free.set(free.get() + 1));
             release_tail();
+            ReturnOutcome::Returned
         }
     }
 
@@ -291,6 +307,31 @@ fn a_take_that_finds_no_frame_leaves_the_release_complete() {
         assert_eq!(FREE.with(Cell::get), before, "no frame moved");
         assert!(still_after(), "a take that found no frame left the release incomplete");
     }
+    no_release();
+}
+
+/// The review of f6fb77e57 (#3454), its Minor: a return the frame allocator refuses
+/// moves no frame, so a release around it stays complete; one it takes back does not.
+#[test]
+fn a_refused_return_leaves_the_release_complete() {
+    use memory::frame_allocator::ReturnOutcome;
+    for (refusal, begin) in [(ReturnOutcome::RefusedDoubleRelease, Begin::Before), (ReturnOutcome::RefusedStale, Begin::Before),
+                             (ReturnOutcome::RefusedDoubleRelease, Begin::InFlight), (ReturnOutcome::RefusedStale, Begin::InFlight)] {
+        no_release();
+        let page = KernelPages.take_page(true).expect("a page");
+        release(begin);
+        REFUSE.with(|refuse| refuse.set(Some(refusal)));
+        let before = FREE.with(Cell::get);
+        KernelPages.give_page(page);
+        REFUSE.with(|refuse| refuse.set(None));
+        assert_eq!(FREE.with(Cell::get), before, "no frame moved");
+        assert!(still_after(), "a return refused as {refusal:?} left the release incomplete");
+    }
+    no_release();
+    let page = KernelPages.take_page(true).expect("a page");
+    release(Begin::Before);
+    KernelPages.give_page(page);
+    assert!(!still_after(), "a return the frame allocator took back left the release complete");
     no_release();
 }
 
