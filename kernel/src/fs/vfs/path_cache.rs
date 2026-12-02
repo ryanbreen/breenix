@@ -326,20 +326,19 @@ impl PathCache {
         }
     }
 
-    fn cached_attrs(&self, key: InodeKey, view: View) -> Option<NodeAttrs> {
+    fn probe_attrs(&self, key: InodeKey, view: View) -> (Option<NodeAttrs>, u64) {
         #[cfg(test)]
         work_test::record(work_test::Work::ReadAttrs(key.ino));
         let mut state = key.attrs().lock();
         state.clock = state.clock.wrapping_add(1);
         let clock = state.clock;
-        let attrs = state
-            .attrs
-            .as_mut()?
-            .iter_mut()
-            .flatten()
-            .find(|attrs| attrs.key == key && attrs.view == view && attrs.current())?;
-        attrs.used = clock;
-        Some(attrs.value)
+        let value = state.attrs.as_mut().and_then(|entries| {
+            let attrs = entries.iter_mut().flatten()
+                .find(|attrs| attrs.key == key && attrs.view == view && attrs.current())?;
+            attrs.used = clock;
+            Some(attrs.value)
+        });
+        (value, state.generation)
     }
 
     /// Called under backend exclusion before an entry can cease to name its
@@ -404,13 +403,11 @@ impl PathCache {
         let Some(view) = self.view() else {
             return read().map(|attrs| attrs.value);
         };
-        if let Some(attrs) = self.cached_attrs(key, view) {
+        let (cached, generation) = self.probe_attrs(key, view);
+        if let Some(attrs) = cached {
             return Ok(attrs);
         }
 
-        #[cfg(test)]
-        work_test::record(work_test::Work::ReadAttrs(key.ino));
-        let generation = key.attrs().lock().generation;
         let snapshot = read()?;
         let value = snapshot.value;
         // The last real reference to an orphan can close without a namespace
@@ -668,7 +665,7 @@ pub fn open_anchor(fs: &dyn FileSystem, mount: usize, ino: u64) -> Result<(Arc<V
 
 pub fn cached_attrs(node: &VNode) -> Option<NodeAttrs> {
     let cache = node.filesystem.pathname_cache(node.ino)?;
-    cache.cached_attrs(cache.key(node.ino), cache.view()?)
+    cache.probe_attrs(cache.key(node.ino), cache.view()?).0
 }
 
 /// Cache-only step for a metadata walk. Intermediate directories keep a pin
@@ -689,7 +686,7 @@ pub fn cached_step(
         let child = if terminal { None } else { Some(entry.child.open()?) };
         (revision, entry.ino, child)
     };
-    let attrs = cache.cached_attrs(cache.key(ino), view)?;
+    let attrs = cache.probe_attrs(cache.key(ino), view).0?;
     if slot.revision.load(Ordering::Acquire) == revision && cache.view() == Some(view) {
         HITS.fetch_add(1, Ordering::Relaxed);
         return Some((child, attrs));
@@ -784,7 +781,7 @@ pub fn lookup_terminal(
         if let Some(interleave) = terminal_test::take() {
             interleave();
         }
-        if let Some(attrs) = cache.cached_attrs(cache.key(ino), view) {
+        if let Some(attrs) = cache.probe_attrs(cache.key(ino), view).0 {
             // Validate the binding again so an old name cannot be paired
             // with attributes from after it stopped naming this inode.
             if !(follow && attrs.kind == NodeKind::Symlink)
