@@ -281,6 +281,39 @@ fn relacount_past_the_relative_records_leaves_symbolic_records_symbolic() {
 }
 
 #[test]
+fn relacount_pass_takes_exactly_the_leading_relative_records() {
+    for arch in ["aarch64", "x86_64"] {
+        let inner = Elf::read(arch, "lib/private/libinner.so");
+        let mut outer = Elf::read(arch, "lib/libouter.so");
+        relative_run(&mut outer, arch);
+        // Swapping records 1 and 4 leaves one leading RELATIVE record.
+        let mut interleaved = Elf { bytes: outer.bytes.clone(), symbols: outer.symbols.clone() };
+        let (one, four) = (interleaved.rela(1), interleaved.rela(4));
+        let (first, second) = (interleaved.bytes[one..one + 24].to_vec(), interleaved.bytes[four..four + 24].to_vec());
+        interleaved.bytes[one..one + 24].copy_from_slice(&second);
+        interleaved.bytes[four..four + 24].copy_from_slice(&first);
+        for (elf, leading) in [(&mut outer, 4u64), (&mut interleaved, 1)] {
+            for count in [0, 1, 2, 4, 6, 7, 1000, u64::MAX] {
+                elf.set_relacount(count);
+                let bytes = elf.bytes.clone();
+                let scope = [
+                    Object::parse(OUTER, &bytes, OUTER_BIAS).unwrap(),
+                    Object::parse(INNER, &inner.bytes, INNER_BIAS).unwrap(),
+                ];
+                GENERIC_RECORDS.set(0);
+                let patches = relocate(&scope, 0).unwrap();
+                assert_eq!(patches.len(), 7, "{arch}: 6 RELA and 1 PLT record");
+                assert_eq!(
+                    GENERIC_RECORDS.get(),
+                    7 - count.min(leading) as usize,
+                    "{arch}: {leading} leading RELATIVE records, RELACOUNT {count}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn bloom_positive_object_without_the_name_does_not_hide_its_definer() {
     use crate::symbol_hash::SymbolName;
     assert_eq!(SymbolName::new(b"Ez").gnu(), SymbolName::new(b"FY").gnu());

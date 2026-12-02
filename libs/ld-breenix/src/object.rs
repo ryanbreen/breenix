@@ -11,6 +11,12 @@ use crate::tls_module::TlsModule;
 use crate::tls_variant_i::StaticTls;
 use crate::{Error, ErrorKind};
 
+#[cfg(test)]
+std::thread_local! {
+    /// RELA and PLT records the generic relocation loop has decoded.
+    pub(crate) static GENERIC_RECORDS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 const DT_NEEDED: u64 = 1;
 const DT_PLTRELSZ: u64 = 2;
 
@@ -794,6 +800,8 @@ impl<'a> Object<'a> {
         for (table, first) in [(self.rela, applied), (self.plt, 0)] {
             let Some(table) = table else { continue };
             for pos in (first as u64 * RELA_SIZE..table.data.len() as u64).step_by(RELA_SIZE as usize) {
+                #[cfg(test)]
+                GENERIC_RECORDS.set(GENERIC_RECORDS.get() + 1);
                 let entry = table.slice(pos, RELA_SIZE)?;
                 let machine = self.image.machine;
                 let info = entry.u64(8)?;
