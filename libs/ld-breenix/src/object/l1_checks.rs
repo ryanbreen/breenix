@@ -420,3 +420,19 @@ fn relocation_searches_the_loads_once_per_segment_change() {
         );
     }
 }
+
+#[test]
+fn repeated_symbol_index_is_hashed_once() {
+    use crate::symbol_hash::HASH_COMPUTATIONS;
+    let outer = Elf::read("aarch64", "lib/libouter.so");
+    let inner = inner_with_repeated_index("aarch64");
+    let scope = [
+        Object::parse(OUTER, &outer.bytes, OUTER_BIAS).unwrap(),
+        Object::parse(INNER, &inner.bytes, INNER_BIAS).unwrap(),
+    ];
+    HASH_COMPUTATIONS.set((0, 0));
+    relocate(&scope, 1).unwrap();
+    // libinner's records name dso_choice twice and inner_data once; both
+    // objects prefer GNU hash.
+    assert_eq!(HASH_COMPUTATIONS.get(), (2, 0), "(GNU, SysV) hash computations");
+}
