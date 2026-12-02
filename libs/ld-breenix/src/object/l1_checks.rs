@@ -436,3 +436,22 @@ fn repeated_symbol_index_is_hashed_once() {
     // objects prefer GNU hash.
     assert_eq!(HASH_COMPUTATIONS.get(), (2, 0), "(GNU, SysV) hash computations");
 }
+
+#[test]
+fn gnu_hash_matches_its_bytewise_definition() {
+    use crate::symbol_hash::SymbolName;
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut name = Vec::new();
+    for length in 0..=300 {
+        name.clear();
+        for _ in 0..length {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            name.push((state >> 56) as u8 | 1);
+        }
+        // Ali Bahrami's GNU hash: h = h * 33 + c from 5381, modulo 2^32.
+        let expected = name
+            .iter()
+            .fold(5381u32, |hash, &byte| hash.wrapping_mul(33).wrapping_add(u32::from(byte)));
+        assert_eq!(SymbolName::new(&name).gnu(), expected, "length {length}");
+    }
+}
