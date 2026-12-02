@@ -554,6 +554,19 @@ fn walk_with_unlink(
     while let Some(name) = pending.pop() {
         let is_final = pending.is_empty();
         let previous_attrs = component_attrs.take();
+        let mut parent_cache = open_cache;
+        let mut lookup_cache = open_cache;
+        if unlink.is_some() && !trailing_slash {
+            let named = |name: &[u8]| !matches!(name, b"." | b"..");
+            if is_final && named(&name) {
+                parent_cache = path_cache::OpenCache::FillNames;
+            }
+            if let [last] = pending.as_slice() {
+                if named(last) {
+                    lookup_cache = path_cache::OpenCache::FillNames;
+                }
+            }
+        }
         if !top_is_dir {
             return Err(ENOTDIR as u64);
         }
@@ -571,7 +584,7 @@ fn walk_with_unlink(
         let searched_inode = if entering_virtual_mount && cred.euid == 0 {
             None
         } else if let Node::Fs(mount, dir) = current {
-            let (node, inode) = walk_node(stack.last(), mount, dir, previous_attrs, open_cache)?;
+            let (node, inode) = walk_node(stack.last(), mount, dir, previous_attrs, parent_cache)?;
             let inode = live_directory(inode)?;
             if !cred.may(inode.attrs, 1) {
                 return Err(crate::syscall::errno::EACCES as u64);
@@ -698,10 +711,10 @@ fn walk_with_unlink(
                 let found = if terminal {
                     path_cache::lookup_terminal(&parent_node, &name, follow_final)?
                 } else {
-                    let opened = match open_cache {
+                    let opened = match lookup_cache {
                         path_cache::OpenCache::Fill => path_cache::lookup_open(&parent_node, &name),
-                        path_cache::OpenCache::ExistingOnly => {
-                            path_cache::lookup_open_with(&parent_node, &name, open_cache)
+                        policy => {
+                            path_cache::lookup_open_with(&parent_node, &name, policy)
                         }
                     };
                     opened?.map(|(node, attrs)| (Some(node), attrs))

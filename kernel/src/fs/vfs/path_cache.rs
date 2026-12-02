@@ -32,20 +32,25 @@ static TOPOLOGY: AtomicU64 = AtomicU64::new(0);
 static RESIDENT: AtomicUsize = AtomicUsize::new(0);
 static RELEASING: AtomicBool = AtomicBool::new(false);
 static ALLOCATING: AtomicUsize = AtomicUsize::new(0);
-static HITS: AtomicU64 = AtomicU64::new(0);
-static MISSES: AtomicU64 = AtomicU64::new(0);
 // Keep shards on separate cache lines on hosts with 128-byte lines too.
 #[repr(align(128))]
-struct InvalidationCounter(AtomicU64);
+struct CpuCounters([AtomicU64; 4]);
+
+#[derive(Clone, Copy)]
+enum Counter {
+    Hit,
+    Miss,
+    Invalidation,
+    ViewInvalidation,
+}
 
 #[cfg(not(test))]
 const COUNTER_CPUS: usize = crate::task::scheduler::MAX_CPUS;
 #[cfg(test)]
 const COUNTER_CPUS: usize = 1;
 
-static INVALIDATIONS: [InvalidationCounter; COUNTER_CPUS] =
-    [const { InvalidationCounter(AtomicU64::new(0)) }; COUNTER_CPUS];
-static VIEW_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+static COUNTERS: [CpuCounters; COUNTER_CPUS] =
+    [const { CpuCounters([const { AtomicU64::new(0) }; 4]) }; COUNTER_CPUS];
 
 #[cfg(not(test))]
 #[path = "path_cache_page.rs"]
@@ -95,12 +100,20 @@ fn initialize() {
     });
 }
 
-fn count_invalidation() {
-    #[cfg(not(test))]
-    let cpu = crate::task::scheduler::current_cpu();
-    #[cfg(test)]
-    let cpu = 0;
-    INVALIDATIONS[cpu].0.fetch_add(1, Ordering::Relaxed);
+impl Counter {
+    fn increment(self) {
+        #[cfg(not(test))]
+        let cpu = crate::task::scheduler::current_cpu();
+        #[cfg(test)]
+        let cpu = 0;
+        COUNTERS[cpu].0[self as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn total(self) -> u64 {
+        COUNTERS.iter().fold(0u64, |sum, counters| {
+            sum.wrapping_add(counters.0[self as usize].load(Ordering::Relaxed))
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,6 +162,15 @@ impl Binding {
 struct NameSet {
     revision: AtomicU64,
     state: SpinLock<NameSlot>,
+}
+
+impl NameSet {
+    // Both namespace retirement and reclaim hold state while advancing the
+    // revision. Walks can still validate their observations without the lock.
+    fn bump_revision(&self) {
+        let revision = self.revision.load(Ordering::Relaxed);
+        self.revision.store(revision.wrapping_add(1), Ordering::Release);
+    }
 }
 
 struct NameSlot {
@@ -464,7 +486,7 @@ impl PathCache {
 
     pub(crate) fn invalidate_view(&self) {
         self.revision.fetch_add(1, Ordering::Release);
-        VIEW_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+        Counter::ViewInvalidation.increment();
     }
 
     pub(crate) fn invalidate_attrs(&self, ino: u64) {
@@ -472,7 +494,7 @@ impl PathCache {
         work_test::record(work_test::Work::RetireAttrs(ino));
         let (set, way) = self.key(ino).attrs();
         set.generations[way].fetch_add(1, Ordering::Release);
-        count_invalidation();
+        Counter::Invalidation.increment();
     }
 
     /// Invalidate a writer's old snapshot and refresh its resident record
@@ -504,11 +526,11 @@ impl PathCache {
                 record.generation = generation;
             }
         }
-        count_invalidation();
+        Counter::Invalidation.increment();
     }
 
     pub(crate) fn touch_invalidated() {
-        count_invalidation();
+        Counter::Invalidation.increment();
     }
 
     /// A new VNode can produce touches. Move the cached inode's clock with
@@ -559,7 +581,7 @@ impl PathCache {
         #[cfg(test)]
         cost_test::record(cost_test::Event::NameRetireLock);
         let mut slot = set.state.lock();
-        set.revision.fetch_add(1, Ordering::Release);
+        set.bump_revision();
         if let Some(page) = slot.page.as_mut() {
             let way = page.find_way(bucket, allow_directory_alias, |entry| {
                 #[cfg(test)]
@@ -570,7 +592,7 @@ impl PathCache {
                 page.remove(way);
             }
         }
-        count_invalidation();
+        Counter::Invalidation.increment();
     }
 
     /// After registry removal, stop old walks from repopulating this cache
@@ -580,7 +602,7 @@ impl PathCache {
             return;
         }
         self.revision.fetch_or(DETACHED, Ordering::Release);
-        VIEW_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+        Counter::ViewInvalidation.increment();
         let attr_slots = attr_slots();
         let sets = attr_slots.len();
         for slot in &NAME_SLOTS[..sets] {
@@ -731,7 +753,7 @@ impl Created<'_> {
 /// Retire cached observations when the registry publishes a namespace change.
 pub fn topology_changed() {
     TOPOLOGY.fetch_add(1, Ordering::Release);
-    VIEW_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+    Counter::ViewInvalidation.increment();
 }
 
 pub fn topology() -> u64 {
@@ -747,7 +769,7 @@ static SHRINKER: crate::memory::kmem::Shrinker = crate::memory::kmem::Shrinker::
 );
 
 fn release_names(set: &NameSet, slot: &mut NameSlot) -> usize {
-    set.revision.fetch_add(1, Ordering::Release);
+    set.bump_revision();
     let freed = usize::from(slot.page.take().is_some());
     RESIDENT.fetch_sub(freed, Ordering::Relaxed);
     freed
@@ -817,18 +839,19 @@ pub fn release(drain_pins: impl FnOnce() -> bool) -> bool {
 
 pub fn counters() -> (u64, u64, u64, u64) {
     (
-        HITS.load(Ordering::Relaxed),
-        MISSES.load(Ordering::Relaxed),
-        INVALIDATIONS.iter().fold(0u64, |sum, counter| {
-            sum.wrapping_add(counter.0.load(Ordering::Relaxed))
-        }),
-        VIEW_INVALIDATIONS.load(Ordering::Relaxed),
+        Counter::Hit.total(),
+        Counter::Miss.total(),
+        Counter::Invalidation.total(),
+        Counter::ViewInvalidation.total(),
     )
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum OpenCache {
     Fill,
+    // An edit will retire its parent's attributes. Keep directory pins and
+    // use any current attributes, but don't install a snapshot on a miss.
+    FillNames,
     ExistingOnly,
 }
 
@@ -836,7 +859,7 @@ impl OpenCache {
     pub(crate) fn attrs(self, fs: &dyn FileSystem, ino: u64) -> Result<NodeAttrs, Errno> {
         match self {
             Self::Fill => fs.getattr(ino),
-            Self::ExistingOnly => fs.getattr_for_directory_open(ino),
+            Self::FillNames | Self::ExistingOnly => fs.getattr_for_directory_open(ino),
         }
     }
 }
@@ -887,7 +910,7 @@ pub(crate) fn open_anchor(fs: &dyn FileSystem, mount: usize, ino: u64, policy: O
         return with_attrs(node);
     }
     let (node, attrs) = with_attrs(fs.open(ino)?)?;
-    if matches!(policy, OpenCache::Fill) && attrs.kind == NodeKind::Directory {
+    if !matches!(policy, OpenCache::ExistingOnly) && attrs.kind == NodeKind::Directory {
         fill_name(cache, key, 0, b"", view, revision, &node, NodeKind::Directory);
     }
     Ok((node, attrs))
@@ -918,7 +941,7 @@ pub fn cached_step(
     };
     let attrs = cache.probe_attrs(cache.key(ino), view).0?;
     if slot.revision.load(Ordering::Acquire) == revision && cache.view() == Some(view) {
-        HITS.fetch_add(1, Ordering::Relaxed);
+        Counter::Hit.increment();
         return Some((child, attrs));
     }
     None
@@ -1065,13 +1088,13 @@ pub fn lookup_terminal(
                 && slot.revision.load(Ordering::Acquire) == revision
                 && cache.view() == Some(view)
             {
-                HITS.fetch_add(1, Ordering::Relaxed);
+                Counter::Hit.increment();
                 return Ok(Some((None, attrs)));
             }
         }
     }
-    MISSES.fetch_add(1, Ordering::Relaxed);
-    fill_on_miss(parent, name, cache, view, revision)
+    Counter::Miss.increment();
+    fill_on_miss(parent, name, cache, view, revision, OpenCache::Fill)
         .map(|found| found.map(|(node, attrs)| (Some(node), attrs)))
 }
 
@@ -1105,13 +1128,13 @@ pub(crate) fn lookup_open_with(
         (slot.revision.load(Ordering::Relaxed), node)
     };
     if let Some(node) = node {
-        HITS.fetch_add(1, Ordering::Relaxed);
+        Counter::Hit.increment();
         let attrs = policy.attrs(fs.as_ref(), node.ino)?;
         return Ok(Some((node, attrs)));
     }
-    MISSES.fetch_add(1, Ordering::Relaxed);
+    Counter::Miss.increment();
     match policy {
-        OpenCache::Fill => fill_on_miss(parent, name, cache, view, revision),
+        OpenCache::Fill | OpenCache::FillNames => fill_on_miss(parent, name, cache, view, revision, policy),
         OpenCache::ExistingOnly => uncached(parent, name, policy),
     }
 }
@@ -1122,8 +1145,9 @@ fn fill_on_miss(
     cache: &PathCache,
     view: View,
     revision: u64,
+    policy: OpenCache,
 ) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
-    let Some((node, attrs)) = uncached(parent, name, OpenCache::Fill)? else {
+    let Some((node, attrs)) = uncached(parent, name, policy)? else {
         return Ok(None);
     };
     fill_name(
