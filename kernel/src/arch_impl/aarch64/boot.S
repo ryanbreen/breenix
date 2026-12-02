@@ -110,6 +110,17 @@ _start:
 drop_to_el1:
     // Configure EL2 for EL1 execution
 
+    // HCRX_EL2, where FEAT_HCX implements it (ID_AA64MMFR1_EL1.HCX, bits
+    // [43:40]): MSCEn (bit 11) lets EL1 and EL0 execute the FEAT_MOPS CPY*
+    // and SET* instructions the user copies use, and MCE2 (bit 10) clear
+    // keeps their Memory Copy exceptions at EL1. The other controls stay 0.
+    mrs x0, ID_AA64MMFR1_EL1
+    ubfx x0, x0, #40, #4
+    cbz x0, .Lhcrx_done_boot
+    mov x0, #(1 << 11)
+    msr s3_4_c1_c2_2, x0
+.Lhcrx_done_boot:
+
     // HCR_EL2: Set RW bit (AArch64 for EL1), clear all virtualization
     mov x0, #(1 << 31)      // RW = 1 (AArch64 at EL1)
     msr hcr_el2, x0
@@ -1130,6 +1141,16 @@ secondary_el1_init:
 
 secondary_drop_to_el1:
     // Configure EL2 for EL1 execution (same as CPU 0)
+    // HCRX_EL2, where FEAT_HCX implements it (ID_AA64MMFR1_EL1.HCX, bits
+    // [43:40]): MSCEn (bit 11) lets EL1 and EL0 execute the FEAT_MOPS CPY*
+    // and SET* instructions the user copies use, and MCE2 (bit 10) clear
+    // keeps their Memory Copy exceptions at EL1. The other controls stay 0.
+    mrs x0, ID_AA64MMFR1_EL1
+    ubfx x0, x0, #40, #4
+    cbz x0, .Lhcrx_done_secondary
+    mov x0, #(1 << 11)
+    msr s3_4_c1_c2_2, x0
+.Lhcrx_done_secondary:
     mov x0, #(1 << 31)      // HCR_EL2: RW = 1 (AArch64 at EL1)
     msr hcr_el2, x0
 
