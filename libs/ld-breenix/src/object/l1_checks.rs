@@ -279,3 +279,40 @@ fn relacount_past_the_relative_records_leaves_symbolic_records_symbolic() {
         }
     }
 }
+
+#[test]
+fn bloom_positive_object_without_the_name_does_not_hide_its_definer() {
+    use crate::symbol_hash::SymbolName;
+    assert_eq!(SymbolName::new(b"Ez").gnu(), SymbolName::new(b"FY").gnu());
+    for arch in ["aarch64", "x86_64"] {
+        let first = Elf::read(arch, "libcollide-first.so");
+        let second = Elf::read(arch, "libcollide-second.so");
+        let at = |elf: &Elf, bias: u64, name: &str| bias + elf.symbols[name];
+        // first defines Ez, so its Bloom words and chain accept FY's hash.
+        let scope = [
+            Object::parse(OUTER, &first.bytes, OUTER_BIAS).unwrap(),
+            Object::parse(INNER, &second.bytes, INNER_BIAS).unwrap(),
+        ];
+        assert_eq!(scope[0].lookup(b"FY"), Ok(None), "{arch}");
+        assert_eq!(Object::lookup_scope(scope, b"FY"), Ok(Some(at(&second, INNER_BIAS, "FY"))));
+        assert_eq!(Object::lookup_scope(scope, b"Ez"), Ok(Some(at(&first, OUTER_BIAS, "Ez"))));
+        let slots: BTreeMap<_, _> = relocate(&scope, 1)
+            .unwrap()
+            .into_iter()
+            .map(|patch| (patch.address, patch.value))
+            .collect();
+        let slot = |name: &str| slots[&at(&second, INNER_BIAS, name)];
+        assert_eq!(slot("ez_slot"), at(&first, OUTER_BIAS, "Ez"), "{arch}: Ez is interposed");
+        assert_eq!(slot("fy_slot"), at(&second, INNER_BIAS, "FY"), "{arch}");
+        assert_eq!(slot("fy_again"), at(&second, INNER_BIAS, "FY"), "{arch}");
+
+        // In the other order second's own Ez is first.
+        let reversed = [scope[1], scope[0]];
+        let slots: BTreeMap<_, _> = relocate(&reversed, 0)
+            .unwrap()
+            .into_iter()
+            .map(|patch| (patch.address, patch.value))
+            .collect();
+        assert_eq!(slots[&at(&second, INNER_BIAS, "ez_slot")], at(&second, INNER_BIAS, "Ez"));
+    }
+}
