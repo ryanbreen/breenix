@@ -52,10 +52,12 @@ pub fn heap_frames() -> (usize, usize) {
     (HEAP_FRAMES.load(Ordering::Relaxed), HEAP_PEAK_FRAMES.load(Ordering::Relaxed))
 }
 
-/// Slab pages taken from the page layer or given back to it, counted once
-/// the frame has moved, so a reading release can tell whether one moved
-/// between its stamp and its free count (`release_slab_stamp_begin`).
-static SLAB_PAGE_OPS: AtomicU64 = AtomicU64::new(0);
+/// Slab page operations begun and not yet ended (`begin_slab_page_op`),
+/// and slab pages taken from the page layer or given back to it, so a
+/// reading release can tell whether one moved, or could have, between its
+/// stamp and its free count (`release_slab_stamp_begin`).
+static SLAB_PAGE_OPS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
+static SLAB_PAGES_MOVED: AtomicU64 = AtomicU64::new(0);
 
 /// Each size class's slabs, live objects and empty slabs at the last
 /// reading release that stamped them, with that release's epoch
@@ -67,28 +69,56 @@ struct SlabStamp {
 
 static SLAB_STAMP: SpinLock<SlabStamp> = SpinLock::new(SlabStamp { epoch: 0, classes: [ClassLive::ZERO; CLASS_COUNT] });
 
-/// The slab page count a reading release reads before its stamp, and
-/// compares after its free count (`slab_pages_still`).
+/// The slab pages moved, which a reading release reads before its stamp
+/// and compares after its free count (`slab_pages_still`).
 pub(super) fn release_slab_stamp_begin() -> u64 {
-    SLAB_PAGE_OPS.load(Ordering::SeqCst)
+    SLAB_PAGES_MOVED.load(Ordering::SeqCst)
 }
 
-/// Whether no slab page was taken or given back since `begin`.
+/// Whether no slab page was taken or given back since `begin`, and none is
+/// being: no operation is in flight now, and none moved a frame since.
+///
+/// An operation in flight when the release read `begin` either is still in
+/// flight now or has ended, and it counts a moved frame before it ends, so
+/// it is seen either way (the round 2 review of #3443, Major 8: with one
+/// counter bumped before the frame moved, an operation counted before the
+/// release's first read and moving its frame after it was missed). The
+/// in-flight count is read first: an operation seen ended here has its
+/// moved frame counted already.
 pub(super) fn slab_pages_still(begin: u64) -> bool {
-    SLAB_PAGE_OPS.load(Ordering::SeqCst) == begin
+    SLAB_PAGE_OPS_IN_FLIGHT.load(Ordering::SeqCst) == 0 && SLAB_PAGES_MOVED.load(Ordering::SeqCst) == begin
 }
 
-/// Count a slab page about to be taken or given back, before its frame
-/// moves (the review of e0ba6976a: counted after, a release could read the
-/// free count with the frame moved and its check before the count, and so
-/// call a stale stamp complete). The fence pairs with the release's fence
-/// between its free count and its check (`release_kept_spans`): a free
-/// count that sees this frame move then comes with a check that sees this
-/// count. A take that finds no frame was still counted, which only leaves
-/// a release incomplete.
-fn count_slab_page_op() {
-    SLAB_PAGE_OPS.fetch_add(1, Ordering::SeqCst);
+/// A slab page operation in flight, from before its frame can move until
+/// after it has; dropping it ends the operation.
+struct SlabPageOp;
+
+/// Begin a slab page operation, before its frame can move (the review of
+/// e0ba6976a: counted after, a release could read the free count with the
+/// frame moved and its check before the count, and so call a stale stamp
+/// complete). The fence pairs with the release's fence between its free
+/// count and its check (`release_kept_spans`): a free count that sees this
+/// operation's frame move then comes with a check that sees it in flight,
+/// or ended with its frame counted.
+fn begin_slab_page_op() -> SlabPageOp {
+    SLAB_PAGE_OPS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     core::sync::atomic::fence(Ordering::SeqCst);
+    SlabPageOp
+}
+
+impl SlabPageOp {
+    /// Count the operation's frame as moved, once it has, before the
+    /// operation ends. A take that finds no frame does not call this, so it
+    /// leaves no release incomplete once it ends (Major 8).
+    fn moved(self) {
+        SLAB_PAGES_MOVED.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl Drop for SlabPageOp {
+    fn drop(&mut self) {
+        SLAB_PAGE_OPS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Stamp each size class's slabs, live objects and empty slabs for the
@@ -223,19 +253,21 @@ impl Backing for KernelPages {
     fn take_page(&self, wait: bool) -> Result<NonNull<u8>, Short> {
         use super::frame_allocator::SlabFrameMiss;
         let offset = super::direct_map_offset().ok_or(Short::NoPage)?;
-        count_slab_page_op();
+        let op = begin_slab_page_op();
         let frame = super::frame_allocator::allocate_slab_frame(wait).map_err(|miss| match miss {
             SlabFrameMiss::Busy => Short::Busy,
             SlabFrameMiss::Exhausted => Short::NoPage,
         })?;
+        op.moved();
         note_heap_frames(1);
         NonNull::new((offset + frame.start_address().as_u64()) as *mut u8).ok_or(Short::NoPage)
     }
 
     fn give_page(&self, page: NonNull<u8>) {
         if let Some(frame) = frame_of(page) {
-            count_slab_page_op();
+            let op = begin_slab_page_op();
             super::frame_allocator::deallocate_slab_frame(frame);
+            op.moved();
             note_heap_frames(-1);
         }
     }

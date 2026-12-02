@@ -84,6 +84,9 @@ static RELEASE_LAST: AtomicU64 = AtomicU64::new(0);
 static RELEASE_COMPLETE: AtomicU64 = AtomicU64::new(0);
 /// MemFree in pages as the last complete reading release left it.
 static RELEASE_FREE: AtomicU64 = AtomicU64::new(0);
+/// The times a reading release takes the slab classes' stamp and its free
+/// count while a slab page operation moved, or was in flight, between them.
+const SLAB_STAMP_TRIES: usize = 4;
 /// Whether a reading release is running (`ReleaseTurn`).
 static RELEASING: AtomicBool = AtomicBool::new(false);
 /// Span operations begun and ended (`SpanOp`).
@@ -400,8 +403,10 @@ fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocati
 ///
 /// Just before its free count it also stamps each slab size class's slabs,
 /// live objects and empty slabs with its epoch (`kmem::stamp_slab_classes`,
-/// DEV-158(2)(a)); a stamp refused, or a slab page taken or given back
-/// between the stamp and the free count, leaves the release incomplete.
+/// DEV-158(2)(a)). A stamp refused, or a slab page taken or given back
+/// between the stamp and the free count or still being, takes both again,
+/// up to [`SLAB_STAMP_TRIES`] times; the last try's failure leaves the
+/// release incomplete.
 pub fn release_kept_spans() -> bool {
     let Some(_turn) = ReleaseTurn::take() else { return false };
     let epoch = RELEASE_LAST.fetch_add(1, Ordering::SeqCst) + 1;
@@ -429,14 +434,27 @@ pub fn release_kept_spans() -> bool {
     kva::flush(WindowId::Span);
     // The size classes' slabs and live objects with the same free count
     // (DEV-158(2)(a)): a slab page taken or given back by anyone between the
-    // stamp and the free count could move that count by a page no class's
-    // stamp shows, so the release is then not complete.
-    let slab_ops = kmem::release_slab_stamp_begin();
-    complete &= kmem::stamp_slab_classes(epoch);
-    let free = frame_allocator::memory_stats().free_kb() / 4;
-    core::sync::atomic::fence(Ordering::SeqCst);
+    // stamp and the free count, or an operation still in flight, could move
+    // that count by a page no class's stamp shows. The stamp and the free
+    // count are then taken again, up to `SLAB_STAMP_TRIES` times, so an
+    // operation that ends finds the release retrying rather than missed
+    // (the round 2 review of #3443, Major 8); one still moving at the last
+    // try leaves the release incomplete.
+    let mut free = 0;
+    let mut slab_stamped = false;
+    for _ in 0..SLAB_STAMP_TRIES {
+        let slab_ops = kmem::release_slab_stamp_begin();
+        let stamped = kmem::stamp_slab_classes(epoch);
+        free = frame_allocator::memory_stats().free_kb() / 4;
+        core::sync::atomic::fence(Ordering::SeqCst);
+        slab_stamped = stamped && kmem::slab_pages_still(slab_ops);
+        if slab_stamped {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    complete &= slab_stamped;
     complete &= SPAN_OPS_BEGUN.load(Ordering::SeqCst) == begun + own;
-    complete &= kmem::slab_pages_still(slab_ops);
     if complete {
         RELEASE_FREE.store(free, Ordering::SeqCst);
         RELEASE_COMPLETE.store(epoch, Ordering::SeqCst);
