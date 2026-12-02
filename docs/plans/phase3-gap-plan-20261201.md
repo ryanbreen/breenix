@@ -326,6 +326,11 @@ The BreenFS-root baseline at `968850bea` reproduced both memory shortfalls (148 
 - The committed fsync check was removed because its publication-index event had no producer in the tree. The runner changes from `ab925cdf8` and `e84e79cd3` were reverted separately. The DEV-163 sitting used the saved Breenix-only runner outside the tracked diff.
 - The DEV-163 sitting compared detached main `a14b6ebb3` with `73d84d314` using five Breenix samples per case. Unlink moved from 268.026 to 271.463 ms and walk from 3.646 to 5.761 ms. Both medians missed the gate. The host checks establish the cache work removed, and the whole-workload receipts leave the remaining timing difference unattributed.
 
+#### DEV-163 review follow-up
+
+- A host check on `44cd5f4ca` warmed a two-component directory path, then filled another directory in the ancestor's name set at a different index bucket. Backend name lookup counts were 0 on the initial warm open, 0 after a noncolliding fill, and 1 on each of four opens after the collision. The saved guest receipts measure whole-walk time, so the share due to collisions remains unknown. Changing the one-directory-per-set layout requires a DEV-39(2) ruling, and allowing directory opens to refill would require changing DEV-163's no-fill requirement.
+- Ordinary BreenFS unlink retires the victim binding through one indexed check and the parent and victim attributes through two lock-free generation advances. Its three retirement calls also increment D1's shared `INVALIDATIONS` counter, which is absent from main's retirement path. The saved medians rose by 1.28% with overlapping ranges, and the receipts cannot distinguish the cost of those operations from other workload costs or host variance. DEV-163's timing gate keeps #3445 in draft.
+
 ### disk.unlink, 9.96x (273 ms vs 27.5 ms) and disk.create, 8.15x (350 ms vs 43.0 ms)
 
 These share the small-files case and its tables with `disk.stat`.
