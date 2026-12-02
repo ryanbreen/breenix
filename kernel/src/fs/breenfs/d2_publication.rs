@@ -3,6 +3,24 @@ use crate::preempt::context::{self, Event};
 use crate::recording::RecordingDevice;
 use std::{cell::RefCell, rc::Rc, sync::Mutex};
 
+#[path = "../../../../libs/libbreenix/src/crypto/sha256.rs"]
+mod sha256;
+
+// Complete 64 MiB durable images from detached main at 0c371a51c, in
+// publication order (generations 2 and 3).
+const MAIN_IMAGE_SHA256: [[u8; 32]; 2] = [
+    [
+        0xe4, 0xe5, 0xc7, 0x4b, 0xfc, 0x11, 0xd0, 0xd8, 0x81, 0x55, 0x18, 0x73, 0x29, 0xd0, 0xe9,
+        0xd4, 0x0c, 0xa2, 0x50, 0xab, 0xa7, 0xa9, 0x29, 0x85, 0x68, 0x9e, 0xcd, 0xcf, 0x09, 0x98,
+        0x7e, 0xa5,
+    ],
+    [
+        0x48, 0x0f, 0x37, 0x0d, 0x7b, 0xf2, 0xaf, 0xb5, 0xa8, 0x3d, 0x21, 0x74, 0x95, 0x16, 0x5d,
+        0x41, 0x87, 0xa8, 0x90, 0x9c, 0x5d, 0xc4, 0xc9, 0xa3, 0x53, 0x42, 0x4f, 0x0d, 0x0a, 0x48,
+        0xd4, 0x61,
+    ],
+];
+
 type Fs = BreenFs<outstanding_grants::NoWait>;
 
 fn mounted(id: usize) -> (Arc<Fs>, Arc<RecordingDevice>) {
@@ -93,13 +111,11 @@ fn leaf_edits_recover_across_publication_cuts() {
 #[test]
 fn leaf_edit_publications_match_main_bytes() {
     let (fs, disk) = mounted(2_183_003);
-    let captures = std::env::var_os("BREENFS_D2_CAPTURE").map(std::path::PathBuf::from);
-    let baseline = std::env::var_os("BREENFS_D2_BASELINE").map(std::path::PathBuf::from);
 
     fs.xattr(2, Xattr::Set {
         name: b"user.occupancy", value: b"initial", mode: XattrSet::Upsert,
     }).unwrap();
-    for generation in 2..=3 {
+    for (generation, expected) in (2..=3).zip(MAIN_IMAGE_SHA256) {
         // Replace the value before admitting the generation's namespace edits,
         // which can consume the free-space grant available to a later xattr.
         let payload = [generation as u8; 86];
@@ -111,15 +127,7 @@ fn leaf_edit_publications_match_main_bytes() {
         publish(&fs, generation);
 
         let image = disk.durable_image();
-        let filename = alloc::format!("generation-{generation}.raw");
-        if let Some(path) = &baseline {
-            let expected = std::fs::read(path.join(&filename)).unwrap();
-            assert_eq!(image.len(), expected.len());
-            assert!(image == expected, "generation {generation} differs from main");
-        }
-        if let Some(path) = &captures {
-            std::fs::write(path.join(filename), &image).unwrap();
-        }
+        assert_eq!(sha256::sha256(&image), expected, "generation {generation} differs from main");
         recovered(image, generation, 2_183_030 + generation as usize);
     }
 }
