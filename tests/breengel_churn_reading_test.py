@@ -107,6 +107,11 @@ stand-in records every op 6 answer, MemFree sample and report the case reads; th
 run reads exactly what the round 2 Major 6 leak schedules (40, 40) and (80, 80) read, and
 the warm-up minimum fails all three.
 
+The review of e4a8b6b46, Major 2, red at e4a8b6b46: other processes' teardowns move the
+frames report's mapped counts and owner rows between any two reads while every site's
+frames, MemFree and the slab pages agree. A point compared its two frames reports byte for
+byte, so no try held still and a clean run failed.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -257,6 +262,11 @@ fn leak_one(index: usize) {
 /// end's, count an anonymous frame another owner frees during it and miss a slab page the
 /// 128-byte class takes during it (its Major 6). `arena_rows` adds that many span arenas'
 /// two rows each to the kmem report (its Major 7).
+///
+/// The review of e4a8b6b46 added `teardowns`: other processes' teardowns complete between
+/// any two frames reports, so each report's page-table site reads a different `mapped=`
+/// count and owner row while its frames, MemFree and the slab pages stay the same (its
+/// Major 2).
 #[derive(Clone, Copy)]
 struct Scenario {
     magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, eagain_once_at: u32,
@@ -265,6 +275,7 @@ struct Scenario {
     leak_once: bool, free_baseline: bool, named_swap_once: bool, named_swap_per_cycle: bool,
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
     free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool, arena_rows: usize,
+    teardowns: bool,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -274,6 +285,7 @@ impl Scenario {
         leak_once: false, free_baseline: false, named_swap_once: false, named_swap_per_cycle: false,
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
         free_baseline_late: false, slab_return_before_report: false, census_cancel: false, arena_rows: 0,
+        teardowns: false,
     };
 }
 
@@ -429,8 +441,11 @@ fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
         + NAMED_B.with(|c| c.get());
     let anon = 20 - FREED_ELSEWHERE.with(|f| f.get());
     let tables = 30 + RETAINED.with(|r| r.get()) + TRANSIENT.with(|t| t.get()) + OWNED.with(|o| o.get());
-    let mut text = format!("site {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n\
-                            site {tables} 0 0 memory/paging.rs:77\n").into_bytes();
+    // `teardowns`: the page-table site's mapped frames and the process owner's count move
+    // between any two reports; the site's frames do not.
+    let torn = if s.teardowns { FRAMES_READS.with(|c| c.get()) } else { 0 };
+    let mut text = format!("owner process {}\nsite {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n\
+                            site {tables} {torn} 0 memory/paging.rs:77\n", 50 + torn).into_bytes();
     text.resize(s.report_bytes.max(text.len()), b' ');
     observe(format!("frames {}", String::from_utf8_lossy(&text)));
     if text.len() > buf.len() { return Err(String::from("report larger than its buffer")); }
@@ -892,6 +907,17 @@ fn a_census_that_sees_one_of_a_cancelling_pair_passes() {
     let s = Scenario { census_cancel: true, ..Scenario::CLEAN };
     if let Err(e) = run(s) {
         panic!("100 cycles that retain nothing failed on a census that missed one of a cancelling pair: {e:?}");
+    }
+}
+
+/// The review of e4a8b6b46, Major 2: other processes' teardowns move the frames report's
+/// mapped counts and owner rows between any two reads, while every site's frames, MemFree
+/// and the slab pages hold still. Nothing is kept; the case passes.
+#[test]
+fn teardowns_between_two_frames_reads_pass() {
+    let s = Scenario { teardowns: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed beside teardowns that moved only mapped counts: {e:?}");
     }
 }
 '''
