@@ -112,6 +112,14 @@ pub fn headroom(zones: impl IntoIterator<Item = ZoneLevel>) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
+/// Whether an ahead frame may be kept from a zone that its take left at
+/// `level`: the zone still holds its low watermark and its fallback reserve.
+/// The allocator itself admits a take down to the zone's minimum, below low,
+/// and `headroom` sums the zones, so each frame is checked against its own.
+pub fn keeps(level: ZoneLevel) -> bool {
+    level.free >= level.low.saturating_add(level.reserve)
+}
+
 /// A process page table as a fault installs into it: whether a page is
 /// mapped, and an install that hands the frame back on failure.
 pub trait PageInstall {
@@ -158,10 +166,11 @@ pub trait ZeroFill {
     /// to instruction fetch: the allocation, slow path included, that a
     /// fault made on main.
     fn zeroed_frame(&self) -> Option<Self::Frame>;
-    /// The frames above the low watermark (`headroom`).
+    /// The frames above the low watermark (`headroom`): a cap on the run.
     fn ahead_headroom(&self) -> u64;
-    /// A frame for a page ahead of the fault, with no reclaim, not zeroed.
-    fn ahead_frame(&self) -> Option<Self::Frame>;
+    /// A frame for a page ahead of the fault, with no reclaim, not zeroed,
+    /// and its zone's level as the take left it (`keeps`).
+    fn ahead_frame(&self) -> Option<(Self::Frame, ZoneLevel)>;
     /// Clear an ahead frame's bytes; `publish` orders the stores.
     fn zero(&self, frame: Self::Frame);
     /// Order the clearing stores before the page-table writes that follow.
@@ -282,7 +291,10 @@ enum Run {
 
 /// A fill of up to `plan.pages` pages from `page`: the faulting page, then
 /// each page after it in order until one is present, an install fails, or
-/// the frames taken above the watermark run out.
+/// the frames taken above the watermark run out. The ahead frames never
+/// cost the faulting page its install: if it fails for want of a table
+/// frame while they are held, they go back and the install runs once more,
+/// as main's would have.
 fn fill_run<S: ZeroFill>(space: &S, region: &Region<'_>, page: u64, frame: S::Frame, plan: Plan) -> Fill {
     let mut frames: [Option<S::Frame>; MAX_RUN - 1] = [None; MAX_RUN - 1];
     let headroom = space.ahead_headroom();
@@ -290,9 +302,13 @@ fn fill_run<S: ZeroFill>(space: &S, region: &Region<'_>, page: u64, frame: S::Fr
     let wanted = if (wanted as u64) < headroom { wanted } else { headroom as usize };
     let mut taken = 0;
     while taken < wanted {
-        let Some(ahead) = space.ahead_frame() else {
+        let Some((ahead, level)) = space.ahead_frame() else {
             break;
         };
+        if !keeps(level) {
+            space.free(ahead);
+            break;
+        }
         space.zero(ahead);
         frames[taken] = Some(ahead);
         taken += 1;
@@ -326,9 +342,25 @@ fn fill_run<S: ZeroFill>(space: &S, region: &Region<'_>, page: u64, frame: S::Fr
             free_rest(&mut frames[..taken]);
             Run::Raced
         }
+        Installed::Failed(frame) if taken > 0 => {
+            free_rest(&mut frames[..taken]);
+            match install_absent(table, page, frame) {
+                Installed::Installed => {
+                    space.flush(page, 1);
+                    Run::Mapped(1)
+                }
+                Installed::AlreadyMapped(frame) => {
+                    space.free(frame);
+                    Run::Raced
+                }
+                Installed::Failed(frame) => {
+                    space.free(frame);
+                    Run::Failed
+                }
+            }
+        }
         Installed::Failed(frame) => {
             space.free(frame);
-            free_rest(&mut frames[..taken]);
             Run::Failed
         }
     });

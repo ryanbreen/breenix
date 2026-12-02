@@ -682,14 +682,24 @@ pub fn allocate_frame() -> Option<PhysFrame> {
 /// `allocate_frame` without the slow path: one attempt, no draining and no
 /// shrinkers. For a page a fault maps ahead of itself (`memory::fault_ahead`),
 /// whose run stops at a miss instead of making memory for it. The testing
-/// build's simulated exhaustion applies.
+/// build's simulated exhaustion applies. With the frame comes its zone's
+/// level as the zone's last lock hold left it, which the run checks
+/// (`fault_ahead::keeps`): the take itself is admitted down to the zone's
+/// minimum, below its low watermark.
 #[track_caller]
-pub(crate) fn allocate_frame_no_reclaim() -> Option<PhysFrame> {
+pub(crate) fn allocate_frame_no_reclaim() -> Option<(PhysFrame, super::fault_ahead::ZoneLevel)> {
     if simulated_oom() {
         return None;
     }
     let site = frame_site(Location::caller());
-    allocate_claimed(site, 0, site_class(site), Want::Any, frame_ctx(), false).ok().map(FrameLease::frame)
+    let frame = allocate_claimed(site, 0, site_class(site), Want::Any, frame_ctx(), false).ok()?.frame();
+    let mirror = &ZONE_MIRROR[zone_of(frame.start_address().as_u64())];
+    let level = super::fault_ahead::ZoneLevel {
+        free: mirror.free.load(Ordering::Relaxed),
+        low: mirror.low.load(Ordering::Relaxed),
+        reserve: mirror.reserve.load(Ordering::Relaxed),
+    };
+    Some((frame, level))
 }
 
 /// `count` physically contiguous frames, exactly (5.6), within `limit`,

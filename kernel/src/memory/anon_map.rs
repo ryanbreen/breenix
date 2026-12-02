@@ -103,7 +103,7 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
         super::frame_allocator::fault_ahead_headroom()
     }
 
-    fn ahead_frame(&self) -> Option<Self::Frame> {
+    fn ahead_frame(&self) -> Option<(Self::Frame, super::fault_ahead::ZoneLevel)> {
         super::frame_allocator::allocate_frame_no_reclaim()
     }
 
