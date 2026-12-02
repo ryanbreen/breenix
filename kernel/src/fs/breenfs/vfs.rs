@@ -4330,7 +4330,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             check(parent, victim, inode.uid)?;
             // Match ext2's held-directory policy before testing emptiness.
             if directory && victim_kind == NodeKind::Directory {
-                state.path_cache.invalidate_name(dir, name);
+                state.path_cache.invalidate_name(dir, name, true);
                 if state.nodes.get(&victim).is_some_and(|entry| entry.node.strong_count() != 0) {
                     return Err(Errno(EBUSY).into());
                 }
@@ -4344,7 +4344,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         })?;
         let _edit = self.inner.costs.span(cost, CostPhase::Edit);
         if !directory {
-            state.path_cache.invalidate_name(dir, name);
+            state.path_cache.invalidate_name(dir, name, false);
         }
         let result = if directory {
             state.files.rmdir(dir, name, now())
@@ -7288,8 +7288,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             Ok((grant, objects, dest.map(|dest| dest.ino)))
         })?;
         let _edit = self.inner.costs.span(CostOp::Rename, CostPhase::Edit);
-        state.path_cache.invalidate_name(from_dir, from);
-        state.path_cache.invalidate_name(to_dir, to);
+        state.path_cache.invalidate_name(from_dir, from, true);
+        state.path_cache.invalidate_name(to_dir, to, true);
         let result = state.files.rename(from_dir, from, to_dir, to, now());
         state.finish_metadata(&objects, grant, result)?;
         let orphan = replaced.and_then(|ino| Self::take_orphan_cache_pin(&mut state, ino));
