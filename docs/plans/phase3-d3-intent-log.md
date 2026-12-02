@@ -409,6 +409,19 @@ Run the reached checks once on the final code state. DEV-30 excludes effort
 suites. A focused acceptance boot or matched performance pair for implementation
 requires the corresponding lane brief. This PR requires neither.
 
+### Design review checks
+
+- Apply the mount policy to a writable suite root and a writable persistent
+  root, both with a valid `BASE`-only superblock (`incompat = 0x1`), on the
+  first kernel with PR 4. Both must select the existing v1 writer. In PR 4's
+  host fixture, use a v1 image with the combined v1/v2 mount path, request a
+  writable mount, create and fsync a file, then remount and verify its bytes.
+- Recompute the hello-object row from the five successful `wall_ns` receipts
+  on each guest in `d2lock-after-20261202`. With only aggregate fsync
+  timing from `d2lock-miss-20261202`, credit zero D3 wall-time savings.
+  The predicted ratio must equal the paired baseline to three decimal
+  places.
+
 ## Predictions against current main
 
 The baseline is five receipts per guest in `d2lock-after-20261202`, at
