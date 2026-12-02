@@ -46,3 +46,11 @@ The sampled leaf loops account for 4.9% of create and 9.1% of unlink row time. P
 | `compile.hello-object` | 1.49× | 1.48× | 1.37× | 8.0% | 12.077236 ms |
 
 Apply each predicted log drop to the measured before ratio. Also report both Breenix medians divided by the pooled Linux median. T-G pools ten receipts, five each from `tg-main-20261202-a-linux` and `tg-main-20261202-b-linux`.
+
+## PR 1 review round 2 (DEV-185)
+
+The pre-build estimates of 4.9% for create and 9.1% for unlink count the leaf loops sampled in the two syscall paths. They total 34.01 CPU-ms. The same loops account for another 33.03 CPU-ms in other contexts in the warmed capture. Together that is 67.04 CPU-ms against 500.6 ms of combined create and unlink row wall time, or 13.4% on that denominator. The original matched pair measured the Breenix create median falling 14.0% (317.066 to 272.720 ms) and unlink falling 15.4% (223.531 to 189.025 ms). The additional sample share puts the removable work near the measured drops and supports the choice of PR 1. The shared profile window cannot assign that share to either row or turn overlapping CPU time into a per-row wall-time prediction.
+
+The byte check pins SHA-256 digests of the complete 64 MiB durable images at generations 2 and 3, captured with the same fixture and the writer from detached main `0c371a51c`. The ordinary host run checks both digests. The encoder totals payload lengths in its existing serialization loop, so a stale count returns `InvalidNode` before checksumming or publishing the node.
+
+The rig accepts `network` as the case ID for SCP upload. It also emits the companion download and SSH round-trip receipts because the rig runs those rows together.
