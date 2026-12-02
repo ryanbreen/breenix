@@ -316,3 +316,44 @@ fn bloom_positive_object_without_the_name_does_not_hide_its_definer() {
         assert_eq!(slots[&at(&second, INNER_BIAS, "ez_slot")], at(&second, INNER_BIAS, "Ez"));
     }
 }
+
+/// The `.rela.dyn` record whose r_offset is the named object's address.
+fn record_at(elf: &Elf, name: &str) -> usize {
+    let target = elf.symbols[name];
+    let count = (elf.word(elf.tag(DT_RELASZ)) / RELA_SIZE) as usize;
+    (0..count).find(|&index| elf.word(elf.rela(index)) == target).unwrap()
+}
+
+/// libinner.so with choice_slot's record rewritten to name dso_choice, so
+/// two records name one symbol index that libouter.so also defines.
+fn inner_with_repeated_index(arch: &'static str) -> Elf {
+    let mut inner = Elf::read(arch, "lib/private/libinner.so");
+    let dso = inner.rela(record_at(&inner, "dso_slot"));
+    let choice = inner.rela(record_at(&inner, "choice_slot"));
+    let info = inner.word(dso + 8);
+    inner.put(choice + 8, info);
+    inner
+}
+
+#[test]
+fn repeated_symbol_index_binds_to_the_first_definition_in_scope() {
+    for arch in ["aarch64", "x86_64"] {
+        let outer = Elf::read(arch, "lib/libouter.so");
+        let inner = inner_with_repeated_index(arch);
+        let outer_object = Object::parse(OUTER, &outer.bytes, OUTER_BIAS).unwrap();
+        let inner_object = Object::parse(INNER, &inner.bytes, INNER_BIAS).unwrap();
+        for (scope, slot, definer) in [
+            ([outer_object, inner_object], 1, OUTER_BIAS + outer.symbols["dso_choice"]),
+            ([inner_object, outer_object], 0, INNER_BIAS + inner.symbols["dso_choice"]),
+        ] {
+            let slots: BTreeMap<_, _> = relocate(&scope, slot)
+                .unwrap()
+                .into_iter()
+                .map(|patch| (patch.address, patch.value))
+                .collect();
+            for name in ["dso_slot", "choice_slot"] {
+                assert_eq!(slots[&(INNER_BIAS + inner.symbols[name])], definer, "{arch} {name}");
+            }
+        }
+    }
+}
