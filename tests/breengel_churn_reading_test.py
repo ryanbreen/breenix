@@ -63,6 +63,24 @@ The review of e0ba6976a added four, each a leak the case passed, and a control:
     FAIL;
   - the cached frame alone, with nothing kept: PASS.
 
+DEV-162(3)(b) and (c), after the round 2 review of #3443: churn takes the same samples at
+a warm-up, a baseline, a midpoint after 50 cycles and the end after 50 more, and judges a
+per-cycle leak on the second half alone. The stand-in kernel prints a `slab_pages_<kind>`
+row for each kind of slab page outside the size classes (two named caches, the
+descriptors and the magazines). Each witness of the review, red at ea9c328fd where the new
+case answers differently:
+  - Major 4's second: one live object per cycle beside 63 baseline objects freed once in
+    the first half: FAIL (passed: +37 against the baseline, under 50);
+  - Major 5, once and on each cycle: a named cache keeps a page while another gives one
+    back, beside a fragment: FAIL (passed: the shared slab page source nets them);
+  - Major 6's passed leak: another owner takes a page-table frame after the first frames
+    report and gives it back during the cycles, and the cycles keep one at that site:
+    FAIL (passed: the baseline report and MemFree both held the owner's frame);
+  - Major 6's clean run: another owner gives a frame back just after the baseline's frames
+    report and before its MemFree sample: PASS (failed: the reports showed a frame given
+    back that no MemFree sample saw);
+  - Major 4's first, by design under DEV-162(2): one object kept once: PASS, as before.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -88,7 +106,7 @@ windows_rs = (ROOT / "userspace/programs/src/suite_breengel/window_cases/windows
 names = ["windows_churn", "frame_sites", "moved_sites"]
 # A reading helper the case may define for its samples.
 names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "moved_slabs", "slab_stamps",
-                      "class_changes", "slab_site"]
+                      "class_changes", "slab_site", "sample_point", "slab_kinds"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
 
@@ -129,6 +147,15 @@ thread_local! {
     /// A frame at the page-table site held for a while around the baseline, by op 6's
     /// caches (`transient_cache`) or by its owner (`transient_owner`).
     static TRANSIENT: Cell<i64> = const { Cell::new(0) };
+    /// A second named cache's pages beyond its baseline of 100 (`slab_pages_named_b`);
+    /// `OUTSIDE_PAGES` are the first's (`slab_pages_named_a`, baseline 3).
+    static NAMED_B: Cell<i64> = const { Cell::new(0) };
+    /// Frames reports read so far.
+    static FRAMES_READS: Cell<u32> = const { Cell::new(0) };
+    /// A frame at the page-table site that another owner holds (the round 2 review's
+    /// Major 6), and whether it was taken yet.
+    static OWNED: Cell<i64> = const { Cell::new(0) };
+    static OWNED_TAKEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The classes whose stamps move, their baselines (slabs, live objects; the 192-byte
@@ -160,17 +187,35 @@ fn leak_one(index: usize) {
 /// frame at the page-table site is taken just after the warm-up's last op 6 (the third
 /// call) and given back by the next op 6 (`transient_cache`), or by its owner just
 /// before the sample after the sixth op 6 (`transient_owner`).
+///
+/// The round 2 review of #3443 added these, cycle numbers counting the 10 warm-up cycles
+/// (the 100 measured cycles are 11 to 110; the first half ends after cycle 60):
+/// `leak_once` keeps one live 192-byte object at cycle 60, in a new slab (Major 4's first
+/// witness). `free_baseline` frees 63 of the 192-byte class's baseline objects at cycle
+/// 60 and gives back their three full slabs (Major 4's second, with `leak_per_cycle`).
+/// `named_swap_once` has the first named cache keep a page and the second give one back
+/// at cycle 60, and `named_swap_per_cycle` has them do so on each measured cycle (Major
+/// 5, with `slab_fragment`). `owned_until_report` has another owner hold a page-table
+/// frame from the start and give it back just after the second frames report is read
+/// (Major 6's clean run). `owned_after_report` has another owner take a page-table frame
+/// at the first op 6 after the first frames report is read, give it back at cycle
+/// `owned_free_at` and the cycles keep one at that site at cycle `owned_leak_at`
+/// (Major 6's passed leak).
 #[derive(Clone, Copy)]
 struct Scenario {
     magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, freed_elsewhere: i64,
     slab_fragment: bool, leak_per_cycle: bool, outside_page: bool,
     split_leak: bool, offset_classes: bool, transient_cache: bool, transient_owner: bool,
+    leak_once: bool, free_baseline: bool, named_swap_once: bool, named_swap_per_cycle: bool,
+    owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
         magazines: false, retained_frames: 0, report_bytes: 100, eagain_calls: 0, freed_elsewhere: 0,
         slab_fragment: false, leak_per_cycle: false, outside_page: false,
         split_leak: false, offset_classes: false, transient_cache: false, transient_owner: false,
+        leak_once: false, free_baseline: false, named_swap_once: false, named_swap_per_cycle: false,
+        owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
     };
 }
 
@@ -260,6 +305,14 @@ mod libbreenix {
                 super::super::TRANSIENT.with(|t| t.set(1));
                 super::super::FREE.with(|f| f.set(f.get() - 4));
             }
+            // Another owner's page-table frame, taken at the first op 6 after the first
+            // frames report.
+            if scenario.owned_after_report && super::super::FRAMES_READS.with(|c| c.get()) >= 1
+                && !super::super::OWNED_TAKEN.with(|t| t.replace(true))
+            {
+                super::super::OWNED.with(|o| o.set(1));
+                super::super::FREE.with(|f| f.set(f.get() - 4));
+            }
             Ok(0)
         }
     }
@@ -278,15 +331,24 @@ fn mem_free_kb() -> Result<u64, String> {
     {
         FREE.with(|f| f.set(f.get() + 4));
     }
+    // The owner of an `owned_until_report` frame gives it back just after the second
+    // frames report is read, before the next MemFree sample.
+    if SCENARIO.with(|s| s.get()).owned_until_report && FRAMES_READS.with(|c| c.get()) >= 2
+        && OWNED.with(|o| o.replace(0)) == 1
+    {
+        FREE.with(|f| f.set(f.get() + 4));
+    }
     Ok(FREE.with(|f| f.get()) as u64)
 }
 
 /// The frames report, `report_bytes` long, written into `buf` as the read would.
 fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
     let s = SCENARIO.with(|s| s.get());
-    let kmem = 10 + MAGAZINES.with(|m| m.get()) / 4 + SLABS.with(|c| c.get()).iter().sum::<i64>() + OUTSIDE_PAGES.with(|c| c.get());
+    FRAMES_READS.with(|c| c.set(c.get() + 1));
+    let kmem = 10 + MAGAZINES.with(|m| m.get()) / 4 + SLABS.with(|c| c.get()).iter().sum::<i64>() + OUTSIDE_PAGES.with(|c| c.get())
+        + NAMED_B.with(|c| c.get());
     let anon = 20 - FREED_ELSEWHERE.with(|f| f.get());
-    let tables = 30 + RETAINED.with(|r| r.get()) + TRANSIENT.with(|t| t.get());
+    let tables = 30 + RETAINED.with(|r| r.get()) + TRANSIENT.with(|t| t.get()) + OWNED.with(|o| o.get());
     let mut text = format!("site {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n\
                             site {tables} 0 0 memory/paging.rs:77\n").into_bytes();
     text.resize(s.report_bytes.max(text.len()), b' ');
@@ -306,8 +368,9 @@ fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
     let (epoch, stamp_slabs, stamp_live) = STAMP.with(|s| s.get());
     let mut text = format!(
         "heap_live_bytes 1000\nslab_cpu_slots 4\nslab_cpus_registered 4\nslab_overhead_pages 3\n\
+         slab_pages_descriptors 2\nslab_pages_magazines 1\nslab_pages_named_a {}\nslab_pages_named_b {}\n\
          slab_64 slabs={} objects={} empty=0 cpu_rounds={rounds} depot_rounds=0 magazine=32\n",
-        10 + rounds / 64, 600 + rounds);
+        3 + OUTSIDE_PAGES.with(|c| c.get()), 100 + NAMED_B.with(|c| c.get()), 10 + rounds / 64, 600 + rounds);
     for i in 0..3 {
         text.push_str(&format!("slab_{} slabs={} objects={} empty=0 cpu_rounds=0 depot_rounds=0 magazine=16\n",
             SIZES[i], BASE[i].0 + slabs[i], BASE[i].1 + live[i]));
@@ -340,8 +403,8 @@ impl W {
         }
         if n == 60 {
             FREE.with(|f| f.set(f.get() - 4 * s.retained_frames + 4 * s.freed_elsewhere));
-            RETAINED.with(|r| r.set(s.retained_frames));
-            FREED_ELSEWHERE.with(|f| f.set(s.freed_elsewhere));
+            RETAINED.with(|r| r.set(r.get() + s.retained_frames));
+            FREED_ELSEWHERE.with(|f| f.set(f.get() + s.freed_elsewhere));
             if s.slab_fragment {
                 SLABS.with(|c| { let mut v = c.get(); v[1] += 1; c.set(v) });
                 FREE.with(|f| f.set(f.get() - 4));
@@ -354,6 +417,27 @@ impl W {
                 SLABS.with(|c| { let mut v = c.get(); v[0] += 2; v[2] -= 1; c.set(v) });
                 FREE.with(|f| f.set(f.get() - 4 * 2 + 4));
             }
+        }
+        if n == 60 && s.leak_once {
+            leak_one(1);
+        }
+        // 63 of the 192-byte class's baseline objects freed, three full slabs given back.
+        if n == 60 && s.free_baseline {
+            LIVE.with(|c| { let mut v = c.get(); v[1] -= 63; c.set(v) });
+            SLABS.with(|c| { let mut v = c.get(); v[1] -= 3; c.set(v) });
+            FREE.with(|f| f.set(f.get() + 12));
+        }
+        // One named cache keeps a page and another gives one back.
+        if (n == 60 && s.named_swap_once) || (n > 10 && s.named_swap_per_cycle) {
+            OUTSIDE_PAGES.with(|c| c.set(c.get() + 1));
+            NAMED_B.with(|c| c.set(c.get() - 1));
+        }
+        if s.owned_after_report && n == s.owned_free_at && OWNED.with(|o| o.replace(0)) == 1 {
+            FREE.with(|f| f.set(f.get() + 4));
+        }
+        if s.owned_after_report && n == s.owned_leak_at {
+            RETAINED.with(|r| r.set(r.get() + 1));
+            FREE.with(|f| f.set(f.get() - 4));
         }
         // One live 192-byte object kept per measured cycle; 21 fit a slab, and the baseline's
         // 7 slabs hold its 140 full.
@@ -386,6 +470,12 @@ fn run(s: Scenario) -> CaseResult {
     OUTSIDE_PAGES.with(|c| c.set(0));
     STAMP.with(|s| s.set((0, [0; 3], [0; 3])));
     TRANSIENT.with(|t| t.set(0));
+    NAMED_B.with(|c| c.set(0));
+    FRAMES_READS.with(|c| c.set(0));
+    OWNED_TAKEN.with(|t| t.set(false));
+    // An `owned_until_report` frame is held from the start.
+    OWNED.with(|o| o.set(i64::from(s.owned_until_report)));
+    FREE.with(|f| f.set(f.get() - 4 * i64::from(s.owned_until_report)));
     LAZY.with(|z| z.borrow_mut().clear());
     TRACKING.with(|t| t.set(true));
     let result = windows_churn();
@@ -515,6 +605,80 @@ fn a_transient_baseline_frame_alone_passes() {
         if let Err(e) = run(s) {
             panic!("100 cycles that retain nothing failed beside a cached baseline frame: {e:?}");
         }
+    }
+}
+
+/// The round 2 review of #3443, Major 4's first witness, by design (DEV-162(2)): one live
+/// 192-byte object kept once, in a new slab. The slab site, the class and the reports each
+/// gain one, and MemFree falls 4 kB. A bound a per-cycle leak cannot meet is not zero.
+#[test]
+fn one_object_kept_once_passes_by_design() {
+    let s = Scenario { magazines: true, report_bytes: 14_000, leak_once: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("the expected answer for one object kept once is PASS: {e:?}");
+    }
+}
+
+/// Major 4's second witness: one live 192-byte object kept on each cycle while 63 of the
+/// class's baseline objects are freed once, in the first half, and their three full slabs
+/// given back. Against the baseline the class reads +37 live objects and +2 slabs; the
+/// second half alone reads +50.
+#[test]
+fn a_per_cycle_leak_beside_one_time_baseline_frees_fails() {
+    let s = Scenario { magazines: true, report_bytes: 14_000, leak_per_cycle: true, free_baseline: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("one object kept per cycle passed beside 63 baseline objects freed once")
+    };
+    assert!(msg.contains("slab_192 +50"), "the failure report does not name the second half's growth: {msg}");
+}
+
+/// Major 5's witness on each cycle: one named cache keeps a page and another gives one
+/// back on every measured cycle, beside a size class's fragment. The shared slab page
+/// source nets the fragment's page alone; each named cache's own pages do not.
+#[test]
+fn a_named_cache_leak_offset_by_another_named_cache_fails() {
+    let s = Scenario { slab_fragment: true, named_swap_per_cycle: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("a named cache keeping a page per cycle passed beside another giving one back")
+    };
+    assert!(msg.contains("named_a +100"), "the failure report does not name the named cache: {msg}");
+}
+
+/// Major 5's witness as the review gave it: one named cache keeps one page, once, while
+/// another gives one back, beside a fragment.
+#[test]
+fn a_named_cache_page_offset_by_another_named_cache_fails() {
+    let s = Scenario { slab_fragment: true, named_swap_once: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("a named cache keeping a page passed beside another giving one back")
+    };
+    assert!(msg.contains("named_a +1"), "the failure report does not name the named cache: {msg}");
+}
+
+/// Major 6's clean run: another owner holds a page-table frame from the start and gives
+/// it back just after the baseline's frames report is read, before its MemFree sample.
+/// Nothing is kept; the case passes.
+#[test]
+fn a_frame_given_back_between_a_report_and_its_memfree_sample_passes() {
+    let s = Scenario { owned_until_report: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed: {e:?}");
+    }
+}
+
+/// Major 6's passed leak: another owner takes a page-table frame after the first frames
+/// report, holds it through the baseline's samples and report, and gives it back during
+/// the cycles; the cycles keep a frame at that site. The baseline and the end read the
+/// same frames at the site and the same MemFree. The site never read below its baseline
+/// before the other owner took its frame, nor between that frame's return and the leak.
+#[test]
+fn a_leak_replacing_another_owners_frame_fails() {
+    for (free_at, leak_at) in [(40, 80), (40, 40), (80, 80)] {
+        let s = Scenario { owned_after_report: true, owned_free_at: free_at, owned_leak_at: leak_at, ..Scenario::CLEAN };
+        let Err(CaseError::Fail(msg)) = run(s) else {
+            panic!("a frame kept at cycle {leak_at} passed beside another owner's frame given back at cycle {free_at}")
+        };
+        assert!(msg.contains("memory/paging.rs:77"), "the failure report does not name the site: {msg}");
     }
 }
 '''
