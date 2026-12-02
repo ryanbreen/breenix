@@ -612,6 +612,12 @@ report read after all three baseline samples); the review gave its leak against 
   samples; frame operations that leave both censuses wrong in the same way pass a point.
 - The release waits for slab page operations in flight up to 65,536 spins across its tries;
   past that it is incomplete, and churn waits it out as before.
+- A leak whose objects each pin a fresh slab counts by its live bytes, not by the pages it
+  pins, until its slack passes the 750-page cap: 49 objects each alone on a new 1024-byte
+  slab count 13 (the review of f6fb77e57's Major 1, a stated limit under DEV-166(2)).
+- A clean run whose snapshots equal a leak's fails (DEV-166(3)'s tie rule): another owner
+  filling free slots in held slabs, a redistribution past the cap, and another owner's frame
+  taken after the warm-up's report each fail the reading or churn.
 
 ### Decisions and deviations (DEV-39(2))
 
@@ -740,6 +746,51 @@ closing any of them takes a coordinator ruling. The PR is a draft until one is m
   `a_leak_replacing_another_owners_frame_fails`, schedules (40, 40) and (80, 80), which
   DEV-162(3)(c) requires to fail. No cycle runs between the warm-up and the baseline, so
   the frame must arrive inside one `sample_point`. Passing it reopens that leak.
+
+### DEV-166: the tie rule for Majors 2, 3 and 5, and the Minors
+
+DEV-166(3) rules that when a leak and a clean run give identical snapshots, the verdict
+fails: a false failure shows on a boot and is diagnosed from the code, and a passed leak is
+silent. The signed credit, the 750-page cap and churn's warm-up minimum stay; DEV-162(3)(a)'s
+outer `max(0, ...)` is withdrawn. One host test per Major builds the review's clean run and
+its leak twin through the production verdicts, asserts the two are identical and asserts
+both fail. In each of the 3 pairs the records are identical, so the tie rule applies to each
+and no verdict changed:
+
+| Major | Clean run | Leak twin | Test | Answer |
+|---|---|---|---|---|
+| 2 | another owner takes 196 free slots in 66 held 1024-byte slabs while the suite frees its 100 | the suite keeps those 196 | `held_slab_growth_ties_a_leak_and_fails`, runner and scorer (f18e6cfd8) | both FAIL at 49 |
+| 3 | 1,200 objects go from 300 full 1024-byte slabs to 1,099 nonempty ones | 799 frees in full slabs beside 799 leaked objects, each alone on a new slab | `a_redistribution_past_the_cap_ties_a_leak_and_fails`, runner and scorer (f18e6cfd8) | both FAIL at 49 |
+| 5 | another owner takes a page-table frame after the warm-up's report and holds it to the end | round 2's Major 6 schedules (40, 40) and (80, 80) | `another_owners_frame_held_from_the_warm_up_ties_a_leak_and_fails` (cd58604f9) | 3 of 3 FAIL at the page-table site |
+
+The runner and scorer fixtures model each class as slabs of objects with owners
+(`Occupancy`), and the reading sees only slabs and live objects. The churn stand-in records
+each op 6 answer, MemFree sample and report the production case reads, and the clean run's
+record equals each twin's. The slab fixtures now hold the kernel's 25 size classes, so the
+cap they reach is the kernel's 750 (DEV-39(2): the fixture had 6 classes and a cap of 180,
+which could not build the review's Major 3 record).
+
+The Minors (DEV-166(4)):
+
+- `give_page` counts its frame as moved only when `deallocate_slab_frame` answers
+  `Returned`. Check 6bedbc0a7, red at 68fe555a2 (7 of 8: a return refused as
+  `RefusedDoubleRelease` left the release incomplete); fix 907add3e0. The heap frame count
+  is unchanged.
+- The warm-up comment in `windows_churn` now says its releases wait out EAGAIN like each
+  of the 4 points' (de2912248); 68fe555a2 had not corrected it.
+- The fixture-realism Minor (named slab rows the kernel's two named caches cannot emit; the
+  cap fixture's empty slabs reported as nonempty) is #3457.
+
+For DEV-166(5) the acceptance boot reports what host tests cannot settle: churn records
+the try each point took to read its reports twice alike (`point-tries-warm-up`, `-baseline`,
+`-midpoint`, `-end`), and the `span_release` row of `/proc/breenix/kmem` prints the spins
+reading releases waited for slab page operations in flight, in total and the most in one
+release (`slab_settle_spins=`, `slab_settle_spins_max=`), which churn records as
+`slab-settle-spins` and `slab-settle-spins-max` (de2912248).
+
+Major 1's limit, as DEV-166(2) accepts it: a leak whose objects each pin a fresh slab counts
+by its live bytes, not by the pages it pins, until the slack it adds passes the 750-page
+cap. 49 such 1024-byte objects count 13 (`slabslope-r2/recredit.py`).
 
 ## Acceptance result of 788d634cb (an earlier round)
 
