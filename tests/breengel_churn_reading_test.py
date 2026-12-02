@@ -101,6 +101,12 @@ x86 sizes the arena table from the raw MADT count, and each arena prints two row
 least 24,195 bytes for those rows alone. Churn's fixed 16 KiB kmem buffer refused the
 read, failing a clean run.
 
+DEV-166(3), the tie rule, for the same review's Major 5: another owner takes a page-table
+frame after the warm-up's frames report and holds it to the end, nothing kept. The
+stand-in records every op 6 answer, MemFree sample and report the case reads; the clean
+run reads exactly what the round 2 Major 6 leak schedules (40, 40) and (80, 80) read, and
+the warm-up minimum fails all three.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -181,6 +187,16 @@ thread_local! {
     /// `census_cancel` pair happened.
     static RETURNED: Cell<bool> = const { Cell::new(false) };
     static CANCELLED: Cell<bool> = const { Cell::new(false) };
+    /// Everything the case read of memory, in order: each op 6 answer, MemFree sample and
+    /// report, as the case received it (DEV-166(3): a clean run and its leak twin compared).
+    static OBSERVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Record one thing the case read of memory.
+fn observe(what: String) {
+    let tracking = TRACKING.with(|t| t.replace(false));
+    OBSERVED.with(|o| o.borrow_mut().push(what));
+    TRACKING.with(|t| t.set(tracking));
 }
 
 /// The classes whose stamps move, their baselines (slabs, live objects; the 192-byte
@@ -327,6 +343,7 @@ mod libbreenix {
             let call = super::super::RELEASES.with(|c| { let n = c.get(); c.set(n + 1); n });
             let scenario = super::super::SCENARIO.with(|s| s.get());
             if call < scenario.eagain_calls || call == scenario.eagain_once_at {
+                super::super::observe(String::from("op 6 EAGAIN"));
                 return Err(String::from("EAGAIN"));
             }
             let kept = super::super::MAGAZINES.with(|m| m.replace(0));
@@ -349,6 +366,7 @@ mod libbreenix {
                 super::super::OWNED.with(|o| o.set(1));
                 super::super::FREE.with(|f| f.set(f.get() - 4));
             }
+            super::super::observe(String::from("op 6 Ok"));
             Ok(0)
         }
     }
@@ -381,6 +399,7 @@ fn mem_free_kb() -> Result<u64, String> {
     {
         FREE.with(|f| f.set(f.get() + 4));
     }
+    observe(format!("MemFree {}", FREE.with(|f| f.get())));
     Ok(FREE.with(|f| f.get()) as u64)
 }
 
@@ -402,6 +421,7 @@ fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
     let mut text = format!("site {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n\
                             site {tables} 0 0 memory/paging.rs:77\n").into_bytes();
     text.resize(s.report_bytes.max(text.len()), b' ');
+    observe(format!("frames {}", String::from_utf8_lossy(&text)));
     if text.len() > buf.len() { return Err(String::from("report larger than its buffer")); }
     buf[..text.len()].copy_from_slice(&text);
     touch(buf.as_ptr() as usize, text.len());
@@ -438,6 +458,7 @@ fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
         text.push_str(&format!("slab_stamp_{} epoch={epoch} slabs={s} live={l} empty=0 slack={slack}\n", SIZES[i]));
     }
     let text = text.into_bytes();
+    observe(format!("kmem {}", String::from_utf8_lossy(&text)));
     if text.len() > buf.len() { return Err(String::from("report larger than its buffer")); }
     buf[..text.len()].copy_from_slice(&text);
     Ok(text.len())
@@ -530,6 +551,7 @@ fn run(s: Scenario) -> CaseResult {
     OWNED_TAKEN.with(|t| t.set(false));
     RETURNED.with(|r| r.set(false));
     CANCELLED.with(|c| c.set(false));
+    OBSERVED.with(|o| o.borrow_mut().clear());
     // A `slab_return_before_report` slab is held from the start.
     if s.slab_return_before_report {
         SLABS.with(|c| c.set([0, 1, 0]));
@@ -783,6 +805,34 @@ fn a_leak_replacing_another_owners_frame_fails() {
             panic!("a frame kept at cycle {leak_at} passed beside another owner's frame given back at cycle {free_at}")
         };
         assert!(msg.contains("memory/paging.rs:77"), "the failure report does not name the site: {msg}");
+    }
+}
+
+/// The review of f6fb77e57 (#3454), Major 5, under DEV-166(3)'s tie rule. Clean: another
+/// owner takes a page-table frame at the first op 6 after the warm-up's frames report and
+/// holds it through the baseline, the midpoint and the end; nothing is kept. Its leak
+/// twins are the round 2 review's Major 6 schedules (40, 40) and (80, 80) above: the owner
+/// gives its frame back at that cycle and the cycles keep one at the same site. The case
+/// reads the same op 6 answers, MemFree samples and reports in each, so it answers the
+/// same: the warm-up minimum fails all three, at the site, one frame above its warm-up.
+#[test]
+fn another_owners_frame_held_from_the_warm_up_ties_a_leak_and_fails() {
+    let observed = |s: Scenario| {
+        let result = run(s);
+        (result, OBSERVED.with(|o| o.borrow().clone()))
+    };
+    let clean = Scenario { owned_after_report: true, ..Scenario::CLEAN };
+    let (result, clean_reads) = observed(clean);
+    assert!(OWNED.with(|o| o.get()) == 1, "the clean run's owner held its frame to the end");
+    assert!(RETAINED.with(|r| r.get()) == 0, "the clean run kept nothing");
+    let Err(CaseError::Fail(msg)) = result else { panic!("the clean run passed, so its leak twins passed too") };
+    assert!(msg.contains("1 at memory/paging.rs:77 (fewest earlier 30)"), "the failure report does not name the site: {msg}");
+    for (free_at, leak_at) in [(40, 40), (80, 80)] {
+        let leak = Scenario { owned_free_at: free_at, owned_leak_at: leak_at, ..clean };
+        let (result, leak_reads) = observed(leak);
+        assert!(RETAINED.with(|r| r.get()) == 1, "the twin kept a frame");
+        assert!(leak_reads == clean_reads, "the clean run and its leak twin ({free_at}, {leak_at}) read different memory");
+        assert!(result.is_err(), "the leak twin ({free_at}, {leak_at}) passed");
     }
 }
 
