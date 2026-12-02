@@ -1257,17 +1257,20 @@ fn windows_churn() -> CaseResult {
     // three in a row within `sample_point`'s calls. `scratch` takes each point's second
     // read of either report. The kmem report has two rows per span arena, and x86 sizes the arena table from the raw MADT count
     // (kmem.rs), so its buffers are twice the report as read here, and at least 16 KiB
-    // (the review of f6fb77e57, Major 7: 257 arenas' rows alone pass 16 KiB).
+    // (the review of f6fb77e57, Major 7: 257 arenas' rows alone pass 16 KiB). `stamps`
+    // takes each point's kmem report read after its reports' op 6, whose class stamp the
+    // verdict judges.
     let kmem_bytes = report_bytes(kmem_into).cite("17.2")?;
     let mut sites = [(); 4].map(|_| vec![0xA5u8; 1 << 16]);
     let mut slabs = [(); 4].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
+    let mut stamps = [(); 4].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
     let mut scratch = vec![0xA5u8; sites[0].len().max(slabs[0].len())];
     let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
     let vm_before = vm_size().cite("17.2")?;
     let (warm, base, mid, end) = (0, 1, 2, 3);
-    let mut points = [(0, 0, 0); 4];
+    let mut points = [(0, 0, 0, 0); 4];
     let mut tries = [0; 4];
     let mut incomplete = 0;
     for point in [warm, base, mid, end] {
@@ -1278,7 +1281,8 @@ fn windows_churn() -> CaseResult {
             drain()?;
         }
         (points[point], tries[point]) =
-            sample_point(&mut sites[point], &mut slabs[point], &mut scratch, &mut incomplete).cite("17.2")?;
+            sample_point(&mut sites[point], &mut slabs[point], &mut stamps[point], &mut scratch, &mut incomplete)
+                .cite("17.2")?;
     }
     // Diagnostics, recorded on each run: the incomplete releases the points waited out,
     // the tries each point took to read its reports twice alike (DEV-166(5)), and the
@@ -1291,13 +1295,13 @@ fn windows_churn() -> CaseResult {
                           ("point-tries-end", end)] {
         value(name, tries[point] as i64, "", None);
     }
-    for (name, count) in release_stamp_counts(&slabs[end][..points[end].0]) {
+    for (name, count) in release_stamp_counts(&stamps[end][..points[end].3]) {
         value(name, count, "", None);
     }
     let vm_after = vm_size().cite("17.2")?;
     let (free_before, free_after) = (points[base].2, points[end].2);
     let site_rows: Vec<Vec<(String, i64)>> = (0..4).map(|p| frame_sites(&sites[p][..points[p].1])).collect();
-    let class_rows = (0..4).map(|p| slab_stamps(&slabs[p][..points[p].0])).collect::<Result<Vec<_>, _>>().cite("17.2")?;
+    let class_rows = (0..4).map(|p| slab_stamps(&stamps[p][..points[p].3])).collect::<Result<Vec<_>, _>>().cite("17.2")?;
     let kind_rows: Vec<Vec<(String, i64)>> = (0..4).map(|p| slab_kinds(&slabs[p][..points[p].0])).collect();
     let allocs = counter("window_buffer_allocs").cite("18")? - allocs_before;
     // No VALUE for it: a passing run reads 200, a failing one names its count below, and
@@ -1351,7 +1355,9 @@ fn windows_churn() -> CaseResult {
     let kinds_grown = kind_growth(base, end);
     // Which slab page a live object lands on follows the magazines' free order
     // (c89b1dfee, b75200e4c), so the classes are judged by their live objects at op 6's
-    // stamps (DEV-158(2)(c)). Against the baseline the classes together may not gain
+    // stamps (DEV-158(2)(c)), each taken after its point's reports (`sample_point`), so an
+    // object the reports show retained is live in the stamp (the review of e4a8b6b46,
+    // Major 1). Against the baseline the classes together may not gain
     // `SLAB_LIVE_LIMIT` live objects. A per-cycle leak is judged on each half of the
     // cycles alone (DEV-162(3)(b)): from the baseline to the midpoint and from the midpoint
     // to the end, no class, nor the classes' gains summed, may gain more than
@@ -1515,37 +1521,49 @@ fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(
 /// The frames reports are compared by the site frames the verdict reads, not byte for
 /// byte: a teardown elsewhere moves their mapped counts and owner rows with no frame
 /// moving (the review of e4a8b6b46, Major 2).
-fn sample_point(frames: &mut [u8], kmem: &mut [u8], scratch: &mut [u8], incomplete: &mut i64)
-    -> Result<((usize, usize, u64), usize), String>
+///
+/// Once the reports hold still, one more complete op 6 stamps the classes, and
+/// `/proc/breenix/kmem` is read into `stamp`, whose stamp the verdict judges the classes
+/// by. Stamped after the reports, it counts live each object the reports show retained:
+/// with the stamp of the releases before them, objects kept between that stamp and the
+/// reports showed in the reports' slabs and in no class's live objects (the review of
+/// e4a8b6b46, Major 1: 50 objects in 3 new slabs passed). The objects the reads
+/// themselves took and freed are given back by that op 6 and are not live in its stamp.
+/// Returns the stamp's kmem bytes as the fourth part.
+fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &mut [u8], incomplete: &mut i64)
+    -> Result<((usize, usize, u64, usize), usize), String>
 {
     const POINT_TRIES: usize = 16;
     const RELEASE_CALLS: usize = 200;
-    let mut in_a_row = 0;
-    let mut last_error = String::new();
-    for call in 0..RELEASE_CALLS {
-        if call > 0 {
-            let _ = time::sleep_ms(5);
-        }
-        match libbreenix::test_control::release_caches() {
-            Ok(_) => in_a_row += 1,
-            Err(e) => {
-                in_a_row = 0;
-                *incomplete += 1;
-                last_error = format!("{e}");
+    // Op 6 until `want` complete releases in a row, within `RELEASE_CALLS` calls, 5 ms
+    // apart; an incomplete one restarts the count.
+    let mut releases = |want: usize, report: &mut [u8]| -> Result<(), String> {
+        let mut in_a_row = 0;
+        let mut last_error = String::new();
+        for call in 0..RELEASE_CALLS {
+            if call > 0 {
+                let _ = time::sleep_ms(5);
+            }
+            match libbreenix::test_control::release_caches() {
+                Ok(_) => in_a_row += 1,
+                Err(e) => {
+                    in_a_row = 0;
+                    *incomplete += 1;
+                    last_error = format!("{e}");
+                }
+            }
+            if in_a_row == want {
+                return Ok(());
             }
         }
-        if in_a_row == 3 {
-            break;
-        }
-    }
-    if in_a_row < 3 {
-        let row = kmem_into(kmem).ok().and_then(|n| {
-            String::from_utf8_lossy(&kmem[..n]).lines().find(|line| line.starts_with("span_release ")).map(String::from)
+        let row = kmem_into(report).ok().and_then(|n| {
+            String::from_utf8_lossy(&report[..n]).lines().find(|line| line.starts_with("span_release ")).map(String::from)
         });
-        return Err(format!(
-            "the kernel's cache release (test control op 6) was not complete three times in a row in {RELEASE_CALLS} \
-             calls: {last_error}; {}", row.as_deref().unwrap_or("no span_release row")));
-    }
+        Err(format!(
+            "the kernel's cache release (test control op 6) was not complete {want} time(s) in a row in {RELEASE_CALLS} \
+             calls: {last_error}; {}", row.as_deref().unwrap_or("no span_release row")))
+    };
+    releases(3, kmem)?;
     for try_number in 1..=POINT_TRIES {
         let free_first = mem_free_kb()?;
         let frames_read = frames_into(frames)?;
@@ -1557,7 +1575,9 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], scratch: &mut [u8], incomple
         let kmem_held = same_slab_pages(&kmem[..kmem_read], &scratch[..again]);
         let free_last = mem_free_kb()?;
         if free_first == free_between && free_between == free_last && frames_held && kmem_held {
-            return Ok(((kmem_read, frames_read, free_last), try_number));
+            releases(1, stamp)?;
+            let stamp_read = kmem_into(stamp)?;
+            return Ok(((kmem_read, frames_read, free_last, stamp_read), try_number));
         }
     }
     Err(format!("the frames and kmem reports did not hold still across two reads, with MemFree, in {POINT_TRIES} tries"))

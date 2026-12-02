@@ -263,7 +263,9 @@ fn free_one_512() {
 /// with no live object and takes one empty slab from the 256-byte class. A transient
 /// frame at the page-table site is taken just after the warm-up's last op 6 (the third
 /// call) and given back by the next op 6 (`transient_cache`), or by its owner just
-/// before the sample after the sixth op 6 (`transient_owner`).
+/// before the sample after the baseline's three releases, the seventh op 6
+/// (`transient_owner`). Each point makes 4 op 6 calls when each is complete: 3 before its
+/// reports and 1 after them.
 ///
 /// The round 2 review of #3443 added these, cycle numbers counting the 10 warm-up cycles
 /// (the 100 measured cycles are 11 to 110; the first half ends after cycle 60):
@@ -447,8 +449,8 @@ fn mem_free_kb() -> Result<u64, String> {
         FREE.with(|f| f.set(f.get() + 4));
     }
     // The owner of a `transient_owner` frame gives it back just before the sample that
-    // follows the sixth op 6.
-    if SCENARIO.with(|s| s.get()).transient_owner && RELEASES.with(|c| c.get()) == 6
+    // follows the baseline's three releases, the fifth to seventh op 6.
+    if SCENARIO.with(|s| s.get()).transient_owner && RELEASES.with(|c| c.get()) == 7
         && TRANSIENT.with(|t| t.replace(0)) == 1
     {
         FREE.with(|f| f.set(f.get() + 4));
@@ -687,10 +689,12 @@ fn a_warm_up_release_that_never_completes_fails_the_case() {
 /// slab slope acceptance boot's churn failed on one such EAGAIN at its first point
 /// (7279987c2, 128 ms). A point samples only after three complete releases in a row, so
 /// one incomplete release before them, at the warm-up's first call, inside a point's
-/// three (call 1) or at the end's (call 10), leaves a clean run passing.
+/// three (call 1) or at the end's (call 13), leaves a clean run passing. Each point's 4th
+/// release, after its reports, waits out EAGAIN alike (call 3, the warm-up's, and call 15,
+/// the end's). A clean run's points take calls 0-3, 4-7, 8-11 and 12-15.
 #[test]
 fn an_incomplete_release_followed_by_complete_ones_passes() {
-    for (eagain_calls, eagain_once_at) in [(1, u32::MAX), (3, u32::MAX), (0, 1), (0, 10)] {
+    for (eagain_calls, eagain_once_at) in [(1, u32::MAX), (3, u32::MAX), (0, 1), (0, 13), (0, 3), (0, 15)] {
         let s = Scenario { eagain_calls, eagain_once_at, ..Scenario::CLEAN };
         if let Err(e) = run(s) {
             panic!("a clean run failed on an incomplete release (first {eagain_calls} calls, or call {eagain_once_at}): {e:?}");
@@ -703,7 +707,7 @@ fn an_incomplete_release_followed_by_complete_ones_passes() {
 /// the cycles keep still fails.
 #[test]
 fn a_retained_frame_fails_whatever_releases_were_incomplete() {
-    for eagain_once_at in [1, 7, 10] {
+    for eagain_once_at in [1, 9, 13] {
         let s = Scenario { magazines: true, retained_frames: 1, report_bytes: 14_000, eagain_once_at, ..Scenario::CLEAN };
         assert!(run(s).is_err(), "a retained frame passed beside an incomplete release at call {eagain_once_at}");
     }
