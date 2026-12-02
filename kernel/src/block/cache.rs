@@ -753,6 +753,10 @@ impl State {
                 released += 1;
             }
         }
+        // An empty directory can return its allocation without a realloc.
+        if self.buffers.leaves.is_empty() {
+            self.buffers.leaves = VecDeque::new();
+        }
         (released, false)
     }
 }
