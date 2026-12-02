@@ -110,6 +110,7 @@ the warm-up minimum fails all three.
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -136,6 +137,9 @@ names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "m
                       "same_slab_pages", "slab_page_words", "slab_class_pages", "report_bytes"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
+# The most VALUE and WAIT records a case process prints; the rest are dropped.
+suite_rs = (ROOT / "libs/libbreenix/src/suite.rs").read_text()
+records_per_case = re.search(r"pub const RECORDS_PER_CASE: u32 = (\d+);", suite_rs).group(1)
 
 harness = r'''
 #![allow(dead_code, unused_imports, unused_variables, unused_mut, unexpected_cfgs)]
@@ -190,6 +194,8 @@ thread_local! {
     /// Everything the case read of memory, in order: each op 6 answer, MemFree sample and
     /// report, as the case received it (DEV-166(3): a clean run and its leak twin compared).
     static OBSERVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The VALUE records the case made, by name, in order.
+    static VALUES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Record one thing the case read of memory.
@@ -327,7 +333,12 @@ impl<T, E: std::fmt::Display> Cite<T> for Result<T, E> {
 fn want_ok(ret: i64, section: &str, what: &str) -> Result<i64, CaseError> {
     if ret >= 0 { Ok(ret) } else { Err(CaseError::Fail(format!("{what} {ret} (section {section})"))) }
 }
-fn value(_name: &str, _v: i64, _unit: &str, _range: Option<(i64, i64)>) {}
+/// A VALUE record, as libbreenix::suite::value records it: its name, kept in order.
+fn value(name: &str, _v: i64, _unit: &str, _range: Option<(i64, i64)>) {
+    let tracking = TRACKING.with(|t| t.replace(false));
+    VALUES.with(|v| v.borrow_mut().push(name.to_string()));
+    TRACKING.with(|t| t.set(tracking));
+}
 fn interface() -> CaseResult { Ok(()) }
 fn now_ms() -> u64 { 0 }
 fn since(_start: u64) -> u64 { 0 }
@@ -450,7 +461,7 @@ fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
         text.push_str(&format!("span_arena_{arena} spans=1 kept=0 used_bytes=4096\n\
                                 span_slack_{arena} epoch=0 spans=1 used_bytes=4096 slack=511\n"));
     }
-    text.push_str(&format!("span_release last={epoch} complete={epoch} free_pages=1000\n\
+    text.push_str(&format!("span_release last={epoch} complete={epoch} free_pages=1000 slab_stamp_retries=0 slab_stamp_failed=0 slab_settle_spins=0 slab_settle_spins_max=0\n\
                             slab_stamp_64 epoch={epoch} slabs=10 live=600 empty=0 slack=0\n"));
     for i in 0..3 {
         let (s, l) = (BASE[i].0 + stamp_slabs[i], BASE[i].1 + stamp_live[i]);
@@ -552,6 +563,7 @@ fn run(s: Scenario) -> CaseResult {
     RETURNED.with(|r| r.set(false));
     CANCELLED.with(|c| c.set(false));
     OBSERVED.with(|o| o.borrow_mut().clear());
+    VALUES.with(|v| v.borrow_mut().clear());
     // A `slab_return_before_report` slab is held from the start.
     if s.slab_return_before_report {
         SLABS.with(|c| c.set([0, 1, 0]));
@@ -808,6 +820,23 @@ fn a_leak_replacing_another_owners_frame_fails() {
     }
 }
 
+/// libbreenix::suite prints at most `RECORDS_PER_CASE` VALUE and WAIT records a case and
+/// drops the rest. The DEV-166(5) acceptance boot at 71ce838ad printed 12 of churn's 13,
+/// and `second-half-live-objects`, the last, was dropped. A clean run's records must all
+/// print, and the slope's two halves among them.
+#[test]
+fn a_clean_runs_values_fit_the_records_a_case_prints() {
+    if let Err(e) = run(Scenario::CLEAN) {
+        panic!("100 cycles that retain nothing failed: {e:?}");
+    }
+    let names = VALUES.with(|v| v.borrow().clone());
+    assert!(names.len() <= @@RECORDS_PER_CASE@@, "churn makes {} VALUE records, past the {} a case prints: {names:?}",
+        names.len(), @@RECORDS_PER_CASE@@);
+    for name in ["first-half-live-objects", "second-half-live-objects", "point-tries-end", "slab-settle-spins-max"] {
+        assert!(names.iter().any(|n| n == name), "churn records no {name}: {names:?}");
+    }
+}
+
 /// The review of f6fb77e57 (#3454), Major 5, under DEV-166(3)'s tie rule. Clean: another
 /// owner takes a page-table frame at the first op 6 after the warm-up's frames report and
 /// holds it through the baseline, the midpoint and the end; nothing is kept. Its leak
@@ -869,7 +898,7 @@ fn a_census_that_sees_one_of_a_cancelling_pair_passes() {
 
 with tempfile.TemporaryDirectory(prefix="breenix-churn-reading-") as tmp:
     test = Path(tmp) / "churn_reading.rs"
-    test.write_text(harness.replace("@@CASE@@", case))
+    test.write_text(harness.replace("@@CASE@@", case).replace("@@RECORDS_PER_CASE@@", records_per_case))
     binary = Path(tmp) / "churn_reading"
     subprocess.run(["rustc", "--edition=2021", "--test", str(test), "-o", str(binary)], cwd=ROOT, check=True)
     sys.exit(subprocess.run([str(binary), "--test-threads=1", *sys.argv[1:]]).returncode)
