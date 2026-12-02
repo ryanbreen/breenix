@@ -928,6 +928,39 @@ Ruling DEV-178(1) replaces round 1's stack-bound owner check with a thread ID th
 - **Round 1 review points this settles.** The Critical (a raw clone inside its creator's stack range) and the off-stack `realloc` Minor are gone with the stack check. The fork sibling reclamation (#3474), the headerless small block (M2b, #3472), the stacker stack limit (#3473) and the raw-clone and bare-fork lock points (#3471) are filed under DEV-178(2) to (4).
 - **ABI documents.** No ABI document existed, so this round adds `docs/abi/kernel-user-abi.md` (the register, as an additive Breenix user ABI) and `docs/abi/libc-abi.md` (what libc relies on).
 
+### M2 round 2's matched pair (December 2, ARM64 QEMU rig)
+
+The acceptance boot at 72976711e (8:27 to 8:28 AM ET) passed 3 of 3 suites: processes 154, libc 260 and threads 143 cases, 0 failed, memory reclaim PASS in each. The pair ran under the bench lock, each half starting at a 1-minute load below 4: `m2tid-before-20261202` at origin/main 0a7248029 (8:40 to 8:49 AM ET) and `m2tid-after-20261202` at 72976711e (9:09 to 9:12 AM ET), each with its own Linux run, both recorded in Vigil. origin/main then moved to 0c371a51c (#3470, BreenFS only) and was merged in after the sitting. A miss is a ratio drop of less than half the predicted drop in log terms.
+
+| Row | Ratio before | Predicted | Ratio after | Breenix before → after | Verdict |
+|---|---:|---:|---:|---:|---|
+| memory.malloc-1t | 2.21 | 2.12 → 1.21 | 1.08 | 11.64 → 5.84 ms | hit (log drop 0.716 against 0.561) |
+| memory.malloc-4t | 1.64 | 1.94 → 1.14 | 1.41 | 12.79 → 7.74 ms | miss (log drop 0.151 against 0.532) |
+| compile.yes-dev-box | 1.82 | 1.95 → 1.91 | 1.81 | 0.2310 → 0.2274 s | miss (0.006 against 0.021) |
+| compile.bld | 1.55 | 1.53 → 1.51 | 1.54 | 3.947 → 3.873 s | miss (0.006 against 0.013) |
+| compile.bmake | 1.50 | 1.51 → 1.49 | 1.50 | 4.979 → 5.096 s | miss (0.000 against 0.013) |
+| compile.bcc | 1.99 | 1.97 → 1.95 | 1.98 | 14.22 → 14.60 s | miss (0.005 against 0.010; 1 sample) |
+| compile.bobj | 1.56 | 1.59 → 1.58 | 1.53 | 0.5025 → 0.4926 s | hit (0.019 against 0.006) |
+| process.rustc-first-output | 1.93 | not predicted | 2.04 | 5.488 → 5.576 ms (+1.6%) | round 1's +3.5% does not recur |
+| compile.hello-object | 1.57 | not predicted | 1.53 | 14.71 → 13.33 ms (−9.4%) | round 1's +4.5% does not recur |
+
+**malloc-4t misses on the ratio because its Linux half moved.** Breenix fell 39.5% (12.79 to 7.74 ms). The Linux medians were 7.80 ms before and 5.48 ms after, and this row's Linux samples span 2.69 to 9.02 ms inside one half; across the recorded December 2 runs the Linux median is 5.24 to 7.80 ms. Round 1's after half measured Breenix 6.71 ms (range 6.47 to 7.03) against this round's 7.74 ms (6.50 to 8.71); the ranges overlap. The profile below finds no central-path work in the row.
+
+Where the missed rows' time goes now, from `scripts/bench-qemu-arm64.sh profile --run m2tid-miss-20261202 --cases malloc-4t,yes-dev-box,bld,bmake,bcc --warmup` at 7d57492f7 (the merge head; rig rebuilt there):
+
+- **malloc-4t:** user time is 0.025 CPU-s of a 0.045 CPU-s window, with 101 of 101 user samples in bbench, whose allocator is linked in: `malloc::allocate` 47.5% of user samples, `free` 19.8%, Rust's `RawVec::deallocate` and `alloc_impl` wrappers the rest. The central path's `refill` and `drain_or_put` (kept out of line) take 0 samples, and the window makes 13 futex calls in all, so the pairs ran on the cache: about 6.2 ms of user time per thread for its million pairs, against 5.84 ms for the 1-thread row. Idle is 39.3% of the window, the 4 threads' start and join.
+- **The compile rows:** user time is librustc_driver (bld 13,016, bmake 16,473, bcc 34,832 samples); libc.so is 525, 622 and 1,293 samples, 3.6 to 3.8% of user samples (round 1: 4.0 to 4.1% in bld and bmake). The predicted drops (0.6 to 1.3%) are inside the rows' host spread. Kernel time is still mmap, munmap and mprotect from rustc's stacker segments (bcc 69,160, 68,059 and 20,972 calls, 5.1 CPU-s sampled together); that is #3473's toolchain fix, not the allocator's.
+
+**Rows over DEV-82(2)'s 3% bar.** The gate is each row against its own Linux run.
+
+- **Ratio worse by more than 3% while the Breenix median moved by 3% or less**, so the move is the Linux run's: compile.cargo-noop (Breenix +1.2%), compile.rustc-vv (+0.6%), process.rustc-first-output (+1.6%), memory.driver-touch and memory.driver-map-touch (+1.9% each), memory.driver-mmap (−3.5%) and process.fork-exec (−11.4%).
+- **Breenix median worse by more than 3%, or with disjoint ranges, but the ratio flat or better**, so both halves of the host moved: disk.fsync (Breenix +9.0%, ratio 4.15 → 3.39), compile.bmake (+2.3%, ranges disjoint, ratio 1.50 → 1.50) and compile.bcc (+2.7%, 1 sample, ratio 1.99 → 1.98).
+- **Both worse:**
+  - network.tcp-host-to-guest: Breenix 689.6 → 637.0 MB/s (−7.6%, ranges overlap), ratio 1.44 → 1.52. Five runs of origin/main 0a7248029 on December 2 measured 600.7 to 691.5 MB/s (1.15x apart), and 637.0 lies inside them. DEV-105(1): same-head runs differ by more than the head-to-main gap.
+  - disk.walk: Breenix 3.795 → 5.281 ms (+39.2%, ranges overlap: 2.79 to 5.20 and 3.96 to 6.88), ratio 3.09 → 4.19. Six runs of 0a7248029 on December 2 measured 2.72 to 4.64 ms (1.70x apart), more than this pair's 1.39x; 5.28 ms lies 14% above them and inside the December 2 runs of other heads (2.33 to 6.00 ms). By code, the walk's timed loop is `read_dir` on the owner's own stack, whose allocations were on the cache in round 1 too and now cost 117 instructions per pair against 121; the kernel change adds one MSR per dispatch. DEV-105(1) applies by the same-head spread.
+
+**Readiness.** No row M2 reaches is worse than DEV-82(2) against its own Linux run once DEV-105(1) is applied to tcp-host-to-guest and disk.walk. malloc-1t keeps its hit. malloc-4t's ratio is a miss against its own Linux half (above), so DEV-178(5)'s "malloc rows keep their hits" does not hold as written, and the PR stays a draft for the coordinator's call on that row.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
