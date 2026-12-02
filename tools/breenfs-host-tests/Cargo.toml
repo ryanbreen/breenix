@@ -6,7 +6,7 @@ edition = "2021"
 [workspace]
 
 [dependencies]
-spin = "0.9"
+spin_raw = { package = "spin", version = "0.9" }
 
 [dev-dependencies]
 log = "0.4"

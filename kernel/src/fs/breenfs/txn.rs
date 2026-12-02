@@ -372,12 +372,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let mut items = Vec::new();
         items.try_reserve_exact(entries.len()).map_err(no_memory)?;
         for (key, value) in entries { items.push((key, btree::Value::copy(&value)?)); }
-        let node = Arc::try_new(Node {
-            header: NodeHeader { tree: 2, fs_uuid: uuid, addr: 20, generation: 1,
+        let node = Arc::try_new(Node::leaf(
+            NodeHeader { tree: 2, fs_uuid: uuid, addr: 20, generation: 1,
                 ..NodeHeader::default() },
             items,
-            children: Vec::new(),
-        }).map_err(no_memory)?;
+        )).map_err(no_memory)?;
         let root = node.private_ptr();
         let mut state = SpaceState { space_nodes: 1, ..SpaceState::default() };
         state.free.insert(24, total - 28)?;

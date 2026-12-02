@@ -11,6 +11,9 @@ const SHARDS: usize = 100;
 const FILES_PER_SHARD: usize = 100;
 const PAYLOAD: [u8; 128] = [0xa5; 128];
 
+#[path = "small_files_stat.rs"]
+mod small_files_stat;
+
 struct CountingDisk {
     bytes: HostMutex<Vec<u8>>,
     writes: AtomicU64,
@@ -61,8 +64,7 @@ impl BlockDevice for CountingDisk {
     }
 }
 
-#[test]
-fn bbench_small_files_stays_within_main_device_writes() {
+fn small_files_mount(id: usize) -> (Arc<BreenFs<YieldWait>>, Arc<CountingDisk>) {
     let mut sb = superblock(175);
     sb.total_blocks = 32 * 1024;
     let disk = Arc::new(CountingDisk {
@@ -78,8 +80,14 @@ fn bbench_small_files_stays_within_main_device_writes() {
         YieldWait,
         bound_for_memory(2 << 30),
     ));
-    let fs = BreenFs::mount_writable(disk.clone(), cache, 3_464_174, 1).unwrap();
+    let fs = BreenFs::mount_writable(disk.clone(), cache, id, 1).unwrap();
     measurement::fix_dirtyable(&fs, 8192);
+    (fs, disk)
+}
+
+#[test]
+fn bbench_small_files_stays_within_main_device_writes() {
+    let (fs, disk) = small_files_mount(3_464_174);
     let directory = || NewNode::Directory {
         attrs: InodeAttrs::new(0o700, 0, 0),
     };
