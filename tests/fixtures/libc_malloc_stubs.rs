@@ -155,7 +155,7 @@ thread_local! {
 }
 fn malloc_thread_cache() -> *const alloc_cache::ThreadCache {
     thread_local! {
-        static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::new()) };
+        static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::for_stack(0, usize::MAX)) };
     }
     if let Some(shared) = CACHE_ALIAS.with(|alias| alias.get()) {
         return std::ptr::with_exposed_provenance(shared);

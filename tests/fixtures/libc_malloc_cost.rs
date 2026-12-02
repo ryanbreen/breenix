@@ -104,7 +104,7 @@ fn instructions() -> u64 {
 }
 
 fn install_cache() {
-    let cache = Box::leak(Box::new(stdlib::alloc_cache::ThreadCache::new()));
+    let cache = Box::leak(Box::new(stdlib::alloc_cache::ThreadCache::for_stack(0, usize::MAX)));
     unsafe { DESCRIPTOR = cache };
     READY.store(true, Release);
 }

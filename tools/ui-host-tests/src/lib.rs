@@ -58,7 +58,7 @@ impl Drop for HostThreadCache {
 #[cfg(not(test))]
 fn malloc_thread_cache() -> *const alloc_cache::ThreadCache {
     thread_local! {
-        static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::new()) };
+        static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::for_stack(0, usize::MAX)) };
     }
     CACHE.with(|cache| &raw const cache.0)
 }

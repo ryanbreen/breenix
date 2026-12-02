@@ -4,7 +4,9 @@
 //! not allocate, without consulting or modifying the allocating thread.
 use core::cell::UnsafeCell;
 use core::ptr::{self, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering::*};
+use core::sync::atomic::{
+    compiler_fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*,
+};
 use libbreenix::{raw, syscall::nr};
 
 pub(super) const ALIGNMENT: usize = 16;
@@ -51,9 +53,6 @@ static FORK_HELD: AtomicBool = AtomicBool::new(false);
 static ALL: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
 static PARTIAL: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
 static EMPTY: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
-static CACHES: AtomicPtr<ThreadCache> = AtomicPtr::new(null_mut());
-static FORK_CACHES_PENDING: AtomicBool = AtomicBool::new(false);
-static FORK_SURVIVOR: AtomicPtr<ThreadCache> = AtomicPtr::new(null_mut());
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -105,30 +104,66 @@ impl Bin {
     }
 }
 
+/// A thread's cache. Only its owner, the thread running on the stack it is
+/// bound to, edits its bins; a signal handler on that stack is the owner
+/// interrupting itself. So entering and leaving it are a plain flag and
+/// compiler fences, with no atomic read-modify-write and no release store.
 pub(crate) struct ThreadCache {
+    // IDLE or BUSY, written only by the owner. CLOSED is written once the
+    // owner has finished with the cache: by the owner at its exit, or by the
+    // reaper after the kernel reports the thread ended.
     state: AtomicU8,
+    // The owner's stack, [stack_low, stack_low + stack_len]. A raw clone made
+    // without CLONE_SETTLS keeps its creator's thread pointer, and so finds
+    // its creator's descriptor and this cache, but Breenix's thread clone
+    // gives it a stack of its own; outside the owner's stack the cache is
+    // bypassed for the central heap.
+    stack_low: AtomicUsize,
+    stack_len: AtomicUsize,
+    // Set under the central lock before the cache first holds a reservation;
+    // while it is clear, the cache holds no reservation to return at close.
     linked: AtomicBool,
-    next: AtomicPtr<Self>,
     bins: UnsafeCell<[Bin; CLASSES]>,
 }
 
 impl ThreadCache {
-    pub(crate) const fn new() -> Self {
+    /// A cache owned by the thread running on `[low, low + len]`. A cache
+    /// only one thread can find may accept any stack pointer:
+    /// `for_stack(0, usize::MAX)`.
+    pub(crate) const fn for_stack(low: usize, len: usize) -> Self {
         Self {
             state: AtomicU8::new(IDLE),
+            stack_low: AtomicUsize::new(low),
+            stack_len: AtomicUsize::new(len),
             linked: AtomicBool::new(false),
-            next: AtomicPtr::new(null_mut()),
             bins: UnsafeCell::new([const { Bin::new() }; CLASSES]),
         }
     }
 
-    // A raw clone can inherit its creator's descriptor, and a signal can
-    // interrupt even a local edit. Neither caller waits for this cache.
+    /// Give the cache to the thread running on `[low, low + len]`. Called
+    /// before that thread runs, or by it.
+    pub(crate) fn bind_stack(&self, low: usize, len: usize) {
+        self.stack_low.store(low, Relaxed);
+        self.stack_len.store(len, Relaxed);
+    }
+
+    // A signal can interrupt even a local edit, and a raw clone can reach a
+    // cache it does not own. Neither waits for this cache.
     #[inline]
     fn enter(&self) -> Option<CacheHold<'_>> {
-        self.state
-            .compare_exchange(IDLE, BUSY, Acquire, Relaxed)
-            .ok()?;
+        let low = self.stack_low.load(Relaxed);
+        if stack_pointer().wrapping_sub(low) > self.stack_len.load(Relaxed) {
+            return None;
+        }
+        // Only the owner gets here. A handler that interrupts it between this
+        // load and the store below runs to completion and leaves IDLE behind;
+        // one that interrupts it later sees BUSY.
+        if self.state.load(Relaxed) != IDLE {
+            return None;
+        }
+        self.state.store(BUSY, Relaxed);
+        // A signal fence: the bins are not touched before BUSY is stored.
+        compiler_fence(SeqCst);
         Some(CacheHold(self))
     }
 
@@ -157,35 +192,33 @@ struct CacheHold<'a>(&'a ThreadCache);
 impl Drop for CacheHold<'_> {
     #[inline]
     fn drop(&mut self) {
-        self.0.state.store(IDLE, Release);
+        // A signal fence: the edit is complete before IDLE is stored.
+        compiler_fence(SeqCst);
+        self.0.state.store(IDLE, Relaxed);
     }
+}
+
+/// The calling thread's stack pointer.
+#[inline(always)]
+fn stack_pointer() -> usize {
+    let sp: usize;
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: reads SP into a register; no memory is accessed.
+    unsafe {
+        core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+    }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: reads RSP into a register; no memory is accessed.
+    unsafe {
+        core::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
+    }
+    sp
 }
 
 fn batch(class: usize) -> usize {
     // Limit both the descriptor size and the memory kept in each bin.
     const BATCHES: [usize; CLASSES] = [4, 4, 4, 4, 4, 4, 4, 4, 3, 1, 1, 1];
     BATCHES[class]
-}
-
-unsafe fn link_cache(cache: &ThreadCache) {
-    if !cache.linked.load(Relaxed) {
-        cache.next.store(CACHES.load(Relaxed), Relaxed);
-        CACHES.store(ptr::from_ref(cache).cast_mut(), Release);
-        cache.linked.store(true, Relaxed);
-    }
-}
-
-unsafe fn unlink_cache(cache: &ThreadCache) {
-    let mut link = &CACHES;
-    while !link.load(Relaxed).is_null() {
-        let current = &*link.load(Relaxed);
-        if ptr::eq(current, cache) {
-            link.store(cache.next.load(Relaxed), Release);
-            cache.linked.store(false, Relaxed);
-            return;
-        }
-        link = &current.next;
-    }
 }
 
 fn futex(op: u64, value: u32) {
@@ -213,7 +246,7 @@ impl Guard {
     fn acquire() -> Option<Self> {
         let id = crate::malloc_thread_id();
         let Err(mut observed) = OWNER.compare_exchange(0, id, Acquire, Relaxed) else {
-            return Some(Self::entered());
+            return Some(Self);
         };
         if observed & !WAITERS == id {
             // Same-thread reentry from a signal handler cannot wait for
@@ -231,7 +264,7 @@ impl Guard {
         loop {
             if observed == 0 {
                 match OWNER.compare_exchange(0, id | WAITERS, Acquire, Relaxed) {
-                    Ok(_) => return Some(Self::entered()),
+                    Ok(_) => return Some(Self),
                     Err(other) => observed = other,
                 }
             } else if observed & WAITERS == 0 {
@@ -246,15 +279,6 @@ impl Guard {
         }
     }
 
-    fn entered() -> Self {
-        if FORK_CACHES_PENDING.load(Relaxed) {
-            FORK_CACHES_PENDING.store(false, Relaxed);
-            // The interrupted owner in a fork child has now finished its
-            // edit. Only the child has access to this inherited list.
-            unsafe { recover_caches(FORK_SURVIVOR.load(Relaxed)) };
-        }
-        Self
-    }
 }
 
 impl Drop for Guard {
@@ -293,6 +317,12 @@ pub(crate) fn before_fork() -> Option<ForkGuard> {
 /// half-edited index. Each forward link of an arena list is published in one
 /// store and stays valid during an edit, so the child rebuilds the back links
 /// and the partial index from those links.
+///
+/// The survivor keeps its own cache. The other threads' caches stay as the
+/// fork copied them, with their reservations abandoned: each was edited
+/// only by its owner, with plain stores no other thread orders against, so
+/// a copied bin can reflect part of an edit, and releasing its entries
+/// could free a slot a different thread had already received.
 pub(crate) unsafe fn after_fork(pid: u32) {
     // libc's fork calls libbreenix's, so the hook can run twice.
     if PROCESS.load(Acquire) == pid {
@@ -301,61 +331,25 @@ pub(crate) unsafe fn after_fork(pid: u32) {
     let owner = OWNER.load(Acquire) & !WAITERS;
     // The survivor's descriptor still holds its ID from before the fork.
     let id = crate::malloc_thread_id();
-    let survivor = crate::malloc_thread_cache();
     if owner != 0 && owner == id {
         if FORK_HELD.swap(false, Relaxed) {
             // libc fork held the lock across the syscall: the indexes are
             // whole, and no thread waits in the child.
-            recover_caches(survivor);
             OWNER.store(0, Release);
         } else {
             // A handler forked while this thread was inside the allocator.
             // That call still owns the indexes and releases them on return;
             // give its ownership this thread's ID in the child.
-            FORK_SURVIVOR.store(survivor.cast_mut(), Relaxed);
-            FORK_CACHES_PENDING.store(true, Relaxed);
             OWNER.store(crate::fork_child_thread_id(), Relaxed);
         }
-    } else {
-        if owner != 0 {
-            rebuild_indexes();
-            FORK_HELD.store(false, Relaxed);
-        }
-        // The direct fork syscall has no allocator prepare hook. A cache
-        // page and a span page may reflect different points in a transfer.
-        // Abandon the other threads' reservations rather than release a
-        // slot that a different thread might already have received.
-        keep_fork_survivor(survivor);
-        if owner != 0 {
-            OWNER.store(0, Release);
-        }
+    } else if owner != 0 {
+        // The direct fork syscall has no allocator prepare hook, so a thread
+        // that died with the fork may have held the indexes mid-edit.
+        rebuild_indexes();
+        FORK_HELD.store(false, Relaxed);
+        OWNER.store(0, Release);
     }
     PROCESS.store(pid, Release);
-}
-
-unsafe fn recover_caches(survivor: *const ThreadCache) {
-    let mut cache = CACHES.load(Relaxed);
-    while let Some(current) = cache.as_ref() {
-        cache = current.next.load(Acquire);
-        if !ptr::eq(current, survivor) && current.state.load(Acquire) == IDLE {
-            for bin in &mut *current.bins.get() {
-                while let Some(entry) = bin.pop_entry() {
-                    return_entry(entry);
-                }
-            }
-        }
-    }
-    keep_fork_survivor(survivor);
-}
-
-unsafe fn keep_fork_survivor(survivor: *const ThreadCache) {
-    CACHES.store(null_mut(), Relaxed);
-    if let Some(cache) = survivor.as_ref() {
-        if cache.linked.load(Relaxed) {
-            cache.next.store(null_mut(), Relaxed);
-            CACHES.store(survivor.cast_mut(), Relaxed);
-        }
-    }
 }
 
 pub fn class(size: usize) -> Option<usize> {
@@ -501,6 +495,7 @@ pub unsafe fn take_cached(
 }
 
 #[cold]
+#[inline(never)]
 unsafe fn refill(
     class: usize,
     cache: Option<&ThreadCache>,
@@ -521,7 +516,7 @@ unsafe fn refill(
     let used = (*arena).used;
     let entry = entry_at(arena, class, first, used);
     if let Some((cache, _local)) = cache.and_then(|cache| Some((cache, cache.enter()?))) {
-        link_cache(cache);
+        cache.linked.store(true, Relaxed);
         let bin = &mut (*cache.bins.get())[class];
         let count = batch(class).saturating_sub(bin.len);
         let mut remaining = free & !mask;
@@ -634,6 +629,7 @@ pub unsafe fn put_cached(
 }
 
 #[cold]
+#[inline(never)]
 unsafe fn drain_or_put(
     cache: Option<&ThreadCache>,
     entry: Entry,
@@ -647,7 +643,7 @@ unsafe fn drain_or_put(
     };
     if size <= capacity(class) {
         if let Some((cache, _local)) = cache.and_then(|cache| Some((cache, cache.enter()?))) {
-            link_cache(cache);
+            cache.linked.store(true, Relaxed);
             let bin = &mut (*cache.bins.get())[class];
             if bin.len == batch(class) * 2 {
                 // Remove each entry before centrally releasing its slot.
@@ -813,7 +809,7 @@ pub(crate) unsafe fn close_thread_cache(
     {
         return false;
     }
-    unlink_cache(cache);
+    cache.linked.store(false, Relaxed);
     for (class, bin) in (&mut *cache.bins.get()).iter_mut().enumerate() {
         while let Some(entry) = bin.pop_entry() {
             let arena = return_entry(entry);
