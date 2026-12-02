@@ -48,12 +48,93 @@ static DEFERRED: AtomicBool = AtomicBool::new(false);
 // Set while libc fork holds the lock across the fork syscall. A fork child
 // inherits it and so tells fork's own hold from an interrupted allocator call.
 static FORK_HELD: AtomicBool = AtomicBool::new(false);
+// x86-64 only: the caches holding reservations, for fork recovery.
+#[cfg(not(target_arch = "aarch64"))]
+static CACHES: AtomicPtr<ThreadCache> = AtomicPtr::new(null_mut());
+#[cfg(not(target_arch = "aarch64"))]
+static FORK_CACHES_PENDING: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_arch = "aarch64"))]
+static FORK_SURVIVOR: AtomicPtr<ThreadCache> = AtomicPtr::new(null_mut());
 static ALL: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
 static PARTIAL: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
 static EMPTY: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
-static CACHES: AtomicPtr<ThreadCache> = AtomicPtr::new(null_mut());
-static FORK_CACHES_PENDING: AtomicBool = AtomicBool::new(false);
-static FORK_SURVIVOR: AtomicPtr<ThreadCache> = AtomicPtr::new(null_mut());
+
+/// Why a malloc (`take`) or free (`put`) left its thread's cache for the
+/// central heap, in the order of `CENTRAL`'s columns. libc reports the counts
+/// at exit when BREENIX_MALLOC_STATS names a file (docs/abi/libc-abi.md).
+pub const CENTRAL_REASONS: [&str; 6] = ["no-cache", "unbound", "id-mismatch", "busy", "bin", "oversize"];
+// The caller has no cache: libc is not started, or the thread has no thread
+// pointer.
+const NO_CACHE: usize = 0;
+// The cache the thread pointer reaches has no owner (AArch64).
+#[cfg(target_arch = "aarch64")]
+const UNBOUND_CACHE: usize = 1;
+// The cache is bound to another thread ID than TPIDRRO_EL0's (AArch64).
+#[cfg(target_arch = "aarch64")]
+const ID_MISMATCH: usize = 2;
+// The cache is held by an edit this call interrupted (or, on x86-64, that
+// another thread sharing it is making).
+const BUSY_CACHE: usize = 3;
+// The thread's own cache had no block of the class (take) or a full bin (put):
+// the batched refill and drain of a cache in use.
+const BIN: usize = 4;
+// A free of a block larger than its class keeps in a bin.
+const OVERSIZE: usize = 5;
+const TAKE: usize = 0;
+const PUT: usize = 1;
+static CENTRAL: [[AtomicU64; CENTRAL_REASONS.len()]; 2] =
+    [const { [const { AtomicU64::new(0) }; CENTRAL_REASONS.len()] }; 2];
+// Set at startup when BREENIX_MALLOC_STATS is in the environment; until then
+// a central call costs one load and branch for the counter.
+static COUNTING: AtomicBool = AtomicBool::new(false);
+
+/// Start counting central heap entries for this process.
+pub fn count_central_entries() {
+    COUNTING.store(true, Relaxed);
+}
+
+/// The central heap entries counted so far: `[take, put]`, each by reason in
+/// `CENTRAL_REASONS` order.
+pub fn central_entries() -> [[u64; CENTRAL_REASONS.len()]; 2] {
+    CENTRAL.each_ref().map(|row| row.each_ref().map(|count| count.load(Relaxed)))
+}
+
+// Called from refill and drain_or_put only, so a call its cache serves is
+// not counted.
+#[inline]
+fn count_central(operation: usize, reason: impl FnOnce() -> usize) {
+    if COUNTING.load(Relaxed) {
+        CENTRAL[operation][reason()].fetch_add(1, Relaxed);
+    }
+}
+
+/// Why `cache` turned this caller away, or `BIN` if it was the caller's own,
+/// idle cache.
+#[cfg(target_arch = "aarch64")]
+fn central_reason(cache: Option<&ThreadCache>) -> usize {
+    let Some(cache) = cache else {
+        return NO_CACHE;
+    };
+    let owner = cache.owner.load(Relaxed);
+    if owner == UNBOUND {
+        UNBOUND_CACHE
+    } else if owner != thread_id_register() {
+        ID_MISMATCH
+    } else if cache.state.load(Relaxed) != IDLE {
+        BUSY_CACHE
+    } else {
+        BIN
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn central_reason(cache: Option<&ThreadCache>) -> usize {
+    match cache {
+        None => NO_CACHE,
+        Some(cache) if cache.state.load(Relaxed) != IDLE => BUSY_CACHE,
+        Some(_) => BIN,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Entry {
@@ -105,25 +186,93 @@ impl Bin {
     }
 }
 
+/// A thread's cache.
+///
+/// On AArch64 only its owner edits its bins: the thread whose ID the kernel
+/// installs in TPIDRRO_EL0 (docs/abi/kernel-user-abi.md), a register EL0
+/// reads and cannot write. A raw clone made without CLONE_SETTLS keeps its
+/// creator's thread pointer and so finds this cache, but runs under its own
+/// ID and takes the central heap; a signal handler is the owner interrupting
+/// itself. So entering and leaving are a plain flag and compiler fences, with
+/// no atomic read-modify-write and no release store.
+///
+/// x86-64 has no thread register user code reads and cannot write, so any thread
+/// that finds the cache may enter it, and an acquire compare-exchange guards
+/// it, with a release store to leave. Fork recovery reads idle caches through
+/// the CACHES list.
 pub(crate) struct ThreadCache {
+    // IDLE or BUSY. CLOSED is written once the owner has finished with the
+    // cache: by the owner at its exit, or by the reaper after the kernel
+    // reports the thread ended.
     state: AtomicU8,
+    // The owner's thread ID, or UNBOUND; written by the owner.
+    #[cfg(target_arch = "aarch64")]
+    owner: AtomicU64,
+    // Set under the central lock before the cache first holds a reservation;
+    // while it is clear, the cache holds no reservation to return at close.
     linked: AtomicBool,
+    #[cfg(not(target_arch = "aarch64"))]
     next: AtomicPtr<Self>,
     bins: UnsafeCell<[Bin; CLASSES]>,
 }
 
+// Above the thread IDs the kernel hands out, so enter() turns a cache bound to
+// it away.
+#[cfg(target_arch = "aarch64")]
+const UNBOUND: u64 = u64::MAX;
+
 impl ThreadCache {
+    /// A cache no thread owns until one binds it (on AArch64).
     pub(crate) const fn new() -> Self {
         Self {
             state: AtomicU8::new(IDLE),
+            #[cfg(target_arch = "aarch64")]
+            owner: AtomicU64::new(UNBOUND),
             linked: AtomicBool::new(false),
+            #[cfg(not(target_arch = "aarch64"))]
             next: AtomicPtr::new(null_mut()),
             bins: UnsafeCell::new([const { Bin::new() }; CLASSES]),
         }
     }
 
+    /// Make the calling thread the cache's owner: at startup, at a pthread's
+    /// entry and in a fork child. Until then, and for other threads,
+    /// the cache is bypassed for the central heap. A thread ID of 0 is a
+    /// kernel that does not install one, under which no cache is entered.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn bind_to_caller(&self) {
+        let id = thread_id_register();
+        self.owner.store(if id == 0 { UNBOUND } else { id }, Relaxed);
+    }
+
+    /// Any thread that finds the cache may enter it on x86-64.
+    #[cfg(not(target_arch = "aarch64"))]
+    #[inline]
+    pub(crate) fn bind_to_caller(&self) {}
+
+    // A signal can interrupt even a local edit, and a raw clone can reach a
+    // cache it does not own. Neither waits for this cache.
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    fn enter(&self) -> Option<CacheHold<'_>> {
+        if self.owner.load(Relaxed) != thread_id_register() {
+            return None;
+        }
+        // Only the owner gets here. A handler that interrupts it between this
+        // load and the store below runs to completion and leaves IDLE behind;
+        // one that interrupts it later sees BUSY.
+        if self.state.load(Relaxed) != IDLE {
+            return None;
+        }
+        self.state.store(BUSY, Relaxed);
+        // A signal fence: the bins are not touched before BUSY is stored.
+        core::sync::atomic::compiler_fence(SeqCst);
+        Some(CacheHold(self))
+    }
+
     // A raw clone can inherit its creator's descriptor, and a signal can
     // interrupt even a local edit. Neither caller waits for this cache.
+    #[cfg(not(target_arch = "aarch64"))]
     #[inline]
     fn enter(&self) -> Option<CacheHold<'_>> {
         self.state
@@ -155,11 +304,41 @@ impl ThreadCache {
 struct CacheHold<'a>(&'a ThreadCache);
 
 impl Drop for CacheHold<'_> {
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    fn drop(&mut self) {
+        // A signal fence: the edit is complete before IDLE is stored.
+        core::sync::atomic::compiler_fence(SeqCst);
+        self.0.state.store(IDLE, Relaxed);
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
     #[inline]
     fn drop(&mut self) {
         self.0.state.store(IDLE, Release);
     }
 }
+
+/// The calling thread's ID, from TPIDRRO_EL0. Read each time rather than
+/// cached: a fork child runs under a new ID.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn thread_id_register() -> u64 {
+    let id: u64;
+    // SAFETY: reads a system register EL0 may read; no memory is accessed.
+    unsafe {
+        core::arch::asm!("mrs {}, tpidrro_el0", out(reg) id, options(nomem, nostack, preserves_flags));
+    }
+    #[cfg(test)]
+    let id = id ^ TEST_FORK_CHILD_ID.load(Relaxed);
+    id
+}
+
+// Host tests only. A host fork child's thread keeps its register value, where
+// a Breenix fork child runs under the new ID the kernel gives it. A test sets
+// this in a fork child to model that.
+#[cfg(all(test, target_arch = "aarch64"))]
+static TEST_FORK_CHILD_ID: AtomicU64 = AtomicU64::new(0);
 
 fn batch(class: usize) -> usize {
     // Limit both the descriptor size and the memory kept in each bin.
@@ -167,6 +346,20 @@ fn batch(class: usize) -> usize {
     BATCHES[class]
 }
 
+// Under the central lock. Only the owner edits an AArch64 cache, so its fork
+// child abandons, rather than recovers, the other threads' caches, and keeps
+// no list of them.
+#[cfg(target_arch = "aarch64")]
+unsafe fn link_cache(cache: &ThreadCache) {
+    cache.linked.store(true, Relaxed);
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn unlink_cache(cache: &ThreadCache) {
+    cache.linked.store(false, Relaxed);
+}
+
+#[cfg(not(target_arch = "aarch64"))]
 unsafe fn link_cache(cache: &ThreadCache) {
     if !cache.linked.load(Relaxed) {
         cache.next.store(CACHES.load(Relaxed), Relaxed);
@@ -175,6 +368,7 @@ unsafe fn link_cache(cache: &ThreadCache) {
     }
 }
 
+#[cfg(not(target_arch = "aarch64"))]
 unsafe fn unlink_cache(cache: &ThreadCache) {
     let mut link = &CACHES;
     while !link.load(Relaxed).is_null() {
@@ -246,6 +440,13 @@ impl Guard {
         }
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[inline]
+    fn entered() -> Self {
+        Self
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
     fn entered() -> Self {
         if FORK_CACHES_PENDING.load(Relaxed) {
             FORK_CACHES_PENDING.store(false, Relaxed);
@@ -293,6 +494,63 @@ pub(crate) fn before_fork() -> Option<ForkGuard> {
 /// half-edited index. Each forward link of an arena list is published in one
 /// store and stays valid during an edit, so the child rebuilds the back links
 /// and the partial index from those links.
+///
+/// On AArch64 the cache the survivor's thread pointer reaches is bound to the
+/// child's thread ID only if the survivor owned it in the parent, by the ID
+/// libbreenix's fork recorded there. Otherwise it is left unbound: a raw
+/// clone made without CLONE_SETTLS reaches its creator's cache, which the
+/// creator may have been editing when the fork copied it. The other threads'
+/// caches stay as the fork copied them, with their reservations abandoned:
+/// each was edited only by its owner, with plain stores no other thread
+/// orders against, so a copied bin can reflect part of an edit, and releasing
+/// its entries could free a slot a different thread had already received. A
+/// child made by the bare fork syscall skips this hook, so its survivor's
+/// cache stays bound to the parent's thread ID and the child allocates from
+/// the central heap.
+#[cfg(target_arch = "aarch64")]
+pub(crate) unsafe fn after_fork(pid: u32) {
+    // libc's fork calls libbreenix's, so the hook can run twice.
+    if PROCESS.load(Acquire) == pid {
+        return;
+    }
+    let forked_by = crate::fork_parent_thread_id();
+    if let Some(survivor) = crate::malloc_thread_cache().as_ref() {
+        // An owner that forked from a handler inside its own edit copied
+        // BUSY; that edit resumes in the child and leaves IDLE behind.
+        if forked_by != 0 && survivor.owner.load(Relaxed) == forked_by {
+            survivor.bind_to_caller();
+        } else {
+            survivor.owner.store(UNBOUND, Relaxed);
+        }
+    }
+    let owner = OWNER.load(Acquire) & !WAITERS;
+    // The survivor's descriptor still holds its ID from before the fork.
+    let id = crate::malloc_thread_id();
+    if owner != 0 && owner == id {
+        if FORK_HELD.swap(false, Relaxed) {
+            // libc fork held the lock across the syscall: the indexes are
+            // whole, and no thread waits in the child.
+            OWNER.store(0, Release);
+        } else {
+            // A handler forked while this thread was inside the allocator.
+            // That call still owns the indexes and releases them on return;
+            // give its ownership this thread's ID in the child.
+            OWNER.store(crate::fork_child_thread_id(), Relaxed);
+        }
+    } else if owner != 0 {
+        // The direct fork syscall has no allocator prepare hook, so a thread
+        // that died with the fork may have held the indexes mid-edit.
+        rebuild_indexes();
+        FORK_HELD.store(false, Relaxed);
+        OWNER.store(0, Release);
+    }
+    PROCESS.store(pid, Release);
+}
+
+/// The x86-64 form of the hook above: with an acquire guard on each cache,
+/// a fork that held the central lock also returns the reservations of the
+/// other threads' idle caches.
+#[cfg(not(target_arch = "aarch64"))]
 pub(crate) unsafe fn after_fork(pid: u32) {
     // libc's fork calls libbreenix's, so the hook can run twice.
     if PROCESS.load(Acquire) == pid {
@@ -333,6 +591,7 @@ pub(crate) unsafe fn after_fork(pid: u32) {
     PROCESS.store(pid, Release);
 }
 
+#[cfg(not(target_arch = "aarch64"))]
 unsafe fn recover_caches(survivor: *const ThreadCache) {
     let mut cache = CACHES.load(Relaxed);
     while let Some(current) = cache.as_ref() {
@@ -348,6 +607,7 @@ unsafe fn recover_caches(survivor: *const ThreadCache) {
     keep_fork_survivor(survivor);
 }
 
+#[cfg(not(target_arch = "aarch64"))]
 unsafe fn keep_fork_survivor(survivor: *const ThreadCache) {
     CACHES.store(null_mut(), Relaxed);
     if let Some(cache) = survivor.as_ref() {
@@ -501,12 +761,14 @@ pub unsafe fn take_cached(
 }
 
 #[cold]
+#[inline(never)]
 unsafe fn refill(
     class: usize,
     cache: Option<&ThreadCache>,
     map: impl FnOnce(usize) -> *mut u8,
     clear: usize,
 ) -> Option<(*mut u8, usize)> {
+    count_central(TAKE, || central_reason(cache));
     let guard = Guard::acquire()?;
     if DEFERRED.load(Relaxed) {
         apply_deferred();
@@ -634,6 +896,7 @@ pub unsafe fn put_cached(
 }
 
 #[cold]
+#[inline(never)]
 unsafe fn drain_or_put(
     cache: Option<&ThreadCache>,
     entry: Entry,
@@ -641,6 +904,7 @@ unsafe fn drain_or_put(
     class: usize,
     mut unmap: impl FnMut(*mut u8, usize) -> bool,
 ) {
+    count_central(PUT, || if size <= capacity(class) { central_reason(cache) } else { OVERSIZE });
     let Some(_guard) = Guard::acquire() else {
         defer_run(entry, size, class);
         return;
@@ -1136,6 +1400,467 @@ mod tests {
             put(tag, p, unmap);
             put(first_tag, ptr::with_exposed_provenance_mut(first), unmap);
             assert_eq!(drain(unmap, no_discard), 1);
+        }
+    }
+
+    /// The class's bin in `cache`: its length and the blocks it holds.
+    unsafe fn bin_of(cache: *const ThreadCache, class: usize) -> Vec<usize> {
+        let bin = &(*(*cache).bins.get())[class];
+        bin.entries[..bin.len].iter().map(|e| e.block.addr()).collect()
+    }
+
+    // x86-64 has no thread ID register, and its compare-exchange guard lets
+    // a raw clone share its creator's cache safely.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_raw_clone_never_uses_its_creators_cache() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        std::thread::spawn(move || unsafe {
+            // The creating thread's cache, bound to it as libc binds a
+            // thread's cache when the thread starts.
+            let cache = crate::malloc_thread_cache();
+            (*cache).bind_to_caller();
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let before = bin_of(cache, class);
+            assert!(!before.is_empty());
+            // A raw clone without CLONE_SETTLS reaches its creator's cache
+            // through the shared thread pointer, and runs on its own stack.
+            let shared = cache.expose_provenance();
+            let clone_blocks = std::thread::spawn(move || {
+                crate::CACHE_ALIAS.with(|alias| alias.set(Some(shared)));
+                let blocks: Vec<usize> = (0..16)
+                    .map(|_| {
+                        let (p, tag) = take_cached(class, map, 0).unwrap();
+                        p.write_bytes(0x77, 64);
+                        put_cached(tag, p, 64, unmap);
+                        p.addr()
+                    })
+                    .collect();
+                crate::CACHE_ALIAS.with(|alias| alias.set(None));
+                blocks
+            })
+            .join()
+            .unwrap();
+            assert!(
+                clone_blocks.iter().all(|p| !before.contains(p)),
+                "the clone took blocks cached for its creator: {clone_blocks:x?} from {before:x?}"
+            );
+            assert_eq!(bin_of(cache, class), before, "the clone edited its creator's cache");
+            // The creator still owns its cache.
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            assert_eq!(p.addr(), *before.last().unwrap());
+            put_cached(tag, p, 64, unmap);
+            drain(unmap, no_discard);
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_raw_clone_on_a_stack_inside_its_creators_never_uses_its_creators_cache() {
+        let lock = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        let outcome = std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            let shared = cache.expose_provenance();
+            // A raw clone without CLONE_SETTLS reaches its creator's cache
+            // through the shared thread pointer. Its stack was carved from
+            // inside the creator's own stack, which the kernel accepts, so its
+            // stack pointer lies inside the range bound to the creator.
+            let (sp_sent, clone_sp) = std::sync::mpsc::sync_channel(0);
+            let (go, start) = std::sync::mpsc::sync_channel::<()>(0);
+            let clone = std::thread::spawn(move || {
+                let marker = 0u8;
+                sp_sent.send((&raw const marker).addr()).unwrap();
+                start.recv().unwrap();
+                crate::CACHE_ALIAS.with(|alias| alias.set(Some(shared)));
+                let blocks: Vec<usize> = (0..16)
+                    .map(|_| {
+                        let (p, tag) = take_cached(class, map, 0).unwrap();
+                        p.write_bytes(0x77, 64);
+                        put_cached(tag, p, 64, unmap);
+                        p.addr()
+                    })
+                    .collect();
+                crate::CACHE_ALIAS.with(|alias| alias.set(None));
+                blocks
+            });
+            // Round 1 bound the creator's cache to a stack range covering
+            // the clone's stack pointer. The owner check now reads the thread
+            // ID the kernel installs, so the clone's stack does not matter.
+            clone_sp.recv().unwrap();
+            (*cache).bind_to_caller();
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let before = bin_of(cache, class);
+            assert!(!before.is_empty());
+            // The creator stays out of its cache while the clone runs, so the
+            // clone entering it is the precondition for the race, not the
+            // race itself: with a plain flag, a creator on another CPU could
+            // load IDLE at the same moment, and both would pop the same entry.
+            go.send(()).unwrap();
+            let clone_blocks = clone.join().unwrap();
+            let after = bin_of(cache, class);
+            drain(unmap, no_discard);
+            (clone_blocks, before, after)
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+        // Checked after the allocator is drained and the lock released, so a
+        // failure here leaves the other checks' state and lock whole.
+        drop(lock);
+        let (clone_blocks, before, after) = outcome;
+        assert!(
+            clone_blocks.iter().all(|p| !before.contains(p)),
+            "the clone took blocks cached for its creator: {clone_blocks:x?} from {before:x?}"
+        );
+        assert_eq!(after, before, "the clone edited its creator's cache");
+    }
+
+    /// What a call run on a stack segment reports back to its thread.
+    #[cfg(target_arch = "aarch64")]
+    struct SegmentRun {
+        cache: *const ThreadCache,
+        class: usize,
+        pairs: usize,
+        hits: usize,
+    }
+
+    /// Malloc/free pairs, as code a stack switcher moved onto a segment
+    /// makes them. A pair that pops the thread's bin took the fast path.
+    #[cfg(target_arch = "aarch64")]
+    unsafe extern "C" fn pairs_on_segment(run: *mut SegmentRun) {
+        let run = &mut *run;
+        for _ in 0..16 {
+            let len = (*(*run.cache).bins.get())[run.class].len;
+            // No unwrap: a panic cannot unwind through the stack switch.
+            let Some((p, tag)) = take_cached(run.class, map, 0) else {
+                continue;
+            };
+            run.pairs += 1;
+            if (*(*run.cache).bins.get())[run.class].len < len {
+                run.hits += 1;
+            }
+            p.write_bytes(0x5a, 64);
+            put_cached(tag, p, 64, unmap);
+        }
+    }
+
+    /// Run `f(arg)` with SP at `top`, a stack outside the thread's own, as
+    /// rustc's stacker runs a query on a mapped segment, then switch back.
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn on_segment(top: usize, f: unsafe extern "C" fn(*mut SegmentRun), arg: *mut SegmentRun) {
+        core::arch::asm!(
+            "mov x20, sp",
+            "mov sp, {top}",
+            "blr {f}",
+            "mov sp, x20",
+            top = in(reg) top,
+            f = in(reg) f,
+            in("x0") arg,
+            out("x20") _,
+            clobber_abi("C"),
+        );
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_call_on_a_separately_mapped_stack_uses_its_threads_cache() {
+        let lock = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        let run = std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            // Bound as libc binds a thread's cache when the thread starts.
+            (*cache).bind_to_caller();
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            assert!(!bin_of(cache, class).is_empty());
+            let layout = Layout::from_size_align(256 * 1024, 4096).unwrap();
+            let segment = alloc(layout);
+            assert!(!segment.is_null());
+            let mut run = SegmentRun { cache, class, pairs: 0, hits: 0 };
+            on_segment(segment.addr() + layout.size(), pairs_on_segment, &raw mut run);
+            dealloc(segment, layout);
+            drain(unmap, no_discard);
+            (run.pairs, run.hits)
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+        drop(lock);
+        let (pairs, hits) = run;
+        assert_eq!(pairs, 16, "a pair on the segment found no block");
+        assert_eq!(hits, 16, "{hits} of 16 pairs on the segment used the thread's cache");
+    }
+
+    static HANDLER_BLOCKS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+    extern "C" fn allocating_handler(_: i32) {
+        // What a handler's malloc and free reach: the fast entry points.
+        let class = class(64).unwrap();
+        unsafe {
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            p.write_bytes(0x3c, 64);
+            HANDLER_BLOCKS.lock().unwrap().push(p.addr());
+            put_cached(tag, p, 64, unmap);
+        }
+    }
+
+    #[test]
+    fn a_handler_that_allocates_inside_a_cache_edit_bypasses_the_cache() {
+        let _test = TEST_LOCK.lock().unwrap();
+        unsafe extern "C" {
+            fn signal(signal: i32, handler: usize) -> usize;
+            fn raise(signal: i32) -> i32;
+        }
+        const SIGUSR1: i32 = if cfg!(target_os = "macos") { 30 } else { 10 };
+        let class = class(64).unwrap();
+        std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            // Warm this thread's bin for the class.
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let before = bin_of(cache, class);
+            assert!(!before.is_empty());
+            HANDLER_BLOCKS.lock().unwrap().clear();
+            let previous = signal(SIGUSR1, allocating_handler as usize);
+            // The thread is inside a cache edit, as malloc's pop or free's push
+            // would be, when the signal arrives.
+            let hold = (*cache).enter().expect("the owner enters its idle cache");
+            assert_eq!(raise(SIGUSR1), 0);
+            assert_eq!(raise(SIGUSR1), 0);
+            assert_eq!(bin_of(cache, class), before, "a handler edited a held cache");
+            drop(hold);
+            signal(SIGUSR1, previous);
+            let handled = std::mem::take(&mut *HANDLER_BLOCKS.lock().unwrap());
+            assert_eq!(handled.len(), 2);
+            assert!(handled.iter().all(|p| !before.contains(p)), "a handler took a cached block");
+            // The interrupted edit resumes on a whole cache.
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            assert_eq!(p.addr(), *before.last().unwrap());
+            put_cached(tag, p, 64, unmap);
+            assert_eq!(bin_of(cache, class), before);
+            drain(unmap, no_discard);
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+    }
+
+    /// The fork syscall as libbreenix's fork makes it. In the child, the
+    /// survivor runs under a new thread ID (on AArch64, as the kernel installs
+    /// one), and the hook can learn the ID its thread had in the parent.
+    unsafe fn fork_as_libbreenix() -> i32 {
+        #[cfg(target_arch = "aarch64")]
+        let forked_by = thread_id_register();
+        let pid = fork();
+        #[cfg(target_arch = "aarch64")]
+        {
+            if pid == 0 {
+                TEST_FORK_CHILD_ID.store(1 << 62, Relaxed);
+                crate::FORK_PARENT_THREAD.store(forked_by, Relaxed);
+            }
+        }
+        pid
+    }
+
+    #[test]
+    fn a_fork_child_owns_and_uses_its_survivors_cache() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let cached = bin_of(cache, class);
+            for through_libc_fork in [true, false] {
+                let fork_guard = if through_libc_fork { before_fork() } else { None };
+                let pid = fork_as_libbreenix();
+                if pid == 0 {
+                    core::mem::forget(fork_guard);
+                    after_fork(crate::getpid() as u32);
+                    // Each pair reuses the survivor's cached block without a
+                    // system call: the child's thread owns the cache.
+                    crate::SYSCALLS.store(0, Relaxed);
+                    let mut reused = true;
+                    for _ in 0..64 {
+                        let (p, tag) = take_cached(class, no_mapping, 0).unwrap();
+                        reused &= p.addr() == *cached.last().unwrap();
+                        p.write_bytes(0x5a, 64);
+                        put_cached(tag, p, 64, unmap);
+                    }
+                    let quiet = crate::SYSCALLS.load(Relaxed) == 0;
+                    let whole = bin_of(cache, class) == cached;
+                    _exit(i32::from(!reused) | i32::from(!quiet) << 1 | i32::from(!whole) << 2);
+                }
+                drop(fork_guard);
+                assert_eq!(
+                    wait_for(pid),
+                    0,
+                    "libc fork {through_libc_fork}: child status 1 reuse, 2 syscalls, 4 bin (<<8)"
+                );
+            }
+            drain(unmap, no_discard);
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_bare_fork_child_takes_the_central_heap() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let cached = bin_of(cache, class);
+            assert!(!cached.is_empty());
+            // The fork syscall made directly: no libc or libbreenix wrapper,
+            // so no child hook. The kernel gives the survivor a new ID.
+            let pid = fork();
+            if pid == 0 {
+                TEST_FORK_CHILD_ID.store(1 << 62, Relaxed);
+                let mut central = true;
+                for _ in 0..16 {
+                    let (p, tag) = take_cached(class, map, 0).unwrap();
+                    central &= !cached.contains(&p.addr());
+                    p.write_bytes(0x5a, 64);
+                    put_cached(tag, p, 64, unmap);
+                }
+                let whole = bin_of(cache, class) == cached;
+                _exit(i32::from(!central) | i32::from(!whole) << 1);
+            }
+            assert_eq!(wait_for(pid), 0, "child status: 1 took a cached block, 2 edited the bin (<<8)");
+            drain(unmap, no_discard);
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+    }
+
+    // A raw clone without CLONE_SETTLS reaches its creator's cache. When it
+    // forks, the child's survivor must not take that cache over, whether its
+    // creator was between edits or inside one (BUSY).
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_raw_clones_fork_child_never_adopts_its_creators_cache() {
+        let lock = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        let statuses = [false, true].map(|creator_busy| {
+            let status = std::thread::spawn(move || unsafe {
+                let cache = crate::malloc_thread_cache();
+                (*cache).bind_to_caller();
+                let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+                put_cached(warm_tag, warm, 64, unmap);
+                let before = bin_of(cache, class);
+                assert!(!before.is_empty());
+                let hold = if creator_busy { (*cache).enter() } else { None };
+                assert_eq!(hold.is_some(), creator_busy);
+                let shared = cache.expose_provenance();
+                let status = std::thread::spawn(move || {
+                    crate::CACHE_ALIAS.with(|alias| alias.set(Some(shared)));
+                    let cache: *const ThreadCache = ptr::with_exposed_provenance(shared);
+                    let pid = fork_as_libbreenix();
+                    if pid == 0 {
+                        after_fork(crate::getpid() as u32);
+                        let adopted = (*cache).owner.load(Relaxed) == thread_id_register();
+                        let mut central = true;
+                        for _ in 0..16 {
+                            let (p, tag) = take_cached(class, map, 0).unwrap();
+                            central &= !before.contains(&p.addr());
+                            p.write_bytes(0x77, 64);
+                            put_cached(tag, p, 64, unmap);
+                        }
+                        let whole = bin_of(cache, class) == before;
+                        _exit(i32::from(adopted) | i32::from(!central) << 1 | i32::from(!whole) << 2);
+                    }
+                    crate::CACHE_ALIAS.with(|alias| alias.set(None));
+                    wait_for(pid)
+                })
+                .join()
+                .unwrap();
+                drop(hold);
+                drain(unmap, no_discard);
+                status
+            })
+            .join()
+            .unwrap();
+            (creator_busy, status)
+        });
+        unsafe { drain(unmap, no_discard) };
+        // Checked after the allocator is drained and the lock released, so a
+        // failure here leaves the other checks' state and lock whole.
+        drop(lock);
+        assert_eq!(
+            statuses,
+            [(false, 0), (true, 0)],
+            "(creator busy, child status): 1 adopted, 2 took a cached block, 4 edited the bin (<<8)"
+        );
+    }
+
+    /// Each column's change from `from` to `to`, for one operation.
+    #[cfg(target_arch = "aarch64")]
+    fn central_delta(from: [[u64; 6]; 2], to: [[u64; 6]; 2], operation: usize) -> [u64; 6] {
+        core::array::from_fn(|reason| to[operation][reason] - from[operation][reason])
+    }
+
+    // What a guest run's BREENIX_MALLOC_STATS line reports: a pair on an
+    // unbound cache, and a pair from a raw clone on its creator's cache, each
+    // counted under its own reason and not as a bin refill or drain.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn the_central_heap_counts_why_a_call_left_its_cache() {
+        let lock = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        let readings = std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            // As libc's startup does when BREENIX_MALLOC_STATS is set.
+            count_central_entries();
+            let start = central_entries();
+            // As a thread's cache is before it binds, and a fork child's
+            // survivor's when its thread did not own it.
+            (*cache).owner.store(UNBOUND, Relaxed);
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            put_cached(tag, p, 64, unmap);
+            let unbound = central_entries();
+            (*cache).bind_to_caller();
+            let shared = cache.expose_provenance();
+            std::thread::spawn(move || {
+                crate::CACHE_ALIAS.with(|alias| alias.set(Some(shared)));
+                let (p, tag) = take_cached(class, map, 0).unwrap();
+                put_cached(tag, p, 64, unmap);
+                crate::CACHE_ALIAS.with(|alias| alias.set(None));
+            })
+            .join()
+            .unwrap();
+            let mismatch = central_entries();
+            // The owner's warm pair stays on its cache and adds 0 to each column.
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            put_cached(tag, p, 64, unmap);
+            let owner = central_entries();
+            drain(unmap, no_discard);
+            (start, unbound, mismatch, owner)
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+        drop(lock);
+        let (start, unbound, mismatch, owner) = readings;
+        let only = |reason: usize| core::array::from_fn::<u64, 6, _>(|r| u64::from(r == reason));
+        for operation in [TAKE, PUT] {
+            assert_eq!(central_delta(start, unbound, operation), only(UNBOUND_CACHE), "unbound, {operation}");
+            assert_eq!(central_delta(unbound, mismatch, operation), only(ID_MISMATCH), "clone, {operation}");
+            assert_eq!(central_delta(mismatch, owner, operation), [0; 6], "owner, {operation}");
         }
     }
 

@@ -102,10 +102,20 @@ fn malloc_thread_id() -> u32 {
 fn fork_child_thread_id() -> u32 {
     unreachable!("the linker probe does not fork")
 }
+#[cfg(target_arch = "aarch64")]
+fn fork_parent_thread_id() -> u64 {
+    unreachable!("the linker probe does not fork")
+}
 
 fn malloc_thread_cache() -> *const stdlib::alloc_cache::ThreadCache {
     use stdlib::alloc_cache::ThreadCache;
-    thread_local! { static CACHE: ThreadCache = const { ThreadCache::new() }; }
+    thread_local! {
+        static CACHE: ThreadCache = {
+            let cache = ThreadCache::new();
+            cache.bind_to_caller();
+            cache
+        };
+    }
     CACHE.with(std::ptr::from_ref)
 }
 
