@@ -175,6 +175,36 @@ impl<'a> SymbolHash<'a> {
     }
 }
 
+/// 33^n modulo 2^32 for n in 0..=8.
+const POWERS: [u32; 9] = {
+    let mut powers = [1u32; 9];
+    let mut n = 1;
+    while n < powers.len() {
+        powers[n] = powers[n - 1].wrapping_mul(33);
+        n += 1;
+    }
+    powers
+};
+
+/// The GNU hash: h = h * 33 + c from 5381, modulo 2^32. Eight steps of that
+/// recurrence give h * 33^8 + (c0 * 33^7 + ... + c7), so each group of
+/// eight bytes costs one dependent multiply-add instead of eight.
+fn gnu_hash(bytes: &[u8]) -> u32 {
+    let mut hash = 5381u32;
+    let mut groups = bytes.chunks_exact(8);
+    for group in &mut groups {
+        let mut sum = 0u32;
+        for (index, &byte) in group.iter().enumerate() {
+            sum = sum.wrapping_add(u32::from(byte).wrapping_mul(POWERS[7 - index]));
+        }
+        hash = hash.wrapping_mul(POWERS[8]).wrapping_add(sum);
+    }
+    for &byte in groups.remainder() {
+        hash = hash.wrapping_mul(33).wrapping_add(u32::from(byte));
+    }
+    hash
+}
+
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static HASH_COMPUTATIONS: core::cell::Cell<(usize, usize)> =
@@ -203,9 +233,7 @@ impl<'a> SymbolName<'a> {
                 let (gnu, sysv) = counts.get();
                 counts.set((gnu + 1, sysv));
             });
-            self.bytes.iter().fold(5381u32, |hash, &byte| {
-                hash.wrapping_mul(33).wrapping_add(u32::from(byte))
-            })
+            gnu_hash(self.bytes)
         })
     }
 
