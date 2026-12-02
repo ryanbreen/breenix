@@ -516,10 +516,6 @@ extern "C" {
     #[cfg(target_arch = "aarch64")]
     fn breenix_uaccess_write_mops(dst: *mut u8, src: *const u8, len: usize) -> usize;
     #[cfg(target_arch = "aarch64")]
-    static breenix_uaccess_read_narrow: u8;
-    #[cfg(target_arch = "aarch64")]
-    static breenix_uaccess_write_narrow: u8;
-    #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load_head: u8;
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load_head8: u8;
