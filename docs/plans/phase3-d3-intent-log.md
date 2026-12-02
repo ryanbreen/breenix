@@ -336,6 +336,34 @@ survive the failure. Leave those bytes in place for recovery.
 
 ## Space and memory pressure
 
+**Open design decision under DEV-39(2).** With a full ring and no unrelated
+reclaim, a parked checkpoint can need memory held by the admitted prefix
+that only its own install can retire. A ring-space waiter can also retain
+provisional admission memory under the current rules. Releasing that
+memory alone cannot guarantee progress when the admitted prefix consumes
+the budget. The coordinator must choose and size a protected worker
+reservation sufficient for the entire same-size retry, or authorize a
+change to the frozen batch boundary and specify which resources make the
+smaller retry possible. The choice must cover a sealed append that precedes
+checkpoint progress and define the resources a writer releases before
+sleeping for a slot.
+
+The coordinator must also decide a memory bound and allocation strategy
+for writable recovery and the read-only scratch view. The on-disk ring
+bound gives a scan limit. Recovery must still track the retained extent
+holds and claim the full accepted suffix before the first COW allocation.
+Bound that ownership state as well as decoded actions, replay apply and
+publication scratch. Root recovery must obtain its required workspace
+before admitting users of that memory.
+
+The implementation checks for the ruling must force a full ring, exhausted
+general allocation, and a refused checkpoint preparation while a writer
+waits for space. Observe a durable install and a subsequent admission
+without an unrelated memory release. For mount, use the largest reachable
+retained prefix and durable suffix, including fragmented prepared extents,
+and verify the exact recovered bytes and IDs within the chosen memory
+bound in both mount modes. These guarantees remain open.
+
 Admission reserves a slot or bytes within its already charged active slot,
 new data blocks, worst-case COW path/split and shared-tree refcount work,
 and overlay/record/page memory. Preserve `global_reserve` and its restriction
