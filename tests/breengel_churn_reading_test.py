@@ -81,6 +81,11 @@ case answers differently:
     back that no MemFree sample saw);
   - Major 4's first, by design under DEV-162(2): one object kept once: PASS, as before.
 
+The review of f6fb77e57 (#3454), Major 4's first witness, red at f6fb77e57: the same 63
+baseline objects freed once at cycle 75 of the measured interval, in the second half,
+beside one live object kept per cycle. The second half reads 50 - 63 = -13, the whole
+interval +37: PASS. The first half reads +50, so judging each half fails it.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -201,6 +206,9 @@ fn leak_one(index: usize) {
 /// at the first op 6 after the first frames report is read, give it back at cycle
 /// `owned_free_at` and the cycles keep one at that site at cycle `owned_leak_at`
 /// (Major 6's passed leak).
+///
+/// The review of f6fb77e57 added `free_baseline_late`: `free_baseline`'s frees at cycle
+/// 85, cycle 75 of the measured interval, in the second half (its Major 4).
 #[derive(Clone, Copy)]
 struct Scenario {
     magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, eagain_once_at: u32,
@@ -208,6 +216,7 @@ struct Scenario {
     split_leak: bool, offset_classes: bool, transient_cache: bool, transient_owner: bool,
     leak_once: bool, free_baseline: bool, named_swap_once: bool, named_swap_per_cycle: bool,
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
+    free_baseline_late: bool,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -216,6 +225,7 @@ impl Scenario {
         split_leak: false, offset_classes: false, transient_cache: false, transient_owner: false,
         leak_once: false, free_baseline: false, named_swap_once: false, named_swap_per_cycle: false,
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
+        free_baseline_late: false,
     };
 }
 
@@ -422,7 +432,7 @@ impl W {
             leak_one(1);
         }
         // 63 of the 192-byte class's baseline objects freed, three full slabs given back.
-        if n == 60 && s.free_baseline {
+        if (n == 60 && s.free_baseline) || (n == 85 && s.free_baseline_late) {
             LIVE.with(|c| { let mut v = c.get(); v[1] -= 63; c.set(v) });
             SLABS.with(|c| { let mut v = c.get(); v[1] -= 3; c.set(v) });
             FREE.with(|f| f.set(f.get() + 12));
@@ -660,6 +670,18 @@ fn a_per_cycle_leak_beside_one_time_baseline_frees_fails() {
         panic!("one object kept per cycle passed beside 63 baseline objects freed once")
     };
     assert!(msg.contains("slab_192 +50"), "the failure report does not name the second half's growth: {msg}");
+}
+
+/// The review of f6fb77e57, Major 4's first witness: the same 63 frees at cycle 85, in the
+/// second half. The second half reads -13 for the class and the whole interval +37; the
+/// first half reads +50.
+#[test]
+fn a_per_cycle_leak_beside_second_half_baseline_frees_fails() {
+    let s = Scenario { magazines: true, report_bytes: 14_000, leak_per_cycle: true, free_baseline_late: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("one object kept per cycle passed beside 63 baseline objects freed once in the second half")
+    };
+    assert!(msg.contains("slab_192 +50"), "the failure report does not name the first half's growth: {msg}");
 }
 
 /// Major 5's witness on each cycle: one named cache keeps a page and another gives one
