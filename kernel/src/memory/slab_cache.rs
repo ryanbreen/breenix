@@ -323,7 +323,7 @@ impl SlabCache {
     }
 
     /// `read` given the cache's counts with its lock held, so no object or
-    /// slab moves while it runs; `None` if the lock is busy now.
+    /// slab moves while it runs; no result if the lock is busy now.
     pub fn read_locked<R>(&self, read: impl FnOnce(CacheStats) -> R) -> Option<R> {
         let _lists = self.lists.try_lock()?;
         Some(read(self.stats()))

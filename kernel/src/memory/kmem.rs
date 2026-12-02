@@ -83,7 +83,7 @@ pub(super) fn slab_pages_still(begin: u64) -> bool {
 /// the slab layer by these live objects, as it counts span blocks by their
 /// bytes: a slab page holding one live object reads as a whole page in the
 /// free count, whichever page the magazines handed it out from. Returns
-/// false, stamping nothing, when a class's locks were busy or a retire was
+/// false, with no stamp stored, when a class's locks were busy or a retire was
 /// in progress (`Kmem::class_live`), so the release is not complete. The
 /// named caches, descriptors and magazines are not in the stamp: their
 /// pages count page for page.

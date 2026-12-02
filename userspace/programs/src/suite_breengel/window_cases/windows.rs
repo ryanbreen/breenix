@@ -1274,7 +1274,7 @@ fn windows_churn() -> CaseResult {
     ensure(vm_after == vm_before, "17.2", "after 100 create and destroy cycles VmSize differs from its baseline")?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
     let changes = class_changes(&slab_stamps(&slabs[0][..slabs_before]).cite("17.2")?, &slab_stamps(&slabs[1][..slabs_after]).cite("17.2")?);
-    // With the caches given back on both sides, a single retained frame fails at every
+    // With the caches given back on both sides, a single retained frame fails at each
     // allocation site but the slab page source. MemFree is system-wide, so a page another
     // owner frees can offset a retained frame there; the frames report names the retained
     // frame at its allocation site whatever else is freed.
@@ -1283,7 +1283,7 @@ fn windows_churn() -> CaseResult {
     // Which slab page a live object lands on follows the magazines' free order
     // (c89b1dfee, b75200e4c), so the slab page source is judged by the size classes' live
     // objects at op 6's stamps (DEV-158(2)(c)): no class may gain `SLAB_LIVE_LIMIT` live
-    // objects, which one object every second cycle reaches, and each slab page gained must
+    // objects, which one object per two cycles reaches, and each slab page gained must
     // be a size class's new slab. The named caches', descriptors' and magazines' pages
     // have no class row, so a page of theirs fails. MemFree may fall by those pages alone.
     const SLAB_LIVE_LIMIT: i64 = 50;
@@ -1312,7 +1312,7 @@ fn slab_site(site: &str) -> bool {
 /// Each slab size class's slabs, live objects and empty slabs as the last complete op 6
 /// stamped them (`slab_stamp_<size>` rows of `/proc/breenix/kmem`, DEV-158(2)(a)), whose
 /// epoch must be the `span_release` row's `complete`. A stamp row from another release, or
-/// none at all, is an error: the case cannot judge the slab pages without one.
+/// a report without one, is an error: the case cannot judge the slab pages without one.
 fn slab_stamps(report: &[u8]) -> Result<Vec<(u64, [i64; 3])>, String> {
     let text = String::from_utf8_lossy(report);
     let field = |words: &[&str], key: &str| words.iter().find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse::<i64>().ok());

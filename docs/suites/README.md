@@ -357,10 +357,10 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   detail adds `slab_slack_before= slab_slack_after= slab_credit=`. The slab credit is each
   class's slack growth but no more than the slab pages it newly took: live objects filling
   slabs already held lower the slack and count page for page, objects freed inside slabs
-  that stay earn nothing, and a fragmented class's extra pages come off. It fails the
+  that stay earn no credit, and a fragmented class's extra pages come off. It fails the
   reading, naming the class, when one class's slack grew by more than
   `SLAB_SLACK_GROWTH_LIMIT_PAGES` (30: the rounds one CPU's loaded and previous magazines
-  hold at the starting size, since every slab is one page and the slab size alone gives no
+  hold at the starting size, since slabs are one page in each class and the slab size gives no
   per-class bound). The before reading counts each class at the closing release's slabs
   and its fewest live objects among the releases it held still across. The named caches,
   descriptors and magazines have no class row and count page for page. The scorer recomputes

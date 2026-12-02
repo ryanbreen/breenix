@@ -724,7 +724,7 @@ impl<B: Backing> Kmem<B> {
     }
 
     /// Class `class`'s slabs, live objects and empty slabs as one state, for
-    /// a suite memory reading's release (DEV-158(2)(a)); `None` when a lock
+    /// a suite memory reading's release (DEV-158(2)(a)); no state when a lock
     /// it needs is busy or a retire is in progress, which leaves the
     /// reading's release incomplete.
     ///
