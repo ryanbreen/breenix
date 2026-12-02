@@ -28,16 +28,21 @@ pub const MAP_ANONYMOUS: u32 = 0x20;
 pub const MAP_GROWSDOWN: u32 = 0x100;
 pub const MAP_STACK: u32 = 0x2_0000;
 pub const PROT_WRITE: u32 = 0x2;
+pub const PROT_EXEC: u32 = 0x4;
 
 /// Whether faults in a VMA with mmap `flags` and `prot`, or a shared-memory
 /// object (`shm`), may map pages ahead: private anonymous writable memory
-/// only, and not a stack, which grows down, so pages above its fault would
-/// not be used. A VMA whose mmap is still installing its pages plans no run:
-/// `fill` returns before it would (`Region::reserved`).
+/// only. Not a stack, which grows down, so pages above its fault would not
+/// be used. Not executable memory: a page mapped ahead of a data fault would
+/// be published executable without the instruction-cache maintenance its
+/// recycled frame needs on ARM64 (Arm ARM, instruction cache coherency),
+/// which only the faulting page gets (`ZeroFill::zeroed_frame`). A VMA
+/// whose mmap is still installing its pages plans no run: `fill` returns
+/// before it would (`Region::reserved`).
 pub fn goes_ahead(flags: u32, prot: u32, shm: bool) -> bool {
     flags & (MAP_PRIVATE | MAP_ANONYMOUS | MAP_SHARED) == MAP_PRIVATE | MAP_ANONYMOUS
         && flags & (MAP_STACK | MAP_GROWSDOWN) == 0
-        && prot & PROT_WRITE != 0
+        && prot & (PROT_WRITE | PROT_EXEC) == PROT_WRITE
         && !shm
 }
 
@@ -149,8 +154,9 @@ pub trait ZeroFill {
     /// Run `f` under the page-table lock; no result when the space has no table.
     fn with_table<R>(&self, f: impl FnOnce(&mut Self::Table<'_>) -> R) -> Option<R>;
     /// A zeroed frame for the faulting page, its stores ordered before the
-    /// page-table write that maps it: the allocation, slow path included,
-    /// that a fault made on main.
+    /// page-table write that maps it, and, for an executable page, visible
+    /// to instruction fetch: the allocation, slow path included, that a
+    /// fault made on main.
     fn zeroed_frame(&self) -> Option<Self::Frame>;
     /// The frames above the low watermark (`headroom`).
     fn ahead_headroom(&self) -> u64;

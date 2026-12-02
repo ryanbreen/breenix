@@ -90,7 +90,11 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
     }
 
     fn zeroed_frame(&self) -> Option<Self::Frame> {
-        zeroed_frame()
+        let frame = zeroed_frame()?;
+        if !self.flags.contains(PageTableFlags::NO_EXECUTE) {
+            sync_executable(frame);
+        }
+        Some(frame)
     }
 
     fn ahead_headroom(&self) -> u64 {
@@ -248,6 +252,20 @@ fn zeroed_frame() -> Option<PhysFrame<Size4KiB>> {
     }
     Some(frame)
 }
+
+/// Make a zeroed frame safe to map executable: its previous owner may have
+/// run code from it, and on ARM64 the instruction cache need not see the
+/// zeroing stores (`cache::sync_user_page`, as `file_map` does for its
+/// executable pages). x86 keeps instruction fetch coherent with stores.
+#[cfg(target_arch = "aarch64")]
+fn sync_executable(frame: PhysFrame<Size4KiB>) {
+    let address = super::physical_memory_offset().as_u64() + frame.start_address().as_u64();
+    // SAFETY: `address` is the HHDM alias of a frame this fault holds.
+    unsafe { crate::arch_impl::aarch64::cache::sync_user_page(address) };
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sync_executable(_: PhysFrame<Size4KiB>) {}
 
 /// Install the VMA's execute permission as well as its write permission.
 pub(crate) fn page_flags(prot: Protection) -> PageTableFlags {
