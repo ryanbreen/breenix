@@ -1139,6 +1139,109 @@ mod tests {
         }
     }
 
+    /// The class's bin in `cache`: its length and the blocks it holds.
+    unsafe fn bin_of(cache: *const ThreadCache, class: usize) -> Vec<usize> {
+        let bin = &(*(*cache).bins.get())[class];
+        bin.entries[..bin.len].iter().map(|e| e.block.addr()).collect()
+    }
+
+    static HANDLER_BLOCKS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+    extern "C" fn allocating_handler(_: i32) {
+        // What a handler's malloc and free reach: the fast entry points.
+        let class = class(64).unwrap();
+        unsafe {
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            p.write_bytes(0x3c, 64);
+            HANDLER_BLOCKS.lock().unwrap().push(p.addr());
+            put_cached(tag, p, 64, unmap);
+        }
+    }
+
+    #[test]
+    fn a_handler_that_allocates_inside_a_cache_edit_bypasses_the_cache() {
+        let _test = TEST_LOCK.lock().unwrap();
+        unsafe extern "C" {
+            fn signal(signal: i32, handler: usize) -> usize;
+            fn raise(signal: i32) -> i32;
+        }
+        const SIGUSR1: i32 = if cfg!(target_os = "macos") { 30 } else { 10 };
+        let class = class(64).unwrap();
+        std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            // Warm this thread's bin for the class.
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let before = bin_of(cache, class);
+            assert!(!before.is_empty());
+            HANDLER_BLOCKS.lock().unwrap().clear();
+            let previous = signal(SIGUSR1, allocating_handler as usize);
+            // The thread is inside a cache edit, as malloc's pop or free's push
+            // would be, when the signal arrives.
+            let hold = (*cache).enter().expect("the owner enters its idle cache");
+            assert_eq!(raise(SIGUSR1), 0);
+            assert_eq!(raise(SIGUSR1), 0);
+            assert_eq!(bin_of(cache, class), before, "a handler edited a held cache");
+            drop(hold);
+            signal(SIGUSR1, previous);
+            let handled = std::mem::take(&mut *HANDLER_BLOCKS.lock().unwrap());
+            assert_eq!(handled.len(), 2);
+            assert!(handled.iter().all(|p| !before.contains(p)), "a handler took a cached block");
+            // The interrupted edit resumes on a whole cache.
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            assert_eq!(p.addr(), *before.last().unwrap());
+            put_cached(tag, p, 64, unmap);
+            assert_eq!(bin_of(cache, class), before);
+            drain(unmap, no_discard);
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+    }
+
+    #[test]
+    fn a_fork_child_owns_and_uses_its_survivors_cache() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let cached = bin_of(cache, class);
+            for through_libc_fork in [true, false] {
+                let fork_guard = if through_libc_fork { before_fork() } else { None };
+                let pid = fork();
+                if pid == 0 {
+                    core::mem::forget(fork_guard);
+                    after_fork(crate::getpid() as u32);
+                    // Each pair reuses the survivor's cached block without a
+                    // system call: the child's thread owns the cache.
+                    crate::SYSCALLS.store(0, Relaxed);
+                    let mut reused = true;
+                    for _ in 0..64 {
+                        let (p, tag) = take_cached(class, no_mapping, 0).unwrap();
+                        reused &= p.addr() == *cached.last().unwrap();
+                        p.write_bytes(0x5a, 64);
+                        put_cached(tag, p, 64, unmap);
+                    }
+                    let quiet = crate::SYSCALLS.load(Relaxed) == 0;
+                    let whole = bin_of(cache, class) == cached;
+                    _exit(i32::from(!reused) | i32::from(!quiet) << 1 | i32::from(!whole) << 2);
+                }
+                drop(fork_guard);
+                assert_eq!(
+                    wait_for(pid),
+                    0,
+                    "libc fork {through_libc_fork}: child status 1 reuse, 2 syscalls, 4 bin (<<8)"
+                );
+            }
+            drain(unmap, no_discard);
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+    }
+
     #[test]
     fn a_woken_waiter_waits_for_a_clone_that_holds_its_id() {
         let _test = TEST_LOCK.lock().unwrap();
