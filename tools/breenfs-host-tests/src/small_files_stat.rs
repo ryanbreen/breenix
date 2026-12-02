@@ -180,3 +180,60 @@ fn open_parent(fs: &BreenFs<YieldWait>, components: &[&[u8]]) -> std::sync::Arc<
     }
     parent
 }
+
+#[test]
+fn namespace_edits_keep_parent_attr_lookup_off_the_mount_lock() {
+    let (fs, _disk) = small_files_mount(3_481_203);
+    let dir = fs.create(ROOT_DIR, b"shard", NewNode::Directory {
+        attrs: InodeAttrs::new(0o755, 0, 0),
+    }).unwrap();
+    let parent = fs.open(dir).unwrap();
+    let before = fs.getattr(dir).unwrap(); // Warm the resident parent snapshot.
+
+    let acquisitions = Rc::new(Cell::new(0));
+    let measure = |run: &mut dyn FnMut()| {
+        let count = acquisitions.clone();
+        context::observer(Some(Box::new(move |event| {
+            if matches!(event, Event::Acquire(_)) {
+                count.set(count.get() + 1);
+            }
+        })));
+        run();
+        context::observer(None);
+        acquisitions.replace(0)
+    };
+    let mut after_create = None;
+    let create = crate::time::with_unix_time(2, || measure(&mut || {
+        assert!(path_cache::lookup_open(&parent, b"file").unwrap().is_none());
+        fs.create_open(
+            dir, b"file", NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o644, 0, 0)),
+            &mut |_| Ok(()),
+        ).unwrap();
+        after_create = Some(fs.getattr(dir).unwrap());
+    }));
+    assert_eq!(after_create, Some(fs.read_attrs(dir).unwrap()));
+    assert_ne!(after_create.unwrap().times.mtime, before.times.mtime);
+
+    let mut after_unlink = None;
+    let unlink = crate::time::with_unix_time(3, || measure(&mut || {
+        fs.unlink_file(dir, b"file", &|_, _| Ok(())).unwrap().unwrap();
+        after_unlink = Some(fs.getattr_for_directory_open(dir).unwrap());
+    }));
+    assert_eq!(after_unlink, Some(fs.read_attrs(dir).unwrap()));
+    assert_ne!(after_unlink.unwrap().times.mtime, after_create.unwrap().times.mtime);
+
+    // The descriptor callback can overlap a deferred touch on the pinned
+    // parent. It must leave the next reader to apply that stamp.
+    crate::time::with_unix_time(4, || {
+        fs.create_open(
+            dir, b"touched", NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o644, 0, 0)),
+            &mut |_| {
+                fs.touch(&parent, true);
+                Ok(())
+            },
+        ).unwrap();
+    });
+    assert!(path_cache::cached_attrs(&parent).is_none(), "pending parent touch");
+    assert_eq!(fs.getattr(dir).unwrap().times.atime.sec, 4);
+    assert_eq!([create, unlink], [2, 1], "absent-name pass and create, then terminal unlink");
+}
