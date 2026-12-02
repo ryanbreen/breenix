@@ -63,9 +63,67 @@ The review of e0ba6976a added four, each a leak the case passed, and a control:
     FAIL;
   - the cached frame alone, with nothing kept: PASS.
 
+DEV-162(3)(b) and (c), after the round 2 review of #3443: churn takes the same samples at
+a warm-up, a baseline, a midpoint after 50 cycles and the end after 50 more, and judges a
+per-cycle leak on the second half alone. The stand-in kernel prints a `slab_pages_<kind>`
+row for each kind of slab page outside the size classes (two named caches, the
+descriptors and the magazines). Each witness of the review, red at ea9c328fd where the new
+case answers differently:
+  - Major 4's second: one live object per cycle beside 63 baseline objects freed once in
+    the first half: FAIL (passed: +37 against the baseline, under 50);
+  - Major 5, once and on each cycle: a named cache keeps a page while another gives one
+    back, beside a fragment: FAIL (passed: the shared slab page source nets them);
+  - Major 6's passed leak: another owner takes a page-table frame after the first frames
+    report and gives it back during the cycles, and the cycles keep one at that site:
+    FAIL (passed: the baseline report and MemFree both held the owner's frame);
+  - Major 6's clean run: another owner gives a frame back just after the baseline's frames
+    report and before its MemFree sample: PASS (failed: the reports showed a frame given
+    back that no MemFree sample saw);
+  - Major 4's first, by design under DEV-162(2): one object kept once: PASS, as before.
+
+The review of f6fb77e57 (#3454), Major 4's first witness, red at f6fb77e57: the same 63
+baseline objects freed once at cycle 75 of the measured interval, in the second half,
+beside one live object kept per cycle. The second half reads 50 - 63 = -13, the whole
+interval +37: PASS. The first half reads +50, so judging each half fails it.
+
+The same review's Major 6, two clean runs, each red at f6fb77e57:
+  - an empty 192-byte slab the class held at the baseline's op 6 stamp is given back
+    after the baseline's kmem read and before its frames report. The baseline's slab
+    page source then reads one page under its kmem rows, and the end shows `rest +1`
+    with no change in the reports or MemFree: FAIL;
+  - at the end, while the frames census walks, another owner frees an anonymous frame
+    the census counts and the slab layer takes a page the census does not. MemFree reads
+    the same on both sides of the census, so the census was taken, and its frames net
+    one fewer than MemFree: FAIL.
+
+And its Major 7, red at f6fb77e57: a kmem report that 257 span arenas take past 16 KiB.
+x86 sizes the arena table from the raw MADT count, and each arena prints two rows, at
+least 24,195 bytes for those rows alone. Churn's fixed 16 KiB kmem buffer refused the
+read, failing a clean run.
+
+DEV-166(3), the tie rule, for the same review's Major 5: another owner takes a page-table
+frame after the warm-up's frames report and holds it to the end, nothing kept. The
+stand-in records every op 6 answer, MemFree sample and report the case reads; the clean
+run reads exactly what the round 2 Major 6 leak schedules (40, 40) and (80, 80) read, and
+the warm-up minimum fails all three.
+
+The review of e4a8b6b46, Major 2, red at e4a8b6b46: other processes' teardowns move the
+frames report's mapped counts and owner rows between any two reads while every site's
+frames, MemFree and the slab pages agree. A point compared its two frames reports byte for
+byte, so no try held still and a clean run failed.
+
+Its Major 3, red at e4a8b6b46: a 512-byte class, empty at the baseline, holds 25 live
+objects at the midpoint and none at the end. The first half's bound of 24 failed it, though
+an object leaked in the first half is still live at the end, and the end holds none.
+
+Its Major 1, red at e4a8b6b46: 50 live 256-byte objects kept after the end's op 6 stamped
+the classes and before its reports. The reports show the class's 3 new slabs; the case
+judged the classes by the earlier stamp and passed.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -88,9 +146,14 @@ windows_rs = (ROOT / "userspace/programs/src/suite_breengel/window_cases/windows
 names = ["windows_churn", "frame_sites", "moved_sites"]
 # A reading helper the case may define for its samples.
 names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "moved_slabs", "slab_stamps",
-                      "class_changes", "slab_site"]
+                      "class_changes", "slab_site", "sample_point", "slab_kinds", "release_stamp_counts",
+                      "same_slab_pages", "slab_page_words", "slab_class_pages", "report_bytes",
+                      "same_frame_sites", "site_frame_words"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
+# The most VALUE and WAIT records a case process prints; the rest are dropped.
+suite_rs = (ROOT / "libs/libbreenix/src/suite.rs").read_text()
+records_per_case = re.search(r"pub const RECORDS_PER_CASE: u32 = (\d+);", suite_rs).group(1)
 
 harness = r'''
 #![allow(dead_code, unused_imports, unused_variables, unused_mut, unexpected_cfgs)]
@@ -120,23 +183,50 @@ thread_local! {
     static RELEASES: Cell<u32> = const { Cell::new(0) };
     /// The 128-, 192- and 256-byte classes' slabs and live objects beyond their baselines
     /// (`BASE`), and slab pages outside the size classes (a named cache's), as they are now.
-    static SLABS: Cell<[i64; 3]> = const { Cell::new([0; 3]) };
-    static LIVE: Cell<[i64; 3]> = const { Cell::new([0; 3]) };
+    static SLABS: Cell<[i64; 4]> = const { Cell::new([0; 4]) };
+    static LIVE: Cell<[i64; 4]> = const { Cell::new([0; 4]) };
     static OUTSIDE_PAGES: Cell<i64> = const { Cell::new(0) };
     /// The size classes as the last complete op 6 stamped them: (epoch, slabs and live
     /// objects of the three classes beyond their baselines).
-    static STAMP: Cell<(u32, [i64; 3], [i64; 3])> = const { Cell::new((0, [0; 3], [0; 3])) };
+    static STAMP: Cell<(u32, [i64; 4], [i64; 4])> = const { Cell::new((0, [0; 4], [0; 4])) };
     /// A frame at the page-table site held for a while around the baseline, by op 6's
     /// caches (`transient_cache`) or by its owner (`transient_owner`).
     static TRANSIENT: Cell<i64> = const { Cell::new(0) };
+    /// A second named cache's pages beyond its baseline of 100 (`slab_pages_named_b`);
+    /// `OUTSIDE_PAGES` are the first's (`slab_pages_named_a`, baseline 3).
+    static NAMED_B: Cell<i64> = const { Cell::new(0) };
+    /// Frames reports read so far.
+    static FRAMES_READS: Cell<u32> = const { Cell::new(0) };
+    /// A frame at the page-table site that another owner holds (the round 2 review's
+    /// Major 6), and whether it was taken yet.
+    static OWNED: Cell<i64> = const { Cell::new(0) };
+    static OWNED_TAKEN: Cell<bool> = const { Cell::new(false) };
+    /// Whether the `slab_return_before_report` slab went back, and whether the
+    /// `census_cancel` pair happened.
+    static RETURNED: Cell<bool> = const { Cell::new(false) };
+    static CANCELLED: Cell<bool> = const { Cell::new(false) };
+    /// Whether the `leak_after_stamp` objects were kept.
+    static LATE_LEAKED: Cell<bool> = const { Cell::new(false) };
+    /// Everything the case read of memory, in order: each op 6 answer, MemFree sample and
+    /// report, as the case received it (DEV-166(3): a clean run and its leak twin compared).
+    static OBSERVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The VALUE records the case made, by name, in order.
+    static VALUES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Record one thing the case read of memory.
+fn observe(what: String) {
+    let tracking = TRACKING.with(|t| t.replace(false));
+    OBSERVED.with(|o| o.borrow_mut().push(what));
+    TRACKING.with(|t| t.set(tracking));
 }
 
 /// The classes whose stamps move, their baselines (slabs, live objects; the 192-byte
-/// class's 7 slabs hold its 140 full, the 256-byte class's 7 have room for 16 more), and
-/// the objects a slab of each holds.
-const SIZES: [i64; 3] = [128, 192, 256];
-const BASE: [(i64, i64); 3] = [(5, 160), (7, 140), (7, 96)];
-const PER_SLAB: [i64; 3] = [32, 21, 16];
+/// class's 7 slabs hold its 140 full, the 256-byte class's 7 have room for 16 more, the
+/// 512-byte class holds none), and the objects a slab of each holds.
+const SIZES: [i64; 4] = [128, 192, 256, 512];
+const BASE: [(i64, i64); 4] = [(5, 160), (7, 140), (7, 96), (0, 0)];
+const PER_SLAB: [i64; 4] = [32, 21, 16, 8];
 
 /// One more live object of class `index`, in a new slab when its slabs are full.
 fn leak_one(index: usize) {
@@ -151,6 +241,20 @@ fn leak_one(index: usize) {
     FREE.with(|f| f.set(f.get() - 4 * grown));
 }
 
+/// One live object of the 512-byte class freed, and its slab given back once empty (the
+/// class holds no object at its baseline, so its objects pack its slabs in order).
+fn free_one_512() {
+    let mut live = LIVE.with(|c| c.get());
+    live[3] -= 1;
+    LIVE.with(|c| c.set(live));
+    let needed = (live[3] + PER_SLAB[3] - 1) / PER_SLAB[3];
+    let mut slabs = SLABS.with(|c| c.get());
+    let shrunk = (slabs[3] - needed).max(0);
+    slabs[3] -= shrunk;
+    SLABS.with(|c| c.set(slabs));
+    FREE.with(|f| f.set(f.get() + 4 * shrunk));
+}
+
 /// `retained_frames` are taken at a page-table site; `slab_fragment` adds a 192-byte slab
 /// page holding no new live object; `leak_per_cycle` keeps one live 192-byte object per
 /// measured cycle; `outside_page` adds a slab page outside the size classes.
@@ -159,18 +263,60 @@ fn leak_one(index: usize) {
 /// with no live object and takes one empty slab from the 256-byte class. A transient
 /// frame at the page-table site is taken just after the warm-up's last op 6 (the third
 /// call) and given back by the next op 6 (`transient_cache`), or by its owner just
-/// before the sample after the sixth op 6 (`transient_owner`).
+/// before the sample after the baseline's three releases, the seventh op 6
+/// (`transient_owner`). Each point makes 4 op 6 calls when each is complete: 3 before its
+/// reports and 1 after them.
+///
+/// The round 2 review of #3443 added these, cycle numbers counting the 10 warm-up cycles
+/// (the 100 measured cycles are 11 to 110; the first half ends after cycle 60):
+/// `leak_once` keeps one live 192-byte object at cycle 60, in a new slab (Major 4's first
+/// witness). `free_baseline` frees 63 of the 192-byte class's baseline objects at cycle
+/// 60 and gives back their three full slabs (Major 4's second, with `leak_per_cycle`).
+/// `named_swap_once` has the first named cache keep a page and the second give one back
+/// at cycle 60, and `named_swap_per_cycle` has them do so on each measured cycle (Major
+/// 5, with `slab_fragment`). `owned_until_report` has another owner hold a page-table
+/// frame from the start and give it back just after the second frames report is read
+/// (Major 6's clean run). `owned_after_report` has another owner take a page-table frame
+/// at the first op 6 after the first frames report is read, give it back at cycle
+/// `owned_free_at` and the cycles keep one at that site at cycle `owned_leak_at`
+/// (Major 6's passed leak).
+///
+/// The review of f6fb77e57 added `free_baseline_late`: `free_baseline`'s frees at cycle
+/// 85, cycle 75 of the measured interval, in the second half (its Major 4).
+/// `slab_return_before_report` has the 192-byte class hold one empty slab from the start
+/// and give it back at the first MemFree read after the sixth op 6, after the baseline's
+/// kmem read. `census_cancel` has the first frames report after the twelfth op 6, the
+/// end's, count an anonymous frame another owner frees during it and miss a slab page the
+/// 128-byte class takes during it (its Major 6). `arena_rows` adds that many span arenas'
+/// two rows each to the kmem report (its Major 7).
+///
+/// The review of e4a8b6b46 added `teardowns`: other processes' teardowns complete between
+/// any two frames reports, so each report's page-table site reads a different `mapped=`
+/// count and owner row while its frames, MemFree and the slab pages stay the same (its
+/// Major 2). `reclaimed_first_half` has the 512-byte class, empty at the baseline, take
+/// one live object on each of cycles 36 to 60, 25 at the midpoint, and free one on each
+/// of cycles 61 to 85, none at the end (its Major 3). `leak_after_stamp` keeps 50 live
+/// 256-byte objects in 3 new slabs at the first MemFree read after the 110 cycles, after
+/// the end's op 6 stamped the classes and before its reports (its Major 1).
 #[derive(Clone, Copy)]
 struct Scenario {
-    magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, freed_elsewhere: i64,
-    slab_fragment: bool, leak_per_cycle: bool, outside_page: bool,
+    magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, eagain_once_at: u32,
+    freed_elsewhere: i64, slab_fragment: bool, leak_per_cycle: bool, outside_page: bool,
     split_leak: bool, offset_classes: bool, transient_cache: bool, transient_owner: bool,
+    leak_once: bool, free_baseline: bool, named_swap_once: bool, named_swap_per_cycle: bool,
+    owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
+    free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool, arena_rows: usize,
+    teardowns: bool, reclaimed_first_half: bool, leak_after_stamp: bool,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
-        magazines: false, retained_frames: 0, report_bytes: 100, eagain_calls: 0, freed_elsewhere: 0,
-        slab_fragment: false, leak_per_cycle: false, outside_page: false,
+        magazines: false, retained_frames: 0, report_bytes: 100, eagain_calls: 0, eagain_once_at: u32::MAX,
+        freed_elsewhere: 0, slab_fragment: false, leak_per_cycle: false, outside_page: false,
         split_leak: false, offset_classes: false, transient_cache: false, transient_owner: false,
+        leak_once: false, free_baseline: false, named_swap_once: false, named_swap_per_cycle: false,
+        owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
+        free_baseline_late: false, slab_return_before_report: false, census_cancel: false, arena_rows: 0,
+        teardowns: false, reclaimed_first_half: false, leak_after_stamp: false,
     };
 }
 
@@ -230,7 +376,12 @@ impl<T, E: std::fmt::Display> Cite<T> for Result<T, E> {
 fn want_ok(ret: i64, section: &str, what: &str) -> Result<i64, CaseError> {
     if ret >= 0 { Ok(ret) } else { Err(CaseError::Fail(format!("{what} {ret} (section {section})"))) }
 }
-fn value(_name: &str, _v: i64, _unit: &str, _range: Option<(i64, i64)>) {}
+/// A VALUE record, as libbreenix::suite::value records it: its name, kept in order.
+fn value(name: &str, _v: i64, _unit: &str, _range: Option<(i64, i64)>) {
+    let tracking = TRACKING.with(|t| t.replace(false));
+    VALUES.with(|v| v.borrow_mut().push(name.to_string()));
+    TRACKING.with(|t| t.set(tracking));
+}
 fn interface() -> CaseResult { Ok(()) }
 fn now_ms() -> u64 { 0 }
 fn since(_start: u64) -> u64 { 0 }
@@ -245,7 +396,8 @@ mod libbreenix {
         pub fn release_caches() -> Result<u64, String> {
             let call = super::super::RELEASES.with(|c| { let n = c.get(); c.set(n + 1); n });
             let scenario = super::super::SCENARIO.with(|s| s.get());
-            if call < scenario.eagain_calls {
+            if call < scenario.eagain_calls || call == scenario.eagain_once_at {
+                super::super::observe(String::from("op 6 EAGAIN"));
                 return Err(String::from("EAGAIN"));
             }
             let kept = super::super::MAGAZINES.with(|m| m.replace(0));
@@ -260,6 +412,15 @@ mod libbreenix {
                 super::super::TRANSIENT.with(|t| t.set(1));
                 super::super::FREE.with(|f| f.set(f.get() - 4));
             }
+            // Another owner's page-table frame, taken at the first op 6 after the first
+            // frames report.
+            if scenario.owned_after_report && super::super::FRAMES_READS.with(|c| c.get()) >= 1
+                && !super::super::OWNED_TAKEN.with(|t| t.replace(true))
+            {
+                super::super::OWNED.with(|o| o.set(1));
+                super::super::FREE.with(|f| f.set(f.get() - 4));
+            }
+            super::super::observe(String::from("op 6 Ok"));
             Ok(0)
         }
     }
@@ -271,25 +432,62 @@ fn counter(name: &str) -> Result<u64, String> {
 }
 fn vm_size() -> Result<u64, String> { Ok(1 << 30) }
 fn mem_free_kb() -> Result<u64, String> {
+    // The `leak_after_stamp` objects are kept at the first read after the cycles: 96 + 50
+    // live in the 256-byte class need 10 slabs, 3 past its baseline's 7.
+    if SCENARIO.with(|s| s.get()).leak_after_stamp && CYCLES.with(|c| c.get()) >= 110
+        && !LATE_LEAKED.with(|l| l.replace(true))
+    {
+        for _ in 0..50 {
+            leak_one(2);
+        }
+    }
+    // The `slab_return_before_report` slab goes back at the first read after the sixth op 6.
+    if SCENARIO.with(|s| s.get()).slab_return_before_report && RELEASES.with(|c| c.get()) >= 6
+        && !RETURNED.with(|r| r.replace(true))
+    {
+        SLABS.with(|c| { let mut v = c.get(); v[1] -= 1; c.set(v) });
+        FREE.with(|f| f.set(f.get() + 4));
+    }
     // The owner of a `transient_owner` frame gives it back just before the sample that
-    // follows the sixth op 6.
-    if SCENARIO.with(|s| s.get()).transient_owner && RELEASES.with(|c| c.get()) == 6
+    // follows the baseline's three releases, the fifth to seventh op 6.
+    if SCENARIO.with(|s| s.get()).transient_owner && RELEASES.with(|c| c.get()) == 7
         && TRANSIENT.with(|t| t.replace(0)) == 1
     {
         FREE.with(|f| f.set(f.get() + 4));
     }
+    // The owner of an `owned_until_report` frame gives it back just after the second
+    // frames report is read, before the next MemFree sample.
+    if SCENARIO.with(|s| s.get()).owned_until_report && FRAMES_READS.with(|c| c.get()) >= 2
+        && OWNED.with(|o| o.replace(0)) == 1
+    {
+        FREE.with(|f| f.set(f.get() + 4));
+    }
+    observe(format!("MemFree {}", FREE.with(|f| f.get())));
     Ok(FREE.with(|f| f.get()) as u64)
 }
 
 /// The frames report, `report_bytes` long, written into `buf` as the read would.
 fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
     let s = SCENARIO.with(|s| s.get());
-    let kmem = 10 + MAGAZINES.with(|m| m.get()) / 4 + SLABS.with(|c| c.get()).iter().sum::<i64>() + OUTSIDE_PAGES.with(|c| c.get());
+    FRAMES_READS.with(|c| c.set(c.get() + 1));
+    // The `census_cancel` pair: an anonymous frame freed, counted, and a slab page taken,
+    // not counted; MemFree nets them to 0.
+    let missed = s.census_cancel && RELEASES.with(|c| c.get()) >= 12 && !CANCELLED.with(|c| c.replace(true));
+    if missed {
+        FREED_ELSEWHERE.with(|f| f.set(f.get() + 1));
+        SLABS.with(|c| { let mut v = c.get(); v[0] += 1; c.set(v) });
+    }
+    let kmem = -i64::from(missed) + 10 + MAGAZINES.with(|m| m.get()) / 4 + SLABS.with(|c| c.get()).iter().sum::<i64>() + OUTSIDE_PAGES.with(|c| c.get())
+        + NAMED_B.with(|c| c.get());
     let anon = 20 - FREED_ELSEWHERE.with(|f| f.get());
-    let tables = 30 + RETAINED.with(|r| r.get()) + TRANSIENT.with(|t| t.get());
-    let mut text = format!("site {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n\
-                            site {tables} 0 0 memory/paging.rs:77\n").into_bytes();
+    let tables = 30 + RETAINED.with(|r| r.get()) + TRANSIENT.with(|t| t.get()) + OWNED.with(|o| o.get());
+    // `teardowns`: the page-table site's mapped frames and the process owner's count move
+    // between any two reports; the site's frames do not.
+    let torn = if s.teardowns { FRAMES_READS.with(|c| c.get()) } else { 0 };
+    let mut text = format!("owner process {}\nsite {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n\
+                            site {tables} {torn} 0 memory/paging.rs:77\n", 50 + torn).into_bytes();
     text.resize(s.report_bytes.max(text.len()), b' ');
+    observe(format!("frames {}", String::from_utf8_lossy(&text)));
     if text.len() > buf.len() { return Err(String::from("report larger than its buffer")); }
     buf[..text.len()].copy_from_slice(&text);
     touch(buf.as_ptr() as usize, text.len());
@@ -306,20 +504,27 @@ fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
     let (epoch, stamp_slabs, stamp_live) = STAMP.with(|s| s.get());
     let mut text = format!(
         "heap_live_bytes 1000\nslab_cpu_slots 4\nslab_cpus_registered 4\nslab_overhead_pages 3\n\
+         slab_pages_descriptors 2\nslab_pages_magazines 1\nslab_pages_named_a {}\nslab_pages_named_b {}\n\
          slab_64 slabs={} objects={} empty=0 cpu_rounds={rounds} depot_rounds=0 magazine=32\n",
-        10 + rounds / 64, 600 + rounds);
-    for i in 0..3 {
+        3 + OUTSIDE_PAGES.with(|c| c.get()), 100 + NAMED_B.with(|c| c.get()), 10 + rounds / 64, 600 + rounds);
+    for i in 0..4 {
         text.push_str(&format!("slab_{} slabs={} objects={} empty=0 cpu_rounds=0 depot_rounds=0 magazine=16\n",
             SIZES[i], BASE[i].0 + slabs[i], BASE[i].1 + live[i]));
     }
-    text.push_str(&format!("span_release last={epoch} complete={epoch} free_pages=1000\n\
+    // Each span arena's two rows, as large.rs writes them, for `arena_rows` arenas.
+    for arena in 0..SCENARIO.with(|s| s.get()).arena_rows {
+        text.push_str(&format!("span_arena_{arena} spans=1 kept=0 used_bytes=4096\n\
+                                span_slack_{arena} epoch=0 spans=1 used_bytes=4096 slack=511\n"));
+    }
+    text.push_str(&format!("span_release last={epoch} complete={epoch} free_pages=1000 slab_stamp_retries=0 slab_stamp_failed=0 slab_settle_spins=0 slab_settle_spins_max=0\n\
                             slab_stamp_64 epoch={epoch} slabs=10 live=600 empty=0 slack=0\n"));
-    for i in 0..3 {
+    for i in 0..4 {
         let (s, l) = (BASE[i].0 + stamp_slabs[i], BASE[i].1 + stamp_live[i]);
         let slack = s - (l + PER_SLAB[i] - 1) / PER_SLAB[i];
         text.push_str(&format!("slab_stamp_{} epoch={epoch} slabs={s} live={l} empty=0 slack={slack}\n", SIZES[i]));
     }
     let text = text.into_bytes();
+    observe(format!("kmem {}", String::from_utf8_lossy(&text)));
     if text.len() > buf.len() { return Err(String::from("report larger than its buffer")); }
     buf[..text.len()].copy_from_slice(&text);
     Ok(text.len())
@@ -340,8 +545,8 @@ impl W {
         }
         if n == 60 {
             FREE.with(|f| f.set(f.get() - 4 * s.retained_frames + 4 * s.freed_elsewhere));
-            RETAINED.with(|r| r.set(s.retained_frames));
-            FREED_ELSEWHERE.with(|f| f.set(s.freed_elsewhere));
+            RETAINED.with(|r| r.set(r.get() + s.retained_frames));
+            FREED_ELSEWHERE.with(|f| f.set(f.get() + s.freed_elsewhere));
             if s.slab_fragment {
                 SLABS.with(|c| { let mut v = c.get(); v[1] += 1; c.set(v) });
                 FREE.with(|f| f.set(f.get() - 4));
@@ -355,6 +560,27 @@ impl W {
                 FREE.with(|f| f.set(f.get() - 4 * 2 + 4));
             }
         }
+        if n == 60 && s.leak_once {
+            leak_one(1);
+        }
+        // 63 of the 192-byte class's baseline objects freed, three full slabs given back.
+        if (n == 60 && s.free_baseline) || (n == 85 && s.free_baseline_late) {
+            LIVE.with(|c| { let mut v = c.get(); v[1] -= 63; c.set(v) });
+            SLABS.with(|c| { let mut v = c.get(); v[1] -= 3; c.set(v) });
+            FREE.with(|f| f.set(f.get() + 12));
+        }
+        // One named cache keeps a page and another gives one back.
+        if (n == 60 && s.named_swap_once) || (n > 10 && s.named_swap_per_cycle) {
+            OUTSIDE_PAGES.with(|c| c.set(c.get() + 1));
+            NAMED_B.with(|c| c.set(c.get() - 1));
+        }
+        if s.owned_after_report && n == s.owned_free_at && OWNED.with(|o| o.replace(0)) == 1 {
+            FREE.with(|f| f.set(f.get() + 4));
+        }
+        if s.owned_after_report && n == s.owned_leak_at {
+            RETAINED.with(|r| r.set(r.get() + 1));
+            FREE.with(|f| f.set(f.get() - 4));
+        }
         // One live 192-byte object kept per measured cycle; 21 fit a slab, and the baseline's
         // 7 slabs hold its 140 full.
         if s.leak_per_cycle && n > 10 {
@@ -363,6 +589,13 @@ impl W {
         // One live object per measured cycle, the three classes in turn.
         if s.split_leak && n > 10 {
             leak_one(((n - 10) % 3) as usize);
+        }
+        // 25 live 512-byte objects taken in the first half and freed in the second.
+        if s.reclaimed_first_half && (36..=60).contains(&n) {
+            leak_one(3);
+        }
+        if s.reclaimed_first_half && (61..=85).contains(&n) {
+            free_one_512();
         }
         Ok(W { live: true })
     }
@@ -381,11 +614,27 @@ fn run(s: Scenario) -> CaseResult {
     RETAINED.with(|r| r.set(0));
     FREED_ELSEWHERE.with(|f| f.set(0));
     RELEASES.with(|c| c.set(0));
-    SLABS.with(|c| c.set([0; 3]));
-    LIVE.with(|c| c.set([0; 3]));
+    SLABS.with(|c| c.set([0; 4]));
+    LIVE.with(|c| c.set([0; 4]));
     OUTSIDE_PAGES.with(|c| c.set(0));
-    STAMP.with(|s| s.set((0, [0; 3], [0; 3])));
+    STAMP.with(|s| s.set((0, [0; 4], [0; 4])));
     TRANSIENT.with(|t| t.set(0));
+    NAMED_B.with(|c| c.set(0));
+    FRAMES_READS.with(|c| c.set(0));
+    OWNED_TAKEN.with(|t| t.set(false));
+    RETURNED.with(|r| r.set(false));
+    CANCELLED.with(|c| c.set(false));
+    LATE_LEAKED.with(|c| c.set(false));
+    OBSERVED.with(|o| o.borrow_mut().clear());
+    VALUES.with(|v| v.borrow_mut().clear());
+    // A `slab_return_before_report` slab is held from the start.
+    if s.slab_return_before_report {
+        SLABS.with(|c| c.set([0, 1, 0, 0]));
+        FREE.with(|f| f.set(f.get() - 4));
+    }
+    // An `owned_until_report` frame is held from the start.
+    OWNED.with(|o| o.set(i64::from(s.owned_until_report)));
+    FREE.with(|f| f.set(f.get() - 4 * i64::from(s.owned_until_report)));
     LAZY.with(|z| z.borrow_mut().clear());
     TRACKING.with(|t| t.set(true));
     let result = windows_churn();
@@ -426,10 +675,42 @@ fn one_retained_frame_fails_though_another_owner_frees_a_page() {
     assert!(run(s).is_err(), "100 cycles that retained one 4 KiB frame passed because another owner freed a page");
 }
 
+/// The review of 450cfad8f: the warm-up's release may not discard EAGAIN. A warm-up whose
+/// releases stay incomplete far past any wait (10,000 calls) fails the case.
 #[test]
-fn an_incomplete_warm_up_release_fails_the_case() {
-    let s = Scenario { eagain_calls: 1, ..Scenario::CLEAN };
-    assert!(run(s).is_err(), "the case passed though the warm-up's RELEASE_CACHES answered EAGAIN");
+fn a_warm_up_release_that_never_completes_fails_the_case() {
+    let s = Scenario { eagain_calls: 10_000, ..Scenario::CLEAN };
+    assert!(run(s).is_err(), "the case passed though the warm-up's RELEASE_CACHES answered EAGAIN 10,000 times");
+}
+
+/// Op 6 answers EAGAIN for a state that passes (a busy lock, a page operation in flight,
+/// the GPU table copy skipped while a magazine stayed with a CPU), and a later release
+/// gives back what it kept; the suite readings wait for a complete one (DEV-139). The
+/// slab slope acceptance boot's churn failed on one such EAGAIN at its first point
+/// (7279987c2, 128 ms). A point samples only after three complete releases in a row, so
+/// one incomplete release before them, at the warm-up's first call, inside a point's
+/// three (call 1) or at the end's (call 13), leaves a clean run passing. Each point's 4th
+/// release, after its reports, waits out EAGAIN alike (call 3, the warm-up's, and call 15,
+/// the end's). A clean run's points take calls 0-3, 4-7, 8-11 and 12-15.
+#[test]
+fn an_incomplete_release_followed_by_complete_ones_passes() {
+    for (eagain_calls, eagain_once_at) in [(1, u32::MAX), (3, u32::MAX), (0, 1), (0, 13), (0, 3), (0, 15)] {
+        let s = Scenario { eagain_calls, eagain_once_at, ..Scenario::CLEAN };
+        if let Err(e) = run(s) {
+            panic!("a clean run failed on an incomplete release (first {eagain_calls} calls, or call {eagain_once_at}): {e:?}");
+        }
+    }
+}
+
+/// An incomplete release inside a point restarts its three: a magazine page kept by the
+/// incomplete call is given back by a later complete one before the sample, and a frame
+/// the cycles keep still fails.
+#[test]
+fn a_retained_frame_fails_whatever_releases_were_incomplete() {
+    for eagain_once_at in [1, 9, 13] {
+        let s = Scenario { magazines: true, retained_frames: 1, report_bytes: 14_000, eagain_once_at, ..Scenario::CLEAN };
+        assert!(run(s).is_err(), "a retained frame passed beside an incomplete release at call {eagain_once_at}");
+    }
 }
 
 /// DEV-158(2)(e): one slab page more after the cycles, holding no new live object, as the
@@ -517,11 +798,209 @@ fn a_transient_baseline_frame_alone_passes() {
         }
     }
 }
+
+/// The round 2 review of #3443, Major 4's first witness, by design (DEV-162(2)): one live
+/// 192-byte object kept once, in a new slab. The slab site, the class and the reports each
+/// gain one, and MemFree falls 4 kB. A bound a per-cycle leak cannot meet is not zero.
+#[test]
+fn one_object_kept_once_passes_by_design() {
+    let s = Scenario { magazines: true, report_bytes: 14_000, leak_once: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("the expected answer for one object kept once is PASS: {e:?}");
+    }
+}
+
+/// Major 4's second witness: one live 192-byte object kept on each cycle while 63 of the
+/// class's baseline objects are freed once, in the first half, and their three full slabs
+/// given back. Against the baseline the class reads +37 live objects and +2 slabs; the
+/// second half alone reads +50.
+#[test]
+fn a_per_cycle_leak_beside_one_time_baseline_frees_fails() {
+    let s = Scenario { magazines: true, report_bytes: 14_000, leak_per_cycle: true, free_baseline: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("one object kept per cycle passed beside 63 baseline objects freed once")
+    };
+    assert!(msg.contains("slab_192 +50"), "the failure report does not name the second half's growth: {msg}");
+}
+
+/// The review of f6fb77e57, Major 4's first witness: the same 63 frees at cycle 85, in the
+/// second half. The second half reads -13 for the class and the whole interval +37; the
+/// first half reads +50.
+#[test]
+fn a_per_cycle_leak_beside_second_half_baseline_frees_fails() {
+    let s = Scenario { magazines: true, report_bytes: 14_000, leak_per_cycle: true, free_baseline_late: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("one object kept per cycle passed beside 63 baseline objects freed once in the second half")
+    };
+    assert!(msg.contains("slab_192 +50"), "the failure report does not name the first half's growth: {msg}");
+}
+
+/// Major 5's witness on each cycle: one named cache keeps a page and another gives one
+/// back on every measured cycle, beside a size class's fragment. The shared slab page
+/// source nets the fragment's page alone; each named cache's own pages do not.
+#[test]
+fn a_named_cache_leak_offset_by_another_named_cache_fails() {
+    let s = Scenario { slab_fragment: true, named_swap_per_cycle: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("a named cache keeping a page per cycle passed beside another giving one back")
+    };
+    assert!(msg.contains("named_a +100"), "the failure report does not name the named cache: {msg}");
+}
+
+/// Major 5's witness as the review gave it: one named cache keeps one page, once, while
+/// another gives one back, beside a fragment.
+#[test]
+fn a_named_cache_page_offset_by_another_named_cache_fails() {
+    let s = Scenario { slab_fragment: true, named_swap_once: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("a named cache keeping a page passed beside another giving one back")
+    };
+    assert!(msg.contains("named_a +1"), "the failure report does not name the named cache: {msg}");
+}
+
+/// Major 6's clean run: another owner holds a page-table frame from the start and gives
+/// it back just after the baseline's frames report is read, before its MemFree sample.
+/// Nothing is kept; the case passes.
+#[test]
+fn a_frame_given_back_between_a_report_and_its_memfree_sample_passes() {
+    let s = Scenario { owned_until_report: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed: {e:?}");
+    }
+}
+
+/// Major 6's passed leak: another owner takes a page-table frame after the first frames
+/// report, holds it through the baseline's samples and report, and gives it back during
+/// the cycles; the cycles keep a frame at that site. The baseline and the end read the
+/// same frames at the site and the same MemFree. The site never read below its baseline
+/// before the other owner took its frame, nor between that frame's return and the leak.
+#[test]
+fn a_leak_replacing_another_owners_frame_fails() {
+    for (free_at, leak_at) in [(40, 80), (40, 40), (80, 80)] {
+        let s = Scenario { owned_after_report: true, owned_free_at: free_at, owned_leak_at: leak_at, ..Scenario::CLEAN };
+        let Err(CaseError::Fail(msg)) = run(s) else {
+            panic!("a frame kept at cycle {leak_at} passed beside another owner's frame given back at cycle {free_at}")
+        };
+        assert!(msg.contains("memory/paging.rs:77"), "the failure report does not name the site: {msg}");
+    }
+}
+
+/// libbreenix::suite prints at most `RECORDS_PER_CASE` VALUE and WAIT records a case and
+/// drops the rest. The DEV-166(5) acceptance boot at 71ce838ad printed 12 of churn's 13,
+/// and `second-half-live-objects`, the last, was dropped. A clean run's records must all
+/// print, and the slope's two halves among them.
+#[test]
+fn a_clean_runs_values_fit_the_records_a_case_prints() {
+    if let Err(e) = run(Scenario::CLEAN) {
+        panic!("100 cycles that retain nothing failed: {e:?}");
+    }
+    let names = VALUES.with(|v| v.borrow().clone());
+    assert!(names.len() <= @@RECORDS_PER_CASE@@, "churn makes {} VALUE records, past the {} a case prints: {names:?}",
+        names.len(), @@RECORDS_PER_CASE@@);
+    for name in ["first-half-live-objects", "second-half-live-objects", "point-tries-end", "slab-settle-spins-max"] {
+        assert!(names.iter().any(|n| n == name), "churn records no {name}: {names:?}");
+    }
+}
+
+/// The review of f6fb77e57 (#3454), Major 5, under DEV-166(3)'s tie rule. Clean: another
+/// owner takes a page-table frame at the first op 6 after the warm-up's frames report and
+/// holds it through the baseline, the midpoint and the end; nothing is kept. Its leak
+/// twins are the round 2 review's Major 6 schedules (40, 40) and (80, 80) above: the owner
+/// gives its frame back at that cycle and the cycles keep one at the same site. The case
+/// reads the same op 6 answers, MemFree samples and reports in each, so it answers the
+/// same: the warm-up minimum fails all three, at the site, one frame above its warm-up.
+#[test]
+fn another_owners_frame_held_from_the_warm_up_ties_a_leak_and_fails() {
+    let observed = |s: Scenario| {
+        let result = run(s);
+        (result, OBSERVED.with(|o| o.borrow().clone()))
+    };
+    let clean = Scenario { owned_after_report: true, ..Scenario::CLEAN };
+    let (result, clean_reads) = observed(clean);
+    assert!(OWNED.with(|o| o.get()) == 1, "the clean run's owner held its frame to the end");
+    assert!(RETAINED.with(|r| r.get()) == 0, "the clean run kept nothing");
+    let Err(CaseError::Fail(msg)) = result else { panic!("the clean run passed, so its leak twins passed too") };
+    assert!(msg.contains("1 at memory/paging.rs:77 (fewest earlier 30)"), "the failure report does not name the site: {msg}");
+    for (free_at, leak_at) in [(40, 40), (80, 80)] {
+        let leak = Scenario { owned_free_at: free_at, owned_leak_at: leak_at, ..clean };
+        let (result, leak_reads) = observed(leak);
+        assert!(RETAINED.with(|r| r.get()) == 1, "the twin kept a frame");
+        assert!(leak_reads == clean_reads, "the clean run and its leak twin ({free_at}, {leak_at}) read different memory");
+        assert!(result.is_err(), "the leak twin ({free_at}, {leak_at}) passed");
+    }
+}
+
+/// The review of f6fb77e57, Major 6: a class slab given back after the baseline's kmem
+/// read and before its frames report. Nothing is kept; the case passes.
+#[test]
+fn a_slab_given_back_between_a_points_kmem_and_frames_reads_passes() {
+    let s = Scenario { slab_return_before_report: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed beside a slab given back between two reports: {e:?}");
+    }
+}
+
+/// The review of f6fb77e57, Major 7: 257 span arenas' rows take the kmem report past 16
+/// KiB. Nothing is kept; the case passes.
+#[test]
+fn a_kmem_report_of_257_span_arenas_is_read() {
+    let s = Scenario { arena_rows: 257, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed beside 257 span arenas' kmem rows: {e:?}");
+    }
+}
+
+/// The review of f6fb77e57, Major 6: a census that counts one of a free and a take that
+/// cancel in MemFree, and misses the other. Nothing is kept; the case passes.
+#[test]
+fn a_census_that_sees_one_of_a_cancelling_pair_passes() {
+    let s = Scenario { census_cancel: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed on a census that missed one of a cancelling pair: {e:?}");
+    }
+}
+
+/// The review of e4a8b6b46, Major 2: other processes' teardowns move the frames report's
+/// mapped counts and owner rows between any two reads, while every site's frames, MemFree
+/// and the slab pages hold still. Nothing is kept; the case passes.
+#[test]
+fn teardowns_between_two_frames_reads_pass() {
+    let s = Scenario { teardowns: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed beside teardowns that moved only mapped counts: {e:?}");
+    }
+}
+
+/// The review of e4a8b6b46, Major 3: a class empty at the baseline holds 25 live objects
+/// at the midpoint and none at the end. No object of it outlives the cycles, so none was
+/// retained; the case passes.
+#[test]
+fn a_class_that_gains_in_the_first_half_and_ends_empty_passes() {
+    let s = Scenario { reclaimed_first_half: true, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("25 objects taken in the first half and all freed by the end failed the case: {e:?}");
+    }
+    assert!(LIVE.with(|c| c.get())[3] == 0 && SLABS.with(|c| c.get())[3] == 0, "the class ended empty");
+}
+
+/// The review of e4a8b6b46, Major 1: 50 live 256-byte objects kept after the end's op 6
+/// stamped the classes and before its reports. Its frames and kmem reports show the class's
+/// 3 new slabs, which the stamp the case judged did not hold. The case fails, naming the
+/// class.
+#[test]
+fn objects_kept_after_the_end_stamp_fail() {
+    let s = Scenario { leak_after_stamp: true, ..Scenario::CLEAN };
+    let Err(CaseError::Fail(msg)) = run(s) else {
+        panic!("50 objects kept after the end's op 6 stamp, in 3 slabs its reports show, passed the case")
+    };
+    assert!(LIVE.with(|c| c.get())[2] == 50 && SLABS.with(|c| c.get())[2] == 3, "the class kept 50 objects in 3 slabs");
+    assert!(msg.contains("slab_256 +50"), "the failure report does not name the class: {msg}");
+}
 '''
 
 with tempfile.TemporaryDirectory(prefix="breenix-churn-reading-") as tmp:
     test = Path(tmp) / "churn_reading.rs"
-    test.write_text(harness.replace("@@CASE@@", case))
+    test.write_text(harness.replace("@@CASE@@", case).replace("@@RECORDS_PER_CASE@@", records_per_case))
     binary = Path(tmp) / "churn_reading"
     subprocess.run(["rustc", "--edition=2021", "--test", str(test), "-o", str(binary)], cwd=ROOT, check=True)
     sys.exit(subprocess.run([str(binary), "--test-threads=1", *sys.argv[1:]]).returncode)

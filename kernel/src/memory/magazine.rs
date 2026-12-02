@@ -341,8 +341,11 @@ pub struct ClassStats {
 
 /// The most CPUs whose magazine locks a reading stamp holds at once
 /// (`Kmem::class_live`): the largest CPU count the kernel builds for
-/// (`MAX_CPUS` in kernel/src/memory/layout.rs). A stamp of a larger slot
-/// table is refused, which leaves the reading's release incomplete.
+/// (`MAX_CPUS` in kernel/src/memory/layout.rs). It bounds the registered
+/// CPUs, not the slot table, which x86-64 sizes from the firmware's raw
+/// MADT entry count (the round 2 review of #3443, Major 7). A stamp that
+/// finds more registered CPUs is refused, which leaves the reading's
+/// release incomplete.
 pub const STAMP_CPUS: usize = 256;
 
 /// One class's slabs, live objects and empty slabs as one state, as a suite
@@ -753,7 +756,8 @@ impl<B: Backing> Kmem<B> {
     /// its rounds off the depot's count before the slabs get them back,
     /// outside both locks; one in progress (`retiring`, read after the
     /// rounds) would have the read count those rounds live, so it gives no
-    /// state. So does a table of more than [`STAMP_CPUS`] CPUs.
+    /// state. So does a table with more than [`STAMP_CPUS`] registered CPUs;
+    /// null slots take no lock and no guard.
     pub fn class_live(&self, class: usize) -> Option<ClassLive> {
         self.class_live_observed(class, |_| {})
     }
@@ -764,17 +768,17 @@ impl<B: Backing> Kmem<B> {
     pub fn class_live_observed(&self, class: usize, mut between: impl FnMut(usize)) -> Option<ClassLive> {
         let depot = &self.depots[class];
         let count = self.slot_count();
-        if count > STAMP_CPUS {
-            return None;
-        }
         let _depot = depot.state.try_lock()?;
         self.classes[class].read_locked(|stats| {
             let mut held = depot.rounds.load(Ordering::SeqCst);
-            // Each CPU's lock, kept until the read is over. A lock is a
-            // `try_lock`, so the read waits for no CPU while it holds others.
+            // Each registered CPU's lock, kept until the read is over, in the
+            // next free guard. A lock is a `try_lock`, so the read waits for
+            // no CPU while it holds others.
             let mut holds: [Option<Guard<'_, [Loaded; CLASS_COUNT]>>; STAMP_CPUS] = [const { None }; STAMP_CPUS];
-            for (cpu, hold) in holds.iter_mut().enumerate().take(count) {
+            let mut guards = holds.iter_mut();
+            for cpu in 0..count {
                 let Some(caches) = self.slot(cpu) else { continue };
+                let hold = guards.next()?;
                 let pairs = caches.lock.try_lock()?;
                 // SAFETY: the magazines are the CPU's, under its lock.
                 held += unsafe { rounds(pairs[class].loaded) + rounds(pairs[class].previous) };
@@ -869,7 +873,17 @@ impl<B: Backing> Kmem<B> {
 
     /// Pages held by the descriptor and magazine caches.
     pub fn overhead_pages(&self) -> usize {
-        self.descriptors.stats().slabs + self.magazines.iter().map(|cache| cache.stats().slabs).sum::<usize>()
+        self.descriptor_pages() + self.magazine_pages()
+    }
+
+    /// Pages held by the descriptor cache.
+    pub fn descriptor_pages(&self) -> usize {
+        self.descriptors.stats().slabs
+    }
+
+    /// Pages held by the magazine caches.
+    pub fn magazine_pages(&self) -> usize {
+        self.magazines.iter().map(|cache| cache.stats().slabs).sum()
     }
 
     /// Acquisitions of the locks CPUs share: each class's slab lock and
