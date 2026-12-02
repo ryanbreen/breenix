@@ -1,126 +1,48 @@
 # Phase 3 D2 BreenFS foreground edits
 
-Lane S, December 2, 2026. Code reference `0c371a51c`, with D4 merged.
-This addendum follows the [phase 3 gap plan](phase3-gap-plan-20261201.md),
-sections 5 S2, 6 and 7 row 9, and DEV-182(2).
+Lane S, December 2, 2026. This addendum follows the [phase 3 gap plan](phase3-gap-plan-20261201.md), sections 5 S2 and 6, and rulings DEV-182 and DEV-183. Format v1, publication fences and receipt semantics apply to this split.
 
-## Three pull requests
+## Attribution on current main
 
-1. **Prepare the restart copy outside mount exclusion (6 h).** Freeze N using
-   the existing shared frozen layer and build the first preparation view
-   after releasing the mount lock, using the same restart path as subsequent
-   attempts. This targets the time a create or unlink can spend waiting for
-   the worker. The freeze and install still transfer the generation's
-   receipts and pages at their existing boundaries. This slice needs the
-   DEV-39(2) decision below.
-2. **Reduce work per decoded namespace edit (10 h).** Start with the
-   multi-key edits for create and unlink. Share the reservation walk across
-   edits to the same decoded path and reuse mutable private nodes and their
-   item storage. Keep fallible planning ahead of the first visible edit.
-   Preserve the existing split, merge and retirement rules and verify the
-   committed bytes. Measure where the packing and planning cost remains
-   before expanding this change to other operations.
-3. **Carry N+1's copy-on-write nodes through N's install (14 h).** Replace
-   replay onto a new Files view with a snapshot that shares unchanged
-   decoded nodes. Resolve the distinction between scratch identities and
-   disk addresses, and ensure that N's dirty drain, orphan work and SPACE
-   settlement cannot lose or expose N+1 changes. Preserve generation
-   visibility, reservation custody, crash ordering and the on-disk format.
-   Decide the exact overlay and reconciliation design with evidence from
-   the first two PRs.
+Run `d2attr-20261202` used the rig image and profile kernel built at the documentation-only head `3b829daf2` over `0c371a51c`. The rig took one unprofiled warm-up followed by one small-files capture at a one-minute load average of 3.65. The 543 ms window includes setup, 10,000 creates with 128-byte writes, 10,000 stats, 10,000 unlinks and cleanup. The PC sampler kept 2,926 samples and dropped 0 of 2,926. Use `profile-run.json`, `disk.create/report.json`, the raw dump and `small-files.fs-{before,after}.txt` under the profile's run ID to reproduce this table.
 
-Only PR 1 is in the present brief. D3 owns any format revision. Kernel
-memory, syscall and architecture code and the libraries belong to lane P.
+| Component and source | Create | Unlink | Shared window and attribution limit |
+| --- | ---: | ---: | --- |
+| Syscall entry-to-exit | `openat` 23.28 µs/call, `write` 4.54, `close` 0.24 | `unlinkat` 22.15 µs/call | 10,135 opens, 10,005 writes, 10,132 closes, 10,101 unlinks. Row timers were 27.75 and 22.31 µs/file. |
+| Syscall CPU estimate | 17.85 µs/open, 3.59 µs/write, 0.24 µs/close | 20.41 µs/unlink | PC attribution, divided by the syscall counts. Includes scheduling code seen in that syscall. |
+| VFS mutation and admission, `vfs::create_open`, `remove`, `reserve_with_pressure` | 12.01 µs/mutation, including 3.05 reservation and 8.32 edit | 17.12 µs/mutation, including 3.86 reservation and 11.92 edit | Inclusive wall spans. Create includes the directory setup's create operations. |
+| Admission wait and acquisitions, `mutation_admission_lock` and `foreground_lock` | 0.60 µs and one admission per mutation (10,104/10,104) | 1.32 µs and one admission per mutation (10,000/10,000) | Admission includes materialization. The 68,568 interruptible foreground acquisitions averaged 1.68 µs before materialization, which separately averaged 0.60 µs. The capture has no per-row contended-lock count. |
+| Scheduling, `schedule_from_kernel` | 1.58 CPU-µs/open | 1.80 CPU-µs/unlink | 22,286 context switches, or 1.11 per create/unlink when normalized over their combined 20,000 operations. This includes other callers and worker switches. There is no per-thread switch count in the dump. |
+| B-tree `plan`, `Edit::pack`, `Edit::rebalance` | 1.48 CPU-µs/open, plus 0.29/write | 2.29 CPU-µs/unlink | Disassembly maps 12.14 CPU-ms of open, 1.48 ms of write, 20.39 ms of unlink and 33.03 ms in other contexts directly to the three inlined `Node::used` leaf-slot loops. |
+| B-tree `search`, `search_in`, `reservation_nodes` | 1.35 CPU-µs/open | 1.77 CPU-µs/unlink | Additional traversals for namespace lookup, reservation and edit application. |
+| `breenix_kmem_memcpy` | 1.38 CPU-µs/open, plus 0.41/write | 2.02 CPU-µs/unlink | A leaf PC identifies the copy routine. Its caller is unavailable. These samples include copies outside B-tree edits. |
+| Replay and refresh, `foreground_lock` → `materialized` → `materialize` | included in admission | included in admission | 41.44 ms across 68,568 foreground acquisitions, or 2.07 µs per combined create/unlink as an upper bound. This span includes fast calls and refresh; it cannot isolate replay. Worker replay shares also enter `foreground.mount-exclusion` at freeze. |
+| Commit worker, `prepare_frozen` and `commit_generation_up_to` | shared | shared | 18 publications, 220.38 ms of inclusive wall time. Drain 38.37 ms, reap/settlement 75.55 ms, prepare-files 10.71 ms, cached-write phase 80.54 ms. Kernel threads used 251.39 CPU-ms in total. Commit mount exclusion over 3,972 attempts and installs was 0.327 ms, bounding the first restart copy at 0.016 µs per combined operation in this capture. |
+| Virtio block requests and waits | shared | shared | 59 reads / 2.01 ms, 1,082 writes / 38.86 ms, 32 flushes / 16.30 ms charged inside the profile. Across the slightly wider proc-counter interval, the commit device wrapper counted 36 flushes / 17.45 ms. The dump does not charge device waits to individual mutations. |
 
-## PR 1 design fit
+The PC estimates apportion measured busy time on each CPU over its retained samples. They and the inclusive wall spans overlap. The underlying syscall and VFS counts cover different boundaries and include setup and teardown. The create row times open, write and close. The direct create and unlink both have one ordinary-path admission. The older estimate of about 40 lock acquisitions per create predates D1 and D4.
 
-- `txn::EditStore` already stages decoded nodes. `btree::Edit::save` uses
-  private pointers in this store, and `commit::fill` memoizes the encoded
-  bytes and checksum by address within a successful preparation. The
-  per-edit B-tree costs still include traversals for planning, packing,
-  rebalancing and allocating. PR 1 has no predicted drop in node encodes.
-- `BreenFs::freeze` calls `Files::fork_restartable` with the mount guard.
-  `Transaction::copy_unfrozen` copies FREE, quarantine, DEAD, staged
-  releases and refcount heads there. `Files::copy_state` also copies the
-  orphan, changed-root and trim state. Frozen decoded nodes and allocation
-  maps already move into a shared layer. `prepare_frozen` runs outside
-  exclusion, and its existing retry path uses `restart_copy` on the immutable
-  seed. That is the proposed first-attempt path too.
-- **Decision needed under DEV-39(2).** DEV-88(3) explicitly requires
-  reserving the space and Files copy before freeze and leaving N open
-  if it is refused. If the worker takes this copy after freeze, the same
-  refusal parks N and keeps its fsync receipts attached to N while new
-  operations enter N+1. That changes the failure boundary even though both
-  routes preserve acknowledged writes and wait for memory. Approve using
-  the existing parked-generation policy for the first copy, or keep the
-  pre-freeze refusal boundary and design a reservation that can be secured
-  before freeze and consumed outside exclusion.
-- The split above recommends the parked-generation path. The freeze keeps
-  its fixed-size fallible allocations and the scratch-fork allocations
-  ahead of transferring receipts. Preparation's copy comes from the
-  same immutable N seed on every attempt. The worker waits for memory
-  through the existing park path. This retains the current lock order,
-  block allocator, encoder, publish fences and D4 adoption ordering.
+`txn::EditStore` already stages decoded nodes, and `commit::fill` already memoizes each reachable private node's encoding and checksum during preparation. In the profiled ELF, the leaf sizing loops at `a9bd40–a9bd73` (`pack`), `a9d66c–a9d69f` (`rebalance`) and `aa2bdc–aa2c0f` (`plan`) account for 1.36 CPU-µs per create's open and write and 2.04 CPU-µs per unlink, normalized over the 10,000 files in each row. The next item is driven by that removable work.
 
-## Checks for PR 1 after the ruling
+## D2 split after DEV-183
 
-Each check lands in its own commit before the fix. Use the existing host
-recording device, explicit clock and lock events.
+1. **Keep encoded occupancy with each decoded leaf.** Replace full-slot scans in ordinary planning, packing and rebalance with a constant-time size check. Update the derived byte count with inserts, replacements, removals, splits, joins, clones and root-pointer patching during commit. A split still walks candidate cuts and chooses the same cut. This adapts the former plan's second slice to the measured hot sites.
+2. **Reduce repeat planning, copying and replay of namespace edits.** Attribute the remaining traversals and copies after PR 1. Preserve fallible planning before the first applied edit and replay's visibility, retry and settlement contracts. Re-evaluate sharing N+1's unchanged decoded nodes using that evidence.
+3. **Move the first restart copy outside mount exclusion when its share warrants it.** DEV-183(1) authorizes the existing parked-generation retry path for a refused first copy. Its check must force refusal, verify N's receipts stay pending and N+1 admits edits, and recover each crash cut. The larger foreground leaf scans take precedence in this profile.
 
-- Pause at the first restart copy. Recover the durable image there, then
-  at the existing publication cuts after the node writes and flushes.
-  Check which generation and names are visible at each cut. With an
-  injected refusal at the copy, check the chosen retry boundary, N's
-  outstanding receipt and the survival of an acknowledged foreground edit.
-- Create and unlink a fixed sequence across two publications, with a
-  fixed interleaving of N+1 edits. Compare the committed FS and SPACE bytes
-  at both boundaries with the same sequence on main. Byte equality is
-  expected because allocation order, tree edits and encoding are unchanged.
-- Force a create to arrive while the worker makes its first copy. Count
-  all foreground lock acquisitions, separately count acquisitions that
-  park on the copy, and count calls to the node encoder in the foreground
-  and through the successful commit. A warm direct create needs one
-  acquisition and zero foreground encodes. The commit can encode each
-  reachable private node once. The proposed main-red bound is zero
-  acquisitions parked on the copy. Confirm this interpretation of the
-  cost check with the ruling. The total acquisition count and the
-  encoding count are expected to be equal on main and head for this slice.
+The design detail from DEV-39(2) is to retain payload byte length in the existing decoded node, since both planning and applying edits independently check occupancy and the existing v1 packing and underfill cutoffs can use the same byte total.
 
-Run the full BreenFS host test crate once at the final head, including the
-existing crash-image and torture corpora. Build the ARM64 and x86-64 release
-kernels. One ARM64 QEMU acceptance boot must complete small-files create,
-stat and unlink plus fsync on writable BreenFS. The matched pair then uses
-all rows and a separate Linux run in each half under the sitting lock.
+## PR 1 check-first and prediction
 
-## Prediction before measurement
+The host checks cover a crash after node writes reach the first flush, recovery after the final flush, and byte comparison of a fixed edit sequence before and after the change. The cost oracle counts leaf entries examined solely to obtain a node's occupied size on warm create and unlink. A stable-tree edit still consults changed slots and uses the split algorithm if needed. Report the scan, acquisition and encode counts. Run the full BreenFS host crate once at the final code, build both release kernels, boot the ARM64 release rig once for small-files and fsync, then run the all-row matched pair with a fresh Linux half each time.
 
-PR 1 is expected to remove a small part of the foreground wait. The older
-~40-acquisition count predates the pathname cache changes and measures the
-whole create window. It does not isolate the copy. Model a 3% improvement
-in unlink and create and a 0.6–0.7% spillover on fsync and hello-object.
-The first two estimates budget around one microsecond per small-file
-operation against the gap plan's 27–28 µs syscall measurements. The
-spillover estimates are hypotheses for the small metadata share in those
-rows. Use the plan's baseline and PR 1 ratio to set the expected log drop
-before the sitting, then apply that drop to the measured before ratio.
+The sampled leaf loops account for 4.9% of create and 9.1% of unlink row time. Project roughly that reduction, allowing a small create-side update cost and rounding the unlink estimate. Fsync and hello-object estimates are smaller because the small-files capture has no isolated windows for either row. Their expected 0.6–0.7% gain is a hypothesis for the same calculation in settlement and metadata work.
 
-| Row | Plan baseline | PR 1 predicted ratio | Whole D2 target | PR 1 share of D2 log drop |
-| --- | ---: | ---: | ---: | ---: |
-| `disk.unlink` | 8.09× | 7.85× | 3.39× | 3.5% |
-| `disk.create` | 6.84× | 6.63× | 3.26× | 4.2% |
-| `disk.fsync` | 3.11× | 3.09× | 2.84× | 7.1% |
-| `compile.hello-object` | 1.49× | 1.48× | 1.37× | 8.0% |
+| Row | Brief baseline | PR 1 predicted ratio | Whole D2 target | PR 1 share of D2 log drop | T-G pooled Linux median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `disk.unlink` | 8.09× | 7.35× | 3.39× | 11.0% | 28.864350 ms |
+| `disk.create` | 6.84× | 6.52× | 3.26× | 6.5% | 50.955389 ms |
+| `disk.fsync` | 3.11× | 3.09× | 2.84× | 7.1% | 0.800138 ms/call |
+| `compile.hello-object` | 1.49× | 1.48× | 1.37× | 8.0% | 12.077236 ms |
 
-Use the paired Linux runs for the regression and miss checks. Also
-report both Breenix medians against these T-G reference medians. The
-references pool ten receipts, five from each of the Linux series
-`tg-main-20261202-a-linux` and `tg-main-20261202-b-linux`, identified with
-`vigil-cli breenix bench show --json`. The receipt medians match the
-individual series to their recorded precision.
-
-| Row | Pooled Linux median | Linux sample range |
-| --- | ---: | ---: |
-| `disk.unlink` | 28.864350 ms | 24.920420–33.978731 ms |
-| `disk.create` | 50.955389 ms | 49.066666–54.289251 ms |
-| `disk.fsync` | 0.800138 ms/call | 0.702770–0.931311 ms/call |
-| `compile.hello-object` | 12.077236 ms | 10.704796–23.623961 ms |
+Apply each predicted log drop to the measured before ratio. Also report both Breenix medians divided by the pooled Linux median. T-G pools ten receipts, five each from `tg-main-20261202-a-linux` and `tg-main-20261202-b-linux`.
