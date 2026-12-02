@@ -1045,6 +1045,23 @@ Deviations from DEV-189(3)'s wording, each with its reason (DEV-39(2)):
 - **Reservation is not part of `goes_ahead`.** `fill` returns before it plans a run when the VMA is reserved (the page waits for its mmap or is not this fault's), so the test would be dead.
 - **`anonymous_protection` keeps its lookup on the one-element slice**, as on main. `tests/anon_fault_vma_test.py` lifts it out of the source and checks its cost, and the lock pass removed above is a larger saving than that lookup.
 
+Measured (December 2, ARM64 QEMU rig, the pair `k5ahead-before-20261202` at main c87783fad and `k5ahead-after-20261202` at d06a2133e, 4:16 to 4:25 PM ET, each half with its own Linux run):
+
+| Row | Ratio before | Predicted | Ratio after | Anonymous zero-fill faults, main to head (profile) |
+|---|---:|---:|---:|---:|
+| memory.anonymous-touch | 1.21 | 1.35 to 1.10 | 0.70 | 65,559 to 4,121 |
+| compile.rustc-vv | 2.02 | 1.54 to 1.40 | 1.78 | 391 to 257 |
+| process.rustc-first-output | 2.19 | 1.22 to 1.12 | 1.80 | 391 to 257 (same case) |
+
+- **memory.anonymous-touch is a hit.** Its Breenix median halved (46.0 to 23.5 ms). The ratio of 0.70 lies below main's range for that day (1.18 to 1.82 over nine sittings of main, the before half included), and the fault count matches the 4,100 the design predicts.
+- **The two rustc rows pass the timing rule but are misses by the work count.** Their within-half spread is above 800%, and their after ratios lie inside main's own range for that day (1.15 to 2.40 and 1.08 to 2.54), so DEV-187(5) decides them by work. Fault-ahead removes 134 faults from the case. At the per-fault saving that anonymous-touch shows (22.5 ms for 61,438 faults, about 0.37 µs each), that is about 0.05 ms, under 1% of the 7.1 ms row and short of the predicted 9%. The miss profile (`k5ahead-miss-20261202`, head, warm) shows where the time goes now: 1,393 copy-on-write faults take 1.45 ms (`resolve_cow_write` and the kernel memcpy lead the kernel samples), 924 file-backed faults take 0.81 ms, and the 257 anonymous zero-fill faults take 0.28 ms. User time is mostly ld-breenix's symbol lookup (`lookup_symbol`, memchr, bcmp) while loading librustc_driver. The gap plan's rustc predictions assumed anonymous zero-fill was the larger share; copy-on-write of the loaded images is, and that is the next fault target for these rows.
+- **No row regresses by this change.** The geometric mean over 35 rows went from 1.369 to 1.366. "Main's range" below is the spread of a row's ratio over that day's five full sittings of main (`hl-main-20261202-a` and `-b`, `tg-main-20261202-a` and `-b`, and the before half). Rows whose paired ratio rose more than 3% were each settled in one of three ways:
+  - **Inside main's own range for that day, with the work count where the spread is wide:** compile.hello-object (DEV-105(1)), disk.create, disk.fsync, disk.sequential-write, disk.walk, memory.driver-mmap, memory.malloc-1t, memory.malloc-4t, ssh.aes256-gcm-oz and ssh.round-trip.
+  - **Breenix got faster, and only the Linux half moved:** disk.create, memory.driver-mmap, memory.malloc-1t, memory.malloc-4t, network.scp-upload, ssh.aes256-gcm-oz and ssh.hmac-sha256-o3.
+  - **The code cannot reach the timed window (DEV-114(1)):** network.tcp-guest-to-host fills its buffer before its timer starts, and disk.fsync times only `sync_all`.
+
+  The work counts for the two wide-spread disk rows go the other way from a regression. disk.walk's case takes 1,498 to 894 anonymous faults, and 0.06 ms more fault time against its 0.77 ms move. The sequential case takes 537 to 61 anonymous faults and 0.66 to 0.20 ms of fault time, and its time goes to the BreenFS writeback thread and `write`.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
