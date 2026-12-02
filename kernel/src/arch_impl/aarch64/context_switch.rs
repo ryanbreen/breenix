@@ -4546,8 +4546,10 @@ fn setup_first_entry_inline(thread: &mut Thread, frame: &mut Aarch64ExceptionFra
     frame.x30 = 0;
 
     // Restore initial userspace TLS pointer. Subsequent context switches use
-    // the same field, so first entry must not zero it. A new thread from
-    // clone or fork gets its ID here before its first instruction.
+    // the same field, so first entry must not zero it. A thread created
+    // unstarted gets its ID here before its first instruction; clone and
+    // fork children are created started and get theirs from the
+    // context-switch restore (restore_userspace_context_inline).
     // claim-lint:ok: tests/arm64_thread_id_register_test.py
     install_thread_registers(thread.context.tpidr_el0, thread.id());
 
