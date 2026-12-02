@@ -196,6 +196,8 @@ struct Thread {
     extra_values: *mut Values,
     reads: *mut ReadBlock,
 }
+// The cache and its publication state must fit in one fork snapshot page.
+const _: () = assert!(core::mem::offset_of!(Thread, malloc_cache) + size_of::<ThreadCache>() <= PAGE);
 static REGISTRY: Lock = Lock::new();
 static PROCESS: AtomicU32 = AtomicU32::new(0);
 static RUNTIME_READY: AtomicBool = AtomicBool::new(false);
@@ -299,9 +301,9 @@ unsafe fn alloc_thread(guard: usize, stack: usize) -> *mut Thread {
         Thread {
             next: null_mut(),
             id: AtomicU32::new(0),
-            // No stack owns the cache until the thread's stack is known:
-            // startup and pthread_create bind it before the thread uses it.
-            malloc_cache: ThreadCache::for_stack(0, 0),
+            // On AArch64 no thread owns the cache until the thread binds it:
+            // at startup, or first thing in `entry`.
+            malloc_cache: ThreadCache::new(),
             clear: AtomicU32::new(0),
             state: 0,
             creating: false,
@@ -512,10 +514,7 @@ pub unsafe fn startup(envp: *const *const u8) {
         super::exit_group(127);
     }
     (*t).attr = initial_stack(random, e as usize);
-    // A stack grown past these bounds (a raised RLIMIT_STACK) allocates from
-    // the central heap there, as a raw clone does.
-    (*t).malloc_cache
-        .bind_stack((*t).attr.stack as usize, (*t).attr.size);
+    (*t).malloc_cache.bind_to_caller();
     let id = tid();
     (*t).id.store(id, Relaxed);
     (*t).clear.store(id, Relaxed);
@@ -865,6 +864,9 @@ pub extern "C" fn pthread_equal(a: usize, b: usize) -> i32 {
 extern "C" fn entry(arg: u64) -> ! {
     unsafe {
         let p = arg as *mut Thread;
+        // Before this thread allocates; a handler that runs first takes the
+        // central heap.
+        (*p).malloc_cache.bind_to_caller();
         // CLONE_SETTLS installed the thread pointer and CLONE_CHILD_SETTID
         // wrote this thread's ID before it was scheduled.
         (*p).id.store((*p).clear.load(Relaxed), Relaxed);
@@ -946,9 +948,6 @@ pub unsafe extern "C" fn pthread_create(
         return EINVAL;
     };
     (*p).attr.size = a.size;
-    // The thread starts at `top` and stays on this stack; the clone below
-    // publishes the binding to it.
-    (*p).malloc_cache.bind_stack(stack as usize, a.size);
     (*p).attr.guard = a.guard;
     (*p).attr.detached = a.detached;
     (*p).attr.inherit = a.inherit;

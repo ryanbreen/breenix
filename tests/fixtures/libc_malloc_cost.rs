@@ -1,6 +1,6 @@
 // Cost fixture for the allocator's fast path: the thread cache is reached as
 // libc reaches it (a ready flag, then the descriptor the thread pointer names),
-// and mappings come from the host. Only one thread runs.
+// and mappings come from the host. One thread runs at a time.
 extern crate self as libbreenix;
 use std::sync::atomic::{AtomicBool, Ordering::*};
 use allocation_string as string;
@@ -103,11 +103,11 @@ fn instructions() -> u64 {
     info[31]
 }
 
-fn install_cache() -> &'static stdlib::alloc_cache::ThreadCache {
-    let cache = Box::leak(Box::new(stdlib::alloc_cache::ThreadCache::for_stack(0, usize::MAX)));
+fn install_cache() {
+    let cache = Box::leak(Box::new(stdlib::alloc_cache::ThreadCache::new()));
+    cache.bind_to_caller();
     unsafe { DESCRIPTOR = cache };
     READY.store(true, Release);
-    cache
 }
 
 /// Best of seven runs of a million warm pairs: instructions and ns per pair.
@@ -140,14 +140,15 @@ fn measure() -> (u64, f64) {
 }
 
 fn main() {
-    let cache = install_cache();
+    install_cache();
     let (cached, cached_ns) = measure();
     println!("instructions per malloc/free pair: {cached}");
     println!("ns per pair on this host: {cached_ns:.2}");
-    // The same pairs with the cache bypassed: each takes the central heap's
-    // lock and arena path, the out-of-line work a warm pair must not reach.
-    cache.bind_stack(0, 0);
-    let (central, central_ns) = measure();
+    // The same pairs from another thread that reaches this descriptor, as a
+    // raw clone without CLONE_SETTLS does: it is not the cache's owner, so
+    // each pair takes the central heap's lock and arena path, the
+    // out-of-line work a warm pair must not reach. This thread waits.
+    let (central, central_ns) = std::thread::spawn(measure).join().unwrap();
     println!("instructions per central malloc/free pair: {central}");
     println!("ns per central pair on this host: {central_ns:.2}");
 }

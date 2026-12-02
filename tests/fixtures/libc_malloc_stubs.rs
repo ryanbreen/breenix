@@ -155,7 +155,13 @@ thread_local! {
 }
 fn malloc_thread_cache() -> *const alloc_cache::ThreadCache {
     thread_local! {
-        static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::for_stack(0, usize::MAX)) };
+        static CACHE: HostThreadCache = {
+            // Owned by the thread that first reaches it, as libc binds a
+            // thread's cache when the thread starts.
+            let cache = alloc_cache::ThreadCache::new();
+            cache.bind_to_caller();
+            HostThreadCache(cache)
+        };
     }
     if let Some(shared) = CACHE_ALIAS.with(|alias| alias.get()) {
         return std::ptr::with_exposed_provenance(shared);

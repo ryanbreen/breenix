@@ -105,7 +105,13 @@ fn fork_child_thread_id() -> u32 {
 
 fn malloc_thread_cache() -> *const stdlib::alloc_cache::ThreadCache {
     use stdlib::alloc_cache::ThreadCache;
-    thread_local! { static CACHE: ThreadCache = const { ThreadCache::for_stack(0, usize::MAX) }; }
+    thread_local! {
+        static CACHE: ThreadCache = {
+            let cache = ThreadCache::new();
+            cache.bind_to_caller();
+            cache
+        };
+    }
     CACHE.with(std::ptr::from_ref)
 }
 
