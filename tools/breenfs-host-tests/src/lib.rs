@@ -3,6 +3,16 @@
 
 extern crate alloc;
 
+#[cfg(not(test))]
+extern crate spin_raw as spin;
+// Count the spin mutexes taken by the included kernel code in a host replay.
+#[cfg(test)]
+extern crate self as spin;
+#[cfg(test)]
+mod counted_mutex;
+#[cfg(test)]
+pub use {counted_mutex::Mutex, spin_raw::Once};
+
 #[path = "../../../kernel/src/fs/breenfs/abi.rs"]
 pub mod abi;
 #[path = "../../../kernel/src/fs/breenfs/btree.rs"]

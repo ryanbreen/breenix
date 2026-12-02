@@ -32,6 +32,8 @@ pub mod measurement {
         static REFRESH_CALLS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
         static MUTATIONS: core::cell::Cell<[u64; 8]> = const { core::cell::Cell::new([0; 8]) };
         static DECODES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+        static LEAF_OCCUPANCIES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+        static NODE_CACHE: core::cell::Cell<[u64; 2]> = const { core::cell::Cell::new([0; 2]) };
         static ITEMS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
         static FS_RESERVATIONS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
         static SPACE_RESERVATIONS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
@@ -105,6 +107,21 @@ pub mod measurement {
     }
     pub(super) fn decoded() {
         DECODES.with(|count| count.set(count.get() + 1));
+    }
+    pub fn take_leaf_occupancies() -> u64 {
+        LEAF_OCCUPANCIES.with(|count| count.replace(0))
+    }
+    pub(super) fn leaf_occupancy() {
+        LEAF_OCCUPANCIES.with(|count| count.set(count.get() + 1));
+    }
+    pub fn take_node_cache() -> [u64; 2] {
+        NODE_CACHE.with(|count| count.replace([0; 2]))
+    }
+    pub(crate) fn node_cache_lookup(hit: bool) {
+        NODE_CACHE.with(|count| {
+            let [lookups, misses] = count.get();
+            count.set([lookups + 1, misses + u64::from(!hit)]);
+        });
     }
     pub(super) fn node(addr: u64, level: u8) {
         NODES.with(|nodes| { nodes.borrow_mut().insert(addr); });
@@ -415,6 +432,8 @@ impl Node {
     }
     fn used(&self) -> usize {
         if self.header.level == 0 {
+            #[cfg(test)]
+            measurement::leaf_occupancy();
             21 * self.items.len() + self.payload_bytes
         } else {
             37 * self.children.len()
@@ -563,6 +582,8 @@ fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error
     // A leaf's payloads lie after its item headers: one copy of that
     // area backs each item (DEV-88(2)).
     let payloads = if header.level == 0 && n != 0 {
+        #[cfg(test)]
+        measurement::leaf_occupancy();
         Some(Value::buffer(&bytes[end..], header.addr)?)
     } else {
         None

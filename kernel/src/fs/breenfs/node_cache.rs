@@ -543,7 +543,10 @@ impl DecodedNodes {
     fn get(&self, ptr: BlockPtr) -> Option<Result<Arc<Node>, Error>> {
         let mut state = self.state.lock();
         let cache = &mut state.cache;
-        let slot = cache.find(ptr)?;
+        let slot = cache.find(ptr);
+        #[cfg(test)]
+        btree::measurement::node_cache_lookup(slot.is_some());
+        let slot = slot?;
         cache.touch(slot);
         let entry = cache.entry(slot);
         // The cache key names the incarnation. An exact pointer still has to
