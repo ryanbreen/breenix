@@ -895,6 +895,22 @@ Rows over 3% worse in the pair against their own Linux run:
 2. A per-thread identity register written by the kernel (for example TPIDRRO_EL0 holding the thread ID), so the owner check needs no stack bound. This is a user ABI change.
 3. Keep origin/main's compare-exchange guard for callers off their stack, in a second per-thread cache. A raw clone would then share that second cache with its creator's off-stack code, which check-first test (3) forbids.
 
+### M2 review round 1 (December 2)
+
+The #3468 review at c8f34712d raised one Critical and five Majors. One Major is closed. One Major is answered in part, and the rest of it is open. The Critical and the other Majors wait for a coordinator ruling, so the PR stays a draft.
+
+- **Critical: a raw clone whose stack lies inside its creator's range shares the creator's cache. Confirmed and open.** The new check `a_raw_clone_on_a_stack_inside_its_creators_never_uses_its_creators_cache` (e1ebe4d05) binds the creator's range to cover the clone's stack. It fails at this round's head: 16 of the clone's 16 blocks were the creator's cached block. Two such callers on different CPUs can both load IDLE and pop the same entry. The stack pointer is the only per-thread value libc's lookup can tell apart, so a fix needs one of these. Each changes the user ABI or reverses the M2 design, so the choice is the coordinator's (DEV-39(2)):
+  1. a thread identity the kernel writes per thread, for example TPIDRRO_EL0 holding the thread ID, with a counterpart on x86-64;
+  2. a CLONE_VM child made without CLONE_SETTLS starts with no thread pointer, so it finds no descriptor and takes the central heap (such clones also lose TLS, errno included);
+  3. origin/main's compare-exchange guard, which gives up M2's gain;
+  4. accepting the limitation as documented above.
+  Option 1 would also give rustc's stacker segments the fast path, because the owner check would no longer depend on the stack.
+- **Major: a fork child no longer reclaims idle siblings' cached blocks. Confirmed and open.** The owner's plain stores give a copied sibling bin no ordering. Reclaiming it again needs a release store on each cache exit, which test (1) bounds at 0 steps, or a fork that quiesces the sibling threads. Both are design changes to the guard. The cost is each sibling's bin contents at the fork: at most 8 blocks per class up to 2 KiB, 6 at 4 KiB and 2 above, about 170 KiB per sibling, and their arenas cannot be unmapped. The review's other two fork points are already on origin/main: a raw clone's hold taken for the survivor's own, and a bare fork syscall with no lock recovery. They are filed as #3471.
+- **Major: no arena-header classification. Open.** This is still the data-structure decision recorded above. The review found no misclassification of valid pointers by the per-block tag.
+- **Major: the tests miss the critical case. Answered in part.** The in-range check above is the missing case, and it is red. The signal and fork checks pass on origin/main, because they cover properties origin/main's guard already had; DEV-175 asks for them "under the new guard", so they guard against a regression and have no form that fails on main.
+- **Major: no enforced fast-pair cost bound. Closed (babd2d5cd).** `tests/libc_malloc_cost_test.py` now bounds the warm pair at 140 retired instructions. It also measures the same pairs with the cache bypassed and requires that central pair to exceed the bound, so a warm pair routed to out-of-line code fails. At this round's head: 121 instructions and 3.04 ns per warm pair; 261 instructions and 14.81 ns per central pair; 0 atomic or release steps in `malloc` and `free`. Deviation from DEV-175's wording: no instruction bound can fail on origin/main, which retires 113 per pair against this head's 121. The bound origin/main fails is the step bound (5 steps in each function), and the instruction bound catches out-of-line routing.
+- **Major: the other-row gate. Open.** The review is right that `rustc -vV` prints its version during option handling, before compilation queries, so the stacker profile does not explain `process.rustc-first-output`'s +3.5%. By DEV-82(2)'s 3% bar the row counts as a regression until it is settled, either by a profile of that case, which this round's brief does not include, or by the ruling on the owner check.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
