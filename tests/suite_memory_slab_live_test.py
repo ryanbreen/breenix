@@ -20,8 +20,31 @@ each passed a 49-page leak at 48).
 The production reader, settle loop and verdict run here against fixture proc files
 (the Rust half), and the production scorer against the serial the runner prints (the
 Python half). No guest is involved. On the verdict before DEV-158 the partial-slab
-leak, the fragmentation beside 40 counted pages, the slack past the bound and the
-records' per-class rows each answer differently.
+leak, the fragmentation beside 40 counted pages and the records' per-class rows each
+answer differently.
+
+DEV-162(3)(a), after the round 2 review of #3443: the slab credit is one aggregate,
+never a sum of per-class positives. S is the classes' net change in slabs and L their
+net change in live objects as pages (an object gained takes its share of a slab, one
+freed gives back its bytes, so L is rounded against the credit). The credit is
+S - max(L, 0), capped at the classes' bounds summed, and only the credit is rounded,
+down. Slack past the cap counts as pages; no class's slack fails the reading on its own.
+So for any reading the counted shortfall is at least the non-slab pages kept plus
+max(L, 0): a non-slab leak counts in full whenever the slab layer's net pages do not
+grow, and a live slab leak counts page for page. Each of these answers differently at
+ea9c328fd:
+  - Major 2: a leak-free redistribution of one class from 16 slabs (62 live 1024-byte
+    objects) to 46 (61 live), slack growth 30.25 against a per-class bound of 30, failed
+    with 0 pages counted; it passes;
+  - Major 3's second witness: 49 non-slab frames, a one-slab fragment with no live
+    growth in one class and a full slab given back by another, passed at 48; it fails
+    at 49;
+  - a 49-page non-slab leak beside two slabs given back passed at 47; it fails at 49;
+  - slack 48 pages past the cap passed nowhere (the class bound failed it); it passes,
+    and 49 past fails, counted.
+Major 3's first witness (49 live pages leaked in one class while 1 live page is freed in
+another) is by design under DEV-162(2): it nets 48 live pages, and passes at 48 under
+both verdicts.
 """
 import json
 from pathlib import Path
@@ -133,22 +156,31 @@ const SLAB_BOUND: u64 = @BOUND@;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 9] = [
+    let scenarios: [(&str, fn()); 13] = [
         ("49 live pages in new slabs", a_live_leak_in_new_slabs_fails),
         ("49 full 400-byte slabs", a_leak_that_fills_slabs_with_a_tail_fails),
         ("49 live pages across two classes", a_leak_split_across_two_classes_fails),
         ("49 live pages in slabs already held", a_live_leak_in_partly_filled_slabs_fails),
         ("20 slab pages of fragmentation", fragmentation_with_no_live_growth_passes),
-        ("slack past the bound", slack_growth_past_the_class_bound_fails),
+        ("slack past the cap", slack_past_the_cap_counts_as_pages),
         ("a free inside a slab that stays", a_free_inside_a_held_slab_offsets_no_leak_elsewhere),
         ("a live allocator at the before reading", a_live_allocators_objects_at_the_before_reading_offset_no_leak),
         ("the records' class rows", the_records_print_each_class),
+        ("Major 2: a leak-free redistribution", a_leak_free_redistribution_past_one_class_bound_passes),
+        ("Major 3: a fragment beside a returned slab", a_fragment_beside_a_returned_slab_hides_no_frames),
+        ("Major 3: a live leak beside a live free", a_live_leak_beside_a_live_free_nets_by_design),
+        ("a non-slab leak beside slabs given back", a_non_slab_leak_beside_slabs_given_back_counts_in_full),
     ];
+    // Each scenario runs whatever the one before it answered, so a red run names each.
+    let mut failed = Vec::new();
     for (name, scenario) in scenarios {
         println!("scenario: {name}");
         fixture::reset();
-        scenario();
+        if std::panic::catch_unwind(scenario).is_err() {
+            failed.push(name);
+        }
     }
+    assert!(failed.is_empty(), "scenarios failed: {failed:?}");
 }
 
 fn reading() -> memory::Sample {
@@ -230,22 +262,89 @@ fn fragmentation_with_no_live_growth_passes() {
     assert_eq!(memory::counted_shortfall(&before, &after), 40, "{line}");
 }
 
-/// One class's slack grows one page past the bound, with no live growth.
-fn slack_growth_past_the_class_bound_fails() {
-    let before = reading();
-    fixture::set(1024, 10 + SLAB_BOUND + 1, 40);
-    let after = reading();
-    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
-    assert!(!reclaimed, "the 1024-byte class's slack grew {} pages and the reading passed: {line}", SLAB_BOUND + 1);
-    let detail = memory::verdict_detail("fixture", &before, &after);
-    assert!(detail.contains("slab class 1024"), "the verdict does not name the class: {detail}");
+/// DEV-162(3)(a): the credit is capped at the classes' bounds summed (6 classes here),
+/// and slack past the cap counts as pages rather than failing the reading outright. One
+/// class's slack grows by the cap and 48 pages with no live growth: 48 counted, PASS
+/// (the per-class bound failed it at ea9c328fd). By the cap and 49: 49 counted, FAIL.
+fn slack_past_the_cap_counts_as_pages() {
+    let cap = 6 * SLAB_BOUND;
+    for (past, passes) in [(48, true), (49, false)] {
+        fixture::reset();
+        let before = reading();
+        fixture::set(1024, 10 + cap + past, 40);
+        let after = reading();
+        let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+        let detail = memory::verdict_detail("fixture", &before, &after);
+        assert_eq!(memory::counted_shortfall(&before, &after), past as i64, "{line} {detail}");
+        assert_eq!(reclaimed, passes, "slack {past} pages past the cap: {line} {detail}");
+    }
+}
 
-    fixture::reset();
+/// The round 2 review of #3443, Major 2: one class goes from 16 slabs holding 62 live
+/// 1024-byte objects to 46 slabs holding 61, all of them able to be nonempty. Its slack
+/// grows 30.25 pages, past one class's bound of 30, with no live growth and no other
+/// change: 30 pages short, 30 credited, 0 counted.
+fn a_leak_free_redistribution_past_one_class_bound_passes() {
+    fixture::set(1024, 16, 62);
     let before = reading();
-    fixture::set(1024, 10 + SLAB_BOUND, 40);
+    fixture::set(1024, 46, 61);
     let after = reading();
+    assert_eq!(before.free - after.free, 30);
     let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
-    assert!(reclaimed, "slack growth at the bound failed: {line}");
+    let detail = memory::verdict_detail("fixture", &before, &after);
+    assert!(reclaimed, "a leak-free redistribution failed: {line} {detail}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 0, "{detail}");
+}
+
+/// The round 2 review of #3443, Major 3's second witness: 49 frames leak outside the
+/// heap, the 512-byte class gains one slab with no live growth (a fragment), and the
+/// 2048-byte class gives back one full slab with its two objects. The slab layer's net
+/// pages do not grow, so nothing is credited and the leak counts in full: 49. Credited per
+/// class from positive changes only, the fragment's page offset a leak page: 48, PASS.
+fn a_fragment_beside_a_returned_slab_hides_no_frames() {
+    let before = reading();
+    fixture::OTHER.fetch_add(49, Ordering::Relaxed);
+    fixture::set(512, 11, 60);
+    fixture::set(2048, 9, 18);
+    let after = reading();
+    assert_eq!(before.free - after.free, 49);
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    let detail = memory::verdict_detail("fixture", &before, &after);
+    assert!(!reclaimed, "49 non-slab frames passed beside a fragment and a returned slab: {line} {detail}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 49, "{detail}");
+}
+
+/// The round 2 review of #3443, Major 3's first witness, by design (DEV-162(2)): 196 live
+/// 1024-byte objects (49 pages) leak into 50 new slabs while the 2048-byte class frees a
+/// full slab's two objects (1 live page) and gives the slab back. The free count falls 49;
+/// the live bytes grow 48 pages net, and the one slab of slack is credited: 48, PASS, as
+/// main's free count and ea9c328fd's verdict both read it.
+fn a_live_leak_beside_a_live_free_nets_by_design() {
+    let before = reading();
+    fixture::set(1024, 60, 40 + 196);
+    fixture::set(2048, 9, 18);
+    let after = reading();
+    assert_eq!(before.free - after.free, 49);
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    let detail = memory::verdict_detail("fixture", &before, &after);
+    assert!(reclaimed, "the netted leak's expected answer is PASS at 48: {line} {detail}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 48, "{detail}");
+}
+
+/// DEV-162(3)(a)'s invariant: a non-slab leak counts in full whenever the slab layer's
+/// net pages do not grow. 49 frames leak outside the heap while the 2048-byte class frees
+/// four objects and gives back their two slabs: the free count falls 47, and the slabs
+/// given back offset nothing, so 49 are counted.
+fn a_non_slab_leak_beside_slabs_given_back_counts_in_full() {
+    let before = reading();
+    fixture::OTHER.fetch_add(49, Ordering::Relaxed);
+    fixture::set(2048, 8, 16);
+    let after = reading();
+    assert_eq!(before.free - after.free, 47);
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    let detail = memory::verdict_detail("fixture", &before, &after);
+    assert!(!reclaimed, "a 49-page non-slab leak passed beside two slabs given back: {line} {detail}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 49, "{detail}");
 }
 
 /// The 512-byte class frees 30 of its 60 objects inside slabs that stay held, and 49
@@ -371,13 +470,82 @@ class ScorerVerdict(unittest.TestCase):
         ok, why = score(serial(CLASSES, after, 'PASS', other=(10, 50)))
         self.assertTrue(ok, why)
 
-    def test_slack_growth_past_the_class_bound_fails_naming_it(self):
-        after = {**CLASSES, 1024: (10 + SLAB_BOUND + 1, 40)}
-        for runner in ('FAIL', 'PASS'):
-            with self.subTest(runner=runner):
-                ok, why = score(serial(CLASSES, after, runner))
-                self.assertFalse(ok, why)
-                self.assertIn('slab class 1024', why)
+    def test_slack_past_the_cap_counts_as_pages(self):
+        # DEV-162(3)(a): the credit is capped at the classes' bounds summed; slack past it
+        # counts as pages and fails no reading on its own.
+        cap = len(CLASSES) * SLAB_BOUND
+        ok, why = score(serial(CLASSES, {**CLASSES, 1024: (10 + cap + 48, 40)}, 'PASS'))
+        self.assertTrue(ok, why)
+        ok, why = score(serial(CLASSES, {**CLASSES, 1024: (10 + cap + 49, 40)}, 'FAIL'))
+        self.assertFalse(ok, why)
+        self.assertIn('49 counted', why)
+
+    def test_a_leak_free_redistribution_past_one_class_bound_passes(self):
+        # The round 2 review of #3443, Major 2: 16 slabs with 62 live 1024-byte objects to
+        # 46 slabs with 61; slack grows 30.25 pages with no live growth.
+        before = {**CLASSES, 1024: (16, 62)}
+        after = {**CLASSES, 1024: (46, 61)}
+        ok, why = score(serial(before, after, 'PASS'))
+        self.assertTrue(ok, why)
+        ok, why = score(serial(before, after, 'FAIL'))
+        self.assertFalse(ok, why)
+        self.assertIn('contradicts its own figures', why)
+
+    def test_a_fragment_beside_a_returned_slab_hides_no_frames(self):
+        # Major 3's second witness: 49 non-slab frames, a 512-byte fragment with no live
+        # growth, and a full 2048-byte slab given back with its two objects.
+        after = {**CLASSES, 512: (11, 60), 2048: (9, 18)}
+        ok, why = score(serial(CLASSES, after, 'FAIL', other=(10, 59)))
+        self.assertFalse(ok, why)
+        self.assertIn('49 counted', why)
+        ok, why = score(serial(CLASSES, after, 'PASS', other=(10, 59)))
+        self.assertFalse(ok, why)
+
+    def test_a_live_leak_beside_a_live_free_nets_by_design(self):
+        # Major 3's first witness, by design (DEV-162(2)): 49 live pages leaked while 1
+        # live page is freed and its slab given back reads 48, PASS.
+        after = {**CLASSES, 1024: (60, 40 + 196), 2048: (9, 18)}
+        ok, why = score(serial(CLASSES, after, 'PASS'))
+        self.assertTrue(ok, why)
+        ok, why = score(serial(CLASSES, after, 'FAIL'))
+        self.assertFalse(ok, why)
+
+    def test_a_non_slab_leak_beside_slabs_given_back_counts_in_full(self):
+        after = {**CLASSES, 2048: (8, 16)}
+        ok, why = score(serial(CLASSES, after, 'FAIL', other=(10, 59)))
+        self.assertFalse(ok, why)
+        self.assertIn('49 counted', why)
+
+    def test_the_count_is_at_least_the_non_slab_pages_and_the_live_growth(self):
+        # DEV-162(3)(a)'s invariant over a grid of readings: whatever the classes do, the
+        # counted shortfall is at least the non-slab pages kept plus the live growth in
+        # pages (max(L, 0)), so a non-slab leak counts in full whenever the slab layer's
+        # net pages do not grow and a live slab leak counts page for page; and a reading
+        # with no live growth and slack within the cap counts exactly the non-slab pages.
+        from fractions import Fraction
+        changes = [(-2, -4), (-1, 0), (0, 0), (0, 8), (1, 0), (3, 1), (5, -3), (20, 0), (2, 30)]
+        for kept in (0, 30, 49):
+            for d512 in changes:
+                for d2048 in changes[:5]:
+                    before = dict(CLASSES)
+                    after = {**CLASSES, 512: (10 + d512[0], 60 + d512[1]), 2048: (10 + d2048[0], 20 + d2048[1])}
+                    if any(live > slabs * (4096 // size) for size, (slabs, live) in after.items()):
+                        continue
+                    live = sum(Fraction(after[size][1] - before[size][1], 4096 // size) for size in (512, 2048))
+                    floor = kept + max(live, 0)
+                    free_short = kept + d512[0] + d2048[0]
+                    with self.subTest(kept=kept, d512=d512, d2048=d2048):
+                        text = serial(before, after, 'PASS' if floor <= 48 else 'FAIL', other=(10, 10 + kept))
+                        ok, why = score(text)
+                        records = [line for line in text.splitlines() if line.startswith('SUITE fixture MEMORY ')]
+                        credit, slab_credit, problem = SCORER['memory_credit'](
+                            'fixture', ' ' + records[0], ' ' + records[1],
+                            [line for line in text.splitlines() if line.startswith('SUITE_MEMORY_DETAIL fixture ')])
+                        self.assertIsNone(problem)
+                        counted = free_short - credit - slab_credit
+                        self.assertGreaterEqual(counted, floor, why)
+                        if live <= 0:
+                            self.assertEqual(counted, kept, why)
 
     def test_slab_rows_must_match_the_reading(self):
         text = serial(CLASSES, CLASSES, 'PASS')
