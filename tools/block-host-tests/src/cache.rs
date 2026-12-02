@@ -681,6 +681,24 @@ fn release_clean_drops_every_clean_unpinned_entry() {
     assert_eq!((release.released, release.kept), (0, 1), "a dirty entry is kept until its commit");
 }
 
+#[test]
+fn release_clean_returns_leaf_directory_bytes_to_baseline() {
+    const SECTORS: usize = 1024;
+    let device = Arc::new(RecordingDevice::with_blocks(SECTORS as u64));
+    let cache = BufferCache::with_capacity(HostWait::new(device.clone()), SECTORS * CHARGED_SIZE);
+    let baseline = cache.leaf_directory_bytes();
+    let mut bytes = vec![0; SECTORS * SIZE];
+
+    cache.read(&*device, 0, &mut bytes[..SIZE]).unwrap();
+    let first_leaf = cache.leaf_directory_bytes();
+    cache.read_blocks(&*device, 1, SECTORS - 1, &mut bytes[SIZE..]).unwrap();
+    assert!(cache.leaf_directory_bytes() > first_leaf);
+
+    let release = cache.release_clean();
+    assert_eq!((release.released, release.kept), (SECTORS, 0));
+    assert_eq!(cache.leaf_directory_bytes(), baseline);
+}
+
 /// A device of 16 KiB blocks, as BreenFS's node view is: block n holds n.
 struct Nodes;
 const NODE: usize = 16 * 1024;
