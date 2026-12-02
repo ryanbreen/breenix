@@ -973,6 +973,28 @@ Two Majors, both closed in this branch.
   - Signal return is covered only by the no-other-writer test (above).
   - Both branches of the fork check ran the hook, and a host fork child keeps its thread's register value, so the check did not show that the hook rebinds. A test-only value in `thread_id_register` now gives a host fork child a new ID, as the kernel does. With the rebind removed, `a_fork_child_owns_and_uses_its_survivors_cache` fails (child status 1, no reuse). `a_bare_fork_child_takes_the_central_heap` covers the bare fork system call. Both new checks passed before the fix: they add coverage and are not checks for it.
 
+## 15. M2 round 3: where bmake's and walk's time went (lane P, December 2)
+
+The DEV-184 sitting measured, against origin/main 0c371a51c, disk.walk +5.9% and compile.bmake +8.0% (its Linux half +5.0%), over the 3% bar, with both malloc rows about 48% faster. Ruling DEV-186(2) names one mechanism to check first: a thread made some other way than libc's `pthread_create` would keep an unbound cache and send its allocations to the central heap.
+
+**(a) The 4 ways a compile row's process gets a thread (pthread_create, process startup, fork, posix_spawn) bind a cache for the new thread's ID or exec before allocating, so the mechanism is not present.** From the code at 5f93ba454:
+
+- Rust std on Breenix creates threads through `libc::pthread_create` (`library/std/src/sys/pal/unix/thread.rs` in the pinned fork, 666252fd; `target_os = "breenix"` adds no other spawn path). libc's `pthread_create` makes the only thread clone in libc (`CLONE_VM | … | CLONE_SETTLS`, `pthread.rs`), whose child starts in `entry`, and `entry` calls `bind_to_caller()` before anything else.
+- The main thread binds in `startup`, which both the static crt (`crt.rs`) and the hosted shared library's `__breenix_libc_init` (`crt_shared.rs`, called by ld-breenix and by the hosted crt) run.
+- libc's `fork` goes through `libbreenix::process::fork`, which records the forking thread's ID for the child hook; `vfork` is that `fork`. `posix_spawn`'s raw `clone(SIGCHLD)` child (`spawn.rs`) runs only its attributes, file actions and exec before the new image's `startup` binds again; it takes the central heap for any allocation it makes before the exec.
+- libbreenix has no clone call site.
+- The staged binaries the rig runs import thread creation only from libc.so: `rustc` and `cargo` (NEEDED `libc.so`) and `librustc_driver-0db8d0877f796b37.so` import `pthread_create` and `fork` and no `clone` (`llvm-readelf --dyn-syms` on the ak5 and ak7 stages). The image's `/lib/libc.so` is built from the tree under test (the after build's staging record names `/lib/libc.so` from `target/kd/aarch64`).
+- A thread's ID cannot change under it: `install_thread_registers` writes TPIDRRO_EL0 from `thread.id()`, which is set when the thread is created (`process/manager.rs`), and exec's take-over of a thread group renames the process row, not the thread.
+- The existing profile bounds the user side too. At the round 2 head, bmake's window has libc.so at 622 of 17,240 user samples (3.6%), user time 4.31 CPU-s in a 5.20 s window. All of libc.so is about 0.15 CPU-s, about 3% of the row's wall time, so no change inside libc's malloc can account for an 8% rise.
+
+Deviations, each with its reason (DEV-39(2)):
+
+- **No red host test for (a).** DEV-186(2a) asks for a host test that is red at 5f93ba454 if the mechanism is real. The code shows it is not, and the binding under test is a direct `bind_to_caller()` call in `entry`, which issues Breenix clone and futex calls and cannot run on the host; the host fixture's thread cache binds on first use, as `entry` does. (b) makes no change.
+- **A counter of central heap entries by reason, read at exit.** `alloc_cache` counts each `refill` (malloc) and `drain_or_put` (free) by why the call left its cache: no cache, unbound, ID mismatch, busy, the owner's own bin refill or drain, or an oversize free. The counts are updated only in `refill` and `drain_or_put`, so the warm pair's code is unchanged. `exit` appends one line to the file `BREENIX_MALLOC_STATS` names (`docs/abi/libc-abi.md`), which works for a program whose stderr cargo parses. `the_central_heap_counts_why_a_call_left_its_cache` checks that an unbound cache's pair and a raw clone's pair are counted under their own reasons and the owner's warm pair adds 0 to each column. The counter and its test are one commit: the test checks the new counter, not a fix.
+- **The counter is read in a separate one-sample bmake run per half.** The rig's compile environment is fixed in `userland/bbench/rig.py` (lane S), so a driver outside the repository boots the stamped Breenix image as the rig does and runs the same bmake command with `BREENIX_MALLOC_STATS` added. origin/main has no counter, so its half has no reading; the after half's `unbound` and `id-mismatch` columns are the reading that matters.
+
+**(c) The kernel half adds no instruction to a syscall return that keeps its thread.** TPIDRRO_EL0 has one writer, `install_thread_registers`. Its five callers are the dispatches that put a thread on a CPU: the two context-switch restores, first entry, and the two ret-based dispatches, each in the branch that installs a new thread. Each call replaces the TPIDR_EL0 write that origin/main made at the same point, so the added cost is one MSR per dispatch. A syscall or exception that returns to the same thread writes neither register. walk's +5.9%, a row whose profile is BreenFS and kernel allocator time with 0.2% user, has no explanation in M2's code; the re-check below decides it.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
