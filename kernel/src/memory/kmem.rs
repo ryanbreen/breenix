@@ -124,8 +124,9 @@ fn begin_slab_page_op() -> SlabPageOp {
 
 impl SlabPageOp {
     /// Count the operation's frame as moved, once it has, before the
-    /// operation ends. A take that finds no frame does not call this, so it
-    /// leaves no release incomplete once it ends (Major 8).
+    /// operation ends. A take that finds no frame does not call this, nor does
+    /// a return the frame allocator refuses, so neither leaves a release
+    /// incomplete once it ends (Major 8, and the review of f6fb77e57's Minor).
     fn moved(self) {
         SLAB_PAGES_MOVED.fetch_add(1, Ordering::SeqCst);
     }
@@ -282,8 +283,13 @@ impl Backing for KernelPages {
     fn give_page(&self, page: NonNull<u8>) {
         if let Some(frame) = frame_of(page) {
             let op = begin_slab_page_op();
-            super::frame_allocator::deallocate_slab_frame(frame);
-            op.moved();
+            // A refused return (a stale or double release) moves no frame, so it
+            // leaves no release incomplete (the review of f6fb77e57's Minor).
+            if super::frame_allocator::deallocate_slab_frame(frame)
+                == super::frame_allocator::ReturnOutcome::Returned
+            {
+                op.moved();
+            }
             note_heap_frames(-1);
         }
     }
