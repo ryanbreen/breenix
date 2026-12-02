@@ -285,6 +285,49 @@ fn d4_first_flush_crash_cannot_expose_new_nodes_to_the_old_generation() {
 }
 
 #[test]
+fn d4_decoded_budget_scales_with_ram_and_evicts_cold_nodes() {
+    let durable = Superblock {
+        fs_uuid: [42; 16],
+        generation: 1,
+        total_blocks: 16384,
+        ..Superblock::default()
+    };
+    let disk = Arc::new(Disk::new(vec![0; 64 * 1024 * 1024]));
+    let mut node = btree::Node {
+        header: NodeHeader { fs_uuid: durable.fs_uuid, generation: 1, tree: 1, ..NodeHeader::default() },
+        items: vec![(Key::default(), btree::Value::copy(b"payload").unwrap())],
+        children: Vec::new(),
+    };
+    // A decoded leaf retains its payload buffer, so these nodes consume
+    // more than 4 MiB. The same working set goes through both budgets.
+    let pointers: Vec<_> = (0..300).map(|i| {
+        node.header.addr = 20 + 4 * i;
+        let (ptr, bytes) = node.encode().unwrap();
+        disk.write_block(ptr.addr, &bytes).unwrap();
+        ptr
+    }).collect();
+
+    for (ram_mib, cold_reads) in [(512, 1), (2048, 0)] {
+        let cache = BufferCache::new(NoWait);
+        let decoded = Arc::new(DecodedNodes::new(ram_mib << 20));
+        let store = CachedNodeStore::with_device(&cache, disk.clone(), &durable, decoded.clone());
+        for (i, &ptr) in pointers.iter().enumerate() {
+            store.read_node(ptr).unwrap();
+            if i % 32 == 0 {
+                store.read_node(pointers[0]).unwrap();
+            }
+        }
+        let probe = CachedNodeStore::with_device(&cache, disk.clone(), &durable, decoded);
+        let reads = disk.reads.load(Ordering::Relaxed);
+        probe.read_node(pointers[0]).unwrap();
+        probe.read_node(*pointers.last().unwrap()).unwrap();
+        assert_eq!(disk.reads.load(Ordering::Relaxed), reads, "hot nodes on {ram_mib} MiB");
+        probe.read_node(pointers[1]).unwrap();
+        assert_eq!(disk.reads.load(Ordering::Relaxed) - reads, cold_reads, "cold node on {ram_mib} MiB");
+    }
+}
+
+#[test]
 fn metadata_cache_keeps_an_unchanged_leaf_across_install() {
     let (fs, disk, inodes) = fixture(256);
     let unchanged = inodes[129];
