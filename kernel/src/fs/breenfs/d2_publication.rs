@@ -89,3 +89,37 @@ fn leaf_edits_recover_across_publication_cuts() {
         }
     }
 }
+
+#[test]
+fn leaf_edit_publications_match_main_bytes() {
+    let (fs, disk) = mounted(2_183_003);
+    let captures = std::env::var_os("BREENFS_D2_CAPTURE").map(std::path::PathBuf::from);
+    let baseline = std::env::var_os("BREENFS_D2_BASELINE").map(std::path::PathBuf::from);
+
+    fs.xattr(2, Xattr::Set {
+        name: b"user.occupancy", value: b"initial", mode: XattrSet::Upsert,
+    }).unwrap();
+    for generation in 2..=3 {
+        // Replace the value before admitting the generation's namespace edits,
+        // which can consume the free-space grant available to a later xattr.
+        let payload = [generation as u8; 86];
+        let length = if generation == 2 { payload.len() } else { 29 };
+        fs.xattr(2, Xattr::Set {
+            name: b"user.occupancy", value: &payload[..length], mode: XattrSet::Replace,
+        }).unwrap();
+        if generation == 2 { grow(&fs); } else { shrink(&fs); }
+        publish(&fs, generation);
+
+        let image = disk.durable_image();
+        let filename = alloc::format!("generation-{generation}.raw");
+        if let Some(path) = &baseline {
+            let expected = std::fs::read(path.join(&filename)).unwrap();
+            assert_eq!(image.len(), expected.len());
+            assert!(image == expected, "generation {generation} differs from main");
+        }
+        if let Some(path) = &captures {
+            std::fs::write(path.join(filename), &image).unwrap();
+        }
+        recovered(image, generation, 2_183_030 + generation as usize);
+    }
+}
