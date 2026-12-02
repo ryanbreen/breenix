@@ -426,6 +426,32 @@ terminals 8, networking 21, libc 13, rust-std 8, utilities 10, sdk 11, gpu 14, b
 ui-testing 12, gui-apps 13, files-io 8. None reaches 48, but a lower bound cannot show
 that a suite passes.
 
+### Acceptance boot 1 at 38f83bb17: two suites' readings did not settle
+
+One ARM64 QEMU boot, processes, breengel and gui-apps in the phase 2 order, 6:52 to 7:05 PM
+ET, evidence in `churnslab/r4/` (prediction.md written before it). Scored: 1 of 3 suites
+passed. Every case passed (processes 154 of 154, breengel 401 of 401 with windows/churn
+PASS, gui-apps 74 of 74), and gui-apps' reading passed with its class rows (counted 28,
+slab credit 24, settled in 205 and 507 ms). processes' and breengel's four readings
+(before and after each) each ended after 5 seconds with "the free count moved" by one
+page between the last two complete releases (92537 to 92538, 92002 to 92003, 90749 to
+90750, 90711 to 90712).
+
+The cause, from the code: the free count a release records includes the runner's own
+resident pages, and before each release the runner's allocator discards the pages around
+its live slots (`alloc_cache::drain`, `discard_unused_pages` in libs/libbreenix-libc).
+`settled` built each round's sample while the last was still alive, so the samples it
+carried across a release sat in other slots at consecutive releases. This branch added a
+per-class Vec to the sample (25 rows, a 2048-byte-class block). Where its two slots sit
+on pages differently, the runner keeps one more page resident at alternate releases,
+which depends on the runner's heap and fits two of three runners failing.
+
+The fix (check f5450473a, red at 38f83bb17: the blocks held at release 3 differ from
+release 2; fix eb809f446): `settled` carries `last` and `previous` and refreshes them in
+place (`Sample::refresh`), so the round's new sample and `hold`'s copies live only
+between releases; the timeout path takes its closing release before it copies the
+stamps. The second boot tests this reading of the code.
+
 ## Acceptance result of 788d634cb (an earlier round)
 
 The kernel and userspace trees at 788d634cb, the first acceptance boot's head
