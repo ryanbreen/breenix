@@ -34,7 +34,8 @@ static RELEASING: AtomicBool = AtomicBool::new(false);
 static ALLOCATING: AtomicUsize = AtomicUsize::new(0);
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
-#[repr(align(64))]
+// Keep shards on separate cache lines on hosts with 128-byte lines too.
+#[repr(align(128))]
 struct InvalidationCounter(AtomicU64);
 
 #[cfg(not(test))]
