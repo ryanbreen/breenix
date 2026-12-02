@@ -98,6 +98,11 @@ const SLAB_SETTLE_SPINS: usize = 1 << 16;
 /// made from the others.
 static SLAB_STAMP_RETRIES: AtomicU64 = AtomicU64::new(0);
 static SLAB_STAMP_FAILED: AtomicU64 = AtomicU64::new(0);
+/// The spins reading releases waited for slab page operations in flight, in
+/// total and the most in one release (`span_release ... slab_settle_spins=
+/// slab_settle_spins_max=`), against `SLAB_SETTLE_SPINS` (DEV-166(5)).
+static SLAB_SETTLE_SPUN: AtomicU64 = AtomicU64::new(0);
+static SLAB_SETTLE_SPUN_MAX: AtomicU64 = AtomicU64::new(0);
 /// Whether a reading release is running (`ReleaseTurn`).
 static RELEASING: AtomicBool = AtomicBool::new(false);
 /// Span operations begun and ended (`SpanOp`).
@@ -478,6 +483,8 @@ pub fn release_kept_spans() -> bool {
     if !slab_stamped {
         SLAB_STAMP_FAILED.fetch_add(1, Ordering::Relaxed);
     }
+    SLAB_SETTLE_SPUN.fetch_add(settle_spins as u64, Ordering::Relaxed);
+    SLAB_SETTLE_SPUN_MAX.fetch_max(settle_spins as u64, Ordering::Relaxed);
     complete &= slab_stamped;
     complete &= SPAN_OPS_BEGUN.load(Ordering::SeqCst) == begun + own;
     if complete {
@@ -858,7 +865,13 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     let last = RELEASE_LAST.load(Ordering::SeqCst);
     let retries = SLAB_STAMP_RETRIES.load(Ordering::Relaxed);
     let failed = SLAB_STAMP_FAILED.load(Ordering::Relaxed);
-    writeln!(out, "span_release last={last} complete={complete} free_pages={free} slab_stamp_retries={retries} slab_stamp_failed={failed}")?;
+    let spun = SLAB_SETTLE_SPUN.load(Ordering::Relaxed);
+    let spun_max = SLAB_SETTLE_SPUN_MAX.load(Ordering::Relaxed);
+    writeln!(
+        out,
+        "span_release last={last} complete={complete} free_pages={free} slab_stamp_retries={retries} \
+         slab_stamp_failed={failed} slab_settle_spins={spun} slab_settle_spins_max={spun_max}"
+    )?;
     for id in arena_ids() {
         let Released { epoch, spans, used, slack } = with_locked(id, true, |locked| locked.released)
             .unwrap_or(Released { epoch: 0, spans: 0, used: 0, slack: 0 });

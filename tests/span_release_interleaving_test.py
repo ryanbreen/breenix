@@ -262,6 +262,10 @@ impl AtomicU64 {
         step();
         self.value.fetch_sub(value, order)
     }
+    pub fn fetch_max(&self, value: u64, order: Ordering) -> u64 {
+        step();
+        self.value.fetch_max(value, order)
+    }
 }
 
 pub struct AtomicUsize {
