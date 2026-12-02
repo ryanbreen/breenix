@@ -1497,10 +1497,13 @@ fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(
 /// still allows a free it counted and a take it missed (the review of f6fb77e57, Major
 /// 6), and a slab given back between the kmem and frames reads sets the slab page
 /// source's rows apart from its frames. So a point is taken only when MemFree reads the
-/// same at each of the three samples, the second frames report is byte for byte the
-/// first, and the second kmem report gives each slab class and slab page kind the same
-/// pages (`same_slab_pages`); otherwise both reports and MemFree are read again, failing
-/// the point when no try of `POINT_TRIES` holds still.
+/// same at each of the three samples, the second frames report gives each site the
+/// first's frames (`same_frame_sites`), and the second kmem report gives each slab class
+/// and slab page kind the same pages (`same_slab_pages`); otherwise both reports and
+/// MemFree are read again, failing the point when no try of `POINT_TRIES` holds still.
+/// The frames reports are compared by the site frames the verdict reads, not byte for
+/// byte: a teardown elsewhere moves their mapped counts and owner rows with no frame
+/// moving (the review of e4a8b6b46, Major 2).
 fn sample_point(frames: &mut [u8], kmem: &mut [u8], scratch: &mut [u8], incomplete: &mut i64)
     -> Result<((usize, usize, u64), usize), String>
 {
@@ -1538,7 +1541,7 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], scratch: &mut [u8], incomple
         let kmem_read = kmem_into(kmem)?;
         let free_between = mem_free_kb()?;
         let again = frames_into(scratch)?;
-        let frames_held = scratch[..again] == frames[..frames_read];
+        let frames_held = same_frame_sites(&frames[..frames_read], &scratch[..again]);
         let again = kmem_into(scratch)?;
         let kmem_held = same_slab_pages(&kmem[..kmem_read], &scratch[..again]);
         let free_last = mem_free_kb()?;
@@ -1559,6 +1562,24 @@ fn report_bytes(read: fn(&mut [u8]) -> Result<usize, String>) -> Result<usize, S
             result => return result,
         }
     }
+}
+
+/// Whether two frames reports give each allocation site the same frames: the frames and
+/// the location of each `site` row (`frame_sites`), in order. Compared in place, so the
+/// check takes no page between a point's reads.
+fn same_frame_sites(first: &[u8], second: &[u8]) -> bool {
+    match (core::str::from_utf8(first), core::str::from_utf8(second)) {
+        (Ok(first), Ok(second)) => site_frame_words(first).eq(site_frame_words(second)),
+        _ => false,
+    }
+}
+
+/// The frames and the location of each `site` row of a frames report.
+fn site_frame_words(report: &str) -> impl Iterator<Item = (Option<&str>, Option<&str>)> + '_ {
+    report.lines().filter(|line| line.starts_with("site ")).map(|line| {
+        let mut words = line.split_whitespace();
+        (words.nth(1), words.last())
+    })
 }
 
 /// Whether two kmem reports give each slab class and slab page kind the same pages: the
