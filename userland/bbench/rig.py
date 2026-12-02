@@ -1002,7 +1002,13 @@ class Rig:
             note = (f"Production kernel and system image at {short} on a BreenFS root; bbench "
                     f"run as sshtest. Compile rows: the staged hosted fork {FORK[:9]} ({FORK_AHEAD} commits "
                     f"ahead of Linux's {FORK_BASE['channel']}).")
-        note += f" Samples alternate Linux then Breenix. {tcp_summary(system, before, after)}."
+        if "linux" in self.systems:
+            order = "Linux then Breenix per sample of each case; both VMs stay up and one runs a sample at a time"
+            note += " Samples alternate Linux then Breenix."
+        else:
+            order = "Breenix only, one guest, samples taken in case order"
+            note += " Breenix-only samples."
+        note += f" {tcp_summary(system, before, after)}."
         if self.notes[system]:
             note += f" {len(self.notes[system])} VM restart(s)."
         # Each boot's launch profile. boot() refuses guests launched with different ones,
@@ -1011,8 +1017,7 @@ class Rig:
         provenance = {
             "system": system, "commit": commit, "vmShape": vm_shape(profiles[0]),
             "launchProfiles": profiles,
-            "samples": "Linux then Breenix per sample of each case; both VMs stay up and one "
-                       "runs a sample at a time",
+            "samples": order,
             "fixture": f"{FIXTURE_BYTES // MIB} MiB file written in the guest for the "
                        "driver-map rows",
             "tcpCounters": {"atBoot": before, "afterNetworkRows": after},
