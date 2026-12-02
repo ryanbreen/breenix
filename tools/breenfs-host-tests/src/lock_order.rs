@@ -47,6 +47,7 @@ struct Gate {
     // Requests on threads with this name stop inside the device until admitted.
     thread: Option<String>,
     reads: bool,
+    read_block: Option<u64>,
     writes: bool,
     entered: u32,
     tickets: u32,
@@ -99,7 +100,11 @@ impl Disk {
         let mut gate = self.gate.lock().unwrap();
         let stops = gate.thread.is_some()
             && gate.thread == name
-            && if kind == "read" { gate.reads } else { gate.writes };
+            && if kind == "read" {
+                gate.reads && gate.read_block.is_none_or(|wanted| wanted == block)
+            } else {
+                gate.writes
+            };
         if stops {
             gate.entered += 1;
             self.turn.notify_all();
@@ -114,6 +119,15 @@ impl Disk {
     /// Stop `thread`'s reads (and writes, with `writes`) inside the device.
     fn stop(&self, thread: &str, reads: bool, writes: bool) {
         *self.gate.lock().unwrap() = Gate { thread: Some(thread.into()), reads, writes, ..Gate::default() };
+    }
+    fn stop_read_of(&self, thread: &str, block: u64) -> ReleaseGate<'_> {
+        *self.gate.lock().unwrap() = Gate {
+            thread: Some(thread.into()),
+            reads: true,
+            read_block: Some(block),
+            ..Gate::default()
+        };
+        ReleaseGate(self)
     }
     /// Wait until the stopped thread has entered the device `count` times.
     fn entered(&self, count: u32, what: &str) {
@@ -133,6 +147,12 @@ impl Disk {
         self.gate.lock().unwrap().tickets += 1;
         self.turn.notify_all();
     }
+    fn admit_then_stop_read_of(&self, block: u64) {
+        let mut gate = self.gate.lock().unwrap();
+        gate.read_block = Some(block);
+        gate.tickets += 1;
+        self.turn.notify_all();
+    }
     fn release(&self) {
         // A failed assertion can poison the gate; release it anyway.
         *self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Gate::default();
@@ -140,6 +160,13 @@ impl Disk {
     }
     fn take_log(&self) -> Log {
         core::mem::take(&mut *self.log.lock().unwrap())
+    }
+}
+
+struct ReleaseGate<'a>(&'a Disk);
+impl Drop for ReleaseGate<'_> {
+    fn drop(&mut self) {
+        self.0.release();
     }
 }
 
@@ -466,26 +493,99 @@ fn a_reader_that_waited_across_a_commit_answers_from_the_new_generation() {
 
 #[test]
 fn a_publication_hold_lets_a_reader_finish_while_commits_keep_arriving() {
-    publication_hold(false);
-}
+    use crate::memory::file_map::{advise_dontneed, FillBatch, FillPage};
 
-/// The reader is the writer's own mount, or with `read_only` a read-only
-/// mount of the same device.
-fn publication_hold(read_only: bool) {
     let (disk, inos) = image();
     let fs = mount(&disk, 125);
-    let reader = if read_only {
-        Fs::mount(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 157, 1).unwrap()
-    } else {
-        fs.clone()
+    let node = fs.open(inos.f).unwrap();
+    let device = &fs.inner.mounted_root.device;
+    let mut block = phys(&fs, inos.f, 0);
+    assert!(!node.map.resident_indices().contains(&0));
+    let gate = disk.stop_read_of("reader-a", block);
+    let reader = {
+        let (fs, node) = (fs.clone(), node.clone());
+        spawn("reader-a", move || {
+            // Drive the backend fill in a private batch. A population claim
+            // would pin the clean page each intervening write leaves cached.
+            let transfer = fs.mapping_io(&node).unwrap();
+            let mut batch = FillBatch::new(0, 3 * BLOCK_SIZE as u64, 1).unwrap();
+            fs.fill(&node, transfer.as_ref(), &mut batch).unwrap();
+            assert_eq!(batch.outcome(0), FillPage::Data);
+            batch.page_mut(0).to_vec()
+        })
     };
+
+    for round in 1..=PASS_HOLD {
+        // Only the current extent's data read can stop the reader here.
+        // Publishing a different extent makes that pass's bytes unusable.
+        disk.entered(round, "reader A did not request the current data block");
+        assert!(
+            !device.publication_held(),
+            "reader took the hold before retry {round}"
+        );
+        let (writer, target) = (fs.clone(), node.clone());
+        bounded("writer", move || {
+            assert_eq!(
+                writer.write(&target, at(0), &pattern(20 + round as u8, BLOCK_SIZE)).map(|w| w.bytes),
+                Ok(BLOCK_SIZE)
+            );
+            writer.inner.signal.requested.store(true, Ordering::Release);
+            assert!(measurement::as_worker(&writer, || writer.commit_generation(0)).unwrap());
+        });
+        advise_dontneed(&node, 0, 1);
+        assert!(
+            !node.map.resident_indices().contains(&0),
+            "the committed page stayed resident after retry {round}"
+        );
+        let next = phys(&fs, inos.f, 0);
+        assert_ne!(block, next, "publication did not move the reader's extent");
+        block = next;
+        disk.admit_then_stop_read_of(block);
+    }
+
+    disk.entered(PASS_HOLD + 1, "reader A did not request data on the held pass");
+    let held = device.publication_held();
+    let generation = fs.inner.state.lock().durable.generation;
+    let writer = fs.clone();
+    let published = bounded("writer", move || {
+        // Dirty another file so the reader still needs its committed extent.
+        let other = writer.open(inos.b).unwrap();
+        assert_eq!(
+            writer.write(&other, at(0), &pattern(30, BLOCK_SIZE)).map(|w| w.bytes),
+            Ok(BLOCK_SIZE)
+        );
+        writer.inner.signal.requested.store(true, Ordering::Release);
+        measurement::as_worker(&writer, || writer.commit_generation(0)).unwrap()
+    });
+    assert!(
+        held && !published && fs.inner.state.lock().durable.generation == generation,
+        "no publication waited for the reader's hold (held={held}, published={published})"
+    );
+
+    drop(gate);
+    assert_eq!(
+        join(reader, "reader A did not finish"),
+        pattern(20 + PASS_HOLD as u8, BLOCK_SIZE)
+    );
+    assert!(!device.publication_held(), "reader A finished without releasing the hold");
+    assert!(
+        measurement::as_worker(&fs, || fs.commit_generation(0)).unwrap(),
+        "deferred publication did not resume"
+    );
+}
+
+/// Review M2 (#3310): a read-only reader past PASS_HOLD holds off the
+/// writer's publication, which runs on another mount of the device.
+#[test]
+fn a_read_only_readers_publication_hold_stops_the_writer() {
+    let (disk, inos) = image();
+    let fs = mount(&disk, 125);
+    let reader = Fs::mount(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 157, 1).unwrap();
     disk.stop("reader-a", true, false);
-    // On the writer's mount, A is a population (`reader_a`): a write of the
-    // file waits for a `read` of it from E3-7.
-    let a = spawn("reader-a", move || reader_a(&reader, inos.f, 0, read_only));
+    let a = spawn("reader-a", move || reader_a(&reader, inos.f, 0, true));
     // Each time A is in the device, publish a generation that moves the
     // block it is reading, so its next pass needs the device again.
-    let mut refused = 0;
+    let mut attempts = Vec::new();
     let mut round = 0;
     while !a.is_finished() {
         round += 1;
@@ -498,20 +598,26 @@ fn publication_hold(read_only: bool) {
         if a.is_finished() {
             break;
         }
+        let held = fs.inner.mounted_root.device.publication_held();
         let writer = fs.clone();
-        let published = bounded("writer", move || {
+        let (published, resident) = bounded("writer", move || {
             let node = writer.open(inos.f).unwrap();
             writer.write(&node, at(0), &pattern(20 + round as u8, BLOCK_SIZE)).unwrap();
             writer.inner.signal.requested.store(true, Ordering::Release);
-            measurement::service(&writer).unwrap()
+            let published = measurement::service(&writer).unwrap();
+            let resident = node.map.resident_indices().contains(&0);
+            (published, resident)
         });
-        refused += u32::from(!published);
+        attempts.push((held, published, resident));
         disk.admit();
     }
     disk.release();
     let read = join(a, "reader A did not finish").unwrap();
     assert_eq!(read, BLOCK_SIZE);
-    assert!(refused != 0, "no publication waited for the reader's hold");
+    assert!(
+        attempts.iter().any(|&(held, published, _)| held && !published),
+        "no publication waited for the reader's hold; attempts (held, published, resident): {attempts:?}"
+    );
 }
 
 /// A getdents64-shaped reply: records appended until `budget` of them fit.
@@ -891,13 +997,6 @@ fn a_read_only_mount_passes_from_the_newest_publication() {
     }
     let mode = observer.getattr(inos.f).map(|attrs| attrs.attrs.mode & 0o7777);
     assert_eq!(mode, Ok(0o640), "the observer passed from a view older than the newest publication");
-}
-
-/// Review M2 (#3310): a read-only reader past PASS_HOLD holds off the
-/// writer's publication, which runs on another mount of the device.
-#[test]
-fn a_read_only_readers_publication_hold_stops_the_writer() {
-    publication_hold(true);
 }
 
 /// Review M3 (#3310): each view a read-only mount moves to is read through
