@@ -5454,6 +5454,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 injection,
             )
         };
+        let sb = prepared.superblock().clone();
         let mut refresh = core::mem::take(&mut frozen.dirty_nodes);
         for ino in touched { refresh.insert_reserved(ino); }
         // INSTALL (601(4)): the second exclusion section. Swap the published
@@ -5469,7 +5470,6 @@ impl<W: Wait + 'static> BreenFs<W> {
             if result.is_ok() {
                 #[cfg(test)]
                 measurement::published();
-                let sb = prepared.superblock();
                 // Dirty-page drainage preserves the visible block count.
                 // A touch already retires its snapshot at the producer, and
                 // the scratch read applies that stamp before it can refill.
@@ -5480,10 +5480,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 state.publication_trim = trimmed_inode;
                 if let Some(committer) = state.committer.as_mut() {
-                    committer.install(sb);
+                    committer.install(&sb);
                 }
                 state.write_join = core::mem::take(&mut frozen.write_join);
                 state.memory_wait = None;
+                // Retain the encoding for deferred adoption, but the
+                // installed views must read a cache miss from the device.
+                prepared.mark_installed();
                 state.durable = sb.clone();
                 state.marked.retain(|&(generation, _)| generation > sb.generation);
                 state.durable_pending = Some(durable_pending);
@@ -5564,6 +5567,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         drop(frozen);
         preemption_point();
         self.inner.signal.wake_all();
+        if result.is_ok() {
+            self.inner.decoded.adopt_committed(&prepared);
+        } else {
+            self.inner.decoded.finish_adoption(&prepared);
+        }
         result.map(|_| true).map_err(|_| Errno(EIO))
     }
     /// The write group with its pressure callback and the shared slot of the
