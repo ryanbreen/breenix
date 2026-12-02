@@ -1,8 +1,12 @@
+use core::ops::Range;
+
 use crate::{Error, ErrorKind};
 
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static PROGRAM_HEADERS_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// Searches of the PT_LOAD ranges for an in-memory span.
+    pub(crate) static LOAD_SEARCHES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 const ELF_HEADER_SIZE: u64 = 64;
@@ -380,17 +384,35 @@ impl<'a> Image<'a> {
         flags: u32,
         source: u64,
     ) -> Result<u64, Error<'a>> {
+        self.load_span(address, size, flags, source)?;
+        // validate_loads checked that no biased PT_LOAD end overflows.
+        Ok(self.bias + address)
+    }
+
+    /// The link-time bounds of a PT_LOAD with `flags` that holds `size`
+    /// bytes at `address`, including its zero-filled tail. Any span inside
+    /// the result passes `address` with the same flags.
+    pub fn load_span(
+        self,
+        address: u64,
+        size: u64,
+        flags: u32,
+        source: u64,
+    ) -> Result<Range<u64>, Error<'a>> {
+        #[cfg(test)]
+        LOAD_SEARCHES.set(LOAD_SEARCHES.get() + 1);
         if let Some(ranges) = self.load_ranges {
-            // Writable loads are usually last. Every matching range gives
-            // the same result because the image has one validated bias.
-            if ranges.rchunks_exact(LOAD_RANGE_SIZE).any(|range| {
+            // Writable loads are usually last. Any matching range gives
+            // the same address because the image has one validated bias.
+            for range in ranges.rchunks_exact(LOAD_RANGE_SIZE) {
                 let start = u64::from_ne_bytes(range[..8].try_into().unwrap());
                 let end = u64::from_ne_bytes(range[8..16].try_into().unwrap());
                 let permissions = u32::from_ne_bytes(range[16..20].try_into().unwrap());
-                permissions & flags == flags && address >= start
+                if permissions & flags == flags && address >= start
                     && end.checked_sub(address).is_some_and(|left| size <= left)
-            }) {
-                return Ok(self.bias + address);
+                {
+                    return Ok(start..end);
+                }
             }
             return Err(self.at(source, ErrorKind::Bounds));
         }
@@ -400,8 +422,8 @@ impl<'a> Image<'a> {
                 && segment.flags & flags == flags
                 && segment.contains(address, size, segment.mem_size).is_some()
             {
-                // Image::parse validated the biased end of this load.
-                return Ok(self.bias + address);
+                // validate_loads checked that this end does not overflow.
+                return Ok(segment.address..segment.address + segment.mem_size);
             }
         }
         Err(self.at(source, ErrorKind::Bounds))

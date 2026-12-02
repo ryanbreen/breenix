@@ -6,7 +6,7 @@ use super::{
 };
 use crate::dl_abi::{DlInfo, DlRuntime, ObjectInfo};
 use crate::elf::{Bytes, PT_LOAD};
-use crate::object::{ResolutionCache, Resolver};
+use crate::object::{Bindings, ResolutionCache, Resolver};
 use crate::symbol_hash::SymbolName;
 use crate::InitState;
 use core::cell::{OnceCell, UnsafeCell};
@@ -35,6 +35,9 @@ struct Registry {
     page: u64,
     modules: usize,
     symbol_cache: ResolutionCache<'static, u64>,
+    /// Storage for relocation's per-index binding table, kept here, not
+    /// on the load frame. Each relocation clears it first.
+    bindings: Bindings,
 }
 
 impl Registry {
@@ -178,16 +181,17 @@ impl Registry {
         })
     }
 
+    fn global_handle(&mut self) -> Option<usize> {
+        self.global_references = self.global_references.checked_add(1)?;
+        Some(GLOBAL_HANDLE)
+    }
+
     fn open(
         &mut self,
-        name: Option<&[u8]>,
+        name: &[u8],
         global: bool,
         initializers: &mut InitQueue,
     ) -> Option<usize> {
-        let Some(name) = name else {
-            self.global_references = self.global_references.checked_add(1)?;
-            return Some(GLOBAL_HANDLE);
-        };
         if let Some(index) = self
             .entries()
             .iter()
@@ -263,7 +267,7 @@ impl Registry {
             let identity = files.identity(object)?;
             let (dependencies, dependency_count) = dependencies(&scope, i, &slots);
             object
-                .relocate_with_module(&mut resolver, module, |patch| {
+                .relocate_with_module(&mut resolver, &mut self.bindings, module, |patch| {
                     // SAFETY: relocation bounds this store to a writable pending load.
                     unsafe { (patch.address as *mut u64).write_unaligned(patch.value.to_le()) };
                 })
@@ -398,15 +402,21 @@ impl InitQueue {
 }
 
 unsafe extern "C" fn open(name: *const c_char, global: bool) -> usize {
-    let name = if name.is_null() {
-        None
-    } else {
-        // SAFETY: the dlopen caller supplies a NUL-terminated filename.
-        Some(unsafe { CStr::from_ptr(name) }.to_bytes())
-    };
-    if name.is_some_and(|name| name.is_empty() || name.len() >= PATH_MAX) {
+    if name.is_null() {
+        return Guard::acquire().with(Registry::global_handle).unwrap_or(0);
+    }
+    // SAFETY: the dlopen caller supplies a NUL-terminated filename.
+    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+    if name.is_empty() || name.len() >= PATH_MAX {
         return 0;
     }
+    load(name, global)
+}
+
+/// The load frame holds the dependency walk, the new scope and its pending
+/// objects. Keeping it out of `open` leaves dlopen(NULL) a small frame.
+#[inline(never)]
+fn load(name: &[u8], global: bool) -> usize {
     let mut initializers = InitQueue::default();
     let guard = Guard::acquire();
     let Some(handle) = guard.with(|registry| registry.open(name, global, &mut initializers)) else {
@@ -519,6 +529,7 @@ pub(super) unsafe fn publish_initial(
         modules,
         page,
         symbol_cache: ResolutionCache::new(),
+        bindings: Bindings::new(),
     };
     // SAFETY: this is the initial thread before the ABI table is published.
     unsafe { STATE.registry.get().write(Some(registry)) };

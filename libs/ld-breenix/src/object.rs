@@ -1,5 +1,7 @@
 #[cfg(test)]
 mod review_checks;
+#[cfg(test)]
+mod l1_checks;
 
 use core::ops::Range;
 
@@ -8,6 +10,12 @@ use crate::symbol_hash::{SymbolHash, SymbolName};
 use crate::tls_module::TlsModule;
 use crate::tls_variant_i::StaticTls;
 use crate::{Error, ErrorKind};
+
+#[cfg(test)]
+std::thread_local! {
+    /// RELA and PLT records the generic relocation loop has decoded.
+    pub(crate) static GENERIC_RECORDS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
 
 const DT_NEEDED: u64 = 1;
 const DT_PLTRELSZ: u64 = 2;
@@ -37,6 +45,9 @@ const DT_PREINIT_ARRAYSZ: u64 = 33;
 const DT_RELR: u64 = 36;
 const DT_GNU_HASH: u64 = 0x6fff_fef5;
 const DT_VERSYM: u64 = 0x6fff_fff0;
+// Solaris Linker and Libraries Guide, "Dynamic Section": the link editor
+// placed this many RELATIVE records first in the RELA table.
+const DT_RELACOUNT: u64 = 0x6fff_fff9;
 const DYN_SIZE: u64 = 16;
 const SYMBOL_SIZE: u64 = 24;
 const RELA_SIZE: u64 = 24;
@@ -86,6 +97,8 @@ pub struct Object<'a> {
     hash: SymbolHash<'a>,
     symbol_count: u64,
     rela: Option<Bytes<'a>>,
+    /// DT_RELACOUNT, or 0. A hint: each counted record is still checked.
+    relative_count: u64,
     plt: Option<Bytes<'a>>,
     #[cfg(feature = "interpreter")]
     soname: Option<LinkString<'a>>,
@@ -132,6 +145,7 @@ struct Entry {
 struct Tags<'a> {
     entries: [Option<Entry>; DT_RELR as usize + 1],
     gnu_hash: Option<Entry>,
+    relative_count: u64,
     dynamic: Bytes<'a>,
 }
 
@@ -142,6 +156,7 @@ impl<'a> Tags<'a> {
         }
         let mut entries = [None; DT_RELR as usize + 1];
         let mut gnu_hash = None;
+        let mut relative_count = 0;
         for offset in (0..dynamic.data.len() as u64).step_by(DYN_SIZE as usize) {
             let kind = dynamic.u64(offset)?;
             let entry = Entry {
@@ -152,6 +167,7 @@ impl<'a> Tags<'a> {
                 return Ok(Self {
                     entries,
                     gnu_hash,
+                    relative_count,
                     dynamic: dynamic.slice(0, offset)?,
                 });
             }
@@ -168,6 +184,10 @@ impl<'a> Tags<'a> {
             }
             let duplicate = if kind == DT_GNU_HASH {
                 gnu_hash.replace(entry).is_some()
+            } else if kind == DT_RELACOUNT {
+                // Only a hint, so a repeated tag stays accepted as before.
+                relative_count = entry.value;
+                false
             } else if matches!(
                 kind,
                 DT_PLTRELSZ
@@ -414,6 +434,7 @@ impl<'a> Object<'a> {
             hash,
             symbol_count,
             rela,
+            relative_count: tags.relative_count,
             plt,
             #[cfg(feature = "interpreter")]
             soname,
@@ -750,35 +771,48 @@ impl<'a> Object<'a> {
             .filter(|object| object.tls.is_some())
             .position(|object| object.name() == self.name() && object.bias() == self.bias())
             .map_or(0, |slot| slot + 1);
-        self.relocate_impl(resolver, module, true, write)
+        self.relocate_impl(resolver, &mut Bindings::new(), module, true, write)
     }
 
+    /// `bindings` is storage only: relocation clears it first, so dlopen
+    /// can reuse one table, kept outside its stack frame, for each object.
     #[cfg(feature = "interpreter")]
     pub(crate) fn relocate_with_module(
         &self,
         resolver: &mut Resolver<'_, 'a>,
+        bindings: &mut Bindings,
         module: usize,
         write: impl FnMut(Patch),
     ) -> Result<(), Error<'a>> {
-        self.relocate_impl(resolver, module, false, write)
+        self.relocate_impl(resolver, bindings, module, false, write)
     }
 
     fn relocate_impl(
         &self,
         resolver: &mut Resolver<'_, 'a>,
+        bindings: &mut Bindings,
         module: usize,
         static_tls: bool,
         mut write: impl FnMut(Patch),
     ) -> Result<(), Error<'a>> {
-        for table in [self.rela, self.plt].into_iter().flatten() {
-            for pos in (0..table.data.len() as u64).step_by(RELA_SIZE as usize) {
+        let mut target = Target::EMPTY;
+        bindings.clear();
+        let applied = match self.rela {
+            Some(table) => self.relocate_relative(table, &mut target, &mut write)?,
+            None => 0,
+        };
+        for (table, first) in [(self.rela, applied), (self.plt, 0)] {
+            let Some(table) = table else { continue };
+            for pos in (first as u64 * RELA_SIZE..table.data.len() as u64).step_by(RELA_SIZE as usize) {
+                #[cfg(test)]
+                GENERIC_RECORDS.set(GENERIC_RECORDS.get() + 1);
                 let entry = table.slice(pos, RELA_SIZE)?;
                 let machine = self.image.machine;
                 let info = entry.u64(8)?;
                 let kind = info as u32;
                 let tlsdesc = machine == Machine::Aarch64 && kind == R_AARCH64_TLSDESC;
                 let size = if tlsdesc { 16 } else { 8 };
-                let address = self.image.address(entry.u64(0)?, size, PF_W, entry.offset)?;
+                let address = target.address(self.image, entry.u64(0)?, size, entry.offset)?;
                 if machine == Machine::Aarch64 && address % 8 != 0 {
                     return Err(entry.error(ErrorKind::InvalidRelocation));
                 }
@@ -808,10 +842,10 @@ impl<'a> Object<'a> {
                         Machine::Aarch64,
                         R_AARCH64_ABS64 | R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT,
                     ) => self
-                        .resolve(resolver, index, entry.offset)?
+                        .bind(resolver, bindings, index, entry.offset)?
                         .wrapping_add_signed(addend),
                     (Machine::Amd64, R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT) => {
-                        self.resolve(resolver, index, entry.offset)?
+                        self.bind(resolver, bindings, index, entry.offset)?
                     }
                     // AMD64 psABI §4.4.1: the local-dynamic GOT pair names
                     // this object's module and has a 0 offset.
@@ -827,6 +861,121 @@ impl<'a> Object<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Apply the RELATIVE records that DT_RELACOUNT says come first in
+    /// `table`, and return how many were applied. Each record is checked as
+    /// the generic path checks it: a record that is not RELATIVE against the
+    /// null symbol ends this pass, and the generic path takes it from there.
+    fn relocate_relative(
+        &self,
+        table: Bytes<'a>,
+        target: &mut Target,
+        write: &mut impl FnMut(Patch),
+    ) -> Result<usize, Error<'a>> {
+        let relative = u64::from(match self.image.machine {
+            Machine::Amd64 => R_X86_64_RELATIVE,
+            Machine::Aarch64 => R_AARCH64_RELATIVE,
+        });
+        let aligned = self.image.machine == Machine::Aarch64;
+        let bias = self.bias();
+        let count = usize::try_from(self.relative_count)
+            .unwrap_or(usize::MAX)
+            .min(table.data.len() / RELA_SIZE as usize);
+        let records = table.data[..count * RELA_SIZE as usize].chunks_exact(RELA_SIZE as usize);
+        for (index, record) in records.enumerate() {
+            let word = |at: usize| u64::from_le_bytes(record[at..at + 8].try_into().unwrap());
+            if word(8) != relative {
+                return Ok(index);
+            }
+            let source = table.offset + (index as u64) * RELA_SIZE;
+            let invalid = || Error {
+                offset: source,
+                ..table.error(ErrorKind::InvalidRelocation)
+            };
+            let address = target.address(self.image, word(0), 8, source)?;
+            if aligned && address % 8 != 0 {
+                return Err(invalid());
+            }
+            let value = bias.checked_add_signed(word(16) as i64).ok_or_else(invalid)?;
+            write(Patch { address, value });
+        }
+        Ok(count)
+    }
+
+    /// `resolve`, once per symbol index of this object within one
+    /// relocation pass. S depends only on the index and the scope order.
+    fn bind(
+        &self,
+        resolver: &mut Resolver<'_, 'a>,
+        bindings: &mut Bindings,
+        index: u64,
+        offset: u64,
+    ) -> Result<u64, Error<'a>> {
+        if let Some(value) = bindings.get(index) {
+            return Ok(value);
+        }
+        let value = self.resolve(resolver, index, offset)?;
+        bindings.insert(index, value);
+        Ok(value)
+    }
+}
+
+/// The writable PT_LOAD the last relocation target fell in, in link-time
+/// addresses. A target inside it needs no search of the loads.
+struct Target {
+    span: Range<u64>,
+}
+
+impl Target {
+    const EMPTY: Self = Self { span: 0..0 };
+
+    fn address<'a>(
+        &mut self,
+        image: Image<'a>,
+        address: u64,
+        size: u64,
+        source: u64,
+    ) -> Result<u64, Error<'a>> {
+        let inside = address >= self.span.start
+            && self.span.end.checked_sub(address).is_some_and(|left| size <= left);
+        if !inside {
+            self.span = image.load_span(address, size, PF_W, source)?;
+        }
+        // validate_loads checked that no biased PT_LOAD end overflows.
+        Ok(image.bias + address)
+    }
+}
+
+const BINDING_SLOTS: usize = 256;
+
+/// S for recently resolved symbol indices of one object, direct-mapped by
+/// index. Index 0 is not stored, so it marks an empty slot. The table is
+/// 4 KiB, so dlopen keeps it in the registry rather than on its stack.
+pub(crate) struct Bindings {
+    slots: [(u64, u64); BINDING_SLOTS],
+}
+
+impl Bindings {
+    pub(crate) const fn new() -> Self {
+        Self {
+            slots: [(0, 0); BINDING_SLOTS],
+        }
+    }
+
+    fn clear(&mut self) {
+        self.slots.fill((0, 0));
+    }
+
+    fn get(&self, index: u64) -> Option<u64> {
+        let (stored, value) = self.slots[index as usize % BINDING_SLOTS];
+        (index != 0 && stored == index).then_some(value)
+    }
+
+    fn insert(&mut self, index: u64, value: u64) {
+        if index != 0 {
+            self.slots[index as usize % BINDING_SLOTS] = (index, value);
+        }
     }
 }
 
@@ -916,10 +1065,10 @@ fn string<'a>(strings: Bytes<'a>, entry: Entry) -> Result<LinkString<'a>, Error<
     let start = usize::try_from(entry.value).ok();
     let bytes = start
         .and_then(|start| strings.data.get(start..))
-        .and_then(|tail| {
-            let end = tail.iter().position(|&byte| byte == 0)?;
-            tail.get(..end)
-        })
+        // core's NUL search reads a word at a time; names here average
+        // about 135 bytes in librustc_driver.
+        .and_then(|tail| core::ffi::CStr::from_bytes_until_nul(tail).ok())
+        .map(core::ffi::CStr::to_bytes)
         .ok_or_else(|| Error {
             offset: entry.offset,
             ..strings.error(ErrorKind::InvalidString)
