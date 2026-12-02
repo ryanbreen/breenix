@@ -442,11 +442,7 @@ impl Node {
             level: self.header.level, csum: 0 }
     }
     pub(super) fn encode(&self) -> Result<(BlockPtr, Vec<u8>), Error> {
-        debug_assert_eq!(
-            self.payload_bytes,
-            self.items.iter().map(|(_, value)| value.len()).sum::<usize>(),
-        );
-        if !self.fits() || self.header.level >= MAX_HEIGHT {
+        if self.payload_bytes > CAPACITY || !self.fits() || self.header.level >= MAX_HEIGHT {
             return Err(Error::InvalidNode);
         }
         #[cfg(test)]
@@ -456,16 +452,22 @@ impl Node {
         });
         let mut bytes = node_buffer(self.header.addr, 0u8)?;
         let header = NodeHeader { nitems: self.len() as u16, ..self.header };
+        let mut payload_bytes = 0;
         if self.header.level == 0 {
-            let mut tail = NODE_SIZE;
             for (i, (key, value)) in self.items.iter().enumerate() {
-                tail -= value.len();
-                bytes[tail..tail + value.len()].copy_from_slice(value);
+                let data_len = value.len();
+                payload_bytes += data_len;
+                // fits() reserved space for the cached count and the item headers.
+                if payload_bytes > self.payload_bytes {
+                    return Err(Error::InvalidNode);
+                }
+                let tail = NODE_SIZE - payload_bytes;
+                bytes[tail..tail + data_len].copy_from_slice(value);
                 bytes[HEADER + i * 21..HEADER + (i + 1) * 21].copy_from_slice(
                     &LeafItemHeader {
                         key: *key,
                         data_off: tail as u16,
-                        data_len: value.len() as u16,
+                        data_len: data_len as u16,
                     }
                     .encode(),
                 );
@@ -474,6 +476,9 @@ impl Node {
             for (i, entry) in self.children.iter().enumerate() {
                 bytes[HEADER + i * 37..HEADER + (i + 1) * 37].copy_from_slice(&entry.encode());
             }
+        }
+        if payload_bytes != self.payload_bytes {
+            return Err(Error::InvalidNode);
         }
         header.encode(&mut bytes)?;
         Ok((
