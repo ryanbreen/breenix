@@ -202,6 +202,11 @@ and lower create and unlink medians, with less spillover into walk.
 Fsync runs before small-files. The full sequential extent path keeps
 the device window and should retain at least half the original log drop.
 
+The existing commit-thread integration target checks the host callers of
+`PreparedCommit::write_cached`. Before updating the fixtures,
+`cargo test --manifest-path tools/breenfs-host-tests/Cargo.toml --test commit_thread --no-run`
+failed at `936b6bff5` with `E0061` at its four calls.
+
 ## W1b: direct DMA from cache frames
 
 [`GenFrame::copy_to`](../../kernel/src/memory/file_map.rs#L753) holds the
