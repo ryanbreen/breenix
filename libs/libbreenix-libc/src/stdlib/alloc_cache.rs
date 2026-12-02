@@ -59,6 +59,73 @@ static ALL: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) };
 static PARTIAL: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
 static EMPTY: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
 
+/// Why a malloc (`take`) or free (`put`) left its thread's cache for the
+/// central heap, in the order of `CENTRAL`'s columns. libc reports the counts
+/// at exit when BREENIX_MALLOC_STATS names a file (docs/abi/libc-abi.md).
+pub const CENTRAL_REASONS: [&str; 6] = ["no-cache", "unbound", "id-mismatch", "busy", "bin", "oversize"];
+// The caller has no cache: libc is not started, or the thread has no thread
+// pointer.
+const NO_CACHE: usize = 0;
+// The cache the thread pointer reaches has no owner (AArch64).
+#[cfg(target_arch = "aarch64")]
+const UNBOUND_CACHE: usize = 1;
+// The cache is bound to another thread ID than TPIDRRO_EL0's (AArch64).
+#[cfg(target_arch = "aarch64")]
+const ID_MISMATCH: usize = 2;
+// The cache is held by an edit this call interrupted (or, on x86-64, that
+// another thread sharing it is making).
+const BUSY_CACHE: usize = 3;
+// The thread's own cache had no block of the class (take) or a full bin (put):
+// the batched refill and drain of a cache in use.
+const BIN: usize = 4;
+// A free of a block larger than its class keeps in a bin.
+const OVERSIZE: usize = 5;
+const TAKE: usize = 0;
+const PUT: usize = 1;
+static CENTRAL: [[AtomicU64; CENTRAL_REASONS.len()]; 2] =
+    [const { [const { AtomicU64::new(0) }; CENTRAL_REASONS.len()] }; 2];
+
+/// The central heap entries counted so far: `[take, put]`, each by reason in
+/// `CENTRAL_REASONS` order.
+pub fn central_entries() -> [[u64; CENTRAL_REASONS.len()]; 2] {
+    CENTRAL.each_ref().map(|row| row.each_ref().map(|count| count.load(Relaxed)))
+}
+
+// Called from refill and drain_or_put only, so a call its cache serves is
+// not counted.
+#[inline]
+fn count_central(operation: usize, reason: usize) {
+    CENTRAL[operation][reason].fetch_add(1, Relaxed);
+}
+
+/// Why `cache` turned this caller away, or `BIN` if it was the caller's own,
+/// idle cache.
+#[cfg(target_arch = "aarch64")]
+fn central_reason(cache: Option<&ThreadCache>) -> usize {
+    let Some(cache) = cache else {
+        return NO_CACHE;
+    };
+    let owner = cache.owner.load(Relaxed);
+    if owner == UNBOUND {
+        UNBOUND_CACHE
+    } else if owner != thread_id_register() {
+        ID_MISMATCH
+    } else if cache.state.load(Relaxed) != IDLE {
+        BUSY_CACHE
+    } else {
+        BIN
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn central_reason(cache: Option<&ThreadCache>) -> usize {
+    match cache {
+        None => NO_CACHE,
+        Some(cache) if cache.state.load(Relaxed) != IDLE => BUSY_CACHE,
+        Some(_) => BIN,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Entry {
     block: *mut u8,
@@ -691,6 +758,7 @@ unsafe fn refill(
     map: impl FnOnce(usize) -> *mut u8,
     clear: usize,
 ) -> Option<(*mut u8, usize)> {
+    count_central(TAKE, central_reason(cache));
     let guard = Guard::acquire()?;
     if DEFERRED.load(Relaxed) {
         apply_deferred();
@@ -826,6 +894,7 @@ unsafe fn drain_or_put(
     class: usize,
     mut unmap: impl FnMut(*mut u8, usize) -> bool,
 ) {
+    count_central(PUT, if size <= capacity(class) { central_reason(cache) } else { OVERSIZE });
     let Some(_guard) = Guard::acquire() else {
         defer_run(entry, size, class);
         return;
@@ -1725,6 +1794,62 @@ mod tests {
             [(false, 0), (true, 0)],
             "(creator busy, child status): 1 adopted, 2 took a cached block, 4 edited the bin (<<8)"
         );
+    }
+
+    /// Each column's change from `from` to `to`, for one operation.
+    #[cfg(target_arch = "aarch64")]
+    fn central_delta(from: [[u64; 6]; 2], to: [[u64; 6]; 2], operation: usize) -> [u64; 6] {
+        core::array::from_fn(|reason| to[operation][reason] - from[operation][reason])
+    }
+
+    // What a guest run's BREENIX_MALLOC_STATS line reports: a pair on an
+    // unbound cache, and a pair from a raw clone on its creator's cache, each
+    // counted under its own reason and not as a bin refill or drain.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn the_central_heap_counts_why_a_call_left_its_cache() {
+        let lock = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        let readings = std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let start = central_entries();
+            // As a thread's cache is before it binds, and a fork child's
+            // survivor's when its thread did not own it.
+            (*cache).owner.store(UNBOUND, Relaxed);
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            put_cached(tag, p, 64, unmap);
+            let unbound = central_entries();
+            (*cache).bind_to_caller();
+            let shared = cache.expose_provenance();
+            std::thread::spawn(move || {
+                crate::CACHE_ALIAS.with(|alias| alias.set(Some(shared)));
+                let (p, tag) = take_cached(class, map, 0).unwrap();
+                put_cached(tag, p, 64, unmap);
+                crate::CACHE_ALIAS.with(|alias| alias.set(None));
+            })
+            .join()
+            .unwrap();
+            let mismatch = central_entries();
+            // The owner's warm pair stays on its cache and adds 0 to each column.
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            put_cached(tag, p, 64, unmap);
+            let owner = central_entries();
+            drain(unmap, no_discard);
+            (start, unbound, mismatch, owner)
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+        drop(lock);
+        let (start, unbound, mismatch, owner) = readings;
+        let only = |reason: usize| core::array::from_fn::<u64, 6, _>(|r| u64::from(r == reason));
+        for operation in [TAKE, PUT] {
+            assert_eq!(central_delta(start, unbound, operation), only(UNBOUND_CACHE), "unbound, {operation}");
+            assert_eq!(central_delta(unbound, mismatch, operation), only(ID_MISMATCH), "clone, {operation}");
+            assert_eq!(central_delta(mismatch, owner, operation), [0; 6], "owner, {operation}");
+        }
     }
 
     #[test]

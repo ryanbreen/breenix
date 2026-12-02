@@ -51,6 +51,7 @@ mod stdlib {
     pub const ENOMEM: i32 = 12;
     #[path="__TMP__/alloc_cache.rs"] pub mod alloc_cache;
     #[path="__TMP__/malloc.rs"] pub mod malloc;
+    pub mod malloc_stats { pub(crate) fn report() {} }
     #[path="__TMP__/exit.rs"] pub mod exit;
     #[path="__TMP__/rand.rs"] pub mod rand;
 }

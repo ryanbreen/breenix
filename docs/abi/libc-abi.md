@@ -43,3 +43,22 @@ the [kernel user ABI](kernel-user-abi.md).
 - On x86-64 libc does not read a thread register for this: the cache is
   guarded by an acquire compare-exchange and a release store, and a fork
   child recovers idle sibling caches.
+
+## BREENIX_MALLOC_STATS: why calls took the central heap
+
+Added December 2, 2026 (ruling DEV-186(2a), PR #3468), for measurement runs.
+
+- libc counts each call that leaves its thread's cache for the central heap,
+  by operation (`take` for `malloc`, `put` for `free`) and reason, in
+  `alloc_cache::CENTRAL_REASONS` order: `no-cache` (no thread descriptor),
+  `unbound` (the cache has no owner), `id-mismatch` (the cache is bound to
+  another ID than TPIDRRO_EL0's), `busy` (a held cache), `bin` (the owner's
+  own batched refill or drain) and `oversize` (a free of a block larger than
+  its class keeps). `unbound` and `id-mismatch` are AArch64 only. A call served
+  by its own cache is not counted.
+- When `BREENIX_MALLOC_STATS` names a file, `exit` appends one line to it,
+  after the atexit handlers, in one `O_APPEND` write:
+  `malloc-central pid=N comm=NAME take: no-cache=N unbound=N id-mismatch=N
+  busy=N bin=N oversize=N put: ...`. A process that ends through
+  `_exit` or a fatal signal skips the report. With the variable unset, `exit` only looks the
+  variable up in the environment.
