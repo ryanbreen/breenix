@@ -1145,6 +1145,55 @@ mod tests {
         bin.entries[..bin.len].iter().map(|e| e.block.addr()).collect()
     }
 
+    #[test]
+    fn a_raw_clone_never_uses_its_creators_cache() {
+        let _test = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        std::thread::spawn(move || unsafe {
+            // The creating thread's cache, bound to the stack it runs on as
+            // libc binds a thread's cache when it creates the thread.
+            let cache = crate::malloc_thread_cache();
+            let marker = 0u8;
+            let here = (&raw const marker).addr();
+            (*cache).bind_stack(here - 256 * 1024, 256 * 1024 + 4096);
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            let before = bin_of(cache, class);
+            assert!(!before.is_empty());
+            // A raw clone without CLONE_SETTLS reaches its creator's cache
+            // through the shared thread pointer, and runs on its own stack.
+            let shared = cache.expose_provenance();
+            let clone_blocks = std::thread::spawn(move || {
+                crate::CACHE_ALIAS.with(|alias| alias.set(Some(shared)));
+                let blocks: Vec<usize> = (0..16)
+                    .map(|_| {
+                        let (p, tag) = take_cached(class, map, 0).unwrap();
+                        p.write_bytes(0x77, 64);
+                        put_cached(tag, p, 64, unmap);
+                        p.addr()
+                    })
+                    .collect();
+                crate::CACHE_ALIAS.with(|alias| alias.set(None));
+                blocks
+            })
+            .join()
+            .unwrap();
+            assert!(
+                clone_blocks.iter().all(|p| !before.contains(p)),
+                "the clone took blocks cached for its creator: {clone_blocks:x?} from {before:x?}"
+            );
+            assert_eq!(bin_of(cache, class), before, "the clone edited its creator's cache");
+            // The creator still owns its cache.
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            assert_eq!(p.addr(), *before.last().unwrap());
+            put_cached(tag, p, 64, unmap);
+            drain(unmap, no_discard);
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+    }
+
     static HANDLER_BLOCKS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
     extern "C" fn allocating_handler(_: i32) {

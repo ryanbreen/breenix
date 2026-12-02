@@ -148,9 +148,17 @@ impl Drop for HostThreadCache {
     }
 }
 
+thread_local! {
+    // A raw clone without CLONE_SETTLS keeps its creator's thread pointer, and
+    // so reaches its creator's descriptor and cache.
+    static CACHE_ALIAS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
 fn malloc_thread_cache() -> *const alloc_cache::ThreadCache {
     thread_local! {
         static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::new()) };
+    }
+    if let Some(shared) = CACHE_ALIAS.with(|alias| alias.get()) {
+        return std::ptr::with_exposed_provenance(shared);
     }
     CACHE.with(|cache| &raw const cache.0)
 }
