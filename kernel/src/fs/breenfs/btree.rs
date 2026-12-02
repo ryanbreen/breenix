@@ -57,6 +57,7 @@ pub mod measurement {
         pub copies: u64,
         pub checksum_bytes: u64,
         pub slots: u64,
+        pub leaf_weight_slots: u64,
     }
     std::thread_local! {
         static EDIT_COST: core::cell::RefCell<alloc::vec::Vec<EditCost>> = const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
@@ -387,6 +388,8 @@ impl Node {
     }
     fn weight(&self, i: usize) -> usize {
         if self.header.level == 0 {
+            #[cfg(test)]
+            measurement::edit_cost(|cost| cost.leaf_weight_slots += 1);
             21 + self.items[i].1.len()
         } else {
             37

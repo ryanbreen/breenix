@@ -454,6 +454,10 @@ mod frozen_generation;
 mod frozen_review;
 
 #[cfg(test)]
+#[path = "d2_edit_cost.rs"]
+mod d2_edit_cost;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/ordered_map.rs"]
 mod ordered_map;
 
