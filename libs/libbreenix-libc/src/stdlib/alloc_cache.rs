@@ -1253,6 +1253,84 @@ mod tests {
         assert_eq!(after, before, "the clone edited its creator's cache");
     }
 
+    /// What a call run on a stack segment reports back to its thread.
+    #[cfg(target_arch = "aarch64")]
+    struct SegmentRun {
+        cache: *const ThreadCache,
+        class: usize,
+        pairs: usize,
+        hits: usize,
+    }
+
+    /// Malloc/free pairs, as code a stack switcher moved onto a segment
+    /// makes them. A pair that pops the thread's bin took the fast path.
+    #[cfg(target_arch = "aarch64")]
+    unsafe extern "C" fn pairs_on_segment(run: *mut SegmentRun) {
+        let run = &mut *run;
+        for _ in 0..16 {
+            let len = (*(*run.cache).bins.get())[run.class].len;
+            // No unwrap: a panic cannot unwind through the stack switch.
+            let Some((p, tag)) = take_cached(run.class, map, 0) else {
+                continue;
+            };
+            run.pairs += 1;
+            if (*(*run.cache).bins.get())[run.class].len < len {
+                run.hits += 1;
+            }
+            p.write_bytes(0x5a, 64);
+            put_cached(tag, p, 64, unmap);
+        }
+    }
+
+    /// Run `f(arg)` with SP at `top`, a stack outside the thread's own, as
+    /// rustc's stacker runs a query on a mapped segment, then switch back.
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn on_segment(top: usize, f: unsafe extern "C" fn(*mut SegmentRun), arg: *mut SegmentRun) {
+        core::arch::asm!(
+            "mov x20, sp",
+            "mov sp, {top}",
+            "blr {f}",
+            "mov sp, x20",
+            top = in(reg) top,
+            f = in(reg) f,
+            in("x0") arg,
+            out("x20") _,
+            clobber_abi("C"),
+        );
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_call_on_a_separately_mapped_stack_uses_its_threads_cache() {
+        let lock = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        let run = std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            // Bound as libc binds a thread's cache when the thread starts.
+            let marker = 0u8;
+            let here = (&raw const marker).addr();
+            (*cache).bind_stack(here - 256 * 1024, 256 * 1024 + 4096);
+            let (warm, warm_tag) = take_cached(class, map, 0).unwrap();
+            put_cached(warm_tag, warm, 64, unmap);
+            assert!(!bin_of(cache, class).is_empty());
+            let layout = Layout::from_size_align(256 * 1024, 4096).unwrap();
+            let segment = alloc(layout);
+            assert!(!segment.is_null());
+            let mut run = SegmentRun { cache, class, pairs: 0, hits: 0 };
+            on_segment(segment.addr() + layout.size(), pairs_on_segment, &raw mut run);
+            dealloc(segment, layout);
+            drain(unmap, no_discard);
+            (run.pairs, run.hits)
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+        drop(lock);
+        let (pairs, hits) = run;
+        assert_eq!(pairs, 16, "a pair on the segment found no block");
+        assert_eq!(hits, 16, "{hits} of 16 pairs on the segment used the thread's cache");
+    }
+
     static HANDLER_BLOCKS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
     extern "C" fn allocating_handler(_: i32) {
