@@ -58,10 +58,10 @@ mod fixture {
     static NOW: AtomicU64 = AtomicU64::new(0);
     static EPOCH: AtomicU64 = AtomicU64::new(0);
     pub static OTHER: AtomicU64 = AtomicU64::new(0);
-    pub const SIZES: [u64; 4] = [64, 128, 512, 1024];
+    pub const SIZES: [u64; 6] = [64, 128, 400, 512, 1024, 2048];
     /// Per class: (slabs, live objects).
-    pub static CLASSES: Mutex<[(u64, u64); 4]> = Mutex::new([(0, 0); 4]);
-    static STAMP: Mutex<[(u64, u64); 4]> = Mutex::new([(0, 0); 4]);
+    pub static CLASSES: Mutex<[(u64, u64); 6]> = Mutex::new([(0, 0); 6]);
+    static STAMP: Mutex<[(u64, u64); 6]> = Mutex::new([(0, 0); 6]);
     static STAMP_FREE: AtomicU64 = AtomicU64::new(0);
     /// A live allocator's 32 objects of the 128-byte class, in a slab with room for
     /// them, held at every other release: no slab page moves.
@@ -76,11 +76,11 @@ mod fixture {
     }
     pub fn reset() {
         OTHER.store(0, Ordering::Relaxed);
-        *CLASSES.lock().unwrap() = [(4, 200), (4, 100), (10, 60), (10, 40)];
+        *CLASSES.lock().unwrap() = [(4, 200), (4, 100), (10, 60), (10, 60), (10, 40), (10, 20)];
         TOGGLE.store(false, Ordering::Relaxed);
         PHASE.store(false, Ordering::Relaxed);
     }
-    fn live() -> ([(u64, u64); 4], u64) {
+    fn live() -> ([(u64, u64); 6], u64) {
         let mut classes = *CLASSES.lock().unwrap();
         if TOGGLE.load(Ordering::Relaxed) && PHASE.load(Ordering::Relaxed) {
             classes[1].1 += 32;
@@ -129,8 +129,10 @@ const SLAB_BOUND: u64 = @BOUND@;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 7] = [
+    let scenarios: [(&str, fn()); 9] = [
         ("49 live pages in new slabs", a_live_leak_in_new_slabs_fails),
+        ("49 full 400-byte slabs", a_leak_that_fills_slabs_with_a_tail_fails),
+        ("49 live pages across two classes", a_leak_split_across_two_classes_fails),
         ("49 live pages in slabs already held", a_live_leak_in_partly_filled_slabs_fails),
         ("20 slab pages of fragmentation", fragmentation_with_no_live_growth_passes),
         ("slack past the bound", slack_growth_past_the_class_bound_fails),
@@ -156,6 +158,36 @@ fn a_live_leak_in_new_slabs_fails() {
     let after = reading();
     let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
     assert!(!reclaimed, "49 pages of live slab objects in new slabs passed: {line}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 49, "{line}");
+}
+
+/// The review of e0ba6976a: 490 live 400-byte objects fill 49 new slabs, 10 to a slab.
+/// A 400-byte slab's last 96 bytes hold no object, so counting 400 bytes an object read
+/// 48 live pages and credited the 49th slab as slack. Each object takes a tenth of its slab.
+fn a_leak_that_fills_slabs_with_a_tail_fails() {
+    let before = reading();
+    fixture::set(400, 10 + 49, 60 + 49 * 10);
+    let after = reading();
+    assert_eq!(before.free - after.free, 49);
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "49 full 400-byte slabs of live objects passed: {line}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 49, "{line}");
+}
+
+/// The review of e0ba6976a: 98 live 1024-byte objects and 49 live 2048-byte objects, 49
+/// pages of live bytes, half of a page of each landing in a slab already held. The free
+/// count falls 48. Rounded to pages at each class's ends, each class read half a page
+/// short, so the pair read 48 and passed.
+fn a_leak_split_across_two_classes_fails() {
+    fixture::set(1024, 1, 1);
+    fixture::set(2048, 1, 1);
+    let before = reading();
+    fixture::set(1024, 25, 1 + 98);
+    fixture::set(2048, 25, 1 + 49);
+    let after = reading();
+    assert_eq!(before.free - after.free, 48);
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "49 pages of live objects across two classes passed: {line}");
     assert_eq!(memory::counted_shortfall(&before, &after), 49, "{line}");
 }
 
@@ -252,7 +284,7 @@ fn the_records_print_each_class() {
     assert!(rows.iter().any(|row| row == "SUITE_MEMORY_DETAIL fixture after slab class=1024 slabs=30 live=40 empty=0 slack=20"),
         "the after reading has no row for the 1024-byte class: {rows:?}");
     let rows = before.slack_records("fixture", "before");
-    assert_eq!(rows.iter().filter(|row| row.contains(" slab class=")).count(), 4, "{rows:?}");
+    assert_eq!(rows.iter().filter(|row| row.contains(" slab class=")).count(), 6, "{rows:?}");
     let record = after.record("fixture", "after");
     assert!(record.contains(" slab_slack="), "the after record does not carry the classes' slack: {record}");
 }
@@ -294,7 +326,7 @@ def score(text):
         return SCORER['verdict'](MANIFEST, log, [log], arch='aarch64')
 
 
-CLASSES = {64: (4, 200), 128: (4, 100), 512: (10, 60), 1024: (10, 40)}
+CLASSES = {64: (4, 200), 128: (4, 100), 400: (10, 60), 512: (10, 60), 1024: (10, 40), 2048: (10, 20)}
 
 
 class ScorerVerdict(unittest.TestCase):
@@ -311,6 +343,22 @@ class ScorerVerdict(unittest.TestCase):
         # A runner that passed it is contradicted by its own figures.
         ok, why = score(serial(before, after, 'PASS'))
         self.assertFalse(ok, why)
+
+    def test_a_leak_that_fills_slabs_with_a_tail_fails(self):
+        # The review of e0ba6976a: 490 live 400-byte objects in 49 new, full slabs.
+        after = {**CLASSES, 400: (10 + 49, 60 + 49 * 10)}
+        ok, why = score(serial(CLASSES, after, 'FAIL'))
+        self.assertFalse(ok, why)
+        self.assertIn('49 counted', why)
+
+    def test_a_leak_split_across_two_classes_fails(self):
+        # The review of e0ba6976a: 49 pages of live 1024- and 2048-byte objects, the
+        # free count 48 short.
+        before = {**CLASSES, 1024: (1, 1), 2048: (1, 1)}
+        after = {**CLASSES, 1024: (25, 1 + 98), 2048: (25, 1 + 49)}
+        ok, why = score(serial(before, after, 'FAIL'))
+        self.assertFalse(ok, why)
+        self.assertIn('49 counted', why)
 
     def test_fragmentation_with_no_live_growth_passes(self):
         after = {**CLASSES, 1024: (30, 40)}
