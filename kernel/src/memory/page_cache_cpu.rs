@@ -170,10 +170,14 @@ pub fn allocate(
 
 /// Up to `out.len()` order-0 frames of `class` for pages a fault maps ahead
 /// of itself (`memory::fault_ahead`), written to `out` from the front, with
-/// no slow path: each is kept only while its zone holds its low watermark
-/// plus its fallback reserve, and a frame that would not be goes back and
-/// ends the take. Returns how many were written. Each frame is left free in
-/// its state word with order 0, for the caller to claim.
+/// no slow path. Each zone in `want`'s order is read and taken from under
+/// one hold of its lock, and gives frames only while it holds its low
+/// watermark plus its fallback reserve: first the frames already on CPU
+/// `cpu`'s list, which leave the zone's count as it is, then the zone's
+/// own, each leaving it at or above that floor. No CPU's list is refilled,
+/// since a refill moves `batch` frames toward `min` before any level is
+/// read. Returns how many were written. Each frame is left free in its state
+/// word with order 0, for the caller to claim.
 pub fn allocate_ahead(
     map: &FrameMetaMap,
     zones: &impl ZoneLocks,
@@ -183,23 +187,63 @@ pub fn allocate_ahead(
     out: &mut [u64],
 ) -> usize {
     let (want, class, ctx) = request;
+    let (tried, count) = zone::order(zones, want);
     let mut taken = 0;
-    while taken < out.len() {
-        let Ok(pfn) = allocate(map, zones, caches, cpu, want, class, ctx) else {
-            break;
-        };
-        let zone = map.entry(pfn).map_or(0, |meta| meta.zone() as usize);
-        let keeps = zones
-            .with(zone, ctx.may_wait(), |z| z.free_frames() >= z.marks().low + z.reserve_frames())
-            .unwrap_or(false);
-        if !keeps {
-            free(map, zones, caches, cpu, pfn, ctx.may_wait());
+    for &(zone, fallback) in &tried[..count] {
+        if taken == out.len() {
             break;
         }
-        out[taken] = pfn;
-        taken += 1;
+        if !zones.exists(zone) {
+            continue;
+        }
+        let rest = &mut out[taken..];
+        let cached = match cpu.filter(|_| !fallback) {
+            Some(cpu) => caches.with(cpu, ctx.may_wait(), |cache| take_ahead(Some(cache), map, zones, zone, class, ctx, &mut *rest)),
+            None => None,
+        };
+        taken += match cached {
+            Some(got) => got,
+            None => take_ahead(None, map, zones, zone, class, ctx, rest),
+        };
     }
     taken
+}
+
+/// `allocate_ahead` in one zone, under one hold of its lock: nothing while
+/// the zone is below its low watermark plus its reserve, else `cache`'s
+/// frames of `class` first, then the zone's down to that floor.
+fn take_ahead(
+    mut cache: Option<&mut PageCache>,
+    map: &FrameMetaMap,
+    zones: &impl ZoneLocks,
+    zone: usize,
+    class: Mobility,
+    ctx: Ctx,
+    out: &mut [u64],
+) -> usize {
+    zones
+        .with(zone, ctx.may_wait(), |z| {
+            let floor = z.marks().low.saturating_add(z.reserve_frames());
+            if z.free_frames() < floor {
+                return 0;
+            }
+            let mut taken = 0;
+            if let Some(cache) = cache.as_deref_mut() {
+                while taken < out.len() {
+                    let Some(pfn) = cache.pop(map, zone, class) else { break };
+                    out[taken] = pfn;
+                    taken += 1;
+                }
+            }
+            // `alloc`'s own floor, `min`, lies under this one.
+            while taken < out.len() && z.free_frames() > floor {
+                let Some(pfn) = z.alloc(map, 0, class, Ctx::Normal, false) else { break };
+                out[taken] = pfn;
+                taken += 1;
+            }
+            taken
+        })
+        .unwrap_or(0)
 }
 
 /// Return an order-0 frame, free in its state word, to CPU `cpu`'s list of
