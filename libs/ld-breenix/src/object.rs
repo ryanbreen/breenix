@@ -1048,10 +1048,10 @@ fn string<'a>(strings: Bytes<'a>, entry: Entry) -> Result<LinkString<'a>, Error<
     let start = usize::try_from(entry.value).ok();
     let bytes = start
         .and_then(|start| strings.data.get(start..))
-        .and_then(|tail| {
-            let end = tail.iter().position(|&byte| byte == 0)?;
-            tail.get(..end)
-        })
+        // core's NUL search reads a word at a time; names here average
+        // about 135 bytes in librustc_driver.
+        .and_then(|tail| core::ffi::CStr::from_bytes_until_nul(tail).ok())
+        .map(core::ffi::CStr::to_bytes)
         .ok_or_else(|| Error {
             offset: entry.offset,
             ..strings.error(ErrorKind::InvalidString)
