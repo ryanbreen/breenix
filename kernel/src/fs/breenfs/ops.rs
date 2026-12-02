@@ -2642,18 +2642,24 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if self.pending_trim(ino).is_some_and(|recorded| rounded > recorded.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64) {
             return Err(Error::EIO);
         }
-        let mut blocks = format::zeroed((rounded - start) as usize)?;
-        // Boundary blocks retain old bytes. Replaced blocks may be
-        // corrupt and must not be read (including dirty-page commit writeback).
-        if offset != start {
-            self.read(device, ino, start, &mut blocks[..BLOCK_SIZE])?;
-        }
-        let tail = (rounded - start) as usize - BLOCK_SIZE;
-        if end != rounded && (tail != 0 || offset == start) {
-            self.read(device, ino, start + tail as u64, &mut blocks[tail..])?;
-        }
-        let lo = (offset - start) as usize;
-        blocks[lo..lo + bytes.len()].copy_from_slice(bytes);
+        let mut scratch;
+        let blocks = if offset == start && end == rounded {
+            bytes
+        } else {
+            scratch = format::zeroed((rounded - start) as usize)?;
+            // Preserve the bytes outside an unaligned overwrite. Replaced
+            // blocks can be corrupt and must never be read back.
+            if offset != start {
+                self.read(device, ino, start, &mut scratch[..BLOCK_SIZE])?;
+            }
+            let tail = scratch.len() - BLOCK_SIZE;
+            if end != rounded && (tail != 0 || offset == start) {
+                self.read(device, ino, start + tail as u64, &mut scratch[tail..])?;
+            }
+            let lo = (offset - start) as usize;
+            scratch[lo..lo + bytes.len()].copy_from_slice(bytes);
+            &scratch
+        };
         let removed = self.remove_range(ino, start, rounded)?;
         for (n, run) in blocks.chunks(256 * BLOCK_SIZE).enumerate() {
             preemption_point();

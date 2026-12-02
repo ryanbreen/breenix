@@ -1630,8 +1630,16 @@ impl<W: Wait> BufferCache<W> {
             {
                 return Err(BlockError::IoError);
             }
-            for block in start..end {
-                state.remove((identity, block));
+            // A write window can span thousands of sectors. Visit the
+            // cache entries in its range, keeping empty sectors out of the
+            // interrupt-masked section's work.
+            loop {
+                let key = state.buffers.range(Bound::Included((identity, start)))
+                    .next()
+                    .map(|(key, _)| *key)
+                    .filter(|key| *key < (identity, end));
+                let Some(key) = key else { break };
+                state.remove(key);
             }
             Ok(())
         })?;

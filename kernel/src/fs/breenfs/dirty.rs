@@ -203,7 +203,7 @@ impl DirtyPages {
         mut write: impl FnMut(u64, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let mut pages = self.pages.iter();
-        let mut single = Vec::new();
+        let mut run = Vec::new();
         while let Some((&first, page)) = pages.next() {
             preemption_point();
             #[cfg(test)]
@@ -219,22 +219,11 @@ impl DirtyPages {
                 .take(limit - 1)
                 .take_while(|(index, next)| index == next)
                 .count();
-            // A single page is already contiguous. Larger runs reserve only
-            // the bytes they copy, so a short writeback needs no vmap buffer.
-            if following == 0 {
-                let length = remaining.min(BLOCK_SIZE as u64) as usize;
-                if single.is_empty() {
-                    single.try_reserve_exact(BLOCK_SIZE).map_err(|_| Errno(ENOMEM))?;
-                    single.resize(BLOCK_SIZE, 0);
-                }
-                page.copy_to(&mut single[..length]);
-                write(offset, &single[..length])?;
-                continue;
+            let bytes = (following + 1) * BLOCK_SIZE;
+            if bytes > run.len() {
+                run.try_reserve_exact(bytes - run.len()).map_err(|_| Errno(ENOMEM))?;
+                run.resize(bytes, 0);
             }
-            let mut run = Vec::new();
-            run.try_reserve_exact((following + 1) * BLOCK_SIZE)
-                .map_err(|_| Errno(ENOMEM))?;
-            run.resize((following + 1) * BLOCK_SIZE, 0);
             page.copy_to(&mut run[..BLOCK_SIZE]);
             for n in 1..=following {
                 let Some((_, page)) = pages.next() else {
@@ -244,7 +233,7 @@ impl DirtyPages {
                 measurement::drained();
                 page.copy_to(&mut run[n * BLOCK_SIZE..(n + 1) * BLOCK_SIZE]);
             }
-            let length = remaining.min(run.len() as u64) as usize;
+            let length = remaining.min(bytes as u64) as usize;
             write(offset, &run[..length])?;
         }
         Ok(())
