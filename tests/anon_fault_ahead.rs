@@ -57,6 +57,9 @@ struct Fake {
     no_table: Cell<bool>,
     /// Another fault maps this page just before the install section runs.
     race: Cell<Option<u64>>,
+    /// Another fault (or its run ahead) maps this page after this fault was
+    /// taken and before its first lock section.
+    mapped_before_lookup: Cell<Option<u64>>,
     work: RefCell<Work>,
     /// Pages mapped by each fault.
     runs: RefCell<Vec<usize>>,
@@ -140,7 +143,13 @@ impl ZeroFill for Fake {
         if self.no_table.get() {
             return None;
         }
-        if self.work.borrow().locks == 2 {
+        let locks = self.work.borrow().locks;
+        let raced = if locks == 1 { self.mapped_before_lookup.take() } else { None };
+        if let Some(page) = raced {
+            let frame = self.take(true).expect("a frame for the other fault");
+            self.table.borrow_mut().insert(page, frame);
+        }
+        if locks == 2 {
             if let Some(page) = self.race.take() {
                 let frame = self.take(true).expect("a frame for the racing fault");
                 self.table.borrow_mut().insert(page, frame);
@@ -230,7 +239,7 @@ fn touch(fake: &Fake, vma: &Vma, pages: impl IntoIterator<Item = u64>) -> u64 {
             continue;
         }
         faults += 1;
-        assert_eq!(fill(fake, &vma.region(), address, true), Fill::Resolved);
+        assert_eq!(fill(fake, &vma.region(), address, true, true), Fill::Resolved);
         assert!(fake.table.borrow().contains_key(&(address & !(PAGE - 1))));
     }
     faults
@@ -384,7 +393,7 @@ fn ahead_frames_come_only_from_above_the_low_watermark() {
     touch(&fake, &vma, 0..2);
     fake.ahead_limit.set(Some(fake.work().ahead_frames + 1));
     let fault = BASE + 3 * PAGE;
-    assert_eq!(fill(&fake, &vma.region(), fault, true), Fill::Resolved);
+    assert_eq!(fill(&fake, &vma.region(), fault, true, true), Fill::Resolved);
     assert_eq!(*fake.runs.borrow().last().unwrap(), 2, "the faulting page and the one frame that was had");
     fake.assert_accounted(1 << 20);
 
@@ -394,7 +403,7 @@ fn ahead_frames_come_only_from_above_the_low_watermark() {
     touch(&fake, &vma, 0..3);
     let used = fake.frames.borrow().len() as u64;
     fake.pool.set(1);
-    assert_eq!(fill(&fake, &vma.region(), BASE + 3 * PAGE, true), Fill::Resolved);
+    assert_eq!(fill(&fake, &vma.region(), BASE + 3 * PAGE, true, true), Fill::Resolved);
     assert_eq!(*fake.runs.borrow().last().unwrap(), 1);
     fake.assert_accounted(used + 1);
 }
@@ -410,7 +419,7 @@ fn the_faulting_pages_failures_are_unchanged() {
         fake.reset_work();
         setup(&fake);
         let total = fake.frames.borrow().iter().filter(|frame| frame.live).count() as u64 + fake.pool.get();
-        let outcome = fill(&fake, &vma.region(), BASE + PAGE, true);
+        let outcome = fill(&fake, &vma.region(), BASE + PAGE, true, true);
         (fake, vma, outcome, before, total)
     };
 
@@ -438,7 +447,7 @@ fn the_faulting_pages_failures_are_unchanged() {
     let vma = Vma::new(64, true);
     touch(&fake, &vma, 0..1);
     fake.no_table.set(true);
-    assert_eq!(fill(&fake, &vma.region(), BASE + PAGE, true), Fill::NotFile);
+    assert_eq!(fill(&fake, &vma.region(), BASE + PAGE, true, true), Fill::NotFile);
     fake.no_table.set(false);
     fake.assert_accounted(1 << 20);
 
@@ -451,12 +460,41 @@ fn the_faulting_pages_failures_are_unchanged() {
     // A forbidden access, a present page, a reserved VMA.
     let fake = Fake::new(16);
     let vma = Vma::new(64, true);
-    assert_eq!(fill(&fake, &vma.region(), BASE, false), Fill::Denied);
+    assert_eq!(fill(&fake, &vma.region(), BASE, false, true), Fill::Denied);
     touch(&fake, &vma, 0..1);
-    assert_eq!(fill(&fake, &vma.region(), BASE, true), Fill::NotFile);
+    assert_eq!(fill(&fake, &vma.region(), BASE, true, false), Fill::NotFile);
     let reserved = Region { end: vma.end, reserved: true, ahead: Some(&vma.word) };
-    assert_eq!(fill(&fake, &reserved, BASE + 5 * PAGE, true), Fill::Resolved);
+    assert_eq!(fill(&fake, &reserved, BASE + 5 * PAGE, true, true), Fill::Resolved);
     assert!(!fake.table.borrow().contains_key(&(BASE + 5 * PAGE)), "a reserved page waits for its mmap");
+}
+
+#[test]
+fn a_fault_on_a_page_mapped_after_it_was_taken_runs_again() {
+    // Thread A's fault on page 0 runs ahead over page 1 after thread B's
+    // access to page 1 faulted on its absent entry and before B's first lock
+    // section. B's access must run again (and find the page), not fall
+    // through to a signal or a kernel copy's EFAULT.
+    let fake = Fake::new(1 << 20);
+    let vma = Vma::new(64, true);
+    fake.mapped_before_lookup.set(Some(BASE + PAGE));
+    fake.reset_work();
+    assert_eq!(fill(&fake, &vma.region(), BASE + PAGE + 8, true, true), Fill::Resolved);
+    assert_eq!((fake.work().zeroed_frames, fake.work().installs), (0, 0), "the other fault's page was kept");
+    fake.assert_accounted(1 << 20);
+
+    // The same race in a VMA whose mmap is still installing it, and in one
+    // that does not go ahead (two threads on one page).
+    let reserved = Region { end: vma.end, reserved: true, ahead: Some(&vma.word) };
+    fake.mapped_before_lookup.set(Some(BASE + 2 * PAGE));
+    assert_eq!(fill(&fake, &reserved, BASE + 2 * PAGE, true, true), Fill::Resolved);
+    let plain = Vma::new(64, false);
+    fake.mapped_before_lookup.set(Some(BASE + 3 * PAGE));
+    assert_eq!(fill(&fake, &plain.region(), BASE + 3 * PAGE, true, true), Fill::Resolved);
+
+    // A fault taken on a present entry (a copy-on-write write, a stale
+    // translation) is not the zero-fill's: it goes on to those handlers.
+    assert_eq!(fill(&fake, &vma.region(), BASE + PAGE, true, false), Fill::NotFile);
+    fake.assert_accounted(1 << 20);
 }
 
 #[test]
@@ -487,8 +525,8 @@ fn only_private_anonymous_writable_non_executable_non_stack_vmas_go_ahead() {
     touch(&fake, &vma, 0..1);
     let reserved = Region { end: vma.end, reserved: true, ahead: Some(&vma.word) };
     fake.reset_work();
-    assert_eq!(fill(&fake, &reserved, BASE + PAGE, true), Fill::Resolved);
-    assert_eq!(fill(&fake, &reserved, BASE, true), Fill::NotFile);
+    assert_eq!(fill(&fake, &reserved, BASE + PAGE, true, true), Fill::Resolved);
+    assert_eq!(fill(&fake, &reserved, BASE, true, false), Fill::NotFile);
     assert_eq!(fake.mapped_pages(), [BASE]);
     assert_eq!((fake.work().zeroed_frames, fake.work().headroom_reads), (0, 0));
 
@@ -534,7 +572,7 @@ fn a_single_page_fault_does_mains_work() {
         let vma = Vma::new(64, ahead);
         for (index, page) in [7u64, 30, 2, 50].into_iter().enumerate() {
             fake.reset_work();
-            assert_eq!(fill(&fake, &vma.region(), BASE + page * PAGE, true), Fill::Resolved);
+            assert_eq!(fill(&fake, &vma.region(), BASE + page * PAGE, true, true), Fill::Resolved);
             assert_eq!(fake.work(), MAIN_SINGLE_PAGE, "fault {index}, ahead {ahead}");
         }
     }
