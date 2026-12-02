@@ -89,7 +89,10 @@ mod hold {
         files.prepare_commit(u64::MAX).unwrap();
         let prepared = frozen.prepare_settled_files(&device, &mut files).unwrap();
 
-        assert_eq!(prepared.write_cached(&cache, &device, &group), Ok(()));
+        assert_eq!(
+            prepared.write_cached(&cache, &device, &group, &mut Vec::new()),
+            Ok(())
+        );
         assert_eq!(device.durable_generations(), vec![1, 2]);
         if ready {
             assert_eq!(other.events().len(), slots, "the peer's staged batch was not submitted");
@@ -144,7 +147,7 @@ mod hold {
                 })
             };
             let group = WriteGroup::hold(dev.as_ref(), callback);
-            let result = prepared.write_cached(&cache, dev.as_ref(), &group);
+            let result = prepared.write_cached(&cache, dev.as_ref(), &group, &mut Vec::new());
             assert_eq!(result, Ok(()));
             assert!(asked.load(Ordering::SeqCst), "writes bypassed Hold staging");
             assert_eq!(
@@ -227,7 +230,7 @@ fn fsync_waits_for_the_generation_it_joined() {
     assert_eq!(first.result(), None);
     assert_eq!(second.result(), None);
     let group = WriteGroup::hold(&dev, Arc::new(|| {}));
-    let result = prepared.write_cached(&cache, &dev, &group);
+    let result = prepared.write_cached(&cache, &dev, &group, &mut Vec::new());
     assert_eq!(result, Ok(()));
     committer.install(prepared.superblock());
     frozen.wake(result.map_err(|_| Error::EIO));
@@ -240,7 +243,7 @@ fn fsync_waits_for_the_generation_it_joined() {
     let prepared = frozen.prepare_settled_files(&dev, &mut files).unwrap();
     let third = committer.waiter().unwrap();
     dev.fail.store(true, Ordering::SeqCst);
-    let result = prepared.write_cached(&cache, &dev, &group);
+    let result = prepared.write_cached(&cache, &dev, &group, &mut Vec::new());
     assert_eq!(result, Err(PublicationError {
         step: PublicationStep::DataFlush,
         block_error: BlockError::IoError,

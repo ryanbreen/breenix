@@ -206,6 +206,8 @@ The existing commit-thread integration target checks the host callers of
 `PreparedCommit::write_cached`. Before updating the fixtures,
 `cargo test --manifest-path tools/breenfs-host-tests/Cargo.toml --test commit_thread --no-run`
 failed at `936b6bff5` with `E0061` at its four calls.
+The fixtures supply an empty join buffer per call because they exercise the
+publisher directly, outside the writable mount that owns the reusable scratch.
 
 ## W1b: direct DMA from cache frames
 
