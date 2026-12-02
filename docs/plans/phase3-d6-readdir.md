@@ -9,8 +9,8 @@ directory decoding. The profile at main does not meet that condition.
 The ARM64 QEMU rig ran `d6walk-main-20261202` at `449d4a7e3` under
 `breenix-bench-sitting`. The 1-minute and 5-minute loads were 3.72 and 5.94
 at launch. The warm-up and the profiled sample each enumerated 10,000
-files in 2.026209 ms and **2.358459 ms**, respectively. The profiler kept 2,151
-samples at 4 kHz and dropped zero over the whole 505 ms case window.
+files in 2.026209 ms and **2.358459 ms**, respectively. The profiler kept
+2,151 of 2,151 samples at 4 kHz over the whole 505 ms case window.
 
 The walk timer brackets the `read_dir` loop in
 [`io_work.rs`](../../userland/bbench/src/io_work.rs). Setup creates the
@@ -23,8 +23,8 @@ The timestamped samples isolate the timed loop more closely. The last
 definite setup sample is in `EditStore::reserve_owned` under `openat` at
 116.093 ms relative to capture start. The first cleanup `unlinkat`
 sample is at 118.846 ms. With the 2.358459 ms row timer, that bounds the
-timed loop's start to approximately 116.093–116.488 ms. All admissible
-windows contain the following eight samples from bbench's thread.
+timed loop's start to approximately 116.093–116.488 ms. The intersection
+of the admissible windows contains eight samples from bbench's thread.
 
 | Sample context | Count | Sampled work |
 | --- | ---: | --- |
