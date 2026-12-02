@@ -72,3 +72,138 @@ The reference comes from grafting the test and its counters onto detached `origi
 | Lock acquisitions | 93,872 / 9.3872 | 93,872 / 9.3872 | 93,872 / 9.3872 |
 
 The new check is red on the original implementation because each of the 292 stat-path leaf decodes also totals its payload bytes. A trial that deferred the calculation on every decode drove the existing create fixture from 2 to 667 leaf slots examined for occupancy. The design detail under DEV-39(2) is to defer the count for no-wait read passes and their fetches because they only need keys and values, while edit-side loads and worker adoption can obtain the count within an existing decode. If an edit later needs a leaf first decoded by a reader, it computes the count on demand and caches it in the existing in-memory node using a relaxed atomic. Shared item data stays immutable. The existing create and unlink checks still measure 2 and 8 leaf slots, and both format-v1 image digests match main.
+
+## PR 2 attribution
+
+`d2replay-main-20261202` profiled `c87783fad` under the bench-sitting lock.
+The one-minute load was 3.26 at admission and 3.15 at boot. After one warm-up,
+the measured small-files run took 268.96 ms to create and write 10,000 files,
+22.28 ms to stat them and 186.91 ms to unlink them. The 494 ms profile window
+includes setup and cleanup. It retained 2,594 PC samples at 4 kHz and dropped
+none. The two rows share one dump. The headline at `3aad75ac8` pooled ten
+samples, with create at 6.280× Linux and unlink at 6.725×, fsync at 2.443× and
+hello-object at 1.328×.
+
+The create column groups `openat`, `write` and `close` (907 samples,
+222.93 CPU-ms). The unlink column uses `unlinkat` (682 samples, 165.06
+CPU-ms). These syscall contexts include some setup and cleanup calls. CPU-ms
+uses the rig's per-CPU busy-time weights. The buckets are disjoint by sampled
+symbol. Unidentified callers are kept with their sampled callee.
+
+| Sampled work | Create samples (share), CPU-ms | Unlink samples (share), CPU-ms |
+| --- | ---: | ---: |
+| Edit planning, `btree::plan`, `reserve_node`, plan counts and pool reservations | 14 (1.5%), 3.46 | 15 (2.2%), 3.63 |
+| Admission path estimates, mostly `btree::reservation_nodes` | 26 (2.9%), 6.38 | 25 (3.7%), 6.05 |
+| B-tree search and range-walk sites | 43 (4.7%), 10.53 | 56 (8.2%), 13.55 |
+| Explicit decoded-node copies, `copy_into` and clone sites | 1 (0.1%), 0.25 | 5 (0.7%), 1.21 |
+| Generic kernel copy and move routines, caller unknown | 94 (10.4%), 23.04 | 86 (12.6%), 20.81 |
+| Tree application, including pack, rebalance and staged node saves | 29 (3.2%), 7.16 | 29 (4.3%), 7.02 |
+| Direct materialization site, including refresh | 1 (0.1%), 0.25 | 0 (0.0%), 0.00 |
+| Scheduling and wake sites | 120 (13.2%), 29.64 | 53 (7.8%), 12.83 |
+| Allocator sites, caller unknown | 109 (12.0%), 26.79 | 111 (16.3%), 26.86 |
+| Remaining kernel work, including map lookups, inode decode, path cache and entry/exit | 470 (51.8%), 115.42 | 302 (44.3%), 73.09 |
+
+`Files::prepare` collects fallible item and count work before applying any
+item. It then plans each staged edit against the pre-edit root. Search work
+also repeats outside that B-tree plan. Create checks the directory and hash
+bucket in `create_node_prepared_edits`, rechecks them in
+`add_entry`'s `vacant` call, and reloads them for the staged update. Unlink
+looks up the victim at admission, then `unlink_edits` looks it up again,
+`remove_entry` rereads the parent and bucket, and `drop_link` rereads the
+victim inode. The direct `stored_inode` sites add 12 samples (1.3%,
+2.95 CPU-ms) on create and 21 (3.1%, 5.08 CPU-ms) on unlink. Both paths are
+used again by `Change::replay`. The search and inode-site totals contain
+necessary lookups as well as repeated ones.
+
+The PC profiler sees leaves of call stacks, so `materialized`'s direct PC
+samples miss time inside its callees. Kernel threads took 870 samples
+(215.88 CPU-ms), including 62 tree-search samples (7.1%), 9 planning
+samples (1.0%), 9 explicit node-copy samples (1.0%), 163 generic copy/move
+samples (18.7%) and one direct materialization sample (0.1%). Global copies
+also serve file data, payload moves, cache and device buffers. The explicit
+node-copy counts bound the work seen in those named functions only. Fitting
+the three receipt intervals to the benchmark's syscall PCs places 1,632 of
+1,649 phase-labelled PC samples in their expected intervals. Kernel threads took
+573 of 1,506 samples (38.0%) in the estimated create interval and 230 of 913
+(25.2%) in unlink. These shares include commit, device and other worker work.
+
+The root mount's counter deltas give a separate inclusive bound on replay.
+The 68,595 interruptible foreground acquisitions spent 99.25 ms acquiring
+the lock and 36.20 ms in the subsequent materialization spans, including
+fast calls and refresh. The enclosing mount-exclusion counter has 72,213
+spans and 212.15 ms. Subtracting lock acquisition and foreground
+materialization leaves 3,618 extra spans and 76.70 ms of residual time.
+`commit_generation_up_to` uses that outer counter for each bounded
+replay/refresh share before freeze. The other call sites are the extra sync
+and split-write acquisitions and the time between the nested scopes. The
+benchmark uses 128-byte writes, and the separate fsync retain-open counter
+records eight spans, so split writes and sync reacquisitions cannot account
+for thousands of extra spans. At eight records or inode refreshes per full
+share, the extra holds represent work on the scale of tens of thousands of
+steps. The 112.90 ms sum of the foreground materialization and residual
+spans is a ceiling for replay across both rows and the rest of the case
+(24.8% of combined create/unlink wall as a denominator). It includes refresh
+and accounting overhead, and some of the time overlaps benchmark execution.
+The capture has no replay-only per-row wall measurement.
+
+Other shared work includes 18 publications (201.25 ms inclusive),
+35.88 ms of dirty drain, 53.95 ms of reap and settlement, 10.27 ms of
+file-tree preparation and 87.61 ms in cached writes. The two short
+publication-exclusion scopes total 0.30 ms over 3,678 attempts and installs.
+That also bounds the first restart copy's exclusion time in this run. The
+device trace reports 53 reads / 1.71 ms, 1,121 writes / 44.08 ms and 32
+flushes / 18.95 ms. It does not charge the waits to individual rows. The
+whole capture saw 22,001 context switches.
+
+### Ranked fixes
+
+Each prediction is standalone against the DEV-191 headline. The numbers for
+fsync and hello-object stay at the headline where the available profiles
+give no basis for a measurable gain. Fsync's timed loop appends and waits
+for its own publication. Hello-object performs only a few metadata
+mutations and the earlier profile assigns much of its time to the compiler,
+loader and fsync waits.
+
+| Rank and mechanism | `disk.create` | `disk.unlink` | `disk.fsync` | `compile.hello-object` |
+| --- | ---: | ---: | ---: | ---: |
+| 1. Carry forward edited N+1 subtrees that N's preparation did not change, replaying on conflict | 5.53× | 6.26× | 2.44× | 1.33× |
+| 2. Reuse the validated directory, bucket and victim inode inputs within each planned namespace operation | 6.15× | 6.46× | 2.44× | 1.33× |
+| 3. Select relevant children by the sorted object fences during COW grant estimation and reuse the first object's path estimate | 6.17× | 6.56× | 2.44× | 1.33× |
+| 4. Reduce repeated allocation of spare nodes and shells within the existing fallible edit pool | 6.23× | 6.65× | 2.44× | 1.33× |
+| 5. Move the first restart copy outside mount exclusion under DEV-183(1) | 6.28× | 6.73× | 2.44× | 1.33× |
+
+Rank 1 assumes that roughly 45 ms of the 112.90 ms inclusive bound can
+translate to shorter combined row time after accounting for refresh,
+overlap and a conflict fallback. Allocating that assumption by the two
+intervals' worker sample counts gives 32.1 ms and 12.9 ms. This is a
+design estimate with the largest uncertainty. Rank 2 budgets roughly
+40% of the directly sampled search and inode-read sites, about 5.4 ms on
+create and 7.5 ms on unlink. Rank 3 budgets about 4.5 ms each against
+6.14 ms and 6.05 ms sampled in the reservation walk. Rank 4 budgets about
+2 ms each, based on the directly sampled planning work. A larger benefit
+would require identifying which generic allocator samples come from the
+pool. Recovering the entire first-copy exclusion bound would move either
+ratio by at most about 0.01×. The real copy occupies only part of that span.
+
+### DEV-39(2) design stop
+
+`Transaction::fork` already shares N's unchanged decoded nodes by
+reference. The removable work is in N+1's edited scratch subtrees. Their
+private nodes use synthetic addresses starting at `SCRATCH_BASE`. The
+installed N view can have new physical child pointers, extents, trim state,
+root metadata and SPACE reference counts after drain and settlement. A
+scratch node or a prepared edit from it cannot be installed by matching its
+key range alone. It needs a provenance and conflict check against installed
+N, real addresses and reference accounting for every adopted node, and a
+retry point that can discard the attempted reconciliation without losing the
+scratch view or its recorded edits.
+
+That changes the scratch transaction and the freeze-to-install phase
+boundary. Should D2 design a format-v1 reconciliation for adoptable N+1
+subtrees, with logical replay as the conflict fallback, or preserve the
+existing phase boundary and make rank 2 the next PR? Reconciliation would
+have to preserve fallible planning before the first applied edit, N+1
+scratch visibility until a complete install, discard-and-restart on ENOMEM
+and one settlement of installed N's pages, grants and receipts at the
+existing durability boundaries. It would keep the format-v1 disk layout
+and the two flushes. DEV-191(5) stops PR 2 here pending that decision.
