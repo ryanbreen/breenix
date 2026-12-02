@@ -1300,7 +1300,8 @@ fn windows_churn() -> CaseResult {
     let class_rows = (0..4).map(|p| slab_stamps(&slabs[p][..points[p].0])).collect::<Result<Vec<_>, _>>().cite("17.2")?;
     let kind_rows: Vec<Vec<(String, i64)>> = (0..4).map(|p| slab_kinds(&slabs[p][..points[p].0])).collect();
     let allocs = counter("window_buffer_allocs").cite("18")? - allocs_before;
-    value("buffer-allocs", allocs as i64, "", Some((200, 200)));
+    // No VALUE for it: a passing run reads 200, a failing one names its count below, and
+    // a case prints at most 12 records (`RECORDS_PER_CASE`), which the diagnostics fill.
     ensure(allocs == 200, "18", format!("100 two-buffer windows counted {allocs} buffer allocations; each counts 2"))?;
     ensure(list().cite("17.2")?.len() == listed_before, "17.2", "after 100 create and destroy cycles the registry lists a different number of windows")?;
     ensure(vm_after == vm_before, "17.2", "after 100 create and destroy cycles VmSize differs from its baseline")?;
