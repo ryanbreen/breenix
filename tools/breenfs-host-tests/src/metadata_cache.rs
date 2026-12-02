@@ -27,6 +27,16 @@ struct Disk {
 
 type FlushHook = dyn FnMut(&Disk) -> Result<(), BlockError> + Send;
 
+impl Disk {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes: HostMutex::new(bytes),
+            reads: AtomicU64::new(0),
+            flush_hook: HostMutex::new(None),
+        }
+    }
+}
+
 impl BlockDevice for Disk {
     fn block_size(&self) -> usize {
         BLOCK_SIZE
@@ -73,11 +83,7 @@ fn name(index: usize) -> alloc::string::String {
 }
 
 fn fixture(count: usize) -> (Arc<BreenFs<NoWait>>, Arc<Disk>, Vec<u64>) {
-    let disk = Arc::new(Disk {
-        bytes: HostMutex::new(vec![0; 64 * 1024 * 1024]),
-        reads: AtomicU64::new(0),
-        flush_hook: HostMutex::new(None),
-    });
+    let disk = Arc::new(Disk::new(vec![0; 64 * 1024 * 1024]));
     let sb = Superblock {
         fs_uuid: [0x29; 16],
         generation: 1,
@@ -235,6 +241,47 @@ fn d4_failed_and_rolled_back_commit_keeps_its_nodes_out_of_the_cache() {
     let reads = disk.reads.load(Ordering::Relaxed);
     store.read_node(durable.space_root).unwrap();
     assert_eq!(disk.reads.load(Ordering::Relaxed), reads, "successful commit control was not adopted");
+}
+
+#[test]
+fn d4_first_flush_crash_cannot_expose_new_nodes_to_the_old_generation() {
+    use super::super::commit::publication_measurement;
+
+    let (fs, disk, inodes) = fixture(2);
+    let old = fs.inner.state.lock().durable.clone();
+    let mut writer = Some(Arc::clone(&fs));
+    *disk.flush_hook.lock().unwrap() = Some(Box::new(move |disk| {
+        let Some(writer) = writer.take() else { return Ok(()) };
+        // This image has all the node writes and neither superblock write.
+        let crash = Arc::new(Disk::new(disk.bytes.lock().unwrap().clone()));
+        let previous = recover::recover(crash.as_ref(), false).unwrap();
+        assert_eq!(previous.generation, old.generation);
+        assert_eq!(previous.space_root, old.space_root);
+        assert_eq!(writer.inner.state.lock().durable.generation, old.generation);
+
+        let writes = publication_measurement::take().staged;
+        assert!(!writes.is_empty());
+        let older = writer.inner.cache.store(crash.clone(), &previous, &writer.inner.decoded);
+        older.read_node(previous.space_root).unwrap();
+        let mut next = previous;
+        next.generation += 1;
+        // An empty device ensures this probe can only succeed on a decoded hit.
+        let probe = writer.inner.cache.store(Arc::new(Disk::new(Vec::new())), &next, &writer.inner.decoded);
+        for (addr, _) in writes {
+            let ptr = written_pointer(&crash, addr);
+            assert_eq!(ptr.generation, next.generation);
+            assert!(older.read_node(ptr).is_err(), "old view recognized a future node");
+            assert!(probe.read_node(ptr).is_err(), "node was admitted before publication");
+        }
+        Ok(())
+    }));
+
+    chmod(&fs, inodes[0], 0o644);
+    publication_measurement::start();
+    fs.sync().unwrap();
+    let durable = fs.inner.state.lock().durable.clone();
+    let store = fs.inner.cache.store(Arc::new(Disk::new(Vec::new())), &durable, &fs.inner.decoded);
+    assert!(store.read_node(durable.space_root).is_ok(), "successful publication did not admit its root");
 }
 
 #[test]
