@@ -771,28 +771,32 @@ impl<'a> Object<'a> {
             .filter(|object| object.tls.is_some())
             .position(|object| object.name() == self.name() && object.bias() == self.bias())
             .map_or(0, |slot| slot + 1);
-        self.relocate_impl(resolver, module, true, write)
+        self.relocate_impl(resolver, &mut Bindings::new(), module, true, write)
     }
 
+    /// `bindings` is storage only: relocation clears it first, so dlopen
+    /// can reuse one table, kept outside its stack frame, for each object.
     #[cfg(feature = "interpreter")]
     pub(crate) fn relocate_with_module(
         &self,
         resolver: &mut Resolver<'_, 'a>,
+        bindings: &mut Bindings,
         module: usize,
         write: impl FnMut(Patch),
     ) -> Result<(), Error<'a>> {
-        self.relocate_impl(resolver, module, false, write)
+        self.relocate_impl(resolver, bindings, module, false, write)
     }
 
     fn relocate_impl(
         &self,
         resolver: &mut Resolver<'_, 'a>,
+        bindings: &mut Bindings,
         module: usize,
         static_tls: bool,
         mut write: impl FnMut(Patch),
     ) -> Result<(), Error<'a>> {
         let mut target = Target::EMPTY;
-        let mut bindings = Bindings::new();
+        bindings.clear();
         let applied = match self.rela {
             Some(table) => self.relocate_relative(table, &mut target, &mut write)?,
             None => 0,
@@ -838,10 +842,10 @@ impl<'a> Object<'a> {
                         Machine::Aarch64,
                         R_AARCH64_ABS64 | R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT,
                     ) => self
-                        .bind(resolver, &mut bindings, index, entry.offset)?
+                        .bind(resolver, bindings, index, entry.offset)?
                         .wrapping_add_signed(addend),
                     (Machine::Amd64, R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT) => {
-                        self.bind(resolver, &mut bindings, index, entry.offset)?
+                        self.bind(resolver, bindings, index, entry.offset)?
                     }
                     // AMD64 psABI §4.4.1: the local-dynamic GOT pair names
                     // this object's module and has a 0 offset.
@@ -899,8 +903,8 @@ impl<'a> Object<'a> {
         Ok(count)
     }
 
-    /// `resolve`, once per symbol index of this object for the bindings'
-    /// lifetime. S depends only on the index and the scope order.
+    /// `resolve`, once per symbol index of this object within one
+    /// relocation pass. S depends only on the index and the scope order.
     fn bind(
         &self,
         resolver: &mut Resolver<'_, 'a>,
@@ -946,16 +950,21 @@ impl Target {
 const BINDING_SLOTS: usize = 256;
 
 /// S for recently resolved symbol indices of one object, direct-mapped by
-/// index. Index 0 is not stored, so it marks an empty slot.
-struct Bindings {
+/// index. Index 0 is not stored, so it marks an empty slot. The table is
+/// 4 KiB, so dlopen keeps it in the registry rather than on its stack.
+pub(crate) struct Bindings {
     slots: [(u64, u64); BINDING_SLOTS],
 }
 
 impl Bindings {
-    fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             slots: [(0, 0); BINDING_SLOTS],
         }
+    }
+
+    fn clear(&mut self) {
+        self.slots.fill((0, 0));
     }
 
     fn get(&self, index: u64) -> Option<u64> {
