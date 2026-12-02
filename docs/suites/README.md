@@ -340,6 +340,31 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   `scripts/suite-verdict.py` recomputes each row, each side's total, the arena set, the credit,
   the bound and the verdict. A record whose MEMORY lines carry `span_slack` fails a scorer
   given no slack rows (`memory_details` gives a caller them), so the GT710 tools pass theirs.
+- Slab objects count by their bytes (DEV-158(2)). Kernel heap objects up to a page live in
+  one-page slabs, one size class per slab (c89b1dfee, b75200e4c), and the free count sees a
+  slab whole: a page holding one live object reads as a page, whichever page the magazines
+  handed that object out from. On nearly identical trees breengel's span live bytes moved by
+  the same +61,688 bytes in three boots while its slab pages moved by +19, +30 and +40, so it
+  read 44, 47 and 63. So the complete release also stamps, just before its free count, each
+  size class's slabs, live objects (handed out by the slabs and in no magazine, read with the
+  class's depot and slab locks held and each CPU's magazine lock taken with `try_lock`) and
+  empty slabs (`slab_stamp_<size> epoch= slabs= live= empty= slack=` rows of
+  `/proc/breenix/kmem`). A class's slack is its slabs less `ceil(live * size / 4096)`. A
+  busy lock, a retire between the depot's count and the slabs, or a slab page taken or given
+  back between the stamp and the free count makes the release incomplete. The MEMORY lines
+  carry the total as `slab_slack=`, each side prints `SUITE_MEMORY_DETAIL <id> <when> slab
+  class=<size> slabs=<n> live=<objects> empty=<n> slack=<pages>` per class, and the verdict
+  detail adds `slab_slack_before= slab_slack_after= slab_credit=`. The slab credit is each
+  class's slack growth but no more than the slab pages it newly took: live objects filling
+  slabs already held lower the slack and count page for page, objects freed inside slabs
+  that stay earn no credit, and a fragmented class's extra pages come off. It fails the
+  reading, naming the class, when one class's slack grew by more than
+  `SLAB_SLACK_GROWTH_LIMIT_PAGES` (30: the rounds one CPU's loaded and previous magazines
+  hold at the starting size, since slabs are one page in each class and the slab size gives no
+  per-class bound). The before reading counts each class at the closing release's slabs
+  and its fewest live objects among the releases it held still across. The named caches,
+  descriptors and magazines have no class row and count page for page. The scorer recomputes
+  the rows, the totals, the class set, the credit and the bound.
 - Both readings print the heap's shape as `SUITE_MEMORY_DETAIL <id> before|after kmem` lines:
   `heap_live_bytes`, `heap_frames`, the spans mapped and unmapped, the vmap blocks, and a
   `span_arena_<cpu>` or `span_arena_shared` row per arena with its spans, `kept` (whether one of

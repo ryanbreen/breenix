@@ -397,6 +397,11 @@ fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocati
 /// before its free count, could have moved that count by a span no
 /// arena's stamp shows (`SpanOp`), so the release is then not complete;
 /// so is a release that finds another one running (`ReleaseTurn`).
+///
+/// Just before its free count it also stamps each slab size class's slabs,
+/// live objects and empty slabs with its epoch (`kmem::stamp_slab_classes`,
+/// DEV-158(2)(a)); a stamp refused, or a slab page taken or given back
+/// between the stamp and the free count, leaves the release incomplete.
 pub fn release_kept_spans() -> bool {
     let Some(_turn) = ReleaseTurn::take() else { return false };
     let epoch = RELEASE_LAST.fetch_add(1, Ordering::SeqCst) + 1;
@@ -422,9 +427,16 @@ pub fn release_kept_spans() -> bool {
     // x86 gives an unmapped span's frames back only at the window's flush,
     // and ARM64's flush in `try_release` is skipped when the lock is busy.
     kva::flush(WindowId::Span);
+    // The size classes' slabs and live objects with the same free count
+    // (DEV-158(2)(a)): a slab page taken or given back by anyone between the
+    // stamp and the free count could move that count by a page no class's
+    // stamp shows, so the release is then not complete.
+    let slab_ops = kmem::release_slab_stamp_begin();
+    complete &= kmem::stamp_slab_classes(epoch);
     let free = frame_allocator::memory_stats().free_kb() / 4;
     core::sync::atomic::fence(Ordering::SeqCst);
     complete &= SPAN_OPS_BEGUN.load(Ordering::SeqCst) == begun + own;
+    complete &= kmem::slab_pages_still(slab_ops);
     if complete {
         RELEASE_FREE.store(free, Ordering::SeqCst);
         RELEASE_COMPLETE.store(epoch, Ordering::SeqCst);

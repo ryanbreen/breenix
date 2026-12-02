@@ -194,9 +194,311 @@ DEV-149(3) ruled this item Minor: the capacity is a high-water mark that `create
 and giving it back returned no frame. It goes through DEV-139(3)'s owner mechanism only if
 breengel still reads over its allowance after #3426 and A4 are on main.
 
-## Acceptance result
+## DEV-153(3): op 6's table copy kept a slab page
 
-The kernel and userspace trees at this branch's head match 788d634cb, the first acceptance boot's head
+Phase 2's third pass at main 65d531d4a (phase2-report-3.md, FAILURES 1) read churn as "after 100
+cycles MemFree changed by -4 kB; frames gained by allocation site: 1 at memory/kmem.rs:164", the
+figure the reverted 14fa41462 read at 9c3a11af2. #3440's 638c707bb had put the same kind of copy into
+test-control op 6: `gpu::release_table_spare()` ran before `kmem::release_slab_caches()`.
+
+The mechanism, from the code. `Rows::release_spare` (kernel/src/gpu/rows.rs) allocates an exact
+table and then frees the old one. Below a page the exact table is a slab object, and
+`Kmem::alloc` (memory/magazine.rs) pops it from the calling CPU's loaded magazine: the last object
+of that class freed on this CPU, wherever its page is. A churn cycle grows the table, which frees
+its exact block into the magazine, and its transient objects of the same class can spill into a
+fresh slab page and be freed after it. The copy then takes a round in that fresh page. The slab
+release would have given the page back. The page the old exact block shared with other live
+objects stays held, so the reading holds one page more with the same rows.
+
+Check: `tests/gpu_table_release_slab_page_test.py` compiles slab_cache.rs, magazine.rs and rows.rs
+unchanged, routes the test thread's small allocations through that slab layer on one registered
+CPU, and replays op 6 in the order test_control.rs gives it. Red at 65d531d4a: 12 of 72 churns held
+one page more after the second op 6 than after the first, every one with the transients freed in
+allocation order, so the last freed round sat in the fresh page.
+
+Fix: op 6 releases the slab caches, moves the GPU core's tables, then releases the slab caches
+again. With the magazines empty the copy comes from `SlabCache::take`, which takes a partial slab
+(one already holding live objects) before an empty or new one. The second release returns the
+magazine the allocation built and anything the move freed. Either slab release being incomplete is
+EAGAIN. tests/gpu_core_table_release_test.py (the 256-row peak given back) still passes.
+
+The check was then widened to the core's own `release_spare` over a stand-in core whose 7 tables
+(6 `Rows` and the backlog) copy into one size class, since a magazine refill after one copy can grow
+a page the later copies take rounds from. It is red at 65d531d4a's order (10 of 96 churns hold one
+or two more pages) and passes at this order: the refill's page holds copies at both readings alike.
+
+### Acceptance boot: churn still fails (not closed)
+
+One ARM64 QEMU boot at 89b20c961 (kernel and userspace as c4ef0a93a), processes, breengel and
+gui-apps in the phase 2 order, 5:24 to 5:30 PM ET, evidence in
+`~/Library/Caches/fastr-rollout/2026-12-01/churnslab/` (prediction.md written before it). Scored with
+`scripts/suite-sequence.py score processes,breengel,gui-apps`: 1 of 3 suites passed.
+
+- processes: 154 of 154, memory/reclaimed PASS (counted 38).
+- breengel: 400 of 401, memory/reclaimed PASS (counted 47). windows/churn FAILED with the third
+  pass's figure: "after 100 cycles MemFree changed by -4 kB; frames gained by allocation site: 1 at
+  memory/kmem.rs:164".
+- gui-apps: 74 of 74, memory/reclaimed FAIL, counted 55 against 48 (free_short 50; the third pass
+  counted 42). Its owners moved other +43 and user_pages +8 (third pass: +35 and +5).
+
+The prediction failed. The op 6 placement the check reproduces is a real defect, and its fix stays,
+but it is not what holds churn's page: the boot reads the same page with it fixed. The case's report
+names sites, not slab classes, and the boot's census has no row count for the core's answers table
+(`done`), so the page's class and owner are not in the records. What would settle it is a slab-class
+diff in the case's failure report (live objects and slabs per class, read beside each frames report),
+which is a change to the userspace case. That is outside this kernel lane. One boot cannot say
+whether gui-apps' 55 comes from this change: the change moves only where an exact table copy lands
+and adds a slab release, and its user_pages growth is not slab memory.
+
+### The review of 800bf3fb6: a retried op 6, churn's page, gui-apps
+
+Three Majors.
+
+- **An incomplete first drain (closed).** Op 6 copied the GPU core's tables even when its first
+  slab release had left a magazine with a CPU (`Kmem::drain` misses a busy lock). The copy could
+  take a round from that magazine and keep its page; op 6 answered EAGAIN, and the retry, finding
+  the tables exact, skipped the copy and reported complete with the page held. The check now runs
+  the reading's first op 6 with each class's depot lock held for its first slab release only:
+  red at 9d0e7d9e7 (10 of 192 churns, each with that release incomplete). Fix 3e0f205bb: the copy
+  runs only after a complete first release (`magazines && release_table_spare()`), so the retry
+  drains first and then copies. 192 of 192 pass.
+- **windows/churn still fails (open).** Unchanged from the acceptance boot above: the page's
+  slab class and owner are not in the records. The 3e0f205bb change does not reach it: an
+  incomplete op 6 fails the case with "the kernel's cache release (test control op 6) was not
+  complete" (`settled_free_kb`), not with the -4 kB figure.
+- **gui-apps memory/reclaimed, 55 against 48 (open).** The capture does not attribute it.
+  Its user_pages +8 is not slab memory, so op 6 cannot move it. gui-apps' readings at nearby
+  heads span 42 to 93 counted (ledger lines 548, 556, 579 and 582). DEV-152(2) already sends a
+  gui-apps failure in the phase 2 order to a census boot whose owner fix is its own item.
+
+### DEV-156: churn's slab-class report and the diagnostic boot
+
+The churn case's failure report now names slab classes (check 22134c71d, red on the old case: 6
+of 7 scenarios pass, the new one's message carries the site only; case 67b74ee80). Beside each
+frames report the case reads `/proc/breenix/kmem`, the source the suite memory record reads, into a
+buffer written before the baseline. On a failure the message adds each size class (and the
+descriptor and magazine overhead pages) whose slabs, live objects (objects less magazine rounds)
+or empty slabs moved across the 100 cycles. The pass condition and the per-site check are
+unchanged.
+
+One ARM64 QEMU boot at 67b74ee80, processes, breengel and gui-apps in the phase 2 order, 5:57 to
+6:03 PM ET, evidence in `~/Library/Caches/fastr-rollout/2026-12-01/churnslab/r2/` (prediction.md
+written before it). Scored with `scripts/suite-sequence.py score processes,breengel,gui-apps`:
+2 of 3 suites passed.
+
+- processes: 154 of 154, memory/reclaimed PASS (counted 27).
+- breengel: 401 of 401. windows/churn PASSED (MemFree change 0 kB, no site gained a frame), so
+  the boot did not name a class. memory/reclaimed FAILED, counted 63 against 48 (boot1 47).
+- gui-apps: 74 of 74, memory/reclaimed PASS (counted 39).
+
+The prediction failed on churn: the page held in the third pass and at 89b20c961 was not held here,
+with no fix for it in between (3e0f205bb changes op 6 only when its first slab release is
+incomplete, and an incomplete op 6 fails churn with its own message). Churn held the page in 2 of
+the 3 boots with this tree's op 6 or the one before it (the third pass and boot1 held it; r2 did
+not). The next failing run names its class.
+
+The readings, component by component (`r2/compare.py` over the third pass, boot1 and this boot):
+
+| suite | boot | counted | span live bytes | non-span heap frames | user_pages |
+|---|---|---|---|---|---|
+| breengel | third pass (65d531d4a) | 44 | +61,688 | +19 | +8 |
+| breengel | boot1 (89b20c961) | 47 | +61,680 | +30 | +7 |
+| breengel | r2 (67b74ee80) | 63 | +61,688 | +40 | +6 |
+| gui-apps | third pass | 42 | +784 | +35 | +5 |
+| gui-apps | boot1 | 55 | +12,952 | +43 | +8 |
+| gui-apps | r2 | 39 | +12,952 | +30 | +5 |
+
+(Non-span heap frames: heap_frames' change plus 512 per span net unmapped.) gui-apps' code is
+the same in boot1 and r2, and so is the kernel except op 6's incomplete-release branch (3e0f205bb): the span arenas'
+live bytes and slack moved identically, and the reading still differs by 16 counted pages, 13 of
+them heap frames outside the spans (slab pages) and 3 user pages. That is within the allowance
+(48), but it means one reading cannot attribute a change of that size to a commit: boot1's 55
+was not the reorder's growth, since this boot has the reorder and reads 39, under the third
+pass's 42. breengel's span live bytes are identical in 3 of 3 boots; its readings differ in
+slab pages (+19, +30, +40) and in slack that grew inside spans that stayed mapped (uncredited:
+5, 0, 6 pages). The records hold no per-class slab count at either reading, so which classes
+hold breengel's extra pages is not in them.
+
+### The review of 291c8bdff: both Majors stay open, for a coordinator call
+
+No code changed this round, and no boot ran. Both Majors come down to how the slab layer places
+retained objects, which is the E1 allocator's design or the reading's unit. Neither is a detail
+this branch can settle under DEV-39(2).
+
+The records do carry the slab layer's live bytes. `heap_live_bytes` is slab objects handed out
+and not in a magazine, plus span blocks, vmap blocks and the reserve (`kmem::heap_stats`). So
+slab live bytes are `heap_live_bytes` less the span arenas' `used_bytes` less `vmap_bytes`.
+Slab pages are `heap_frames` less 512 per live span (`span_spans_mapped` less
+`span_spans_unmapped`). `vmap_bytes` was 20,744,896 at 12 of the 12 readings below (before and after, 2 suites, 3 boots). The figures come
+from each suite's first before and after record (`churnslab/r3/slablive.py`):
+
+| suite | boot | slab live bytes, change | slab pages, change | counted |
+|---|---|---|---|---|
+| breengel | third pass (65d531d4a) | +13,696 | +19 | 44 |
+| breengel | boot1 (89b20c961) | +21,344 | +30 | 47 |
+| breengel | r2 (67b74ee80) | +21,344 | +40 | 63 |
+| gui-apps | third pass | +22,512 | +35 | 42 |
+| gui-apps | boot1 | +23,120 | +43 | 55 |
+| gui-apps | r2 | +20,256 | +30 | 39 |
+
+- **breengel memory/reclaimed, 63 against 48 (open).** boot1 and r2 retained the same slab
+  bytes across breengel, +21,344, about 5 pages' worth. Those bytes held 30 pages in one boot
+  and 40 in the other. The 16 counted pages between 47 and 63 are where the same retained
+  objects landed, not more retention. After a complete op 6 the slab layer holds exactly the
+  pages with a live object in them. A CPU's magazine hands out rounds in free order, whatever
+  their page, so an object kept past the suite stays on a page its transient neighbours have
+  left. The second slab release cannot give that page back. Bringing this reading under 48 needs
+  one of two things. Either the slab layer places long-lived objects differently, which is the
+  E1 magazine and partial-slab design. Or the reading counts slab memory in live bytes rather
+  than pages, which is the unit of the shared reading in `libs/libbreenix/src/suite_memory.rs`. Both are coordinator calls.
+- **windows/churn's page (open).** Churn's one diagnostic boot passed, so no class was named.
+  DEV-156(3) allows no further boot without a fix in hand. Churn's check is system-wide:
+  MemFree and the frames-by-site report are counts for the whole system, not for one process. So the held page can
+  come from churn's own cycles, or from a long-lived object another process places on a new page
+  during them. These are the same placement effect, one page in size. The code alone cannot
+  tell them apart, and a fix chosen without the class would be a guess. The class report from
+  67b74ee80 names the class the next time a run holds the page.
+
+## DEV-158(2): slab objects count by live bytes (class T)
+
+The coordinator's call on both Majors above: the reading's unit changes, not the allocator.
+Checks first (5b2d7ea7f, red at 15a715ef8), then the kernel stamp (2509e8c33), the reading
+and scorers (53d4b6294) and the churn case (ae1f30a82).
+
+### Why whole slab pages no longer measure leaks (DEV-124(2))
+
+- **What changed the observation.** The E1 slab layer keeps objects up to a page in
+  one-page slabs, one size class per slab, and per-CPU magazines and depots hand objects out and
+  take them back in free order, whatever their page (c89b1dfee, b75200e4c). A retained
+  object therefore stays on whichever page its transient neighbours left, and op 6's second
+  slab release cannot give that page back. #3440's table release (op 6's GPU table copy)
+  removed the one retained table that had a fixed home, which left only that placement
+  effect in the breengel readings.
+- **Why the old count measures placement.** breengel retained +21,344 slab live bytes in
+  boot1 and in r2, and the same bytes held 30 slab pages in one boot and 40 in the other
+  (table above). A count by whole slab pages moves with the free order, not with the bytes
+  retained.
+- **Why the new count is exact for live objects.** A class's live objects are the objects its
+  slabs have handed out less the rounds in each CPU's loaded and previous magazines and in
+  its depot (`Kmem::class_live`). It reads them with the depot lock, the class's list
+  lock and each CPU's magazine lock held, the CPUs' locks kept until the last CPU is read
+  (each by `try_lock`; a busy one leaves the release incomplete), so no round moves between
+  the counts. `retire()` moves detached magazines'
+  rounds back into the slabs after they leave the depot's count and outside the depot
+  lock; it counts itself in `Depot::retiring` meanwhile, and a stamp taken while it runs is
+  refused. The stamp is taken inside
+  `release_kept_spans`, just before the free count, and a slab page taken or given back
+  between them (`SLAB_PAGE_OPS`, counted before the frame moves) leaves the release
+  incomplete, so the stamp and the free count describe one state. The host check `a_reading_stamp_counts_a_class_by_its_live_objects`
+  (tools/kmem-host-tests/tests/slab_magazine.rs) holds the count against rounds left in two
+  magazines and the depot.
+
+### Decisions
+
+- **The reading (DEV-158(2)(a), (b)).** A class's slack is its slabs less
+  `ceil(live / (4096 / size))`, each object taking its share of a slab (review of
+  e0ba6976a, below). Its credit is `min(slack growth, max(0, slab growth))`, exact per
+  class and rounded down only in the sum: a
+  fragmented class's extra pages come off, live objects that fill slabs already held lower
+  the slack and so count page for page, and objects freed inside slabs that stay earn
+  no credit. Both records print a row per class, and the scorer recomputes rows, totals,
+  class set, credit and bound.
+- **The before floor.** The before side takes the closing release's slabs and the fewest
+  live objects any held release stamped. Both choices are as strict as either stamp alone or
+  stricter: a live allocator's objects at one release offset no leak (fixture scenario
+  `toggle`).
+- **Churn (DEV-158(2)(c)).** The class check applies to the 25 size classes (`CLASSES` in
+  kernel/src/memory/slab_cache.rs), a superset of the window path's classes. The slab page
+  source's frames may grow only by the size classes' new slabs, so a page from a named cache, a slab descriptor or a magazine (no class
+  row) still fails. The anonymous, span and page-table sites stay exact. As revised by the
+  review of e0ba6976a (below): the live bound applies to the classes together, the slab page
+  source is compared with the classes' net slab change, MemFree may fall by no more than
+  the reports' net frames, and the baseline reports are read after `free_before`'s last
+  release and before its last MemFree sample, still outside the measured interval (the
+  Minor from the review of 291c8bdff).
+
+### The third pass under the new count (DEV-158(2)(f))
+
+The new scorer reads the third pass's serial (`phase2c/boot1/serial.txt`, kernel 65d531d4a)
+the same as the old: 18 of 19 suites, with 19 of 19 memory readings PASS and breengel failing
+on churn only (`churnslab/r4/third-pass-newscorer.txt`, identical to `phase2c/score.txt`).
+None of the 19 suites has per-class rows, since that kernel stamps no class, so the scorer
+credits them nothing and the per-class count cannot be recomputed for any of them. The
+records' aggregate slab live bytes give a lower bound on the new count (`r4/aggregate-estimate.py`:
+one aggregate class's credit is at least the sum of per-class credits). The lower bounds are
+console 13, directories 9, processes 29, signals 7, time 8, memory 10, threads 12, ipc 10,
+terminals 8, networking 21, libc 13, rust-std 8, utilities 10, sdk 11, gpu 14, breengel 28,
+ui-testing 12, gui-apps 13, files-io 8. None reaches 48, but a lower bound cannot show
+that a suite passes.
+
+### Acceptance boot 1 at 38f83bb17: two suites' readings did not settle
+
+One ARM64 QEMU boot, processes, breengel and gui-apps in the phase 2 order, 6:52 to 7:05 PM
+ET, evidence in `churnslab/r4/` (prediction.md written before it). Scored: 1 of 3 suites
+passed. Every case passed (processes 154 of 154, breengel 401 of 401 with windows/churn
+PASS, gui-apps 74 of 74), and gui-apps' reading passed with its class rows (counted 28,
+slab credit 24, settled in 205 and 507 ms). processes' and breengel's four readings
+(before and after each) each ended after 5 seconds with "the free count moved" by one
+page between the last two complete releases (92537 to 92538, 92002 to 92003, 90749 to
+90750, 90711 to 90712).
+
+The cause, from the code: the free count a release records includes the runner's own
+resident pages, and before each release the runner's allocator discards the pages around
+its live slots (`alloc_cache::drain`, `discard_unused_pages` in libs/libbreenix-libc).
+`settled` built each round's sample while the last was still alive, so the samples it
+carried across a release sat in other slots at consecutive releases. This branch added a
+per-class Vec to the sample (25 rows, a 2048-byte-class block). Where its two slots sit
+on pages differently, the runner keeps one more page resident at alternate releases,
+which depends on the runner's heap and fits two of three runners failing.
+
+The fix (check f5450473a, red at 38f83bb17: the blocks held at release 3 differ from
+release 2; fix eb809f446): `settled` carries `last` and `previous` and refreshes them in
+place (`Sample::refresh`), so the round's new sample and `hold`'s copies live only
+between releases; the timeout path takes its closing release before it copies the
+stamps. The second boot tests this reading of the code.
+
+### Acceptance boot 2 at e296a0d74: 3 of 3 suites pass
+
+One ARM64 QEMU boot, the same three suites and launch, 7:22 to 7:28 PM ET, evidence in
+`churnslab/r4/boot2/` (`r4/prediction2.md` written before it). Scored with
+`scripts/suite-sequence.py score processes,breengel,gui-apps <serial> --arch aarch64`:
+PASS, 3 of 3 suites.
+
+- processes 154 of 154; breengel 401 of 401 with windows/churn PASS (MemFree change 0 kB);
+  gui-apps 74 of 74.
+- The six readings settled in 103 to 404 ms; 0 of 6 ended with the free count moving.
+- Memory readings, each with 25 class rows per side (`r4/boot2-classrows.txt`):
+
+| suite | free short | slab credit | counted | largest class slack growth |
+|---|---|---|---|---|
+| processes | 18 | 3 | 24 | +1 |
+| breengel | 43 | 29 | 41 | +6 (2048-byte class) |
+| gui-apps | 50 | 28 | 27 | +17 (64-byte class) |
+
+breengel's 41 is over the predicted 20 to 40: its span slack fell by 15 pages, so live span
+bytes count page for page (span credit -27, #3426's rule), beside a slab credit of 29 spread
+over 11 classes. Its classes' slabs moved +33 and their slack +29; the largest live rise
+is the 32-byte class's 70 objects (2,240 bytes).
+
+### The review of e0ba6976a: 8 Majors, 7 fixed check-first, 1 rebutted
+
+gpt-6.2-sol reviewed the T call as its adversary (DEV-158(3)). Each fix has its check in the
+commit before it, red at e0ba6976a.
+
+| # | Finding | Answer |
+|---|---|---|
+| 1 | 490 live 400-byte objects in 49 new slabs read 48: the tails were credited as slack | Fixed: a class's slack is its slabs less `ceil(live / (4096 / size))` in the kernel row, the runner and the scorer, so each object takes its share of a slab (check 9e2c4a8c3, fix 8bc8eab06) |
+| 2 | 49 live pages across the 1024- and 2048-byte classes read 48: each class rounded its ends | Fixed: each class's credit is exact, in objects' room, and only the sum is rounded, down (same commits) |
+| 3 | A 49-page leak in one class passes at 48 when another class returns a full slab | Rebutted: the returned slab earns no credit (`min(0, max(-1, 0))`), so the 48 is the free count's net fall, which main's verdict (`counted_shortfall` at 968850bea, `before.free - after.free - span_credit`) reads as 48 too; the reading measures the suite's net memory by design, and live slab objects still count page for page |
+| 4 | Churn passes one leaked object that forces a slab, and one object per cycle split 34/33/33 | Fixed for the split: the live bound applies to the classes together (check 732a055de, fix d12e6ad8f). Rebutted for the single object: DEV-158(2)(c) sets "a bound that a per-cycle leak cannot meet", not 0, and (e) passes a single page fragment; one object once is under that bound by the ruling's design |
+| 5 | Churn misses a named cache's page when one class gains two slabs and another returns one | Fixed: the slab page source's net change may not exceed the classes' net slab change (same commits) |
+| 6 | Churn's baseline frames report, read before the final baseline releases, can hide a leak | Fixed: the baseline reports are read after `free_before`'s last op 6 and before its last MemFree sample, and MemFree may fall by no more than the reports' net frames, so a frame a report counted but no sample saw cannot offset a kept frame (same commits) |
+| 7 | The stamp let each CPU's lock go before reading the next: one live object short | Fixed: `Kmem::class_live` keeps each CPU's lock it took until the last CPU is read (check 39b52521b, fix 7e0161cdc) |
+| 8 | `give_page` freed the frame before counting it in `SLAB_PAGE_OPS` | Fixed: `KernelPages` counts the page, then fences, before the frame moves (same commits) |
+
+## Acceptance result of 788d634cb (an earlier round)
+
+The kernel and userspace trees at 788d634cb, the first acceptance boot's head
 (Vigil 20261201T172631Z-qemu-93118). Scored with `scripts/suite-sequence.py score breengel <serial>
 --arch aarch64`: FAIL. 401 of 401 cases pass (capture-across-destroy -4 kB, churn +4 kB), and
 memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15 read 57 in phase 2).
@@ -222,7 +524,42 @@ memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15
 - On GK208, which reserves no unref at creation (`reserve_unref`), a buffer ended while device
   work still holds it publishes no receipt, so a capture of it does not wait for the device's
   answer. That backend is x86-metal only; the failure this item fixes is VirGL's.
+- Op 6 holds preemption off from its first slab release until the GPU tables are copied, so no
+  other thread refills this CPU's magazines in between. Interrupts stay enabled: `with_core`
+  takes the GPU core's spin lock with them enabled, and masking them around that lock would
+  change its discipline, which this item does not do. An
+  interrupt handler that frees an object of the copy's class on this CPU inside that window can
+  still place the copy in that object's page.
 - The churn case's frames report is one read on each side, not three samples like MemFree: a page
   another process gains at its own site during that read fails the case. That is the stricter
   error, and the suite is quiet then.
+- DEV-158(2)(a) asks for a per-class slack bound derived from the class's slab size. Slabs are
+  one page in each of the 25 classes, so that gives a bound of one page, while the earlier census boots' class rows
+  (`heapmem/census-boot`, each suite's first before and after row) show the 64-byte class's
+  slack growing by 17 pages across gui-apps with no leak named there. The bound is 30 pages, the rounds
+  one CPU's loaded and previous magazines hold at the starting magazine size (2 x 15), which is
+  how many objects the magazines can scatter across fresh pages without a leak.
+- DEV-158(2)(c) names the window-path classes; churn checks the 25 size classes against the
+  live-object bound (50, one object per two cycles), because the classes a window path
+  touches are not listed in the code and a superset is at least as strict.
+- DEV-158(2)(a) counts live bytes as objects times the class size; the reading counts each
+  object as `1 / (4096 / size)` of a slab instead, because a slab's tail past its last
+  object can hold no object, and counted as slack it credited a 400-byte class's full slabs
+  (review of e0ba6976a, Major 1).
+- DEV-158(2)(a) rounds live bytes up to pages per class; the verdict counts each class's
+  slack exactly and rounds only the classes' summed credit, down, because rounding each class
+  at each end lost up to a page of live growth per class (Major 2). The rows still print
+  whole pages.
+- DEV-158(2)(c) bounds each class's live growth; churn bounds the classes' summed growth
+  instead, because a per-class bound passed one object per cycle split over three classes
+  (Major 4). The sum is at least as strict.
+- DEV-158(2)(c) keeps churn's MemFree condition; it now also requires MemFree to fall by no
+  more than the reports' net frames, because a frame a baseline report counted that no MemFree
+  sample saw offset a kept frame at its site (Major 6). In the strict direction this fails
+  the case when a frame present at a baseline read is given back before that sample.
+- A reading stamp keeps each CPU's magazine lock until its last CPU is read. Each is still a
+  `try_lock` taken under the depot and class locks the stamp already held, so the stamp
+  waits for no lock it did not wait for before and the lock order is unchanged (Major 7).
+  The guards sit in a fixed array of 256, the kernel's largest `MAX_CPUS`; a larger slot
+  table refuses the stamp, which leaves the release incomplete rather than wrong.
 
