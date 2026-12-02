@@ -860,6 +860,7 @@ mod exception_class {
     pub const DATA_ABORT_LOWER: u32 = 0b100100;
     pub const DATA_ABORT_SAME: u32 = 0b100101;
     pub const SP_ALIGNMENT: u32 = 0b100110;
+    pub const MEMORY_COPY_SET: u32 = 0b100111; // FEAT_MOPS Memory Copy/Set exception
     pub const FP_EXCEPTION: u32 = 0b101100;
     pub const SERROR: u32 = 0b101111;
     pub const BREAKPOINT_LOWER: u32 = 0b110000;
@@ -2084,6 +2085,22 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
 
             set_idle_stack_for_eret();
             crate::task::scheduler::switch_to_idle_best_effort();
+        }
+
+        // A FEAT_MOPS user copy that moved to a CPU using the other algorithm
+        // (Memory Copy exception) or lacking the feature (undefined
+        // instruction): the copy resumes in its narrow routine from the
+        // progress its registers record.
+        exception_class::MEMORY_COPY_SET | exception_class::UNKNOWN
+            if unsafe { (*frame).spsr & 0xF } != 0
+                && crate::syscall::userptr::uaccess_mops_resume(unsafe { (*frame).elr })
+                    .is_some() =>
+        {
+            let frame_ref = unsafe { &mut *frame };
+            if let Some(resume) = crate::syscall::userptr::uaccess_mops_resume(frame_ref.elr) {
+                frame_ref.elr = resume;
+            }
+            return;
         }
 
         _ => {

@@ -90,6 +90,7 @@ pub fn init() -> bool {
             options(nostack, preserves_flags),
         );
     }
+    crate::syscall::userptr::note_cpu_copy_features();
     let local = capabilities(pfr0, isar0, cpacr & (3 << 20) == 3 << 20);
     local & (HWCAP_FP | HWCAP_ASIMD) == HWCAP_FP | HWCAP_ASIMD && COMMON.admit(local)
 }
