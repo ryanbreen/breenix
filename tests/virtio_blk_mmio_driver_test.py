@@ -19,6 +19,8 @@ memory, then drives three interleavings in a fixed order:
 - stop_wakes_writers, broken_ring_wakes_writers: a queue stop, from an
   abandoned wait or a broken used ring, wakes a writer waiting for a range
   and one waiting for a chain.
+- stop_during_pool_copy: the used-ring interrupt stops the queue after a
+  writer reserves its buffer and before it submits the write.
 - notify_batches: publishing a batch writes QueueNotify once without reading
   the device identity registers.
 
@@ -75,7 +77,7 @@ ITEMS = [
 ]
 # Present on some heads only.
 OPTIONAL = ['fn owner_tags(', 'fn drain_after_release(', 'fn complete_token(', 'fn wake_all_slots(']
-CONSTANTS = r'^(?:pub )?const (?:BLOCK_MMIO_WEDGED_ERROR|BLOCK_MMIO_WAIT_SLICE_NS|BLOCK_MMIO_BOOTSTRAP_WAIT_LIMIT_NS|MAX_ADMITTED|CHAIN_FRAMES|SECTOR_SIZE|NOT_SLEEPABLE_ERROR|EARLY_BOOT_BUSY_ERROR|PUBLICATION_REFUSED_ERROR|COMPLETION_NOT_READY_ERROR):[^;]+;'
+CONSTANTS = r'^(?:pub )?const (?:BLOCK_MMIO_WEDGED_ERROR|BLOCK_MMIO_WAIT_SLICE_NS|BLOCK_MMIO_BOOTSTRAP_WAIT_LIMIT_NS|MAX_ADMITTED|CHAIN_FRAMES|DMA_DATA_SIZE|READ_CHAIN_BYTES|SECTOR_SIZE|NOT_SLEEPABLE_ERROR|EARLY_BOOT_BUSY_ERROR|PUBLICATION_REFUSED_ERROR|COMPLETION_NOT_READY_ERROR):[^;]+;'
 
 HARNESS = r'''
 #![allow(dead_code, unused_imports, unused_variables, unused_mut, unused_unsafe, static_mut_refs)]
@@ -241,6 +243,7 @@ const ROLE_P: u8 = 1;
 static P_PAUSED: AtomicBool = AtomicBool::new(false);
 static P_RESUME: AtomicBool = AtomicBool::new(false);
 static P_HOOK_DONE: AtomicBool = AtomicBool::new(false);
+static STOP_ON_RESERVATION: AtomicBool = AtomicBool::new(false);
 
 fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     let result = f();
@@ -252,6 +255,12 @@ fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
 /// result (slot 0 free again, P's completion delivered), before the rest of
 /// P's code runs.
 fn after_masked_section() {
+    if STOP_ON_RESERVATION.load(Ordering::SeqCst)
+        && QUEUES[0].engine.lock().as_ref().unwrap().slot_state(0) == 'R'
+    {
+        STOP_ON_RESERVATION.store(false, Ordering::SeqCst);
+        stop_queue();
+    }
     if ROLE.with(|r| r.get()) != ROLE_P || P_HOOK_DONE.load(Ordering::SeqCst) {
         return;
     }
@@ -422,6 +431,10 @@ fn leak(bytes: usize) -> u64 {
 
 /// One device: a 16-entry ring and two one-frame chains.
 fn setup(device_features: u64) {
+    setup_queue(device_features, false);
+}
+
+fn setup_queue(device_features: u64, pooled: bool) {
     const SIZE: u16 = 16;
     let layout = split_layout(SIZE, 4096);
     let base = leak(layout.bytes);
@@ -432,7 +445,7 @@ fn setup(device_features: u64) {
         chain.status = leak(16);
         chain.frames[0] = leak(4096);
         chain.frame_count = 1;
-        storage.push(chain);
+        storage.push(@CHAIN_STORAGE@);
     }
     let limits = Limits { seg_max: 0, size_max: 0, exact_used_len: true };
     let ring = MmioRing { base: base as *mut u8, avail: layout.avail, used: layout.used };
@@ -440,7 +453,7 @@ fn setup(device_features: u64) {
     let chain_bytes = engine.chain_bytes();
     *QUEUES[0].engine.lock() = Some(engine);
     let device = VirtioMmioDevice::probe(MMIO_BASE as u64).expect("block device");
-    let _ = STATE.set(BlockDeviceState { device, capacity: 4096, device_features, slot: 0, chain_bytes });
+    let _ = STATE.set(BlockDeviceState { device, capacity: 4096, device_features, slot: 0, chain_bytes, @WRITE_WINDOW@ });
     *DEVICE.lock().unwrap() = Some(Device { base: base as usize, size: SIZE, avail: layout.avail, used: layout.used, seen: 0, taken: Vec::new(), used_idx: 0, disk: vec![0; 4096 * 512], log: Vec::new() });
 }
 
@@ -604,6 +617,24 @@ fn stop_wakes_writers(by_interrupt: bool) {
     assert!(device_log().is_empty());
 }
 
+fn stop_during_pool_copy() {
+    setup_queue(features::FLUSH, true);
+    AUTO_DEVICE.store(true, Ordering::SeqCst);
+    STOP_BY_INTERRUPT.store(true, Ordering::SeqCst);
+    STOP_ON_RESERVATION.store(true, Ordering::SeqCst);
+    assert_eq!(write_sectors(0, 100, &[0xa5; 512]), Err(BLOCK_MMIO_WEDGED_ERROR),
+        "a stop between reserve and submit must reject the write");
+    assert!(!STOP_ON_RESERVATION.load(Ordering::SeqCst), "the reserved slot was observed");
+    assert!(NOTIFIED_INDICES.lock().unwrap().is_empty());
+    assert_eq!(device_take(), 0, "avail.idx advanced after the stop");
+    assert!(device_log().is_empty());
+    let held = QUEUES[0].engine.lock();
+    let engine = held.as_ref().unwrap();
+    assert!(engine.is_stopped());
+    assert_eq!(engine.free_slots(), 0);
+    assert_eq!(engine.free_descriptors(), engine.size());
+}
+
 fn write_under_refusal() {
     setup(features::FLUSH);
     AUTO_DEVICE.store(true, Ordering::SeqCst);
@@ -665,6 +696,7 @@ fn main() {
         Some("write_under_refusal") => write_under_refusal(),
         Some("stop_wakes_writers") => stop_wakes_writers(false),
         Some("broken_ring_wakes_writers") => stop_wakes_writers(true),
+        Some("stop_during_pool_copy") => stop_during_pool_copy(),
         Some("notify_batches") => notify_batches(),
         other => panic!("unknown scenario {other:?}"),
     }
@@ -688,6 +720,10 @@ class VirtioBlkMmioDriver(unittest.TestCase):
         engine = (ROOT / 'kernel/src/drivers/virtio/blk_queue.rs').read_text()
         # Heads before the slot tag reserve without one.
         reserve = 'reserve(token)' if 'pub fn reserve(&mut self, tag: u32)' in engine else 'reserve()'
+        pooled = 'write_window_bytes: usize' in source
+        chain_storage = ('if pooled { ChainStorage::contiguous(chain.header, chain.status, '
+                         'chain.frames[0], FRAME_BYTES) } else { chain }') if pooled else 'chain'
+        write_window = 'write_window_bytes: if pooled { storage.len() * chain_bytes } else { 0 }' if pooled else ''
         driver = ROOT / 'kernel/src/drivers/virtio'
         wait = driver / 'blk_wait.rs'
         wait_module = f'#[path = "{wait}"] mod blk_wait;' if 'blk_wait::' in source else ''
@@ -696,6 +732,8 @@ class VirtioBlkMmioDriver(unittest.TestCase):
                    .replace('@BLK_WAIT@', wait_module)
                    .replace('@ADMISSION_HOST@', str(Path(__file__).resolve().parent / 'fixtures/block_wait_host.rs'))
                    .replace('@ADMISSION_SOURCE@', str(driver.parent / 'block_wait.rs'))
+                   .replace('@CHAIN_STORAGE@', chain_storage)
+                   .replace('@WRITE_WINDOW@', write_window)
                    .replace('@RESERVE@', reserve))
         cls.tmp = tempfile.TemporaryDirectory()
         path = Path(cls.tmp.name)
@@ -729,6 +767,9 @@ class VirtioBlkMmioDriver(unittest.TestCase):
 
     def test_a_broken_used_ring_wakes_range_and_chain_writers(self):
         self.run_case('broken_ring_wakes_writers')
+
+    def test_pooled_write_rejects_a_stop_between_reserve_and_submit(self):
+        self.run_case('stop_during_pool_copy')
 
     def test_each_published_batch_notifies_once_without_probing(self):
         self.run_case('notify_batches')
