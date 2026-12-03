@@ -235,8 +235,13 @@ mod accounting {
 
 #[cfg(not(any(feature = "boot_tests", feature = "testing")))]
 mod accounting {
+    /// The profiling instrument counts each masked stretch opened
+    /// (`profile::TALLY_IRQ_MASK`).
     #[inline(always)]
-    pub fn opened() {}
+    pub fn opened() {
+        #[cfg(feature = "profile")]
+        crate::profile::tally(crate::profile::TALLY_IRQ_MASK);
+    }
 
     #[inline(always)]
     pub fn closing() {}

@@ -17,6 +17,15 @@ pub enum Backend {
 pub type MountPoint = Entry<Backend>;
 static MOUNT_TABLE: Mutex<MountTable<Backend>> = Mutex::new(MountTable::new());
 
+/// The mount table, locked. The profiling instrument counts each acquisition
+/// (`profile::TALLY_MOUNT_LOCK`).
+#[inline(always)]
+fn mount_table() -> spin::MutexGuard<'static, MountTable<Backend>> {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    crate::profile::tally(crate::profile::TALLY_MOUNT_LOCK);
+    MOUNT_TABLE.lock()
+}
+
 pub const HOME_FLAGS: MountFlags = MountFlags {
     read_only: false,
     nosuid: true,
@@ -25,10 +34,10 @@ pub const HOME_FLAGS: MountFlags = MountFlags {
 };
 
 pub fn allocate_id() -> Result<usize, Errno> {
-    MOUNT_TABLE.lock().allocate_id()
+    mount_table().allocate_id()
 }
 pub fn register(entry: MountPoint) -> Result<(), Errno> {
-    let mut table = MOUNT_TABLE.lock();
+    let mut table = mount_table();
     table.insert(entry)?;
     attach_virtual_parents(&mut table);
     path_cache::topology_changed();
@@ -38,7 +47,7 @@ pub fn register(entry: MountPoint) -> Result<(), Errno> {
 /// Batch registration from a mounting backend's already selected namespace.
 /// The callback may only build entries; it must not lock or access storage.
 pub fn register_with(register: impl FnOnce(&mut MountTable<Backend>) -> Result<(), Errno>) -> Result<(), Errno> {
-    let mut table = MOUNT_TABLE.lock();
+    let mut table = mount_table();
     let result = register(&mut table);
     path_cache::topology_changed();
     result?;
@@ -109,23 +118,23 @@ pub(crate) fn register_volatile_mounts(tmp: MountPoint, mut run: MountPoint) -> 
 }
 
 pub(crate) fn is_bind(id: usize) -> bool {
-    MOUNT_TABLE.lock().get(id).is_some_and(|entry| entry.bind.is_some())
+    mount_table().get(id).is_some_and(|entry| entry.bind.is_some())
 }
 
 pub fn attachment(id: usize) -> Option<(InodeKey, Vec<u8>)> {
-    let table = MOUNT_TABLE.lock();
+    let table = mount_table();
     let entry = table.get(id)?;
     Some((entry.parent?, entry.path.rsplit(|b| *b == b'/').next()?.to_vec()))
 }
 
 /// Recover a namespace bind from a legacy descriptor's storage identity.
 pub fn bind_cover(key: InodeKey) -> Option<usize> {
-    MOUNT_TABLE.lock().iter().find(|m| m.bind == Some(key)).map(|m| m.id)
+    mount_table().iter().find(|m| m.bind == Some(key)).map(|m| m.id)
 }
 
 /// Virtual filesystems retain their boot registration order and ids.
 pub fn mount(path: &str, kind: &'static str) -> usize {
-    let mut table = MOUNT_TABLE.lock();
+    let mut table = mount_table();
     let id = table.allocate_id().expect("mount id exhausted");
     let parent = None;
     let mut entry = Entry::new(
@@ -166,7 +175,7 @@ fn attach_virtual_parents(table: &mut MountTable<Backend>) {
 
 /// Retain a filesystem after releasing the table lock, before backend calls.
 pub fn filesystem(id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
-    let table = MOUNT_TABLE.lock();
+    let table = mount_table();
     match &table.get(id).ok_or(Errno(crate::syscall::errno::ENOENT))?.backend {
         Backend::Fs(fs) => Ok(fs.clone()),
         _ => Err(Errno(crate::syscall::errno::EOPNOTSUPP)),
@@ -174,7 +183,7 @@ pub fn filesystem(id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
 }
 
 pub fn root_inode(id: usize) -> Option<u64> {
-    Some(MOUNT_TABLE.lock().get(id)?.root)
+    Some(mount_table().get(id)?.root)
 }
 
 #[derive(Clone, Copy)]
@@ -193,7 +202,7 @@ fn entered(entry: &MountPoint) -> Entered {
 
 /// Inode covers retain their identity when an ancestor is renamed.
 pub fn enter(key: InodeKey) -> Option<Entered> {
-    let table = MOUNT_TABLE.lock();
+    let table = mount_table();
     let (id, _) = table.enter(key)?;
     Some(entered(table.get(id)?))
 }
@@ -201,7 +210,7 @@ pub fn enter(key: InodeKey) -> Option<Entered> {
 /// Virtual covers have no storage inode. Their parent identity and registered
 /// final component select them without locking an unrelated storage backend.
 pub fn virtual_cover(parent: InodeKey, name: &[u8]) -> Option<Entered> {
-    let table = MOUNT_TABLE.lock();
+    let table = mount_table();
     let found = table.iter().find(|m| matches!(m.backend, Backend::Virtual)
         && m.parent == Some(parent)
         && m.path.rsplit(|b| *b == b'/').next() == Some(name)).map(entered);
@@ -209,17 +218,17 @@ pub fn virtual_cover(parent: InodeKey, name: &[u8]) -> Option<Entered> {
 }
 
 pub fn is_mount_root(id: usize, ino: u64) -> bool {
-    let table = MOUNT_TABLE.lock();
+    let table = mount_table();
     table.get(id).is_some_and(|m| m.root == ino) || table.enter((id, ino)).is_some()
 }
 
 pub fn path_is_mount(path: &[u8]) -> bool {
-    MOUNT_TABLE.lock().iter().any(|m| m.path == path)
+    mount_table().iter().any(|m| m.path == path)
 }
 
 /// Bind entries share the adapter's storage identity.
 pub fn storage_mounts() -> Vec<usize> {
-    MOUNT_TABLE.lock().iter().filter(|m| matches!(m.backend, Backend::Fs(_)) && m.bind.is_none())
+    mount_table().iter().filter(|m| matches!(m.backend, Backend::Fs(_)) && m.bind.is_none())
         .map(|m| m.id).collect()
 }
 
@@ -230,7 +239,7 @@ pub fn bind_home_if_unmounted() {
     // Resolve and retain the root filesystem's directory before taking the
     // table lock. No backend operation is called while that lock is held.
     let Some((native, backend)) = ({
-        let table = MOUNT_TABLE.lock();
+        let table = mount_table();
         table
             .find_mount(b"/")
             .and_then(|id| table.get(id))
@@ -247,7 +256,7 @@ pub fn bind_home_if_unmounted() {
     };
     let Ok(pin) = backend.open(home) else { return };
     let Ok(kind) = backend.kind() else { return };
-    let mut table = MOUNT_TABLE.lock();
+    let mut table = mount_table();
     if table.iter().any(|m| m.path == b"/home") {
         return;
     }
@@ -271,26 +280,24 @@ pub fn bind_home_if_unmounted() {
 }
 
 pub fn flags_at(path: &[u8]) -> MountFlags {
-    MOUNT_TABLE.lock().flags_at(path)
+    mount_table().flags_at(path)
 }
 pub fn find_mount(path: &str) -> Option<usize> {
-    MOUNT_TABLE.lock().find_mount(path.as_bytes())
+    mount_table().find_mount(path.as_bytes())
 }
 pub fn fsid(id: usize) -> Option<[i32; 2]> {
-    MOUNT_TABLE.lock().fsid(id)
+    mount_table().fsid(id)
 }
 pub fn device_id(id: usize) -> Option<u64> {
-    MOUNT_TABLE.lock().device_id(id)
+    mount_table().device_id(id)
 }
 pub fn get_mount_info(id: usize) -> Option<(String, &'static str)> {
-    MOUNT_TABLE
-        .lock()
+    mount_table()
         .get(id)
         .map(|m| (String::from_utf8_lossy(&m.path).into_owned(), m.kind))
 }
 pub fn list_mounts() -> Vec<(usize, String, &'static str, MountFlags)> {
-    MOUNT_TABLE
-        .lock()
+    mount_table()
         .iter()
         .map(|m| {
             (
@@ -303,11 +310,11 @@ pub fn list_mounts() -> Vec<(usize, String, &'static str, MountFlags)> {
         .collect()
 }
 pub fn pin(id: usize) -> Result<Arc<()>, Errno> {
-    MOUNT_TABLE.lock().pin(id)
+    mount_table().pin(id)
 }
 pub fn unmount(id: usize, force: bool) -> Result<(), Errno> {
     let removed = {
-        let mut table = MOUNT_TABLE.lock();
+        let mut table = mount_table();
         let entry = table.remove(id, force)?;
         path_cache::topology_changed();
         entry
@@ -321,10 +328,10 @@ pub fn unmount(id: usize, force: bool) -> Result<(), Errno> {
     Ok(())
 }
 pub fn covered_directory(id: usize) -> Option<InodeKey> {
-    MOUNT_TABLE.lock().get(id)?.cover
+    mount_table().get(id)?.cover
 }
 pub fn covered_parent(id: usize) -> Option<InodeKey> {
-    MOUNT_TABLE.lock().get(id)?.parent
+    mount_table().get(id)?.parent
 }
 pub fn register_user(mut entry: MountPoint) -> Result<(), Errno> {
     // The bridge id is the table id, assigned before publication.
@@ -335,7 +342,7 @@ pub fn register_user(mut entry: MountPoint) -> Result<(), Errno> {
 /// Preserve the existing proc text, including byte escaping for daemon mounts.
 pub fn mounts_text() -> Vec<u8> {
     use alloc::format;
-    let table = MOUNT_TABLE.lock();
+    let table = mount_table();
     let native: Vec<_> = table.iter().filter(|m| !matches!(m.backend, Backend::User(_)))
         .map(|m| {
             let source = if m.path == b"/" { m.source.clone() } else { Vec::new() };
@@ -361,7 +368,7 @@ pub fn mounts_text() -> Vec<u8> {
     out
 }
 pub fn remount_read_only(id: usize) -> Result<(), &'static str> {
-    let mut table = MOUNT_TABLE.lock();
+    let mut table = mount_table();
     table
         .get_mut(id)
         .ok_or("Mount disappeared")?

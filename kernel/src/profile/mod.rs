@@ -123,7 +123,62 @@ pub const WORK_COW_NEXT_PAGE: usize = 10;
 pub const WORK_FILE_WRITE_ABSENT: usize = 11;
 pub const WORK_FILE_AROUND_COW: usize = 12;
 pub const WORK_FILE_STORE_COPY: usize = 13;
-const WORK_SLOTS: usize = 14;
+/// A cache-only newfstatat's stages (`stat_mark`), charged for clean calls
+/// only (`SyscallScope`): dispatch to the handler, the pathname copy-in, the
+/// credential snapshot, the cache-only resolve, the stat encode and copy-out,
+/// and the return to the dispatcher.
+pub const WORK_STAT_DISPATCH: usize = 14;
+pub const WORK_STAT_COPY_IN: usize = 15;
+pub const WORK_STAT_CREDS: usize = 16;
+pub const WORK_STAT_RESOLVE: usize = 17;
+pub const WORK_STAT_COPY_OUT: usize = 18;
+pub const WORK_STAT_RETURN: usize = 19;
+/// Clean newfstatat calls that did not end on the cache-only answer.
+pub const WORK_STAT_WALKED: usize = 20;
+/// Per-call tallies (`TALLY_*`) summed over clean newfstatat calls, then the
+/// clean calls themselves with their entry-to-exit time.
+const WORK_NFS: usize = 21;
+/// The same for getpid, the fixed syscall path S1 compares against.
+const WORK_GETPID: usize = WORK_NFS + TALLIES + 1;
+/// The same for getdents64 and openat, the calls disk.walk's timed loop makes
+/// (DEV-215(2a)).
+const WORK_DENTS: usize = WORK_GETPID + TALLIES + 1;
+const WORK_OPEN: usize = WORK_DENTS + TALLIES + 1;
+/// Unit costs timed when a capture starts (`calibrate`): the fastest of
+/// several rounds of `CAL_ROUND` repetitions each.
+const WORK_CAL_PREEMPT: usize = WORK_OPEN + TALLIES + 1;
+const WORK_CAL_IRQ_MASK: usize = WORK_CAL_PREEMPT + 1;
+const WORK_CAL_LOCK: usize = WORK_CAL_PREEMPT + 2;
+const WORK_CAL_CLOCK: usize = WORK_CAL_PREEMPT + 3;
+const WORK_CAL_MOUNT_COVER: usize = WORK_CAL_PREEMPT + 4;
+const WORK_CAL_MOUNT_ENTER: usize = WORK_CAL_PREEMPT + 5;
+const WORK_CAL_MOUNT_ROOT: usize = WORK_CAL_PREEMPT + 6;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 7;
+
+/// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
+/// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
+/// stretches opened, user copies and their bytes, mount-table and
+/// process-manager lock acquisitions, name and attribute cache probes, heap
+/// allocations, and kernel lock acquisitions (`sync`).
+pub const TALLY_PREEMPT: usize = 0;
+pub const TALLY_IRQ_MASK: usize = 1;
+pub const TALLY_UACCESS: usize = 2;
+pub const TALLY_UACCESS_BYTES: usize = 3;
+pub const TALLY_MOUNT_LOCK: usize = 4;
+pub const TALLY_PM_LOCK: usize = 5;
+pub const TALLY_NAME_PROBE: usize = 6;
+pub const TALLY_ATTR_PROBE: usize = 7;
+pub const TALLY_ALLOC: usize = 8;
+pub const TALLY_LOCK: usize = 9;
+const TALLIES: usize = 10;
+/// The ARM64 syscall numbers whose clean calls are tallied.
+const NR_NEWFSTATAT: u64 = 79;
+const NR_GETPID: u64 = 172;
+const NR_GETDENTS64: u64 = 61;
+const NR_OPENAT: u64 = 56;
+/// Stage marks a newfstatat records (`stat_mark`), in order.
+pub const STAT_MARKS: usize = 5;
+const CAL_ROUND: u64 = 256;
 /// Bytes of each counter's name in the dump, NUL-padded.
 const WORK_NAME_BYTES: usize = 24;
 const WORK_NAMES: [&str; WORK_SLOTS] = [
@@ -141,6 +196,64 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "file.write-absent",
     "file.around-cow",
     "file.store-copy",
+    "stat.dispatch",
+    "stat.copy-in",
+    "stat.creds",
+    "stat.resolve",
+    "stat.copy-out",
+    "stat.return",
+    "stat.walked",
+    "nfs.preempt",
+    "nfs.irq-mask",
+    "nfs.uaccess",
+    "nfs.uaccess-bytes",
+    "nfs.mount-lock",
+    "nfs.pm-lock",
+    "nfs.name-probe",
+    "nfs.attr-probe",
+    "nfs.alloc",
+    "nfs.lock",
+    "nfs.calls",
+    "getpid.preempt",
+    "getpid.irq-mask",
+    "getpid.uaccess",
+    "getpid.uaccess-bytes",
+    "getpid.mount-lock",
+    "getpid.pm-lock",
+    "getpid.name-probe",
+    "getpid.attr-probe",
+    "getpid.alloc",
+    "getpid.lock",
+    "getpid.calls",
+    "dents.preempt",
+    "dents.irq-mask",
+    "dents.uaccess",
+    "dents.uaccess-bytes",
+    "dents.mount-lock",
+    "dents.pm-lock",
+    "dents.name-probe",
+    "dents.attr-probe",
+    "dents.alloc",
+    "dents.lock",
+    "dents.calls",
+    "open.preempt",
+    "open.irq-mask",
+    "open.uaccess",
+    "open.uaccess-bytes",
+    "open.mount-lock",
+    "open.pm-lock",
+    "open.name-probe",
+    "open.attr-probe",
+    "open.alloc",
+    "open.lock",
+    "open.calls",
+    "cal.preempt-pair",
+    "cal.irq-mask-pair",
+    "cal.lock-pair",
+    "cal.clock-read",
+    "cal.mount-cover",
+    "cal.mount-enter",
+    "cal.mount-root",
 ];
 const _: () = {
     let mut slot = 0;
@@ -243,6 +356,13 @@ static BLOCK_TIME: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 static WORK_COUNT: [AtomicU64; WORK_SLOTS] = [const { AtomicU64::new(0) }; WORK_SLOTS];
 static WORK_TIME: [AtomicU64; WORK_SLOTS] = [const { AtomicU64::new(0) }; WORK_SLOTS];
+/// Each CPU's running tallies (`tally`). They count whether or not a capture
+/// is live; a syscall reads its CPU's before and after.
+static TALLY: [[AtomicU64; TALLIES]; MAX_CPUS] =
+    [const { [const { AtomicU64::new(0) }; TALLIES] }; MAX_CPUS];
+/// Each CPU's newfstatat stage marks (`stat_mark`): CNTVCT, 0 when unset.
+static STAT_MARK: [[AtomicU64; STAT_MARKS]; MAX_CPUS] =
+    [const { [const { AtomicU64::new(0) }; STAT_MARKS] }; MAX_CPUS];
 /// Each CPU's last copy-on-write fault: its page number and its table root
 /// (`note_cow_page`).
 static LAST_COW_PAGE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
@@ -576,6 +696,50 @@ pub struct SyscallScope {
     tid: u64,
     previous: u64,
     ctx: u32,
+    tally: Option<TallyBase>,
+}
+
+/// What a tallied syscall (`NR_NEWFSTATAT`, `NR_GETPID`, `NR_GETDENTS64`, `NR_OPENAT`) read at entry: its
+/// work-counter block, its CPU, that CPU's switch and IRQ totals and tallies.
+struct TallyBase {
+    work: usize,
+    cpu: usize,
+    switches: u64,
+    irqs: u64,
+    base: [u64; TALLIES],
+}
+
+#[inline(always)]
+fn tallies(cpu: usize) -> [u64; TALLIES] {
+    core::array::from_fn(|kind| TALLY[cpu][kind].load(Ordering::Relaxed))
+}
+
+#[inline(always)]
+fn tally_cpu() -> usize {
+    this_cpu().min(MAX_CPUS - 1)
+}
+
+/// Count one unit of fixed-cost work `kind` (`TALLY_*`) on this CPU.
+#[inline(always)]
+pub fn tally(kind: usize) {
+    tally_add(kind, 1);
+}
+
+/// Count `amount` units of `kind` on this CPU. A migration between reading the
+/// CPU and the add lands the count on the CPU left; the syscall it belongs to is
+/// then not clean (`SyscallScope`), and is not tallied.
+#[inline(always)]
+pub fn tally_add(kind: usize, amount: u64) {
+    TALLY[tally_cpu()][kind.min(TALLIES - 1)].fetch_add(amount, Ordering::Relaxed);
+}
+
+/// Record newfstatat's stage mark `index` (`STAT_MARKS`) on this CPU.
+#[inline(always)]
+pub fn stat_mark(index: usize) {
+    if GATE.live() == 0 {
+        return;
+    }
+    STAT_MARK[tally_cpu()][index.min(STAT_MARKS - 1)].store(ordered_now(), Ordering::Relaxed);
 }
 
 impl SyscallScope {
@@ -583,7 +747,7 @@ impl SyscallScope {
     pub fn enter(number: u64) -> Self {
         let generation = GATE.live();
         if generation == 0 {
-            return Self { start: 0, generation: 0, slot: 0, tid: 0, previous: 0, ctx: 0 };
+            return Self { start: 0, generation: 0, slot: 0, tid: 0, previous: 0, ctx: 0, tally: None };
         }
         let slot = (number as usize).min(SYSCALL_SLOTS - 1);
         write(generation, |_| {
@@ -592,7 +756,29 @@ impl SyscallScope {
         let (tid, _) = current_ids();
         let ctx = CTX_SYSCALL | (number.min(0xFFFF) as u32);
         let previous = context_slot(tid).swap(context_word(tid, ctx), Ordering::Relaxed);
-        Self { start: now(), generation, slot, tid, previous, ctx }
+        let work = match number {
+            NR_NEWFSTATAT => Some(WORK_NFS),
+            NR_GETPID => Some(WORK_GETPID),
+            NR_GETDENTS64 => Some(WORK_DENTS),
+            NR_OPENAT => Some(WORK_OPEN),
+            _ => None,
+        };
+        let tally = work.map(|work| {
+            let cpu = tally_cpu();
+            if work == WORK_NFS {
+                for mark in STAT_MARK[cpu].iter() {
+                    mark.store(0, Ordering::Relaxed);
+                }
+            }
+            TallyBase {
+                work,
+                cpu,
+                switches: crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(cpu),
+                irqs: crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(cpu),
+                base: tallies(cpu),
+            }
+        });
+        Self { start: now(), generation, slot, tid, previous, ctx, tally }
     }
 }
 
@@ -602,15 +788,57 @@ impl Drop for SyscallScope {
         if self.generation == 0 {
             return;
         }
-        let elapsed = now().wrapping_sub(self.start);
+        let end = now();
+        let elapsed = end.wrapping_sub(self.start);
+        // A clean call ran on one CPU with no IRQ and no switch there between
+        // entry and exit, so the CPU's tallies moved only for its own work.
+        // These reads come before this scope's own writes.
+        let clean = self.tally.as_ref().and_then(|entry| {
+            let cpu = tally_cpu();
+            let after = tallies(cpu);
+            (cpu == entry.cpu
+                && crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(cpu) == entry.switches
+                && crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(cpu) == entry.irqs)
+                .then(|| {
+                    let marks: [u64; STAT_MARKS] =
+                        core::array::from_fn(|index| STAT_MARK[cpu][index].load(Ordering::Relaxed));
+                    (entry.work, core::array::from_fn::<u64, TALLIES, _>(|kind| after[kind].wrapping_sub(entry.base[kind])), marks)
+                })
+        });
         let slot = self.slot;
+        let start = self.start;
         write(self.generation, |_| {
             SYS_DONE[slot].fetch_add(1, Ordering::Relaxed);
             SYS_TIME[slot].fetch_add(elapsed, Ordering::Relaxed);
             SYS_MAX[slot].fetch_max(elapsed, Ordering::Relaxed);
+            if let Some((work, deltas, marks)) = clean {
+                for (kind, delta) in deltas.iter().enumerate() {
+                    WORK_COUNT[work + kind].fetch_add(*delta, Ordering::Relaxed);
+                }
+                WORK_COUNT[work + TALLIES].fetch_add(1, Ordering::Relaxed);
+                WORK_TIME[work + TALLIES].fetch_add(elapsed, Ordering::Relaxed);
+                if work == WORK_NFS {
+                    charge_stat_stages(start, &marks, end);
+                }
+            }
         });
         context_slot(self.tid).store(self.previous, Ordering::Relaxed);
         note_last(self.tid, self.ctx);
+    }
+}
+
+/// Charge a clean newfstatat's stages from its marks: five of five set means it
+/// answered from the cache; otherwise it is counted as walked.
+#[inline(always)]
+fn charge_stat_stages(start: u64, marks: &[u64; STAT_MARKS], end: u64) {
+    if marks.iter().any(|&mark| mark == 0) {
+        WORK_COUNT[WORK_STAT_WALKED].fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let points = [start, marks[0], marks[1], marks[2], marks[3], marks[4], end];
+    for (stage, pair) in points.windows(2).enumerate() {
+        WORK_COUNT[WORK_STAT_DISPATCH + stage].fetch_add(1, Ordering::Relaxed);
+        WORK_TIME[WORK_STAT_DISPATCH + stage].fetch_add(pair[1].wrapping_sub(pair[0]), Ordering::Relaxed);
     }
 }
 
@@ -1150,6 +1378,72 @@ fn reset_state() {
     STOP.store(0, Ordering::Relaxed);
 }
 
+/// Time the unit costs the per-call tallies are read against, on this CPU in
+/// this guest: a preempt_disable/preempt_enable pair, an IRQ mask and restore
+/// as `update_preempt_count` does it, a kernel `SpinLock` acquire and release,
+/// a counter read, and the mount-table lookups a cache-only stat makes. Each
+/// is the fastest of eight rounds of `CAL_ROUND`, so a round an interrupt
+/// landed in does not count. No capture is live, so the slots are written
+/// directly.
+fn calibrate() {
+    static CAL_LOCK: crate::sync::SpinLock<u64> = crate::sync::SpinLock::new(0);
+    let fastest = |run: &dyn Fn()| {
+        (0..8)
+            .map(|_| {
+                let begin = ordered_now();
+                for _ in 0..CAL_ROUND {
+                    run();
+                }
+                ordered_now().wrapping_sub(begin)
+            })
+            .min()
+            .unwrap_or(0)
+    };
+    let preempt = fastest(&|| {
+        crate::per_cpu::preempt_disable();
+        crate::per_cpu::preempt_enable();
+    });
+    let mask = fastest(&|| {
+        let daif: u64;
+        // SAFETY: masks IRQ and FIQ, then restores the saved DAIF, as
+        // `update_preempt_count` does.
+        unsafe {
+            core::arch::asm!("mrs {}, daif", "msr daifset, #3", out(reg) daif, options(nostack));
+            core::arch::asm!("msr daif, {}", in(reg) daif, options(nostack));
+        }
+    });
+    let lock = fastest(&|| {
+        *CAL_LOCK.lock() += 1;
+    });
+    let clock = fastest(&|| {
+        core::hint::black_box(ordered_now());
+    });
+    // The mount-table lookups a cache-only stat makes: a virtual-cover probe
+    // and a cover probe for a key no mount covers, and the namespace root.
+    let cover = fastest(&|| {
+        core::hint::black_box(crate::fs::vfs::mount::virtual_cover((usize::MAX, 0), b"profile"));
+    });
+    let enter = fastest(&|| {
+        core::hint::black_box(crate::fs::vfs::mount::enter((usize::MAX, 0)));
+    });
+    let root = fastest(&|| {
+        let id = crate::fs::vfs::mount::find_mount("/").unwrap_or(usize::MAX);
+        core::hint::black_box(crate::fs::vfs::mount::root_inode(id));
+    });
+    for (slot, time) in [
+        (WORK_CAL_MOUNT_COVER, cover),
+        (WORK_CAL_MOUNT_ENTER, enter),
+        (WORK_CAL_MOUNT_ROOT, root),
+        (WORK_CAL_PREEMPT, preempt),
+        (WORK_CAL_IRQ_MASK, mask),
+        (WORK_CAL_LOCK, lock),
+        (WORK_CAL_CLOCK, clock),
+    ] {
+        WORK_COUNT[slot].store(CAL_ROUND, Ordering::Relaxed);
+        WORK_TIME[slot].store(time, Ordering::Relaxed);
+    }
+}
+
 /// Open a new capture: the previous one's samples, counters and tables go.
 fn start(control: &Control<'_>) -> SyscallResult {
     if active() {
@@ -1163,6 +1457,7 @@ fn start(control: &Control<'_>) -> SyscallResult {
         return SyscallResult::Err(EINVAL);
     }
     reset_state();
+    calibrate();
     INTERVAL.store((frequency / SAMPLE_HZ).max(1), Ordering::Relaxed);
     let now = now();
     for (index, cpu) in CPUS.iter().enumerate() {

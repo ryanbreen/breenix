@@ -455,6 +455,8 @@ impl PerCpuOps for Aarch64PerCpu {
     /// Disable preemption by incrementing preempt count
     #[inline]
     fn preempt_disable() {
+        #[cfg(feature = "profile")]
+        crate::profile::tally(crate::profile::TALLY_PREEMPT);
         update_preempt_count(|count| count.wrapping_add(1), Ordering::Relaxed);
     }
 

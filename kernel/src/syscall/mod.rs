@@ -21,6 +21,7 @@ pub mod clocks;
 pub mod class;
 pub mod leaf;
 pub mod sleep;
+pub mod user_path;
 pub mod userptr;
 // Syscall handler - the main dispatcher
 // x86_64: Full handler with signal delivery and process management

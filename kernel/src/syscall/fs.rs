@@ -3701,23 +3701,38 @@ pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> Sy
     if pathname == 0 {
         return SyscallResult::Err(EFAULT as u64);
     }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    crate::profile::stat_mark(0);
 
     // Read pathname from userspace
     let path = match copy_path_bytes_from_user(pathname) {
         Ok(s) => s,
         Err(e) => return SyscallResult::Err(e as u64),
     };
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    crate::profile::stat_mark(1);
 
-    let resolved = match current_file_credentials().and_then(|cred| super::metadata::resolve_stat_at(
+    let cred = match current_file_credentials() {
+        Ok(cred) => cred,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    crate::profile::stat_mark(2);
+    let resolved = match super::metadata::resolve_stat_at(
         dirfd,
         &path,
         flags & AT_SYMLINK_NOFOLLOW == 0,
         &cred,
-    )) {
+    ) {
         Ok(StatTarget::Cached(device, attrs)) => {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            crate::profile::stat_mark(3);
             #[cfg(feature = "profile")]
             measurement.cache_only();
-            return copy_native_stat(statbuf, device, &attrs);
+            let result = copy_native_stat(statbuf, device, &attrs);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            crate::profile::stat_mark(4);
+            return result;
         }
         Ok(StatTarget::Walked(resolved)) => resolved,
         Err(errno) => return SyscallResult::Err(errno),

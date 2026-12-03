@@ -1275,6 +1275,145 @@ So the fault work the fix removes did leave this row; the code-side saving is ab
 - **Major: the oracle could pass with main's production behavior. Closed (check 02c597726, fix 524ab6bdf).** The model in `tests/private_file_store.rs` decided `copy_now` itself, so a `resolve_file_page` that forced it off restored main's sequence with the oracle green. The same was true for a spare frame that was not taken, which `resolve_file_page` decided with its own inline condition. `the_kernel_fault_decides_the_copy_from_the_access_and_the_mapping` now reads `resolve_file_page`. Both the spare frame and `map_absent`'s `copy_now` must come from `copies_at_once` over the faulting access and the mapping, each input bound once, and `copy_resident` must take that spare. The check was red at 16d21e66d, on the spare's inline condition. The fix routes the spare through `copies_at_once`. At the fix, forcing `copy_now` to `false` makes the check fail, and so does a spare that is not taken (one run each, restored after).
 - Deviation (DEV-39(2)): the call site is checked by reading its source, as `executable_frame_sync_structure` does, not by running it. `resolve_file_page` needs the kernel's page table, cache and locks, which a host test cannot link. The fault sequence itself stays driven through `private_store::map_absent`.
 
+## 20. S1: newfstatat's fixed cost (lane P, December 3)
+
+DEV-214(3b), after DEV-210(2). Profiled and counted before any fix, at main ff67534e5 plus profile-only counters (633034c72 and 884f2c331, detached tree `ap-statprof`).
+
+### How it was measured
+
+- **Tallies.** The `profile` kernel keeps per-CPU tallies of fixed-cost work: preempt_disable calls, IRQ-mask stretches opened, user copies and their bytes, mount-table and process-manager acquisitions, name and attribute cache probes, heap allocations and `sync` lock acquisitions. A newfstatat or getpid call adds its CPU's deltas to work counters only when it is clean: the same CPU at entry and exit, with no IRQ and no context switch there in between.
+- **Stage marks.** `sys_newfstatat` marks five points, and a clean call that answers from the cache is split into: dispatch (syscall scope to handler), pathname copy-in, credential snapshot, cache-only resolve, stat encode and copy-out, and return. The tallies cost about 4 ns each, which would distort these times, so the stage times come from a second pass with the tallies compiled out (detached commit 52e88db3d, not for merge).
+- **Unit costs**, timed in the guest at each capture start as the fastest of eight rounds of 256: a preempt pair, an IRQ mask and restore, a kernel `SpinLock` pair, a counter read, and the mount-table lookups (a virtual-cover probe, a cover probe, the namespace root's two lookups).
+- **Runs.** `scripts/bench-qemu-arm64.sh profile --warmup` on the ARM64 QEMU rig under `breenix-bench-sitting`, one profiled sample per case:
+  - `stat-main-20261203` (tallies; small-files, walk, getpid), 2:20 AM ET;
+  - `stat-main-20261203-marks` (stage times; same cases), 2:30 AM ET;
+  - `stat-main-20261203-cal` (stage times and mount-lookup costs; small-files), 2:36 AM ET.
+
+### Counts per newfstatat
+
+The bbench stat target is a 111-byte absolute pathname of about eleven components (`<home>/bbench/data/<run>/<sample>/<shard>/artifact-<n>.o`). 9,819 of 10,011 calls were clean.
+
+| Work per call | newfstatat | getpid |
+|---|---:|---:|
+| user copies (bytes) | 112.95 (239.9) | 0 |
+| preempt_disable calls | 22.98 | 1.00 |
+| IRQ-mask stretches | 53.46 | 3.00 |
+| `sync` lock acquisitions | 23.03 | 0 |
+| mount-table acquisitions | 22.93 | 0 |
+| name-cache probes | 11.46 | 0 |
+| attribute-cache probes | 11.42 | 0 |
+| process-manager acquisitions | 1.00 | 0 |
+| heap allocations | 1.72 | 0 |
+
+- **The pathname is copied in one byte per user copy.** `copy_path_bytes_from_user` calls `read_user_bytes(.., 1)` for each byte up to the NUL: 111 copies, plus one for the NUL, plus the 128-byte stat copy-out, for 113 copies and 240 bytes. Each byte also runs the legitimate-range check twice and grows the vector by one.
+- **Each of the eleven components takes up to four locks** (11.46 name probes and 22.93 mount-table acquisitions per call). The cache-only walk (`namei::cached_stat_from`) probes the name set and the attribute set under one `SpinLock` each, one preempt pair apiece. It also asks the mount table for a virtual cover (`mount::virtual_cover`) and, for a directory, for a cover (`mount::enter`). Each of those takes the global `MOUNT_TABLE` mutex and scans the table. The namespace root costs two more lookups (`find_mount("/")`, `root_inode`) and `filesystem` one.
+- **getpid's fixed path** is one preempt pair and three IRQ-mask stretches, with 14 ns from the dispatcher's scope to its result. newfstatat's own dispatch stage is 46 ns.
+
+### Where a cache-only stat's time goes
+
+Per clean cache-only call (9,449 calls, the `-cal` pass; the `-marks` pass agrees within 0.025 µs):
+
+| Stage | µs | Share of 1.39 µs |
+|---|---:|---:|
+| dispatch | 0.045 | 3% |
+| **pathname copy-in** | **0.309** | **22%** |
+| credential snapshot | 0.079 | 6% |
+| **cache-only resolve** | **0.932** | **67%** |
+| stat encode and copy-out | 0.014 | 1% |
+| return | 0.010 | 1% |
+
+Unit costs in the guest: preempt pair 8.8 ns, IRQ mask and restore 4.4 ns, `SpinLock` pair 8.8 ns, counter read 9.4 ns, virtual-cover probe 7.7 ns, cover probe 7.2 ns, namespace root 14.0 ns.
+
+The whole newfstatat, entry to exit, averages 1.84 µs over the 10,011 calls, because 4.4% of them miss the cache and walk. bbench times 2.01 µs per stat in this profiled sample, and the headline sitting (ledger line 736) has 1.977 µs against Linux's 0.596 µs.
+
+- **The time is not where D9's miss profile put it.** D9 counted 15 of 50 newfstatat PC samples in preemption bookkeeping. The count puts 23 preempt pairs at 8.8 ns, about 0.20 µs or 15% of the handler, and that includes the lock each pair brackets. With 50 samples, sampling error and the masked-return skid (a sample due while IRQs are masked lands on the unmasking instruction) explain the difference. The largest single stage that can be removed outright is the byte-at-a-time copy-in.
+- **Resolve's 0.93 µs** is about 85 ns per component: two `SpinLock` pairs (about 18 ns), two mount-table lookups (about 15 ns), and the rest in the probes themselves, the directory pin's reference count and the search-permission check.
+
+### Ranked fixes, with predictions
+
+The base is the headline sitting at ff67534e5 (ledger line 736): Breenix and Linux medians stat 19.77 / 5.96 ms (3.315), walk 2.496 / 1.507 ms (1.656), create 280.5 / 51.4 ms (5.454), unlink 179.6 / 27.8 ms (6.460), getpid 88.4 / 111.3 ms (0.795).
+
+1. **Copy the pathname a page-bounded run at a time (this PR).** `copy_path_bytes_from_user` reads up to 256 bytes per user copy, stopping at the end of the page it starts in, and looks for the NUL in what it copied. Whether a byte can be read is a property of its page, so a run inside one page reads exactly when its first byte does. EFAULT, ENAMETOOLONG and ENOMEM then come out exactly as they do byte by byte, and no page after the NUL's own is touched. For ENOMEM, a run that does not fit the buffer's spare room is read into a 256-byte stack buffer first, and the buffer grows only for the bytes before the NUL (review of PR #3503: reserving before the read made a 128-byte pathname ending at a page boundary ENOMEM under heap pressure where the byte copy succeeds or is EFAULT; `tests/user_path_copy.rs`, `a_run_is_reserved_only_for_bytes_before_the_nul`).
+   - Removed per pathname: 110 of 111 user copies for this path, and 220 range checks. The allocation stays. Predicted copy-in after: about 0.06 µs (one 256-byte copy, the NUL scan, the allocation), saving about 0.25 µs per pathname.
+   - It reaches the syscalls that take a pathname through `copy_path_bytes_from_user` (openat, newfstatat, unlinkat, mkdirat, renameat, faccessat and others).
+   - Predicted ratios: **disk.stat 3.315 → 2.90** (1.977 → 1.727 µs per stat); **disk.unlink 6.460 → 6.37** (one unlinkat per file); **disk.create 5.454 → 5.41** (one openat per file); **disk.walk 1.656 → 1.64** (about 105 directory opens in the timed listing). **process.getpid 0.795 → 0.795** (no pathname). The compile rows open and stat a few hundred paths per process start, well under 1% of their time.
+   - Work-count oracle: user copies per pathname. Main makes one per byte through the NUL (70 for the test's 69-byte path); the head makes one per page the pathname touches (1, or 2 across a page boundary).
+2. **One mount-table read per cache-only stat (not built).** Take the root mount, its root inode and filesystem, and the cover and virtual-cover keys inside the root mount under one acquisition. Then check each component against that copy. The walk's closing topology check already rejects an answer when the table changed meanwhile (every cover change calls `path_cache::topology_changed`). This removes 22 of 23 acquisitions and scans: about 0.17 µs by the unit costs, so **disk.stat about 2.90 → 2.65** after fix 1. Nothing else is reached. Its oracle needs to count acquisitions per cached stat through production namei, and the namei host harness (`tools/vfs-host-tests`) does not compile at main (#3492). It is the next S1 item once #3492 is repaired.
+3. **Preempt pairs without masking IRQs (not built; needs a ruling).** ARM64's per-CPU preempt count masks IRQ and FIQ around each update (`update_preempt_count`), because a migration between reading TPIDR_EL1 and the store would charge the wrong CPU. A count kept in the thread needs no mask. That changes where the preempt count lives, a data-structure and per-CPU interface change (DEV-39(2)). Each `SpinLock` and preempt pair would get cheaper. For stat, about 23 × 4.4 ns, roughly 0.1 µs.
+4. **The cache walk per component (not built; design).** After fixes 1 and 2, about 0.75 µs remains in resolve, mostly per-component probes. Linux's whole stat is 0.6 µs including its user side. Getting stat under about 1.5× needs a lookup that does not visit each component's name set and attribute set under separate locks, for instance a pathname-keyed attribute snapshot validated by the topology and the attribute generations. That is a new cache structure, so it comes to the coordinator as a design.
+5. **The credential snapshot** (0.079 µs: the process-manager lock and its bookkeeping, a reference on the groups) and **dispatch** (0.045 µs) together are under 10%. Not ranked for now.
+
+### Contracts kept by fix 1
+
+- **Results.** The bytes before the first NUL are returned unchanged. The stat path after them is not touched, so the `struct stat` fields (times and nlink included), the AT_ flags and symlink handling are as on main.
+- **EFAULT** exactly when a byte up to and including the NUL is outside the legitimate user ranges (`is_valid_user_range`) or cannot be read. A run whose tail leaves the legitimate ranges is copied a byte at a time with the per-byte check, so a range boundary that is not page-aligned behaves as before.
+- **ENAMETOOLONG** exactly when the first 4,096 bytes hold no NUL. No read reaches past that limit.
+- **No page after the NUL's is read.** The bytes a run copies past the NUL lie in the NUL's own page, which is mapped and readable because the NUL was read from it. They go only into the kernel buffer and are dropped.
+- **Preemption.** Unchanged: the copy runs in the caller's context with preemption enabled, as on main, through the same fault-tolerant routine (`read_user_bytes`).
+
+### Results (fix 1, PR #3503)
+
+- **Check and fix.** Check commit e4f5045d9: `tests/user_path_copy.rs` fails 2 of 5 on main's per-byte copy (70 copies where 1 and 2 are expected). Fix a6284dae2: 6 of 6 pass.
+- **Acceptance boot** at a6284dae2 (ARM64 QEMU, 2:47 to 3:05 AM ET): filesystem 28/28, directories 117/117, files-io 219/219, memory reclaim PASS for each.
+- **Matched pair** (DEV-199(2)), the 35 rows, each half with its own Linux run, recorded in Vigil:
+  - statfixed-before-20261203: detached origin/main ff5ee7be0, 3:55 AM ET, load 3.58 / 5.92;
+  - statfixed-after-20261203: detached 570497df0 (the fix merged with origin/main), 4:01 AM ET, load 3.86 / 5.42.
+
+| Row | Ratio before | Predicted | Ratio after | Breenix median | Verdict |
+|---|---:|---:|---:|---:|---|
+| disk.stat | 3.393 | 3.315 → 2.90 | 2.837 | 19.71 → 16.79 ms (−14.8%) | hit (log drop 0.179 against 0.134 predicted) |
+| disk.walk | 1.542 | 1.656 → 1.64 | 1.404 | 2.231 → 2.120 ms (−5.0%) | hit (0.094 against 0.010); mostly Linux (+4.3%) |
+| disk.unlink | 6.358 | 6.460 → 6.37 | 6.365 | 172.5 → 169.0 ms (−2.0%) | MISS (−0.001 against 0.014) |
+| disk.create | 5.517 | 5.454 → 5.41 | 5.557 | 277.3 → 286.3 ms (+3.3%) | MISS (−0.007 against 0.008) |
+| process.getpid | 0.759 | 0.795 → 0.795 | 0.796 | 85.66 → 89.55 ms (+4.5%) | no drop predicted; path not reached |
+
+- **disk.stat's saving matches the count.** Breenix saved 2.92 ms per 10,000 stats, 0.29 µs per call, against the 0.25 µs predicted. The head's profile (statfixed-miss-20261203) counts 2.00 user copies per clean newfstatat (the pathname run and the stat copy-out; 384 bytes), against 112.95 at main. The other counts are unchanged: 22.98 preempt calls, 22.94 mount-table acquisitions, 23.03 `sync` locks. The copy-in stage is 0.044 µs, against 0.309 µs in main's marks pass.
+- **Geometric mean over 35 rows: 1.342 → 1.374.** The rise is mostly Linux-side moves in rows this change does not reach. Examples: rustc-vv (Linux −20.7%), sequential-write (Linux −43.6%), malloc-4t (Linux −11.5%), cargo-noop (Linux +19.9%, Breenix −2.2%).
+
+#### The two misses (statfixed-miss-20261203, small-files at 570497df0, 4:46 AM ET)
+
+- **The predicted moves were below what five samples resolve.** Fix 1 removes about 0.25 µs per pathname. That is 0.9% of a create's 28 µs and 1.4% of an unlink's 17 µs. The rows' within-half spreads are 20% (create, 251 to 306 ms before) and 9% (unlink). The predictions were made from the count and were right about the work, but they are too small to show in these rows.
+- **Per call, both syscalls got faster at the head.** One profiled sample each:
+  - openat: 27.25 µs at main (stat-main-20261203) and 23.40 µs at the head;
+  - unlinkat: 22.52 and 18.43 µs.
+  Write, whose path this change does not touch, went from 4.56 to 5.69 µs in the same two samples. So a single sample moves by microseconds, well past the fix's 0.25 µs.
+- **Where create's and unlink's time goes now.** Of the 0.530 s window, syscalls take 0.428 CPU-s: openat 0.191, unlinkat 0.170, write 0.040. BreenFS's commit worker takes 0.252 CPU-s of kernel-thread time. The top kernel functions:
+  - `breenix_kmem_memcpy`, 13.0% (node copies);
+  - BreenFS `btree::search`, 4.3%, and `Edit::change`, 2.2%;
+  - the kernel allocator: `Front::allocate` 3.8%, `span_allocate` 3.6%, `KernelSmall::take` 3.5%, `large::deallocate` 3.1%, `finish_grow` 2.2%;
+  - `OrderedMap::get`, 3.3%;
+  - the scheduler and `pay_owed_wakes`, 3.2% and 3.1%.
+  The pathname copy-in is now about 0.04 µs of a 23 µs openat. These rows' gap is BreenFS's create and unlink edit work, which is D8's subject, not newfstatat's fixed cost.
+
+#### Rows more than 3% worse (DEV-82(2), DEV-114(1))
+
+11 of the 35 rows are worse by more than 3%. Read against the code, 0 of the 11 is a regression by this change:
+- **Reached, worse by more than 3%:** disk.create +3.3% (Linux +2.5%, ranges overlap). Its per-call openat fell in the profile above, and for a 111-byte pathname the change only removes work. process.fork-exec +4.1% (Linux +8.8%; ratio 0.544 → 0.521, better). exec copies one pathname per call through the same copy-in.
+- **Not reached** (no pathname on the timed path; the code those rows run is the same on both sides):
+  - process.getpid +4.5%, memory.anonymous-touch +9.2%, memory.malloc-4t +9.1% (Linux −11.5%), disk.sequential-read +6.6% (one open, then reads);
+  - network.tcp-host-to-guest +10.6% (Linux +7.1%), network.tcp-guest-to-host +3.3%;
+  - ssh.aes256-gcm-oz +6.8%, ssh.round-trip +3.4%, and ssh.aes256-gcm-o3 +4.4%. aes256-gcm-o3 is the one row with disjoint ranges, and its Linux side slowed 5.8% in the same half.
+- **Shipped code.** Outside the `profile` feature, the change is the copy-in, an inlined `mount_table()` helper, and `sys_newfstatat`'s credential statement.
+
+#### disk.walk's rise between line 709 and line 736 (DEV-215(2a))
+
+- **The timed loop.** bbench's walk opens about 111 directories and reads 10,000 entries through getdents64, using `d_type`. It makes 11 newfstatat calls per profiled sample, so walk is mostly getdents64 and directory opens, not newfstatat.
+- **How it was counted.** Two scratch trees carry the same instrument (S1's tallies plus clean getdents64 and openat calls, bf2b6c7a0's counters): 6596022cb plus the instrument (9eb5fe8eb) and ff67534e5 plus it (b18dfe2ae). Profiles statfixed-walk-6596022-20261203 (4:20 AM ET) and statfixed-walk-ff67534-20261203 (4:41 AM ET).
+
+| Per clean call | getdents64 at 6596022cb | at ff67534e5 | openat at 6596022cb | at ff67534e5 |
+|---|---:|---:|---:|---:|
+| clean calls | 384 of 428 | 408 of 428 | 9,581 of 10,246 | 9,716 of 10,247 |
+| entry to exit | 8.43 µs | 7.47 µs | 15.04 µs | 12.19 µs |
+| heap allocations | 94.76 | 100.86 | 80.02 | 67.14 |
+| bytes copied out | 1,737 | 1,851 | | |
+| allocations per byte | 0.0546 | 0.0545 | | |
+| IRQ-mask stretches | 201.97 | 214.46 | 239.60 | 214.12 |
+| `sync` locks, mount-table, probes | 2.38, 0, 0 | 2.45, 0, 0 | 33.73, 28.79, 26.69 | 33.75, 28.79, 26.71 |
+
+- **The per-call work did not rise, so no PR is named.** getdents64's work per byte copied out is the same at both commits; the per-call figures differ only because the clean subsets differ in size. openat's allocations fell by 12.9 per call, #3491's namei work. The checkpoint hooks #3498 added to the heap and the node cache return on one atomic load while no funded checkpoint runs, and `DEFERRED_ADMISSION` is false.
+- **The row.** This pair's main half has walk at 2.231 ms (range 1.93 to 2.49), against line 709's 2.12 and line 736's 2.50. Fix 1's walk prediction (1.656 → 1.64) comes from this count: about 111 directory opens per walk at 0.25 µs each, about 1% of the row.
+- **For lane S's S2 (readdir allocations).** A getdents64 call makes about 95 heap allocations, about 1.75 per entry, and opens about 200 IRQ-mask stretches.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:

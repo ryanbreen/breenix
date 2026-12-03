@@ -156,6 +156,8 @@ impl lock_core::LockCpu for KernelCpu {
 
     #[inline(always)]
     fn acquired(class: &Class, kind: Kind, site: &'static Location<'static>) {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        crate::profile::tally(crate::profile::TALLY_LOCK);
         #[cfg(feature = "testing")]
         check::acquired(class, kind, site);
         #[cfg(not(feature = "testing"))]
