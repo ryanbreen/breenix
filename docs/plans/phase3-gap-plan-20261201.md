@@ -1414,6 +1414,51 @@ The base is the headline sitting at ff67534e5 (ledger line 736): Breenix and Lin
 - **The row.** This pair's main half has walk at 2.231 ms (range 1.93 to 2.49), against line 709's 2.12 and line 736's 2.50. Fix 1's walk prediction (1.656 → 1.64) comes from this count: about 111 directory opens per walk at 0.25 µs each, about 1% of the row.
 - **For lane S's S2 (readdir allocations).** A getdents64 call makes about 95 heap allocations, about 1.75 per entry, and opens about 200 IRQ-mask stretches.
 
+## 21. S1 fix 2: one mount-table read per cached stat (lane P, December 3)
+
+DEV-218(3a). Section 20's fix 2, written before the code. The base is S1's after half (statfixed-after-20261203, at 570497df0): disk.stat 2.837, with Breenix 16.79 ms and Linux 5.92 ms per 10,000 stats (1.679 µs and 0.592 µs per stat).
+
+### What a cache-only stat asks the mount table today
+
+`namei::cached_stat_from` takes the global `MOUNT_TABLE` lock and scans the table once for each of these:
+
+- the namespace root, twice (`Mount::root()` is `find_mount("/")`, then `root_inode`);
+- the root filesystem (`mount::filesystem`), once;
+- each component's virtual-cover question (`mount::virtual_cover`);
+- each directory component's cover question (`mount::enter`).
+
+That is 3, plus 2 per directory component, plus 1 for the terminal file: 2n + 2 for an n-component path to a file. S1's profile counted 22.93 per clean newfstatat over 10,011 calls (section 20). The answers matter only inside the root mount: the cache-only walk returns no answer at the first component that crosses a mount, and newfstatat then takes the full walk (`metadata::resolve_stat_at`).
+
+### The change
+
+- `mount::root_view()` takes the table once. Under that one acquisition it reads the namespace root, its root inode, a strong reference to its filesystem, the path cache's topology generation, and a copy of the crossings inside the root mount:
+  - the inode of each directory a mount covers (`cover == Some((root, ino))`);
+  - the parent inode and final name of each virtual cover whose parent is in the root mount.
+- The copy lives in fixed arrays on the stack, so the stat path makes no new heap allocation. If the root mount holds more crossings than the arrays, or a virtual cover's name is longer than its slot, the view records that it is incomplete, and the walk asks the live table for each component as main does.
+- `cached_stat_from` checks each component against the view instead of the table, in the same order, and compares the topology read under the view's acquisition at the end.
+
+### Contracts kept
+
+- **A racing mount or unmount gives the old answer or the new one, not a mix.** The five table changes that add, remove or rebind an entry (`register`, `register_with`, `mount`, `bind_home_if_unmounted`, `unmount` in `kernel/src/fs/vfs/mount.rs`) call `path_cache::topology_changed` while they hold the table. The view reads the topology under the same acquisition, so the copy and the generation describe one table state. A change after the acquisition advances the generation, the closing comparison fails, and newfstatat takes main's full walk on the new table. Without a change, each component was checked against the one table the answer came from. Main checks each component against the table as it is at that moment, and relies on the same closing comparison.
+- **No freed mount.** The view holds the root filesystem by `Arc`, as main's `mount::filesystem` does, and holds no reference into the table.
+- **Crossing a mount point switches filesystems as main does.** For the root mount, `enter((root, ino))` finds an entry exactly when `ino` is in the copied covers, and `virtual_cover((root, parent), name)` finds one exactly when `(parent, name)` is in the copied virtual covers (`MountTable::enter` and `mount::virtual_cover` are those two scans). The walk stops at the same component as on main, and the full walk does the crossing.
+- **Results are byte-identical.** On an unchanged table the function returns the same `(mount, attrs)`, or no answer, for a given path and cache state, and makes the same path-cache calls in the same order, so the cache's counters and the `struct stat` bytes are as on main.
+
+### Work-count oracle (check first)
+
+`vfs-host-tests` counts mount-table acquisitions per thread (a `cfg(test)` count in `mount.rs`'s `mount_table()`). The check warms an 11-component path to a file on a root BreenFS that also has `/dev` and `/proc` virtual mounts and a cover elsewhere in the root mount, then counts one `cached_stat_from`. Main takes 2 × 11 + 2 = 24; the fix takes 1. Two more checks guard the contracts:
+- a mount, and then an unmount, made from inside the walk (the path cache's attribute-probe hook) make the cache-only stat return no answer;
+- a covered directory and a virtual cover on the path still make it return no answer, so the full walk crosses.
+
+### Forecast
+
+- **Per stat.** Section 20's unit costs: a virtual-cover probe 7.7 ns, a cover probe 7.2 ns, the namespace root 14.0 ns. For bbench's path the fix removes 21 of 22 probe-sized acquisitions, about 0.16 µs, and adds one table scan to build the copy plus a short array check per component, about 0.03 µs. Net about 0.13 µs per stat.
+- **disk.stat 2.837 → 2.65** (1.679 → about 1.55 µs per stat; the unit costs put the result between 2.62 and 2.65, and 2.65 is the bar).
+- **disk.walk 1.404 → 1.40.** The timed walk makes about 11 newfstatat calls per sample (section 20), about 1.4 µs of 2.1 ms.
+- **disk.create 5.557 and disk.unlink 6.365: not reached.** openat and unlinkat resolve through the full walk, not `cached_stat_from`, so their mount-table reads are unchanged.
+- **Compile rows: not reached at a resolvable size.** A process start stats a few hundred paths, under 0.1 ms in total.
+- The remaining rows make no newfstatat call on their timed paths (`userland/bbench/src/io_work.rs` and `main.rs`).
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
