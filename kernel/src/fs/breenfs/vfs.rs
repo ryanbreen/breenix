@@ -894,7 +894,7 @@ impl Deferred {
         // leaf slots, allow three changes per address in both funded
         // batches, and cover doubling of the directories' capacity.
         const LEAF_RECORDS: usize = (super::format::NODE_SIZE - 48) / 21;
-        const DIRECTORY: usize = (LEAF_RECORDS + 2 * 3 * Self::NODES)
+        const DIRECTORY: usize = (LEAF_RECORDS + 2 * 3 * Deferred::NODES)
             * 2 * core::mem::size_of::<Vec<()>>();
         // Each address can split a FREE run into two. Reserve enough
         // possible chunks in both the start and the length ordering.
