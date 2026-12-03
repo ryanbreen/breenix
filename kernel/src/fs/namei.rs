@@ -35,6 +35,7 @@
 use crate::fs::vfs::mount as mounts;
 use crate::fs::vfs::{path_cache, NodeAttrs, NodeKind, VNode};
 use crate::syscall::errno::{EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -49,7 +50,7 @@ mod path_bytes;
 #[path = "namespace_walk.rs"]
 mod namespace_walk;
 use namespace_walk::{ancestry, namespace_root, top};
-use path_bytes::{copy_bytes, is_root, join, push_components, relative_path, text_path};
+use path_bytes::{copy_bytes, is_root, join, push_components, push_link_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
 
 /// Symlinks one resolution may expand before it fails with ELOOP (Linux).
@@ -193,7 +194,7 @@ enum Node {
     Virtual,
 }
 
-type Frame = path_bytes::Frame<Node, Option<Arc<VNode>>>;
+type Frame<'a> = path_bytes::Frame<'a, Node, Option<Arc<VNode>>>;
 
 fn entered_node(entered: mounts::Entered) -> Node {
     match entered {
@@ -203,11 +204,11 @@ fn entered_node(entered: mounts::Entered) -> Node {
     }
 }
 
-fn copy_frames(frames: &[Frame]) -> Result<Vec<Frame>, u64> {
+fn copy_frames<'a>(frames: &[Frame<'_>]) -> Result<Vec<Frame<'a>>, u64> {
     let mut copy = Vec::new();
     copy.try_reserve_exact(frames.len()).map_err(|_| 12u64)?;
     for frame in frames {
-        copy.push(Frame { name: copy_bytes(&frame.name)?, node: frame.node, pin: frame.pin.clone() });
+        copy.push(Frame { name: Cow::Owned(copy_bytes(&frame.name)?), node: frame.node, pin: frame.pin.clone() });
     }
     Ok(copy)
 }
@@ -231,7 +232,7 @@ fn live_directory(attrs: NodeAttrs) -> Result<NodeAttrs, u64> {
 }
 
 fn walk_node(
-    frame: Option<&Frame>,
+    frame: Option<&Frame<'_>>,
     mount: Mount,
     ino: u64,
     component_attrs: Option<NodeAttrs>,
@@ -599,7 +600,7 @@ fn walk_with_unlink(
         } else {
             None
         };
-        match name.as_slice() {
+        match name.as_ref() {
             b"." => {
                 last = Last::Dot;
                 // The search check already verified this directory.
@@ -670,7 +671,7 @@ fn walk_with_unlink(
                     if target.starts_with(b"/") {
                         stack.clear();
                     }
-                    push_components(&mut pending, &target)?;
+                    push_link_components(&mut pending, &target)?;
                     if pending.iter().map(|name| name.len() + 1).sum::<usize>() >= PATH_MAX {
                         return Err(ENAMETOOLONG as u64);
                     }
@@ -772,7 +773,7 @@ fn walk_with_unlink(
                     if target.starts_with(b"/") {
                         stack = copy_frames(&root)?;
                     }
-                    push_components(&mut pending, &target)?;
+                    push_link_components(&mut pending, &target)?;
                     // What is left to resolve is held to the pathname limit.
                     if pending.iter().map(|name| name.len() + 1).sum::<usize>() >= PATH_MAX {
                         return Err(ENAMETOOLONG as u64);
@@ -1184,11 +1185,11 @@ pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
 }
 
 /// The physical directory stack of a working directory, retaining each ancestor.
-fn frames(dir: &WorkingDir) -> Result<Vec<Frame>, u64> {
+fn frames<'a>(dir: &WorkingDir) -> Result<Vec<Frame<'a>>, u64> {
     frames_with_cache(dir, path_cache::OpenCache::Fill)
 }
 
-fn frames_with_cache(dir: &WorkingDir, cache: path_cache::OpenCache) -> Result<Vec<Frame>, u64> {
+fn frames_with_cache<'a>(dir: &WorkingDir, cache: path_cache::OpenCache) -> Result<Vec<Frame<'a>>, u64> {
     match dir {
         WorkingDir::Root => Ok(Vec::new()),
         WorkingDir::Virtual(path) => {
@@ -1196,7 +1197,7 @@ fn frames_with_cache(dir: &WorkingDir, cache: path_cache::OpenCache) -> Result<V
             for name in path.split('/').filter(|name| !name.is_empty()) {
                 frames.try_reserve(1).map_err(|_| 12u64)?;
                 frames.push(Frame {
-                    name: copy_bytes(name.as_bytes())?,
+                    name: Cow::Owned(copy_bytes(name.as_bytes())?),
                     node: Node::Virtual,
                     pin: None,
                 });
@@ -1212,7 +1213,7 @@ fn frames_with_cache(dir: &WorkingDir, cache: path_cache::OpenCache) -> Result<V
 }
 
 /// Reconstruct daemon ancestry by node id, then attach its covered mount point.
-fn user_frames(mount: u64, mut node: u64) -> Result<Vec<Frame>, u64> {
+fn user_frames<'a>(mount: u64, mut node: u64) -> Result<Vec<Frame<'a>>, u64> {
     let mut children = Vec::new();
     let mut length = 0;
     while node != ufs_abi::payload::ROOT {
@@ -1220,7 +1221,7 @@ fn user_frames(mount: u64, mut node: u64) -> Result<Vec<Frame>, u64> {
         length += name.len() + 1;
         if length >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
         children.try_reserve(1).map_err(|_| 12u64)?;
-        children.push(Frame { name, node: Node::User(mount, node), pin: None });
+        children.push(Frame { name: Cow::Owned(name), node: Node::User(mount, node), pin: None });
         node = parent;
     }
     let (id, ino) = mounts::covered_directory(mount as usize).ok_or(ENOENT as u64)?;

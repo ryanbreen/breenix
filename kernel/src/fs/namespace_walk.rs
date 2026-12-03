@@ -5,7 +5,7 @@ pub(super) fn namespace_root() -> Node {
     let mount = Mount::root();
     Node::Fs(mount, mount.root_inode())
 }
-pub(super) fn top(stack: &[Frame]) -> Node {
+pub(super) fn top(stack: &[Frame<'_>]) -> Node {
     stack.last().map_or_else(namespace_root, |frame| frame.node)
 }
 
@@ -21,8 +21,8 @@ pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {
 /// Walk `..` entries from directory `ino` up to its filesystem's root,
 /// naming each pinned directory by its parent's current entry. A concurrent
 /// rename that removes that entry returns ENOENT.
-pub(super) fn ancestry(mount: Mount, mut node: Arc<VNode>) -> Result<Vec<Frame>, u64> {
-    let mut frames: Vec<Frame> = Vec::new();
+pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<Vec<Frame<'a>>, u64> {
+    let mut frames = Vec::<Frame<'a>>::new();
     let root = mount.root_inode();
     let mut length = 0usize;
     while node.ino != root {
@@ -45,7 +45,7 @@ pub(super) fn ancestry(mount: Mount, mut node: Arc<VNode>) -> Result<Vec<Frame>,
         }
         frames.try_reserve(1).map_err(|_| 12u64)?;
         frames.push(Frame {
-            name,
+            name: Cow::Owned(name),
             node: Node::Fs(mount, node.ino),
             pin: Some(node),
         });
@@ -56,7 +56,7 @@ pub(super) fn ancestry(mount: Mount, mut node: Arc<VNode>) -> Result<Vec<Frame>,
         let mut prefix = ancestry(Mount(native), mounts::filesystem(native)?.open(parent)?)?;
         prefix.try_reserve(1).map_err(|_| 12u64)?;
         prefix.push(Frame {
-            name,
+            name: Cow::Owned(name),
             node: Node::Fs(mount, root),
             pin: Some(node),
         });
