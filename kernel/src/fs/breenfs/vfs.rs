@@ -879,16 +879,20 @@ impl Deferred {
     }
 
     fn fund() -> Result<Arc<Credits>, Errno> {
+        Self::fund_for_nodes(Self::NODES)
+    }
+
+    fn fund_for_nodes(nodes: usize) -> Result<Arc<Credits>, Errno> {
         // One 24-byte Vec directory slot per chunk is enough for even a
         // single retained record per chunk. Start with the maximum SPACE
         // leaf slots, allow three changes per address in both funded
         // batches, and cover doubling of the directories' capacity.
         const LEAF_RECORDS: usize = (super::format::NODE_SIZE - 48) / 21;
-        const DIRECTORY: usize = (LEAF_RECORDS + 2 * 3 * Deferred::NODES)
+        let directory = (LEAF_RECORDS + 2 * 3 * nodes)
             * 2 * core::mem::size_of::<Vec<()>>();
         // Each address can split a FREE run into two. Reserve enough
         // possible chunks in both the start and the length ordering.
-        let chunks = (2 * Self::NODES + 1) * 2;
+        let chunks = (2 * nodes + 1) * 2;
         let classes = [
             (128, 40),
             (512, 40),
@@ -897,7 +901,7 @@ impl Deferred {
             (8192, 16),
             (16384, 6),
             (32768, 4),
-            (DIRECTORY, 4),
+            (directory, 4),
         ];
         let credit = Credits::new(&classes).map_err(|_| Errno(ENOMEM))?;
         Arc::try_new(credit).map_err(|_| Errno(ENOMEM))
@@ -1710,6 +1714,7 @@ struct NodePin<W: Wait + 'static> {
     // settle. Only locked opens also own a transaction open-inode entry.
     interned: AtomicBool,
     attached: AtomicBool,
+    orphaned: AtomicBool,
 }
 impl<W: Wait + 'static> Drop for NodePin<W> {
     fn drop(&mut self) {
@@ -1724,11 +1729,9 @@ impl<W: Wait + 'static> Drop for NodePin<W> {
             }
         }
         self.mount.events.push(&self.touched);
-        // Dirty pages are not reclaimable, and an orphan's are not written
-        // back: its cache leaves the index only when the mount takes this
-        // notification, so the worker is asked to take it now rather than
-        // at the next unrelated open (E3 plan 4.2).
-        if self.cache.alive_dirty() {
+        // Settle the close promptly when it leaves cleanup work or dirty
+        // cache pages. The worker owns the transaction and the cache index.
+        if self.orphaned.load(Ordering::Acquire) || self.cache.alive_dirty() {
             self.mount.signal.released.store(true, Ordering::Release);
             self.mount.signal.worker.wake();
         }
@@ -2108,6 +2111,10 @@ impl<W: Wait> MountState<W> {
                 }
                 if self.overlay.is_some() {
                     node.close_settled = true;
+                    if !open && node.links == 0 {
+                        self.signal.requested.store(true, Ordering::Release);
+                        self.signal.worker.wake();
+                    }
                 }
             }
             if times.pending() { self.touches.insert_reserved(times.ino, times.clone()); }
@@ -2510,6 +2517,10 @@ impl<W: Wait> MountState<W> {
             if let Some(node) = entry.vnode(self.overlay.as_deref()) {
                 if let Ok(inode) = self.files.inode(ino) {
                     entry.links = inode.nlink;
+                    if self.overlay.is_some() && inode.nlink == 0 {
+                        let pin = node.pin::<NodePin<W>>().expect("BreenFS node");
+                        pin.orphaned.store(true, Ordering::Release);
+                    }
                     node.size.store(inode.size, Ordering::Release);
                     let value = attributes(ino, inode)?;
                     *node.times.lock() = value.times;
@@ -3633,7 +3644,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         loop {
             // Share the committed tree, as SNAPSHOT_CREATE does.
             self.sync()?;
-            let mut state = self.foreground_lock()?;
+            let (_exact, mut state) = self.exact_mutation_lock(CostOp::Create, || self.foreground_lock())?;
             state.writable()?;
             if !state.fresh || state.pending.is_some() || state.replaying()
                 || state.files.log.is_some()
@@ -3884,10 +3895,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         let ram = metadata_ram_bytes();
         // D8 activation follows overlay readers and the remaining producers.
         const DEFERRED_ADMISSION: bool = false;
-        // Only D8 PR 4 may set this after the shared path and its test land,
-        // subject to DEV-217(2)'s coordinator ruling.
-        const SHARED_SPACE_FUNDING: bool = false;
-        const _: () = assert!(!DEFERRED_ADMISSION || SHARED_SPACE_FUNDING);
+        // The queue and exact producers share the live reservation ledger
+        // (DEV-217(2)'s competing-allocation and durable-reopen check).
+        const SHARED_SPACE_FUNDING: bool = true;
+        // D10 owns the recovery space contract required for activation (DEV-223).
+        const RECOVERY_SPACE_CONTRACT: bool = false;
+        const _: () = assert!(
+            !DEFERRED_ADMISSION || (SHARED_SPACE_FUNDING && RECOVERY_SPACE_CONTRACT)
+        );
         let deferred = if writable && DEFERRED_ADMISSION { Deferred::new(ram).ok() } else { None };
         let decoded = Arc::try_new(DecodedNodes::new(ram)).map_err(|_| Errno(ENOMEM))?;
         let store = cache.store(device.clone(), &durable, &decoded);
@@ -4488,6 +4503,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             cache: map.downgrade(),
             interned: AtomicBool::new(false),
             attached: AtomicBool::new(false),
+            orphaned: AtomicBool::new(false),
         })
         .map_err(|_| Errno(ENOMEM))?;
         let times = attributes(ino, inode)?.times;
@@ -4577,6 +4593,17 @@ impl<W: Wait + 'static> BreenFs<W> {
         let _ = state.retain_open();
         Ok(node)
     }
+    // A lockless open can predate destructive admission without having
+    // joined Files' open set. Once the binding is hidden (or legacy mode
+    // excludes lockless opens), attach the pin before writing the ORPHAN.
+    fn retain_namespace_victim(&self, state: &mut MountState<W>, ino: u64, inode: Inode)
+        -> Result<Option<Arc<VNode>>, Errno>
+    {
+        let Some(readers) = self.inner.overlay.get() else { return Ok(None) };
+        let pin = readers.pins.lock().get((ino, inode.created_generation));
+        if pin.is_some() { self.open_locked(state, ino)?; }
+        Ok(pin)
+    }
     fn remove_entry(
         &self,
         dir: u64,
@@ -4588,8 +4615,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let cost = if directory { CostOp::Rmdir } else { CostOp::Unlink };
         let _operation = self.inner.costs.span(cost, CostPhase::Operation);
         let _exact;
-        let state = if !directory && self.inner.overlay.get().is_some() {
-            match self.admit_namespace(dir, name, overlay::Edit::Unlink(&check), None)? {
+        let state = if self.inner.overlay.get().is_some() {
+            let edit = if directory { overlay::Edit::Rmdir(&check) } else { overlay::Edit::Unlink(&check) };
+            match self.admit_namespace(dir, name, edit, None)? {
                 Ok(_) => return Ok(()),
                 Err(gate) => _exact = gate,
             }
@@ -4598,7 +4626,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.mutation_admission_lock(cost)?
         };
         state.writable()?;
-        let (mut state, (grant, victim)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
+        let (mut state, (grant, victim, pin)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
             let parent = state.directory(dir)?;
             let result = state.files.lookup(dir, name);
             let victim = state.observed(result)?;
@@ -4611,16 +4639,23 @@ impl<W: Wait + 'static> BreenFs<W> {
             // Match ext2's held-directory policy before testing emptiness.
             if directory && victim_kind == NodeKind::Directory {
                 state.path_cache.invalidate_name(dir, name, true);
-                if state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(state.overlay.as_deref()) != 0) {
+                let busy = match &state.overlay {
+                    Some(readers) => readers.pins.lock().has_open((victim, inode.created_generation)),
+                    None => state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0),
+                };
+                if busy {
                     return Err(Errno(EBUSY).into());
                 }
             }
             state.root_change(dir, &self.inner.root_frozen)?;
+            let pin = if !directory && inode.nlink == 1 {
+                self.retain_namespace_victim(state, victim, inode)?
+            } else { None };
             let grant = state.reserve_metadata(
                 &[dir, victim], 5, false, !directory,
                 if directory { Operation::Rmdir } else { Operation::Unlink },
             )?;
-            Ok((grant, victim))
+            Ok((grant, victim, pin))
         })?;
         let _edit = self.inner.costs.span(cost, CostPhase::Edit);
         if !directory {
@@ -4636,6 +4671,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state.forget_unlinked_cache(victim);
         drop(state);
         drop(orphan);
+        drop(pin);
         Ok(())
     }
     /// Release the namespace's cache pin after a successful last-link edit.
@@ -5086,7 +5122,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Ok(WriteResult { offset, bytes: 0, limited: false })
             } else { Err(WriteError::FileSizeLimit) };
         };
-        let credits = if let Some(deferred) = state.deferred.as_ref() {
+        // The host's isolated retry fixture predates the overlay. Ordinary
+        // exact writes use legacy grants and preparation, including on an
+        // overlay mount whose queued prefix has already drained.
+        #[cfg(test)]
+        let credits = if let Some(deferred) = state.deferred.as_ref().filter(|_| state.overlay.is_none()) {
             if deferred.credits.is_some() || !state.files.supports_funded_checkpoint()
                 || state.durable.space_root.level != 0 || state.files.root_pointer().level != 0
                 || offset % BLOCK_SIZE as u64 + length as u64 > BLOCK_SIZE as u64
@@ -5162,6 +5202,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         state.finish_data(node.ino, grant, Ok(()))?;
+        #[cfg(test)]
         if let Some(credits) = credits {
             state.deferred.as_mut().expect("funded deferred mount").credits = Some(credits);
         }
@@ -5560,7 +5601,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let deferred = state.deferred.as_ref().expect("deferred mount");
             let prefix = self.inner.overlay.get().and_then(|readers| {
                 let live = readers.live.lock();
-                let record = live.queue.sealed().next().or_else(|| live.queue.open().next()).cloned();
+                let record = live.queue.sealed().next().or_else(|| live.queue.open().next())
+                    .map(overlay::Queued::attempt);
                 record
             });
             let protected = parked.is_some() || state.memory_wait.is_some();
@@ -5589,7 +5631,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
 
     fn commit_generation_attempt(
-        &self, now_ns: u64, last: u64, force: bool, protected: bool, prefix: Option<&overlay::Queued>,
+        &self, now_ns: u64, last: u64, force: bool, protected: bool, prefix: Option<&overlay::Attempt>,
     ) -> Result<bool, Errno> {
         preemption_point();
         #[cfg(not(test))]
@@ -5881,21 +5923,23 @@ impl<W: Wait + 'static> BreenFs<W> {
                     state.deferred.as_mut().expect("funded checkpoint").installed_retry |= protected;
                 }
                 let replay = state.files.log.as_ref().is_some_and(|log| !log.is_empty());
+                // The installed free count excludes N's allocations. Change
+                // readers' capacity and both grant sets under the same gate.
                 if let Some(base) = next_base.take() {
                     let readers = self.inner.overlay.get().expect("deferred namespace mount");
                     let mut live = readers.live.lock();
                     retired_base = Some(live.install(base, frozen.deferred_prefix));
+                    frozen.ledger.retire(frozen.grants.blocks);
                     // A legacy exact caller can drop MountLock for pressure
                     // and continue against the transaction after this install.
                     live.legacy &= replay || live.queue.exact_ready();
                     live.empty_frozen = false;
+                } else {
+                    frozen.ledger.retire(frozen.grants.blocks);
                 }
                 state.durable = sb.clone();
                 state.marked.retain(|&(generation, _)| generation > sb.generation);
                 state.durable_pending = Some(durable_pending);
-                // With the free count that excludes N's allocations, stop
-                // charging N's grants for them; each is released below (M3).
-                frozen.ledger.retire(frozen.grants.blocks);
                 *self.inner.mounted_root.device.published.lock() = Some(sb.clone());
                 // The publication keeps its own reference: no page is freed here.
                 let installed_pages = state.pending.take();
@@ -6140,6 +6184,53 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         }
     }
+    fn begin_deferred_exact(&self, cost: CostOp) -> Result<Option<ExactAdmission<'_, W>>, Errno> {
+        let Some(readers) = self.inner.overlay.get() else { return Ok(None) };
+        loop {
+            let observed = self.inner.signal.epoch();
+            {
+                let mut live = readers.live.lock();
+                if live.failed {
+                    return Err(Errno(EROFS));
+                }
+                // The worker cannot drain a prefix by waiting on itself.
+                // Leave a writeback snapshot eligible for the next pass.
+                let worker = matches!(cost, CostOp::Writeback) && self.is_worker();
+                if !live.provisional && (!worker || live.queue.is_empty()) && live.queue.begin_exact() {
+                    return Ok(Some(ExactAdmission(self)));
+                }
+                if worker {
+                    self.inner.worker_deferred.store(true, Ordering::Release);
+                    return Err(Errno(EAGAIN));
+                }
+            }
+            self.mutation_wait(cost, observed, None)?;
+        }
+    }
+
+    fn exact_mutation_lock<'a>(
+        &'a self,
+        cost: CostOp,
+        legacy_lock: impl FnOnce() -> Result<MountGuard<'a, MountState<W>>, Errno>,
+    ) -> Result<(Option<ExactAdmission<'a, W>>, MountGuard<'a, MountState<W>>), Errno> {
+        let exact = self.begin_deferred_exact(cost)?;
+        let state = if exact.is_some() { self.drain_deferred()? } else { legacy_lock()? };
+        Ok((exact, state))
+    }
+
+    /// Both data mutators need an installed inode and an attached open
+    /// entry before taking the file cache's exclusive I/O lock.
+    fn begin_exact_file_edit(
+        &self,
+        ino: u64,
+        cost: CostOp,
+    ) -> Result<Option<(ExactAdmission<'_, W>, Arc<VNode>)>, Errno> {
+        let Some(exact) = self.begin_deferred_exact(cost)? else { return Ok(None) };
+        let mut state = self.drain_deferred()?;
+        let attached = self.open_locked(&mut state, ino)?;
+        Ok(Some((exact, attached)))
+    }
+
     fn drain_deferred(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
         let readers = self.inner.overlay.get().expect("exact gate mount");
         loop {
@@ -6160,8 +6251,24 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
     }
 
+    fn wait_for_deferred_generation(&self, generation: u64, cost: CostOp) -> Result<(), Errno> {
+        loop {
+            let observed = self.inner.signal.epoch();
+            {
+                let state = self.mutation_admission_lock(cost)?;
+                if state.durable.generation >= generation {
+                    return Ok(());
+                }
+                if state.failed {
+                    return Err(Errno(EIO));
+                }
+            }
+            self.await_publication(cost, observed)?;
+        }
+    }
+
     fn apply_deferred_prefix(
-        &self, state: &mut MountState<W>, prefix: Option<&overlay::Queued>,
+        &self, state: &mut MountState<W>, prefix: Option<&overlay::Attempt>,
     ) -> Result<(), Errno> {
         let Some(queued) = prefix else { return Ok(()); };
         let record = &queued.record;
@@ -6177,28 +6284,66 @@ impl<W: Wait + 'static> BreenFs<W> {
             #[cfg(test)]
             super::preempt::context::observe(super::preempt::context::Event::DeferredSealed);
         }
-        let result = checkpoint::persistent(|| {
-            if record.cookie.is_some() {
-                state.files.create_node_prepared(
-                    record.dir, record.name(), record.child, None, record.child.ctime,
-                    |ino, child| {
-                        if ino == record.ino && child.created_generation == record.child.created_generation {
-                            Ok(())
-                        } else {
-                            Err(ops::Error::EIO)
-                        }
-                    },
-                ).map(|_| ())
-            } else {
+        let _victim_pin = checkpoint::persistent(|| match &record.action {
+            overlay::Action::Unlink if record.child.nlink == 0 => {
+                self.retain_namespace_victim(state, record.ino, record.child)
+            }
+            overlay::Action::Rename(rename) if rename.victim.nlink == 0 => {
+                self.retain_namespace_victim(state, rename.replaced, rename.victim)
+            }
+            _ => Ok(None),
+        })?;
+        let result = checkpoint::persistent(|| match &record.action {
+            overlay::Action::Create => {
+                let birth = record.birth_with_data.unwrap_or(record.child);
+                state.files.files.apply_birth(record.dir, record.name(), record.ino, birth, record.child)
+            }
+            overlay::Action::Link => state.files.link(
+                record.ino, record.dir, record.name(), record.child.ctime,
+            ),
+            overlay::Action::Setattr(attrs, at) => state.files.setattr(record.ino, attrs, *at),
+            overlay::Action::Unlink => {
                 if state.files.lookup(record.dir, record.name())? != record.ino {
                     return Err(ops::Error::EIO);
                 }
                 state.files.unlink(record.dir, record.name(), record.child.ctime)
             }
+            overlay::Action::Rmdir => {
+                if state.files.lookup(record.dir, record.name())? != record.ino {
+                    return Err(ops::Error::EIO);
+                }
+                state.files.rmdir(record.dir, record.name(), record.parent.ctime)
+            }
+            overlay::Action::Rename(rename) => {
+                if state.files.lookup(rename.from_dir, rename.from())? != record.ino
+                    || state.files.lookup(record.dir, record.name())? != rename.replaced
+                {
+                    return Err(ops::Error::EIO);
+                }
+                state.files.rename(rename.from_dir, rename.from(), record.dir, record.name(), record.child.ctime)
+            }
         });
         if let Err(error) = result {
             state.record_metadata(error);
             return Err(errno(error));
+        }
+        match &record.action {
+            overlay::Action::Unlink | overlay::Action::Rmdir => {
+                state.path_cache.invalidate_name(record.dir, record.name(), matches!(record.action, overlay::Action::Rmdir));
+                state.edited(&[record.dir, record.ino], Ok(()))?;
+                let pin = Self::take_orphan_cache_pin(state, record.ino);
+                state.forget_unlinked_cache(record.ino);
+                drop(pin);
+            }
+            overlay::Action::Rename(rename) => {
+                state.path_cache.invalidate_name(rename.from_dir, rename.from(), true);
+                state.path_cache.invalidate_name(record.dir, record.name(), true);
+                state.edited(&[rename.from_dir, record.dir, record.ino, rename.replaced], Ok(()))?;
+                let pin = Self::take_orphan_cache_pin(state, rename.replaced);
+                state.forget_unlinked_cache(rename.replaced);
+                drop(pin);
+            }
+            _ => (),
         }
         readers.live.lock().applied = Some(record.seq);
         Ok(())
@@ -6226,7 +6371,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// Files state that N's preparation edits (DEV-88(3)), which is taken
     /// before anything moves.
     fn freeze(
-        &self, state: &mut MountState<W>, now_ns: u64, prefix: Option<&overlay::Queued>,
+        &self, state: &mut MountState<W>, now_ns: u64, prefix: Option<&overlay::Attempt>,
     ) -> Result<Box<FrozenGeneration<W>>, Errno> {
         // The refusable steps precede the receipt transfer, so a refusal
         // leaves each fsync waiter with the committer, whose failure wakes it.
@@ -6611,26 +6756,50 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             result
         };
-        let clean = {
+        let (clean, deferred_target) = {
             let state = self.mutation_admission_lock(CostOp::Fsync)?;
-            if state.failed {
-                let deferred_failed = self.inner.overlay.get().is_some_and(|readers| readers.live.lock().failed);
-                let lost = deferred_failed || seen.is_none() || node.map.has_dirty();
+            if state.failed && state.overlay.is_none() {
+                let lost = seen.is_none() || node.map.has_dirty();
                 return report(if lost { Err(Errno(EIO)) } else { Ok(()) });
             }
-            let touched = state.nodes.get(&node.ino)
-                .and_then(|entry| entry.touched.as_ref())
-                .is_some_and(|times| times.pending());
-            let queued = self.inner.overlay.get().is_some_and(|readers| !readers.live.lock().queue.is_empty());
-            !queued && !touched && !node.map.has_dirty() && node.map.last_change() <= state.durable.generation
+            let durable = state.durable.generation;
+            let touched = if state.overlay.is_some() {
+                node.pin::<NodePin<W>>().is_some_and(|pin| pin.touched.pending())
+            } else {
+                state.nodes.get(&node.ino).and_then(|entry| entry.touched.as_ref())
+                    .is_some_and(|times| times.pending())
+            };
+            let queued = self.inner.overlay.get().map(|readers| {
+                let live = readers.live.lock();
+                (live.required_generation(Some(node.ino)), live.failed)
+            });
+            let target = queued.and_then(|(target, _)| target);
+            let changed = touched || node.map.has_dirty() || node.map.last_change() > durable
+                || target.is_some();
+            if state.failed {
+                let lost = if queued.is_some_and(|(_, failed)| failed) {
+                    changed
+                } else {
+                    seen.is_none() || node.map.has_dirty()
+                };
+                return report(if lost { Err(Errno(EIO)) } else { Ok(()) });
+            }
+            (!changed, target)
         };
         if clean {
             return report(Ok(()));
         }
-        if node.map.has_dirty() {
-            return report(crate::memory::file_map::sync_range(node, 0, u64::MAX));
-        }
-        report(self.sync_generation(None, false))
+        let result = if node.map.has_dirty() {
+            crate::memory::file_map::sync_range(node, 0, u64::MAX)
+        } else {
+            self.sync_generation(None, false)
+        };
+        report(result.and_then(|()| {
+            if let Some(target) = deferred_target {
+                self.wait_for_deferred_generation(target, CostOp::Fsync)?;
+            }
+            Ok(())
+        }))
     }
     /// Change the open generation's pages of `ino` (E24 coordinator 601(2)).
     /// A page the change only partly covers starts from the frozen
@@ -6774,7 +6943,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         if create {
             loop {
                 self.sync()?;
-                let mut state = self.foreground_lock()?;
+                let (_exact, mut state) = self.exact_mutation_lock(CostOp::Create, || self.foreground_lock())?;
                 state.writable()?;
                 // A writer may have won admission after the receipt. Close
                 // that generation too: sharing a tree already private in G
@@ -6805,7 +6974,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // to the generation that carries the removal; it syncs with no lock
         // held, and the install clears the mark (7.3a, review M7).
         {
-            let mut state = self.foreground_lock()?;
+            let (_exact, mut state) = self.exact_mutation_lock(CostOp::Unlink, || self.foreground_lock())?;
             state.writable()?;
             let id = state.roots.iter().find(|(_, (root, _))| root == name)
                 .map(|(&id, _)| id).ok_or(Errno(ENOENT))?;
@@ -6854,7 +7023,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // As a delete does: the mark lives until the rename's generation
         // installs (review M7).
         {
-            let mut state = self.foreground_lock()?;
+            let (_exact, mut state) = self.exact_mutation_lock(CostOp::Rename, || self.foreground_lock())?;
             state.writable()?;
             let (&id, (_, flags)) = state.roots.iter().find(|(_, (name, _))| name == from)
                 .ok_or(Errno(ENOENT))?;
@@ -7030,9 +7199,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             block_size: BLOCK_SIZE as u64,
             blocks: sb.total_blocks,
             free_blocks: sb.free_blocks,
-            available_blocks: state.reservations.available(sb.free_blocks).saturating_sub(
-                self.inner.overlay.get().map_or(0, |readers| readers.live.lock().queue.charged_blocks()),
-            ),
+            available_blocks: state.reservations.available(sb.free_blocks),
             inodes: 0,
             free_inodes: 0,
             max_name_len: 255,
@@ -7043,8 +7210,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         })
     }
     fn sync(&self) -> Result<(), Errno> {
+        let target = self.inner.overlay.get()
+            .and_then(|readers| readers.live.lock().required_generation(None));
         self.sync_mappings(None)?;
-        self.sync_generation(None, false)
+        self.sync_generation(None, false)?;
+        if let Some(target) = target {
+            self.wait_for_deferred_generation(target, CostOp::Fsync)?;
+        }
+        Ok(())
     }
     fn check_live(&self) -> Result<(), Errno> {
         self.check_durable_roots(None)
@@ -7568,6 +7741,13 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     }
     fn mapping_io(&self, node: &VNode) -> Result<Box<dyn MappingIo>, Errno> {
         self.check_node(node)?;
+        // The mapping's writeback and close paths use the materialized inode
+        // and its open entry. Wait for an admitted birth before attaching it.
+        let birth = self.inner.overlay.get()
+            .and_then(|readers| readers.live.lock().birth_generation(node.ino));
+        if let Some(generation) = birth {
+            self.wait_for_deferred_generation(generation, CostOp::Fsync)?;
+        }
         // Read-only reads in no-wait passes (review M5 on #3310).
         let (size, opened, writable) = self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| {
             let size = state.regular(node.ino)?.size;
@@ -7586,7 +7766,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Setattr, CostPhase::Operation);
-        let state = self.mutation_admission_lock(CostOp::Setattr)?;
+        let _exact;
+        let state = if self.inner.overlay.get().is_some() {
+            match self.admit_namespace(ino, &[], overlay::Edit::Setattr(attrs), None)? {
+                Ok(_) => return Ok(()),
+                Err(gate) => _exact = gate,
+            }
+            self.drain_deferred()?
+        } else {
+            self.mutation_admission_lock(CostOp::Setattr)?
+        };
         state.writable()?;
         let (mut state, grant) = self.reserve_with_pressure(CostOp::Setattr, state, || self.mutation_admission_lock(CostOp::Setattr), |state| {
             let current = state.attrs(ino)?;
@@ -7604,13 +7793,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _edit = self.inner.costs.span(CostOp::Setattr, CostPhase::Edit);
         let result = state.files.setattr(
             ino,
-            &ops::SetAttr {
-                mode: attrs.mode.map(u32::from),
-                uid: attrs.uid,
-                gid: attrs.gid,
-                atime: attrs.atime.map(time),
-                mtime: attrs.mtime.map(time),
-            },
+            &inode_changes(attrs),
             now(),
         );
         state.finish_metadata(&[ino], grant, result)
@@ -7792,7 +7975,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Link, CostPhase::Operation);
-        let state = self.mutation_admission_lock(CostOp::Link)?;
+        let _exact;
+        let state = if self.inner.overlay.get().is_some() {
+            match self.admit_namespace(dir, name, overlay::Edit::Link(ino, check), None)? {
+                Ok(_) => return Ok(()),
+                Err(gate) => _exact = gate,
+            }
+            self.drain_deferred()?
+        } else {
+            self.mutation_admission_lock(CostOp::Link)?
+        };
         state.writable()?;
         if state.files.tag(ino) != state.files.tag(dir) {
             return Err(Errno(EXDEV));
@@ -7842,12 +8034,21 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     ) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Rename, CostPhase::Operation);
-        let state = self.mutation_admission_lock(CostOp::Rename)?;
+        let _exact;
+        let state = if self.inner.overlay.get().is_some() {
+            match self.admit_namespace(to_dir, to, overlay::Edit::Rename(from_dir, from, mode, check), None)? {
+                Ok(_) => return Ok(()),
+                Err(gate) => _exact = gate,
+            }
+            self.drain_deferred()?
+        } else {
+            self.mutation_admission_lock(CostOp::Rename)?
+        };
         state.writable()?;
         if state.files.tag(from_dir) != state.files.tag(to_dir) {
             return Err(Errno(EXDEV));
         }
-        let (mut state, (grant, objects, replaced)) = self.reserve_with_pressure(CostOp::Rename, state, || self.mutation_admission_lock(CostOp::Rename), |state| {
+        let (mut state, (grant, objects, replaced, pin)) = self.reserve_with_pressure(CostOp::Rename, state, || self.mutation_admission_lock(CostOp::Rename), |state| {
             if mode == RenameMode::Exchange {
                 return Err(Errno(EINVAL).into());
             }
@@ -7870,9 +8071,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             objects.extend_from_slice(&[from_dir, to_dir, source.ino]);
             if let Some(dest) = dest { objects.push(dest.ino); }
             state.root_change(from_dir, &self.inner.root_frozen)?;
+            let pin = if let Some(dest) = dest.filter(|dest| {
+                state.overlay.is_some() && dest.ino != source.ino && dest.nlink == 1
+            }) {
+                let inode = state.inode(dest.ino)?;
+                self.retain_namespace_victim(state, dest.ino, inode)?
+            } else { None };
             let grant = state.reserve_metadata(&objects, 12, false, dest.is_some(), Operation::Allocate)?;
 
-            Ok((grant, objects, dest.map(|dest| dest.ino)))
+            Ok((grant, objects, dest.map(|dest| dest.ino), pin))
         })?;
         let _edit = self.inner.costs.span(CostOp::Rename, CostPhase::Edit);
         state.path_cache.invalidate_name(from_dir, from, true);
@@ -7885,12 +8092,17 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         drop(state);
         drop(orphan);
+        drop(pin);
         Ok(())
     }
     fn write(&self, node: &VNode, req: WriteReq, bytes: &[u8]) -> Result<WriteResult, WriteError> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Write, CostPhase::Operation);
         self.check_node(node)?;
+        if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
+            return Ok(written);
+        }
+        let _exact = self.begin_exact_file_edit(node.ino, CostOp::Write)?;
         // From the first part to the last, before the mount lock (E3 plan
         // 7.3, 15): a read through the cache sees the write whole or not at
         // all.
@@ -7924,6 +8136,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Resize, CostPhase::Operation);
         self.check_node(node)?;
+        let _exact = self.begin_exact_file_edit(node.ino, CostOp::Resize)?;
         // Before the mount lock (E3 plan 7.3, 15): a read through the cache
         // sees the old size and bytes or the new ones.
         let _io = node.map.io_exclusive();
@@ -8122,6 +8335,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             return Err(Errno(EXDEV));
         }
         mapping.staged_generation.set(None);
+        let _exact = self.begin_exact_file_edit(node.ino, CostOp::Writeback)?;
         let offset = page.checked_mul(BLOCK_SIZE as u64).ok_or(Errno(EFBIG))?;
         // The caller can reuse its mapped-page snapshot after this call. Only
         // this private copy enters the dirty map and later CRC calculation.
@@ -8191,7 +8405,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Setattr, CostPhase::Operation);
         self.check_node(node)?;
-        let mut state = self.mutation_admission_lock(CostOp::Setattr)?;
+        let (_exact, mut state) = self.exact_mutation_lock(CostOp::Setattr, || self.mutation_admission_lock(CostOp::Setattr))?;
         state.writable()?;
         let mut inode = state.regular(node.ino)?;
         if inode.mode & content_privilege(inode.mode) == 0 {
@@ -8230,7 +8444,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             };
         }
         let _mutation = i7::exception("mutation");
-        let mut state = self.mutation_admission_lock(CostOp::Xattr)?;
+        let (_exact, mut state) = self.exact_mutation_lock(CostOp::Xattr, || self.mutation_admission_lock(CostOp::Xattr))?;
         if state.committer.is_none() {
             return Err(Errno(EROFS));
         }
@@ -8567,6 +8781,16 @@ fn time(t: Timestamp) -> Time {
     Time {
         seconds: t.sec,
         nanos: t.nsec,
+    }
+}
+
+fn inode_changes(attrs: SetAttr) -> ops::SetAttr {
+    ops::SetAttr {
+        mode: attrs.mode.map(u32::from),
+        uid: attrs.uid,
+        gid: attrs.gid,
+        atime: attrs.atime.map(time),
+        mtime: attrs.mtime.map(time),
     }
 }
 
