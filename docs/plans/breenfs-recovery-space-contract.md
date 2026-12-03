@@ -1,12 +1,11 @@
 # D10 · BreenFS recovery space contract
 
-Proposed under DEV-223(2). The coordinator rules on the admission and
-compatibility changes before implementation. This design uses the BreenFS
-v1 layout, keys and reference counts. DEV-220 introduced one recovery
-service, DEV-221 preserved exact admission and legacy mount outcomes, and
-DEV-222 gave recovery precedence where those promises collide. DEV-223
-withdrew D8 PR 4a and moved the recovery gate to D10. D8's deferred namespace
-activation is a separate decision. [D8 plan](phase3-d8-deferred-edits.md#v1-durability-and-recovery-cuts)
+DEV-225(4) approves the D10 design under DEV-223(2). The contract uses
+BreenFS v1 layout, keys and reference counts. DEV-220 introduced one
+recovery service, DEV-222 gave recovery precedence at the space boundary,
+and DEV-223 moved the recovery gate from D8 PR 4a to D10. D8's deferred
+namespace activation remains a separate decision.
+[D8 plan](phase3-d8-deferred-edits.md#v1-durability-and-recovery-cuts)
 
 **Answers to ledger line 764**
 
@@ -15,24 +14,20 @@ activation is a separate decision. [D8 plan](phase3-d8-deferred-edits.md#v1-dura
    most 16 extent or xattr items from one inode, or finalizes one record.
    Certify SPACE settlement and the successor before writing. The live
    worker may combine certified work with a user checkpoint.
-2. **Price retained copies and reprice on sharing.** The post-image must fund
-   cleanup from its real FREE runs, including copies that a read-only
-   snapshot, writable clone or DEAD node keeps live. A new ROOT can change
-   the price without adding an ORPHAN. A writable clone can copy the debt as
-   well. Fund both effects before exposing the new root.
-3. **Allow a releasing checkpoint below the full hold.** Require a certified
-   path from that checkpoint to completed cleanup and an allocatable node
-   unit. Ordinary allocators still leave the full hold. A separate
-   space-reclamation condition for low checkpoints is open after review.
-   Both decisions affect the full-at-install reading of DEV-222(2).
+2. **Price retained copies and reprice on sharing.** Fund cleanup from the
+   candidate's real FREE runs, including copies that another ROOT or a DEAD
+   node keeps live. Snapshot and clone creation must fund the change in
+   cleanup demand and preserve one funded route to remove a named root and
+   reclaim space.
+3. **Preserve the hold across releases.** Charge a stock-consuming release
+   and its complete cleanup sequence to ordinary headroom. A release may
+   temporarily spend held stock only with a certified continuation that
+   restores it. Price that continuation alongside existing debt.
 
-Reject the exhausted line-762 post-unlink image and the fragmented #3511
-image in the writable-space check. Keep explicit read-only access. The
-operator needs to approve the tighter writable-v1 contract and the changed
-error at its boundary. The proposal needs no format change. If older writers
-must be prevented from reopening these volumes writable, or either zero-unit
-image must be made writable in place, that is a separate operator decision.
-See [Legacy images](#legacy-images).
+The pre-write evaluator governs writable v1 recovery and the full checker.
+The exhausted line-762 and #3511 cuts fail with a recovery-space finding.
+Explicit read-only mounts still expose the selected image.
+[Legacy images](#legacy-images)
 
 ## What main does and what the probes established
 
@@ -61,12 +56,12 @@ See [Legacy images](#legacy-images).
   [Snapshot creation](../../kernel/src/fs/breenfs/ops.rs)
   [COW](../../kernel/src/fs/breenfs/txn.rs)
 
-The Nov 27 audit identifies unbounded quarantine and cleanup work in its
-BreenFS findings and groups its memory and synchronous I/O costs under
-T3 and T5. D10 addresses recovery funding in that part of the audit.
+The Nov 27 audit groups R13's quarantine memory and linear scans under
+T3 and T6, and its local BreenFS finding L5 records the 16-node reaper cap.
+The unbounded ORPHAN walk above comes from the current recovery code.
 
-The probes used main `57faeef55`. The design analysis also covers
-`080f49e2d`, whose intervening changes leave the BreenFS paths above intact.
+The probes used main `57faeef55`. The probe results describe those saved images. Current grant and settlement
+references below point to main after D8 PR 4 (#3512).
 The artifacts are historical host evidence in
 `~/Library/Caches/fastr-rollout/2026-12-03/d8pr4a/` and `../d8pr4/`.
 
@@ -151,10 +146,15 @@ For the next transaction of generation `T`, promote only releases with
 released by `G` first becomes a candidate in `G+2`. If the only
 needed ranges are one generation too young, a certified fence checkpoint
 can publish the same roots at `G+1` with the ordinary flush/slot/flush
-protocol, reusing the existing node addresses. The earliest promotion candidate
-is then `G+2`. Same-root advancement changes no FREE or REF item. Use it
-only to mature identified ranges. Under a live reader pin, wait for
-eligibility without holding the mount/admission locks. Keep already
+protocol, reusing the existing node addresses. The earliest promotion
+candidate is then `G+2`. The fence writes only slots, so both
+checkpoints protect the same live blocks under W1. Recovery step 3 accepts pointers with their
+original generations at or below the selected generation. Use the fence
+only to mature identified ranges.
+[V1 recovery and reuse](../fs/breenfs-format.md#25-transactions-commit-and-recovery)
+
+Under a live reader pin, wait for eligibility without holding the
+mount/admission locks. Keep already
 accepted work funded and keep ordinary grants above the hold. At writable
 recovery, gate ordinary admission until the recovered state and its funded
 service have been rebuilt. Device readers that predate that writer may
@@ -230,10 +230,8 @@ SPACE edit. Retain the prepared first step or revalidate the identical
 placement against the same pre-image. The theoretical per-step cap is
 1,024 units (16 MiB of node writes) for the probes and 2,621 units
 (40.953 MiB) on the bench. The respective SPACE edit ceilings from
-the formula are 264,268 and 277,044. A step runs on its smaller
-actual demand and must fit the fallible worker workspace. An implementation may use a
-smaller workspace and stream its private certificate evaluation, subject
-to the same recovery oracles.
+the formula are 264,268 and 277,044. A step runs on its actual demand. A disk address reservation is
+independent of the work and memory ceilings below.
 
 D8 PR 4a's 96 FS-node/148,947 external-edit range-cut estimate and its
 226-unit example use an illustrative `n=64, h=2` SPACE geometry. Main's
@@ -253,10 +251,10 @@ SPACE and uses no persisted cursor, hold ID or producer order.
 
 Use a stable order by ROOT ID and local inode, picking ORPHAN before its
 TRIM. Include DEAD work (including descendants exposed by reaping) and
-allow an eligible promotion to supply runway. One reference walk counts
-the unique reachable DEAD work. Progress on that work removes a DEAD
-node or one of its reachable descendants, even when the number of DEAD
-keys increases. When ordinary service and recovery differ because of a
+allow an eligible promotion to supply runway. Walk outgoing references only when pricing a DEAD step. A reap removes
+one node from the finite set of reachable nodes that can become DEAD,
+even when it increases the number of DEAD keys. A child pointer lowers
+the level, and a node enters DEAD only when its last incoming REF drops. When ordinary service and recovery differ because of a
 live inode pin, certify recovery with that inode unpinned and separately
 keep the live grant until it is eligible. While any mandatory work
 remains, a promotion-only step must either raise FREE blocks with units
@@ -277,41 +275,74 @@ durable keys and generations and each simulated successor has a valid
 suffix. The search is conservative. Its failure means the policy cannot
 certify the image, which is different from structural corruption.
 
-**Open after review (M3).** The allocation cap prices disk addresses,
-including up to 40.953 MiB of node writes in one bench step. The heap
-budget must also price decoded nodes, read cache, allocator indices,
-reference heads and the private state that survives between simulated
-steps. Main's transaction holds private nodes and can retain decoded
-reads. Mount's `space_items` already collects the selected SPACE tree's
-items into a vector. Releasing a step's buffers alone leaves the cost of
-representing the simulated successor and its dirty paths unresolved.
+#### Pre-write certificate limits
+
+Run the evaluator on the selected image before slot repair, a fence or
+any other write. Use one **32 MiB (33,554,432-byte)** workspace for
+certificate construction and retained replay, above the baseline mount
+state. Charge actual reserved bytes including allocator rounding, the
+work stack, decoded nodes and read buffers held by the evaluator,
+copied or overlaid ROOT/SPACE state and indices, REF heads, failed trials and the
+replay descriptors. A read-only view of the baseline mount indices can
+be shared. Private copies count against the workspace. Stream typed ranges
+and keep only the current 16-item input, the settled private successor
+overlay, and compact step receipts. Retire superseded nodes and trial
+buffers when they become unreachable. Keep any still-live private nodes
+in the overlay and charge them until retirement. A simulated install
+cannot flush scratch state to the device. Bound bytes at acquisition
+and refuse certification at the limit, even when a disk allocation cap
+would allow a larger batch. Current main's private transaction and mount
+SPACE vector are inputs to account for, so their existing lifetimes
+cannot be used as a memory bound.
 [Transaction state](../../kernel/src/fs/breenfs/txn.rs#L276)
 [Mount SPACE walk](../../kernel/src/fs/breenfs/recover.rs#L248)
 
+For a single evaluation, cap the additional work at **16,384 attempted
+steps, 4,194,304 logical item actions and 524,288 metadata-node fetches**.
+One item action is a key examined by a search or range scan, a logical
+edit or an outgoing edge processed. Count repeated visits and failed
+attempts. Count backing and private node fetches, including cache hits,
+before dispatching the read. A fetch reads at most one 16 KiB node.
+Include the evaluator's initial census, dependency checks and tried
+prefixes in the same meters. Existing structural mount validation and full checker's data CRC pass retain their own
+costs. Counters use checked arithmetic. A successful plan also bounds
+replay by the same step, item and fetch limits. Reuse its receipts
+through synchronous recovery and validated handoff to the worker.
+Bound cold restart at crash cuts by accumulating suffix costs
+backward on the receipts. Include a conservative ceiling on startup
+cursor/index reconstruction at any successor and charge each step's
+fetches without cache credit. Track maximum step workspace and maximum
+retained overlay bytes over the same suffix, including rebasing the
+overlay on an intermediate installed image. Rebuilding a certificate
+must fit the byte and work ceilings without depending on prior
+scratch memory or warmed reads. Resource-limit exhaustion is a
+recovery-space certification failure.
+A transient allocation failure while obtaining the charged workspace
+returns ENOMEM before evaluation or writes. For evaluation and
+synchronous replay together, charge up to 8,388,608 item actions and
+1,048,576 fetches, plus the baseline reads and writes for at most
+16,384 synchronous publications. A validated handoff ends synchronous
+replay before the remaining certified work runs in the worker.
+
+For a forecasting cut with 4,096 DEAD nodes, model 4,096 single-node
+reaps with sparse outgoing references and a warm SPACE working set.
+Model two cold and 30 warm node fetches and 48 logical item actions per
+DEAD node, including its share of census and promotions. At 100 µs per
+cold 16 KiB fetch, 0.50 µs per warm fetch and 0.25 µs per action, forecast
+**0.93 s** before writes (131,072 fetches, 196,608 actions), plus existing
+mount reads. Applying the cold rate to the fetch ceiling gives 53.48 s
+per evaluation at those rates. Actual I/O or scheduling can take
+longer. The DEAD-only cut can hand off after certification and slot
+repair. An ORPHAN/TRIM cut that publishes synchronously also pays per
+publication, for example about 3.51 ms for two at D7's 1.753 ms
+reference, plus replay work. Measure the counts, peak bytes,
+evaluation time and time to writable admission in the D10 build. A resource
+refusal leaves read-only access to the selected image.
+
 DEV-39(2) heap correction. E1-9 replaced the fixed heap with slabs,
-span arenas and vmap backed by buddy frames. Mount still needs a
-bounded workspace that it can reserve alongside the baseline mount
-state. [Kernel allocator](../../kernel/src/memory/heap.rs#L1)
-
-For a cold cut with 4,096 distinct DEAD nodes still to reap, the proposed
-one-node service needs 4,096 successful reap steps and reads 64 MiB of
-DEAD-node contents before counting SPACE reads, promotions or retries.
-This is a lower bound for exact pre-write simulation on that cut.
-The per-step edit and allocation caps supply neither an upper bound on
-mount work nor a time forecast. The required forecast counts the
-initial census, distinct node reads, certificate attempts including failed
-ones, SPACE edits, and any synchronous publications before writable
-admission. Size the certificate workspace independently of backlog
-length and account for its overlap with normal mount memory.
-
-The coordinator must choose between preserving the pre-write gate
-with a bounded certificate reconstructed from durable state, or changing
-the recovery phase boundary to allow bounded durable progress before
-certifying the full schedule. The former needs a checked summary or another
-bounded representation of the simulated suffix. The latter needs a
-certificate for each published successor and a ruling on what a legacy mount may
-write before a later refusal. The documented no-write legacy
-rejection remains the proposed contract pending that decision.
+span arenas and vmap backed by buddy frames. The limit above still
+applies alongside baseline mount state.
+[Kernel allocator](../../kernel/src/memory/heap.rs#L1)
 
 For each dimension `x in {B,U}`, let `p[i,x]` be a step's maximum debit
 before publication, and `d[i,x]` its signed start-to-finish debit.
@@ -320,23 +351,25 @@ own allocations from starting FREE. Even if a merged run includes
 space already FREE, the allocator picks addresses from the
 original FREE runs. Charge the allocations before calculating the
 changed run shapes. Its FREE credit is the actual
-coalesced increase after install. Set the terminal floor
-`E = (4 blocks, 1 unit)`. The starting stock for the schedule is
+coalesced increase after install. Use terminal floor
+`E = (4 blocks, 1 unit)` for completion by itself and `(G,K)`
+when certifying a continuation that must restore the hold.
+With `F` the applicable terminal floor, the starting stock is
 
 ```text
-L[x] = max(0, E[x] + sum(d[j,x]),
+L[x] = max(0, F[x] + sum(d[j,x]),
            max_i(p[i,x] + sum_{j<i}(d[j,x])))
 ```
 
 At step `i`, earlier steps have changed stock by the negative of their
 cumulative debit. Subtracting that debit from the starting stock leaves
-at least the prefix demand in the formula. The terminal term leaves a
-node at completion. Induction on the steps establishes funding **for the
+at least the prefix demand in the formula. The terminal term leaves the required stock
+at completion. Induction on the steps establishes funding **for the
 traced geometry and order**. Equal `(B,U)` counters
 alone do not establish the same COW allocation and SPACE closure. Check
 that placements are possible from the actual post-image, including any
-two-generation constraints. A certificate with an empty schedule has
-floor `E`.
+two-generation constraints. An empty cleanup schedule with no restoration requirement
+has floor `E`. It gives no funding for a new mutation.
 
 For retained copies, classify each old address at the point COW releases
 its edge. If its effective refcount remains positive, exclude it from
@@ -356,34 +389,60 @@ both unsatisfied work and the old/new completion demand. The read-only
 snapshot can keep original paths and extents live. The writable clone
 adds its own ORPHAN/TRIM keys to the work set, even if their first root
 address is identical. Reprice both roots with lazy edge increments in
-the evaluation. The same requirement covers writes, metadata edits,
-root deletion and staging if they change sharing, the victim's work,
-the shape of FREE, or a certified SPACE path. Dropping or renaming a
-snapshot cannot spend a future reaper credit before its publication and
-quarantine delay. With no ORPHAN, TRIM or DEAD work in the installed, open or frozen state,
-the ordinary branch needs only the stock/geometry guard. With debt,
-reuse a certificate only when its input dependencies and placements
-are preserved, otherwise certify the ordered candidate privately. A
-snapshot cannot reuse its source's old certificate on the strength of an
-unchanged ROOT address.
+the evaluation. Apply the same test to writes, metadata edits, root
+deletion and staging when they affect sharing, debt, placement or
+SPACE closure. Charge a
+release's eventual credit only after its publishing generation and the
+quarantine delay.
 
-**Open after review (M2).** An unrelated create or write can change FREE
-while a single pinned orphan or a large DEAD backlog remains. Requiring
-an exact replacement certificate for each such change can make foreground
-work proportional to the backlog. A counter-based certificate would need a
-prefix debit bound over its allowed placements and SPACE closure.
-It can credit an eligible run with at least `floor(length / 4)` gross
-units before charging promotion metadata. It cannot carry over the exact
-trace's coalescence credit. For example, two FREE runs of lengths one
-and three give `(B,U)=(4,0)` and the same item count whether adjacent
-to opposite ends of an eligible four-block PENDING run or separated
-from it. Promoting the run adds two gross units in the first layout and
-one in the second. A margin must also bound ROOT/REF/DEAD and self-generated
-SPACE edits, including cases where the same FREE item count occupies
-different paths. Until that bound exists, keep exact revalidation as
-the reference, with its foreground cost unresolved. Replacing it with
-a maintained debt summary or moving it across the admission boundary
-requires a coordinator ruling under DEV-39(2).
+#### Foreground certificate work
+
+With no ORPHAN, TRIM or DEAD work in the installed, open or frozen
+state and no root-deletion obligation, ordinary admission uses the
+stock and placement guard. With debt, reuse a checked suffix if the
+candidate preserves its recorded inputs. Compare the generation and
+open/frozen prefix and check the candidate's changed keys, COW paths,
+FREE ranges and placement choices against the suffix's dependencies.
+Include read and write dependencies, allocation ordering and the
+conditions for SPACE closure. A constant-cost version match suffices
+where the certified inputs are unchanged. Any unestablished dependency
+is a miss. For example, two FREE runs of lengths one and three have
+`(B,U)=(4,0)` whether adjacent to an eligible four-block PENDING run or
+isolated. The promotion may credit two gross units in the first
+layout and one in the second. A counter-only recheck cannot carry that
+credit.
+
+On a miss, prepare the candidate outside mount exclusion, then
+evaluate or reprice the necessary suffix under the same rules as
+mount. The 16-item slice and stock limit impose a common budget for
+the extra admission work, including dependency probes, SPACE
+settlement, the root route, candidates that fail, and the ordered exact
+attempt after a speculative miss. Let `Q = min(K, 4096)`. Allow at
+most `Q` slice attempts, `16Q` logical item actions and `8Q + 8*16`
+metadata-node fetches per admission. Use the mount definitions for
+action and fetch charging. A slice is one of the bounded service
+attempts above, including a root-removal, promotion or fence attempt.
+Account before work even when parsing or chasing a sibling for a
+failed edit. Each fetch decodes at most a 16 KiB node. These are hard
+meters, not fanout estimates. In particular, a 16-item attempt with
+large REF fanout can use up the item budget before reaching its
+allocation cap. At rig `K=2621`, the ceilings are 2,621 attempts,
+41,936 item actions and 21,096 fetches. A data-write part has one
+budget, and a deferred-to-exact fallback shares the original budget.
+An ordered retry may drain already admitted work outside exclusion
+and uses the same counters. A generation mismatch calls
+for the bounded ordered retry or refusal before visibility. Budget
+exhaustion is ENOSPC for an uncertified candidate after the allowed
+retry. No backlog length can raise these limits. A legacy mount may
+use its larger evaluation budget and retire debt before taking mutations
+that would need a new certificate.
+
+A replacement certificate must fit the mount limits, including the
+reusable suffix. Retain a suffix only with its exact dependencies and
+checked prefix debits. A fresh evaluation may stop when it reaches a
+verified suffix. Meter changed-input checks and prefix/suffix joins
+with the same counters. Use the ordered path or refuse before intake
+if the private attempt cannot certify the candidate within budget.
 [FREE coalescence and promotion](../../kernel/src/fs/breenfs/space.rs)
 [SPACE closure](../../kernel/src/fs/breenfs/txn.rs#L1390)
 
@@ -400,28 +459,32 @@ IRQ-masked or nested-brake sections.
 ### Ordinary hold, releases and D8 custody
 
 Keep the existing superblock block hold `G = global_reserve` and hold
-`K = floor(G/4)` actual units for ordinary allocation. The budget for
-the recovery service is this pair. Admit debt only if its derived lower
-floor fits within `(G,K)` and the candidate's FREE geometry can execute
-the certified schedule under that budget. The planner charges
+`K = floor(G/4)` actual units apart from ordinary allocation. The
+hold funds recovery service and one root deletion. Admit debt only
+if the joint schedule fits within `(G,K)` and can execute in the
+candidate's FREE geometry. The planner charges
 cross-generation runway and retained copies inside it. If actual
 closure or total required debt exceeds the budget, use ordered exact
 admission, then refuse if the candidate still cannot be funded. The
 minimum hold for a particular image is its derived `L`. The fixed
 ordinary hold covers the largest `L` the admission policy allows.
-The stock cap of 2,621 units covers the peak cumulative debit. One
-large orphan can demand more than many small ones. The 1,800-extent image is the
-required recovery case at 1,024 units. The old 1,826-unit result cannot be
-used as a substitute for running the new schedule.
+The rig stock cap of 2,621 units covers the peak cumulative debit of
+admitted schedules. The 1,800-extent image is the required recovery
+case at 1,024 units. Its old 1,826-unit preparation is the main
+baseline, with the bounded schedule to be exercised in slice 1.
+An eight-level path with sharing at each level can open up to
+`8*441=3,528` outgoing increments in one edit. The count alone cannot determine
+its node debit. Include the actual SPACE closure under both the
+allocation and work meters before accepting even a one-item slice.
 
 On the live mount, account for open and frozen grants, queued exact
 and deferred producers and the services together. Durable recovery
 budget sits inside the block and unit hold. A live grant for the same
 service work is a claim within that hold. Deduct separately only
-ordinary or releasing mutation grants outside that claim. Allocate a pinned
-victim's cleanup grant before making the last link disappear and
-transfer it to the durable victim identity on install. Writes to
-that open victim must update its debt. Final close wakes the funded
+ordinary or releasing mutation grants outside that claim. For #3514
+in D8 PR 4, allocate a pinned victim's cleanup grant before making
+the last link disappear and transfer it to the durable victim
+identity on install. Writes to that open victim must update its debt. Final close wakes the funded
 service. Counts and retirement change in one installation with the
 FREE index. This retains one source of accounting across DEFAULT and
 staging roots and keeps recovery funds unavailable to a competing
@@ -431,8 +494,8 @@ work outside the exclusion. Exact can succeed by deleting a closed
 victim or settling eligible predecessor work without leaving excess
 debt. With pinned victims, exact has the same required post-image
 certificate. Recovery takes funded work before competing ordinary
-allocation. The same cap applies to exact and deferred producers, whose identities are
-absent from the checkpoint.
+allocation. The same cap applies to exact and deferred producers, whose identities
+are absent from the checkpoint.
 
 Do the pressure retry and any re-certification before visible namespace,
 size, page or overlay changes. This is an admission invariant, including
@@ -446,59 +509,124 @@ Multi-part writes grant each part before page publication. Mapped
 writeback takes the same grant before copying data into the pending
 generation.
 
-A releasing operation may spend units below `K` and blocks below `G`
-if the remaining **installed** FREE covers `L` and its certified trace.
-This includes the internal cleanup publications. Test the candidate
-post-image after complete settlement. A release into PENDING or an
-unreaped subtree supplies future trace credit only. After a low
-checkpoint, block ordinary allocation that cannot leave the full hold.
-Use eligible, productive maintenance to replenish it when possible.
-The certificate funds the service it names. Its empty-schedule floor
-`E` gives no assurance that a new releasing operation can start.
+A release whose complete sequence has a positive net debit in either
+blocks or units is charged to ordinary headroom above `(G,K)`.
+A shared unlink can have a positive debit even after cleanup and
+promotion, because the sharing root keeps the old paths and data
+live. Evaluate the entire sequence on installed post-images. A
+release may temporarily dip below the hold only if a priced
+continuation from that same checkpoint restores both dimensions.
+That continuation accounts for pins, mandatory work and T−2
+eligibility, and runs before competing ordinary grants. Keep stock
+for a future root deletion in the joint schedule. A pending release
+supplies credit at its certified install. Main's gross block gate
+still applies to the triggering request.
 
-**Open after review (M1).** The shared-orphan cut consumed three live FS
-units without releasing data. Repeated shared unlinks can consume stock
-even after their cleanup ends, at which point the empty schedule still
-certifies `E`. At `B=4`, main's snapshot delete cannot even take its
-standalone grant. The VFS requests a metadata estimate with a minimum of
-24 FS units (96 blocks) before adding SPACE overhead, and the release
-ledger sees at most four blocks. Even with a tighter exact grant, ROOT
-removal and its REF drop must settle in SPACE before reaping can supply
-credit. [VFS snapshot admission](../../kernel/src/fs/breenfs/vfs.rs#L6816)
-[Grant calculation](../../kernel/src/fs/breenfs/vfs.rs#L8934)
+#### One funded root deletion
+
+With named snapshot/clone roots present, preserve a witness for one
+eligible named root. Main's selection and mount checks apply. Price
+the route under current references and actual FREE placement, from
+ROOT removal and REF drop through SPACE closure to the first
+productive promotion, then through restoration of the hold if it
+was used. Price the reaps and fences the route needs, including
+previously outstanding cleanup that must precede it. The same
+generations and stock cannot back two independent traces. Run the
+prefix recurrence for the combined schedule and count the covered
+required work exactly once. Recheck or replace the witness before
+a mutation invalidates it. Snapshot and writable-clone creation
+return ENOSPC if the candidate post-image cannot preserve a funded
+route. When a root is still referenced, use only the PENDING the
+route actually produces or already has funded. A REF decrement by
+itself gives no free-space credit. Include potential post-delete
+DEAD work in the completion proof.
+
+The grant and the installed debit are distinct:
+
+1. Main's snapshot-delete branch calls
+   `reserve_metadata(&[2], 1, false, false, DeleteSnapshot)`. The
+   estimator uses at least `3*4*(h_f+2)` FS units plus the uncopied
+   path. If their sum is `c`, the SPACE charge is
+   `min((3c + shared)(h_s+1), 2n_s+h_s)` units, using FS and SPACE
+   root levels `h_f,h_s` and SPACE node count `n_s`. The clean
+   standalone grant is therefore `4*(c+SPACE)` blocks.
+   `reserve_namespace` takes the maximum of this and the combined
+   unpaid grant. Price the latter if the prefix has it, or drain
+   earlier accepted mutations before attempting the clean grant.
+   `DeleteSnapshot` tests gross uncharged blocks and can draw on
+   `G`. At `B=4`, even the minimum 24 FS units (96 blocks) denies
+   the request before SPACE overhead.
+2. Deletion itself allocates no FS path. It queues one ROOT removal
+   and a tree-root REF drop. Settlement edits ROOT, then replaces
+   REF or removes it and adds DEAD, then closes the SPACE-generated
+   FREE, REF and PENDING edits. Count addresses allocated during that
+   closure, including a retired private address. If the last
+   incoming REF disappears, price DEAD removal and its outgoing REF
+   drops before the first productive promotion. An internal DEAD step
+   needs up to `2*441+2=884` external SPACE item edits by the
+   reaper's estimate. A promotion of up to 16 runs needs at most
+   64 external edits before self-generated SPACE work. Price those
+   steps in the same engine and count T−2 fences as slot-only
+   advances. Compare actual credited blocks and units with the
+   allocations made by the promotion. Require a gain in either
+   dimension with the other nondecreasing. A fence or a grant
+   estimate by itself cannot certify a gain.
+3. For the rig's clean level-1 starting geometry, use the worst
+   two uncopied nodes on object 2. Then `c=38` and the 79-node
+   SPACE tree caps the standalone grant at 788 blocks
+   (`4*(38+159)`), including the shared-path case. For scale,
+   a route with one delete, one reap and one productive promotion
+   whose individually metered SPACE debits
+   stay at or below 159 units requires at most
+   `3*159=477` units (1,908 blocks) before promotion credit.
+   Matching that envelope needs `max(788,1908)=1908` gross blocks
+   and 477 usable units. SPACE may change shape after deletion, so
+   159 is an illustrative per-step envelope to check on each
+   successor. A route that needs additional reaps or promotions
+   pays for them before counting any new credit. No debt or
+   promotion gain is inferred from the pristine census.
+4. The example envelope fits the existing `(10485,2621)` rig
+   hold, leaving 8,577 gross blocks and 2,144 units before other
+   debt if charged at its full 1,908 blocks and 477 units. The
+   exact lower bound for a candidate is the joint peak
+   `(L_B,L_U)` from the prefix recurrence, adding the main gross
+   grant as a block demand at the deletion step, without debiting
+   its unused estimate. Before the first productive promotion, a
+   route with debit `D` for delete, `R` across reaps and `P` for
+   promotion and its settlement requires `D+R+P` usable units
+   with no earlier credits. Its gross demand is at least the
+   maximum of the delete grant and `4*(D+R+P)` blocks. Test
+   actual placement and extend the recurrence through restoration.
+   If a required fixture exceeds the hold, the smallest larger
+   block hold for that trace is `G_min = max(G,L_B,4*L_U)` and
+   the corresponding `K_min = floor(G_min/4)`. For production candidates, retain the
+   approved fixed hold and refuse the new share when no witnessed
+   route fits it.
+
+DEV-39(2) grant correction. Main prices the generic object-2 FS
+path for its gross gate, while D10's protected node debit must
+price the SPACE-only delete and successor work, because ROOT lives
+in SPACE and deletion defers subtree reaping.
+[VFS delete caller](../../kernel/src/fs/breenfs/vfs.rs#L6985)
+[Grant calculation](../../kernel/src/fs/breenfs/vfs.rs#L9158)
 [Release ledger](../../kernel/src/fs/breenfs/reserve.rs#L153)
+[ROOT removal](../../kernel/src/fs/breenfs/ops.rs#L1531)
+[Reap grant](../../kernel/src/fs/breenfs/txn.rs#L987)
 [SPACE settlement](../../kernel/src/fs/breenfs/txn.rs#L1390)
-
-The proposed conservative rule is to charge a release and its mandatory
-cleanup against the ordinary hold if the sequence consumes stock and has
-no funded continuation that replenishes the hold. Price the complete
-sequence, including retained copies and promotions, so a positive
-logical release count cannot authorize spending the hold. Permit a
-temporary dip when a certified, pin-eligible service continuation
-restores the hold after quarantine. Keep this rule provisional until the
-actual ROOT deletion grant, SPACE settlement and first productive
-promotion from the held stock are shown to fit. If they cannot fit,
-the coordinator must decide whether to protect a separately priced
-root-deletion route before snapshot creation and subsequent mutations.
-The lower-floor policy and its legacy-image implications remain open
-under DEV-223(2).
 
 ## Legacy images
 
-Choose the full checker's rejection route. When the slot and tree
-checks pass but the writable-space evaluator cannot establish a
-schedule, return a specific failing recovery-space result from
-`breenfs-check --full`. Include the chosen generation and failing work
-or terminal floor, its `B,U`, and its first failed grant. In kernel
-writable recovery return the existing EIO with a distinct
-`recovery-space` failure stage before slot repair or cleanup writes to
-that image. An explicit read-only mount can still select and expose it.
-Recovery must not choose an older checkpoint solely to find more FREE.
-For a legacy image that *can* certify a schedule, mount using that
-schedule even if it initially lies below the ordinary hold.
-The resource and phase-boundary decision in
-[Completion and retained space](#completion-and-retained-space) gates
-this writable-mount proposal.
+If slot and tree checks pass but the bounded evaluator cannot certify
+a writable schedule, `breenfs-check --full` reports
+`error RS1 recovery-space ...` and exits 4. Include the selected
+generation, failing step or bound, `B,U` and the failed demand. Kernel
+writable recovery returns EIO at the distinct `recovery-space` stage
+before any device write, including slot repair. An explicit read-only
+mount still selects and exposes the image. Select the checkpoint by
+v1 recovery rules without a space-based fallback to an older generation.
+A legacy image below the ordinary hold can mount writable if its
+schedule certifies. Keep ordinary grants blocked until they can
+leave the hold.
 
 Both legacy cuts start at `U=0`. #3511 has neither PENDING nor DEAD
 and v1's ring blocks supply no spare COW node. For line 762's generation
@@ -515,17 +643,14 @@ read-only recovery. The read-only census is in
 [Issue #3511](https://github.com/ryanbreen/breenix/issues/3511)
 [V1 allocation invariant](../fs/breenfs-format.md#3-invariants)
 
-This intentionally supersedes the checker/mount outcome pairing in
-DEV-221(1): the two EIOs remain EIO for writers, the checker now exposes
-the cause, and a legacy image that main happened to publish successfully
-can fail the writable check if the bounded policy cannot certify it.
-Coordinator approval is needed for this compatibility decision. Bytes,
-features and constants on disk need no revision. Old binaries can
-still write a v1 volume and violate the new invariant. Forbidding that
-downgrade requires an explicit operator ruling on a feature/format
-change. A persistent spare node in a new region or a different
-in-place crash protocol also needs a ruling. A format/feature revision
-requires operator authorization.
+DEV-225(4a) supersedes DEV-221(1)'s checker/mount outcome pairing
+for these cuts. The two writable EIO outcomes remain EIO, and the
+full checker now reports recovery space as the cause. The writable
+contract changes with the same v1 bytes, features and constants.
+Older writers may still mount v1 writable and violate the invariant.
+A future downgrade barrier could use a new ro_compat bit, which
+older kernels already interpret as read-only. That is outside D10.
+[Feature handling](../../kernel/src/fs/breenfs/recover.rs#L107)
 
 ## Production changes against main
 
@@ -566,24 +691,20 @@ read-only census and artifact path are in
   advertises `A=0`. There is no 40.957 MiB bound on the fragmentation
   penalty. Remaining blocks in short holes do not supply the hold.
   This is a calculated pressure example, not an observed bench cut.
-- On releasing operations, the ordinary cap is replaced by the
-  successor's certificate. With compact FREE and unchanged gross grant,
-  protecting the low-water funding can withhold up to 2,621 units
-  (10,484 blocks) relative to spending the last FREE for those
-  operations on the rig, and as few as one unit for an empty
-  completion schedule. Fragmentation can make that threshold bind
-  with much more raw FREE. A debt/certificate failure is a separate
-  admission failure and has no fixed byte threshold. The line-762
-  difference is a refusal before a 28-block actual debit, regardless
-  of the 348-block estimate.
+- A certified restoring release can borrow below the ordinary hold.
+  A stock-consuming release can no longer spend the last 2,621 units
+  on the rig. Fragmentation can make the hold bind with much more raw
+  FREE. The line-762 cutoff is a refusal before a 28-block actual
+  debit, with a 348-block main estimate.
 
 | Entry point | Change in results |
 | --- | --- |
 | Create/open-create, mknod, mkdir, symlink, link, chmod/chown/explicit times, setxattr including replacement, non-overwrite rename and named-root rename | Continue through their ordinary admission paths. ENOSPC can occur at the lower availability or when a would-be post-image cannot fund existing debt. Existing link, inode, cookie and collision limits retain their errors. Same-inode rename and other no-ops take no reserve. |
 | Write, pwrite, append, synchronous write, truncate-extend, mapped file writeback | Same ordinary boundary. An unaffordable part of a large write preserves the existing short-write/error rule. A mapped writeback refusal can be observed by a sync that stages mapped dirty pages, including `msync(MS_SYNC)`, `fsync` and `syncfs` where they stage those pages. Dirty pages already accepted to a filesystem generation keep their grant. |
-| Last-link unlink, non-last unlink, rmdir, overwrite rename, truncate-shrink (including an existing file opened with `O_TRUNC`), remove-xattr and delete-root/snapshot | May return ENOSPC before the visible edit if neither the candidate nor a drained/ordered exact attempt can leave the certified floor. This includes metadata-only and shared releases, not only pinned last links. Preserve main's gross block gate per caller, including `Operation::Allocate` for overwrite rename, so access to held units does not authorize an overwrite with a block grant main would have denied. Preserve the zeroed partial-block requirement on shrink. |
-| Snapshot, writable clone, empty root creation and operations preparing or switching writable staging roots | Allocation uses the ordinary hold. Snapshot/clone can additionally return ENOSPC if the sharing change or inherited cleanup debt cannot be funded. Empty-root creation does not copy an existing root's debt. A switch or attach with no durable allocation or debt change needs no new grant. Apply the same post-image rule to any staging change that publishes ROOT or queued data. |
-| Internal services, checkpoint, fsync of admitted state, mount and checker | No-space from an unfunded optional touch or housekeeping request defers that work. Normal publication, final-close service and recovery of a certified state have no space-error or space-latch path. Main's orphan/trim/settlement ENOSPC-to-EIO path moves to pre-visibility admission or legacy mount rejection. For legacy input, writable mount may newly return EIO for a failed certificate, or can now succeed if bounded cleanup works where main's monolithic transaction failed. Full checker now fails writable-space certification. Actual media/checksum EIO, existing I/O latch behavior, transient ENOMEM/retry and read-only enforcement keep their meanings. Certificate preparation adds fallible memory and metadata reads, which may report ENOMEM or the underlying read error before admitting the triggering operation. |
+| Last-link unlink, non-last unlink, rmdir, overwrite rename, truncate-shrink (including an existing file opened with `O_TRUNC`), remove-xattr and delete-root/snapshot | DEV-225(4f) widens DEV-222(3) to these releases. Return ENOSPC before visibility when neither the candidate nor the ordered exact attempt satisfies the hold or funds a restoring continuation and existing debt. This includes metadata-only and shared releases. Keep the old name, link count and open contents on refusal. Keep main's gross block gate per caller, including `Operation::Allocate` for overwrite rename, and the zeroed partial-block requirement on shrink. |
+| Ordinary allocation on fragmented FREE | Specified ENOSPC when the usable four-block runs bind even with a positive raw main allowance. For example, `b=20,970,u=2,621` on the rig gives main 10,485 available blocks and D10 `f_bavail=0`. Short holes cannot fund COW. |
+| Snapshot, writable clone, empty root creation and operations preparing or switching writable staging roots | Allocation uses the ordinary hold. Snapshot/clone return ENOSPC if the sharing change, inherited cleanup debt or one root-deletion route cannot be funded. Empty-root creation does not copy an existing root's debt. A switch or attach with no durable allocation or debt change needs no new grant. Apply the same post-image rule to any staging change that publishes ROOT or queued data. |
+| Internal services, checkpoint, fsync of admitted state, mount and checker | No-space from an unfunded optional touch or housekeeping request defers that work. Normal publication, final-close service and recovery of a certified state have no space-error or space-latch path. Main's orphan/trim/settlement ENOSPC-to-EIO path moves to pre-visibility admission or legacy mount rejection. For legacy input, writable mount may newly return EIO for a failed certificate, or can now succeed if bounded cleanup works where main's monolithic transaction failed. Full checker reports RS1 for an uncertified schedule. Kernel writable recovery reports EIO at the pre-write recovery-space stage. Actual media/checksum EIO, existing I/O latch behavior, transient ENOMEM/retry and read-only enforcement keep their meanings. Certificate preparation adds fallible memory and metadata reads, which may report ENOMEM or the underlying read error before admitting the triggering operation. |
 
 The error split is an explicit policy change. POSIX `unlink()` preserves
 open-file contents and lists no ENOSPC for unlink. The general error
@@ -612,32 +733,49 @@ in the instrumented run. [Paired reference](phase3-d7-create-unlink.md#rig-refer
 | --- | --- |
 | Create | Same child/parent, dir entry and index edits as main. On the cached rig's level-1 private-to-one-root geometry, with no paid work or sharing, main's clean estimate is 11 FS nodes, 69 logical SPACE changes, and `min(69*2, 2*79+1) = 138` SPACE nodes, or 596 reserved blocks. These are grant inputs, not written blocks. The unconstrained guard adds one availability and unit comparison to admission and no extra node read, write or flush. At this fixed stock shape, the ordinary capacity loss for the same request is one block. |
 | First 128-byte write | One new data block. The main empty-file path with those same geometry inputs and no prepaid SPACE allowance estimates `1 + 4*(6*1+9) + 4 + 4*(2*79+1) = 701` blocks. On a coalescing one-run workload the preserving placement should find the existing choice, adding a unit-loss calculation and comparison per allocation run, with no additional data block or flush. The pressure path can scan candidate runs and shorten a write part. The bound on a physical data REF is 256 blocks, so a contiguous 1 GiB write needs at least 1,024 data allocation runs before splits or rewriting; count placement checks by actual runs. |
-| Last unlink | A closed one-page file needs the same namespace edits and release of one payload REF as main. For the level-1 scenario, if main counts two uncopied nodes per parent, victim and orphan path, its estimate is `4*(5*12+6+159) = 900` blocks. The line-762 estimate of 348 is for its different SPACE tree. One candidate can fold the slice and final packet into the current generation after testing the total cost. The same-checkpoint forecast is 0 additional publications per victim. This path adds a post-image check over a bounded prepared victim and SPACE settlement. A pin moves that cleanup out of the foreground generation. A large 1,800-extent victim needs 113 data slices at 16 items per service transaction, plus a final packet, before any smaller retries, promotions, fence checkpoints or batching with ordinary work. A slice allocates no data. |
-| Pressure, sharing or a certificate miss | The conditional CPU cost is a private prepare plus the completion schedule work for the affected post-image. In the worst case this visits the outstanding debt, and the ordered prefix can wait for one or more checkpoint installs or a pin. This path has no D7 timing calibration. Preparation stays outside exclusion. Cache the exact witness only for dependencies that survive the candidate. There is no proposed scan per ordinary create/write when the prefix has no cleanup debt. |
+| Last unlink | A closed one-page file needs the same namespace edits and release of one payload REF as main. For the level-1 scenario, if main counts two uncopied nodes per parent, victim and orphan path, its estimate is `4*(5*12+6+159) = 900` blocks. The line-762 estimate of 348 is for its different SPACE tree. A candidate can fold the slice and final packet into the current generation after testing the total cost. The same-checkpoint forecast is 0 additional publications per victim. This path adds a post-image check over a bounded prepared victim and SPACE settlement. A pin moves that cleanup out of the foreground generation. A large 1,800-extent victim needs 113 data slices at 16 items per service transaction, plus a final packet, before any smaller retries, promotions, fence checkpoints or batching with ordinary work. A slice allocates no data. |
+| Pressure, sharing or a certificate miss | Count private certificate work and bounded retries under the admission ceilings. A cold read, an ordered drain or a blocking pin adds elapsed time. Keep evaluation outside exclusion. |
 
-Use one combined stock guard per grant and one placement guard for the
-first write's single run. As a scale estimate, budget 12 ns per guard,
-using DEV-220(1)'s measured S2 heap allocation cost as a proxy. The
-guards do counter arithmetic. Their actual latency has no calibration.
+Budget 12 ns per guard using DEV-220(1)'s S2 heap-allocation result
+as a design proxy. Use one combined stock guard and, for the first
+write, one placement guard. Measure the guard and these rows in the
+D10 build pair. A miss follows DEV-123(4), with same-head
+re-attribution before the lane's next item.
 
-| Operation | Increment for guards alone | D7 reference plus guard |
-| --- | ---: | ---: |
-| Create-open admission | 0.012 µs | 5.6033 µs admission |
-| First 128-byte write | 0.024 µs | 1.0031 µs admission and added placement |
-| Create-open, first write and close | 0.036 µs | 25.724 µs per file |
-| Closed last unlink | 0.012 µs | 16.762 µs per file, before private preparation and settlement |
+The table forecasts warm foreground time using D7 as the baseline.
+For added evaluation work assume 0.25 µs per logical item action and
+0.50 µs per warm metadata-node fetch. Use 100 µs per cold fetch in
+place of the warm rate where I/O is required. These are planning
+rates. The no-debt unlink budgets a private check of 16 actions and
+four fetches for the victim and settlement. The one-pinned-orphan
+column assumes an unrelated empty regular victim with a two-level
+FS and SPACE tree and a certificate miss. Budget the orphan's final
+packet plus changed placement and SPACE closure, adding 24 actions
+and eight warm fetches (10 µs) to each call. A verified suffix
+instead uses its dependency probes at the same rates. With a DEAD
+backlog and a miss that needs to reprice one DEAD and promotion
+prefix before joining a checked suffix, budget 64 actions and 16
+fetches (+24 µs) per call in addition to the no-debt column. This
+scenario assumes a sparse warmed prefix. A densely shared step or
+a deeper invalidated suffix pays its measured action and fetch
+counts up to the admission caps. At the rig caps those rate inputs
+give 21.03 ms warm or 2.12 s cold at the budget ceiling, before
+any drain, pin or scheduling wait. Those figures describe cases
+that can refuse on the cap as well as funded paths.
 
-With one unrelated pinned orphan, these increments would apply only
-if a bounded certificate keeps the same guard and permits the edit without
-a new completion traversal. Under the current design, even that cut
-requires pricing the orphan and its successor when FREE changes. The
-estimate excludes that work, any exact-path retries, and time waiting
-for pins or publications. One additional checkpoint per 100 files at
-the D7 fsync cost adds about 17.53 µs per file. A numerical forecast for
-exact unlink preparation and foreground recertification with debt
-remains an open requirement. Record node reads, allocator requests,
-SPACE edits, publications and waits for each of the debt-free and
-pinned-orphan cuts before claiming a total.
+| Operation | Debt-free forecast | One pinned orphan, bounded reprice | DEAD backlog, prefix reprice |
+| --- | ---: | ---: | ---: |
+| Create-open admission | 5.6033 µs | 15.6033 µs | 29.6033 µs |
+| First 128-byte write admission and added placement | 1.0031 µs | 11.0031 µs | 25.0031 µs |
+| Create-open, first write and close | 25.724 µs/file | 45.724 µs/file | 73.724 µs/file |
+| Closed last unlink | 22.762 µs/file | 32.762 µs/file | 46.762 µs/file |
+
+These models assume the pinned victim remains open and that no
+additional checkpoint is needed in the foreground call. At D7's
+fsync price one additional publication per 100 files adds
+17.53 µs/file. The build records action/fetch counts, allocator
+requests, publications and waits so the pair can distinguish
+guard cost, evaluation and blocking.
 
 ## Check-first oracles and PR split
 
@@ -651,24 +789,34 @@ same outcome that the selected superblock sees.
 
 | Slice | Red behavior in main | Required deterministic check |
 | --- | --- | --- |
-| 1. Bounded service and completion evaluator, exercised on host first | One 1,800-extent ORPHAN fails at 1,024 units before its first commit. Main mounts a TRIM-only cut with the marker still present. | Run a large ORPHAN and a linked TRIM through the new service at fixed geometry, including a detached writable root. Check key counts, `nblocks`, surviving contents, full checker invariants, shape-exact settlement receipts including self-generated SPACE work, and the reserve budget through each cut. Capture a split/retirement and a promotion whose grant must come from starting FREE. Inject cuts before metadata flush, during slot publication and before install, and reopen the selected state. Add a pinned-reader cut that prevents the chosen promotion until its bound advances. This case is red on main's first-write failure or undrained TRIM, not on the absence of instrumentation. |
-| 2a. Durable repricing and admission, with slice 2b in the same production change | The shared-orphan probe creates a read-only snapshot and leaves three more live FS nodes after cleanup without funding them at creation. Writable clone creation can copy markers without admission for either copy. | Give the pinned victim exactly the certified unshared budget. Snapshot and clone attempts that raise the demand beyond stock fail before ROOT and refcount visibility. With funded slack they succeed. Check both the old retained paths and the clone's extra debt, then delete the sharing root and check credit only after DEAD and eligible PENDING. |
-| 2b. Ordinary hold, release floor and legacy classification | Line 762 succeeds and installs `(4068,0)`; both zero-unit legacy cuts pass the full check. Main's ordinary scalar grant can still succeed at `u=K` if raw blocks exceed the byte hold. | Reject the unsafe pinned unlink before any changed name/FS state. A funded pinned release succeeds below full hold and crash-recovers. Include the 128-unit control or report the measured cost that makes that geometry fail the new policy. Check ordinary write and create against fixed short-run fragmentation at `u=K`, with positive main availability, and require D10 ENOSPC and `f_bavail=0`; use a sibling state with enough units for success. Require explicit writable-space checker rejection and no device writes on writable mount for both saved zero-unit cuts, with read-only namespace/data intact. |
+| 1. Bounded service and completion evaluator, exercised on host first | One 1,800-extent ORPHAN fails at 1,024 units before its first commit. Main mounts a detached writable TRIM-only cut with the marker still present. | Run a large ORPHAN and a linked TRIM through the new service at fixed geometry, including a detached writable root. Check key counts, `nblocks`, surviving contents, full checker invariants, shape-exact settlement receipts including self-generated SPACE work, and the reserve budget through each cut. Capture a split/retirement and a promotion whose grant must come from starting FREE. Inject cuts before metadata flush, during slot publication and before install, and reopen the selected state. Add a pinned-reader cut that prevents the chosen promotion until its bound advances. This case is red on main's first-write failure or undrained TRIM, not on the absence of instrumentation. |
+| 2a. Durable repricing and admission, with slice 2b in the same production change | The shared-orphan probe creates a read-only snapshot and leaves three more live FS nodes after cleanup without funding them at creation. Writable clone creation can copy markers without admission for either copy. | Give the pinned victim exactly the certified unshared budget. Snapshot and clone attempts that raise the demand beyond stock fail before ROOT and refcount visibility. Require the unsafe main post-snapshot crash cut to fail writable recovery. A funded-slack control succeeds. Check both the old retained paths and the clone's extra debt, then delete the sharing root and check credit only after DEAD and eligible PENDING. |
+| 2b. Ordinary hold, release floor and legacy classification | Line 762 succeeds and installs `(4068,0)`; both zero-unit legacy cuts pass the full check. Main's ordinary scalar grant can still succeed at `u=K` if raw blocks exceed the byte hold. | Reject the unsafe pinned unlink before any changed name/FS state. Use a funded pinned release with a certified restoring continuation as the success control. Include the 128-unit control or report the measured cost that makes that geometry fail the new policy. Check ordinary write and create against fixed short-run fragmentation at `u=K`, with positive main availability, and require D10 ENOSPC and `f_bavail=0`; use a sibling state with enough units for success. Require explicit writable-space checker rejection and no device writes on writable mount for both saved zero-unit cuts, with read-only namespace/data intact. |
 | 3. D8 live custody and activation gate | The block-only main ledger admits the competing allocator in the fixed unit-pressure case. Main's mount cannot retire the mixed maximum debt cut that needs more than its one-transaction reclaim can fund. | Drive the real ordered exact/deferred paths with a mixed last-link/TRIM workload at the certified cap, both pinned and detached cases, plus a competing data run that would break the held units. Crash after an acknowledged checkpoint, reopen and retire the funded work. One more request must exercise ordered exact success (closed victim), deferred fallback, and exact ENOSPC (pinned victim) in separate fixed states. Assert the earlier promises survive and that final close transfers the runnable charge once. The mixed test must also run with exact producers against main to show the recovery failure independently of D8's feature flag. |
 
-The review adds three host cases to those slices. Their red results
-remain to be captured when the coordinator authorizes implementation.
+Capture the red results for these host cases in the implementation's
+check-first commits.
 
-- **2b, shared release under pressure.** Fill a checker-valid image to a
-  fixed stock boundary with multiple one-extent files retained by one
-  unmounted read-only snapshot. Publish one unlink per generation
-  until refusal. Select each crash cut and check that writable recovery
-  preserves the refused name. At the refusal cut, delete the sharing
-  root through normal admission, service DEAD and eligible PENDING, then
-  require an ordinary write beyond the earlier available allowance to
-  succeed. Main's candidate red result is exhaustion before that delete
-  can be admitted or settled. The saved shared-orphan and line-762 cuts
-  establish the component mechanisms, but do not run this sequence.
+- **2b, shared release under pressure.** Use one unmounted read-only
+  snapshot retaining several one-extent files. Unlink the shared files
+  one at a time, with one settled generation per unlink. The main-red
+  fixture is a `B=4` post-unlink cut that passes structural checks.
+  Fix its initial geometry and successor contents before the run. If main's
+  gross unlink gate stops an ordinary caller before that exact stock
+  point, prepare the low-stock fixture off-box with the production
+  Files/SPACE edit and settlement path. The fixture controls raw FREE
+  independently because main's gross unlink estimate can exceed its
+  actual debit. Call normal VFS root deletion from that cut. Main
+  denies the at-least-96-block grant before removing ROOT, which fails
+  the deletion-success assertion. From the corresponding funded
+  preimage on D10, use real VFS unlink and require refusal before
+  either the old name or the funded deletion route is lost. Call
+  normal deletion at the refusal cut, reap and promote through the
+  continuation, and require an ordinary write using recovered stock.
+  Check the selected crash cuts and require the first productive
+  promotion to credit only eligible installed releases. The saved
+  probes establish the shared debit and near-full mechanisms. The
+  fixed sequence gets its red run in the implementation PR.
 - **2a/2b, foreground work with pending cleanup.** Run create, a one-block
   write and closed-file unlink against otherwise comparable cuts with no
   debt, one pinned orphan, and a small versus large DEAD backlog. Keep
@@ -683,18 +831,20 @@ remain to be captured when the coordinator authorizes implementation.
   reaper step with a fixed large descendant backlog and no ORPHAN or
   TRIM. Record peak live certificate bytes, node reads and work through
   the point at which the mount may admit ordinary writes. Use two
-  backlog sizes with the same per-step limit and verify that both cuts
-  satisfy the approved resource bounds and reach the required durable
-  cleanup or validated handoff. Main returns from DEAD-only recovery
+  backlog sizes, including the 4,096-node cut, with the same per-step
+  limit. Verify that both cuts satisfy the byte, fetch, item and step
+  bounds and reach durable cleanup or validated handoff. Main returns from DEAD-only recovery
   with the backlog still outstanding and without qualifying that
   handoff. Check the first write cut with the recording device and
   verify that read-only access still works.
 
 Slice 1 can land reusable bounded preparation and host validation behind
 the production gate. Slice 2 switches checker, mount, production
-admission and the service together. Do not land a partial producer
-conversion or cut over writable recovery before admission enforces the
-same contract. Slice 3 applies the certificate to deferred custody
+admission and the service together. Update format documentation
+sections 2.8 (the block/unit hold and release grants), 3 (the writable
+admissibility invariant RS1) and 5 (the full checker finding and exit
+4). Switch writable recovery only when the affected producers enforce
+the same contract. Slice 3 applies the certificate to deferred custody
 and makes `RECOVERY_SPACE_CONTRACT` eligible to turn true under the D8
 gate. Turn on D8 deferred admission only after the separate coordinator
 activation ruling. Keep #3511 open until the production checker and
@@ -705,6 +855,6 @@ to DEV-30, with no effort-suite run. The coordinator can authorize a targeted
 ARM64 acceptance or matched pair for the publication and allocator
 changes after the host results. Compare create, write and unlink with the same
 before/after rig geometry, check pressure thresholds off-box, and record
-the certificate's failure counters and on-box evidence. DEV-31, DEV-32 and
-DEV-100 apply to any subsequent rig or deploy. This design pass read
+the certificate's failure counters and on-box evidence. DEV-31, DEV-32,
+DEV-100 and DEV-224 apply to any subsequent rig or deploy. This design pass read
 saved evidence and a cached disk, without a new bench, boot or R240 action.
