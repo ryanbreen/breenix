@@ -365,6 +365,72 @@ fn percpu_atomic_u32(offset: usize) -> Option<&'static AtomicU32> {
     unsafe { Some(&*((base as *const u8).add(offset) as *const AtomicU32)) }
 }
 
+// The count read, out of line so the interrupt path can name its window
+// (docs/plans/phase3-gap-plan-20261201.md section 23.4). It is the `mrs`, the
+// null check and the `ldr` that `preempt_count` compiled to inline; the `ldr`
+// is the commit. The kernel test `task/preempt_window_oracle.rs` interrupts it
+// at each boundary, and `tests/arm64_preempt_update_structure.rs` pins the
+// instructions.
+core::arch::global_asm!(
+    ".pushsection .text.breenix_preempt, \"ax\"",
+    ".balign 4",
+    ".global breenix_preempt_read",
+    ".global breenix_preempt_read_commit",
+    ".type breenix_preempt_read, %function",
+    "breenix_preempt_read:",
+    "    mrs x9, tpidr_el1",
+    "    cbz x9, 1f",
+    "breenix_preempt_read_commit:",
+    "    ldr w0, [x9, #32]",
+    "    ret",
+    "1:  mov w0, wzr",
+    "    ret",
+    ".size breenix_preempt_read, . - breenix_preempt_read",
+    ".popsection",
+);
+
+const _: () = assert!(PERCPU_PREEMPT_COUNT_OFFSET == 32, "the preempt windows address the count at #32");
+
+extern "C" {
+    fn breenix_preempt_read() -> u32;
+    fn breenix_preempt_read_commit();
+}
+
+/// This CPU's preempt count, read by `breenix_preempt_read`. 0 before the
+/// per-CPU block is set up.
+#[inline(always)]
+fn preempt_read() -> u32 {
+    let count: u32;
+    // SAFETY: the routine reads this CPU's per-CPU word and clobbers only the
+    // registers named here.
+    unsafe {
+        core::arch::asm!(
+            "bl breenix_preempt_read",
+            out("w0") count,
+            out("x9") _,
+            out("x30") _,
+            options(nostack, preserves_flags),
+        );
+    }
+    count
+}
+
+/// The read routine's window: its first instruction and its commit, at the
+/// addresses this code runs at.
+pub fn preempt_read_window() -> (u64, u64) {
+    (
+        breenix_preempt_read as usize as u64,
+        breenix_preempt_read_commit as usize as u64,
+    )
+}
+
+/// The update routine's window. The kernel has no update routine yet: each
+/// update masks IRQ and FIQ (`update_preempt_count`), so it has no interior
+/// boundary an interrupt can take.
+pub fn preempt_update_window() -> Option<(u64, u64)> {
+    None
+}
+
 /// Apply `update` to this CPU's preempt count with IRQ and FIQ masked.
 ///
 /// `TPIDR_EL1` names the CPU only for as long as the thread stays on it. With
@@ -446,10 +512,7 @@ impl PerCpuOps for Aarch64PerCpu {
     /// Get the preempt count (atomically)
     #[inline]
     fn preempt_count() -> u32 {
-        match percpu_atomic_u32(PERCPU_PREEMPT_COUNT_OFFSET) {
-            Some(atomic) => atomic.load(Ordering::Relaxed),
-            None => 0,
-        }
+        preempt_read()
     }
 
     /// Disable preemption by incrementing preempt count
