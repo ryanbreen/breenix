@@ -337,29 +337,6 @@ pub struct ReservationPaths {
     pub shared: bool,
 }
 impl ReservationPaths {
-    /// Point-edit price for the affected paths, with COW siblings and room
-    /// for a root split. Used before taking a live or recovery grant.
-    pub(super) fn metadata_estimate(&self, edits: u64) -> Option<Estimate> {
-        let fs_levels = edits.max(3).checked_mul(4 * (self.fs_height + 2))?;
-        let copies = self.uncopied_fs_nodes.checked_add(fs_levels)?;
-        Some(Estimate {
-            data_blocks: 0,
-            uncopied_fs_nodes: self.uncopied_fs_nodes,
-            fs_levels,
-            space_changes: copies.checked_mul(3)?.checked_add(self.shared_copy_changes(copies)?)?,
-            space_height: self.space_height,
-            space_nodes: self.space_nodes,
-        })
-    }
-
-    /// A trim batch changes one bounded run of extents, the inode and the
-    /// TRIM item, plus the references for the extents and the final bookend.
-    pub(super) fn trim_estimate(&self) -> Option<Estimate> {
-        let mut estimate = self.metadata_estimate(3)?;
-        estimate.space_changes = estimate.space_changes.checked_add(2 * (super::ops::TRIM_BATCH as u64 + 2))?;
-        Some(estimate)
-    }
-
     /// SPACE changes owed for the references that `copies` copied nodes take
     /// when they may be shared: one deferred head per child or data extent,
     /// at most btree::MAX_REFERENCES a node, each settled in at most three

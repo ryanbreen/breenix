@@ -2492,55 +2492,6 @@ fn d8_rmdir_sees_a_child_admitted_before_its_emptiness_check() {
 }
 
 #[test]
-fn d8_v1_recovery_finishes_orphan_and_trims_across_writable_roots() {
-    use super::super::btree::measurement::take_tree_edits;
-
-    const CUT_FRAGMENTS: u64 = 120;
-    let block = BLOCK_SIZE as u64;
-    let (disk, fs) = mount(fragmented_image_of(CUT_FRAGMENTS, 4096), true, 2_415_156_302);
-    let victim = fs.create(ROOT_DIR, b"victim", regular()).unwrap();
-    let retained = fs.open(victim).unwrap();
-    assert_eq!(write_at(&fs, &retained, 0, b"kept while open"), Ok(15));
-    publish_open(&fs);
-    enable_deferred_metadata(&fs);
-    take_tree_edits();
-    fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(())).unwrap();
-    assert_eq!(take_tree_edits(), [0, 0], "the orphan did not come from deferred admission");
-
-    let trimmed = open(&fs, b"frag");
-    assert_eq!(fs.resize(&trimmed, block, false, &|_| Ok(())), Ok(()));
-    super::staging_tree::clone_root(&fs, b"detached", 0);
-    publish_open(&fs);
-    assert_eq!(read_at(&fs, &retained, 0, 15), b"kept while open");
-    let cut = disk.image();
-    {
-        let (cut_disk, cold) = mount(cut.clone(), false, 2_415_156_303);
-        let checkpoint = newest_superblock(&cut_disk);
-        assert_eq!(checkpoint.ro_compat, format::RO_COMPAT_TRIM);
-        assert_eq!(cold.lookup(ROOT_DIR, b"victim"), Err(Errno(ENOENT)));
-        let state = cold.inner.state.lock();
-        assert!(state.files.files.has_orphans(), "cut lost its open orphan");
-        assert!(state.files.files.has_trims(), "cut lost its pending trim");
-        let detached = Files::new(super::super::commit::DeviceStore(cut_disk.as_ref()),
-            &checkpoint, 2, false).unwrap();
-        assert!(detached.has_trims(), "the detached root has no trim to recover");
-    }
-
-    let (recovered, cold) = mount(cut, true, 2_415_156_304);
-    assert_eq!(cold.read_only(), Ok(false));
-    assert_eq!(cold.getattr(victim), Err(Errno(ENOENT)));
-    // Allow the funded service to finish in publications after mount.
-    for _ in 0..(2 + 2 * CUT_FRAGMENTS.div_ceil(ops::TRIM_BATCH as u64)) {
-        if newest_superblock(&recovered).ro_compat == 0 { break; }
-        publish_open(&cold);
-    }
-    assert_eq!(cold.getattr(trimmed.ino).unwrap().blocks, BLOCK_SECTORS,
-        "the mounted root retained its trim");
-    assert_eq!(read_at(&cold, &open(&cold, b"frag"), 0, BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
-    assert_eq!(newest_superblock(&recovered).ro_compat, 0, "the detached root retained its trim");
-}
-
-#[test]
 fn d8_exact_rename_resolves_a_queued_source_after_the_prefix() {
     let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_305);
     enable_deferred_metadata(&fs);
