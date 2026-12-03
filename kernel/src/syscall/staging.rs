@@ -43,7 +43,7 @@ pub(super) fn dirent64_len(name_len: usize) -> usize {
 }
 
 /// Append one native-endian dirent64 record, including a NUL-terminated
-/// name and zero padding. The caller has checked that the record fits.
+/// name and alignment padding. The caller has checked that the record fits.
 pub(super) fn append_dirent64(
     records: &mut Vec<u8>,
     ino: u64,
