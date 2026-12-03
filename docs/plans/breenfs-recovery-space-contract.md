@@ -869,6 +869,36 @@ the same topology cap.
 [Reap grant](../../kernel/src/fs/breenfs/txn.rs#L987)
 [Quarantine eligibility](../../kernel/src/fs/breenfs/space.rs#L706)
 
+##### Open round-five Major under DEV-229(3)
+
+At the funded boundary in cases 3a/3b, eight named roots leave
+`U = K = F_U(8) = 2,703`. With gross blocks sufficient, a cleanup
+step that spends 159 units with no same-step credit or floor reduction
+would install 2,544 units against a 2,703-unit floor, so it defers.
+An unlink that depends on this step and has no certified restoring
+continuation returns ENOSPC before changing the namespace. The round-four
+comparison had 2,144 units left above a single 477-unit route. Main's
+release and reap grants check gross blocks without a usable-unit floor.
+[Main grant ledger](../../kernel/src/fs/breenfs/reserve.rs#L145-L170)
+[Main unlink grant](../../kernel/src/fs/breenfs/vfs.rs#L4653-L4657)
+[Main reap caller](../../kernel/src/fs/breenfs/vfs.rs#L6123-L6134)
+
+In this fixed receipt trace, each protected deletion debits 318 units
+and lowers the floor by 318 while roots remain. After successive
+deletions the installed stock and floor are both 2,385, 2,067, 1,749,
+1,431, 1,113, 795 and 477 units. The eighth deletion leaves 159 units
+against `F_U(0) = 0`, so this cleanup step can pass the unit check. The
+trace assumes unchanged receipt prices between routes and no intervening
+credits. Disk-image reachability remains unverified.
+
+The coordinator must decide whether the contract accepts this stall or
+reserves funded cleanup headroom beyond the deletion floor. One step in
+this trace needs 159 units (2,605,056 bytes at four 4 KiB blocks per unit).
+A margin ruling needs to specify which service or unlink can spend it
+and how certification preserves or restores it at publication and
+writable handoff. DEV-229(2) specifies the current hold. The hold and the
+case 3a/3b acceptance boundary await the ruling before implementation.
+
 ## Legacy images
 
 If slot and tree checks pass but the bounded evaluator cannot certify
