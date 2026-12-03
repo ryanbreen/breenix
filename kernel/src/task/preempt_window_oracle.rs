@@ -17,7 +17,13 @@
 //! - U, pinned to A, takes depth 1 once T has left A and holds it until T has
 //!   its result, so A's word differs from T's depth while T could read or
 //!   write it. U reads its own count before releasing; anything but 1 means
-//!   T wrote A's word.
+//!   T wrote A's word. A hold that times out before T has its result fails
+//!   the case, because A's word was released while T could still read it.
+//! - U is also the first thread to run on A after T leaves it, so before it
+//!   takes depth 1 it reads the ELR the switch saved for T. A migrating case
+//!   passes only if that ELR lies between the boundary's window start and the
+//!   boundary: T was switched out by the injected interrupt, not by a later
+//!   one after the window had already run on A.
 //! - V, pinned to B, holds B at depth 1 from before the injection until U
 //!   holds, so T cannot resume on B before A's word is U's.
 //!
@@ -169,7 +175,12 @@ static V_HOLDING: AtomicBool = AtomicBool::new(false);
 static INJECTED: AtomicBool = AtomicBool::new(false);
 static T_DONE: AtomicBool = AtomicBool::new(false);
 static U_SAW: AtomicU32 = AtomicU32::new(0);
+static U_TIMED_OUT: AtomicBool = AtomicBool::new(false);
 static V_TIMED_OUT: AtomicBool = AtomicBool::new(false);
+/// T's thread id, published before `INJECTED`.
+static T_TID: AtomicU64 = AtomicU64::new(0);
+/// The ELR the switch saved for T when it left A, as U read it on arrival.
+static T_SWITCHED_AT: AtomicU64 = AtomicU64::new(0);
 
 // T's record for one injection.
 static T_FAILED: AtomicU64 = AtomicU64::new(0);
@@ -216,13 +227,36 @@ fn isr_irq_pending() -> bool {
     isr & (1 << 7) != 0
 }
 
+/// The ELR the injection names for `stage`.
+fn injected_elr(stage: Stage) -> u64 {
+    match stage {
+        Stage::Read(k) => preempt_read_window().0 + 4 * k,
+        Stage::Update(k) => preempt_update_window().unwrap_or((0, 0)).0 + 4 * k,
+        Stage::Entry => subject_preempt_disable as usize as u64,
+        Stage::Returned => preempt_window_oracle_landing as usize as u64,
+    }
+}
+
+/// The ELRs a switch at the injected interrupt can save for T: from the start
+/// of the window that holds the boundary (where a rewind sends it) through
+/// the boundary itself. A boundary outside a window has only itself.
+fn switch_elr_range(stage: Stage) -> (u64, u64) {
+    let elr = injected_elr(stage);
+    match stage {
+        Stage::Read(_) => (preempt_read_window().0, elr),
+        Stage::Update(k) if k <= UPDATE_WINDOW_LEN => {
+            (preempt_update_window().unwrap_or((0, 0)).0, elr)
+        }
+        _ => (elr, elr),
+    }
+}
+
 /// Load the registers, ELR and count a CPU would hold at `boundary`.
 ///
 /// `base` is A's per-CPU base and `word` A's count, which is T's own, read
 /// with interrupts masked. A boundary after the commit has already stored;
 /// this stores for it.
 fn prepare(boundary: Boundary, base: u64, word: u32, injection: &mut Injection) {
-    let landing = preempt_window_oracle_landing as usize as u64;
     let (add, keep) = match boundary.case {
         Case::U3 => (u32::MAX, u32::MAX),
         _ => (1u32, u32::MAX),
@@ -234,17 +268,14 @@ fn prepare(boundary: Boundary, base: u64, word: u32, injection: &mut Injection) 
         unsafe { core::ptr::write_volatile((base + 32) as *mut u32, value) };
     };
     injection.spsr = SPSR_EL1H_UNMASKED;
+    injection.elr = injected_elr(boundary.stage);
     match boundary.stage {
         Stage::Read(k) => {
-            let (start, _) = preempt_read_window();
-            injection.elr = start + 4 * k;
             if k >= 1 {
                 injection.x9 = base;
             }
         }
         Stage::Update(k) => {
-            let (start, _) = preempt_update_window().unwrap_or((0, 0));
-            injection.elr = start + 4 * k;
             injection.x0 = add as u64;
             injection.x1 = keep as u64;
             if k >= 1 {
@@ -269,13 +300,10 @@ fn prepare(boundary: Boundary, base: u64, word: u32, injection: &mut Injection) 
                 injection.x0 = word as u64;
             }
         }
-        Stage::Entry => {
-            injection.elr = subject_preempt_disable as usize as u64;
-        }
+        Stage::Entry => {}
         Stage::Returned => {
             store(new);
             injection.x0 = word as u64;
-            injection.elr = landing;
         }
     }
 }
@@ -342,6 +370,7 @@ fn subject(boundary: Boundary) {
     let word = unsafe { core::ptr::read_volatile((base + 32) as *const u32) };
     let mut injection = Injection { x0: 0, x1: 0, x9: 0, x10: 0, x11: 0, elr: 0, spsr: 0, result: 0 };
     prepare(boundary, base, word, &mut injection);
+    T_TID.store(tid, Ordering::SeqCst);
     INJECTED.store(true, Ordering::SeqCst);
     // SAFETY: the trampoline enters the IRQ vector with the state `prepare`
     // built and returns once the subject reaches the landing.
@@ -366,9 +395,18 @@ fn holder_a() {
         }
         crate::test_framework::registry::sleep_current_thread_ms(1);
     }
+    // U runs on A only once T has left it, and T cannot run again until U
+    // holds (V keeps B), so T's saved ELR is the one its first switch off A
+    // stored.
+    let switched_at =
+        crate::task::scheduler::with_thread_mut(T_TID.load(Ordering::SeqCst), |thread| {
+            thread.context.elr_el1
+        });
+    T_SWITCHED_AT.store(switched_at.unwrap_or(u64::MAX), Ordering::SeqCst);
     crate::per_cpu_aarch64::preempt_disable();
     U_HOLDING.store(true, Ordering::SeqCst);
-    spin_until(now_ns() + WAIT_NS, || T_DONE.load(Ordering::SeqCst));
+    let held = spin_until(now_ns() + WAIT_NS, || T_DONE.load(Ordering::SeqCst));
+    U_TIMED_OUT.store(!held, Ordering::SeqCst);
     U_SAW.store(crate::per_cpu_aarch64::preempt_count(), Ordering::SeqCst);
     crate::per_cpu_aarch64::preempt_enable();
 }
@@ -397,10 +435,12 @@ fn stage_text(stage: Stage) -> (&'static str, u64) {
 fn run_one(boundary: Boundary) -> Result<(), &'static str> {
     use crate::task::kthread::{kthread_join, kthread_run_on_cpu};
 
-    for flag in [&U_READY, &U_HOLDING, &V_HOLDING, &INJECTED, &T_DONE, &V_TIMED_OUT] {
+    for flag in [&U_READY, &U_HOLDING, &V_HOLDING, &INJECTED, &T_DONE, &U_TIMED_OUT, &V_TIMED_OUT] {
         flag.store(false, Ordering::SeqCst);
     }
     U_SAW.store(u32::MAX, Ordering::SeqCst);
+    T_TID.store(0, Ordering::SeqCst);
+    T_SWITCHED_AT.store(u64::MAX, Ordering::SeqCst);
     T_CPU.store(u64::MAX, Ordering::SeqCst);
     T_COUNT.store(u32::MAX, Ordering::SeqCst);
     T_RESULT.store(u64::MAX, Ordering::SeqCst);
@@ -435,6 +475,16 @@ fn run_one(boundary: Boundary) -> Result<(), &'static str> {
     let result = T_RESULT.load(Ordering::SeqCst);
     let u_saw = U_SAW.load(Ordering::SeqCst);
     let underflowed = crate::per_cpu_aarch64::preempt_underflow_count() != underflows;
+    let switched_at = T_SWITCHED_AT.load(Ordering::SeqCst);
+    let (switch_lo, switch_hi) = switch_elr_range(boundary.stage);
+    let switched_at_injection = (switch_lo..=switch_hi).contains(&switched_at);
+    // Instructions between the saved ELR and the boundary (a rewind shows as
+    // the boundary's k), or -1 when the saved ELR is not the injection's.
+    let switched_back: i64 = if switched_at_injection {
+        ((switch_hi - switched_at) / 4) as i64
+    } else {
+        -1
+    };
     let (stage, k) = stage_text(boundary.stage);
 
     let verdict: Result<(), &'static str> = (|| {
@@ -444,6 +494,12 @@ fn run_one(boundary: Boundary) -> Result<(), &'static str> {
             T_PARTNERS_LATE => return Err("U and V did not reach their posts: the case did not reach its boundary"),
             T_PIN_REFUSED => return Err("T's pin could not move to CPU B"),
             _ => return Err("SGI_RESCHEDULE never became pending on CPU A: no interrupt was injected"),
+        }
+        if partners && !switched_at_injection {
+            return Err("T was not switched off CPU A by the injected interrupt: a later switch moved it, so the case did not exercise its boundary");
+        }
+        if partners && U_TIMED_OUT.load(Ordering::SeqCst) {
+            return Err("U's hold on CPU A timed out before T had its result: A's word was released while T could read it");
         }
         let expected_cpu = if boundary.case.migrates() { CPU_B } else { CPU_A };
         if cpu != expected_cpu as u64 {
@@ -480,7 +536,7 @@ fn run_one(boundary: Boundary) -> Result<(), &'static str> {
     })();
 
     crate::serial_println!(
-        "[PREEMPT_WINDOW:case={}:at={}:{}:cpu={}:count={}:result={}:u_saw={}:verdict={}]",
+        "[PREEMPT_WINDOW:case={}:at={}:{}:cpu={}:count={}:result={}:u_saw={}:switched_back={}:verdict={}]",
         boundary.case.name(),
         stage,
         k,
@@ -488,6 +544,7 @@ fn run_one(boundary: Boundary) -> Result<(), &'static str> {
         count,
         result as u32,
         u_saw,
+        switched_back,
         if verdict.is_ok() { "pass" } else { "FAIL" },
     );
     verdict
