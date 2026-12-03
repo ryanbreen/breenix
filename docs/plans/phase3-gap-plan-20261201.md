@@ -1351,6 +1351,69 @@ The base is the headline sitting at ff67534e5 (ledger line 736): Breenix and Lin
 - **No page after the NUL's is read.** The bytes a run copies past the NUL lie in the NUL's own page, which is mapped and readable because the NUL was read from it. They go only into the kernel buffer and are dropped.
 - **Preemption.** Unchanged: the copy runs in the caller's context with preemption enabled, as on main, through the same fault-tolerant routine (`read_user_bytes`).
 
+### Results (fix 1, PR #3503)
+
+- **Check and fix.** Check commit e4f5045d9: `tests/user_path_copy.rs` fails 2 of 5 on main's per-byte copy (70 copies where 1 and 2 are expected). Fix a6284dae2: 6 of 6 pass.
+- **Acceptance boot** at a6284dae2 (ARM64 QEMU, 2:47 to 3:05 AM ET): filesystem 28/28, directories 117/117, files-io 219/219, memory reclaim PASS for each.
+- **Matched pair** (DEV-199(2)), the 35 rows, each half with its own Linux run, recorded in Vigil:
+  - statfixed-before-20261203: detached origin/main ff5ee7be0, 3:55 AM ET, load 3.58 / 5.92;
+  - statfixed-after-20261203: detached 570497df0 (the fix merged with origin/main), 4:01 AM ET, load 3.86 / 5.42.
+
+| Row | Ratio before | Predicted | Ratio after | Breenix median | Verdict |
+|---|---:|---:|---:|---:|---|
+| disk.stat | 3.393 | 3.315 → 2.90 | 2.837 | 19.71 → 16.79 ms (−14.8%) | hit (log drop 0.179 against 0.134 predicted) |
+| disk.walk | 1.542 | 1.656 → 1.64 | 1.404 | 2.231 → 2.120 ms (−5.0%) | hit (0.094 against 0.010); mostly Linux (+4.3%) |
+| disk.unlink | 6.358 | 6.460 → 6.37 | 6.365 | 172.5 → 169.0 ms (−2.0%) | MISS (−0.001 against 0.014) |
+| disk.create | 5.517 | 5.454 → 5.41 | 5.557 | 277.3 → 286.3 ms (+3.3%) | MISS (−0.007 against 0.008) |
+| process.getpid | 0.759 | 0.795 → 0.795 | 0.796 | 85.66 → 89.55 ms (+4.5%) | no drop predicted; path not reached |
+
+- **disk.stat's saving matches the count.** Breenix saved 2.92 ms per 10,000 stats, 0.29 µs per call, against the 0.25 µs predicted. The head's profile (statfixed-miss-20261203) counts 2.00 user copies per clean newfstatat (the pathname run and the stat copy-out; 384 bytes), against 112.95 at main. The other counts are unchanged: 22.98 preempt calls, 22.94 mount-table acquisitions, 23.03 `sync` locks. The copy-in stage is 0.044 µs, against 0.309 µs in main's marks pass.
+- **Geometric mean over 35 rows: 1.342 → 1.374.** The rise is mostly Linux-side moves in rows this change does not reach. Examples: rustc-vv (Linux −20.7%), sequential-write (Linux −43.6%), malloc-4t (Linux −11.5%), cargo-noop (Linux +19.9%, Breenix −2.2%).
+
+#### The two misses (statfixed-miss-20261203, small-files at 570497df0, 4:46 AM ET)
+
+- **The predicted moves were below what five samples resolve.** Fix 1 removes about 0.25 µs per pathname. That is 0.9% of a create's 28 µs and 1.4% of an unlink's 17 µs. The rows' within-half spreads are 20% (create, 251 to 306 ms before) and 9% (unlink). The predictions were made from the count and were right about the work, but they are too small to show in these rows.
+- **Per call, both syscalls got faster at the head.** One profiled sample each:
+  - openat: 27.25 µs at main (stat-main-20261203) and 23.40 µs at the head;
+  - unlinkat: 22.52 and 18.43 µs.
+  Write, whose path this change does not touch, went from 4.56 to 5.69 µs in the same two samples. So a single sample moves by microseconds, well past the fix's 0.25 µs.
+- **Where create's and unlink's time goes now.** Of the 0.530 s window, syscalls take 0.428 CPU-s: openat 0.191, unlinkat 0.170, write 0.040. BreenFS's commit worker takes 0.252 CPU-s of kernel-thread time. The top kernel functions:
+  - `breenix_kmem_memcpy`, 13.0% (node copies);
+  - BreenFS `btree::search`, 4.3%, and `Edit::change`, 2.2%;
+  - the kernel allocator: `Front::allocate` 3.8%, `span_allocate` 3.6%, `KernelSmall::take` 3.5%, `large::deallocate` 3.1%, `finish_grow` 2.2%;
+  - `OrderedMap::get`, 3.3%;
+  - the scheduler and `pay_owed_wakes`, 3.2% and 3.1%.
+  The pathname copy-in is now about 0.04 µs of a 23 µs openat. These rows' gap is BreenFS's create and unlink edit work, which is D8's subject, not newfstatat's fixed cost.
+
+#### Rows more than 3% worse (DEV-82(2), DEV-114(1))
+
+11 of the 35 rows are worse by more than 3%. Read against the code, 0 of the 11 is a regression by this change:
+- **Reached, worse by more than 3%:** disk.create +3.3% (Linux +2.5%, ranges overlap). Its per-call openat fell in the profile above, and for a 111-byte pathname the change only removes work. process.fork-exec +4.1% (Linux +8.8%; ratio 0.544 → 0.521, better). exec copies one pathname per call through the same copy-in.
+- **Not reached** (no pathname on the timed path; the code those rows run is the same on both sides):
+  - process.getpid +4.5%, memory.anonymous-touch +9.2%, memory.malloc-4t +9.1% (Linux −11.5%), disk.sequential-read +6.6% (one open, then reads);
+  - network.tcp-host-to-guest +10.6% (Linux +7.1%), network.tcp-guest-to-host +3.3%;
+  - ssh.aes256-gcm-oz +6.8%, ssh.round-trip +3.4%, and ssh.aes256-gcm-o3 +4.4%. aes256-gcm-o3 is the one row with disjoint ranges, and its Linux side slowed 5.8% in the same half.
+- **Shipped code.** Outside the `profile` feature, the change is the copy-in, an inlined `mount_table()` helper, and `sys_newfstatat`'s credential statement.
+
+#### disk.walk's rise between line 709 and line 736 (DEV-215(2a))
+
+- **The timed loop.** bbench's walk opens about 111 directories and reads 10,000 entries through getdents64, using `d_type`. It makes 11 newfstatat calls per profiled sample, so walk is mostly getdents64 and directory opens, not newfstatat.
+- **How it was counted.** Two scratch trees carry the same instrument (S1's tallies plus clean getdents64 and openat calls, bf2b6c7a0's counters): 6596022cb plus the instrument (9eb5fe8eb) and ff67534e5 plus it (b18dfe2ae). Profiles statfixed-walk-6596022-20261203 (4:20 AM ET) and statfixed-walk-ff67534-20261203 (4:41 AM ET).
+
+| Per clean call | getdents64 at 6596022cb | at ff67534e5 | openat at 6596022cb | at ff67534e5 |
+|---|---:|---:|---:|---:|
+| clean calls | 384 of 428 | 408 of 428 | 9,581 of 10,246 | 9,716 of 10,247 |
+| entry to exit | 8.43 µs | 7.47 µs | 15.04 µs | 12.19 µs |
+| heap allocations | 94.76 | 100.86 | 80.02 | 67.14 |
+| bytes copied out | 1,737 | 1,851 | | |
+| allocations per byte | 0.0546 | 0.0545 | | |
+| IRQ-mask stretches | 201.97 | 214.46 | 239.60 | 214.12 |
+| `sync` locks, mount-table, probes | 2.38, 0, 0 | 2.45, 0, 0 | 33.73, 28.79, 26.69 | 33.75, 28.79, 26.71 |
+
+- **The per-call work did not rise, so no PR is named.** getdents64's work per byte copied out is the same at both commits; the per-call figures differ only because the clean subsets differ in size. openat's allocations fell by 12.9 per call, #3491's namei work. The checkpoint hooks #3498 added to the heap and the node cache return on one atomic load while no funded checkpoint runs, and `DEFERRED_ADMISSION` is false.
+- **The row.** This pair's main half has walk at 2.231 ms (range 1.93 to 2.49), against line 709's 2.12 and line 736's 2.50. Fix 1's walk prediction (1.656 → 1.64) comes from this count: about 111 directory opens per walk at 0.25 µs each, about 1% of the row.
+- **For lane S's S2 (readdir allocations).** A getdents64 call makes about 95 heap allocations, about 1.75 per entry, and opens about 200 IRQ-mask stretches.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
