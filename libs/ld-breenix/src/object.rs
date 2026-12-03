@@ -2,6 +2,8 @@
 mod review_checks;
 #[cfg(test)]
 mod l1_checks;
+#[cfg(test)]
+mod r1_checks;
 
 use core::ops::Range;
 
@@ -9,6 +11,7 @@ use crate::elf::{Bytes, Image, Machine, PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT
 use crate::symbol_hash::{SymbolHash, SymbolName};
 use crate::tls_module::TlsModule;
 use crate::tls_variant_i::StaticTls;
+use crate::work::count;
 use crate::{Error, ErrorKind};
 
 #[cfg(test)]
@@ -543,6 +546,7 @@ impl<'a> Object<'a> {
     }
 
     fn lookup_symbol(&self, query: &SymbolName<'_>) -> Result<Option<Symbol<'a>>, Error<'a>> {
+        count!(object_probes += 1);
         self.hash.find(query, self.symbol_count, |index| {
             let bytes = self.symbols.slice(index * SYMBOL_SIZE, SYMBOL_SIZE)?;
             let info = bytes.u16(4)?;
@@ -565,6 +569,7 @@ impl<'a> Object<'a> {
                 .filter(|tail| !tail.is_empty())
                 .ok_or_else(|| bytes.error(ErrorKind::InvalidString))?;
             let length = query.bytes.len();
+            count!(name_compares += 1, name_compare_bytes += length + 1);
             if tail.get(length) != Some(&0) || tail.get(..length) != Some(query.bytes) {
                 return Ok(None);
             }
@@ -643,6 +648,21 @@ impl<'a> Object<'a> {
 
     #[cfg(feature = "interpreter")]
     pub(crate) fn address_info(self, address: u64) -> Option<crate::dl_abi::DlInfo> {
+        let (base, nearest) = self.nearest_symbol(address)?;
+        Some(crate::dl_abi::DlInfo {
+            dli_fname: self.name().as_ptr().cast(),
+            dli_fbase: base as *mut _,
+            dli_sname: nearest.map_or(core::ptr::null(), |(name, _)| name.as_ptr().cast()),
+            dli_saddr: nearest.map_or(core::ptr::null_mut(), |(_, value)| value as *mut _),
+        })
+    }
+
+    /// For a runtime address inside this object's loads: the runtime address
+    /// of its first PT_LOAD, and the named, non-absolute dynamic symbol with
+    /// the highest address at or below `address` (the last such in table
+    /// order when several share it), if any.
+    #[cfg(any(test, feature = "interpreter"))]
+    pub(crate) fn nearest_symbol(self, address: u64) -> Option<(u64, Option<(&'a [u8], u64)>)> {
         let offset = address.checked_sub(self.bias())?;
         self.image.address(offset, 1, 0, 0).ok()?;
         let base = self
@@ -663,12 +683,7 @@ impl<'a> Object<'a> {
                     .then_some((symbol.name, value))
             })
             .max_by_key(|&(_, value)| value);
-        Some(crate::dl_abi::DlInfo {
-            dli_fname: self.name().as_ptr().cast(),
-            dli_fbase: base as *mut _,
-            dli_sname: nearest.map_or(core::ptr::null(), |(name, _)| name.as_ptr().cast()),
-            dli_saddr: nearest.map_or(core::ptr::null_mut(), |(_, value)| value as *mut _),
-        })
+        Some((base, nearest))
     }
 
     fn resolve(
@@ -912,7 +927,9 @@ impl<'a> Object<'a> {
         index: u64,
         offset: u64,
     ) -> Result<u64, Error<'a>> {
+        count!(binds += 1);
         if let Some(value) = bindings.get(index) {
+            count!(binding_hits += 1);
             return Ok(value);
         }
         let value = self.resolve(resolver, index, offset)?;
@@ -1000,10 +1017,12 @@ impl<'scope, 'a> Resolver<'scope, 'a> {
             return Ok(None);
         };
         let query = SymbolName::new(name);
+        count!(scope_lookups += 1);
         // On a cache miss the first object is always searched. Use its
         // preferred hash here and reuse that computation in the search.
         let hash = first.name_hash(&query);
         if let Some(value) = self.cache.get(0, name, hash) {
+            count!(scope_cache_hits += 1);
             return Ok(value);
         }
         let mut definition = None;
@@ -1069,6 +1088,7 @@ fn string<'a>(strings: Bytes<'a>, entry: Entry) -> Result<LinkString<'a>, Error<
         // about 135 bytes in librustc_driver.
         .and_then(|tail| core::ffi::CStr::from_bytes_until_nul(tail).ok())
         .map(core::ffi::CStr::to_bytes)
+        .inspect(|bytes| count!(nul_scans += 1, nul_scan_bytes += bytes.len() + 1))
         .ok_or_else(|| Error {
             offset: entry.offset,
             ..strings.error(ErrorKind::InvalidString)
