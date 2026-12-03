@@ -5998,11 +5998,15 @@ fn resolve_file_page(
     }
     // A store to a private writable mapping maps a copy of the page at once
     // (`private_store`): its frame is taken before the map lock, so the
-    // allocator does not run under it. Unused, it goes back on return.
+    // allocator does not run under it. Unused, it goes back on return. The
+    // map lock's record decides again below, through the same function
+    // (tests/private_file_store.rs reads both calls).
     let spare = SpareFrame(
-        (access == Access::Write
-            && vma.prot.contains(Protection::WRITE)
-            && !vma.flags.contains(MmapFlags::SHARED))
+        super::private_store::copies_at_once(
+            vma.flags.contains(MmapFlags::SHARED),
+            vma.prot.contains(Protection::WRITE),
+            access == Access::Write,
+        )
         .then(super::anon_map::user_frame)
         .flatten(),
     );
