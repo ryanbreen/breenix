@@ -1,12 +1,13 @@
 //! Mount crossings and directory ancestry for pathname resolution.
 use super::*;
 
-pub(super) fn namespace_root() -> Node {
-    let mount = Mount::root();
-    Node::Fs(mount, mount.root_inode())
+/// The namespace root as `Mount::root()` and its `root_inode` name it, from
+/// the walk's copy of the mount table.
+pub(super) fn namespace_root(view: &mounts::NamespaceView) -> Node {
+    Node::Fs(Mount(view.mount), view.root)
 }
-pub(super) fn top(stack: &[Frame<'_>]) -> Node {
-    stack.last().map_or_else(namespace_root, |frame| frame.node)
+pub(super) fn top(stack: &[Frame<'_>], view: &mounts::NamespaceView) -> Node {
+    stack.last().map_or_else(|| namespace_root(view), |frame| frame.node)
 }
 
 pub(super) fn is_mount_point(target: Target, path: &[u8]) -> bool {
