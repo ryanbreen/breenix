@@ -143,3 +143,45 @@ and payload size using the borrowed pathname through the actual
 syscall and backend interfaces. The host oracle handles symlink and
 namespace edge cases deterministically. Measure the timed rows in the
 separate all-rows matched pair.
+
+## Review of the stat and walk measurements
+
+The ARM64 pair's stat ratio rose 4.4% and its walk ratio rose 5.3%.
+Both Breenix ranges overlapped, with within-half spreads around
+42% for stat and 21% for walk. DEV-187(5) calls for a deterministic
+work count at that spread.
+
+The host replay compared main `ae9f3f55f` and D9 `dae0b6e69` once
+each, with fixed filesystem state and commit-worker steps. It used
+the benchmark's 10,000 files and shard layout. Stat runs production
+`cached_stat_from` with `resolve_attrs_from` on a miss and verifies
+each inode and the 128-byte file size. Walk runs production
+`resolve_directory_open_from` and `OpenFile::dirents`, with the
+8 KiB record budget and checks for 106 directories and
+10,000 files. The host boundary ends at VFS, before syscall record
+packing and user copies.
+
+DEV-39(2) test-shape adjustment. The replay used identical scratch
+host fixture repairs on each tree because #3492 blocks the checked-in
+integrated target. The repairs and counter hooks were confined to the
+scratch builds.
+
+| Work | Stat main → D9 | Walk main → D9 |
+| --- | ---: | ---: |
+| Full stat fallbacks / directory opens | 396 → 396 | 106 → 106 |
+| Path-cache hits / misses | 103,165 / 396 → 103,165 / 396 | 1,263 / 0 → 1,263 / 0 |
+| Node decodes | 276 → 276 | 21 → 21 |
+| Leaf-occupancy computations | 0 → 0 | 0 → 0 |
+| Decoded-node cache lookups / misses | 2,094 / 552 → 2,094 / 552 | 581 / 42 → 581 / 42 |
+| Host spin-mutex acquisitions / BreenFS mount holds | 465,480 / 672 → 465,480 / 672 | 7,301 / 339 → 7,301 / 339 |
+| Allocations | 12,572 → 8,612 | 23,210 → 21,947 |
+| Reallocations | 1,585 → 1,585 | 1,062 → 1,062 |
+| Bytes requested by allocations and reallocations | 20,248,736 → 20,224,976 | 4,845,837 → 4,838,488 |
+
+The recorded path-cache probe and fill counts matched. The allocation
+reductions match one avoided name allocation per input component
+across 396 ten-component stat fallbacks and across the 106 directory
+opens. The work count clears the no-regression gate under DEV-187(5).
+The timing forecasts for stat and walk remain misses in the recorded
+pair. The fsync timer starts on an open descriptor after the write,
+so its timed path bypasses D9 (DEV-114(1)).
