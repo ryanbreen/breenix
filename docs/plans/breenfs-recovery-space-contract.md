@@ -744,17 +744,45 @@ its old root, so `n_next <= n+a-1`. The starting node ceilings are
 79, `79+159-1=237` and `237+481-1=717`. Use v1's maximum root
 level of seven for the latter two debits, giving 481 and 1,441
 units. The three debits sum to `159+481+1,441=2,081` units.
-The minimum for that envelope is `477+2,081=2,558` units or
-10,232 blocks. It leaves 63 units of the existing hold above the
-route floor. This prices a window that starts with 79 nodes and
-the full hold, and passes the three closure meters.
+With no installed credits, the metered peak leaves `2,621-2,081=540`
+units. Reprice the witness from the settled successor's actual
+geometry before comparing the floor with stock. The 717 nodes are
+the input to the third preparation. Its own split meter can take the
+successor ceiling to `717+1,441-1=2,157` nodes.
 
-For a certified range of cuts, let `W` bound the three allocations
-plus the signed term `n[T-3]-n0+O-J` at any cut. The smallest
-starting unit hold from this bound is `K_min = F_U + W`, plus any net
-prefix debit before the anchor, with the prefix's own peak checked
-separately. Use the maximum of the block demand and four times the
-unit demand. On the pristine rig the allowance for any chosen
+Even at the 717-node input, the dropped-root reap's SPACE estimate
+is `min(884*(h+1), 2*717+h)`, or 1,436 units at level 2 and 1,441
+at level 7. For comparison, keep the example's `c=38` unshared
+delete grant input and use the 64-edit promotion estimate. On that
+fixed shape the three SPACE estimate terms (delete, reap, promotion)
+sum to `342+1,436+192=1,970` at level 2 and
+`912+1,441+512=2,865` at level 7. These are grant estimates.
+The witness meters its actual allocation and reprices each route
+step. The unused delete estimate is a gross grant demand only.
+
+At level 7 the starting stock for the reap-only comparison on 717
+nodes is `1,441+2,081=3,522` units (14,088 blocks). The rig's
+2,621-unit hold cannot cover even that comparison under these
+meters. A funded route has to cover deletion, promotion and any
+further topology changes as well. At each publishable cut use the
+same joint prefix accounting with the successor's repriced route.
+Check the current step's peak before its credits and check successor
+stock against the repriced floor after any credits that install.
+
+DEV-39(2) price correction. Reprice the split-window example at
+its new geometry because main's SPACE grant depends on the current
+node count and height.
+[SPACE grant estimate](../../kernel/src/fs/breenfs/reserve.rs#L53)
+
+For a certified range of cuts, let `W_T` bound the three allocations
+plus the signed term `n[T-3]-n0+O-J` at cut `T`. If its own install
+credit is omitted, a sufficient starting unit hold is
+`max_T(F_U(T) + W_T)`, where `F_U(T)` is the protected route's
+unit floor from the settled successor. Add any net prefix debit before
+the anchor and check the prefix's own peak separately. Apply the same
+calculation for blocks, including the gross deletion grant, and take
+the maximum of the block demand and four times the unit demand.
+On the pristine rig the allowance for any chosen
 `K_new >= 2,621` is `max(0, 1,933,620 - 4*(K_new-2,621))`
 blocks. Each additional unit brings ordinary ENOSPC forward by four
 4 KiB blocks on that contiguous geometry, down to `A=0`.
