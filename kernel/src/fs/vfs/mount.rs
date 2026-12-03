@@ -23,7 +23,30 @@ static MOUNT_TABLE: Mutex<MountTable<Backend>> = Mutex::new(MountTable::new());
 fn mount_table() -> spin::MutexGuard<'static, MountTable<Backend>> {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     crate::profile::tally(crate::profile::TALLY_MOUNT_LOCK);
+    #[cfg(test)]
+    acquisition_test::acquired();
     MOUNT_TABLE.lock()
+}
+
+/// Host checks count this thread's mount-table acquisitions.
+#[cfg(test)]
+pub mod acquisition_test {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static ACQUISITIONS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn acquired() {
+        ACQUISITIONS.with(|count| count.set(count.get() + 1));
+    }
+
+    /// Run `body` and return its result with the acquisitions it made.
+    pub fn count<R>(body: impl FnOnce() -> R) -> (R, u64) {
+        let before = ACQUISITIONS.with(Cell::get);
+        let result = body();
+        (result, ACQUISITIONS.with(Cell::get) - before)
+    }
 }
 
 pub const HOME_FLAGS: MountFlags = MountFlags {
