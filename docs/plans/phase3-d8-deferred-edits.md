@@ -860,3 +860,25 @@ above 1.2×. For an implementation forecast, fill in the full workspace
 price and credit limits, then measure the retained reads, lock and
 overlay work, admission waits and checkpoint cadence. Attribute sync or
 walk savings from their own timed paths.
+
+## Coordinator rulings (DEV-207)
+
+RULING DEV-207 (D8 design: the two open findings on #3489 ruled; the design merges; D8 code is authorized after D9). Coordinator, Dec 2, 9:25 PM ET.
+
+1. NEAR-FULL ADMISSION (line 714, finding 1). Earlier ENOSPC is not permitted. The near-full accounting fixture on main admits a 116-block create or mkdir grant with 128 blocks of headroom, and it stays green unchanged. Ruled: a pressure fallback.
+   a. The fast path takes D8's conservative credits only while the mount-wide free counters, minus the credits already held by queued edits, cover the conservative worst case. That is one counter comparison, so it costs nothing on the common path.
+   b. When they do not cover it, whether from disk pressure or from unit or quota pressure, the operation takes the ordered exact path. It drains the queue to the commit worker, then runs today's exact foreground admission, prepare, plan and apply under the mount lock. ENOSPC and EDQUOT are then decided exactly as on main.
+   c. Credits are never borrowed from the protected checkpoint reservation (DEV-203).
+   PR 2 adds a check-first fixture: at 128 blocks of headroom a create succeeds through the exact path, and at the fast-path threshold plus one block it takes the fast path.
+2. POST-ACCEPT MEDIA FAILURE (line 714, finding 2). Ruled: a writeback-error contract for integrity failures only.
+   a. The foreground keeps every read it already needs to return a syscall error: ENOENT, EEXIST, ENOTEMPTY, ENOTDIR, EISDIR, EXDEV, and the permission and loop checks. A read or checksum failure on those reads still returns EIO at the syscall, as on main.
+   b. A read or checksum failure that the commit worker finds after the operation was accepted (a DIR_INDEX leaf, an extent node, an allocator block) is a media integrity failure. The worker:
+      - latches the mount read-only, as main does;
+      - records the error in the mount's error sequence;
+      - makes fsync, fdatasync, syncfs and sync return EIO to every caller whose generation it covers, and makes every later mutating call return EROFS.
+      The overlay stays the visible state until unmount. Nothing that was accepted is shown undone, and no torn state is installed.
+   c. This contract never covers ENOSPC, EDQUOT or ENOMEM. Credits and DEV-203's protected retry keep those from arising after acceptance, and a reviewer treats any such path as Critical.
+   d. Rationale: POSIX reports durability failures at fsync. Main already latches read-only on the same corruption. The only change is that the unlink itself returns 0 before the corruption is found, the same window v1 already has for a crash before commit.
+   PR 3 adds a fixed-state check that injects a checksum failure into the worker's DIR_INDEX read after an accepted unlink. Expected: read-only latch, fsync returns EIO, later creates return EROFS, and the overlay lookup still returns ENOENT for the name.
+3. MERGE. Append this ruling verbatim to docs/plans/phase3-d8-deferred-edits.md as a section "Coordinator rulings (DEV-207)". Mark #3489 ready and merge it with --match-head-commit. The change is docs only and is the coordinator's own text, so there is no further review round. Open Minors from the review go to #3490.
+4. D8 CODE. This ruling is the ruling on the merged design (DEV-205(4a)). D8 PRs 2 to 5 are authorized in the plan's order, each check-first, Opus builder (the work is fault, allocation and refusal paths), with a Sol review. Lane S runs D8 PR 2 next, after D9. Each PR gets an acceptance boot of the disk rows. After the last PR, the all-rows pair runs on frozen detached trees (DEV-199(2)).
