@@ -2382,3 +2382,22 @@ fn d8_namespace_mutations_publish_identity_attributes_and_cookies_before_apply()
     let (_, cold) = mount(disk.image(), false, 2_415_156_297);
     assert_eq!(cold.getattr(old), Err(Errno(ENOENT)));
 }
+
+#[test]
+fn d8_first_page_write_joins_the_open_birth_without_draining_it() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_298);
+    enable_deferred_metadata(&fs);
+    let original = disk.image();
+    let ino = fs.create(ROOT_DIR, b"born", regular()).unwrap();
+    let node = open(&fs, b"born");
+    assert_eq!(write_at(&fs, &node, 7, b"abc"), Ok(3));
+    assert!(disk.image() == original, "the write drained its own birth");
+    let attrs = fs.getattr(ino).unwrap();
+    assert_eq!((attrs.size, attrs.nlink), (10, 1));
+    assert_eq!(read_at(&fs, &node, 0, 10), b"\0\0\0\0\0\0\0abc");
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_299);
+    let carried = open(&cold, b"born");
+    assert_eq!((carried.ino, carried.incarnation), (node.ino, node.incarnation));
+    assert_eq!(read_at(&cold, &carried, 0, 11), b"\0\0\0\0\0\0\0abc");
+}
