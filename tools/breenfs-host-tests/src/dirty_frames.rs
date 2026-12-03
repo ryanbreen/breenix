@@ -480,6 +480,41 @@ fn fsync_of_a_file_whose_last_change_is_durable_joins_no_generation() {
     assert!(durable(&fs) > published, "an fsync of a changed file published nothing");
 }
 
+#[test]
+fn orphan_reclaim_after_remount_and_two_checkpoints() {
+    const DATA_BLOCKS: u64 = 256;
+    let (disk, fs, orphan) = formatted(0x91, 3_408_020, 16_384);
+    let data = vec![0x5a; DATA_BLOCKS as usize * BS];
+    write_at(&fs, &orphan, 0, &data);
+    fs.remove(ROOT_DIR, b"f", Remove {
+        directory: false, expected: orphan.ino, owner: 0,
+        parent: fs.getattr(ROOT_DIR).unwrap().attrs,
+    }).unwrap();
+    fs.fsync(&orphan, false).unwrap();
+    let checkpoints = |fs: &Fs, directory: &VNode| {
+        for mode in [0o700, 0o755] {
+            fs.setattr(directory.ino, SetAttr { mode: Some(mode), ..SetAttr::default() }).unwrap();
+            fs.fsync(directory, false).unwrap();
+        }
+    };
+    assert_eq!(read_at(&fs, &orphan, 0, data.len()), data);
+    checkpoints(&fs, &fs.open(ROOT_DIR).unwrap());
+    let free_before = fs.statfs().unwrap().free_blocks;
+    drop(orphan);
+    fs.shutdown("orphan-checkpoint", u64::MAX).unwrap();
+    drop(fs);
+
+    let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(YieldWait)), 3_408_021, 1).unwrap();
+    assert_eq!(fs.lookup(ROOT_DIR, b"f"), Err(Errno(ENOENT)));
+    let directory = fs.open(ROOT_DIR).unwrap();
+    let release = durable(&fs);
+    checkpoints(&fs, &directory);
+    let free_after = fs.statfs().unwrap().free_blocks;
+    assert!(free_after >= free_before + DATA_BLOCKS,
+        "FREE {free_before} -> {free_after}, durable generation {release} -> {}", durable(&fs));
+    assert!(durable(&fs) >= release + 2);
+}
+
 /// A disk whose flushes fail while `failing` is set.
 struct FlushFailing(Disk, AtomicBool);
 impl BlockDevice for FlushFailing {

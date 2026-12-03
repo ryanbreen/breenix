@@ -365,13 +365,23 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   bytes, so L rounds against the credit), at most the classes' count times
   `SLAB_SLACK_GROWTH_LIMIT_PAGES` (30: the rounds one CPU's loaded and previous magazines
   hold at the starting size), rounded down. It can be below 0. The counted shortfall is
-  therefore at least the frames kept outside the classes' slabs plus max(L, 0): a frame kept
-  elsewhere counts in full whatever the slab layer did, live slab objects count page for
+  therefore at least the frames kept outside the classes' slabs and the cache infrastructure
+  below, plus max(L, 0). Live slab objects count page for
   page, and slack past the cap counts as pages. No class fails a reading on its own; a
   differing class set does. The before reading counts each class at the closing release's
   slabs and its fewest live objects among the releases it held still across. The named
   caches, descriptors and magazines have no class row and count page for page. The scorer
   recomputes the rows, the totals, the class set and the credit.
+- The complete release also stamps the table pages installed in the fixed kernel VA
+  windows and the stacks of the global page daemon and readahead worker. Kernel VA
+  unmap returns the backing frames and keeps the tables installed for reuse. Each
+  of those two cache services starts at most one resident worker. The runner emits
+  `SUITE_MEMORY_DETAIL <id> <when> cache kva_tables=<pages> pagedaemon=<pages>
+  readahead=<pages>` for each settled reading. The verdict credits their signed net
+  change. The scorer verifies the rows against page-table and kernel-stack
+  ownership. User page tables, mapping backing pages, per-mount workers, file
+  cache frames and other allocations still count through the usual ownership and
+  allocator rules. Captures without cache stamps get zero cache credit.
 - Both readings print the heap's shape as `SUITE_MEMORY_DETAIL <id> before|after kmem` lines:
   `heap_live_bytes`, `heap_frames`, the spans mapped and unmapped, the vmap blocks, and a
   `span_arena_<cpu>` or `span_arena_shared` row per arena with its spans, `kept` (whether one of

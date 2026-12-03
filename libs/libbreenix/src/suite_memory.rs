@@ -66,6 +66,9 @@
 //!   outside the slab layer plus `max(L, 0)`: a non-slab leak counts in full
 //!   whenever the slab layer's net pages do not grow, a live slab leak counts
 //!   page for page, and slack past the cap counts as pages.
+//! - Kernel VA window tables and the stacks of the two global page-cache
+//!   services stay resident for reuse. The same release stamps them with
+//!   the free count. Their signed growth is the cache residency credit.
 //! - The suite's memory is reclaimed when `free_after`, plus the span credit
 //!   (each arena's slack growth, at most the span pages it newly mapped) and
 //!   the slab credit, is at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below
@@ -155,8 +158,22 @@ pub struct Sample {
     /// objects among the releases the reading held still across; set by
     /// [`settled`] and counted by the before reading.
     class_floor: Vec<ClassSlack>,
+    cache: Option<CacheStamp>,
 }
 
+/// Boot-lifetime mapping tables and the two global page-cache worker stacks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CacheStamp {
+    kva_tables: u64,
+    pagedaemon: u64,
+    readahead: u64,
+}
+
+impl CacheStamp {
+    fn pages(self) -> i64 {
+        self.kva_tables as i64 + self.pagedaemon as i64 + self.readahead as i64
+    }
+}
 /// One slab size class's slabs, live objects, empty slabs and slack pages
 /// (slabs less ceil(live / objects per slab)), as the kernel stamped them
 /// at a complete reading release (DEV-158(2)(a)).
@@ -218,7 +235,7 @@ struct ArenaSlack {
 
 /// A complete reading release's stamp: its free count, the span arenas
 /// and the slab size classes.
-type Stamp = (u64, Vec<ArenaSlack>, Vec<ClassSlack>);
+type Stamp = (u64, Vec<ArenaSlack>, Vec<ClassSlack>, Option<CacheStamp>);
 
 /// The last complete reading release's stamp in `/proc/breenix/kmem`: the
 /// free pages it recorded after it (`span_release ... free_pages=`), the
@@ -238,7 +255,15 @@ fn release_stamp(kmem: &str) -> Result<Option<Stamp>, String> {
         match words.split_first() {
             Some((&"span_release", rest)) => {
                 let free = field(rest, "free_pages").ok_or_else(|| std::format!("the span_release row has no free_pages: {line:?}"))?;
-                release = field(rest, "last").zip(field(rest, "complete")).map(|(last, complete)| (last, complete, free));
+                let keys = ["kva_tables", "pagedaemon", "readahead"];
+                let cache = match keys.map(|key| field(rest, key)) {
+                    [Some(kva_tables), Some(pagedaemon), Some(readahead)] =>
+                        Some(CacheStamp { kva_tables, pagedaemon, readahead }),
+                    [None, None, None] if !rest.iter().any(|word|
+                        word.split_once('=').is_some_and(|(key, _)| keys.contains(&key))) => None,
+                    _ => return Err(std::format!("incomplete cache stamp: {line:?}")),
+                };
+                release = field(rest, "last").zip(field(rest, "complete")).map(|(last, complete)| (last, complete, free, cache));
             }
             Some((row, rest)) if row.starts_with("span_slack_") => {
                 let bad = || std::format!("bad span slack row {line:?}");
@@ -264,7 +289,7 @@ fn release_stamp(kmem: &str) -> Result<Option<Stamp>, String> {
             _ => {}
         }
     }
-    let (last, complete, free) = release.ok_or("/proc/breenix/kmem has no span_release row")?;
+    let (last, complete, free, cache) = release.ok_or("/proc/breenix/kmem has no span_release row")?;
     if last != complete || complete == 0 || arenas.iter().any(|(epoch, _)| *epoch != complete)
         || classes.iter().any(|(epoch, _)| *epoch != complete)
     {
@@ -274,6 +299,7 @@ fn release_stamp(kmem: &str) -> Result<Option<Stamp>, String> {
         free,
         arenas.into_iter().map(|(_, arena)| arena).collect(),
         classes.into_iter().map(|(_, class)| class).collect(),
+        cache,
     )))
 }
 
@@ -313,13 +339,13 @@ fn read() -> Result<Sample, String> {
     let reclaim_outstanding = reclaim_outstanding.ok_or("/proc/breenix/frames has no reclaim outstanding row")?;
     let kmem = std::fs::read_to_string("/proc/breenix/kmem")
         .map_err(|error| std::format!("reading /proc/breenix/kmem failed: {error}"))?;
-    let (free, arenas, classes) = match release_stamp(&kmem)? {
-        Some((free, arenas, classes)) => (free, Some(arenas), classes),
-        None => (mem_free, None, Vec::new()),
+    let (free, arenas, classes, cache) = match release_stamp(&kmem)? {
+        Some((free, arenas, classes, cache)) => (free, Some(arenas), classes, cache),
+        None => (mem_free, None, Vec::new(), None),
     };
     Ok(Sample {
         free, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0, arenas, floor: None,
-        classes, class_floor: Vec::new(),
+        classes, class_floor: Vec::new(), cache,
     })
 }
 
@@ -380,10 +406,13 @@ fn closing_stamp(sample: &Sample) -> Result<(Vec<ArenaSlack>, Vec<ClassSlack>), 
     release_caches().map_err(|error| std::format!("the closing release was not complete: {error}"))?;
     let kmem = std::fs::read_to_string("/proc/breenix/kmem")
         .map_err(|error| std::format!("reading /proc/breenix/kmem failed: {error}"))?;
-    let (free, arenas, classes) = release_stamp(&kmem)?.ok_or("the closing release's stamp was not from one complete release")?;
+    let (free, arenas, classes, cache) = release_stamp(&kmem)?.ok_or("the closing release's stamp was not from one complete release")?;
     let held = sample.arenas.as_deref().ok_or("the reading's span arenas were not from one complete release")?;
     if free != sample.free {
         return Err(std::format!("the free count moved from {} to {}", sample.free, free));
+    }
+    if cache != sample.cache {
+        return Err(String::from("the boot-lifetime cache infrastructure changed"));
     }
     if sample.classes.iter().map(|class| class.size).ne(classes.iter().map(|class| class.size)) {
         return Err(String::from("the slab classes differ"));
@@ -473,6 +502,7 @@ impl Sample {
         }
         self.classes.clone_from(&from.classes);
         self.class_floor.clone_from(&from.class_floor);
+        self.cache = from.cache;
     }
 }
 
@@ -520,6 +550,7 @@ pub fn settled() -> Result<Sample, String> {
             && now.receipts == 0 && last.receipts == 0
             && now.reclaim_outstanding == 0 && last.reclaim_outstanding == 0
             && now.free == last.free
+            && now.cache == last.cache
             && now.classes.iter().map(|class| class.size).eq(last.classes.iter().map(|class| class.size))
             && match (&now.arenas, &last.arenas) {
                 (Some(now), Some(last)) => mapping_moved(last, now).is_none(),
@@ -571,7 +602,11 @@ impl Sample {
             "SUITE_MEMORY_DETAIL {id} {when} slab class={} slabs={} live={} empty={} slack={}",
             class.size, class.slabs, class.live, class.empty, class.slack,
         ));
-        arenas.chain(classes).collect()
+        let cache = self.cache.map(|cache| std::format!(
+            "SUITE_MEMORY_DETAIL {id} {when} cache kva_tables={} pagedaemon={} readahead={}",
+            cache.kva_tables, cache.pagedaemon, cache.readahead,
+        ));
+        arenas.chain(classes).chain(cache).collect()
     }
 
     /// The slab classes' total slack in pages, as `when`'s side counts it.
@@ -714,13 +749,16 @@ fn slab_credit(before: &Sample, after: &Sample) -> i64 {
     (net.slabs - net.live.max(0)).min(net.cap * net.unit).div_euclid(net.unit) as i64
 }
 
-/// The pages a suite left behind as the verdict counts them: the fall in
-/// free pages less the span credit ([`span_credit`]) and the slab credit
-/// ([`slab_credit`]), so span blocks count by their bytes (DEV-144(2)) and
-/// slab objects by theirs (DEV-158(2)). Negative when the suite gave memory
-/// back.
+/// The fall in free pages less the span, slab and cache residency credits.
+/// Span blocks count by their bytes (DEV-144(2)) and slab objects by theirs
+/// (DEV-158(2)). Negative when the suite gave memory back.
 pub fn counted_shortfall(before: &Sample, after: &Sample) -> i64 {
     (before.free as i64 - after.free as i64) - span_credit(before, after) - slab_credit(before, after)
+        - cache_credit(before, after)
+}
+
+fn cache_credit(before: &Sample, after: &Sample) -> i64 {
+    before.cache.zip(after.cache).map_or(0, |(before, after)| after.pages() - before.pages())
 }
 
 /// Why the reading pair fails apart from its count: the span arenas' or the
@@ -741,11 +779,11 @@ pub fn verdict_detail(id: &str, before: &Sample, after: &Sample) -> String {
     let mut line = std::format!(
         "SUITE_MEMORY_DETAIL {id} verdict free_short={} span_slack_before={} span_slack_after={} \
          slab_slack_before={} slab_slack_after={} slab_pages_net={slabs_net} slab_live_pages_net={}{}.{:02} \
-         slab_credit_cap={cap} slab_credit={} counted_short={}",
+         slab_credit_cap={cap} slab_credit={} cache_credit={} counted_short={}",
         before.free as i64 - after.free as i64, before.span_slack("before"), after.span_slack("after"),
         before.slab_slack("before"), after.slab_slack("after"),
         if live_net < 0 { "-" } else { "" }, live_net.abs() / 100, live_net.abs() % 100,
-        slab_credit(before, after), counted_shortfall(before, after),
+        slab_credit(before, after), cache_credit(before, after), counted_shortfall(before, after),
     );
     if let Some(problem) = slack_problem(before, after) {
         line.push_str(" problem: ");

@@ -368,9 +368,11 @@ def r240_health(suite, serial):
     # theirs: the classes' net slabs less their live growth, capped at the
     # classes' bounds summed (DEV-158(2), DEV-162(3)(a)).
     details = re.findall(rf'^SUITE_MEMORY_DETAIL {re.escape(suite)} .*$', serial, re.M)
-    credit, slab_credit, problem = scorer['memory_credit'](suite, ' ' + before[0][0], ' ' + after[0][0], details)
-    if (tuple(map(int, reclaimed[0])) != (int(before[0][1]), int(after[0][1]), allowance) or problem
-            or int(before[0][1]) - int(after[0][1]) - credit - slab_credit > allowance):
+    args = (suite, ' ' + before[0][0], ' ' + after[0][0], details)
+    credit, slab_credit, problem = scorer['memory_credit'](*args)
+    cache_credit, cache_problem = scorer['cache_residency_credit'](*args)
+    if (tuple(map(int, reclaimed[0])) != (int(before[0][1]), int(after[0][1]), allowance) or problem or cache_problem
+            or int(before[0][1]) - int(after[0][1]) - credit - slab_credit - cache_credit > allowance):
         raise ValueError('R240 requires memory PASS with matching counts and allowance')
 
 

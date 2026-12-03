@@ -2308,10 +2308,12 @@ def breengel_memory_accounting(serial):
             or any((key in before) != (key in after) for key in slack_keys)
             or before['receipts'] or after['receipts']):
         raise ValueError('memory accounting requires complete settled native frame ownership')
-    span_credit, slab_credit, slack_problem = scorer['memory_credit']('breengel', lines['before'], lines['after'], details)
-    credit = span_credit + slab_credit
-    if slack_problem:
-        raise ValueError('BreenGL ' + slack_problem)
+    args = ('breengel', lines['before'], lines['after'], details)
+    span_credit, slab_credit, slack_problem = scorer['memory_credit'](*args)
+    cache_credit, cache_problem = scorer['cache_residency_credit'](*args)
+    credit = span_credit + slab_credit + cache_credit
+    if slack_problem or cache_problem:
+        raise ValueError('BreenGL ' + (slack_problem or cache_problem))
     owner_fields = fields - {'free', 'heap_free_kb', 'receipts', 'settle_ms'}
     loss = before['free'] - after['free']
     if (sum(after[k]-before[k] for k in owner_fields) != loss

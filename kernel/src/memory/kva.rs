@@ -94,10 +94,15 @@ impl TableMemory for KernelTables {
 #[derive(Default)]
 struct TableFrames {
     failure: Option<AllocError>,
+    growing: bool,
 }
 
 impl TablePages for TableFrames {
     fn allocate(&mut self) -> Option<u64> {
+        if !self.growing {
+            TABLE_GROWTH_BEGIN.fetch_add(1, Ordering::SeqCst);
+            self.growing = true;
+        }
         let frame = match super::frame_allocator::try_allocate_frame_for(
             super::frame_allocator::FrameOwner::PageTables,
         ) {
@@ -116,6 +121,14 @@ impl TablePages for TableFrames {
     }
 }
 
+impl Drop for TableFrames {
+    fn drop(&mut self) {
+        if self.growing {
+            TABLE_GROWTH_END.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
 fn free_frame(pa: u64) {
     super::frame_allocator::deallocate_frame(super::PhysFrame::containing_address(
         super::PhysAddr::new(pa),
@@ -124,7 +137,18 @@ fn free_frame(pa: u64) {
 
 /// Table pages the windows hold, and node pages their extent trees hold.
 static TABLE_PAGES: AtomicUsize = AtomicUsize::new(0);
+static TABLE_GROWTH_BEGIN: AtomicU64 = AtomicU64::new(0);
+static TABLE_GROWTH_END: AtomicU64 = AtomicU64::new(0);
 static NODE_PAGES: AtomicUsize = AtomicUsize::new(0);
+
+/// The installed window tables and a witness for growth crossing a sample.
+/// Each window has fixed geometry and keeps at most one table per slot.
+/// Unmap returns the backing frames but leaves the tables for the next map.
+pub(super) fn table_stamp() -> Option<(u64, u64)> {
+    let ended = TABLE_GROWTH_END.load(Ordering::SeqCst);
+    let pages = TABLE_PAGES.load(Ordering::Relaxed) as u64;
+    (ended == TABLE_GROWTH_BEGIN.load(Ordering::SeqCst)).then_some((ended, pages))
+}
 
 struct Windows {
     root: u64,

@@ -84,6 +84,15 @@ static RELEASE_LAST: AtomicU64 = AtomicU64::new(0);
 static RELEASE_COMPLETE: AtomicU64 = AtomicU64::new(0);
 /// MemFree in pages as the last complete reading release left it.
 static RELEASE_FREE: AtomicU64 = AtomicU64::new(0);
+static RELEASE_KVA_TABLES: AtomicU64 = AtomicU64::new(0);
+static RELEASE_PAGEDAEMON: AtomicU64 = AtomicU64::new(0);
+static RELEASE_READAHEAD: AtomicU64 = AtomicU64::new(0);
+
+/// Counts only boot-lifetime cache infrastructure. The growth witness is
+/// compared across the free count but is not part of the proc record.
+fn cache_stamp() -> Option<((u64, u64), (u64, u64))> {
+    Some((kva::table_stamp()?, super::file_map::cache_worker_stack_pages()?))
+}
 /// The times a reading release takes the slab classes' stamp and its free
 /// count while a slab page operation moved, or was in flight, between them.
 const SLAB_STAMP_TRIES: usize = 4;
@@ -461,6 +470,7 @@ pub fn release_kept_spans() -> bool {
     // no frame (the review of f6fb77e57, Major 8).
     let mut free = 0;
     let mut slab_stamped = false;
+    let mut cache = None;
     let mut settle_spins = 0;
     for attempt in 0..SLAB_STAMP_TRIES {
         if attempt > 0 {
@@ -468,14 +478,16 @@ pub fn release_kept_spans() -> bool {
         }
         let slab_ops = kmem::release_slab_stamp_begin();
         let stamped = kmem::stamp_slab_classes(epoch);
+        let observed_cache = cache_stamp();
         free = frame_allocator::memory_stats().free_kb() / 4;
         core::sync::atomic::fence(Ordering::SeqCst);
+        cache = observed_cache.filter(|observed| Some(*observed) == cache_stamp());
         slab_stamped = stamped && kmem::slab_pages_settled(slab_ops, || {
             settle_spins += 1;
             core::hint::spin_loop();
             settle_spins <= SLAB_SETTLE_SPINS
         });
-        if slab_stamped {
+        if slab_stamped && cache.is_some() {
             break;
         }
         core::hint::spin_loop();
@@ -487,8 +499,12 @@ pub fn release_kept_spans() -> bool {
     SLAB_SETTLE_SPUN_MAX.fetch_max(settle_spins as u64, Ordering::Relaxed);
     complete &= slab_stamped;
     complete &= SPAN_OPS_BEGUN.load(Ordering::SeqCst) == begun + own;
+    let Some(((_, tables), (daemon, ahead))) = cache else { return false };
     if complete {
         RELEASE_FREE.store(free, Ordering::SeqCst);
+        RELEASE_KVA_TABLES.store(tables, Ordering::SeqCst);
+        RELEASE_PAGEDAEMON.store(daemon, Ordering::SeqCst);
+        RELEASE_READAHEAD.store(ahead, Ordering::SeqCst);
         RELEASE_COMPLETE.store(epoch, Ordering::SeqCst);
     }
     complete
@@ -862,6 +878,9 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     // `free` was stored with that epoch.
     let complete = RELEASE_COMPLETE.load(Ordering::SeqCst);
     let free = RELEASE_FREE.load(Ordering::SeqCst);
+    let tables = RELEASE_KVA_TABLES.load(Ordering::SeqCst);
+    let daemon = RELEASE_PAGEDAEMON.load(Ordering::SeqCst);
+    let ahead = RELEASE_READAHEAD.load(Ordering::SeqCst);
     let last = RELEASE_LAST.load(Ordering::SeqCst);
     let retries = SLAB_STAMP_RETRIES.load(Ordering::Relaxed);
     let failed = SLAB_STAMP_FAILED.load(Ordering::Relaxed);
@@ -869,7 +888,8 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     let spun_max = SLAB_SETTLE_SPUN_MAX.load(Ordering::Relaxed);
     writeln!(
         out,
-        "span_release last={last} complete={complete} free_pages={free} slab_stamp_retries={retries} \
+        "span_release last={last} complete={complete} free_pages={free} kva_tables={tables} pagedaemon={daemon} \
+         readahead={ahead} slab_stamp_retries={retries} \
          slab_stamp_failed={failed} slab_settle_spins={spun} slab_settle_spins_max={spun_max}"
     )?;
     for id in arena_ids() {
