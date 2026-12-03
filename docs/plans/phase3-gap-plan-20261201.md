@@ -1138,6 +1138,89 @@ Deviations, each with its reason (DEV-39(2)):
 - **`HASH_COMPUTATIONS` counts the combined pass as one GNU hash.** L1's `repeated_symbol_index_is_hashed_once` asserts one GNU hash per distinct index, and the combined pass is that hash.
 - **dladdr's choice is made in two passes, not by changing `max_by_key`'s order.** The numeric pass admits a symbol whose name's first byte is in the string table and nonzero. Only an unterminated chosen name, which no linker writes, sends the search back to the old full scan, so the answer is the old scan's in that case too.
 
+## 19. The copy-on-write fault's cost (lane P, December 2)
+
+DEV-209(2). Profiled before any fix, at main ae9f3f55f plus profile-only counters (ddc4c975c, detached tree `ap-cowprof`).
+
+### How it was measured
+
+- **The instrument.** The `profile` kernel gains named work counters (dump version 3). A stopwatch laps through `handle_cow_fault_arm64` and `ProcessPageTable::resolve_cow_write`:
+  - `enter`: the handler's start through the mapping and page-table locks;
+  - `lookup`: the page walk and the sharing test;
+  - `alloc`, `copy`, `unmap`: the frame allocation, the 4 KiB copy, and clearing the entry and its custody record;
+  - `tlb`: the break-before-make invalidation (`tlbi vaae1is`, `dsb ish`, `isb`);
+  - `map`: the new entry, its custody record and the `dsb ishst`;
+  - `release`: the old frame's reference;
+  - `exit`: the lock releases.
+  Each lap reads CNTVCT again after recording, so the counters' own bookkeeping is in no stage. It is in the fault's total time (`FaultScope`), with the regime and the dispatch. Counts mark where a copy-on-write fault came from: `file.write-absent` (a store to an absent page of a private writable file mapping, which `resolve_file_page` maps read-only, so the store faults again and copies), `file.around-cow` (read-only neighbours fault-around maps in a private writable file mapping) and `cow.next-page` (a fault on the page after the same CPU's previous one in the same table).
+- **The run.** `scripts/bench-qemu-arm64.sh profile --run cow-main-20261202 --warmup` on the ARM64 QEMU rig, one profiled sample per case, 10:50 to 10:56 PM ET at load 3.88 / 5.96, under `breenix-bench-sitting`. compile.rustc-vv and process.rustc-first-output share one case.
+- **Trap entry and return** happen outside the handler, so the instrument does not see them. Section 5 (K-c) bounds them: anonymous-touch at main before K5 was 45.4 ms for 65,559 faults, 37.6 ms of it inside the handler, so 0.12 µs per fault or less goes to the user loop, entry and return together.
+
+### Counts per sample
+
+| Row | COW faults | copies | sole-owner upgrades | from relocation stores (`write-absent` + `around-cow`) | COW time, ms (mean µs) | anonymous zero-fill | file faults |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| compile.hello-object | 1,393 | 1,375 | 18 | 1,351 (88 + 1,263) | 1.91 (1.37) | 1,039 | 1,990 |
+| compile.rustc-vv, rustc-first-output | 1,392 | 1,373 | 19 | 1,351 (88 + 1,263) | 1.71 (1.23) | 257 | 924 |
+| process.fork-exec (100 children) | 1,126 | 921 | 205 | 0 | 1.26 (1.12) | 321 | 0 |
+| compile.bcc | 9,219 | 8,655 | 564 | 8,121 (531 + 7,590) | 10.30 (1.12) | 246,522 | 9,870 |
+| compile.bmake | 10,780 | 10,049 | 731 | 9,472 (619 + 8,853) | 12.93 (1.20) | 113,593 | 12,786 |
+| compile.bld | 10,622 | 9,963 | 659 | 9,472 (619 + 8,853) | 11.95 (1.13) | 95,496 | 12,685 |
+
+- **Each rustc start copies 1,351 pages of private file data.** These are ld-breenix's relocation stores into librustc_driver's writable loads (section 18). 1,338 of rustc-vv's 1,392 faults are on the page right after the previous one, so the stores run forward. The first store in each 16-page fault-around window is two faults: a file fault that maps the cache page read-only plus up to 15 read-only neighbours, then a copy-on-write fault. Each neighbour is one more copy-on-write fault. bcc, bmake and bld start rustc six or seven times (8,121 and 9,472 pages).
+- **fork-exec's copies come from fork, not files.** Per child there are 9.2 anonymous copies and 2.1 sole-owner upgrades, about 12.6 µs of the 103 µs profiled child.
+- **The receipts' `cow_faults` counts each fault twice.** `trace_cow_fault` runs in `handle_cow_fault_arm64` and again in `resolve_cow_write`, and both calls raise `COW_FAULT_TOTAL`. So hello-object's 2,742 per sample (ledger line 716) is 2 × 1,371 faults. claim-lint:ok: fork-exec's `/proc/stat` delta in this run is 2,206 for 1,103 faults, receipt.json under the run's process.fork-exec. The pair below quotes the profile's counts.
+
+### Where a copy-on-write fault's time goes
+
+Pooled over the six cases, 34,532 faults, 32,336 of them copies:
+
+| Stage | µs per fault | Share of the 1.16 µs in the handler |
+|---|---:|---:|
+| enter (locks) | 0.035 | 3% |
+| lookup (walk, sharing test) | 0.034 | 3% |
+| frame allocation | 0.082 | 7% |
+| 4 KiB copy | 0.248 | 21% |
+| unmap (entry and custody record) | 0.023 | 2% |
+| **TLB invalidation (break-before-make)** | **0.366** | **32%** |
+| map (entry, custody record, barrier) | 0.068 | 6% |
+| release of the old frame | 0.016 | 1% |
+| exit (lock releases) | 0.017 | 1% |
+| regime, dispatch and instrument bookkeeping | 0.27 | 23% |
+
+- **The invalidation is the largest stage.** The old entry is valid, so changing its output address takes break-before-make (Arm ARM, translation table updates): invalid, broadcast invalidate, wait for the other PEs' acknowledgement (`dsb ish`), then the new entry. A sole-owner upgrade costs 0.44 µs (2,196 upgrades pooled), most of it the same invalidation.
+- **The copy is second.** It takes 0.27 µs in rustc-vv and 0.51 µs in hello-object, about 8 to 15 GB/s from a source that is often not in cache.
+- **Against the anonymous fault.** A zero-fill fault takes 0.70 µs in rustc-vv and 0.895 µs pooled. Most of the COW fault's extra cost is the invalidation, which a new entry over an absent one does not need for break-before-make. K5 made anonymous faults cheap by mapping up to 16 pages per fault on a forward run: anonymous-touch takes 4,100 faults for 65,536 pages. A forward run of relocation stores is not amortised that way; it pays one fault, one invalidation and one copy per page (1,392 faults for 1,351 relocated pages in rustc-vv).
+
+### Which copy-on-write faults could be avoided outright
+
+- **Relocation stores into private file pages: the second fault and the invalidation.** The page is absent when the run reaches it, or was mapped read-only only by fault-around. A store to an absent page could copy at once and map the copy writable, as one fault with no read-only stage, so no valid entry has to be broken. The copy itself stays: a private store must not change the cache page.
+- **Sole-owner upgrades after fork:** 205 per 100 fork-exec children, 564 in bcc. They come from parents whose children have exec'd. A real vfork or posix_spawn (audit, process lane) would avoid them; fork-exec is already 0.55× Linux.
+- **Zero pages:** 0 of 32,336 copies. Anonymous memory is filled with a fresh zeroed frame per page (`anon_map::zeroed_frame`); a file hole's shared zero frame would count under `file.write-absent` or `file.around-cow`, which are file pages.
+- **Fork's anonymous copies** (921 per 100 children) are real copies of pages both sides may use.
+
+### Ranked fixes, with predictions
+
+The base is the R1 pair's after half (c6e9b490b, December 2): Breenix and Linux medians rustc-vv 6.83 / 4.68 ms, first-output 6.17 / 3.95 ms, hello-object 14.67 / 11.62 ms, fork-exec 0.116 / 0.212 ms, bcc 14.15 / 7.17 s, bmake 4.92 / 3.29 s, bld 3.79 / 2.51 s.
+
+1. **Copy at the store's own fault (this PR).** A store to an absent page of a private writable file mapping takes a private frame, copies the cache page into it, syncs it for execution if the mapping is executable, and maps it writable. It maps no read-only neighbours, so the next page's store comes back the same way and not through break-before-make.
+   - Removed per copied page: the invalidation (0.366 µs), the unmap and release (0.039 µs) and the copy-on-write fault's own lock and lookup passes. Added: the file fault's lookup, which is a binding lock and a record search. The first store of each window also loses its read-only install and its up to 15 neighbour installs.
+   - Saving: 0.45 to 0.7 ms per rustc start, about 0.6 ms (1,351 pages).
+   - Predicted ratios: **compile.rustc-vv 1.46 → 1.33** (1.31 to 1.36); **process.rustc-first-output 1.56 → 1.41** (1.38 to 1.45); **compile.hello-object 1.26 → 1.21** (1.20 to 1.22).
+   - Not reached, or too small to see: **process.fork-exec 0.55 → 0.55** (it copies no file pages); **compile.bcc 1.98 → 1.97**, **bmake 1.50 → 1.50**, **bld 1.51 → 1.51**. Their 8,121 to 9,472 pages save about 3 to 4 ms against rows of 3.8 to 14 s.
+   - Work-count oracle: a forward store over N pages of a private writable file mapping takes N + ⌈N/16⌉ faults and N break-before-make invalidations on main, and N faults and 0 invalidations at the head, with N copies on both. The profile counter: COW faults per rustc start fall from 1,392 to the 19 sole-owner and anonymous ones.
+2. **Store fault-ahead for private file mappings (not built).** Copy the following absent pages of a forward store run in the same fault, with K5's doubling window. This removes the remaining fixed cost per page (about 0.45 µs in the handler plus entry and return) for about 1,290 pages. Predicted about 0.7 ms more per rustc start: rustc-vv about 1.18, first-output about 1.23, hello-object about 1.15.
+   - **It needs a ruling first.** It copies pages before their own store, so those pages stop showing later changes to the file sooner than they do now. POSIX leaves that unspecified for `MAP_PRIVATE`. But `docs/plans/e3-page-cache.md` section 10 says the first store to a page copies it, and `mapped_coherence.rs` holds private readers to the file's later stores. That is a subsystem contract, not a detail (DEV-39(2)).
+3. **Invalidate only the CPUs that can hold the address space's ASID (not built).** This keeps a per-address-space set of CPUs that ran its ASID in the current generation, and uses a local `tlbi` when that set is only this CPU. It would cut the 0.366 µs stage from fork copies and sole-owner upgrades: fork-exec about 4% (0.55 → 0.53). It would also apply to the other broadcast invalidations (munmap, mprotect, the anonymous fault's new-entry flush). It changes the TLB maintenance interface, so it is the coordinator's call.
+
+### Contracts kept by fix 1
+
+- **No process observes another's writes through a shared frame.** A private file page is made writable only on a frame the fault just allocated and filled. `entry_flags` keeps a cache page read-only in a private mapping, as on main, and fix 1 adds no path that maps it writable. The copy is taken under the file's map lock, which keeps the cache page from being replaced or reclaimed meanwhile.
+- **Reference counts stay exact.** The copy is mapped through `map_page`, which records it as an owned leaf with one reference, the same state a copy-on-write break leaves. So fork, exit, munmap, mprotect and madvise handle it as they handle a broken page. The cache page's references do not change, because fix 1 does not map it on this path. A frame taken for a fault that ends another way (a racing install, a fill, a parked copy, a signal, a failed install) goes back to the allocator.
+- **Break-before-make.** The copy goes into an entry that was invalid, under the page-table lock that the fault holds from the absence check to the install. Neither architecture caches an invalid entry, so no old translation needs removing. The read path's other entries are unchanged.
+- **Instruction-cache sync.** In an executable private mapping, the copy is cleaned to the point of unification and the instruction cache invalidated before the entry is written, as the copy-on-write copy is (K5 PR 1's rule).
+- **Memory.** A store can no longer leave read-only neighbour entries behind. Each page gets a private frame only when its own store reaches it, as before.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
