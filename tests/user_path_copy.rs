@@ -14,8 +14,60 @@ extern crate alloc;
 #[path = "../kernel/src/syscall/user_path.rs"]
 mod user_path;
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::collections::BTreeMap;
-use user_path::{copy_path, UserSource, EFAULT, ENAMETOOLONG};
+use user_path::{copy_path, UserSource, EFAULT, ENAMETOOLONG, ENOMEM};
+
+/// The system allocator, except that while `GROWTH_REFUSED` is set on a thread,
+/// that thread's allocations of more than `RUN` bytes fail: the kernel heap
+/// under pressure, where the copy's first 256-byte reservation succeeds and
+/// any growth of it does not.
+struct Pressure;
+
+thread_local! {
+    static GROWTH_REFUSED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn refused(size: usize) -> bool {
+    size > user_path::RUN && GROWTH_REFUSED.with(Cell::get)
+}
+
+// SAFETY: each of the three methods forwards to `System` or returns null,
+// which the `GlobalAlloc` contract allows as an allocation failure.
+unsafe impl GlobalAlloc for Pressure {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if refused(layout.size()) {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: forwarded unchanged.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: forwarded unchanged.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if refused(new_size) {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: forwarded unchanged.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Pressure = Pressure;
+
+/// `copy_path` with growth past the first reservation refused.
+fn copy_under_pressure(memory: &mut Memory, ptr: u64) -> Result<Vec<u8>, u64> {
+    GROWTH_REFUSED.with(|refused| refused.set(true));
+    let got = copy_path(memory, ptr, MAX);
+    GROWTH_REFUSED.with(|refused| refused.set(false));
+    got
+}
 
 const PAGE: u64 = 4096;
 const MAX: usize = 4096;
@@ -211,4 +263,33 @@ fn bytes_with_the_top_bit_set_or_value_one_are_not_taken_for_the_nul() {
             assert_eq!(check(&mut memory, ptr).unwrap(), path);
         }
     }
+}
+
+#[test]
+fn a_run_is_reserved_only_for_bytes_before_the_nul() {
+    // A 128-byte pathname that ends at a page boundary, with the heap refusing
+    // any growth past the first 256-byte reservation. Read byte by byte, the
+    // copy needs no more room than that: it succeeds when the next page starts with
+    // the NUL and is EFAULT when the next page is unmapped or outside the
+    // range. Only a pathname longer than the reservation is ENOMEM.
+    let boundary = BASE + 2 * PAGE;
+    let ptr = boundary - 128;
+    for next in ["nul", "unmapped", "outside"] {
+        let end = if next == "outside" { boundary } else { BASE + 64 * PAGE };
+        let mut memory = Memory::new((BASE, end));
+        memory.map(BASE / PAGE + 1);
+        memory.put(ptr, &[b'p'; 128]);
+        if next == "nul" {
+            memory.map(BASE / PAGE + 2);
+            memory.put(boundary, &[0]);
+        }
+        let expected = memory.expected(ptr);
+        assert_eq!(copy_under_pressure(&mut memory, ptr), expected, "next page {next}");
+    }
+    let mut memory = Memory::new((BASE, BASE + 64 * PAGE));
+    memory.map(BASE / PAGE + 1);
+    memory.map(BASE / PAGE + 2);
+    memory.put(ptr, &[b'p'; 300]);
+    memory.put(ptr + 300, &[0]);
+    assert_eq!(copy_under_pressure(&mut memory, ptr), Err(ENOMEM));
 }
