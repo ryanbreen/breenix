@@ -36,9 +36,13 @@ fn source(rel: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 
-/// The text of `fn name` up to the next top-level item or the file's end.
+/// The text of `fn name`, generic or not, up to the next top-level item or
+/// the file's end.
 fn function<'a>(text: &'a str, name: &str) -> &'a str {
-    let start = text.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("fn {name} not found"));
+    let start = text
+        .find(&format!("fn {name}("))
+        .or_else(|| text.find(&format!("fn {name}<")))
+        .unwrap_or_else(|| panic!("fn {name} not found"));
     let rest = &text[start..];
     let end = rest[1..].find("\n}\n").map_or(rest.len(), |at| at + 3);
     &rest[..end]
