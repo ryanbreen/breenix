@@ -173,10 +173,11 @@ charge. [V1 reservation bound](../fs/breenfs-format.md#28-enospc-reservation)
   pin. The worker fills the v1 birth generation from the assigned checkpoint
   and reconciles the same identity on install.
   [Current ID allocation](../../kernel/src/fs/breenfs/ops.rs#L1944)
-- Failed disk or unit reservation returns ENOSPC in the syscall after the
-  existing allowed pressure retry outside locks. A configured quota check
-  charges its owner and returns EDQUOT at this same boundary, including
-  any owner transfer, before changing the overlay. Return unused quota
+- A refused conservative disk or unit grant takes the ordered exact path
+  below. That path returns ENOSPC if the existing allocation policy still
+  refuses the operation. A configured quota check charges its owner and
+  decides EDQUOT at the same boundary, including any owner transfer,
+  before changing the overlay. Return unused quota
   estimates at settlement. Actual charges follow the installed resource
   and open-orphan ownership until release. DEV-39(2) code-fit detail.
   BreenFS v1 has no quota ledger and uses EMLINK for representational
@@ -185,7 +186,7 @@ charge. [V1 reservation bound](../fs/breenfs-format.md#28-enospc-reservation)
   quota format. Bucket overflow still returns ENOSPC.
   [Present syscall error mapping](../../kernel/src/fs/breenfs/vfs.rs#L8415)
 
-### Near-full volumes — coordinator decision pending
+### Near-full volumes (DEV-207)
 
 At FS root level 3 (main's `fs_height`), a clean v1 create or mkdir with
 no orphan-growth charge and a non-private root prices
@@ -201,18 +202,19 @@ retry cannot reduce a singleton's charge on the same certified geometry.
 [SPACE estimate and global reserve](../../kernel/src/fs/breenfs/reserve.rs#L52)
 [Current pressure retry](../../kernel/src/fs/breenfs/vfs.rs#L4608)
 
-DEV-205(3a) has the foreground take a conservative grant or report
-ENOSPC. The planned worker preflight covers an uncertified shape or
-workspace bound. Extending synchronous private preparation to otherwise
-certified operations under disk or unit pressure would move their
-materialization before success. A coordinator ruling must choose whether
-to authorize that fallback or accept earlier ENOSPC for these operations.
-For a fallback, PR 2's fixed-state check should first pass the same
-near-full image through main, then require D8 to admit a create and a
-mkdir on separate copies while protecting the reserve. Include an
-overwrite rename at an independently measured main-fit/D8-refuse
-boundary. On a copy with genuine exhaustion it should still return
-ENOSPC before publishing any name, inode or credit change.
+When blocks or complete node units cannot fund the conservative grant,
+close admission and ask the worker to drain the preceding queue in order.
+Wait with the mount and overlay locks released. Keep admission closed
+until the exact caller has run the existing foreground reservation,
+prepare, plan and apply under the mount lock. V1 has no quota ledger.
+The exact path uses the same grant and error mapping as the current
+foreground operation, including its existing pressure retry and reserve
+policy. Its grant remains separate from the queue's worker workspace.
+
+PR 2's fixed-state create oracle uses 128 blocks of available headroom for
+the exact leg and 649 for the fast leg on the certified empty image.
+The existing near-full accounting fixture exercises the v1 grant and
+remains the check for its 116-block price.
 
 ### Custody and return
 
@@ -521,14 +523,46 @@ layouts and bucket/page maxima, including allocator rounding and index
 growth. Count worst-case range boundary entries, old/new PENDING coalesces,
 and device/cache publication staging within the reservation. Charge page
 frames separately against the existing dirty budget and retain immutable
-handles through the cut. Bound restart by cloning a touched index chunk
-or recording a bounded undo entry for each affected range/edge. The
-production restart currently copies whole FREE, DEAD and PENDING state.
-A fixed cap over only leaf encodings cannot cover that path on a large
-volume. Use the touched-state copy/journal in both the normal attempt
-and protected retry, with separately budgeted promotion/reap slices.
+handles through the cut. Use the same bounded index changes in the normal
+attempt and protected retry. Keep separately budgeted promotion and reap
+slices outside an ordinary namespace batch.
 [Current restart copy](../../kernel/src/fs/breenfs/txn.rs#L520)
 [V1 parked generation](../../kernel/src/fs/breenfs/vfs.rs#L5735)
+
+### Persistent index credits (DEV-211)
+
+Use a sparse journal over the frozen FREE, DEAD and PENDING indexes.
+The worker looks up unchanged keys in the frozen indexes and consults its
+journal for replacements, additions and removals. Both FREE orderings
+must see the same changes. PENDING replacements include the keys removed
+by coalescing. This keeps preparation and restart proportional to touched
+keys. After successful publication, fold the journal into the original
+index storage and carry that storage forward. The journal stays private
+until install. A retry discards only the journal and its scratch state.
+
+Admission needs real normal-allocator backing for new index entries and
+any accompanying index growth. Each operation funds that space before
+publishing. Price FREE additions in both orderings from the operation's
+allocation bound, DEAD additions from its release heads, PENDING additions
+from its delayed heads and retirement bound, and any persistent extent or
+node-map entry from the operation that adds it. Include index container
+overhead in those counts. If credit allocation is refused, return ENOMEM
+before visibility or take the ordered exact path where the existing
+operation can proceed on that path. Unused backing returns at install.
+
+The protected workspace pays for the journal, planning, sort and other
+temporary buffers. Assert that its free bytes equal its provisioned size
+after install. Check the same invariant in the host refusal fixture for
+the original sealed prefix and a successor accepted before the first
+retry completes. Keep the normal heap refusing across both installs
+and read both results from the cold checkpoint.
+
+The existing v1 preparation copy and continuing Files view still move a
+complete `SpaceState` across the publish boundary. In addition to the
+journal, protected retry needs backing for the publication headers.
+The parked path currently calls `publication_storage` before it even
+reopens the seed. Continuing ROOT records and any retained buffer must
+use admission-backed or already-owned storage if they survive install.
 
 Seal before exceeding the protected bound. If a singleton cannot be
 certified from its worst-case shape, the private worker preflight may

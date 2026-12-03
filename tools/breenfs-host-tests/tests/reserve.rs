@@ -204,7 +204,7 @@ fn available_saturates_when_free_space_is_below_reserve_or_outstanding() {
 
 #[test]
 fn d8_fragmented_blocks_cannot_fund_a_node_grant() {
-    use breenfs_host_tests::deferred::{Capacity, EditCredit, EditQueue, SpaceBound};
+    use breenfs_host_tests::deferred::{Admission, Capacity, EditCredit, EditQueue, SpaceBound};
     use breenfs_host_tests::space::FreeIndex;
     use std::collections::VecDeque;
 
@@ -241,9 +241,25 @@ fn d8_fragmented_blocks_cannot_fund_a_node_grant() {
     assert_eq!(queue.sealed().copied().collect::<Vec<_>>(), [b"granted"]);
     assert_eq!(queue.uncharged(installed), competing);
     let mut retired = VecDeque::with_capacity(1);
-    assert!(queue.begin_exact());
+    assert!(matches!(
+        queue.admit_or_drain(b"ordered", EditCredit::CREATE, installed, certificate, 1),
+        Admission::DrainThenExact(b"ordered")
+    ));
     assert!(!queue.exact_ready());
     assert!(queue.append(b"waiting", EditCredit::CREATE, installed, certificate, 1).is_err());
+    // Even when enough capacity appears, a concurrent caller cannot overtake
+    // the exact caller. An interrupted drain leaves the worker's grant intact.
+    let capacity = Capacity { blocks: 1296, units: 324 };
+    assert!(matches!(
+        queue.admit_or_drain(b"waiting", EditCredit::CREATE, capacity, certificate, 1),
+        Admission::Wait(b"waiting")
+    ));
+    queue.cancel_exact();
+    assert_eq!(queue.uncharged(installed), competing);
+    assert!(matches!(
+        queue.admit_or_drain(b"ordered", EditCredit::CREATE, installed, certificate, 1),
+        Admission::DrainThenExact(b"ordered")
+    ));
     queue.retire(&mut retired);
     assert!(queue.exact_ready());
     queue.end_exact();

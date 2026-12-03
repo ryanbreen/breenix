@@ -168,6 +168,16 @@ pub struct EditQueue<T> {
     exact_pending: bool,
 }
 
+/// The result of testing an edit's credits under admission exclusion.
+pub enum Admission<T> {
+    Queued,
+    /// This caller owns the exact gate. It must drain the queue outside
+    /// exclusion and keep the gate closed through the foreground edit.
+    DrainThenExact(T),
+    /// Another exact caller owns the gate. Retry admission after it opens.
+    Wait(T),
+}
+
 impl<T> EditQueue<T> {
     pub fn with_slots(slots: usize) -> Result<Self, Error> {
         Ok(Self {
@@ -212,6 +222,23 @@ impl<T> EditQueue<T> {
         Ok(())
     }
 
+    /// Close admission in the same critical section as a refused append.
+    /// No new suffix can overtake the exact caller after that refusal.
+    pub fn admit_or_drain(
+        &mut self,
+        record: T,
+        credit: EditCredit,
+        capacity: Capacity,
+        space: Option<SpaceBound>,
+        inode_tickets: u64,
+    ) -> Admission<T> {
+        match self.append(record, credit, capacity, space, inode_tickets) {
+            Ok(()) => Admission::Queued,
+            Err(record) if self.begin_exact() => Admission::DrainThenExact(record),
+            Err(record) => Admission::Wait(record),
+        }
+    }
+
     pub fn seal(&mut self) -> bool {
         if !self.sealed.records.is_empty() || self.open.records.is_empty() {
             return false;
@@ -222,7 +249,7 @@ impl<T> EditQueue<T> {
 
     /// Close admission before the caller drops exclusion to request a
     /// worker drain. Other exact callers wait for the current owner's turn.
-    pub fn begin_exact(&mut self) -> bool {
+    fn begin_exact(&mut self) -> bool {
         if self.exact_pending {
             return false;
         }
@@ -238,6 +265,14 @@ impl<T> EditQueue<T> {
 
     pub fn end_exact(&mut self) {
         assert!(self.exact_ready());
+        self.exact_pending = false;
+    }
+
+    /// The exact caller left before reaching the foreground mutation, for
+    /// example because its wait was interrupted. The sealed worker still
+    /// owns its full prefix and its credits.
+    pub fn cancel_exact(&mut self) {
+        assert!(self.exact_pending);
         self.exact_pending = false;
     }
 
