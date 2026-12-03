@@ -1821,3 +1821,23 @@ fn d8_warm_create_admits_without_mount_holds_or_tree_edits() {
     assert_eq!((*holds.borrow(), edits), (0, [0, 0]));
     assert_eq!(fs.lookup(ROOT_DIR, b"warm-create"), Ok(ino));
 }
+
+#[test]
+fn d8_refused_create_open_leaves_no_name_or_inode_ticket() {
+    let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_271);
+    enable_deferred_metadata(&fs);
+    let check = |_: NodeAttrs| Ok(InodeAttrs::new(0o600, 0, 0));
+    let mut provisional = None;
+    let mut held_mount = false;
+    let result = fs.create_open(ROOT_DIR, b"refused-open", NodeKind::Regular, &check, &mut |node| {
+        provisional = Some(node.ino);
+        held_mount = super::measurement::mount_excluded();
+        Err(Errno(ENOMEM))
+    });
+    assert_eq!(result, Err(Errno(ENOMEM)));
+    let candidate = provisional.expect("the call did not reach descriptor preparation");
+    assert_eq!(fs.lookup(ROOT_DIR, b"refused-open"), Err(Errno(ENOENT)));
+    assert_eq!(fs.getattr(candidate), Err(Errno(ENOENT)));
+    assert_eq!(fs.create(ROOT_DIR, b"following-open", regular()), Ok(candidate));
+    assert!(!held_mount, "deferred descriptor preparation held MountLock");
+}
