@@ -728,7 +728,8 @@ tree. [Lookup, open and stat](../../kernel/src/fs/breenfs/vfs.rs#L6892)
 | --- | --- | --- |
 | 1 | This design and the D7 plan | Review the credit derivation, live-view/sync cuts and ratio arithmetic. Documentation only. |
 | 2 | Grant ledger, structural certificates, range cut and protected bounded worker workspace. Host paths. | Drive a fixed fragmented FREE map with more blocks than the grant requires and too few complete units, then admit a competing allocator. The old block-only grant succeeds and cannot fund the edit. Assert refusal before publish and exact return on a prepared restart. Through the production tree store, cut a multi-leaf inode range containing xattrs and extents on a shared tree. Count addresses and heads against the tables and compare surviving keys and refs, including DEAD. Exercise the SPACE closure on a split/merge-heavy small tree and shared clone with retirements and PENDING coalesces. Force both the optimistic refusal and the normal allocator's refusal while protected retry completes the exact batch. |
-| 3 | Overlay-backed readers, ordered queue and freeze/install handoff, kept inactive for production writers until all bypasses participate | Pause between private apply and install. With a newer same-name replacement and an outstanding older reader, require path/open/stat/getdents to return the correct view and the saved cookie to resume. A create-open preparation refusal publishes neither name nor inode. The new mode must show zero mount holds and tree edits for the warm metadata admission. Old main fails that work count. |
+| 3 | BreenFS backend readers, ordered queue and freeze/install handoff (DEV-216). Production admission stays disabled. | At the BreenFS boundary, exercise held-worker lookup/stat/open, open racing a replacement, prefix install with a retained old view and a saved directory cookie, create-open refusal, warm-create work counts, and DEV-207's worker checksum latch. Reject a duplicate against the queued name without draining its record or consuming an inode ID. |
+| 3b | Shared VFS reader-view contract after S1, before activation | Cold namei obtains binding and attributes from one view and revalidates ancestors. Getdents reads dot, dot-dot and the entries from one directory view. Use the deferred syscall-level witness, and check unchanged per-call work for viewless stat, walk, open and getdents, with the all-rows pair. |
 | 4 | Full namespace mutators, cache pins, orphan/service and data barriers. Activate only where all producers share admission. | Run a fixed sequence of link, overwrite rename, last unlink, preexisting open descriptor, first-page write, setattr, and rmdir racing child create. Across a pause and resume, check attrs, inode identity, bytes, nlink, cookie visibility and exact final-close settlement. Include a synced prefix with newer accepted edits and inject the v1 crash cuts above. An old path or naive reorder must fail the live-work or exact-state assertion. |
 | 5 | Leaf-run grouping and bounded worker tuning within the proven credit envelope | Drive grouped versus sequential production apply over the same fixed interleaved multi-directory edits, including a split, a same-key overwrite and a barrier. Verify identical observable checkpoint state and counts for full descents, copied paths, encodes and queue/credit settlements. The old per-operation planning does more full descents. Price admission stalls and deferred work with a matched pair only when authorized by that implementation brief. |
 
@@ -744,6 +745,51 @@ while existing writes expect a materialized inode. Readers retain the
 published view's generation pin because registering a fresh pin on a
 writable mount requires MountLock and DEV-205 places foreground reads
 outside that lock.
+
+PR 3 implementation details (DEV-39(2), DEV-216). Each queue slot carries
+one immutable edit with parent and inode post-images, so readers can
+check at most two records for the name, inode or cookie before walking
+the pinned base. The queue holds credits separately from the reader's
+reference to the edit, so a long directory read cannot hold a settled
+batch's funding. A non-last unlink uses the same four point-edit envelope
+as link because it changes the binding, index, parent and surviving inode
+and leaves no orphan. The existing one-leaf certificate must have room
+for two envelopes to admit a suffix before the preceding install. The
+staged exact path drains the queue before using the legacy transaction
+for readers and writers, because PR 4 owns the ordered exact producer
+bridge and coherence with live data and cache custody.
+Tagged readers use the existing tree selection and tagged edits use ordered
+exact admission because the staged funding certificate covers one untagged
+root. Queued booted-root edits advance the epoch at append because that is
+the visibility cut, with ROOT_FREEZE taking the existing MountLock-to-overlay
+order so its flag transition cannot split final admission.
+For the staged path, fsync waits for queued namespace work at the mount
+barrier because per-inode admission fences depend on those producers.
+
+Under DEV-217(1), the overlay's VNode table also interns locked opens
+because a reader must keep the same VNode and cache across the ordered
+exact transition without taking MountLock. On an overlay mount, the
+transaction's per-inode state identifies an attached open by its touch
+record. Only the VNode table holds the registry's weak pointer. Last
+close removes that pointer immediately and the existing notification
+path settles an attached open-inode entry. The retained cache index has
+separate exclusion so a deferred reopen can reuse pages left by a
+locked open of the same incarnation. E3 section 15 records the order.
+
+DEV-217(2) ties deferred admission to a compile-time shared-space funding
+flag. PR 4 owns shared reservations and retirement for all producers
+through install and protected retry. Its oracle accepts a create under
+fixed competing allocation pressure and checks durable visibility after
+reopen. Changing either flag requires a coordinator ruling.
+
+On a create-open, a provisional slot owns the name and next inode
+through descriptor preparation. A refusal leaves the visible sequence,
+name and inode unchanged. A birth is assigned to the generation of its
+queue slot, so admission rechecks whether a seal advanced that generation
+even if the seal preserved the visible sequence. The next base's pin and
+storage are reserved before the checkpoint publishes. Installation
+replaces the base and retires the matching sealed sequence in one overlay
+section, and old base references leave after exclusion.
 
 The initial counter certificate covers a singleton create with exclusive
 leaf roots and enough verified SPACE leaf room. The growing shared-tree
