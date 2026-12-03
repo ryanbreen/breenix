@@ -2300,3 +2300,26 @@ fn d8_general_writes_use_the_ordered_exact_path() {
     assert_eq!(saved[0], b'x');
     assert_eq!(&saved[1..], &bytes[1..]);
 }
+
+#[test]
+fn d8_accepted_create_keeps_its_grant_against_a_competing_allocator() {
+    const QUEUED: u64 = 648;
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_294);
+    enable_deferred_metadata(&fs);
+    let (headroom, free) = {
+        let state = fs.inner.state.lock();
+        (state.reservations.available(state.durable.free_blocks), state.durable.free_blocks)
+    };
+    let ino = fs.create(ROOT_DIR, b"accepted", regular()).unwrap();
+    assert_eq!(fs.statfs().unwrap().available_blocks, headroom - QUEUED);
+    let pressure = {
+        let mut state = fs.inner.state.lock();
+        assert!(state.reservations.reserve(free, headroom - QUEUED + 1, Operation::Allocate).is_err());
+        state.reservations.reserve(free, headroom - QUEUED, Operation::Allocate).unwrap()
+    };
+    assert_eq!(fs.statfs().unwrap().available_blocks, 0);
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_295);
+    assert_eq!(cold.lookup(ROOT_DIR, b"accepted"), Ok(ino));
+    fs.inner.state.lock().reservations.release(pressure);
+}
