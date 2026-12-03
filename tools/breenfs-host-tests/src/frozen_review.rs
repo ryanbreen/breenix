@@ -1802,12 +1802,80 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
     assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, SUCCESSOR.len()), SUCCESSOR);
 }
 
-fn enable_deferred_metadata(fs: &Fs) {
+fn enable_deferred_metadata<W: Wait + 'static>(fs: &BreenFs<W>) {
     // Room for independent host fixtures when libtest runs them in parallel.
     let mut state = fs.inner.state.lock();
     state.deferred = Some(Deferred::new(8 * 1024 * 1024 * 1024).unwrap());
-    fs.inner.overlay.call_once(|| Fs::new_overlay(&fs.inner, &state).unwrap());
+    fs.inner.overlay.call_once(|| BreenFs::new_overlay(&fs.inner, &state).unwrap());
     fs.inner.deferred_admission.store(true, Ordering::Release);
+}
+
+#[test]
+fn d8_tagged_trees_stay_readable_and_writable_during_root_freeze() {
+    use super::staging_tree::{clone_root, freeze, persistent, thaw};
+
+    let fs = persistent();
+    clone_root(&fs, b"draft", 0);
+    let default = fs.default_root_inode();
+    let staging = fs.attach_staging(b"draft").unwrap();
+    let directory = NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) };
+    let default_child = fs.create(default, b"before", directory).unwrap();
+    let staging_child = fs.create(staging, b"before", directory).unwrap();
+    fs.sync().unwrap();
+    enable_deferred_metadata(&fs);
+
+    let frozen = freeze(&fs).unwrap();
+    for (dir, child) in [(default, default_child), (staging, staging_child)] {
+        assert_eq!(fs.lookup(dir, b"before"), Ok(child));
+        assert_eq!(fs.getattr(child).unwrap().kind, NodeKind::Directory);
+        assert_eq!(fs.parent(child), Ok(dir));
+        let parent = fs.open(dir).unwrap();
+        assert_eq!(fs.lookup_open(&parent, b"before").unwrap().ino, child);
+        let mut entries = Vec::new();
+        fs.readdir(dir, 0, &mut |entry, _| {
+            entries.push(entry.ino);
+            Ok(true)
+        }).unwrap();
+        assert_eq!(entries, [child]);
+        let mut opened = None;
+        fs.create_open(dir, b"after", NodeKind::Regular,
+            &|_| Ok(InodeAttrs::new(0o600, 0, 0)), &mut |node| {
+                opened = Some(node.ino);
+                Ok(())
+            }).unwrap();
+        let created = opened.unwrap();
+        assert_eq!(created & ops::TREE_TAGS, dir & ops::TREE_TAGS);
+        assert_eq!(fs.lookup(dir, b"after"), Ok(created));
+    }
+    fs.sync().unwrap();
+    assert_eq!(freeze(&fs), Ok(frozen));
+    thaw(&fs);
+}
+
+#[test]
+fn d8_root_freeze_counts_accepted_creates_and_refuses_a_provisional_open() {
+    use super::staging_tree::{epoch, freeze, thaw};
+
+    let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_278);
+    enable_deferred_metadata(&fs);
+    let before = epoch(&fs);
+    let accepted = fs.create(ROOT_DIR, b"accepted", regular()).unwrap();
+    assert_eq!(fs.lookup(ROOT_DIR, b"accepted"), Ok(accepted));
+    assert_eq!(epoch(&fs), before + 1);
+    publish_open(&fs);
+
+    let mut frozen = None;
+    let result = fs.create_open(ROOT_DIR, b"provisional", NodeKind::Regular,
+        &|_| Ok(InodeAttrs::new(0o600, 0, 0)), &mut |_| {
+            frozen = Some(freeze(&fs).unwrap());
+            Ok(())
+        });
+    assert_eq!(result, Err(Errno(EROFS)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"provisional"), Err(Errno(ENOENT)));
+    assert_eq!(frozen, Some(before + 1));
+    assert_eq!(epoch(&fs), before + 1);
+    thaw(&fs);
+    assert_eq!(fs.create(ROOT_DIR, b"retry", regular()), Ok(accepted + 1));
 }
 
 #[test]
