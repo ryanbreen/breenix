@@ -97,6 +97,9 @@ name = "arm64_dispatch_lock_structure"
 name = "arm64_kernel_pools_structure"
 
 [[test]]
+name = "arm64_preempt_update_structure"
+
+[[test]]
 name = "arm64_sp_frame_slot"
 
 [[test]]
