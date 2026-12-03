@@ -748,11 +748,7 @@ impl NamespaceRoot {
                 if k.offset >= next_index {
                     return Err(Error::EIO);
                 }
-                let mut records = dir_records(bytes)?;
-                if records.len() != 1 {
-                    return Err(Error::EIO);
-                }
-                Ok(emit(k.offset + 1, records.remove(0)))
+                Ok(emit(k.offset + 1, dir_index_record(bytes)?))
             },
         )
     }
@@ -1851,11 +1847,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 if k.offset >= inode.next_index {
                     return Err(Error::EIO);
                 }
-                let mut records = dir_records(bytes)?;
-                if records.len() != 1 {
-                    return Err(Error::EIO);
-                }
-                let mut record = records.remove(0);
+                let mut record = dir_index_record(bytes)?;
                 record.ino = self.namespace_ino(dir, record.ino).map_err(|_| btree::Error::InvalidNode)?;
                 Ok(emit(k.offset + 1, record))
             },
@@ -3200,6 +3192,15 @@ pub fn key(object: u64, item_type: u8, offset: u64) -> Key {
         offset,
     }
 }
+/// A cookie key has exactly one record, unlike a DIR_ENTRY collision bucket.
+fn dir_index_record(bytes: &[u8]) -> Result<DirRecord, Error> {
+    let record = DirRecord::decode(bytes)?;
+    if record.encoded_len() != bytes.len() {
+        return Err(Error::EIO);
+    }
+    Ok(record)
+}
+
 pub fn dir_records(mut bytes: &[u8]) -> Result<Vec<DirRecord>, Error> {
     let mut out = Vec::new();
     while !bytes.is_empty() {

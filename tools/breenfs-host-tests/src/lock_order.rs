@@ -633,6 +633,28 @@ fn reply(fs: &Fs, dir: u64, budget: usize) -> Result<Vec<(Vec<u8>, u64)>, Errno>
     Ok(out)
 }
 
+/// A warm listing needs one owned name per record and the pass's batch storage.
+#[test]
+fn warm_readdir_allocates_only_names_and_batch_storage() {
+    let (disk, inos) = image();
+    let fs = mount(&disk, 154);
+    let expected = names(&fs, inos.d).unwrap();
+    assert_eq!(expected.len(), 600);
+
+    let mut seen = 0;
+    let (resume, requests) = super::dirty_heap_bound::sweep_allocation(0, || {
+        fs.readdir(inos.d, 2, &mut |entry, cookie| {
+            let (name, next) = &expected[seen];
+            assert_eq!((&entry.name, cookie), (name, *next));
+            seen += 1;
+            Ok(true)
+        })
+    });
+    assert_eq!(seen, expected.len());
+    assert_eq!(resume.unwrap(), expected.last().unwrap().1);
+    assert!(requests <= seen + 16, "{requests} heap requests for {seen} entries");
+}
+
 /// Design §8 E2.5, a late miss in readdir: the first leaf is cached and a
 /// later one cold, so a pass emits entries before it needs the device, and a
 /// commit adds an entry while the read is out. The reply has no duplicate
