@@ -2283,3 +2283,20 @@ fn d8_failed_prefix_fsync_distinguishes_covered_inodes() {
     assert_eq!(fs.sync(), Err(Errno(EIO)));
     assert!(disk.image() == durable);
 }
+
+#[test]
+fn d8_general_writes_use_the_ordered_exact_path() {
+    let (disk, fs) = mount(image(16384, 4096, &[(b"existing", 0, 0)]), true, 2_415_156_292);
+    enable_deferred_metadata(&fs);
+    let queued = fs.create(ROOT_DIR, b"funded", regular()).unwrap();
+    let node = open(&fs, b"existing");
+    let bytes = [0xc7; BLOCK_SIZE + 1];
+    assert_eq!(write_at(&fs, &node, 0, &bytes), Ok(bytes.len()));
+    assert_eq!(write_at(&fs, &node, 0, b"x"), Ok(1));
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_293);
+    assert_eq!(cold.lookup(ROOT_DIR, b"funded"), Ok(queued));
+    let saved = read_at(&cold, &open(&cold, b"existing"), 0, bytes.len());
+    assert_eq!(saved[0], b'x');
+    assert_eq!(&saved[1..], &bytes[1..]);
+}
