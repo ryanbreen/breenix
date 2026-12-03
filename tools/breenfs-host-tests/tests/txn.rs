@@ -455,3 +455,60 @@ fn edits_match_btreemap_and_preserve_old_root() {
         assert!(publish(&store, &mut txn).is_empty());
     }
 }
+
+// Both roots initially share the same tree. Editing the victim makes some of
+// its leaves private while leaving the old root and both boundary neighbors
+// intact. Cutting the range must be able to hand off a complete private
+// subtree to DEAD, including the references that subtree still owns.
+#[test]
+fn d8_range_cut_retains_shared_keys_and_dead_extent_ownership() {
+    const VICTIM: u64 = 17;
+    let (mut store, mut old_root, mut old_space, _) = fixture(0, true, 0);
+    let before = key(0);
+    let after = Key { object: 18, ..before };
+    btree::insert(&mut store, &mut old_root, before, b"before").unwrap();
+    btree::insert(&mut store, &mut old_root, after, b"after").unwrap();
+
+    let extent = Extent { phys_start: 9_900, phys_len: 1, extent_offset: 0, num_blocks: 1, flags: 0 };
+    let mut keys = Vec::new();
+    for offset in 0..18 {
+        let extent_key = Key { object: VICTIM, item_type: format::EXTENT, offset: offset * 4096 };
+        let xattr = Key { object: VICTIM, item_type: format::XATTR, offset };
+        btree::insert(&mut store, &mut old_root, extent_key, &extent.encode()).unwrap();
+        btree::insert(&mut store, &mut old_root, xattr, &vec![offset as u8; 4096]).unwrap();
+        keys.push(extent_key);
+        keys.push(xattr);
+    }
+    btree::insert(&mut store, &mut old_space,
+        Key { object: extent.phys_start, item_type: format::REF, offset: 1 },
+        &Ref { refcount: 18, kind: 3, alloc_generation: 1, crcs: vec![0] }.encode().unwrap(),
+    ).unwrap();
+    let mut old_nodes = BTreeSet::new();
+    let mut old_items = BTreeMap::new();
+    walk(&store, old_root, &mut old_nodes, &mut old_items, None);
+    assert!(old_root.level > 0);
+    for addr in old_nodes {
+        add_ref(&mut store, &mut old_space, addr, 1, if addr == old_root.addr { 2 } else { 1 });
+    }
+    let mut root = old_root;
+    let mut txn = Transaction::new(&store, old_space, 2).unwrap();
+    for &key in &keys {
+        if key.item_type == format::XATTR {
+            txn.insert(&mut root, key, &[0x99; 4096]).unwrap();
+        }
+    }
+    // Main's whole-inode deletion issues one point delete per victim key.
+    for key in keys {
+        txn.delete(&mut root, key).unwrap();
+    }
+    assert_eq!(contents(&txn.view(), root, Some(2)),
+        BTreeMap::from([(before, b"before".to_vec()), (after, b"after".to_vec())]));
+    assert_eq!(contents(&txn.view(), old_root, Some(2)), old_items);
+    txn.update_root(1, root_record(root)).unwrap();
+    let space_root = txn.settle().unwrap();
+    let space_items = contents(&txn.view(), space_root, Some(2));
+    assert!(space_items.keys().any(|key| key.item_type == format::DEAD),
+        "a whole victim subtree must keep its outgoing references as DEAD");
+    assert!(space::reference(&txn.view(), space_root, extent.phys_start, 1)
+        .unwrap().unwrap().refcount >= 18);
+}
