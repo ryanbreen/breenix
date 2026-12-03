@@ -305,3 +305,51 @@ fn a_refused_install_fails_the_fault_and_keeps_no_copy() {
     assert_eq!(space.live_private_frames(), 0, "a copy leaked");
     space.assert_cache_untouched();
 }
+
+/// The text of `fn name` in `text`, up to the next top-level item, with its
+/// whitespace removed so a reflow does not move the match.
+fn compact_function(text: &str, name: &str) -> String {
+    let start = text.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("fn {name} not found"));
+    let rest = &text[start..];
+    let end = rest[1..].find("\n}\n").map_or(rest.len(), |at| at + 3);
+    rest[..end].chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The tests above drive `map_absent` with the decision this model makes,
+/// so they cannot see the kernel's own call. `resolve_file_page` must decide
+/// both the copy's spare frame and `map_absent`'s `copy_now` through
+/// `copies_at_once`, from the faulting access and the mapping: a call site
+/// that forced either one off would map the cache page read-only and break
+/// it at the store's second fault, main's sequence, with this file's model
+/// still green.
+#[test]
+fn the_kernel_fault_decides_the_copy_from_the_access_and_the_mapping() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel/src/memory/file_map.rs");
+    let file_map = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let resolve = compact_function(&file_map, "resolve_file_page");
+    let needs = [
+        // The spare frame, taken before the map lock, for exactly a store
+        // to a private writable mapping.
+        "letspare=SpareFrame(super::private_store::copies_at_once(vma.flags.contains(MmapFlags::SHARED),\
+         vma.prot.contains(Protection::WRITE),access==Access::Write,).then(super::anon_map::user_frame).flatten(),);",
+        // Under the map lock, the binding's own record and the access.
+        "letprot=rec.prot;letshared=rec.shared;",
+        "letwritable=prot.contains(Protection::WRITE);letstore=access==Access::Write;",
+        "spare,};",
+        "ifsuper::private_store::map_absent(&mutfault,super::private_store::copies_at_once(shared,writable,store))",
+    ];
+    for need in needs {
+        assert!(resolve.contains(need), "resolve_file_page lacks `{need}`");
+    }
+    assert_eq!(resolve.matches("map_absent(").count(), 1, "resolve_file_page calls map_absent more than once");
+    for name in ["shared", "writable", "store", "spare", "prot"] {
+        assert_eq!(resolve.matches(&format!("let{name}=")).count(), 1, "resolve_file_page binds `{name}` again");
+        assert!(!resolve.contains(&format!("letmut{name}=")), "resolve_file_page makes `{name}` mutable");
+    }
+    // The copy `map_absent` asks for is that spare frame.
+    let table_at = file_map
+        .find("impl super::private_store::AbsentTable for FileFault")
+        .expect("FileFault implements AbsentTable");
+    let copy = compact_function(&file_map[table_at..], "copy_resident");
+    assert!(copy.contains("letcopy=self.spare.0.take()?;"), "copy_resident does not take the spare frame");
+}
