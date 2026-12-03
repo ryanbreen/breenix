@@ -802,6 +802,9 @@ name = "mmap_floor_structure"
 name = "mqueue_store"
 
 [[test]]
+name = "namei_component_cost"
+
+[[test]]
 name = "net_lock_structure"
 
 [[test]]
