@@ -67,7 +67,7 @@ pub struct SpaceBound {
     max_nodes: u64,
     level: u8,
     changes: u64,
-    singleton_create: bool,
+    singleton: bool,
 }
 
 impl SpaceBound {
@@ -78,16 +78,16 @@ impl SpaceBound {
             max_nodes,
             level,
             changes,
-            singleton_create: false,
+            singleton: false,
         })
     }
 
-    pub(super) fn singleton_create() -> Self {
+    pub(super) fn singleton_namespace() -> Self {
         Self {
             max_nodes: 1,
             level: 0,
             changes: EditCredit::CREATE.space_changes(),
-            singleton_create: true,
+            singleton: true,
         }
     }
 
@@ -96,7 +96,7 @@ impl SpaceBound {
     }
     fn price(self, credit: EditCredit) -> Option<Capacity> {
         if credit.space_changes > self.changes
-            || (self.singleton_create && credit != EditCredit::CREATE)
+            || (self.singleton && credit != EditCredit::CREATE && credit != EditCredit::LINK)
         {
             return None;
         }
@@ -206,27 +206,46 @@ impl<T> EditQueue<T> {
         space: Option<SpaceBound>,
         inode_tickets: u64,
     ) -> Result<(), T> {
-        let Some(combined) = self.open.credit.plus(credit) else {
+        let Some((combined, demand)) = self.grant(credit, capacity, space, inode_tickets) else {
             return Err(record);
         };
-        if self.open.space.is_some() && self.open.space != space {
-            return Err(record);
-        }
-        let Some(demand) = space.and_then(|bound| bound.price(combined)) else {
-            return Err(record);
-        };
-        if self.exact_pending
-            || self.open.records.len() == self.slots
-            || !capacity.less(self.sealed.charged).covers(demand)
-            || combined.inode_ids > inode_tickets
-        {
-            return Err(record);
-        }
         self.open.charged = demand;
         self.open.credit = combined;
         self.open.space = space;
         self.open.records.push_back(record);
         Ok(())
+    }
+
+    pub fn can_append(
+        &self,
+        credit: EditCredit,
+        capacity: Capacity,
+        space: Option<SpaceBound>,
+        inode_tickets: u64,
+    ) -> bool {
+        self.grant(credit, capacity, space, inode_tickets).is_some()
+    }
+
+    fn grant(
+        &self,
+        credit: EditCredit,
+        capacity: Capacity,
+        space: Option<SpaceBound>,
+        inode_tickets: u64,
+    ) -> Option<(EditCredit, Capacity)> {
+        let combined = self.open.credit.plus(credit)?;
+        if self.open.space.is_some() && self.open.space != space {
+            return None;
+        }
+        let demand = space?.price(combined)?;
+        if self.exact_pending
+            || self.open.records.len() == self.slots
+            || !capacity.less(self.sealed.charged).covers(demand)
+            || combined.inode_ids > inode_tickets
+        {
+            return None;
+        }
+        Some((combined, demand))
     }
 
     /// Close admission in the same critical section as a refused append.
@@ -254,6 +273,10 @@ impl<T> EditQueue<T> {
         self.sealed.charged.blocks + self.open.charged.blocks
     }
 
+    pub fn open(&self) -> impl ExactSizeIterator<Item = &T> {
+        self.open.records.iter()
+    }
+
     pub fn seal(&mut self) -> bool {
         if !self.sealed.records.is_empty() || self.open.records.is_empty() {
             return false;
@@ -264,7 +287,7 @@ impl<T> EditQueue<T> {
 
     /// Close admission before the caller drops exclusion to request a
     /// worker drain. Other exact callers wait for the current owner's turn.
-    fn begin_exact(&mut self) -> bool {
+    pub fn begin_exact(&mut self) -> bool {
         if self.exact_pending {
             return false;
         }

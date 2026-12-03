@@ -527,7 +527,7 @@ fn d8_space_closure_covers_split_and_private_retirement() {
     assert_eq!((installed, old_space.level), (1, 0));
     // This shared tree cannot use the singleton fast certificate. Price
     // it by preparing it in order; the settled transaction is retained.
-    assert!(txn.certify_single_leaf_create(fs).unwrap().is_none());
+    assert!(txn.certify_single_leaf_namespace(fs).unwrap().0.is_none());
     for i in 2..620 {
         txn.insert(&mut fs, key(i), &[0x33; 6144]).unwrap();
     }

@@ -122,7 +122,7 @@ fn opens_after_abandon_do_not_grow_the_replay_log() {
     assert_eq!(fs.write(&file, WriteReq {
         at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false,
     }, b"before the failure").unwrap().bytes, 18);
-    let frozen = fs.freeze(&mut fs.inner.state.lock(), 0).unwrap();
+    let frozen = fs.freeze(&mut fs.inner.state.lock(), 0, None).unwrap();
     drop(fs.open(2).unwrap());
     assert_eq!(fs.abandon(frozen, "prepare-reap", Errno(EIO)), Err(Errno(EIO)));
     assert_eq!(fs.read_only(), Ok(true));
@@ -150,7 +150,7 @@ fn live_replay_records_use_bounded_pages_and_refuse_with_enomem() {
     // and a replay page holds 15 of them, one 4,080-byte heap block.
     assert_eq!(core::mem::size_of::<Change>(), 272);
     let fs = fixture();
-    let frozen = fs.freeze(&mut fs.inner.state.lock(), 0).unwrap();
+    let frozen = fs.freeze(&mut fs.inner.state.lock(), 0, None).unwrap();
     let refused = super::dirty_heap_bound::fail_allocation(15 * 272, 1, || fs.open(2));
     assert_eq!(refused.err(), Some(Errno(ENOMEM)), "a refused replay page must fail the open");
     assert_eq!(fs.read_only(), Ok(false), "a refused replay page latched the mount");
@@ -172,7 +172,7 @@ fn clean_inode_lookup_does_not_allocate_a_replay_page() {
     let fs = fixture();
     let node = fs.open(2).unwrap();
     let before = fs.getattr(2).unwrap().times.atime;
-    let frozen = fs.freeze(&mut fs.inner.state.lock(), 0).unwrap();
+    let frozen = fs.freeze(&mut fs.inner.state.lock(), 0, None).unwrap();
 
     // Warm the backend inode above, but take the backend path for this lookup.
     fs.inner.path_cache.invalidate_attrs(2);

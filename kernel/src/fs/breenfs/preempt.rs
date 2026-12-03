@@ -69,6 +69,7 @@ pub mod context {
         Acquire(usize), Release(usize), Access(usize), Point, Yield, Touch, MappingsStaged,
         CommitWait { signal: usize, epoch: u64 },
         Phase { op: &'static str, phase: &'static str, begin: bool },
+        MountAttempt(usize), GenerationPin, DeferredSealed, BeforeOpenPin, ReadDirectoryCookie,
     }
     type Observer = Box<dyn FnMut(Event)>;
     std::thread_local! {

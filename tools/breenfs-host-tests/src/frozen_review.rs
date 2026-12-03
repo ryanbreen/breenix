@@ -17,6 +17,9 @@ impl Wait for YieldWait {
 }
 // 512-byte sectors, as the production-format writer fixtures use.
 const SECTOR: usize = 512;
+std::thread_local! {
+    static BAD_DIR_INDEX_SECTOR: Cell<Option<u64>> = const { Cell::new(None) };
+}
 struct Disk(HostMutex<Vec<u8>>);
 impl Disk {
     fn image(&self) -> Vec<u8> { self.0.lock().unwrap().clone() }
@@ -27,6 +30,12 @@ impl BlockDevice for Disk {
     fn read_block(&self, n: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
         let at = n as usize * SECTOR;
         bytes.copy_from_slice(&self.0.lock().unwrap()[at..at + bytes.len()]);
+        BAD_DIR_INDEX_SECTOR.with(|bad| {
+            if bad.get() == Some(n) {
+                bytes[SECTOR - 1] ^= 1;
+                bad.set(None);
+            }
+        });
         Ok(())
     }
     fn write_block(&self, n: u64, bytes: &[u8]) -> Result<(), BlockError> {
@@ -1723,8 +1732,7 @@ fn d8_create_switches_to_the_queue_only_above_pressure() {
     const CREATE_THRESHOLD: u64 = 648;
     for (leg, headroom, queued) in [(0, 128, false), (1, CREATE_THRESHOLD + 1, true)] {
         let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_250 + leg);
-        fs.inner.state.lock().deferred = Some(Deferred::new(metadata_ram_bytes()).unwrap());
-        fs.inner.deferred_admission.store(true, Ordering::Release);
+        enable_deferred_metadata(&fs);
         let held = {
             let mut state = fs.inner.state.lock();
             let free = state.durable.free_blocks;
@@ -1742,7 +1750,7 @@ fn d8_create_switches_to_the_queue_only_above_pressure() {
             let following = fs.create(ROOT_DIR, b"after-prefix", regular()).unwrap();
             let state = fs.inner.state.lock();
             assert_eq!(state.durable.generation, before + 1, "the exact edit must drain the queued prefix");
-            assert!(state.deferred.as_ref().unwrap().queue.is_empty());
+            assert!(fs.inner.overlay.get().unwrap().live.lock().queue.is_empty());
             assert_ne!(following, ino);
         }
         assert_eq!(fs.lookup(ROOT_DIR, b"pressure"), Ok(ino));
@@ -1792,4 +1800,437 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
     let cold_node = open(&cold, b"base");
     assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX);
     assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, SUCCESSOR.len()), SUCCESSOR);
+}
+
+fn enable_deferred_metadata<W: Wait + 'static>(fs: &BreenFs<W>) {
+    // Room for independent host fixtures when libtest runs them in parallel.
+    let mut state = fs.inner.state.lock();
+    state.deferred = Some(Deferred::new(8 * 1024 * 1024 * 1024).unwrap());
+    fs.inner.overlay.call_once(|| BreenFs::new_overlay(&fs.inner, &mut state).unwrap());
+    fs.inner.deferred_admission.store(true, Ordering::Release);
+}
+
+#[test]
+fn d8_tagged_trees_stay_readable_and_writable_during_root_freeze() {
+    use super::staging_tree::{clone_root, freeze, persistent, thaw};
+
+    let fs = persistent();
+    clone_root(&fs, b"draft", 0);
+    let default = fs.default_root_inode();
+    let staging = fs.attach_staging(b"draft").unwrap();
+    let directory = NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) };
+    let default_child = fs.create(default, b"before", directory).unwrap();
+    let staging_child = fs.create(staging, b"before", directory).unwrap();
+    fs.sync().unwrap();
+    enable_deferred_metadata(&fs);
+
+    let frozen = freeze(&fs).unwrap();
+    for (dir, child) in [(default, default_child), (staging, staging_child)] {
+        assert_eq!(fs.lookup(dir, b"before"), Ok(child));
+        assert_eq!(fs.getattr(child).unwrap().kind, NodeKind::Directory);
+        assert_eq!(fs.parent(child), Ok(dir));
+        let parent = fs.open(dir).unwrap();
+        assert_eq!(fs.lookup_open(&parent, b"before").unwrap().ino, child);
+        let mut entries = Vec::new();
+        fs.readdir(dir, 0, &mut |entry, _| {
+            entries.push(entry.ino);
+            Ok(true)
+        }).unwrap();
+        assert_eq!(entries, [child]);
+        let mut opened = None;
+        fs.create_open(dir, b"after", NodeKind::Regular,
+            &|_| Ok(InodeAttrs::new(0o600, 0, 0)), &mut |node| {
+                opened = Some(node.ino);
+                Ok(())
+            }).unwrap();
+        let created = opened.unwrap();
+        assert_eq!(created & ops::TREE_TAGS, dir & ops::TREE_TAGS);
+        assert_eq!(fs.lookup(dir, b"after"), Ok(created));
+    }
+    fs.sync().unwrap();
+    assert_eq!(freeze(&fs), Ok(frozen));
+    thaw(&fs);
+}
+
+#[test]
+fn d8_root_freeze_counts_accepted_creates_and_refuses_a_provisional_open() {
+    use super::staging_tree::{epoch, freeze, thaw};
+
+    let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_278);
+    enable_deferred_metadata(&fs);
+    let before = epoch(&fs);
+    let accepted = fs.create(ROOT_DIR, b"accepted", regular()).unwrap();
+    assert_eq!(fs.lookup(ROOT_DIR, b"accepted"), Ok(accepted));
+    assert_eq!(epoch(&fs), before + 1);
+    publish_open(&fs);
+
+    let mut frozen = None;
+    let result = fs.create_open(ROOT_DIR, b"provisional", NodeKind::Regular,
+        &|_| Ok(InodeAttrs::new(0o600, 0, 0)), &mut |_| {
+            frozen = Some(freeze(&fs).unwrap());
+            Ok(())
+        });
+    assert_eq!(result, Err(Errno(EROFS)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"provisional"), Err(Errno(ENOENT)));
+    assert_eq!(frozen, Some(before + 1));
+    assert_eq!(epoch(&fs), before + 1);
+    thaw(&fs);
+    assert_eq!(fs.create(ROOT_DIR, b"retry", regular()), Ok(accepted + 1));
+}
+
+#[test]
+fn d8_warm_create_admits_without_mount_holds_or_tree_edits() {
+    let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_270);
+    enable_deferred_metadata(&fs);
+    fs.getattr(ROOT_DIR).unwrap();
+    assert_eq!(fs.lookup(ROOT_DIR, b"warm-create"), Err(Errno(ENOENT)));
+
+    let holds = Rc::new(RefCell::new(0));
+    let measured = holds.clone();
+    let lock = &fs.inner.state as *const _ as usize;
+    context::observer(Some(Box::new(move |event| {
+        if matches!(event, Event::Acquire(id) if id == lock) {
+            *measured.borrow_mut() += 1;
+        }
+    })));
+    super::super::btree::measurement::take_tree_edits();
+    let ino = fs.create(ROOT_DIR, b"warm-create", regular()).unwrap();
+    let edits = super::super::btree::measurement::take_tree_edits();
+    context::observer(None);
+    assert_eq!((*holds.borrow(), edits), (0, [0, 0]));
+    assert_eq!(fs.lookup(ROOT_DIR, b"warm-create"), Ok(ino));
+}
+
+#[test]
+fn d8_duplicate_create_keeps_the_queued_name_and_inode_reserved() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_276);
+    enable_deferred_metadata(&fs);
+    let before = disk.image();
+    let first = fs.create(ROOT_DIR, b"reserved", regular()).unwrap();
+    assert_eq!(fs.create(ROOT_DIR, b"reserved", regular()), Err(Errno(EEXIST)));
+    assert!(disk.image() == before, "the duplicate drained the accepted prefix");
+    assert_eq!(fs.lookup(ROOT_DIR, b"reserved"), Ok(first));
+    publish_open(&fs);
+    let next = fs.create(ROOT_DIR, b"next", regular()).unwrap();
+    assert_eq!(next, first + 1, "the refused create consumed an inode ID");
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_277);
+    assert_eq!(cold.lookup(ROOT_DIR, b"reserved"), Ok(first));
+    assert_eq!(cold.lookup(ROOT_DIR, b"next"), Ok(next));
+}
+
+#[test]
+fn d8_refused_create_open_leaves_no_name_or_inode_ticket() {
+    let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_271);
+    enable_deferred_metadata(&fs);
+    let check = |_: NodeAttrs| Ok(InodeAttrs::new(0o600, 0, 0));
+    let mut provisional = None;
+    let mut held_mount = false;
+    let result = fs.create_open(ROOT_DIR, b"refused-open", NodeKind::Regular, &check, &mut |node| {
+        provisional = Some(node.ino);
+        held_mount = super::measurement::mount_excluded();
+        Err(Errno(ENOMEM))
+    });
+    assert_eq!(result, Err(Errno(ENOMEM)));
+    let candidate = provisional.expect("the call did not reach descriptor preparation");
+    assert_eq!(fs.lookup(ROOT_DIR, b"refused-open"), Err(Errno(ENOENT)));
+    assert_eq!(fs.getattr(candidate), Err(Errno(ENOENT)));
+    assert_eq!(fs.create(ROOT_DIR, b"following-open", regular()), Ok(candidate));
+    assert!(!held_mount, "deferred descriptor preparation held MountLock");
+}
+
+#[test]
+fn d8_vnode_custody_crosses_ordered_exact_admission() {
+    let (_, fs) = mount(image(16384, 4096, &[(b"base", 0, b'a')]), true, 2_415_156_279);
+    enable_deferred_metadata(&fs);
+    let held = open(&fs, b"base");
+    let queued = fs.create(ROOT_DIR, b"queued", regular()).unwrap();
+    // The second create drains the singleton queue and enters ordered exact
+    // admission while the original deferred VNode is still held.
+    fs.create(ROOT_DIR, b"exact", regular()).unwrap();
+    let overlay = fs.inner.overlay.get().unwrap();
+    assert!(overlay.live.lock().legacy);
+    assert!(overlay.live.lock().queue.is_empty());
+    assert_eq!(fs.lookup(ROOT_DIR, b"queued"), Ok(queued));
+    let exact = fs.open(held.ino).unwrap();
+    assert_eq!(held.incarnation, exact.incarnation);
+    assert!(Arc::ptr_eq(&held, &exact), "the exact open split the VNode and its cache");
+    drop(held);
+    assert_eq!(overlay.pins.lock().len(), 1, "a nonfinal close discarded the entry");
+    let ino = exact.ino;
+    drop(exact);
+    assert!(overlay.pins.lock().is_empty(), "the exact last close retained a weak entry");
+    fs.release_path_pins().unwrap();
+    assert!(fs.inner.state.lock().nodes.get(&ino).is_none(), "the locked open did not settle");
+}
+
+#[test]
+fn d8_vnode_custody_deferred_last_close_removes_the_entry() {
+    let (_, fs) = mount(image(16384, 4096, &[(b"base", 0, b'a')]), true, 2_415_156_280);
+    enable_deferred_metadata(&fs);
+    let held = open(&fs, b"base");
+    let reopened = fs.open(held.ino).unwrap();
+    let pins = &fs.inner.overlay.get().unwrap().pins;
+    assert!(Arc::ptr_eq(&held, &reopened));
+    drop(held);
+    assert_eq!(pins.lock().len(), 1, "a nonfinal close discarded the entry");
+    drop(reopened);
+    assert!(pins.lock().is_empty(), "the deferred last close retained a weak entry");
+}
+
+#[test]
+fn d8_vnode_custody_walk_does_not_accumulate_weak_entries() {
+    let names: Vec<_> = (0..24).map(|i| alloc::format!("file-{i:02}")).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_bytes(), 0, 0)).collect();
+    let (_, fs) = mount(image(16384, 4096, &files), true, 2_415_156_281);
+    enable_deferred_metadata(&fs);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let pins = &fs.inner.overlay.get().unwrap().pins;
+    let before = pins.lock().len();
+    for name in &names {
+        drop(fs.lookup_open(&root, name.as_bytes()).unwrap());
+    }
+    assert_eq!(pins.lock().len(), before, "the walk retained closed VNodes");
+}
+
+#[test]
+fn d8_lookup_stat_and_open_finish_while_the_worker_holds_mount_exclusion() {
+    use std::{panic::{catch_unwind, AssertUnwindSafe}, thread};
+
+    let (_, fs) = mount(image(16384, 4096, &[(b"base", 0, b'a')]), true, 2_415_156_272);
+    enable_deferred_metadata(&fs);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let base = open(&fs, b"base");
+    let expected = fs.getattr(base.ino).unwrap();
+    let queued = fs.create(ROOT_DIR, b"sealed", regular()).unwrap();
+    let live = fs.clone();
+    let receipts = Rc::new(RefCell::new(Vec::new()));
+    let observed = receipts.clone();
+    context::observer(Some(Box::new(move |event| {
+        if !matches!(event, Event::DeferredSealed) { return; }
+        assert!(super::measurement::mount_excluded());
+        for cold in [false, true] {
+            for op in ["lookup", "stat", "open"] {
+                if cold {
+                    live.inner.decoded.clear();
+                    live.inner.cache.buffers().release_clean();
+                    live.inner.path_cache.invalidate_view();
+                }
+                // The joined thread must finish before the worker can release
+                // the mount. Refuse an attempt at that lock to fail immediately
+                // on the legacy path, with no timeout or timing dependency.
+                let (finished, counts) = thread::scope(|scope| {
+                    scope.spawn(|| {
+                        let counts = Rc::new(RefCell::new((0, 0)));
+                        let measured = counts.clone();
+                        let lock = &live.inner.state as *const _ as usize;
+                        context::observer(Some(Box::new(move |event| match event {
+                            Event::MountAttempt(id) if id == lock => {
+                                measured.borrow_mut().0 += 1;
+                                panic!("reader tried the worker's MountLock");
+                            }
+                            Event::GenerationPin => measured.borrow_mut().1 += 1,
+                            _ => (),
+                        })));
+                        let finished = catch_unwind(AssertUnwindSafe(|| match op {
+                            "lookup" => assert_eq!(live.lookup(ROOT_DIR, b"base"), Ok(base.ino)),
+                            "stat" => assert_eq!(live.getattr(base.ino), Ok(expected)),
+                            "open" => {
+                                let opened = live.lookup_open(&root, b"base").unwrap();
+                                assert_eq!((opened.ino, opened.incarnation), (base.ino, base.incarnation));
+                                assert!(Arc::ptr_eq(&base, &opened), "open did not retain the canonical pin");
+                            }
+                            _ => unreachable!(),
+                        })).is_ok();
+                        context::observer(None);
+                        let counts = *counts.borrow();
+                        (finished, counts)
+                    }).join().unwrap()
+                });
+                observed.borrow_mut().push((op, cold, finished, counts));
+            }
+        }
+    })));
+    let published = fs.commit_generation_up_to(0, u64::MAX, true);
+    context::observer(None);
+    assert_eq!(published, Ok(true));
+    assert_eq!(*receipts.borrow(), [
+        ("lookup", false, true, (0, 0)),
+        ("stat", false, true, (0, 0)),
+        ("open", false, true, (0, 0)),
+        ("lookup", true, true, (0, 0)),
+        ("stat", true, true, (0, 0)),
+        ("open", true, true, (0, 0)),
+    ]);
+    assert_eq!(fs.lookup(ROOT_DIR, b"sealed"), Ok(queued));
+}
+
+fn d8_replacement_fixture(id: usize) -> (Arc<Disk>, Arc<Fs>, u64) {
+    let (disk, fs) = mount(image(16384, 4096, &[(b"victim", 0, b'a'), (b"following", 0, b'b')]), true, id);
+    let victim = fs.lookup(ROOT_DIR, b"victim").unwrap();
+    fs.link(victim, ROOT_DIR, b"alias", &|_, _| Ok(())).unwrap();
+    publish_open(&fs);
+    enable_deferred_metadata(&fs);
+    (disk, fs, victim)
+}
+
+#[test]
+fn d8_racing_open_keeps_its_base_pinned_and_rechecks_before_pinning() {
+    use std::{sync::mpsc::sync_channel, thread};
+
+    let (_, fs, old) = d8_replacement_fixture(2_415_156_273);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let base = fs.inner.state.lock().durable.generation;
+    let mounts = fs.inner.mounted_root.device.clone();
+    let (ready, pause) = sync_channel(0);
+    let (resume, wait) = sync_channel(0);
+    thread::scope(move |scope| {
+        let live = fs.clone();
+        let reader = scope.spawn(move || {
+            let mut wait = Some(wait);
+            context::observer(Some(Box::new(move |event| {
+                if matches!(event, Event::BeforeOpenPin) {
+                    if let Some(wait) = wait.take() {
+                        let excluded = super::measurement::mount_excluded();
+                        ready.send(excluded).unwrap();
+                        if !excluded { wait.recv().unwrap(); }
+                    }
+                }
+            })));
+            let result = live.lookup_open(&root, b"victim");
+            context::observer(None);
+            result
+        });
+        assert!(!pause.recv().unwrap(), "the paused open holds MountLock instead of a view");
+        let change = (|| {
+            fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(()))?;
+            publish_open(&fs);
+            let replacement = fs.create(ROOT_DIR, b"victim", regular())?;
+            publish_open(&fs);
+            fs.create(ROOT_DIR, b"advance-reuse", regular())?;
+            publish_open(&fs);
+            let current = fs.inner.state.lock().durable.generation;
+            Ok::<_, Errno>((replacement, current, mounts.reuse_bound()))
+        })();
+        resume.send(()).unwrap();
+        let opened = reader.join().unwrap().unwrap();
+        let (replacement, current, paused_bound) = change.unwrap();
+        assert_ne!(replacement, old);
+        assert!(current >= base + 3);
+        assert_eq!(paused_bound, base, "the paused view lost its checkpoint pin");
+        assert_eq!(opened.ino, replacement, "the open pinned the superseded binding");
+        assert_eq!(mounts.reuse_bound(), current, "the open kept the retired view after finishing");
+    });
+}
+
+#[test]
+fn d8_install_retires_only_the_prefix_and_preserves_the_directory_cookie() {
+    use std::{sync::mpsc::sync_channel, thread};
+
+    let (_, fs, old) = d8_replacement_fixture(2_415_156_274);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let following = fs.lookup(ROOT_DIR, b"following").unwrap();
+    let base = fs.inner.state.lock().durable.generation;
+    let (ready, pause) = sync_channel(0);
+    let (resume, wait) = sync_channel(0);
+    thread::scope(move |scope| {
+        let reader_fs = fs.clone();
+        let reader = scope.spawn(move || {
+            let mut entries = Vec::new();
+            reader_fs.readdir(ROOT_DIR, 2, &mut |entry, next| {
+                if entries.is_empty() {
+                    ready.send(next).unwrap();
+                    wait.recv().unwrap();
+                }
+                entries.push((entry.name, entry.ino, next));
+                Ok(true)
+            }).unwrap();
+            entries
+        });
+        let saved = pause.recv().unwrap();
+        assert_eq!(saved, 3);
+        fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(())).unwrap();
+        let live = fs.clone();
+        let during = move || {
+            // Run as a foreground thread, outside the worker's allocator scope.
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    assert_eq!(live.lookup(ROOT_DIR, b"victim"), Err(Errno(ENOENT)));
+                    let replacement = live.create(ROOT_DIR, b"victim", NewNode::Regular {
+                        attrs: InodeAttrs::new(0o600, 17, 23),
+                    }).unwrap();
+                    assert_eq!(live.lookup(ROOT_DIR, b"victim"), Ok(replacement));
+                    assert_eq!(live.lookup_open(&root, b"victim").unwrap().ino, replacement);
+                    assert_eq!(live.getattr(replacement).unwrap().attrs, InodeAttrs::new(0o100600, 17, 23));
+                    let mut rest = Vec::new();
+                    live.readdir(ROOT_DIR, saved, &mut |entry, next| {
+                        rest.push((entry.name, entry.ino, next));
+                        Ok(true)
+                    }).unwrap();
+                    (replacement, rest)
+                }).join().unwrap()
+            })
+        };
+        let (replacement, before) = commit_with(&fs, "apply-touches", true, during);
+        let mut after = Vec::new();
+        fs.readdir(ROOT_DIR, saved, &mut |entry, next| {
+            after.push((entry.name, entry.ino, next));
+            Ok(true)
+        }).unwrap();
+        let pinned = fs.inner.mounted_root.device.reuse_bound();
+        resume.send(()).unwrap();
+        let earlier = reader.join().unwrap();
+
+        assert_ne!(replacement, old);
+        assert_eq!(pinned, base);
+        assert_eq!(fs.lookup(ROOT_DIR, b"victim"), Ok(replacement));
+        assert_eq!(before, [
+            (b"following".to_vec(), following, 4),
+            (b"alias".to_vec(), old, 5),
+            (b"victim".to_vec(), replacement, 6),
+        ]);
+        assert_eq!(after, before);
+        assert_eq!(earlier, [
+            (b"victim".to_vec(), old, 3),
+            (b"following".to_vec(), following, 4),
+            (b"alias".to_vec(), old, 5),
+        ]);
+    });
+}
+
+#[test]
+fn d8_accepted_unlink_stays_visible_after_the_worker_sees_a_bad_dir_index_checksum() {
+    let (disk, fs, old) = d8_replacement_fixture(2_415_156_275);
+    let node = open(&fs, b"victim");
+    let (base, index_sector) = {
+        let state = fs.inner.state.lock();
+        let root = state.files.root_pointer();
+        assert_eq!(root.level, 0, "the fixture puts DIR_INDEX in its root leaf");
+        (state.durable.generation, root.addr * 8 + 31)
+    };
+    let original = disk.image();
+    assert_eq!(fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(())), Ok(()));
+    assert_eq!(fs.lookup(ROOT_DIR, b"victim"), Err(Errno(ENOENT)));
+    let live = fs.clone();
+    let saw_cookie = Rc::new(RefCell::new(0));
+    let observed = saw_cookie.clone();
+    context::observer(Some(Box::new(move |event| {
+        if matches!(event, Event::ReadDirectoryCookie) {
+            *observed.borrow_mut() += 1;
+            live.inner.decoded.clear();
+            live.inner.cache.buffers().release_clean();
+            BAD_DIR_INDEX_SECTOR.with(|bad| bad.set(Some(index_sector)));
+        }
+    })));
+    let applied = fs.commit_generation_up_to(0, base + 1, true);
+    context::observer(None);
+    let armed = BAD_DIR_INDEX_SECTOR.with(|bad| bad.replace(None));
+    assert_eq!((*saw_cookie.borrow(), armed), (1, None), "the worker must read the checksum-corrupted sector");
+    assert_eq!(applied, Err(Errno(EIO)));
+    assert_eq!(fs.read_only(), Ok(true));
+    assert_eq!(fs.fsync(&node, false), Err(Errno(EIO)));
+    assert_eq!(fs.create(ROOT_DIR, b"later", regular()), Err(Errno(EROFS)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"victim"), Err(Errno(ENOENT)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"alias"), Ok(old));
+    assert!(disk.image() == original, "the failed checkpoint changed the durable image");
 }
