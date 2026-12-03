@@ -2018,6 +2018,10 @@ Commit the two checks separately before the implementation. Keep each oracle's f
 
 The requested ruling is approval to implement §24.2–24.4, including the asynchronous remote-drain contract and exact diagnostic freeze, and to use §24.7 as the check-first gate. The data layout and allocator/scheduler interfaces are architectural choices under DEV-39(2). Bring a change to those choices back to the coordinator. If an instruction, test fixture or helper signature needs to fit the manuals and current code, record that detail and reason in this section with the implementation.
 
+**Review hold on §24.3(4).** Main moves remote rounds into the depot inline when the magazine and depot try-locks succeed (`kernel/src/memory/kmem.rs:367–369`, `kernel/src/memory/magazine.rs:665–688`). The retry can take those rounds in the same allocation (`kernel/src/memory/kmem_core.rs:623–635`, `kernel/src/memory/magazine.rs:494–511`). If those rounds are the only available supply, the proposed worker handoff can instead exhaust the retry while the owner cannot schedule its worker. On ARM64, CPU 0's boot pin also defers publication of its softirq daemon (`kernel/src/main_aarch64.rs:386–394,1037–1044`).
+
+The coordinator needs to decide whether reclaim may accept that failure or must retain same-pass access to those rounds. An owner IPI could service a drain while preemption is disabled and interrupts are enabled. It would add an allocator-to-IRQ completion path and move maintenance into hard IRQ context. The rewind protects the interrupted magazine operation, while a bounded wait can still expire if the owner masks interrupt delivery even when its magazine and depot locks are free. Require a defined IRQ work budget and a timeout contract before adopting that path. The review finding remains open pending the ruling.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
