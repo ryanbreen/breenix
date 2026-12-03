@@ -3895,9 +3895,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let ram = metadata_ram_bytes();
         // D8 activation follows overlay readers and the remaining producers.
         const DEFERRED_ADMISSION: bool = false;
-        // Only D8 PR 4 may set this after the shared path and its test land,
-        // subject to DEV-217(2)'s coordinator ruling.
-        const SHARED_SPACE_FUNDING: bool = false;
+        // The queue and exact producers share the live reservation ledger
+        // (DEV-217(2)'s competing-allocation and durable-reopen check).
+        const SHARED_SPACE_FUNDING: bool = true;
         const _: () = assert!(!DEFERRED_ADMISSION || SHARED_SPACE_FUNDING);
         let deferred = if writable && DEFERRED_ADMISSION { Deferred::new(ram).ok() } else { None };
         let decoded = Arc::try_new(DecodedNodes::new(ram)).map_err(|_| Errno(ENOMEM))?;

@@ -254,10 +254,11 @@ service grants are lost on a crash, and v1 records carry no producer
 identity. DEV-221(1–3) narrows DEV-220(2). Deduct reserve-backed cleanup
 debt from the batch's `B` and `U` budgets. Deferred admission that would
 exceed either budget takes the ordered exact path. Exact operations can
-still write the required v1 ORPHAN using ordinary allocation whenever
-main's exact path succeeds. Recovery services reserve-backed work first
-and returns the reserve when that work settles. DEV-221(2) requires
-reserve-backed and deferred records to recover without ENOSPC or a latch.
+still write the required v1 ORPHAN above the deferred cap when the
+capacity available under DEV-222 permits it. Recovery services
+reserve-backed work first and returns the reserve when that work settles.
+DEV-221(2) requires reserve-backed and deferred records to recover without
+ENOSPC or a latch.
 Exact debt above the cap retains main's recovery behavior. Reaping DEAD
 descendants adds one bounded service slice with the existing reaper's separate allowance.
 No new OP/ORPHAN kind is written. An empty directory is removed whole in
@@ -270,11 +271,13 @@ cannot start cleanup on such an image if it also has no promotable
 PENDING run. Under DEV-221(1) the fragmented pre-D8 image retains main's
 writable mount outcome. Bootstrap repair is tracked separately in #3511.
 
-The exact path can draw on the v1 global reserve for unlink. When
-ordinary headroom runs out, a successful exact unlink can publish the
-last available node units as allocated while both old and new orphans
-stay pinned. The admission flags remain gated pending a ruling on how
-to preserve previously held recovery capacity at that cut.
+DEV-222 supersedes DEV-221's exact admission rule at the recovery floor.
+An exact space-releasing operation can use slack above that floor. An
+exact last-link unlink or overwrite returns ENOSPC if it would leave
+insufficient capacity for the durable cleanup debt. PR 4 uses PR 4a's
+block and node reserve as the basis for the deferred debt cap and
+recovery order. V1 has no producer field, so recovery must reconstruct
+the funded work from the checkpoint and the reserve's pricing rule.
 
 ## Live view and operation semantics
 
@@ -799,10 +802,12 @@ separate exclusion so a deferred reopen can reuse pages left by a
 locked open of the same incarnation. E3 section 15 records the order.
 
 DEV-217(2) ties deferred admission to a compile-time shared-space funding
-flag. PR 4 owns shared reservations and retirement for all producers
-through install and protected retry. Its oracle accepts a create under
-fixed competing allocation pressure and checks durable visibility after
-reopen. Changing either flag requires a coordinator ruling.
+flag. PR 4 shares reservation and retirement between the queue and exact
+producers through install and protected retry. Its oracle accepts a create
+under fixed competing allocation pressure and checks durable visibility
+after reopen. `SHARED_SPACE_FUNDING` records that live ledger check. Deferred
+admission remains disabled pending the recovery hold and the separate
+activation ruling.
 
 The one-leaf certificate covers a non-directory overwrite with both
 binding post-images in one record. The worker applies it through the
