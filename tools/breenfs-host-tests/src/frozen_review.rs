@@ -2452,3 +2452,36 @@ fn d8_v1_recovery_finishes_orphan_and_trim_before_serving_writes() {
     assert_eq!(read_at(&cold, &open(&cold, b"frag"), 0, BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
     assert_eq!(newest_superblock(&recovered).ro_compat, 0);
 }
+
+#[test]
+fn d8_exact_rename_resolves_a_queued_source_after_the_prefix() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_305);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"born", regular()).unwrap();
+    // An open singleton fills the queue, so this rename needs the ordered
+    // exact path even on an otherwise empty image.
+    assert_eq!(fs.rename(ROOT_DIR, b"born", ROOT_DIR, b"moved",
+        RenameMode::Replace, &|_, _, _, _| Ok(())), Ok(()));
+    assert_eq!(fs.lookup(ROOT_DIR, b"born"), Err(Errno(ENOENT)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"moved"), Ok(ino));
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_306);
+    assert_eq!(cold.lookup(ROOT_DIR, b"born"), Err(Errno(ENOENT)));
+    assert_eq!(cold.lookup(ROOT_DIR, b"moved"), Ok(ino));
+}
+
+#[test]
+fn d8_exact_resize_orders_a_shrink_after_a_queued_birth_and_write() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_307);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"born", regular()).unwrap();
+    let node = open(&fs, b"born");
+    assert_eq!(write_at(&fs, &node, 0, b"keep"), Ok(4));
+    assert_eq!(fs.resize(&node, 2, false, &|_| Ok(())), Ok(()));
+    assert_eq!(read_at(&fs, &node, 0, 4), b"ke");
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_308);
+    let carried = open(&cold, b"born");
+    assert_eq!((carried.ino, carried.incarnation), (ino, node.incarnation));
+    assert_eq!(read_at(&cold, &carried, 0, 4), b"ke");
+}
