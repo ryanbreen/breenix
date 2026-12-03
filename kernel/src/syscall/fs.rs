@@ -53,7 +53,6 @@ pub struct LinuxDirent64 {
 }
 
 /// Size of the fixed part of LinuxDirent64 (before d_name)
-const DIRENT64_HEADER_SIZE: usize = 19; // 8 + 8 + 2 + 1 = 19 bytes
 
 // File type constants for d_type field (Linux values)
 /// FIFO (named pipe)
@@ -1047,26 +1046,9 @@ fn node_kind_to_dt(kind: crate::fs::vfs::NodeKind) -> u8 {
     }
 }
 
-/// Align a value up to the nearest multiple of 8
-fn align_up_8(value: usize) -> usize {
-    (value + 7) & !7
-}
-
-/// Append one Linux dirent64 record (`d_ino`, `d_off`, `d_reclen`, `d_type`,
-/// NUL-terminated `d_name`, zero padding to 8 bytes) to a kernel buffer.
-/// getdents64 builds its records here and copies them out with
-/// `write_user_bytes`, so an unmapped, read-only or not-yet-grown user page
-/// is EFAULT or a demand fault rather than a kernel store into user memory.
 fn push_dirent64(records: &mut alloc::vec::Vec<u8>, ino: u64, next: i64, d_type: u8, name: &[u8]) -> Result<(), crate::fs::errno::Errno> {
-    let reclen = align_up_8(DIRENT64_HEADER_SIZE + name.len() + 1);
-    records.try_reserve(reclen).map_err(|_| crate::fs::errno::Errno(super::errno::ENOMEM))?;
-    super::staging::append_bytes(records, &ino.to_ne_bytes());
-    super::staging::append_bytes(records, &next.to_ne_bytes());
-    super::staging::append_bytes(records, &(reclen as u16).to_ne_bytes());
-    super::staging::push_reserved(records, d_type);
-    super::staging::append_bytes(records, name);
-    super::staging::zero_extend(records, reclen - DIRENT64_HEADER_SIZE - name.len());
-    Ok(())
+    super::staging::append_dirent64(records, ino, next, d_type, name, 0)
+        .map_err(|_| crate::fs::errno::Errno(super::errno::ENOMEM))
 }
 
 /// Copy the records `push_dirent64` built to the user buffer at `dirp`.
@@ -1190,7 +1172,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     let buffer_size = count as usize;
     let mut new_position = start_position;
     let traversal = open.dirents(start_position, &mut |entry, next_cookie| {
-        let reclen = align_up_8(DIRENT64_HEADER_SIZE + entry.name.len() + 1);
+        let reclen = super::staging::dirent64_len(entry.name.len());
         if reclen > buffer_size - records.len() {
             return if records.is_empty() {
                 Err(crate::fs::errno::Errno(EINVAL))
@@ -1198,13 +1180,15 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
                 Ok(false)
             };
         }
-        push_dirent64(
+        super::staging::append_dirent64(
             &mut records,
             entry.ino,
             next_cookie as i64,
             node_kind_to_dt(entry.kind),
             &entry.name,
-        )?;
+            buffer_size,
+        )
+        .map_err(|_| crate::fs::errno::Errno(super::errno::ENOMEM))?;
         new_position = next_cookie;
         Ok(true)
     });
@@ -2772,7 +2756,7 @@ fn handle_devfs_getdents64(
         }
 
         let name_len = name.len();
-        let reclen = align_up_8(DIRENT64_HEADER_SIZE + name_len + 1);
+        let reclen = super::staging::dirent64_len(name_len);
 
         if bytes_written + reclen > buffer_size {
             break;
@@ -2802,7 +2786,7 @@ fn handle_devfs_getdents64(
         }
 
         let name_len = device_name.len();
-        let reclen = align_up_8(DIRENT64_HEADER_SIZE + name_len + 1);
+        let reclen = super::staging::dirent64_len(name_len);
 
         if bytes_written + reclen > buffer_size {
             break;
@@ -2880,7 +2864,7 @@ fn handle_devpts_getdents64(
         }
 
         let name_len = name.len();
-        let reclen = align_up_8(DIRENT64_HEADER_SIZE + name_len + 1);
+        let reclen = super::staging::dirent64_len(name_len);
 
         if bytes_written + reclen > buffer_size {
             break;
@@ -2913,7 +2897,7 @@ fn handle_devpts_getdents64(
         let mut name_buf = [0u8; 10];
         let name = entry.name(&mut name_buf);
         let name_len = name.len();
-        let reclen = align_up_8(DIRENT64_HEADER_SIZE + name_len + 1);
+        let reclen = super::staging::dirent64_len(name_len);
 
         if bytes_written + reclen > buffer_size {
             break;
@@ -3034,7 +3018,7 @@ fn handle_procfs_getdents64(
             continue;
         }
 
-        let reclen = align_up_8(DIRENT64_HEADER_SIZE + entry_name.len() + 1);
+        let reclen = super::staging::dirent64_len(entry_name.len());
         if bytes_written + reclen > buffer_size {
             break;
         }

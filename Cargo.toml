@@ -76,6 +76,9 @@ test = false
 # Root integration targets. Other crates and harnesses register their own
 # tests even when their source files live in this package's tests directory.
 [[test]]
+name = "dirent64_staging"
+
+[[test]]
 name = "aarch64_testing_profile_structure"
 
 [[test]]

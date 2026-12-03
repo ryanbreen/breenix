@@ -1137,7 +1137,7 @@ fn warm_leaf(cred: &Credentials, expected: NodeAttrs) {
     }
 }
 
-// S1 fix 2 (plan section 21): a warm cache-only stat of bbench's path shape,
+// S1 fix 2 (plan section 22): a warm cache-only stat of bbench's path shape,
 // with virtual mounts and a cover elsewhere in the root mount, reads the
 // mount table once. Main asks it 2 per directory component plus 3 and 1.
 #[test]

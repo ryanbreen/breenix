@@ -1414,7 +1414,168 @@ The base is the headline sitting at ff67534e5 (ledger line 736): Breenix and Lin
 - **The row.** This pair's main half has walk at 2.231 ms (range 1.93 to 2.49), against line 709's 2.12 and line 736's 2.50. Fix 1's walk prediction (1.656 → 1.64) comes from this count: about 111 directory opens per walk at 0.25 µs each, about 1% of the row.
 - **For lane S's S2 (readdir allocations).** A getdents64 call makes about 95 heap allocations, about 1.75 per entry, and opens about 200 IRQ-mask stretches.
 
-## 21. S1 fix 2: one mount-table read per cached stat (lane P, December 3)
+## 21. S2 directory enumeration allocations (December 3)
+
+### Baseline census
+
+`s2readdir-profile-main-20261203` ran the standard warmed `disk.walk` workload at
+`7dd1f7e7e` with a scratch ARM64 `profile` kernel. The census starts with the
+first `O_DIRECTORY` open of the walk's target and ends at the loop's final
+clock read. It charges heap requests and IRQ-mask openings to that thread
+outside interrupt context, including allocation work in retried passes. It
+keeps fixed-size records during the capture and emits them at stop. The
+instrumented receipt reports 10,000 files in 2.761 ms. That receipt is for
+attribution. The forecast uses the uninstrumented comparison below.
+
+| Timed operation | Calls | Heap requests, total / per call | IRQ-mask openings, total / per call |
+|---|---:|---:|---:|
+| Directory openat | 106 | 1,060 / 10.00 | 8,237 / 77.71 |
+| getdents64 | 212 | 22,293 / 105.16 | 47,663 / 224.83 |
+| Directory close | 106 | 0 / 0.00 | 636 / 6.00 |
+
+Each directory had one nonempty 8,192-byte request and one EOF request. The
+positive replies delivered 10,317 entries including dots and copied 408,440
+bytes to user space. Across the 212 calls that is 48.67 entries and 1,926.60
+copied bytes per call. Positive replies averaged 97.33 entries and 3,853.21
+bytes; the largest was 4,048 bytes. Successive records agreed on the resume
+cookie in 106 of 106 directories. The 428-call figure reported with S1 includes
+calls elsewhere in the profiled case; the timed S2 loop has 212.
+
+| getdents64 allocation site | Requests / call | Requests / sample | Requested sizes in bytes |
+|---|---:|---:|---|
+| Single-key DIR_INDEX decode via `dir_records` | 47.67 | 10,105 | 160 each |
+| Owned DIR_INDEX names | 47.67 | 10,105 | 4–15, of which 10,000 are 15 |
+| Reply packing Vec | 4.41 | 935 | 24–6,144 |
+| BreenFS pass batch Vec | 2.92 | 618 | 192–6,144 |
+| Other Vec storage on the directory metadata path | 1.50 | 318 | 128 each |
+| Retained-open dot names | 1.00 | 212 | 1 and 2 |
+
+Directory open uses two descriptor allocations (56 and 80 bytes), four
+further new Vec allocations (96, pathname length 116–146, 224 and 256 bytes
+in this fixture), and four Vec resizes (192, 384, 448 and 896 bytes). The
+remaining open allocations converge on `RawVec::finish_grow` in the link
+register capture. The per-call CSV and complete site/size histogram are in
+`~/Library/Caches/fastr-rollout/2026-12-03/s2readdir/census/`, alongside
+`census.patch` and `census-summary.txt` one level up.
+
+### Ranked fixes and forecast
+
+The reference is S1's plain main half, 2.231 ms against 1.447 ms (1.542×).
+Allow about 30 ns for a small allocate/free pair, including its existing IRQ
+bookkeeping. This is a forecast assumption. The profile counts work and
+puts allocator code in the listing's kernel samples, with too few samples
+to establish a per-allocation service time.
+
+1. **Decode exactly one DIR_INDEX record directly.** Format v1 gives the
+   cookie key exactly one record. Decode that directly in both the
+   transaction and published namespace visitors. Keep the variable-count
+   `DIR_ENTRY` collision-bucket decoder. Expect 10,105 fewer heap requests
+   per sample (47.67 per call), about 0.30 ms, for **walk 1.54× → 1.33×**.
+2. **Grow syscall reply staging to one bounded page after a small buffer fills.** Keep initial lazy growth. When a
+   growth would cross the small-buffer threshold, try a 4 KiB reservation
+   bounded by the caller's byte count. If that reservation fails, keep
+   ordinary fallible growth. A 4 KiB reply can then avoid the remaining
+   intermediate reallocations. A small reply or EOF keeps its small or empty
+   allocation. Expect about 300 fewer resize requests (the 100 full-size
+   directories each skip three grows) and fewer bytes moved as the Vec
+   grows. Allow 0.03 ms for **walk 1.33× → 1.31×**.
+3. **Combine owned names into a reply batch.** The 10,105 name allocations
+   have the next large upside, up to another 0.30 ms (walk **1.31× → 1.10×**
+   at the same unit cost). A batch whose names the sink can borrow would
+   need a shared VFS representation change. Keep that option for the
+   directory-view work. The 212 dot allocations and 618 batch-vector
+   allocations save less, about 0.02 ms together at the small-allocation
+   rate, and can be addressed with the representation.
+4. **Directory opens.** At 1,060 allocations, even removing the 1,060
+   measured open allocations would save only about 0.03 ms (0.02×) at the same unit
+   cost. Leave opens to the pathname and retained-view work.
+
+The timed disk create, stat, unlink, fsync and sequential paths do not
+enumerate directories. Their setup and cleanup can enumerate. Cargo/rustc
+rows can enumerate during the timed command. Earlier profiles show 2–6
+getdents calls for the short rustc probes and 54–72 for the self-host
+compiles. Their paid enumeration time is at most a few tens of microseconds
+on the short probes and under 1 ms per long build in those profiles. Predict
+no change at two decimal places for those rows, including the Cargo rows
+whose directory counts were not isolated. `disk.walk` is the named timing
+forecast. Evaluate the 35 rows against their own Linux halves.
+
+Keep cookie order, the byte ABI, the mount-pass retry boundary, and the
+single copy after the pass completes. Check the allocation budget on a
+fixed warm directory and on reply staging, then boot the three suites in
+one session. The decoder change covers the existing exact and staged
+visitors. The staging change belongs to the ordinary open-directory
+getdents64 path. Neither requires the shared directory-view interface in
+the original D6 proposal.
+
+### S2 results
+
+The check commit `ba6899f78` failed on 1,210 allocation requests for a warm
+600-entry BreenFS call against a budget of 616, and eight requests for a
+4,000-byte syscall reply against a budget of five. Both checks passed with
+`5432b05be`, including entry names, resume cookies and packed reply bytes.
+The x86-64 release validation build passed. The ARM64 production
+builds reported the pinned Rust `core` future-incompatibility advisory seen
+on the baseline. The BreenFS host harness reported its three baseline
+`path_cache` warnings on both the check and fix.
+
+The standard ARM64 QEMU acceptance boot at `580d88587` passed filesystem
+28/28, directories 117/117 and files-io 219/219, with memory reclaim PASS
+in each. The filesystem's stopped-image orphan check and the five
+files-io raw disk checks passed. The acceptance revision differs from the
+measured fix only in the staging comment.
+
+The frozen pair ran `s2readdir-before-20261203` at `27cf9212c` at load
+2.97/5.95 and `s2readdir-after-20261203` at `5432b05be` at 3.62/5.12.
+The runner recorded both Breenix/Linux halves in Vigil. The geometric
+mean of the 35 paired ratios was 1.3020× → 1.2977×.
+
+| Row | Measured before | Predicted after | Measured after |
+|---|---:|---:|---:|
+| `disk.walk` | 1.733× | 1.31× | 1.625× |
+
+Breenix's walk median fell from 2.108 to 1.984 ms (5.9%). Linux ran at
+1.216 and 1.221 ms. The paired improvement delivered 39.4% of the
+planned log drop from the forecast's 1.542× reference, a MISS under
+DEV-123(4).
+
+The warmed miss profile `s2readdir-miss-20261203` at `5432b05be` enumerated
+10,000 files. The clean-call counters attributed 22,209 heap requests and
+766,688 bytes to 412 getdents64 calls, or 0.0290 requests per copied byte
+against S1's previous 0.0545. The profile recorded 49,482 IRQ-mask openings
+in those calls (120.1 per call). Across the full case, 428 getdents64 calls
+took 3.76 ms (8.80 µs mean), versus 4.36 ms (10.2 µs) in the instrumented
+S2 baseline. The 14 getdents64 kernel PCs place five in the allocator,
+five in the directory traversal and pass, two in record/name decoding,
+one in reply packing and one in IRQ handling. Remaining name ownership
+and tree/pass traversal account for more of the listing than reply
+packing in this sample. The small PC sample gives attribution at the
+function-group level.
+
+#### Timing gate
+
+- `compile.bcc` and `compile.bld` had disjoint Breenix ranges with raw
+  median rises of 1.40% and 2.16%. Their Linux medians rose 1.69% and
+  2.48%. Their paired ratios improved from 1.9681 to 1.9625 and from
+  1.5032 to 1.4984. The bcc row has one sample in each half.
+- Absolute-path fork/exec, sequential file I/O, the in-memory AES rows
+  and noninteractive SSH `true` reach different paths from these edits
+  (DEV-114(1)). The raw rises were +8.58% for fork/exec, +4.01% for
+  sequential read and below 1% for each AES row and SSH round trip. The
+  sequential-write ratio widened as Linux's median fell 14.42%.
+- `network.scp-download` rose 13.22% in Breenix with a 20.8% baseline
+  spread and overlapping paired ranges. A literal transfer's open/read
+  path has no directory enumeration. A relative SFTP REALPATH can still
+  reach the decoder via getcwd and `parent_name`. In that path the change
+  removes a temporary vector per cookie and the production warm-readdir
+  allocation check bounds the retained work, with the same entries and
+  cookies. This clears the noisy row by deterministic work under
+  DEV-187(5). A coordinator ledger ruling is required before merge.
+
+The 35-row comparison, profile links and acceptance logs are in
+`~/Library/Caches/fastr-rollout/2026-12-03/s2readdir/`.
+
+## 22. S1 fix 2: one mount-table read per cached stat (lane P, December 3)
 
 DEV-218(3a). Section 20's fix 2, written before the code. The base is S1's after half (statfixed-after-20261203, at 570497df0): disk.stat 2.837, with Breenix 16.79 ms and Linux 5.92 ms per 10,000 stats (1.679 µs and 0.592 µs per stat).
 
