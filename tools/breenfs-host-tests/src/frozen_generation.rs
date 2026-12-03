@@ -918,7 +918,7 @@ fn readdir_many_setups_enumerates_and_unlinks_with_bounded_grants() {
         rows, publications, reap.work, reap.trees, unlink_ns, publications as f64 * (6.174_023_123 / 8.0),
         replay_seconds, started.elapsed().as_secs_f64());
     assert_eq!(rows.map(|row| row[0]), [300; 3]);
-    assert_eq!(publications, rows.iter().map(|row| row[4] + row[5]).sum());
+    assert_eq!(publications, rows.iter().map(|row| row[4] + row[5]).sum::<u64>());
     assert!(rows.iter().all(|row| row[6] <= MATERIALIZE_STEPS as u64));
     assert!(rows[0][1] < 400 && rows[1][2] < 300 * 160, "height-one admission: {rows:?}");
     assert!(publications <= 6, "reservation costs still dominate the libc case");

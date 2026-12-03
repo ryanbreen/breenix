@@ -1878,7 +1878,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
 
     pub fn namespace_bound(&self) -> Result<(Option<super::deferred::SpaceBound>, bool), Error> {
-        if !self.supports_funded_checkpoint() { return Ok((None, false)); }
+        if self.roots.len() != 1 || self.default.is_some() || self.staging.is_some() || self.has_trims() {
+            return Ok((None, false));
+        }
         Ok(self.txn.certify_single_leaf_namespace(self.root.root)?)
     }
 
@@ -2033,7 +2035,26 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         at: Time,
         prepare: impl FnOnce(u64, Inode) -> Result<(), Error>,
     ) -> Result<u64, Error> {
-        self.staged_whole(|files| files.create_node_prepared_edits(dir, name, inode, target, at, prepare))
+        self.staged_whole(|files| files.create_node_prepared_edits(dir, name, inode, target, at, |ino, inode| {
+            prepare(ino, inode)?;
+            Ok(inode)
+        }))
+    }
+
+    pub fn apply_birth(
+        &mut self, dir: u64, name: &[u8], ino: u64, birth: Inode, mut after: Inode,
+    ) -> Result<(), Error> {
+        // The dirty-page drain establishes the physical block count.
+        after.nblocks = 0;
+        self.staged_whole(|files| files.create_node_prepared_edits(
+            dir, name, birth, None, birth.ctime,
+            |assigned, created| {
+                if assigned != ino || created != birth {
+                    return Err(Error::EIO);
+                }
+                Ok(after)
+            },
+        )).map(|_| ())
     }
     fn create_node_prepared_edits(
         &mut self,
@@ -2042,7 +2063,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         mut inode: Inode,
         target: Option<&[u8]>,
         at: Time,
-        prepare: impl FnOnce(u64, Inode) -> Result<(), Error>,
+        prepare: impl FnOnce(u64, Inode) -> Result<Inode, Error>,
     ) -> Result<u64, Error> {
         self.require_writable()?;
         valid_time(at)?;
@@ -2064,7 +2085,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             .filter(|&next| local >= 16 && (!self.tagged() || next < STAGING_TREE))
             .ok_or(Error::EMLINK)?;
         inode = created_inode(inode, kind, dir, target, at, self.txn.generation());
-        prepare(ino, inode)?;
+        let inode = prepare(ino, inode)?;
         self.put_inode(ino, inode)?;
         if let Some(target) = target {
             self.insert(ino, self.inode_key(ino, format::INLINE, 0), target)?;
@@ -2926,33 +2947,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     fn setattr_edits(&mut self, ino: u64, attrs: &SetAttr, at: Time) -> Result<(), Error> {
         self.require_writable()?;
         let mut i = self.inode(ino)?;
-        valid_time(at)?;
-        for t in [attrs.atime, attrs.mtime].into_iter().flatten() {
-            valid_time(t)?;
-        }
-        if let Some(v) = attrs.mode {
-            i.mode = (i.mode & 0o170000) | (v & 0o7777);
-        }
-        if let Some(v) = attrs.uid {
-            i.uid = v;
-        }
-        if let Some(v) = attrs.gid {
-            i.gid = v;
-        }
-        if let Some(v) = attrs.atime {
-            i.atime = v;
-        }
-        if let Some(v) = attrs.mtime {
-            i.mtime = v;
-        }
-        if attrs.mode.is_some()
-            || attrs.uid.is_some()
-            || attrs.gid.is_some()
-            || attrs.atime.is_some()
-            || attrs.mtime.is_some()
-        {
-            i.ctime = at;
-        }
+        apply_attrs(&mut i, attrs, at)?;
         self.put_inode(ino, i)
     }
     pub fn list_xattrs(&self, ino: u64) -> Result<Vec<Xattr>, Error> {
@@ -3106,6 +3101,34 @@ fn valid_root_name(name: &[u8]) -> Result<(), Error> {
     if name.contains(&b',') { return Err(Error::EINVAL); }
     valid_name(name).map_err(|_| Error::EINVAL)
 }
+pub(super) fn apply_attrs(inode: &mut Inode, attrs: &SetAttr, at: Time) -> Result<(), Error> {
+    valid_time(at)?;
+    for stamp in [attrs.atime, attrs.mtime].into_iter().flatten() {
+        valid_time(stamp)?;
+    }
+    if let Some(mode) = attrs.mode {
+        inode.mode = (inode.mode & 0o170000) | (mode & 0o7777);
+    }
+    if let Some(uid) = attrs.uid {
+        inode.uid = uid;
+    }
+    if let Some(gid) = attrs.gid {
+        inode.gid = gid;
+    }
+    if let Some(stamp) = attrs.atime {
+        inode.atime = stamp;
+    }
+    if let Some(stamp) = attrs.mtime {
+        inode.mtime = stamp;
+    }
+    if attrs.mode.is_some() || attrs.uid.is_some() || attrs.gid.is_some()
+        || attrs.atime.is_some() || attrs.mtime.is_some()
+    {
+        inode.ctime = at;
+    }
+    Ok(())
+}
+
 pub(super) fn created_inode(
     mut inode: Inode, kind: u8, dir: u64, target: Option<&[u8]>, at: Time, generation: u64,
 ) -> Inode {

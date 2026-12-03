@@ -94,9 +94,10 @@ impl SpaceBound {
     pub fn fits(self, credit: EditCredit, capacity: Capacity) -> bool {
         self.price(credit).is_some_and(|demand| capacity.covers(demand))
     }
-    fn price(self, credit: EditCredit) -> Option<Capacity> {
+    pub(super) fn price(self, credit: EditCredit) -> Option<Capacity> {
         if credit.space_changes > self.changes
-            || (self.singleton && credit != EditCredit::CREATE && credit != EditCredit::LINK)
+            || (self.singleton && credit != EditCredit::CREATE && credit != EditCredit::LINK
+                && credit != EditCredit::SETATTR)
         {
             return None;
         }
@@ -275,6 +276,11 @@ impl<T> EditQueue<T> {
 
     pub fn open(&self) -> impl ExactSizeIterator<Item = &T> {
         self.open.records.iter()
+    }
+
+    pub fn open_for_update(&mut self) -> Option<&mut T> {
+        if self.exact_pending { return None; }
+        self.open.records.front_mut()
     }
 
     pub fn seal(&mut self) -> bool {

@@ -246,13 +246,19 @@ range cut and ORPHAN/TRIM cleanup from that edit's credit. Transfer it to
 the orphan identity until the last open/map pin drains and the cleanup
 installs. When orphan cleanup moves to a later generation, keep its
 maintenance credit intact and use the service envelope for any additional
-SPACE topology charge before accepting other work. Mount recovery rebuilds
-cleanup debt from installed ORPHAN/TRIM records before ordinary allocation.
-It uses the existing v1 recovery reserve for pre-D8 orphans and the
-bounded service path for subsequent work. Reaping DEAD descendants adds
-one bounded service slice with the existing reaper's separate allowance.
-No new OP/ORPHAN kind is written. An empty directory is removed whole in
-its namespace transaction, since v1 forbids a zero-link directory orphan.
+SPACE topology charge before accepting other work. An empty directory is
+removed whole in its namespace transaction, since v1 forbids a zero-link
+directory orphan. No new OP/ORPHAN kind is written.
+
+PR 4 stages the live final-close wake and keeps v1 mount recovery on
+main's path. DEV-223 assigns the recovery design to D10. Live grants
+are lost on a crash, and v1 records carry no producer identity. D10
+must derive the hold from bounded ORPHAN and TRIM cleanup publications,
+price retained copies as debt when a snapshot or clone changes the
+cost, and determine the safe floor for checkpoints that release space.
+It also owns the funded-first recovery order and the checker or
+bootstrap decision for the exhausted and fragmented v1 images
+(ledger line 762 and #3511).
 
 ## Live view and operation semantics
 
@@ -552,7 +558,7 @@ Admission allocates individual layout-class loans on the normal heap.
 Index directory growth, touched chunks, continuing ROOT records and
 shared freeze headers take those loans. Each slot remembers its original
 layout, so freeing or resizing an installed allocation returns the
-correct backing. Dropping a batch returns every unconsumed slot without
+correct backing. Dropping a batch returns its unconsumed slots without
 waiting for installed objects. A successor has separately funded custody.
 The staged mode prices at most one certified create or one page-write
 slice in an open generation. It reserves both FREE orderings for up to
@@ -560,8 +566,7 @@ two remainder inserts per address, including replacement directory room,
 and reserves the PENDING and DEAD updates and single-ROOT continuation
 separately. Directory growth is funded from the initial SPACE leaf's
 maximum slot count plus both funded batches' possible additions. Production
-activation stays disabled pending the reader, producer and service work in
-PRs 3 and 4.
+activation stays disabled pending the activation preconditions below.
 
 The protected workspace owns temporary buffers, including the journal,
 planning, node encodings and write submission. The floor covers eight
@@ -730,7 +735,7 @@ tree. [Lookup, open and stat](../../kernel/src/fs/breenfs/vfs.rs#L6892)
 | 2 | Grant ledger, structural certificates, range cut and protected bounded worker workspace. Host paths. | Drive a fixed fragmented FREE map with more blocks than the grant requires and too few complete units, then admit a competing allocator. The old block-only grant succeeds and cannot fund the edit. Assert refusal before publish and exact return on a prepared restart. Through the production tree store, cut a multi-leaf inode range containing xattrs and extents on a shared tree. Count addresses and heads against the tables and compare surviving keys and refs, including DEAD. Exercise the SPACE closure on a split/merge-heavy small tree and shared clone with retirements and PENDING coalesces. Force both the optimistic refusal and the normal allocator's refusal while protected retry completes the exact batch. |
 | 3 | BreenFS backend readers, ordered queue and freeze/install handoff (DEV-216). Production admission stays disabled. | At the BreenFS boundary, exercise held-worker lookup/stat/open, open racing a replacement, prefix install with a retained old view and a saved directory cookie, create-open refusal, warm-create work counts, and DEV-207's worker checksum latch. Reject a duplicate against the queued name without draining its record or consuming an inode ID. |
 | 3b | Shared VFS reader-view contract after S1, before activation | Cold namei obtains binding and attributes from one view and revalidates ancestors. Getdents reads dot, dot-dot and the entries from one directory view. Use the deferred syscall-level witness, and check unchanged per-call work for viewless stat, walk, open and getdents, with the all-rows pair. |
-| 4 | Full namespace mutators, cache pins, orphan/service and data barriers. Activate only where all producers share admission. | Run a fixed sequence of link, overwrite rename, last unlink, preexisting open descriptor, first-page write, setattr, and rmdir racing child create. Across a pause and resume, check attrs, inode identity, bytes, nlink, cookie visibility and exact final-close settlement. Include a synced prefix with newer accepted edits and inject the v1 crash cuts above. An old path or naive reorder must fail the live-work or exact-state assertion. |
+| 4 | BreenFS namespace mutators, final-close wake, ordered exact producers and shared live funding. Admission stays disabled under DEV-223. | Drive link, overwrite rename, last unlink, first-page write, setattr and rmdir racing child creation. Check attrs, inode identity, retained bytes, link counts, cookies and final-close settlement. Hold competing allocation pressure through checkpoint and reopen. |
 | 5 | Leaf-run grouping and bounded worker tuning within the proven credit envelope | Drive grouped versus sequential production apply over the same fixed interleaved multi-directory edits, including a split, a same-key overwrite and a barrier. Verify identical observable checkpoint state and counts for full descents, copied paths, encodes and queue/credit settlements. The old per-operation planning does more full descents. Price admission stalls and deferred work with a matched pair only when authorized by that implementation brief. |
 
 DEV-39(2) design details. V1 needs a name whiteout when the old directory
@@ -777,10 +782,19 @@ separate exclusion so a deferred reopen can reuse pages left by a
 locked open of the same incarnation. E3 section 15 records the order.
 
 DEV-217(2) ties deferred admission to a compile-time shared-space funding
-flag. PR 4 owns shared reservations and retirement for all producers
-through install and protected retry. Its oracle accepts a create under
-fixed competing allocation pressure and checks durable visibility after
-reopen. Changing either flag requires a coordinator ruling.
+flag. PR 4 shares reservation and retirement between the queue and exact
+producers through install and protected retry. Its oracle accepts a create
+under fixed competing allocation pressure and checks durable visibility
+after reopen. `SHARED_SPACE_FUNDING` is true. `DEFERRED_ADMISSION` and
+`RECOVERY_SPACE_CONTRACT` are false. A compile-time assertion requires
+both funding and the recovery contract before deferred admission can
+be enabled (DEV-223).
+
+The one-leaf certificate covers a non-directory overwrite with both
+binding post-images in one record. The worker applies it through the
+existing v1 rename operation. Directory moves take ordered exact
+admission so the existing ancestor walk and its error semantics remain
+in one place.
 
 On a create-open, a provisional slot owns the name and next inode
 through descriptor preparation. A refusal leaves the visible sequence,
@@ -795,6 +809,64 @@ The initial counter certificate covers a singleton create with exclusive
 leaf roots and enough verified SPACE leaf room. The growing shared-tree
 fixture uses exact preparation because its installed one-node SPACE
 geometry prices two nodes while settlement allocates three.
+
+### PR 4 implementation details
+
+- The queue owns its block grant on the legacy reservation ledger. The
+  worker borrows the edit and its memory backing, and installation releases
+  the grant under mount and overlay exclusion. This makes an outstanding
+  queued grant part of ordinary reservation and statfs accounting.
+- An ordinary write on an overlay mount takes the ordered gate before
+  entering the file cache's exclusive I/O section and attaches the
+  canonical open to the materialized inode. The deferred birth bridge
+  can instead reserve a single page in its birth generation, with both
+  disk charges held through install. This uses the one-slot batch as a
+  combined birth and first-page record so an old reader keeps its original
+  immutable view during the update.
+- Exact rename drains the preceding records before resolving its source.
+  Exact resize uses the same ordered handoff as ordinary write so it
+  attaches the materialized VNode before taking the file cache I/O lock.
+  Xattr, snapshot and staging mutations and mapped writeback also take
+  the ordered gate when the overlay is present.
+- Mapping I/O for a deferred birth waits for that birth's checkpoint
+  before attaching the canonical open entry. The existing mapped
+  writeback and close paths use this entry.
+- The error check consults the queued inode effects and the file's
+  pending data and touch state. A durable file with no covered changes
+  can complete fsync after the overlay latch.
+- The early rmdir check reads the effective directory size before the
+  exact path. A previously accepted child is visible at that check
+  without having to install it.
+
+### Activation preconditions (DEV-223)
+
+| Owner | Required before activation |
+| --- | --- |
+| D8 PR 3b | Land the shared VFS reader-view contract after S1. Demonstrate the syscall-level namei and getdents witness and verify viewless operations retain their per-call work. |
+| D10 | Land the recovery space contract, including the block and node-unit hold, funded-first recovery and cap-edge checks. The checks cover a crash cut at the cap with mixed exact and deferred debt and the next operation's success, ordered fallback or ENOSPC as the contract specifies. Resolve the legacy v1 cuts before setting `RECOVERY_SPACE_CONTRACT`. |
+
+The coordinator rules on activation after both preconditions land. PR 5
+follows activation.
+
+### Open live orphan funding decision (PR #3512)
+
+The staged deferred last unlink and overwrite rename use the link
+credit, and the singleton namespace certificate can be issued with
+orphans present. V1 commit preparation reclaims closed orphans before
+SPACE settlement. The certificate covers namespace edits but carries
+no allowance for reclaiming a fragmented victim's extents, including
+cleanup deferred until the last pin drops. The exact path includes
+orphan work in its metadata estimate. The shared ledger protects
+credits already charged to a producer and cannot supply this missing
+charge.
+
+PR #3512 is held in draft pending the DEV-39(2) decision in #3514.
+DEV-223 assigns bounded cleanup and its certificate to D10. The
+coordinator needs to rule on when deferred admission takes the live
+cleanup grant, who holds it through final close, and which checkpoint
+can spend it, or on staging last unlink and overwrite through ordered
+exact admission until that contract lands. The activation lock keeps
+the staged path disabled in production.
 
 ## Batch capacity and checkpoint pressure
 

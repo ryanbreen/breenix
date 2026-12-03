@@ -85,6 +85,12 @@ fn read_at(fs: &Fs, node: &VNode, offset: u64, length: usize) -> Vec<u8> {
     bytes.truncate(read);
     bytes
 }
+
+fn checkpoint_inode(fs: &Fs, ino: u64) -> Result<Inode, ops::Error> {
+    let state = fs.inner.state.lock();
+    let files = &state.files.files;
+    files.namespace_root().inode(files.store(), ino)
+}
 /// Publish the open generation, running `during` once on this thread at the
 /// first commit preemption point after `phase` begins (or ends) at which the
 /// mount exclusion is free. The observer is out while `during` runs, so its
@@ -2233,4 +2239,303 @@ fn d8_accepted_unlink_stays_visible_after_the_worker_sees_a_bad_dir_index_checks
     assert_eq!(fs.lookup(ROOT_DIR, b"victim"), Err(Errno(ENOENT)));
     assert_eq!(fs.lookup(ROOT_DIR, b"alias"), Ok(old));
     assert!(disk.image() == original, "the failed checkpoint changed the durable image");
+}
+
+#[test]
+fn d8_deferred_birth_can_publish_a_writable_mapping() {
+    let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_290);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"mapped", regular()).unwrap();
+    let node = open(&fs, b"mapped");
+    assert_eq!(node.ino, ino);
+    let transfer = fs.mapping_io(&node).expect("mapping I/O for the deferred inode");
+    assert!(transfer.needs_flush());
+    let mut bindings = 0;
+    transfer.publish(&mut |read_only| {
+        assert!(!read_only);
+        bindings += 1;
+        Ok(())
+    }).expect("writable deferred mapping");
+    assert_eq!(bindings, 1);
+    assert!(Arc::ptr_eq(&node, &open(&fs, b"mapped")));
+}
+
+#[test]
+fn d8_failed_prefix_fsync_distinguishes_covered_inodes() {
+    let (disk, fs, old) = d8_replacement_fixture(2_415_156_291);
+    let clean = open(&fs, b"following");
+    let affected = open(&fs, b"alias");
+    assert_eq!(affected.ino, old);
+    let (generation, index_sector) = {
+        let state = fs.inner.state.lock();
+        (state.durable.generation + 1, state.files.root_pointer().addr * 8 + 31)
+    };
+    let durable = disk.image();
+    assert_eq!(fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(())), Ok(()));
+    let live = fs.clone();
+    context::observer(Some(Box::new(move |event| {
+        if matches!(event, Event::ReadDirectoryCookie) {
+            live.inner.decoded.clear();
+            live.inner.cache.buffers().release_clean();
+            BAD_DIR_INDEX_SECTOR.with(|bad| bad.set(Some(index_sector)));
+        }
+    })));
+    let applied = fs.commit_generation_up_to(0, generation, true);
+    context::observer(None);
+    assert_eq!(BAD_DIR_INDEX_SECTOR.with(|bad| bad.replace(None)), None);
+    assert_eq!(applied, Err(Errno(EIO)));
+    assert_eq!(fs.fsync(&affected, false), Err(Errno(EIO)));
+    assert_eq!(fs.fsync(&clean, false), Ok(()));
+    assert_eq!(fs.sync(), Err(Errno(EIO)));
+    assert!(disk.image() == durable);
+}
+
+#[test]
+fn d8_general_writes_use_the_ordered_exact_path() {
+    let (disk, fs) = mount(image(16384, 4096, &[(b"existing", 0, 0)]), true, 2_415_156_292);
+    enable_deferred_metadata(&fs);
+    let queued = fs.create(ROOT_DIR, b"funded", regular()).unwrap();
+    let node = open(&fs, b"existing");
+    let bytes = [0xc7; BLOCK_SIZE + 1];
+    assert_eq!(write_at(&fs, &node, 0, &bytes), Ok(bytes.len()));
+    assert_eq!(write_at(&fs, &node, 0, b"x"), Ok(1));
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_293);
+    assert_eq!(cold.lookup(ROOT_DIR, b"funded"), Ok(queued));
+    let saved = read_at(&cold, &open(&cold, b"existing"), 0, bytes.len());
+    assert_eq!(saved[0], b'x');
+    assert_eq!(&saved[1..], &bytes[1..]);
+}
+
+#[test]
+fn d8_accepted_create_keeps_its_grant_against_a_competing_allocator() {
+    const QUEUED: u64 = 648;
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_294);
+    enable_deferred_metadata(&fs);
+    let (headroom, free) = {
+        let state = fs.inner.state.lock();
+        (state.reservations.available(state.durable.free_blocks), state.durable.free_blocks)
+    };
+    let ino = fs.create(ROOT_DIR, b"accepted", regular()).unwrap();
+    assert_eq!(fs.statfs().unwrap().available_blocks, headroom - QUEUED);
+    let pressure = {
+        let mut state = fs.inner.state.lock();
+        assert!(state.reservations.reserve(free, headroom - QUEUED + 1, Operation::Allocate).is_err());
+        state.reservations.reserve(free, headroom - QUEUED, Operation::Allocate).unwrap()
+    };
+    assert_eq!(fs.statfs().unwrap().available_blocks, 0);
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_295);
+    assert_eq!(cold.lookup(ROOT_DIR, b"accepted"), Ok(ino));
+    fs.inner.state.lock().reservations.release(pressure);
+}
+
+#[test]
+fn d8_namespace_mutations_publish_identity_attributes_and_cookies_before_apply() {
+    use super::super::btree::measurement::take_tree_edits;
+
+    let (disk, fs) = mount(image(16384, 4096, &[(b"source", 1, b'A'), (b"dest", 1, b'B')]),
+        true, 2_415_156_296);
+    enable_deferred_metadata(&fs);
+    let source = open(&fs, b"source");
+    let replaced = open(&fs, b"dest");
+    let original = disk.image();
+    take_tree_edits();
+    fs.link(source.ino, ROOT_DIR, b"alias", &|_, _| Ok(())).unwrap();
+    assert_eq!(take_tree_edits(), [0, 0], "link applied in the caller");
+    assert_eq!(fs.lookup(ROOT_DIR, b"alias"), Ok(source.ino));
+    assert_eq!(fs.getattr(source.ino).unwrap().nlink, 2);
+    publish_open(&fs);
+
+    let prefix = disk.image();
+    assert!(prefix != original);
+    take_tree_edits();
+    fs.rename(ROOT_DIR, b"source", ROOT_DIR, b"dest", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    assert_eq!(take_tree_edits(), [0, 0], "rename applied in the caller");
+    assert_eq!(fs.lookup(ROOT_DIR, b"source"), Err(Errno(ENOENT)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"dest"), Ok(source.ino));
+    assert_eq!(fs.getattr(replaced.ino).unwrap().nlink, 0);
+    assert_eq!(read_at(&fs, &replaced, 0, 1), b"B");
+    assert!(Arc::ptr_eq(&source, &open(&fs, b"dest")));
+    let mut cookies = Vec::new();
+    fs.readdir(ROOT_DIR, 2, &mut |entry, next| {
+        cookies.push((entry.name, entry.ino, next));
+        Ok(true)
+    }).unwrap();
+    assert_eq!(cookies, [(b"alias".to_vec(), source.ino, 5), (b"dest".to_vec(), source.ino, 6)]);
+    assert!(disk.image() == prefix, "an asynchronous rename installed early");
+    publish_open(&fs);
+    {
+        let (_, cold) = mount(disk.image(), false, 2_415_156_309);
+        assert_eq!(checkpoint_inode(&cold, replaced.ino).unwrap().nlink, 0);
+        assert_eq!(cold.lookup(ROOT_DIR, b"dest"), Ok(source.ino));
+    }
+    let replaced_ino = replaced.ino;
+    drop(replaced);
+    assert_eq!(fs.commit_due(0), Ok(true), "final close did not ask the worker to settle the orphan");
+    {
+        let (_, cold) = mount(disk.image(), false, 2_415_156_310);
+        assert!(matches!(checkpoint_inode(&cold, replaced_ino), Err(ops::Error::ENOENT)));
+    }
+
+    take_tree_edits();
+    fs.setattr(source.ino, SetAttr { mode: Some(0o600), ..SetAttr::default() }).unwrap();
+    assert_eq!(take_tree_edits(), [0, 0], "setattr applied in the caller");
+    assert_eq!(fs.getattr(source.ino).unwrap().attrs.mode, 0o100600);
+    publish_open(&fs);
+    fs.remove_entry(ROOT_DIR, b"alias", false, |_, _, _| Ok(())).unwrap();
+    publish_open(&fs);
+    take_tree_edits();
+    fs.remove_entry(ROOT_DIR, b"dest", false, |_, _, _| Ok(())).unwrap();
+    assert_eq!(take_tree_edits(), [0, 0], "last unlink applied in the caller");
+    assert_eq!(fs.lookup(ROOT_DIR, b"dest"), Err(Errno(ENOENT)));
+    assert_eq!(fs.getattr(source.ino).unwrap().nlink, 0);
+    assert_eq!(read_at(&fs, &source, 0, 1), b"A");
+    publish_open(&fs);
+    let old = source.ino;
+    drop(source);
+    fs.sync().unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_297);
+    assert!(matches!(checkpoint_inode(&cold, old), Err(ops::Error::ENOENT)));
+
+    let dir = fs.create(ROOT_DIR, b"empty-dir", NewNode::Directory {
+        attrs: InodeAttrs::new(0o755, 0, 0),
+    }).unwrap();
+    publish_open(&fs);
+    take_tree_edits();
+    fs.remove_entry(ROOT_DIR, b"empty-dir", true, |_, _, _| Ok(())).unwrap();
+    assert_eq!(take_tree_edits(), [0, 0], "rmdir applied in the caller");
+    assert_eq!(fs.lookup(ROOT_DIR, b"empty-dir"), Err(Errno(ENOENT)));
+    assert_eq!(fs.getattr(dir), Err(Errno(ENOENT)));
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_317);
+    assert!(matches!(checkpoint_inode(&cold, dir), Err(ops::Error::ENOENT)));
+}
+
+#[test]
+fn d8_large_overwrite_prefix_and_birth_suffix_return_all_scratch() {
+    use super::dirty_heap_bound::refuse_heap;
+
+    let source = [b's'; 255];
+    let dest = [b'd'; 255];
+    let (disk, fs) = mount(image(16384, 4096, &[(&source, 1, b'S'), (&dest, 1, b'D')]),
+        true, 2_415_156_311);
+    let replaced = open(&fs, &dest);
+    enable_deferred_metadata(&fs);
+    // Use the 512 MiB guest's scratch size and the host harness's shared
+    // workspace budget.
+    let scratch = Workspace::new(Deferred::WORKSPACE_FLOOR, 1024 * 1024 * 1024).unwrap();
+    fs.inner.state.lock().deferred.as_mut().unwrap().workspace = Arc::new(scratch);
+    fs.rename(ROOT_DIR, &source, ROOT_DIR, &dest, RenameMode::Replace,
+        &|_, _, _, _| Ok(())).unwrap();
+    let (workspace, generation) = {
+        let state = fs.inner.state.lock();
+        assert_eq!(fs.inner.overlay.get().unwrap().live.lock().queue.open().count(), 1,
+            "the overwrite did not enter the funded queue");
+        (state.deferred.as_ref().unwrap().workspace.clone(), state.open_generation())
+    };
+    let _host_thread = std::thread::current();
+    let result = refuse_heap(|| fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(result, Err(Errno(ENOMEM)));
+    let result = refuse_heap(|| fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(result, Ok(true));
+    assert_eq!(workspace.free(), workspace.capacity());
+    let suffix = [b'n'; 255];
+    let born = fs.create(ROOT_DIR, &suffix, regular()).unwrap();
+    let node = fs.open(born).unwrap();
+    assert_eq!(write_at(&fs, &node, 0, &[b'N'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let result = refuse_heap(|| fs.commit_generation_up_to(0, generation + 1, true));
+    assert_eq!(result, Ok(true));
+    assert_eq!(workspace.free(), workspace.capacity());
+    let (_, cold) = mount(disk.image(), false, 2_415_156_312);
+    assert_eq!(cold.lookup(ROOT_DIR, &source), Err(Errno(ENOENT)));
+    assert_eq!(read_at(&cold, &open(&cold, &dest), 0, 1), b"S");
+    assert_eq!(read_at(&cold, &cold.open(born).unwrap(), 0, BLOCK_SIZE), [b'N'; BLOCK_SIZE]);
+    assert_eq!(checkpoint_inode(&cold, replaced.ino).unwrap().nlink, 0);
+}
+
+#[test]
+fn d8_first_page_write_joins_the_open_birth_without_draining_it() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_298);
+    enable_deferred_metadata(&fs);
+    let original = disk.image();
+    let ino = fs.create(ROOT_DIR, b"born", regular()).unwrap();
+    let node = open(&fs, b"born");
+    assert_eq!(write_at(&fs, &node, 7, b"abc"), Ok(3));
+    assert!(disk.image() == original, "the write drained its own birth");
+    let attrs = fs.getattr(ino).unwrap();
+    assert_eq!((attrs.size, attrs.nlink), (10, 1));
+    assert_eq!(read_at(&fs, &node, 0, 10), b"\0\0\0\0\0\0\0abc");
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_299);
+    let carried = open(&cold, b"born");
+    assert_eq!((carried.ino, carried.incarnation), (node.ino, node.incarnation));
+    assert_eq!(read_at(&cold, &carried, 0, 11), b"\0\0\0\0\0\0\0abc");
+}
+
+#[test]
+fn d8_rmdir_sees_a_child_admitted_before_its_emptiness_check() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_300);
+    let dir = fs.create(ROOT_DIR, b"dir",
+        NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) }).unwrap();
+    publish_open(&fs);
+    enable_deferred_metadata(&fs);
+    let before = disk.image();
+    let child = fs.create(dir, b"child", regular()).unwrap();
+    assert_eq!(fs.remove_entry(ROOT_DIR, b"dir", true, |_, _, _| Ok(())), Err(Errno(ENOTEMPTY)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"dir"), Ok(dir));
+    assert_eq!(fs.lookup(dir, b"child"), Ok(child));
+    assert!(disk.image() == before, "the losing removal drained the child");
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_301);
+    assert_eq!(cold.lookup(dir, b"child"), Ok(child));
+}
+
+#[test]
+fn d8_exact_rename_resolves_a_queued_source_after_the_prefix() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_305);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"born", regular()).unwrap();
+    // An open singleton fills the queue, so this rename needs the ordered
+    // exact path even on an otherwise empty image.
+    assert_eq!(fs.rename(ROOT_DIR, b"born", ROOT_DIR, b"moved",
+        RenameMode::Replace, &|_, _, _, _| Ok(())), Ok(()));
+    assert_eq!(fs.lookup(ROOT_DIR, b"born"), Err(Errno(ENOENT)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"moved"), Ok(ino));
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_306);
+    assert_eq!(cold.lookup(ROOT_DIR, b"born"), Err(Errno(ENOENT)));
+    assert_eq!(cold.lookup(ROOT_DIR, b"moved"), Ok(ino));
+}
+
+#[test]
+fn d8_exact_resize_orders_a_shrink_after_a_queued_birth_and_write() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_307);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"born", regular()).unwrap();
+    let node = open(&fs, b"born");
+    assert_eq!(write_at(&fs, &node, 0, b"keep"), Ok(4));
+    assert_eq!(fs.resize(&node, 2, false, &|_| Ok(())), Ok(()));
+    assert_eq!(read_at(&fs, &node, 0, 4), b"ke");
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_308);
+    let carried = open(&cold, b"born");
+    assert_eq!((carried.ino, carried.incarnation), (ino, node.incarnation));
+    assert_eq!(read_at(&cold, &carried, 0, 4), b"ke");
+}
+
+#[test]
+fn d8_xattr_on_a_queued_birth_is_ordered_and_durable() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_315);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"accepted", regular()).unwrap();
+    assert_eq!(fs.xattr(ino, Xattr::Set {
+        name: b"user.d8", value: b"after the birth", mode: XattrSet::Create,
+    }), Ok(0));
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_316);
+    assert_eq!(cold.lookup(ROOT_DIR, b"accepted"), Ok(ino));
+    let mut value = [0; 15];
+    assert_eq!(cold.xattr(ino, Xattr::Get { name: b"user.d8", value: &mut value }), Ok(value.len()));
+    assert_eq!(&value, b"after the birth");
 }
