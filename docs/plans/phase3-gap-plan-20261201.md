@@ -1890,6 +1890,40 @@ Check-first evidence:
 - **Structure test** (`tests/arm64_preempt_update_structure.rs`, commit 6dda6e145): on the parent d0a094eb0 its 3 tree checks fail and its 3 fixture checks pass. The 12 updaters reach `update_preempt_count`'s DAIF writes, neither routine exists, and `handle_irq` takes `*const` and starts with the profile scope. At the fix its 6 of 6 checks pass.
 - **Kernel test** (`preempt_window_oracle`, commit 69f3657e4, which moves main's read out of line with its 3 instructions and has no rewind): one targeted ARM64 QEMU boot-test run, 4 CPUs, at 9:58 AM ET on December 3. R1 failed at both boundaries before its commit: `[PREEMPT_WINDOW:case=R1:at=read:1:cpu=2:count=0:result=1:u_saw=1:verdict=FAIL]`, and the same at `read:2`. T resumed on CPU 2 and returned CPU 1's word, U's depth 1. U1 at the entry of `preempt_disable`, and U2 and U3 after the update returned, passed, because main's masked update has only those 2 boundaries.
 
+Pair (DEV-218(3), DEV-123(3)-(4)): `s1fix3-before-20261203` at main 1f4be1f7f (10:38 to 11:14 AM ET) and `s1fix3-after-20261203` at f823e637e (11:14 to 11:19 AM ET). Each half had its own Linux run. Both trees were detached and frozen (DEV-199(2)), each half started at a 1-minute load at or below 9 (DEV-224; 7.90 and 4.82), and both halves are recorded in Vigil. The rig's own guest wait (load below 4, `userland/bbench/rig.py` in both trees) held the before half's Breenix guest until 11:11 AM ET.
+
+| Row | Ratio before | Predicted (section 23.8) | Ratio after | Predicted drop (log) | Measured drop (log) | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| disk.stat | 2.978 | 2.11 (from 2.350) | 2.747 | 0.108 | 0.081 | hit (75%) |
+| process.getpid | 0.758 | 0.64 (from 0.746) | 0.745 | 0.153 | 0.017 | MISS (11%) |
+| disk.walk | 1.740 | 1.85 (from 1.865) | 1.697 | 0.008 | 0.025 | hit |
+| disk.create | 6.187 | 5.89 (from 5.952) | 6.691 | 0.010 | -0.078 | MISS (rose) |
+| disk.unlink | 6.149 | 6.03 (from 6.110) | 6.303 | 0.013 | -0.025 | MISS (rose) |
+
+The geometric mean over 35 rows is 1.296 in both halves. Two rows are more than 3% worse in Breenix time:
+- disk.create: +5.6%, ranges overlap, Linux -2.3%;
+- memory.driver-mmap: +4.1%, ranges overlap, Linux -17.2%.
+Both are reached: the syscall entry's preempt_disable and the final preempt_enable run on each of their syscalls.
+
+Work count, a profiled sample of process.getpid, disk.create (whose bbench case also profiles disk.stat and disk.unlink) and memory.driver-mmap in each frozen tree (`s1fix3-workcount-before-20261203` and `s1fix3-miss-20261203`):
+- **getpid**: in-scope IRQ-mask openings fall from 3.00 to 1.00 per call (2,999,316 of 999,772 calls, then 999,983 of 999,983), as section 23.7(1) expected. The calibrated preempt pair falls from 11.9 to 4.39 ns.
+- **newfstatat**: openings fall from 53.4 to 7.5 per call (534,982 and 75,368 over 10,011 calls each), against section 23.7(1)'s expected 7.5.
+- **openat** (disk.create): openings fall from 1,904,144 to 1,415,357 (-26%). Preempt updates (237,485 and 239,890) and allocations (647,987 and 654,317) per run are unchanged, the mean call stays at 23 µs, and sampled CPU falls from 175 to 152 ms.
+- **unlinkat**: the mean falls from 19.9 to 18.0 µs.
+- **driver-mmap**: the row times a single mmap of about 7 µs. Its syscall and fault counts are unchanged.
+
+Readings:
+- **process.getpid misses.** In the profile kernel the forecast held: the profiled window fell from 0.193 to 0.165 s (-14.6%), and get_pid's kernel time from 0.066 to 0.039 CPU-s. The unprofiled kernel saved about 4.4 ns per call in Breenix time (83.92 to 79.47 ms per million calls) and about 1.4 ns in the paired ratio, against the forecast's 11.6 ns. The forecast's unit cost (section 20's 8.8 ns pair) was calibrated in the `profile` kernel, whose masked update also tallies each opening (`irq_mask_account::opened`, `TALLY_IRQ_MASK`). A production masked update is cheaper than that, so removing it saves less. getpid's time at the head goes to the syscall path itself:
+  - `handle_el0_syscall` 24% of kernel samples;
+  - the entry and exit path with IRQs masked 20%;
+  - `syscall_entry_from_el0` 16%;
+  - `rust_syscall_handler_aarch64` 15%;
+  - the profile's own `SyscallScope` 16%.
+  `breenix_preempt_update` has 1 of 394 kernel samples. User time is 0.072 of 0.172 busy CPU-s.
+- **disk.create and disk.unlink rose in ratio, against forecast drops already inside their spreads (section 23.8).** Their work fell. create's +5.6% Breenix move has a before-half spread of 15%, five times the 3% bar, so DEV-187(5) decides it by the work count above. The work count shows fewer masked stretches and no new work.
+- **memory.driver-mmap**'s +4.1% has within-half spreads of 27% and 45%, 9 and 15 times the bar, so DEV-187(5) decides it the same way. Its work is unchanged and its path makes no more updates.
+- **Disposition.** Both rises are cleared under DEV-187(5) by work count and code reading. The PR is ready, and the merge is left to a coordinator line.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
