@@ -2541,7 +2541,7 @@ fn monotonic_now_ns() -> u64 {
     seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
 }
 
-fn sleep_current_thread_ms(duration_ms: u64) {
+pub(crate) fn sleep_current_thread_ms(duration_ms: u64) {
     use crate::task::thread::ThreadState;
 
     let Some(tid) = crate::task::scheduler::current_thread_id() else {
@@ -7942,6 +7942,20 @@ fn test_involuntary_switch_does_not_commit_a_park() -> TestResult {
     TestResult::Pass
 }
 
+/// S1 fix 3 (plan section 23.7(2)): an interrupt taken inside a preempt-count
+/// window, with a switch and resumption on another CPU, leaves each CPU's
+/// count its own thread's (`task::preempt_window_oracle`).
+fn test_preempt_window_oracle() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::task::preempt_window_oracle::run()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Fail("preempt_window_oracle is an ARM64 test")
+    }
+}
+
 // =============================================================================
 // ProcessContext Stage Tests
 // =============================================================================
@@ -11058,6 +11072,13 @@ static SCHEDULER_TESTS: &[TestDef] = &[
         func: test_involuntary_switch_does_not_commit_a_park,
         arch: Arch::Any,
         timeout_ms: 10000,
+        stage: TestStage::PostScheduler,
+    },
+    TestDef {
+        name: "preempt_window_oracle",
+        func: test_preempt_window_oracle,
+        arch: Arch::Aarch64,
+        timeout_ms: 60000,
         stage: TestStage::PostScheduler,
     },
 ];

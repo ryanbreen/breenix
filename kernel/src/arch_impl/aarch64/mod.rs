@@ -30,6 +30,7 @@ pub mod mmio;
 pub mod paging;
 pub mod percpu;
 pub mod percpu_custody;
+pub mod preempt_window;
 pub mod privilege;
 pub mod psci;
 pub mod return_work;
