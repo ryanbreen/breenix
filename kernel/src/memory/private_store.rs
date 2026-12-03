@@ -4,10 +4,16 @@
 //! the file's cache, and `tests/private_file_store.rs` drives the same
 //! sequence through a page table and frame pool that count each step.
 //!
-//! The cache page itself is mapped read-only, with fault-around's read-only
-//! neighbours. In a private writable mapping those entries are
+//! A load maps the cache page itself read-only, with fault-around's
+//! read-only neighbours. In a private writable mapping those entries are
 //! copy-on-write, so a store through one faults again and breaks it: a
-//! valid entry changes frame, which needs break-before-make.
+//! valid entry changes frame, which needs break-before-make and a TLB
+//! invalidation. A store to a private writable mapping instead maps a
+//! private copy at its own fault, writable, over the absent entry: one
+//! fault, and no valid entry replaced. It maps no neighbours, so the next
+//! page's store also finds its entry absent and copies at once. The
+//! mapping's contract is unchanged: the first store to a page copies it
+//! (docs/plans/e3-page-cache.md section 10).
 
 /// What a fault on an absent, resident page of a file mapping maps.
 pub(crate) trait AbsentTable {
@@ -31,8 +37,7 @@ pub(crate) trait AbsentTable {
 /// Whether a fault maps a private copy at once: a store to a page of a
 /// private writable mapping.
 pub(crate) fn copies_at_once(shared: bool, writable: bool, store: bool) -> bool {
-    let _ = (shared, writable, store);
-    false
+    !shared && writable && store
 }
 
 /// Map the faulting page: true when the access may run again. With

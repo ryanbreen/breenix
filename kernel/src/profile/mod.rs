@@ -122,7 +122,8 @@ pub const WORK_COW_SOLE: usize = 9;
 pub const WORK_COW_NEXT_PAGE: usize = 10;
 pub const WORK_FILE_WRITE_ABSENT: usize = 11;
 pub const WORK_FILE_AROUND_COW: usize = 12;
-const WORK_SLOTS: usize = 13;
+pub const WORK_FILE_STORE_COPY: usize = 13;
+const WORK_SLOTS: usize = 14;
 /// Bytes of each counter's name in the dump, NUL-padded.
 const WORK_NAME_BYTES: usize = 24;
 const WORK_NAMES: [&str; WORK_SLOTS] = [
@@ -139,6 +140,7 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "cow.next-page",
     "file.write-absent",
     "file.around-cow",
+    "file.store-copy",
 ];
 const _: () = {
     let mut slot = 0;

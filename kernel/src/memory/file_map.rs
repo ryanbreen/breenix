@@ -5996,6 +5996,16 @@ fn resolve_file_page(
         }
         return FaultOutcome::NotFile;
     }
+    // A store to a private writable mapping maps a copy of the page at once
+    // (`private_store`): its frame is taken before the map lock, so the
+    // allocator does not run under it. Unused, it goes back on return.
+    let spare = SpareFrame(
+        (access == Access::Write
+            && vma.prot.contains(Protection::WRITE)
+            && !vma.flags.contains(MmapFlags::SHARED))
+        .then(super::anon_map::user_frame)
+        .flatten(),
+    );
     let object = &binding.handle;
     let Some(mut inner) = object.map.state.inner.try_lock() else {
         // Delivery runs with interrupts masked. A contended cache requests a
@@ -6055,9 +6065,6 @@ fn resolve_file_page(
         return FaultOutcome::Signal(SIGBUS);
     };
     object.map.state.resident.store(true, Ordering::Release);
-    if prot.contains(Protection::EXEC) {
-        inner.make_executable(index);
-    }
     if shared && prot.contains(Protection::WRITE) {
         let cached = inner.pages.get(index).expect("resident file page");
         // A new version: a writeback receipt for the old one no longer holds.
@@ -6067,31 +6074,138 @@ fn resolve_file_page(
         inner.pages.set_dirty(index, true);
         object.map.state.dirty.store(true, Ordering::Release);
     }
-    let flags = entry_flags(prot, shared);
-    if pt.map_page(page, frame, flags).is_err() {
-        return FaultOutcome::Signal(SIGBUS);
+    let writable = prot.contains(Protection::WRITE);
+    let store = access == Access::Write;
+    // The VMA's part that the binding's record covers.
+    let start = vma.start.as_u64().max(va);
+    let end = vma.end.as_u64().min(va.saturating_add(bound.saturating_mul(PAGE_SIZE)));
+    let mut fault = FileFault {
+        pt,
+        inner: &mut *inner,
+        page,
+        index,
+        frame,
+        prot,
+        shared,
+        store,
+        id: binding.id,
+        address,
+        window: around_window(address, start, end, va, pgoff, pages(mapped_size)),
+        binding_at: (va, pgoff),
+        spare,
+    };
+    if super::private_store::map_absent(&mut fault, super::private_store::copies_at_once(shared, writable, store)) {
+        FaultOutcome::Resolved
+    } else {
+        FaultOutcome::Signal(SIGBUS)
     }
-    let private_writable = !shared && prot.contains(Protection::WRITE);
-    if private_writable && access == Access::Write {
-        // The store runs again on a read-only entry and copies.
-        super::cow_stats::work_count(super::cow_stats::work::FILE_WRITE_ABSENT);
+}
+
+/// A frame taken for a private copy before the map lock
+/// (`resolve_file_page`), returned on drop unless a copy took it.
+struct SpareFrame(Option<PhysFrame>);
+
+impl Drop for SpareFrame {
+    fn drop(&mut self) {
+        if let Some(frame) = self.0.take() {
+            let _ = super::frame_allocator::deallocate_leaf_frame(frame);
+        }
     }
-    // A shared writable mapping maps a page writable only once a store has
-    // dirtied it (9.5), so its neighbours are left to their own faults.
-    if !(shared && prot.contains(Protection::WRITE)) {
-        // The VMA's part that the binding's record covers.
-        let start = vma.start.as_u64().max(va);
-        let end = vma.end.as_u64().min(va.saturating_add(bound.saturating_mul(PAGE_SIZE)));
-        let window = around_window(address, start, end, va, pgoff, pages(mapped_size));
-        let exec = prot.contains(Protection::EXEC);
-        let around = map_around(&mut inner, pt, binding.id, address, window, (va, pgoff), flags, exec);
-        if private_writable {
+}
+
+/// A fault on an absent page whose file page `index` is resident in the
+/// cache at `frame` (`resolve_file_page`), under the page-table and map
+/// locks, for `private_store::map_absent`.
+struct FileFault<'a> {
+    pt: &'a mut ProcessPageTable,
+    inner: &'a mut MapInner,
+    page: Page<Size4KiB>,
+    index: u64,
+    frame: PhysFrame,
+    prot: Protection,
+    shared: bool,
+    store: bool,
+    id: u64,
+    address: u64,
+    /// Fault-around's window (`around_window`).
+    window: (u64, u64),
+    /// The binding maps file page `.1` at `.0`.
+    binding_at: (u64, u64),
+    spare: SpareFrame,
+}
+
+impl FileFault<'_> {
+    fn exec(&self) -> bool {
+        self.prot.contains(Protection::EXEC)
+    }
+
+    fn private_writable(&self) -> bool {
+        !self.shared && self.prot.contains(Protection::WRITE)
+    }
+}
+
+impl super::private_store::AbsentTable for FileFault<'_> {
+    type Frame = PhysFrame;
+
+    fn install_resident(&mut self) -> bool {
+        if self.exec() {
+            self.inner.make_executable(self.index);
+        }
+        if self.pt.map_page(self.page, self.frame, entry_flags(self.prot, self.shared)).is_err() {
+            return false;
+        }
+        if self.private_writable() && self.store {
+            // The store runs again on a read-only entry and copies.
+            super::cow_stats::work_count(super::cow_stats::work::FILE_WRITE_ABSENT);
+        }
+        true
+    }
+
+    fn around(&mut self) {
+        // A shared writable mapping maps a page writable only once a store
+        // has dirtied it (9.5), so its neighbours are left to their own faults.
+        if self.shared && self.prot.contains(Protection::WRITE) {
+            return;
+        }
+        let flags = entry_flags(self.prot, self.shared);
+        let exec = self.exec();
+        let (inner, pt) = (&mut *self.inner, &mut *self.pt);
+        let around = map_around(inner, pt, self.id, self.address, self.window, self.binding_at, flags, exec);
+        if self.private_writable() {
             for _ in 0..around {
                 super::cow_stats::work_count(super::cow_stats::work::FILE_AROUND_COW);
             }
         }
     }
-    FaultOutcome::Resolved
+
+    fn copy_resident(&mut self) -> Option<PhysFrame> {
+        let copy = self.spare.0.take()?;
+        // SAFETY: HHDM aliases of the cache frame, which the map lock keeps
+        // resident, and of a frame this fault took and no entry maps yet.
+        unsafe { core::ptr::copy_nonoverlapping(frame_ptr(self.frame), frame_ptr(copy), PAGE_SIZE as usize) };
+        // The copy's stores complete before the entry that publishes it, for
+        // another thread of the space that reaches the page at once.
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: a barrier only.
+        unsafe {
+            core::arch::asm!("dsb ishst", options(nostack, preserves_flags))
+        };
+        if self.exec() {
+            super::anon_map::sync_for_execution([copy]);
+        }
+        super::cow_stats::work_count(super::cow_stats::work::FILE_STORE_COPY);
+        Some(copy)
+    }
+
+    fn install_copy(&mut self, copy: PhysFrame) -> bool {
+        // An absent entry is replaced without break-before-make: no TLB
+        // holds a translation for it.
+        self.pt.map_page(self.page, copy, entry_flags(self.prot, true)).is_ok()
+    }
+
+    fn give_back(&mut self, copy: PhysFrame) {
+        let _ = super::frame_allocator::deallocate_leaf_frame(copy);
+    }
 }
 
 /// Resolve a user-address fault in a file mapping of `space`, whose mapping

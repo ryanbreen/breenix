@@ -17,8 +17,8 @@ pub static PAGES_COPIED: AtomicU64 = AtomicU64::new(0);
 pub static SOLE_OWNER_OPT: AtomicU64 = AtomicU64::new(0);
 
 /// The profiling instrument's stopwatch over a copy-on-write fault's stages
-/// (`profile::Lap`). Without the ARM64 `profile` feature it is empty and every
-/// call compiles to nothing.
+/// (`profile::Lap`). Without the ARM64 `profile` feature it is an empty type
+/// whose methods are inline and empty.
 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
 pub(crate) use crate::profile::{note_cow_page, work_count, Lap};
 
@@ -63,6 +63,7 @@ pub(crate) mod work {
     pub(crate) const COW_SOLE: usize = 9;
     pub(crate) const FILE_WRITE_ABSENT: usize = 11;
     pub(crate) const FILE_AROUND_COW: usize = 12;
+    pub(crate) const FILE_STORE_COPY: usize = 13;
 }
 
 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -75,6 +76,7 @@ const _: () = {
     assert!(work::COW_EXIT == p::WORK_COW_EXIT && work::COW_SOLE == p::WORK_COW_SOLE);
     assert!(work::FILE_WRITE_ABSENT == p::WORK_FILE_WRITE_ABSENT);
     assert!(work::FILE_AROUND_COW == p::WORK_FILE_AROUND_COW);
+    assert!(work::FILE_STORE_COPY == p::WORK_FILE_STORE_COPY);
 };
 
 /// Get current CoW statistics

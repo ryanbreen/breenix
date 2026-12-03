@@ -45,6 +45,7 @@ pub mod page_tree;
 pub mod paging;
 #[cfg(target_arch = "x86_64")]
 pub mod per_cpu_stack;
+pub(crate) mod private_store;
 pub mod process_memory;
 pub mod readahead;
 pub mod slab;
