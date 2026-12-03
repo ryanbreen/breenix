@@ -771,13 +771,13 @@ struct Mount<W: Wait + 'static> {
     default_root: Option<MountedRoot>,
     frozen: bool,
     writable: bool,
-    // ROOT_FREEZE (paired generations 3.3): written only under the mount
-    // exclusion; read there by admission and without it by mapping refusal
-    // and by touch().
+    // ROOT_FREEZE (paired generations 3.3): written under MountLock. An
+    // overlay append checks it under live exclusion; mapping refusal and
+    // touch() can read it without either lock.
     root_frozen: AtomicBool,
-    // Booted-tree mtime and ctime stamps from FIFO writes, which touch()
-    // records with no mount exclusion; part of the root epoch.
-    root_touches: AtomicU64,
+    // Booted-tree changes counted without MountLock: FIFO writes' time
+    // stamps and queued namespace edits. Both contribute to ROOT_EPOCH.
+    root_unlocked_changes: AtomicU64,
     signal: Arc<CommitSignal>,
     scrub_signal: Arc<CommitSignal>,
     // The open generation, read by touch() without the mount exclusion; the
@@ -3698,8 +3698,8 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// The epoch with the booted tree's writable shared mappings and files
     /// with unwritten mapped stores (3.3, DEV-44).
     fn root_epoch(&self, state: &MountState<W>) -> RootEpoch {
-        let touches = self.inner.root_touches.load(Ordering::SeqCst);
-        let mut epoch = RootEpoch { epoch: state.root_epoch + touches, writable_mappings: 0, dirty_files: 0 };
+        let changes = self.inner.root_unlocked_changes.load(Ordering::SeqCst);
+        let mut epoch = RootEpoch { epoch: state.root_epoch + changes, writable_mappings: 0, dirty_files: 0 };
         for (&ino, entry) in &state.nodes {
             if state.files.tag(ino) != 0 {
                 continue;
@@ -3739,7 +3739,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         // sees the flag and is refused (MapInner::gain_writable_shared), and
         // so does a FIFO stamp (touch(), whose count and flag read pair with
         // this store and root_epoch's load; the four accesses are SeqCst).
-        let was = self.inner.root_frozen.swap(true, Ordering::SeqCst);
+        // The existing MountLock -> overlay order also makes the flag
+        // transition indivisible with a deferred edit's final admission.
+        let was = {
+            let _live = self.inner.overlay.get().map(|readers| readers.live.lock());
+            self.inner.root_frozen.swap(true, Ordering::SeqCst)
+        };
         let epoch = self.root_epoch(&state);
         if busy(epoch) {
             self.inner.root_frozen.store(was, Ordering::Release);
@@ -3965,7 +3970,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             default_root,
             frozen,
             root_frozen: AtomicBool::new(false),
-            root_touches: AtomicU64::new(0),
+            root_unlocked_changes: AtomicU64::new(0),
             writable,
             signal,
             scrub_signal,
@@ -7277,7 +7282,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok((1 << 63) - 4096)
     }
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
-        if let Some(attrs) = self.read_deferred(|view, store| attributes(ino, view.inode(store, ino)?)) {
+        if let Some(attrs) = self.read_deferred(ino, |view, store| attributes(ino, view.inode(store, ino)?)) {
             return attrs;
         }
         match self.pathname_cache(ino) {
@@ -7297,7 +7302,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| fs.open_locked(state, ino)))
     }
     fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Errno> {
-        if let Some(found) = self.read_deferred(|view, store| view.lookup(store, dir, name)) { return found; }
+        if let Some(found) = self.read_deferred(dir, |view, store| view.lookup(store, dir, name)) { return found; }
         self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
             let result = state.files.lookup(dir, name);
             state.observed(result)
@@ -7339,9 +7344,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // counts it in E2 or it sees the freeze and is refused, as on a
         // read-only mount, returning its count.
         if !read && node.ino & ops::TREE_TAGS == 0 {
-            self.inner.root_touches.fetch_add(1, Ordering::SeqCst);
+            self.inner.root_unlocked_changes.fetch_add(1, Ordering::SeqCst);
             if self.inner.root_frozen.load(Ordering::SeqCst) {
-                self.inner.root_touches.fetch_sub(1, Ordering::SeqCst);
+                self.inner.root_unlocked_changes.fetch_sub(1, Ordering::SeqCst);
                 return;
             }
         }
@@ -7371,7 +7376,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         PathCache::touch_invalidated();
     }
     fn parent(&self, dir: u64) -> Result<u64, Errno> {
-        if let Some(parent) = self.read_deferred(|view, store| Ok(view.directory(store, dir)?.parent)) {
+        if let Some(parent) = self.read_deferred(dir, |view, store| Ok(view.directory(store, dir)?.parent)) {
             return parent;
         }
         self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {

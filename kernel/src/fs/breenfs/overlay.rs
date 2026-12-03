@@ -533,11 +533,21 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
     }
 
+    fn deferred_readers(&self, ino: u64) -> Option<&Overlay> {
+        // The installed overlay base certifies only the untagged namespace.
+        // Tagged lookups use Files' existing tree selection and attach lifetime.
+        if ino & ops::TREE_TAGS != 0 {
+            return None;
+        }
+        self.inner.overlay.get().map(Box::as_ref)
+    }
+
     pub(super) fn read_deferred<T>(
         &self,
+        ino: u64,
         read: impl Fn(&View, &CachedNodeStore<'static, W>) -> Result<T, Errno>,
     ) -> Option<Result<T, Errno>> {
-        let readers = self.inner.overlay.get()?;
+        let readers = self.deferred_readers(ino)?;
         loop {
             let view = {
                 let live = readers.live.lock();
@@ -560,7 +570,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Option<Result<u64, Errno>> {
         let view = {
-            let live = self.inner.overlay.get()?.live.lock();
+            let live = self.deferred_readers(dir)?.live.lock();
             if live.legacy {
                 return None;
             }
@@ -574,7 +584,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         ino: u64,
         name: Option<&[u8]>,
     ) -> Option<Result<Arc<VNode>, Errno>> {
-        let readers = self.inner.overlay.get()?;
+        let readers = self.deferred_readers(ino)?;
         loop {
             let view = {
                 let live = readers.live.lock();
@@ -654,6 +664,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         mut prepare: Option<&mut dyn FnMut(Arc<VNode>) -> Result<(), Errno>>,
     ) -> Result<Result<u64, ExactAdmission<'_, W>>, Errno> {
         let readers = self.inner.overlay.get().expect("deferred namespace mount");
+        let booted = dir & ops::TREE_TAGS == 0;
+        let root_frozen = || booted && self.inner.root_frozen.load(Ordering::Acquire);
         let credit = if matches!(edit, Edit::Unlink(_)) {
             EditCredit::LINK
         } else {
@@ -664,12 +676,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             let observed = self.inner.signal.epoch();
             let view = {
                 let live = readers.live.lock();
-                if live.failed || self.inner.root_frozen.load(Ordering::Acquire) {
+                if live.failed || root_frozen() {
                     return Err(Errno(EROFS));
                 }
                 (!live.legacy).then(|| live.view())
             };
-            let staged = view.as_ref().map_or(Ok(None), |view| {
+            // A tagged directory takes the ordered exact path, which
+            // allocates from the applicable v1 root's inode high-water mark.
+            let staged = view.as_ref().filter(|_| booted).map_or(Ok(None), |view| {
                 edit.stage(view, &self.deferred_store(view), dir, name)
             });
             let capacity = view
@@ -685,7 +699,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 })
                 .unwrap_or_default();
             let mut live = readers.live.lock();
-            if live.failed || self.inner.root_frozen.load(Ordering::Acquire) {
+            if live.failed || root_frozen() {
                 return Err(Errno(EROFS));
             }
             if let Some(view) = &view {
@@ -759,7 +773,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 pins.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
             }
             let mut live = readers.live.lock();
-            if live.failed || self.inner.root_frozen.load(Ordering::Acquire) {
+            if live.failed || root_frozen() {
                 return Err(Errno(EROFS));
             }
             assert_eq!(live.visible() + 1, seq);
@@ -779,6 +793,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             {
                 unreachable!("provisional edit lost its reserved queue slot");
             }
+            // ROOT_FREEZE takes this same exclusion before raising the
+            // flag. Count the accepted edit before exposing its record.
+            debug_assert!(booted);
+            self.inner.root_unlocked_changes.fetch_add(1, Ordering::SeqCst);
             let replaced = pins.as_mut().zip(node.as_ref()).and_then(|(pins, node)| {
                 pins.insert_reserved(draft.ino, (node.incarnation, Arc::downgrade(node)))
             });

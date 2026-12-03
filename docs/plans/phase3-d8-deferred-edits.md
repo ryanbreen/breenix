@@ -758,6 +758,11 @@ for two envelopes to admit a suffix before the preceding install. The
 staged exact path drains the queue before using the legacy transaction
 for readers and writers, because PR 4 owns the ordered exact producer
 bridge and coherence with live data and cache custody.
+Tagged readers use the existing tree selection and tagged edits use ordered
+exact admission because the staged funding certificate covers one untagged
+root. Queued booted-root edits advance the epoch at append because that is
+the visibility cut, with ROOT_FREEZE taking the existing MountLock-to-overlay
+order so its flag transition cannot split final admission.
 For the staged path, fsync waits for queued namespace work at the mount
 barrier because per-inode admission fences depend on those producers.
 
