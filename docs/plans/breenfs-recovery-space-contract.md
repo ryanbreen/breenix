@@ -7,10 +7,9 @@ and DEV-223 moved the recovery gate from D8 PR 4a to D10. D8's deferred
 namespace activation remains a separate decision.
 [D8 plan](phase3-d8-deferred-edits.md#v1-durability-and-recovery-cuts)
 
-**Open coordinator decision.** The full snapshot-deletion witness can
-exceed the foreground work budget after ordinary writes diverge from a
-snapshot. Settle the boundary between the bounded foreground witness
-and post-delete recovery before implementing the admission contract.
+DEV-226(3) settles the boundary between the fixed snapshot-deletion
+witness and the per-step DEAD certificate. Implementation still needs
+a bound on SPACE growth and the lag from eligibility to installed FREE.
 [Snapshot-deletion work limit](#snapshot-deletion-work-limit)
 
 **Answers to ledger line 764**
@@ -256,8 +255,9 @@ equivalent checked bound for the same schedule. It is rebuilt from ROOT and
 SPACE and uses no persisted cursor, hold ID or producer order.
 
 Use a stable order by ROOT ID and local inode, picking ORPHAN before its
-TRIM. Include DEAD work (including descendants exposed by reaping) and
-allow an eligible promotion to supply runway. Walk outgoing references only when pricing a DEAD step. A reap removes
+TRIM. Use a per-step bound for the DEAD work left outside the fixed
+root-deletion witness. Walk outgoing references only for the DEAD node
+being prepared. A reap removes
 one node from the finite set of reachable nodes that can become DEAD,
 even when it increases the number of DEAD keys. A child pointer lowers
 the level, and a node enters DEAD only when its last incoming REF drops. When ordinary service and recovery differ because of a
@@ -268,8 +268,8 @@ nondecreasing, or raise units with blocks nondecreasing. Select eligible
 runs in installed key order and try a funded subset with that property.
 Select a fence only after certifying that its immediate successor can
 promote a specific immature set profitably.
-Termination follows from two finite measures when the device has no
-blocking pins or I/O failures. Each non-promotion step reduces the
+With a funded next action and no blocking pins or I/O failures,
+progress follows from two finite measures. Each non-promotion step reduces the
 remaining work (count inode keys, final markers and the reachable DEAD
 subgraph), and between such steps the bounded pair `(B,U)` increases.
 Try the first writable inode slice, then the first DEAD item, then
@@ -303,6 +303,17 @@ cannot be used as a memory bound.
 [Transaction state](../../kernel/src/fs/breenfs/txn.rs#L276)
 [Mount SPACE walk](../../kernel/src/fs/breenfs/recover.rs#L248)
 
+The writable-v1 evaluator certifies the traced ORPHAN/TRIM schedule,
+any required fixed root-deletion route and their joint stock commitments.
+For the remaining DEAD work it checks the per-step space and work
+bounds, including funding for the next step after restart from any
+published cut. It uses the selected image's ROOT and SPACE census and
+prepares the bounded prefix. The evaluator leaves descendant reaps to
+the worker. The [stock bound](#amortized-dead-stock) must justify this
+handoff before an image can receive a writable certificate under the
+per-step rule. A failed certification follows the RS1 and writable EIO
+outcomes in [Legacy images](#legacy-images).
+
 For a single evaluation, cap the additional work at **16,384 attempted
 steps, 4,194,304 logical item actions and 524,288 metadata-node fetches**.
 One item action is a key examined by a search or range scan, a logical
@@ -312,7 +323,8 @@ before dispatching the read. A fetch reads at most one 16 KiB node.
 Include the evaluator's initial census, dependency checks and tried
 prefixes in the same meters. Existing structural mount validation and full checker's data CRC pass retain their own
 costs. Counters use checked arithmetic. A successful plan also bounds
-replay by the same step, item and fetch limits. Reuse its receipts
+synchronous replay by the same step, item and fetch limits. The DEAD
+tail handed to the worker is governed by the per-step caps. Reuse the prefix receipts
 through synchronous recovery and validated handoff to the worker.
 Bound cold restart at crash cuts by accumulating suffix costs
 backward on the receipts. Include a conservative ceiling on startup
@@ -330,14 +342,15 @@ synchronous replay together, charge up to 8,388,608 item actions and
 16,384 synchronous publications. A validated handoff ends synchronous
 replay before the remaining certified work runs in the worker.
 
-For a forecasting cut with 4,096 DEAD nodes, model 4,096 single-node
-reaps with sparse outgoing references and a warm SPACE working set.
+For the worker after handoff of a cut with 4,096 DEAD nodes, model
+single-node reaps with sparse outgoing references and a warm SPACE
+working set.
 Model two cold and 30 warm node fetches and 48 logical item actions per
 DEAD node, including its share of census and promotions. At 100 µs per
 cold 16 KiB fetch, 0.50 µs per warm fetch and 0.25 µs per action, forecast
-**0.93 s** before writes (131,072 fetches, 196,608 actions), plus existing
-mount reads. Applying the cold rate to the fetch ceiling gives 53.48 s
-per evaluation at those rates. Actual I/O or scheduling can take
+**0.93 s** of scan and edit work (131,072 fetches, 196,608 actions)
+before charging publications. Applying the cold rate to the fetch
+ceiling gives 53.48 s per evaluation at those rates. Actual I/O or scheduling can take
 longer. The DEAD-only cut can hand off after certification and slot
 repair. An ORPHAN/TRIM cut that publishes synchronously also pays per
 publication, for example about 3.51 ms for two at D7's 1.753 ms
@@ -419,8 +432,9 @@ layout and one in the second. A counter-only recheck cannot carry that
 credit.
 
 On a miss, prepare the candidate outside mount exclusion, then
-evaluate or reprice the necessary suffix under the same rules as
-mount. The 16-item slice and stock limit impose a common budget for
+reprice the traced prefix through the fixed deletion route where
+required and recheck the DEAD stock bound. The 16-item slice and stock
+limit impose a common budget for
 the extra admission work, including dependency probes, SPACE
 settlement, the root route, candidates that fail, and the ordered exact
 attempt after a speculative miss. Let `Q = min(K, 4096)`. Allow at
@@ -531,21 +545,23 @@ still applies to the triggering request.
 #### One funded root deletion
 
 With named snapshot/clone roots present, preserve a witness for one
-eligible named root. Main's selection and mount checks apply. Price
-the route under current references and actual FREE placement, from
-ROOT removal and REF drop through SPACE closure to the first
-productive promotion, then through restoration of the hold if it
-was used. Price the reaps and fences the route needs, including
-previously outstanding cleanup that must precede it. The same
-generations and stock cannot back two independent traces. Run the
-prefix recurrence for the combined schedule and count the covered
-required work exactly once. Recheck or replace the witness before
-a mutation invalidates it. Snapshot and writable-clone creation
-return ENOSPC if the candidate post-image cannot preserve a funded
-route. When a root is still referenced, use only the PENDING the
-route actually produces or already has funded. A REF decrement by
-itself gives no free-space credit. Include potential post-delete
-DEAD work in the completion proof.
+eligible named root. Main's selection and mount checks apply. Under
+DEV-226(3), the witness prices the fixed DEV-225(4b) route in real
+FREE geometry. It includes ROOT removal, the tree-root REF drop,
+SPACE settlement, one reap of the dropped tree root if it went DEAD,
+and the first productive promotion. Include the T−2 fence needed for
+the releases that promotion uses. Its length is independent of
+snapshot divergence. When the dropped root is still referenced, the
+route can use PENDING it actually produces or already has funded. A
+REF decrement by itself gives no free-space credit.
+
+Recheck or replace the witness before a mutation invalidates it.
+Snapshot and writable-clone creation return ENOSPC if the post-image
+cannot preserve a funded route. Keep the witness, prior cleanup and
+any hold-restoration obligation in one prefix budget so a generation
+or grant is charged once. The witness ends at the first productive
+promotion. Remaining DEAD work and any use of it to restore the hold
+require the per-step stock argument below.
 
 The grant and the installed debit are distinct:
 
@@ -590,9 +606,8 @@ The grant and the installed debit are distinct:
    Matching that envelope needs `max(788,1908)=1908` gross blocks
    and 477 usable units. SPACE may change shape after deletion, so
    159 is an illustrative per-step envelope to check on each
-   successor. A route that needs additional reaps or promotions
-   pays for them before counting any new credit. No debt or
-   promotion gain is inferred from the pristine census.
+   successor. Any subsequent work uses its own funded continuation.
+   The pristine census supplies the price example alone.
 4. The example envelope fits the existing `(10485,2621)` rig
    hold, leaving 8,577 gross blocks and 2,144 units before other
    debt if charged at its full 1,908 blocks and 477 units. The
@@ -600,7 +615,7 @@ The grant and the installed debit are distinct:
    `(L_B,L_U)` from the prefix recurrence, adding the main gross
    grant as a block demand at the deletion step, without debiting
    its unused estimate. Before the first productive promotion, a
-   route with debit `D` for delete, `R` across reaps and `P` for
+   route with debit `D` for delete, `R` for the dropped-root reap and `P` for
    promotion and its settlement requires `D+R+P` usable units
    with no earlier credits. Its gross demand is at least the
    maximum of the delete grant and `4*(D+R+P)` blocks. Test
@@ -635,8 +650,9 @@ blocks and usable units.
 [DEAD reaping](../../kernel/src/fs/breenfs/txn.rs#L987)
 [COW and outgoing references](../../kernel/src/fs/breenfs/txn.rs#L1041)
 
-An invalidated snapshot witness competes for the same 2,621 attempts
-and 41,936 item actions as the write that caused the miss. Before any
+The previous full-walk design repriced an invalidated witness within
+the same 2,621 attempts and 41,936 item actions as the write that
+caused the miss. Before any
 other charges, that item budget can cover at most 873 nodes at the
 mount forecast's 48 actions per node, or 47 steps charged at the
 internal-node envelope of 884 SPACE edits each. A 4,096-node sparse
@@ -645,29 +661,127 @@ foreground budget) and at least 4,096 reap attempts. These are work
 envelopes. The point at which a workload sees a miss depends on the
 tree and the reusable dependencies.
 
-DEV-39(2) requires a ruling on whether to separate the bounded witness
-through a funded productive promotion from certification of the
-remaining DEAD work. Such a split must preserve the pre-write
-writable-v1 check and leave a funded, restartable continuation
-at each published cut. The current full-witness rule can reject
-writes at this boundary, and dropping the witness would give up the
-funded deletion route DEV-225(4b) requires. The recommended split stops the
-witness at the route DEV-225(4b) names. That route is ROOT removal,
-its REF drop, SPACE settlement, the reap of the dropped tree root if
-the drop made it DEAD, and the first productive promotion. Its length
-does not depend on divergence. The remaining DEAD work would then be
-certified by a per-step bound in place of a walk. Each DEAD step runs
-from stock that covers its metered per-step cap, and the finite
-reachable DEAD set terminates the work. A reap releases its node and
-each replaced SPACE copy. A SPACE split can still allocate more than
-the step releases, so the bound also needs an amortized argument that
-stock across the T−2 window stays at or above that cap. This plan
-does not yet give that argument. The writable-v1 evaluator and
-the mount limits would accept that bound for DEAD-only work. The
-requested ruling is that change to what the evaluator certifies. The
-implementation is held on this decision. Its check must make a write invalidate the witness in a fixed
-4,096-node divergence case with funded stock, then verify the ruled
-foreground outcome and deletion progress after a restart.
+DEV-226(3) adopts the fixed witness and per-step certification of the
+remaining DEAD work. A witness miss spends the foreground budget on the
+fixed route and a check of the DEAD bound. The implementation check
+invalidates placement in a fixed 4,096-node divergence case with funded
+stock and requires the write to complete within the existing meters.
+Delete the snapshot and restart at a cut with descendant DEAD work.
+Require the certified worker to continue through that cut.
+
+##### Amortized DEAD stock
+
+Consider a DEAD-only continuation with ordinary grants and other
+mandatory work accounted for by the joint schedule. Let `n[i]` be the
+installed SPACE node count after generation `i`, and `a[i]` the number
+of addresses allocated for SPACE while preparing it. These quantities
+include SPACE work done for promotions. Each ordinary SPACE COW
+replaces one singly owned node and stages the old address for release.
+Allocating a split half or new root increments the node count.
+Retiring a node in a merge or root collapse decrements it. Preparation
+also charges a private address allocated and retired in the same
+generation. Hence `r[i] = a[i] + n[i-1] - n[i]` is the number of
+SPACE addresses retired by the generation, each worth one four-block
+unit when installed as FREE. Reaping separately retires the four-block
+FS node and may retire data. A child REF that becomes DEAD supplies
+credit only after the child itself is reaped and promoted.
+[SPACE allocation charge](../../kernel/src/fs/breenfs/txn.rs#L945)
+[Reaping and COW](../../kernel/src/fs/breenfs/txn.rs#L1002)
+[Topology accounting](../../kernel/src/fs/breenfs/txn.rs#L1656)
+
+Let `U0,n0` be stock and topology at the start of the continuation.
+Before preparing generation `T`, let `q` count SPACE retirements since
+that start whose promotion has yet to install, and let `J` count the
+installed credit from reaped FS nodes and data. Service allocations
+take one unit from an end of a starting FREE run.
+Coalescing cannot reduce the sum of the units returned by disjoint runs.
+Adding the debits and installed credits gives this lower bound at peak
+preparation, before credit for generation `T` itself.
+
+```text
+U_peak >= U0 - (n[T-1] - n0) - q + J - a[T]
+```
+
+The telescoping term `n[T-1]-n0` is the unpaid live growth. It includes
+a split whose allocations exceed that step's releases. A step
+with `a=r+1` leaves a one-unit debit after the matching COW returns.
+Let `O` be the portion of `q` released in `T-3` or earlier.
+The rest is `r[T-2]+r[T-1]`,
+since the earliest promotion of the former is generation `T`, whose
+credit comes after preparation. Substitution gives the window bound
+below, using `a=0` and `n=n0` for indices before
+the anchor cut. The same argument in blocks multiplies the debit by
+four. The deletion's gross block grant remains a separate peak demand.
+
+```text
+U_peak >= U0 - (a[T-2] + a[T-1] + a[T])
+             - (n[T-3] - n0) - O + J
+```
+
+At the rig's starting level 1 and 79 SPACE nodes, the single-reap
+grant estimate is `4 * min(884*2, 2*79+1) = 636` blocks.
+`Estimate::blocks` supplies a gross price. The preparation meter must
+bound the actual allocation through closure, and the next generation
+uses its own geometry. If three actual preparations fit 159 units
+each, with no earlier growth or unpaid retirement and no FS credit,
+they can spend 477 units across T−2. Starting with `K=2,621` leaves
+`2,621-477=2,144` units at peak, above the worked route floor of 477.
+The smallest sufficient starting stock for that envelope is 954 units
+(3,816 blocks). Even if the fixed route has already spent 318 units
+net on its delete and dropped-root reap, the combined bound is 1,272
+units (5,088 blocks) under those same continuation assumptions.
+The rig therefore needs no larger hold for this window. These figures
+use the saved starting geometry as a price example. Diverged successors
+need their own bounds.
+[Reap estimate](../../kernel/src/fs/breenfs/txn.rs#L987)
+[Gross grant and retirement](../../kernel/src/fs/breenfs/reserve.rs#L53)
+[Quarantine eligibility](../../kernel/src/fs/breenfs/space.rs#L706)
+
+A more conservative first-window example lets the SPACE shape grow.
+Meter the starting edit at 159 units and subsequent edits at the
+topology term `2n+h`. An edit on a fresh generation retires at least
+its old root, so `n_next <= n+a-1`. The starting node ceilings are
+79, `79+159-1=237` and `237+481-1=717`. Use v1's maximum root
+level of seven for the latter two debits, giving 481 and 1,441
+units. The three debits sum to `159+481+1,441=2,081` units.
+The minimum for that envelope is `477+2,081=2,558` units or
+10,232 blocks. It leaves 63 units of the existing hold above the
+route floor. This prices a window that starts with 79 nodes and
+the full hold, and passes the three closure meters.
+
+For a certified range of cuts, let `W` bound the three allocations
+plus the signed term `n[T-3]-n0+O-J` at any cut. The smallest
+starting unit hold from this bound is `K_min = F_U + W`, plus any net
+prefix debit before the anchor, with the prefix's own peak checked
+separately. Use the maximum of the block demand and four times the
+unit demand. On the pristine rig the allowance for any chosen
+`K_new >= 2,621` is `max(0, 1,933,620 - 4*(K_new-2,621))`
+blocks. Each additional unit brings ordinary ENOSPC forward by four
+4 KiB blocks on that contiguous geometry, down to `A=0`.
+
+**Remaining proof obligation.** T−2 limits the age at which a return
+becomes eligible. It gives neither a bound on `O` nor a bound on
+live growth after the first productive promotion. The 16-run
+promotion rule can leave older credit unpaid even without a pin.
+For example, put isolated four-block PENDING runs so the first
+16 eligible entries insert FREE keys in 16 distinct old SPACE
+leaves, with no adjacent FREE runs and no leaf merge. A prefix of
+`m` runs returns `m` units and must COW at least those `m` leaves
+and their old internal root. It fails the productive-promotion rule
+even before charging PENDING removal or subsequent settlement.
+Halving that prefix still fails. This counterexample concerns the
+promotion rule on that constructed geometry. The saved rig census
+does not establish reachability from an admitted post-image.
+[FREE insertion](../../kernel/src/fs/breenfs/space.rs#L211)
+[SPACE point edits](../../kernel/src/fs/breenfs/btree.rs#L1411)
+
+The finite DEAD graph establishes termination conditional on a funded
+next action. A production `K` needs a restartable bound on `W`.
+That requires a rule that bounds unpaid promotions and permanent
+SPACE growth across successive cuts, or a promotion schedule with a
+different funding or publication rule. The fixed witness remains
+settled. The per-step writable handoff is held until the stock
+obligation is discharged.
 
 ## Legacy images
 
@@ -756,7 +870,7 @@ read-only census and artifact path are in
 | --- | --- |
 | Create/open-create, mknod, mkdir, symlink, link, chmod/chown/explicit times, setxattr including replacement, non-overwrite rename and named-root rename | Continue through their ordinary admission paths. ENOSPC can occur at the lower availability or when a would-be post-image cannot fund existing debt. Existing link, inode, cookie and collision limits retain their errors. Same-inode rename and other no-ops take no reserve. |
 | Write, pwrite, append, synchronous write, truncate-extend, mapped file writeback | Same ordinary boundary. An unaffordable part of a large write preserves the existing short-write/error rule. A mapped writeback refusal can be observed by a sync that stages mapped dirty pages, including `msync(MS_SYNC)`, `fsync` and `syncfs` where they stage those pages. Dirty pages already accepted to a filesystem generation keep their grant. |
-| Mutation that invalidates a funded snapshot-deletion witness | Under the current full-witness rule, ENOSPC before visibility if the ordered retry still exhausts the admission work budget, even with funded FREE stock. This outcome is open pending the snapshot-deletion proof ruling. |
+| Mutation that invalidates a funded snapshot-deletion witness | ENOSPC before visibility if the ordered retry still exhausts its budget for the fixed route and the per-step bound, even with funded FREE stock. |
 | Last-link unlink, non-last unlink, rmdir, overwrite rename, truncate-shrink (including an existing file opened with `O_TRUNC`), remove-xattr and delete-root/snapshot | DEV-225(4f) widens DEV-222(3) to these releases. Return ENOSPC before visibility when neither the candidate nor the ordered exact attempt satisfies the hold or funds a restoring continuation and existing debt. This includes metadata-only and shared releases. Keep the old name, link count and open contents on refusal. Keep main's gross block gate per caller, including `Operation::Allocate` for overwrite rename, and the zeroed partial-block requirement on shrink. |
 | Ordinary allocation on fragmented FREE | Specified ENOSPC when the usable four-block runs bind even with a positive raw main allowance. For example, `b=20,970,u=2,621` on the rig gives main 10,485 available blocks and D10 `f_bavail=0`. Short holes cannot fund COW. |
 | Snapshot, writable clone, empty root creation and operations preparing or switching writable staging roots | Allocation uses the ordinary hold. Snapshot/clone return ENOSPC if the sharing change, inherited cleanup debt or one root-deletion route cannot be funded. Empty-root creation does not copy an existing root's debt. A switch or attach with no durable allocation or debt change needs no new grant. Apply the same post-image rule to any staging change that publishes ROOT or queued data. |
