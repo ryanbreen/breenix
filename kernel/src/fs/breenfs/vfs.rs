@@ -786,7 +786,7 @@ struct Mount<W: Wait + 'static> {
     // Install left N+1's replay or N's per-file cleanup to the next holder.
     materialize: AtomicBool,
     deferred_admission: AtomicBool,
-    overlay: spin::Once<Box<overlay::Overlay>>,
+    overlay: spin::Once<Arc<overlay::Overlay>>,
     // The commit worker's thread (node_cache::thread_token), recorded when it
     // starts, and 0 when no worker runs. Admission branches on it (design 7.3).
     worker: core::sync::atomic::AtomicUsize,
@@ -965,6 +965,7 @@ struct MountState<W: Wait + 'static> {
     mount: usize,
     closed: bool,
     nodes: OrderedMap<u64, NodeState>,
+    overlay: Option<Arc<overlay::Overlay>>,
     // The cache index (docs/plans/e3-page-cache.md 4.2): each opened file's
     // cache by inode, kept while it holds pages after its last VNode goes,
     // so a later open finds them. An entry leaves once its cache is idle
@@ -1143,6 +1144,24 @@ struct NodeState {
     // A write admitted in parts (N2) holds other writes and resizes of this
     // file off between its parts.
     splitting: bool,
+    close_settled: bool,
+}
+impl NodeState {
+    fn with_vnode<R>(&self, overlay: Option<&overlay::Overlay>, read: impl FnOnce(&Weak<VNode>) -> R) -> Option<R> {
+        if let Some(overlay) = overlay {
+            let pins = overlay.pins.lock();
+            return pins.for_owner(self.touched.as_ref()?).map(read);
+        }
+        Some(read(&self.node))
+    }
+
+    fn vnode(&self, overlay: Option<&overlay::Overlay>) -> Option<Arc<VNode>> {
+        self.with_vnode(overlay, Weak::upgrade).flatten()
+    }
+
+    fn vnode_count(&self, overlay: Option<&overlay::Overlay>) -> usize {
+        self.with_vnode(overlay, Weak::strong_count).unwrap_or(0)
+    }
 }
 /// One generation's dirty pages for one file (E24 coordinator 601(2)).
 #[derive(Default)]
@@ -1687,9 +1706,23 @@ struct NodePin<W: Wait + 'static> {
     touched: Arc<TouchedTimes>,
     // The VNode's cache, which the mount's cache index may outlive it with.
     cache: MapWeak,
+    // A candidate that never joined the overlay table has no close to
+    // settle. Only locked opens also own a transaction open-inode entry.
+    interned: AtomicBool,
+    attached: AtomicBool,
 }
 impl<W: Wait + 'static> Drop for NodePin<W> {
     fn drop(&mut self) {
+        if let Some(overlay) = self.mount.overlay.get() {
+            if !self.interned.load(Ordering::Relaxed) {
+                return;
+            }
+            let released = overlay.pins.lock().remove(&self.touched);
+            drop(released);
+            if !self.attached.load(Ordering::Relaxed) {
+                return;
+            }
+        }
         self.mount.events.push(&self.touched);
         // Dirty pages are not reclaimable, and an orphan's are not written
         // back: its cache leaves the index only when the mount takes this
@@ -1845,7 +1878,7 @@ impl<W: Wait> MountState<W> {
     /// A staged node in use beyond the mount's own mapping pin.
     fn staged_in_use(&self) -> bool {
         self.nodes.range(ops::STAGING_TREE..ops::DEFAULT_TREE).any(|(_, entry)| {
-            entry.splitting || entry.node.strong_count() > usize::from(entry.mapped.is_some())
+            entry.splitting || entry.vnode_count(self.overlay.as_deref()) > usize::from(entry.mapped.is_some())
         })
     }
     /// Any per-inode state of the staging tag: NodeStates (whose VNodes carry
@@ -1874,7 +1907,7 @@ impl<W: Wait> MountState<W> {
         self.touches.retain(|&ino, _| !staged(ino));
         self.refresh.retain(|&ino| !staged(ino));
         self.inodes.retain(|ino| !staged(ino));
-        self.caches.retain(|&ino, _| !staged(ino));
+        self.with_caches_mut(|caches| caches.retain(|&ino, _| !staged(ino)));
         Ok(pins)
     }
     /// The open generation: one past the published, and one more while a
@@ -1999,7 +2032,7 @@ impl<W: Wait> MountState<W> {
             inode
         };
         // A final-close notification may still be in a later retention share.
-        if inode.nlink == 0 && self.nodes.get(&ino).is_none_or(|node| node.node.strong_count() == 0) {
+        if inode.nlink == 0 && self.nodes.get(&ino).is_none_or(|node| node.vnode_count(self.overlay.as_deref()) == 0) {
             return Err(Errno(ENOENT));
         }
         Ok(inode)
@@ -2062,14 +2095,20 @@ impl<W: Wait> MountState<W> {
             let Some(times) = batch.next() else { break; };
             preemption_point();
             #[cfg(test)] publication_phases::visit(0);
-            let Some(node) = self.nodes.get(&times.ino) else { continue; };
+            let Some(node) = self.nodes.get_mut(&times.ino) else { continue; };
             if node.touched.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &times)) { continue; }
-            let open = node.node.strong_count() != 0;
-            // Reserved above. Were it refused, requeue the notification.
-            if let Err(error) = self.files.set_inode_open(times.ino, open) {
-                self.events.push(&times);
-                result = Err(errno(error));
-                break;
+            let open = node.vnode_count(self.overlay.as_deref()) != 0;
+            // The overlay's locked opens mark the inode open when they attach.
+            // A touch and the destructor can both report a closed VNode.
+            if self.overlay.is_none() || (!open && !node.close_settled) {
+                if let Err(error) = self.files.set_inode_open(times.ino, open) {
+                    self.events.push(&times);
+                    result = Err(errno(error));
+                    break;
+                }
+                if self.overlay.is_some() {
+                    node.close_settled = true;
+                }
             }
             if times.pending() { self.touches.insert_reserved(times.ino, times.clone()); }
             let unlinked = node.links == 0;
@@ -2085,6 +2124,20 @@ impl<W: Wait> MountState<W> {
         self.cache_sweep = self.sweep_caches(self.cache_sweep, CACHE_SWEEP);
         result
     }
+    fn with_caches<R>(&self, use_index: impl FnOnce(&CacheIndex) -> R) -> R {
+        match &self.overlay {
+            Some(overlay) => use_index(&overlay.kept.lock()),
+            None => use_index(&self.caches),
+        }
+    }
+
+    fn with_caches_mut<R>(&mut self, use_index: impl FnOnce(&mut CacheIndex) -> R) -> R {
+        match &self.overlay {
+            Some(overlay) => use_index(&mut overlay.kept.lock()),
+            None => use_index(&mut self.caches),
+        }
+    }
+
     /// The last VNode of `ino` went (4.2): its cache leaves the index when
     /// the inode has no link left, since nothing can open it again, or when
     /// the cache holds nothing a later open could use. Otherwise its pages
@@ -2093,19 +2146,24 @@ impl<W: Wait> MountState<W> {
     /// back and no later open should see them.
     /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs unlink_then_the_last_close_drops_every_page.
     fn release_cache(&mut self, ino: u64, unlinked: bool) {
-        if self.caches.get(&ino).is_some_and(|kept| unlinked || self.failed || kept.map.idle()) {
-            self.caches.remove(&ino);
-        }
+        let discard = unlinked || self.failed;
+        self.with_caches_mut(|caches| {
+            if caches.get(&ino).is_some_and(|kept| discard || kept.map.idle()) {
+                caches.remove(&ino);
+            }
+        });
     }
     /// After an unlink or a rename over `ino` with no VNode open: an inode
     /// that lost its last link (or is gone) takes its kept cache with it.
     /// The inode is read only for an inode whose cache is kept.
     fn forget_unlinked_cache(&mut self, ino: u64) {
-        if !self.caches.contains_key(&ino) || self.nodes.get(&ino).is_some_and(|n| n.node.strong_count() != 0) {
+        if !self.with_caches(|caches| caches.contains_key(&ino))
+            || self.nodes.get(&ino).is_some_and(|n| n.vnode_count(self.overlay.as_deref()) != 0)
+        {
             return;
         }
         if self.files.inode(ino).map_or(true, |inode| inode.nlink == 0) {
-            self.caches.remove(&ino);
+            self.with_caches_mut(|caches| caches.remove(&ino));
         }
     }
     /// Drop the kept caches that no VNode holds and that hold nothing a
@@ -2114,21 +2172,25 @@ impl<W: Wait> MountState<W> {
     /// starts. Allocates nothing.
     /// claim-lint:ok: kernel/src/fs/breenfs/vfs.rs sweep_caches, MapState::idle and MapState::holders.
     fn sweep_caches(&mut self, from: u64, budget: usize) -> u64 {
+        self.with_caches_mut(|caches| Self::sweep_cache_index(caches, from, budget))
+    }
+
+    fn sweep_cache_index(caches: &mut CacheIndex, from: u64, budget: usize) -> u64 {
         let mut next = 0;
         let mut idle = [0u64; CACHE_SWEEP];
         let mut count = 0;
-        for (&ino, kept) in self.caches.from(from).take(budget.min(CACHE_SWEEP)) {
+        for (&ino, kept) in caches.from(from).take(budget.min(CACHE_SWEEP)) {
             next = ino.saturating_add(1);
             if kept.map.holders() == 1 && kept.map.idle() {
                 idle[count] = ino;
                 count += 1;
             }
         }
-        if self.caches.from(next).next().is_none() {
+        if caches.from(next).next().is_none() {
             next = 0;
         }
         for ino in &idle[..count] {
-            self.caches.remove(ino);
+            caches.remove(ino);
         }
         next
     }
@@ -2136,7 +2198,7 @@ impl<W: Wait> MountState<W> {
     // keep the entry only while the open generation holds pages or a touch.
     fn prune_node(&mut self, ino: u64) {
         let scratch = self.files.log.is_some().then(|| self.open_generation() - 1);
-        if self.nodes.get(&ino).is_some_and(|node| node.node.strong_count() == 0
+        if self.nodes.get(&ino).is_some_and(|node| node.vnode_count(self.overlay.as_deref()) == 0
             && !node.splitting && !self.dirty.contains_key(&ino)
             && !node.touched.as_ref().is_some_and(|times| {
                 times.pending() || scratch.is_some_and(|generation| times.pending_frozen(generation))
@@ -2203,7 +2265,7 @@ impl<W: Wait> MountState<W> {
             self.inodes.invalidate(ino);
             steps += 1;
             #[cfg(test)] measurement::materialized();
-            if let Some(node) = self.nodes.get(&ino).and_then(|entry| entry.node.upgrade()) {
+            if let Some(node) = self.nodes.get(&ino).and_then(|entry| entry.vnode(self.overlay.as_deref())) {
                 if let Ok(inode) = self.files.inode(ino) {
                     node.size.store(inode.size, Ordering::Release);
                     if let Ok(attrs) = attributes(ino, inode) { *node.times.lock() = attrs.times; }
@@ -2318,16 +2380,18 @@ impl<W: Wait> MountState<W> {
         // claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs each_description_sees_a_failed_generation_once, a_description_sees_a_failed_metadata_change_once and a_mapped_store_on_a_latched_mount_is_not_reported_durable.
         let durable = self.durable.generation;
         let frozen = self.pending.as_ref().map(|pages| &pages.nodes);
-        for (ino, kept) in self.caches.from(0) {
-            if kept.map.last_change() > durable
-                || kept.map.has_dirty()
-                || self.dirty.contains_key(ino)
-                || self.dirty_nodes.contains(ino)
-                || frozen.is_some_and(|nodes| nodes.contains_key(ino))
-            {
-                kept.map.note_wb_err();
+        self.with_caches(|caches| {
+            for (ino, kept) in caches.from(0) {
+                if kept.map.last_change() > durable
+                    || kept.map.has_dirty()
+                    || self.dirty.contains_key(ino)
+                    || self.dirty_nodes.contains(ino)
+                    || frozen.is_some_and(|nodes| nodes.contains_key(ino))
+                {
+                    kept.map.note_wb_err();
+                }
             }
-        }
+        });
         if let Some(failure) = publication {
             log::error!("[breenfs] failure branch={} errno={} generation={} mount={} substep={:?} block_error={:?}; latched read-only",
                 branch, error.0, self.durable.generation, self.mount, failure.step, failure.block_error);
@@ -2443,7 +2507,7 @@ impl<W: Wait> MountState<W> {
                 refresh.visit(ino);
             }
             preemption_point();
-            if let Some(node) = entry.node.upgrade() {
+            if let Some(node) = entry.vnode(self.overlay.as_deref()) {
                 if let Ok(inode) = self.files.inode(ino) {
                     entry.links = inode.nlink;
                     node.size.store(inode.size, Ordering::Release);
@@ -2470,11 +2534,13 @@ impl<W: Wait> MountState<W> {
         if result.is_ok() {
             // The generation that last changed each object's file (docs/plans/
             // e3-page-cache.md 11.6), for fsync's shortcut.
-            for ino in objects {
-                if let Some(kept) = self.caches.get(ino) {
-                    kept.map.note_change(generation);
+            self.with_caches(|caches| {
+                for ino in objects {
+                    if let Some(kept) = caches.get(ino) {
+                        kept.map.note_change(generation);
+                    }
                 }
-            }
+            });
             // Wake the worker only for a request an edit raised (the
             // reservation trigger in finish_metadata). An edit makes no other
             // freeze condition true: the interval, the `background` share
@@ -3704,7 +3770,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             if state.files.tag(ino) != 0 {
                 continue;
             }
-            if let Some(node) = entry.node.upgrade().or_else(|| entry.mapped.clone()) {
+            if let Some(node) = entry.vnode(state.overlay.as_deref()).or_else(|| entry.mapped.clone()) {
                 epoch.writable_mappings += node.map.writable_shared() as u64;
                 epoch.dirty_files += u64::from(node.map.has_dirty());
             }
@@ -3818,6 +3884,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         let ram = metadata_ram_bytes();
         // D8 activation follows overlay readers and the remaining producers.
         const DEFERRED_ADMISSION: bool = false;
+        // Only D8 PR 4 may set this after the shared path and its test land,
+        // subject to DEV-217(2)'s coordinator ruling.
+        const SHARED_SPACE_FUNDING: bool = false;
+        const _: () = assert!(!DEFERRED_ADMISSION || SHARED_SPACE_FUNDING);
         let deferred = if writable && DEFERRED_ADMISSION { Deferred::new(ram).ok() } else { None };
         let decoded = Arc::try_new(DecodedNodes::new(ram)).map_err(|_| Errno(ENOMEM))?;
         let store = cache.store(device.clone(), &durable, &decoded);
@@ -3935,6 +4005,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 mount,
                 closed: false,
                 nodes: OrderedMap::new(),
+                overlay: None,
                 caches: CacheIndex::default(),
                 cache_sweep: 0,
                 events,
@@ -3992,9 +4063,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         // SAFETY: the unique allocation was initialized above.
         let inner = unsafe { inner.assume_init() };
         if writable && DEFERRED_ADMISSION {
-            let state = inner.state.lock();
+            let mut state = inner.state.lock();
             if state.deferred.is_some() {
-                let readers = Self::new_overlay(&inner, &state)?;
+                let readers = Self::new_overlay(&inner, &mut state)?;
                 inner.overlay.call_once(|| readers);
             }
         }
@@ -4256,20 +4327,20 @@ impl<W: Wait + 'static> BreenFs<W> {
             // A population that filled from the old view merges after this:
             // mark its claim so it fills again from the new one (E3 plan 6.1a).
             for entry in state.nodes.values() {
-                if let Some(node) = entry.node.upgrade() {
+                if let Some(node) = entry.vnode(state.overlay.as_deref()) {
                     node.map.mark_populations();
                 }
             }
             // The pages read from the older view are not the new view's
             // bytes (E3 plan 4.2): a kept cache no VNode holds goes whole,
             // and an open file drops the clean pages no binding needs.
-            state.caches.retain(|_, kept| {
+            state.with_caches_mut(|caches| caches.retain(|_, kept| {
                 if kept.map.holders() == 1 {
                     return false;
                 }
                 kept.map.drop_unbound_clean();
                 true
-            });
+            }));
         }
         Ok(())
     }
@@ -4415,6 +4486,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             mount: self.inner.clone(),
             touched: Arc::try_new(TouchedTimes::new(ino)).map_err(|_| Errno(ENOMEM))?,
             cache: map.downgrade(),
+            interned: AtomicBool::new(false),
+            attached: AtomicBool::new(false),
         })
         .map_err(|_| Errno(ENOMEM))?;
         let times = attributes(ino, inode)?.times;
@@ -4425,7 +4498,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let inode = state.inode(ino)?;
         #[cfg(test)]
         super::preempt::context::observe(super::preempt::context::Event::BeforeOpenPin);
-        if let Some(node) = state.nodes.get(&ino).and_then(|n| n.node.upgrade()) {
+        if let Some(node) = state.nodes.get(&ino).and_then(|n| n.vnode(state.overlay.as_deref()))
+            .filter(|node| state.overlay.is_none() || node.incarnation == inode.created_generation)
+        {
             // A completed resize or write can predate this mapping transfer.
             // Faults must see that size before an unbound VNode is mapped.
             node.map.resync_unbound(inode.size);
@@ -4435,40 +4510,69 @@ impl<W: Wait + 'static> BreenFs<W> {
         // with ENOMEM before any VNode exists if its page is refused.
         state.files.make_room(1).map_err(errno)?;
         // Room for this open's cache-index and node entries, before any VNode exists.
-        state.caches.reserve()?;
+        state.with_caches_mut(CacheIndex::reserve)?;
         state.nodes.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
-        // The cache an earlier open of this incarnation left (4.2). An entry
-        // for an earlier incarnation of the inode number is stale.
-        let cached = match state.caches.get(&ino) {
-            Some(kept) if kept.incarnation == inode.created_generation => Some(kept.map.clone()),
-            Some(_) => {
-                state.caches.remove(&ino);
-                None
+        let make_node = |state: &mut MountState<W>| {
+            // Reuse a kept cache only for the same incarnation (E3 4.2).
+            let cached = state.with_caches_mut(|caches| match caches.get(&ino) {
+                Some(kept) if kept.incarnation == inode.created_generation => Some(kept.map.clone()),
+                Some(_) => {
+                    caches.remove(&ino);
+                    None
+                }
+                None => None,
+            });
+            let fresh = cached.is_none();
+            let node = self.new_node(ino, inode, state.durable.generation, cached)?;
+            if fresh {
+                // The inode may have changed in a generation not yet durable
+                // before this cache existed (docs/plans/e3-page-cache.md 11.6).
+                node.map.note_change(state.open_generation());
             }
-            None => None,
+            Ok::<_, Errno>(node)
         };
-        let fresh = cached.is_none();
-        let node = self.new_node(ino, inode, state.durable.generation, cached)?;
-        if fresh {
-            // The inode may have changed in a generation not yet durable
-            // before this cache existed (docs/plans/e3-page-cache.md 11.6).
-            node.map.note_change(state.open_generation());
+        let overlay = self.inner.overlay.get();
+        let node = if let Some(overlay) = overlay {
+            let mut pins = overlay.pins.lock();
+            if let Some(node) = pins.get((ino, inode.created_generation)) {
+                node
+            } else {
+                pins.reserve()?;
+                let node = make_node(state)?;
+                pins.insert::<W>(&node);
+                node
+            }
+        } else {
+            make_node(state)?
+        };
+        if overlay.is_some() {
+            state.files.set_inode_open(ino, true).map_err(errno)?;
         }
         // Every write and resize since the cache was kept went through a
         // VNode sharing it, so its size is the inode's; a cache that saw
         // another size drops its unbound pages.
-        // claim-lint:ok: kernel/src/fs/breenfs/vfs.rs open_locked and new_node, the only BreenFS paths that make a VNode for a cache the index kept.
+        // claim-lint:ok: open_locked and open_deferred reuse the existing MapState.
         node.map.resync_unbound(inode.size);
-        state.caches.insert(ino, RetainedCache { incarnation: inode.created_generation, map: node.map.clone() });
+        state.with_caches_mut(|caches| {
+            caches.insert(ino, RetainedCache { incarnation: inode.created_generation, map: node.map.clone() });
+        });
         let entry = state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
-        entry.node = Arc::downgrade(&node);
         entry.links = inode.nlink;
-        let touched = &node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched;
+        let pin = node.pin::<NodePin<W>>().ok_or(Errno(EIO))?;
+        if overlay.is_some() {
+            pin.attached.store(true, Ordering::Relaxed);
+            entry.close_settled = false;
+        } else {
+            entry.node = Arc::downgrade(&node);
+        }
+        let touched = &pin.touched;
         entry.touched = Some(touched.clone());
         if self.inner.writable && !staged(ino) {
             state.path_cache.opened(ino, TouchVersion::capture(touched.clone()));
         }
-        state.files.set_inode_open(ino, true).map_err(errno)?;
+        if overlay.is_none() {
+            state.files.set_inode_open(ino, true).map_err(errno)?;
+        }
         // A refused share stays queued for the next holder.
         let _ = state.retain_open();
         Ok(node)
@@ -4507,7 +4611,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             // Match ext2's held-directory policy before testing emptiness.
             if directory && victim_kind == NodeKind::Directory {
                 state.path_cache.invalidate_name(dir, name, true);
-                if state.nodes.get(&victim).is_some_and(|entry| entry.node.strong_count() != 0) {
+                if state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(state.overlay.as_deref()) != 0) {
                     return Err(Errno(EBUSY).into());
                 }
             }
@@ -5376,7 +5480,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         for entry in state.nodes.values() {
             preemption_point();
             #[cfg(test)] publication_phases::visit(1);
-            if let Some(node) = entry.node.upgrade() {
+            if let Some(node) = entry.vnode(state.overlay.as_deref()) {
                 if entry.mapped.is_some() || node.map.has_dirty() || node.map.eviction_pending() || node.map.writeback_pending() {
                     handles.push(capture(node));
                 }
@@ -6962,8 +7066,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             // not commit (docs/plans/e3-page-cache.md 11.4), so a writable
             // mount with no worker would leave it waiting (#3384 review).
             // A refused unmount can restart a stopped service with bindings.
+            let overlay = state.overlay.clone();
             for entry in state.nodes.values_mut() {
-                if let Some(node) = entry.node.upgrade().filter(|node| entry.links != 0 && node.map.needs_service()) {
+                if let Some(node) = entry.vnode(overlay.as_deref()).filter(|node| entry.links != 0 && node.map.needs_service()) {
                     entry.mapped = Some(node);
                 }
             }
@@ -7078,7 +7183,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                         entry.mapped = None;
                     }
                     // The kept caches hold this mount's filesystem (4.2).
-                    let kept = core::mem::take(&mut state.caches);
+                    let kept = state.with_caches_mut(core::mem::take);
                     drop(state);
                     drop(kept);
                     return teardown_result(name, result);
@@ -7139,7 +7244,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 entry.mapped = None;
             }
             // The kept caches hold this mount's filesystem (4.2).
-            core::mem::take(&mut state.caches)
+            state.with_caches_mut(core::mem::take)
         };
         drop(kept);
         teardown_result(name, result)
@@ -7208,7 +7313,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             let state = self.inner.state.lock();
             for entry in state.nodes.values() {
                 preemption_point();
-                let Some(node) = entry.node.upgrade() else { continue };
+                let Some(node) = entry.vnode(state.overlay.as_deref()) else { continue };
                 let pages = node.map.cache_pages();
                 if pages == 0 { continue; }
                 let slot = largest.partition_point(|row| row.as_ref().is_some_and(|(held, _)| *held >= pages));
@@ -7405,7 +7510,13 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn read(&self, node: &VNode, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         self.check_node(node)?;
         let length = if self.inner.writable {
-            crate::memory::file_map::read_cached(node, off, buf)?
+            crate::memory::file_map::read_cached(node, off, buf, |node| {
+                match self.inner.overlay.get() {
+                    // Keep the canonical VNode alive through worker readahead.
+                    Some(overlay) => overlay.pins.lock().get((node.ino, node.incarnation)),
+                    None => node.share().ok(),
+                }
+            })?
         } else {
             self.passes(&mut ReadOp { ino: node.ino, off, buf, fills: Fills::default() })?
         };
@@ -7595,9 +7706,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         })?;
         // Room for the new file's cache-index, node and open-set entries,
         // before the namespace edit (review M2).
-        if let Err(error) = state.caches.reserve()
+        let overlay = self.inner.overlay.get();
+        let mut slot = None;
+        if let Err(error) = state.with_caches_mut(CacheIndex::reserve)
             .and_then(|()| state.nodes.reserve_inserts(1).map_err(|_| Errno(ENOMEM)))
             .and_then(|()| state.files.files.reserve_open().map_err(errno))
+            .and_then(|()| {
+                slot = overlay.map(|overlay| overlay::PinSlot::reserve(&overlay.pins)).transpose()?;
+                Ok(())
+            })
         {
             state.reservations.release(grant.grant);
             return Err(error);
@@ -7637,14 +7754,23 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let (node, inode) = prepared.ok_or(Errno(EIO))?;
         // A new incarnation: any cache an earlier one of the number left is
         // not its. The room was reserved above, under this lock.
-        state.caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
+        state.with_caches_mut(|caches| {
+            caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
+        });
         // The open generation made this inode, so fsync's shortcut must not
         // read the new cache as durable (docs/plans/e3-page-cache.md 11.6).
         node.map.note_change(state.open_generation());
         let entry = state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
-        entry.node = Arc::downgrade(&node);
         entry.links = inode.nlink;
-        let touched = &node.pin::<NodePin<W>>().ok_or(Errno(EIO))?.touched;
+        let pin = node.pin::<NodePin<W>>().ok_or(Errno(EIO))?;
+        if let Some((overlay, slot)) = overlay.zip(slot) {
+            slot.install::<W>(&mut overlay.pins.lock(), &node);
+            pin.attached.store(true, Ordering::Relaxed);
+            entry.close_settled = false;
+        } else {
+            entry.node = Arc::downgrade(&node);
+        }
+        let touched = &pin.touched;
         entry.touched = Some(touched.clone());
         state.files.set_inode_open(ino, true).map_err(errno)?;
         // A refused share stays queued for the next holder.

@@ -1261,6 +1261,13 @@ FileCache io (shared or exclusive; a SleepRwLock from E3-7; before E3-7 there is
 
 - **Generation holds** (11.5a) are taken with no `MountLock` held and released before any wait. The freeze
   waits for them with no `MountLock` held. A hold may be out while a user copy faults and fills.
+- **Staged D8 overlay (DEV-217).** `Overlay::pins`, `Overlay::live`, and `Overlay::kept` are
+  per-mount spin mutexes. `MountLock` can precede any of the three. `pins` occupies the VNode
+  table position above. It can take `live` to revalidate a reader's view, or `kept` to look up a
+  retained page cache. `kept` precedes the FileCache locks. `live` and `kept` do not nest.
+  Last close removes the matching table entry under `pins`, drops the weak reference after
+  unlocking, and queues transaction settlement if a locked open attached the pin.
+  View lookup, callbacks, device I/O and waits run outside these spin mutexes.
 - **Fills** run with no VM lock and no `tree_lock` held. A fault drops `as.mapping` before it fills (9.2).
   BreenFS fill takes `MountLock` only to snapshot its view, and from E2.5 releases it before the device wait.
 - **`io` never under `as.mapping`.** A user copy under `io` may fault and take `as.mapping` (`io` →

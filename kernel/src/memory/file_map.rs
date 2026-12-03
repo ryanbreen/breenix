@@ -4057,7 +4057,12 @@ fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, 
 /// fails ends the read with the bytes before it, or with its errno when
 /// it is the first page (POSIX `read`). Returns the bytes read, fewer than
 /// `buf.len()` only at EOF or at a failed page.
-pub(crate) fn read_cached(node: &VNode, offset: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+pub(crate) fn read_cached(
+    node: &VNode,
+    offset: u64,
+    buf: &mut [u8],
+    retain: impl Fn(&VNode) -> Option<Arc<VNode>>,
+) -> Result<usize, Errno> {
     let map = &node.map;
     let _io = map.io_shared();
     let size = map.state.inner.lock().mapped_size;
@@ -4074,7 +4079,7 @@ pub(crate) fn read_cached(node: &VNode, offset: u64, buf: &mut [u8]) -> Result<u
     loop {
         let (miss, trigger) = copy_cached(map, offset, buf, index, last, None);
         if let Some(at) = trigger {
-            read_ahead_from(node, at);
+            read_ahead_from(node, at, &retain);
         }
         if miss >= last {
             return Ok(length);
@@ -4155,11 +4160,10 @@ fn copy_cached(
 }
 
 /// A read reached the READAHEAD page `at` (8.2): queue the stream's next
-/// window to the worker. The queued window holds the file as an open does
-/// (`VNode::share`).
-fn read_ahead_from(node: &VNode, at: u64) {
-    let Ok(shared) = node.share() else { return };
-    read_ahead(&shared, at, None, Some(at), &node.map.state.stream);
+/// window to the worker. The queued window holds the file as an open does.
+fn read_ahead_from(node: &VNode, at: u64, retain: impl Fn(&VNode) -> Option<Arc<VNode>>) {
+    let Some(held) = retain(node) else { return };
+    read_ahead(&held, at, None, Some(at), &node.map.state.stream);
 }
 
 /// Claim pages `[first, first + count)` and fill the absent ones through the

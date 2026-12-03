@@ -766,6 +766,22 @@ order so its flag transition cannot split final admission.
 For the staged path, fsync waits for queued namespace work at the mount
 barrier because per-inode admission fences depend on those producers.
 
+Under DEV-217(1), the overlay's VNode table also interns locked opens
+because a reader must keep the same VNode and cache across the ordered
+exact transition without taking MountLock. On an overlay mount, the
+transaction's per-inode state identifies an attached open by its touch
+record. Only the VNode table holds the registry's weak pointer. Last
+close removes that pointer immediately and the existing notification
+path settles an attached open-inode entry. The retained cache index has
+separate exclusion so a deferred reopen can reuse pages left by a
+locked open of the same incarnation. E3 section 15 records the order.
+
+DEV-217(2) ties deferred admission to a compile-time shared-space funding
+flag. PR 4 owns shared reservations and retirement for all producers
+through install and protected retry. Its oracle accepts a create under
+fixed competing allocation pressure and checks durable visibility after
+reopen. Changing either flag requires a coordinator ruling.
+
 On a create-open, a provisional slot owns the name and next inode
 through descriptor preparation. A refusal leaves the visible sequence,
 name and inode unchanged. A birth is assigned to the generation of its

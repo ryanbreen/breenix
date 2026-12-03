@@ -6,10 +6,91 @@ use super::*;
 
 pub(super) struct Overlay {
     pub(super) live: Mutex<Live>,
-    // Stage capacity before taking live exclusion. Open and create-open
-    // insert only after rechecking the view in which they chose the inode.
-    pub(super) pins: Mutex<OrderedMap<u64, (u64, Weak<VNode>)>>,
+    pub(super) pins: Mutex<Pins>,
+    pub(super) kept: Mutex<CacheIndex>,
     pub(super) reservations: SharedLedger,
+}
+
+#[derive(Default)]
+pub(super) struct Pins {
+    entries: OrderedMap<(u64, u64), PinEntry>,
+    // An open that prepares a descriptor can reserve a slot across its
+    // callback. Concurrent readers leave room for those outstanding slots.
+    reserved: usize,
+}
+
+struct PinEntry {
+    node: Weak<VNode>,
+    owner: usize,
+}
+
+impl Pins {
+    pub(super) fn get(&self, key: (u64, u64)) -> Option<Arc<VNode>> {
+        self.entries.get(&key)?.node.upgrade()
+    }
+
+    fn key_for(&self, clock: &Arc<TouchedTimes>) -> Option<&(u64, u64)> {
+        self.entries.range((clock.ino, 0)..=(clock.ino, u64::MAX))
+            .find_map(|(key, entry)| (entry.owner == Arc::as_ptr(clock) as usize).then_some(key))
+    }
+
+    pub(super) fn for_owner(&self, clock: &Arc<TouchedTimes>) -> Option<&Weak<VNode>> {
+        Some(&self.entries.get(self.key_for(clock)?)?.node)
+    }
+
+    pub(super) fn reserve(&mut self) -> Result<(), Errno> {
+        self.entries.reserve_inserts(self.reserved + 1).map_err(|_| Errno(ENOMEM))
+    }
+
+    pub(super) fn insert<W: Wait + 'static>(&mut self, node: &Arc<VNode>) {
+        let pin = node.pin::<NodePin<W>>().expect("BreenFS node");
+        self.entries.insert_reserved((node.ino, node.incarnation), PinEntry {
+            node: Arc::downgrade(node),
+            owner: Arc::as_ptr(&pin.touched) as usize,
+        });
+        pin.interned.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn remove(&mut self, clock: &Arc<TouchedTimes>) -> Option<Weak<VNode>> {
+        // A reopening can replace an expired weak pointer before its old
+        // pin's destructor runs.
+        let key = *self.key_for(clock)?;
+        self.entries.remove(&key).map(|entry| entry.node)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize { self.entries.len() }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool { self.entries.is_empty() }
+}
+
+pub(super) struct PinSlot<'a> {
+    pins: &'a Mutex<Pins>,
+    reserved: bool,
+}
+
+impl<'a> PinSlot<'a> {
+    pub(super) fn reserve(pins: &'a Mutex<Pins>) -> Result<Self, Errno> {
+        let mut table = pins.lock();
+        table.reserve()?;
+        table.reserved += 1;
+        Ok(Self { pins, reserved: true })
+    }
+
+    pub(super) fn install<W: Wait + 'static>(mut self, table: &mut Pins, node: &Arc<VNode>) {
+        table.reserved -= 1;
+        self.reserved = false;
+        table.insert::<W>(node);
+    }
+}
+
+impl Drop for PinSlot<'_> {
+    fn drop(&mut self) {
+        if self.reserved {
+            self.pins.lock().reserved -= 1;
+        }
+    }
 }
 
 impl Overlay {
@@ -28,7 +109,8 @@ impl Overlay {
                 legacy: false,
                 failed: false,
             }),
-            pins: Mutex::new(OrderedMap::new()),
+            pins: Mutex::new(Pins::default()),
+            kept: Mutex::new(CacheIndex::default()),
             reservations,
         })
     }
@@ -509,14 +591,17 @@ impl Drop for Provisional<'_> {
 impl<W: Wait + 'static> BreenFs<W> {
     pub(super) fn new_overlay(
         inner: &Mount<W>,
-        state: &MountState<W>,
-    ) -> Result<Box<Overlay>, Errno> {
+        state: &mut MountState<W>,
+    ) -> Result<Arc<Overlay>, Errno> {
         let base = BaseSlot::new(&inner.mounted_root.device, state.durable.generation)?.finish(
             &state.files.files,
             &state.durable,
             0,
         );
-        Box::try_new(Overlay::new(base, state.reservations.clone())?).map_err(|_| Errno(ENOMEM))
+        let overlay = Arc::try_new(Overlay::new(base, state.reservations.clone())?)
+            .map_err(|_| Errno(ENOMEM))?;
+        state.overlay = Some(overlay.clone());
+        Ok(overlay)
     }
 
     fn deferred_store(&self, view: &View) -> CachedNodeStore<'static, W> {
@@ -539,7 +624,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         if ino & ops::TREE_TAGS != 0 {
             return None;
         }
-        self.inner.overlay.get().map(Box::as_ref)
+        self.inner.overlay.get().map(Arc::as_ref)
     }
 
     pub(super) fn read_deferred<T>(
@@ -616,43 +701,31 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Err(_) if !readers.live.lock().matches(&view) => continue,
                 Err(error) => return Some(Err(error)),
             };
-            let canonical = |pins: &OrderedMap<u64, (u64, Weak<VNode>)>| {
-                let (incarnation, vnode) = pins.get(&bound)?;
-                if *incarnation != inode.created_generation {
-                    return None;
-                }
-                vnode.upgrade()
-            };
+            let key = (bound, inode.created_generation);
+            let mut pins = readers.pins.lock();
             {
-                let pins = readers.pins.lock();
                 let live = readers.live.lock();
                 if !live.matches(&view) {
                     continue;
                 }
-                if let Some(node) = canonical(&pins) {
+                if let Some(node) = pins.get(key) {
                     return Some(Ok(node));
                 }
             }
-            let node = match self.new_node(bound, inode, view.base.checkpoint.generation, None) {
-                Ok(node) => node,
-                Err(error) => return Some(Err(error)),
-            };
-            let mut pins = readers.pins.lock();
-            if pins.reserve_inserts(1).is_err() {
-                return Some(Err(Errno(ENOMEM)));
-            }
+            let node = pins.reserve().and_then(|()| {
+                let cached = readers.kept.lock().get(&bound)
+                    .filter(|kept| kept.incarnation == inode.created_generation)
+                    .map(|kept| kept.map.clone());
+                self.new_node(bound, inode, view.base.checkpoint.generation, cached)
+            });
             let live = readers.live.lock();
             if !live.matches(&view) {
                 continue;
             }
-            if let Some(node) = canonical(&pins) {
-                return Some(Ok(node));
+            if let Ok(node) = &node {
+                pins.insert::<W>(node);
             }
-            let replaced = pins.insert_reserved(bound, (node.incarnation, Arc::downgrade(&node)));
-            drop(live);
-            drop(pins);
-            drop(replaced);
-            return Some(Ok(node));
+            return Some(node);
         }
     }
 
@@ -760,6 +833,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 cookie: draft.cookie,
             })
             .map_err(|_| Errno(ENOMEM))?;
+            let slot = prepare.as_ref().map(|_| PinSlot::reserve(&readers.pins)).transpose()?;
             let node = if let Some(prepare) = prepare.as_mut() {
                 let node = self.new_node(draft.ino, draft.child, epoch, None)?;
                 node.map.note_change(draft.child.created_generation);
@@ -769,9 +843,6 @@ impl<W: Wait + 'static> BreenFs<W> {
                 None
             };
             let mut pins = node.as_ref().map(|_| readers.pins.lock());
-            if let Some(pins) = &mut pins {
-                pins.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
-            }
             let mut live = readers.live.lock();
             if live.failed || root_frozen() {
                 return Err(Errno(EROFS));
@@ -797,13 +868,12 @@ impl<W: Wait + 'static> BreenFs<W> {
             // flag. Count the accepted edit before exposing its record.
             debug_assert!(booted);
             self.inner.root_unlocked_changes.fetch_add(1, Ordering::SeqCst);
-            let replaced = pins.as_mut().zip(node.as_ref()).and_then(|(pins, node)| {
-                pins.insert_reserved(draft.ino, (node.incarnation, Arc::downgrade(node)))
-            });
+            if let Some(((slot, pins), node)) = slot.zip(pins.as_mut()).zip(node.as_ref()) {
+                slot.install::<W>(pins, node);
+            }
             self.inner.signal.requested.store(true, Ordering::Release);
             drop(live);
             drop(pins);
-            drop(replaced);
             drop(ticket);
             return Ok(Ok(draft.ino));
         }

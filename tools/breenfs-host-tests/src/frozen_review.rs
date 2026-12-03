@@ -1806,7 +1806,7 @@ fn enable_deferred_metadata<W: Wait + 'static>(fs: &BreenFs<W>) {
     // Room for independent host fixtures when libtest runs them in parallel.
     let mut state = fs.inner.state.lock();
     state.deferred = Some(Deferred::new(8 * 1024 * 1024 * 1024).unwrap());
-    fs.inner.overlay.call_once(|| BreenFs::new_overlay(&fs.inner, &state).unwrap());
+    fs.inner.overlay.call_once(|| BreenFs::new_overlay(&fs.inner, &mut state).unwrap());
     fs.inner.deferred_admission.store(true, Ordering::Release);
 }
 
