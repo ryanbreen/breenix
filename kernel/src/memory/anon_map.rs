@@ -239,6 +239,14 @@ fn permitted(prot: Protection, access: Access) -> bool {
     }
 }
 
+/// A frame for a user page that another module fills, allocated here so
+/// that the census counts it as user pages (`FrameOwner::of_site`): a
+/// private file mapping's copy of a cache page (`file_map`), whose own
+/// allocations count as the page cache.
+pub(crate) fn user_frame() -> Option<PhysFrame<Size4KiB>> {
+    super::frame_allocator::allocate_frame()
+}
+
 fn zeroed_frame() -> Option<PhysFrame<Size4KiB>> {
     let frame = super::frame_allocator::allocate_frame()?;
     let offset = super::physical_memory_offset();

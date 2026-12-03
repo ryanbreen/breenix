@@ -65,7 +65,8 @@ FLAG_KTHREAD = 2
 # kernel's IRQ-masked entry or exit path; `ctx` is the work it returned from.
 FLAG_MASKED_RETURN = 4
 MASKED = "[entry/exit path, IRQs masked]"
-DUMP_VERSION = 2
+# Version 3 adds the named work counters after the block table.
+DUMP_VERSIONS = (2, 3)
 # Image record flags above the protection bits (kernel/src/profile/images.rs).
 IMAGE_ENDED = 1 << 30
 IMAGE_KEPT = 1 << 31
@@ -94,8 +95,8 @@ def parse_dump(data):
         return values
 
     version, cpus = take("<II")
-    if version != DUMP_VERSION:
-        raise DumpError(f"dump version {version} is not {DUMP_VERSION}")
+    if version not in DUMP_VERSIONS:
+        raise DumpError(f"dump version {version} is not one of {DUMP_VERSIONS}")
     frequency, sample_hz, start, stop = take("<QQQQ")
     (syscall_slots, fault_kinds, ring_samples, sample_bytes, n_images, n_names, name_bytes,
      cpu_fields) = take("<8I")
@@ -120,6 +121,14 @@ def parse_dump(data):
     for kind in BLOCK_KINDS:
         count, size, time = take("<QQQ")
         block.append({"kind": kind, "count": count, "bytes": size, "time": time})
+    work = []
+    if version >= 3:
+        slots, work_name_bytes = take("<II")
+        for _ in range(slots):
+            (raw,) = take(f"<{work_name_bytes}s")
+            count, time = take("<QQ")
+            work.append({"name": raw.split(b"\0", 1)[0].decode(errors="replace"),
+                         "count": count, "time": time})
     images = []
     for _ in range(n_images):
         ts, begin, pid, prot, start_va, end_va, pgoff, mount, ino = take("<QQIIQQQQQ")
@@ -139,7 +148,7 @@ def parse_dump(data):
     if at != len(data):
         raise DumpError(f"{len(data) - at} bytes after the last sample")
     return {"frequency": frequency, "sample_hz": sample_hz, "start": start, "stop": stop,
-            "cpus": cpu_rows, "syscalls": syscalls, "faults": faults, "block": block,
+            "cpus": cpu_rows, "syscalls": syscalls, "faults": faults, "block": block, "work": work,
             "images": images, "names": names, "samples": samples,
             "images_dropped": images_dropped, "names_dropped": names_dropped,
             "ring_samples": ring_samples}
@@ -554,6 +563,9 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
                     "mean_us": seconds(row["time"]) / row["count"] * 1e6 if row["count"] else None}
                    for row in dump["faults"]],
         "block": [{**row, "total_s": seconds(row["time"])} for row in dump["block"]],
+        "work": [{**row, "total_s": seconds(row["time"]),
+                  "mean_us": seconds(row["time"]) / row["count"] * 1e6 if row["count"] else None}
+                 for row in dump.get("work", [])],
         "elves": used_elves,
         "images": len(dump["images"]), "images_dropped": dump["images_dropped"],
         "names_dropped": dump["names_dropped"],
@@ -639,6 +651,13 @@ def render(name, report):
     for row in report["block"]:
         lines.append(f"| {row['kind']} | {row['count']} | {row['bytes'] / 1048576:.1f} | "
                      f"{row['total_s'] * 1e3:.2f} |")
+    if report.get("work"):
+        lines += ["", "### Work counters", "",
+                  "Stage times exclude the counters' own bookkeeping; a count-only row has no time.", "",
+                  "| counter | count | total ms | mean µs |", "|---|---:|---:|---:|"]
+        for row in report["work"]:
+            mean = f"{row['mean_us']:.3g}" if row["mean_us"] is not None and row["time"] else "-"
+            lines.append(f"| {row['name']} | {row['count']} | {row['total_s'] * 1e3:.3f} | {mean} |")
     if report["images_dropped"] or report["names_dropped"]:
         lines += ["", f"Image table dropped {report['images_dropped']} mappings and "
                       f"{report['names_dropped']} names."]
