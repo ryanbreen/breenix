@@ -277,6 +277,42 @@ durable keys and generations and each simulated successor has a valid
 suffix. The search is conservative. Its failure means the policy cannot
 certify the image, which is different from structural corruption.
 
+**Open after review (M3).** The allocation cap prices disk addresses,
+including up to 40.953 MiB of node writes in one bench step. The heap
+budget must also price decoded nodes, read cache, allocator indices,
+reference heads and the private state that survives between simulated
+steps. Main's transaction holds private nodes and can retain decoded
+reads. Mount's `space_items` already collects the selected SPACE tree's
+items into a vector. Releasing a step's buffers alone leaves the cost of
+representing the simulated successor and its dirty paths unresolved.
+[Transaction state](../../kernel/src/fs/breenfs/txn.rs#L276)
+[Mount SPACE walk](../../kernel/src/fs/breenfs/recover.rs#L248)
+
+DEV-39(2) heap correction. E1-9 replaced the fixed heap with slabs,
+span arenas and vmap backed by buddy frames. Mount still needs a
+bounded workspace that it can reserve alongside the baseline mount
+state. [Kernel allocator](../../kernel/src/memory/heap.rs#L1)
+
+For a cold cut with 4,096 distinct DEAD nodes still to reap, the proposed
+one-node service needs 4,096 successful reap steps and reads 64 MiB of
+DEAD-node contents before counting SPACE reads, promotions or retries.
+This is a lower bound for exact pre-write simulation on that cut.
+The per-step edit and allocation caps supply neither an upper bound on
+mount work nor a time forecast. The required forecast counts the
+initial census, distinct node reads, proof attempts including failed
+ones, SPACE edits, and any synchronous publications before writable
+admission. Size the certificate workspace independently of backlog
+length and account for its overlap with normal mount memory.
+
+The coordinator must choose between preserving the pre-write gate
+with a bounded proof reconstructed from durable state, or changing
+the recovery phase boundary to allow bounded durable progress before
+the full proof. The former needs a checked summary or another bounded
+representation of the simulated suffix. The latter needs a proof of
+each published successor and a ruling on what a legacy mount may
+write before a later refusal. The documented no-write legacy
+rejection remains the proposed contract pending that decision.
+
 For each dimension `x in {B,U}`, let `p[i,x]` be a step's maximum debit
 before publication, and `d[i,x]` its signed start-to-finish debit.
 Include bridge and promotion steps. A promotion step must take its
@@ -460,6 +496,9 @@ that image. An explicit read-only mount can still select and expose it.
 Recovery must not choose an older checkpoint solely to find more FREE.
 For a legacy image that *can* certify a schedule, mount using that
 schedule even if it initially lies below the ordinary hold.
+The resource and phase-boundary decision in
+[Completion and retained space](#completion-and-retained-space) gates
+this writable-mount proposal.
 
 Both legacy cuts start at `U=0`. #3511 has neither PENDING nor DEAD
 and v1's ring blocks supply no spare COW node. For line 762's generation
