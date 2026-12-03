@@ -798,8 +798,17 @@ def memory_credit(suite, before_line, after_line, details):
     return span, slab, "; ".join(problem for problem in (span_problem, slab_problem) if problem) or None
 
 
+def cache_worker_stack_pages():
+    """One cache worker's stack on a suite boot, from the retained runner source."""
+    source = REPO / 'libs/libbreenix/src/suite_memory.rs'
+    values = re.findall(r'^const CACHE_WORKER_STACK_PAGES: u64 = ([1-9]\d*);$', source.read_text(), re.M)
+    if len(values) != 1:
+        raise ValueError('memory source must define CACHE_WORKER_STACK_PAGES once')
+    return int(values[0])
+
+
 def cache_residency_credit(suite, before_line, after_line, details):
-    """Credit only stamped kernel-window tables and the two global cache workers."""
+    """Cap positive cache residency credit at each frame owner's net growth."""
     prefix = f"SUITE_MEMORY_DETAIL {suite} "
     rows = [line[len(prefix):] for line in details or ()
             if line.startswith(prefix) and re.match(r"(before|after) cache\b", line[len(prefix):])]
@@ -813,13 +822,29 @@ def cache_residency_credit(suite, before_line, after_line, details):
         counts[match[1]] = tuple(map(int, match.groups()[1:]))
     if counts.keys() != {"before", "after"}:
         return 0, "cache residency requires both reading stamps"
+    try:
+        stack_pages = cache_worker_stack_pages()
+    except (OSError, ValueError) as error:
+        return 0, f"cannot read the cache worker stack bound: {error}"
+    owners = {"before": {}, "after": {}}
     for side, line in (("before", before_line), ("after", after_line)):
         tables, daemon, ahead = counts[side]
+        for worker, pages in (("pagedaemon", daemon), ("readahead", ahead)):
+            if pages not in (0, stack_pages):
+                return 0, f"{side} {worker} must be zero or one kernel stack ({stack_pages} pages)"
         for owner, credited in (("page_tables", tables), ("kernel_stacks", daemon + ahead)):
             values = re.findall(rf" {owner}=(\d+)(?: |$)", line)
             if len(values) != 1 or credited > int(values[0]):
                 return 0, f"{side} cache residency exceeds {owner} ownership"
-    return sum(counts["after"]) - sum(counts["before"]), None
+            owners[side][owner] = int(values[0])
+    table_cap, stack_growth = (max(0, owners["after"][owner] - owners["before"][owner])
+                               for owner in ("page_tables", "kernel_stacks"))
+    stack_cap = stack_growth - stack_growth % stack_pages
+    old_tables, old_daemon, old_ahead = counts["before"]
+    new_tables, new_daemon, new_ahead = counts["after"]
+    tables = new_tables - old_tables
+    stacks = new_daemon + new_ahead - old_daemon - old_ahead
+    return min(tables, table_cap) + min(stacks, stack_cap), None
 
 
 def memory_details(text, suite):
