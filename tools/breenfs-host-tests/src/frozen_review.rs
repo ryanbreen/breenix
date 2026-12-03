@@ -1715,3 +1715,28 @@ fn m6_a_refused_trim_batch_does_not_fail_a_writable_mount() {
     assert_eq!(fs.getattr(node.ino).unwrap().blocks, BLOCK_SECTORS, "the mount's publications did not finish the trim");
     check_image(&disk.image(), "m6-resumed");
 }
+
+// Installed FREE is contiguous in this empty image. Holding a grant outside
+// the create sets the exact amount of allocatable headroom for each leg.
+#[test]
+fn d8_create_switches_to_the_queue_only_above_pressure() {
+    const CREATE_THRESHOLD: u64 = 648;
+    for (leg, headroom, queued) in [(0, 128, false), (1, CREATE_THRESHOLD + 1, true)] {
+        let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_250 + leg);
+        let held = {
+            let mut state = fs.inner.state.lock();
+            let free = state.durable.free_blocks;
+            let hold = state.reservations.available(free) - headroom;
+            state.reservations.reserve(free, hold, Operation::Allocate).unwrap()
+        };
+        assert_eq!(fs.statfs().unwrap().available_blocks, headroom);
+        super::super::btree::measurement::take_tree_edits();
+        let ino = fs.create(ROOT_DIR, b"pressure", regular()).unwrap();
+        let [fs_edits, _] = super::super::btree::measurement::take_tree_edits();
+        assert_eq!(fs_edits == 0, queued, "create with {headroom} blocks of headroom");
+        if !queued {
+            assert_eq!(fs.lookup(ROOT_DIR, b"pressure"), Ok(ino));
+        }
+        fs.inner.state.lock().reservations.release(held);
+    }
+}
