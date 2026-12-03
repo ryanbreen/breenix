@@ -1270,6 +1270,11 @@ So the fault work the fix removes did leave this row; the code-side saving is ab
   - `disk.sequential-write`: ratio +50%, with Breenix -2.9%.
   - `network.scp-upload`: ratio +47%, with Breenix +0.4%.
 
+### Review round 1 (PR #3497)
+
+- **Major: the oracle could pass with main's production behavior. Closed (check 02c597726, fix 524ab6bdf).** The model in `tests/private_file_store.rs` decided `copy_now` itself, so a `resolve_file_page` that forced it off restored main's sequence with the oracle green. The same was true for a spare frame that was not taken, which `resolve_file_page` decided with its own inline condition. `the_kernel_fault_decides_the_copy_from_the_access_and_the_mapping` now reads `resolve_file_page`. Both the spare frame and `map_absent`'s `copy_now` must come from `copies_at_once` over the faulting access and the mapping, each input bound once, and `copy_resident` must take that spare. The check was red at 16d21e66d, on the spare's inline condition. The fix routes the spare through `copies_at_once`. At the fix, forcing `copy_now` to `false` makes the check fail, and so does a spare that is not taken (one run each, restored after).
+- Deviation (DEV-39(2)): the call site is checked by reading its source, as `executable_frame_sync_structure` does, not by running it. `resolve_file_page` needs the kernel's page table, cache and locks, which a host test cannot link. The fault sequence itself stays driven through `private_store::map_absent`.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
