@@ -1,6 +1,6 @@
 //! Append to syscall staging that has already reserved its full write.
 
-use alloc::vec::Vec;
+use alloc::{collections::TryReserveError, vec::Vec};
 
 /// Append without invoking the global OOM handler. The caller has reserved
 /// capacity on the same owned buffer, before starting the operation.
@@ -32,4 +32,31 @@ pub(super) fn zero_extend(buffer: &mut Vec<u8>, additional: usize) {
         spare.as_mut_ptr().write_bytes(0, additional);
         buffer.set_len(length + additional);
     }
+}
+
+const DIRENT64_HEADER_SIZE: usize = 19;
+
+pub(super) fn dirent64_len(name_len: usize) -> usize {
+    (DIRENT64_HEADER_SIZE + name_len + 1 + 7) & !7
+}
+
+/// Append one native-endian dirent64 record, including a NUL-terminated
+/// name and zero padding. The caller has checked that the record fits.
+pub(super) fn append_dirent64(
+    records: &mut Vec<u8>,
+    ino: u64,
+    next: i64,
+    d_type: u8,
+    name: &[u8],
+    _: usize,
+) -> Result<(), TryReserveError> {
+    let reclen = dirent64_len(name.len());
+    records.try_reserve(reclen)?;
+    append_bytes(records, &ino.to_ne_bytes());
+    append_bytes(records, &next.to_ne_bytes());
+    append_bytes(records, &(reclen as u16).to_ne_bytes());
+    push_reserved(records, d_type);
+    append_bytes(records, name);
+    zero_extend(records, reclen - DIRENT64_HEADER_SIZE - name.len());
+    Ok(())
 }
