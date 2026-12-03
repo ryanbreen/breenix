@@ -504,6 +504,10 @@ mod read_cache;
 mod free_space;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/recovery_step.rs"]
+mod recovery_step;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/staging_tree.rs"]
 pub(super) mod staging_tree;
 

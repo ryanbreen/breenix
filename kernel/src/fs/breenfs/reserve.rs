@@ -74,6 +74,35 @@ pub enum Operation {
     DeleteSnapshot,
 }
 
+/// Gross FREE blocks and allocatable four-block node units.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Stock {
+    pub blocks: u64,
+    pub units: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PricedCut {
+    pub free: Stock,
+    pub deletion_floor: Stock,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StepKind {
+    Ordinary,
+    Rebuild,
+    DeletionRoute,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SettledStep {
+    pub before: PricedCut,
+    pub after: PricedCut,
+    pub peak: Stock,
+    pub kind: StepKind,
+    pub deletion_in_progress: bool,
+}
+
 /// A grant is consumed by release on its issuing ledger. It is intentionally
 /// neither Copy nor Clone, so one grant cannot be returned twice.
 #[derive(Debug)]
@@ -180,6 +209,17 @@ impl Ledger {
         super::btree::measurement::mutation(1, blocks);
         self.outstanding = outstanding;
         Ok(Grant { blocks })
+    }
+
+    /// Admission of a privately settled candidate through the gross ledger.
+    pub fn reserve_settled(
+        &mut self,
+        free_blocks: u64,
+        blocks: u64,
+        operation: Operation,
+        _step: SettledStep,
+    ) -> Result<Grant, Error> {
+        self.reserve(free_blocks, blocks, operation)
     }
 
     /// Keep only the operation's remaining transaction debt. Admission already

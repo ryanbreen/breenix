@@ -1,0 +1,100 @@
+//! D10 slice 1 supplies fixed settled receipts to the production decision.
+//! The recording disk supplies REAL DEAD records and publication, independent
+//! of reachability of the arithmetic trace on a level-1, 79-node SPACE tree.
+use super::*;
+use crate::{recording::RecordingDevice, test_image};
+use super::super::{
+    commit::DeviceStore,
+    reserve::{PricedCut, SettledStep, StepKind, Stock},
+    space::{self, Error},
+    txn::Transaction,
+};
+
+const REAP: Stock = Stock { blocks: 636, units: 159 };
+const FLOOR: Stock = Stock { blocks: 1908, units: 477 };
+const BLOCK_SLACK: u64 = 10_000;
+
+fn stock(units: u64) -> Stock {
+    Stock { blocks: BLOCK_SLACK + 4 * units, units }
+}
+
+fn cut(units: u64, deletion_floor: Stock) -> PricedCut {
+    PricedCut { free: stock(units), deletion_floor }
+}
+
+fn reap(before: PricedCut, after: PricedCut) -> SettledStep {
+    SettledStep {
+        before,
+        after,
+        peak: REAP,
+        kind: StepKind::Ordinary,
+        deletion_in_progress: false,
+    }
+}
+
+fn disk_with_dead(count: u64) -> (Arc<RecordingDevice>, Superblock) {
+    let disk = Arc::new(RecordingDevice::new(test_image::image()).unwrap());
+    let initial = recover::recover(disk.as_ref(), false).unwrap();
+    let store = DeviceStore(disk.as_ref());
+    let mut committer = Committer::new(initial.clone());
+    let mut files = Files::new(store, &initial, 1, true).unwrap();
+    files.create_empty_root(b"staged", Time::default()).unwrap();
+    for i in 0..count {
+        files.create_empty_root(std::format!("dead-{i}").as_bytes(), Time::default()).unwrap();
+    }
+    let created = files.fsync(disk.as_ref(), &mut committer).unwrap();
+    let mut files = Files::new(DeviceStore(disk.as_ref()), &created, 1, true).unwrap();
+    for i in 0..count {
+        files.delete_root(std::format!("dead-{i}").as_bytes()).unwrap();
+    }
+    let installed = files.fsync(disk.as_ref(), &mut committer).unwrap();
+    assert_eq!(
+        space::dead_nodes(&DeviceStore(disk.as_ref()), installed.space_root).unwrap().len(),
+        count as usize,
+    );
+    (disk, installed)
+}
+
+fn publish_reap(
+    disk: &RecordingDevice,
+    installed: &Superblock,
+    ledger: &mut Ledger,
+    step: SettledStep,
+) -> Result<Superblock, Error> {
+    let mut txn = Transaction::new_owned(
+        DeviceStore(disk), installed.space_root, installed.generation + 1,
+    ).unwrap();
+    let blocks = txn.reap_reservation_blocks().unwrap();
+    let dead = txn.reap_step().unwrap().unwrap();
+    txn.settle().unwrap();
+    let grant = ledger.reserve_settled(step.before.free.blocks, blocks, Operation::DeleteSnapshot, step)?;
+    let mut committer = Committer::new(installed.clone());
+    let selected = committer.commit(disk, &mut txn, &BTreeMap::new()).unwrap();
+    ledger.release(grant);
+    assert!(!space::dead_nodes(&DeviceStore(disk), selected.space_root).unwrap().contains(&dead));
+    Ok(selected)
+}
+
+#[test]
+fn fourteenth_reap_defers_before_write() {
+    let (disk, mut installed) = disk_with_dead(14);
+    let mut ledger = Ledger::new(10_485);
+    let mut before = cut(2621, FLOOR);
+    for _ in 0..13 {
+        let after = cut(before.free.units - REAP.units, FLOOR);
+        installed = publish_reap(&disk, &installed, &mut ledger, reap(before, after)).unwrap();
+        before = after;
+    }
+    assert_eq!(before.free.units, 554);
+    let d = disk.as_ref();
+    let dead = space::dead_nodes(&DeviceStore(d), installed.space_root).unwrap();
+    assert_eq!(dead.len(), 1);
+    let events = disk.events().len();
+    let result = publish_reap(d, &installed, &mut ledger, reap(before, cut(395, FLOOR)));
+    assert_eq!(result.err(), Some(Error::ENOSPC), "395 units would strand the next route");
+    assert_eq!(ledger.outstanding(), 0);
+    assert_eq!(disk.events().len(), events);
+    assert_eq!(recover::recover(d, false).unwrap(), installed);
+    let surviving = space::dead_nodes(&DeviceStore(d), installed.space_root).unwrap();
+    assert_eq!(surviving.first(), dead.first());
+}
