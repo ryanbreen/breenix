@@ -1833,6 +1833,24 @@ fn d8_warm_create_admits_without_mount_holds_or_tree_edits() {
 }
 
 #[test]
+fn d8_duplicate_create_keeps_the_queued_name_and_inode_reserved() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_276);
+    enable_deferred_metadata(&fs);
+    let before = disk.image();
+    let first = fs.create(ROOT_DIR, b"reserved", regular()).unwrap();
+    assert_eq!(fs.create(ROOT_DIR, b"reserved", regular()), Err(Errno(EEXIST)));
+    assert!(disk.image() == before, "the duplicate drained the accepted prefix");
+    assert_eq!(fs.lookup(ROOT_DIR, b"reserved"), Ok(first));
+    publish_open(&fs);
+    let next = fs.create(ROOT_DIR, b"next", regular()).unwrap();
+    assert_eq!(next, first + 1, "the refused create consumed an inode ID");
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_277);
+    assert_eq!(cold.lookup(ROOT_DIR, b"reserved"), Ok(first));
+    assert_eq!(cold.lookup(ROOT_DIR, b"next"), Ok(next));
+}
+
+#[test]
 fn d8_refused_create_open_leaves_no_name_or_inode_ticket() {
     let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_271);
     enable_deferred_metadata(&fs);
