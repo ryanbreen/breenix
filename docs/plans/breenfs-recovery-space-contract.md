@@ -7,6 +7,12 @@ and DEV-223 moved the recovery gate from D8 PR 4a to D10. D8's deferred
 namespace activation remains a separate decision.
 [D8 plan](phase3-d8-deferred-edits.md#v1-durability-and-recovery-cuts)
 
+**Open coordinator decision.** The full snapshot-deletion witness can
+exceed the foreground work budget after ordinary writes diverge from a
+snapshot. Settle the boundary between the bounded foreground proof and
+post-delete recovery before implementing the admission contract.
+[Snapshot-deletion work limit](#snapshot-deletion-work-limit)
+
 **Answers to ledger line 764**
 
 1. **Bound both kinds of cleanup and publish progress.** Use one service for
@@ -614,6 +620,40 @@ in SPACE and deletion defers subtree reaping.
 [Reap grant](../../kernel/src/fs/breenfs/txn.rs#L987)
 [SPACE settlement](../../kernel/src/fs/breenfs/txn.rs#L1390)
 
+##### Snapshot-deletion work limit
+
+The ROOT removal and its REF drop are bounded edits. When that drop
+reaches zero, the old tree becomes DEAD. Reaping one node drops its
+outgoing references, so it can make more nodes DEAD. Live writes that
+COW shared paths can turn old descendants into nodes whose only incoming
+edge is from the snapshot tree. The complete deletion witness can
+therefore grow with divergence even when the volume has ample FREE
+blocks and usable units.
+[ROOT removal](../../kernel/src/fs/breenfs/ops.rs#L1529)
+[DEAD reaping](../../kernel/src/fs/breenfs/txn.rs#L987)
+[COW and outgoing references](../../kernel/src/fs/breenfs/txn.rs#L1041)
+
+An invalidated snapshot witness competes for the same 2,621 attempts
+and 41,936 item actions as the write that caused the miss. Before any
+other charges, that item budget can cover at most 873 nodes at the
+mount forecast's 48 actions per node, or 47 steps charged at the
+internal-node envelope of 884 SPACE edits each. A 4,096-node sparse
+completion at that forecast needs 196,608 actions (4.69 times the
+foreground budget) and at least 4,096 reap attempts. These are work
+envelopes. The point at which a workload sees a miss depends on the
+tree and the reusable dependencies.
+
+DEV-39(2) requires a ruling on whether to separate the bounded proof
+through a funded productive promotion from certification of the
+remaining DEAD work. Such a split must preserve the pre-write
+writable-v1 check and guarantee a funded, restartable continuation
+at each published cut. The current full-witness rule can reject
+writes at this boundary, and dropping the witness would give up the
+guaranteed deletion route. The implementation is held on this decision.
+Its check must make a write invalidate the witness in a fixed
+4,096-node divergence case with funded stock, then verify the ruled
+foreground outcome and deletion progress after a restart.
+
 ## Legacy images
 
 If slot and tree checks pass but the bounded evaluator cannot certify
@@ -701,6 +741,7 @@ read-only census and artifact path are in
 | --- | --- |
 | Create/open-create, mknod, mkdir, symlink, link, chmod/chown/explicit times, setxattr including replacement, non-overwrite rename and named-root rename | Continue through their ordinary admission paths. ENOSPC can occur at the lower availability or when a would-be post-image cannot fund existing debt. Existing link, inode, cookie and collision limits retain their errors. Same-inode rename and other no-ops take no reserve. |
 | Write, pwrite, append, synchronous write, truncate-extend, mapped file writeback | Same ordinary boundary. An unaffordable part of a large write preserves the existing short-write/error rule. A mapped writeback refusal can be observed by a sync that stages mapped dirty pages, including `msync(MS_SYNC)`, `fsync` and `syncfs` where they stage those pages. Dirty pages already accepted to a filesystem generation keep their grant. |
+| Mutation that invalidates a funded snapshot-deletion witness | Under the current full-witness rule, ENOSPC before visibility if the ordered retry still exhausts the admission work budget, even with funded FREE stock. This outcome is open pending the snapshot-deletion proof ruling. |
 | Last-link unlink, non-last unlink, rmdir, overwrite rename, truncate-shrink (including an existing file opened with `O_TRUNC`), remove-xattr and delete-root/snapshot | DEV-225(4f) widens DEV-222(3) to these releases. Return ENOSPC before visibility when neither the candidate nor the ordered exact attempt satisfies the hold or funds a restoring continuation and existing debt. This includes metadata-only and shared releases. Keep the old name, link count and open contents on refusal. Keep main's gross block gate per caller, including `Operation::Allocate` for overwrite rename, and the zeroed partial-block requirement on shrink. |
 | Ordinary allocation on fragmented FREE | Specified ENOSPC when the usable four-block runs bind even with a positive raw main allowance. For example, `b=20,970,u=2,621` on the rig gives main 10,485 available blocks and D10 `f_bavail=0`. Short holes cannot fund COW. |
 | Snapshot, writable clone, empty root creation and operations preparing or switching writable staging roots | Allocation uses the ordinary hold. Snapshot/clone return ENOSPC if the sharing change, inherited cleanup debt or one root-deletion route cannot be funded. Empty-root creation does not copy an existing root's debt. A switch or attach with no durable allocation or debt change needs no new grant. Apply the same post-image rule to any staging change that publishes ROOT or queued data. |
