@@ -146,7 +146,10 @@ const WORK_CAL_PREEMPT: usize = WORK_GETPID + TALLIES + 1;
 const WORK_CAL_IRQ_MASK: usize = WORK_CAL_PREEMPT + 1;
 const WORK_CAL_LOCK: usize = WORK_CAL_PREEMPT + 2;
 const WORK_CAL_CLOCK: usize = WORK_CAL_PREEMPT + 3;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 4;
+const WORK_CAL_MOUNT_COVER: usize = WORK_CAL_PREEMPT + 4;
+const WORK_CAL_MOUNT_ENTER: usize = WORK_CAL_PREEMPT + 5;
+const WORK_CAL_MOUNT_ROOT: usize = WORK_CAL_PREEMPT + 6;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 7;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -220,6 +223,9 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "cal.irq-mask-pair",
     "cal.lock-pair",
     "cal.clock-read",
+    "cal.mount-cover",
+    "cal.mount-enter",
+    "cal.mount-root",
 ];
 const _: () = {
     let mut slot = 0;
@@ -1345,9 +1351,10 @@ fn reset_state() {
 /// Time the unit costs the per-call tallies are read against, on this CPU in
 /// this guest: a preempt_disable/preempt_enable pair, an IRQ mask and restore
 /// as `update_preempt_count` does it, a kernel `SpinLock` acquire and release,
-/// and a counter read. Each is the fastest of eight rounds of `CAL_ROUND`, so a
-/// round an interrupt landed in does not count. No capture is live, so the
-/// slots are written directly.
+/// a counter read, and the mount-table lookups a cache-only stat makes. Each
+/// is the fastest of eight rounds of `CAL_ROUND`, so a round an interrupt
+/// landed in does not count. No capture is live, so the slots are written
+/// directly.
 fn calibrate() {
     static CAL_LOCK: crate::sync::SpinLock<u64> = crate::sync::SpinLock::new(0);
     let fastest = |run: &dyn Fn()| {
@@ -1381,7 +1388,22 @@ fn calibrate() {
     let clock = fastest(&|| {
         core::hint::black_box(ordered_now());
     });
+    // The mount-table lookups a cache-only stat makes: a virtual-cover probe
+    // and a cover probe for a key no mount covers, and the namespace root.
+    let cover = fastest(&|| {
+        core::hint::black_box(crate::fs::vfs::mount::virtual_cover((usize::MAX, 0), b"profile"));
+    });
+    let enter = fastest(&|| {
+        core::hint::black_box(crate::fs::vfs::mount::enter((usize::MAX, 0)));
+    });
+    let root = fastest(&|| {
+        let id = crate::fs::vfs::mount::find_mount("/").unwrap_or(usize::MAX);
+        core::hint::black_box(crate::fs::vfs::mount::root_inode(id));
+    });
     for (slot, time) in [
+        (WORK_CAL_MOUNT_COVER, cover),
+        (WORK_CAL_MOUNT_ENTER, enter),
+        (WORK_CAL_MOUNT_ROOT, root),
         (WORK_CAL_PREEMPT, preempt),
         (WORK_CAL_IRQ_MASK, mask),
         (WORK_CAL_LOCK, lock),
