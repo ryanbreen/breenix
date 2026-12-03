@@ -2401,3 +2401,21 @@ fn d8_first_page_write_joins_the_open_birth_without_draining_it() {
     assert_eq!((carried.ino, carried.incarnation), (node.ino, node.incarnation));
     assert_eq!(read_at(&cold, &carried, 0, 11), b"\0\0\0\0\0\0\0abc");
 }
+
+#[test]
+fn d8_rmdir_sees_a_child_admitted_before_its_emptiness_check() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_300);
+    let dir = fs.create(ROOT_DIR, b"dir",
+        NewNode::Directory { attrs: InodeAttrs::new(0o755, 0, 0) }).unwrap();
+    publish_open(&fs);
+    enable_deferred_metadata(&fs);
+    let before = disk.image();
+    let child = fs.create(dir, b"child", regular()).unwrap();
+    assert_eq!(fs.remove_entry(ROOT_DIR, b"dir", true, |_, _, _| Ok(())), Err(Errno(ENOTEMPTY)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"dir"), Ok(dir));
+    assert_eq!(fs.lookup(dir, b"child"), Ok(child));
+    assert!(disk.image() == before, "the losing removal drained the child");
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_301);
+    assert_eq!(cold.lookup(dir, b"child"), Ok(child));
+}
