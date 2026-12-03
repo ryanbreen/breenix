@@ -240,6 +240,94 @@ pub fn virtual_cover(parent: InodeKey, name: &[u8]) -> Option<Entered> {
     found
 }
 
+const VIEW_COVERS: usize = 16;
+const VIEW_VIRTUALS: usize = 8;
+const VIEW_NAME: usize = 16;
+
+/// The namespace root and the crossings inside its mount, copied under one
+/// table acquisition for the cache-only stat walk (namei::cached_stat_from).
+/// The copy is on the stack; a root mount with more crossings than it holds
+/// leaves the view incomplete, and its questions go to the live table.
+pub struct RootView {
+    pub mount: usize,
+    pub root: u64,
+    pub fs: Arc<dyn FileSystem>,
+    /// The path cache's topology generation, read under the same
+    /// acquisition. register, register_with, mount, bind_home_if_unmounted
+    /// and unmount (5 of 5 entry edits here) advance it holding the table.
+    pub topology: u64,
+    covers: [u64; VIEW_COVERS],
+    cover_count: usize,
+    virtuals: [(u64, u8, [u8; VIEW_NAME]); VIEW_VIRTUALS],
+    virtual_count: usize,
+    complete: bool,
+}
+
+impl RootView {
+    /// As `enter((self.mount, ino)).is_some()` on the copied table.
+    pub fn covered(&self, ino: u64) -> bool {
+        if !self.complete {
+            return enter((self.mount, ino)).is_some();
+        }
+        self.covers[..self.cover_count].contains(&ino)
+    }
+
+    /// As `virtual_cover((self.mount, parent), name).is_some()` on the copied table.
+    pub fn virtual_cover(&self, parent: u64, name: &[u8]) -> bool {
+        if !self.complete {
+            return virtual_cover((self.mount, parent), name).is_some();
+        }
+        self.virtuals[..self.virtual_count]
+            .iter()
+            .any(|(at, length, bytes)| *at == parent && &bytes[..usize::from(*length)] == name)
+    }
+
+    fn copy(&mut self, entry: &MountPoint) -> bool {
+        if entry.cover.is_some_and(|(id, _)| id == self.mount) {
+            let Some(slot) = self.covers.get_mut(self.cover_count) else { return false };
+            *slot = entry.cover.map_or(0, |(_, ino)| ino);
+            self.cover_count += 1;
+        }
+        if let (Backend::Virtual, Some((id, parent))) = (&entry.backend, entry.parent) {
+            if id == self.mount {
+                let name = entry.path.rsplit(|b| *b == b'/').next().unwrap_or_default();
+                let Some(slot) = self.virtuals.get_mut(self.virtual_count) else { return false };
+                if name.len() > VIEW_NAME {
+                    return false;
+                }
+                slot.0 = parent;
+                slot.1 = name.len() as u8;
+                slot.2[..name.len()].copy_from_slice(name);
+                self.virtual_count += 1;
+            }
+        }
+        true
+    }
+}
+
+/// Read the namespace root, its filesystem and its mount's crossings under
+/// one acquisition; no view when `/` is not a filesystem mount.
+pub fn root_view() -> Option<RootView> {
+    let table = mount_table();
+    let id = table.find_mount(b"/")?;
+    let entry = table.get(id)?;
+    let Backend::Fs(fs) = &entry.backend else { return None };
+    let mut view = RootView {
+        mount: id,
+        root: entry.root,
+        fs: fs.clone(),
+        topology: path_cache::topology(),
+        covers: [0; VIEW_COVERS],
+        cover_count: 0,
+        virtuals: [(0, 0, [0; VIEW_NAME]); VIEW_VIRTUALS],
+        virtual_count: 0,
+        complete: true,
+    };
+    view.complete = table.iter().all(|entry| view.copy(entry));
+    drop(table);
+    Some(view)
+}
+
 pub fn is_mount_root(id: usize, ino: u64) -> bool {
     let table = mount_table();
     table.get(id).is_some_and(|m| m.root == ino) || table.enter((id, ino)).is_some()

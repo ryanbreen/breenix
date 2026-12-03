@@ -391,10 +391,11 @@ pub(crate) fn cached_stat_from(
             return None;
         }
     }
-    let topology = path_cache::topology();
-    let Node::Fs(mount, ino) = namespace_root() else { return None; };
-    let fs = mounts::filesystem(mount.0).ok()?;
-    let mut parent = path_cache::cached_anchor(fs.as_ref(), mount.0, ino)?;
+    // One mount-table read: the root, its filesystem, the topology and the
+    // root mount's crossings. A table change after it fails the closing
+    // topology comparison, so the components are checked against one table.
+    let root = mounts::root_view()?;
+    let mut parent = path_cache::cached_anchor(root.fs.as_ref(), root.mount, root.root)?;
     let mut parent_attrs = path_cache::cached_attrs(&parent)?;
     let mut names = path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()).peekable();
     let trailing_slash = path.ends_with(b"/");
@@ -402,13 +403,13 @@ pub(crate) fn cached_stat_from(
         if name.len() > NAME_MAX || matches!(name, b"." | b"..")
             || parent_attrs.kind != NodeKind::Directory || parent_attrs.nlink == 0
             || !cred.may(parent_attrs.attrs, 1)
-            || mounts::virtual_cover((mount.0, parent.ino), name).is_some()
+            || root.virtual_cover(parent.ino, name)
         {
             return None;
         }
         let terminal = names.peek().is_none();
         let (node, attrs) = path_cache::cached_step(&parent, name, terminal)?;
-        if attrs.kind == NodeKind::Directory && mounts::enter((mount.0, attrs.ino)).is_some() {
+        if attrs.kind == NodeKind::Directory && root.covered(attrs.ino) {
             return None;
         }
         if terminal {
@@ -417,7 +418,7 @@ pub(crate) fn cached_stat_from(
             {
                 return None;
             }
-            return (path_cache::topology() == topology).then_some((parent.mount, attrs));
+            return (path_cache::topology() == root.topology).then_some((parent.mount, attrs));
         }
         parent = node?;
         parent_attrs = attrs;
