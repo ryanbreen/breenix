@@ -1045,6 +1045,39 @@ same outcome that the selected superblock sees.
 Capture the red results for these host cases in the implementation's
 check-first commits.
 
+- **1/2, below-floor install and writable handoff (DEV-229(1)).**
+  At the production per-step decision, start at 200 installed units
+  with a 477-unit deletion floor and sufficient gross blocks. Use
+  settled receipts for a stock-neutral T−2 fence and successive
+  promotions from 200 to 350 to 477, with non-decreasing blocks and
+  unchanged floor. Charge each promotion's peak to its own starting
+  FREE runs. After each selected cut, rebuild the certificate and
+  require the funded schedule to reach the floor. From the same
+  starting stock, reject a 159-unit reap even if its own grant fits.
+  Independently reject a successor that raises the floor, and one
+  whose grant fits only by counting its own promotion credit. Check
+  refusal before writes and retain the queued work. Main's gross
+  gate lacks the installed-stock check. For a production recovery
+  red, take the saved line-762 zero-unit image, remove one copy of
+  the selected slot in the host recorder, and require EIO before
+  any write. Main repairs the slot before failing orphan cleanup.
+  Explicit read-only recovery must still select the surviving copy.
+- **3a/3b, recursive hold and availability (DEV-229(2)).** At the
+  production decision boundary use the fixed 159-unit receipts
+  in the route example, sufficient gross blocks, and seven named
+  roots. Check that accepting an eighth snapshot or clone requires
+  2,703 installed units after creation. With 2,702 units the
+  candidate returns ENOSPC before ROOT or REF publication. With
+  2,703 it succeeds and reports `f_bavail=0` at 20,970 uncharged
+  blocks. Main's scalar ledger reports 10,485 available blocks on
+  those counters and has no recursive hold check. Reject deletion
+  certificates that start at the single-route peak and leave only
+  159 units for the next root. At the funded boundary, delete
+  successive roots and check each installed terminal cut funds
+  the remaining routes. Recompute the hold on each creation and
+  deletion. Include a ninth-root success with enough stock, so a
+  root-count limit cannot satisfy the check.
+
 - **3b, shared release under pressure.** Run one VFS sequence on main
   and on D10 from one fixed start. Main strands a
   deletion on units, not gross blocks, so the start fragments FREE into
