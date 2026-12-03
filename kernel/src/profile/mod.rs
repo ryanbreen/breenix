@@ -119,12 +119,10 @@ pub const WORK_COW_MAP: usize = 6;
 pub const WORK_COW_RELEASE: usize = 7;
 pub const WORK_COW_EXIT: usize = 8;
 pub const WORK_COW_SOLE: usize = 9;
-pub const WORK_COW_FROM_FILE: usize = 10;
-pub const WORK_COW_FROM_ANON: usize = 11;
-pub const WORK_COW_NEXT_PAGE: usize = 12;
-pub const WORK_FILE_WRITE_ABSENT: usize = 13;
-pub const WORK_FILE_AROUND_COW: usize = 14;
-const WORK_SLOTS: usize = 15;
+pub const WORK_COW_NEXT_PAGE: usize = 10;
+pub const WORK_FILE_WRITE_ABSENT: usize = 11;
+pub const WORK_FILE_AROUND_COW: usize = 12;
+const WORK_SLOTS: usize = 13;
 /// Bytes of each counter's name in the dump, NUL-padded.
 const WORK_NAME_BYTES: usize = 24;
 const WORK_NAMES: [&str; WORK_SLOTS] = [
@@ -138,8 +136,6 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "cow.release",
     "cow.exit",
     "cow.sole-owner",
-    "cow.from-file-cache",
-    "cow.from-shared-anon",
     "cow.next-page",
     "file.write-absent",
     "file.around-cow",

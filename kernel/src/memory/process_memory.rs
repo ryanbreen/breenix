@@ -2166,12 +2166,7 @@ impl ProcessPageTable {
         let shared = frame_is_shared(old_frame);
         lap.lap(work::COW_LOOKUP);
         cow_stats::note_cow_page(self.level_4_frame.start_address().as_u64(), far >> 12);
-        if shared {
-            // A page-cache frame reports u32::MAX (`frame_refcount`).
-            let from_file = crate::memory::frame_metadata::frame_refcount(old_frame) == u32::MAX;
-            cow_stats::work_count(if from_file { work::COW_FROM_FILE } else { work::COW_FROM_ANON });
-            lap.skip();
-        }
+        lap.skip();
 
         // If we're the sole owner, just make it writable
         if !shared {
