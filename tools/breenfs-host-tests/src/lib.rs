@@ -51,6 +51,9 @@ pub mod ops;
 #[path = "../../../kernel/src/fs/breenfs/ordered.rs"]
 pub mod ordered;
 pub mod recording;
+// Declared here, not in recording.rs, which vfs-host-tests also compiles.
+#[cfg(test)]
+mod recording_tests;
 pub mod stream;
 pub mod staging_stream;
 

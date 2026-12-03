@@ -81,6 +81,10 @@ pub trait BlockDevice: Send + Sync {
 
     fn max_single_write_bytes(&self) -> usize { 0 }
 
+    /// As the kernel trait (kernel/src/block/mod.rs): bytes one call can keep
+    /// in flight across several write chains; 0 keeps the buffered path.
+    fn max_write_window_bytes(&self) -> usize { 0 }
+
     /// Get the block size in bytes
     ///
     /// This is the native block size for this device. For raw sector devices,

@@ -652,8 +652,14 @@ fn chmod_and_chown_change_search_permission_for_the_next_walk() {
     assert_eq!(stat(b"/d/file", &cred).unwrap().ino, file);
 }
 
+// The invalidation counter is process-wide, and BreenFS's own checks compiled
+// into this crate edit other mounts in parallel (crate::in_own_process).
 #[test]
 fn d1_review_write_replaces_cached_attributes_once() {
+    crate::in_own_process(module_path!(), "d1_review_write_replaces_cached_attributes_once", write_replaces_once);
+}
+
+fn write_replaces_once() {
     let (_registry, root) = fixture();
     let file = root.file(root.root, b"file");
     let parent = root.fs.open(root.root).unwrap();
@@ -749,8 +755,11 @@ fn dev161_unlink_only_retires_the_victim_name_and_two_attribute_records() {
         CacheWork::ReadAttrs(read) | CacheWork::FillName(read) | CacheWork::FillAttrs(read) => read == ino,
         _ => true,
     }).collect();
+    // The edit retires the directory's attributes, then refreshes its resident
+    // record in place from the inode it just rewrote (#3483, 2e92aedd0).
     assert_eq!(terminal, [
         (CacheWork::RetireName(dir), true),
+        (CacheWork::RetireAttrs(dir), true),
         (CacheWork::RetireAttrs(dir), true),
         (CacheWork::RetireAttrs(ino), true),
     ]);
@@ -781,6 +790,9 @@ fn directory_walk_captures_refill_generation_during_the_attribute_probe() {
     let cred = Credentials::kernel();
     let held = walk(b"/d", &cred).unwrap();
     root.fs.setattr(dir, SetAttr { mode: Some(0o700), ..SetAttr::default() }).unwrap();
+    // The edit refreshes a directory's resident record in place (#3483,
+    // 2e92aedd0). Retire it so the walk's attribute probe misses and fills.
+    root.fs.pathname_cache(dir).unwrap().invalidate_attrs(dir);
 
     let work = cache_work(|| {
         let resolved = walk(b"/d", &cred).unwrap();
@@ -853,7 +865,11 @@ fn dev163_unlink_retires_resident_records_by_index() {
     let work = cost_test::capture(|| {
         assert_eq!(root.fs.unlink_file(dir, b"file", &|_, _| Ok(())), Some(Ok(())));
     });
-    assert_eq!(work, [Event::NameRetireLock, Event::NameRetireProbe]);
+    // Then the directory's in-place refresh (#3483, 2e92aedd0); no search.
+    assert_eq!(work, [
+        Event::NameRetireLock, Event::NameRetireProbe,
+        Event::AttrRetireLock, Event::AttrRetireProbe,
+    ]);
     assert_eq!(root.assert_entry(dir, b"file"), None);
 }
 
@@ -889,6 +905,9 @@ fn unlink_does_not_refill_the_parent_attributes_it_will_retire() {
         Event::NameLookupProbe, Event::AttrProbeLock, // root
         Event::NameLookupProbe, Event::AttrProbeLock, // parent
         Event::NameRetireLock, Event::NameRetireProbe, // victim
+        // The parent's in-place refresh from the rewritten inode (#3483,
+        // 2e92aedd0): no fill lock, BreenFS lookup or refill.
+        Event::AttrRetireLock, Event::AttrRetireProbe,
     ]);
     assert_eq!(root.assert_entry(dir, b"file"), None);
 }

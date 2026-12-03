@@ -53,3 +53,7 @@ pub mod probe;
 // The native unmount entry and the root-volume mount (paired generations 3.2).
 #[path = "../../../kernel/src/fs/breenfs/mount.rs"]
 pub mod mount;
+
+// The device oracle the D2 publication checks in vfs.rs replay through.
+#[path = "../../breenfs-host-tests/src/recording.rs"]
+pub mod recording;
