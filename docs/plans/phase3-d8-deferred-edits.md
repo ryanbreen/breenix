@@ -591,6 +591,35 @@ existing EMLINK behavior are accounted for in admission. The separate
 write bridge is needed because D7's create row times a write and close,
 while existing writes expect a materialized inode.
 
+## Batch capacity checks
+
+The fixtures use a saturated SPACE closure of 130 nodes and report the
+maximum admitted work when counting encodings alone. Given 64 MiB of
+space above the reserve and enough four-block units, doubling the
+encoding budget from 16 to 32 MiB raises the limits for create, paired
+create and first-page write, and unlink from (5, 3, 3) to (11, 6, 6).
+With only 8 MiB of space or 450 units, disk or fragmentation wins instead.
+The paired fixture includes the data block and its possible unit break.
+
+```py
+>>> def caps(blocks, units, workspace_mib):
+...     return tuple(batch_capacity(f, d, d, 130, blocks, units, workspace_mib * 2**20)
+...                  for f, d in ((160, 0), (280, 1), (296, 0)))
+>>> caps(16384, 4096, 16)
+(5, 3, 3)
+>>> caps(16384, 4096, 32)
+(11, 6, 6)
+>>> caps(2048, 4096, 32)
+(2, 1, 1)
+>>> caps(16384, 450, 32)
+(2, 1, 1)
+>>> batch_capacity(160, 0, 0, 130, 1160, 290, 32 * 2**20)
+1
+>>> batch_capacity(160, 0, 0, 130, 1159, 290, 32 * 2**20)
+0
+
+```
+
 ## Predictions from D7
 
 These are planning estimates for the warm path with space and queue
