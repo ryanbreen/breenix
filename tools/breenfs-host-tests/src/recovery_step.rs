@@ -238,3 +238,137 @@ fn a_staged_roots_floor_survives_attach_and_detach() {
     assert_eq!(outcomes, [Err(Error::ENOSPC); 3]);
     assert_eq!(ledger.outstanding(), 0);
 }
+
+#[test]
+fn below_floor_only_funded_nondecreasing_steps_rebuild() {
+    let mut ledger = Ledger::new(10_485);
+    let mut before = cut(200, FLOOR);
+    for (units, peak) in [(200, 0), (350, 159), (477, 159)] {
+        let after = cut(units, FLOOR);
+        let step = SettledStep {
+            before,
+            after,
+            peak: Stock {
+                blocks: 4 * peak,
+                units: peak,
+            },
+            kind: StepKind::Rebuild,
+            deletion_in_progress: false,
+        };
+        assert_eq!(
+            reserve_result(&mut ledger, Operation::DeleteSnapshot, step),
+            Ok(())
+        );
+        before = after;
+    }
+    assert_eq!(before.free.units, before.deletion_floor.units);
+
+    let before = cut(200, FLOOR);
+    let rebuild = SettledStep {
+        kind: StepKind::Rebuild,
+        ..reap(before, cut(350, FLOOR))
+    };
+    let lower_blocks = Stock {
+        blocks: before.free.blocks - 1,
+        ..rebuild.after.free
+    };
+    let higher_floor = Stock {
+        blocks: FLOOR.blocks + 1,
+        ..FLOOR
+    };
+    let cases = [
+        (
+            "reap lowers units",
+            SettledStep {
+                after: cut(41, FLOOR),
+                ..rebuild
+            },
+        ),
+        (
+            "units grow but gross FREE falls",
+            SettledStep {
+                after: PricedCut {
+                    free: lower_blocks,
+                    deletion_floor: FLOOR,
+                },
+                ..rebuild
+            },
+        ),
+        (
+            "successor raises a floor",
+            SettledStep {
+                after: cut(350, higher_floor),
+                ..rebuild
+            },
+        ),
+        (
+            "grant counts its own promotion credit",
+            SettledStep {
+                peak: Stock {
+                    blocks: 804,
+                    units: 201,
+                },
+                ..rebuild
+            },
+        ),
+        (
+            "no certified rebuilding suffix",
+            SettledStep {
+                kind: StepKind::Ordinary,
+                ..rebuild
+            },
+        ),
+    ];
+    let outcomes = cases.map(|(why, step)| {
+        (
+            why,
+            reserve_result(&mut ledger, Operation::DeleteSnapshot, step),
+        )
+    });
+    assert_eq!(outcomes, cases.map(|(why, _)| (why, Err(Error::ENOSPC))));
+    assert_eq!(ledger.outstanding(), 0);
+}
+
+#[test]
+fn deletion_suffix_has_priority_and_only_installed_promotion_funds_retry() {
+    let mut ledger = Ledger::new(10_485);
+    let operation = Operation::DeleteSnapshot;
+    let start = cut(554, FLOOR);
+    // The protected prefix can install below the floor, and until its
+    // promotion installs even a stock-neutral unrelated step must wait.
+    let protected = SettledStep {
+        kind: StepKind::DeletionRoute,
+        ..reap(start, cut(395, FLOOR))
+    };
+    let after_drop = protected.after;
+    let fence = SettledStep {
+        kind: StepKind::Rebuild,
+        deletion_in_progress: true,
+        peak: Stock {
+            blocks: 0,
+            units: 0,
+        },
+        ..reap(after_drop, after_drop)
+    };
+    let retry = reap(after_drop, cut(236, FLOOR));
+    let promotion = SettledStep {
+        kind: StepKind::DeletionRoute,
+        deletion_in_progress: true,
+        ..reap(after_drop, cut(636, FLOOR))
+    };
+    let installed = promotion.after;
+    let retried = reap(installed, cut(477, FLOOR));
+    let decisions = [protected, fence, retry, promotion, retried]
+        .map(|step| reserve_result(&mut ledger, operation, step));
+    assert_eq!(
+        decisions,
+        [
+            Ok(()),
+            Err(Error::ENOSPC),
+            Err(Error::ENOSPC),
+            Ok(()),
+            Ok(())
+        ]
+    );
+    assert_eq!(ledger.outstanding(), 0);
+}
