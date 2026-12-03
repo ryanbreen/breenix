@@ -856,6 +856,9 @@ name = "preempt_bracket_structure"
 name = "private_file_store"
 
 [[test]]
+name = "user_path_copy"
+
+[[test]]
 name = "proc_status_vmpte"
 
 [[test]]

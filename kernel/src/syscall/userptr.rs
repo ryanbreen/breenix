@@ -1050,49 +1050,24 @@ pub fn copy_cstr_from_user(ptr: u64) -> Result<alloc::string::String, u64> {
     alloc::string::String::from_utf8(copy_path_bytes_from_user(ptr)?).map_err(|_| 22)
 }
 
-/// Copy a POSIX pathname without imposing a text encoding.
+/// Copy a POSIX pathname without imposing a text encoding (`user_path`).
 pub fn copy_path_bytes_from_user(ptr: u64) -> Result<alloc::vec::Vec<u8>, u64> {
-    use alloc::vec::Vec;
+    super::user_path::copy_path(&mut KernelUser, ptr, MAX_PATH_LEN)
+}
 
-    // Validate that the starting address is in userspace
-    if ptr == 0 {
-        return Err(14); // EFAULT - null pointer
-    }
-    if !crate::memory::layout::is_valid_user_range(ptr, 1) {
-        return Err(14); // EFAULT - kernel address
-    }
+/// The calling process's memory, through the closed allow-list of legitimate
+/// user regions (see validate_user_ptr_read's comment above, #729 review
+/// finding B4) and the fault-tolerant copy.
+struct KernelUser;
 
-    let mut bytes = Vec::<u8>::new();
-    bytes.try_reserve(256).map_err(|_| 12u64)?;
-
-    for offset in 0..MAX_PATH_LEN {
-        let byte_addr = match ptr.checked_add(offset as u64) {
-            // Per-byte validation against the closed allow-list -- see
-            // validate_user_ptr_read's comment above (#729 review finding
-            // B4). The string's length isn't known up front (we stop at the
-            // first NUL below), so this stays a per-byte check rather than
-            // a single up-front range check.
-            Some(addr) if crate::memory::layout::is_valid_user_range(addr, 1) => addr,
-            _ => return Err(14), // EFAULT - overflow or kernel address
-        };
-
-        let mut byte = 0u8;
-        read_user_bytes(&mut byte, byte_addr, 1)?;
-
-        if byte == 0 {
-            // Found null terminator
-            return Ok(bytes);
-        }
-
-        bytes.try_reserve(1).map_err(|_| 12u64)?;
-        let len = bytes.len();
-        bytes.spare_capacity_mut()[0].write(byte);
-        // SAFETY: the first spare byte was initialized above.
-        unsafe { bytes.set_len(len + 1) };
+impl super::user_path::UserSource for KernelUser {
+    fn valid(&self, addr: u64, len: usize) -> bool {
+        crate::memory::layout::is_valid_user_range(addr, len)
     }
 
-    // String too long
-    Err(36) // ENAMETOOLONG
+    unsafe fn read(&mut self, dst: *mut u8, addr: u64, len: usize) -> Result<(), u64> {
+        read_user_bytes(dst, addr, len)
+    }
 }
 
 #[cfg(test)]
