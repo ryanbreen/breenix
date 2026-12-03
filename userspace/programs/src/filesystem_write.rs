@@ -302,6 +302,14 @@ pub fn rename_replace_atomic() -> CaseResult {
     })
 }
 
+fn orphan_reuse_checkpoints(directory: &File) -> Result<(), String> {
+    for mode in [0o700, 0o755] {
+        io(directory.set_permissions(fs::Permissions::from_mode(mode)))?;
+        io(directory.sync_all())?;
+    }
+    Ok(())
+}
+
 pub fn unlinked_open_file() -> CaseResult {
     on_scratch(|scratch| {
         let path = scratch.work.join("orphan");
@@ -321,10 +329,13 @@ pub fn unlinked_open_file() -> CaseResult {
             "unlinked open file has nonzero nlink",
         )?;
         check(metadata.blocks() == data_blocks * 8, "orphan data blocks were not allocated")?;
-        let free_before = sysfs::fstatfs(Fd::from_raw(held.as_raw_fd() as u64))?.f_bfree;
         let mut bytes = Vec::new();
         io(held.read_to_end(&mut bytes))?;
         check(bytes == data, "unlinked open file became unreadable")?;
+        // Establish the baseline with the same two metadata checkpoints
+        // while the open descriptor still prevents reuse of the data.
+        orphan_reuse_checkpoints(&io(File::open(&scratch.work))?)?;
+        let free_before = sysfs::fstatfs(Fd::from_raw(held.as_raw_fd() as u64))?.f_bfree;
         drop(held);
         scratch.remount()?;
         absent(&scratch.work.join("orphan"))?;
@@ -332,10 +343,7 @@ pub fn unlinked_open_file() -> CaseResult {
         // Close and unmount publish the release. Each chmod dirties the
         // directory so its fsync publishes one of the two reuse checkpoints.
         let released = durable_generation()?;
-        for mode in [0o700, 0o755] {
-            io(directory.set_permissions(fs::Permissions::from_mode(mode)))?;
-            io(directory.sync_all())?;
-        }
+        orphan_reuse_checkpoints(&directory)?;
         let promoted = durable_generation()?;
         value("orphan-release-generation", released as i64, "", None);
         value("orphan-promotion-generation", promoted as i64, "", None);

@@ -491,8 +491,15 @@ fn orphan_reclaim_after_remount_and_two_checkpoints() {
         parent: fs.getattr(ROOT_DIR).unwrap().attrs,
     }).unwrap();
     fs.fsync(&orphan, false).unwrap();
-    let free_before = fs.statfs().unwrap().free_blocks;
+    let checkpoints = |fs: &Fs, directory: &VNode| {
+        for mode in [0o700, 0o755] {
+            fs.setattr(directory.ino, SetAttr { mode: Some(mode), ..SetAttr::default() }).unwrap();
+            fs.fsync(directory, false).unwrap();
+        }
+    };
     assert_eq!(read_at(&fs, &orphan, 0, data.len()), data);
+    checkpoints(&fs, &fs.open(ROOT_DIR).unwrap());
+    let free_before = fs.statfs().unwrap().free_blocks;
     drop(orphan);
     fs.shutdown("orphan-checkpoint", u64::MAX).unwrap();
     drop(fs);
@@ -501,10 +508,7 @@ fn orphan_reclaim_after_remount_and_two_checkpoints() {
     assert_eq!(fs.lookup(ROOT_DIR, b"f"), Err(Errno(ENOENT)));
     let directory = fs.open(ROOT_DIR).unwrap();
     let release = durable(&fs);
-    for mode in [0o700, 0o755] {
-        fs.setattr(directory.ino, SetAttr { mode: Some(mode), ..SetAttr::default() }).unwrap();
-        fs.fsync(&directory, false).unwrap();
-    }
+    checkpoints(&fs, &directory);
     let free_after = fs.statfs().unwrap().free_blocks;
     assert!(free_after >= free_before + DATA_BLOCKS,
         "FREE {free_before} -> {free_after}, durable generation {release} -> {}", durable(&fs));

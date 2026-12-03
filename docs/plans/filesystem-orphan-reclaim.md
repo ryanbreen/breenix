@@ -13,9 +13,13 @@ checkpoint.
 
 Under DEV-39(2), the fixture replaces the two clean fsyncs with two fsyncs of
 deliberately changed directory permissions because each edit gives its fsync a
-generation to publish. The measured generation must advance twice and the same
-256 data blocks must become available. The case still checks the unlinked name,
-the open descriptor's contents and the name's absence after remount.
+generation to publish. It drives the same metadata checkpoints before the
+baseline, while the open descriptor still pins the orphan. Without that
+step the host's newly formatted volume published both reuse checkpoints but
+charged eight extra blocks to copy-on-write metadata in the net FREE comparison.
+The measured generation must advance twice and the same 256 data blocks must
+become available. The case still checks the unlinked name, the open descriptor's
+contents and the name's absence after remount.
 
 ## Memory attribution
 
