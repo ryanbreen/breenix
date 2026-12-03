@@ -31,3 +31,30 @@ fn initial_components_require_no_name_copies() {
         .sum::<usize>();
     assert_eq!(copies, 0, "the input pathname already owns every name");
 }
+
+#[test]
+fn symlink_components_outlive_the_target_and_precede_the_original_suffix() {
+    let mut pending = Vec::new();
+    path_bytes::push_components(&mut pending, b"link/../file").unwrap();
+    assert_eq!(&pending.pop().unwrap()[..], b"link");
+    {
+        let target = b"dir//\xff".to_vec();
+        path_bytes::push_link_components(&mut pending, &target).unwrap();
+    }
+    let mut stack = Vec::new();
+    for name in [b"dir".as_slice(), b"\xff", b"..", b"file"] {
+        let component = pending.pop().unwrap();
+        assert_eq!(&component[..], name);
+        if name == b".." {
+            stack.pop().unwrap();
+        } else {
+            stack.push(path_bytes::Frame {
+                name: component,
+                node: (),
+                pin: (),
+            });
+        }
+    }
+    assert!(pending.is_empty());
+    assert_eq!(path_bytes::join(&stack).unwrap(), b"/dir/file");
+}

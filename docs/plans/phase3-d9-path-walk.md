@@ -116,9 +116,13 @@ The work-count oracle drives the real resolver on a mounted BreenFS
 fixture. Resolving a ten-component pathname with an absent leaf must
 make zero component copies. The expected result is the same absent
 name and parent pin. The check should report ten copies on main.
-Additional fixed-state cases exercise owned symlink expansion within
-a borrowed suffix and compare cached and normal resolution across
-namespace changes using the existing host fixtures.
+DEV-39(2) test-shape adjustment. At the starting main, the integrated
+VFS host target cannot compile its inherited BreenFS fixtures and
+block-device shim. The dedicated host target calls the production
+component splitter directly and counts components backed by storage
+other than the input. It reports ten on main. A second case checks
+ownership and ordering of components inserted by a symlink. The
+acceptance boot covers the complete resolver and namespace edits.
 
 The borrowed names are scoped to one call and never retained by the
 cache. Unlink and rmdir still retire the name before it can cease to

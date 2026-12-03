@@ -1,23 +1,23 @@
 //! Byte operations for pathname resolution. Directory identity and custody
 //! arrive with the caller's frames; these operations never look up a node.
 use crate::syscall::errno::{EINVAL, ENAMETOOLONG, ENOENT};
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 
 /// Longest pathname a syscall accepts, counting its terminating NUL (Linux).
 pub const PATH_MAX: usize = 4096;
 /// Longest name one pathname component may have.
 pub const NAME_MAX: usize = 255;
 
-pub(super) struct Frame<Node, Pin> {
-    pub(super) name: Vec<u8>,
+pub(super) struct Frame<'a, Node, Pin> {
+    pub(super) name: Cow<'a, [u8]>,
     pub(super) node: Node,
     pub(super) pin: Pin,
 }
 
 /// Whether `stack` is the directory `root` names.
 pub(super) fn is_root<Node: PartialEq, Pin>(
-    stack: &[Frame<Node, Pin>],
-    root: &[Frame<Node, Pin>],
+    stack: &[Frame<'_, Node, Pin>],
+    root: &[Frame<'_, Node, Pin>],
 ) -> bool {
     stack.len() == root.len()
         && stack
@@ -31,7 +31,7 @@ pub(super) fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, u64> {
     copy.extend_from_slice(bytes);
     Ok(copy)
 }
-pub(super) fn join<Node, Pin>(stack: &[Frame<Node, Pin>]) -> Result<Vec<u8>, u64> {
+pub(super) fn join<Node, Pin>(stack: &[Frame<'_, Node, Pin>]) -> Result<Vec<u8>, u64> {
     let length = stack
         .iter()
         .fold(0usize, |size, frame| {
@@ -52,22 +52,36 @@ pub(super) fn join<Node, Pin>(stack: &[Frame<Node, Pin>]) -> Result<Vec<u8>, u64
     }
     Ok(path)
 }
-pub(super) fn push_components(pending: &mut Vec<Vec<u8>>, path: &[u8]) -> Result<(), u64> {
+/// The original pathname lives through resolution and can back its frames.
+pub(super) fn push_components<'a>(pending: &mut Vec<Cow<'a, [u8]>>, path: &'a [u8]) -> Result<(), u64> {
+    extend_components(pending, path, |name| Ok(Cow::Borrowed(name)))
+}
+
+/// A readlink buffer is temporary. Its components must outlive it.
+pub(super) fn push_link_components(pending: &mut Vec<Cow<'_, [u8]>>, target: &[u8]) -> Result<(), u64> {
+    extend_components(pending, target, |name| copy_bytes(name).map(Cow::Owned))
+}
+
+fn extend_components<'path, Name>(
+    pending: &mut Vec<Name>,
+    path: &'path [u8],
+    component: impl Fn(&'path [u8]) -> Result<Name, u64>,
+) -> Result<(), u64> {
     let start = pending.len();
     for name in path.split(|b| *b == b'/').filter(|name| !name.is_empty()) {
         if name.len() > NAME_MAX {
             return Err(ENAMETOOLONG as u64);
         }
         pending.try_reserve(1).map_err(|_| 12u64)?;
-        pending.push(copy_bytes(name)?);
+        pending.push(component(name)?);
     }
     pending[start..].reverse();
     Ok(())
 }
 
 pub(super) fn relative_path<Node: PartialEq, Pin>(
-    stack: &[Frame<Node, Pin>],
-    root: &[Frame<Node, Pin>],
+    stack: &[Frame<'_, Node, Pin>],
+    root: &[Frame<'_, Node, Pin>],
 ) -> Result<Vec<u8>, u64> {
     let path = if stack.len() >= root.len() && is_root(&stack[..root.len()], root) {
         join(&stack[root.len()..])?
