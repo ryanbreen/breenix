@@ -36,6 +36,8 @@ std::thread_local! {
     static FAIL_NTH: Cell<usize> = const { Cell::new(0) };
     // Refuse a request that would take this thread's live bytes past the cap.
     static CAP: Cell<Option<isize>> = const { Cell::new(None) };
+    // Refuse all normal heap requests, including after a deallocation lowers LIVE.
+    static REFUSE: Cell<bool> = const { Cell::new(false) };
 }
 fn over_cap(growth: usize) -> bool {
     CAP.try_with(|cap| cap.get().is_some_and(|cap| live() + growth as isize > cap)).unwrap_or(false)
@@ -49,6 +51,16 @@ pub(super) fn with_heap_cap<T>(headroom: usize, run: impl FnOnce() -> T) -> T {
     CAP.with(|slot| assert!(slot.replace(Some(cap)).is_none()));
     let _reset = Reset;
     run()
+}
+pub(super) fn refuse_heap<T>(run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { REFUSE.with(|refuse| refuse.set(false)); } }
+    REFUSE.with(|refuse| assert!(!refuse.replace(true)));
+    let _reset = Reset;
+    run()
+}
+fn heap_refusing() -> bool {
+    REFUSE.try_with(Cell::get).unwrap_or(false)
 }
 fn note_size(size: usize) {
     let _ = LARGEST.try_with(|largest| largest.set(largest.get().max(size)));
@@ -171,7 +183,7 @@ unsafe impl GlobalAlloc for Counting {
             HostFrameScope::Heap => {}
         }
         note_size(layout.size());
-        if reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
+        if heap_refusing() || reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             charge(layout.size() as isize);
@@ -189,7 +201,7 @@ unsafe impl GlobalAlloc for Counting {
             HostFrameScope::Heap => {}
         }
         note_size(layout.size());
-        if reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
+        if heap_refusing() || reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() {
             charge(layout.size() as isize);
@@ -204,7 +216,7 @@ unsafe impl GlobalAlloc for Counting {
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         note_size(size);
-        if reject(size) || reject_nth() || over_cap(size.saturating_sub(layout.size())) { return core::ptr::null_mut(); }
+        if heap_refusing() || reject(size) || reject_nth() || over_cap(size.saturating_sub(layout.size())) { return core::ptr::null_mut(); }
         let new = unsafe { System.realloc(ptr, layout, size) };
         if !new.is_null() {
             charge(size as isize - layout.size() as isize);

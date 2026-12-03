@@ -1743,7 +1743,7 @@ fn d8_create_switches_to_the_queue_only_above_pressure() {
 
 #[test]
 fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
-    use super::dirty_heap_bound::{fail_allocation, with_heap_cap};
+    use super::dirty_heap_bound::{fail_allocation, refuse_heap};
 
     let (disk, fs) = mount(image(16384, 4096, &[(b"base", 1, b'a')]), true, 2_415_156_260);
     let node = open(&fs, b"base");
@@ -1754,9 +1754,22 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
         fs.commit_generation_up_to(0, generation, true));
     assert_eq!(attempt, Err(Errno(ENOMEM)));
     assert!(fs.inner.state.lock().parked.is_some());
-    let retry = with_heap_cap(0, || fs.commit_generation_up_to(0, generation, true));
+    const SUCCESSOR: &[u8] = b"successor";
+    assert_eq!(write_at(&fs, &node, BLOCK_SIZE as u64, SUCCESSOR), Ok(SUCCESSOR.len()));
+    let (retry, successor) = refuse_heap(|| {
+        let retry = fs.commit_generation_up_to(0, generation, true);
+        let successor = if retry == Ok(true) {
+            fs.commit_generation_up_to(0, generation + 1, true)
+        } else {
+            Ok(false)
+        };
+        (retry, successor)
+    });
     super::memory::hold(false);
     assert_eq!(retry, Ok(true), "the protected retry must publish the same prefix under normal heap refusal");
+    assert_eq!(successor, Ok(true), "the already accepted successor must publish under the same refusal");
     let (_, cold) = mount(disk.image(), false, 2_415_156_261);
-    assert_eq!(read_at(&cold, &open(&cold, b"base"), 0, PREFIX.len()), PREFIX);
+    let cold_node = open(&cold, b"base");
+    assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX);
+    assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, SUCCESSOR.len()), SUCCESSOR);
 }
