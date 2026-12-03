@@ -1723,6 +1723,8 @@ fn d8_create_switches_to_the_queue_only_above_pressure() {
     const CREATE_THRESHOLD: u64 = 648;
     for (leg, headroom, queued) in [(0, 128, false), (1, CREATE_THRESHOLD + 1, true)] {
         let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_250 + leg);
+        fs.inner.state.lock().deferred = Some(Deferred::new(metadata_ram_bytes()).unwrap());
+        fs.inner.deferred_admission.store(true, Ordering::Release);
         let held = {
             let mut state = fs.inner.state.lock();
             let free = state.durable.free_blocks;
@@ -1734,9 +1736,16 @@ fn d8_create_switches_to_the_queue_only_above_pressure() {
         let ino = fs.create(ROOT_DIR, b"pressure", regular()).unwrap();
         let [fs_edits, _] = super::super::btree::measurement::take_tree_edits();
         assert_eq!(fs_edits == 0, queued, "create with {headroom} blocks of headroom");
-        if !queued {
-            assert_eq!(fs.lookup(ROOT_DIR, b"pressure"), Ok(ino));
+        if queued {
+            assert_eq!(fs.statfs().unwrap().available_blocks, 1);
+            let before = fs.inner.state.lock().durable.generation;
+            let following = fs.create(ROOT_DIR, b"after-prefix", regular()).unwrap();
+            let state = fs.inner.state.lock();
+            assert_eq!(state.durable.generation, before + 1, "the exact edit must drain the queued prefix");
+            assert!(state.deferred.as_ref().unwrap().queue.is_empty());
+            assert_ne!(following, ino);
         }
+        assert_eq!(fs.lookup(ROOT_DIR, b"pressure"), Ok(ino));
         fs.inner.state.lock().reservations.release(held);
     }
 }
@@ -1747,6 +1756,7 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
 
     let (disk, fs) = mount(image(16384, 4096, &[(b"base", 1, b'a')]), true, 2_415_156_260);
     fs.inner.state.lock().deferred = Some(Deferred::new(metadata_ram_bytes()).unwrap());
+    fs.inner.deferred_admission.store(true, Ordering::Release);
     let workspace = fs.inner.state.lock().deferred.as_ref().unwrap().workspace.clone();
     let node = open(&fs, b"base");
     assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
@@ -1758,6 +1768,10 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
     assert!(fs.inner.state.lock().parked.is_some());
     const SUCCESSOR: &[u8] = b"successor";
     assert_eq!(write_at(&fs, &node, BLOCK_SIZE as u64, SUCCESSOR), Ok(SUCCESSOR.len()));
+    // Register the host observer's Thread handle before it observes publish.
+    // This lazy std allocation is outside the guest allocator contract.
+    let _host_thread = std::thread::current();
+    let waits = fs.inner.state.lock().memory_waits;
     let (retry, successor) = refuse_heap(|| {
         let retry = fs.commit_generation_up_to(0, generation, true);
         let successor = if retry == Ok(true) {
@@ -1773,6 +1787,7 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
     super::memory::hold(false);
     assert_eq!(retry, Ok(true), "the protected retry must publish the same prefix under normal heap refusal");
     assert_eq!(successor, Ok(true), "the already accepted successor must publish under the same refusal");
+    assert_eq!(fs.inner.state.lock().memory_waits, waits + 1, "the successor must also pass a refused attempt");
     let (_, cold) = mount(disk.image(), false, 2_415_156_261);
     let cold_node = open(&cold, b"base");
     assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX);
