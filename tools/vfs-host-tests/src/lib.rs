@@ -5,6 +5,7 @@
 #![cfg(test)]
 #![feature(allocator_api)]
 extern crate alloc;
+extern crate spin as spin_raw;
 #[path = "../../ext2-host-tests/src/block.rs"]
 pub mod block;
 use block::{BlockDevice, BlockError, HardwareDisk};
@@ -131,6 +132,12 @@ mod native_namei_wrapper;
 #[path = "../tests/name_cache.rs"]
 mod name_cache;
 
+#[path = "../../../kernel/src/memory/checkpoint.rs"]
+mod checkpoint;
+#[path = "../../../kernel/src/memory/heap_index.rs"]
+#[allow(dead_code)]
+mod heap_index;
+use breenfs::node_cache;
 #[path = "breenfs.rs"]
 pub mod breenfs;
 /// The kernel's lock types (E2.6a), compiled unchanged: BreenFS's
