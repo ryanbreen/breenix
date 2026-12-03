@@ -561,7 +561,9 @@ The grant and the installed debit are distinct:
    earlier accepted mutations before attempting the clean grant.
    `DeleteSnapshot` tests gross uncharged blocks and can draw on
    `G`. At `B=4`, even the minimum 24 FS units (96 blocks) denies
-   the request before SPACE overhead.
+   the request before SPACE overhead. D10 keeps this gate, so its
+   deletion oracle strands main on units with gross blocks above the
+   grant (check-first case 2b).
 2. Deletion itself allocates no FS path. It queues one ROOT removal
    and a tree-root REF drop. Settlement edits ROOT, then replaces
    REF or removes it and adds DEAD, then closes the SPACE-generated
@@ -838,26 +840,33 @@ same outcome that the selected superblock sees.
 Capture the red results for these host cases in the implementation's
 check-first commits.
 
-- **2b, shared release under pressure.** Use one unmounted read-only
-  snapshot retaining several one-extent files. Unlink the shared files
-  one at a time, with one settled generation per unlink. The main-red
-  fixture is a `B=4` post-unlink cut that passes structural checks.
-  Fix its initial geometry and successor contents before the run. If main's
-  gross unlink gate stops an ordinary caller before that exact stock
-  point, prepare the low-stock fixture off-box with the production
-  Files/SPACE edit and settlement path. The fixture controls raw FREE
-  independently because main's gross unlink estimate can exceed its
-  actual debit. Call normal VFS root deletion from that cut. Main
-  denies the at-least-96-block grant before removing ROOT, which fails
-  the deletion-success assertion. From the corresponding funded
-  preimage on D10, use real VFS unlink and require refusal before
-  either the old name or the funded deletion route is lost. Call
-  normal deletion at the refusal cut, reap and promote through the
-  continuation, and require an ordinary write using recovered stock.
-  Check the selected crash cuts and require the first productive
-  promotion to credit only eligible installed releases. The saved
-  probes establish the shared debit and near-full mechanisms. The
-  fixed sequence gets its red run in the implementation PR.
+- **2b, shared release under pressure.** Run one VFS sequence on main
+  and on D10 from one fixed start. Main strands a
+  deletion on units, not gross blocks, so the start fragments FREE into
+  three-block runs plus `h` four-block runs. It also holds a read-only
+  snapshot that shares the live root. Fix `G` so that `K` covers the
+  witnessed deletion route at this geometry, and set `u = K + h`, where `h` is
+  below one shared unlink's unit debit. Unlink the shared file through
+  VFS and commit. Then call normal VFS snapshot deletion and assert that
+  ROOT removal, its REF drop and SPACE settlement publish, with gross
+  FREE still above main's deletion grant at the call. On D10, the
+  unlink is refused before visibility with its name and link count
+  kept. Deletion then publishes, the retried unlink releases the
+  now-unshared paths, the first productive promotion credits only
+  eligible installed releases, and an ordinary write uses the
+  recovered stock. Check the selected crash cuts. The decisive
+  assertion is the deletion, so main's red comes from its settlement and
+  not from the D10 refusal. A saved host probe on main's code ran this
+  shape with `G=32` (K=8), 4,096 FREE blocks and `u=13`. The unlink
+  published at `(4048,1)`, and deletion then returned ENOSPC at
+  `prepare-reap` with 4,048 gross blocks. From `u=12` the
+  same sequence stranded at `(4048,0)`. From `u=5` to `11` main
+  accepted the unlink and then failed its publication at
+  `prepare-reap`. That probe's `G=32` is below the format section 2.8
+  floor, so it shows only main's mechanism. The implementation PR uses
+  a `G` that conforms to section 2.8 and passes `breenfs-check --full`,
+  fixes `h` from the D10 route price, and records the red run in its
+  check-first commit.
 - **2a/2b, foreground work with pending cleanup.** Run create, a one-block
   write and closed-file unlink against otherwise comparable cuts with no
   debt, one pinned orphan, and a small versus large DEAD backlog. Keep
