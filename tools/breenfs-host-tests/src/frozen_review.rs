@@ -2253,3 +2253,33 @@ fn d8_deferred_birth_can_publish_a_writable_mapping() {
     assert_eq!(bindings, 1);
     assert!(Arc::ptr_eq(&node, &open(&fs, b"mapped")));
 }
+
+#[test]
+fn d8_failed_prefix_fsync_distinguishes_covered_inodes() {
+    let (disk, fs, old) = d8_replacement_fixture(2_415_156_291);
+    let clean = open(&fs, b"following");
+    let affected = open(&fs, b"alias");
+    assert_eq!(affected.ino, old);
+    let (generation, index_sector) = {
+        let state = fs.inner.state.lock();
+        (state.durable.generation + 1, state.files.root_pointer().addr * 8 + 31)
+    };
+    let durable = disk.image();
+    assert_eq!(fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(())), Ok(()));
+    let live = fs.clone();
+    context::observer(Some(Box::new(move |event| {
+        if matches!(event, Event::ReadDirectoryCookie) {
+            live.inner.decoded.clear();
+            live.inner.cache.buffers().release_clean();
+            BAD_DIR_INDEX_SECTOR.with(|bad| bad.set(Some(index_sector)));
+        }
+    })));
+    let applied = fs.commit_generation_up_to(0, generation, true);
+    context::observer(None);
+    assert_eq!(BAD_DIR_INDEX_SECTOR.with(|bad| bad.replace(None)), None);
+    assert_eq!(applied, Err(Errno(EIO)));
+    assert_eq!(fs.fsync(&affected, false), Err(Errno(EIO)));
+    assert_eq!(fs.fsync(&clean, false), Ok(()));
+    assert_eq!(fs.sync(), Err(Errno(EIO)));
+    assert!(disk.image() == durable);
+}
