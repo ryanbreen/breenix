@@ -25,7 +25,11 @@
 //!   takes depth 1 it reads the ELR the switch saved for T. A migrating case
 //!   passes only if that ELR lies between the boundary's window start and the
 //!   boundary: T was switched out by the injected interrupt, not by a later
-//!   one after the window had already run on A.
+//!   one after the window had already run on A. The switch decision may give
+//!   up a pending reschedule when A's dispatch lock is busy, so an injection
+//!   that was not switched, and whose values held, is reported as deferred
+//!   and the boundary is injected again with new threads. A boundary with no
+//!   switched injection in `ATTEMPTS` tries fails the case.
 //! - V, pinned to B, holds B at depth 1 from before the injection until U
 //!   holds, so T cannot resume on B before A's word is U's.
 //!
@@ -464,8 +468,25 @@ fn stage_text(stage: Stage) -> (&'static str, u64) {
     }
 }
 
+/// How one injection ended when no check failed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// The case exercised its boundary and its checks held.
+    Exercised,
+    /// The injected interrupt did not switch T off A, and T's values held.
+    /// The switch decision may give up a pending reschedule when this CPU's
+    /// dispatch lock is busy (`check_need_resched_and_switch_arm64`,
+    /// `Dispatch::try_local`), so the boundary was not exercised and is
+    /// injected again.
+    Deferred,
+}
+
+/// Injections per boundary. A boundary that is still unexercised after them
+/// fails.
+const ATTEMPTS: u32 = 5;
+
 /// Run one injection and judge it. `Err` names the first failed check.
-fn run_one(boundary: Boundary) -> Result<(), &'static str> {
+fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     use crate::task::kthread::{kthread_join, kthread_run_on_cpu};
 
     for flag in [&U_READY, &U_HOLDING, &V_HOLDING, &INJECTED, &T_DONE, &U_TIMED_OUT, &V_TIMED_OUT] {
@@ -519,6 +540,7 @@ fn run_one(boundary: Boundary) -> Result<(), &'static str> {
         -1
     };
     let (stage, k) = stage_text(boundary.stage);
+    let deferred = partners && !switched_at_injection;
 
     let verdict: Result<(), &'static str> = (|| {
         match failed {
@@ -528,14 +550,13 @@ fn run_one(boundary: Boundary) -> Result<(), &'static str> {
             T_PIN_REFUSED => return Err("T's pin could not move to CPU B"),
             _ => return Err("SGI_RESCHEDULE never became pending on CPU A: no interrupt was injected"),
         }
-        if partners && !switched_at_injection {
-            return Err("T was not switched off CPU A by the injected interrupt: a later switch moved it, so the case did not exercise its boundary");
-        }
         if partners && U_TIMED_OUT.load(Ordering::SeqCst) {
             return Err("U's hold on CPU A timed out before T had its result: A's word was released while T could read it");
         }
+        // A deferred injection leaves T wherever later switches put it; its
+        // values are still judged below.
         let expected_cpu = if boundary.case.migrates() { CPU_B } else { CPU_A };
-        if cpu != expected_cpu as u64 {
+        if !deferred && cpu != expected_cpu as u64 {
             return Err(if boundary.case.migrates() {
                 "T did not resume on CPU B: the injected interrupt did not switch it out"
             } else {
@@ -553,34 +574,39 @@ fn run_one(boundary: Boundary) -> Result<(), &'static str> {
         }
         match boundary.case {
             Case::R1 if result != 0 => {
-                Err("R1: the read returned CPU A's word on CPU B, not T's depth 0")
+                Err("R1: the read did not return T's depth 0 (on CPU B, a nonzero result is CPU A's word)")
             }
-            Case::U1 if count != 1 => Err("U1: T's count on CPU B is not 1 after preempt_disable"),
+            Case::U1 if count != 1 => Err("U1: T's count is not 1 after preempt_disable"),
             Case::U2 if count != 1 => {
                 Err("U2: T's count is not exactly 1: the update ran again after its commit")
             }
             Case::U2 if result != 0 && !matches!(boundary.stage, Stage::Entry) => {
                 Err("U2: the update did not return the old count 0")
             }
-            Case::U3 if count != 0 => Err("U3: T's count on CPU B is not 0 after preempt_enable"),
+            Case::U3 if count != 0 => Err("U3: T's count is not 0 after preempt_enable"),
             Case::U3 if result != 1 => Err("U3: the update did not return the old count 1"),
             _ => Ok(()),
         }
     })();
 
     crate::serial_println!(
-        "[PREEMPT_WINDOW:case={}:at={}:{}:cpu={}:count={}:result={}:u_saw={}:switched_back={}:verdict={}]",
+        "[PREEMPT_WINDOW:case={}:at={}:{}:attempt={}:cpu={}:count={}:result={}:u_saw={}:switched_back={}:verdict={}]",
         boundary.case.name(),
         stage,
         k,
+        attempt,
         cpu,
         count,
         result as u32,
         u_saw,
         switched_back,
-        if verdict.is_ok() { "pass" } else { "FAIL" },
+        match (verdict, deferred) {
+            (Err(_), _) => "FAIL",
+            (Ok(()), true) => "deferred",
+            (Ok(()), false) => "pass",
+        },
     );
-    verdict
+    verdict.map(|()| if deferred { Outcome::Deferred } else { Outcome::Exercised })
 }
 
 /// The boundaries this kernel has for each case.
@@ -618,8 +644,25 @@ pub fn run() -> TestResult {
     }
     let mut first = None;
     for boundary in boundaries() {
-        if let Err(failure) = run_one(boundary) {
-            first.get_or_insert(failure);
+        let mut exercised = false;
+        for attempt in 1..=ATTEMPTS {
+            match run_one(boundary, attempt) {
+                Ok(Outcome::Exercised) => {
+                    exercised = true;
+                    break;
+                }
+                Ok(Outcome::Deferred) => {}
+                Err(failure) => {
+                    first.get_or_insert(failure);
+                    exercised = true;
+                    break;
+                }
+            }
+        }
+        if !exercised {
+            first.get_or_insert(
+                "the injected interrupt never switched T off CPU A at one boundary: the case did not exercise it",
+            );
         }
     }
     match first {
