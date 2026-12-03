@@ -787,10 +787,33 @@ On the pristine rig the allowance for any chosen
 blocks. Each additional unit brings ordinary ENOSPC forward by four
 4 KiB blocks on that contiguous geometry, down to `A=0`.
 
-**Remaining proof obligation.** T−2 limits the age at which a return
-becomes eligible. It gives neither a bound on `O` nor a bound on
-live growth after the first productive promotion. The 16-run
-promotion rule can leave older credit unpaid even without a pin.
+**Stock bound across the DEAD tail.** T−2 sets the earliest eligibility
+for a return. The DEAD-first order can accumulate eligible returns
+without trying a promotion. Consider the 4,096-node backlog with a
+second named root, `U0=2,621`, a 477-unit witness, and the fixed
+79-node example price of 159 units per reap. In the no-credit trace,
+13 reaps leave `2,621-13*159=554` units. The fourteenth reap fits
+and leaves 395 units, still enough for another reap but below the
+second root's witness. At the next preparation, 12 generations of
+SPACE returns, or 1,908 units in this fixed-shape example, belong to
+`O`. The no-credit budget for 4,096 reaps at this price and
+with that floor would be 651,741 units (2,606,964 blocks), above the
+v1 reserve ceiling of 65,536 units. These numbers are a stock trace
+allowed by the one-step admission inequality. They assume each reap
+uses its stated envelope and do not establish a reachable image that
+attains that charge.
+[Quarantine eligibility](../../kernel/src/fs/breenfs/space.rs#L706)
+[Reserve ceiling](../fs/breenfs-format.md#28-enospc-reservation)
+
+Stock and a valid root-deletion route must survive each install.
+When named roots remain, check the actual successor against a
+repriced witness for one of them. Charge any additional debit to
+reach a funded fence and productive promotion in the same prefix,
+including live SPACE growth and outstanding releases until credit
+installs. A floor check alone would stop the fourteenth reap in the
+example. Progress then depends on a funded continuation to promotion.
+The 16-run promotion rule can leave older credit unpaid even without
+a pin.
 For example, put isolated four-block PENDING runs so the first
 16 eligible entries insert FREE keys in 16 distinct old SPACE
 leaves, with no adjacent FREE runs and no leaf merge. A prefix of
@@ -804,12 +827,15 @@ does not establish reachability from an admitted post-image.
 [SPACE point edits](../../kernel/src/fs/breenfs/btree.rs#L1411)
 
 The finite DEAD graph establishes termination conditional on a funded
-next action. A production `K` needs a restartable bound on `W`.
-That requires a rule that bounds unpaid promotions and permanent
-SPACE growth across successive cuts, or a promotion schedule with a
-different funding or publication rule. The fixed witness remains
-settled. The per-step writable handoff is held until the stock
-obligation is discharged.
+next action. A production `K` needs a restartable bound on `W_T`.
+DEV-39(2) ruling requested. Decide what promotion and stock bounds
+the pre-write evaluator must establish before handing off
+the DEAD tail to the worker. It must cover cuts at which the next reap
+would invade the witness and the eligible prefix cannot pay for its
+own settlement. A policy that changes when those returns become
+spendable would also change the publication boundary. The fixed
+witness remains settled. The per-step writable handoff and production
+hold size remain open.
 
 ## Legacy images
 
