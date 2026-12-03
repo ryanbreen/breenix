@@ -1928,6 +1928,82 @@ Readings:
 - **memory.driver-mmap**'s +4.1% has within-half spreads of 27% and 45%, 9 and 15 times the bar, so DEV-187(5) decides it the same way. Its work is unchanged and its path makes no more updates.
 - **Disposition.** Both rises are cleared under DEV-187(5) by work count and code reading. The PR is ready, and the merge is left to a coordinator line.
 
+## 25. S1 fix 4: one mount-table read per pathname walk (lane P, December 3)
+
+DEV-228(4). Written before the code. The base is the hl-main4 headline (ledger line 779, origin/main 1f4be1f7f, ten pooled samples per row):
+
+| Row | Breenix | Linux | Ratio |
+|---|---:|---:|---:|
+| disk.create | 0.2695 s (26.95 µs per file) | 0.0419 s | 6.427 |
+| disk.unlink | 0.1784 s (17.84 µs per file) | 0.0278 s | 6.412 |
+| disk.walk | 2.235 ms | 1.246 ms | 1.793 |
+| disk.stat | 17.07 ms | 5.59 ms | 3.053 |
+| compile.bmake | 4.832 s | 3.292 s | 1.468 |
+| compile.bcc | 14.19 s | 7.02 s | 2.022 |
+
+### 25.1 What a walk asks the mount table today
+
+`namei::walk_with_unlink` is the full walk. openat (plain, O_CREAT, O_CREAT|O_EXCL and O_DIRECTORY), unlinkat, mkdirat, renameat, linkat, symlinkat, faccessat, execve's lookup and chdir resolve through it. So does newfstatat when the cache-only stat has no answer. On each component it takes the global `MOUNT_TABLE` lock and scans the table for:
+
+- the namespace root, twice, whenever the directory stack is empty (`namespace_walk::top` calls `Mount::root()`, which is `find_mount("/")`, and then `root_inode`): the first component of an absolute pathname;
+- the virtual cover of the name in the current filesystem directory (`mount::virtual_cover`);
+- the current mount's filesystem (`mount::filesystem` in `walk_node`), when the top frame holds no pin: the first component, and the first after each crossing;
+- the cover of each directory it finds (`mount::enter`).
+
+For an n-component absolute pathname in the root mount that names a file or an absent name, that is 5 for the first component, 2 for each later directory and 1 for the final name: 2n + 2. A directory as the final name adds its `enter`: 2n + 3. `sys_open_from` then asks `mount::flags_at` once.
+
+- The rig's bbench files sit at `/etc/breenix/test-ssh/home/bbench/data/<run>/<sample>/<shard>/artifact-<n>.o`, 10 components (sshtest's home is `/etc/breenix/test-ssh/home`, `scripts/create_ext2_disk.sh`). A create's openat is 22 + 1 = 23 acquisitions. Ledger line 787 counted 23.0 mount-table locks per file in disk.create's timed window, which holds the openat, write and close.
+- disk.walk's setup creates files 13 components deep (`target/release/<area>/pkg-<n>/`), 2 × 13 + 2 + 1 = 29 per openat. Section 20 counted 28.79 per clean openat in that window.
+- A relative pathname from a working directory other than `/` first rebuilds the directory's frames (`namespace_walk::ancestry`). That costs the mount's root inode, one bind-cover question per ancestor, and the namespace root. The compile rows' relative opens pay this. The bmake profile at section 22's head counted 5,935 acquisitions over 343 clean openat calls, 17.3 per call.
+
+### 25.2 The change
+
+- **One view per walk.** `mount::namespace_view()` takes the table once. Under that acquisition it copies:
+  - the namespace root's id and root inode, as `Mount::root()` and `root_inode` give them (`usize::MAX` and 0 when no entry is `/`);
+  - the root mount's filesystem as `mount::filesystem` returns it: an `Arc`, or its ENOENT or EOPNOTSUPP;
+  - the path cache's topology generation;
+  - each crossing in the table, in table order: each cover key with what `enter` returns for it, and each virtual cover's parent key and final name.
+  The copy is in fixed stack arrays (16 covers, 8 virtual covers, 16-byte names), so the walk makes no new heap allocation. A table that does not fit leaves the view incomplete, and the questions it cannot answer go to the live table.
+- **The walk asks the view** for the namespace root, the virtual covers, the covers and the root mount's filesystem. Main's other reads stay live: a non-root mount's filesystem after a crossing, `covered_parent` for `..` out of a daemon mount, the working directory's ancestry, and any question an incomplete view cannot answer. Each live read marks the view.
+- **Closing check.** A walk whose view was marked starts again on a new view when the topology has moved since the view was taken. The walk reads the topology with `path_cache::topology()`, a lock-free load. It checks before the unlink callback can edit, and before it returns any other result, error results included. After 16 restarts the last attempt's answer stands. That answer is one main can give, because main asks each question of the live table.
+- **The cache-only stat** (`cached_stat_from`) uses the same view in place of section 22's `RootView`. It asks the same questions about the root mount.
+
+### 25.3 Contracts
+
+- **A racing mount or unmount gives the old answer or the new one, not a mix.** The five table edits that add, remove or rebind an entry (`register`, `register_with`, `mount`, `bind_home_if_unmounted`, `unmount`) advance the topology while they hold the table (section 22).
+  - A walk that asks only the view answers from the one table state it copied, so a change after the view gives the old answer.
+  - A walk that also read the live table can have seen a later state only through an edit that released the lock after the view was taken. That edit advanced the topology before releasing, so the closing load sees the change, and the walk starts again on the new table and gives the new answer.
+  - Main checks each question against the table as it is at that moment, so it can mix. `a_walk_answers_from_one_table_across_a_racing_mount` shows main returning ENOENT for an unmount that lands between its crossing into a mount and its request for that mount's filesystem.
+- **No freed mount.** The view holds the root filesystem by `Arc` and otherwise copies mount ids and inode numbers. Mount ids are not reused: `MountTable::allocate_id` counts up, and `insert` raises `next_id` past any id it inserts.
+- **Crossing a mount point switches filesystems as main does.** For a key, the view's cover answer is the first copied entry with that cover, in table order. That is what `MountTable::enter` finds and `mount::entered` returns. The virtual-cover answer is the first virtual entry with that parent key and final name, as in `mount::virtual_cover`. The walk asks in the same places and order, so it crosses at the same components.
+- **Results and errors are byte-identical.** On an unchanged table each question returns what main's live read returns. The targets, the physical pathnames, the errors (ENOENT or EOPNOTSUPP for a missing or non-filesystem root) and the path-cache calls, in their order and with their counters, are as on main. A restart happens only after a live read and a topology change.
+- **Side effects.** The one side effect inside a walk is the unlink callback. The walk checks the view before calling it and does not start again after it has returned an answer. A callback that declines has not edited: `unlink_file` declines for directories that may cover mounts and for backends that need the regular lookup (`vfs/mod.rs:452-457`).
+
+### 25.4 Work-count oracle (check first, 6e05ff466)
+
+`tools/vfs-host-tests/tests/name_cache.rs`:
+
+- `open_walks_read_the_mount_table_once`: the rig's path shape (10 components in the root mount, `/dev` and `/proc` virtual mounts, a cover elsewhere). On main the table is taken 22 times for a plain open, 22 for an O_CREAT open of an absent name, 22 for O_CREAT|O_EXCL, 21 for an O_DIRECTORY open of the 9-component parent and 22 for an unlink. The check asks for 1 each.
+- `a_walk_answers_from_one_table_across_a_racing_mount`: an unmount, and then a mount, of `/m` published just before each of the walk's acquisitions in turn (a `cfg(test)` hook in `mount.rs`). Only the answer of the table before or after the change is accepted. Main fails at acquisition 6 with ENOENT.
+- `open_walks_cross_nested_mounts_as_before`: a cover inside a non-root mount, `..` back out of it, an absent name in the inner mount and a virtual mount under a non-root mount. A guard; it passes on main.
+
+### 25.5 Forecast
+
+Section 20's guest-timed unit costs: the namespace root 14.0 ns, a virtual-cover probe 7.7 ns, a cover probe 7.2 ns. A filesystem lookup is a scan and an `Arc` clone, taken here as 7.7 ns. For the rig's 10-component create walk that is 14.0 + 7.7 + 7.7 + 7.2 + 8 × 14.9 + 7.7 = 163.5 ns. The view adds one scan and its copy. Section 22 put the root-only copy at about 0.03 µs; this copy holds the crossings of each mount, so take 0.04 µs. The net saving is about 0.12 µs per create or unlink walk, and about 0.14 µs per directory open of 10 to 12 components.
+
+| Row | Base ratio | Breenix per op | Saving per op | Predicted ratio |
+|---|---:|---:|---:|---:|
+| disk.create | 6.427 | 26.95 µs per file | 0.12 µs (0.45%) | 6.40 |
+| disk.unlink | 6.412 | 17.84 µs per file | 0.12 µs (0.67%) | 6.37 |
+| disk.walk | 1.793 | 2.235 ms per walk | about 111 directory opens × 0.14 µs = 16 µs (0.7%) | 1.78 |
+| disk.stat | 3.053 | 1.71 µs per stat | about 0: a larger copy (about 0.01 µs) against the 4% of stats that miss and take the full walk | 3.05 |
+| compile.bmake | 1.468 | 4.83 s | 384 openat × about 0.15 µs ≈ 0.06 ms (0.001%) | 1.468 |
+| compile.bcc, bld, bobj | 2.022, 1.490, 1.513 | | the same order as bmake | unchanged |
+
+- **These moves are below what five samples resolve.** In #3520's pair, disk.create's before-half spread was 15% and disk.unlink's 7%. The evidence that carries this change is the count: 22 acquisitions to 1 per walk, and 23 to 2 per create openat (the walk and `flags_at`). A miss under DEV-123(4) is the expected result here, and it does not make the PR a draft.
+- **Not reached:** rows whose timed path walks no pathname (the memory, network, ssh, process.getpid and fork-exec rows, disk.fsync's sync loop and sequential's reads and writes on one open file).
+- **What is left of openat's mount-table work:** `flags_at` asks by the resolved pathname after the walk, a different question from the walk's, and stays. The working directory's ancestry stays live (section 25.2). Both are candidates if a later profile shows them.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
