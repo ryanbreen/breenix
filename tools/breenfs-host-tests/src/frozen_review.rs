@@ -2323,3 +2323,62 @@ fn d8_accepted_create_keeps_its_grant_against_a_competing_allocator() {
     assert_eq!(cold.lookup(ROOT_DIR, b"accepted"), Ok(ino));
     fs.inner.state.lock().reservations.release(pressure);
 }
+
+#[test]
+fn d8_namespace_mutations_publish_identity_attributes_and_cookies_before_apply() {
+    use super::super::btree::measurement::take_tree_edits;
+
+    let (disk, fs) = mount(image(16384, 4096, &[(b"source", 1, b'A'), (b"dest", 1, b'B')]),
+        true, 2_415_156_296);
+    enable_deferred_metadata(&fs);
+    let source = open(&fs, b"source");
+    let replaced = open(&fs, b"dest");
+    let original = disk.image();
+    take_tree_edits();
+    fs.link(source.ino, ROOT_DIR, b"alias", &|_, _| Ok(())).unwrap();
+    assert_eq!(take_tree_edits(), [0, 0], "link applied in the caller");
+    assert_eq!(fs.lookup(ROOT_DIR, b"alias"), Ok(source.ino));
+    assert_eq!(fs.getattr(source.ino).unwrap().nlink, 2);
+    publish_open(&fs);
+
+    let prefix = disk.image();
+    assert!(prefix != original);
+    take_tree_edits();
+    fs.rename(ROOT_DIR, b"source", ROOT_DIR, b"dest", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    assert_eq!(take_tree_edits(), [0, 0], "rename applied in the caller");
+    assert_eq!(fs.lookup(ROOT_DIR, b"source"), Err(Errno(ENOENT)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"dest"), Ok(source.ino));
+    assert_eq!(fs.getattr(replaced.ino).unwrap().nlink, 0);
+    assert_eq!(read_at(&fs, &replaced, 0, 1), b"B");
+    assert!(Arc::ptr_eq(&source, &open(&fs, b"dest")));
+    let mut cookies = Vec::new();
+    fs.readdir(ROOT_DIR, 2, &mut |entry, next| {
+        cookies.push((entry.name, entry.ino, next));
+        Ok(true)
+    }).unwrap();
+    assert_eq!(cookies, [(b"alias".to_vec(), source.ino, 5), (b"dest".to_vec(), source.ino, 6)]);
+    assert!(disk.image() == prefix, "an asynchronous rename installed early");
+    publish_open(&fs);
+    drop(replaced);
+    fs.sync().unwrap();
+
+    take_tree_edits();
+    fs.setattr(source.ino, SetAttr { mode: Some(0o600), ..SetAttr::default() }).unwrap();
+    assert_eq!(take_tree_edits(), [0, 0], "setattr applied in the caller");
+    assert_eq!(fs.getattr(source.ino).unwrap().attrs.mode, 0o100600);
+    publish_open(&fs);
+    fs.remove_entry(ROOT_DIR, b"alias", false, |_, _, _| Ok(())).unwrap();
+    publish_open(&fs);
+    take_tree_edits();
+    fs.remove_entry(ROOT_DIR, b"dest", false, |_, _, _| Ok(())).unwrap();
+    assert_eq!(take_tree_edits(), [0, 0], "last unlink applied in the caller");
+    assert_eq!(fs.lookup(ROOT_DIR, b"dest"), Err(Errno(ENOENT)));
+    assert_eq!(fs.getattr(source.ino).unwrap().nlink, 0);
+    assert_eq!(read_at(&fs, &source, 0, 1), b"A");
+    publish_open(&fs);
+    let old = source.ino;
+    drop(source);
+    fs.sync().unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_297);
+    assert_eq!(cold.getattr(old), Err(Errno(ENOENT)));
+}
