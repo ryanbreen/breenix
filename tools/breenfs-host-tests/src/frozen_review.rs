@@ -2234,3 +2234,22 @@ fn d8_accepted_unlink_stays_visible_after_the_worker_sees_a_bad_dir_index_checks
     assert_eq!(fs.lookup(ROOT_DIR, b"alias"), Ok(old));
     assert!(disk.image() == original, "the failed checkpoint changed the durable image");
 }
+
+#[test]
+fn d8_deferred_birth_can_publish_a_writable_mapping() {
+    let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_290);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"mapped", regular()).unwrap();
+    let node = open(&fs, b"mapped");
+    assert_eq!(node.ino, ino);
+    let transfer = fs.mapping_io(&node).expect("mapping I/O for the deferred inode");
+    assert!(transfer.needs_flush());
+    let mut bindings = 0;
+    transfer.publish(&mut |read_only| {
+        assert!(!read_only);
+        bindings += 1;
+        Ok(())
+    }).expect("writable deferred mapping");
+    assert_eq!(bindings, 1);
+    assert!(Arc::ptr_eq(&node, &open(&fs, b"mapped")));
+}
