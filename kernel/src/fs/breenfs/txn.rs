@@ -667,24 +667,24 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         self.state.free.capacity()
     }
 
-    /// Certify a singleton create when the installed FS and SPACE trees
+    /// Certify one create or non-last unlink when the installed FS and SPACE trees
     /// are both private-to-the-root leaves. The SPACE leaf has room for all
     /// potential new FS addresses, the old FS leaf and both addresses from
     /// copying SPACE. Each has at most one REF or PENDING item, at 37 bytes
     /// including its slot. End allocations cannot add FREE slots, and the
     /// existing ROOT update keeps its size. No split means SPACE COW stops
     /// after its one old-address replacement.
-    pub fn certify_single_leaf_create(
+    pub fn certify_single_leaf_namespace(
         &self,
         fs_root: BlockPtr,
-    ) -> Result<Option<super::deferred::SpaceBound>, Error> {
+    ) -> Result<(Option<super::deferred::SpaceBound>, bool), Error> {
         use super::deferred::{EditCredit, SpaceBound};
 
         self.publishable()?;
         if self.changes != 0 || fs_root.level != 0 || self.space_root.level != 0
             || self.space_nodes != 1 || self.dead_pending()
         {
-            return Ok(None);
+            return Ok((None, false));
         }
         let view = self.view();
         let ownership = space::reference(&view, self.space_root, fs_root.addr, 4)?;
@@ -696,9 +696,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let credit = EditCredit::CREATE;
         let needed = (credit.fs_nodes() as usize + 3) * (21 + 16);
         if reference.refcount != 1 || leaf.leaf_room().is_none_or(|room| room < needed) {
-            return Ok(None);
+            return Ok((None, false));
         }
-        Ok(Some(SpaceBound::singleton_create()))
+        Ok((Some(SpaceBound::singleton_namespace()),
+            leaf.leaf_room().is_some_and(|room| room >= 2 * needed)))
     }
     /// Blocks already allocated plus the unchanged design-2.8 bound for work
     /// still deferred to publication. Include the mounted ROOT's final update

@@ -1732,8 +1732,7 @@ fn d8_create_switches_to_the_queue_only_above_pressure() {
     const CREATE_THRESHOLD: u64 = 648;
     for (leg, headroom, queued) in [(0, 128, false), (1, CREATE_THRESHOLD + 1, true)] {
         let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_250 + leg);
-        fs.inner.state.lock().deferred = Some(Deferred::new(metadata_ram_bytes()).unwrap());
-        fs.inner.deferred_admission.store(true, Ordering::Release);
+        enable_deferred_metadata(&fs);
         let held = {
             let mut state = fs.inner.state.lock();
             let free = state.durable.free_blocks;
@@ -1751,7 +1750,7 @@ fn d8_create_switches_to_the_queue_only_above_pressure() {
             let following = fs.create(ROOT_DIR, b"after-prefix", regular()).unwrap();
             let state = fs.inner.state.lock();
             assert_eq!(state.durable.generation, before + 1, "the exact edit must drain the queued prefix");
-            assert!(state.deferred.as_ref().unwrap().queue.is_empty());
+            assert!(fs.inner.overlay.get().unwrap().live.lock().queue.is_empty());
             assert_ne!(following, ino);
         }
         assert_eq!(fs.lookup(ROOT_DIR, b"pressure"), Ok(ino));
@@ -1805,7 +1804,9 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
 
 fn enable_deferred_metadata(fs: &Fs) {
     // Room for independent host fixtures when libtest runs them in parallel.
-    fs.inner.state.lock().deferred = Some(Deferred::new(8 * 1024 * 1024 * 1024).unwrap());
+    let mut state = fs.inner.state.lock();
+    state.deferred = Some(Deferred::new(8 * 1024 * 1024 * 1024).unwrap());
+    fs.inner.overlay.call_once(|| Fs::new_overlay(&fs.inner, &state).unwrap());
     fs.inner.deferred_admission.store(true, Ordering::Release);
 }
 

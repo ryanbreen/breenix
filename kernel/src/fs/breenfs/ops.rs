@@ -704,6 +704,60 @@ impl Staged {
         self.edits.iter().any(|edit| edit.tag == tag && (lower..=upper).contains(&edit.key))
     }
 }
+/// The format-v1 namespace of an installed single-root checkpoint. A caller
+/// supplies the node store and retains the generation pin while walking it.
+#[derive(Clone, Copy)]
+pub struct NamespaceRoot {
+    root: BlockPtr,
+    hash_key: [u8; 16],
+    pub next_inode: u64,
+}
+
+impl NamespaceRoot {
+    pub fn inode(self, store: &impl NodeStore, ino: u64) -> Result<Inode, Error> {
+        let bytes = btree::search(store, self.root, key(ino, format::INODE, 0))?
+            .ok_or(Error::ENOENT)?;
+        Inode::decode(&bytes).map_err(Into::into)
+    }
+
+    pub fn bucket(self, store: &impl NodeStore, dir: u64, name: &[u8]) -> Result<Vec<DirRecord>, Error> {
+        let offset = siphash::hash(&self.hash_key, name);
+        let bytes = btree::search(store, self.root, key(dir, format::DIR_ENTRY, offset))?
+            .unwrap_or_default();
+        dir_records(&bytes)
+    }
+
+    pub fn hash(self, name: &[u8]) -> u64 {
+        siphash::hash(&self.hash_key, name)
+    }
+
+    pub fn visit_cookies(
+        self,
+        store: &impl NodeStore,
+        dir: u64,
+        next_index: u64,
+        cookie: u64,
+        emit: &mut dyn FnMut(u64, DirRecord) -> bool,
+    ) -> Result<(), Error> {
+        btree::visit_range(
+            store,
+            self.root,
+            key(dir, format::DIR_INDEX, cookie.max(2)),
+            key(dir, format::DIR_INDEX, u64::MAX),
+            &mut |k, bytes| {
+                if k.offset >= next_index {
+                    return Err(Error::EIO);
+                }
+                let mut records = dir_records(bytes)?;
+                if records.len() != 1 {
+                    return Err(Error::EIO);
+                }
+                Ok(emit(k.offset + 1, records.remove(0)))
+            },
+        )
+    }
+}
+
 impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Create root 1 in the formatter's sole, unpublished generation.
     pub fn format(store: S, sb: &Superblock) -> Result<Self, Error> {
@@ -929,6 +983,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
 
     pub fn includes_staging_tree(&self) -> bool { self.staging.is_some() }
+
+    pub fn namespace_root(&self) -> NamespaceRoot {
+        NamespaceRoot { root: self.root.root, hash_key: self.hash_key, next_inode: self.root.next_inode }
+    }
 
     /// The namespace tag of `ino`: 0 (the booted tree), DEFAULT_TREE or
     /// STAGING_TREE. A tag whose tree is not included selects the booted tree,
@@ -1827,20 +1885,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             && !self.has_orphans() && !self.has_trims()
     }
 
-    /// Validate the certified create before its logical record is accepted.
-    pub fn certified_create(
-        &self, dir: u64, name: &[u8], mode: u32,
-    ) -> Result<Option<(u64, u64, super::deferred::SpaceBound)>, Error> {
-        self.require_writable()?;
-        if !self.supports_funded_checkpoint() { return Ok(None); }
-        let Some(bound) = self.txn.certify_single_leaf_create(self.tree(dir).root)? else { return Ok(None); };
-        self.vacant(dir, name, inode_kind(mode)?)?;
-        let local = self.tree(dir).next_inode;
-        let last = if self.tagged() { STAGING_TREE - 1 } else { u64::MAX };
-        if local < 16 || local >= last {
-            return Err(Error::EMLINK);
-        }
-        Ok(Some((local | self.tag(dir), last - local, bound)))
+    pub fn namespace_bound(&self) -> Result<(Option<super::deferred::SpaceBound>, bool), Error> {
+        if !self.supports_funded_checkpoint() { return Ok((None, false)); }
+        Ok(self.txn.certify_single_leaf_namespace(self.root.root)?)
     }
 
     pub fn free_capacity(&self) -> (u64, u64) {
@@ -2024,15 +2071,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             .checked_add(1)
             .filter(|&next| local >= 16 && (!self.tagged() || next < STAGING_TREE))
             .ok_or(Error::EMLINK)?;
-        inode.nlink = if kind == 2 { 2 } else { 1 };
-        inode.parent = if kind == 2 { dir } else { 0 };
-        inode.next_index = if kind == 2 { 2 } else { 0 };
-        inode.size = target.map_or(0, |t| t.len() as u64);
-        inode.created_generation = self.txn.generation();
-        inode.atime = at;
-        inode.mtime = at;
-        inode.ctime = at;
-        inode.btime = at;
+        inode = created_inode(inode, kind, dir, target, at, self.txn.generation());
         prepare(ino, inode)?;
         self.put_inode(ino, inode)?;
         if let Some(target) = target {
@@ -3075,7 +3114,22 @@ fn valid_root_name(name: &[u8]) -> Result<(), Error> {
     if name.contains(&b',') { return Err(Error::EINVAL); }
     valid_name(name).map_err(|_| Error::EINVAL)
 }
-fn valid_name(name: &[u8]) -> Result<(), Error> {
+pub(super) fn created_inode(
+    mut inode: Inode, kind: u8, dir: u64, target: Option<&[u8]>, at: Time, generation: u64,
+) -> Inode {
+    inode.nlink = if kind == 2 { 2 } else { 1 };
+    inode.parent = if kind == 2 { dir } else { 0 };
+    inode.next_index = if kind == 2 { 2 } else { 0 };
+    inode.size = target.map_or(0, |t| t.len() as u64);
+    inode.created_generation = generation;
+    inode.atime = at;
+    inode.mtime = at;
+    inode.ctime = at;
+    inode.btime = at;
+    inode
+}
+
+pub(super) fn valid_name(name: &[u8]) -> Result<(), Error> {
     if name.is_empty() {
         return Err(Error::ENOENT);
     }
@@ -3087,7 +3141,7 @@ fn valid_name(name: &[u8]) -> Result<(), Error> {
     }
     Ok(())
 }
-fn inode_kind(mode: u32) -> Result<u8, Error> {
+pub(super) fn inode_kind(mode: u32) -> Result<u8, Error> {
     match mode & 0o170000 {
         0o100000 => Ok(1),
         0o040000 => Ok(2),
