@@ -501,7 +501,8 @@ fn orphan_reclaim_after_remount_and_two_checkpoints() {
     assert_eq!(fs.lookup(ROOT_DIR, b"f"), Err(Errno(ENOENT)));
     let directory = fs.open(ROOT_DIR).unwrap();
     let release = durable(&fs);
-    for _ in 0..2 {
+    for mode in [0o700, 0o755] {
+        fs.setattr(directory.ino, SetAttr { mode: Some(mode), ..SetAttr::default() }).unwrap();
         fs.fsync(&directory, false).unwrap();
     }
     let free_after = fs.statfs().unwrap().free_blocks;

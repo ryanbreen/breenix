@@ -329,10 +329,17 @@ pub fn unlinked_open_file() -> CaseResult {
         scratch.remount()?;
         absent(&scratch.work.join("orphan"))?;
         let directory = io(File::open(&scratch.work))?;
-        // The close/remount commits the release. Advance through the two
-        // durable generations required by design 2.5's reuse quarantine.
-        io(directory.sync_all())?;
-        io(directory.sync_all())?;
+        // Close and unmount publish the release. Each chmod dirties the
+        // directory so its fsync publishes one of the two reuse checkpoints.
+        let released = durable_generation()?;
+        for mode in [0o700, 0o755] {
+            io(directory.set_permissions(fs::Permissions::from_mode(mode)))?;
+            io(directory.sync_all())?;
+        }
+        let promoted = durable_generation()?;
+        value("orphan-release-generation", released as i64, "", None);
+        value("orphan-promotion-generation", promoted as i64, "", None);
+        check(promoted >= released + 2, "orphan reuse checkpoints did not publish")?;
         let free_after = sysfs::fstatfs(Fd::from_raw(directory.as_raw_fd() as u64))?.f_bfree;
         value("orphan-free-before", free_before as i64, "", None);
         value("orphan-free-after", free_after as i64, "", None);
