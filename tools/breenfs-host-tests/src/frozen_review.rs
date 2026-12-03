@@ -85,6 +85,12 @@ fn read_at(fs: &Fs, node: &VNode, offset: u64, length: usize) -> Vec<u8> {
     bytes.truncate(read);
     bytes
 }
+
+fn checkpoint_inode(fs: &Fs, ino: u64) -> Result<Inode, ops::Error> {
+    let state = fs.inner.state.lock();
+    let files = &state.files.files;
+    files.namespace_root().inode(files.store(), ino)
+}
 /// Publish the open generation, running `during` once on this thread at the
 /// first commit preemption point after `phase` begins (or ends) at which the
 /// mount exclusion is free. The observer is out while `during` runs, so its
@@ -2361,7 +2367,7 @@ fn d8_namespace_mutations_publish_identity_attributes_and_cookies_before_apply()
     publish_open(&fs);
     {
         let (_, cold) = mount(disk.image(), false, 2_415_156_309);
-        assert_eq!(cold.inner.state.lock().files.inode(replaced.ino).unwrap().nlink, 0);
+        assert_eq!(checkpoint_inode(&cold, replaced.ino).unwrap().nlink, 0);
         assert_eq!(cold.lookup(ROOT_DIR, b"dest"), Ok(source.ino));
     }
     let replaced_ino = replaced.ino;
@@ -2369,7 +2375,7 @@ fn d8_namespace_mutations_publish_identity_attributes_and_cookies_before_apply()
     fs.sync().unwrap();
     {
         let (_, cold) = mount(disk.image(), false, 2_415_156_310);
-        assert_eq!(cold.getattr(replaced_ino), Err(Errno(ENOENT)));
+        assert!(matches!(checkpoint_inode(&cold, replaced_ino), Err(ops::Error::ENOENT)));
     }
 
     take_tree_edits();
@@ -2390,12 +2396,12 @@ fn d8_namespace_mutations_publish_identity_attributes_and_cookies_before_apply()
     drop(source);
     fs.sync().unwrap();
     let (_, cold) = mount(disk.image(), false, 2_415_156_297);
-    assert_eq!(cold.getattr(old), Err(Errno(ENOENT)));
+    assert!(matches!(checkpoint_inode(&cold, old), Err(ops::Error::ENOENT)));
 }
 
 #[test]
 fn d8_large_overwrite_prefix_and_birth_suffix_return_all_scratch() {
-    use super::dirty_heap_bound::{fail_allocation, refuse_heap};
+    use super::dirty_heap_bound::refuse_heap;
 
     let source = [b's'; 255];
     let dest = [b'd'; 255];
@@ -2412,8 +2418,7 @@ fn d8_large_overwrite_prefix_and_birth_suffix_return_all_scratch() {
         (state.deferred.as_ref().unwrap().workspace.clone(), state.open_generation())
     };
     let _host_thread = std::thread::current();
-    let result = fail_allocation(Inode::default().encode().len(), 1,
-        || fs.commit_generation_up_to(0, generation, true));
+    let result = refuse_heap(|| fs.commit_generation_up_to(0, generation, true));
     assert_eq!(result, Err(Errno(ENOMEM)));
     let result = refuse_heap(|| fs.commit_generation_up_to(0, generation, true));
     assert_eq!(result, Ok(true));
@@ -2429,7 +2434,7 @@ fn d8_large_overwrite_prefix_and_birth_suffix_return_all_scratch() {
     assert_eq!(cold.lookup(ROOT_DIR, &source), Err(Errno(ENOENT)));
     assert_eq!(read_at(&cold, &open(&cold, &dest), 0, 1), b"S");
     assert_eq!(read_at(&cold, &cold.open(born).unwrap(), 0, BLOCK_SIZE), [b'N'; BLOCK_SIZE]);
-    assert_eq!(cold.inner.state.lock().files.inode(replaced.ino).unwrap().nlink, 0);
+    assert_eq!(checkpoint_inode(&cold, replaced.ino).unwrap().nlink, 0);
 }
 
 #[test]
@@ -2542,4 +2547,20 @@ fn d8_exact_resize_orders_a_shrink_after_a_queued_birth_and_write() {
     let carried = open(&cold, b"born");
     assert_eq!((carried.ino, carried.incarnation), (ino, node.incarnation));
     assert_eq!(read_at(&cold, &carried, 0, 4), b"ke");
+}
+
+#[test]
+fn d8_xattr_on_a_queued_birth_is_ordered_and_durable() {
+    let (disk, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_315);
+    enable_deferred_metadata(&fs);
+    let ino = fs.create(ROOT_DIR, b"accepted", regular()).unwrap();
+    assert_eq!(fs.xattr(ino, Xattr::Set {
+        name: b"user.d8", value: b"after the birth", mode: XattrSet::Create,
+    }), Ok(0));
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_316);
+    assert_eq!(cold.lookup(ROOT_DIR, b"accepted"), Ok(ino));
+    let mut value = [0; 15];
+    assert_eq!(cold.xattr(ino, Xattr::Get { name: b"user.d8", value: &mut value }), Ok(value.len()));
+    assert_eq!(&value, b"after the birth");
 }
