@@ -173,10 +173,11 @@ charge. [V1 reservation bound](../fs/breenfs-format.md#28-enospc-reservation)
   pin. The worker fills the v1 birth generation from the assigned checkpoint
   and reconciles the same identity on install.
   [Current ID allocation](../../kernel/src/fs/breenfs/ops.rs#L1944)
-- Failed disk or unit reservation returns ENOSPC in the syscall after the
-  existing allowed pressure retry outside locks. A configured quota check
-  charges its owner and returns EDQUOT at this same boundary, including
-  any owner transfer, before changing the overlay. Return unused quota
+- A refused conservative disk or unit grant takes the ordered exact path
+  below. That path returns ENOSPC if the existing allocation policy still
+  refuses the operation. A configured quota check charges its owner and
+  decides EDQUOT at the same boundary, including any owner transfer,
+  before changing the overlay. Return unused quota
   estimates at settlement. Actual charges follow the installed resource
   and open-orphan ownership until release. DEV-39(2) code-fit detail.
   BreenFS v1 has no quota ledger and uses EMLINK for representational
@@ -185,7 +186,7 @@ charge. [V1 reservation bound](../fs/breenfs-format.md#28-enospc-reservation)
   quota format. Bucket overflow still returns ENOSPC.
   [Present syscall error mapping](../../kernel/src/fs/breenfs/vfs.rs#L8415)
 
-### Near-full volumes — coordinator decision pending
+### Near-full volumes (DEV-207)
 
 At FS root level 3 (main's `fs_height`), a clean v1 create or mkdir with
 no orphan-growth charge and a non-private root prices
@@ -201,18 +202,23 @@ retry cannot reduce a singleton's charge on the same certified geometry.
 [SPACE estimate and global reserve](../../kernel/src/fs/breenfs/reserve.rs#L52)
 [Current pressure retry](../../kernel/src/fs/breenfs/vfs.rs#L4608)
 
-DEV-205(3a) has the foreground take a conservative grant or report
-ENOSPC. The planned worker preflight covers an uncertified shape or
-workspace bound. Extending synchronous private preparation to otherwise
-certified operations under disk or unit pressure would move their
-materialization before success. A coordinator ruling must choose whether
-to authorize that fallback or accept earlier ENOSPC for these operations.
-For a fallback, PR 2's fixed-state check should first pass the same
-near-full image through main, then require D8 to admit a create and a
-mkdir on separate copies while protecting the reserve. Include an
-overwrite rename at an independently measured main-fit/D8-refuse
-boundary. On a copy with genuine exhaustion it should still return
-ENOSPC before publishing any name, inode or credit change.
+When blocks or complete node units cannot fund the conservative grant,
+close admission and ask the worker to drain the preceding queue in order.
+Wait with the mount and overlay locks released. Keep admission closed
+until the exact caller has run the existing foreground reservation,
+prepare, plan and apply under the mount lock. V1 has no quota ledger.
+The exact path uses the same grant and error mapping as the current
+foreground operation, including its existing pressure retry and reserve
+policy. Its grant remains separate from the queue's worker workspace.
+
+PR 2's fixed-state create oracle uses 128 blocks of available headroom for
+the exact leg. On its empty image the certificate gives a level-0, one-node
+SPACE tree. Create costs 160 FS nodes and
+`min(213,027 × (0 + 1), 2 × 1 + 0) = 2` SPACE nodes. The threshold is
+`4 × (160 + 2) = 648` blocks, so 649 takes the fast
+path. A second create must drain that queued prefix before entering the
+exact path. The existing near-full accounting fixture still checks v1's
+116-block price.
 
 ### Custody and return
 
@@ -521,14 +527,60 @@ layouts and bucket/page maxima, including allocator rounding and index
 growth. Count worst-case range boundary entries, old/new PENDING coalesces,
 and device/cache publication staging within the reservation. Charge page
 frames separately against the existing dirty budget and retain immutable
-handles through the cut. Bound restart by cloning a touched index chunk
-or recording a bounded undo entry for each affected range/edge. The
-production restart currently copies whole FREE, DEAD and PENDING state.
-A fixed cap over only leaf encodings cannot cover that path on a large
-volume. Use the touched-state copy/journal in both the normal attempt
-and protected retry, with separately budgeted promotion/reap slices.
+handles through the cut. Use the same bounded index changes in the normal
+attempt and protected retry. Keep separately budgeted promotion and reap
+slices outside an ordinary namespace batch.
 [Current restart copy](../../kernel/src/fs/breenfs/txn.rs#L520)
 [V1 parked generation](../../kernel/src/fs/breenfs/vfs.rs#L5735)
+
+### Persistent index credits (DEV-211)
+
+The PR 2 worker moves the physical allocator indexes from the frozen
+seed into its private attempt. DEV-39(2) implementation detail. It logs
+sparse inverse changes in place because the foreground fork allocates
+synthetic addresses and never reads those physical indexes. Both FREE
+orderings use the same journal entry for each removal and replacement,
+including split remainders. DEAD records inserted addresses. PENDING
+coalesces only within the attempt's generation, whose entire record is
+discarded on rollback. Promotion, reaping and trim service retain their
+independent v1 admission. The worker defers those slices on the staged path.
+An optimistic failure restores the indexes and their scalar cursors.
+Install carries the same index storage forward and releases the journal
+and unused index spares. No restart copies the installed allocator maps.
+
+Admission allocates individual layout-class loans on the normal heap.
+Index directory growth, touched chunks, continuing ROOT records and
+shared freeze headers take those loans. Each slot remembers its original
+layout, so freeing or resizing an installed allocation returns the
+correct backing. Dropping a batch returns every unconsumed slot without
+waiting for installed objects. A successor has separately funded custody.
+The staged mode prices at most one certified create or one page-write
+slice in an open generation. It reserves both FREE orderings for up to
+two remainder inserts per address, including replacement directory room,
+and reserves the PENDING and DEAD updates and single-ROOT continuation
+separately. Directory growth is funded from the initial SPACE leaf's
+maximum slot count plus both funded batches' possible additions. Production
+activation stays disabled pending the reader, producer and service work in
+PRs 3 and 4.
+
+The protected workspace owns temporary buffers, including the journal,
+planning, node encodings and write submission. The floor covers eight
+node-sized buffers per address in the 162-node certified envelope. The
+per-mount target is RAM/64 between that floor and 32 MiB, under a combined
+RAM/8 workspace budget. Protected publication uses the existing ordered
+uncached write path, so optional cache copies cannot keep the workspace
+past install. Each funded attempt checks the arena's complete return
+after its buffers and headers leave scope. The host fixture observes the
+check after each of two installs with the normal heap refusing and reads
+both writes back from the cold checkpoint.
+
+A parked generation's legacy reclaim gate returns ENOMEM even before
+allocation. Protected retry bypasses that wait. Its first storage calls
+would otherwise allocate the device's admission queue (if absent), the
+write group callback and hold group, then the prepared commit slot. The
+device queue is retained and takes an admission loan. The group and
+slot are temporary. Retained successor replay state takes the successor's
+own credit before the next freeze.
 
 Seal before exceeding the protected bound. If a singleton cannot be
 certified from its worst-case shape, the private worker preflight may
@@ -692,6 +744,11 @@ while existing writes expect a materialized inode. Readers retain the
 published view's generation pin because registering a fresh pin on a
 writable mount requires MountLock and DEV-205 places foreground reads
 outside that lock.
+
+The initial counter certificate covers a singleton create with exclusive
+leaf roots and enough verified SPACE leaf room. The growing shared-tree
+fixture uses exact preparation because its installed one-node SPACE
+geometry prices two nodes while settlement allocates three.
 
 ## Batch capacity and checkpoint pressure
 

@@ -29,6 +29,8 @@ use super::{
     abi::*,
     scrub::{self, Scrub},
     commit::{Committer, FrozenCommit, PublicationError},
+    checkpoint::{self, Credits, Workspace},
+    deferred::{Admission, Capacity, EditCredit, EditQueue},
     commit_policy::{CommitPolicy, COMMIT_INTERVAL_NS},
     commit_signal::{monotonic_ns, CommitSignal},
     dirty::DirtyPages,
@@ -333,8 +335,9 @@ mod i7 {
     }
     // Host checks share one process: each record names its device.
     #[cfg(test)]
-    static PUBLISHERS: std::sync::Mutex<alloc::vec::Vec<(usize, std::thread::ThreadId, bool)>> =
-        std::sync::Mutex::new(alloc::vec::Vec::new());
+    static PUBLISHERS: spin_raw::Mutex<alloc::vec::Vec<
+        (usize, std::thread::ThreadId, bool), std::alloc::System,
+    >> = spin_raw::Mutex::new(alloc::vec::Vec::new_in(std::alloc::System));
 
     #[must_use]
     pub(super) struct Exception(());
@@ -377,7 +380,7 @@ mod i7 {
     #[inline]
     pub(super) fn publisher(device: usize) {
         #[cfg(test)]
-        PUBLISHERS.lock().unwrap().push((device, std::thread::current().id(), is_worker()));
+        PUBLISHERS.lock().push((device, std::thread::current().id(), is_worker()));
         #[cfg(not(test))]
         let _ = device;
     }
@@ -385,7 +388,7 @@ mod i7 {
     /// exclusion, and whether each stood in for the commit worker when it did.
     #[cfg(test)]
     pub(super) fn take_publishers(device: usize) -> alloc::vec::Vec<(std::thread::ThreadId, bool)> {
-        let mut all = PUBLISHERS.lock().unwrap();
+        let mut all = PUBLISHERS.lock();
         let mut taken = alloc::vec::Vec::new();
         all.retain(|&(identity, thread, worker)| {
             if identity == device {
@@ -776,6 +779,7 @@ struct Mount<W: Wait + 'static> {
     generation: AtomicU64,
     // Install left N+1's replay or N's per-file cleanup to the next holder.
     materialize: AtomicBool,
+    deferred_admission: AtomicBool,
     // The commit worker's thread (node_cache::thread_token), recorded when it
     // starts, and 0 when no worker runs. Admission branches on it (design 7.3).
     worker: core::sync::atomic::AtomicUsize,
@@ -840,8 +844,91 @@ impl From<PublicationError> for MountFailure {
     fn from(error: PublicationError) -> Self { Self::Publication(error) }
 }
 
+#[derive(Clone, Copy)]
+struct DeferredCreate {
+    dir: u64,
+    name: [u8; 255],
+    len: usize,
+    inode: Inode,
+    at: Time,
+    ino: u64,
+}
+
+struct Deferred {
+    workspace: Arc<Workspace>,
+    queue: EditQueue<DeferredCreate>,
+    retired: VecDeque<DeferredCreate>,
+    credits: Option<Arc<Credits>>,
+    installed_retry: bool,
+    create_applied: bool,
+}
+impl Deferred {
+    // One certified namespace edit or page-write slice in the open
+    // generation, plus an independent grant for an already frozen batch.
+    // The tree addresses and 16 KiB scratch encodings are charged at the
+    // full create envelope. Index room includes both FREE orderings, DEAD,
+    // PENDING and the one-root continuing view.
+    const NODES: usize = 162;
+    const WORKSPACE_FLOOR: usize = Self::NODES * super::format::NODE_SIZE * 8;
+    const WORKSPACE_CEILING: usize = 32 * 1024 * 1024;
+
+    fn new(ram: usize) -> Result<Self, Errno> {
+        let bytes = (ram / 64)
+            .clamp(Self::WORKSPACE_FLOOR, Self::WORKSPACE_CEILING);
+        let workspace = Workspace::new(bytes & !7, ram / 8).map_err(|_| Errno(ENOMEM))?;
+        let mut retired = VecDeque::new();
+        retired.try_reserve_exact(1).map_err(|_| Errno(ENOMEM))?;
+        Ok(Self {
+            workspace: Arc::try_new(workspace).map_err(|_| Errno(ENOMEM))?,
+            queue: EditQueue::with_slots(1).map_err(|_| Errno(ENOMEM))?,
+            retired,
+            credits: None,
+            installed_retry: false,
+            create_applied: false,
+        })
+    }
+
+    fn fund() -> Result<Arc<Credits>, Errno> {
+        // One 24-byte Vec directory slot per chunk is enough for even a
+        // single retained record per chunk. Start with the maximum SPACE
+        // leaf slots, allow three changes per address in both funded
+        // batches, and cover doubling of the directories' capacity.
+        const LEAF_RECORDS: usize = (super::format::NODE_SIZE - 48) / 21;
+        const DIRECTORY: usize = (LEAF_RECORDS + 2 * 3 * Deferred::NODES)
+            * 2 * core::mem::size_of::<Vec<()>>();
+        // Each address can split a FREE run into two. Reserve enough
+        // possible chunks in both the start and the length ordering.
+        let chunks = (2 * Self::NODES + 1) * 2;
+        let classes = [
+            (128, 40),
+            (512, 40),
+            (1024, chunks),
+            (2048, 40),
+            (8192, 16),
+            (16384, 6),
+            (32768, 4),
+            (DIRECTORY, 4),
+        ];
+        let credit = Credits::new(&classes).map_err(|_| Errno(ENOMEM))?;
+        Arc::try_new(credit).map_err(|_| Errno(ENOMEM))
+    }
+}
+
+/// Holds the exact gate while legacy admission drops and reacquires MountLock.
+struct ExactAdmission<'a, W: Wait + 'static>(&'a BreenFs<W>);
+impl<W: Wait + 'static> Drop for ExactAdmission<'_, W> {
+    fn drop(&mut self) {
+        let mut state = self.0.inner.state.lock();
+        let queue = &mut state.deferred.as_mut().expect("exact gate mount").queue;
+        if queue.exact_ready() { queue.end_exact(); } else { queue.cancel_exact(); }
+        drop(state);
+        self.0.inner.signal.wake_waiters();
+    }
+}
+
 struct MountState<W: Wait + 'static> {
     files: OpenFiles<W>,
+    deferred: Option<Deferred>,
     path_cache: Arc<PathCache>,
     // N's next view as installed, while N+1's scratch changes await replay.
     // It is the seed of `next_files`, which the replay leaves unchanged
@@ -2144,6 +2231,9 @@ impl<W: Wait> MountState<W> {
     /// Replay up to the rest of `MATERIALIZE_STEPS` records onto the seed's
     /// copy, making the copy first if a refusal dropped it.
     fn replay_share(&mut self, steps: &mut usize) -> Replayed {
+        if let Some(credit) = self.deferred.as_ref().and_then(|deferred| deferred.credits.clone()) {
+            return credit.run(|| self.replay_funded(steps));
+        }
         if self.next_files.is_none() {
             // A refused replay dropped its copy. Start again from N's
             // installed view once memory freed, rather than at each hold.
@@ -2189,6 +2279,33 @@ impl<W: Wait> MountState<W> {
             }
         }
         if log.get(self.replay_cursor).is_some() { Replayed::More } else { Replayed::Done }
+    }
+    fn replay_funded(&mut self, steps: &mut usize) -> Replayed {
+        let Some(seed) = self.replay_seed.as_mut() else { return Replayed::Done };
+        let mut attempt = match self.next_files.take() {
+            Some(attempt) => attempt,
+            None => match seed.restart_journaled(seed.store().sibling()) {
+                Ok(attempt) => attempt,
+                Err(error) => return Replayed::Failed(error),
+            },
+        };
+        let Some(log) = self.files.log.as_ref() else { return Replayed::Done };
+        while let Some(change) = log.get(self.replay_cursor) {
+            if *steps == MATERIALIZE_STEPS {
+                self.next_files = Some(attempt);
+                return Replayed::More;
+            }
+            *steps += 1;
+            preemption_point();
+            if let Err(error) = change.replay(&mut attempt) {
+                if let Err(restore) = seed.restore_journal(&mut attempt) { return Replayed::Failed(restore); }
+                return Replayed::Failed(error);
+            }
+            self.replay_cursor = log.next(self.replay_cursor);
+        }
+        attempt.finish_journal();
+        self.next_files = Some(attempt);
+        Replayed::Done
     }
     fn fail(&mut self, branch: &'static str, failure: impl Into<MountFailure>) {
         if self.failure.is_some() { return; }
@@ -3198,6 +3315,8 @@ impl<W: Wait + 'static> PassOp<W> for FillOp<'_> {
 }
 
 struct FrozenGeneration<W: Wait + 'static> {
+    credits: Option<Arc<Credits>>,
+    deferred_create: bool,
     // N's Files view as frozen, which preparation leaves unchanged
     // (DEV-88(3)): a refused preparation is dropped and the next one is
     // copied from this seed.
@@ -3237,6 +3356,16 @@ struct PreparedGeneration<W: Wait + 'static> {
     // refreshed or pruned after install.
     touched: Vec<u64>,
     trimmed: Option<u64>,
+}
+struct Preparation<W: Wait + 'static> {
+    prepared: Arc<super::commit::PreparedCommit>,
+    durable_pending: PendingSummary,
+    dead_remaining: u64,
+    reap: Option<Grant>,
+    trim: Option<Grant>,
+    touched: Vec<u64>,
+    trimmed: Option<u64>,
+    replay: Option<FilesView<W>>,
 }
 /// The step a preparation stopped at, and why.
 type PreparationError = (&'static str, Errno);
@@ -3692,6 +3821,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Recovery can publish orphan reclamation even if root selection fails.
         *mounts.published.lock() = Some(durable.clone());
         let ram = metadata_ram_bytes();
+        // D8 activation follows overlay readers and the remaining producers.
+        const DEFERRED_ADMISSION: bool = false;
+        let deferred = if writable && DEFERRED_ADMISSION { Deferred::new(ram).ok() } else { None };
         let decoded = Arc::try_new(DecodedNodes::new(ram)).map_err(|_| Errno(ENOMEM))?;
         let store = cache.store(device.clone(), &durable, &decoded);
         let block = durable.space_root.addr;
@@ -3769,6 +3901,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             path_cache: path_cache.clone(),
             costs: Costs::new(),
             state: MountLock::new(MountState {
+                deferred,
                 files: OpenFiles { files, log: None, replay_bounds: None },
                 path_cache,
                 replay_seed: None,
@@ -3848,6 +3981,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             scrub_signal,
             generation,
             materialize: AtomicBool::new(false),
+            deferred_admission: AtomicBool::new(writable && DEFERRED_ADMISSION),
             worker: core::sync::atomic::AtomicUsize::new(0),
             worker_deferred: AtomicBool::new(false),
             #[cfg(test)]
@@ -4834,6 +4968,22 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Ok(WriteResult { offset, bytes: 0, limited: false })
             } else { Err(WriteError::FileSizeLimit) };
         };
+        let credits = if let Some(deferred) = state.deferred.as_ref() {
+            if deferred.credits.is_some() || !state.files.supports_funded_checkpoint()
+                || state.durable.space_root.level != 0 || state.files.root_pointer().level != 0
+                || offset % BLOCK_SIZE as u64 + length as u64 > BLOCK_SIZE as u64
+            {
+                state.reservations.release(grant.grant);
+                return Err(Errno(ENOSPC).into());
+            }
+            match Deferred::fund() {
+                Ok(credits) => Some(credits),
+                Err(error) => {
+                    state.reservations.release(grant.grant);
+                    return Err(error.into());
+                }
+            }
+        } else { None };
         // Bound holes need frames before file bytes change. Preparation can
         // allocate; completing a published write only copies into those frames.
         if node.map.prepare_write(offset, length).is_err() {
@@ -4894,6 +5044,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         state.finish_data(node.ino, grant, Ok(()))?;
+        if let Some(credits) = credits {
+            state.deferred.as_mut().expect("funded deferred mount").credits = Some(credits);
+        }
         let open_generation = state.open_generation();
         let prepared = prepared.ok_or(Errno(EIO))?;
         match state.files.put_prepared_inode(node.ino, before, inode, prepared) {
@@ -5272,6 +5425,44 @@ impl<W: Wait + 'static> BreenFs<W> {
         self.commit_generation_up_to(now_ns, u64::MAX, false)
     }
     fn commit_generation_up_to(&self, now_ns: u64, last: u64, force: bool) -> Result<bool, Errno> {
+        if !self.inner.deferred_admission.load(Ordering::Acquire) {
+            return self.commit_generation_attempt(now_ns, last, force, false);
+        }
+        let workspace = {
+            let state = self.inner.state.lock_interruptible()?;
+            let Some(deferred) = state.deferred.as_ref() else {
+                return Ok(false);
+            };
+            deferred.workspace.clone()
+        };
+        let Some(_workspace) = workspace.checkout() else { return Ok(false) };
+        let (credits, protected, installed_retry) = {
+            let state = self.inner.state.lock_interruptible()?;
+            let parked = state.parked.as_ref().and_then(|batch| batch.credits.clone());
+            let deferred = state.deferred.as_ref().expect("deferred mount");
+            let protected = parked.is_some() || state.memory_wait.is_some();
+            (parked.or_else(|| deferred.credits.clone()), protected, deferred.installed_retry)
+        };
+        let Some(credits) = credits else {
+            return self.commit_generation_attempt(now_ns, last, force, false);
+        };
+        let attempt = |protected: bool| checkpoint::funded(protected.then_some(workspace.as_ref()), &credits, || {
+            let result = self.commit_generation_attempt(now_ns, last, force, protected);
+            assert_eq!(workspace.free(), workspace.capacity(), "checkpoint scratch retained after attempt");
+            result
+        });
+        let mut result = attempt(protected);
+        if !protected && installed_retry && result == Err(Errno(ENOMEM)) {
+            // A funded successor can fail before v1 freeze, on the
+            // publication headers. Reuse the same admitted batch immediately.
+            result = attempt(true);
+        }
+        drop(_workspace);
+        self.inner.signal.wake_waiters();
+        result
+    }
+
+    fn commit_generation_attempt(&self, now_ns: u64, last: u64, force: bool, protected: bool) -> Result<bool, Errno> {
         preemption_point();
         #[cfg(not(test))]
         crate::block::cache_kernel::assert_io_context();
@@ -5297,7 +5488,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     return self.abandon(parked, "parked", Errno(EIO));
                 }
                 // Retry once memory became available after the refusal.
-                if !memory::ready(guard.memory_wait) {
+                if !protected && !memory::ready(guard.memory_wait) {
                     return Err(Errno(ENOMEM));
                 }
                 let _excluded = self.inner.costs.span(CostOp::Commit, CostPhase::MountExcluded);
@@ -5391,7 +5582,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 state.wait_for_memory();
                 Err(error)
             };
-            if !memory::ready(state.memory_wait) {
+            if !protected && !memory::ready(state.memory_wait) {
                 return refused(state, Errno(ENOMEM));
             }
             match self.publication_storage() {
@@ -5402,6 +5593,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             #[cfg(test)] { _cache_cleanup = publication_phases::CacheCleanup::new(); }
             #[cfg(test)]
             measurement::prepared(force || reservation_pressure, pressure);
+            if let Err(error) = self.apply_deferred_create(state) {
+                if error == Errno(ENOMEM) && !protected { return refused(state, error); }
+                state.fail("deferred-create", error);
+                return Err(Errno(EIO));
+            }
             match self.freeze(state, now_ns) {
                 Ok(frozen) => break frozen,
                 // freeze refuses memory only before any map moves (review C3):
@@ -5417,12 +5613,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Foreground callers keep running on N+1 and read frozen N's pages.
         preemption_point();
         let PreparedGeneration {
-            next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, touched,
+            mut next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, touched,
             trimmed: trimmed_inode,
         } = match self.prepare_frozen(&mut frozen, prepared_slot) {
                 Ok(prepared) => prepared,
                 // DEV-88(3): only the preparation's copy is lost.
-                Err((_, Errno(ENOMEM))) => return self.park(frozen),
+                Err((_, Errno(ENOMEM))) if !protected => return self.park(frozen),
                 Err((branch, error)) => return self.abandon(frozen, branch, error),
             };
         // prepare_frozen reserved this room before it took either grant.
@@ -5442,7 +5638,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             // G+2 reuse cannot overlap a node reachable by the live N-1 view.
             // Retire older decodings that these writes can overwrite, including
             // nodes whose four-block range is only partially reused for data.
-            self.inner.decoded.retire_overwritten(&prepared);
+            if frozen.credits.is_some() {
+                self.inner.decoded.retire_overwritten_untracked(&prepared);
+            } else {
+                self.inner.decoded.retire_overwritten(&prepared);
+            }
         }
         preemption_point();
         let publication = {
@@ -5465,19 +5665,27 @@ impl<W: Wait + 'static> BreenFs<W> {
             })?;
             Some((injection, block))
         });
+        let mut temporary_join = Vec::new();
         let result = {
             let _write = self.inner.costs.span(CostOp::Commit, CostPhase::WriteCached);
             prepared.write_cached(
                 self.inner.cache.buffers(),
                 &self.inner.costs.device(self.inner.device.as_ref()),
                 &group,
-                &mut frozen.write_join,
+                if frozen.credits.is_some() { &mut temporary_join } else { &mut frozen.write_join },
                 #[cfg(feature = "breenfs_commit_window")]
                 armed.and_then(|(faults, _)| faults.selected_window()),
                 #[cfg(feature = "breenfs_corrupt_inject")]
                 injection,
             )
         };
+        if frozen.credits.is_some() {
+            // The continuing view is still private. Drop attempt-only storage
+            // before taking the install exclusion.
+            next.store_mut().clear_pending();
+            next.discard_preparation_caches();
+            next.finish_journal();
+        }
         let sb = prepared.superblock().clone();
         let mut refresh = core::mem::take(&mut frozen.dirty_nodes);
         for ino in touched { refresh.insert_reserved(ino); }
@@ -5511,6 +5719,16 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // Retain the encoding for deferred adoption, but the
                 // installed views must read a cache miss from the device.
                 prepared.mark_installed();
+                if frozen.credits.is_some() {
+                    state.deferred.as_mut().expect("funded checkpoint").installed_retry |= protected;
+                }
+                if frozen.deferred_create {
+                    let deferred = state.deferred.as_mut().expect("funded create");
+                    deferred.queue.retire(&mut deferred.retired);
+                    deferred.retired.clear();
+                    deferred.create_applied = false;
+                    state.path_cache.invalidate_view();
+                }
                 state.durable = sb.clone();
                 state.marked.retain(|&(generation, _)| generation > sb.generation);
                 state.durable_pending = Some(durable_pending);
@@ -5588,10 +5806,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         if adopted {
             frozen.pages.adopt();
         }
+        let funded = frozen.credits.is_some();
         drop(frozen);
         preemption_point();
         self.inner.signal.wake_all();
-        if result.is_ok() {
+        if result.is_ok() && !funded {
             self.inner.decoded.adopt_committed(&prepared);
         } else {
             self.inner.decoded.finish_adoption(&prepared);
@@ -5604,7 +5823,8 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// its first commit may be the device's first admission, and a refusal
     /// inside write_cached would fail the mount (#3392 review).
     fn publication_storage(&self) -> Result<(WriteGroup, Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>>), Errno> {
-        self.inner.cache.buffers().reserve_admission(self.inner.device.as_ref()).map_err(|_| Errno(ENOMEM))?;
+        checkpoint::persistent(|| self.inner.cache.buffers().reserve_admission(self.inner.device.as_ref()))
+            .map_err(|_| Errno(ENOMEM))?;
         let group = self.write_group()?;
         let slot = Arc::<super::commit::PreparedCommit>::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
         Ok((group, slot))
@@ -5620,24 +5840,49 @@ impl<W: Wait + 'static> BreenFs<W> {
         frozen: &mut FrozenGeneration<W>,
         slot: Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>>,
     ) -> Result<PreparedGeneration<W>, PreparationError> {
+        let funded = frozen.credits.is_some();
         let mut files = match frozen.files.take() {
             Some(files) => files,
             None => {
                 let store = self.inner.cache.store(self.inner.device.clone(), frozen.commit.durable(), &self.inner.decoded);
-                frozen.seed.restart_copy(store).map_err(|error| ("restart-preparation", errno(error)))?
+                let attempt = if funded { frozen.seed.restart_journaled(store) } else { frozen.seed.restart_copy(store) };
+                attempt.map_err(|error| ("restart-preparation", errno(error)))?
             }
         };
+        let result = self.prepare_attempt(frozen, &mut files, slot);
+        match result {
+            Ok(Preparation { prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed, replay }) => {
+                Ok(PreparedGeneration {
+                    trims_remaining: files.has_trims(),
+                    next: files, replay, prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed,
+                })
+            }
+            Err(error) => {
+                if funded {
+                    frozen.seed.restore_journal(&mut files).map_err(|_| ("rollback-indexes", Errno(EIO)))?;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn prepare_attempt(
+        &self,
+        frozen: &mut FrozenGeneration<W>,
+        files: &mut FilesView<W>,
+        slot: Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>>,
+    ) -> Result<Preparation<W>, PreparationError> {
         files.begin_preparation();
         let mut touched = {
             let _touches = self.inner.costs.span(CostOp::Commit, CostPhase::ApplyTouches);
             #[cfg(test)] let _phase = publication_phases::Phase::new("apply_touches");
-            frozen.apply_touches(&mut files)?
+            frozen.apply_touches(files)?
         };
         // Install refreshes the dirty inodes and these: room for them now.
-        frozen.dirty_nodes.reserve_inserts(touched.len()).map_err(|_| ("apply-touches", Errno(ENOMEM)))?;
+        checkpoint::persistent(|| frozen.dirty_nodes.reserve_inserts(touched.len())).map_err(|_| ("apply-touches", Errno(ENOMEM)))?;
         {
             let _drain = self.inner.costs.span(CostOp::Commit, CostPhase::DrainDirty);
-            frozen.drain_dirty(&mut files, self.inner.data.as_ref()).map_err(|error| ("drain-dirty", error))?;
+            frozen.drain_dirty(files, self.inner.data.as_ref()).map_err(|error| ("drain-dirty", error))?;
         }
         // ROOT removal is its own durable operation. The next policy-due
         // generation starts reaping, with at most REAP_PER_COMMIT nodes.
@@ -5650,7 +5895,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
             #[cfg(test)] let _phase = publication_phases::Phase::new("prepare_reap");
-            if let Some(paths) = files.next_trim_paths()? {
+            let trim_paths = if frozen.credits.is_none() { files.next_trim_paths()? } else { None };
+            if let Some(paths) = trim_paths {
                 if frozen.grants.try_reserve(1 + usize::from(frozen.reap)).is_ok() {
                     let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
                         .map_err(|_| ops::Error::ENOSPC)?;
@@ -5665,7 +5911,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             if let Some(ino) = trimmed {
                 touched.try_reserve(1).map_err(|_| ops::Error::ENOMEM)?;
                 touched.push(ino);
-                frozen.dirty_nodes.reserve_inserts(touched.len()).map_err(|_| ops::Error::ENOMEM)?;
+                checkpoint::persistent(|| frozen.dirty_nodes.reserve_inserts(touched.len())).map_err(|_| ops::Error::ENOMEM)?;
             }
             if frozen.reap {
                 // Reaping is optional: admission refusal changes no trees
@@ -5686,7 +5932,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let rest = reaped.map_err(|error| ("prepare-reap", errno(error))).and_then(|dead_remaining| {
             let prepared = {
                 let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareFiles);
-                frozen.commit.prepare_settled_files(self.inner.device.as_ref(), &mut files)
+                frozen.commit.prepare_settled_files(self.inner.device.as_ref(), files)
             };
             let prepared = match prepared {
                 Ok(prepared) => {
@@ -5713,23 +5959,94 @@ impl<W: Wait + 'static> BreenFs<W> {
             // replay restarts from the view as installed (DEV-88(3)). The copy
             // is taken here, outside the exclusion, when N+1 has changes.
             let replay = frozen.recorded.load(Ordering::Acquire);
-            let replay_copy = if replay {
+            let replay_copy = if replay && frozen.credits.is_none() {
                 Some(files.restart_copy(files.store().sibling())
                     .map_err(|error| ("open-next-generation", errno(error)))?)
             } else { None };
-            Ok((dead_remaining, prepared, durable_pending, replay_copy))
+            Ok(Preparation {
+                prepared, durable_pending, dead_remaining, reap: reap.take(), trim: trim.take(),
+                touched, trimmed, replay: replay_copy,
+            })
         });
         match rest {
-            Ok((dead_remaining, prepared, durable_pending, replay_copy)) => Ok(PreparedGeneration {
-                trims_remaining: files.has_trims(),
-                next: files, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed,
-            }),
+            Ok(prepared) => Ok(prepared),
             Err(error) => {
                 if let Some(grant) = reap { frozen.ledger.release(grant); }
                 if let Some(grant) = trim { frozen.ledger.release(grant); }
                 Err(error)
             }
         }
+    }
+    fn admit_deferred_create(
+        &self, dir: u64, name: &[u8], inode: Inode, simple: bool,
+    ) -> Result<Result<u64, ExactAdmission<'_, W>>, Errno> {
+        let mut credits = None;
+        loop {
+            let observed = self.inner.signal.epoch();
+            let mut state = self.mutation_admission_lock(CostOp::Create)?;
+            state.writable()?;
+            state.root_change(dir, &self.inner.root_frozen)?;
+            let idle = state.fresh && state.pending.is_none() && !state.replaying()
+                && state.deferred.as_ref().is_some_and(|deferred| deferred.queue.is_empty() && deferred.credits.is_none());
+            let certified = if idle && simple && name.len() <= 255 {
+                let result = state.files.certified_create(dir, name, inode.mode);
+                state.observed(result)?
+            } else { None };
+            let available = state.reservations.available(state.durable.free_blocks);
+            let (_, units) = state.files.free_capacity();
+            let held = state.durable.free_blocks.saturating_sub(available);
+            let capacity = Capacity { blocks: state.durable.free_blocks, units }.after_legacy(held);
+            let (ino, tickets, bound) = certified.map_or((0, 0, None), |(ino, tickets, bound)| {
+                (ino, tickets, Some(bound))
+            });
+            let mut create = DeferredCreate { dir, name: [0; 255], len: name.len(), inode, at: now(), ino };
+            if bound.is_some() { create.name[..name.len()].copy_from_slice(name); }
+            if credits.is_none() && bound.is_some_and(|bound| bound.fits(EditCredit::CREATE, capacity)) {
+                drop(state);
+                credits = Some(Deferred::fund()?);
+                continue;
+            }
+            let deferred = state.deferred.as_mut().expect("deferred mount");
+            match deferred.queue.admit_or_drain(create, EditCredit::CREATE, capacity, bound, tickets) {
+                Admission::Queued => {
+                    deferred.credits = credits;
+                    self.inner.signal.requested.store(true, Ordering::Release);
+                    self.inner.signal.worker.wake();
+                    return Ok(Ok(ino));
+                }
+                Admission::DrainThenExact(_) => return Ok(Err(ExactAdmission(self))),
+                Admission::Wait(_) => {
+                    drop(state);
+                    self.mutation_wait(CostOp::Create, observed, None)?;
+                }
+            }
+        }
+    }
+
+    fn drain_deferred(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
+        loop {
+            let observed = self.inner.signal.epoch();
+            let state = self.mutation_admission_lock(CostOp::Create)?;
+            state.writable()?;
+            if state.deferred.as_ref().expect("exact gate mount").queue.exact_ready() {
+                return Ok(state);
+            }
+            drop(state);
+            self.await_publication(CostOp::Create, observed)?;
+        }
+    }
+
+    fn apply_deferred_create(&self, state: &mut MountState<W>) -> Result<(), Errno> {
+        let Some(deferred) = state.deferred.as_mut() else { return Ok(()) };
+        if deferred.create_applied { return Ok(()); }
+        deferred.queue.seal();
+        let Some(create) = deferred.queue.sealed().next().copied() else { return Ok(()) };
+        let ino = checkpoint::persistent(|| state.files.create_node_prepared(
+            create.dir, &create.name[..create.len], create.inode, None, create.at, |_, _| Ok(()),
+        )).map_err(errno)?;
+        if ino != create.ino { return Err(Errno(EIO)); }
+        deferred.create_applied = true;
+        Ok(())
     }
     /// The heap refused frozen N's preparation (DEV-88(3)). Drop the copy and
     /// keep N, unchanged since its freeze, for a retry once memory frees. N's
@@ -5757,15 +6074,24 @@ impl<W: Wait + 'static> BreenFs<W> {
         // leaves each fsync waiter with the committer, whose failure wakes it.
         // Keep N's two Files views in the same allocation through freeze,
         // publication and a possible park, off the worker's kernel stack.
-        let generation = Box::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
-        let recorded = Arc::try_new(AtomicBool::new(false)).map_err(|_| Errno(ENOMEM))?;
-        let mut pages = Arc::try_new(FrozenPages { nodes: OrderedMap::new(), bytes: 0, generation: 0 })
-            .map_err(|_| Errno(ENOMEM))?;
+        let (generation, recorded, mut pages) = checkpoint::persistent(|| {
+            let generation = Box::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
+            let recorded = Arc::try_new(AtomicBool::new(false)).map_err(|_| Errno(ENOMEM))?;
+            let pages = Arc::try_new(FrozenPages { nodes: OrderedMap::new(), bytes: 0, generation: 0 })
+                .map_err(|_| Errno(ENOMEM))?;
+            Ok::<_, Errno>((generation, recorded, pages))
+        })?;
         // 601(1): N's transaction moves out whole; N+1 gets a scratch fork,
         // and N's preparation a copy of N's unfrozen state (DEV-88(3)).
         let store = self.inner.cache.store(self.inner.device.clone(), &state.durable, &self.inner.decoded);
         let preparation = self.inner.cache.store(self.inner.device.clone(), &state.durable, &self.inner.decoded);
-        let (scratch, files) = state.files.files.fork_restartable(store, preparation).map_err(errno)?;
+        let funded = state.deferred.as_ref().is_some_and(|deferred| deferred.credits.is_some());
+        let (scratch, files) = if funded {
+            (checkpoint::persistent(|| state.files.files.fork(store)).map_err(errno)?, None)
+        } else {
+            let (scratch, files) = state.files.files.fork_restartable(store, preparation).map_err(errno)?;
+            (scratch, Some(files))
+        };
         // 601(3): the receipt boundary moves here.
         let commit = state.committer.as_mut().ok_or(Errno(EIO))?.freeze().map_err(|_| Errno(EIO))?;
         let seed = core::mem::replace(&mut state.files.files, scratch);
@@ -5778,7 +6104,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let dirty_blocks = frozen.bytes / BLOCK_SIZE as u64;
         state.pending = Some(pages.clone());
         let reap = !core::mem::take(&mut state.skip_reap)
-            && !state.closed && !state.reap_shutdown && state.dead_remaining != 0;
+            && !funded && !state.closed && !state.reap_shutdown && state.dead_remaining != 0;
         let growing_edits = core::mem::take(&mut state.drain_growth);
         state.files.replay_bounds = state.durable_pending.and_then(PendingSummary::census)
             .filter(|_| !reap && !seed.has_orphans() && !seed.has_trims() && !seed.includes_default_tree()
@@ -5805,8 +6131,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         // SeqCst: touch() pairs this store with its slot record (x11c M4).
         self.inner.generation.store(commit.generation() + 1, Ordering::SeqCst);
         Ok(Box::write(generation, FrozenGeneration {
+            credits: state.deferred.as_mut().and_then(|deferred| deferred.credits.take()),
+            deferred_create: state.deferred.as_ref().is_some_and(|deferred| deferred.create_applied),
             seed,
-            files: Some(files),
+            files,
             recorded,
             commit,
             write_join: core::mem::take(&mut state.write_join),
@@ -6536,7 +6864,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             block_size: BLOCK_SIZE as u64,
             blocks: sb.total_blocks,
             free_blocks: sb.free_blocks,
-            available_blocks: state.reservations.available(sb.free_blocks),
+            available_blocks: state.reservations.available(sb.free_blocks).saturating_sub(
+                state.deferred.as_ref().map_or(0, |deferred| deferred.queue.charged_blocks()),
+            ),
             inodes: 0,
             free_inodes: 0,
             max_name_len: 255,
@@ -7104,7 +7434,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn create(&self, dir: u64, name: &[u8], node: NewNode<'_>) -> Result<u64, Errno> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Create, CostPhase::Operation);
-        let state = self.mutation_admission_lock(CostOp::Create)?;
+        let exact;
+        let mut state = self.mutation_admission_lock(CostOp::Create)?;
         state.writable()?;
         let (attrs, bits, rdev, target) = match node {
             NewNode::Regular { attrs } => (attrs, 0o100000, 0, None),
@@ -7115,6 +7446,24 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             NewNode::Fifo { attrs } => (attrs, 0o010000, 0, None),
             NewNode::Socket { attrs } => (attrs, 0o140000, 0, None),
         };
+        let inode = Inode {
+            mode: bits | (attrs.mode & 0o7777),
+            uid: attrs.uid,
+            gid: attrs.gid,
+            rdev,
+            ..Inode::default()
+        };
+        if state.deferred.is_some() {
+            drop(state);
+            match self.admit_deferred_create(dir, name, inode, target.is_none())? {
+                Ok(ino) => return Ok(ino),
+                Err(gate) => exact = gate,
+            }
+            state = self.drain_deferred()?;
+            // The exact gate's destructor reopens admission only after the
+            // foreground reservation, prepare and apply have released the lock.
+            let _keep_gate = &exact;
+        }
         let (mut state, grant) = self.reserve_with_pressure(CostOp::Create, state, || self.mutation_admission_lock(CostOp::Create), |state| {
             state.root_change(dir, &self.inner.root_frozen)?;
             state.reserve_create(dir, target.is_some())
@@ -7123,13 +7472,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let result = state.files.create_node_prepared(
             dir,
             name,
-            Inode {
-                mode: bits | (attrs.mode & 0o7777),
-                uid: attrs.uid,
-                gid: attrs.gid,
-                rdev,
-                ..Inode::default()
-            },
+            inode,
             target,
             now(),
             |_, _| Ok(()),

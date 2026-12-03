@@ -127,6 +127,11 @@ impl<K, V> OrderedMap<K, V> {
         self.spare.truncate(keep);
         self.promised = self.promised.min(n);
     }
+    /// Detach unused admission-funded storage from an installed index.
+    pub fn release_spare(&mut self) {
+        self.spare = Vec::new();
+        self.promised = 0;
+    }
     fn take_chunk(&mut self) -> Result<Vec<(K, V)>, NoMemory> {
         if let Some(chunk) = self.spare.pop() {
             return Ok(chunk);
@@ -516,6 +521,7 @@ impl<K: Ord> OrderedSet<K> {
     pub fn clear(&mut self) { self.map.clear() }
     /// Keep only the keys `keep` accepts, without allocating.
     pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) { self.map.retain(|key, _| keep(key)) }
+    pub fn release_spare(&mut self) { self.map.release_spare(); }
     pub fn try_clone(&self) -> Result<Self, NoMemory> where K: Clone {
         Ok(Self { map: self.map.try_clone()? })
     }
