@@ -1072,6 +1072,57 @@ Measured (December 2, ARM64 QEMU rig, the pair `k5ahead-before-20261202` at main
 
   The work counts for the two wide-spread disk rows go the other way from a regression. disk.walk's case takes 1,498 to 894 anonymous faults, and 0.06 ms more fault time against its 0.77 ms move. The sequential case takes 537 to 61 anonymous faults and 0.66 to 0.20 ms of fault time, and its time goes to the BreenFS writeback thread and `write`.
 
+## 18. R1: ld-breenix symbol lookup for rustc's startup (lane P, December 2)
+
+DEV-194(4) and DEV-204(3). Profiled at main 6596022cb before any code.
+
+### Where rustc's startup time goes
+
+The rig profile `r1-main-20261202` (detached tree at 6596022cb, one profiled sample per case after a warm-up) timed `rustc -vV` at 6.4 ms. Of its 18 user samples (4 kHz), 13 are in ld-breenix, about 3.25 ms. Page faults take about 2 ms: 1,393 copy-on-write faults take 0.91 ms, 924 file-backed faults 0.77 ms and 258 zero-fill faults 0.28 ms. The loader's own system calls (openat, fstat, mmap, mprotect) take under 0.5 ms. hello-object's profile has 14 of its 27 user samples in ld-breenix. Pooled with the six other profiles taken since L1 (December 2: `d2attr-miss`, `d2lock-miss` and `d4nodeadopt-miss` for hello-object, and `k5ahead-miss`, `k5ahead-work-main` and `k5ahead-work-head` for rustc-vv), there are 100 ld-breenix samples over 8 runs. That is about 3.1 ms per rustc start, split as follows:
+
+| Function | Samples | Share | What it does |
+|---|---:|---:|---|
+| `memchr_aligned` | 33 | 33% | NUL search: in `Object::symbol` for each relocated symbol, and over each of the 20,122 dynamic symbols in `dladdr` |
+| `bcmp` | 21 | 21% | the candidate name compare in `lookup_symbol` |
+| `relocate_and_initialize` | 16 | 16% | the RELACOUNT pass and the generic record loop, inlined |
+| `lookup_symbol`, `Resolver::lookup`, `bind`, `symbol` | 20 | 20% | Bloom, bucket and chain probes, records and per-index cache |
+| `OnceCell::try_init` | 8 | 8% | the GNU hash of each name |
+| `dl::address` | 2 | 2% | `dladdr`'s scan, outside its NUL searches |
+
+The interpreter's `bcmp` is compiler_builtins' byte loop (six instructions per byte in `ld-breenix.so`), so a compare costs far more in the guest than on the Mac.
+
+The work, counted by replaying the staged load set (rustc, librustc_driver, libc.so in scope order) through the loader core on the Mac with work counters:
+
+- 16,286 symbolic records ask for S. The per-index cache answers 2,315, and 13,971 go through the scope lookup. 28 of those hit the name cache.
+- **13,971 of 13,971 lookups take the GNU-hash path.** The ARM libc.so is linked with both tables (`build.sh --kd-libc`, `--hash-style=both`) and GNU is preferred, so no lookup falls back to SysV buckets. Per librustc_driver lookup there are 2.02 object probes (rustc's empty Bloom filter rejects, then the driver), 3.04 chain words and 1.0 name compare. 13,495 lookups end in librustc_driver, 476 in libc.so, none in rustc.
+- **13,627 lookups (97.5%) end at the requesting object's own string.** The definition found is the same symbol table entry, so its name is the same bytes in the same string table.
+- **Each such lookup reads its name three times.** It does one NUL search in `Object::symbol` (140 bytes on average), one GNU hash (140 bytes) and one compare against itself (141 bytes with the terminator), so about 5.9 MB in total.
+- **`dladdr` reads 20,122 of 20,122 symbol names.** `Object::address_info` decodes each of the driver's 20,122 dynamic symbols through `Object::symbol`, which NUL-searches each name (2.68 MB per call), to keep the nearest one. librustc_driver imports `dladdr`, and the profile has `dl::address` samples in both rows.
+- Mac timings (loader core, warm, best of 20): the whole scope relocates in 1.40 ms (1.57 ms first). Of that, the RELACOUNT passes take 0.26 ms, the lookups 0.73 ms (0.24 ms of it hashing) and the NUL searches 0.19 ms. One `dladdr` scan takes 0.41 ms (0.57 ms first).
+
+Split of the startup time: relocation processing (the RELATIVE records and the record loop) is about 0.5 ms. Symbol lookup is about 2.0 ms: the compares, probes, hashes and the relocation's share of the NUL searches, splitting `memchr` by the bytes each part searches. `dladdr` is about 0.65 ms. Loading and mapping is kernel time: under 0.5 ms of system calls and 0.77 ms of file faults, plus the 0.91 ms of copy-on-write faults that the relocation writes cause.
+
+### Ranked fixes, with predictions
+
+Predictions take the saved time off the Breenix median of `hl-main2` (rustc-vv 8.78 ms, first-output 7.45 ms, hello-object 16.8 ms) and apply it to the brief's ratios (k5ahead3's after half: 2.04, 2.01, 1.30). Each row runs rustc's startup once.
+
+1. **Read each symbol name once (this PR).** Two changes, measured by one oracle: name bytes read per resolved symbol, and NUL searches per `dladdr`.
+   - (a) **Lookup.** When a hash-matching candidate's name starts at the same address as the query, the name is the same bytes, so only its terminator is checked and the compare is skipped. The NUL search and the GNU hash become one word-at-a-time pass over the name in `Object::symbol` for relocation, and its hash seeds the query. A self-defined lookup goes from three passes over its name to one, and a lookup that ends in another object from three to two. This removes about 97% of the `bcmp` samples and the relocation's share of `memchr`.
+   - (b) **`dladdr`.** The nearest symbol is chosen from the symbol table's numeric fields. Only the chosen symbol's name is then NUL-searched. If that name has no terminator, which no linker writes, the old full scan runs, so that case also keeps the old scan's answer. The NUL searches per call go from 20,122 to 1.
+   - Saving: about 1.7 ms per rustc start (21 of 21 `bcmp`, 33 of 33 `memchr`, about 3 other samples, over 8 runs, less about 0.03 ms of zero-byte tests added to the hash). The sampling error of 100 samples puts the range at 1.3 to 2.1 ms.
+   - Predicted ratios: **compile.rustc-vv 2.04 → 1.64** (1.55 to 1.74); **process.rustc-first-output 2.01 → 1.55** (1.44 to 1.66); **compile.hello-object 1.30 → 1.17** (1.14 to 1.20).
+   - Compile rows with Cargo builds (bobj, bld, bmake, bcc, yes-dev-box, yes-release) save about 1.7 ms per rustc process they start. That is under 2% of each row, inside their noise, so they are not named. cargo-noop starts no rustc.
+2. **DT_RELR (not in this PR).** librustc_driver has 281,474 RELATIVE records in 6.9 MB of RELA. A RELR bitmap would be a few hundred KiB, which removes most of the 0.26 ms (Mac) RELATIVE pass and most of the RELA table's file faults. It needs a relink of the staged toolchain (a DEV-128 stage change) and RELR support in ld-breenix, which `Tags::parse` rejects today. Predicted about 0.4 ms per start: rustc-vv about 1.56 after fix 1.
+3. **Copy-on-write of the relocated pages (kernel, not ld-breenix).** 1,393 copy-on-write faults (0.91 ms) come from the relocation writes into the driver's file-backed writable loads. This is the K5 copy-on-write work, not this lane's loader work.
+
+Lazy binding cannot help here: librustc_driver and rustc carry `BIND_NOW` (`DT_FLAGS`), and ld-breenix relocates eagerly for both `RTLD_NOW` and `RTLD_LAZY`.
+
+### Contracts kept
+
+- **Each symbol binds to the definition it bound to on main.** Scope order is unchanged, and so are interposition (an earlier object's definition wins), weak handling (an unresolved weak reference gives 0) and the eligibility rules (defined, global or weak, default or protected visibility). The compare is skipped only when the candidate's name and the query start at the same address, and its terminator is still checked, so it accepts exactly the candidates the compare accepted. Versioned symbols are outside the loader's profile: `DT_VERSYM` is rejected at parse. No copy relocations are in the input profile (an unknown relocation kind is an error).
+- **Lazy and eager binding:** both paths go through the same `relocate_impl`, and `dlopen` with `RTLD_LAZY` relocates eagerly, as before.
+- **No ABI change:** `LoadedObject`, `Dl_info` and the dl dispatch table are unchanged, and `dladdr` returns the same symbol, including the last of several symbols at one address, as `max_by_key` chose.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
