@@ -5,8 +5,9 @@
 //! for them): the pathname is the bytes before the first NUL. EFAULT when a
 //! byte up to and including that NUL lies outside the process's legitimate
 //! user ranges or cannot be read; ENAMETOOLONG when the first `max` bytes hold
-//! no NUL; ENOMEM when the kernel buffer cannot grow. No byte after the NUL's
-//! page is read.
+//! no NUL; ENOMEM when the kernel buffer cannot grow to hold the bytes before
+//! the NUL (it grows for no byte at or after it, so a fault or the NUL decides
+//! first). No byte after the NUL's page is read.
 //!
 //! The copy reads page-bounded runs of up to `RUN` bytes, not one byte per
 //! read: one user copy for a pathname inside one page, two across a page
@@ -54,45 +55,82 @@ pub fn copy_path(source: &mut impl UserSource, ptr: u64, max: usize) -> Result<V
     }
     let mut bytes = Vec::<u8>::new();
     bytes.try_reserve(RUN).map_err(|_| ENOMEM)?;
+    // A run that does not fit the buffer's spare room is read here first, so
+    // the buffer grows only for bytes before the NUL, as a byte-by-byte copy's
+    // does: a fault or the NUL in the run is found before any reservation.
+    let mut stage = core::mem::MaybeUninit::<[u8; RUN]>::uninit();
     let mut offset = 0usize;
     while offset < max {
         let addr = ptr.checked_add(offset as u64).ok_or(EFAULT)?;
         let page_left = (PAGE - (addr & (PAGE - 1))) as usize;
         let run = page_left.min(RUN).min(max - offset);
-        bytes.try_reserve(run).map_err(|_| ENOMEM)?;
         let filled = bytes.len();
-        let spare = bytes.spare_capacity_mut().as_mut_ptr() as *mut u8;
-        if source.valid(addr, run) {
-            // SAFETY: `try_reserve(run)` left at least `run` spare bytes.
-            unsafe { source.read(spare, addr, run)? };
+        let direct = bytes.capacity() - filled >= run;
+        let dst = if direct {
+            bytes.spare_capacity_mut().as_mut_ptr() as *mut u8
         } else {
-            for i in 0..run {
-                let at = addr + i as u64;
-                if !source.valid(at, 1) {
-                    return Err(EFAULT);
-                }
-                // SAFETY: byte `i` of the `run` spare bytes.
-                unsafe { source.read(spare.add(i), at, 1)? };
-                // SAFETY: byte `i` was written just above.
-                if unsafe { spare.add(i).read() } == 0 {
-                    // SAFETY: bytes `filled..filled + i` are initialized.
-                    unsafe { bytes.set_len(filled + i) };
-                    return Ok(bytes);
-                }
-            }
+            stage.as_mut_ptr() as *mut u8
+        };
+        // SAFETY: `dst` has at least `run` writable bytes: the spare room when
+        // `direct`, otherwise `stage`, and `run <= RUN`.
+        let got = unsafe { read_run(source, dst, addr, run)? };
+        // SAFETY: `read_run` initialized `got` bytes at `dst`.
+        let copied = unsafe { core::slice::from_raw_parts(dst, got) };
+        let nul = nul_index(copied);
+        let keep = nul.unwrap_or(got);
+        if !direct {
+            bytes.try_reserve(keep).map_err(|_| ENOMEM)?;
+            // SAFETY: `try_reserve(keep)` left `keep` spare bytes after
+            // `filled`, and `stage` holds `keep` initialized bytes; the two
+            // buffers are distinct.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    dst,
+                    bytes.spare_capacity_mut().as_mut_ptr() as *mut u8,
+                    keep,
+                )
+            };
         }
-        // SAFETY: the read initialized `run` bytes at `spare`.
-        let copied = unsafe { core::slice::from_raw_parts(spare, run) };
-        if let Some(nul) = nul_index(copied) {
-            // SAFETY: bytes `filled..filled + nul` are initialized.
-            unsafe { bytes.set_len(filled + nul) };
+        // SAFETY: bytes `filled..filled + keep` are initialized.
+        unsafe { bytes.set_len(filled + keep) };
+        if nul.is_some() {
             return Ok(bytes);
         }
-        // SAFETY: the read initialized the `run` bytes.
-        unsafe { bytes.set_len(filled + run) };
         offset += run;
     }
     Err(ENAMETOOLONG)
+}
+
+/// Read the `run` bytes at user `addr` into `dst` and return how many were
+/// read: the `run` bytes in one read when the whole run passes the range check,
+/// otherwise a byte at a time with the per-byte check, stopping after a NUL.
+///
+/// # Safety
+/// `dst` has at least `run` writable bytes.
+unsafe fn read_run(
+    source: &mut impl UserSource,
+    dst: *mut u8,
+    addr: u64,
+    run: usize,
+) -> Result<usize, u64> {
+    if source.valid(addr, run) {
+        // SAFETY: the caller gives `run` writable bytes at `dst`.
+        unsafe { source.read(dst, addr, run)? };
+        return Ok(run);
+    }
+    for i in 0..run {
+        let at = addr + i as u64;
+        if !source.valid(at, 1) {
+            return Err(EFAULT);
+        }
+        // SAFETY: byte `i` of the caller's `run` bytes.
+        unsafe { source.read(dst.add(i), at, 1)? };
+        // SAFETY: byte `i` was written just above.
+        if unsafe { dst.add(i).read() } == 0 {
+            return Ok(i + 1);
+        }
+    }
+    Ok(run)
 }
 
 /// The index of the first NUL in `bytes`, testing eight bytes at a time.
