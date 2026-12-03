@@ -610,6 +610,14 @@ impl DecodedNodes {
     }
 
     pub fn retire_overwritten(&self, prepared: &Arc<commit::PreparedCommit>) {
+        self.retire_overwritten_with_tracking(prepared, true);
+    }
+
+    pub fn retire_overwritten_untracked(&self, prepared: &Arc<commit::PreparedCommit>) {
+        self.retire_overwritten_with_tracking(prepared, false);
+    }
+
+    fn retire_overwritten_with_tracking(&self, prepared: &Arc<commit::PreparedCommit>, track: bool) {
         let mut state = self.state.lock();
         for batch in &state.adopting {
             if let Some(batch) = batch.upgrade() {
@@ -626,7 +634,7 @@ impl DecodedNodes {
             }
         }
         // If the heap refuses to track this batch, keep the device miss path.
-        if state.adopting.try_reserve(1).is_ok() {
+        if track && state.adopting.try_reserve(1).is_ok() {
             state.adopting.push(Arc::downgrade(prepared));
         }
     }
@@ -704,6 +712,9 @@ impl<'a, W: Wait> CachedNodeStore<'a, W> {
     pub fn with_pending(mut self, pending: &Arc<commit::PreparedCommit>) -> Self {
         self.pending = Some(Arc::downgrade(pending));
         self
+    }
+    pub fn clear_pending(&mut self) {
+        self.pending = None;
     }
     /// Another view of the same generation, cache, device and pending
     /// buffers, for a restarted replay of the view this store backs
@@ -825,7 +836,7 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
         // Decode verifies the exact pointer and the complete node layout.
         let node = btree::decode_verified_node::<true>(&self.get(ptr.addr)?, ptr)
             .map_err(|error| error.at_node(ptr.addr))?;
-        self.decoded.insert(ptr, &node);
+        if !checkpoint_scope() { self.decoded.insert(ptr, &node); }
         Ok(node)
     }
     fn get(&self, addr: u64) -> Result<Vec<u8>, Error> {
@@ -855,6 +866,18 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
             bytes.copy_from_slice(&buffer[..NODE_SIZE]);
             return Ok(bytes);
         }
+        if checkpoint_scope() {
+            self.device.read_block(addr, &mut bytes).map_err(|error| Error::Read(ReadFailure {
+                cause: error.into(), addr,
+            }))?;
+            let valid = NodeHeader::decode(&bytes).is_ok_and(|header| {
+                header.addr == addr && header.generation > 0 && header.generation <= self.generation
+                    && header.fs_uuid == self.fs_uuid
+            });
+            return if valid { Ok(bytes) } else {
+                Err(Error::Read(ReadFailure { cause: ReadCause::Verification, addr }))
+            };
+        }
         read_verified_node(&self.cache, &self.device, &self.fs_uuid, self.generation, addr, bytes)
     }
     fn put(&mut self, _: u64, _: Vec<u8>) -> Result<(), Error> {
@@ -869,6 +892,13 @@ impl<W: Wait> Drop for CachedNodeStore<'_, W> {
     fn drop(&mut self) {
         self.cache.discard_clean(&self.device);
     }
+}
+
+fn checkpoint_scope() -> bool {
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    return super::checkpoint::is_funded();
+    #[cfg(not(any(test, target_os = "none", target_os = "breenix")))]
+    false
 }
 
 /// Read node `addr` through `cache` into `bytes` (NODE_SIZE), verifying

@@ -212,9 +212,13 @@ foreground operation, including its existing pressure retry and reserve
 policy. Its grant remains separate from the queue's worker workspace.
 
 PR 2's fixed-state create oracle uses 128 blocks of available headroom for
-the exact leg and 649 for the fast leg on the certified empty image.
-The existing near-full accounting fixture exercises the v1 grant and
-remains the check for its 116-block price.
+the exact leg. On its empty image the certificate gives a level-0, one-node
+SPACE tree. Create costs 160 FS nodes and
+`min(213,027 × (0 + 1), 2 × 1 + 0) = 2` SPACE nodes. The threshold is
+`4 × (160 + 2) = 648` blocks, so 649 takes the fast
+path. A second create must drain that queued prefix before entering the
+exact path. The existing near-full accounting fixture still checks v1's
+116-block price.
 
 ### Custody and return
 
@@ -531,38 +535,50 @@ slices outside an ordinary namespace batch.
 
 ### Persistent index credits (DEV-211)
 
-Use a sparse journal over the frozen FREE, DEAD and PENDING indexes.
-The worker looks up unchanged keys in the frozen indexes and consults its
-journal for replacements, additions and removals. Both FREE orderings
-must see the same changes. PENDING replacements include the keys removed
-by coalescing. This keeps preparation and restart proportional to touched
-keys. After successful publication, fold the journal into the original
-index storage and carry that storage forward. The journal stays private
-until install. A retry discards only the journal and its scratch state.
+The PR 2 worker moves the physical allocator indexes from the frozen
+seed into its private attempt. DEV-39(2) implementation detail. It logs
+sparse inverse changes in place because the foreground fork allocates
+synthetic addresses and never reads those physical indexes. Both FREE
+orderings use the same journal entry for each removal and replacement,
+including split remainders. DEAD records inserted addresses. PENDING
+coalesces only within the attempt's generation, whose entire record is
+discarded on rollback. Promotion, reaping and trim service retain their
+independent v1 admission. The worker defers those slices on the staged path.
+An optimistic failure restores the indexes and their scalar cursors.
+Install carries the same index storage forward and releases the journal
+and unused index spares. No restart copies the installed allocator maps.
 
-Admission needs real normal-allocator backing for new index entries and
-any accompanying index growth. Each operation funds that space before
-publishing. Price FREE additions in both orderings from the operation's
-allocation bound, DEAD additions from its release heads, PENDING additions
-from its delayed heads and retirement bound, and any persistent extent or
-node-map entry from the operation that adds it. Include index container
-overhead in those counts. If credit allocation is refused, return ENOMEM
-before visibility or take the ordered exact path where the existing
-operation can proceed on that path. Unused backing returns at install.
+Admission allocates individual layout-class loans on the normal heap.
+Index directory growth, touched chunks, continuing ROOT records and
+shared freeze headers take those loans. Each slot remembers its original
+layout, so freeing or resizing an installed allocation returns the
+correct backing. Dropping a batch returns every unconsumed slot without
+waiting for installed objects. A successor has separately funded custody.
+The staged mode prices at most one certified create or one page-write
+slice in an open generation. It reserves both FREE orderings for up to
+two remainder inserts per address, including replacement directory room,
+and reserves the PENDING and DEAD updates and single-ROOT continuation
+separately. The production activation remains disabled pending the reader,
+producer and service work in PRs 3 and 4.
 
-The protected workspace pays for the journal, planning, sort and other
-temporary buffers. Assert that its free bytes equal its provisioned size
-after install. Check the same invariant in the host refusal fixture for
-the original sealed prefix and a successor accepted before the first
-retry completes. Keep the normal heap refusing across both installs
-and read both results from the cold checkpoint.
+The protected workspace owns temporary buffers, including the journal,
+planning, node encodings and write submission. The floor covers eight
+node-sized buffers per address in the 162-node certified envelope. The
+per-mount target is RAM/64 between that floor and 32 MiB, under a combined
+RAM/8 workspace budget. Protected publication uses the existing ordered
+uncached write path, so optional cache copies cannot keep the workspace
+past install. Each funded attempt checks the arena's complete return
+after its buffers and headers leave scope. The host fixture observes the
+check after each of two installs with the normal heap refusing and reads
+both writes back from the cold checkpoint.
 
-The existing v1 preparation copy and continuing Files view still move a
-complete `SpaceState` across the publish boundary. In addition to the
-journal, protected retry needs backing for the publication headers.
-The parked path currently calls `publication_storage` before it even
-reopens the seed. Continuing ROOT records and any retained buffer must
-use admission-backed or already-owned storage if they survive install.
+A parked generation's legacy reclaim gate returns ENOMEM even before
+allocation. Protected retry bypasses that wait. Its first storage calls
+would otherwise allocate the device's admission queue (if absent), the
+write group callback and hold group, then the prepared commit slot. The
+device queue is retained and takes an admission loan. The group and
+slot are temporary. Retained successor replay state takes the successor's
+own credit before the next freeze.
 
 Seal before exceeding the protected bound. If a singleton cannot be
 certified from its worst-case shape, the private worker preflight may

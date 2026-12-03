@@ -4,6 +4,7 @@ mod boot;
 pub use boot::FORMAT;
 pub mod btree;
 pub mod commit;
+pub(crate) use crate::memory::checkpoint;
 pub mod commit_policy;
 mod commit_signal;
 pub mod crc32c;

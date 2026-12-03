@@ -591,7 +591,14 @@ impl PreparedCommit {
         }
         let write_window = device.max_write_window_bytes() / sector * sector;
         let run_bytes = if write_window == 0 { RUN_BYTES } else { write_window };
-        let mut uncached = false;
+        // Protected checkpoint encodings already occupy the workspace.
+        // Submit through the existing cache-ordered uncached path so a
+        // cache hit after install cannot keep part of that workspace loan.
+        #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+        let checkpoint = super::checkpoint::using_scratch();
+        #[cfg(not(any(test, target_os = "none", target_os = "breenix")))]
+        let checkpoint = false;
+        let mut uncached = checkpoint;
         let mut write_range = |start: u64, bytes: &[u8]| {
             let mut staged = 0;
             for (i, bytes) in bytes.chunks_exact(sector).enumerate() {
@@ -713,6 +720,15 @@ impl PreparedCommit {
                 }
             }
             let start = addr * (BLOCK_SIZE / sector) as u64;
+            if checkpoint {
+                if whole_slot {
+                    return cache.write_uncached(device, start, bytes).map_err(at(SuperblockWrite));
+                }
+                for (i, bytes) in bytes.chunks_exact(sector).enumerate() {
+                    cache.write_uncached(device, start + i as u64, bytes).map_err(at(SuperblockWrite))?;
+                }
+                return Ok(());
+            }
             if whole_slot {
                 return cache.write_through_blocks(device, start, bytes).map_err(at(SuperblockWrite));
             }

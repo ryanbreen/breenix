@@ -276,6 +276,28 @@ pub fn claim<S: NodeStore>(
     Ok(())
 }
 
+pub(super) fn index_memory<T>(run: impl FnOnce() -> T) -> T {
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    return super::checkpoint::persistent(run);
+    #[cfg(not(any(test, target_os = "none", target_os = "breenix")))]
+    run()
+}
+
+pub(super) fn index_credit_in_use() -> bool {
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    return super::checkpoint::using_credit();
+    #[cfg(not(any(test, target_os = "none", target_os = "breenix")))]
+    false
+}
+
+/// The worker owns the frozen index exclusively. Record inverse changes
+/// before making another change, so preparation can return it to the seed
+/// without copying either ordering of the installed index.
+enum FreeUndo {
+    Put(u64, u64),
+    Take(u64),
+}
+
 /// The FREE items of a space tree, by start and by length. Insertion coalesces
 /// with the immediate neighbors only, exactly as `add_free` does on disk, and
 /// removal splits one range as `claim` does, so the index and the FREE items
@@ -287,6 +309,7 @@ pub struct FreeIndex {
     by_length: OrderedSet<(u64, u64)>,
     blocks: u64,
     node_units: u64,
+    undo: Option<Vec<FreeUndo>>,
 }
 impl FreeIndex {
     /// A copy, for a preparation that may restart (DEV-88(3)).
@@ -296,7 +319,32 @@ impl FreeIndex {
             by_length: self.by_length.try_clone()?,
             blocks: self.blocks,
             node_units: self.node_units,
+            undo: None,
         })
+    }
+    pub(super) fn journal(&mut self) {
+        assert!(self.undo.replace(Vec::new()).is_none());
+    }
+    pub(super) fn commit_journal(&mut self) {
+        if self.undo.take().is_some() {
+            self.by_start.release_spare();
+            self.by_length.release_spare();
+        }
+    }
+    pub(super) fn rollback(&mut self) -> Result<(), Error> {
+        let Some(undo) = self.undo.take() else { return Ok(()) };
+        for change in undo.into_iter().rev() {
+            match change {
+                FreeUndo::Put(start, length) => {
+                    self.reserve_ranges(1)?;
+                    self.put(start, length)?;
+                }
+                FreeUndo::Take(start) => {
+                    self.take(start).ok_or(Error::Invalid)?;
+                }
+            }
+        }
+        Ok(())
     }
     /// Installed FREE capacity. An isolated node consumes exactly one
     /// unit when taken from the end of a run.
@@ -309,8 +357,17 @@ impl FreeIndex {
     }
     /// Room for `ranges` more ranges, taken before a change moves any.
     pub fn reserve_ranges(&mut self, ranges: usize) -> Result<(), Error> {
-        self.by_start.reserve_inserts(ranges)?;
-        self.by_length.reserve_inserts(ranges)?;
+        if let Some(undo) = &mut self.undo {
+            // At most one removal and two pieces, or two merges and one
+            // replacement. Keep room for restoring removed keys as well.
+            undo.try_reserve(ranges.checked_mul(3).ok_or(Error::Invalid)?)
+                .map_err(|_| Error::from(NoMemory))?;
+        }
+        index_memory(|| {
+            self.by_start.reserve_inserts(ranges)?;
+            self.by_length.reserve_inserts(ranges)?;
+            Ok::<_, NoMemory>(())
+        })?;
         Ok(())
     }
     // Callers reserve first, so this cannot be refused.
@@ -319,6 +376,7 @@ impl FreeIndex {
         self.by_length.try_insert((length, start))?;
         self.blocks += length;
         self.node_units += length / NODE_BLOCKS;
+        if let Some(undo) = &mut self.undo { undo.push(FreeUndo::Take(start)); }
         Ok(())
     }
     fn take(&mut self, start: u64) -> Option<u64> {
@@ -326,6 +384,7 @@ impl FreeIndex {
         self.by_length.remove(&(length, start));
         self.blocks -= length;
         self.node_units -= length / NODE_BLOCKS;
+        if let Some(undo) = &mut self.undo { undo.push(FreeUndo::Put(start, length)); }
         Some(length)
     }
     /// Append a FREE item read in key order at mount. Items must not overlap.
@@ -584,7 +643,7 @@ impl Released {
     ) -> Result<(), Error> {
         loop {
             // The merged run's room comes before the staged run leaves its map.
-            self.runs.reserve_inserts(1)?;
+            index_memory(|| self.runs.reserve_inserts(1))?;
             let Some((start, length)) = staged.pop_first() else { break };
             preemption_point();
             let stop = end(start, length)?;
@@ -716,10 +775,21 @@ impl Quarantine {
         self.found = found_after;
         Ok(promotion)
     }
+    pub(super) fn finish_journal(&mut self, generation: u64) {
+        if let Some(released) = self.released.get_mut(&generation) {
+            released.runs.release_spare();
+        }
+        self.released.release_spare();
+    }
+
+    pub(super) fn discard_generation(&mut self, generation: u64) {
+        self.released.remove(&generation);
+    }
+
     /// Detach one generation's runs while the transaction writes to them.
     /// The room to put them back is taken first.
     pub fn take_generation(&mut self, generation: u64) -> Result<Released, Error> {
-        self.released.reserve_inserts(1)?;
+        index_memory(|| self.released.reserve_inserts(1))?;
         Ok(self.released.remove(&generation).unwrap_or_default())
     }
     /// Put back what `take_generation` detached, into the room it took.

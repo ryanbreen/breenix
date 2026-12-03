@@ -149,12 +149,14 @@ pub(super) fn reclaim_frames(frames: usize) -> usize {
 
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if let Some(ptr) = super::checkpoint::allocate(layout) { return ptr; }
         self.front()
             .allocate(layout, kmem::Ctx::Normal, &kmem::KernelCpu)
             .map_or(core::ptr::null_mut(), NonNull::as_ptr)
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if unsafe { super::checkpoint::release(ptr) } { return; }
         unsafe { self.front().deallocate(NonNull::new_unchecked(ptr), layout) }
     }
 
@@ -171,6 +173,17 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if super::checkpoint::scoped() || super::checkpoint::owns(ptr) {
+            let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+            let new = unsafe { self.alloc(new_layout) };
+            if !new.is_null() {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                    self.dealloc(ptr, layout);
+                }
+            }
+            return new;
+        }
         // A block that keeps its place (6.6) is freed later with the new
         // layout by the layer that holds it.
         unsafe {

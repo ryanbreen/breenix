@@ -182,6 +182,7 @@ unsafe impl GlobalAlloc for Counting {
             }
             HostFrameScope::Heap => {}
         }
+        if let Some(ptr) = crate::checkpoint::allocate(layout) { return ptr; }
         note_size(layout.size());
         if heap_refusing() || reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc(layout) };
@@ -200,6 +201,10 @@ unsafe impl GlobalAlloc for Counting {
             }
             HostFrameScope::Heap => {}
         }
+        if let Some(ptr) = crate::checkpoint::allocate(layout) {
+            if !ptr.is_null() { unsafe { ptr.write_bytes(0, layout.size()) }; }
+            return ptr;
+        }
         note_size(layout.size());
         if heap_refusing() || reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc_zeroed(layout) };
@@ -209,12 +214,24 @@ unsafe impl GlobalAlloc for Counting {
         ptr
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if unsafe { crate::checkpoint::release(ptr) } { return; }
         unsafe { System.dealloc(ptr, layout) };
         if crate::memory::file_map::frame_scope() == crate::memory::file_map::HostFrameScope::Heap {
             charge(-(layout.size() as isize));
         }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if crate::checkpoint::scoped() || crate::checkpoint::owns(ptr) {
+            let new_layout = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
+            let new = unsafe { self.alloc(new_layout) };
+            if !new.is_null() {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(ptr, new, layout.size().min(size));
+                    self.dealloc(ptr, layout);
+                }
+            }
+            return new;
+        }
         note_size(size);
         if heap_refusing() || reject(size) || reject_nth() || over_cap(size.saturating_sub(layout.size())) { return core::ptr::null_mut(); }
         let new = unsafe { System.realloc(ptr, layout, size) };

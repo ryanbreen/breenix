@@ -91,6 +91,9 @@ impl SpaceBound {
         }
     }
 
+    pub fn fits(self, credit: EditCredit, capacity: Capacity) -> bool {
+        self.price(credit).is_some_and(|demand| capacity.covers(demand))
+    }
     fn price(self, credit: EditCredit) -> Option<Capacity> {
         if credit.space_changes > self.changes
             || (self.singleton_create && credit != EditCredit::CREATE)
@@ -123,6 +126,10 @@ impl Capacity {
             blocks: blocks.saturating_sub(reserve_blocks),
             units: units.saturating_sub(reserve_blocks.div_ceil(NODE_BLOCKS)),
         }
+    }
+
+    pub fn after_legacy(self, charged: u64) -> Self {
+        self.less(Self { blocks: charged, units: charged.div_ceil(NODE_BLOCKS) })
     }
 
     fn less(self, held: Self) -> Self {
@@ -237,6 +244,14 @@ impl<T> EditQueue<T> {
             Err(record) if self.begin_exact() => Admission::DrainThenExact(record),
             Err(record) => Admission::Wait(record),
         }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.open.records.is_empty() && self.sealed.records.is_empty()
+    }
+
+    pub fn charged_blocks(&self) -> u64 {
+        self.sealed.charged.blocks + self.open.charged.blocks
     }
 
     pub fn seal(&mut self) -> bool {

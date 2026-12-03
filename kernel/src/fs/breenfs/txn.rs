@@ -110,7 +110,17 @@ pub struct SpaceState {
     // the mount's pin table: allocation-time promotion runs inside tree
     // edits, which take no bound argument. Unset outside a mount.
     reuse_bound: Option<alloc::sync::Arc<core::sync::atomic::AtomicU64>>,
+    // An ordinary protected batch never runs service promotion or reaping.
+    // It can only add DEAD addresses and the current PENDING generation.
+    journal: Option<SpaceUndo>,
 }
+struct SpaceUndo {
+    dead_added: Vec<u64>,
+    data_goal: u64,
+    space_nodes: u64,
+    generation: u64,
+}
+
 impl SpaceState {
     /// A copy, for a preparation that may restart (DEV-88(3)).
     pub fn try_clone(&self) -> Result<Self, Error> {
@@ -121,8 +131,40 @@ impl SpaceState {
             quarantine: self.quarantine.try_clone()?,
             data_goal: self.data_goal,
             reuse_bound: self.reuse_bound.clone(),
+            journal: None,
         })
     }
+    fn journal(&mut self, generation: u64) {
+        self.free.journal();
+        assert!(self.journal.replace(SpaceUndo {
+            dead_added: Vec::new(),
+            data_goal: self.data_goal,
+            space_nodes: self.space_nodes,
+            generation,
+        }).is_none());
+    }
+
+    fn rollback(&mut self) -> Result<(), Error> {
+        if let Some(undo) = self.journal.take() {
+            self.free.rollback()?;
+            for addr in undo.dead_added {
+                self.dead.addresses.remove(&addr);
+            }
+            self.quarantine.discard_generation(undo.generation);
+            self.data_goal = undo.data_goal;
+            self.space_nodes = undo.space_nodes;
+        }
+        Ok(())
+    }
+
+    fn accept(&mut self) {
+        self.free.commit_journal();
+        if let Some(journal) = self.journal.take() {
+            self.dead.addresses.release_spare();
+            self.quarantine.finish_journal(journal.generation);
+        }
+    }
+
     pub fn free(&self) -> &space::FreeIndex {
         &self.free
     }
@@ -432,6 +474,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     quarantine,
                     data_goal: 0,
                     reuse_bound: None,
+                    journal: None,
                 }
             }
         };
@@ -440,6 +483,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// The read-only store beneath this transaction's private nodes.
     pub fn base(&self) -> &S {
         self.base.get()
+    }
+    pub fn base_mut(&mut self) -> &mut S {
+        match &mut self.base {
+            Backing::Owned(base) => base,
+            Backing::Borrowed(_) => panic!("only an owned transaction can replace its store"),
+        }
     }
     pub fn view(&self) -> View<'_, S> {
         View {
@@ -489,7 +538,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// shares the frozen layer, so a refused preparation is discarded whole
     /// and `restart_copy` makes the next one from the seed.
     pub fn fork_restartable(&mut self, scratch: S, preparation: S) -> Result<(Self, Self), Error> {
-        let mut copy = self.copy_unfrozen(preparation)?;
+        let mut copy = self.copy_unfrozen(preparation, false)?;
         let scratch = self.fork(scratch)?;
         copy.frozen = self.frozen.clone();
         Ok((scratch, copy))
@@ -503,13 +552,38 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         {
             return Err(Error::Invalid);
         }
-        let mut copy = self.copy_unfrozen(base)?;
+        let mut copy = self.copy_unfrozen(base, false)?;
         copy.frozen = self.frozen.clone();
         Ok(copy)
     }
+    /// The foreground scratch fork never reads the physical allocator.
+    /// Move that allocator into the attempt and keep only its sparse journal.
+    pub fn journaled_restart(&mut self, base: S) -> Result<Self, Error> {
+        if !self.nodes.is_empty() || !self.counts.is_empty() || !self.allocated.is_empty()
+            || !self.data_allocations.is_empty() || self.state.journal.is_some()
+        {
+            return Err(Error::Invalid);
+        }
+        let mut copy = self.copy_unfrozen(base, true)?;
+        copy.frozen = self.frozen.clone();
+        copy.state = core::mem::take(&mut self.state);
+        copy.state.journal(self.generation);
+        Ok(copy)
+    }
+
+    pub fn restore_journal(&mut self, attempt: &mut Self) -> Result<(), Error> {
+        attempt.state.rollback()?;
+        self.state = core::mem::take(&mut attempt.state);
+        Ok(())
+    }
+
+    pub fn finish_journal(&mut self) {
+        self.state.accept();
+    }
+
     /// Everything but the four private maps and the frozen layer, copied
     /// fallibly. The copy reads `base` where the seed read its own store.
-    fn copy_unfrozen(&self, base: S) -> Result<Self, Error> {
+    fn copy_unfrozen(&self, base: S, transfer_state: bool) -> Result<Self, Error> {
         self.healthy()?;
         if self.scratch.is_some() {
             return Err(Error::Invalid);
@@ -520,7 +594,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             root_changes.push_back(change.try_clone()?);
         }
         let promotion = self.promotion.as_ref().map(space::Promotion::try_clone).transpose()?;
-        let mut copy = Self::blank(Backing::Owned(base), self.generation, self.original_space, self.state.try_clone()?);
+        let state = if transfer_state { SpaceState::default() } else { self.state.try_clone()? };
+        let mut copy = Self::blank(Backing::Owned(base), self.generation, self.original_space, state);
         copy.space_root = self.space_root;
         copy.space_nodes = self.space_nodes;
         copy.original_space_nodes = self.original_space_nodes;
@@ -588,6 +663,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub fn space_node_count(&self) -> u64 {
         self.space_nodes
     }
+    pub(super) fn free_capacity(&self) -> (u64, u64) {
+        self.state.free.capacity()
+    }
+
     /// Certify a singleton create when the installed FS and SPACE trees
     /// are both private-to-the-root leaves. The SPACE leaf has room for all
     /// potential new FS addresses, the old FS leaf and both addresses from
@@ -767,7 +846,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// Make PENDING released at or before G-2 allocatable, once per
     /// transaction: the FREE index gains it now, SPACE at settlement.
     fn promote_eligible(&mut self, bound: u64) -> Result<(), Error> {
-        if self.promoted || self.scratch.is_some() {
+        if self.promoted || self.scratch.is_some() || self.state.journal.is_some() {
             return Ok(());
         }
         let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
@@ -823,7 +902,13 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             let count = before.checked_sub(1).ok_or(Error::Invalid)?;
             self.counts.put((start, length), count).map_err(no_memory)?;
             if count == 0 && children {
-                self.state.dead.addresses.try_insert(start).map_err(no_memory)?;
+                if let Some(undo) = &mut self.state.journal {
+                    undo.dead_added.try_reserve(1).map_err(no_memory)?;
+                }
+                let new = space::index_memory(|| self.state.dead.addresses.try_insert(start)).map_err(no_memory)?;
+                if new {
+                    if let Some(undo) = &mut self.state.journal { undo.dead_added.push(start); }
+                }
             }
             let head = self.heads.try_get_or_insert_with((start, length),
                 || Head { before, children: false, new: None }).map_err(no_memory)?;
@@ -860,6 +945,15 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         self.settled()?;
         Ok(self.space_allocated_blocks)
     }
+    /// Validate the continuing store before transferring the allocator.
+    pub(super) fn continue_with(&mut self, base: S, space_root: BlockPtr, generation: u64) -> Result<Self, Error> {
+        let mut next = Self::new_owned_continuing(base, space_root, generation, SpaceState::default())?;
+        next.state = self.take_space_state()?;
+        next.space_nodes = next.state.space_nodes;
+        next.original_space_nodes = next.state.space_nodes;
+        Ok(next)
+    }
+
     pub(crate) fn take_space_state(&mut self) -> Result<SpaceState, Error> {
         self.settled()?;
         let mut state = core::mem::take(&mut self.state);
@@ -1146,7 +1240,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// delete).
     pub fn reserve_root_release(&mut self) -> Result<(), Error> {
         self.healthy()?;
-        self.state.dead.addresses.reserve_inserts(1).map_err(no_memory)?;
+        space::index_memory(|| self.state.dead.addresses.reserve_inserts(1)).map_err(no_memory)?;
         self.heads.reserve_inserts(1).map_err(no_memory)?;
         // A count read from frozen N is not in this map: the release writes
         // a new entry (review M1).

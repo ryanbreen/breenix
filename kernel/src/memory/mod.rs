@@ -17,6 +17,7 @@ pub mod frame_allocator;
 pub mod frame_meta;
 pub mod frame_metadata;
 pub mod heap;
+pub(crate) mod checkpoint;
 mod heap_index;
 pub mod kmem;
 // The pure allocator modules name the allocation contexts and errors as

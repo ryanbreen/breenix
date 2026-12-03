@@ -325,6 +325,13 @@ pub use writer::WriterAdapter;
 mod test_image;
 
 #[cfg(test)]
+#[path = "../../../kernel/src/memory/checkpoint.rs"]
+mod checkpoint;
+#[cfg(test)]
+#[path = "../../../kernel/src/memory/heap_index.rs"]
+#[allow(dead_code)]
+mod heap_index;
+#[cfg(test)]
 mod vfs_support;
 #[cfg(test)]
 pub use vfs_support::{
