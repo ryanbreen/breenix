@@ -22,8 +22,9 @@ activation is a separate decision. [D8 plan](phase3-d8-deferred-edits.md#v1-dura
    well. Fund both effects before exposing the new root.
 3. **Allow a releasing checkpoint below the full hold.** Require a certified
    path from that checkpoint to completed cleanup and an allocatable node
-   unit. Ordinary allocators still leave the full hold. This revises the
-   full-at-install reading of DEV-222(2).
+   unit. Ordinary allocators still leave the full hold. A separate
+   space-reclamation condition for low checkpoints is open after review.
+   Both decisions affect the full-at-install reading of DEV-222(2).
 
 Reject the exhausted line-762 post-unlink image and the fragmented #3511
 image in the writable-space check. Keep explicit read-only access. The
@@ -385,11 +386,35 @@ post-image after complete settlement. A release into PENDING or an
 unreaped subtree supplies future trace credit only. After a low
 checkpoint, block ordinary allocation that cannot leave the full hold.
 Use eligible, productive maintenance to replenish it when possible.
-A shared release may leave insufficient stock to fill the nominal hold
-again immediately. Release admission and recovery remain available at
-the certified lower floor. At completion, the terminal unit persists.
-There is no promise to turn a snapshot-owned block into reusable space
-while its owner is live.
+The certificate funds the service it names. Its empty-schedule floor
+`E` gives no assurance that a new releasing operation can start.
+
+**Open after review (M1).** The shared-orphan cut consumed three live FS
+units without releasing data. Repeated shared unlinks can consume stock
+even after their cleanup ends, at which point the empty schedule still
+certifies `E`. At `B=4`, main's snapshot delete cannot even take its
+standalone grant. The VFS requests a metadata estimate with a minimum of
+24 FS units (96 blocks) before adding SPACE overhead, and the release
+ledger sees at most four blocks. Even with a tighter exact grant, ROOT
+removal and its REF drop must settle in SPACE before reaping can supply
+credit. [VFS snapshot admission](../../kernel/src/fs/breenfs/vfs.rs#L6816)
+[Grant calculation](../../kernel/src/fs/breenfs/vfs.rs#L8934)
+[Release ledger](../../kernel/src/fs/breenfs/reserve.rs#L153)
+[SPACE settlement](../../kernel/src/fs/breenfs/txn.rs#L1390)
+
+The proposed conservative rule is to charge a release and its mandatory
+cleanup against the ordinary hold if the sequence consumes stock and has
+no funded continuation that replenishes the hold. Price the complete
+sequence, including retained copies and promotions, so a positive
+logical release count cannot authorize spending the hold. Permit a
+temporary dip when a certified, pin-eligible service continuation
+restores the hold after quarantine. Keep this rule provisional until the
+actual ROOT deletion grant, SPACE settlement and first productive
+promotion from the held stock are shown to fit. If they cannot fit,
+the coordinator must decide whether to protect a separately priced
+root-deletion route before snapshot creation and subsequent mutations.
+The lower-floor policy and its legacy-image implications remain open
+under DEV-223(2).
 
 ## Legacy images
 
