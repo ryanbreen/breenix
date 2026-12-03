@@ -474,7 +474,8 @@ for the bounded ordered retry or refusal before visibility. Budget
 exhaustion refuses an uncertified candidate after the allowed retry.
 Charge the bounded named-root pricing work as described below.
 Enforce its root-count and work limit at snapshot or clone creation.
-A write with funded space cannot fail because of that limit.
+DEV-230(1) confines pricing-limit errors to creation. A funded write
+must pass this gate. Pricing outside the certified range is open below.
 No backlog length or scaled hold can raise these limits. A legacy mount
 may use its larger evaluation budget and retire debt before taking
 mutations that would need a new certificate.
@@ -859,6 +860,34 @@ range. Exhaustion refuses snapshot or clone creation with EAGAIN
 before ROOT or REF publication. It imposes no count check or
 count-based error on ordinary writes. The pre-write evaluator uses
 its own larger meter for existing images.
+
+**Open review Major under DEV-39(2) and DEV-230(1).** Creation charges
+the worst recheck only within the cuts its certificate covers. Ordinary
+file data allocations add REF entries during SPACE settlement, and an
+insertion that splits the root can grow the tree without adding a named
+root. A successor outside the certified range misses the certificate
+and uses the write's fixed meters, including for the ordered retry.
+The reported `f_bavail` measures stock above the installed hold. It can
+be positive even when the successor cannot be priced within the write's
+budget. For example, if 1,000 roots fit the creation attempt, item and
+fetch budgets and the split needs 22 fetches per root, the recheck needs
+22,000 fetches against 21,096. This is a conditional budget example.
+The admitted root count and the split's actual fetch cost have not been
+established on a disk image.
+[Data allocation](../../kernel/src/fs/breenfs/txn.rs#L875-L884)
+[SPACE REF settlement](../../kernel/src/fs/breenfs/txn.rs#L1409-L1439)
+[Root split](../../kernel/src/fs/breenfs/btree.rs#L1504-L1531)
+[#3523](https://github.com/ryanbreen/breenix/issues/3523)
+
+The coordinator must decide which cuts creation must certify for the
+life of a named root, or which phase renews coverage before the writer
+reaches an uncovered cut and what hold remains valid through that
+transition. The ruling must keep the pricing-limit error at creation
+and preserve the installed floor and restart funding. The production
+check must drive a deterministic SPACE root split on an ordinary write
+with an admitted root set and sufficient block and unit stock. It must
+verify the write and the new certificate install, while creation past
+the certified work limit fails before ROOT or REF publication.
 
 In the 159-unit example, the promotion spends 159 units and credits
 159 units at install, so the route's net unit debit is `159+159=318`
