@@ -512,3 +512,36 @@ fn d8_range_cut_retains_shared_keys_and_dead_extent_ownership() {
     assert!(space::reference(&txn.view(), space_root, extent.phys_start, 1)
         .unwrap().unwrap().refcount >= 18);
 }
+
+#[test]
+fn d8_space_closure_covers_split_and_private_retirement() {
+    let (store, mut fs, old_space, _) = fixture(2, true, 0);
+    let mut txn = Transaction::new(&store, old_space, 2).unwrap();
+    let installed = txn.space_node_count();
+    assert_eq!((installed, old_space.level), (1, 0));
+    for i in 2..620 {
+        txn.insert(&mut fs, key(i), &[0x33; 6144]).unwrap();
+    }
+    for i in 480..620 {
+        txn.delete(&mut fs, key(i)).unwrap();
+    }
+    txn.update_root(1, root_record(fs)).unwrap();
+    let space = txn.settle().unwrap();
+    assert!(space.level > old_space.level, "fixture must grow SPACE");
+    let view = txn.view();
+    let private_space = txn.writes().filter(|(&address, _)| {
+        NodeHeader::decode(&view.get(address).unwrap()).unwrap().tree == 2
+    }).count() as u64;
+    let pending = contents(&view, space, Some(2));
+    assert!(pending.iter().any(|(key, bytes)| key.item_type == format::PENDING
+        && format::Pending::decode(bytes).unwrap().length > 4),
+        "fixture must coalesce released private nodes");
+    let estimate = breenfs_host_tests::reserve::Estimate {
+        space_changes: 213_027,
+        space_height: u64::from(old_space.level),
+        space_nodes: installed,
+        ..Default::default()
+    };
+    assert!(private_space * 4 <= estimate.blocks().unwrap(),
+        "SPACE used {private_space} nodes, exceeding the grant based on installed topology");
+}
