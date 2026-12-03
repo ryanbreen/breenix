@@ -9,8 +9,8 @@ namespace activation remains a separate decision.
 
 **Open coordinator decision.** The full snapshot-deletion witness can
 exceed the foreground work budget after ordinary writes diverge from a
-snapshot. Settle the boundary between the bounded foreground proof and
-post-delete recovery before implementing the admission contract.
+snapshot. Settle the boundary between the bounded foreground witness
+and post-delete recovery before implementing the admission contract.
 [Snapshot-deletion work limit](#snapshot-deletion-work-limit)
 
 **Answers to ledger line 764**
@@ -625,7 +625,7 @@ in SPACE and deletion defers subtree reaping.
 ##### Snapshot-deletion work limit
 
 The ROOT removal and its REF drop are bounded edits. When that drop
-reaches zero, the old tree becomes DEAD. Reaping one node drops its
+removes the last incoming reference, the old tree becomes DEAD. Reaping one node drops its
 outgoing references, so it can make more nodes DEAD. Live writes that
 COW shared paths can turn old descendants into nodes whose only incoming
 edge is from the snapshot tree. The complete deletion witness can
@@ -645,14 +645,27 @@ foreground budget) and at least 4,096 reap attempts. These are work
 envelopes. The point at which a workload sees a miss depends on the
 tree and the reusable dependencies.
 
-DEV-39(2) requires a ruling on whether to separate the bounded proof
+DEV-39(2) requires a ruling on whether to separate the bounded witness
 through a funded productive promotion from certification of the
 remaining DEAD work. Such a split must preserve the pre-write
-writable-v1 check and guarantee a funded, restartable continuation
+writable-v1 check and leave a funded, restartable continuation
 at each published cut. The current full-witness rule can reject
 writes at this boundary, and dropping the witness would give up the
-guaranteed deletion route. The implementation is held on this decision.
-Its check must make a write invalidate the witness in a fixed
+funded deletion route DEV-225(4b) requires. The recommended split stops the
+witness at the route DEV-225(4b) names. That route is ROOT removal,
+its REF drop, SPACE settlement, the reap of the dropped tree root if
+the drop made it DEAD, and the first productive promotion. Its length
+does not depend on divergence. The remaining DEAD work would then be
+certified by a per-step bound in place of a walk. Each DEAD step runs
+from stock that covers its metered per-step cap, and the finite
+reachable DEAD set terminates the work. A reap releases its node and
+each replaced SPACE copy. A SPACE split can still allocate more than
+the step releases, so the bound also needs an amortized argument that
+stock across the T−2 window stays at or above that cap. This plan
+does not yet give that argument. The writable-v1 evaluator and
+the mount limits would accept that bound for DEAD-only work. The
+requested ruling is that change to what the evaluator certifies. The
+implementation is held on this decision. Its check must make a write invalidate the witness in a fixed
 4,096-node divergence case with funded stock, then verify the ruled
 foreground outcome and deletion progress after a restart.
 
