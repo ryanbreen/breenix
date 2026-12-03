@@ -1,0 +1,635 @@
+# Phase 3 D8 deferred namespace edits
+
+Lane S, December 2, 2026. Design for DEV-205(3–4a). The syscall reserves
+resources and publishes a logical edit. The commit worker turns a prefix
+of those edits into a format-v1 checkpoint. The successful syscall is the
+visibility boundary. The successful v1 commit remains the durability
+boundary. D8 removes foreground tree edits and replay for the covered
+operations. D9 owns path-walk optimization and D3 owns the intent log.
+[Foreground and replay attribution](phase3-d2-foreground-edits.md)
+[Per-operation attribution](phase3-d7-create-unlink.md)
+
+The audit's R10 and T4 identify mount exclusion as a serialization point.
+R13 and T3 motivate independent space and memory accounting. R20 describes
+the two-flush checkpoint cost, which stays in v1. R31 explains the directory
+cookie lookup and the separate back-reference proposal. This design uses the
+current BreenFS format and the kernel's own VFS, COW and page-cache contracts.
+[BreenFS format v1](../fs/breenfs-format.md)
+[E3 page-cache locking](e3-page-cache.md#15-locks-and-lock-order)
+
+## Admission credits
+
+### Units and upper bounds
+
+A block is 4 KiB. A node consumes four contiguous blocks. V1 admits eight
+levels including the leaf, so use H = 8 even when the current tree is
+shallower. A point edit has at most H targets and two possible planned
+siblings at each of H − 1 edges. The edit pool allows 2H + 1 fresh split
+or root addresses. Thus its address grant is at most 3H − 2 + 2H + 1 = 39.
+Charge **40 FS nodes per point edit**. This includes addresses allocated and
+retired within the same generation. The planner budgets at most 2(H − 1)
+sibling releases plus H + 1 for empty or collapsed nodes. Charge **32
+extra release heads per point edit** beyond the old address replaced by
+each COW allocation. No credit depends on finding a private leaf.
+
+Removing an inode's entire key range needs a second primitive. Current
+`delete_inode` walks every item. An empty directory can still have arbitrarily
+many XATTR buckets, and an orphan can have arbitrarily many extents. The
+worker must cut the contiguous inode key range by two boundary descents.
+At each level, COW at most two partially covered nodes, remove the fully
+covered child edges, and repair the surviving key fences. A detached intact
+subtree drops one incoming reference with `children = true`, leaving its
+outgoing references to v1 DEAD reaping if the incoming count reaches zero.
+A replaced boundary node transfers the surviving edges as the present COW
+path does and drops the removed edges. A boundary leaf drops the removed
+EXTENT references individually. Apply the cut without occupancy rebalancing.
+V1 permits underfull nonempty nodes. Remove empty nonroots and collapse a
+single-child root. An empty replacement leaf, if needed, takes the slot of
+the replaced root. The resulting bound is **16 FS node addresses and
+7,056 direct release heads per range cut** (2H nodes × 441 entries).
+Shared outgoing increments from the copied boundary nodes are counted
+separately. A cut changes the same v1 keys and ownership as whole-inode
+deletion. It moves the recursive release of dead descendants to the existing
+reaper. This primitive is a prerequisite for enabling deferred deletion.
+[Point planner](../../kernel/src/fs/breenfs/btree.rs#L1596)
+[COW and outgoing references](../../kernel/src/fs/breenfs/txn.rs#L900)
+[Current deletion and orphan handling](../../kernel/src/fs/breenfs/ops.rs#L2048)
+[V1 node and ownership invariants](../fs/breenfs-format.md#3-invariants)
+
+Each new FS address can open one allocation head and one old-address head.
+Copying a shared internal node can add 441 outgoing references. A leaf can add
+at most floor((16,384 − 48) / (21 + 24)) = 363 EXTENT references. A delayed
+head can make at most three SPACE item changes (two FREE remainders and
+REF/DEAD/PENDING, or fewer when settling an existing address). Count one
+ROOT update per touched root per generation. For P point edits and R range
+cuts, let F = 40P + 16R and C = 3 × ((2 + 441)F + 32P + 7,056R + 1).
+C is a worst-case count of external SPACE item changes including a ROOT
+update. With a worker-issued certificate that no node can be shared during
+the batch, replace 441 in the term multiplying F with 0. A snapshot, clone
+or outstanding DEAD reference can invalidate that certificate. Keep the
+full 7,056 range term in either case.
+
+| Syscall shape | Worst-case FS item work | P | R | FS nodes F | Fixed FS blocks 4F | SPACE changes C, shared case | Inode IDs |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| create, including mknod and create-open | Child INODE, DIR_ENTRY, DIR_INDEX, parent INODE | 4 | 0 | 160 | 640 | 213,027 | 1 |
+| unlink | Remove binding and update parent (3), victim INODE and ORPHAN (2), final ORPHAN and possible TRIM removal (2), victim range | 7 | 1 | 296 | 1,184 | 415,227 | 0 |
+| mkdir | Child INODE, DIR_ENTRY, DIR_INDEX, parent INODE | 4 | 0 | 160 | 640 | 213,027 | 1 |
+| rmdir | Remove binding and update parent (3), victim range including XATTR | 3 | 1 | 136 | 544 | 202,203 | 0 |
+| rename | Source removal, destination removal and insertion (3 each), moved INODE (1), victim INODE and ORPHAN (2), final ORPHAN/TRIM (2), victim range | 14 | 1 | 576 | 2,304 | 788,019 | 0 |
+| link | New DIR_ENTRY and DIR_INDEX, parent INODE, target INODE | 4 | 0 | 160 | 640 | 213,027 | 0 |
+| symlink | Create plus one INLINE target (≤4,095 bytes) | 5 | 0 | 200 | 800 | 266,283 | 1 |
+| setattr, including chmod | INODE replacement | 1 | 0 | 40 | 160 | 53,259 | 0 |
+
+The block grant also includes four blocks per funded SPACE node. With v1's
+SPACE closure bound in §2.8, use
+`S(C; n, h) = min(C × (h + 1), 2n + h)`. The latter term covers the
+self-generated SPACE changes as paths become private. Here `n` bounds the
+SPACE topology used by the allocator's closure and `h` is the maximum
+permitted root level for the segment (use 7 when uncertified). Use the
+worker's geometry and closure certificate described below. An isolated
+operation costs `F + S(C; n, h)` nodes and `4 × (F + S(C; n, h))` blocks.
+Over an open batch with admitted charge A, the added charge is only
+`S(A + C; n, h) − S(A; n, h)`. Budget `S` once for the aggregate. At a
+batch boundary charge the successor independently while its predecessor is
+outstanding. No namespace op allocates a data block. The two separate
+write cases described below use the data grant in addition to any metadata
+charge. [V1 reservation bound](../fs/breenfs-format.md#28-enospc-reservation)
+[Estimate and grant accounting](../../kernel/src/fs/breenfs/reserve.rs)
+[SPACE settlement and delayed heads](../../kernel/src/fs/breenfs/txn.rs#L1231)
+[Namespace edit counts](../../kernel/src/fs/breenfs/ops.rs#L1812)
+
+### Mount accounting and structural limits
+
+- Under the overlay lock keep the installed allocatable FREE block count,
+  the number of disjoint four-block units it contains, charged data blocks
+  and node units, per-batch FS and SPACE debt, overlay/queue memory and
+  workspace claims. Initialize and maintain the unit count as
+  `sum(floor(FREE_run.length / 4))` by adjusting the affected run
+  contributions on split, coalesce and install. Exclude rings, owned
+  allocations and all PENDING from new D8 grants until eligible space has
+  been promoted and installed. Keep the block and node counters together.
+  An ordinary legacy data allocation must debit any four-block units it
+  breaks before it can consume them. If its preferred placement would
+  violate a grant, try a placement that preserves the grants or shorten
+  the run under the existing partial-write contract. The D8 allocator
+  takes each four-block node from an end of a supplied run so the node
+  unit count falls by exactly one. Count a data block as costing up to
+  one unit unless the allocator has segregated it into a remainder. The
+  same ledger covers all tags on the writer and all allocation paths,
+  including trim, roots and reaping. The mount lock still protects its
+  private FREE index. Keep housekeeping/promotion separately funded and
+  detached from the ordinary batch's guarantees.
+  [FREE index and fit checks](../../kernel/src/fs/breenfs/space.rs#L282)
+- Reserve against available blocks *and* units for the active batch and the
+  outstanding frozen batch. Use checked arithmetic. Protect the v1
+  `global_reserve` from allocating operations, including overwrite rename,
+  as the present calls do. Unlink and rmdir may use the freeing reserve.
+  A maintenance slice that depends on later PENDING reuse can run only
+  when the actual promotion has made the space available. The worker
+  provisions room to promote and certify further FREE before foreground
+  reservations exhaust it. `statfs` publishes the installed total and
+  availability with outstanding charges and the reserve deducted once.
+  [Current namespace reservation policy](../../kernel/src/fs/breenfs/vfs.rs#L2609)
+- A counter grant covers resource exhaustion. Admission also checks
+  representability. Validate the v1 name, collision-bucket byte limit,
+  cookie, link and inode counters, including scheduled changes to the same
+  bucket or inode. The geometry certificate carries an upper bound on the
+  successor SPACE topology including already funded growth. Refresh it on
+  install or under a worker barrier. It also carries root split headroom
+  at the maximum permitted height and refcount headroom against the shared
+  copy budget. In a root of level below 7, charge every potentially growing
+  point edit as one child addition once that root reaches level 7. A split
+  starts a two-child root, so advance a conservative height/headroom cursor
+  with `RootGrowth`'s rule. A point-level bound on logical allocations is
+  insufficient when a height-7 root could split. For refcounts, certify an
+  upper bound on the highest installed count plus every accepted but
+  unsettled outgoing increment. The worker can maintain a conservative
+  high-water bound and refresh it off the foreground path. Snapshot
+  barriers share that bound. If the bounds cannot certify the next edit,
+  close the admission prefix before the request, and let the worker
+  validate the exact candidate against the prepared prefix in a private
+  attempt. Admit the candidate only after the worker has secured its
+  complete shape, SPACE closure and workspace grant. Otherwise report the
+  existing limit/error before visibility. A fully funded request retains
+  its certificate or exact prepared materialization through freeze.
+  Do not make a speculative `2n + h` grant from a stale installed node
+  count or rely on a tree walk after admission to find spare resources.
+  PR 2 must verify that the v1 closure calculation covers the actual
+  allocation stream, including growth, retired private nodes and PENDING
+  merges, before enabling the counter-only path. The exact-preparation
+  path is the safety fallback for an uncertified shape, with validation
+  on the worker and the caller outside exclusion. If a sort schedule
+  cannot keep a certificate, retain the verified edit order for that
+  batch. Use the exact path when the installed topology and the current
+  shape envelope yield no proven upper bound on the closure's node units. [Height and edit planning](../../kernel/src/fs/breenfs/btree.rs#L843)
+- A create/mkdir/symlink consumes one ID from the applicable ROOT's
+  monotonic `next_inode` high-water mark. The grant is one of that root's
+  remaining representable IDs. Assign it with the enqueue, using the v1
+  tag scheme and the current tagged upper limit. A failed provisional
+  reserve returns the ticket. Once admitted, even create-then-remove
+  advances the checkpoint's ROOT mark, and a deletion never returns that
+  number to circulation. Return an unused inode ticket on prepublication
+  rollback only. Open VNodes carry an incarnation identity and a separate
+  pin. The worker fills the v1 birth generation from the assigned checkpoint
+  and reconciles the same identity on install.
+  [Current ID allocation](../../kernel/src/fs/breenfs/ops.rs#L1944)
+- Failed disk or unit reservation returns ENOSPC in the syscall after the
+  existing allowed pressure retry outside locks. A configured quota check
+  charges its owner and returns EDQUOT at this same boundary, including
+  any owner transfer, before changing the overlay. Return unused quota
+  estimates at settlement. Actual charges follow the installed resource
+  and open-orphan ownership until release. DEV-39(2) code-fit detail.
+  BreenFS v1 has no quota ledger and uses EMLINK for representational
+  inode/cookie/link exhaustion. Keep that errno and an inactive quota
+  check on v1 rather than mapping those errors to EDQUOT or adding a
+  quota format. Bucket overflow still returns ENOSPC.
+  [Present syscall error mapping](../../kernel/src/fs/breenfs/vfs.rs#L8415)
+
+### Custody and return
+
+Provisional name, inode, pin, receipt, record and workspace capacity is
+taken before publication. A refusal returns all of it without burning
+an inode number or sequence. The queue owns the accepted grant. The
+detached attempt can consume only its funded units. It owns tentative
+addresses while readers continue to use the overlay. On a restart the
+attempt returns those tentative addresses to its starting allocator and
+the logical grant stays with the sealed batch. After successful prepare
+and SPACE settlement, return the slack in a single ledger update,
+retaining the actual allocation charge and the independent service debt.
+Installation swaps the allocator counts and retires the matching
+generation's charges together, with no interval that charges an installed
+allocation twice. A retirement or crash leaves the normal v1 quarantine.
+A logical deletion creates no immediately free blocks. An install records
+the amount released to PENDING and the later eligible promotion earns
+back units, subject to generation pins. A worker or syscall releasing
+credit wakes pressure waiters after dropping its locks.
+[Existing retire/release distinction](../../kernel/src/fs/breenfs/reserve.rs)
+[Pin-aware reuse rule](../fs/breenfs-format.md#25-transactions-commit-and-recovery)
+
+A surviving hard link needs no orphan debt. On the last link, split out the
+range cut and ORPHAN/TRIM cleanup from that edit's credit. Transfer it to
+the orphan identity until the last open/map pin drains and the cleanup
+installs. When orphan cleanup moves to a later generation, keep its
+maintenance credit intact and use the service envelope for any additional
+SPACE topology charge before accepting other work. Mount recovery rebuilds
+cleanup debt from installed ORPHAN/TRIM records before ordinary allocation.
+It uses the existing v1 recovery reserve for pre-D8 orphans and the
+bounded service path for subsequent work. Reaping DEAD descendants adds
+one bounded service slice with the existing reaper's separate allowance.
+No new OP/ORPHAN kind is written. An empty directory is removed whole in
+its namespace transaction, since v1 forbids a zero-link directory orphan.
+
+## Live view and operation semantics
+
+The writable mount publishes one versioned view. It holds a pinned immutable
+installed checkpoint, the sealed prefix and the open suffix. A snapshot of
+the view has a base generation, an installed sequence, a visible sequence
+and immutable overlay roots for that interval. The slots in a published
+snapshot are never rewritten in place. Retired snapshots keep their
+checkpoint and page references until readers drop them. Hold the existing
+device generation pin for each published base for the life of its view
+and any detached reader. Acquire the next base's pin before publishing
+that view. A read-only observer on a separate mount follows the device's
+published checkpoint as it does today.
+
+Use root identity including attachment incarnation, local inode and, where
+applicable, inode incarnation in the keys. Maintain:
+
+- A name index keyed by `(root, parent, name bytes)` with a binding
+  (child, kind, cookie) or whiteout. Keep directory size, next cookie,
+  link count, parent, change versions and provisional bucket deltas in the
+  inode/directory overlay. Track bucket byte totals for v1 encoding.
+- A cookie index keyed by `(root, parent, cookie)` with a binding or
+  tombstone for each changed DIR_INDEX item. For a base name whose cookie
+  is missing, the name whiteout also suppresses its old index entry.
+  The worker resolves and checks its cookie with today’s v1 directory
+  scan before emitting the delete. A base record is suppressed only
+  if its exact name is superseded and its cookie comes from the older
+  view. A reused name has a new binding and cookie.
+- An inode index with metadata post-images, deletion tombstones,
+  provisional identity for births, symlink payloads, and separate
+  open-orphan state. For data, retain page versions and EOF/extent-mask
+  boundaries in the existing cache's generation accounting. A directory
+  name and the inode it names come from the same view. Published metadata
+  may be shared by all hard-link names. Store the latest modification
+  sequence per inode and an attachment/namespace version for name caches.
+
+Stage fallible memory, names, vnode and fd preparation, policy inputs and
+cold reads before the publish step. A cold lookup pins the view, fetches
+outside overlay exclusion, then revalidates the versions it read, including
+absence and cache misses. A waiter never holds provisional credits or the
+overlay lock while it parks. In the publish step verify attachment, freeze
+status and all expected names, credentials-derived checks and attributes
+against that view, take credits, and link the complete overlay delta,
+intent and pin changes at one sequence. Neither tree materialization nor
+allocation occurs in this step. Retry when input versions turn stale. A
+prepared fd is installed through pre-reserved capacity. If creation would
+fail its open callback, publish neither the name nor the fd. Existing
+read-only, covered-mount, sticky, ownership, type, and cross-root policies
+apply to the same identities and versions. [Create-open and VFS checks](../../kernel/src/fs/breenfs/vfs.rs#L7139)
+[Name walk](../../kernel/src/fs/namei.rs#L503)
+
+| Reader | Lookup order and consistency |
+| --- | --- |
+| Path walk and permission checks | Consult the newest binding/whiteout, then the sealed prefix's overlay, then the pinned base. Dot is the same directory and dot-dot uses the effective parent. Follow symlinks through the effective INLINE target and the usual namei rules. The existing mount-cover checks still surround filesystem traversal. A warm positive or negative dentry can answer only if its parent incarnation and directory binding version match the pinned view. Results that straddle a rename revalidate their affected ancestor versions before reuse. |
+| stat, lstat, fstat and permission attrs | Resolve the inode/incarnation in the same view, then prefer open overlay metadata, sealed overlay and base. Apply current touch and dirty-page accounting to that version, including EOF and `nblocks`. A resident attr snapshot needs the same inode and touch versions. Path stat honors name removal. Fstat through a retained pin can see link count zero and current orphan attributes. |
+| readdir/getdents | Start with the effective directory and dot/dot-dot. Merge the base DIR_INDEX range with sealed and open cookie deltas in ascending cookie order. Skip masked entries and emit the winning binding once. Resume at the last accepted cookie + 1, preserve surviving cookies and allocate a fresh destination cookie on rename. Pin one view for a getdents call and use the next call's view with the saved cookie. No whole-directory copy is required. |
+| open/lookup_open | Resolve from the same effective name and inode as path walk. An ordinary open or cache-only open rechecks the identity and reserves its pin before committing the result. A last unlink racing an open either sees the new pin or prevents the pathname open from taking it. A pinned vnode remains usable by its open description and mappings after name removal. Retain the current directory pin rules for rmdir. |
+| readlink, xattr reads, data reads and mmap fills | First resolve the inode and its incarnation. Read symlink bytes or inode-associated overlay state before the base. Xattr reads take the effective inode and the view containing their write barrier. Data reads honor overlay EOF/extent masks and prefer the newest matching cache/dirty page version, then the older sealed pages, then verified extents of the pinned base. Zero fill requires a known hole or EOF. A fill returns a versioned result and rechecks it before publishing. |
+| fsync, fdatasync, syncfs, sync and sync-class mapping/data operations | Capture the appropriate accepted-sequence and dirty-page fence. An inode or file-description clean shortcut requires installed coverage of its last relevant edit, pending touches and map changes, including a new inode or a zero-link open inode. A dirty sync uses the existing mapped-page writeback fence and waits for the v1 generation covering the target. A mount-wide barrier includes the complete accepted prefix at its cut. |
+
+Changes bump only affected name/directory and inode versions. Use those
+versions on all cache shortcuts, including directory-open, cached negative,
+and cached inode attribute paths. A fast return compares its version
+before completing. Cache fills and physical eviction can run later. A
+stale fill loses to the new version even if it finished I/O before install.
+Queue handoff and apply leave the logical view intact. After installation
+publish the next base and visible suffix in one swap, then retire exactly
+the entries covered by the installed sequence. An older retire event must
+never erase a newer post-image for the same key. Underlying decoded
+nodes keep their v1 location/generation identity. [Current lookup and inode paths](../../kernel/src/fs/breenfs/vfs.rs#L6880)
+
+### Namespace mutations and data integration
+
+- **Create, mkdir and symlink.** Publish the new binding, assigned cookie
+  and inode, parent's times and size, and parent link count or symlink
+  payload as appropriate. Preserve setgid/default attributes, file type,
+  and create-open's failure-before-name contract. Bind the vnode's
+  incarnation before returning. A directory has an effective parent and
+  nlink 2 as soon as it can be looked up.
+- **Link and unlink.** Link adds a distinct binding and increments one
+  inode's nlink. Reject directory links and resurrection of a zero-link
+  source. Unlink removes only the selected name. Surviving links observe
+  the decremented count, ctime and identical identity. Last unlink hides
+  the name immediately, makes the inode accessible only through its
+  existing pins and records the v1 ORPHAN change. Last close or unmap
+  queues cleanup without allocating a new grant. Use the orphan's
+  prefunded request slot or an intrusive ready flag to deliver that event.
+  Cache-owned pins are released outside exclusion. Reclaim tests actual
+  open and mapping lifetime, including events accepted after the prefix
+  boundary. A last-close event after the cut belongs to the next prefix.
+- **Rmdir.** Check effective emptiness and the existing busy-directory
+  rule, invalidate the name and update the parent and subdirectory link
+  count as one change. A stale vnode cache entry cannot reopen the
+  removed directory. Reclaim the victim key range in that same v1
+  checkpoint. A child create and rmdir can each win only in an order
+  consistent with the tested emptiness.
+- **Rename.** Precheck source and destination, type and emptiness, mounted
+  or held directory policies, permissions, cookie overflow and collision
+  capacity. Resolve the ancestry check against effective parent pointers
+  and revalidate every ancestor read, including dot-dot through a pending
+  move. Source removal, destination removal when present, destination
+  insertion, timestamps, moved directory parent, and parent counts become
+  visible together. The destination victim uses the same orphan or empty
+  directory policy as the corresponding removal. Preserve no-replace,
+  same-inode no-op, cross-root and unsupported exchange behavior.
+  Consecutive renames or link and unlink through a different name use the
+  latest effective inode and binding.
+- **Setattr.** Check expected mode, ownership and times against the effective
+  inode, then publish one inode update and ctime under the same sequence as
+  permission invalidation. Existing hard-link aliases and open descriptions
+  see the new attrs. A setattr after a write preserves that write's size,
+  allocation and relevant timestamps. This is the v1 `SetAttr` shape.
+  Truncate/resize is a separate VFS operation with its existing revocation
+  and trim path. A shrink masks the tail before it can be consulted by a
+  subsequent reader or write. Pending attrs, touches, resize and writes
+  share the sequence discipline so an older inode replacement cannot
+  restore a stale EOF, mode or time. [SetAttr and TRIM](../../kernel/src/fs/breenfs/ops.rs#L2743)
+- **Write bridge.** A new vnode can accept a first, single-page write into
+  the existing dirty cache before its create is materialized. The page
+  starts as a hole verified by the overlay birth. Charge one data block
+  and up to one four-block unit for fragmentation, at most three point
+  edits (INODE and EXTENT plus a drain INODE), and one extra allocation
+  head. The conservative bound is F = 120, C = 159,774, and
+  `1 + 4 × (120 + S)` blocks, with no extra inode ID. Give the record
+  the page version, size and times at publication and drain it after the
+  birth in the same prefix or a successor. The existing dirty budget,
+  data custody and mapped-page fences still apply. For general writes
+  and resize, use the existing data/trim grants and ordering. If an
+  operation depends on queued metadata the existing path cannot consume,
+  hand the affected prefix and operation to the worker in order and wait
+  for private materialization before publishing the new data mutation.
+  This bridge does not require an fsync. A direct mutator cannot change
+  installed state behind the overlay. Treat writeback, atime, resize,
+  xattrs, snapshots, root-freeze, attach/detach and clean unmount as
+  ordered producers or barriers through this handoff. Take a barrier
+  for both roots where the current root operation requires it. Root
+  freeze closes its admission gate before sampling the sequence and
+  keeps the existing writable mapping policy. An operation with an
+  unimplemented overlay dependency remains on the ordered bridge.
+  [V1 data admission](../../kernel/src/fs/breenfs/vfs.rs#L2480)
+  [Page-cache data and generation fences](e3-page-cache.md)
+
+### Exclusion
+
+The foreground metadata publish step takes the overlay lock alone. A
+contended or cold read fetches from the pinned base outside that lock.
+Under overlay exclusion run only bounded counter and pointer operations.
+No callbacks, device I/O, dynamic allocation, cache locks, waits, generation
+pin acquisition or reference destructors run there. Prepare and release
+such resources outside it. For data mutations the existing file-cache
+`io` gate can precede overlay publication. Prepare page state and any
+page-tree change outside overlay exclusion under `io`, and publish a
+versioned page handle and EOF with the logical edit. Reads and fills check
+that page version under the existing cache protocol. Neither overlay
+holder nor worker takes `io` in reverse. No page-cache inner lock nests with
+the overlay lock. Logical cache invalidation happens at the version bump,
+so physical cache work can follow outside it.
+
+The worker takes the device PublishToken and MountLock at their existing
+points, applying private COW edits under MountLock. It may briefly take
+overlay exclusion innermost to seal or install metadata and settle credit.
+Worker ordering is `PublishToken (if held) → MountLock → overlay`.
+No foreground path takes MountLock, PublishToken, or any page-cache
+lock while holding overlay exclusion. Snapshot selection and generation
+pin acquisition use their existing paths outside overlay exclusion. A
+cold storage fetch records and releases all exclusion before I/O. Wake
+delivery and destruction of old views run after release. Existing
+MountLock/page-cache lock edges remain in E3 order.
+[Existing device and publication locks](../../kernel/src/fs/breenfs/vfs.rs#L516)
+[E3 lock order](e3-page-cache.md#15-locks-and-lock-order)
+
+## Queue, scheduling and worker memory
+
+One mount-wide FIFO sequence orders all accepted logical edits and
+barriers. Each immutable record carries its root identity, stable IDs
+and cookies, operation timestamp, preconditions already checked, affected
+key or key-range actions, optional pinned payload, and single-owner credit.
+A last-link and its optional later cleanup are distinct ordered actions.
+No worker callback rechecks access policy or consults current wall time.
+Keep one sealed prefix and one open suffix, with both bounded. Seal
+when the existing age, dirty or pressure policy fires, the next record
+would exceed the work limit, or a barrier asks to drain. Put real pressure
+on admission and wake a worker when a seal becomes possible, with one
+epoch signal per transition. A sync fence has its own preallocated receipt
+slot or generation wait fallback. It consumes no record credit and can
+force a short batch.
+
+1. Under the overlay lock, detach the largest allowed consecutive prefix
+   through the requested cut, or the batch cap if it is earlier. A
+   requested sync through a later sequence stays pending across successive
+   prefixes. Capture the accepted intents, credits, parent view, open
+   state and dirty-page frontier. New edits append behind the cut and
+   continue to see its overlay. At most one prefix can own the next v1
+   publication. Until the applied prefix is frozen, only the worker
+   uses its private tree roots.
+2. Lower records in sequence order against the base and the prefix's
+   logical changes. Resolve base directory cookies, hash collisions,
+   expected preimages and data/orphan dependencies here. Keep each
+   syscall's complete effect in the same batch. Within a barrier-delimited
+   interval, collect final point edits by `(root, Key)` and sort by root
+   and increasing key. Keep operations in original order for overlapping
+   ranges, EXTENT ownership deltas and any dependency whose net effect
+   cannot be proven from the ordered logical plan. Fold repeated point
+   keys only after deriving their final image and the equivalent reference
+   changes from that plan. A canceled create still burns its ID and
+   cookie. A range cut, snapshot, truncate/page fence or sync cut closes
+   a sort interval where a later edit relies on its result. Rearrangement
+   must fit the certified structural envelope. Use the verified
+   sequence order if rearrangement could overflow or grow an extra level.
+3. Plan and apply against the worker's private COW tree under MountLock.
+   Descend sorted keys with the actual current fences. Keep the first
+   private leaf and ancestor copies in the transaction and reuse them
+   for subsequent edits to those paths. Changes to a split fence
+   re-route the next key. Refcount heads aggregate by extent, the SPACE
+   tree settles the funded work, and encoding uses the final reachable
+   image once per node. Preserve v1 generation freeze after the queued
+   prefix's FS-tree apply. The existing freeze captures the private
+   roots and pages for v1 preparation/publication. Settle and encode out
+   of foreground exclusion as in the current path. A contiguous key
+   run may use bounded plan/apply shares under MountLock with the
+   same private transaction. A plan that misses a decoded node stages
+   the fetch with the base pinned and resumes under MountLock after I/O.
+   Foreground readers never help replay it.
+   [Fallible plan and apply boundary](../../kernel/src/fs/breenfs/ops.rs#L1103)
+   [Current freeze](../../kernel/src/fs/breenfs/vfs.rs#L5290)
+4. After durable install, publish the base pair, retire the installed
+   grants and overlay prefix, wake completed receipts, and schedule
+   any newer work. Keep old-view identities and pages alive through
+   their existing reader pins. Both allocation and logical apply
+   remain private until installation, even when the worker prepared
+   only part of the read-visible prefix.
+
+### DEV-203 reservation and restart
+
+At writable mount, take protected backing for **one maximum sealed
+batch's** retry, including its generation-freeze and publication headers,
+tree apply, settlement and node encoding. Use a RAM-relative per-mount
+cap with a floor for the maximum supported certified singleton and a
+ceiling charged against the system-wide filesystem reservation pool.
+Acquire actual allocator backing for the cap. An accounting promise
+cannot make a refused heap request complete. If the mount cannot provision
+its cap, it keeps the v1 writer with D8 inactive. Cap selection and exact
+allocation sizes are part of PR 2's implementation and must be checked on
+both architectures.
+
+Price the batch at append. The bound sums retained intent and payload
+metadata, sort actions and index, decoded nodes and encodings
+(`16,384 × (F + S)` for encodings), planner copies, staged-write shells
+(`(3 × 7 + 4) × P` for point planning), split/sibling spare vectors and
+their slots, REF/count/allocated map entries, and FREE/DEAD/PENDING
+restart deltas. Derive all remaining byte terms from checked allocator
+layouts and bucket/page maxima, including allocator rounding and index
+growth. Count worst-case range boundary entries, old/new PENDING coalesces,
+and device/cache publication staging within the reservation. Charge page
+frames separately against the existing dirty budget and retain immutable
+handles through the cut. Bound restart by cloning a touched index chunk
+or recording a bounded undo entry for each affected range/edge. The
+production restart currently copies whole FREE, DEAD and PENDING state.
+A fixed cap over only leaf encodings cannot cover that path on a large
+volume. Use the touched-state copy/journal in both the normal attempt
+and protected retry, with separately budgeted promotion/reap slices.
+[Current restart copy](../../kernel/src/fs/breenfs/txn.rs#L520)
+[V1 parked generation](../../kernel/src/fs/breenfs/vfs.rs#L5735)
+
+Seal before exceeding the protected bound. If a singleton cannot be
+certified from its worst-case shape, the private worker preflight may
+certify a smaller exact bound before publication. If even that cannot
+fit, fail at the syscall with ENOSPC under DEV-203's sizing rule. ENOMEM
+while staging the foreground's own record or provisional resources
+still fails before visibility. Keep backing for the sealed retry and
+room to admit a bounded successor distinct from the protected pool.
+Ordinary writers and admissions waiting on pressure never draw on the
+protected backing.
+
+On worker ENOMEM, retain the exact sealed sequence, visible overlay and
+receipts. Discard or undo only the private attempt, restore its allocator
+custody, and retry that same batch from the same base using the protected
+pool. If the refusal occurs before the v1 generation freeze, the **logical
+batch** is already frozen. If it occurs in v1 preparation, leave the
+generation frozen with the same logical batch and receivers. No splitting,
+reversing or paying a prefix on failure. A reserved workspace also includes
+the finalization needed to return the pool, so there is no wait for memory
+held by a blocked writer. New suffix edits can proceed within their own
+caps. The next prefix cannot overtake this one. Protected retry may still
+receive a genuine v1 I/O or corruption failure, reported by the existing
+failed-mount and writeback-error paths. ENOSPC or an accounting-induced
+ENOMEM on the protected apply is a defect. Fail closed, keep the accepted
+state accounted for, report EIO through durability requests, and never
+pretend that an edit rolled back successfully. [DEV-183 and D2 retry](phase3-d2-foreground-edits.md#d2-split-after-dev-183)
+[DEV-202 and D3 workspace rationale](phase3-d3-intent-log.md#foreground-view-and-workers)
+
+## V1 durability and recovery cuts
+
+A sync target is satisfied by installing a v1 generation whose sequence
+covers that target and whose data fence covers all pages it promised.
+A clean descriptor can return once its own required sequence and change
+stamps are covered. For dirty data, capture the sync target after the
+mapped-page fence or extend it to cover the resulting writeback sequence.
+Generation receipts keep the current v1 whole-prefix semantics. A later
+prefix cannot publish ahead of an earlier one, including when the earlier
+one was parked for memory. A mounted reader always sees the latest
+admitted state. No successful admission is canceled during worker
+failure or restart. An irrecoverable v1 device error goes through the
+existing EIO and read-only failure semantics. Preserve the overlay for
+coherent live reads where the underlying metadata remains readable, and
+report read I/O errors explicitly where it does not.
+[Current sync clean shortcut](../../kernel/src/fs/breenfs/vfs.rs#L6111)
+[V1 commit and recovery contract](../fs/breenfs-format.md#25-transactions-commit-and-recovery)
+
+| Cut | Live visibility and receipts | Recovery |
+| --- | --- | --- |
+| Before overlay publish | Old complete view. Failure can still be returned for this operation. | Last recoverable v1 checkpoint. |
+| After accept, at seal, during sorted apply or ENOMEM retry | Complete new view with all earlier accepts. Receipts for this prefix remain pending. | Old checkpoint. Accepted asynchronous edits may be lost under the same v1 rule as foreground edits in an uncommitted transaction. |
+| During COW/data writes or after the first flush before either slot write | Overlay still supplies the complete new view. No receipt succeeds. | Old checkpoint. The new nodes and pages are unreachable from a durable slot. The two-generation reuse and reader-pin rules protect previous roots. |
+| Between A/B slot writes or before the final flush completes | Same live view and pending receipts. | Either checkpoint, depending on which valid slot reached stable storage. A valid new slot can only refer to nodes and data covered by the first flush. All edits in the prefix recover together or none do. |
+| After final flush but before in-memory install and receipt wake | Overlay still covers the same prefix. Receipts may still wait. | The new checkpoint is durable. No part of its prefix can disappear on remount. |
+| During and after install | Base and residual overlay switch together. Old readers finish with pins. Later edits and receipts stay pending until their covered generation installs. | Recover the new prefix or a subsequent valid prefix. Any inode left open-unlinked has an ORPHAN item and is reclaimed once the crashed processes' pins have disappeared. |
+
+The proof hinges on two monotonic frontiers. A reader pins a view that
+contains exactly one installed prefix plus its admitted suffix. At install,
+the new base represents all effects of the retired sequence interval,
+including high-water marks and any still-live orphan. Retiring that prefix
+therefore cannot remove a result a live reader would otherwise see. A
+successful sync receipt follows final flush and installation, so the
+recoverable frontier is never behind an acknowledged sync. A namespace
+change and its inode effects share one sequence and one checkpoint. A
+later acknowledged write cannot outrun the birth or name operation it
+depended on. The crash cut oracle should verify exact names, attrs, data,
+cookies, inode IDs and reference ownership for both frontiers.
+[Two device flushes and slot publication](../../kernel/src/fs/breenfs/commit.rs#L695)
+
+## D3 after D8
+
+D3 can encode the accepted logical edit as its intent-log record. IDs,
+cookies, times and the ordered semantic effects are already captured.
+The future v2 append path will seal a consecutive prefix that fits the
+ring and its protected workspace. It must make any prepared home extents
+durable before the corresponding group, then append and flush the group
+before acknowledging a v2 log receipt. Checkpointing uses D8's ordered
+apply with durable groups as its input and carries the durable cursor in
+the v2 roots/slots. Only checkpoint install retires the logical overlay.
+Replay reconstructs it from durable groups and claims any prepared homes
+before allocating COW blocks. v1 boot and recovery use the two-flush
+checkpoint above, with no log or cursor fields. DEV-202 parks the D3
+implementation. The faster log-only fsync forecast is outside the D8
+prediction below. [D3 intents and recovery](phase3-d3-intent-log.md)
+
+## Implementation split and check-first oracles
+
+Implementation starts after the coordinator rules on this design. Put
+each behavior check in its own first commit and drive the affected
+production path with a fixed state or interleaving. Record the red result
+on the old path and run the reached checks once on the final code state.
+DEV-30 excludes effort suites.
+
+| PR | Scope | First check and evidence |
+| --- | --- | --- |
+| 1 | This design and the D7 plan | Review the credit derivation, live-view/sync cuts and ratio arithmetic. Documentation only. |
+| 2 | Grant ledger, structural certificates, range cut and protected bounded worker workspace. Host paths. | Drive a fixed fragmented FREE map with more blocks than the grant requires and too few complete units, then admit a competing allocator. The old block-only grant succeeds and cannot fund the edit. Assert refusal before publish and exact return on a prepared restart. Through the production tree store, cut a multi-leaf inode range containing xattrs and extents on a shared tree. Count addresses and heads against the tables and compare surviving keys and refs, including DEAD. Exercise the SPACE closure on a split/merge-heavy small tree and shared clone with retirements and PENDING coalesces. Force both the optimistic refusal and the normal allocator's refusal while protected retry completes the exact batch. |
+| 3 | Overlay-backed readers, ordered queue and freeze/install handoff, kept inactive for production writers until all bypasses participate | Pause between private apply and install. With a newer same-name replacement and an outstanding older reader, require path/open/stat/getdents to return the correct view and the saved cookie to resume. A create-open preparation refusal publishes neither name nor inode. The new mode must show zero mount holds and tree edits for the warm metadata admission. Old main fails that work count. |
+| 4 | Full namespace mutators, cache pins, orphan/service and data barriers. Activate only where all producers share admission. | Run a fixed sequence of link, overwrite rename, last unlink, preexisting open descriptor, first-page write, setattr, and rmdir racing child create. Across a pause and resume, check attrs, inode identity, bytes, nlink, cookie visibility and exact final-close settlement. Include a synced prefix with newer accepted edits and inject the v1 crash cuts above. An old path or naive reorder must fail the live-work or exact-state assertion. |
+| 5 | Leaf-run grouping and bounded worker tuning within the proven credit envelope | Drive grouped versus sequential production apply over the same fixed interleaved multi-directory edits, including a split, a same-key overwrite and a barrier. Verify identical observable checkpoint state and counts for full descents, copied paths, encodes and queue/credit settlements. The old per-operation planning does more full descents. Price admission stalls and deferred work with a matched pair only when authorized by that implementation brief. |
+
+DEV-39(2) design details. V1 needs a name whiteout when the old directory
+cookie is uncached because DIR_ENTRY does not store it. The worker can
+recover that cookie from the original DIR_INDEX instead of introducing a
+format field or requiring a foreground scan. The protected retry uses a
+frozen logical prefix before the existing generation freeze because
+DEV-205 places tree apply before that freeze. V1's absent quota ledger and
+existing EMLINK behavior are accounted for in admission. The separate
+write bridge is needed because D7's create row times a write and close,
+while existing writes expect a materialized inode.
+
+## Predictions from D7
+
+These are planning estimates for the warm path with space and queue
+headroom. Use the paired DEV-196 Breenix median B and Linux median L.
+For cost transfer, scale the removed D7 phase times by B divided by the
+instrumented operation wall time W. Add an explicit replacement budget
+P for overlay/queue overhead and worker interference on the calling
+thread. The estimate is `(B − (B / W) × removed + P) / L`. The budgets
+are assumptions. No additional deduction for allocator calls or
+scheduler waits already inside a phase. All D7 path-walk time stays in
+the model.
+
+| Row | Breenix / Linux reference | D8 arithmetic | Predicted ratio |
+| --- | ---: | --- | ---: |
+| `disk.create`, open improvement only | 25.6878 / 4.1636 µs/file | Remove the openat-only admission, prepare, plan, apply, lock and materialize phases, `5.5913 + 1.4951 + 2.8128 + 3.2022 + 2.9874 + 0.2679 = 16.3567 µs`. With 1.25 µs for the replacement, `(25.6878 − 25.6878/28.0794 × 16.3567 + 1.25) / 4.1636`. The write keeps its measured cost in this case. | 2.88× |
+| `disk.create`, with fresh-file write bridge | 25.6878 / 4.1636 µs/file | Include the write's corresponding phases. `6.5704 + 1.6711 + 3.2480 + 3.9273 + 4.3454 + 0.3657 = 20.1279 µs`. With 1.60 µs for both replacements, `(25.6878 − 25.6878/28.0794 × 20.1279 + 1.60) / 4.1636`. Continue charging payload, page-cache work, path/fd work and close. | 2.13× |
+| `disk.unlink` | 16.7502 / 2.6501 µs/file | Remove `3.0910 + 1.7877 + 3.8928 + 3.7528 + 1.3421 + 0.0165 = 13.8829 µs`, move the cookie lookup and tree work to the worker, and add 1.10 µs for the replacement. `(16.7502 − 16.7502/17.5535 × 13.8829 + 1.10) / 2.6501`. | 1.74× |
+| `disk.stat` | 1.6254 / 0.5300 µs/file | Replace the 0.3300 µs mount acquisition budget with 0.20 µs of overlay validation and read fallback. `(1.6254 − 1.6254/2.0440 × 0.3300 + 0.20) / 0.5300`. Keep the measured path walk and other costs. | 2.95× |
+| `disk.fsync` | 1,753.232 / 545.406 µs/call | The timed loop has 32 fsync calls, with the write before each timer starts. Leave v1 writeback and two flushes in place. If the initial create's entire open edit pipeline lands inside the first sync, budget `13.1014/32 = 0.4094 µs/call`. `(1,753.232 + 0.4094) / 545.406`. D7 gives no breakdown of the per-sync worker or I/O time. | 3.215× |
+| `disk.walk` | 2.193708 / 1.267893 ms/walk | `(2.193708 − 0 + 0) / 1.267893`. The numerator uses the enumeration timer only. D7's create/share table does not price directory-open or getdents for this row. Budget no net savings from merging overlay cookies. A 0.1 ms extra merge cost gives `2.293708 / 1.267893 = 1.81×`. | 1.730× |
+| `compile.hello-object` | 13.594041 / 8.747291 ms/build | `(13.594041 − 0) / 8.747291`. D7 gives no timed operation count for this build. One warm create and one unlink on its critical path could save `(25.6878 − 8.8742) + (16.7502 − 4.6026) = 28.96 µs` under this model, which would give `(13.594041 − 0.02896) / 8.747291 = 1.551×`. Give no credit for the compiler's aggregate fsync time. | 1.554× |
+
+The first four denominators are D7's paired reference. Walk and
+hello-object use the five receipts per guest in that same
+`d2lock-after-20261202` sitting. Walk takes `metrics.walk_ns` and
+hello-object takes `wall_ns`. D3 independently reports the build median.
+[D7 reference and phase table](phase3-d7-create-unlink.md#rig-reference)
+[D3 hello-object baseline](phase3-d3-intent-log.md#predictions-against-current-main)
+[Timed fsync workload](../../userland/bbench/src/io_work.rs#L119)
+[Rig call count](../../userland/bbench/rig.py#L795)
+
+These estimates leave create and unlink above 1.2×. At the reference
+denominators, reaching 1.2× requires a further
+`8.8742 − 1.2 × 4.1636 = 3.88 µs/create` and
+`4.6026 − 1.2 × 2.6501 = 1.43 µs/unlink`.
+The forecast assumes the worker and reaper can keep up and that credit
+pressure does not serialize warm calls behind publication. The worst-case
+grants can make a batch small. Future measurement should count credit
+pressure and wakeups, edits/seal, checkpoint cadence, physical node copies
+and how much worker time reappears on the calling thread. Give a timing
+credit to a shorter sync or walk only when its own trace identifies work
+on the timed path.
