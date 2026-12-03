@@ -1740,3 +1740,23 @@ fn d8_create_switches_to_the_queue_only_above_pressure() {
         fs.inner.state.lock().reservations.release(held);
     }
 }
+
+#[test]
+fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
+    use super::dirty_heap_bound::{fail_allocation, with_heap_cap};
+
+    let (disk, fs) = mount(image(16384, 4096, &[(b"base", 1, b'a')]), true, 2_415_156_260);
+    let node = open(&fs, b"base");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    super::memory::hold(true);
+    let attempt = fail_allocation(Inode::default().encode().len(), 1, ||
+        fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(attempt, Err(Errno(ENOMEM)));
+    assert!(fs.inner.state.lock().parked.is_some());
+    let retry = with_heap_cap(0, || fs.commit_generation_up_to(0, generation, true));
+    super::memory::hold(false);
+    assert_eq!(retry, Ok(true), "the protected retry must publish the same prefix under normal heap refusal");
+    let (_, cold) = mount(disk.image(), false, 2_415_156_261);
+    assert_eq!(read_at(&cold, &open(&cold, b"base"), 0, PREFIX.len()), PREFIX);
+}
