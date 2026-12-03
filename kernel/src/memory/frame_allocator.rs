@@ -192,6 +192,7 @@ struct ZoneMirror {
     present: AtomicU64,
     free: AtomicU64,
     min: AtomicU64,
+    low: AtomicU64,
     reserve: AtomicU64,
     pressure: AtomicBool,
 }
@@ -202,6 +203,7 @@ impl ZoneMirror {
             present: AtomicU64::new(0),
             free: AtomicU64::new(0),
             min: AtomicU64::new(0),
+            low: AtomicU64::new(0),
             reserve: AtomicU64::new(0),
             pressure: AtomicBool::new(false),
         }
@@ -211,9 +213,22 @@ impl ZoneMirror {
         self.present.store(zone.buddy.present_frames(), Ordering::Relaxed);
         self.free.store(zone.free_frames(), Ordering::Relaxed);
         self.min.store(zone.marks().min, Ordering::Relaxed);
+        self.low.store(zone.marks().low, Ordering::Relaxed);
         self.reserve.store(zone.reserve_frames(), Ordering::Relaxed);
         self.pressure.store(zone.pressure(), Ordering::Relaxed);
     }
+}
+
+/// The frames a fault may map ahead of itself (`memory::fault_ahead`): in
+/// each zone, the free frames above its low watermark and its fallback
+/// reserve, as the zone's last lock hold left them. Lock-free; the frames in
+/// the CPUs' page caches are not counted, so it errs low.
+pub(crate) fn fault_ahead_headroom() -> u64 {
+    super::fault_ahead::headroom(ZONE_MIRROR.iter().map(|mirror| super::fault_ahead::ZoneLevel {
+        free: mirror.free.load(Ordering::Relaxed),
+        low: mirror.low.load(Ordering::Relaxed),
+        reserve: mirror.reserve.load(Ordering::Relaxed),
+    }))
 }
 
 static ZONE_MIRROR: [ZoneMirror; ZONES] = [ZoneMirror::new(), ZoneMirror::new()];
@@ -662,6 +677,41 @@ pub(crate) fn allocate_heap_run(count: usize) -> Option<u64> {
 pub fn allocate_frame() -> Option<PhysFrame> {
     let site = frame_site(Location::caller());
     allocate_for_site(site, 0, site_class(site)).map(FrameLease::frame)
+}
+
+/// Frames for the pages a fault maps ahead of itself (`memory::fault_ahead`),
+/// stored in `out` from the front, each claimed for the caller's site:
+/// `page_cache_cpu::allocate_ahead`, with no slow path, so the run stops
+/// where frames run short instead of making memory for them. The testing
+/// build's simulated exhaustion applies. Returns how many were written; at
+/// most `fault_ahead::MAX_RUN` - 1.
+#[track_caller]
+pub(crate) fn allocate_frames_ahead(out: &mut [Option<PhysFrame>]) -> usize {
+    if simulated_oom() {
+        return 0;
+    }
+    let Some(meta) = frame_meta() else {
+        return 0;
+    };
+    let site = frame_site(Location::caller());
+    let mut pfns = [0u64; super::fault_ahead::MAX_RUN - 1];
+    let wanted = out.len().min(pfns.len());
+    let request = (Want::Any, site_class(site), frame_ctx());
+    let taken = crate::arch_without_interrupts(|| {
+        let cpu = super::kmem::named_cpu();
+        page_cache_cpu::allocate_ahead(meta, &KernelZones, &KernelCaches, cpu, request, &mut pfns[..wanted])
+    });
+    let mut kept = 0;
+    for &pfn in &pfns[..taken] {
+        match meta.claim(pfn, site, 0) {
+            Ok(_) => {
+                out[kept] = Some(frame_at(pfn));
+                kept += 1;
+            }
+            Err(error) => count_refused_claim(error),
+        }
+    }
+    kept
 }
 
 /// `count` physically contiguous frames, exactly (5.6), within `limit`,

@@ -13,10 +13,10 @@ use crate::syscall::{ErrorCode, SyscallResult};
 
 // Conditional imports based on architecture
 #[cfg(target_arch = "x86_64")]
-use x86_64::VirtAddr;
+use x86_64::{structures::paging::PageTableFlags, VirtAddr};
 
 #[cfg(not(target_arch = "x86_64"))]
-use crate::memory::arch_stub::VirtAddr;
+use crate::memory::arch_stub::{PageTableFlags, VirtAddr};
 
 // Import common memory syscall helpers
 use crate::syscall::memory_common::{
@@ -305,6 +305,9 @@ pub fn sys_mmap(
         log::error!("sys_mmap: OOM allocating {} frames", page_count);
         return give_back(ErrorCode::OutOfMemory as u64);
     };
+    if prot.contains(Protection::EXEC) {
+        crate::memory::anon_map::sync_for_execution(frames.iter().copied());
+    }
     let vma = Vma::new(
         VirtAddr::new(start_addr),
         VirtAddr::new(end_addr),
@@ -906,6 +909,24 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
             }
         }
         cursor = next;
+    }
+
+    // Pages that gain execute permission are made safe to fetch from before
+    // any entry changes (`anon_map::sync_for_execution`): the kernel zeroed
+    // or copied each of them, or a fault mapped it ahead of itself, under a
+    // protection without execute. This step does not allocate either.
+    if new_prot.contains(Protection::EXEC) {
+        let table = &*page_table;
+        let mut from = addr;
+        crate::memory::anon_map::sync_for_execution(core::iter::from_fn(|| loop {
+            let page = table.next_mapped_page(from, end_addr)?;
+            from = page.start_address().as_u64() + PAGE_SIZE;
+            if let Some((frame, flags)) = table.get_page_info(page) {
+                if flags.contains(PageTableFlags::NO_EXECUTE) {
+                    return Some(frame);
+                }
+            }
+        }));
     }
 
     // Commit: no step below allocates. The file parts take their new

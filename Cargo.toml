@@ -82,6 +82,9 @@ name = "aarch64_testing_profile_structure"
 name = "ahci_identify_write_cache"
 
 [[test]]
+name = "anon_fault_ahead"
+
+[[test]]
 name = "arm64_asid_structure"
 
 [[test]]
@@ -416,6 +419,9 @@ name = "exec_segments"
 
 [[test]]
 name = "exec_victim_install_structure"
+
+[[test]]
+name = "executable_frame_sync_structure"
 
 [[test]]
 name = "exit_tally_structure"

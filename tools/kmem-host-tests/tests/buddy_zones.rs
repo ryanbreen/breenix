@@ -652,3 +652,111 @@ fn a_split_block_cannot_be_returned_as_a_block() {
     }
     world.check(&caches);
 }
+
+/// Take frames of `zone` straight from its buddy, claimed, until it has `free`.
+fn take_down_to(world: &World, zone: usize, free: u64) {
+    while world.zones.zone(zone).free_frames() > free {
+        let pfn = world.zones.zone(zone).buddy.alloc(&world.map, 0, Mobility::Movable).unwrap();
+        world.claim(pfn);
+    }
+}
+
+/// K5 PR 1 (anonymous fault-ahead): the frames a fault maps ahead of itself
+/// come only from above each zone's low watermark plus its fallback reserve,
+/// checked under the zone's lock, and the take refills no CPU's cache. A
+/// refill moves `batch` frames toward `min` before any level is read, and a
+/// frame that is then refused goes back to the cache with the rest, so the
+/// zone stays below low while those frames sit in one CPU's cache.
+#[test]
+fn an_ahead_take_stops_at_low_and_refills_no_cache() {
+    let world = one_zone(4096, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let low = world.zones.zone(DMA32).marks().low;
+    take_down_to(&world, DMA32, low + 3);
+    let before = world.zones.holds.get();
+    let mut out = [0u64; 15];
+    let taken = page_cache_cpu::allocate_ahead(&world.map, &world.zones, &caches, Some(0), (Want::Any, Mobility::Movable, Ctx::Normal), &mut out);
+    for &pfn in &out[..taken] {
+        world.claim(pfn);
+    }
+    assert_eq!(
+        (taken, world.zones.zone(DMA32).free_frames(), caches.cached()),
+        (3, low, 0),
+        "three frames down to low, none parked in a CPU cache"
+    );
+    assert_eq!(world.zones.holds.get() - before, 1, "one zone-lock hold for the run");
+    let again = page_cache_cpu::allocate_ahead(&world.map, &world.zones, &caches, Some(0), (Want::Any, Mobility::Movable, Ctx::Normal), &mut out);
+    assert_eq!((again, world.zones.zone(DMA32).free_frames(), caches.cached()), (0, low, 0), "at low: nothing more");
+    world.check(&caches);
+}
+
+/// The same floor in fallback order: `NORMAL` at its low watermark gives 0
+/// frames, and `DMA32` gives frames only down to its low watermark plus the
+/// reserve it keeps against `NORMAL`'s fallback requests.
+#[test]
+fn an_ahead_take_keeps_each_zones_low_and_the_fallback_reserve() {
+    let world = World::new(&[(GIB, GIB + 32 * MIB)]);
+    world.seed(DMA32, BASE, BASE + 2048, Mobility::Movable);
+    world.seed(NORMAL, BASE + 2048, BASE + 4096, Mobility::Movable);
+    world.seal(2048);
+    let caches = Caches::new(1, [8, 8]);
+    let normal_low = world.zones.zone(NORMAL).marks().low;
+    let (dma_low, reserve) = { let z = world.zones.zone(DMA32); (z.marks().low, z.reserve_frames()) };
+    assert!(reserve > 0, "the fixture has a fallback reserve");
+    take_down_to(&world, NORMAL, normal_low);
+    take_down_to(&world, DMA32, dma_low + reserve + 2);
+    let mut out = [0u64; 15];
+    let taken = page_cache_cpu::allocate_ahead(&world.map, &world.zones, &caches, Some(0), (Want::Any, Mobility::Movable, Ctx::Normal), &mut out);
+    for &pfn in &out[..taken] {
+        world.claim(pfn);
+    }
+    assert_eq!(taken, 2, "two frames from DMA32 down to low plus reserve");
+    assert!(out[..taken].iter().all(|&pfn| pfn < BASE + 2048), "the frames are DMA32's");
+    assert_eq!(world.zones.zone(NORMAL).free_frames(), normal_low, "NORMAL keeps its low watermark");
+    assert_eq!(world.zones.zone(DMA32).free_frames(), dma_low + reserve, "DMA32 keeps low plus reserve");
+    assert_eq!(caches.cached(), 0);
+    world.check(&caches);
+}
+
+/// Frames already in this CPU's cache serve the run first, without touching
+/// the zone's free count, but only while the zone itself holds its floor.
+/// The floor is read before any frame leaves the list: one hold of the
+/// list and one of the zone's lock per take, above the floor and below it.
+/// Taking each frame and then checking the zone, returning one that fails,
+/// ends in the same counts, but holds both locks once per frame above the
+/// floor and the list twice below it.
+#[test]
+fn an_ahead_take_uses_cached_frames_only_above_the_floor() {
+    let world = one_zone(4096, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let mut held = Vec::new();
+    for _ in 0..5 {
+        let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable).unwrap();
+        world.claim(pfn);
+        held.push(pfn);
+    }
+    for &pfn in &held {
+        world.give(&caches, Some(0), pfn);
+    }
+    let free = world.zones.zone(DMA32).free_frames();
+    let holds = || (caches.holds.get(), world.zones.holds.get());
+    let mut out = [0u64; 3];
+    let before = holds();
+    let taken = page_cache_cpu::allocate_ahead(&world.map, &world.zones, &caches, Some(0), (Want::Any, Mobility::Movable, Ctx::Normal), &mut out);
+    let after = holds();
+    for &pfn in &out[..taken] {
+        world.claim(pfn);
+    }
+    assert_eq!((taken, caches.cached(), world.zones.zone(DMA32).free_frames()), (3, 2, free), "three cached frames, the zone untouched");
+    assert!(out.iter().all(|pfn| held.contains(pfn)));
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1), "one list hold and one zone-lock hold for the run");
+
+    let low = world.zones.zone(DMA32).marks().low;
+    take_down_to(&world, DMA32, low - 1);
+    let before = holds();
+    let taken = page_cache_cpu::allocate_ahead(&world.map, &world.zones, &caches, Some(0), (Want::Any, Mobility::Movable, Ctx::Normal), &mut out);
+    let after = holds();
+    assert_eq!((taken, caches.cached(), world.zones.zone(DMA32).free_frames()), (0, 2, low - 1), "below low: the cache is left alone");
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1), "below low: the floor is read before a frame leaves the list");
+    world.check(&caches);
+}

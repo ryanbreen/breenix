@@ -950,7 +950,8 @@ fn file_mapping_fault(
     let Some(space) = fault_space(cr3) else {
         return FaultOutcome::NotFile;
     };
-    crate::memory::fault::outcome_of(from_user, crate::memory::fault::mapping_fault(regime, space, address, access, from_user))
+    let absent = !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION);
+    crate::memory::fault::outcome_of(from_user, crate::memory::fault::mapping_fault(regime, space, address, access, absent, from_user))
 }
 
 /// A write protection fault on a user page that every level of `cr3`'s

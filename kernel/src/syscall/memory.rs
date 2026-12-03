@@ -131,7 +131,13 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
                     drop(space);
                     free_prepared(stale);
                     match allocate_zeroed_frames(needed) {
-                        Some(frames) => prepared = Some((old_top, frames)),
+                        Some(frames) => {
+                            // The heap is mapped without NO_EXECUTE, so its
+                            // zeroed frames are made safe to fetch from here,
+                            // outside the lock, before any is mapped.
+                            crate::memory::anon_map::sync_for_execution(frames.iter().copied());
+                            prepared = Some((old_top, frames));
+                        }
                         None => {
                             log::error!("sys_brk: OOM allocating {} frames", needed);
                             return SyscallResult::Ok(current_break);

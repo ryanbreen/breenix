@@ -17,6 +17,10 @@ pub mod sleep_lock;
 pub mod validator;
 #[path = "../../../kernel/src/memory/address_space_core.rs"]
 pub mod address_space_core;
+// `address_space_core` re-exports the fault install (`install_absent`) from
+// the zero-fill that runs it (`super::fault_ahead`).
+#[path = "../../../kernel/src/memory/fault_ahead.rs"]
+pub mod fault_ahead;
 
 pub mod sync {
     pub use crate::{lock_core, sleep_lock, validator};
