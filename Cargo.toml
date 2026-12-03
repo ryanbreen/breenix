@@ -853,6 +853,9 @@ name = "poll_tcp_gate_wiring_structure"
 name = "preempt_bracket_structure"
 
 [[test]]
+name = "private_file_store"
+
+[[test]]
 name = "proc_status_vmpte"
 
 [[test]]

@@ -6,7 +6,7 @@
 //! fetched. Fault-ahead maps zeroed pages a process has not touched, under a
 //! protection without execute, and mprotect can later add execute.
 //!
-//! These seven paths give a user mapping execute permission over a frame the
+//! These eight paths give a user mapping execute permission over a frame the
 //! kernel filled, and each must go through `anon_map::sync_for_execution`
 //! before the entry that allows the fetch is written:
 //! - mprotect, for each resident page that gains execute;
@@ -16,7 +16,9 @@
 //! - brk, whose heap is mapped without NO_EXECUTE;
 //! - mlock/MAP_POPULATE population of an executable anonymous VMA;
 //! - a shared-memory first touch through an executable mapping;
-//! - the zero-fill of a fault in an executable private anonymous VMA.
+//! - the zero-fill of a fault in an executable private anonymous VMA;
+//! - the copy a store to an absent page of an executable private writable
+//!   file mapping maps at once (phase 3 gap plan section 19).
 //!
 //! The cache maintenance runs only on ARM64 hardware, so no host test can
 //! observe it; this reads the production source, as the other
@@ -34,9 +36,13 @@ fn source(rel: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 
-/// The text of `fn name` up to the next top-level item or the file's end.
+/// The text of `fn name`, generic or not, up to the next top-level item or
+/// the file's end.
 fn function<'a>(text: &'a str, name: &str) -> &'a str {
-    let start = text.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("fn {name} not found"));
+    let start = text
+        .find(&format!("fn {name}("))
+        .or_else(|| text.find(&format!("fn {name}<")))
+        .unwrap_or_else(|| panic!("fn {name} not found"));
     let rest = &text[start..];
     let end = rest[1..].find("\n}\n").map_or(rest.len(), |at| at + 3);
     &rest[..end]
@@ -111,6 +117,23 @@ fn an_executable_zero_fill_syncs_its_frame() {
     let anon = source("kernel/src/memory/anon_map.rs");
     let zero_fill = impl_block(&anon, "impl super::fault_ahead::ZeroFill for Anon<'_>");
     assert!(function(zero_fill, "zeroed_frame").contains(SYNC), "Anon::zeroed_frame does not call {SYNC})");
+}
+
+/// A store to an absent page of a private writable file mapping maps a copy
+/// of the cache page at once (phase 3 gap plan section 19); in an
+/// executable mapping the copy is synced before the entry is written.
+/// `map_absent` takes the copy (`copy_resident`) before it installs it.
+#[test]
+fn a_private_file_store_syncs_its_copy_before_mapping_it() {
+    let file_map = source("kernel/src/memory/file_map.rs");
+    let table = impl_block(&file_map, "impl super::private_store::AbsentTable for ");
+    assert!(function(table, "copy_resident").contains(SYNC), "file_map's copy_resident does not call {SYNC})");
+    assert!(!function(table, "install_copy").contains("copy_nonoverlapping"), "install_copy copies after the sync");
+    let store = source("kernel/src/memory/private_store.rs");
+    let map = function(&store, "map_absent");
+    let copied = map.find("copy_resident()").expect("map_absent takes a copy");
+    let installed = map.find("install_copy(").expect("map_absent installs the copy");
+    assert!(copied < installed, "map_absent installs the copy before taking it");
 }
 
 /// The shared helper cleans each frame's data lines to the point of
