@@ -140,9 +140,13 @@ pub const WORK_STAT_WALKED: usize = 20;
 const WORK_NFS: usize = 21;
 /// The same for getpid, the fixed syscall path S1 compares against.
 const WORK_GETPID: usize = WORK_NFS + TALLIES + 1;
+/// The same for getdents64 and openat, the calls disk.walk's timed loop makes
+/// (DEV-215(2a)).
+const WORK_DENTS: usize = WORK_GETPID + TALLIES + 1;
+const WORK_OPEN: usize = WORK_DENTS + TALLIES + 1;
 /// Unit costs timed when a capture starts (`calibrate`): the fastest of
 /// several rounds of `CAL_ROUND` repetitions each.
-const WORK_CAL_PREEMPT: usize = WORK_GETPID + TALLIES + 1;
+const WORK_CAL_PREEMPT: usize = WORK_OPEN + TALLIES + 1;
 const WORK_CAL_IRQ_MASK: usize = WORK_CAL_PREEMPT + 1;
 const WORK_CAL_LOCK: usize = WORK_CAL_PREEMPT + 2;
 const WORK_CAL_CLOCK: usize = WORK_CAL_PREEMPT + 3;
@@ -170,6 +174,8 @@ const TALLIES: usize = 10;
 /// The ARM64 syscall numbers whose clean calls are tallied.
 const NR_NEWFSTATAT: u64 = 79;
 const NR_GETPID: u64 = 172;
+const NR_GETDENTS64: u64 = 61;
+const NR_OPENAT: u64 = 56;
 /// Stage marks a newfstatat records (`stat_mark`), in order.
 pub const STAT_MARKS: usize = 5;
 const CAL_ROUND: u64 = 256;
@@ -219,6 +225,28 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "getpid.alloc",
     "getpid.lock",
     "getpid.calls",
+    "dents.preempt",
+    "dents.irq-mask",
+    "dents.uaccess",
+    "dents.uaccess-bytes",
+    "dents.mount-lock",
+    "dents.pm-lock",
+    "dents.name-probe",
+    "dents.attr-probe",
+    "dents.alloc",
+    "dents.lock",
+    "dents.calls",
+    "open.preempt",
+    "open.irq-mask",
+    "open.uaccess",
+    "open.uaccess-bytes",
+    "open.mount-lock",
+    "open.pm-lock",
+    "open.name-probe",
+    "open.attr-probe",
+    "open.alloc",
+    "open.lock",
+    "open.calls",
     "cal.preempt-pair",
     "cal.irq-mask-pair",
     "cal.lock-pair",
@@ -671,7 +699,7 @@ pub struct SyscallScope {
     tally: Option<TallyBase>,
 }
 
-/// What a tallied syscall (`NR_NEWFSTATAT`, `NR_GETPID`) read at entry: its
+/// What a tallied syscall (`NR_NEWFSTATAT`, `NR_GETPID`, `NR_GETDENTS64`, `NR_OPENAT`) read at entry: its
 /// work-counter block, its CPU, that CPU's switch and IRQ totals and tallies.
 struct TallyBase {
     work: usize,
@@ -731,6 +759,8 @@ impl SyscallScope {
         let work = match number {
             NR_NEWFSTATAT => Some(WORK_NFS),
             NR_GETPID => Some(WORK_GETPID),
+            NR_GETDENTS64 => Some(WORK_DENTS),
+            NR_OPENAT => Some(WORK_OPEN),
             _ => None,
         };
         let tally = work.map(|work| {
