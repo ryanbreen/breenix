@@ -1874,6 +1874,60 @@ The rough size: about 108 openings × 2.9 ns ≈ 0.31 µs of getdents64's 8.8 µ
 
 Adopt section 23.4. The count stays per CPU, and ARM64 updates and reads become restartable sequences rewound at `handle_irq` entry, with no change on x86-64. Replace E9 §5.2's ARM64 "CPU-local updates" bullet with this design. Build it with the oracle plan in section 23.7. The slab layer's masking (section 23.9) stays out of scope until a separate note.
 
+### 23.13 As built (lane P, December 3)
+
+Ruling DEV-225(2) adopted section 23.4 as amended at ab6f4d0b. The build follows it. Deviations under DEV-39(2), each a detail:
+
+- **The partner on B (test shape).** Besides U on A, the test holds a second partner, V, on CPU B at depth 1 from before the injection until U holds A. Without it, B could run T before U took A, so main's stale read would have returned 0 and passed. Flags order the three threads.
+- **A's word is read by U, not by T (test shape).** T does not read A's word remotely, because an interrupt on A could raise it at that moment. U reads its own count before it releases, and the test requires exactly 1. A write from T's resumed window into A shows up there.
+- **Threads pinned with `kthread_run_on_cpu` (test shape).** `kthread_run_on_cpu_for_test` keeps one test thread per CPU slot, so T and U, both on A, would overwrite each other. The production pin is a `CpuPin` that `set_user_affinity` can move to B.
+- **U1 to U3 on a kernel without an update routine (test shape).** The test reads the update window from `percpu::preempt_update_window()`, which has no window until the fix. Without one, U1 runs at the entry of `preempt_disable` and U2 and U3 run after the update returns, the two boundaries main's masked update has. With the window, U1 also runs at its 7 interior boundaries and U2 and U3 at its 2 boundaries after the commit. The test file is the same in both commits.
+- **`preempt_enable`'s underflow report before per-CPU setup (code detail).** The routine returns 0 when `TPIDR_EL1` is 0. There the masked closure did not run, so no underflow was reported. `preempt_enable` reports an underflow only when the per-CPU block is set up, so the boot-time behaviour is unchanged.
+- **The rewind's windows are taken PC-relative (code detail).** The kernel is linked with the small code model, so `breenix_preempt_update as usize` is an `adrp` and `add`. The addresses are those of the alias the handler runs at, which is the alias of the code it interrupted.
+- **The switch witness (test shape, review of #3520).** U is the first thread to run on A after T leaves it, so it reads the ELR the switch saved for T before taking depth 1. A migrating case fails unless that ELR lies between the boundary's window start and the boundary. Otherwise a switch deferred past the injection to a later interrupt let R1 run its read on A and pass on main's code. A hold by U that times out before T has its result also fails the case.
+- **Deferred injections are injected again (test shape, review of #3520).** `check_need_resched_and_switch_arm64` clears `need_resched` and returns without a switch when `Dispatch::try_local` finds the CPU's dispatch lock busy, so an injected reschedule can go unswitched. The first boot with the witness showed it once, at U1 `update:6` (`cpu=1`, `switched_back=-1`). An injection the witness shows was not switched, whose values held, is reported `deferred`, and the boundary is injected again with new threads, up to 5 attempts. The case fails if no attempt is switched, and a wrong value fails it at once.
+- **IRQ or FIQ (test shape, review of #3520).** T accepts `SGI_RESCHEDULE` pending as IRQ or FIQ (`ISR_EL1.I` or `.F`) and enters the matching vector slot, `VBAR_EL1 + 0x280` or `+ 0x300`. VMware Fusion delivers its GIC interrupts as Group 0 FIQ (`arch_impl/aarch64/cpu.rs`), and both slots branch to `irq_handler`.
+- **Three CPUs (test shape, review of #3520).** The test needs CPUs 1 and 2 because `kernel_main` holds CPU 0 while the boot tests run. Main's ARM64 registry already has that requirement: `user_space_probe::probe_cpu` fails its tests without a third CPU. With fewer, the test fails and says so.
+
+Check-first evidence:
+
+- **Structure test** (`tests/arm64_preempt_update_structure.rs`, commit 6dda6e145): on the parent d0a094eb0 its 3 tree checks fail and its 3 fixture checks pass. The 12 updaters reach `update_preempt_count`'s DAIF writes, neither routine exists, and `handle_irq` takes `*const` and starts with the profile scope. At the fix its 6 of 6 checks pass.
+- **Kernel test** (`preempt_window_oracle`, commit 69f3657e4, which moves main's read out of line with its 3 instructions and has no rewind): one targeted ARM64 QEMU boot-test run, 4 CPUs, at 9:58 AM ET on December 3. R1 failed at both boundaries before its commit: `[PREEMPT_WINDOW:case=R1:at=read:1:cpu=2:count=0:result=1:u_saw=1:verdict=FAIL]`, and the same at `read:2`. T resumed on CPU 2 and returned CPU 1's word, U's depth 1. U1 at the entry of `preempt_disable`, and U2 and U3 after the update returned, passed, because main's masked update has only those 2 boundaries.
+
+Pair (DEV-218(3), DEV-123(3)-(4)): `s1fix3-before-20261203` at main 1f4be1f7f (10:38 to 11:14 AM ET) and `s1fix3-after-20261203` at f823e637e (11:14 to 11:19 AM ET). Each half had its own Linux run. Both trees were detached and frozen (DEV-199(2)), each half started at a 1-minute load at or below 9 (DEV-224; 7.90 and 4.82), and both halves are recorded in Vigil. The rig's own guest wait (load below 4, `userland/bbench/rig.py` in both trees) held the before half's Breenix guest until 11:11 AM ET.
+
+| Row | Ratio before | Predicted (section 23.8) | Ratio after | Predicted drop (log) | Measured drop (log) | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| disk.stat | 2.978 | 2.11 (from 2.350) | 2.747 | 0.108 | 0.081 | hit (75%) |
+| process.getpid | 0.758 | 0.64 (from 0.746) | 0.745 | 0.153 | 0.017 | MISS (11%) |
+| disk.walk | 1.740 | 1.85 (from 1.865) | 1.697 | 0.008 | 0.025 | hit |
+| disk.create | 6.187 | 5.89 (from 5.952) | 6.691 | 0.010 | -0.078 | MISS (rose) |
+| disk.unlink | 6.149 | 6.03 (from 6.110) | 6.303 | 0.013 | -0.025 | MISS (rose) |
+
+The geometric mean over 35 rows is 1.296 in both halves. Two rows are more than 3% worse in Breenix time:
+- disk.create: +5.6%, ranges overlap, Linux -2.3%;
+- memory.driver-mmap: +4.1%, ranges overlap, Linux -17.2%.
+Both are reached: the syscall entry's preempt_disable and the final preempt_enable run on each of their syscalls.
+
+Work count, a profiled sample of process.getpid, disk.create (whose bbench case also profiles disk.stat and disk.unlink) and memory.driver-mmap in each frozen tree (`s1fix3-workcount-before-20261203` and `s1fix3-miss-20261203`):
+- **getpid**: in-scope IRQ-mask openings fall from 3.00 to 1.00 per call (2,999,316 of 999,772 calls, then 999,983 of 999,983), as section 23.7(1) expected. The calibrated preempt pair falls from 11.9 to 4.39 ns.
+- **newfstatat**: openings fall from 53.4 to 7.5 per call (534,982 and 75,368 over 10,011 calls each), against section 23.7(1)'s expected 7.5.
+- **openat** (disk.create): openings fall from 1,904,144 to 1,415,357 (-26%). Preempt updates (237,485 and 239,890) and allocations (647,987 and 654,317) per run are unchanged, the mean call stays at 23 µs, and sampled CPU falls from 175 to 152 ms.
+- **unlinkat**: the mean falls from 19.9 to 18.0 µs.
+- **driver-mmap**: the row times a single mmap of about 7 µs. Its syscall and fault counts are unchanged.
+
+Readings:
+- **process.getpid misses.** In the profile kernel the forecast held: the profiled window fell from 0.193 to 0.165 s (-14.6%), and get_pid's kernel time from 0.066 to 0.039 CPU-s. The unprofiled kernel saved about 4.4 ns per call in Breenix time (83.92 to 79.47 ms per million calls) and about 1.4 ns in the paired ratio, against the forecast's 11.6 ns. The forecast's unit cost (section 20's 8.8 ns pair) was calibrated in the `profile` kernel, whose masked update also tallies each opening (`irq_mask_account::opened`, `TALLY_IRQ_MASK`). A production masked update is cheaper than that, so removing it saves less. getpid's time at the head goes to the syscall path itself:
+  - `handle_el0_syscall` 24% of kernel samples;
+  - the entry and exit path with IRQs masked 20%;
+  - `syscall_entry_from_el0` 16%;
+  - `rust_syscall_handler_aarch64` 15%;
+  - the profile's own `SyscallScope` 16%.
+  `breenix_preempt_update` has 1 of 394 kernel samples. User time is 0.072 of 0.172 busy CPU-s.
+- **disk.create and disk.unlink rose in ratio, against forecast drops already inside their spreads (section 23.8).** Their work fell. create's +5.6% Breenix move has a before-half spread of 15%, five times the 3% bar, so DEV-187(5) decides it by the work count above. The work count shows fewer masked stretches and no new work.
+- **memory.driver-mmap**'s +4.1% has within-half spreads of 27% and 45%, 9 and 15 times the bar, so DEV-187(5) decides it the same way. Its work is unchanged and its path makes no more updates.
+- **Disposition.** Both rises are cleared under DEV-187(5) by work count and code reading. The PR is ready, and the merge is left to a coordinator line.
+
 ## 24. Unmasked per-CPU slab magazine hits (DEV-228(4), December 3)
 
 Adopt restartable push and pop for the loaded magazine on ARM64 and x86-64. The coordinator rules on the fast path, IRQ entry coverage and remote drain contract before implementation. This note follows the E1 allocator that replaced the heap described in audit §2 R3. It addresses the IRQ exclusion cost identified in §23.9. Source anchors below were read at `origin/main` `d84e19c58`. The performance reference is the measured #3520 after half in ledger line 786.

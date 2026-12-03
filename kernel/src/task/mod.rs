@@ -52,6 +52,10 @@ pub mod percpu_stack_oracle;
 /// the reclaim daemon drain.
 #[cfg(feature = "boot_tests")]
 pub mod reclaim_busy_oracle;
+/// S1 fix 3's interleaving test: an interrupt injected inside a
+/// preempt-count window, through the production IRQ path. Boot-tests only.
+#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+pub mod preempt_window_oracle;
 #[cfg(feature = "boot_tests")]
 pub mod ret_zero_pc_oracle;
 #[cfg(feature = "boot_tests")]

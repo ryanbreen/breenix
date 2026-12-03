@@ -2707,7 +2707,11 @@ impl Drop for KernelTime {
 /// Called from assembly after saving registers.
 /// This is the main IRQ dispatch point for ARM64.
 #[no_mangle]
-pub extern "C" fn handle_irq(frame: *const Aarch64ExceptionFrame) {
+pub extern "C" fn handle_irq(frame: *mut Aarch64ExceptionFrame) {
+    // An interrupt inside a preempt-count window resumes at the window's
+    // start, decided before anything below reads or saves the frame's ELR
+    // (plan section 23.4).
+    super::percpu::rewind_preempt_window(frame);
     #[cfg(feature = "profile")]
     let _profile_irq = crate::profile::IrqScope::enter(frame);
     super::irq_mask_account::taken_irq();
