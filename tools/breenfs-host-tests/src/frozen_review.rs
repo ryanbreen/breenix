@@ -2419,3 +2419,36 @@ fn d8_rmdir_sees_a_child_admitted_before_its_emptiness_check() {
     let (_, cold) = mount(disk.image(), false, 2_415_156_301);
     assert_eq!(cold.lookup(dir, b"child"), Ok(child));
 }
+
+#[test]
+fn d8_v1_recovery_finishes_orphan_and_trim_before_serving_writes() {
+    let block = BLOCK_SIZE as u64;
+    let (disk, fs) = mount(fragmented_image_of(40, 4096), true, 2_415_156_302);
+    let victim = fs.create(ROOT_DIR, b"victim", regular()).unwrap();
+    let retained = fs.open(victim).unwrap();
+    assert_eq!(write_at(&fs, &retained, 0, b"kept while open"), Ok(15));
+    fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(())).unwrap();
+    publish_open(&fs);
+
+    let trimmed = open(&fs, b"frag");
+    assert_eq!(fs.resize(&trimmed, block, false, &|_| Ok(())), Ok(()));
+    assert_eq!(fs.fsync(&trimmed, false), Ok(()));
+    assert_eq!(read_at(&fs, &retained, 0, 15), b"kept while open");
+    let cut = disk.image();
+    {
+        let (cut_disk, cold) = mount(cut.clone(), false, 2_415_156_303);
+        assert_eq!(newest_superblock(&cut_disk).ro_compat, format::RO_COMPAT_TRIM);
+        assert_eq!(cold.lookup(ROOT_DIR, b"victim"), Err(Errno(ENOENT)));
+        let state = cold.inner.state.lock();
+        assert!(state.files.files.has_orphans(), "cut lost its open orphan");
+        assert!(state.files.files.has_trims(), "cut lost its pending trim");
+    }
+
+    let (recovered, cold) = mount(cut, true, 2_415_156_304);
+    assert_eq!(cold.read_only(), Ok(false));
+    assert_eq!(cold.getattr(victim), Err(Errno(ENOENT)));
+    assert_eq!(cold.getattr(trimmed.ino).unwrap().blocks, BLOCK_SECTORS,
+        "writable recovery exposed the remaining trim");
+    assert_eq!(read_at(&cold, &open(&cold, b"frag"), 0, BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
+    assert_eq!(newest_superblock(&recovered).ro_compat, 0);
+}
