@@ -29,6 +29,10 @@ impl Pins {
         self.entries.get(&key)?.node.upgrade()
     }
 
+    pub(super) fn has_open(&self, key: (u64, u64)) -> bool {
+        self.entries.get(&key).is_some_and(|entry| entry.node.strong_count() != 0)
+    }
+
     fn key_for(&self, clock: &Arc<TouchedTimes>) -> Option<&(u64, u64)> {
         self.entries.range((clock.ino, 0)..=(clock.ino, u64::MAX))
             .find_map(|(key, entry)| (entry.owner == Arc::as_ptr(clock) as usize).then_some(key))
@@ -156,6 +160,22 @@ impl Live {
         !self.legacy && Arc::ptr_eq(&self.base, &view.base) && self.visible() == view.visible()
     }
 
+    pub(super) fn required_generation(&self, ino: Option<u64>) -> Option<u64> {
+        self.queue.open().chain(self.queue.sealed()).find_map(|queued| {
+            let record = &queued.record;
+            ino.is_none_or(|ino| record.ino == ino || record.dir == ino)
+                .then_some(record.generation)
+        })
+    }
+
+    pub(super) fn birth_generation(&self, ino: u64) -> Option<u64> {
+        self.queue.open().chain(self.queue.sealed()).find_map(|queued| {
+            let record = &queued.record;
+            (record.ino == ino && matches!(record.action, Action::Create))
+                .then_some(record.child.created_generation)
+        })
+    }
+
     pub(super) fn install(
         &mut self,
         next: Arc<Base>,
@@ -170,6 +190,11 @@ impl Live {
             assert_eq!(self.applied.take(), Some(seq));
             self.queue.retire(&mut self.retired);
             retired = self.retired.pop_front();
+            let edit = retired.as_mut().expect("installed edit");
+            edit.space.release();
+            if let Some(data) = &mut edit.data_space {
+                data.release();
+            }
         }
         (core::mem::replace(&mut self.base, next), retired)
     }
@@ -187,8 +212,10 @@ pub(super) struct Base {
 
 /// One logical namespace change. The prepared parent and child post-images
 /// travel with the binding so a reader never combines two sequences.
+#[derive(Clone)]
 pub(super) struct Record {
     pub(super) seq: u64,
+    pub(super) generation: u64,
     pub(super) dir: u64,
     pub(super) name: [u8; 255],
     pub(super) len: u8,
@@ -197,14 +224,62 @@ pub(super) struct Record {
     pub(super) child: Inode,
     /// The new cookie, or a whiteout whose base cookie is resolved by apply.
     pub(super) cookie: Option<u64>,
+    pub(super) action: Action,
+    pub(super) birth_with_data: Option<Inode>,
+}
+
+#[derive(Clone)]
+pub(super) enum Action {
+    Create,
+    Link,
+    Unlink,
+    Setattr(ops::SetAttr, Time),
 }
 
 /// Only the worker queue and an attempt own funding. A reader can keep
 /// the logical record after install without retaining the batch's credits.
-#[derive(Clone)]
 pub(super) struct Queued {
     pub(super) record: Arc<Record>,
     pub(super) credits: Arc<Credits>,
+    space: EditSpace,
+    data_space: Option<EditSpace>,
+}
+
+impl Queued {
+    pub(super) fn attempt(&self) -> Attempt {
+        Attempt { record: self.record.clone(), credits: self.credits.clone() }
+    }
+}
+
+pub(super) struct Attempt {
+    pub(super) record: Arc<Record>,
+    pub(super) credits: Arc<Credits>,
+}
+
+/// The queue owns the grant. A worker retry borrows the edit and memory
+/// credits, and cannot return the space before install.
+struct EditSpace {
+    ledger: SharedLedger,
+    grant: Option<Grant>,
+}
+
+impl EditSpace {
+    fn reserve(mut ledger: SharedLedger, free: u64, blocks: u64) -> Result<Self, DeniedGrant> {
+        let grant = ledger.reserve(free, blocks, Operation::Allocate)?;
+        Ok(Self { ledger, grant: Some(grant) })
+    }
+
+    fn release(&mut self) {
+        if let Some(grant) = self.grant.take() {
+            self.ledger.release(grant);
+        }
+    }
+}
+
+impl Drop for EditSpace {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl Record {
@@ -212,7 +287,7 @@ impl Record {
         &self.name[..usize::from(self.len)]
     }
     fn is_name(&self, dir: u64, name: &[u8]) -> bool {
-        self.dir == dir && self.name() == name
+        self.len != 0 && self.dir == dir && self.name() == name
     }
 }
 
@@ -258,7 +333,7 @@ impl View {
 
     pub(super) fn next_inode(&self) -> u64 {
         self.newest_first()
-            .find(|record| record.cookie.is_some())
+            .find(|record| matches!(record.action, Action::Create))
             .map_or(self.base.root.next_inode, |record| record.ino + 1)
     }
 
@@ -446,6 +521,7 @@ struct Draft {
     parent: Inode,
     child: Inode,
     cookie: Option<u64>,
+    action: Action,
 }
 
 impl Draft {
@@ -479,6 +555,7 @@ impl Draft {
             parent,
             child,
             cookie,
+            action: Action::Create,
         })
     }
 }
@@ -487,6 +564,9 @@ pub(super) enum Edit<'a> {
     Create(Inode, bool),
     CreateOpen(NodeKind, &'a dyn Fn(NodeAttrs) -> Result<InodeAttrs, Errno>),
     Unlink(&'a dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>),
+    Rmdir(&'a dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>),
+    Link(u64, &'a LinkCheck<'a>),
+    Setattr(SetAttr),
 }
 
 impl Edit<'_> {
@@ -496,12 +576,25 @@ impl Edit<'_> {
         store: &CachedNodeStore<'static, W>,
         dir: u64,
         name: &[u8],
+        pins: &Mutex<Pins>,
     ) -> Result<Option<Draft>, Errno> {
         if matches!(self, Edit::Create(_, false)) {
             return Ok(None);
         }
-        ops::valid_name(name).map_err(errno)?;
         let at = now();
+        if let Edit::Setattr(attrs) = self {
+            let mut inode = view.inode(store, dir)?;
+            if attrs.expected.is_some_and(|expected| {
+                expected != InodeAttrs::new(inode.mode, inode.uid, inode.gid)
+            }) {
+                return Err(Errno(EAGAIN));
+            }
+            let attrs = inode_changes(*attrs);
+            ops::apply_attrs(&mut inode, &attrs, at).map_err(errno)?;
+            return Ok(Some(Draft { ino: dir, parent: inode, child: inode, cookie: None,
+                action: Action::Setattr(attrs, at) }));
+        }
+        ops::valid_name(name).map_err(errno)?;
         let lookup = view.lookup(store, dir, name);
         match self {
             Edit::Unlink(check) => {
@@ -527,14 +620,45 @@ impl Edit<'_> {
                     parent,
                     child,
                     cookie: None,
+                    action: Action::Unlink,
                 }))
             }
-            create => {
-                match lookup {
-                    Err(Errno(ENOENT)) => (),
-                    Err(error) => return Err(error),
-                    Ok(_) => return Err(Errno(EEXIST)),
+            Edit::Rmdir(check) => {
+                let ino = lookup?;
+                let parent = view.directory(store, dir)?;
+                let child = view.directory(store, ino)?;
+                check(attributes(dir, parent)?, ino, child.uid)?;
+                if pins.lock().has_open((ino, child.created_generation)) {
+                    return Err(Errno(EBUSY));
                 }
+                if child.size != 0 {
+                    return Err(Errno(ENOTEMPTY));
+                }
+                Ok(None)
+            }
+            Edit::Link(ino, check) => {
+                let mut child = view.inode(store, *ino)?;
+                if child.nlink == 0 {
+                    return Err(Errno(ENOENT));
+                }
+                if kind(child.mode)? == NodeKind::Directory {
+                    return Err(Errno(EPERM));
+                }
+                let mut parent = view.directory(store, dir)?;
+                check(attributes(dir, parent)?, attributes(*ino, child)?)?;
+                vacant(lookup)?;
+                view.check_bucket(store, dir, name)?;
+                let cookie = Some(parent.next_index);
+                parent.next_index = parent.next_index.checked_add(1).ok_or(Errno(EMLINK))?;
+                parent.size = parent.size.checked_add(1).ok_or(Errno(EIO))?;
+                parent.mtime = at;
+                parent.ctime = at;
+                child.nlink = child.nlink.checked_add(1).ok_or(Errno(EMLINK))?;
+                child.ctime = at;
+                Ok(Some(Draft { ino: *ino, parent, child, cookie, action: Action::Link }))
+            }
+            create => {
+                vacant(lookup)?;
                 let inode = match create {
                     Edit::Create(inode, _) => *inode,
                     Edit::CreateOpen(kind, check) => {
@@ -552,11 +676,19 @@ impl Edit<'_> {
                             ..Inode::default()
                         }
                     }
-                    Edit::Unlink(_) => unreachable!(),
+                    _ => unreachable!(),
                 };
                 Draft::create(view, store, dir, name, inode, at).map(Some)
             }
         }
+    }
+}
+
+fn vacant(lookup: Result<u64, Errno>) -> Result<(), Errno> {
+    match lookup {
+        Err(Errno(ENOENT)) => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Err(Errno(EEXIST)),
     }
 }
 
@@ -737,14 +869,17 @@ impl<W: Wait + 'static> BreenFs<W> {
         mut prepare: Option<&mut dyn FnMut(Arc<VNode>) -> Result<(), Errno>>,
     ) -> Result<Result<u64, ExactAdmission<'_, W>>, Errno> {
         let readers = self.inner.overlay.get().expect("deferred namespace mount");
-        let booted = dir & ops::TREE_TAGS == 0;
+        let booted = dir & ops::TREE_TAGS == 0
+            && !matches!(edit, Edit::Link(ino, _) if ino & ops::TREE_TAGS != 0);
         let root_frozen = || booted && self.inner.root_frozen.load(Ordering::Acquire);
-        let credit = if matches!(edit, Edit::Unlink(_)) {
-            EditCredit::LINK
-        } else {
-            EditCredit::CREATE
+        let credit = match edit {
+            Edit::Link(..) | Edit::Unlink(_) => EditCredit::LINK,
+            Edit::Rmdir(_) => EditCredit::RMDIR,
+            Edit::Setattr(_) => EditCredit::SETATTR,
+            _ => EditCredit::CREATE,
         };
         let mut credits = None;
+        let mut funding_refused = false;
         loop {
             let observed = self.inner.signal.epoch();
             let view = {
@@ -757,20 +892,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             // A tagged directory takes the ordered exact path, which
             // allocates from the applicable v1 root's inode high-water mark.
             let staged = view.as_ref().filter(|_| booted).map_or(Ok(None), |view| {
-                edit.stage(view, &self.deferred_store(view), dir, name)
+                edit.stage(view, &self.deferred_store(view), dir, name, &readers.pins)
             });
-            let capacity = view
-                .as_ref()
-                .map(|view| {
-                    let free = view.base.checkpoint.free_blocks;
-                    let held = free.saturating_sub(readers.reservations.available(free));
-                    Capacity {
-                        blocks: free,
-                        units: view.base.units,
-                    }
-                    .after_legacy(held)
-                })
-                .unwrap_or_default();
             let mut live = readers.live.lock();
             if live.failed || root_frozen() {
                 return Err(Errno(EROFS));
@@ -796,9 +919,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 .base
                 .bound
                 .filter(|_| live.sealed_sequence().is_none() || live.base.successor_bound);
+            let free = live.base.checkpoint.free_blocks;
+            let held = free.saturating_sub(readers.reservations.available(free))
+                .saturating_sub(live.queue.charged_blocks());
+            let capacity = Capacity { blocks: free, units: live.base.units }.after_legacy(held);
             let tickets = view.as_ref().map_or(0, |view| u64::MAX - view.next_inode());
             let draft = match staged {
-                Some(draft) if live.queue.can_append(credit, capacity, bound, tickets) => draft,
+                Some(draft) if !funding_refused && live.queue.can_append(credit, capacity, bound, tickets) => draft,
                 _ if live.queue.begin_exact() => return Ok(Err(ExactAdmission(self))),
                 _ => {
                     drop(live);
@@ -808,11 +935,27 @@ impl<W: Wait + 'static> BreenFs<W> {
             };
             let Some(funded) = credits.take() else {
                 drop(live);
-                credits = Some(Deferred::fund()?);
+                match Deferred::fund() {
+                    Ok(funded) => credits = Some(funded),
+                    Err(_) => funding_refused = true,
+                }
                 continue;
+            };
+            let demand = bound.and_then(|bound| bound.price(credit)).expect("admission price");
+            let space = match EditSpace::reserve(readers.reservations.clone(), free, demand.blocks) {
+                Ok(space) => space,
+                Err(_) => {
+                    if live.queue.begin_exact() {
+                        return Ok(Err(ExactAdmission(self)));
+                    }
+                    drop(live);
+                    self.mutation_wait(CostOp::Create, observed, None)?;
+                    continue;
+                }
             };
             let seq = live.visible().checked_add(1).ok_or(Errno(EIO))?;
             let epoch = live.base.checkpoint.generation;
+            let generation = epoch + 1 + u64::from(live.sealed_sequence().is_some());
             live.provisional = true;
             drop(live);
             let ticket = Provisional {
@@ -824,6 +967,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             owned_name[..name.len()].copy_from_slice(name);
             let record = Arc::try_new(Record {
                 seq,
+                generation,
                 dir,
                 name: owned_name,
                 len: name.len() as u8,
@@ -831,12 +975,17 @@ impl<W: Wait + 'static> BreenFs<W> {
                 parent: draft.parent,
                 child: draft.child,
                 cookie: draft.cookie,
+                action: draft.action,
+                birth_with_data: None,
             })
             .map_err(|_| Errno(ENOMEM))?;
             let slot = prepare.as_ref().map(|_| PinSlot::reserve(&readers.pins)).transpose()?;
             let node = if let Some(prepare) = prepare.as_mut() {
                 let node = self.new_node(draft.ino, draft.child, epoch, None)?;
                 node.map.note_change(draft.child.created_generation);
+                if readers.live.lock().failed || root_frozen() {
+                    return Err(Errno(EROFS));
+                }
                 prepare(node.clone())?;
                 Some(node)
             } else {
@@ -854,6 +1003,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                     Queued {
                         record,
                         credits: funded,
+                        space,
+                        data_space: None,
                     },
                     credit,
                     capacity,
@@ -877,5 +1028,110 @@ impl<W: Wait + 'static> BreenFs<W> {
             drop(ticket);
             return Ok(Ok(draft.ino));
         }
+    }
+
+    pub(super) fn write_deferred_birth(
+        &self, node: &VNode, req: WriteReq, bytes: &[u8],
+    ) -> Result<Option<WriteResult>, Errno> {
+        let Some(readers) = self.deferred_readers(node.ino) else { return Ok(None) };
+        let offset = match req.at {
+            WriteAt::Offset(offset) => offset,
+            WriteAt::Append => 0,
+        };
+        let Some(end) = offset.checked_add(bytes.len() as u64)
+            .filter(|end| *end <= req.limit && *end <= BLOCK_SIZE as u64)
+        else { return Ok(None) };
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let birth = {
+            let live = readers.live.lock();
+            let record = live.queue.open().next().map(|entry| entry.record.clone());
+            record
+        };
+        let Some(birth) = birth.filter(|entry| {
+            matches!(entry.action, Action::Create) && entry.ino == node.ino
+                && entry.child.created_generation == node.incarnation
+                && entry.child.mode & 0o170000 == 0o100000 && entry.birth_with_data.is_none()
+        }) else { return Ok(None) };
+        let Ok(credits) = Deferred::fund_for_nodes(Deferred::NODES + 120) else {
+            return Ok(None);
+        };
+        let mut changed = (*birth).clone();
+        changed.seq = changed.seq.checked_add(1).ok_or(Errno(EIO))?;
+        changed.birth_with_data = Some(changed.child);
+        changed.child.size = end;
+        changed.child.nblocks = 1;
+        changed.child.mtime = now();
+        changed.child.ctime = changed.child.mtime;
+        if req.clear_setid {
+            changed.child.mode &= !content_privilege(changed.child.mode);
+        }
+        let Ok(changed) = Arc::try_new(changed) else { return Ok(None) };
+
+        let _io = node.map.io_exclusive();
+        let mut state = self.admit(BLOCK_SIZE as u64, CostOp::Write)?;
+        let space = {
+            let mut live = readers.live.lock();
+            if live.failed || self.inner.root_frozen.load(Ordering::Acquire) {
+                return Err(Errno(EROFS));
+            }
+            if live.legacy || live.provisional || live.sealed_sequence().is_some()
+                || live.queue.open_for_update().is_none_or(|entry| !Arc::ptr_eq(&entry.record, &birth))
+            {
+                return Ok(None);
+            }
+            // One data block can break a four-block unit. The edit retains
+            // the larger disk grant until the same install as the birth.
+            const BLOCKS: u64 = 1 + 4 * 120;
+            let free = live.base.checkpoint.free_blocks;
+            let held = free.saturating_sub(readers.reservations.available(free));
+            if live.base.units.saturating_sub(held.div_ceil(4)) < 121 {
+                return Ok(None);
+            }
+            let Ok(space) = EditSpace::reserve(readers.reservations.clone(), free, BLOCKS) else {
+                return Ok(None);
+            };
+            live.provisional = true;
+            space
+        };
+        let provisional = Provisional {
+            readers, signal: &self.inner.signal, wake_worker: true,
+        };
+
+        node.map.prepare_write(offset, bytes.len()).map_err(|_| Errno(ENOMEM))?;
+        state.reserve_dirty(node.ino)?;
+        let write = node.map.prepare_cache_write(0, 1, |_| false, |_, _| {
+            // The reserved birth has no prior data or extents.
+            Ok(())
+        })?;
+        let open = state.dirty.get_mut(&node.ino).expect("reserved dirty entry");
+        open.pages.reserve_shares(write.len())?;
+        open.cache = Some(node.map.downgrade());
+        state.dirty_nodes.insert_reserved(node.ino);
+        let generation = birth.child.created_generation;
+        node.size.store(end, Ordering::Release);
+        *node.times.lock() = attributes(node.ino, changed.child)?.times;
+        node.map.transition(end);
+        let count = bytes.len();
+        let written = write.publish(&node.map, generation, |_, page| {
+            page[offset as usize..end as usize].copy_from_slice(bytes);
+        });
+        state.share_pages(node.ino, written);
+
+        let previous = {
+            let mut live = readers.live.lock();
+            let entry = live.queue.open_for_update().expect("reserved data slice");
+            let previous = (core::mem::replace(&mut entry.record, changed),
+                core::mem::replace(&mut entry.credits, credits));
+            entry.data_space = Some(space);
+            self.inner.root_unlocked_changes.fetch_add(1, Ordering::SeqCst);
+            previous
+        };
+        self.inner.signal.requested.store(true, Ordering::Release);
+        drop(state);
+        drop(provisional);
+        drop(previous);
+        Ok(Some(WriteResult { offset, bytes: count, limited: false }))
     }
 }

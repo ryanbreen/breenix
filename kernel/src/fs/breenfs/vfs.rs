@@ -879,16 +879,20 @@ impl Deferred {
     }
 
     fn fund() -> Result<Arc<Credits>, Errno> {
+        Self::fund_for_nodes(Self::NODES)
+    }
+
+    fn fund_for_nodes(nodes: usize) -> Result<Arc<Credits>, Errno> {
         // One 24-byte Vec directory slot per chunk is enough for even a
         // single retained record per chunk. Start with the maximum SPACE
         // leaf slots, allow three changes per address in both funded
         // batches, and cover doubling of the directories' capacity.
         const LEAF_RECORDS: usize = (super::format::NODE_SIZE - 48) / 21;
-        const DIRECTORY: usize = (LEAF_RECORDS + 2 * 3 * Deferred::NODES)
+        let directory = (LEAF_RECORDS + 2 * 3 * nodes)
             * 2 * core::mem::size_of::<Vec<()>>();
         // Each address can split a FREE run into two. Reserve enough
         // possible chunks in both the start and the length ordering.
-        let chunks = (2 * Self::NODES + 1) * 2;
+        let chunks = (2 * nodes + 1) * 2;
         let classes = [
             (128, 40),
             (512, 40),
@@ -897,7 +901,7 @@ impl Deferred {
             (8192, 16),
             (16384, 6),
             (32768, 4),
-            (DIRECTORY, 4),
+            (directory, 4),
         ];
         let credit = Credits::new(&classes).map_err(|_| Errno(ENOMEM))?;
         Arc::try_new(credit).map_err(|_| Errno(ENOMEM))
@@ -4588,8 +4592,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let cost = if directory { CostOp::Rmdir } else { CostOp::Unlink };
         let _operation = self.inner.costs.span(cost, CostPhase::Operation);
         let _exact;
-        let state = if !directory && self.inner.overlay.get().is_some() {
-            match self.admit_namespace(dir, name, overlay::Edit::Unlink(&check), None)? {
+        let state = if self.inner.overlay.get().is_some() {
+            let edit = if directory { overlay::Edit::Rmdir(&check) } else { overlay::Edit::Unlink(&check) };
+            match self.admit_namespace(dir, name, edit, None)? {
                 Ok(_) => return Ok(()),
                 Err(gate) => _exact = gate,
             }
@@ -4611,7 +4616,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             // Match ext2's held-directory policy before testing emptiness.
             if directory && victim_kind == NodeKind::Directory {
                 state.path_cache.invalidate_name(dir, name, true);
-                if state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(state.overlay.as_deref()) != 0) {
+                let busy = match &state.overlay {
+                    Some(readers) => readers.pins.lock().has_open((victim, inode.created_generation)),
+                    None => state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0),
+                };
+                if busy {
                     return Err(Errno(EBUSY).into());
                 }
             }
@@ -5086,7 +5095,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Ok(WriteResult { offset, bytes: 0, limited: false })
             } else { Err(WriteError::FileSizeLimit) };
         };
-        let credits = if let Some(deferred) = state.deferred.as_ref() {
+        // The host's isolated retry fixture predates the overlay. Ordinary
+        // exact writes use legacy grants and preparation, including on an
+        // overlay mount whose queued prefix has already drained.
+        #[cfg(test)]
+        let credits = if let Some(deferred) = state.deferred.as_ref().filter(|_| state.overlay.is_none()) {
             if deferred.credits.is_some() || !state.files.supports_funded_checkpoint()
                 || state.durable.space_root.level != 0 || state.files.root_pointer().level != 0
                 || offset % BLOCK_SIZE as u64 + length as u64 > BLOCK_SIZE as u64
@@ -5162,6 +5175,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         state.finish_data(node.ino, grant, Ok(()))?;
+        #[cfg(test)]
         if let Some(credits) = credits {
             state.deferred.as_mut().expect("funded deferred mount").credits = Some(credits);
         }
@@ -5560,7 +5574,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let deferred = state.deferred.as_ref().expect("deferred mount");
             let prefix = self.inner.overlay.get().and_then(|readers| {
                 let live = readers.live.lock();
-                let record = live.queue.sealed().next().or_else(|| live.queue.open().next()).cloned();
+                let record = live.queue.sealed().next().or_else(|| live.queue.open().next())
+                    .map(overlay::Queued::attempt);
                 record
             });
             let protected = parked.is_some() || state.memory_wait.is_some();
@@ -5589,7 +5604,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
 
     fn commit_generation_attempt(
-        &self, now_ns: u64, last: u64, force: bool, protected: bool, prefix: Option<&overlay::Queued>,
+        &self, now_ns: u64, last: u64, force: bool, protected: bool, prefix: Option<&overlay::Attempt>,
     ) -> Result<bool, Errno> {
         preemption_point();
         #[cfg(not(test))]
@@ -6140,6 +6155,23 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         }
     }
+    fn begin_deferred_exact(&self, cost: CostOp) -> Result<Option<ExactAdmission<'_, W>>, Errno> {
+        let Some(readers) = self.inner.overlay.get() else { return Ok(None) };
+        loop {
+            let observed = self.inner.signal.epoch();
+            {
+                let mut live = readers.live.lock();
+                if live.failed {
+                    return Err(Errno(EROFS));
+                }
+                if !live.provisional && live.queue.begin_exact() {
+                    return Ok(Some(ExactAdmission(self)));
+                }
+            }
+            self.mutation_wait(cost, observed, None)?;
+        }
+    }
+
     fn drain_deferred(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
         let readers = self.inner.overlay.get().expect("exact gate mount");
         loop {
@@ -6160,8 +6192,24 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
     }
 
+    fn wait_for_deferred_generation(&self, generation: u64, cost: CostOp) -> Result<(), Errno> {
+        loop {
+            let observed = self.inner.signal.epoch();
+            {
+                let state = self.mutation_admission_lock(cost)?;
+                if state.durable.generation >= generation {
+                    return Ok(());
+                }
+                if state.failed {
+                    return Err(Errno(EIO));
+                }
+            }
+            self.await_publication(cost, observed)?;
+        }
+    }
+
     fn apply_deferred_prefix(
-        &self, state: &mut MountState<W>, prefix: Option<&overlay::Queued>,
+        &self, state: &mut MountState<W>, prefix: Option<&overlay::Attempt>,
     ) -> Result<(), Errno> {
         let Some(queued) = prefix else { return Ok(()); };
         let record = &queued.record;
@@ -6177,19 +6225,16 @@ impl<W: Wait + 'static> BreenFs<W> {
             #[cfg(test)]
             super::preempt::context::observe(super::preempt::context::Event::DeferredSealed);
         }
-        let result = checkpoint::persistent(|| {
-            if record.cookie.is_some() {
-                state.files.create_node_prepared(
-                    record.dir, record.name(), record.child, None, record.child.ctime,
-                    |ino, child| {
-                        if ino == record.ino && child.created_generation == record.child.created_generation {
-                            Ok(())
-                        } else {
-                            Err(ops::Error::EIO)
-                        }
-                    },
-                ).map(|_| ())
-            } else {
+        let result = checkpoint::persistent(|| match &record.action {
+            overlay::Action::Create => {
+                let birth = record.birth_with_data.unwrap_or(record.child);
+                state.files.files.apply_birth(record.dir, record.name(), record.ino, birth, record.child)
+            }
+            overlay::Action::Link => state.files.link(
+                record.ino, record.dir, record.name(), record.child.ctime,
+            ),
+            overlay::Action::Setattr(attrs, at) => state.files.setattr(record.ino, attrs, *at),
+            overlay::Action::Unlink => {
                 if state.files.lookup(record.dir, record.name())? != record.ino {
                     return Err(ops::Error::EIO);
                 }
@@ -6226,7 +6271,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// Files state that N's preparation edits (DEV-88(3)), which is taken
     /// before anything moves.
     fn freeze(
-        &self, state: &mut MountState<W>, now_ns: u64, prefix: Option<&overlay::Queued>,
+        &self, state: &mut MountState<W>, now_ns: u64, prefix: Option<&overlay::Attempt>,
     ) -> Result<Box<FrozenGeneration<W>>, Errno> {
         // The refusable steps precede the receipt transfer, so a refusal
         // leaves each fsync waiter with the committer, whose failure wakes it.
@@ -6611,26 +6656,46 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             result
         };
-        let clean = {
+        let (clean, deferred_target) = {
             let state = self.mutation_admission_lock(CostOp::Fsync)?;
+            let durable = state.durable.generation;
+            let touched = if state.overlay.is_some() {
+                node.pin::<NodePin<W>>().is_some_and(|pin| pin.touched.pending())
+            } else {
+                state.nodes.get(&node.ino).and_then(|entry| entry.touched.as_ref())
+                    .is_some_and(|times| times.pending())
+            };
+            let queued = self.inner.overlay.get().map(|readers| {
+                let live = readers.live.lock();
+                (live.required_generation(Some(node.ino)), live.failed)
+            });
+            let target = queued.and_then(|(target, _)| target);
+            let changed = touched || node.map.has_dirty() || node.map.last_change() > durable
+                || target.is_some();
             if state.failed {
-                let deferred_failed = self.inner.overlay.get().is_some_and(|readers| readers.live.lock().failed);
-                let lost = deferred_failed || seen.is_none() || node.map.has_dirty();
+                let lost = if queued.is_some_and(|(_, failed)| failed) {
+                    changed
+                } else {
+                    seen.is_none() || node.map.has_dirty()
+                };
                 return report(if lost { Err(Errno(EIO)) } else { Ok(()) });
             }
-            let touched = state.nodes.get(&node.ino)
-                .and_then(|entry| entry.touched.as_ref())
-                .is_some_and(|times| times.pending());
-            let queued = self.inner.overlay.get().is_some_and(|readers| !readers.live.lock().queue.is_empty());
-            !queued && !touched && !node.map.has_dirty() && node.map.last_change() <= state.durable.generation
+            (!changed, target)
         };
         if clean {
             return report(Ok(()));
         }
-        if node.map.has_dirty() {
-            return report(crate::memory::file_map::sync_range(node, 0, u64::MAX));
-        }
-        report(self.sync_generation(None, false))
+        let result = if node.map.has_dirty() {
+            crate::memory::file_map::sync_range(node, 0, u64::MAX)
+        } else {
+            self.sync_generation(None, false)
+        };
+        report(result.and_then(|()| {
+            if let Some(target) = deferred_target {
+                self.wait_for_deferred_generation(target, CostOp::Fsync)?;
+            }
+            Ok(())
+        }))
     }
     /// Change the open generation's pages of `ino` (E24 coordinator 601(2)).
     /// A page the change only partly covers starts from the frozen
@@ -7030,9 +7095,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             block_size: BLOCK_SIZE as u64,
             blocks: sb.total_blocks,
             free_blocks: sb.free_blocks,
-            available_blocks: state.reservations.available(sb.free_blocks).saturating_sub(
-                self.inner.overlay.get().map_or(0, |readers| readers.live.lock().queue.charged_blocks()),
-            ),
+            available_blocks: state.reservations.available(sb.free_blocks),
             inodes: 0,
             free_inodes: 0,
             max_name_len: 255,
@@ -7043,8 +7106,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         })
     }
     fn sync(&self) -> Result<(), Errno> {
+        let target = self.inner.overlay.get()
+            .and_then(|readers| readers.live.lock().required_generation(None));
         self.sync_mappings(None)?;
-        self.sync_generation(None, false)
+        self.sync_generation(None, false)?;
+        if let Some(target) = target {
+            self.wait_for_deferred_generation(target, CostOp::Fsync)?;
+        }
+        Ok(())
     }
     fn check_live(&self) -> Result<(), Errno> {
         self.check_durable_roots(None)
@@ -7568,6 +7637,13 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     }
     fn mapping_io(&self, node: &VNode) -> Result<Box<dyn MappingIo>, Errno> {
         self.check_node(node)?;
+        // The mapping's writeback and close paths use the materialized inode
+        // and its open entry. Wait for an admitted birth before attaching it.
+        let birth = self.inner.overlay.get()
+            .and_then(|readers| readers.live.lock().birth_generation(node.ino));
+        if let Some(generation) = birth {
+            self.wait_for_deferred_generation(generation, CostOp::Fsync)?;
+        }
         // Read-only reads in no-wait passes (review M5 on #3310).
         let (size, opened, writable) = self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| {
             let size = state.regular(node.ino)?.size;
@@ -7586,7 +7662,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Setattr, CostPhase::Operation);
-        let state = self.mutation_admission_lock(CostOp::Setattr)?;
+        let _exact;
+        let state = if self.inner.overlay.get().is_some() {
+            match self.admit_namespace(ino, &[], overlay::Edit::Setattr(attrs), None)? {
+                Ok(_) => return Ok(()),
+                Err(gate) => _exact = gate,
+            }
+            self.drain_deferred()?
+        } else {
+            self.mutation_admission_lock(CostOp::Setattr)?
+        };
         state.writable()?;
         let (mut state, grant) = self.reserve_with_pressure(CostOp::Setattr, state, || self.mutation_admission_lock(CostOp::Setattr), |state| {
             let current = state.attrs(ino)?;
@@ -7604,13 +7689,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _edit = self.inner.costs.span(CostOp::Setattr, CostPhase::Edit);
         let result = state.files.setattr(
             ino,
-            &ops::SetAttr {
-                mode: attrs.mode.map(u32::from),
-                uid: attrs.uid,
-                gid: attrs.gid,
-                atime: attrs.atime.map(time),
-                mtime: attrs.mtime.map(time),
-            },
+            &inode_changes(attrs),
             now(),
         );
         state.finish_metadata(&[ino], grant, result)
@@ -7792,7 +7871,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Link, CostPhase::Operation);
-        let state = self.mutation_admission_lock(CostOp::Link)?;
+        let _exact;
+        let state = if self.inner.overlay.get().is_some() {
+            match self.admit_namespace(dir, name, overlay::Edit::Link(ino, check), None)? {
+                Ok(_) => return Ok(()),
+                Err(gate) => _exact = gate,
+            }
+            self.drain_deferred()?
+        } else {
+            self.mutation_admission_lock(CostOp::Link)?
+        };
         state.writable()?;
         if state.files.tag(ino) != state.files.tag(dir) {
             return Err(Errno(EXDEV));
@@ -7891,6 +7979,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Write, CostPhase::Operation);
         self.check_node(node)?;
+        if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
+            return Ok(written);
+        }
+        let exact = self.begin_deferred_exact(CostOp::Write)?;
+        let _attached = if exact.is_some() {
+            let mut state = self.drain_deferred()?;
+            Some(self.open_locked(&mut state, node.ino)?)
+        } else { None };
         // From the first part to the last, before the mount lock (E3 plan
         // 7.3, 15): a read through the cache sees the write whole or not at
         // all.
@@ -8570,6 +8666,16 @@ fn time(t: Timestamp) -> Time {
     }
 }
 
+fn inode_changes(attrs: SetAttr) -> ops::SetAttr {
+    ops::SetAttr {
+        mode: attrs.mode.map(u32::from),
+        uid: attrs.uid,
+        gid: attrs.gid,
+        atime: attrs.atime.map(time),
+        mtime: attrs.mtime.map(time),
+    }
+}
+
 // The mount's file data in filesystem block units, read straight from the
 // device, since the block cache keeps metadata only (docs/plans/e3-page-cache.md
 // 14). Commit writes use the raw device.
@@ -8785,14 +8891,14 @@ impl<W: Wait + 'static> MappingIo for Mapping<W> {
         let mut state = self.fs.foreground_lock()?;
         if self.writable {
             state.writable()?;
-        }
-        bind(false)?;
-        if self.writable {
             let entry = state.nodes.get_mut(&self.node.ino).ok_or(Errno(EIO))?;
+            bind(false)?;
             if entry.links != 0 {
                 entry.mapped = Some(self.node.clone());
             }
             self.fs.request_eviction();
+        } else {
+            bind(false)?;
         }
         Ok(())
     }

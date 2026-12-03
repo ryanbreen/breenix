@@ -796,6 +796,36 @@ leaf roots and enough verified SPACE leaf room. The growing shared-tree
 fixture uses exact preparation because its installed one-node SPACE
 geometry prices two nodes while settlement allocates three.
 
+### PR 4 implementation details
+
+- The queue owns its block grant on the legacy reservation ledger. The
+  worker borrows the edit and its memory backing, and installation releases
+  the grant under mount and overlay exclusion. This makes an outstanding
+  queued grant part of ordinary reservation and statfs accounting.
+- An ordinary write on an overlay mount takes the ordered gate before
+  entering the file cache's exclusive I/O section and attaches the
+  canonical open to the materialized inode. The deferred birth bridge
+  can instead reserve a single page in its birth generation, with both
+  disk charges held through install. This uses the one-slot batch as a
+  combined birth and first-page record so an old reader keeps its original
+  immutable view during the update.
+- Mapping I/O for a deferred birth waits for that birth's checkpoint
+  before attaching the canonical open entry. The existing mapped
+  writeback and close paths use this entry.
+- The error check consults the queued inode effects and the file's
+  pending data and touch state. A durable file with no covered changes
+  can complete fsync after the overlay latch.
+- The early rmdir check reads the effective directory size before the
+  exact path. A previously accepted child is visible at that check
+  without having to install it.
+
+The recovery funding split requires a ruling. Format v1 stores an empty
+ORPHAN payload and a size-only TRIM payload. The recovery scan can rebuild
+the work from those records, but the same image can result from an exact
+producer or a deferred one. The plan assigns the v1 recovery reserve to
+legacy work and bounded service funding to deferred work. The on-disk
+representation supplies no way to choose between them.
+
 ## Batch capacity and checkpoint pressure
 
 Let `k` be the number of identical workload units in one batch (one
