@@ -14,10 +14,10 @@ use std::{
 };
 
 const DT_RELACOUNT: u64 = 0x6fff_fff9;
-const OUTER: &[u8] = b"/outer.so";
-const INNER: &[u8] = b"/inner.so";
-const OUTER_BIAS: u64 = 0x4000_0000;
-const INNER_BIAS: u64 = 0x5000_0000;
+pub(super) const OUTER: &[u8] = b"/outer.so";
+pub(super) const INNER: &[u8] = b"/inner.so";
+pub(super) const OUTER_BIAS: u64 = 0x4000_0000;
+pub(super) const INNER_BIAS: u64 = 0x5000_0000;
 
 fn fixtures(arch: &'static str) -> &'static Path {
     static AARCH64: OnceLock<PathBuf> = OnceLock::new();
@@ -39,13 +39,13 @@ fn fixtures(arch: &'static str) -> &'static Path {
 }
 
 /// A fixture's bytes, with the few ELF64 fields these checks rewrite.
-struct Elf {
-    bytes: Vec<u8>,
-    symbols: BTreeMap<String, u64>,
+pub(super) struct Elf {
+    pub(super) bytes: Vec<u8>,
+    pub(super) symbols: BTreeMap<String, u64>,
 }
 
 impl Elf {
-    fn read(arch: &'static str, name: &str) -> Self {
+    pub(super) fn read(arch: &'static str, name: &str) -> Self {
         let dir = fixtures(arch);
         let symbols = fs::read_to_string(dir.join(format!("{name}.nm")))
             .unwrap()
@@ -58,11 +58,11 @@ impl Elf {
         Self { bytes: fs::read(dir.join(name)).unwrap(), symbols }
     }
 
-    fn word(&self, offset: usize) -> u64 {
+    pub(super) fn word(&self, offset: usize) -> u64 {
         u64::from_le_bytes(self.bytes[offset..offset + 8].try_into().unwrap())
     }
 
-    fn put(&mut self, offset: usize, value: u64) {
+    pub(super) fn put(&mut self, offset: usize, value: u64) {
         self.bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     }
 
@@ -89,7 +89,7 @@ impl Elf {
             .collect()
     }
 
-    fn file_offset(&self, address: u64) -> usize {
+    pub(super) fn file_offset(&self, address: u64) -> usize {
         self.headers()
             .into_iter()
             .find(|&(kind, _, _, start, size, _)| kind == 1 && (start..start + size).contains(&address))
@@ -98,7 +98,7 @@ impl Elf {
     }
 
     /// The file offset of the value word of a dynamic tag.
-    fn tag(&self, tag: u64) -> usize {
+    pub(super) fn tag(&self, tag: u64) -> usize {
         let (_, _, start, ..) = self.headers().into_iter().find(|header| header.0 == 2).unwrap();
         (start as usize..)
             .step_by(16)

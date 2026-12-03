@@ -1,6 +1,7 @@
 use core::cell::OnceCell;
 
 use crate::elf::{Bytes, Image};
+use crate::work::count;
 use crate::{Error, ErrorKind};
 
 // ELF gABI §8.5 and Ali Bahrami's GNU Hash ELF Sections.
@@ -128,11 +129,13 @@ impl<'a> SymbolHash<'a> {
                 let word = u64::from((hash / 64) & bloom_mask);
                 let bits = (1u64 << (hash % 64)) | (1u64 << ((hash >> shift) % 64));
                 if table.u64(16 + 8 * word)? & bits != bits {
+                    count!(bloom_rejects += 1);
                     return Ok(None);
                 }
                 let bucket = bucket_offset + 4 * u64::from(hash % buckets);
                 let start = u64::from(table.u32(bucket)?);
                 if start == 0 {
+                    count!(empty_buckets += 1);
                     return Ok(None);
                 }
                 if start < first_symbol || start >= count {
@@ -141,6 +144,7 @@ impl<'a> SymbolHash<'a> {
                 let chains = bucket_offset + 4 * u64::from(buckets);
                 for index in start..count {
                     let chain = table.u32(chains + 4 * (index - first_symbol))?;
+                    count!(chain_steps += 1);
                     // The low bit marks the last entry of a bucket's chain.
                     if (chain ^ hash) >> 1 == 0 {
                         if let Some(found) = candidate(index)? {
@@ -154,10 +158,12 @@ impl<'a> SymbolHash<'a> {
                 Err(table.error(ErrorKind::InvalidHash))
             }
             Self::Sysv { table, buckets } => {
+                count!(sysv_probes += 1);
                 let mut link = 4 * (2 + u64::from(query.sysv() % buckets));
                 // An index visited twice can't lead to an unseen definition.
                 for _ in 0..count {
                     let index = u64::from(table.u32(link)?);
+                    count!(sysv_steps += 1);
                     if index == 0 {
                         return Ok(None);
                     }
@@ -217,11 +223,69 @@ pub(crate) struct SymbolName<'a> {
     sysv: OnceCell<u32>,
 }
 
+/// The length of the NUL-terminated name at the start of `tail` and its GNU
+/// hash, from one pass: each eight-byte word is tested for a NUL byte, and a
+/// word without one is folded into the hash as `gnu_hash` folds it. An
+/// unterminated `tail` gives no result.
+pub(crate) fn scan_name(tail: &[u8]) -> Option<(usize, u32)> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    #[cfg(test)]
+    HASH_COMPUTATIONS.with(|counts| {
+        let (gnu, sysv) = counts.get();
+        counts.set((gnu + 1, sysv));
+    });
+    let mut hash = 5381u32;
+    let mut words = tail.chunks_exact(8);
+    let mut length = 0;
+    for word in &mut words {
+        let value = u64::from_le_bytes(word.try_into().unwrap());
+        // A high bit survives the mask when the word holds a NUL byte.
+        if value.wrapping_sub(ONES) & !value & HIGHS != 0 {
+            break;
+        }
+        let mut sum = 0u32;
+        for (index, &byte) in word.iter().enumerate() {
+            sum = sum.wrapping_add(u32::from(byte).wrapping_mul(POWERS[7 - index]));
+        }
+        hash = hash.wrapping_mul(POWERS[8]).wrapping_add(sum);
+        length += 8;
+    }
+    for &byte in &tail[length..] {
+        if byte == 0 {
+            return Some((length, hash));
+        }
+        hash = hash.wrapping_mul(33).wrapping_add(u32::from(byte));
+        length += 1;
+    }
+    None
+}
+
 impl<'a> SymbolName<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self {
             bytes,
             gnu: OnceCell::new(),
+            sysv: OnceCell::new(),
+        }
+    }
+
+    /// A name with both hashes given, for checks that offer a table's
+    /// candidates to a query with another name's hashes.
+    #[cfg(test)]
+    pub(crate) fn with_hashes(bytes: &'a [u8], gnu: u32, sysv: u32) -> Self {
+        Self {
+            bytes,
+            gnu: OnceCell::from(gnu),
+            sysv: OnceCell::from(sysv),
+        }
+    }
+
+    /// A name whose GNU hash `scan_name` already computed.
+    pub(crate) fn with_gnu(bytes: &'a [u8], gnu: u32) -> Self {
+        Self {
+            bytes,
+            gnu: OnceCell::from(gnu),
             sysv: OnceCell::new(),
         }
     }
@@ -233,17 +297,19 @@ impl<'a> SymbolName<'a> {
                 let (gnu, sysv) = counts.get();
                 counts.set((gnu + 1, sysv));
             });
+            count!(hashes += 1, hashed_bytes += self.bytes.len());
             gnu_hash(self.bytes)
         })
     }
 
-    fn sysv(&self) -> u32 {
+    pub(crate) fn sysv(&self) -> u32 {
         *self.sysv.get_or_init(|| {
             #[cfg(test)]
             HASH_COMPUTATIONS.with(|counts| {
                 let (gnu, sysv) = counts.get();
                 counts.set((gnu, sysv + 1));
             });
+            count!(hashes += 1, hashed_bytes += self.bytes.len());
             // gABI §8.5 folds the high nibble after incorporating each byte.
             let mut hash = 0u32;
             for &byte in self.bytes {

@@ -2,13 +2,16 @@
 mod review_checks;
 #[cfg(test)]
 mod l1_checks;
+#[cfg(test)]
+mod r1_checks;
 
 use core::ops::Range;
 
 use crate::elf::{Bytes, Image, Machine, PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_TLS};
-use crate::symbol_hash::{SymbolHash, SymbolName};
+use crate::symbol_hash::{scan_name, SymbolHash, SymbolName};
 use crate::tls_module::TlsModule;
 use crate::tls_variant_i::StaticTls;
+use crate::work::count;
 use crate::{Error, ErrorKind};
 
 #[cfg(test)]
@@ -492,24 +495,50 @@ impl<'a> Object<'a> {
     }
 
     fn symbol(self, index: u64) -> Result<Symbol<'a>, Error<'a>> {
+        let (mut symbol, name) = self.symbol_fields(index)?;
+        symbol.name = string(self.strings, name)?.bytes;
+        Ok(symbol)
+    }
+
+    /// `symbol`, also giving the name's GNU hash from the same pass over it.
+    fn symbol_hashed(self, index: u64) -> Result<(Symbol<'a>, u32), Error<'a>> {
+        let (mut symbol, name) = self.symbol_fields(index)?;
+        let (bytes, hash) = usize::try_from(name.value)
+            .ok()
+            .and_then(|start| self.strings.data.get(start..))
+            .and_then(|tail| {
+                let (length, hash) = scan_name(tail)?;
+                Some((&tail[..length], hash))
+            })
+            .ok_or_else(|| Error {
+                offset: name.offset,
+                ..self.strings.error(ErrorKind::InvalidString)
+            })?;
+        count!(nul_scans += 1, nul_scan_bytes += bytes.len() + 1);
+        symbol.name = bytes;
+        Ok((symbol, hash))
+    }
+
+    /// A symbol table entry with an empty name, and its st_name.
+    fn symbol_fields(self, index: u64) -> Result<(Symbol<'a>, Entry), Error<'a>> {
         let bytes = self.symbols.slice(index * SYMBOL_SIZE, SYMBOL_SIZE)?;
-        let name = string(
-            self.strings,
-            Entry {
-                offset: bytes.offset,
-                value: u64::from(bytes.u32(0)?),
-            },
-        )?;
-        let info = bytes.u16(4)?;
-        Ok(Symbol {
-            name: name.bytes,
+        let name = Entry {
             offset: bytes.offset,
-            binding: (info as u8) >> 4,
-            visibility: ((info >> 8) as u8) & 3,
-            kind: (info as u8) & 15,
-            section: bytes.u16(6)?,
-            value: bytes.u64(8)?,
-        })
+            value: u64::from(bytes.u32(0)?),
+        };
+        let info = bytes.u16(4)?;
+        Ok((
+            Symbol {
+                name: b"",
+                offset: bytes.offset,
+                binding: (info as u8) >> 4,
+                visibility: ((info >> 8) as u8) & 3,
+                kind: (info as u8) & 15,
+                section: bytes.u16(6)?,
+                value: bytes.u64(8)?,
+            },
+            name,
+        ))
     }
 
     fn symbol_address(&self, symbol: Symbol<'a>) -> Result<u64, Error<'a>> {
@@ -543,6 +572,7 @@ impl<'a> Object<'a> {
     }
 
     fn lookup_symbol(&self, query: &SymbolName<'_>) -> Result<Option<Symbol<'a>>, Error<'a>> {
+        count!(object_probes += 1);
         self.hash.find(query, self.symbol_count, |index| {
             let bytes = self.symbols.slice(index * SYMBOL_SIZE, SYMBOL_SIZE)?;
             let info = bytes.u16(4)?;
@@ -565,8 +595,16 @@ impl<'a> Object<'a> {
                 .filter(|tail| !tail.is_empty())
                 .ok_or_else(|| bytes.error(ErrorKind::InvalidString))?;
             let length = query.bytes.len();
-            if tail.get(length) != Some(&0) || tail.get(..length) != Some(query.bytes) {
+            if tail.get(length) != Some(&0) {
                 return Ok(None);
+            }
+            // A query read from this string table at this offset is these
+            // bytes: a requester's own definition needs no compare.
+            if tail.as_ptr() != query.bytes.as_ptr() {
+                count!(name_compares += 1, name_compare_bytes += length + 1);
+                if tail[..length] != *query.bytes {
+                    return Ok(None);
+                }
             }
             Ok(Some(Symbol {
                 name: &tail[..length],
@@ -643,6 +681,21 @@ impl<'a> Object<'a> {
 
     #[cfg(feature = "interpreter")]
     pub(crate) fn address_info(self, address: u64) -> Option<crate::dl_abi::DlInfo> {
+        let (base, nearest) = self.nearest_symbol(address)?;
+        Some(crate::dl_abi::DlInfo {
+            dli_fname: self.name().as_ptr().cast(),
+            dli_fbase: base as *mut _,
+            dli_sname: nearest.map_or(core::ptr::null(), |(name, _)| name.as_ptr().cast()),
+            dli_saddr: nearest.map_or(core::ptr::null_mut(), |(_, value)| value as *mut _),
+        })
+    }
+
+    /// For a runtime address inside this object's loads: the runtime address
+    /// of its first PT_LOAD, and the named, non-absolute dynamic symbol with
+    /// the highest address at or below `address` (the last such in table
+    /// order when several share it), if any.
+    #[cfg(any(test, feature = "interpreter"))]
+    pub(crate) fn nearest_symbol(self, address: u64) -> Option<(u64, Option<(&'a [u8], u64)>)> {
         let offset = address.checked_sub(self.bias())?;
         self.image.address(offset, 1, 0, 0).ok()?;
         let base = self
@@ -652,6 +705,37 @@ impl<'a> Object<'a> {
             .find(|segment| segment.kind == crate::elf::PT_LOAD)?
             .address
             + self.bias();
+        // Choose from the numeric fields and the name's first byte, keeping
+        // the last of equal addresses as max_by_key does, then read only the
+        // chosen name. On main a name without a terminator was not a
+        // candidate, so if the chosen one lacks it, the full search decides.
+        let mut best = None;
+        for index in 1..self.symbol_count {
+            let Ok((symbol, name)) = self.symbol_fields(index) else {
+                continue;
+            };
+            let named = usize::try_from(name.value)
+                .ok()
+                .and_then(|start| self.strings.data.get(start))
+                .is_some_and(|&first| first != 0);
+            let Ok(value) = self.symbol_address(symbol) else {
+                continue;
+            };
+            if named
+                && value >= base
+                && value <= address
+                && symbol.section != SHN_ABS
+                && best.is_none_or(|(_, best_value)| value >= best_value)
+            {
+                best = Some((name, value));
+            }
+        }
+        let Some((name, value)) = best else {
+            return Some((base, None));
+        };
+        if let Ok(name) = string(self.strings, name) {
+            return Some((base, Some((name.bytes, value))));
+        }
         let nearest = (1..self.symbol_count)
             .filter_map(|index| {
                 let symbol = self.symbol(index).ok()?;
@@ -663,12 +747,7 @@ impl<'a> Object<'a> {
                     .then_some((symbol.name, value))
             })
             .max_by_key(|&(_, value)| value);
-        Some(crate::dl_abi::DlInfo {
-            dli_fname: self.name().as_ptr().cast(),
-            dli_fbase: base as *mut _,
-            dli_sname: nearest.map_or(core::ptr::null(), |(name, _)| name.as_ptr().cast()),
-            dli_saddr: nearest.map_or(core::ptr::null_mut(), |(_, value)| value as *mut _),
-        })
+        Some((base, nearest))
     }
 
     fn resolve(
@@ -683,7 +762,14 @@ impl<'a> Object<'a> {
         if index >= self.symbol_count {
             return Err(self.at(offset, ErrorKind::InvalidRelocation));
         }
-        let symbol = self.symbol(index)?;
+        // A scope searched by GNU hash first gets the hash from the name's
+        // NUL search.
+        let (symbol, hash) = if resolver.prefers_gnu() {
+            let (symbol, hash) = self.symbol_hashed(index)?;
+            (symbol, Some(hash))
+        } else {
+            (self.symbol(index)?, None)
+        };
         if !matches!(symbol.binding, STB_LOCAL | STB_GLOBAL | STB_WEAK)
             || !matches!(symbol.kind, 0..=3)
         {
@@ -693,7 +779,7 @@ impl<'a> Object<'a> {
             if symbol.section != SHN_UNDEF {
                 return self.symbol_address(symbol);
             }
-        } else if let Some((slot, definition)) = resolver.lookup(symbol.name)? {
+        } else if let Some((slot, definition)) = resolver.lookup_hashed(symbol.name, hash)? {
             return resolver.objects[slot].symbol_address(definition);
         }
         if symbol.section == SHN_UNDEF && symbol.binding == STB_WEAK {
@@ -912,7 +998,9 @@ impl<'a> Object<'a> {
         index: u64,
         offset: u64,
     ) -> Result<u64, Error<'a>> {
+        count!(binds += 1);
         if let Some(value) = bindings.get(index) {
+            count!(binding_hits += 1);
             return Ok(value);
         }
         let value = self.resolve(resolver, index, offset)?;
@@ -995,15 +1083,37 @@ impl<'scope, 'a> Resolver<'scope, 'a> {
         }
     }
 
+    /// Whether the first object, which an uncached lookup searches first,
+    /// prefers its GNU hash table.
+    fn prefers_gnu(&self) -> bool {
+        self.objects
+            .first()
+            .is_some_and(|object| matches!(object.hash, SymbolHash::Gnu { .. }))
+    }
+
     fn lookup(&mut self, name: &'a [u8]) -> Result<Option<Definition<'a>>, Error<'a>> {
+        self.lookup_hashed(name, None)
+    }
+
+    /// `gnu`, when given, is the GNU hash of `name`.
+    fn lookup_hashed(
+        &mut self,
+        name: &'a [u8],
+        gnu: Option<u32>,
+    ) -> Result<Option<Definition<'a>>, Error<'a>> {
         let Some(first) = self.objects.first() else {
             return Ok(None);
         };
-        let query = SymbolName::new(name);
+        let query = match gnu {
+            Some(hash) => SymbolName::with_gnu(name, hash),
+            None => SymbolName::new(name),
+        };
+        count!(scope_lookups += 1);
         // On a cache miss the first object is always searched. Use its
         // preferred hash here and reuse that computation in the search.
         let hash = first.name_hash(&query);
         if let Some(value) = self.cache.get(0, name, hash) {
+            count!(scope_cache_hits += 1);
             return Ok(value);
         }
         let mut definition = None;
@@ -1069,6 +1179,7 @@ fn string<'a>(strings: Bytes<'a>, entry: Entry) -> Result<LinkString<'a>, Error<
         // about 135 bytes in librustc_driver.
         .and_then(|tail| core::ffi::CStr::from_bytes_until_nul(tail).ok())
         .map(core::ffi::CStr::to_bytes)
+        .inspect(|bytes| count!(nul_scans += 1, nul_scan_bytes += bytes.len() + 1))
         .ok_or_else(|| Error {
             offset: entry.offset,
             ..strings.error(ErrorKind::InvalidString)
