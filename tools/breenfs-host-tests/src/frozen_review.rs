@@ -2359,8 +2359,18 @@ fn d8_namespace_mutations_publish_identity_attributes_and_cookies_before_apply()
     assert_eq!(cookies, [(b"alias".to_vec(), source.ino, 5), (b"dest".to_vec(), source.ino, 6)]);
     assert!(disk.image() == prefix, "an asynchronous rename installed early");
     publish_open(&fs);
+    {
+        let (_, cold) = mount(disk.image(), false, 2_415_156_309);
+        assert_eq!(cold.inner.state.lock().files.inode(replaced.ino).unwrap().nlink, 0);
+        assert_eq!(cold.lookup(ROOT_DIR, b"dest"), Ok(source.ino));
+    }
+    let replaced_ino = replaced.ino;
     drop(replaced);
     fs.sync().unwrap();
+    {
+        let (_, cold) = mount(disk.image(), false, 2_415_156_310);
+        assert_eq!(cold.getattr(replaced_ino), Err(Errno(ENOENT)));
+    }
 
     take_tree_edits();
     fs.setattr(source.ino, SetAttr { mode: Some(0o600), ..SetAttr::default() }).unwrap();
@@ -2381,6 +2391,45 @@ fn d8_namespace_mutations_publish_identity_attributes_and_cookies_before_apply()
     fs.sync().unwrap();
     let (_, cold) = mount(disk.image(), false, 2_415_156_297);
     assert_eq!(cold.getattr(old), Err(Errno(ENOENT)));
+}
+
+#[test]
+fn d8_large_overwrite_prefix_and_birth_suffix_return_all_scratch() {
+    use super::dirty_heap_bound::{fail_allocation, refuse_heap};
+
+    let source = [b's'; 255];
+    let dest = [b'd'; 255];
+    let (disk, fs) = mount(image(16384, 4096, &[(&source, 1, b'S'), (&dest, 1, b'D')]),
+        true, 2_415_156_311);
+    let replaced = open(&fs, &dest);
+    enable_deferred_metadata(&fs);
+    fs.rename(ROOT_DIR, &source, ROOT_DIR, &dest, RenameMode::Replace,
+        &|_, _, _, _| Ok(())).unwrap();
+    let (workspace, generation) = {
+        let state = fs.inner.state.lock();
+        assert_eq!(fs.inner.overlay.get().unwrap().live.lock().queue.open().count(), 1,
+            "the overwrite did not enter the funded queue");
+        (state.deferred.as_ref().unwrap().workspace.clone(), state.open_generation())
+    };
+    let _host_thread = std::thread::current();
+    let result = fail_allocation(Inode::default().encode().len(), 1,
+        || fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(result, Err(Errno(ENOMEM)));
+    let result = refuse_heap(|| fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(result, Ok(true));
+    assert_eq!(workspace.free(), workspace.capacity());
+    let suffix = [b'n'; 255];
+    let born = fs.create(ROOT_DIR, &suffix, regular()).unwrap();
+    let node = fs.open(born).unwrap();
+    assert_eq!(write_at(&fs, &node, 0, &[b'N'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let result = refuse_heap(|| fs.commit_generation_up_to(0, generation + 1, true));
+    assert_eq!(result, Ok(true));
+    assert_eq!(workspace.free(), workspace.capacity());
+    let (_, cold) = mount(disk.image(), false, 2_415_156_312);
+    assert_eq!(cold.lookup(ROOT_DIR, &source), Err(Errno(ENOENT)));
+    assert_eq!(read_at(&cold, &open(&cold, &dest), 0, 1), b"S");
+    assert_eq!(read_at(&cold, &cold.open(born).unwrap(), 0, BLOCK_SIZE), [b'N'; BLOCK_SIZE]);
+    assert_eq!(cold.inner.state.lock().files.inode(replaced.ino).unwrap().nlink, 0);
 }
 
 #[test]
