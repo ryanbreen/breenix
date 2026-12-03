@@ -553,6 +553,40 @@ same outcome that the selected superblock sees.
 | 2b. Ordinary hold, release floor and legacy classification | Line 762 succeeds and installs `(4068,0)`; both zero-unit legacy cuts pass the full check. Main's ordinary scalar grant can still succeed at `u=K` if raw blocks exceed the byte hold. | Reject the unsafe pinned unlink before any changed name/FS state. A funded pinned release succeeds below full hold and crash-recovers. Include the 128-unit control or report the measured cost that makes that geometry fail the new policy. Check ordinary write and create against fixed short-run fragmentation at `u=K`, with positive main availability, and require D10 ENOSPC and `f_bavail=0`; use a sibling state with enough units for success. Require explicit writable-space checker rejection and no device writes on writable mount for both saved zero-unit cuts, with read-only namespace/data intact. |
 | 3. D8 live custody and activation gate | The block-only main ledger admits the competing allocator in the fixed unit-pressure case. Main's mount cannot retire the mixed maximum debt cut that needs more than its one-transaction reclaim can fund. | Drive the real ordered exact/deferred paths with a mixed last-link/TRIM workload at the certified cap, both pinned and detached cases, plus a competing data run that would break the held units. Crash after an acknowledged checkpoint, reopen and retire the funded work. One more request must exercise ordered exact success (closed victim), deferred fallback, and exact ENOSPC (pinned victim) in separate fixed states. Assert the earlier promises survive and that final close transfers the runnable charge once. The mixed test must also run with exact producers against main to show the recovery failure independently of D8's feature flag. |
 
+The review adds three host cases to those slices. Their red results
+remain to be captured when the coordinator authorizes implementation.
+
+- **2b, shared release under pressure.** Fill a checker-valid image to a
+  fixed stock boundary with multiple files whose extents are all retained
+  by one unmounted read-only snapshot. Publish one unlink per generation
+  until refusal. Select each crash cut and check that writable recovery
+  preserves the refused name. At the refusal cut, delete the sharing
+  root through normal admission, service DEAD and eligible PENDING, then
+  require an ordinary write beyond the earlier available allowance to
+  succeed. Main's candidate red result is exhaustion before that delete
+  can be admitted or settled. The saved shared-orphan and line-762 cuts
+  establish the component mechanisms, but do not run this sequence.
+- **2a/2b, foreground work with pending cleanup.** Run create, a one-block
+  write and closed-file unlink against otherwise comparable cuts with no
+  debt, one pinned orphan, and a small versus large DEAD backlog. Keep
+  the edited paths and their grants comparable. Count foreground debt
+  visits, SPACE edits and metadata reads, including retries. Exercise a
+  funded success and a fragmented cut in which main's scalar grant allows
+  admission at the held-unit boundary. Require bounded foreground work
+  and the same recovery guarantee on the resulting cuts. The stock
+  assertion provides the main red case. The work-count assertions guard
+  against reintroducing a full proof on each operation once D10 exists.
+- **1, mount with pending snapshot reaping.** Crash after a published
+  reaper step with a fixed large descendant backlog and no ORPHAN or
+  TRIM. Record peak live certificate bytes, node reads and work through
+  the point at which the mount may admit ordinary writes. Use two
+  backlog sizes with the same per-step limit and verify that both cuts
+  satisfy the approved resource bounds and reach the required durable
+  cleanup or validated handoff. Main returns from DEAD-only recovery
+  with the backlog still outstanding and without qualifying that
+  handoff. Check the first write cut with the recording device and
+  verify that read-only access still works.
+
 Slice 1 can land reusable bounded preparation and host validation behind
 the production gate. Slice 2 switches checker, mount, production
 admission and the service together. Do not land a partial producer
