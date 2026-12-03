@@ -209,8 +209,9 @@ extent with its slot).
   The second term budgets self-generated work. Enforce it directly at
   the edit hook, so successful preparation supplies the count even on a
   split/merge cascade where an a priori topology estimate is inapplicable.
-  Use checked counters, charge reads and memory separately and yield
-  between edits. Retire the attempt before a smaller retry. Bound the
+  Use checked counters and charge reads and memory separately. Use
+  cooperative preemption points between edits where the context permits
+  them. Retire the attempt before a smaller retry. Bound the
   work array by 16 items and the per-attempt write set by the allocator
   limit. Reserve the actual peak workspace before issuing writes.
 - If a 16-item attempt reaches either limit or the geometry cannot fit its
@@ -329,6 +330,36 @@ reuse a certificate only when its input dependencies and placements
 are preserved, otherwise certify the ordered candidate privately. A
 snapshot cannot reuse its source's old certificate on the strength of an
 unchanged ROOT address.
+
+**Open after review (M2).** An unrelated create or write can change FREE
+while a single pinned orphan or a large DEAD backlog remains. Requiring
+an exact replacement certificate for each such change can make foreground
+work proportional to the backlog. A counter-based proof would need a
+prefix debit bound covering every placement and SPACE closure it permits.
+It can credit an eligible run with at least `floor(length / 4)` gross
+units before charging promotion metadata. It cannot carry over the exact
+trace's coalescence credit. For example, two FREE runs of lengths one
+and three give `(B,U)=(4,0)` and the same item count whether adjacent
+to opposite ends of an eligible four-block PENDING run or separated
+from it. Promoting the run adds two gross units in the first layout and
+one in the second. A margin must also bound ROOT/REF/DEAD and self-generated
+SPACE edits, including cases where the same FREE item count occupies
+different paths. Until that proof exists, keep exact revalidation as
+the reference, with its foreground cost unresolved. Replacing it with
+a maintained debt summary or moving it across the admission boundary
+requires a coordinator ruling under DEV-39(2).
+[FREE coalescence and promotion](../../kernel/src/fs/breenfs/space.rs)
+[SPACE closure](../../kernel/src/fs/breenfs/txn.rs#L1390)
+
+DEV-39(2) context correction. Current x86 main enables interrupts before
+syscall dispatch, so the existing BreenFS cooperative point can yield
+when rescheduling is requested and the caller is sleepable at its
+single-brake baseline. This corrects the audit T1 assumption for this
+path. It does not bound elapsed admission time or permit yielding in
+IRQ-masked or nested-brake sections.
+[x86 dispatch](../../kernel/src/syscall/handler.rs#L211)
+[BreenFS cooperative point](../../kernel/src/fs/breenfs/preempt.rs#L8)
+[Park contract](../../kernel/src/task/park.rs#L252)
 
 ### Ordinary hold, releases and D8 custody
 
@@ -545,21 +576,29 @@ in the instrumented run. [Paired reference](phase3-d7-create-unlink.md#rig-refer
 | Last unlink | A closed one-page file needs the same namespace edits and release of one payload REF as main. For the level-1 scenario, if main counts two uncopied nodes per parent, victim and orphan path, its estimate is `4*(5*12+6+159) = 900` blocks. The line-762 estimate of 348 is for its different SPACE tree. One candidate can fold the slice and final packet into the current generation after testing the total cost. The same-checkpoint forecast is 0 additional publications per victim. This path adds a post-image check over a bounded prepared victim and SPACE settlement. A pin moves that cleanup out of the foreground generation. A large 1,800-extent victim needs 113 data slices at 16 items per service transaction, plus a final packet, before any smaller retries, promotions, fence checkpoints or batching with ordinary work. A slice allocates no data. |
 | Pressure, sharing or a certificate miss | The conditional CPU cost is a private prepare plus the completion schedule work for the affected post-image. In the worst case this visits the outstanding debt, and the ordered prefix can wait for one or more checkpoint installs or a pin. This path has no D7 timing calibration. Preparation stays outside exclusion. Cache the exact witness only for dependencies that survive the candidate. There is no proposed scan per ordinary create/write when the prefix has no cleanup debt. |
 
-For the small-files timing projection, let `c` be create's added guard
-time, `w` the write guard and placement time, `u_time` unlink's added
-candidate work, and `s` any added wait per file. Forecast
-`25.688 + c + w + s` µs for the create row and
-`16.750 + u_time + s` µs for unlink while the unconstrained paths avoid
-extra I/O. At one additional checkpoint with the reference fsync cost per 100 files, the D7 reference
-charges about 17.53 µs/file, already larger than the existing unlink
-median. This sensitivity is why the common closed victim path needs
-same-checkpoint cleanup and why the guard is checked at the allocator
-and ledger, outside any additional lock acquisition. The figures are
-forecasts from operation counts. The pair must measure actual extra
-prepare time, checkpoints, sync traffic and waits, including the case
-where protecting a growing debt makes repeated exact preparation
-too expensive. Any optimization of that case must establish the same
-certificate before it can skip the evaluation.
+Use one combined stock guard per grant and one placement guard for the
+first write's single run. As a scale estimate, budget 12 ns per guard,
+using DEV-220(1)'s measured S2 heap allocation cost as a proxy. The
+guards do counter arithmetic. Their actual latency has no calibration.
+
+| Operation | Increment for guards alone | D7 reference plus guard |
+| --- | ---: | ---: |
+| Create-open admission | 0.012 µs | 5.6033 µs admission |
+| First 128-byte write | 0.024 µs | 1.0031 µs admission and added placement |
+| Create-open, first write and close | 0.036 µs | 25.724 µs per file |
+| Closed last unlink | 0.012 µs | 16.762 µs per file, before private preparation and settlement |
+
+With one unrelated pinned orphan, these increments would apply only
+if a bounded proof keeps the same guard and permits the edit without
+a new completion traversal. Under the current design, even that cut
+requires pricing the orphan and its successor when FREE changes. The
+estimate excludes that work, any exact-path retries, and time waiting
+for pins or publications. One additional checkpoint per 100 files at
+the D7 fsync cost adds about 17.53 µs per file. A numerical forecast for
+exact unlink preparation and foreground recertification with debt
+remains an open requirement. Record node reads, allocator requests,
+SPACE edits, publications and waits for each of the debt-free and
+pinned-orphan cuts before claiming a total.
 
 ## Check-first oracles and PR split
 
