@@ -16,6 +16,23 @@ from unittest import mock
 import rig
 
 
+class BenchHostWait(unittest.TestCase):
+    def test_guest_starts_at_half_the_host_cpus(self):
+        midday = rig.datetime(2026, 12, 3, 12, tzinfo=rig.ZoneInfo("America/New_York"))
+        for cpus, cutoff in ((17, 8.5), (18, 9.0)):
+            loads = [SimpleNamespace(stdout=f"{{ {load:.2f} 0.00 0.00 }}")
+                     for load in (cutoff + 0.01, cutoff, 3.0)]
+            with self.subTest(cpus=cpus), \
+                    mock.patch.object(os, "cpu_count", return_value=cpus), \
+                    mock.patch.object(rig, "run_command", side_effect=loads), \
+                    mock.patch.object(rig.subprocess, "run", return_value=SimpleNamespace(returncode=1)), \
+                    mock.patch.object(rig, "datetime") as clock, \
+                    mock.patch.object(rig.time, "sleep") as sleep:
+                clock.now.return_value = midday
+                rig.wait_for_bench_host("breenix")
+                sleep.assert_called_once()
+
+
 class AlternatingSchedule(unittest.TestCase):
     def test_samples_alternate_systems_within_every_case(self):
         order = rig.schedule(["getpid", "rustc-version", "copy"], 3, ("linux", "breenix"),
