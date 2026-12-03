@@ -194,3 +194,21 @@ fn length_limit_and_bad_pointers() {
     memory.put(BASE + 3 * PAGE, &[0]);
     assert_eq!(check(&mut memory, BASE + 3 * PAGE).unwrap(), Vec::<u8>::new());
 }
+
+#[test]
+fn bytes_with_the_top_bit_set_or_value_one_are_not_taken_for_the_nul() {
+    // The copy looks for the NUL eight bytes at a time; bytes 0x01 and 0x80
+    // to 0xff are the ones a borrow or a top bit could confuse with it.
+    let pattern = [0x80u8, 0x81, 0xff, 0x01, 0x7f, 0xfe, 0x01, 0x80, 0x01, 0x01];
+    let mut memory = Memory::new((BASE, BASE + 64 * PAGE));
+    memory.map(BASE / PAGE);
+    for align in 0..8u64 {
+        for len in 0..40usize {
+            let ptr = BASE + 0x200 + align;
+            let path: Vec<u8> = pattern.iter().copied().cycle().skip(len % 10).take(len).collect();
+            memory.put(ptr, &path);
+            memory.put(ptr + len as u64, &[0, 0x01, 0x80]);
+            assert_eq!(check(&mut memory, ptr).unwrap(), path);
+        }
+    }
+}
