@@ -1793,3 +1793,31 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
     assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX);
     assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, SUCCESSOR.len()), SUCCESSOR);
 }
+
+fn enable_deferred_metadata(fs: &Fs) {
+    fs.inner.state.lock().deferred = Some(Deferred::new(metadata_ram_bytes()).unwrap());
+    fs.inner.deferred_admission.store(true, Ordering::Release);
+}
+
+#[test]
+fn d8_warm_create_admits_without_mount_holds_or_tree_edits() {
+    let (_, fs) = mount(image(16384, 4096, &[]), true, 2_415_156_270);
+    enable_deferred_metadata(&fs);
+    fs.getattr(ROOT_DIR).unwrap();
+    assert_eq!(fs.lookup(ROOT_DIR, b"warm-create"), Err(Errno(ENOENT)));
+
+    let holds = Rc::new(RefCell::new(0));
+    let measured = holds.clone();
+    let lock = &fs.inner.state as *const _ as usize;
+    context::observer(Some(Box::new(move |event| {
+        if matches!(event, Event::Acquire(id) if id == lock) {
+            *measured.borrow_mut() += 1;
+        }
+    })));
+    super::super::btree::measurement::take_tree_edits();
+    let ino = fs.create(ROOT_DIR, b"warm-create", regular()).unwrap();
+    let edits = super::super::btree::measurement::take_tree_edits();
+    context::observer(None);
+    assert_eq!((*holds.borrow(), edits), (0, [0, 0]));
+    assert_eq!(fs.lookup(ROOT_DIR, b"warm-create"), Ok(ino));
+}
