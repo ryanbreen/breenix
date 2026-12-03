@@ -12,6 +12,8 @@ witness and the per-step DEAD certificate. DEV-227 protects that route
 by checking the installed stock of each settled successor against its
 own repriced floor. DEV-229 permits certified below-floor rebuilding
 and requires each deletion route to leave the remaining routes funded.
+DEV-230(1) adds one maximum cleanup step's debit above that floor
+and requires linear pricing in the number of named roots.
 [Per-step stock invariant](#per-step-stock-invariant)
 
 **Answers to ledger line 764**
@@ -470,8 +472,9 @@ An ordered retry may drain already admitted work outside exclusion
 and uses the same counters. A generation mismatch calls
 for the bounded ordered retry or refusal before visibility. Budget
 exhaustion refuses an uncertified candidate after the allowed retry.
-For snapshot or clone creation, use the retryable outcome described
-below if the meter ends before deciding whether the hold fits.
+Charge the bounded named-root pricing work as described below.
+Enforce its root-count and work limit at snapshot or clone creation.
+A write with funded space cannot fail because of that limit.
 No backlog length or scaled hold can raise these limits. A legacy mount
 may use its larger evaluation budget and retire debt before taking
 mutations that would need a new certificate.
@@ -498,21 +501,26 @@ IRQ-masked or nested-brake sections.
 ### Ordinary hold, releases and D8 custody
 
 Keep the superblock reserve `G = global_reserve` and base unit hold
-`K0 = floor(G/4)`. Hold `K = max(K0,F_U)` actual units and
-`H_B = max(G,F_B)` gross blocks apart from ordinary allocation, using
-the recursive floor `(F_B,F_U)` for the current named roots. The hold
-funds recovery service and successive root deletions. Admit debt only
+`K0 = floor(G/4)`. Let `M` bound one maximum cleanup step's debit in
+the certified geometry. With the recursive floor `(F_B,F_U)` for the
+current named roots, hold `K = max(K0, F_U + M)` actual units and
+`H_B = max(G, F_B + 4M)` gross blocks apart from ordinary allocation.
+On the rig `K = max(2,621, F_U + M)`. Even when ordinary allocation
+stops at the hold, eligible cleanup has a step's starting stock
+above the deletion floor. Certify any continuation that must restore
+the margin before admitting the step. Admit debt only
 if the joint schedule fits within `(H_B,K)` and can execute in the
 candidate's FREE geometry. The planner charges
 cross-generation runway and retained copies inside it. If actual
 closure or total required debt exceeds the budget, use ordered exact
 admission, then refuse if the candidate still cannot be funded. Charge
 `L` for the actual joint schedule, including outstanding cleanup,
-within the hold. Recompute the scaled hold on snapshot or clone
-creation and deletion and whenever a settled change reprices the floor.
-Install it with the matching ROOT and FREE state. The rig's base hold
-is 2,621 units. The 1,800-extent image is the required recovery
-case at 1,024 units. Its old 1,826-unit preparation is the main
+within the hold. Derive the scaled hold from the selected ROOT and
+FREE state at mount and recompute it on snapshot or clone creation
+and deletion and whenever a settled change reprices the floor or
+step bound. Publish the in-memory value with the matching state.
+The rig's base hold is 2,621 units. The 1,800-extent image is the
+required recovery case at 1,024 units. Its old 1,826-unit preparation is the main
 baseline, with the bounded schedule to be exercised in slice 2.
 An eight-level path with sharing at each level can open up to
 `8*441=3,528` outgoing increments in one edit. The count alone cannot determine
@@ -584,16 +592,17 @@ Recheck or replace any affected witness before a mutation invalidates it.
 Price the post-create hold from the settled candidate including the
 new ROOT and its sharing and cleanup obligations. Snapshot or clone
 creation returns ENOSPC only when the scaled hold cannot be funded.
-If the ordered retry exhausts its work meter without deciding whether
-the hold fits, return EAGAIN before visibility. Keep route pricing,
+Return EAGAIN before visibility if adding the root would exceed
+the pricing budget below or the ordered retry runs out of work before
+it can decide whether the hold fits. Keep route pricing,
 prior cleanup and any hold-restoration obligation in one prefix budget
 so a generation or grant is charged once. The fixed route ends at the
 first productive promotion with the remaining roots' routes funded.
 Descendant DEAD work uses the per-step stock check.
 
 DEV-39(2) admission detail. Snapshot and clone creation use a
-retryable EAGAIN when the work meter ends with funding undecided,
-because the bounded search alone establishes no space shortage.
+retryable EAGAIN for the pricing limit or when work ends with funding
+undecided, because neither result establishes a space shortage.
 
 The grant and the installed debit are distinct:
 
@@ -804,14 +813,52 @@ At the first productive promotion of each root's route, require the
 installed terminal stock to fund the recursive floor of the
 remaining named roots in that cut's settled geometry. Include that
 floor as a terminal requirement in the prefix recurrence before
-entering the route. For a cut with named roots, take the componentwise
-maximum of the resulting prefix prices over the choice of next
-durable named ROOT, including busy roots priced with their claims
-released. Each terminal cut has one fewer named ROOT, and an empty
-set contributes a deletion charge of `(0,0)`. Certification can reuse checked
-suffixes or bounds covering a range of successor cuts. It must
-account for the ROOT and placement dependencies of those cuts within
-the same work meters.
+entering the route. Price one bounded route per durable named ROOT,
+including busy roots priced with their claims released. In each
+dimension, let `p_r` bound the prefix peak of that route, including the
+gross grant in the block dimension, and let `d_r` bound its net
+installed debit, using `d_r=0` for a net gain. Use checked route
+bounds that cover the settled cuts at which the root can be removed
+after preceding deletions, including SPACE closure and placement.
+At execution, check the actual settled route and its terminal floor.
+
+Sum the route debits in deletion order and include each route's peak
+over the preceding sum. To support any choice of next root in the
+same pass, charge the sum of nonnegative debits plus the largest
+within-route excess over its own debit:
+
+```text
+F_x = sum_r(d_r) + max(0, max_r(p_r - d_r)),  x in {B,U}
+```
+
+In any order, the debits before a route are bounded by the sum with
+that route's debit removed. The total also bounds the terminal
+debits. Once a route completes, removing its term and checking the
+remaining bounds leaves the next floor funded. An empty root set
+contributes `(0,0)`. Carry admitted route bounds through a deletion
+unless a replacement bound fits the same settled successor. A full
+pricing pass examines one route per root and folds its two pairs of
+prices, so its work is linear in the number of roots. Reuse checked
+route bounds where their dependencies hold.
+
+Charge cold preparation of each route against the fixed work meters.
+A delete and productive promotion require at least two step attempts
+per root. A route that also needs the dropped-root reap and one T−2
+fence has four successful steps, with failed preparations charged
+separately. The attempt meter alone allows at most
+`floor(Q/2)` named roots (1,310 on the rig, 512 at
+`K0=1,024`, and 2,048 at the maximum `Q=4,096`). If each route
+requires four steps, the upper bound is `floor(Q/4)` (655 on the
+rig). These ceilings precede any other admission work. On creation,
+also check the sum of the per-root attempt, item-action and fetch
+bounds with the candidate and ordered retry work in the same meters.
+Admit only route bounds whose later checks leave room in those meters
+for a space-funded write and its ordered retry. When certificates
+cover a range of settled cuts, charge their worst recheck in that
+range. Exhaustion refuses snapshot or clone creation with EAGAIN
+before ROOT or REF publication. It imposes no count check or
+count-based error on ordinary writes. The pre-write evaluator uses
+its own larger meter for existing images.
 
 In the 159-unit example, the promotion spends 159 units and credits
 159 units at install, so the route's net unit debit is `159+159=318`
@@ -823,34 +870,39 @@ this fixed trace is `F_U(N) = max(477, 318 + F_U(N−1))` for
 for a nonempty set. Pricing only the first route at 477 would
 leave 159 units for a next route that needs at least 477.
 
-For this fixed receipt trace, seven roots require 2,385 units and the rig's
-ordinary hold stays at 2,621. Eight require 2,703 units and nine
-require 3,021. There is no fixed snapshot or clone count cap. Once the
-base hold is exceeded the example adds 318 units per subsequent root.
-The example prices receipts. Actual prices depend on settled geometry
-and installed credits.
+The cleanup margin bounds the step's allocations through SPACE closure
+before any installed credit. For the single DEAD reap in this
+example the step has up to `2*441+2=884` SPACE item changes and
+allocates no FS nodes. The level-1, 79-node SPACE price gives
+`min(884*(1+1), 2*79+1) = 159` node units, or 636 blocks
+(2,605,056 bytes). Use 159 only where the prepared step or its
+certified geometry bound verifies that price. For other geometries
+and ORPHAN, TRIM or promotion steps, include the FS and SPACE
+allocations in the certified step bound, up to the service ceiling
+of `K0` units. Use the maximum applicable bound. Prepare and meter
+the step in starting FREE and check its repriced successor before
+publication. A change in SPACE level or count can raise the bound.
 
-DEV-39(2) unit correction. At four 4 KiB blocks per unit, the eighth
-root raises the hold by 82 units above the base, about 1.34 MB.
-Each further 318-unit increment represents 5.21 MB (4.97 MiB) at
-this price because a node allocation uses four blocks.
+For these fixed receipts the recursive floor is 2,385 units at
+seven roots, 2,703 at eight and 3,021 at nine. Adding 159 gives
+ordinary holds of 2,621, 2,862 and 3,180 units respectively. The
+eighth root raises the hold by 241 units above the base, or
+3,948,544 bytes. Each subsequent root adds 318 units (5.21 MB).
 
-The gross component of the floor can also exceed `G`. Reserve
-`H_B = max(G,F_B)` in memory to protect the actual block demand
-while retaining the on-disk value of `G` and the main gross grant
-gate. A larger SPACE level or node count may raise either hold.
-Check that the settled candidate can fund the resulting hold in its
-actual FREE geometry.
+DEV-39(2) block accounting detail. Reserve the four blocks per margin
+unit in the gross hold too, because a large gross route grant can
+make `F_B` bind independently of `F_U`. Keep the on-disk `G` and
+main's gross grant gate. Check both holds in the settled FREE geometry.
 
 For the round-three review's 717-node geometry, hold the example's
 unshared delete input `c=38` and apply the delete, single dropped-root
 reap and 64-edit promotion estimate terms at that geometry. At level
 2 the terms are `342+1,436+192=1,970` units. At level 7 they are
 `912+1,441+512=2,865` units. These are grant-based envelopes for
-comparison. If the settled price were 2,865 units and 11,460 gross
-blocks, those would be the scaled values of `K` and `H_B` for
-that candidate. Settlement and the recursive terminal commitment
-determine the actual prices.
+comparison. If the settled route price were 2,865 units and 11,460
+gross blocks, add the certified cleanup margin for that geometry
+before computing the holds. Settlement and the recursive terminal
+commitment determine the actual route price.
 [SPACE grant estimate](../../kernel/src/fs/breenfs/reserve.rs#L53)
 
 A more conservative first-window example from round three is a
@@ -869,35 +921,42 @@ the same topology cap.
 [Reap grant](../../kernel/src/fs/breenfs/txn.rs#L987)
 [Quarantine eligibility](../../kernel/src/fs/breenfs/space.rs#L706)
 
-##### Open round-five Major under DEV-229(3)
+##### Cleanup when ordinary allocation is full
 
-At the funded boundary in cases 3a/3b, eight named roots leave
-`U = K = F_U(8) = 2,703`. With gross blocks sufficient, a cleanup
-step that spends 159 units with no same-step credit or floor reduction
-would install 2,544 units against a 2,703-unit floor, so it defers.
-An unlink that depends on this step and has no certified restoring
-continuation returns ENOSPC before changing the namespace. The round-four
-comparison had 2,144 units left above a single 477-unit route. Main's
-release and reap grants check gross blocks without a usable-unit floor.
+At the eight-root boundary `U = K = 2,862` and `F_U = 2,703`.
+Consider `B = 20,970` with no outstanding grants and a descendant DEAD
+reap whose price stays at 159 units. The reap allocates 636 blocks
+and can install at `(20,334, 2,703)` with no immediate FREE credit.
+Both deletion floors remain funded. Before running it, certify the
+continuation, including a slot-only fence if needed and a productive
+promotion using eligible PENDING. In the fixed fixture, the promotion
+allocates another 636 blocks (159 units) from starting FREE and
+credits 1,276 blocks (319 units) at install. The resulting
+`(20,974, 2,863)` restores the margin and makes four blocks available
+to ordinary allocation. The same eight ROOTs are present. For an
+unlink that borrows this space, certify the restoring continuation
+before changing its name or link state. Apply the restart and
+writable-handoff checks to each installed cut.
+
+With the same route receipts, a protected root deletion starting
+with the margin can carry it through its first productive promotion.
+For example, the first deletion leaves `2,862-318=2,544` units,
+which is the seven-root floor of 2,385 plus 159. Include that
+terminal commitment when pricing the route from the full hold.
+The margin permits cleanup before any deletion is needed. This
+worked host case assumes the fixed receipts and enough eligible
+PENDING for its promotion. Its disk-image reachability remains
+unverified.
+
+Main's release and reap grants check gross blocks. Its ordinary
+grant and availability also use the gross count, so main admits an
+ordinary allocation at the start of the fixture and reports 10,485
+available blocks. The check-first case uses that difference.
 [Main grant ledger](../../kernel/src/fs/breenfs/reserve.rs#L145-L170)
-[Main unlink grant](../../kernel/src/fs/breenfs/vfs.rs#L4653-L4657)
 [Main reap caller](../../kernel/src/fs/breenfs/vfs.rs#L6123-L6134)
 
-In this fixed receipt trace, each protected deletion debits 318 units
-and lowers the floor by 318 while roots remain. After successive
-deletions the installed stock and floor are both 2,385, 2,067, 1,749,
-1,431, 1,113, 795 and 477 units. The eighth deletion leaves 159 units
-against `F_U(0) = 0`, so this cleanup step can pass the unit check. The
-trace assumes unchanged receipt prices between routes and no intervening
-credits. Disk-image reachability remains unverified.
-
-The coordinator must decide whether the contract accepts this stall or
-reserves funded cleanup headroom beyond the deletion floor. One step in
-this trace needs 159 units (2,605,056 bytes at four 4 KiB blocks per unit).
-A margin ruling needs to specify which service or unlink can spend it
-and how certification preserves or restores it at publication and
-writable handoff. DEV-229(2) specifies the current hold. The hold and the
-case 3a/3b acceptance boundary await the ruling before implementation.
+The four remaining round-five implementation follow-ups are tracked
+in [#3522](https://github.com/ryanbreen/breenix/issues/3522).
 
 ## Legacy images
 
@@ -950,8 +1009,9 @@ A = min(max(0,b-H_B), 4 * max(0,u-K))
 delta = A_main - A
 ```
 
-Use the current scaled hold in `A` for `f_bavail` and the ordinary
-block grant. Check the actual unit grant and data placement as well.
+Use the current scaled hold, including `F_U + M` in `K`, in `A`
+for `f_bavail` and the ordinary block grant. Check the actual unit
+grant and data placement as well.
 Holding a count of blocks
 cannot certify any particular file's path or run. `f_bfree` remains
 the installed block count. Fixed-state examples below compare the
@@ -971,8 +1031,8 @@ read-only census and artifact path are in
   one 4 KiB block. The existing 40.957 MiB block hold is counted once.
   Within a single contiguous run with no other charges, the allowance
   can fall by 0, 1 or 2 blocks depending on the remainder mod 4.
-- With fragmentation and the base gross hold, the scalar difference is
-  `min(A_main, max(0,(b-4u)-(G-4K)))`. At `u <= K` ordinary admission
+- With fragmentation and both base holds, the scalar difference is
+  `min(A_main, max(0,(b-4u)-(G-4K0)))`. At `u <= K0` ordinary admission
   can stop with the whole remaining `A_main` visible to main, for
   example at `b=20,970, u=2,621` (an 81.914 MiB FREE fixture in this
   rig geometry), main advertises 10,485 blocks and the proposal
@@ -980,9 +1040,9 @@ read-only census and artifact path are in
   penalty. Remaining blocks in short holes do not supply the hold.
   This is a calculated pressure example, not an observed bench cut.
 - Under the fixed eight-root price and the same FREE counters as the
-  pristine cut, `H_B=10,805` and `K=2,703` give
-  `f_bavail = min(1,944,106-10,805, 4*(486,026-2,703)) = 1,933,292`
-  blocks, a decrease of 328 blocks from the base-hold example.
+  pristine cut, `H_B=11,441` and `K=2,862` give
+  `f_bavail = min(1,944,106-11,441, 4*(486,026-2,862)) = 1,932,656`
+  blocks, a decrease of 964 blocks from the base-hold example.
 - A certified restoring release can borrow below the ordinary hold
   subject to the per-step check. A stock-consuming ordinary release
   preserves the scaled hold. Fragmentation can make it bind with much
@@ -996,7 +1056,7 @@ read-only census and artifact path are in
 | Mutation that invalidates a funded snapshot-deletion witness | Reprice the recursive floor from the settled candidate. Refuse before visibility if the ordered retry cannot certify the per-step check and fund the resulting hold or an allowed continuation. |
 | Last-link unlink, non-last unlink, rmdir, overwrite rename, truncate-shrink (including an existing file opened with `O_TRUNC`), remove-xattr and delete-root/snapshot | DEV-225(4f) widens DEV-222(3) to these releases. Return ENOSPC before visibility when neither the candidate nor the ordered exact attempt satisfies the hold or funds a restoring continuation and existing debt while preserving the successor floor. The protected root-deletion route alone can cross that floor. This includes metadata-only and shared releases. Keep the old name, link count and open contents on refusal. Keep main's gross block gate per caller, including `Operation::Allocate` for overwrite rename, and the zeroed partial-block requirement on shrink. |
 | Ordinary allocation on fragmented FREE | Specified ENOSPC when the usable four-block runs bind even with a positive raw main allowance. For example, `b=20,970,u=2,621` on the rig gives main 10,485 available blocks and D10 `f_bavail=0`. Short holes cannot fund COW. |
-| Snapshot, writable clone, empty root creation and operations preparing or switching writable staging roots | Price the scaled hold with the proposed ROOT and its debt. Snapshot or clone creation returns ENOSPC only if that hold cannot be funded after creation. If certification runs out of work before deciding, use EAGAIN. Empty-root creation has no inherited cleanup debt. A claim-only switch, attach or detach leaves the floor unchanged and needs no new grant. Apply the same post-image rule to any staging change that publishes ROOT or queued data. |
+| Snapshot, writable clone, empty root creation and operations preparing or switching writable staging roots | Price the scaled hold with the proposed ROOT and its debt. Snapshot or clone creation returns ENOSPC only if that hold cannot be funded after creation. Return EAGAIN if the new root exceeds the pricing limit or certification runs out of work before deciding. The pricing limit applies only to snapshot or clone creation. Empty-root creation has no inherited cleanup debt. A claim-only switch, attach or detach leaves the floor unchanged and needs no new grant. Apply the same post-image rule to any staging change that publishes ROOT or queued data. |
 | Internal services, checkpoint, fsync of admitted state, mount and checker | An unfunded optional touch or housekeeping request defers. Maintenance defers when it fails the per-step stock check. A certified below-floor schedule can support writable handoff. Normal publication, final-close service and recovery of a certified state have no space-error or space-latch path. Main's orphan/trim/settlement ENOSPC-to-EIO path moves to pre-visibility admission or legacy mount rejection. For legacy input, writable mount may newly return EIO for a failed certificate, or can now succeed if bounded cleanup works where main's monolithic transaction failed. Full checker reports RS1 for an uncertified schedule. Kernel writable recovery reports EIO at the pre-write recovery-space stage. Actual media/checksum EIO, existing I/O latch behavior, transient ENOMEM/retry and read-only enforcement keep their meanings. Certificate preparation adds fallible memory and metadata reads, which may report ENOMEM or the underlying read error before admitting the triggering operation. |
 
 The error split is an explicit policy change. POSIX `unlink()` preserves
@@ -1128,21 +1188,30 @@ check-first commits.
   Explicit read-only recovery must still select the surviving copy.
   The round-5 host probe on main's code selected it read-only, then
   recorded nine write or flush events before writable EIO.
-- **3a/3b, recursive hold and availability (DEV-229(2)).** At the
-  production decision boundary use the fixed 159-unit receipts
-  in the route example, sufficient gross blocks, and seven named
-  roots. Check that accepting an eighth snapshot or clone requires
-  2,703 installed units after creation. With 2,702 units the
-  candidate returns ENOSPC before ROOT or REF publication. With
-  2,703 it succeeds and reports `f_bavail=0` at 20,970 uncharged
-  blocks. The round-5 host probe on main's scalar ledger returned
-  10,485 available blocks on those block counters. Reject deletion
-  certificates that start at the single-route peak and leave only
-  159 units for the next root. At the funded boundary, delete
-  successive roots and check each installed terminal cut funds
-  the remaining routes. Recompute the hold on each creation and
-  deletion. Include a ninth-root success with enough stock, so a
-  root-count limit cannot satisfy the check.
+- **3a/3b, recursive hold and cleanup at full ordinary capacity
+  (DEV-229(2), DEV-230(1)).** In the check-first commit use
+  the fixed settled receipts at the production admission and service
+  decision boundaries. Starting with seven named roots, require the
+  eighth snapshot or clone to return ENOSPC with 2,861 candidate units
+  before ROOT or REF publication, and to succeed with 2,862. Use
+  20,970 uncharged blocks and no outstanding grants. With eight
+  roots installed, assert `f_bavail=0` and refuse an ordinary
+  four-block, one-unit grant. These assertions are red on main:
+  the scalar ledger reports 10,485 available blocks and grants the
+  ordinary request. The creation check also distinguishes main's
+  gross-block admission from the unit hold.
+
+  Without deleting a snapshot, run the 159-unit descendant reap,
+  any required T−2 fence, and the funded promotion from the
+  [eight-root fixture](#cleanup-when-ordinary-allocation-is-full).
+  Check the installed counters at each cut, the funded deletion
+  floors, the unchanged ROOT set and `f_bavail=4` after promotion.
+  Success of the reap alone is also possible on main. In a separate
+  sequence, reject a deletion route that starts at the single-route
+  peak and leaves only 159 units for the next root. Verify successive
+  funded deletions and recompute the hold on each creation and
+  deletion. Include a ninth-root success at 3,180 units to exercise
+  continued scaling.
 
 - **3b, shared release under pressure.** Run one VFS sequence on main
   and on D10 from one fixed start. Main strands a
