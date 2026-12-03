@@ -21,11 +21,27 @@ from pathlib import Path
 import unittest
 
 from suite_collection_test import run_rust
+from suite_memory_span_slack_test import ARENAS, score, serial
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class CacheRelease(unittest.TestCase):
+    def test_retained_kva_tables_and_cache_workers_leave_other_pages_charged(self):
+        for uncredited, verdict in ((35, 'PASS'), (49, 'FAIL')):
+            with self.subTest(uncredited=uncredited):
+                records = serial(ARENAS, ARENAS, verdict, other=(10, 10 + 22 + 32 + uncredited))
+                for when, tables, daemon in (('before', 16, 0), ('after', 38, 32)):
+                    label = f'SUITE fixture MEMORY {when}'
+                    line = next(line for line in records.splitlines() if line.startswith(label))
+                    owners = f'page_tables={tables + 11} kernel_stacks={480 + daemon}'
+                    detail = f'SUITE_MEMORY_DETAIL fixture {when} cache kva_tables={tables} pagedaemon={daemon} readahead=0'
+                    records = records.replace(line, f'{line} {owners}\n{detail}', 1)
+                ok, reason = score(records)
+                self.assertEqual(ok, verdict == 'PASS', reason)
+                if not ok:
+                    self.assertIn('49 counted', reason)
+
     def test_reading_releases_clean_cache_and_still_counts_a_leak(self):
         source = (ROOT / 'libs/libbreenix/src/suite_memory.rs').read_text()
         source = source.replace('std::fs::read_to_string', 'crate::fixture::read_to_string')
@@ -45,6 +61,7 @@ mod fixture {
     pub static CACHED: AtomicU64 = AtomicU64::new(0);
     /// Pages held where no release reaches them: a leak, or pinned entries.
     pub static HELD: AtomicU64 = AtomicU64::new(0);
+    pub static CACHE_SETUP: AtomicU64 = AtomicU64::new(0);
     pub static RELEASES: AtomicU64 = AtomicU64::new(0);
     pub fn now() -> u64 { NOW.load(Ordering::Relaxed) }
     pub fn advance(ms: u64) { NOW.fetch_add(ms, Ordering::Relaxed); }
@@ -70,22 +87,24 @@ mod fixture {
     }
     /// A fresh kernel for the next scenario; the clock runs on.
     pub fn reset() {
-        for count in [&CACHED, &HELD, &STUCK, &BUSY] {
+        for count in [&CACHED, &HELD, &STUCK, &BUSY, &CACHE_SETUP] {
             count.store(0, Ordering::Relaxed);
         }
         REFUSE.store(false, Ordering::Relaxed);
     }
     pub fn read_to_string(path: &str) -> std::io::Result<String> {
-        let used = CACHED.load(Ordering::Relaxed) + HELD.load(Ordering::Relaxed) + STUCK.load(Ordering::Relaxed);
+        let setup = CACHE_SETUP.load(Ordering::Relaxed);
+        let used = CACHED.load(Ordering::Relaxed) + HELD.load(Ordering::Relaxed) + STUCK.load(Ordering::Relaxed) + 54 * setup;
         match path {
             "/proc/meminfo" => Ok(format!("MemFree: {} kB\nKernelHeapFree: 1024 kB\n", (1000 - used) * 4)),
             "/proc/breenix/frames" => Ok(format!(
-                "owner other {used}\nreceipts pending=0 parked=0\nreclaim outstanding=0\nboot settled=1\n")),
+                "owner other {}\nowner page_tables {}\nowner kernel_stacks {}\nreceipts pending=0 parked=0\nreclaim outstanding=0\nboot settled=1\n",
+                used - 54 * setup, 27 + 22 * setup, 480 + 32 * setup)),
             // A kernel with no span blocks: one arena, no spans, as a complete release left it,
             // and the free count it recorded (nothing changes between a release and its read).
             "/proc/breenix/kmem" => Ok(format!(
-                "span_release last=1 complete=1 free_pages={}\nspan_slack_shared epoch=1 spans=0 used_bytes=0 slack=0\n",
-                1000 - used)),
+                "span_release last=1 complete=1 free_pages={} kva_tables={} pagedaemon={} readahead=0\nspan_slack_shared epoch=1 spans=0 used_bytes=0 slack=0\n",
+                1000 - used, 16 + 22 * setup, 32 * setup)),
             _ => panic!("unexpected path {path}"),
         }
     }
@@ -100,16 +119,29 @@ use std::sync::atomic::Ordering;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 4] = [
+    let scenarios: [(&str, fn()); 5] = [
         ("clean cache", clean_cache_is_released_and_a_leak_still_fails),
         ("incomplete baseline", an_incomplete_baseline_release_cannot_hide_a_leak),
         ("transient busy", a_reading_waits_for_a_complete_release),
         ("refused", a_refused_release_is_no_reading_on_either_side),
+        ("bounded residency", cache_infrastructure_growth_leaves_other_pages_charged),
     ];
     for (name, scenario) in scenarios {
         println!("scenario: {name}");
         fixture::reset();
         scenario();
+    }
+}
+
+fn cache_infrastructure_growth_leaves_other_pages_charged() {
+    let before = memory::settled().unwrap();
+    fixture::CACHE_SETUP.store(1, Ordering::Relaxed);
+    for (uncredited, expected) in [(35, true), (49, false)] {
+        fixture::HELD.store(uncredited, Ordering::Relaxed);
+        let after = memory::settled().unwrap();
+        assert_eq!(before.free - after.free, 54 + uncredited);
+        assert_eq!(memory::counted_shortfall(&before, &after), uncredited as i64);
+        assert_eq!(memory::verdict("fixture", Some(&before), Some(&after)).1, expected);
     }
 }
 
