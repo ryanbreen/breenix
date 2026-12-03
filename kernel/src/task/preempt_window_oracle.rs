@@ -6,10 +6,12 @@
 //! A thread T, pinned to CPU A, masks DAIF, moves its pin to CPU B, leaves
 //! `SGI_RESCHEDULE` pending on A, loads the registers the routine's first k
 //! instructions would have left, writes `ELR_EL1` (the boundary) and
-//! `SPSR_EL1` (EL1h, interrupts enabled), and branches to the
-//! `curr_el_spx_irq` vector slot. That is what the CPU does when it takes an
-//! IRQ at that boundary (Arm ARM D1: entry writes ELR and SPSR and masks
-//! DAIF). From there the code is the kernel's own: `irq_handler`, `handle_irq`
+//! `SPSR_EL1` (EL1h, interrupts enabled), and branches to the vector slot of
+//! the signal the SGI is pending as: `curr_el_spx_irq` for IRQ, or
+//! `curr_el_spx_fiq` for FIQ, which is how a platform that puts its GIC
+//! interrupts in Group 0 delivers it (VMware Fusion; see `cpu.rs`). That is what
+//! the CPU does when it takes that exception at the boundary (Arm ARM D1:
+//! entry writes ELR and SPSR and masks DAIF). From there the code is the kernel's own: `irq_handler`, `handle_irq`
 //! and any rewind in it, the guard-mask switch decision, the switch's save of
 //! the frame's ELR and T's resumption on B at that address.
 //!
@@ -56,6 +58,12 @@ const SPSR_EL1H_UNMASKED: u64 = 0x5;
 /// `curr_el_spx_irq`'s offset in the vector table (Arm ARM D1, the vector
 /// table: current EL with SP_ELx, IRQ).
 const VECTOR_CURR_EL_SPX_IRQ: u64 = 0x280;
+/// `curr_el_spx_fiq`'s offset in the same table (current EL with SP_ELx, FIQ).
+const VECTOR_CURR_EL_SPX_FIQ: u64 = 0x300;
+/// `ISR_EL1.I`: an IRQ is pending.
+const ISR_I: u64 = 1 << 7;
+/// `ISR_EL1.F`: an FIQ is pending.
+const ISR_F: u64 = 1 << 6;
 
 /// The register state the trampoline loads before it enters the vector.
 #[repr(C)]
@@ -69,6 +77,8 @@ struct Injection {
     spsr: u64,
     /// x0 when the subject returned to the landing.
     result: u64,
+    /// The vector slot's offset from `VBAR_EL1`.
+    vector: u64,
 }
 
 core::arch::global_asm!(
@@ -93,8 +103,9 @@ core::arch::global_asm!(
     "    adr x30, preempt_window_oracle_landing",
     "    ldr x1, [x19, #8]",
     "    ldr x0, [x19, #0]",
-    "    mrs x2, vbar_el1",
-    "    add x2, x2, #{vector}",
+    "    ldr x2, [x19, #64]",
+    "    mrs x3, vbar_el1",
+    "    add x2, x2, x3",
     "    msr daifset, #0xf",
     "    br x2",
     // The subject returns here, on whichever CPU T resumed. x19 and the
@@ -106,7 +117,6 @@ core::arch::global_asm!(
     "    ret",
     ".size preempt_window_oracle_inject, . - preempt_window_oracle_inject",
     ".popsection",
-    vector = const VECTOR_CURR_EL_SPX_IRQ,
 );
 
 extern "C" {
@@ -208,7 +218,7 @@ fn wait_until(deadline: u64, done: impl Fn() -> bool) -> bool {
     true
 }
 
-fn spin_until(deadline: u64, done: impl Fn() -> bool) -> bool {
+fn spin_until(deadline: u64, mut done: impl FnMut() -> bool) -> bool {
     while !done() {
         if now_ns() >= deadline {
             return false;
@@ -218,13 +228,21 @@ fn spin_until(deadline: u64, done: impl Fn() -> bool) -> bool {
     true
 }
 
-fn isr_irq_pending() -> bool {
+/// The vector slot of the interrupt pending on this CPU: IRQ's when an IRQ is
+/// pending, else FIQ's when an FIQ is. Neither pending gives no slot.
+fn pending_vector() -> Option<u64> {
     let isr: u64;
     // SAFETY: reads a status register.
     unsafe {
         core::arch::asm!("mrs {}, isr_el1", out(reg) isr, options(nomem, nostack, preserves_flags));
     }
-    isr & (1 << 7) != 0
+    if isr & ISR_I != 0 {
+        Some(VECTOR_CURR_EL_SPX_IRQ)
+    } else if isr & ISR_F != 0 {
+        Some(VECTOR_CURR_EL_SPX_FIQ)
+    } else {
+        None
+    }
 }
 
 /// The ELR the injection names for `stage`.
@@ -361,14 +379,29 @@ fn subject(boundary: Boundary) {
         crate::arch_impl::aarch64::constants::SGI_RESCHEDULE as u8,
         CPU_A as u8,
     );
-    if !spin_until(now_ns() + 50_000_000, isr_irq_pending) {
+    // IRQ and FIQ stay masked, so a signal seen pending stays pending.
+    let mut vector = None;
+    if !spin_until(now_ns() + 50_000_000, || {
+        vector = pending_vector();
+        vector.is_some()
+    }) {
         restore();
         return finish(T_SGI_NOT_PENDING);
     }
     let base = percpu_base();
     // SAFETY: A's word, read on A with interrupts masked.
     let word = unsafe { core::ptr::read_volatile((base + 32) as *const u32) };
-    let mut injection = Injection { x0: 0, x1: 0, x9: 0, x10: 0, x11: 0, elr: 0, spsr: 0, result: 0 };
+    let mut injection = Injection {
+        x0: 0,
+        x1: 0,
+        x9: 0,
+        x10: 0,
+        x11: 0,
+        elr: 0,
+        spsr: 0,
+        result: 0,
+        vector: vector.unwrap_or(VECTOR_CURR_EL_SPX_IRQ),
+    };
     prepare(boundary, base, word, &mut injection);
     T_TID.store(tid, Ordering::SeqCst);
     INJECTED.store(true, Ordering::SeqCst);
