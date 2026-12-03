@@ -1221,6 +1221,55 @@ The base is the R1 pair's after half (c6e9b490b, December 2): Breenix and Linux 
 - **Instruction-cache sync.** In an executable private mapping, the copy is cleaned to the point of unification and the instruction cache invalidated before the entry is written, as the copy-on-write copy is (K5 PR 1's rule).
 - **Memory.** A store can no longer leave read-only neighbour entries behind. Each page gets a private frame only when its own store reaches it, as before.
 
+### Results (fix a18ceeac8, December 3)
+
+**The build.** `resolve_file_page` runs `private_store::map_absent` over a `FileFault` table. Choices the brief left open (DEV-39(2)):
+- The copy's frame is taken before the map lock, so the allocator does not run under it. It comes from `anon_map::user_frame`, so the census counts it as user pages; a frame allocated in `file_map.rs` would count as the page cache.
+- A `dsb ishst` orders the copy before the entry that publishes it, for another thread of the space that reaches the page at once.
+
+**Checks.** `tests/private_file_store.rs` fails 2 of 6 on main's sequence (check commit 5fd6c09a6) and passes 6 of 6 at the head. `executable_frame_sync_structure` passes 9 of 9.
+
+**Acceptance boot.** One ARM64 QEMU boot at a18ceeac8 ran dynamic, rustc and files-io in one sequence (booted 11:33 PM ET, December 2; serial in the lane's notes). The results were dynamic 4 of 4, rustc 3 of 3 and files-io 219 of 219, with memory reclaimed in each.
+
+**The matched pair.** One script ran both halves under `breenix-bench-sitting`:
+- before half: from a detached tree at origin/main 262819e54, 12:11 AM ET, load 3.97 / 5.95;
+- after half: from a detached tree at a18ceeac8, 12:21 AM ET, load 3.86 / 4.82.
+
+Both halves are recorded in Vigil as `cowfault-before-20261202` and `cowfault-after-20261202`.
+
+| Row | Ratio before | Predicted | Ratio after | Breenix median before → after | Linux median before → after | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| `compile.rustc-vv` | 1.44 | 1.33 | 1.37 | 6.38 → 5.61 ms | 4.44 → 4.10 ms | hit |
+| `process.rustc-first-output` | 1.59 | 1.41 | 1.49 | 5.84 → 5.08 ms | 3.67 → 3.41 ms | hit |
+| `compile.hello-object` | 1.31 | 1.21 | 1.37 | 13.75 → 13.39 ms | 10.48 → 9.78 ms | MISS |
+| `process.fork-exec` | 0.52 | 0.55 | 0.55 | 0.110 → 0.109 ms | 0.213 → 0.198 ms | no drop predicted |
+| `compile.bcc` | 2.05 | 1.97 | 1.98 | 14.83 → 14.26 s | 7.22 → 7.21 s | no drop predicted |
+| `compile.bmake` | 1.50 | 1.50 | 1.49 | 4.94 → 4.92 s | 3.30 → 3.30 s | no drop predicted |
+| `compile.bld` | 1.50 | 1.51 | 1.52 | 3.82 → 3.79 s | 2.55 → 2.50 s | no drop predicted |
+
+A miss is a ratio that fell by less than half its predicted drop in log terms. The two rustc rows dropped 0.050 and 0.065 against bars of 0.047 and 0.051. Breenix itself got 0.77 ms faster per rustc start, against the 0.6 ms predicted. Over the 35 rows, the geometric mean went from 1.347 to 1.417. That move is mostly unreached rows whose Linux side moved (below).
+
+**The miss: compile.hello-object.** Its Breenix median fell 0.36 ms (2.6%). Its Linux median fell 0.70 ms (6.7%) in the same half, so the ratio rose. The miss profile `cowfault-miss-20261203` ran at a18ceeac8 (12:52 AM ET), and I compared it with `cow-main-20261202`:
+- Copy-on-write faults fell from 1,393 to 54, and their time from 1.92 to 0.09 ms. The breaks' TLB invalidations went from 1,375 (0.43 ms) to 37 (0.02 ms).
+- File faults rose from 1,990 to 3,242, and their time from 2.15 to 2.56 ms. They now include the 1,339 `file.store-copy` copies, and their mean fell from 1.08 to 0.79 µs.
+- Fault time summed over the 3 kinds went from 5.24 to 4.15 ms, and the profiled window from 17.4 to 15.5 ms (one sample each).
+- Anonymous zero-fill faults were 1,039 and 1,042, but their time rose from 1.18 to 1.51 ms. This PR does not change that path. One sample per side does not settle whether this is variance.
+
+So the fault work the fix removes did leave this row; the code-side saving is about 1.1 ms of fault time. Where the row's time goes at the head: of 15.2 ms busy CPU, 5.6 ms is sampled in faults (4.2 ms in the fault table), 5.3 ms in user code (ld-breenix's `lookup_symbol` and `bind` lead), and 2.1 ms in kernel threads. The ratio miss comes from the after half's faster Linux run. That is a Linux move of 6.7% against a predicted ratio change of 4%, which is larger than this row's 5-sample pair can resolve.
+
+**Rows that rose (DEV-82(2), DEV-105(1), DEV-114(1)).**
+- **Reached rows** (the dynamically linked toolchain: the `compile.*` rows and `process.rustc-first-output`):
+  - `compile.cargo-noop`: Breenix +19.4% (6.01 → 7.17 ms). The ranges overlap (5.23 to 7.43 against 5.30 to 7.65 ms), and Linux rose 16.6% in the same half (7.36 → 8.57 ms). The paired ratio went from 0.82 to 0.84 (+2.4%), inside the 3% bar. Within each half, the row's spread is 36% and 33% of its median.
+  - `compile.bobj`: Breenix +1.1% and Linux +1.4%; the ratio fell 0.7%.
+  - `compile.yes-release`: Breenix +1.1%; the ratio stayed 0.54.
+  - The other 7 reached rows' Breenix medians fell. Two of their ratios rose more than 3% only because Linux fell more: `compile.hello-object` (above) and `compile.yes-dev-box` (Breenix -0.9%, Linux -4.5%).
+  - Outside private file stores, the change adds one cost: a store no longer maps read-only neighbours, so a neighbour that is later only read takes its own read fault, which maps its window. In hello-object's profile, file faults that are not stores went from 1,902 (main's 1,990 less its 88 store faults) to 1,903 (the head's 3,242 less its 1,339 copies). That is one fault, far below these moves. I read the moves as the host, as in DEV-82(1). The coordinator may rule otherwise.
+- **Unreached rows:** these are the disk, memory, network, ssh, `process.fork-exec` and `process.getpid` rows. They run static images (`bbench`, `bbench-exit`, `bsshd` and BusyBox). Exec maps their writable segments with entries already installed (`ExecImage::map`), so their stores break those entries as on main. The changed path runs only for a store to an absent page of a private writable file mapping made by mmap, and bbench's one file mapping (`bu-sys` `Mapping::new`) is read-only. I read their moves as host variance by the code (DEV-114(1)). Examples:
+  - `memory.malloc-1t`: Breenix +43.5%, ranges disjoint; Linux +38%; ratio +3.8%.
+  - `memory.driver-mmap`: Breenix +47%.
+  - `disk.sequential-write`: ratio +50%, with Breenix -2.9%.
+  - `network.scp-upload`: ratio +47%, with Breenix +0.4%.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
