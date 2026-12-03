@@ -1874,6 +1874,22 @@ The rough size: about 108 openings × 2.9 ns ≈ 0.31 µs of getdents64's 8.8 µ
 
 Adopt section 23.4. The count stays per CPU, and ARM64 updates and reads become restartable sequences rewound at `handle_irq` entry, with no change on x86-64. Replace E9 §5.2's ARM64 "CPU-local updates" bullet with this design. Build it with the oracle plan in section 23.7. The slab layer's masking (section 23.9) stays out of scope until a separate note.
 
+### 23.13 As built (lane P, December 3)
+
+Ruling DEV-225(2) adopted section 23.4 as amended at ab6f4d0b. The build follows it. Deviations under DEV-39(2), each a detail:
+
+- **The partner on B (test shape).** Besides U on A, the test holds a second partner, V, on CPU B at depth 1 from before the injection until U holds A. Without it, B could run T before U took A, so main's stale read would have returned 0 and passed. Flags order the three threads.
+- **A's word is read by U, not by T (test shape).** T does not read A's word remotely, because an interrupt on A could raise it at that moment. U reads its own count before it releases, and the test requires exactly 1. A write from T's resumed window into A shows up there.
+- **Threads pinned with `kthread_run_on_cpu` (test shape).** `kthread_run_on_cpu_for_test` keeps one test thread per CPU slot, so T and U, both on A, would overwrite each other. The production pin is a `CpuPin` that `set_user_affinity` can move to B.
+- **U1 to U3 on a kernel without an update routine (test shape).** The test reads the update window from `percpu::preempt_update_window()`, which has no window until the fix. Without one, U1 runs at the entry of `preempt_disable` and U2 and U3 run after the update returns, the two boundaries main's masked update has. With the window, U1 also runs at its 7 interior boundaries and U2 and U3 at its 2 boundaries after the commit. The test file is the same in both commits.
+- **`preempt_enable`'s underflow report before per-CPU setup (code detail).** The routine returns 0 when `TPIDR_EL1` is 0. There the masked closure did not run, so no underflow was reported. `preempt_enable` reports an underflow only when the per-CPU block is set up, so the boot-time behaviour is unchanged.
+- **The rewind's windows are taken PC-relative (code detail).** The kernel is linked with the small code model, so `breenix_preempt_update as usize` is an `adrp` and `add`. The addresses are those of the alias the handler runs at, which is the alias of the code it interrupted.
+
+Check-first evidence:
+
+- **Structure test** (`tests/arm64_preempt_update_structure.rs`, commit 6dda6e145): on the parent d0a094eb0 its 3 tree checks fail and its 3 fixture checks pass. The 12 updaters reach `update_preempt_count`'s DAIF writes, neither routine exists, and `handle_irq` takes `*const` and starts with the profile scope. At the fix its 6 of 6 checks pass.
+- **Kernel test** (`preempt_window_oracle`, commit 69f3657e4, which moves main's read out of line with its 3 instructions and has no rewind): one targeted ARM64 QEMU boot-test run, 4 CPUs, at 9:58 AM ET on December 3. R1 failed at both boundaries before its commit: `[PREEMPT_WINDOW:case=R1:at=read:1:cpu=2:count=0:result=1:u_saw=1:verdict=FAIL]`, and the same at `read:2`. T resumed on CPU 2 and returned CPU 1's word, U's depth 1. U1 at the entry of `preempt_disable`, and U2 and U3 after the update returned, passed, because main's masked update has only those 2 boundaries.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:

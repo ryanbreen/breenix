@@ -365,15 +365,45 @@ fn percpu_atomic_u32(offset: usize) -> Option<&'static AtomicU32> {
     unsafe { Some(&*((base as *const u8).add(offset) as *const AtomicU32)) }
 }
 
-// The count read, out of line so the interrupt path can name its window
-// (docs/plans/phase3-gap-plan-20261201.md section 23.4). It is the `mrs`, the
-// null check and the `ldr` that `preempt_count` compiled to inline; the `ldr`
-// is the commit. The kernel test `task/preempt_window_oracle.rs` interrupts it
-// at each boundary, and `tests/arm64_preempt_update_structure.rs` pins the
-// instructions.
+// The count's update and read, as restartable windows
+// (docs/plans/phase3-gap-plan-20261201.md section 23.4, ruling DEV-225(2)).
+//
+// `TPIDR_EL1` names the CPU only while the thread stays on it. If an interrupt
+// switched the thread out between reading it and storing the count, the
+// thread would resume on another CPU and store into the CPU it left (#1075).
+// Each routine's window runs from its first instruction through its commit
+// (the update's `stlr`, the read's `ldr`) and makes no store before the
+// commit. `handle_irq`'s first statement (`rewind_preempt_window`) sets an EL1
+// frame whose ELR lies in a window back to the window's start, before the
+// switch decision, so an interrupted window runs again from the start on the
+// CPU the thread resumes on. Only the owning CPU writes its count, so a load
+// and a store that run with no exception between them are one update of the
+// executing CPU's word. Neither routine masks interrupts.
+//
+// `breenix_preempt_update(add: w0, keep: w1) -> old: w0` stores
+// `(old & keep) + add`. The windows' instructions are pinned by
+// `tests/arm64_preempt_update_structure.rs`, and the kernel test
+// `task/preempt_window_oracle.rs` interrupts them at each boundary.
 core::arch::global_asm!(
     ".pushsection .text.breenix_preempt, \"ax\"",
     ".balign 4",
+    ".global breenix_preempt_update",
+    ".global breenix_preempt_update_commit",
+    ".type breenix_preempt_update, %function",
+    "breenix_preempt_update:",
+    "    mrs x9, tpidr_el1",
+    "    cbz x9, 1f",
+    "    add x9, x9, #32",
+    "    ldr w10, [x9]",
+    "    and w11, w10, w1",
+    "    add w11, w11, w0",
+    "breenix_preempt_update_commit:",
+    "    stlr w11, [x9]",
+    "    mov w0, w10",
+    "    ret",
+    "1:  mov w0, wzr",
+    "    ret",
+    ".size breenix_preempt_update, . - breenix_preempt_update",
     ".global breenix_preempt_read",
     ".global breenix_preempt_read_commit",
     ".type breenix_preempt_read, %function",
@@ -392,12 +422,52 @@ core::arch::global_asm!(
 const _: () = assert!(PERCPU_PREEMPT_COUNT_OFFSET == 32, "the preempt windows address the count at #32");
 
 extern "C" {
+    fn breenix_preempt_update(add: u32, keep: u32) -> u32;
+    fn breenix_preempt_update_commit();
     fn breenix_preempt_read() -> u32;
     fn breenix_preempt_read_commit();
 }
 
+/// Store `(count & keep) + add` into this CPU's preempt count and return the
+/// old count. No store and a return of 0 before the per-CPU block is set up.
+/// The store is a store-release, which keeps `preempt_enable`'s release
+/// ordering; the other updates were relaxed and now release as well.
+#[inline(always)]
+fn preempt_update(add: u32, keep: u32) -> u32 {
+    let old: u32;
+    // SAFETY: the routine writes only this CPU's per-CPU word and clobbers
+    // only the registers named here. The call is not `nomem`, so it is also a
+    // compiler barrier.
+    unsafe {
+        core::arch::asm!(
+            "bl breenix_preempt_update",
+            inout("w0") add => old,
+            in("w1") keep,
+            out("x9") _,
+            out("x10") _,
+            out("x11") _,
+            out("x30") _,
+            options(nostack, preserves_flags),
+        );
+    }
+    old
+}
+
+/// Add `delta` to this CPU's preempt count; returns the old count.
+#[inline(always)]
+fn preempt_add(delta: u32) -> u32 {
+    preempt_update(delta, u32::MAX)
+}
+
+/// Subtract `delta` from this CPU's preempt count; returns the old count.
+#[inline(always)]
+fn preempt_sub(delta: u32) -> u32 {
+    preempt_update(delta.wrapping_neg(), u32::MAX)
+}
+
 /// This CPU's preempt count, read by `breenix_preempt_read`. 0 before the
-/// per-CPU block is set up.
+/// per-CPU block is set up. The value is the word of the CPU the thread ran
+/// on when the load committed, whose depth field is the thread's own.
 #[inline(always)]
 fn preempt_read() -> u32 {
     let count: u32;
@@ -424,36 +494,37 @@ pub fn preempt_read_window() -> (u64, u64) {
     )
 }
 
-/// The update routine's window. The kernel has no update routine yet: each
-/// update masks IRQ and FIQ (`update_preempt_count`), so it has no interior
-/// boundary an interrupt can take.
+/// The update routine's window: its first instruction and its commit.
 pub fn preempt_update_window() -> Option<(u64, u64)> {
-    None
+    Some((
+        breenix_preempt_update as usize as u64,
+        breenix_preempt_update_commit as usize as u64,
+    ))
 }
 
-/// Apply `update` to this CPU's preempt count with IRQ and FIQ masked.
-///
-/// `TPIDR_EL1` names the CPU only for as long as the thread stays on it. With
-/// interrupts unmasked and the count at zero, a reschedule between reading it
-/// and storing the count resumes the thread elsewhere, and the store lands on
-/// the CPU it left: that CPU keeps a count no thread owns, while the thread's
-/// new CPU later underflows. Masking makes the read and the store one step on
-/// one CPU. Only the owning CPU writes its count, so a plain load and store
-/// suffice once nothing on this CPU can interleave.
+/// The first statement of `handle_irq`: an IRQ or FIQ taken from EL1 inside
+/// a preempt-count window resumes at the window's start. It runs before the
+/// switch decision, which reads and saves this frame's ELR.
 #[inline(always)]
-fn update_preempt_count(update: impl FnOnce(u32) -> u32, order: Ordering) {
-    let daif: u64;
-    unsafe {
-        core::arch::asm!("mrs {}, daif", "msr daifset, #3", out(reg) daif, options(nostack));
+pub fn rewind_preempt_window(frame: *mut super::exception_frame::Aarch64ExceptionFrame) {
+    use super::preempt_window::{restart_point, Window};
+    // SAFETY: the assembly entry passes the frame it just saved, on this
+    // CPU's stack, and this is `handle_irq`'s first statement.
+    let frame = unsafe { &mut *frame };
+    // SPSR.M[3:0] == 0 is EL0t: user code holds no window.
+    if frame.spsr & 0xF == 0 {
+        return;
     }
-    super::irq_mask_account::opened();
-    if let Some(count) = percpu_atomic_u32(PERCPU_PREEMPT_COUNT_OFFSET) {
-        count.store(update(count.load(Ordering::Relaxed)), order);
-    }
-    super::irq_mask_account::restoring(daif);
-    unsafe {
-        core::arch::asm!("msr daif, {}", in(reg) daif, options(nostack));
-    }
+    let (read_start, read_commit) = preempt_read_window();
+    let update_start = breenix_preempt_update as usize as u64;
+    let update_commit = breenix_preempt_update_commit as usize as u64;
+    frame.elr = restart_point(
+        frame.elr,
+        &[
+            Window { start: update_start, commit: update_commit },
+            Window { start: read_start, commit: read_commit },
+        ],
+    );
 }
 
 impl PerCpuOps for Aarch64PerCpu {
@@ -520,7 +591,7 @@ impl PerCpuOps for Aarch64PerCpu {
     fn preempt_disable() {
         #[cfg(feature = "profile")]
         crate::profile::tally(crate::profile::TALLY_PREEMPT);
-        update_preempt_count(|count| count.wrapping_add(1), Ordering::Relaxed);
+        preempt_add(1);
     }
 
     /// Enable preemption by decrementing preempt count
@@ -528,15 +599,10 @@ impl PerCpuOps for Aarch64PerCpu {
     fn preempt_enable() {
         // An unpaired release is reported (E24 ledger 703). The arithmetic is
         // unchanged: the count still wraps and the paired disable restores it.
-        let mut before = PREEMPT_MASK;
-        update_preempt_count(
-            |count| {
-                before = count;
-                count.wrapping_sub(1)
-            },
-            Ordering::Release,
-        );
-        if before & PREEMPT_MASK == 0 {
+        // With no per-CPU block the routine makes no store and returns 0,
+        // which is not an unpaired release.
+        let before = preempt_sub(1);
+        if before & PREEMPT_MASK == 0 && percpu_initialized() {
             crate::per_cpu_aarch64::record_preempt_underflow(before);
         }
     }
@@ -544,14 +610,14 @@ impl PerCpuOps for Aarch64PerCpu {
     #[inline(always)]
     fn bh_disable() {
         compiler_fence(Ordering::Acquire);
-        update_preempt_count(|count| count.wrapping_add(SOFTIRQ_DISABLE_OFFSET), Ordering::Relaxed);
+        preempt_add(SOFTIRQ_DISABLE_OFFSET);
         compiler_fence(Ordering::Release);
     }
 
     #[inline(always)]
     fn bh_enable() {
         compiler_fence(Ordering::Acquire);
-        update_preempt_count(|count| count.wrapping_sub(SOFTIRQ_DISABLE_OFFSET), Ordering::Relaxed);
+        preempt_sub(SOFTIRQ_DISABLE_OFFSET);
         compiler_fence(Ordering::Release);
     }
 
@@ -709,7 +775,7 @@ impl Aarch64PerCpu {
     #[inline(always)]
     pub unsafe fn irq_enter() {
         compiler_fence(Ordering::Acquire);
-        update_preempt_count(|count| count.wrapping_add(1 << HARDIRQ_SHIFT), Ordering::Relaxed);
+        preempt_add(1 << HARDIRQ_SHIFT);
         compiler_fence(Ordering::Release);
     }
 
@@ -717,20 +783,20 @@ impl Aarch64PerCpu {
     #[inline(always)]
     pub unsafe fn irq_exit() {
         compiler_fence(Ordering::Acquire);
-        update_preempt_count(|count| count.wrapping_sub(1 << HARDIRQ_SHIFT), Ordering::Relaxed);
+        preempt_sub(1 << HARDIRQ_SHIFT);
         compiler_fence(Ordering::Release);
     }
 
     /// Set the PREEMPT_ACTIVE flag.
     #[inline(always)]
     pub unsafe fn set_preempt_active() {
-        update_preempt_count(|count| count | PREEMPT_ACTIVE, Ordering::Relaxed);
+        preempt_update(PREEMPT_ACTIVE, !PREEMPT_ACTIVE);
     }
 
     /// Clear the PREEMPT_ACTIVE flag.
     #[inline(always)]
     pub unsafe fn clear_preempt_active() {
-        update_preempt_count(|count| count & !PREEMPT_ACTIVE, Ordering::Relaxed);
+        preempt_update(0, !PREEMPT_ACTIVE);
     }
 
     /// Get the idle thread pointer.
@@ -877,7 +943,7 @@ impl Aarch64PerCpu {
     #[inline(always)]
     pub unsafe fn softirq_enter() {
         compiler_fence(Ordering::Acquire);
-        update_preempt_count(|count| count.wrapping_add(SOFTIRQ_OFFSET), Ordering::Relaxed);
+        preempt_add(SOFTIRQ_OFFSET);
         compiler_fence(Ordering::Release);
     }
 
@@ -885,7 +951,7 @@ impl Aarch64PerCpu {
     #[inline(always)]
     pub unsafe fn softirq_exit() {
         compiler_fence(Ordering::Acquire);
-        update_preempt_count(|count| count.wrapping_sub(SOFTIRQ_OFFSET), Ordering::Relaxed);
+        preempt_sub(SOFTIRQ_OFFSET);
         compiler_fence(Ordering::Release);
     }
 
@@ -893,7 +959,7 @@ impl Aarch64PerCpu {
     #[inline(always)]
     pub unsafe fn nmi_enter() {
         compiler_fence(Ordering::Acquire);
-        update_preempt_count(|count| count.wrapping_add(1 << NMI_SHIFT), Ordering::Relaxed);
+        preempt_add(1 << NMI_SHIFT);
         compiler_fence(Ordering::Release);
     }
 
@@ -901,7 +967,7 @@ impl Aarch64PerCpu {
     #[inline(always)]
     pub unsafe fn nmi_exit() {
         compiler_fence(Ordering::Acquire);
-        update_preempt_count(|count| count.wrapping_sub(1 << NMI_SHIFT), Ordering::Relaxed);
+        preempt_sub(1 << NMI_SHIFT);
         compiler_fence(Ordering::Release);
     }
 

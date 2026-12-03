@@ -474,12 +474,18 @@ preempted or may it run deferred work" are mask tests on the whole word. <!-- cl
   - On x86 every update is one instruction with a GS-relative memory operand. An interrupt cannot divide
     an instruction (SDM Vol. 3A, "Interrupt and Exception Handling"), and migration needs an interrupt, so
     the update cannot land on another CPU. <!-- claim-lint:ok: normative requirement of docs/plans/e9-scheduler.md under ruling DEV-41(2), not a measured result. -->
-  - On ARM64 the address comes from `tpidr_el1`, and the update is a separate load and store. So every
-    update made where interrupts may be enabled is bracketed by `msr daifset, #2` and a restore of the
-    saved DAIF. With IRQs masked the thread cannot be preempted or migrated between reading `tpidr_el1`
-    and storing the word (Arm ARM D1, PSTATE.I masking). Updates made in exception entry and exit, where
-    interrupts are already masked, skip the bracket. This is the #1075 hazard (§1.8) closed by
-    construction. <!-- claim-lint:ok: normative requirement of docs/plans/e9-scheduler.md under ruling DEV-41(2), not a measured result. -->
+  - On ARM64 the address comes from `tpidr_el1`, and the update is a separate load and store. Each update
+    and each read runs as a restartable window: the out-of-line routines `breenix_preempt_update(add,
+    keep)` and `breenix_preempt_read` (`arch_impl/aarch64/percpu.rs`), whose window runs from the first
+    instruction to the commit (the update's `stlr`, the read's `ldr`) with no store before it. The first
+    statement of `handle_irq`, where IRQ and FIQ from EL1 arrive before the switch decision, sets an EL1
+    frame's ELR that lies in a window back to the window's start. An interrupt is taken on an instruction
+    boundary with ELR naming the first instruction that did not complete (Arm ARM D1), so a thread that is
+    interrupted, switched and moved inside a window starts it again on the CPU it resumes on, and the
+    commit always lands on the CPU that read `tpidr_el1`. No update masks interrupts. Updates made in
+    exception entry and exit, where interrupts are already masked, use the same routine and cannot be
+    interrupted. This is the #1075 hazard (§1.8) closed without masking (phase 3 gap plan section 23,
+    ruling DEV-225(2), which replaced the DAIF bracket ruled under DEV-41(2)). <!-- claim-lint:ok: normative requirement of docs/plans/e9-scheduler.md under rulings DEV-41(2) and DEV-225(2), not a measured result. -->
 - **Interfaces kept for E2.** E2 reaches the count only through `preempt::depth()` and its guard types
   (E2 §3.2, §11). Those names keep their meaning across E9.3, whichever lands first.
 
