@@ -201,3 +201,22 @@ fn available_saturates_when_free_space_is_below_reserve_or_outstanding() {
     ledger.release(grant);
     assert_eq!(ledger.available(100), 90);
 }
+
+#[test]
+fn d8_fragmented_blocks_cannot_fund_a_node_grant() {
+    use breenfs_host_tests::space::FreeIndex;
+
+    let mut free = FreeIndex::default();
+    for index in 0..250u64 {
+        free.insert(32 + index * 8, 3).unwrap();
+    }
+    free.insert(4096, 8).unwrap();
+    let total_blocks = free.ranges().map(|(_, length)| length).sum::<u64>();
+    assert!(total_blocks > 648);
+    assert!(!free.can_supply(4, 162));
+
+    let mut ledger = Ledger::new(32);
+    assert_eq!(ledger.reserve(total_blocks, 648, Operation::Allocate).err(), Some(Error::ENOSPC),
+        "a block grant must not publish an edit if its nodes cannot be funded");
+    assert_eq!(ledger.outstanding(), 0);
+}
