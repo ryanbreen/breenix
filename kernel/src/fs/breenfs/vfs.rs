@@ -888,14 +888,17 @@ impl Deferred {
         })
     }
 
-    fn fund(total_blocks: u64) -> Result<Arc<Credits>, Errno> {
-        // A chunk contains 64 slots. Only splits of touched chunks create
-        // permanent chunks. Directory reallocations also need room for the
-        // old index's directory, bounded here by the volume size.
+    fn fund() -> Result<Arc<Credits>, Errno> {
+        // One 24-byte Vec directory slot per chunk is enough for even a
+        // single retained record per chunk. Start with the maximum SPACE
+        // leaf slots, allow three changes per address in both funded
+        // batches, and cover doubling of the directories' capacity.
+        const LEAF_RECORDS: usize = (super::format::NODE_SIZE - 48) / 21;
+        const DIRECTORY: usize = (LEAF_RECORDS + 2 * 3 * Self::NODES)
+            * 2 * core::mem::size_of::<Vec<()>>();
+        // Each address can split a FREE run into two. Reserve enough
+        // possible chunks in both the start and the length ordering.
         let chunks = (2 * Self::NODES + 1) * 2;
-        let directory = usize::try_from(total_blocks).ok()
-            .and_then(|blocks| blocks.checked_add(chunks).and_then(|entries| entries.checked_mul(48)))
-            .ok_or(Errno(ENOMEM))?;
         let classes = [
             (128, 40),
             (512, 40),
@@ -904,7 +907,7 @@ impl Deferred {
             (8192, 16),
             (16384, 6),
             (32768, 4),
-            (directory, 4),
+            (DIRECTORY, 4),
         ];
         let credit = Credits::new(&classes).map_err(|_| Errno(ENOMEM))?;
         Arc::try_new(credit).map_err(|_| Errno(ENOMEM))
@@ -4966,11 +4969,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             } else { Err(WriteError::FileSizeLimit) };
         };
         let credits = if let Some(deferred) = state.deferred.as_ref() {
-            if deferred.credits.is_some() || offset % BLOCK_SIZE as u64 + length as u64 > BLOCK_SIZE as u64 {
+            if deferred.credits.is_some() || !state.files.supports_funded_checkpoint()
+                || state.durable.space_root.level != 0 || state.files.root_pointer().level != 0
+                || offset % BLOCK_SIZE as u64 + length as u64 > BLOCK_SIZE as u64
+            {
                 state.reservations.release(grant.grant);
                 return Err(Errno(ENOSPC).into());
             }
-            match Deferred::fund(state.durable.total_blocks) {
+            match Deferred::fund() {
                 Ok(credits) => Some(credits),
                 Err(error) => {
                     state.reservations.release(grant.grant);
@@ -5673,6 +5679,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 injection,
             )
         };
+        if frozen.credits.is_some() {
+            // The continuing view is still private. Drop attempt-only storage
+            // before taking the install exclusion.
+            next.store_mut().clear_pending();
+            next.discard_preparation_caches();
+            next.finish_journal();
+        }
         let sb = prepared.superblock().clone();
         let mut refresh = core::mem::take(&mut frozen.dirty_nodes);
         for ino in touched { refresh.insert_reserved(ino); }
@@ -5882,7 +5895,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
             #[cfg(test)] let _phase = publication_phases::Phase::new("prepare_reap");
-            if let Some(paths) = if frozen.credits.is_none() { files.next_trim_paths()? } else { None } {
+            let trim_paths = if frozen.credits.is_none() { files.next_trim_paths()? } else { None };
+            if let Some(paths) = trim_paths {
                 if frozen.grants.try_reserve(1 + usize::from(frozen.reap)).is_ok() {
                     let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
                         .map_err(|_| ops::Error::ENOSPC)?;
@@ -5988,9 +6002,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let mut create = DeferredCreate { dir, name: [0; 255], len: name.len(), inode, at: now(), ino };
             if bound.is_some() { create.name[..name.len()].copy_from_slice(name); }
             if credits.is_none() && bound.is_some_and(|bound| bound.fits(EditCredit::CREATE, capacity)) {
-                let blocks = state.durable.total_blocks;
                 drop(state);
-                credits = Some(Deferred::fund(blocks)?);
+                credits = Some(Deferred::fund()?);
                 continue;
             }
             let deferred = state.deferred.as_mut().expect("deferred mount");

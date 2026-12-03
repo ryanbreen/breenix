@@ -1821,16 +1821,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(())
     }
+    /// The staged checkpoint covers one root without orphan or trim service.
+    pub fn supports_funded_checkpoint(&self) -> bool {
+        self.roots.len() == 1 && self.default.is_none() && self.staging.is_none()
+            && !self.has_orphans() && !self.has_trims()
+    }
+
     /// Validate the certified create before its logical record is accepted.
     pub fn certified_create(
         &self, dir: u64, name: &[u8], mode: u32,
     ) -> Result<Option<(u64, u64, super::deferred::SpaceBound)>, Error> {
         self.require_writable()?;
-        if self.roots.len() != 1 || self.default.is_some() || self.staging.is_some()
-            || self.has_orphans() || self.has_trims()
-        {
-            return Ok(None);
-        }
+        if !self.supports_funded_checkpoint() { return Ok(None); }
         let Some(bound) = self.txn.certify_single_leaf_create(self.tree(dir).root)? else { return Ok(None); };
         self.vacant(dir, name, inode_kind(mode)?)?;
         let local = self.tree(dir).next_inode;

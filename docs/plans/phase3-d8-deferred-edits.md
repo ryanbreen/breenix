@@ -558,8 +558,10 @@ The staged mode prices at most one certified create or one page-write
 slice in an open generation. It reserves both FREE orderings for up to
 two remainder inserts per address, including replacement directory room,
 and reserves the PENDING and DEAD updates and single-ROOT continuation
-separately. The production activation remains disabled pending the reader,
-producer and service work in PRs 3 and 4.
+separately. Directory growth is funded from the initial SPACE leaf's
+maximum slot count plus both funded batches' possible additions. Production
+activation stays disabled pending the reader, producer and service work in
+PRs 3 and 4.
 
 The protected workspace owns temporary buffers, including the journal,
 planning, node encodings and write submission. The floor covers eight
