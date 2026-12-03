@@ -23,6 +23,8 @@ pub mod commit;
 pub mod commit_policy;
 #[path = "../../../kernel/src/fs/breenfs/crc32c.rs"]
 pub mod crc32c;
+#[path = "../../../kernel/src/fs/breenfs/deferred.rs"]
+pub mod deferred;
 #[path = "../../../kernel/src/fs/breenfs/format.rs"]
 pub mod format;
 #[path = "../../../kernel/src/fs/breenfs/node_cache.rs"]
@@ -322,6 +324,13 @@ pub use writer::WriterAdapter;
 #[cfg(test)]
 mod test_image;
 
+#[cfg(test)]
+#[path = "../../../kernel/src/memory/checkpoint.rs"]
+mod checkpoint;
+#[cfg(test)]
+#[path = "../../../kernel/src/memory/heap_index.rs"]
+#[allow(dead_code)]
+mod heap_index;
 #[cfg(test)]
 mod vfs_support;
 #[cfg(test)]

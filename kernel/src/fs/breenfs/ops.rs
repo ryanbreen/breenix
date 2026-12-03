@@ -1216,6 +1216,20 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let txn = self.txn.restart_copy(store)?;
         Ok(Self::from_state(state, txn))
     }
+    pub fn restart_journaled(&mut self, store: S) -> Result<Self, Error> {
+        let state = space::index_memory(|| self.copy_state(true))?;
+        let txn = self.txn.journaled_restart(store)?;
+        Ok(Self::from_state(state, txn))
+    }
+
+    pub fn restore_journal(&mut self, attempt: &mut Self) -> Result<(), Error> {
+        Ok(self.txn.restore_journal(&mut attempt.txn)?)
+    }
+
+    pub fn finish_journal(&mut self) {
+        self.txn.finish_journal();
+    }
+
     /// The Files state a view over a transaction copy starts from, copied
     /// fallibly. A scratch fork (`whole` false) starts with empty orphan sets
     /// and changed roots: the orphan sets decide which orphans preparation
@@ -1295,19 +1309,23 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         #[cfg(test)]
         super::commit::publication_measurement::files_view(self.changed_roots.len());
         // The index is made unshared once, then filled in place.
-        self.roots_mut()?;
+        space::index_memory(|| self.roots_mut().map(|_| ()))?;
         for &id in &self.changed_roots {
             preemption_point();
             let root = persisted_root(&store, sb, id)?;
-            if id == self.root_id { self.root = root.try_clone()?; }
-            if id == 1 && self.default.is_some() { self.default = Some(root.try_clone()?); }
-            if let Some((_, current)) = self.staging.as_mut().filter(|(staged, _)| *staged == id) {
-                *current = root.try_clone()?;
-            }
-            Arc::get_mut(&mut self.roots).ok_or(Error::EIO)?.put(id, root).map_err(|_| Error::ENOMEM)?;
+            space::index_memory(|| {
+                if id == self.root_id { self.root = root.try_clone()?; }
+                if id == 1 && self.default.is_some() { self.default = Some(root.try_clone()?); }
+                if let Some((_, current)) = self.staging.as_mut().filter(|(staged, _)| *staged == id) {
+                    *current = root.try_clone()?;
+                }
+                let root = if space::index_credit_in_use() { root.try_clone()? } else { root };
+                Arc::get_mut(&mut self.roots).ok_or(Error::EIO)?.put(id, root)
+                    .map_err(|_| Error::ENOMEM)?;
+                Ok::<_, Error>(())
+            })?;
         }
-        let state = self.txn.take_space_state()?;
-        self.txn = Transaction::new_owned_continuing(store, sb.space_root, generation, state)?;
+        self.txn = self.txn.continue_with(store, sb.space_root, generation)?;
         self.space_root = sb.space_root;
         self.next_root_id = sb.next_root_id;
         self.changed_roots.clear();
@@ -1315,6 +1333,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.trim_seen = !self.trims.is_empty();
         Ok(())
     }
+    /// Optional caches built during private preparation may point into the
+    /// protected workspace. The installed view starts with cold caches.
+    pub fn discard_preparation_caches(&mut self) {
+        self.changed_roots = OrderedSet::new();
+        self.extent_maps = RefCell::default();
+        self.cookies = None;
+    }
+
     fn require_writable(&self) -> Result<(), Error> {
         if self.writable { Ok(()) } else { Err(Error::EROFS) }
     }
@@ -1572,6 +1598,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn root_pointer(&self) -> BlockPtr { self.root.root }
     /// The view's read-only store.
     pub fn store(&self) -> &S { self.txn.base() }
+    pub fn store_mut(&mut self) -> &mut S { self.txn.base_mut() }
     /// See `Transaction::set_reuse_bound` (E2 design 7.1).
     pub fn set_reuse_bound(&mut self, bound: Arc<core::sync::atomic::AtomicU64>) {
         self.txn.set_reuse_bound(bound);
@@ -1794,6 +1821,32 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(())
     }
+    /// The staged checkpoint covers one root without orphan or trim service.
+    pub fn supports_funded_checkpoint(&self) -> bool {
+        self.roots.len() == 1 && self.default.is_none() && self.staging.is_none()
+            && !self.has_orphans() && !self.has_trims()
+    }
+
+    /// Validate the certified create before its logical record is accepted.
+    pub fn certified_create(
+        &self, dir: u64, name: &[u8], mode: u32,
+    ) -> Result<Option<(u64, u64, super::deferred::SpaceBound)>, Error> {
+        self.require_writable()?;
+        if !self.supports_funded_checkpoint() { return Ok(None); }
+        let Some(bound) = self.txn.certify_single_leaf_create(self.tree(dir).root)? else { return Ok(None); };
+        self.vacant(dir, name, inode_kind(mode)?)?;
+        let local = self.tree(dir).next_inode;
+        let last = if self.tagged() { STAGING_TREE - 1 } else { u64::MAX };
+        if local < 16 || local >= last {
+            return Err(Error::EMLINK);
+        }
+        Ok(Some((local | self.tag(dir), last - local, bound)))
+    }
+
+    pub fn free_capacity(&self) -> (u64, u64) {
+        self.txn.free_capacity()
+    }
+
     fn add_entry(
         &mut self,
         dir: u64,
