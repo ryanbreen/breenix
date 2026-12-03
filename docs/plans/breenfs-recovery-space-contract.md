@@ -299,17 +299,17 @@ DEAD-node contents before counting SPACE reads, promotions or retries.
 This is a lower bound for exact pre-write simulation on that cut.
 The per-step edit and allocation caps supply neither an upper bound on
 mount work nor a time forecast. The required forecast counts the
-initial census, distinct node reads, proof attempts including failed
+initial census, distinct node reads, certificate attempts including failed
 ones, SPACE edits, and any synchronous publications before writable
 admission. Size the certificate workspace independently of backlog
 length and account for its overlap with normal mount memory.
 
 The coordinator must choose between preserving the pre-write gate
-with a bounded proof reconstructed from durable state, or changing
+with a bounded certificate reconstructed from durable state, or changing
 the recovery phase boundary to allow bounded durable progress before
-the full proof. The former needs a checked summary or another bounded
-representation of the simulated suffix. The latter needs a proof of
-each published successor and a ruling on what a legacy mount may
+certifying the full schedule. The former needs a checked summary or another
+bounded representation of the simulated suffix. The latter needs a
+certificate for each published successor and a ruling on what a legacy mount may
 write before a later refusal. The documented no-write legacy
 rejection remains the proposed contract pending that decision.
 
@@ -370,8 +370,8 @@ unchanged ROOT address.
 **Open after review (M2).** An unrelated create or write can change FREE
 while a single pinned orphan or a large DEAD backlog remains. Requiring
 an exact replacement certificate for each such change can make foreground
-work proportional to the backlog. A counter-based proof would need a
-prefix debit bound covering every placement and SPACE closure it permits.
+work proportional to the backlog. A counter-based certificate would need a
+prefix debit bound over its allowed placements and SPACE closure.
 It can credit an eligible run with at least `floor(length / 4)` gross
 units before charging promotion metadata. It cannot carry over the exact
 trace's coalescence credit. For example, two FREE runs of lengths one
@@ -380,7 +380,7 @@ to opposite ends of an eligible four-block PENDING run or separated
 from it. Promoting the run adds two gross units in the first layout and
 one in the second. A margin must also bound ROOT/REF/DEAD and self-generated
 SPACE edits, including cases where the same FREE item count occupies
-different paths. Until that proof exists, keep exact revalidation as
+different paths. Until that bound exists, keep exact revalidation as
 the reference, with its foreground cost unresolved. Replacing it with
 a maintained debt summary or moving it across the admission boundary
 requires a coordinator ruling under DEV-39(2).
@@ -628,7 +628,7 @@ guards do counter arithmetic. Their actual latency has no calibration.
 | Closed last unlink | 0.012 µs | 16.762 µs per file, before private preparation and settlement |
 
 With one unrelated pinned orphan, these increments would apply only
-if a bounded proof keeps the same guard and permits the edit without
+if a bounded certificate keeps the same guard and permits the edit without
 a new completion traversal. Under the current design, even that cut
 requires pricing the orphan and its successor when FREE changes. The
 estimate excludes that work, any exact-path retries, and time waiting
@@ -660,8 +660,8 @@ The review adds three host cases to those slices. Their red results
 remain to be captured when the coordinator authorizes implementation.
 
 - **2b, shared release under pressure.** Fill a checker-valid image to a
-  fixed stock boundary with multiple files whose extents are all retained
-  by one unmounted read-only snapshot. Publish one unlink per generation
+  fixed stock boundary with multiple one-extent files retained by one
+  unmounted read-only snapshot. Publish one unlink per generation
   until refusal. Select each crash cut and check that writable recovery
   preserves the refused name. At the refusal cut, delete the sharing
   root through normal admission, service DEAD and eligible PENDING, then
@@ -676,9 +676,9 @@ remain to be captured when the coordinator authorizes implementation.
   visits, SPACE edits and metadata reads, including retries. Exercise a
   funded success and a fragmented cut in which main's scalar grant allows
   admission at the held-unit boundary. Require bounded foreground work
-  and the same recovery guarantee on the resulting cuts. The stock
+  and writable recovery of the resulting cuts. The stock
   assertion provides the main red case. The work-count assertions guard
-  against reintroducing a full proof on each operation once D10 exists.
+  against rebuilding the full certificate on each operation once D10 exists.
 - **1, mount with pending snapshot reaping.** Crash after a published
   reaper step with a fixed large descendant backlog and no ORPHAN or
   TRIM. Record peak live certificate bytes, node reads and work through
