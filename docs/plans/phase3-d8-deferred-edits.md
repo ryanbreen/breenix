@@ -380,13 +380,32 @@ The worker takes the device PublishToken and MountLock at their existing
 points, applying private COW edits under MountLock. It may briefly take
 overlay exclusion innermost to seal or install metadata and settle credit.
 Worker ordering is `PublishToken (if held) → MountLock → overlay`.
-No foreground path takes MountLock, PublishToken, or any page-cache
-lock while holding overlay exclusion. Snapshot selection and generation
-pin acquisition use their existing paths outside overlay exclusion. A
-cold storage fetch records and releases all exclusion before I/O. Wake
+On a D8-active writable mount, path walk, stat, ordinary open and
+create-open's foreground reads take no MountLock or PublishToken, on
+cache hits or on misses. Under overlay exclusion they clone the published
+view reference. A cold fallback walks the immutable base through that
+reference, outside overlay exclusion, with its own read state. It does
+not enter the legacy `passes()` path or read the worker's private tree.
+Revalidation returns to the overlay lock. Stage open bookkeeping and
+vnode/map resources outside it, then revalidate the binding and inode
+incarnation and publish the open's inode pin under overlay exclusion.
+Apply that same check to the cached-open path so a losing open cannot
+pin the removed binding.
+
+Register a device `GenerationPin` once per published base. At mount setup
+and install, the publisher acquires it while MountLock protects selection
+of the durable generation, before swapping the view and outside overlay
+exclusion. The worker funds room for the successor's registration before
+v1 publication. The snapshot owns that pin through its base reference.
+A reader clones the view rather than calling `DeviceMounts::pin()`; this
+keeps the existing pin-registration precondition at vfs.rs:597 while
+removing the lock from the reader. A retired view can drop its base pin
+only after its last reference is dropped, outside both locks. Legacy
+read-only mounts continue to use their device-published pin path. Wake
 delivery and destruction of old views run after release. Existing
 MountLock/page-cache lock edges remain in E3 order.
 [Existing device and publication locks](../../kernel/src/fs/breenfs/vfs.rs#L516)
+[Generation-pin precondition](../../kernel/src/fs/breenfs/vfs.rs#L597)
 [E3 lock order](e3-page-cache.md#15-locks-and-lock-order)
 
 ## Queue, scheduling and worker memory
@@ -607,7 +626,10 @@ frozen logical prefix before the existing generation freeze because
 DEV-205 places tree apply before that freeze. V1's absent quota ledger and
 existing EMLINK behavior are accounted for in admission. The separate
 write bridge is needed because D7's create row times a write and close,
-while existing writes expect a materialized inode.
+while existing writes expect a materialized inode. Readers retain the
+published view's generation pin because registering a fresh pin on a
+writable mount requires MountLock and DEV-205 places foreground reads
+outside that lock.
 
 ## Batch capacity and checkpoint pressure
 
@@ -706,6 +728,38 @@ The paired fixture includes the data block and its possible unit break.
 
 ## Predictions from D7
 
+Use the paired DEV-196 Breenix median `B` and Linux median `L`. Scale
+D7 phase time by `B/W_d7`, where `W_d7` is the instrumented per-file
+wall time. Let `D` be the sum of candidate phase deductions and `R`
+the part of those phases that remains, expressed in D7 units. Let `O`
+be new foreground time (view acquisition and revalidation, overlay
+lookup and update, queue handling, and worker interference outside
+pressure waits). Let `T` be blocked time per file from credit pressure,
+including time waiting for publication. Count a cost once, in `R`,
+`O` or `T`. Keep the measured path walk, fd and payload costs. The model
+is `(B − (B / W_d7) × (D − R) + O + T) / L`.
+
+D7's admission spans include the create lookup, parent read and
+permission check, and unlink's parent and victim reads. Its prepare
+spans also contain staging reads. D8 still needs validated preimages.
+D7 did not split required reads and checks from the work that moves.
+Use `R = 0` as an optimistic edge and retain the full admission and
+prepare spans as a second scenario. The mount-acquisition deduction is
+conditional on the reader and foreground admission work-count checks.
+The spans include scheduling effects, so count any remaining equivalent
+wait in the replacement cost. The old replacement allowances of 1.25,
+1.60, 1.10 and 0.20 µs were guesses. The model leaves replacement and
+pressure time as explicit inputs.
+[D7 phase attribution](phase3-d7-create-unlink.md#foreground-time-per-operation)
+[Create admission reads](../../kernel/src/fs/breenfs/vfs.rs#L7149)
+[Unlink admission reads](../../kernel/src/fs/breenfs/vfs.rs#L4349)
+
+```py
+>>> def admission_ratio(base, linux, measured, moved, retained, overlay, pressure):
+...     return (base - base / measured * (moved - retained) + overlay + pressure) / linux
+
+```
+
 Check the sensitivity of the create bridge to remaining admission and
 preparation costs and blocked time. One 10,000 µs wait over 10,000 files
 adds 1 µs to the per-file average.
@@ -720,25 +774,15 @@ adds 1 µs to the per-file average.
 
 ```
 
-These are planning estimates for the warm path with space and queue
-headroom. Use the paired DEV-196 Breenix median B and Linux median L.
-For cost transfer, scale the removed D7 phase times by B divided by the
-instrumented operation wall time W. Add an explicit replacement budget
-P for overlay/queue overhead and worker interference on the calling
-thread. The estimate is `(B − (B / W) × removed + P) / L`. The budgets
-are assumptions. No additional deduction for allocator calls or
-scheduler waits already inside a phase. All D7 path-walk time stays in
-the model.
-
-| Row | Breenix / Linux reference | D8 arithmetic | Predicted ratio |
+| Row | Breenix / Linux reference | D8 arithmetic | Conditional ratio |
 | --- | ---: | --- | ---: |
-| `disk.create`, open improvement only | 25.6878 / 4.1636 µs/file | Remove the openat-only admission, prepare, plan, apply, lock and materialize phases, `5.5913 + 1.4951 + 2.8128 + 3.2022 + 2.9874 + 0.2679 = 16.3567 µs`. With 1.25 µs for the replacement, `(25.6878 − 25.6878/28.0794 × 16.3567 + 1.25) / 4.1636`. The write keeps its measured cost in this case. | 2.88× |
-| `disk.create`, with fresh-file write bridge | 25.6878 / 4.1636 µs/file | Include the write's corresponding phases. `6.5704 + 1.6711 + 3.2480 + 3.9273 + 4.3454 + 0.3657 = 20.1279 µs`. With 1.60 µs for both replacements, `(25.6878 − 25.6878/28.0794 × 20.1279 + 1.60) / 4.1636`. Continue charging payload, page-cache work, path/fd work and close. | 2.13× |
-| `disk.unlink` | 16.7502 / 2.6501 µs/file | Remove `3.0910 + 1.7877 + 3.8928 + 3.7528 + 1.3421 + 0.0165 = 13.8829 µs`, move the cookie lookup and tree work to the worker, and add 1.10 µs for the replacement. `(16.7502 − 16.7502/17.5535 × 13.8829 + 1.10) / 2.6501`. | 1.74× |
-| `disk.stat` | 1.6254 / 0.5300 µs/file | Replace the 0.3300 µs mount acquisition budget with 0.20 µs of overlay validation and read fallback. `(1.6254 − 1.6254/2.0440 × 0.3300 + 0.20) / 0.5300`. Keep the measured path walk and other costs. | 2.95× |
+| `disk.create`, open improvement only | 25.6878 / 4.1636 µs/file | `W_d7 = 28.0794`. `D = 5.5913 + 1.4951 + 2.8128 + 3.2022 + 2.9874 + 0.2679 = 16.3567`. Keep the write cost. Scenarios use `R = 0` and `R = 7.0864`. | 2.576× or 4.133×, plus `(O+T)/4.1636` |
+| `disk.create`, with fresh-file write bridge | 25.6878 / 4.1636 µs/file | `W_d7 = 28.0794`. `D = 6.5704 + 1.6711 + 3.2480 + 3.9273 + 4.3454 + 0.3657 = 20.1279`. Scenarios use `R = 0` and `R = 8.2415`. | 1.747× or 3.558×, plus `(O+T)/4.1636` |
+| `disk.unlink` | 16.7502 / 2.6501 µs/file | `W_d7 = 17.5535`. `D = 3.0910 + 1.7877 + 3.8928 + 3.7528 + 1.3421 + 0.0165 = 13.8829`. Scenarios use `R = 0` and `R = 4.8787`. | 1.322× or 3.078×, plus `(O+T)/2.6501` |
+| `disk.stat` | 1.6254 / 0.5300 µs/file | `W_d7 = 2.0440`. Credit the 0.3300 µs mount acquisition span and retain all other D7 phases. `R = 0`, `T = 0`. | 2.572× plus `O/0.5300` |
 | `disk.fsync` | 1,753.232 / 545.406 µs/call | The timed loop has 32 fsync calls, with the write before each timer starts. Leave v1 writeback and two flushes in place. If the initial create's entire open edit pipeline lands inside the first sync, budget `13.1014/32 = 0.4094 µs/call`. `(1,753.232 + 0.4094) / 545.406`. D7 gives no breakdown of the per-sync worker or I/O time. | 3.215× |
 | `disk.walk` | 2.193708 / 1.267893 ms/walk | `(2.193708 − 0 + 0) / 1.267893`. The numerator uses the enumeration timer only. D7's create/share table does not price directory-open or getdents for this row. Budget no net savings from merging overlay cookies. A 0.1 ms extra merge cost gives `2.293708 / 1.267893 = 1.81×`. | 1.730× |
-| `compile.hello-object` | 13.594041 / 8.747291 ms/build | `(13.594041 − 0) / 8.747291`. D7 gives no timed operation count for this build. One warm create and one unlink on its critical path could save `(25.6878 − 8.8742) + (16.7502 − 4.6026) = 28.96 µs` under this model, which would give `(13.594041 − 0.02896) / 8.747291 = 1.551×`. Give no credit for the compiler's aggregate fsync time. | 1.554× |
+| `compile.hello-object` | 13.594041 / 8.747291 ms/build | `(13.594041 − 0) / 8.747291`. D7 gives no timed operation count or sync attribution for this build. Re-estimate after tracing its own timed path. | 1.554× |
 
 The first four denominators are D7's paired reference. Walk and
 hello-object use the five receipts per guest in that same
@@ -749,14 +793,8 @@ hello-object takes `wall_ns`. D3 independently reports the build median.
 [Timed fsync workload](../../userland/bbench/src/io_work.rs#L119)
 [Rig call count](../../userland/bbench/rig.py#L795)
 
-These estimates leave create and unlink above 1.2×. At the reference
-denominators, reaching 1.2× requires a further
-`8.8742 − 1.2 × 4.1636 = 3.88 µs/create` and
-`4.6026 − 1.2 × 2.6501 = 1.43 µs/unlink`.
-The forecast assumes the worker and reaper can keep up and that credit
-pressure does not serialize warm calls behind publication. The worst-case
-grants can make a batch small. Future measurement should count credit
-pressure and wakeups, edits/seal, checkpoint cadence, physical node copies
-and how much worker time reappears on the calling thread. Give a timing
-credit to a shorter sync or walk only when its own trace identifies work
-on the timed path.
+Even the optimistic create bridge and unlink scenarios leave those rows
+above 1.2×. For an implementation forecast, fill in the full workspace
+price and credit limits, then measure the retained reads, lock and
+overlay work, admission waits and checkpoint cadence. Attribute sync or
+walk savings from their own timed paths.
