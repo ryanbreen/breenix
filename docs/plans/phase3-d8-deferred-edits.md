@@ -246,13 +246,26 @@ range cut and ORPHAN/TRIM cleanup from that edit's credit. Transfer it to
 the orphan identity until the last open/map pin drains and the cleanup
 installs. When orphan cleanup moves to a later generation, keep its
 maintenance credit intact and use the service envelope for any additional
-SPACE topology charge before accepting other work. Mount recovery rebuilds
-cleanup debt from installed ORPHAN/TRIM records before ordinary allocation.
-It uses the existing v1 recovery reserve for pre-D8 orphans and the
-bounded service path for subsequent work. Reaping DEAD descendants adds
+SPACE topology charge before accepting other work. At mount, each
+installed ORPHAN and TRIM record enters one bounded cleanup service.
+Recovery funds the service from the existing v1 recovery reserve before ordinary
+allocation, irrespective of which producer wrote a record. Live queue and
+service grants are lost on a crash, and v1 records carry no producer
+identity. Under DEV-220(2), exact and deferred admission may make a cleanup
+record durable only if the total outstanding cleanup debt in blocks and
+complete node units fits the recovery reserve. Deduct that debt from the
+batch's `B` and `U` budgets. An admission outside the bound goes through
+ordered exact admission. Recovery uses the service until the installed
+records are gone and returns the reserve. Reaping DEAD descendants adds
 one bounded service slice with the existing reaper's separate allowance.
 No new OP/ORPHAN kind is written. An empty directory is removed whole in
 its namespace transaction, since v1 forbids a zero-link directory orphan.
+
+The v1 superblock reserve is a block count. Admission must also hold the
+complete node units through install. A pre-D8 image can have the full
+block count in runs shorter than one node. The existing COW transaction
+cannot start cleanup on such an image if it also has no promotable
+PENDING run.
 
 ## Live view and operation semantics
 
@@ -809,6 +822,9 @@ geometry prices two nodes while settlement allocates three.
   disk charges held through install. This uses the one-slot batch as a
   combined birth and first-page record so an old reader keeps its original
   immutable view during the update.
+- Exact rename drains the preceding records before resolving its source.
+  Exact resize uses the same ordered handoff as ordinary write so it
+  attaches the materialized VNode before taking the file cache I/O lock.
 - Mapping I/O for a deferred birth waits for that birth's checkpoint
   before attaching the canonical open entry. The existing mapped
   writeback and close paths use this entry.
@@ -818,13 +834,6 @@ geometry prices two nodes while settlement allocates three.
 - The early rmdir check reads the effective directory size before the
   exact path. A previously accepted child is visible at that check
   without having to install it.
-
-The recovery funding split requires a ruling. Format v1 stores an empty
-ORPHAN payload and a size-only TRIM payload. The recovery scan can rebuild
-the work from those records, but the same image can result from an exact
-producer or a deferred one. The plan assigns the v1 recovery reserve to
-legacy work and bounded service funding to deferred work. The on-disk
-representation supplies no way to choose between them.
 
 ## Batch capacity and checkpoint pressure
 

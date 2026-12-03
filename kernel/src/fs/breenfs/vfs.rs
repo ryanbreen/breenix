@@ -6172,6 +6172,19 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
     }
 
+    /// Both data mutators need an installed inode and an attached open
+    /// entry before taking the file cache's exclusive I/O lock.
+    fn begin_exact_file_edit(
+        &self,
+        ino: u64,
+        cost: CostOp,
+    ) -> Result<Option<(ExactAdmission<'_, W>, Arc<VNode>)>, Errno> {
+        let Some(exact) = self.begin_deferred_exact(cost)? else { return Ok(None) };
+        let mut state = self.drain_deferred()?;
+        let attached = self.open_locked(&mut state, ino)?;
+        Ok(Some((exact, attached)))
+    }
+
     fn drain_deferred(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
         let readers = self.inner.overlay.get().expect("exact gate mount");
         loop {
@@ -7930,7 +7943,12 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     ) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Rename, CostPhase::Operation);
-        let state = self.mutation_admission_lock(CostOp::Rename)?;
+        let exact = self.begin_deferred_exact(CostOp::Rename)?;
+        let state = if exact.is_some() {
+            self.drain_deferred()?
+        } else {
+            self.mutation_admission_lock(CostOp::Rename)?
+        };
         state.writable()?;
         if state.files.tag(from_dir) != state.files.tag(to_dir) {
             return Err(Errno(EXDEV));
@@ -7982,11 +8000,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
             return Ok(written);
         }
-        let exact = self.begin_deferred_exact(CostOp::Write)?;
-        let _attached = if exact.is_some() {
-            let mut state = self.drain_deferred()?;
-            Some(self.open_locked(&mut state, node.ino)?)
-        } else { None };
+        let _exact = self.begin_exact_file_edit(node.ino, CostOp::Write)?;
         // From the first part to the last, before the mount lock (E3 plan
         // 7.3, 15): a read through the cache sees the write whole or not at
         // all.
@@ -8020,6 +8034,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Resize, CostPhase::Operation);
         self.check_node(node)?;
+        let _exact = self.begin_exact_file_edit(node.ino, CostOp::Resize)?;
         // Before the mount lock (E3 plan 7.3, 15): a read through the cache
         // sees the old size and bytes or the new ones.
         let _io = node.map.io_exclusive();
