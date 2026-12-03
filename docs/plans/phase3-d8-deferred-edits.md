@@ -848,6 +848,26 @@ geometry prices two nodes while settlement allocates three.
 The coordinator rules on activation after both preconditions land. PR 5
 follows activation.
 
+### Open live orphan funding decision (PR #3512)
+
+The staged deferred last unlink and overwrite rename use the link
+credit, and the singleton namespace certificate can be issued with
+orphans present. V1 commit preparation reclaims closed orphans before
+SPACE settlement. The certificate covers namespace edits but carries
+no allowance for reclaiming a fragmented victim's extents, including
+cleanup deferred until the last pin drops. The exact path includes
+orphan work in its metadata estimate. The shared ledger protects
+credits already charged to a producer and cannot supply this missing
+charge.
+
+PR #3512 is held in draft pending the DEV-39(2) decision in #3514.
+DEV-223 assigns bounded cleanup and its certificate to D10. The
+coordinator needs to rule on when deferred admission takes the live
+cleanup grant, who holds it through final close, and which checkpoint
+can spend it, or on staging last unlink and overwrite through ordered
+exact admission until that contract lands. The activation lock keeps
+the staged path disabled in production.
+
 ## Batch capacity and checkpoint pressure
 
 Let `k` be the number of identical workload units in one batch (one
