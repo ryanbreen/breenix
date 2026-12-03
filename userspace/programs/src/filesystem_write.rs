@@ -302,6 +302,14 @@ pub fn rename_replace_atomic() -> CaseResult {
     })
 }
 
+fn orphan_reuse_checkpoints(directory: &File) -> Result<(), String> {
+    for mode in [0o700, 0o755] {
+        io(directory.set_permissions(fs::Permissions::from_mode(mode)))?;
+        io(directory.sync_all())?;
+    }
+    Ok(())
+}
+
 pub fn unlinked_open_file() -> CaseResult {
     on_scratch(|scratch| {
         let path = scratch.work.join("orphan");
@@ -321,18 +329,25 @@ pub fn unlinked_open_file() -> CaseResult {
             "unlinked open file has nonzero nlink",
         )?;
         check(metadata.blocks() == data_blocks * 8, "orphan data blocks were not allocated")?;
-        let free_before = sysfs::fstatfs(Fd::from_raw(held.as_raw_fd() as u64))?.f_bfree;
         let mut bytes = Vec::new();
         io(held.read_to_end(&mut bytes))?;
         check(bytes == data, "unlinked open file became unreadable")?;
+        // Establish the baseline with the same two metadata checkpoints
+        // while the open descriptor still prevents reuse of the data.
+        orphan_reuse_checkpoints(&io(File::open(&scratch.work))?)?;
+        let free_before = sysfs::fstatfs(Fd::from_raw(held.as_raw_fd() as u64))?.f_bfree;
         drop(held);
         scratch.remount()?;
         absent(&scratch.work.join("orphan"))?;
         let directory = io(File::open(&scratch.work))?;
-        // The close/remount commits the release. Advance through the two
-        // durable generations required by design 2.5's reuse quarantine.
-        io(directory.sync_all())?;
-        io(directory.sync_all())?;
+        // Close and unmount publish the release. Each chmod dirties the
+        // directory so its fsync publishes one of the two reuse checkpoints.
+        let released = durable_generation()?;
+        orphan_reuse_checkpoints(&directory)?;
+        let promoted = durable_generation()?;
+        value("orphan-release-generation", released as i64, "", None);
+        value("orphan-promotion-generation", promoted as i64, "", None);
+        check(promoted >= released + 2, "orphan reuse checkpoints did not publish")?;
         let free_after = sysfs::fstatfs(Fd::from_raw(directory.as_raw_fd() as u64))?.f_bfree;
         value("orphan-free-before", free_before as i64, "", None);
         value("orphan-free-after", free_after as i64, "", None);

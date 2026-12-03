@@ -798,6 +798,30 @@ def memory_credit(suite, before_line, after_line, details):
     return span, slab, "; ".join(problem for problem in (span_problem, slab_problem) if problem) or None
 
 
+def cache_residency_credit(suite, before_line, after_line, details):
+    """Credit only stamped kernel-window tables and the two global cache workers."""
+    prefix = f"SUITE_MEMORY_DETAIL {suite} "
+    rows = [line[len(prefix):] for line in details or ()
+            if line.startswith(prefix) and re.match(r"(before|after) cache\b", line[len(prefix):])]
+    if not rows:
+        return 0, None
+    counts = {}
+    for row in rows:
+        match = re.fullmatch(r"(before|after) cache kva_tables=(\d+) pagedaemon=(\d+) readahead=(\d+)", row)
+        if not match or match[1] in counts:
+            return 0, "malformed or duplicate cache residency row"
+        counts[match[1]] = tuple(map(int, match.groups()[1:]))
+    if counts.keys() != {"before", "after"}:
+        return 0, "cache residency requires both reading stamps"
+    for side, line in (("before", before_line), ("after", after_line)):
+        tables, daemon, ahead = counts[side]
+        for owner, credited in (("page_tables", tables), ("kernel_stacks", daemon + ahead)):
+            values = re.findall(rf" {owner}=(\d+)(?: |$)", line)
+            if len(values) != 1 or credited > int(values[0]):
+                return 0, f"{side} cache residency exceeds {owner} ownership"
+    return sum(counts["after"]) - sum(counts["before"]), None
+
+
 def memory_details(text, suite):
     """The serial's SUITE_MEMORY_DETAIL lines for `suite`, which carry its span slack
     rows, for `memory_problem`."""
@@ -837,7 +861,9 @@ def memory_problem(records, details=None):
         return False, f"{reclaimed[len('SUITE '):]} does not repeat the free counts of its MEMORY before and after lines"
     suite = b.string.split()[1]
     credit, slab_credit, problem = memory_credit(suite, b.string, a.string, details)
-    counted = free_before - free_after - credit - slab_credit
+    cache_credit, cache_problem = cache_residency_credit(suite, b.string, a.string, details)
+    problem = "; ".join(p for p in (problem, cache_problem) if p) or None
+    counted = free_before - free_after - credit - slab_credit - cache_credit
     totals_pass = counted <= allowance
     if passed and (problem or not totals_pass):
         return False, (f"{reclaimed[len('SUITE '):]} contradicts its own figures"
@@ -847,6 +873,8 @@ def memory_problem(records, details=None):
     if not passed:
         slack = (f", span credit {credit} pages" if credit or " span_slack=" in a.string else "") + (
             f", slab credit {slab_credit} pages" if slab_credit or " slab_slack=" in a.string else "")
+        if cache_credit:
+            slack += f", cache residency credit {cache_credit} pages"
         slack += f", {counted} counted" if slack else ""
         return False, (f"memory not reclaimed: {free_before - free_after} pages short after the reap{slack}, "
                        f"allowance {allowance}" + (f"; {problem}" if problem else "") + f": {a.string[len('SUITE '):]}")

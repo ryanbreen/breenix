@@ -4905,6 +4905,19 @@ const WORKER_RUNNING: u8 = 2;
 const WORKER_FAILED: u8 = 3;
 static READAHEAD_WORKER: AtomicU8 = AtomicU8::new(WORKER_ABSENT);
 
+/// The two global cache services keep one stack each after a successful
+/// start. Mount workers and caller stacks have their own lifetimes.
+#[cfg(not(test))]
+pub(super) fn cache_worker_stack_pages() -> Option<(u64, u64)> {
+    let daemon = PAGE_DAEMON.load(Ordering::Acquire);
+    let ahead = READAHEAD_WORKER.load(Ordering::Acquire);
+    if daemon == DAEMON_STARTING || ahead == WORKER_STARTING {
+        return None;
+    }
+    let pages = super::kernel_stack::KERNEL_STACK_PAGES;
+    Some((u64::from(daemon == DAEMON_RUNNING) * pages, u64::from(ahead == WORKER_RUNNING) * pages))
+}
+
 /// Start the readahead worker thread once, at the first window offered.
 /// False when it could not start, or while another caller is starting it:
 /// the caller then queues no window and takes the synchronous path, rather
