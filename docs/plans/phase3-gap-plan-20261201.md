@@ -1679,6 +1679,191 @@ Rows over DEV-82(2)'s bar (Breenix median worse by more than 3%, or worse with m
   - I read it as cleared by DEV-114(1) and DEV-187(5); the merge is left to a coordinator line.
 - The geometric mean over 35 rows went from 1.272 to 1.286.
 
+## 23. S1 fix 3: preemption-count updates without IRQ masking (design note, lane P, December 3)
+
+DEV-218(3b), under DEV-39(2). This is a design note only; no kernel code changes with it. The coordinator rules on the design before any code. Sources: our own code at origin/main 080f49e2d, the Arm Architecture Reference Manual for A-profile (DDI 0487; chapter D1, the AArch64 exception model), the Intel SDM Vol. 3A (chapter 6, "Interrupt and Exception Handling"), and Bershad, Redell and Ellis, "Fast Mutual Exclusion for Uniprocessors" (ASPLOS V, 1992), which introduced restartable atomic sequences.
+
+### 23.1 Where the count lives today, and why ARM64 masks
+
+- **One 32-bit word per CPU on both architectures.** It is `PerCpuData::preempt_count` at offset 32 (`per_cpu_aarch64.rs:30`; x86 reads and writes `gs:[32]`). Its fields (`aarch64/constants.rs:195-229`, matched on x86) are preemption depth in bits 0-7, softirq serving and bottom-half disable in bits 8-15, hard-IRQ nesting from bit 16, NMI at bit 26 and `PREEMPT_ACTIVE` at bit 28. E9 §5.2 plans a new layout for the same single word, and this note works with either. A CPU writes only its own word. Remote code reads it only for diagnostics (`per_cpu_aarch64::preempt_count_snapshot`, `task/cpu_progress.rs:99`, `x86_64/nmi_report.rs:43`).
+- **No thread carries a count.** A thread switches out with depth 0 on the CPU's word, and its levels are tracked elsewhere:
+  - the park contract releases the thread's baseline levels before the switch and retakes them after it (`park_core.rs:526-536`);
+  - the interrupt-return check switches only when the whole guard mask is clear (`aarch64/context_switch.rs:5377`; x86 `interrupts/context_switch.rs:199-201`);
+  - the exiting thread balances its syscall brake with interrupts masked before its last switch (`aarch64/context_switch.rs:6136-6139`).
+  So the word's depth field is the running thread's depth. This note keeps that invariant. <!-- claim-lint:ok: the switch paths are kernel/src/task/park_core.rs:526-536, kernel/src/arch_impl/aarch64/context_switch.rs:5377 and :6136-6139, read at 080f49e2d. -->
+- **x86-64 updates without masking.** Each update is one instruction with a GS-relative memory operand: `add dword ptr gs:[32], 1` for disable, `sub` for enable, and `or`, `and` or `add` for `PREEMPT_ACTIVE`, IRQ, NMI and softirq entry (`x86_64/percpu.rs:105-125`, `:290-340`, `:687`, `:713`). The SDM's interrupt chapter has interrupts taken between instructions, and a migration needs an interrupt, so the address and the store come from one CPU. `per_cpu::preempt_enable`'s underflow check reads the word before the `sub` (`per_cpu.rs:1075-1095`). Between the two the depth is at least 1, so no preemption can fall there, and an interrupt there leaves the word as it found it. The one mask on this path is `run_pending_softirqs` (`per_cpu.rs:786-797`), which masks only when the count is 0 and softirq work is pending.
+- **ARM64 masks around every update.** `update_preempt_count` (`aarch64/percpu.rs:378-391`) does `mrs daif`, `msr daifset, #3`, reads `TPIDR_EL1`, loads the word, stores the new value, and restores DAIF. The doc comment on that function gives the reason. `TPIDR_EL1` names the CPU only while the thread stays on it. If an interrupt switched the thread out between the `mrs` and the store, the thread would resume on another CPU and store into the CPU it left (#1075; fixed in 78fc21af by this mask). Every ARM64 count update goes through it: `preempt_disable`, `preempt_enable`, `bh_disable`, `bh_enable` (`:457-494`), `irq_enter`, `irq_exit`, `set_preempt_active` and `clear_preempt_active` (`:647-671`), and the softirq and NMI entries (`:815-846`). So each update opens one masked stretch, and a pair opens two. The profile instrument counts one stretch for each `irq_mask_account::opened()` call (`irq_mask_account.rs:239-244`). E9 §5.2's "CPU-local updates" bullet (ruled under DEV-41(2)) prescribes this bracket. <!-- claim-lint:ok: kernel/src/arch_impl/aarch64/percpu.rs:378-391 is the one update function; its callers are the ones this paragraph lists. -->
+- **Reads are not protected on ARM64.** `preempt_count()` (`aarch64/percpu.rs:448-453`) is the same `mrs TPIDR_EL1` followed by a separate load, with no mask. At depth 0 with interrupts enabled, a migration between the two returns the old CPU's word. Two readers are reachable there:
+  - `park::depth()` (`task/park.rs:84`), which `park_core::classify` compares with the baseline of a baseline-0 kernel thread;
+  - `kmem::KernelCpu::in_interrupt` (`memory/kmem.rs:242`), which the allocator front reads on each request.
+  Such a read can return another thread's depth or interrupt nesting. That is a latent defect found in this reading; no capture shows it.
+
+### 23.2 The callers
+
+| Caller | Context | Updates per use | Where |
+|---|---|---:|---|
+| Syscall brake: entry disable and final enable | thread, IRQs enabled | 2 per syscall | `aarch64/syscall_entry.rs:100`, `:293`; x86 `syscall/handler.rs:188`, `:627` |
+| Preemptible class: custody lower and `return_braked` raise | thread, IRQs enabled | 2 more per preemptible syscall (getpid) | `park_core.rs:811-817`, `:845-850` |
+| `sync::SpinLock` raise and lower; `IrqSpinLock` raise inside its mask | thread or IRQ | 2 per lock | `sync/mod.rs:117-133` |
+| Park: release before sleep, retake after; `Braked`, `without_braked` | thread | 2 per baseline level per sleep | `park_core.rs:526-536`; `park.rs:377-400` |
+| Other direct pairs (futex, fs, breenfs `preemption_point`) | thread | 2 | `syscall/futex.rs:884-887`, `:1065-1068`, `:1442-1445`; `syscall/fs.rs:3429-3432`; `syscall/handlers.rs:955-958`; `fs/breenfs/preempt.rs:12-14` |
+| IRQ entry and exit (`irq_enter`, `irq_exit`) | handler, IRQs masked | 2 per IRQ | `aarch64/exception.rs:2735`, `:2773` |
+| Softirq and NMI entry and exit; `bh_disable`, `bh_enable` | handler or thread | 2 | `aarch64/percpu.rs:482-494`, `:815-846` |
+| `PREEMPT_ACTIVE` in Rust (handoff), in assembly (syscall entry and return) | IRQs masked | 1 each | `aarch64/context_switch.rs:4663`, `:6029-6032`; `syscall_entry.S:181-185`, `:267-271` |
+| Scheduler entry and the interrupt-return check read the word | IRQs masked | 0 (reads) | `aarch64/context_switch.rs:988`, `:5286`, `:5377`; x86 `interrupts/context_switch.rs:199` |
+| Park admission and the allocator front read it | thread, possibly depth 0 | 0 (reads) | `park.rs:84`, `kmem.rs:242` |
+
+### 23.3 Where the stretches per call come from
+
+The S1 and S2 profiles counted IRQ-mask openings per clean call inside the profiler's syscall scope, which starts after the entry's `preempt_disable` and ends before the final `preempt_enable`. Attribution from the code reading:
+
+| Per clean call | Openings counted | Count updates (this note) | Slab layer | Other |
+|---|---:|---:|---:|---:|
+| newfstatat (section 20, S1 main) | 53.46 | 45.96 (22.98 pairs) | about 3.4 (1.72 requests, each a take and a give) | about 4 (IRQ-masked locks such as the process manager's) |
+| getpid (section 20) | 3.00 | 2 (custody lower, return raise) | 0 | 1 |
+| getdents64 at 7dd1f7e7e (section 21 census) | 224.83 | about 7 (2.45 lock pairs, plus entry and exit) | about 210 (105.16 requests) | about 8 |
+| getdents64 after S2 (section 21) | 120.1 | about 7 | about 108 (53.9 requests) | about 5 |
+
+- **The brief's 23 per stat** are S1's 22.98 preempt pairs. Each pair is two updates and so two masked stretches, which gives 45.96 of stat's 53.46. The entry's disable and the final enable add two more outside the scope.
+- **The roughly 200 per getdents64 are mostly the slab layer, a different mechanism.** `KernelSmall::take` and `KernelSmall::give` wrap each magazine operation in `arch_without_interrupts` (`memory/kmem.rs:338`, `:351`). The per-CPU magazine lock (`magazine.rs:306`, the slab's own spin lock) does not raise the preemption depth. The mask serves two purposes:
+  - it pins the CPU between `named_cpu()` and the magazine access;
+  - it keeps an allocation made in interrupt context on the same CPU from re-entering that CPU's magazine lock.
+  The census's ratio holds this up. 224.83 openings per call against 105.16 requests before S2, and 120.1 against 53.9 after it, are both about two openings per request plus a remainder of 5 to 15. S2's allocation cuts already removed about half of them.
+- **What this fix removes per call:** stat about 48 (46 in scope, 2 at entry and exit), getpid 4 (2 in scope, 2 at entry and exit), getdents64 about 7 of about 122. The slab's openings stay; section 23.9 says what removing them would need.
+
+### 23.4 The design: keep the word per CPU, make each ARM64 update a restartable sequence
+
+**Where the count lives: per CPU, unchanged, on both architectures.** The word, its layout, its offset and the `PerCpuOps` interface stay. What changes on ARM64 is how an update excludes interrupts and migration. It stops masking. Instead it runs as a restartable sequence that the interrupt path rewinds.
+
+- **Two out-of-line routines, one for updates and one for reads, in `global_asm!` in `arch_impl/aarch64/percpu.rs`.**
+  - `breenix_preempt_update(add: w0, keep: w1) -> old: w0` stores `(old & keep) + add`. One routine covers the three kinds of update:
+    - an add or subtract of a field's unit (`keep` = `!0`);
+    - setting `PREEMPT_ACTIVE` (`keep` without the bit, `add` the bit);
+    - clearing it (`keep` without the bit, `add` 0).
+
+    ```
+    breenix_preempt_update:         // window start
+        mrs  x9, tpidr_el1
+        cbz  x9, 1f                 // per-CPU data not set up: no store, as today
+        add  x9, x9, #32            // PERCPU_PREEMPT_COUNT_OFFSET
+        ldr  w10, [x9]
+        and  w11, w10, w1
+        add  w11, w11, w0
+    breenix_preempt_update_commit:  // window end, inclusive
+        stlr w11, [x9]
+        mov  w0, w10
+        ret
+    1:  mov  w0, wzr
+        ret
+    ```
+
+  - `breenix_preempt_read() -> w0` is the same shape. Its commit instruction is the `ldr`, and it has no store.
+  - The window runs from the routine's first instruction through its commit instruction. Its one store is the commit. Its instructions cannot raise a synchronous exception: they are an `mrs` of `TPIDR_EL1` at EL1, register arithmetic, and a load and store to this CPU's per-CPU block, which is mapped before the first update. <!-- claim-lint:ok: the instruction list is the code block above. -->
+  - `stlr` keeps the release ordering `preempt_enable` has today (`Ordering::Release` at `aarch64/percpu.rs:469-475`) for each update. It needs only the base instruction set, not LSE. This is a detail choice under DEV-39(2): one routine instead of a relaxed and a release variant, so there is one window.
+  - Callers use `asm!("bl breenix_preempt_update", ...)`. The call clobbers x9, x10, x11 and x30 and is not `nomem`, so it is also the compiler barrier the `compiler_fence` pairs give today.
+- **The rewind.** `handle_irq` (`aarch64/exception.rs:2710`) is where IRQ and FIQ from EL1 arrive. Both vectors branch to `irq_handler`, which calls `handle_irq` before any switch decision (`boot.S:276-294`, `:724-749`). Its first statement becomes:
+  - for a frame taken from EL1 (SPSR.M not EL0t) whose ELR lies in a window `[start, commit]`, set `frame.elr = start`;
+  - otherwise leave the frame unchanged.
+  The decision is a pure function, `preempt_window::restart_point(elr, windows) -> elr`, in a new dependency-free file `kernel/src/arch_impl/aarch64/preempt_window.rs`. The kernel passes the routines' link addresses, and the host model compiles the file unchanged (section 23.7). `irq_handler`'s return takes ELR from the frame (`boot.S:859-860`, after the RESUME_PC arms), and a switch saves the frame's ELR into the thread's context, so the rewound address is the one that resumes. SError from EL1 goes to `unhandled_exception` and does not return.
+- **Callers:**
+  - `preempt_disable`, `preempt_enable`, `bh_disable`, `bh_enable`, the softirq and NMI entries and `set` or `clear_preempt_active` call `breenix_preempt_update` with their field's unit, or with the `PREEMPT_ACTIVE` keep and add values.
+  - `irq_enter` and `irq_exit` run with interrupts masked. They can use the same routine, which cannot be interrupted there, or a plain load and store with a `debug_assert` that DAIF.I is set. The note recommends the routine, so there is one update path.
+  - `preempt_count()` calls `breenix_preempt_read`.
+  - `update_preempt_count` and its two DAIF writes go away.
+  - The `profile` tally `TALLY_PREEMPT` stays in `preempt_disable`.
+- **x86-64: no change.** Its updates already open no masked stretch (section 23.1).
+
+### 23.5 Why an interrupt or a preemption between the read and the write cannot corrupt the count
+
+**ARM64.**
+1. *Precise asynchronous exceptions.* IRQ and FIQ are taken on an instruction boundary. ELR_EL1 then holds the address of the first instruction that did not complete (Arm ARM D1, the preferred return address of an asynchronous exception). If ELR names an instruction in `[start, commit]`, the commit has not executed and the routine has made no store.
+2. *Rewind before the switch decision.* IRQ and FIQ taken from EL1 both enter `irq_handler`, which runs `handle_irq` before `check_need_resched_and_switch_arm64` reads the frame (`boot.S:276-294`, `:724-749`). So an interrupted window resumes at `start`, on whichever CPU the thread next runs. It then re-reads `TPIDR_EL1` and the word there.
+3. *So the routine reaches its commit only after running `start` to `commit` with no exception taken.* Those instructions ran on one CPU, with no other code between them on that CPU. The word has a single writer, its own CPU, so no other agent changed it between the load and the store. The read, the computation and the store are therefore one update of the word of the CPU that executes the store.
+4. *Migration between reading the CPU and the write.* A migration needs a switch. A switch inside the window needs an asynchronous exception, because the window makes no call, and that exception rewinds the window by step 2. A switch before `start` or after `commit` is outside the update. So the `TPIDR_EL1` the store uses is the executing CPU's. This is #1075's interleaving, closed without the mask.
+5. *An interrupt that does not switch.* The rewind repeats at most six instructions. The handler's own updates (IRQ entry and exit, lock pairs) are balanced before it returns, so the restarted read sees the word the thread left, and the result matches what the uninterrupted routine would have stored.
+6. *Nesting from interrupt context.* A handler's update can itself be interrupted. That happens in `handle_irq`'s split-EOI window (`exception.rs:2745-2765`), which re-enables interrupts while the outer interrupt stays active. The nested interrupt's `handle_irq` rewinds the outer handler's frame by the same rule, so the outer update restarts. FIQ takes the same entry, so a FIQ-delivered interrupt, which VMware uses, gets the same rewind. Updates made with interrupts masked (scheduler handoff, `irq_enter`, the masked part of `schedule_terminated_from_exit`) cannot be interrupted and do not restart.
+7. *Reads.* `breenix_preempt_read` commits at its load. A value it returns is the word of the CPU the thread was running on when the load executed. By the invariant in section 23.1, that word's depth field is the thread's own depth. A migration after the load does not change the thread's depth, so the value stays true for the thread. This closes the latent read hazard in section 23.1.
+8. *Progress.* A window is at most seven instructions. A restart needs an interrupt inside it, so the routine finishes unless interrupts arrive faster than it runs. The timer's period is 1 ms.
+
+**x86-64.** Each update is a single instruction, and interrupts and NMIs are delivered between instructions (SDM Vol. 3A, chapter 6). A migration needs an interrupt, so it cannot fall between forming the GS-relative address and the store. A handler's updates, NMI's included, are balanced before it returns. No `lock` prefix is needed, because no other processor writes the word.
+
+### 23.6 Effect on each caller
+
+- **Syscall brake.** Unchanged in meaning. The entry disable, the final enable and the preemptible class's lower and raise each cost one routine call instead of a masked update. `schedule_terminated_from_exit` still masks first and then enables (`context_switch.rs:6136-6139`). That ordering exists for the stack pivot, not for the count, and it stays.
+- **Scheduler entry** (`schedule_from_kernel`, the dispatch lock, `can_dispatch_here`). Their reads go through `breenix_preempt_read`, and their decisions are unchanged. They take no count update across the pivot: the run-queue lock counts in `SCHEDULER_HELD`, not in the word (`scheduler/rq.rs:297-302`).
+- **Interrupt-return preemption check.** `check_need_resched_and_switch_arm64` reads the word with interrupts masked and switches only when the guard mask is clear (`:5286`, `:5377`). Unchanged. The one new step is the rewind at the top of `handle_irq`, which happens before this check. A thread switched out mid-update therefore resumes at the start of its window, not after the stale load.
+- **Spin locks.** `SpinLock` acquire and release each cost one call instead of a masked update. `IrqSpinLock` still masks for its section, because that is its purpose. Its raise, inside the mask, cannot restart.
+- **Park.** `release_for_sleep` and `retake_after_sleep` run with interrupts enabled. Both get cheaper, and the contract is unchanged. `park::depth()` reads through `breenix_preempt_read`, which removes the stale-CPU read from section 23.1.
+- **Allocator front.** `KernelCpu::in_interrupt` reads through the routine. The slab's own masking is unchanged (section 23.9).
+- **IRQ entry and exit, softirq, NMI.** Same arithmetic, with no DAIF writes.
+- **Assembly `PREEMPT_ACTIVE`.** The plain `ldr`, `bic` or `orr`, and `str` in `syscall_entry.S` run with interrupts masked and stay as they are.
+- **Testing-kernel interrupt accounting.** Count updates stop opening masked stretches, so the teardown gate's masked-since evidence (`irq_mask_account.rs`) no longer includes them. That gate can only fail a window as masked and cannot pass one, so fewer stretches cannot pass a window it would have failed.
+- **x86-64.** No caller changes.
+
+### 23.7 Check-first oracle plan (for the build PR)
+
+Each check goes in its own commit ahead of the fix and runs once at the final head.
+
+1. **Work count, red on main.** A host structure test, `tests/arm64_preempt_update_structure.rs`, reads `arch_impl/aarch64/percpu.rs` and checks three things:
+   - the preemption-count update path (`preempt_disable`, `preempt_enable`, `bh_*`, `irq_*`, `softirq_*`, `nmi_*`, `*_preempt_active`) contains no `msr daif` or `msr daifset`;
+   - `breenix_preempt_update`'s window holds exactly the modeled instruction list, with no store before the commit;
+   - `handle_irq`'s first statement is the rewind.
+   On main it fails: `update_preempt_count` has `msr daifset, #3` and `msr daif`, and `handle_irq` has no rewind. The guest confirms the count in the pair stage. One `profile` capture at the head is expected to show getpid's in-scope openings going from 3.00 to 1.00 and newfstatat's from 53.46 to about 7.5. The preempt pair's calibrated unit cost (`WORK_CAL_PREEMPT`) is expected to fall from 8.8 ns to 2 to 4 ns.
+2. **Interleaving test, red on main.** A new host crate, `tools/preempt-host-tests`, compiles `preempt_window.rs` unchanged. It drives an instruction-level model of `breenix_preempt_update` and `breenix_preempt_read` on two CPUs and three threads. At each instruction boundary in the window it injects one of:
+   - (a) an interrupt that makes a balanced lock pair and returns;
+   - (b) an interrupt that switches to another thread, which takes and releases a lock and parks;
+   - (c) as (b), with the interrupted thread then resumed on the other CPU;
+   - (d) a nested interrupt during case (a)'s handler update.
+   The model applies `restart_point` at each interrupt entry. After each completed update, it checks that each CPU's depth field equals the depth of the thread running there, and that no field underflowed.
+   - On main, `preempt_window.rs` does not exist. So the check commit adds the file with main's behavior: `restart_point` is the identity, because main has no rewind. The unmasked sequence then fails case (c) with #1075's signature: +1 left on the CPU the thread left, and an underflow on the CPU it moved to.
+   - The fix commit gives `restart_point` its window rule, and the four cases pass.
+   - The same test keeps main's masked sequence as a reference. Its window cannot be interrupted, so it passes the four cases. That shows the check passes a correct sequence as well as failing a broken one.
+3. **Acceptance.** One standard ARM64 QEMU boot at the final head, then DEV-218(3)'s all-rows pair: this fix reaches each syscall's entry and exit. No x86 boot: x86 code is unchanged. The x86-64 and ARM64 builds must add no warnings (CLAUDE.md's warning rule).
+
+### 23.8 Forecasts
+
+The unit costs are section 20's in-guest ones. A masked update costs about 4.4 ns, half of the 8.8 ns pair. The routine is a call, an `mrs`, a branch, a load, three ALU instructions, a store-release, a move and a return, estimated at 1.0 to 2.5 ns. So each update saves 1.9 to 3.4 ns, 2.9 ns central. The base is the statmount after half (987c9abe8; main 080f49e2d carries the same kernel code for these paths).
+
+| Row | Base ratio | Updates removed per operation | Saving per operation | Forecast ratio (range) |
+|---|---:|---|---:|---:|
+| disk.stat | 2.350 (1.359 µs per stat) | about 48 | 0.14 µs (0.09-0.16) | **2.11** (2.07-2.19) |
+| process.getpid | 0.746 (80.5 ns per call) | 4 | 11.6 ns (7.6-13.6) | **0.64** (0.62-0.68) |
+| disk.walk | 1.865 (2.401 ms per sample) | at most about 8,200 per sample (106 directory opens at up to 57.7, 212 getdents64 at about 7, 106 closes at up to 6) | 24 µs (16-28) | 1.85 (1.84-1.85): reached, below the row's 24-29% spreads |
+| disk.create | 5.952 | up to about 80 per openat, plus close | about 0.26 µs of 25.6 µs | 5.89: reached, below its 20% spread in S1's pair |
+| disk.unlink | 6.110 | up to about 80 per unlinkat | about 0.23 µs of 17.9 µs | 6.03: reached, below its 7% spread |
+
+- **The other rows are reached as well**: each syscall saves two updates (four for a preemptible one), and each spin-lock pair saves two. The sizes are not forecast, because the counts per row are not known. For the rows above, the saving is under 1.5% of the operation, so the all-rows pair is not expected to resolve any row outside stat and getpid. A row more than 3% worse gets the DEV-82(2) reading.
+- **x86-metal rows: no change**, because x86 code is unchanged.
+
+### 23.9 The slab layer's stretches (not in this fix)
+
+About 108 of getdents64's 120 openings after S2, and about 2 per heap request on each allocating path, come from `KernelSmall` masking around each magazine operation. Removing them changes the slab layer's per-CPU interface, which is a separate design under DEV-39(2). Two shapes fit:
+
+- **Restartable magazine pop and push.** The pop's commit is the store of the round count, and the push writes the slot before its commit. Interrupt-context allocations on the same CPU are then safe through the same rewind. A remote drain (`Kmem::drain(cpu)`), which today takes the other CPU's magazine lock, would become a request the owner CPU carries out.
+- **Interrupt-context allocations off the per-CPU magazines.** These would go to the depot or a per-CPU interrupt magazine. Thread-context operations would then need only pinning, which is cheap after this fix, plus the existing magazine lock. The cost moves to the network receive path, which allocates in softirq.
+
+The rough size: about 108 openings × 2.9 ns ≈ 0.31 µs of getdents64's 8.8 µs, about 3% of disk.walk. That is not enough to rank above section 20's fix 4 or S2's own next item. The note asks for no ruling on it now.
+
+### 23.10 Risks
+
+1. **A switch-capable EL1 entry that skips the rewind would reintroduce #1075.** Today IRQ and FIQ share `irq_handler` → `handle_irq`, and SError does not return. The structure test in section 23.7(1) pins the rewind as `handle_irq`'s first statement. A future vector or a second asynchronous entry would have to call it too.
+2. **The window must stay free of side effects before its commit.** A store, a call or a faulting access added inside it would repeat or lose work on restart. The structure test pins the window's exact instructions.
+3. **This replaces a ruled bullet.** E9 §5.2 (DEV-41(2)) prescribes the DAIF bracket on ARM64. If the coordinator adopts this note, the build PR rewrites that bullet to describe the restartable sequence, and keeps the field layout and the `preempt::depth()` interface E9 names.
+4. **Call overhead and the profile's PC attribution.** Each update becomes a `bl` to a routine that is not inlined. The estimate above includes the call. PC samples inside the routine are attributed to it and not to its caller. The profiler can attribute them through x30. If the profile shows the call matters, a later change can inline the windows and look them up in a table of windows; this note does not propose that.
+5. **Platform behavior.** The design relies on precise IRQ and FIQ return addresses, which the Arm ARM specifies for asynchronous exceptions (DDI 0487, chapter D1). Parallels and VMware come in the catch-up, not this lane, and their acceptance boots cover them then. GDB is used only on TCG QEMU, and QEMU's gdbstub single-steps without a guest exception.
+6. **The latent read hazard (section 23.1)** is fixed as a side effect. Park admission or the allocator front could have decided on another CPU's word. No capture shows that happening, so the fix is not credited with any measured failure.
+
+### 23.11 Alternatives considered
+
+- **Per-thread count, reached through the per-CPU current-thread pointer.** Finding the thread is the same `mrs TPIDR_EL1` followed by a load, with the same migration window, so it would need the rewind anyway. The interrupt-nesting fields would still be per CPU, so "may this CPU switch" would read two words. Each first-run path (new kthread, fork child, clone, exec) would also need an initial depth. More work and no gain.
+- **Per-thread count, reached through a register the switch rewrites** (SP_EL0 as the current-thread pointer at EL1). This makes each exception entry and exit save and restore the user's SP_EL0, and changes the kernel code that reads `sp_el0` as the user stack pointer (71 non-comment lines in `kernel/src` name it). That is a larger ABI change than this fix needs. TPIDRRO_EL0 already carries the thread ID that user mode reads (`context_switch.rs:3357-3372`), and a kernel pointer there would be visible to user mode.
+- **LSE atomics (`ldadd`).** These make the read-modify-write atomic against other CPUs. The hazard is a stale base address, not a lost update, so the problem stays.
+- **Keep the mask.** This is the status quo. It costs about 0.14 µs per stat and about 12 ns per getpid on this rig.
+
+### 23.12 Decision requested
+
+Adopt section 23.4. The count stays per CPU, and ARM64 updates and reads become restartable sequences rewound at `handle_irq` entry, with no change on x86-64. Replace E9 §5.2's ARM64 "CPU-local updates" bullet with this design. Build it with the oracle plan in section 23.7. The slab layer's masking (section 23.9) stays out of scope until a separate note.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
