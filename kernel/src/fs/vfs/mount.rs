@@ -28,17 +28,49 @@ fn mount_table() -> spin::MutexGuard<'static, MountTable<Backend>> {
     MOUNT_TABLE.lock()
 }
 
-/// Host checks count this thread's mount-table acquisitions.
+/// Host checks count this thread's mount-table acquisitions, and can run a
+/// table change just before a chosen one.
 #[cfg(test)]
 pub mod acquisition_test {
-    use core::cell::Cell;
+    use core::cell::{Cell, RefCell};
+    use std::boxed::Box;
+
+    type Change = Box<dyn FnOnce()>;
 
     std::thread_local! {
         static ACQUISITIONS: Cell<u64> = const { Cell::new(0) };
+        static BEFORE: RefCell<Option<(u64, Change)>> = const { RefCell::new(None) };
     }
 
     pub(super) fn acquired() {
         ACQUISITIONS.with(|count| count.set(count.get() + 1));
+        let due = BEFORE.with(|before| {
+            let mut before = before.borrow_mut();
+            match before.as_mut() {
+                Some((1, _)) => before.take().map(|(_, change)| change),
+                Some((remaining, _)) => {
+                    *remaining -= 1;
+                    None
+                }
+                None => None,
+            }
+        });
+        // The change takes the table itself; acquisition `n` then sees it.
+        if let Some(change) = due {
+            change();
+        }
+    }
+
+    /// Run `change` just before this thread's `n`th acquisition from now
+    /// (1 is the next). Returns whether an earlier request was still pending.
+    pub fn before(n: u64, change: Change) -> bool {
+        assert!(n >= 1, "acquisitions are counted from 1");
+        BEFORE.with(|before| before.borrow_mut().replace((n, change)).is_some())
+    }
+
+    /// Withdraw a pending request; whether it was still pending (not run).
+    pub fn withdraw() -> bool {
+        BEFORE.with(|before| before.borrow_mut().take().is_some())
     }
 
     /// Run `body` and return its result with the acquisitions it made.
