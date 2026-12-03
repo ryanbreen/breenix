@@ -740,6 +740,11 @@ pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
     if src == 0 || !crate::memory::layout::is_valid_user_range(src, len) {
         return Err(14); // EFAULT
     }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    {
+        crate::profile::tally(crate::profile::TALLY_UACCESS);
+        crate::profile::tally_add(crate::profile::TALLY_UACCESS_BYTES, len as u64);
+    }
     // SAFETY: `dst` is a kernel buffer of `len` bytes owned by the caller; the
     // user side faults into the routine's fault exit rather than the kernel.
     #[cfg(target_arch = "x86_64")]
@@ -809,6 +814,11 @@ pub fn uaccess_nofault() -> bool {
 pub fn write_user_prefix(dst: u64, src: *const u8, len: usize) -> usize {
     if len == 0 || dst == 0 || !crate::memory::layout::is_valid_user_range(dst, len) {
         return 0;
+    }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    {
+        crate::profile::tally(crate::profile::TALLY_UACCESS);
+        crate::profile::tally_add(crate::profile::TALLY_UACCESS_BYTES, len as u64);
     }
     // SAFETY: `src` is a kernel buffer of `len` bytes owned by the caller; the
     // user side faults into the routine's fault exit rather than the kernel.

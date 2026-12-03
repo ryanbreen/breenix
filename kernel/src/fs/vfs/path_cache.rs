@@ -327,6 +327,8 @@ impl NameSlot {
         name: &[u8],
         view: View,
     ) -> Option<&Binding> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        crate::profile::tally(crate::profile::TALLY_NAME_PROBE);
         let page = self.page.as_mut()?;
         let way = page.find_way(bucket, true, |entry| {
             #[cfg(test)]
@@ -549,6 +551,8 @@ impl PathCache {
     }
 
     fn probe_attrs(&self, key: InodeKey, view: View) -> (Option<NodeAttrs>, u64) {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        crate::profile::tally(crate::profile::TALLY_ATTR_PROBE);
         #[cfg(test)]
         work_test::record(work_test::Work::ReadAttrs(key.ino));
         #[cfg(test)]

@@ -149,6 +149,8 @@ pub(super) fn reclaim_frames(frames: usize) -> usize {
 
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        crate::profile::tally(crate::profile::TALLY_ALLOC);
         if let Some(ptr) = super::checkpoint::allocate(layout) { return ptr; }
         self.front()
             .allocate(layout, kmem::Ctx::Normal, &kmem::KernelCpu)
@@ -173,6 +175,8 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        crate::profile::tally(crate::profile::TALLY_ALLOC);
         if super::checkpoint::scoped() || super::checkpoint::owns(ptr) {
             let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
             let new = unsafe { self.alloc(new_layout) };
