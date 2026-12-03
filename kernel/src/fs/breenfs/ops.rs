@@ -1898,6 +1898,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             None
         };
         let mut cookie = None;
+        #[cfg(test)]
+        super::preempt::context::observe(super::preempt::context::Event::ReadDirectoryCookie);
         self.visit(
             dir,
             self.inode_key(dir, format::DIR_INDEX, 0),

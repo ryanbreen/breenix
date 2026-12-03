@@ -17,6 +17,9 @@ impl Wait for YieldWait {
 }
 // 512-byte sectors, as the production-format writer fixtures use.
 const SECTOR: usize = 512;
+std::thread_local! {
+    static BAD_DIR_INDEX_SECTOR: Cell<Option<u64>> = const { Cell::new(None) };
+}
 struct Disk(HostMutex<Vec<u8>>);
 impl Disk {
     fn image(&self) -> Vec<u8> { self.0.lock().unwrap().clone() }
@@ -27,6 +30,12 @@ impl BlockDevice for Disk {
     fn read_block(&self, n: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
         let at = n as usize * SECTOR;
         bytes.copy_from_slice(&self.0.lock().unwrap()[at..at + bytes.len()]);
+        BAD_DIR_INDEX_SECTOR.with(|bad| {
+            if bad.get() == Some(n) {
+                bytes[SECTOR - 1] ^= 1;
+                bad.set(None);
+            }
+        });
         Ok(())
     }
     fn write_block(&self, n: u64, bytes: &[u8]) -> Result<(), BlockError> {
@@ -2046,4 +2055,41 @@ fn d8_install_retires_only_the_prefix_and_preserves_the_directory_cookie() {
             (b"alias".to_vec(), old, 5),
         ]);
     });
+}
+
+#[test]
+fn d8_accepted_unlink_stays_visible_after_the_worker_sees_a_bad_dir_index_checksum() {
+    let (disk, fs, old) = d8_replacement_fixture(2_415_156_275);
+    let node = open(&fs, b"victim");
+    let (base, index_sector) = {
+        let state = fs.inner.state.lock();
+        let root = state.files.root_pointer();
+        assert_eq!(root.level, 0, "the fixture puts DIR_INDEX in its root leaf");
+        (state.durable.generation, root.addr * 8 + 31)
+    };
+    let original = disk.image();
+    assert_eq!(fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(())), Ok(()));
+    assert_eq!(fs.lookup(ROOT_DIR, b"victim"), Err(Errno(ENOENT)));
+    let live = fs.clone();
+    let saw_cookie = Rc::new(RefCell::new(0));
+    let observed = saw_cookie.clone();
+    context::observer(Some(Box::new(move |event| {
+        if matches!(event, Event::ReadDirectoryCookie) {
+            *observed.borrow_mut() += 1;
+            live.inner.decoded.clear();
+            live.inner.cache.buffers().release_clean();
+            BAD_DIR_INDEX_SECTOR.with(|bad| bad.set(Some(index_sector)));
+        }
+    })));
+    let applied = fs.commit_generation_up_to(0, base + 1, true);
+    context::observer(None);
+    let armed = BAD_DIR_INDEX_SECTOR.with(|bad| bad.replace(None));
+    assert_eq!((*saw_cookie.borrow(), armed), (1, None), "the worker must read the checksum-corrupted sector");
+    assert_eq!(applied, Err(Errno(EIO)));
+    assert_eq!(fs.read_only(), Ok(true));
+    assert_eq!(fs.fsync(&node, false), Err(Errno(EIO)));
+    assert_eq!(fs.create(ROOT_DIR, b"later", regular()), Err(Errno(EROFS)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"victim"), Err(Errno(ENOENT)));
+    assert_eq!(fs.lookup(ROOT_DIR, b"alias"), Ok(old));
+    assert!(disk.image() == original, "the failed checkpoint changed the durable image");
 }
