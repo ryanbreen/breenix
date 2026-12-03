@@ -1795,7 +1795,8 @@ fn d8_accepted_prefix_retries_while_the_normal_heap_is_refusing() {
 }
 
 fn enable_deferred_metadata(fs: &Fs) {
-    fs.inner.state.lock().deferred = Some(Deferred::new(metadata_ram_bytes()).unwrap());
+    // Room for independent host fixtures when libtest runs them in parallel.
+    fs.inner.state.lock().deferred = Some(Deferred::new(8 * 1024 * 1024 * 1024).unwrap());
     fs.inner.deferred_admission.store(true, Ordering::Release);
 }
 
@@ -1840,4 +1841,134 @@ fn d8_refused_create_open_leaves_no_name_or_inode_ticket() {
     assert_eq!(fs.getattr(candidate), Err(Errno(ENOENT)));
     assert_eq!(fs.create(ROOT_DIR, b"following-open", regular()), Ok(candidate));
     assert!(!held_mount, "deferred descriptor preparation held MountLock");
+}
+
+#[test]
+fn d8_lookup_stat_and_open_finish_while_the_worker_holds_mount_exclusion() {
+    use std::{panic::{catch_unwind, AssertUnwindSafe}, thread};
+
+    let (_, fs) = mount(image(16384, 4096, &[(b"base", 0, b'a')]), true, 2_415_156_272);
+    enable_deferred_metadata(&fs);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let base = open(&fs, b"base");
+    let expected = fs.getattr(base.ino).unwrap();
+    let queued = fs.create(ROOT_DIR, b"sealed", regular()).unwrap();
+    let live = fs.clone();
+    let receipts = Rc::new(RefCell::new(Vec::new()));
+    let observed = receipts.clone();
+    context::observer(Some(Box::new(move |event| {
+        if !matches!(event, Event::DeferredSealed) { return; }
+        assert!(super::measurement::mount_excluded());
+        for cold in [false, true] {
+            for op in ["lookup", "stat", "open"] {
+                if cold {
+                    live.inner.decoded.clear();
+                    live.inner.cache.buffers().release_clean();
+                    live.inner.path_cache.invalidate_view();
+                }
+                // The joined thread must finish before the worker can release
+                // the mount. Refuse an attempt at that lock to fail immediately
+                // on the legacy path, with no timeout or timing dependency.
+                let (finished, counts) = thread::scope(|scope| {
+                    scope.spawn(|| {
+                        let counts = Rc::new(RefCell::new((0, 0)));
+                        let measured = counts.clone();
+                        let lock = &live.inner.state as *const _ as usize;
+                        context::observer(Some(Box::new(move |event| match event {
+                            Event::MountAttempt(id) if id == lock => {
+                                measured.borrow_mut().0 += 1;
+                                panic!("reader tried the worker's MountLock");
+                            }
+                            Event::GenerationPin => measured.borrow_mut().1 += 1,
+                            _ => (),
+                        })));
+                        let finished = catch_unwind(AssertUnwindSafe(|| match op {
+                            "lookup" => assert_eq!(live.lookup(ROOT_DIR, b"base"), Ok(base.ino)),
+                            "stat" => assert_eq!(live.getattr(base.ino), Ok(expected)),
+                            "open" => {
+                                let opened = live.lookup_open(&root, b"base").unwrap();
+                                assert_eq!((opened.ino, opened.incarnation), (base.ino, base.incarnation));
+                                assert!(Arc::ptr_eq(&base, &opened), "open did not retain the canonical pin");
+                            }
+                            _ => unreachable!(),
+                        })).is_ok();
+                        context::observer(None);
+                        let counts = *counts.borrow();
+                        (finished, counts)
+                    }).join().unwrap()
+                });
+                observed.borrow_mut().push((op, cold, finished, counts));
+            }
+        }
+    })));
+    let published = fs.commit_generation_up_to(0, u64::MAX, true);
+    context::observer(None);
+    assert_eq!(published, Ok(true));
+    assert_eq!(*receipts.borrow(), [
+        ("lookup", false, true, (0, 0)),
+        ("stat", false, true, (0, 0)),
+        ("open", false, true, (0, 0)),
+        ("lookup", true, true, (0, 0)),
+        ("stat", true, true, (0, 0)),
+        ("open", true, true, (0, 0)),
+    ]);
+    assert_eq!(fs.lookup(ROOT_DIR, b"sealed"), Ok(queued));
+}
+
+fn d8_replacement_fixture(id: usize) -> (Arc<Disk>, Arc<Fs>, u64) {
+    let (disk, fs) = mount(image(16384, 4096, &[(b"victim", 0, b'a'), (b"following", 0, b'b')]), true, id);
+    let victim = fs.lookup(ROOT_DIR, b"victim").unwrap();
+    fs.link(victim, ROOT_DIR, b"alias", &|_, _| Ok(())).unwrap();
+    publish_open(&fs);
+    enable_deferred_metadata(&fs);
+    (disk, fs, victim)
+}
+
+#[test]
+fn d8_racing_open_keeps_its_base_pinned_and_rechecks_before_pinning() {
+    use std::{sync::mpsc::sync_channel, thread};
+
+    let (_, fs, old) = d8_replacement_fixture(2_415_156_273);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let base = fs.inner.state.lock().durable.generation;
+    let mounts = fs.inner.mounted_root.device.clone();
+    let (ready, pause) = sync_channel(0);
+    let (resume, wait) = sync_channel(0);
+    thread::scope(move |scope| {
+        let live = fs.clone();
+        let reader = scope.spawn(move || {
+            let mut wait = Some(wait);
+            context::observer(Some(Box::new(move |event| {
+                if matches!(event, Event::BeforeOpenPin) {
+                    if let Some(wait) = wait.take() {
+                        let excluded = super::measurement::mount_excluded();
+                        ready.send(excluded).unwrap();
+                        if !excluded { wait.recv().unwrap(); }
+                    }
+                }
+            })));
+            let result = live.lookup_open(&root, b"victim");
+            context::observer(None);
+            result
+        });
+        assert!(!pause.recv().unwrap(), "the paused open holds MountLock instead of a view");
+        let change = (|| {
+            fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(()))?;
+            publish_open(&fs);
+            let replacement = fs.create(ROOT_DIR, b"victim", regular())?;
+            publish_open(&fs);
+            fs.create(ROOT_DIR, b"advance-reuse", regular())?;
+            publish_open(&fs);
+            let current = fs.inner.state.lock().durable.generation;
+            Ok::<_, Errno>((replacement, current, mounts.reuse_bound()))
+        })();
+        resume.send(()).unwrap();
+        let opened = reader.join().unwrap().unwrap();
+        let (replacement, current, paused_bound) = change.unwrap();
+        assert_ne!(replacement, old);
+        assert!(current >= base + 3);
+        assert_eq!(paused_bound, base, "the paused view lost its checkpoint pin");
+        assert_eq!(opened.ino, replacement, "the open pinned the superseded binding");
+        assert_eq!(mounts.reuse_bound(), current, "the open kept the retired view after finishing");
+    });
 }

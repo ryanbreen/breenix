@@ -601,6 +601,8 @@ impl DeviceMounts {
     /// durable generation `generation` is, so no commit preparation can have
     /// computed a bound that frees a block it reaches (design 7.1).
     fn pin(self: &Arc<Self>, generation: u64) -> Result<GenerationPin, Errno> {
+        #[cfg(test)]
+        super::preempt::context::observe(super::preempt::context::Event::GenerationPin);
         let mut pins = self.pins.lock();
         match pins.binary_search_by_key(&generation, |&(pinned, _)| pinned) {
             Ok(index) => pins[index].1 += 1,
@@ -4420,6 +4422,8 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     fn open_locked(&self, state: &mut MountState<W>, ino: u64) -> Result<Arc<VNode>, Errno> {
         let inode = state.inode(ino)?;
+        #[cfg(test)]
+        super::preempt::context::observe(super::preempt::context::Event::BeforeOpenPin);
         if let Some(node) = state.nodes.get(&ino).and_then(|n| n.node.upgrade()) {
             // A completed resize or write can predate this mapping transfer.
             // Faults must see that size before an unbound VNode is mapped.
@@ -6039,7 +6043,11 @@ impl<W: Wait + 'static> BreenFs<W> {
     fn apply_deferred_create(&self, state: &mut MountState<W>) -> Result<(), Errno> {
         let Some(deferred) = state.deferred.as_mut() else { return Ok(()) };
         if deferred.create_applied { return Ok(()); }
-        deferred.queue.seal();
+        let _sealed = deferred.queue.seal();
+        #[cfg(test)]
+        if _sealed {
+            super::preempt::context::observe(super::preempt::context::Event::DeferredSealed);
+        }
         let Some(create) = deferred.queue.sealed().next().copied() else { return Ok(()) };
         let ino = checkpoint::persistent(|| state.files.create_node_prepared(
             create.dir, &create.name[..create.len], create.inode, None, create.at, |_, _| Ok(()),

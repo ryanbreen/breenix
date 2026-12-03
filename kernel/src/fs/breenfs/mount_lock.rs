@@ -68,19 +68,32 @@ impl<T> MountLock<T> {
     }
 
     pub fn lock(&self) -> MountGuard<'_, T> {
+        #[cfg(test)]
+        self.observe_attempt();
         let inner = self.inner.lock();
         self.guard(inner)
     }
 
     /// Use only before taking on work that needs to reacquire this lock to finish.
     pub fn lock_interruptible(&self) -> Result<MountGuard<'_, T>, Errno> {
+        #[cfg(test)]
+        self.observe_attempt();
         let inner = self.inner.lock_interruptible().map_err(|_| Errno(EINTR))?;
         Ok(self.guard(inner))
     }
 
     pub fn try_lock(&self) -> Option<MountGuard<'_, T>> {
+        #[cfg(test)]
+        self.observe_attempt();
         let inner = self.inner.try_lock()?;
         Some(self.guard(inner))
+    }
+
+    #[cfg(test)]
+    fn observe_attempt(&self) {
+        super::preempt::context::observe(
+            super::preempt::context::Event::MountAttempt(self as *const Self as usize),
+        );
     }
 
     fn guard<'a>(&'a self, inner: SleepGuard<'a, T>) -> MountGuard<'a, T> {
