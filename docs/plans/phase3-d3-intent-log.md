@@ -352,6 +352,32 @@ retry can run without waiting for general allocation or unrelated reclaim.
 The reservation becomes available to the next retry when the current retry
 releases its workspace.
 
+**Review M1 open (DEV-39(2)).** The two input limits do not size the
+reservation. A group of 1024 single-action `Set inode` records uses 176,208
+log bytes including the group header. Four such groups fit under the batch
+limits. On a tree with a different leaf for each edited inode, the 4096 leaf
+encodings alone occupy 64 MiB at 16 KiB each, before interior and space nodes,
+decoded state or inline data. The audit's fixed heap is historical. Current
+Breenix backs large allocations with frames, so writable mount still needs
+an explicit workspace size that it can reserve up front.
+[Node size](../../kernel/src/fs/breenfs/format.rs#L6),
+[encoding lifetime](../../kernel/src/fs/breenfs/commit.rs#L815),
+[heap allocator](../../kernel/src/memory/heap.rs#L1)
+
+The proposed byte cap would stop the initial freeze before the next whole
+group exceeded the reservation. A retry would keep that frozen boundary.
+Even the first format-valid group can need 16 MiB for leaf encodings alone.
+A cap below its peak workspace can strand the durable head outside the
+checkpoint batch. The v1 COW estimate charges filesystem blocks. Current
+restart preparation also copies the mount's space state, whose size depends
+on the existing FREE, DEAD and PENDING entries. The coordinator needs to
+decide how admission and recovery ensure that the first whole group
+fits, and how the retry accounts for mount-wide scratch, before the mount
+can promise a concrete reservation size.
+[Block estimate](../../kernel/src/fs/breenfs/reserve.rs#L53),
+[restart copy](../../kernel/src/fs/breenfs/txn.rs#L510),
+[space-state copy](../../kernel/src/fs/breenfs/txn.rs#L116)
+
 **Mount replay (DEV-202(2c–d)).** Compute a workspace bound from the validated
 ring geometry. The retained groups and accepted suffix together occupy at
 most `log_slots × 256 KiB`. Use the per-slot record, action and extent bounds
@@ -374,6 +400,11 @@ Verify two deterministic states in the implementation:
    Verify the waiter released its memory reservations, the protected retry
    keeps the batch boundary and grants, and durable installation frees space
    for the waiter to re-reserve and admit its edit without unrelated reclaim.
+   For M1, use four consecutive groups of single-action records touching
+   distinct leaves. Once the reservation policy is decided, drive the byte
+   limit before the log-byte or record limits, and verify progress when the
+   first whole group is at the permitted memory bound. Exercise the same
+   group at the head of a crash image to verify writable replay can apply it.
 2. Mount a crash image at the maximum reachable combined retained prefix and
    durable suffix, with fragmented prepared extents. Put a later group's
    prepared extent in the earliest otherwise-free run. Verify the claim pass
