@@ -652,8 +652,14 @@ fn chmod_and_chown_change_search_permission_for_the_next_walk() {
     assert_eq!(stat(b"/d/file", &cred).unwrap().ino, file);
 }
 
+// The invalidation counter is process-wide, and BreenFS's own checks compiled
+// into this crate edit other mounts in parallel (crate::in_own_process).
 #[test]
 fn d1_review_write_replaces_cached_attributes_once() {
+    crate::in_own_process(module_path!(), "d1_review_write_replaces_cached_attributes_once", write_replaces_once);
+}
+
+fn write_replaces_once() {
     let (_registry, root) = fixture();
     let file = root.file(root.root, b"file");
     let parent = root.fs.open(root.root).unwrap();
@@ -749,8 +755,11 @@ fn dev161_unlink_only_retires_the_victim_name_and_two_attribute_records() {
         CacheWork::ReadAttrs(read) | CacheWork::FillName(read) | CacheWork::FillAttrs(read) => read == ino,
         _ => true,
     }).collect();
+    // The edit retires the directory's attributes, then refreshes its resident
+    // record in place from the inode it just rewrote (#3483, 2e92aedd0).
     assert_eq!(terminal, [
         (CacheWork::RetireName(dir), true),
+        (CacheWork::RetireAttrs(dir), true),
         (CacheWork::RetireAttrs(dir), true),
         (CacheWork::RetireAttrs(ino), true),
     ]);
@@ -781,6 +790,9 @@ fn directory_walk_captures_refill_generation_during_the_attribute_probe() {
     let cred = Credentials::kernel();
     let held = walk(b"/d", &cred).unwrap();
     root.fs.setattr(dir, SetAttr { mode: Some(0o700), ..SetAttr::default() }).unwrap();
+    // The edit refreshes a directory's resident record in place (#3483,
+    // 2e92aedd0). Retire it so the walk's attribute probe misses and fills.
+    root.fs.pathname_cache(dir).unwrap().invalidate_attrs(dir);
 
     let work = cache_work(|| {
         let resolved = walk(b"/d", &cred).unwrap();
@@ -853,7 +865,11 @@ fn dev163_unlink_retires_resident_records_by_index() {
     let work = cost_test::capture(|| {
         assert_eq!(root.fs.unlink_file(dir, b"file", &|_, _| Ok(())), Some(Ok(())));
     });
-    assert_eq!(work, [Event::NameRetireLock, Event::NameRetireProbe]);
+    // Then the directory's in-place refresh (#3483, 2e92aedd0); no search.
+    assert_eq!(work, [
+        Event::NameRetireLock, Event::NameRetireProbe,
+        Event::AttrRetireLock, Event::AttrRetireProbe,
+    ]);
     assert_eq!(root.assert_entry(dir, b"file"), None);
 }
 
@@ -889,6 +905,9 @@ fn unlink_does_not_refill_the_parent_attributes_it_will_retire() {
         Event::NameLookupProbe, Event::AttrProbeLock, // root
         Event::NameLookupProbe, Event::AttrProbeLock, // parent
         Event::NameRetireLock, Event::NameRetireProbe, // victim
+        // The parent's in-place refresh from the rewritten inode (#3483,
+        // 2e92aedd0): no fill lock, BreenFS lookup or refill.
+        Event::AttrRetireLock, Event::AttrRetireProbe,
     ]);
     assert_eq!(root.assert_entry(dir, b"file"), None);
 }
@@ -1082,3 +1101,149 @@ fn rename_and_rmdir_drop_the_second_directory_pin_in_a_bucket() {
         }
     }
 }
+
+/// A mount-table entry this check registered, removed when the check ends.
+struct Registered(usize);
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        let _ = mount::unmount(self.0, true);
+    }
+}
+
+fn cached_stat(path: &[u8], cred: &Credentials) -> Option<(usize, NodeAttrs)> {
+    crate::fs::native_namei::cached_stat_from(path, true, None, cred)
+}
+
+/// A writable BreenFS with one regular file, not yet in the mount table.
+fn unregistered_with_leaf() -> (usize, Arc<BreenFs<NoWait>>, u64, NodeAttrs) {
+    let id = mount::allocate_id().unwrap();
+    let disk = Arc::new(Disk { bytes: Mutex::new(image()), writable: true });
+    let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(NoWait)), id, 1).unwrap();
+    let root = fs.root().unwrap();
+    let leaf = fs.create(root, b"leaf", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let attrs = fs.read_attrs(leaf).unwrap();
+    (id, fs, root, attrs)
+}
+
+/// Stat /a, /a/b and /a/b/leaf twice: a directory's attributes are cached
+/// once it has been a terminal, as bbench's repeated stats leave them.
+fn warm_leaf(cred: &Credentials, expected: NodeAttrs) {
+    for _ in 0..2 {
+        for prefix in [&b"/a"[..], b"/a/b"] {
+            caller_attrs(prefix, true, None, cred).unwrap();
+        }
+        assert_eq!(caller_attrs(b"/a/b/leaf", true, None, cred), Ok(expected));
+    }
+}
+
+// S1 fix 2 (plan section 22): a warm cache-only stat of bbench's path shape,
+// with virtual mounts and a cover elsewhere in the root mount, reads the
+// mount table once. Main asks it 2 per directory component plus 3 and 1.
+#[test]
+fn cached_stat_reads_the_mount_table_once() {
+    let (_registry, root) = fixture();
+    let mut dir = root.root;
+    for name in ["home", "bench", "data", "run-0", "sample-0", "0000", "a", "b", "c", "d"] {
+        dir = root.dir(dir, name.as_bytes());
+    }
+    let ino = root.file(dir, b"artifact-0000.o");
+    let path = b"/home/bench/data/run-0/sample-0/0000/a/b/c/d/artifact-0000.o";
+    let _dev = Registered(mount::mount("/dev", "devfs"));
+    let _proc = Registered(mount::mount("/proc", "procfs"));
+    let covered = root.dir(root.root, b"covered");
+    let over = Mount::new(b"/covered", Some((root.id, covered)), Some((root.id, root.root)));
+    let cred = Credentials::kernel();
+    let expected = root.fs.read_attrs(ino).unwrap();
+    assert_eq!(caller_attrs(path, true, None, &cred), Ok(expected));
+
+    let (cached, reads) = mount::acquisition_test::count(|| cached_stat(path, &cred));
+    assert_eq!(cached, Some((root.id, expected)));
+    assert_eq!(reads, 1, "mount-table acquisitions for one cached stat");
+    drop(over);
+}
+
+// A covered directory or a virtual cover on the path still ends the
+// cache-only walk, so newfstatat's full walk crosses into the other mount.
+#[test]
+fn cached_stat_gives_up_at_each_crossing() {
+    let (_registry, root) = fixture();
+    let a = root.dir(root.root, b"a");
+    let b = root.dir(a, b"b");
+    let ino = root.file(b, b"leaf");
+    let cred = Credentials::kernel();
+    let expected = root.fs.read_attrs(ino).unwrap();
+    let warm = || warm_leaf(&cred, expected);
+    warm();
+    assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
+    {
+        let (id, fs, fs_root, replacement) = unregistered_with_leaf();
+        mount::register(mount::MountPoint::new(id, b"/a/b".to_vec(), "breenfs", MountFlags::default(),
+            mount::Backend::Fs(fs), fs_root, Some((root.id, b)), Some((root.id, root.root)))).unwrap();
+        let _over = Registered(id);
+        assert_eq!(cached_stat(b"/a/b/leaf", &cred), None, "a cover on the path");
+        assert_eq!(caller_attrs(b"/a/b/leaf", true, None, &cred), Ok(replacement));
+    }
+    // A table change retires the cache's view (path_cache::View); refill it.
+    warm();
+    assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
+    {
+        let _virtual = Registered(mount::mount("/a", "procfs"));
+        assert_eq!(cached_stat(b"/a/b/leaf", &cred), None, "a virtual cover on the path");
+    }
+    warm();
+    assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
+}
+
+// A mount or unmount published while the cache-only walk is between
+// components yields no cached answer, so the caller walks the new table.
+#[test]
+fn cached_stat_answers_from_one_table_across_a_racing_mount() {
+    let (_registry, root) = fixture();
+    let a = root.dir(root.root, b"a");
+    let b = root.dir(a, b"b");
+    let ino = root.file(b, b"leaf");
+    let cred = Credentials::kernel();
+    let expected = root.fs.read_attrs(ino).unwrap();
+    let warm = || warm_leaf(&cred, expected);
+    warm();
+    assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
+
+    // Run `change` when the walk probes /a/b's attributes, after it has
+    // checked /a and before it checks /a/b against the mount table.
+    let during_walk = |change: Box<dyn FnOnce()>| {
+        let mut change = Some(change);
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let done = ran.clone();
+        crate::vfs::path_cache::work_test::observe(Some(Box::new(move |work| {
+            if work == CacheWork::ReadAttrs(b) {
+                if let Some(change) = change.take() {
+                    change();
+                    done.set(true);
+                }
+            }
+        })));
+        let cached = cached_stat(b"/a/b/leaf", &cred);
+        crate::vfs::path_cache::work_test::observe(None);
+        assert!(ran.get(), "the table change ran inside the cache-only walk");
+        cached
+    };
+
+    let (id, fs, fs_root, replacement) = unregistered_with_leaf();
+    let entry = mount::MountPoint::new(id, b"/a/b".to_vec(), "breenfs", MountFlags::default(),
+        mount::Backend::Fs(fs), fs_root, Some((root.id, b)), Some((root.id, root.root)));
+    let cached = during_walk(Box::new(move || mount::register(entry).unwrap()));
+    let _over = Registered(id);
+    assert_eq!(cached, None, "a mount over /a/b during the walk");
+    assert_eq!(caller_attrs(b"/a/b/leaf", true, None, &cred), Ok(replacement));
+    drop(_over);
+    let elsewhere = mount::mount("/elsewhere", "procfs");
+    // A table change retires the cache's view (path_cache::View); refill it.
+    warm();
+    assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
+    let cached = during_walk(Box::new(move || mount::unmount(elsewhere, true).unwrap()));
+    assert_eq!(cached, None, "an unmount during the walk");
+    warm();
+    assert_eq!(cached_stat(b"/a/b/leaf", &cred), Some((root.id, expected)));
+}
+

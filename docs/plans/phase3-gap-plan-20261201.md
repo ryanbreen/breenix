@@ -1575,6 +1575,110 @@ function-group level.
 The 35-row comparison, profile links and acceptance logs are in
 `~/Library/Caches/fastr-rollout/2026-12-03/s2readdir/`.
 
+## 22. S1 fix 2: one mount-table read per cached stat (lane P, December 3)
+
+DEV-218(3a). Section 20's fix 2, written before the code. The base is S1's after half (statfixed-after-20261203, at 570497df0): disk.stat 2.837, with Breenix 16.79 ms and Linux 5.92 ms per 10,000 stats (1.679 µs and 0.592 µs per stat).
+
+### What a cache-only stat asks the mount table today
+
+`namei::cached_stat_from` takes the global `MOUNT_TABLE` lock and scans the table once for each of these:
+
+- the namespace root, twice (`Mount::root()` is `find_mount("/")`, then `root_inode`);
+- the root filesystem (`mount::filesystem`), once;
+- each component's virtual-cover question (`mount::virtual_cover`);
+- each directory component's cover question (`mount::enter`).
+
+That is 3, plus 2 per directory component, plus 1 for the terminal file: 2n + 2 for an n-component path to a file. S1's profile counted 22.93 per clean newfstatat over 10,011 calls (section 20). The answers matter only inside the root mount: the cache-only walk returns no answer at the first component that crosses a mount, and newfstatat then takes the full walk (`metadata::resolve_stat_at`).
+
+### The change
+
+- `mount::root_view()` takes the table once. Under that one acquisition it reads the namespace root, its root inode, a strong reference to its filesystem, the path cache's topology generation, and a copy of the crossings inside the root mount:
+  - the inode of each directory a mount covers (`cover == Some((root, ino))`);
+  - the parent inode and final name of each virtual cover whose parent is in the root mount.
+- The copy lives in fixed arrays on the stack, so the stat path makes no new heap allocation. If the root mount holds more crossings than the arrays, or a virtual cover's name is longer than its slot, the view records that it is incomplete, and the walk asks the live table for each component as main does.
+- `cached_stat_from` checks each component against the view instead of the table, in the same order, and compares the topology read under the view's acquisition at the end.
+
+### Contracts kept
+
+- **A racing mount or unmount gives the old answer or the new one, not a mix.** The five table changes that add, remove or rebind an entry (`register`, `register_with`, `mount`, `bind_home_if_unmounted`, `unmount` in `kernel/src/fs/vfs/mount.rs`) call `path_cache::topology_changed` while they hold the table. The view reads the topology under the same acquisition, so the copy and the generation describe one table state. A change after the acquisition advances the generation, the closing comparison fails, and newfstatat takes main's full walk on the new table. Without a change, each component was checked against the one table the answer came from. Main checks each component against the table as it is at that moment, and relies on the same closing comparison.
+- **No freed mount.** The view holds the root filesystem by `Arc`, as main's `mount::filesystem` does, and holds no reference into the table.
+- **Crossing a mount point switches filesystems as main does.** For the root mount, `enter((root, ino))` finds an entry exactly when `ino` is in the copied covers, and `virtual_cover((root, parent), name)` finds one exactly when `(parent, name)` is in the copied virtual covers (`MountTable::enter` and `mount::virtual_cover` are those two scans). The walk stops at the same component as on main, and the full walk does the crossing.
+- **Results are byte-identical.** On an unchanged table the function returns the same `(mount, attrs)`, or no answer, for a given path and cache state, and makes the same path-cache calls in the same order, so the cache's counters and the `struct stat` bytes are as on main.
+
+### Work-count oracle (check first)
+
+`vfs-host-tests` counts mount-table acquisitions per thread (a `cfg(test)` count in `mount.rs`'s `mount_table()`). The check warms an 11-component path to a file on a root BreenFS that also has `/dev` and `/proc` virtual mounts and a cover elsewhere in the root mount, then counts one `cached_stat_from`. Main takes 2 × 11 + 2 = 24; the fix takes 1. Two more checks guard the contracts:
+- a mount, and then an unmount, made from inside the walk (the path cache's attribute-probe hook) make the cache-only stat return no answer;
+- a covered directory and a virtual cover on the path still make it return no answer, so the full walk crosses.
+
+### Forecast
+
+- **Per stat.** Section 20's unit costs: a virtual-cover probe 7.7 ns, a cover probe 7.2 ns, the namespace root 14.0 ns. For bbench's path the fix removes 21 of 22 probe-sized acquisitions, about 0.16 µs, and adds one table scan to build the copy plus a short array check per component, about 0.03 µs. Net about 0.13 µs per stat.
+- **disk.stat 2.837 → 2.65** (1.679 → about 1.55 µs per stat; the unit costs put the result between 2.62 and 2.65, and 2.65 is the bar).
+- **disk.walk 1.404 → 1.40.** The timed walk makes about 11 newfstatat calls per sample (section 20), about 1.4 µs of 2.1 ms.
+- **disk.create 5.557 and disk.unlink 6.365: not reached.** openat and unlinkat resolve through the full walk, not `cached_stat_from`, so their mount-table reads are unchanged.
+- **Compile rows: not reached at a resolvable size.** A process start stats a few hundred paths, under 0.1 ms in total.
+- The remaining rows make no newfstatat call on their timed paths (`userland/bbench/src/io_work.rs` and `main.rs`).
+
+### Measured (December 3)
+
+The all-rows pair ran on detached trees under the bench-sitting lock (DEV-199(2)). Each half had its own Linux run, and both halves are recorded in Vigil:
+- statmount-before-20261203 at origin/main 57faeef55, 7:14 to 7:40 AM ET, starting load 3.59 / 5.63;
+- statmount-after-20261203 at 987c9abe8, 8:07 to 8:24 AM ET, starting load 3.18 / 5.74.
+This pair's main half gives disk.stat a ratio of 3.039, where S1's after half gave 2.837. The miss test compares log drops, so it uses the forecast's own drop.
+
+| Row | Ratio before | Predicted | Ratio after | Predicted log drop | Measured log drop | Result |
+|---|---:|---:|---:|---:|---:|---|
+| disk.stat | 3.039 | 2.837 → 2.65 | 2.350 | 0.068 | 0.257 | hit |
+| disk.walk | 1.862 | 1.404 → 1.40 | 1.865 | 0.003 | −0.002 | miss by DEV-123(4); the profile shows the timed walk makes no newfstatat |
+| disk.create | 6.969 | not reached | 5.952 | — | 0.158 | not reached |
+| disk.unlink | 6.312 | not reached | 6.110 | — | 0.033 | not reached |
+
+- **disk.stat:** the Breenix median went from 16.51 to 13.59 ms per 10,000 stats (−17.7%), while paired Linux rose 6.5%. The work count backs this: one mount-table acquisition per cached stat against 24 on main (the check in `tools/vfs-host-tests/tests/name_cache.rs`).
+- **disk.walk, the miss.** The profile (`scripts/bench-qemu-arm64.sh profile --run statmount-miss-20261203 --cases disk.walk --warmup` at 987c9abe8) shows the forecast's premise was wrong.
+  - The timed loop in `io_work.rs` `walk` is `fs::read_dir` and `DirEntry::file_type` over the case's directories. The type comes from getdents64's entry type, so the loop makes no newfstatat.
+  - The whole profiled window (setup, the timed walk and cleanup) has 11 newfstatat calls. Section 20's "about 11 per sample" matches the window's count, not the timed loop's.
+  - The window's time goes to its 10,247 openat calls (119.4 ms entry to exit), most of them the setup's file creates, and its 10,107 unlinkat calls (373.3 ms), the cleanup. The timed walk is the directory reads: 428 getdents64 calls in the window, at a mean of 11.8 µs, shared between the walk and the cleanup's directory removal. Half of them is about 2.5 ms, the size of the timed sample (2.47 ms). That is an estimate from the mean.
+  - So the fix does not reach disk.walk. The row's paired Linux moved as Breenix did (+3.6% and +3.7%). Its cost is directory enumeration, which is section 21's S2 work and outside this lane.
+  - One count for whoever takes create and unlink next: the window's `open.mount-lock` counter is 281,313 over 10,247 openat calls, about 27 mount-table acquisitions per openat. That is the same per-component pattern this change removes from the cached stat, on the full walk that openat uses.
+  - Artifacts: `~/Library/Caches/fastr-rollout/2026-12-03/statmount/profile-miss/`.
+
+Rows over DEV-82(2)'s bar (Breenix median worse by more than 3%, or worse with min-max ranges that do not overlap), each with its paired-ratio change (DEV-187(5)). The before-to-after diff touches only `namei::cached_stat_from`, `mount::root_view` and a `cfg(test)` count, and only `sys_newfstatat` (through `metadata::resolve_stat_at`) reaches `cached_stat_from`.
+
+| Row | Breenix | Linux | Ratio | Within-half spread | Reached? |
+|---|---:|---:|---:|---|---|
+| disk.fsync | +15.2%, disjoint | +3.8% | 2.948 → 3.273 | 6%, 11% | no: the timed region is write_all and sync_all (`io_work.rs` `sync_latency`) |
+| network.scp-download | +16.9% | −2.6% | 1.415 → 1.698 | 23%, 2% | no newfstatat in the timed copy; session start may stat a few paths |
+| memory.driver-mmap | +6.2% | −13.4% | 5.366 → 6.579 | 18%, 43% | no: the timed region is one mmap of an open file |
+| process.fork-exec | +5.6% | +1.9% | 0.505 → 0.523 | 12%, 13% | no: fork, execv, _exit and waitpid (`bu-sys` `fork_exec_wait`) |
+| ssh.hmac-sha256-oz | +4.9% | −1.7% | 0.990 → 1.058 | 3%, 7% | no: an in-guest HMAC computation |
+| compile.bmake | +3.9% | −1.6% | 1.435 → 1.515 | 3%, 7% | yes, through the stats its tools make |
+| disk.unlink | +3.9% | +7.3% | 6.312 → 6.110 | 7%, 7% | no: unlinkat takes the full walk |
+| disk.walk | +3.7% | +3.6% | 1.862 → 1.865 | 24%, 29% | no: the timed walk makes no newfstatat (profile above) |
+| network.tcp-guest-to-host | +3.7% | +2.0% | 1.021 → 1.039 | 1%, 6% | no: socket writes |
+| compile.bcc | +2.4%, disjoint (one sample per half) | +4.8% | 1.918 → 1.874 | — | yes, through the stats its tools make |
+
+- Rows the change does not reach run the same code in both halves (DEV-114(1)).
+- For the reached rows (bmake and bcc), the deterministic count settles the work (DEV-187(5)). A cached stat makes 1 mount-table acquisition, against main's 2n + 2, plus one scan of the table to fill the view. A stat the cache cannot answer runs main's full walk, after that one acquisition. bmake's ranges overlap. bcc has one sample per half, so its ranges cannot overlap, and its paired ratio fell from 1.918 to 1.874. The standard boot registers two root-level virtual mounts (/dev and /proc; /dev/pts is under /dev), within the view's 8 slots, so the view is complete there.
+- **compile.bmake, the work count (DEV-187(2)).** bmake is the one reached row over the bar whose spread is under three times the bar, so its stat work was counted on the rig.
+  - One profiled bmake sample ran at main (57faeef55) and one at the head (987c9abe8): `scripts/bench-qemu-arm64.sh profile --run statmount-bmake-{before,after}-20261203 --cases compile.bmake --warmup`.
+
+  | bmake, one profiled sample | main | head |
+  |---|---:|---:|
+  | newfstatat calls | 1,644 | 1,644 |
+  | newfstatat time, entry to exit | 3.70 ms | 3.72 ms |
+  | mount-table acquisitions inside newfstatat (`nfs.mount-lock`) | 26,049 | 5,668 |
+  | `stat.resolve` total | 1.040 ms | 0.936 ms |
+  | profiled sample | 5.098 s | 5.111 s |
+
+  - The change cuts bmake's stat-path mount-table work by 78%. Its 1,644 newfstatat calls take about 3.7 ms of a 5 s row, so the pair's +197 ms median rise cannot come from the stat path. The two profiled samples differ by 0.3%.
+  - Artifacts: `profile-bmake-before/` and `profile-bmake-after/` beside `profile-miss/`.
+- disk.fsync's disjoint +15.2% is the largest move.
+  - DEV-114(1) records the same row moving 22.5% in #3389's pair, on code that change did not reach. DEV-114(2) records it as a row too noisy at 5 samples to judge 5 to 20% moves.
+  - Its after half's spread (11%) is more than three times the 3% bar, so DEV-187(5) decides it by the work its path does. The timed write and fsync syscalls call neither of the 2 functions this change edits (`cached_stat_from`, reached only from `sys_newfstatat`, and `root_view`).
+  - I read it as cleared by DEV-114(1) and DEV-187(5); the merge is left to a coordinator line.
+- The geometric mean over 35 rows went from 1.272 to 1.286.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:

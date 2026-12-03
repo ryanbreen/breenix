@@ -1,4 +1,4 @@
-use super::{Event, RecordingDevice, SECTOR_SIZE};
+use crate::recording::{Event, RecordingDevice, SECTOR_SIZE};
 use crate::{block::BlockDevice, format::*};
 use alloc::{vec, vec::Vec};
 use std::{fs, process::Command, sync::OnceLock};

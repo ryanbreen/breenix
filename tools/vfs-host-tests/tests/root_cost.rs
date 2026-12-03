@@ -107,6 +107,9 @@ fn root_cost() {
     let mut buffer = [0; 16384];
     btree::measurement::take_decodes();
     *disk.io.lock().unwrap() = Io::default();
+    // The pathname cache's slot table is sized to RAM once per process at the
+    // first mount and kept (path_cache::initialize). It is not this mount's.
+    drop(crate::vfs::path_cache::PathCache::new(0));
     let base = measurement::heap_live();
     let fs = BreenFs::mount_writable(disk.clone(), cache.clone(), 24150, 1).unwrap();
     let mount = Arc::downgrade(&fs);
