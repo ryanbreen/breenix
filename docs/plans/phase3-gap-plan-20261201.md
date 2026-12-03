@@ -1414,7 +1414,7 @@ The base is the headline sitting at ff67534e5 (ledger line 736): Breenix and Lin
 - **The row.** This pair's main half has walk at 2.231 ms (range 1.93 to 2.49), against line 709's 2.12 and line 736's 2.50. Fix 1's walk prediction (1.656 → 1.64) comes from this count: about 111 directory opens per walk at 0.25 µs each, about 1% of the row.
 - **For lane S's S2 (readdir allocations).** A getdents64 call makes about 95 heap allocations, about 1.75 per entry, and opens about 200 IRQ-mask stretches.
 
-## S2. Directory enumeration allocations (December 3)
+## 21. S2 directory enumeration allocations (December 3)
 
 ### Baseline census
 
@@ -1507,6 +1507,73 @@ one session. The decoder change covers the existing exact and staged
 visitors. The staging change belongs to the ordinary open-directory
 getdents64 path. Neither requires the shared directory-view interface in
 the original D6 proposal.
+
+### S2 results
+
+The check commit `ba6899f78` failed on 1,210 allocation requests for a warm
+600-entry BreenFS call against a budget of 616, and eight requests for a
+4,000-byte syscall reply against a budget of five. Both checks passed with
+`5432b05be`, including entry names, resume cookies and packed reply bytes.
+The x86-64 release validation build passed. The ARM64 production
+builds reported the pinned Rust `core` future-incompatibility advisory seen
+on the baseline. The BreenFS host harness reported its three baseline
+`path_cache` warnings on both the check and fix.
+
+The standard ARM64 QEMU acceptance boot at `580d88587` passed filesystem
+28/28, directories 117/117 and files-io 219/219, with memory reclaim PASS
+in each. The filesystem's stopped-image orphan check and the five
+files-io raw disk checks passed. The acceptance revision differs from the
+measured fix only in the staging comment.
+
+The frozen pair ran `s2readdir-before-20261203` at `27cf9212c` at load
+2.97/5.95 and `s2readdir-after-20261203` at `5432b05be` at 3.62/5.12.
+The runner recorded both Breenix/Linux halves in Vigil. The geometric
+mean of the 35 paired ratios was 1.3020× → 1.2977×.
+
+| Row | Measured before | Predicted after | Measured after |
+|---|---:|---:|---:|
+| `disk.walk` | 1.733× | 1.31× | 1.625× |
+
+Breenix's walk median fell from 2.108 to 1.984 ms (5.9%). Linux ran at
+1.216 and 1.221 ms. The paired improvement delivered 39.4% of the
+planned log drop from the forecast's 1.542× reference, a MISS under
+DEV-123(4).
+
+The warmed miss profile `s2readdir-miss-20261203` at `5432b05be` enumerated
+10,000 files. The clean-call counters attributed 22,209 heap requests and
+766,688 bytes to 412 getdents64 calls, or 0.0290 requests per copied byte
+against S1's previous 0.0545. The profile recorded 49,482 IRQ-mask openings
+in those calls (120.1 per call). Across the full case, 428 getdents64 calls
+took 3.76 ms (8.80 µs mean), versus 4.36 ms (10.2 µs) in the instrumented
+S2 baseline. The 14 getdents64 kernel PCs place five in the allocator,
+five in the directory traversal and pass, two in record/name decoding,
+one in reply packing and one in IRQ handling. Remaining name ownership
+and tree/pass traversal account for more of the listing than reply
+packing in this sample. The small PC sample gives attribution at the
+function-group level.
+
+#### Timing gate
+
+- `compile.bcc` and `compile.bld` had disjoint Breenix ranges with raw
+  median rises of 1.40% and 2.16%. Their Linux medians rose 1.69% and
+  2.48%. Their paired ratios improved from 1.9681 to 1.9625 and from
+  1.5032 to 1.4984. The bcc row has one sample in each half.
+- Absolute-path fork/exec, sequential file I/O, the in-memory AES rows
+  and noninteractive SSH `true` reach different paths from these edits
+  (DEV-114(1)). The raw rises were +8.58% for fork/exec, +4.01% for
+  sequential read and below 1% for each AES row and SSH round trip. The
+  sequential-write ratio widened as Linux's median fell 14.42%.
+- `network.scp-download` rose 13.22% in Breenix with a 20.8% baseline
+  spread and overlapping paired ranges. A literal transfer's open/read
+  path has no directory enumeration. A relative SFTP REALPATH can still
+  reach the decoder via getcwd and `parent_name`. In that path the change
+  removes a temporary vector per cookie and the production warm-readdir
+  allocation check bounds the retained work, with the same entries and
+  cookies. This clears the noisy row by deterministic work under
+  DEV-187(5). A coordinator ledger ruling is required before merge.
+
+The 35-row comparison, profile links and acceptance logs are in
+`~/Library/Caches/fastr-rollout/2026-12-03/s2readdir/`.
 
 ## Appendix: artifacts
 
