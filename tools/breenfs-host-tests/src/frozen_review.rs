@@ -1972,3 +1972,78 @@ fn d8_racing_open_keeps_its_base_pinned_and_rechecks_before_pinning() {
         assert_eq!(mounts.reuse_bound(), current, "the open kept the retired view after finishing");
     });
 }
+
+#[test]
+fn d8_install_retires_only_the_prefix_and_preserves_the_directory_cookie() {
+    use std::{sync::mpsc::sync_channel, thread};
+
+    let (_, fs, old) = d8_replacement_fixture(2_415_156_274);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let following = fs.lookup(ROOT_DIR, b"following").unwrap();
+    let base = fs.inner.state.lock().durable.generation;
+    let (ready, pause) = sync_channel(0);
+    let (resume, wait) = sync_channel(0);
+    thread::scope(move |scope| {
+        let reader_fs = fs.clone();
+        let reader = scope.spawn(move || {
+            let mut entries = Vec::new();
+            reader_fs.readdir(ROOT_DIR, 2, &mut |entry, next| {
+                if entries.is_empty() {
+                    ready.send(next).unwrap();
+                    wait.recv().unwrap();
+                }
+                entries.push((entry.name, entry.ino, next));
+                Ok(true)
+            }).unwrap();
+            entries
+        });
+        let saved = pause.recv().unwrap();
+        assert_eq!(saved, 3);
+        fs.remove_entry(ROOT_DIR, b"victim", false, |_, _, _| Ok(())).unwrap();
+        let live = fs.clone();
+        let during = move || {
+            // Run as a foreground thread, outside the worker's allocator scope.
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    assert_eq!(live.lookup(ROOT_DIR, b"victim"), Err(Errno(ENOENT)));
+                    let replacement = live.create(ROOT_DIR, b"victim", NewNode::Regular {
+                        attrs: InodeAttrs::new(0o600, 17, 23),
+                    }).unwrap();
+                    assert_eq!(live.lookup(ROOT_DIR, b"victim"), Ok(replacement));
+                    assert_eq!(live.lookup_open(&root, b"victim").unwrap().ino, replacement);
+                    assert_eq!(live.getattr(replacement).unwrap().attrs, InodeAttrs::new(0o100600, 17, 23));
+                    let mut rest = Vec::new();
+                    live.readdir(ROOT_DIR, saved, &mut |entry, next| {
+                        rest.push((entry.name, entry.ino, next));
+                        Ok(true)
+                    }).unwrap();
+                    (replacement, rest)
+                }).join().unwrap()
+            })
+        };
+        let (replacement, before) = commit_with(&fs, "apply-touches", true, during);
+        let mut after = Vec::new();
+        fs.readdir(ROOT_DIR, saved, &mut |entry, next| {
+            after.push((entry.name, entry.ino, next));
+            Ok(true)
+        }).unwrap();
+        let pinned = fs.inner.mounted_root.device.reuse_bound();
+        resume.send(()).unwrap();
+        let earlier = reader.join().unwrap();
+
+        assert_ne!(replacement, old);
+        assert_eq!(pinned, base);
+        assert_eq!(fs.lookup(ROOT_DIR, b"victim"), Ok(replacement));
+        assert_eq!(before, [
+            (b"following".to_vec(), following, 4),
+            (b"alias".to_vec(), old, 5),
+            (b"victim".to_vec(), replacement, 6),
+        ]);
+        assert_eq!(after, before);
+        assert_eq!(earlier, [
+            (b"victim".to_vec(), old, 3),
+            (b"following".to_vec(), following, 4),
+            (b"alias".to_vec(), old, 5),
+        ]);
+    });
+}
