@@ -185,6 +185,35 @@ charge. [V1 reservation bound](../fs/breenfs-format.md#28-enospc-reservation)
   quota format. Bucket overflow still returns ENOSPC.
   [Present syscall error mapping](../../kernel/src/fs/breenfs/vfs.rs#L8415)
 
+### Near-full volumes — coordinator decision pending
+
+At FS root level 3 (main's `fs_height`), a clean v1 create or mkdir with
+no orphan-growth charge and a non-private root prices
+`2 × 3 × 4 + 2 + 1 = 27` FS nodes.
+For a one-node, level-0 SPACE tree, main adds two SPACE nodes, for
+116 blocks total. D8 needs 640 blocks before SPACE, or 648 with the
+same SPACE charge. With 128 contiguous blocks (512 KiB) above the global
+reserve, no outstanding grants and no eligible promotion, main's grant
+fits and D8's fails. This is a reservation calculation for those inputs.
+D8's rename has a 2,304-block (9 MiB) FS charge before SPACE. A pressure
+retry cannot reduce a singleton's charge on the same certified geometry.
+[Current create and mkdir reservation](../../kernel/src/fs/breenfs/vfs.rs#L2610)
+[SPACE estimate and global reserve](../../kernel/src/fs/breenfs/reserve.rs#L52)
+[Current pressure retry](../../kernel/src/fs/breenfs/vfs.rs#L4608)
+
+DEV-205(3a) has the foreground take a conservative grant or report
+ENOSPC. The planned worker preflight covers an uncertified shape or
+workspace bound. Extending synchronous private preparation to otherwise
+certified operations under disk or unit pressure would move their
+materialization before success. A coordinator ruling must choose whether
+to authorize that fallback or accept earlier ENOSPC for these operations.
+For a fallback, PR 2's fixed-state check should first pass the same
+near-full image through main, then require D8 to admit a create and a
+mkdir on separate copies while protecting the reserve. Include an
+overwrite rename at an independently measured main-fit/D8-refuse
+boundary. On a copy with genuine exhaustion it should still return
+ENOSPC before publishing any name, inode or credit change.
+
 ### Custody and return
 
 Provisional name, inode, pin, receipt, record and workspace capacity is
@@ -550,6 +579,7 @@ report read I/O errors explicitly where it does not.
 | --- | --- | --- |
 | Before overlay publish | Old complete view. Failure can still be returned for this operation. | Last recoverable v1 checkpoint. |
 | After accept, at seal, during sorted apply or ENOMEM retry | Complete new view with all earlier accepts. Receipts for this prefix remain pending. | Old checkpoint. Accepted asynchronous edits may be lost under the same v1 rule as foreground edits in an uncommitted transaction. |
+| Irrecoverable read or checksum error during private apply, before v1 freeze | The originating syscall may already have returned success. Credits cannot prevent the error. Failure notification and treatment of the live overlay await the DEV-205 ruling below. | The failed prefix has written no new slot. Recovery can use the previous checkpoint if readable. |
 | During COW/data writes or after the first flush before either slot write | Overlay still supplies the complete new view. No receipt succeeds. | Old checkpoint. The new nodes and pages are unreachable from a durable slot. The two-generation reuse and reader-pin rules protect previous roots. |
 | Between A/B slot writes or before the final flush completes | Same live view and pending receipts. | Either checkpoint, depending on which valid slot reached stable storage. A valid new slot can only refer to nodes and data covered by the first flush. All edits in the prefix recover together or none do. |
 | After final flush but before in-memory install and receipt wake | Overlay still covers the same prefix. Receipts may still wait. | The new checkpoint is durable. No part of its prefix can disappear on remount. |
@@ -567,6 +597,38 @@ later acknowledged write cannot outrun the birth or name operation it
 depended on. The crash cut oracle should verify exact names, attrs, data,
 cookies, inode IDs and reference ownership for both frontiers.
 [Two device flushes and slot publication](../../kernel/src/fs/breenfs/commit.rs#L695)
+
+### Post-visibility apply errors — coordinator decision pending
+
+Main's uncached `directory_cookie()` reads DIR_INDEX before the first
+namespace edit. If that read or its checksum fails, unlink returns EIO
+through `finish_metadata()` and `edited()` also latches the mount
+read-only. D8 can publish the unlink's whiteout before its worker reads
+the same leaf. Its caller has already returned success when that read
+fails. The existing failed-mount code can signal sync errors and keep
+the failed checkpoint out of the rings. An async caller that issues no
+durability request cannot receive EIO for its completed unlink through
+that path.
+[Cookie read and edit ordering](../../kernel/src/fs/breenfs/ops.rs#L1836)
+[Unlink and error return](../../kernel/src/fs/breenfs/vfs.rs#L4377)
+[Main's failed-mount latch](../../kernel/src/fs/breenfs/vfs.rs#L2295)
+[Sync and per-description error reporting](../../kernel/src/fs/breenfs/vfs.rs#L6111)
+
+DEV-205(4a) treats a failed apply after visibility as Critical. A ruling
+must either keep the fallible work before visibility or explicitly
+authorize a post-accept failure contract covering the latch, pending and
+later receipts, affected descriptions, live reads and what recovery can
+lose. Moving the materialization prerequisite changes a phase boundary
+under DEV-39(2).
+
+After that ruling, add a fixed DIR_INDEX miss with injected device EIO
+and, separately, a bad checksum in the returned node buffer. Keep the
+underlying image intact for recovery. Drive main's synchronous unlink
+and the chosen D8 path with an older synced inode and a newer accepted
+suffix. Assert the ruling's syscall and fence outcomes, the live name
+and open-inode identities, and that the prior synced state survives
+recovery. Record which sequence any reported error covers. This case
+holds implementation enablement pending the ruling.
 
 ## D3 after D8
 
@@ -598,8 +660,8 @@ stat and open both from warm metadata and with a forced base-node miss.
 Require each read to finish with the expected inode incarnation, attributes
 or open pin before releasing the worker. Force the miss with the named
 checkpoint node evicted from the cache and let the fixture's device reads
-complete independently. Count MountLock attempts and generation pin
-registrations on the reading thread. The target for both is zero. In a
+complete independently. Assert that the reader's counts of MountLock
+attempts and generation pin registrations equal `(0, 0)`. In a
 separate ordering of the same fixture, pause a reader after acquiring its
 view, install a replacement, and advance reuse eligibility. The old base
 must remain pinned until that reader drops the view. An open racing the
@@ -638,7 +700,7 @@ operation, or one create followed by its first-page bridge). Let `f`,
 `c`, `d` and `u` be its FS nodes, summed SPACE changes, data blocks
 and data-induced unit breaks. Use the conservative sum of SPACE changes
 from the operation table and the bridge. For the fixed certified geometry
-`(n, h)`, choose the largest `k` satisfying all three limits:
+`(n, h)`, choose the largest `k` satisfying these limits:
 
 - Blocks: `k × (4f + d) + 4S(kc; n, h) ≤ B`.
 - Four-block units: `k × (f + u) + S(kc; n, h) ≤ U`.
