@@ -7,6 +7,7 @@ pub mod commit;
 pub mod commit_policy;
 mod commit_signal;
 pub mod crc32c;
+pub mod deferred;
 pub mod dirty;
 pub mod format;
 pub mod mount;

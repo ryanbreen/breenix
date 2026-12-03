@@ -693,6 +693,11 @@ published view's generation pin because registering a fresh pin on a
 writable mount requires MountLock and DEV-205 places foreground reads
 outside that lock.
 
+The initial counter certificate covers a singleton create with exclusive
+leaf roots and enough verified SPACE leaf room. The growing shared-tree
+fixture uses exact preparation because its installed one-node SPACE
+geometry prices two nodes while settlement allocates three.
+
 ## Batch capacity and checkpoint pressure
 
 Let `k` be the number of identical workload units in one batch (one

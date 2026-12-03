@@ -285,11 +285,23 @@ pub fn claim<S: NodeStore>(
 pub struct FreeIndex {
     by_start: OrderedMap<u64, u64>,
     by_length: OrderedSet<(u64, u64)>,
+    blocks: u64,
+    node_units: u64,
 }
 impl FreeIndex {
     /// A copy, for a preparation that may restart (DEV-88(3)).
     pub fn try_clone(&self) -> Result<Self, Error> {
-        Ok(Self { by_start: self.by_start.try_clone()?, by_length: self.by_length.try_clone()? })
+        Ok(Self {
+            by_start: self.by_start.try_clone()?,
+            by_length: self.by_length.try_clone()?,
+            blocks: self.blocks,
+            node_units: self.node_units,
+        })
+    }
+    /// Installed FREE capacity. An isolated node consumes exactly one
+    /// unit when taken from the end of a run.
+    pub fn capacity(&self) -> (u64, u64) {
+        (self.blocks, self.node_units)
     }
     /// Ranges a reservation still covers.
     pub fn reserved(&self) -> usize {
@@ -305,11 +317,15 @@ impl FreeIndex {
     fn put(&mut self, start: u64, length: u64) -> Result<(), Error> {
         self.by_start.put(start, length)?;
         self.by_length.try_insert((length, start))?;
+        self.blocks += length;
+        self.node_units += length / NODE_BLOCKS;
         Ok(())
     }
     fn take(&mut self, start: u64) -> Option<u64> {
         let length = self.by_start.remove(&start)?;
         self.by_length.remove(&(length, start));
+        self.blocks -= length;
+        self.node_units -= length / NODE_BLOCKS;
         Some(length)
     }
     /// Append a FREE item read in key order at mount. Items must not overlap.
@@ -372,6 +388,9 @@ impl FreeIndex {
     /// chosen from this index (DEV-79(3b)): each takes `length` from a range
     /// that holds at least that much.
     pub fn can_supply(&self, length: u64, count: u64) -> bool {
+        if length == NODE_BLOCKS {
+            return count <= self.node_units;
+        }
         let mut supplied = 0u64;
         for &(range, _) in self.by_length.iter().rev() {
             preemption_point();
@@ -425,6 +444,40 @@ impl FreeIndex {
             return Some((s, l));
         }
         None
+    }
+    /// Select a data allocation that leaves the queued edits' blocks and
+    /// complete node units intact. Prefer the normal placement, then try
+    /// taking the same length from a run end before shortening the request.
+    pub fn choose_preserving(
+        &self,
+        length: u64,
+        goal: Option<u64>,
+        short: bool,
+        held: (u64, u64),
+    ) -> Option<(u64, u64)> {
+        let blocks = self.blocks.checked_sub(held.0)?;
+        let units = self.node_units.checked_sub(held.1)?;
+        if let Some((start, length)) = self.choose(length, goal, false) {
+            let (&base, &run) = self.by_start.range(..=start).next_back()?;
+            let before = start - base;
+            let after = run - before - length;
+            if length <= blocks && run / NODE_BLOCKS - before / NODE_BLOCKS - after / NODE_BLOCKS <= units {
+                return Some((start, length));
+            }
+        }
+        let mut best = None;
+        for &(run, start) in self.by_length.iter().rev() {
+            preemption_point();
+            let fits = units.saturating_mul(NODE_BLOCKS).saturating_add(run % NODE_BLOCKS);
+            let take = length.min(blocks).min(run).min(fits);
+            if take == length && take != 0 {
+                return Some((start, take));
+            }
+            if short && take != 0 && best.is_none_or(|(_, previous)| take > previous) {
+                best = Some((start, take));
+            }
+        }
+        best
     }
     /// The ranges in address order (host oracles).
     pub fn ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {

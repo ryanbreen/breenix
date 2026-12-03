@@ -245,6 +245,7 @@ pub struct Transaction<'a, S> {
     nodes: Nodes,
     allocated: OrderedSet<u64>,
     allocated_blocks: u64,
+    space_allocated_blocks: u64,
     data_allocations: OrderedMap<u64, u64>,
     counts: OrderedMap<(u64, u64), u32>,
     heads: OrderedMap<(u64, u64), Head>,
@@ -318,6 +319,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             nodes: OrderedMap::new(),
             allocated: OrderedSet::new(),
             allocated_blocks: 0,
+            space_allocated_blocks: 0,
             data_allocations: OrderedMap::new(),
             counts: OrderedMap::new(),
             heads: OrderedMap::new(),
@@ -524,6 +526,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         copy.original_space_nodes = self.original_space_nodes;
         copy.free_delta = self.free_delta;
         copy.allocated_blocks = self.allocated_blocks;
+        copy.space_allocated_blocks = self.space_allocated_blocks;
         copy.heads = self.heads.try_clone_with(Head::try_clone).map_err(no_memory)?;
         copy.released_new = self.released_new;
         copy.root_changes = root_changes;
@@ -584,6 +587,39 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     pub fn space_node_count(&self) -> u64 {
         self.space_nodes
+    }
+    /// Certify a singleton create when the installed FS and SPACE trees
+    /// are both private-to-the-root leaves. The SPACE leaf has room for all
+    /// potential new FS addresses, the old FS leaf and both addresses from
+    /// copying SPACE. Each has at most one REF or PENDING item, at 37 bytes
+    /// including its slot. End allocations cannot add FREE slots, and the
+    /// existing ROOT update keeps its size. No split means SPACE COW stops
+    /// after its one old-address replacement.
+    pub fn certify_single_leaf_create(
+        &self,
+        fs_root: BlockPtr,
+    ) -> Result<Option<super::deferred::SpaceBound>, Error> {
+        use super::deferred::{EditCredit, SpaceBound};
+
+        self.publishable()?;
+        if self.changes != 0 || fs_root.level != 0 || self.space_root.level != 0
+            || self.space_nodes != 1 || self.dead_pending()
+        {
+            return Ok(None);
+        }
+        let view = self.view();
+        let ownership = space::reference(&view, self.space_root, fs_root.addr, 4)?;
+        let Some(reference) = ownership else { return Err(Error::Invalid) };
+        if reference.kind != Kind::FsNode as u8 {
+            return Err(Error::Invalid);
+        }
+        let leaf = view.read_node(self.space_root)?;
+        let credit = EditCredit::CREATE;
+        let needed = (credit.fs_nodes() as usize + 3) * (21 + 16);
+        if reference.refcount != 1 || leaf.leaf_room().is_none_or(|room| room < needed) {
+            return Ok(None);
+        }
+        Ok(Some(SpaceBound::singleton_create()))
     }
     /// Blocks already allocated plus the unchanged design-2.8 bound for work
     /// still deferred to publication. Include the mounted ROOT's final update
@@ -717,6 +753,9 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         self.counts.put((start, length), 1).map_err(no_memory)?;
         if kind == Kind::Data { self.data_allocations.put(start, length).map_err(no_memory)?; }
         self.allocated_blocks = self.allocated_blocks.checked_add(length).ok_or(Error::Invalid)?;
+        if kind == Kind::SpaceNode {
+            self.space_allocated_blocks = self.space_allocated_blocks.checked_add(length).ok_or(Error::Invalid)?;
+        }
         self.allocated.try_insert(start).map_err(no_memory)?;
         head_crcs.extend_from_slice(crcs);
         let head = Head { before: 0, children: false, new: Some((kind, head_crcs)) };
@@ -814,6 +853,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let mut state = self.state.try_clone()?;
         state.space_nodes = self.space_nodes;
         Ok(state)
+    }
+    /// Exact SPACE charge of a settled private attempt. Retired allocations
+    /// still debit this generation and are included in the total.
+    pub fn settled_space_blocks(&self) -> Result<u64, Error> {
+        self.settled()?;
+        Ok(self.space_allocated_blocks)
     }
     pub(crate) fn take_space_state(&mut self) -> Result<SpaceState, Error> {
         self.settled()?;
@@ -1023,6 +1068,17 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     pub fn delete(&mut self, root: &mut BlockPtr, key: Key) -> Result<Option<btree::Value>, Error> {
         self.change(root, key, None)
+    }
+    /// Remove one local inode's complete key range. The worker calls this on
+    /// a private attempt so a refused cut cannot change a visible root.
+    pub fn cut_inode(&mut self, root: &mut BlockPtr, inode: u64) -> Result<(), Error> {
+        self.publishable()?;
+        let start = Key { object: inode, item_type: 0, offset: 0 };
+        let end = Key { object: inode.checked_add(1).ok_or(Error::Invalid)?, ..start };
+        let result = btree::cut_range(&mut EditStore { txn: self, tree: 1 }, *root, start, end)
+            .map_err(Error::from);
+        *root = self.result(result)?;
+        Ok(())
     }
     /// Plan one FS-tree change of an operation, against `root` as it stands
     /// before the operation's first change (DEV-79(3b)). Reads, copies and
@@ -1410,6 +1466,20 @@ fn unchanged(error: Error) -> btree::Error {
 struct EditStore<'t, 'a, S> {
     txn: &'t mut Transaction<'a, S>,
     tree: u8,
+}
+impl<S: NodeStore> btree::RangeStore for EditStore<'_, '_, S> {
+    fn detach_subtree(&mut self, ptr: BlockPtr) -> Result<(), btree::Error> {
+        let result = self.txn.release(ptr.addr, 4, true);
+        self.bridge(result)
+    }
+
+    fn remove_leaf_item(&mut self, key: Key, value: &[u8]) -> Result<(), btree::Error> {
+        if key.item_type != format::EXTENT {
+            return Ok(());
+        }
+        let result = extent_ref(value).and_then(|(start, length)| self.txn.release(start, length, false));
+        self.bridge(result)
+    }
 }
 impl<S: NodeStore> EditStore<'_, '_, S> {
     fn bridge<T>(&mut self, result: Result<T, Error>) -> Result<T, btree::Error> {

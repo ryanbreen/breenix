@@ -304,6 +304,10 @@ impl Clone for Node {
     }
 }
 impl Node {
+    pub(super) fn leaf_room(&self) -> Option<usize> {
+        (self.header.level == 0).then(|| CAPACITY - self.used())
+    }
+
     fn empty(header: NodeHeader) -> Self {
         Self { header, items: Vec::new(), children: Vec::new(), payload_bytes: AtomicUsize::new(0) }
     }
@@ -1572,6 +1576,116 @@ pub fn delete<S: NodeStore>(
     key: Key,
 ) -> Result<Option<Value>, Error> {
     change(store, root, key, None)
+}
+
+/// Range cuts detach intact subtrees and visit only the two boundary paths.
+/// A store must retain the detached children's references until reaping.
+pub(super) trait RangeStore: NodeStore {
+    fn detach_subtree(&mut self, ptr: BlockPtr) -> Result<(), Error>;
+    fn remove_leaf_item(&mut self, key: Key, value: &[u8]) -> Result<(), Error>;
+}
+
+/// Remove the half-open key interval in a private, discardable transaction.
+/// A failure can leave that attempt partly edited. No occupancy rebalancing
+/// is needed for v1, but nonroots cannot be empty and root links transfer
+/// ownership when the root collapses.
+pub(super) fn cut_range<S: RangeStore>(
+    store: &mut S,
+    root: BlockPtr,
+    start: Key,
+    end: Key,
+) -> Result<BlockPtr, Error> {
+    if start >= end {
+        return Ok(root);
+    }
+    let range = KeyInterval { start, end };
+    let mut ptr = cut_node(store, root, None, None, None, range)?
+        .map(|(_, ptr)| ptr)
+        .ok_or(Error::InvalidNode)?;
+    while ptr.level != 0 {
+        let node = read_node(store, ptr, true, None, None)?;
+        if node.children.len() != 1 {
+            break;
+        }
+        let mut node = Edit::<S>::own(node)?;
+        // If a new root previously had another incoming reference, taking
+        // its only child adds an edge while that shared copy remains live.
+        store.prepare_node(&mut node)?;
+        store.retire(node.header)?;
+        ptr = node.child(0);
+    }
+    Ok(ptr)
+}
+
+#[derive(Clone, Copy)]
+struct KeyInterval {
+    start: Key,
+    end: Key,
+}
+
+fn cut_node<S: RangeStore>(
+    store: &mut S,
+    ptr: BlockPtr,
+    parent: Option<&Node>,
+    lower: Option<Key>,
+    upper: Option<Key>,
+    range: KeyInterval,
+) -> Result<Option<(Key, BlockPtr)>, Error> {
+    let source = store.take_decoded(ptr)?;
+    if source.header.tree != 1 {
+        return Err(Error::InvalidNode.at_node(ptr.addr));
+    }
+    check_bounds(&source, parent.is_none(), lower, upper)?;
+    if let Some(parent) = parent {
+        same_tree(parent, &source)?;
+    }
+    let mut node = Edit::<S>::own(source)?;
+    store.prepare_node(&mut node)?;
+    if ptr.level == 0 {
+        let start = node.items.partition_point(|(key, _)| *key < range.start);
+        let end = node.items.partition_point(|(key, _)| *key < range.end);
+        for (key, value) in node.items.drain(start..end) {
+            preemption_point();
+            store.remove_leaf_item(key, &value)?;
+            *node.payload_bytes.get_mut() -= value.len();
+        }
+    } else {
+        // Work right to left so the upper fence is the original next
+        // child's key, even when that next child is removed or rekeyed.
+        let mut next = upper;
+        for i in (0..node.children.len()).rev() {
+            preemption_point();
+            let key = node.children[i].key;
+            let overlaps = key < range.end && next.is_none_or(|limit| limit > range.start);
+            if overlaps {
+                let child = node.child(i);
+                let covered = key >= range.start && next.is_some_and(|limit| limit <= range.end);
+                let replacement = if covered {
+                    store.detach_subtree(child)?;
+                    None
+                } else {
+                    cut_node(store, child, Some(&node), Some(key), next, range)?
+                };
+                match replacement {
+                    Some((key, ptr)) => node.children[i] = entry(key, ptr),
+                    None => { node.children.remove(i); }
+                }
+            }
+            next = Some(key);
+        }
+    }
+    if node.len() == 0 {
+        if parent.is_some() {
+            store.retire(node.header)?;
+            return Ok(None);
+        }
+        node.header.level = 0;
+    }
+    // An empty root has no lower fence. Its link supplies only the pointer.
+    let key = (node.len() != 0).then(|| node.key(0)).unwrap_or(range.start);
+    let result = (key, node.private_ptr());
+    store.put_decoded(node)?;
+    Ok(Some(result))
 }
 
 /// Reserve, in `pool`, what one later change of `key` (insert of `value`, or

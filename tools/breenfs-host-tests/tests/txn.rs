@@ -463,54 +463,60 @@ fn edits_match_btreemap_and_preserve_old_root() {
 #[test]
 fn d8_range_cut_retains_shared_keys_and_dead_extent_ownership() {
     const VICTIM: u64 = 17;
+    const EXTENTS: u64 = 900;
     let (mut store, mut old_root, mut old_space, _) = fixture(0, true, 0);
     let before = key(0);
     let after = Key { object: 18, ..before };
     btree::insert(&mut store, &mut old_root, before, b"before").unwrap();
     btree::insert(&mut store, &mut old_root, after, b"after").unwrap();
 
-    let extent = Extent { phys_start: 9_900, phys_len: 1, extent_offset: 0, num_blocks: 1, flags: 0 };
-    let mut keys = Vec::new();
+    let extent = Extent { phys_start: 9_900, phys_len: 2, extent_offset: 0, num_blocks: 1, flags: 0 };
+    let extent_key = |offset| Key { object: VICTIM, item_type: format::EXTENT, offset: offset * 4096 };
+    for offset in 0..EXTENTS {
+        btree::insert(&mut store, &mut old_root, extent_key(offset), &extent.encode()).unwrap();
+    }
     for offset in 0..18 {
-        let extent_key = Key { object: VICTIM, item_type: format::EXTENT, offset: offset * 4096 };
         let xattr = Key { object: VICTIM, item_type: format::XATTR, offset };
-        btree::insert(&mut store, &mut old_root, extent_key, &extent.encode()).unwrap();
         btree::insert(&mut store, &mut old_root, xattr, &vec![offset as u8; 4096]).unwrap();
-        keys.push(extent_key);
-        keys.push(xattr);
     }
     btree::insert(&mut store, &mut old_space,
-        Key { object: extent.phys_start, item_type: format::REF, offset: 1 },
-        &Ref { refcount: 18, kind: 3, alloc_generation: 1, crcs: vec![0] }.encode().unwrap(),
+        Key { object: extent.phys_start, item_type: format::REF, offset: 2 },
+        &Ref { refcount: EXTENTS as u32, kind: 3, alloc_generation: 1, crcs: vec![0; 2] }.encode().unwrap(),
     ).unwrap();
     let mut old_nodes = BTreeSet::new();
     let mut old_items = BTreeMap::new();
     walk(&store, old_root, &mut old_nodes, &mut old_items, None);
-    assert!(old_root.level > 0);
+    assert_eq!(old_root.level, 1);
     for addr in old_nodes {
         add_ref(&mut store, &mut old_space, addr, 1, if addr == old_root.addr { 2 } else { 1 });
     }
     let mut root = old_root;
     let mut txn = Transaction::new(&store, old_space, 2).unwrap();
-    for &key in &keys {
-        if key.item_type == format::XATTR {
-            txn.insert(&mut root, key, &[0x99; 4096]).unwrap();
-        }
+    for offset in 0..18 {
+        let xattr = Key { object: VICTIM, item_type: format::XATTR, offset };
+        txn.insert(&mut root, xattr, &[0x99; 4096]).unwrap();
     }
-    // Main's whole-inode deletion issues one point delete per victim key.
-    for key in keys {
-        txn.delete(&mut root, key).unwrap();
-    }
+    let shifted = Extent { extent_offset: 1, ..extent }.encode();
+    txn.insert(&mut root, extent_key(EXTENTS / 2), &shifted).unwrap();
+    txn.cut_inode(&mut root, VICTIM).unwrap();
     assert_eq!(contents(&txn.view(), root, Some(2)),
         BTreeMap::from([(before, b"before".to_vec()), (after, b"after".to_vec())]));
     assert_eq!(contents(&txn.view(), old_root, Some(2)), old_items);
     txn.update_root(1, root_record(root)).unwrap();
     let space_root = txn.settle().unwrap();
     let space_items = contents(&txn.view(), space_root, Some(2));
-    assert!(space_items.keys().any(|key| key.item_type == format::DEAD),
-        "a whole victim subtree must keep its outgoing references as DEAD");
-    assert!(space::reference(&txn.view(), space_root, extent.phys_start, 1)
-        .unwrap().unwrap().refcount >= 18);
+    let view = txn.view();
+    let mut dead_extents = 0;
+    for key in space_items.keys().filter(|key| key.item_type == format::DEAD) {
+        let header = NodeHeader::decode(&view.get(key.object).unwrap()).unwrap();
+        assert_eq!((header.level, header.generation), (0, 2));
+        let ptr = BlockPtr { addr: header.addr, generation: 2, level: 0, csum: 0 };
+        dead_extents += contents(&view, ptr, Some(2)).keys()
+            .filter(|key| key.item_type == format::EXTENT).count() as u32;
+    }
+    assert!(dead_extents > 0, "a whole victim subtree must keep its outgoing references as DEAD");
+    assert_eq!(space::reference(&view, space_root, extent.phys_start, 2)
+        .unwrap().unwrap().refcount, EXTENTS as u32 + dead_extents);
 }
 
 #[test]
@@ -519,6 +525,9 @@ fn d8_space_closure_covers_split_and_private_retirement() {
     let mut txn = Transaction::new(&store, old_space, 2).unwrap();
     let installed = txn.space_node_count();
     assert_eq!((installed, old_space.level), (1, 0));
+    // This shared tree cannot use the singleton fast certificate. Price
+    // it by preparing it in order; the settled transaction is retained.
+    assert!(txn.certify_single_leaf_create(fs).unwrap().is_none());
     for i in 2..620 {
         txn.insert(&mut fs, key(i), &[0x33; 6144]).unwrap();
     }
@@ -542,6 +551,9 @@ fn d8_space_closure_covers_split_and_private_retirement() {
         space_nodes: installed,
         ..Default::default()
     };
-    assert!(private_space * 4 <= estimate.blocks().unwrap(),
-        "SPACE used {private_space} nodes, exceeding the grant based on installed topology");
+    assert!(private_space * 4 > estimate.blocks().unwrap(),
+        "case must exceed the installed-topology grant to exercise uncertified fallback");
+    let exact = txn.settled_space_blocks().unwrap();
+    assert!(private_space * 4 <= exact,
+        "SPACE used {private_space} nodes, exceeding the prepared exact grant");
 }

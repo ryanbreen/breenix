@@ -14,6 +14,8 @@ pub mod format;
 
 #[path = "../../../kernel/src/fs/breenfs/crc32c.rs"]
 pub mod crc32c;
+#[path = "../../../kernel/src/fs/breenfs/deferred.rs"]
+pub mod deferred;
 #[path = "../../../kernel/src/random/siphash.rs"]
 pub mod siphash;
 
