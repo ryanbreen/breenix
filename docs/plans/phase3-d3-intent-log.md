@@ -4,7 +4,9 @@ Lane S, December 2, 2026. Design for review under DEV-200(3) and
 DEV-198(3). D3 moves logical metadata edits out of the foreground B-tree
 transaction and makes a durable log prefix sufficient for sync completion.
 The copy-on-write (COW) trees remain the checkpoint and long-term storage
-format. The coordinator's ruling on the merged design gates implementation.
+format. DEV-202(3) parks implementation until the per-operation create and
+unlink attribution reports. Then rank D3 against the fixes that attribution
+identifies, by geomean gain per hour.
 [Phase 3 gap plan, S2–S5 and rank 11](phase3-gap-plan-20261201.md)
 
 ## Volume layout and compatibility
@@ -237,10 +239,10 @@ existing write-protect/copy fence. [Current admission and split-write path](../.
 **DEV-183 carry-over.** A first preparation allocation refusal parks the
 frozen batch N and discards only the private preparation attempt. N and its
 resource ownership stay intact. New operations may enter N+1 within their
-reserved budgets and read the combined view. Restart N on memory-progress
-notification from the same immutable input, with the same grant ownership and
-checkpoint bounds. A refused first append preparation similarly parks its
-sealed group, and the append cursor cannot pass it. Sync receipts stay with
+reserved budgets and read the combined view. Restart N from the same immutable
+input, with the same grant ownership and checkpoint bounds, using the protected
+reservation described below. A refused first append preparation similarly parks
+its sealed group, and the append cursor cannot pass it. Sync receipts stay with
 their target LSN, including while append preparation is parked. Once the
 append is durable a sync receipt can complete while checkpoint N is parked.
 Separately, checkpoint receipts such as a final clean unmount wait for the
@@ -287,7 +289,8 @@ those roots fail verification, fail closed for corruption, because skipping
 to an arbitrarily old root can skip already-reused records. If the attempted
 higher generation has no intact slot, use the newest surviving generation
 and its retained suffix. Apply the existing repair of abandoned slots and
-missing mirrors before enabling the writer.
+missing mirrors after reserving the replay workspace and before enabling the
+writer.
 
 Scan at the selected checkpoint's `next_group` and `next_lsn`, at most one
 ring. Validate the group sequence, UUID, log identity, whole-group CRC,
@@ -336,33 +339,49 @@ survive the failure. Leave those bytes in place for recovery.
 
 ## Space and memory pressure
 
-**Open design decision under DEV-39(2).** With a full ring and no unrelated
-reclaim, a parked checkpoint can need memory held by the admitted prefix
-that only its own install can retire. A ring-space waiter can also retain
-provisional admission memory under the current rules. The admitted prefix
-can still consume the budget after that provisional memory is released.
-The coordinator must choose and size a protected worker
-reservation sufficient for the entire same-size retry, or authorize a
-change to the frozen batch boundary and specify which resources make the
-smaller retry possible. The choice must cover a sealed append that precedes
-checkpoint progress and define the resources a writer releases before
-sleeping for a slot.
+**Checkpoint retry (DEV-202(2a)).** With a full ring, the admitted overlay
+and pinned pages can hold the memory that only checkpoint installation can
+release. At writable mount, take a protected memory reservation before
+replay begins. Size it to carry one maximum checkpoint batch under the
+4 MiB and 4096-record caps from preparation through durable installation.
+Only the checkpoint retry draws on it. Ordinary writers and the append
+worker use their own budgets. If the first preparation is refused, discard
+the private attempt and retry the same frozen batch with
+its original grants and boundary, as required by DEV-183. The protected
+retry can run without waiting for general allocation or unrelated reclaim.
+The reservation becomes available to the next retry when the current retry
+releases its workspace.
 
-The coordinator must also decide a memory bound and allocation strategy
-for writable recovery and the read-only scratch view. The on-disk ring
-bound gives a scan limit. Recovery must still track the retained extent
-holds and claim the full accepted suffix before the first COW allocation.
-Bound that ownership state as well as decoded actions, replay apply and
-publication scratch. Root recovery must obtain its required workspace
-before admitting users of that memory.
+**Mount replay (DEV-202(2c–d)).** Compute a workspace bound from the validated
+ring geometry. The retained groups and accepted suffix together occupy at
+most `log_slots × 256 KiB`. Use the per-slot record, action and extent bounds
+to size the decoded state and the ownership table, including the worst case
+of fragmented prepared extents. Include validation scratch and the maximum
+scratch for applying and publishing one batch, reusing it across batches.
+For read-only recovery, budget the scratch view for the whole accepted suffix.
+Reserve the workspace before the first replay COW allocation and before any
+disk write, including slot, mirror and torn-tail repairs. If the reservation
+fails, abort the mount with `ENOMEM` and leave the volume untouched. A
+writable root falls back to the read-only mount path with the log intact.
+Release the writable attempt's reservations before the fallback reserves
+space for its scratch view. If that reservation also fails, return `ENOMEM`
+without mounting the root.
 
-The implementation checks for the ruling must force a full ring, exhausted
-general allocation, and a refused checkpoint preparation while a writer
-waits for space. Observe a durable install and a subsequent admission
-without an unrelated memory release. For mount, use the largest reachable
-retained prefix and durable suffix, including fragmented prepared extents,
-and verify the exact recovered bytes and IDs within the chosen memory
-bound in both mount modes. Both cases remain open.
+Verify two deterministic states in the implementation:
+
+1. Fill the ring and exhaust general allocation. Refuse the first preparation
+   of a maximum frozen checkpoint batch while a writer waits for log space.
+   Verify the waiter released its memory reservations, the protected retry
+   keeps the batch boundary and grants, and durable installation frees space
+   for the waiter to re-reserve and admit its edit without unrelated reclaim.
+2. Mount a crash image at the maximum reachable combined retained prefix and
+   durable suffix, with fragmented prepared extents. Put a later group's
+   prepared extent in the earliest otherwise-free run. Verify the claim pass
+   completes before any COW allocation, that replay skips the claimed run, and
+   that both writable and read-only replay produce the exact bytes and IDs within
+   the ring-derived bound. Refuse the workspace reservation on the same image
+   and require `ENOMEM`, an empty device write trace and the writable-root
+   read-only fallback with the log intact.
 
 Admission reserves a slot or bytes within its already charged active slot,
 new data blocks, worst-case COW path/split and shared-tree refcount work,
@@ -381,15 +400,16 @@ outstanding groups. Allocate prepared home extents only from ranges that
 are free under the two-generation reuse rule, with no conflicting claim
 from the checkpoint worker or another record. The worker and appender
 allocate through that ledger even when a snapshot of FREE still includes
-blocks reserved by a later group. During recovery, scan the entire valid
-suffix and claim its prepared extents before allocating a COW node or
-inline-data block for the first group. Reject a collision with
-another claim, the rings, the log or an unrelated live extent. Hold external
-ranges referenced by retained groups even if a later edit dropped the file
-reference. Derive those holds on recovery by scanning from `retain_group`
-through the valid tail, and validate retained groups needed to establish
-that coverage. Require the older subsequence to terminate exactly at
-`next_group` and `next_lsn`. A hold may overlap its own adopted REF/PENDING.
+blocks reserved by a later group. During recovery, complete the claim pass
+over the retained groups and the entire accepted suffix before allocating
+any COW node or inline-data block, including for the first replay group.
+Reject a collision with another claim, the rings, the log or an unrelated
+live extent. Hold external ranges referenced by retained groups even if a
+later edit dropped the file reference. Derive those holds on recovery by
+scanning from `retain_group` through the valid tail, and validate the
+retained groups needed to establish that coverage. Require the older
+subsequence to terminate exactly at `next_group` and `next_lsn`. A hold may
+overlap its own adopted REF/PENDING.
 Count it once.
 Release a hold only after the group is reusable, the tree allocator's
 quarantine permits reuse and earlier reader pins have drained. Staged home
@@ -398,24 +418,27 @@ and tail repair complete. This prevents an earlier replay allocation from
 landing on data for a later group and preserves the older checkpoint's replay
 sources.
 
-A full log initiates append/checkpoint progress outside exclusion. Writers
-sleep on the space-progress event when progress is possible, revalidate and
-retry. At the admission boundary return ENOSPC without a visible edit when
-neither the log slot nor the data/COW grant can be obtained after the allowed
-progress attempt. In particular, a freeing operation can ask for the
-reserved filesystem blocks but cannot overwrite a live log slot. Its log
-space is recovered by checkpointing first. Refusal before admission for
-record, overlay, pin or staging memory returns ENOMEM after bounded reclaim
-and retry; it leaves no LSN hole or partial edit. After admission a transient
-ENOMEM parks the append or checkpoint and waits for reclaim, with no spin,
-read-only latch or successful early receipt. Reserve queue, receipt and
-worker scratch resources for forward progress. Charge variable overlay and
+A full log initiates append/checkpoint progress outside exclusion. Under
+DEV-202(2b), a writer releases its provisional memory reservations before
+sleeping on the space-progress event and holds no memory reservation while
+asleep. After waking it revalidates and re-reserves for admission. At the
+admission boundary return ENOSPC without
+a visible edit when neither the log slot nor the data/COW grant can be
+obtained after the allowed progress attempt. A freeing operation can ask
+for the reserved filesystem blocks but cannot overwrite a live log slot.
+Its log space is recovered by checkpointing first. Refusal before admission
+for record, overlay, pin or staging memory returns ENOMEM after bounded
+reclaim and retry. The refusal leaves no LSN hole or partial edit. After
+admission a transient ENOMEM parks the append until memory is available or
+sends checkpoint preparation to the protected retry. Both paths yield
+without latching the mount read-only or paying a receipt early. Reserve
+queue, receipt and append-worker scratch resources for forward progress.
+Charge variable overlay and
 page memory to the mount/dirty budgets and throttle before pins can exceed
-that budget. After a crash, mount can retry allocation or return ENOMEM before
-making the filesystem available. Unexpected ENOSPC after admission is an
-accounting defect. Preserve the log and fail the checkpoint visibly. A
-recovery retry must be able to honor the original credits using the same
-conservative per-action bounds and the disk's checkpoint reserve.
+that budget. Unexpected ENOSPC after admission is an accounting defect.
+Preserve the log and fail the checkpoint visibly. A recovery retry must be
+able to honor the original credits using the same conservative per-action
+bounds and the disk's checkpoint reserve.
 
 ## Checker and host tools
 
@@ -487,6 +510,12 @@ Times below are milliseconds per row, except `disk.fsync`, which is per call.
 | `disk.sequential-write` | 559.776 / 447.838 | **1.250×** | (559.776 + 0.524) / 447.838 | **1.25×** |
 | `compile.hello-object` | 13.594 / 8.747 | **1.554×** | 13.594 / 8.747 | **1.554×** |
 
+DEV-202(1) ranks D3 as an fsync fix by this forecast. The ready-group
+`disk.fsync` estimate moves from 3.215× to about 1.25–1.37×. Create and
+unlink remain near 6×, and hello-object and sequential write stay at their
+baseline ratios at the precision shown. The ruling estimates about a 2.5%
+gain on the 35-row geomean for five PRs and a format change.
+
 **Create and unlink.** The first D2 attribution (`d2attr-20261202`) tied
 1.36/2.04 µs per create/unlink to leaf sizing loops. DEV-185 measured gains
 from removing them, so D3 takes no second credit. In the second attribution
@@ -525,6 +554,9 @@ of non-flush time. Charge one flush, one write and a fifth of the old
 non-flush budget for staging, queue and wakes, yielding
 `0.485 + 0.039 + 0.2 × 0.783 = 0.681 ms`. The retained fraction is a forecast.
 Retaining half gives `(0.485 + 0.039 + 0.5 × 0.783) / 0.5454 ≈ 1.68×`.
+Using the D2 PR 2 trace for both device costs gives a flush cost of
+`18.95 / 32 = 0.592 ms` and a forecast of
+`(0.592 + 0.039 + 0.2 × (1.753 − 2 × 0.592)) / 0.5454 ≈ 1.37×`.
 The D2 commit counters and the current timing came from different captures.
 A future pair must measure the flush/write/wake contributions at the same
 head. [S3–S4 and fsync attribution](phase3-gap-plan-20261201.md#diskfsync-403x-261-ms-vs-065-ms-per-call)
