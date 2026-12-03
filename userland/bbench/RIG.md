@@ -128,8 +128,10 @@ series together with Vigil:
 
 The sitting uses the detached tree's stamped image, bbench binaries and source
 commit. Before starting each guest, the rig waits for the one-minute load
-average from `sysctl -n vm.loadavg` to be below 4, for `pgrep -x restic` to find
-no process, and for the time in New York to be outside 02:00–02:20.
+average from `sysctl -n vm.loadavg` to be at or below half the host CPU count,
+using the threshold from the rig checkout's [host-slots.py](../../scripts/host-slots.py).
+It also waits for `pgrep -x restic` to find no process and for the time in New
+York to be outside 02:00–02:20.
 
 The launcher takes the Mac's boot slot and the host-wide ARM64 QEMU lock. It
 waits for a quiet host, then runs `rig.py`. The rig boots both guests and keeps

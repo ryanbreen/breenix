@@ -24,6 +24,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import runpy
 import shlex
 import shutil
 import signal
@@ -220,6 +221,9 @@ def run_command(words, **kwargs):
 
 def wait_for_bench_host(system):
     """Wait for the same host conditions before each timed guest starts."""
+    # Use the policy from the rig's checkout even when ROOT supplies older build inputs.
+    host_slots = runpy.run_path(str(BENCH.parents[1] / "scripts/host-slots.py"))
+    max_load = host_slots["quiet_threshold"]()
     eastern = ZoneInfo("America/New_York")
     while True:
         load = float(run_command(["sysctl", "-n", "vm.loadavg"], capture_output=True,
@@ -228,7 +232,7 @@ def wait_for_bench_host(system):
         if backup.returncode not in (0, 1):
             backup.check_returncode()
         now = datetime.now(eastern)
-        if load < 4 and backup.returncode == 1 and not (now.hour == 2 and now.minute < 20):
+        if load <= max_load and backup.returncode == 1 and not (now.hour == 2 and now.minute < 20):
             print(f"{system}: start {now.isoformat(timespec='seconds')}, "
                   f"1-minute load {load:.2f}, no restic", flush=True)
             return
