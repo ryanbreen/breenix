@@ -591,7 +591,64 @@ existing EMLINK behavior are accounted for in admission. The separate
 write bridge is needed because D7's create row times a write and close,
 while existing writes expect a materialized inode.
 
-## Batch capacity checks
+## Batch capacity and checkpoint pressure
+
+Let `k` be the number of identical workload units in one batch (one
+operation, or one create followed by its first-page bridge). Let `f`,
+`c`, `d` and `u` be its FS nodes, summed SPACE changes, data blocks
+and data-induced unit breaks. Use the conservative sum of SPACE changes
+from the operation table and the bridge. For the fixed certified geometry
+`(n, h)`, choose the largest `k` satisfying all three limits:
+
+- Blocks: `k × (4f + d) + 4S(kc; n, h) ≤ B`.
+- Four-block units: `k × (f + u) + S(kc; n, h) ≤ U`.
+- Worker workspace: `16,384 × (kf + S(kc; n, h)) + M(k) ≤ W`.
+
+`B` and `U` are the batch's available block and node-unit budgets after
+the applicable reserve, service debt and outstanding predecessor grants,
+as priced in [Mount accounting](#mount-accounting-and-structural-limits).
+`W` is the protected per-batch byte cap. `M(k)` is the remaining
+protected workspace from the layout terms above. Apply the separate dirty
+page and queue caps and structural checks as well. Use the same inequalities
+with summed per-operation costs for a mixed batch. Only SPACE closure is
+shared at append, even if the worker later reuses FS paths.
+
+For example, take a certified `n = 64`, `h = 2`. For the rows below, a
+singleton already saturates SPACE at `2 × 64 + 2 = 130` nodes. Each
+create or mkdir adds 160 FS nodes, 640 blocks and 2.5 MiB of encodings.
+Each create and bridge pair adds 280 FS nodes, 1,121 blocks, up to 281
+four-block units and 4.375 MiB of encodings, plus one dirty page.
+Unlink adds 296 FS nodes, 1,184 blocks and 4.625 MiB of encodings,
+including its funded cleanup. The SPACE closure adds 520 blocks, 130
+units and 2.03125 MiB of encodings once per batch.
+
+| Block budget | Unit budget | Workspace cap | Create or mkdir | Create and bridge pairs | Unlink |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 MiB | 4,096 | 16 MiB | 5 | 3 | 3 |
+| 64 MiB | 4,096 | 32 MiB | 11 | 6 | 6 |
+| 8 MiB | 4,096 | 32 MiB | 2 | 1 | 1 |
+| 64 MiB | 450 | 32 MiB | 2 | 1 | 1 |
+
+These are upper limits with `M(k) = 0`. The fixture budgets illustrate
+the calculation. PR 2 must supply the actual certified geometry, workspace
+cap and full workspace price before treating any limit as attainable.
+
+At the 32 MiB fixture cap, a sealed batch can encode at most 1,918 FS
+nodes after SPACE. Checkpointing all 10,000 creates needs at least
+`ceil(10,000/11) = 910` prefixes if counting only the create record. With
+the bridge, the encoding bound alone requires
+`ceil(10,000 × 280/1,918) = 1,460` prefixes, even when a seal falls
+between the two syscalls. At 16 MiB those counts rise to 2,000 and 3,132.
+These counts include the tail and exclude any additional splitting from
+other work. A single caller can overlap one sealed prefix with admissions
+to the open suffix. Once both are full, the next append waits for credit
+released by worker settlement or install, and may have to wait through
+the two-flush checkpoint. The timed loop can finish with a tail still in
+flight. Its actual pressure cost is the sum of its wait times divided by
+10,000. Count the waits alongside batch sizes and publication cadence when
+measuring the implementation.
+
+### Capacity fixtures
 
 The fixtures use a saturated SPACE closure of 130 nodes and report the
 maximum admitted work when counting encodings alone. Given 64 MiB of
@@ -600,6 +657,15 @@ encoding budget from 16 to 32 MiB raises the limits for create, paired
 create and first-page write, and unlink from (5, 3, 3) to (11, 6, 6).
 With only 8 MiB of space or 450 units, disk or fragmentation wins instead.
 The paired fixture includes the data block and its possible unit break.
+
+```py
+>>> def batch_capacity(fs_nodes, data_blocks, data_units, space, blocks, units, workspace):
+...     by_blocks = (blocks - 4 * space) // (4 * fs_nodes + data_blocks)
+...     by_units = (units - space) // (fs_nodes + data_units)
+...     by_encodings = (workspace // 16_384 - space) // fs_nodes
+...     return max(0, min(by_blocks, by_units, by_encodings))
+
+```
 
 ```py
 >>> def caps(blocks, units, workspace_mib):
