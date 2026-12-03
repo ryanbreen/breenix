@@ -180,3 +180,61 @@ fn admission_compares_with_the_successor_price() {
     );
     assert_eq!(ledger.outstanding(), 0);
 }
+
+struct NoWait;
+impl Wait for NoWait {
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn wait(&self, _: u64) {
+        panic!("the staging fixture has no concurrent I/O")
+    }
+    fn wake_all(&self) {}
+}
+
+#[test]
+fn a_staged_roots_floor_survives_attach_and_detach() {
+    let (device, _) = disk_with_dead(0);
+    let fs =
+        BreenFs::mount_writable(device.clone(), Arc::new(BufferCache::new(NoWait)), 97, 1).unwrap();
+    fs.init_service().unwrap();
+    // The recorder starts with one named root besides the permanent root.
+    // VFS changes only the claim, while the price comes from the durable ROOT.
+    let floor = || {
+        let sb = recover::recover(device.as_ref(), false).unwrap();
+        let roots = crate::btree::range(
+            &DeviceStore(device.as_ref()),
+            sb.space_root,
+            ops::key(0xffff_ffff_ffff_ff10, format::ROOT, 2),
+            ops::key(0xffff_ffff_ffff_ff10, format::ROOT, u64::MAX),
+        )
+        .unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(format::Root::decode(&roots[0].1).unwrap().name, b"staged");
+        route_envelope(1, 79)
+    };
+    let mut ledger = Ledger::new(10_485);
+    let mut outcomes = Vec::new();
+    for action in [0, 1, 2] {
+        match action {
+            1 => {
+                assert_eq!(fs.attach_staging(b"staged"), Ok(ops::STAGING_TREE | 2));
+            }
+            2 => fs.detach_staging().unwrap(),
+            _ => (),
+        }
+        assert_eq!(
+            fs.check_root_unmounted(2),
+            if action == 1 {
+                Err(Errno(EBUSY))
+            } else {
+                Ok(())
+            }
+        );
+        let deletion_floor = floor();
+        let step = reap(cut(554, deletion_floor), cut(395, deletion_floor));
+        outcomes.push(reserve_result(&mut ledger, Operation::DeleteSnapshot, step));
+    }
+    assert_eq!(outcomes, [Err(Error::ENOSPC); 3]);
+    assert_eq!(ledger.outstanding(), 0);
+}
