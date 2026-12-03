@@ -39,17 +39,26 @@ File-cache frames stayed at 419.
   in the ENOSPC cases, can allocate additional tables. `kva_map::map_range`
   shares each directory and leaf table by address. Unmap and its flush return
   mapped frames and virtual addresses, and retain intermediate tables for
-  reuse. There is at most one table at each level and slot for the three
-  fixed windows. The main capture's final census shows 38 pages from the
-  kernel window allocator. Its user-root receipt census records zero
-  outstanding reclaims. The saved capture has no before-side table-site
-  breakdown, so the acceptance stamp measures both sides directly.
+  reuse. On a 512 MiB guest, the span, vmap and stack windows cover 1 GiB,
+  2 GiB and 1 GiB respectively (`kva_window::WindowId::bytes`). A leaf table
+  covers 2 MiB of virtual space, so the combined capacity is about 2,048
+  leaf tables plus directories, or about 8 MiB of table memory. Retention
+  tracks the virtual address ranges used over the boot. The main capture's
+  final census shows 38 pages from the kernel window allocator. Its
+  user-root receipt census reports `outstanding=0`. The saved capture has no
+  before-side table-site breakdown, so the acceptance stamp measures both
+  sides directly.
 - The main capture shows slab pages moving from 85 to 107, the heap's frame
   count rising by 28, and unchanged vmap live bytes. Slab and span growth
   already have their own signed rules. The new credit excludes all backing
   frames, slab live bytes and other allocations.
 
 The same settled release records free pages and cache residency. The runner
-and the scorer subtract only the measured net change in these three bounded
-owners. The allowance stays at 48. The host oracle covers both the original
-89-page reading shape and a separate 49-page leak beside the same cache growth.
+and the scorer cap positive KVA table credit at the net growth in `page_tables`
+and combined worker credit at the net growth in `kernel_stacks`. Each worker
+stamp must be 0 pages or one `KERNEL_STACK_PAGES` stack (32 pages in ARM64 and
+x86-64 production suite boots). Under DEV-39(2), the stack cap rounds the
+shared owner's growth down to whole stacks because each worker starts with
+one complete stack. The allowance stays at 48 pages. The host oracle covers
+the original 89-page reading shape, a separate 49-page leak beside the same
+cache growth, and the owner-growth and single-stack bounds from DEV-215(3).

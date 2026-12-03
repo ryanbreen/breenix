@@ -68,11 +68,13 @@
 //!   page for page, and slack past the cap counts as pages.
 //! - Kernel VA window tables and the stacks of the two global page-cache
 //!   services stay resident for reuse. The same release stamps them with
-//!   the free count. Their signed growth is the cache residency credit.
+//!   the free count. Their signed change is the cache residency credit,
+//!   with positive credit capped at each frame owner's net growth. Worker
+//!   credits are in whole kernel stacks.
 //! - The suite's memory is reclaimed when `free_after`, plus the span credit
 //!   (each arena's slack growth, at most the span pages it newly mapped) and
-//!   the slab credit, is at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below
-//!   `free_before`, and no arena's slack grew by more than
+//!   the slab and cache residency credits, is at most
+//!   [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`, and no arena's slack grew by more than
 //!   [`SPAN_SLACK_GROWTH_LIMIT_PAGES`]. So live span and slab bytes count
 //!   page for page, a span or slab taken for a few live bytes does not, a
 //!   free inside a span or slab that stays earns no credit, and slack is
@@ -115,6 +117,10 @@ pub const SLAB_SLACK_GROWTH_LIMIT_PAGES: u64 = 30;
 /// Pages per span, and the page size slack is counted in.
 const SPAN_PAGES: u64 = 512;
 const PAGE_BYTES: u64 = 4096;
+
+/// `kernel_stack::KERNEL_STACK_PAGES` for ARM64 and x86-64 production suite boots.
+/// Host scorers read this definition from the suite's retained runner source.
+const CACHE_WORKER_STACK_PAGES: u64 = 32;
 
 /// The longest a sample waits for reclamation to finish.
 pub const SETTLE_MS: u64 = 5000;
@@ -169,11 +175,6 @@ struct CacheStamp {
     readahead: u64,
 }
 
-impl CacheStamp {
-    fn pages(self) -> i64 {
-        self.kva_tables as i64 + self.pagedaemon as i64 + self.readahead as i64
-    }
-}
 /// One slab size class's slabs, live objects, empty slabs and slack pages
 /// (slabs less ceil(live / objects per slab)), as the kernel stamped them
 /// at a complete reading release (DEV-158(2)(a)).
@@ -754,23 +755,53 @@ fn slab_credit(before: &Sample, after: &Sample) -> i64 {
 /// (DEV-158(2)). Negative when the suite gave memory back.
 pub fn counted_shortfall(before: &Sample, after: &Sample) -> i64 {
     (before.free as i64 - after.free as i64) - span_credit(before, after) - slab_credit(before, after)
-        - cache_credit(before, after)
+        - cache_credit(before, after).unwrap_or(0)
 }
 
-fn cache_credit(before: &Sample, after: &Sample) -> i64 {
-    before.cache.zip(after.cache).map_or(0, |(before, after)| after.pages() - before.pages())
+fn cache_credit(before: &Sample, after: &Sample) -> Result<i64, String> {
+    let (old, new) = match (before.cache, after.cache) {
+        (None, None) => return Ok(0),
+        (Some(old), Some(new)) => (old, new),
+        _ => return Err(String::from("cache residency requires both reading stamps")),
+    };
+    let owners = |side, sample: &Sample, stamp: CacheStamp| {
+        for (worker, pages) in [("pagedaemon", stamp.pagedaemon), ("readahead", stamp.readahead)] {
+            if pages != 0 && pages != CACHE_WORKER_STACK_PAGES {
+                return Err(std::format!(
+                    "{side} {worker} must be zero or one kernel stack ({CACHE_WORKER_STACK_PAGES} pages)"
+                ));
+            }
+        }
+        let owner = |name, stamped| {
+            let mut values = sample.owners.iter().filter_map(|(key, pages)| (key == name).then_some(*pages));
+            match (values.next(), values.next()) {
+                (Some(pages), None) if stamped <= pages => Ok(pages),
+                _ => Err(std::format!("{side} cache residency exceeds {name} ownership")),
+            }
+        };
+        Ok((owner("page_tables", stamp.kva_tables)?,
+            owner("kernel_stacks", stamp.pagedaemon + stamp.readahead)?))
+    };
+    let (old_tables, old_stacks) = owners("before", before, old)?;
+    let (new_tables, new_stacks) = owners("after", after, new)?;
+    let table_cap = new_tables.saturating_sub(old_tables);
+    let stack_growth = new_stacks.saturating_sub(old_stacks);
+    let stack_cap = stack_growth - stack_growth % CACHE_WORKER_STACK_PAGES;
+    let tables = new.kva_tables as i64 - old.kva_tables as i64;
+    let stacks = (new.pagedaemon + new.readahead) as i64 - (old.pagedaemon + old.readahead) as i64;
+    Ok(tables.min(table_cap as i64) + stacks.min(stack_cap as i64))
 }
 
-/// Why the reading pair fails apart from its count: the span arenas' or the
-/// slab classes' slack problems, joined.
-fn slack_problem(before: &Sample, after: &Sample) -> Option<String> {
-    let problems: Vec<String> = [span_slack_problem(before, after), slab_slack_problem(before, after)]
-        .into_iter().flatten().collect();
+/// Why the reading pair fails apart from its count.
+fn reading_problem(before: &Sample, after: &Sample) -> Option<String> {
+    let problems: Vec<String> = [
+        span_slack_problem(before, after), slab_slack_problem(before, after), cache_credit(before, after).err(),
+    ].into_iter().flatten().collect();
     (!problems.is_empty()).then(|| problems.join("; "))
 }
 
 /// `SUITE_MEMORY_DETAIL <id> verdict ...`: the verdict's figures, and the
-/// span and slab slack problems if there are any.
+/// reading problems if there are any.
 pub fn verdict_detail(id: &str, before: &Sample, after: &Sample) -> String {
     // S, L and the cap in pages, L to two places (DEV-162(3)(a)).
     let (slabs_net, live_net, cap) = slab_net(before, after).map_or((0, 0, 0), |net| {
@@ -783,9 +814,9 @@ pub fn verdict_detail(id: &str, before: &Sample, after: &Sample) -> String {
         before.free as i64 - after.free as i64, before.span_slack("before"), after.span_slack("after"),
         before.slab_slack("before"), after.slab_slack("after"),
         if live_net < 0 { "-" } else { "" }, live_net.abs() / 100, live_net.abs() % 100,
-        slab_credit(before, after), cache_credit(before, after), counted_shortfall(before, after),
+        slab_credit(before, after), cache_credit(before, after).unwrap_or(0), counted_shortfall(before, after),
     );
-    if let Some(problem) = slack_problem(before, after) {
+    if let Some(problem) = reading_problem(before, after) {
         line.push_str(" problem: ");
         line.push_str(&problem);
     }
@@ -796,7 +827,7 @@ pub fn verdict_detail(id: &str, before: &Sample, after: &Sample) -> String {
 /// be read counts as 0 free pages and the verdict is FAIL.
 pub fn verdict(id: &str, before: Option<&Sample>, after: Option<&Sample>) -> (String, bool) {
     let reclaimed = match (before, after) {
-        (Some(before), Some(after)) => slack_problem(before, after).is_none()
+        (Some(before), Some(after)) => reading_problem(before, after).is_none()
             && counted_shortfall(before, after) <= MEMORY_RECLAIM_ALLOWANCE_PAGES as i64,
         _ => false,
     };

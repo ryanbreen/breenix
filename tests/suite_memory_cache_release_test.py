@@ -26,21 +26,48 @@ from suite_memory_span_slack_test import ARENAS, score, serial
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def cache_records(verdict, shortfall, before, after):
+    records = serial(ARENAS, ARENAS, verdict, other=(10, 10 + shortfall))
+    for when, (tables, table_owner, daemon, ahead, stack_owner) in (
+        ('before', before), ('after', after),
+    ):
+        label = f'SUITE fixture MEMORY {when}'
+        line = next(line for line in records.splitlines() if line.startswith(label))
+        owners = f'page_tables={table_owner} kernel_stacks={stack_owner}'
+        detail = (f'SUITE_MEMORY_DETAIL fixture {when} cache kva_tables={tables} '
+                  f'pagedaemon={daemon} readahead={ahead}')
+        records = records.replace(line, f'{line} {owners}\n{detail}', 1)
+    return records
+
+
 class CacheRelease(unittest.TestCase):
     def test_retained_kva_tables_and_cache_workers_leave_other_pages_charged(self):
         for uncredited, verdict in ((35, 'PASS'), (49, 'FAIL')):
             with self.subTest(uncredited=uncredited):
-                records = serial(ARENAS, ARENAS, verdict, other=(10, 10 + 22 + 32 + uncredited))
-                for when, tables, daemon in (('before', 16, 0), ('after', 38, 32)):
-                    label = f'SUITE fixture MEMORY {when}'
-                    line = next(line for line in records.splitlines() if line.startswith(label))
-                    owners = f'page_tables={tables + 11} kernel_stacks={480 + daemon}'
-                    detail = f'SUITE_MEMORY_DETAIL fixture {when} cache kva_tables={tables} pagedaemon={daemon} readahead=0'
-                    records = records.replace(line, f'{line} {owners}\n{detail}', 1)
+                records = cache_records(verdict, 22 + 32 + uncredited,
+                                        (16, 27, 0, 0, 480), (38, 49, 32, 0, 512))
                 ok, reason = score(records)
                 self.assertEqual(ok, verdict == 'PASS', reason)
                 if not ok:
                     self.assertIn('49 counted', reason)
+
+    def test_scorer_limits_credit_to_owner_growth_in_whole_stacks(self):
+        before = (16, 27, 0, 0, 480)
+        for after, credit in (
+            ((49, 49, 0, 0, 480), 22),
+            ((16, 27, 32, 0, 511), 0),
+            ((16, 27, 32, 32, 520), 32),
+        ):
+            with self.subTest(after=after):
+                ok, reason = score(cache_records('FAIL', credit + 49, before, after))
+                self.assertFalse(ok, reason)
+                self.assertIn('49 counted', reason)
+
+    def test_scorer_rejects_a_daemon_stamp_larger_than_one_stack(self):
+        ok, reason = score(cache_records('PASS', 64, (16, 27, 0, 0, 480), (16, 27, 64, 0, 544)))
+        self.assertFalse(ok, reason)
+        self.assertIn('pagedaemon', reason)
+        self.assertIn('one kernel stack', reason)
 
     def test_reading_releases_clean_cache_and_still_counts_a_leak(self):
         source = (ROOT / 'libs/libbreenix/src/suite_memory.rs').read_text()
@@ -93,18 +120,28 @@ mod fixture {
         REFUSE.store(false, Ordering::Relaxed);
     }
     pub fn read_to_string(path: &str) -> std::io::Result<String> {
-        let setup = CACHE_SETUP.load(Ordering::Relaxed);
-        let used = CACHED.load(Ordering::Relaxed) + HELD.load(Ordering::Relaxed) + STUCK.load(Ordering::Relaxed) + 54 * setup;
+        let (tables, table_growth, daemon, ahead, stack_growth) = match CACHE_SETUP.load(Ordering::Relaxed) {
+            0 => (16, 0, 0, 0, 0),
+            1 => (38, 22, 32, 0, 32),
+            2 => (49, 22, 0, 0, 0),
+            3 => (16, 0, 32, 0, 31),
+            4 => (16, 0, 32, 32, 40),
+            5 => (16, 0, 64, 0, 64),
+            _ => unreachable!(),
+        };
+        let infrastructure = table_growth + stack_growth;
+        let held = CACHED.load(Ordering::Relaxed) + HELD.load(Ordering::Relaxed) + STUCK.load(Ordering::Relaxed);
+        let used = held + infrastructure;
         match path {
             "/proc/meminfo" => Ok(format!("MemFree: {} kB\nKernelHeapFree: 1024 kB\n", (1000 - used) * 4)),
             "/proc/breenix/frames" => Ok(format!(
                 "owner other {}\nowner page_tables {}\nowner kernel_stacks {}\nreceipts pending=0 parked=0\nreclaim outstanding=0\nboot settled=1\n",
-                used - 54 * setup, 27 + 22 * setup, 480 + 32 * setup)),
+                held, 27 + table_growth, 480 + stack_growth)),
             // A kernel with no span blocks: one arena, no spans, as a complete release left it,
             // and the free count it recorded (nothing changes between a release and its read).
             "/proc/breenix/kmem" => Ok(format!(
-                "span_release last=1 complete=1 free_pages={} kva_tables={} pagedaemon={} readahead=0\nspan_slack_shared epoch=1 spans=0 used_bytes=0 slack=0\n",
-                1000 - used, 16 + 22 * setup, 32 * setup)),
+                "span_release last=1 complete=1 free_pages={} kva_tables={tables} pagedaemon={daemon} readahead={ahead}\nspan_slack_shared epoch=1 spans=0 used_bytes=0 slack=0\n",
+                1000 - used)),
             _ => panic!("unexpected path {path}"),
         }
     }
@@ -119,18 +156,39 @@ use std::sync::atomic::Ordering;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 5] = [
+    let scenarios: [(&str, fn()); 6] = [
         ("clean cache", clean_cache_is_released_and_a_leak_still_fails),
         ("incomplete baseline", an_incomplete_baseline_release_cannot_hide_a_leak),
         ("transient busy", a_reading_waits_for_a_complete_release),
         ("refused", a_refused_release_is_no_reading_on_either_side),
         ("bounded residency", cache_infrastructure_growth_leaves_other_pages_charged),
+        ("owner growth", cache_credit_cannot_exceed_owner_growth),
     ];
     for (name, scenario) in scenarios {
         println!("scenario: {name}");
         fixture::reset();
         scenario();
     }
+}
+
+fn cache_credit_cannot_exceed_owner_growth() {
+    let before = memory::settled().unwrap();
+    for (setup, credit, other) in [(2, 22, 49), (3, 0, 18), (4, 32, 41)] {
+        fixture::CACHE_SETUP.store(setup, Ordering::Relaxed);
+        fixture::HELD.store(other, Ordering::Relaxed);
+        let after = memory::settled().unwrap();
+        let detail = memory::verdict_detail("fixture", &before, &after);
+        assert!(detail.contains(&format!("cache_credit={credit} ")), "{detail}");
+        assert_eq!(memory::counted_shortfall(&before, &after), 49, "{detail}");
+        assert!(!memory::verdict("fixture", Some(&before), Some(&after)).1);
+    }
+
+    fixture::CACHE_SETUP.store(5, Ordering::Relaxed);
+    fixture::HELD.store(0, Ordering::Relaxed);
+    let after = memory::settled().unwrap();
+    let detail = memory::verdict_detail("fixture", &before, &after);
+    assert!(detail.contains("pagedaemon") && detail.contains("one kernel stack"), "{detail}");
+    assert!(!memory::verdict("fixture", Some(&before), Some(&after)).1);
 }
 
 fn cache_infrastructure_growth_leaves_other_pages_charged() {
