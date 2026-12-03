@@ -6071,6 +6071,11 @@ fn resolve_file_page(
     if pt.map_page(page, frame, flags).is_err() {
         return FaultOutcome::Signal(SIGBUS);
     }
+    let private_writable = !shared && prot.contains(Protection::WRITE);
+    if private_writable && access == Access::Write {
+        // The store runs again on a read-only entry and copies.
+        super::cow_stats::work_count(super::cow_stats::work::FILE_WRITE_ABSENT);
+    }
     // A shared writable mapping maps a page writable only once a store has
     // dirtied it (9.5), so its neighbours are left to their own faults.
     if !(shared && prot.contains(Protection::WRITE)) {
@@ -6079,7 +6084,12 @@ fn resolve_file_page(
         let end = vma.end.as_u64().min(va.saturating_add(bound.saturating_mul(PAGE_SIZE)));
         let window = around_window(address, start, end, va, pgoff, pages(mapped_size));
         let exec = prot.contains(Protection::EXEC);
-        map_around(&mut inner, pt, binding.id, address, window, (va, pgoff), flags, exec);
+        let around = map_around(&mut inner, pt, binding.id, address, window, (va, pgoff), flags, exec);
+        if private_writable {
+            for _ in 0..around {
+                super::cow_stats::work_count(super::cow_stats::work::FILE_AROUND_COW);
+            }
+        }
     }
     FaultOutcome::Resolved
 }

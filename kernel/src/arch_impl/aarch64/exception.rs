@@ -3015,6 +3015,9 @@ fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate::me
         return false;
     }
 
+    // The profiling instrument's stages (empty without the feature).
+    let mut lap = cow_stats::Lap::start();
+
     // Track CoW fault count
     cow_stats::TOTAL_FAULTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 
@@ -3026,16 +3029,21 @@ fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate::me
     let Some(space) = fault_space() else {
         return false;
     };
-    crate::memory::fault::retried(from_el0, crate::memory::fault::resolve(regime, space, from_el0, |_mapping| {
+    let resolution = crate::memory::fault::resolve(regime, space, from_el0, |_mapping| {
         cow_stats::MANAGER_PATH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         let mut tables = space.tables();
         let Some(page_table) = tables.table.as_deref_mut() else {
             return Lookup::Unhandled;
         };
-        if page_table.resolve_cow_write(far, crate::memory::address_space::current_pid()) {
+        lap.lap(cow_stats::work::COW_ENTER);
+        let resolved = page_table.resolve_cow_write(far, crate::memory::address_space::current_pid());
+        lap.skip();
+        if resolved {
             Lookup::Resolved
         } else {
             Lookup::Unhandled
         }
-    }))
+    });
+    lap.lap(cow_stats::work::COW_EXIT);
+    crate::memory::fault::retried(from_el0, resolution)
 }

@@ -103,7 +103,54 @@ const FLAG_MASKED_RETURN: u32 = 4;
 
 const DUMP_MAGIC: &[u8; 8] = b"BXPROF1\0";
 /// Version 2: 64-byte image records with a change window (`images`).
-const DUMP_VERSION: u32 = 2;
+/// Version 3: the named work counters (`WORK_NAMES`) after the block table.
+const DUMP_VERSION: u32 = 3;
+
+/// Named work counters, in dump order: a count and a time in counter ticks
+/// each (`Lap`, `work_count`). The copy-on-write fault's stages
+/// (docs/plans/phase3-gap-plan-20261201.md section 19) come first.
+pub const WORK_COW_ENTER: usize = 0;
+pub const WORK_COW_LOOKUP: usize = 1;
+pub const WORK_COW_ALLOC: usize = 2;
+pub const WORK_COW_COPY: usize = 3;
+pub const WORK_COW_UNMAP: usize = 4;
+pub const WORK_COW_TLB: usize = 5;
+pub const WORK_COW_MAP: usize = 6;
+pub const WORK_COW_RELEASE: usize = 7;
+pub const WORK_COW_EXIT: usize = 8;
+pub const WORK_COW_SOLE: usize = 9;
+pub const WORK_COW_FROM_FILE: usize = 10;
+pub const WORK_COW_FROM_ANON: usize = 11;
+pub const WORK_COW_NEXT_PAGE: usize = 12;
+pub const WORK_FILE_WRITE_ABSENT: usize = 13;
+pub const WORK_FILE_AROUND_COW: usize = 14;
+const WORK_SLOTS: usize = 15;
+/// Bytes of each counter's name in the dump, NUL-padded.
+const WORK_NAME_BYTES: usize = 24;
+const WORK_NAMES: [&str; WORK_SLOTS] = [
+    "cow.enter",
+    "cow.lookup",
+    "cow.alloc",
+    "cow.copy",
+    "cow.unmap",
+    "cow.tlb",
+    "cow.map",
+    "cow.release",
+    "cow.exit",
+    "cow.sole-owner",
+    "cow.from-file-cache",
+    "cow.from-shared-anon",
+    "cow.next-page",
+    "file.write-absent",
+    "file.around-cow",
+];
+const _: () = {
+    let mut slot = 0;
+    while slot < WORK_SLOTS {
+        assert!(WORK_NAMES[slot].len() < WORK_NAME_BYTES);
+        slot += 1;
+    }
+};
 const CPU_FIELDS: usize = 12;
 
 /// One PC sample: 32 bytes, as dumped.
@@ -195,6 +242,13 @@ static FAULT_TIME: [AtomicU64; FAULT_KINDS] = [const { AtomicU64::new(0) }; FAUL
 static BLOCK_COUNT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static BLOCK_BYTES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static BLOCK_TIME: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+static WORK_COUNT: [AtomicU64; WORK_SLOTS] = [const { AtomicU64::new(0) }; WORK_SLOTS];
+static WORK_TIME: [AtomicU64; WORK_SLOTS] = [const { AtomicU64::new(0) }; WORK_SLOTS];
+/// Each CPU's last copy-on-write fault: its page number and its table root
+/// (`note_cow_page`).
+static LAST_COW_PAGE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static LAST_COW_ROOT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 /// Each thread's kernel context, `(tid << 32) | ctx`, by tid modulo `TID_SLOTS`.
 /// A slot another tid holds reads as no context.
@@ -664,6 +718,83 @@ impl Drop for BlockScope {
     }
 }
 
+/// The counter read ordered after the instructions before it, so a stage's
+/// end is not taken early.
+#[inline(always)]
+fn ordered_now() -> u64 {
+    let value: u64;
+    // SAFETY: an instruction barrier and a counter read have no side effects.
+    unsafe { core::arch::asm!("isb", "mrs {}, cntvct_el0", out(reg) value, options(nomem, nostack)) };
+    value
+}
+
+/// A stopwatch over a sequence of stages, each charged to a work counter
+/// (`lap`). The counter's own bookkeeping lands in no stage: each lap reads
+/// the clock again after recording. Idle (no capture live), it costs one load.
+pub struct Lap {
+    generation: u64,
+    at: u64,
+}
+
+impl Lap {
+    #[inline(always)]
+    pub fn start() -> Self {
+        let generation = GATE.live();
+        Self { generation, at: if generation == 0 { 0 } else { ordered_now() } }
+    }
+
+    /// Charge the time since the last lap (or the start) to `slot`, and count it.
+    #[inline(always)]
+    pub fn lap(&mut self, slot: usize) {
+        if self.generation == 0 {
+            return;
+        }
+        let elapsed = ordered_now().wrapping_sub(self.at);
+        let slot = slot.min(WORK_SLOTS - 1);
+        write(self.generation, |_| {
+            WORK_COUNT[slot].fetch_add(1, Ordering::Relaxed);
+            WORK_TIME[slot].fetch_add(elapsed, Ordering::Relaxed);
+        });
+        self.at = ordered_now();
+    }
+
+    /// Restart the stopwatch without charging anything.
+    #[inline(always)]
+    pub fn skip(&mut self) {
+        if self.generation != 0 {
+            self.at = ordered_now();
+        }
+    }
+}
+
+/// Count one event in `slot`, with no time.
+#[inline(always)]
+pub fn work_count(slot: usize) {
+    let generation = GATE.live();
+    let slot = slot.min(WORK_SLOTS - 1);
+    write(generation, |_| {
+        WORK_COUNT[slot].fetch_add(1, Ordering::Relaxed);
+    });
+}
+
+/// Count a copy-on-write fault on the page right after this CPU's previous
+/// one in the same table (`WORK_COW_NEXT_PAGE`): a forward run of writes.
+#[inline(always)]
+pub fn note_cow_page(root: u64, page: u64) {
+    let generation = GATE.live();
+    if generation == 0 {
+        return;
+    }
+    write(generation, |_| {
+        let cpu = this_cpu().min(MAX_CPUS - 1);
+        let last = LAST_COW_PAGE[cpu].swap(page, Ordering::Relaxed);
+        let last_root = LAST_COW_ROOT[cpu].swap(root, Ordering::Relaxed);
+        if last_root == root && last.wrapping_add(1) == page {
+            WORK_COUNT[WORK_COW_NEXT_PAGE].fetch_add(1, Ordering::Relaxed);
+        }
+    });
+}
+
 // ---------------------------------------------------------------- images
 
 /// The capture whose image records may be added (`gate::Gate::images`): it
@@ -1001,6 +1132,16 @@ fn reset_state() {
             slot.store(0, Ordering::Relaxed);
         }
     }
+    for table in [&WORK_COUNT, &WORK_TIME] {
+        for slot in table.iter() {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+    for table in [&LAST_COW_PAGE, &LAST_COW_ROOT] {
+        for slot in table.iter() {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
     with_tables(|tables| {
         tables.images.clear();
         tables.names.clear();
@@ -1135,6 +1276,8 @@ impl Window<'_> {
 /// syscalls per slot: u64 count, completed, total time, longest
 /// faults   per kind (anon, file-cache, file-io, cow, other): u64 count, time
 /// block    read, write, flush: u64 requests, bytes, time
+/// work     u32 counters, u32 name bytes, then per counter its NUL-padded
+///          name, u64 count, time (`WORK_NAMES`; version 3)
 /// images   `Image` records (64 bytes: `images::Image`)
 /// names    `Name` records (224 bytes)
 /// samples  each CPU's `Sample` records (32 bytes), CPU 0 first
@@ -1193,6 +1336,15 @@ fn dump_into(window: &mut Window<'_>) {
             window.u64(BLOCK_COUNT[kind].load(Ordering::Relaxed));
             window.u64(BLOCK_BYTES[kind].load(Ordering::Relaxed));
             window.u64(BLOCK_TIME[kind].load(Ordering::Relaxed));
+        }
+        window.u32(WORK_SLOTS as u32);
+        window.u32(WORK_NAME_BYTES as u32);
+        for slot in 0..WORK_SLOTS {
+            let mut name = [0u8; WORK_NAME_BYTES];
+            name[..WORK_NAMES[slot].len()].copy_from_slice(WORK_NAMES[slot].as_bytes());
+            window.bytes(&name);
+            window.u64(WORK_COUNT[slot].load(Ordering::Relaxed));
+            window.u64(WORK_TIME[slot].load(Ordering::Relaxed));
         }
         // SAFETY: each table's initialized elements, viewed as bytes, under
         // the table lock.

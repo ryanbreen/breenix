@@ -2141,9 +2141,11 @@ impl ProcessPageTable {
     pub(crate) fn resolve_cow_write(&mut self, far: u64, pid: u64) -> bool {
         self.assert_unclaimed();
         use crate::memory::cow_stats;
+        use crate::memory::cow_stats::work;
         use crate::memory::frame_metadata::frame_is_shared;
         let faulting_addr = VirtAddr::new(far);
         let page: Page<Size4KiB> = Page::containing_address(faulting_addr);
+        let mut lap = cow_stats::Lap::start();
 
         // Get current page info
         let (old_frame, old_flags) = match self.get_page_info(page) {
@@ -2161,8 +2163,18 @@ impl ProcessPageTable {
         // Lock-free trace: CoW handling with known PID
         crate::tracing::providers::process::trace_cow_fault(pid as u16, (far >> 12) as u16);
 
+        let shared = frame_is_shared(old_frame);
+        lap.lap(work::COW_LOOKUP);
+        cow_stats::note_cow_page(self.level_4_frame.start_address().as_u64(), far >> 12);
+        if shared {
+            // A page-cache frame reports u32::MAX (`frame_refcount`).
+            let from_file = crate::memory::frame_metadata::frame_refcount(old_frame) == u32::MAX;
+            cow_stats::work_count(if from_file { work::COW_FROM_FILE } else { work::COW_FROM_ANON });
+            lap.skip();
+        }
+
         // If we're the sole owner, just make it writable
-        if !frame_is_shared(old_frame) {
+        if !shared {
             let new_flags = make_private_flags(old_flags);
             if self.update_page_flags(page, new_flags).is_err() {
                 return false;
@@ -2187,6 +2199,7 @@ impl ProcessPageTable {
             );
             cow_stats::SOLE_OWNER_OPT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             crate::tracing::providers::process::trace_cow_copy(pid as u16, (far >> 12) as u16);
+            lap.lap(work::COW_SOLE);
             return true;
         }
 
@@ -2197,6 +2210,7 @@ impl ProcessPageTable {
                 return false;
             }
         };
+        lap.lap(work::COW_ALLOC);
 
         // Copy page contents via HHDM
         let hhdm_base = crate::memory::physical_memory_offset().as_u64();
@@ -2211,13 +2225,19 @@ impl ProcessPageTable {
                 crate::arch_impl::aarch64::cache::sync_user_page(dst as u64);
             }
         }
+        lap.lap(work::COW_COPY);
 
         // Break before make: unmap the old page and invalidate its TLB entry on
         // the CPUs while the descriptor is invalid, then map the copy. The old
         // leaf's frame reference is dropped only after the replacement is in
         // place: a racing release by the other sharer can make it the last one.
         let old_leaf = match self.unmap_page_deferred(page) {
-            Ok(leaf) => leaf.flush(),
+            Ok(leaf) => {
+                lap.lap(work::COW_UNMAP);
+                let flushed = leaf.flush();
+                lap.lap(work::COW_TLB);
+                flushed
+            }
             Err(_) => {
                 let _ = deallocate_leaf_frame(new_frame);
                 return false;
@@ -2232,7 +2252,9 @@ impl ProcessPageTable {
         unsafe {
             core::arch::asm!("dsb ishst", "isb", options(nostack, preserves_flags));
         }
+        lap.lap(work::COW_MAP);
         old_leaf.release();
+        lap.lap(work::COW_RELEASE);
         if !copied {
             let _ = deallocate_leaf_frame(new_frame);
             return false;

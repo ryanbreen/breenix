@@ -21,9 +21,10 @@ KINDS = 5
 NAME_BYTES = 200
 
 
-def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop):
+def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop, work=None):
+    """A version 2 dump, or version 3 with `work`: (name, count, time) counters."""
     out = bytearray(b"BXPROF1\0")
-    out += struct.pack("<II", 2, CPUS)
+    out += struct.pack("<II", 2 if work is None else 3, CPUS)
     out += struct.pack("<QQQQ", FREQ, 4000, start, stop)
     out += struct.pack("<8I", SLOTS, KINDS, 1 << 16, 32, len(images), len(names), NAME_BYTES, 12)
     out += struct.pack("<QQ", 0, 0)
@@ -37,6 +38,10 @@ def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop
         out += struct.pack("<QQ", *faults.get(kind, (0, 0)))
     for kind in range(3):
         out += struct.pack("<QQQ", *block.get(kind, (0, 0, 0)))
+    if work is not None:
+        out += struct.pack("<II", len(work), 24)
+        for name, count, time in work:
+            out += name.encode().ljust(24, b"\0") + struct.pack("<QQ", count, time)
     for image in images:
         out += struct.pack("<QQIIQQQQQ", *image)
     for mount, ino, path in names:
@@ -137,7 +142,8 @@ class ReportTest(unittest.TestCase):
         syscalls = {63: (10, 10, 50_000, 9_000), 93: (1, 0, 0, 0)}
         faults = {0: (4, 8_000), 3: (2, 2_000)}
         block = {0: (3, 12288, 30_000)}
-        self.dump_bytes = make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop)
+        self.dump_args = (samples, images, names, syscalls, faults, block, cpus, start, stop)
+        self.dump_bytes = make_dump(*self.dump_args)
         self.names = {63: "read", 93: "exit"}
 
     def tearDown(self):
@@ -180,6 +186,20 @@ class ReportTest(unittest.TestCase):
         text = bprof_report.render("case", report)
         self.assertIn("| read | 63 | 10 | 10 |", text)
         self.assertNotIn("partial", text)
+
+    def test_version_3_work_counters(self):
+        dump = bprof_report.parse_dump(self.dump_bytes)
+        self.assertEqual(dump["work"], [])
+        work = [("cow.copy", 4, FREQ // 1000), ("cow.from-file-cache", 3, 0)]
+        dump = bprof_report.parse_dump(make_dump(*self.dump_args, work=work))
+        self.assertEqual(dump["work"], [{"name": "cow.copy", "count": 4, "time": FREQ // 1000},
+                                        {"name": "cow.from-file-cache", "count": 3, "time": 0}])
+        self.assertEqual(len(dump["samples"]), 8)
+        report = bprof_report.analyse(dump, kernel=self.kernel, elves=bprof_report.index_elves([self.dir]),
+                                      symbolizer=bprof_report.Symbolizer(tool=None), names=self.names)
+        text = bprof_report.render("case", report)
+        self.assertIn("| cow.copy | 4 | 1.000 | 250 |", text)
+        self.assertIn("| cow.from-file-cache | 3 | 0.000 | - |", text)
 
     def test_truncated_dump_refused(self):
         with self.assertRaises(bprof_report.DumpError):

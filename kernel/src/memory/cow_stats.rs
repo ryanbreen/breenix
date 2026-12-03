@@ -16,6 +16,67 @@ pub static PAGES_COPIED: AtomicU64 = AtomicU64::new(0);
 /// Pages made writable without copy (sole owner optimization)
 pub static SOLE_OWNER_OPT: AtomicU64 = AtomicU64::new(0);
 
+/// The profiling instrument's stopwatch over a copy-on-write fault's stages
+/// (`profile::Lap`). Without the ARM64 `profile` feature it is empty and every
+/// call compiles to nothing.
+#[cfg(all(target_arch = "aarch64", feature = "profile"))]
+pub(crate) use crate::profile::{note_cow_page, work_count, Lap};
+
+#[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
+pub(crate) struct Lap;
+
+#[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
+impl Lap {
+    #[inline(always)]
+    pub(crate) fn start() -> Self {
+        Lap
+    }
+    #[inline(always)]
+    pub(crate) fn lap(&mut self, _slot: usize) {}
+    #[inline(always)]
+    pub(crate) fn skip(&mut self) {}
+}
+
+#[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
+#[inline(always)]
+pub(crate) fn work_count(_slot: usize) {}
+
+#[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
+#[inline(always)]
+pub(crate) fn note_cow_page(_root: u64, _page: u64) {}
+
+/// The work counters' slots (`profile::WORK_*`), named here so callers on
+/// both architectures compile without the feature.
+pub(crate) mod work {
+    pub(crate) const COW_ENTER: usize = 0;
+    pub(crate) const COW_LOOKUP: usize = 1;
+    pub(crate) const COW_ALLOC: usize = 2;
+    pub(crate) const COW_COPY: usize = 3;
+    pub(crate) const COW_UNMAP: usize = 4;
+    pub(crate) const COW_TLB: usize = 5;
+    pub(crate) const COW_MAP: usize = 6;
+    pub(crate) const COW_RELEASE: usize = 7;
+    pub(crate) const COW_EXIT: usize = 8;
+    pub(crate) const COW_SOLE: usize = 9;
+    pub(crate) const COW_FROM_FILE: usize = 10;
+    pub(crate) const COW_FROM_ANON: usize = 11;
+    pub(crate) const FILE_WRITE_ABSENT: usize = 13;
+    pub(crate) const FILE_AROUND_COW: usize = 14;
+}
+
+#[cfg(all(target_arch = "aarch64", feature = "profile"))]
+const _: () = {
+    use crate::profile as p;
+    assert!(work::COW_ENTER == p::WORK_COW_ENTER && work::COW_LOOKUP == p::WORK_COW_LOOKUP);
+    assert!(work::COW_ALLOC == p::WORK_COW_ALLOC && work::COW_COPY == p::WORK_COW_COPY);
+    assert!(work::COW_UNMAP == p::WORK_COW_UNMAP && work::COW_TLB == p::WORK_COW_TLB);
+    assert!(work::COW_MAP == p::WORK_COW_MAP && work::COW_RELEASE == p::WORK_COW_RELEASE);
+    assert!(work::COW_EXIT == p::WORK_COW_EXIT && work::COW_SOLE == p::WORK_COW_SOLE);
+    assert!(work::COW_FROM_FILE == p::WORK_COW_FROM_FILE && work::COW_FROM_ANON == p::WORK_COW_FROM_ANON);
+    assert!(work::FILE_WRITE_ABSENT == p::WORK_FILE_WRITE_ABSENT);
+    assert!(work::FILE_AROUND_COW == p::WORK_FILE_AROUND_COW);
+};
+
 /// Get current CoW statistics
 pub fn get_stats() -> CowStats {
     CowStats {
