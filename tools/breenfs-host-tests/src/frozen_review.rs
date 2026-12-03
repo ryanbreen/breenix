@@ -1940,6 +1940,60 @@ fn d8_refused_create_open_leaves_no_name_or_inode_ticket() {
 }
 
 #[test]
+fn d8_vnode_custody_crosses_ordered_exact_admission() {
+    let (_, fs) = mount(image(16384, 4096, &[(b"base", 0, b'a')]), true, 2_415_156_279);
+    enable_deferred_metadata(&fs);
+    let held = open(&fs, b"base");
+    let queued = fs.create(ROOT_DIR, b"queued", regular()).unwrap();
+    // The second create drains the singleton queue and enters ordered exact
+    // admission while the original deferred VNode is still held.
+    fs.create(ROOT_DIR, b"exact", regular()).unwrap();
+    let overlay = fs.inner.overlay.get().unwrap();
+    assert!(overlay.live.lock().legacy);
+    assert!(overlay.live.lock().queue.is_empty());
+    assert_eq!(fs.lookup(ROOT_DIR, b"queued"), Ok(queued));
+    let exact = fs.open(held.ino).unwrap();
+    assert_eq!(held.incarnation, exact.incarnation);
+    assert!(Arc::ptr_eq(&held, &exact), "the exact open split the VNode and its cache");
+    drop(held);
+    assert_eq!(overlay.pins.lock().len(), 1, "a nonfinal close discarded the entry");
+    let ino = exact.ino;
+    drop(exact);
+    assert!(overlay.pins.lock().is_empty(), "the exact last close retained a weak entry");
+    fs.release_path_pins().unwrap();
+    assert!(fs.inner.state.lock().nodes.get(&ino).is_none(), "the locked open did not settle");
+}
+
+#[test]
+fn d8_vnode_custody_deferred_last_close_removes_the_entry() {
+    let (_, fs) = mount(image(16384, 4096, &[(b"base", 0, b'a')]), true, 2_415_156_280);
+    enable_deferred_metadata(&fs);
+    let held = open(&fs, b"base");
+    let reopened = fs.open(held.ino).unwrap();
+    let pins = &fs.inner.overlay.get().unwrap().pins;
+    assert!(Arc::ptr_eq(&held, &reopened));
+    drop(held);
+    assert_eq!(pins.lock().len(), 1, "a nonfinal close discarded the entry");
+    drop(reopened);
+    assert!(pins.lock().is_empty(), "the deferred last close retained a weak entry");
+}
+
+#[test]
+fn d8_vnode_custody_walk_does_not_accumulate_weak_entries() {
+    let names: Vec<_> = (0..24).map(|i| alloc::format!("file-{i:02}")).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_bytes(), 0, 0)).collect();
+    let (_, fs) = mount(image(16384, 4096, &files), true, 2_415_156_281);
+    enable_deferred_metadata(&fs);
+    let root = fs.open(ROOT_DIR).unwrap();
+    let pins = &fs.inner.overlay.get().unwrap().pins;
+    let before = pins.lock().len();
+    for name in &names {
+        drop(fs.lookup_open(&root, name.as_bytes()).unwrap());
+    }
+    assert_eq!(pins.lock().len(), before, "the walk retained closed VNodes");
+}
+
+#[test]
 fn d8_lookup_stat_and_open_finish_while_the_worker_holds_mount_exclusion() {
     use std::{panic::{catch_unwind, AssertUnwindSafe}, thread};
 
