@@ -1,6 +1,8 @@
 //! Device oracle for breenfs-format section 3's writer rules.
-use crate::{
-    block::{BlockDevice, BlockError},
+// The BreenFS modules are this module's siblings: at the crate root here, and
+// under `breenfs` in vfs-host-tests, whose root `format` is the VFS one.
+use crate::block::{BlockDevice, BlockError};
+use super::{
     btree::{self, NodeStore},
     crc32c,
     format::{
@@ -410,6 +412,3 @@ impl BlockDevice for RecordingDevice {
     }
 }
 
-#[cfg(test)]
-#[path = "recording_tests.rs"]
-mod tests;

@@ -5,7 +5,15 @@
 #![cfg(test)]
 #![feature(allocator_api)]
 extern crate alloc;
-extern crate spin as spin_raw;
+// Count the spin mutexes taken by the included kernel code, as
+// breenfs-host-tests does: `spin::Mutex` is `counted_mutex::Mutex`.
+extern crate self as spin;
+#[path = "../../breenfs-host-tests/src/counted_mutex.rs"]
+mod counted_mutex;
+pub use counted_mutex::Mutex;
+pub use spin_raw::{
+    MutexGuard, Once, RwLock, RwLockReadGuard, RwLockUpgradableGuard, RwLockWriteGuard,
+};
 #[path = "../../ext2-host-tests/src/block.rs"]
 pub mod block;
 use block::{BlockDevice, BlockError, HardwareDisk};
@@ -140,6 +148,10 @@ mod heap_index;
 use breenfs::node_cache;
 #[path = "breenfs.rs"]
 pub mod breenfs;
+// BreenFS's own checks compiled with vfs.rs (d2_edit_cost, d2_publication, and
+// small_files_stat under worker_wakes) name these from the crate root, where
+// breenfs-host-tests declares them.
+pub use breenfs::{btree, commit_policy, preempt, recording};
 /// The kernel's lock types (E2.6a), compiled unchanged: BreenFS's
 /// `MountLock` is a `sync::SleepLock`.
 #[path = "../../../kernel/src/sync/lock_core.rs"]
