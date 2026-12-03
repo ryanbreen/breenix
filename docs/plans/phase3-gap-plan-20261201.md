@@ -1123,6 +1123,21 @@ Lazy binding cannot help here: librustc_driver and rustc carry `BIND_NOW` (`DT_F
 - **Lazy and eager binding:** both paths go through the same `relocate_impl`, and `dlopen` with `RTLD_LAZY` relocates eagerly, as before.
 - **No ABI change:** `LoadedObject`, `Dl_info` and the dl dispatch table are unchanged, and `dladdr` returns the same symbol, including the last of several symbols at one address, as `max_by_key` chose.
 
+### Fix 1 as built
+
+- **Checks first** (`src/object/r1_checks.rs`, red on main). On the aarch64 fixture (GNU hash), a symbol its requester defines took 3 passes over its name (32 bytes for `dso_choice`) and takes 1 (11 bytes). A symbol an earlier object defines took 3 and takes 2. `nearest_symbol` took 6 NUL searches over libinner's 7 dynamic symbols and takes 1, the name it reports. The binding values are asserted first in each case.
+- **Contract checks added with the fix.**
+  - `scan_name` is checked against a byte search and the bytewise GNU definition, with names of length 0 to 80 and fillers 0x01, 0x7f, 0x80, 0x81 and 0xff.
+  - A query at a name's own address that stops short of its terminator is rejected even with that name's hashes, on both architectures. Dropping the terminator check fails this test.
+  - `nearest_symbol` gives what the full search gives at each even address within 64 bytes of `inner_function`. This holds with each other symbol aliased to `inner_function`'s address, and with each other symbol moved 2 bytes above it with an unterminated name. Taking the first of equal addresses instead of the last fails this test.
+- **Host replay of the staged load set at the head.** The driver's passes over names went from 41,495 to 14,173 and their bytes from 5.89 MB to 1.97 MB (13,833 combined NUL and hash passes and 340 compares). Every lookup ends where it ended on main. claim-lint:ok: 13,495 of 13,971 in librustc_driver and 476 of 13,971 in libc.so on both trees (`r1-profile-main-mac.txt`, `r1-profile-head-mac.txt` in the lane notes). Relocating the whole scope on the Mac took 1.40 ms (1.57 ms first) and takes 1.25 ms (1.30 ms first). macOS's `bcmp` is word-wide, so most of the guest's `bcmp` saving does not show on the host. One nearest-symbol search on the driver took 0.41 to 0.62 ms (20,122 NUL searches) and takes 0.046 ms (1).
+
+Deviations, each with its reason (DEV-39(2)):
+
+- **A scope whose first object prefers SysV keeps the separate NUL search.** The combined pass computes the GNU hash. The x86-64 libc.so is pinned to SysV only (`build.sh`, `libc_hash_style=sysv`), so there the GNU hash would be extra work. The compare skip applies to both architectures.
+- **`HASH_COMPUTATIONS` counts the combined pass as one GNU hash.** L1's `repeated_symbol_index_is_hashed_once` asserts one GNU hash per distinct index, and the combined pass is that hash.
+- **dladdr's choice is made in two passes, not by changing `max_by_key`'s order.** The numeric pass admits a symbol whose name's first byte is in the string table and nonzero. Only an unterminated chosen name, which no linker writes, sends the search back to the old full scan, so the answer is the old scan's in that case too.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
