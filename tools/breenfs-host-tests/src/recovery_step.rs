@@ -1,25 +1,37 @@
 //! D10 slice 1 supplies fixed settled receipts to the production decision.
 //! The recording disk supplies REAL DEAD records and publication, independent
 //! of reachability of the arithmetic trace on a level-1, 79-node SPACE tree.
-use super::*;
-use crate::{recording::RecordingDevice, test_image};
 use super::super::{
     commit::DeviceStore,
     reserve::{PricedCut, SettledStep, StepKind, Stock},
     space::{self, Error},
     txn::Transaction,
 };
+use super::*;
+use crate::{recording::RecordingDevice, test_image};
 
-const REAP: Stock = Stock { blocks: 636, units: 159 };
-const FLOOR: Stock = Stock { blocks: 1908, units: 477 };
+const REAP: Stock = Stock {
+    blocks: 636,
+    units: 159,
+};
+const FLOOR: Stock = Stock {
+    blocks: 1908,
+    units: 477,
+};
 const BLOCK_SLACK: u64 = 10_000;
 
 fn stock(units: u64) -> Stock {
-    Stock { blocks: BLOCK_SLACK + 4 * units, units }
+    Stock {
+        blocks: BLOCK_SLACK + 4 * units,
+        units,
+    }
 }
 
 fn cut(units: u64, deletion_floor: Stock) -> PricedCut {
-    PricedCut { free: stock(units), deletion_floor }
+    PricedCut {
+        free: stock(units),
+        deletion_floor,
+    }
 }
 
 fn reap(before: PricedCut, after: PricedCut) -> SettledStep {
@@ -40,16 +52,22 @@ fn disk_with_dead(count: u64) -> (Arc<RecordingDevice>, Superblock) {
     let mut files = Files::new(store, &initial, 1, true).unwrap();
     files.create_empty_root(b"staged", Time::default()).unwrap();
     for i in 0..count {
-        files.create_empty_root(std::format!("dead-{i}").as_bytes(), Time::default()).unwrap();
+        files
+            .create_empty_root(std::format!("dead-{i}").as_bytes(), Time::default())
+            .unwrap();
     }
     let created = files.fsync(disk.as_ref(), &mut committer).unwrap();
     let mut files = Files::new(DeviceStore(disk.as_ref()), &created, 1, true).unwrap();
     for i in 0..count {
-        files.delete_root(std::format!("dead-{i}").as_bytes()).unwrap();
+        files
+            .delete_root(std::format!("dead-{i}").as_bytes())
+            .unwrap();
     }
     let installed = files.fsync(disk.as_ref(), &mut committer).unwrap();
     assert_eq!(
-        space::dead_nodes(&DeviceStore(disk.as_ref()), installed.space_root).unwrap().len(),
+        space::dead_nodes(&DeviceStore(disk.as_ref()), installed.space_root)
+            .unwrap()
+            .len(),
         count as usize,
     );
     (disk, installed)
@@ -62,16 +80,26 @@ fn publish_reap(
     step: SettledStep,
 ) -> Result<Superblock, Error> {
     let mut txn = Transaction::new_owned(
-        DeviceStore(disk), installed.space_root, installed.generation + 1,
-    ).unwrap();
+        DeviceStore(disk),
+        installed.space_root,
+        installed.generation + 1,
+    )
+    .unwrap();
     let blocks = txn.reap_reservation_blocks().unwrap();
     let dead = txn.reap_step().unwrap().unwrap();
     txn.settle().unwrap();
-    let grant = ledger.reserve_settled(step.before.free.blocks, blocks, Operation::DeleteSnapshot, step)?;
+    let grant = ledger.reserve_settled(
+        step.before.free.blocks,
+        blocks,
+        Operation::DeleteSnapshot,
+        step,
+    )?;
     let mut committer = Committer::new(installed.clone());
     let selected = committer.commit(disk, &mut txn, &BTreeMap::new()).unwrap();
     ledger.release(grant);
-    assert!(!space::dead_nodes(&DeviceStore(disk), selected.space_root).unwrap().contains(&dead));
+    assert!(!space::dead_nodes(&DeviceStore(disk), selected.space_root)
+        .unwrap()
+        .contains(&dead));
     Ok(selected)
 }
 
@@ -91,10 +119,64 @@ fn fourteenth_reap_defers_before_write() {
     assert_eq!(dead.len(), 1);
     let events = disk.events().len();
     let result = publish_reap(d, &installed, &mut ledger, reap(before, cut(395, FLOOR)));
-    assert_eq!(result.err(), Some(Error::ENOSPC), "395 units would strand the next route");
+    assert_eq!(
+        result.err(),
+        Some(Error::ENOSPC),
+        "395 units would strand the next route"
+    );
     assert_eq!(ledger.outstanding(), 0);
     assert_eq!(disk.events().len(), events);
     assert_eq!(recover::recover(d, false).unwrap(), installed);
     let surviving = space::dead_nodes(&DeviceStore(d), installed.space_root).unwrap();
     assert_eq!(surviving.first(), dead.first());
+}
+
+fn reserve_result(
+    ledger: &mut Ledger,
+    operation: Operation,
+    step: SettledStep,
+) -> Result<(), Error> {
+    let grant =
+        ledger.reserve_settled(step.before.free.blocks, step.peak.blocks, operation, step)?;
+    ledger.release(grant);
+    Ok(())
+}
+
+// The formula is the plan's envelope for this fixture, not a general route
+// price. Each argument describes the corresponding cut's settled SPACE.
+fn route_envelope(space_height: u64, space_nodes: u64) -> Stock {
+    let blocks = 3 * Estimate {
+        space_height,
+        space_nodes,
+        space_changes: 884,
+        ..Estimate::default()
+    }
+    .blocks()
+    .unwrap();
+    Stock {
+        blocks,
+        units: blocks / 4,
+    }
+}
+
+#[test]
+fn admission_compares_with_the_successor_price() {
+    let before = cut(640, route_envelope(1, 79));
+    let join = cut(481, route_envelope(1, 79));
+    let split = cut(481, route_envelope(2, 80));
+    assert_eq!(
+        (join.deletion_floor.units, split.deletion_floor.units),
+        (477, 486)
+    );
+    let mut ledger = Ledger::new(10_485);
+    assert_eq!(
+        reserve_result(&mut ledger, Operation::Allocate, reap(before, join)),
+        Ok(())
+    );
+    assert_eq!(
+        reserve_result(&mut ledger, Operation::Allocate, reap(before, split)),
+        Err(Error::ENOSPC),
+        "the same candidate stock funds the old SPACE price but not the successor's",
+    );
+    assert_eq!(ledger.outstanding(), 0);
 }
