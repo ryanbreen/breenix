@@ -573,6 +573,24 @@ production path with a fixed state or interleaving. Record the red result
 on the old path and run the reached checks once on the final code state.
 DEV-30 excludes effort suites.
 
+For the reader oracle in PR 3, hold the worker's MountLock after a prefix
+has been sealed and before its private apply finishes. Run pathname lookup,
+stat and open both from warm metadata and with a forced base-node miss.
+Require each read to finish with the expected inode incarnation, attributes
+or open pin before releasing the worker. Force the miss with the named
+checkpoint node evicted from the cache and let the fixture's device reads
+complete independently. Count MountLock attempts and generation pin
+registrations on the reading thread. The target for both is zero. In a
+separate ordering of the same fixture, pause a reader after acquiring its
+view, install a replacement, and advance reuse eligibility. The old base
+must remain pinned until that reader drops the view. An open racing the
+replacement must revalidate the binding before taking its inode pin.
+Current lookup and open enter `passes()`; a stat cache miss enters it
+through `read_attr_snapshot()`. `passes()` first takes `foreground_lock()`,
+so those old paths fail the lock-attempt assertion before reading the
+tree. [Lookup, open and stat](../../kernel/src/fs/breenfs/vfs.rs#L6892)
+[Read passes and pinning](../../kernel/src/fs/breenfs/vfs.rs#L3941)
+
 | PR | Scope | First check and evidence |
 | --- | --- | --- |
 | 1 | This design and the D7 plan | Review the credit derivation, live-view/sync cuts and ratio arithmetic. Documentation only. |
@@ -687,6 +705,20 @@ The paired fixture includes the data block and its possible unit break.
 ```
 
 ## Predictions from D7
+
+Check the sensitivity of the create bridge to remaining admission and
+preparation costs and blocked time. One 10,000 µs wait over 10,000 files
+adds 1 µs to the per-file average.
+
+```py
+>>> round(admission_ratio(25.6878, 4.1636, 28.0794, 20.1279, 0, 0, 0), 3)
+1.747
+>>> round(admission_ratio(25.6878, 4.1636, 28.0794, 20.1279, 8.2415, 0, 0), 3)
+3.558
+>>> round(admission_ratio(25.6878, 4.1636, 28.0794, 20.1279, 8.2415, 0, 10_000 / 10_000), 3)
+3.798
+
+```
 
 These are planning estimates for the warm path with space and queue
 headroom. Use the paired DEV-196 Breenix median B and Linux median L.
