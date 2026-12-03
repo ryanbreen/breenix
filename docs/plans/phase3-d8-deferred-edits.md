@@ -251,13 +251,15 @@ installed ORPHAN and TRIM record enters one bounded cleanup service.
 Recovery funds the service from the existing v1 recovery reserve before ordinary
 allocation, irrespective of which producer wrote a record. Live queue and
 service grants are lost on a crash, and v1 records carry no producer
-identity. Under DEV-220(2), exact and deferred admission may make a cleanup
-record durable only if the total outstanding cleanup debt in blocks and
-complete node units fits the recovery reserve. Deduct that debt from the
-batch's `B` and `U` budgets. An admission outside the bound goes through
-ordered exact admission. Recovery uses the service until the installed
-records are gone and returns the reserve. Reaping DEAD descendants adds
-one bounded service slice with the existing reaper's separate allowance.
+identity. DEV-221(1–3) narrows DEV-220(2). Deduct reserve-backed cleanup
+debt from the batch's `B` and `U` budgets. Deferred admission that would
+exceed either budget takes the ordered exact path. Exact operations can
+still write the required v1 ORPHAN using ordinary allocation whenever
+main's exact path succeeds. Recovery services reserve-backed work first
+and returns the reserve when that work settles. DEV-221(2) requires
+reserve-backed and deferred records to recover without ENOSPC or a latch.
+Exact debt above the cap retains main's recovery behavior. Reaping DEAD
+descendants adds one bounded service slice with the existing reaper's separate allowance.
 No new OP/ORPHAN kind is written. An empty directory is removed whole in
 its namespace transaction, since v1 forbids a zero-link directory orphan.
 
@@ -265,7 +267,14 @@ The v1 superblock reserve is a block count. Admission must also hold the
 complete node units through install. A pre-D8 image can have the full
 block count in runs shorter than one node. The existing COW transaction
 cannot start cleanup on such an image if it also has no promotable
-PENDING run.
+PENDING run. Under DEV-221(1) the fragmented pre-D8 image retains main's
+writable mount outcome. Bootstrap repair is tracked separately in #3511.
+
+The exact path can draw on the v1 global reserve for unlink. When
+ordinary headroom runs out, a successful exact unlink can publish the
+last available node units as allocated while both old and new orphans
+stay pinned. The admission flags remain gated pending a ruling on how
+to preserve previously held recovery capacity at that cut.
 
 ## Live view and operation semantics
 
@@ -794,6 +803,14 @@ flag. PR 4 owns shared reservations and retirement for all producers
 through install and protected retry. Its oracle accepts a create under
 fixed competing allocation pressure and checks durable visibility after
 reopen. Changing either flag requires a coordinator ruling.
+
+The one-leaf certificate covers a non-directory overwrite with both
+binding post-images in one record. The worker applies it through the
+existing v1 rename operation. Directory moves take ordered exact
+admission so the existing ancestor walk and its error semantics remain
+in one place. Recovery reads detached writable roots with the v1 TRIM
+bit set and uses the live trim estimate to provision each slice. A
+refusal before writes leaves the v1 TRIM intact for a later service pass.
 
 On a create-open, a provisional slot owns the name and next inode
 through descriptor preparation. A refusal leaves the visible sequence,

@@ -205,6 +205,35 @@ impl Committer {
             Ok(prepared.sb)
         })
     }
+
+    /// Optional v1 recovery trim. A refusal during private preparation can
+    /// leave the record pending. Once writes begin, propagate any failure.
+    pub(super) fn commit_recovery_trim<S: NodeStore>(
+        &mut self,
+        device: &dyn BlockDevice,
+        files: &mut super::ops::Files<'_, S>,
+    ) -> Result<Option<Superblock>, Error> {
+        use super::ops::Error as FsError;
+
+        match files.prepare_commit_trimming(u64::MAX, Some(&mut None)) {
+            Ok(_) => (),
+            Err(FsError::ENOMEM | FsError::ENOSPC | FsError::Metadata(btree::ReadFailure {
+                cause: btree::ReadCause::Allocation, ..
+            })) => return Ok(None),
+            Err(FsError::Metadata(failure)) => return Err(Error::NodeRead(failure)),
+            Err(_) => return Err(Error::EIO),
+        }
+        let frozen = self.freeze()?;
+        let prepared = match frozen.prepare_settled_files(device, files) {
+            Ok(prepared) => prepared,
+            Err(Error::BlockRead(BlockError::OutOfMemory) | Error::NodeRead(btree::ReadFailure {
+                cause: btree::ReadCause::Allocation, ..
+            })) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        prepared.write_direct(device, &prepared.data)?;
+        Ok(Some(prepared.sb))
+    }
     fn committing(
         &mut self,
         operation: impl FnOnce(&FrozenCommit) -> Result<Superblock, Error>,

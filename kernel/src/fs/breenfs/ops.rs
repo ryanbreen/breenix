@@ -1878,7 +1878,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
 
     pub fn namespace_bound(&self) -> Result<(Option<super::deferred::SpaceBound>, bool), Error> {
-        if !self.supports_funded_checkpoint() { return Ok((None, false)); }
+        if self.roots.len() != 1 || self.default.is_some() || self.staging.is_some() || self.has_trims() {
+            return Ok((None, false));
+        }
         Ok(self.txn.certify_single_leaf_namespace(self.root.root)?)
     }
 

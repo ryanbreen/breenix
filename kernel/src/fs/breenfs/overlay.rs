@@ -163,7 +163,7 @@ impl Live {
     pub(super) fn required_generation(&self, ino: Option<u64>) -> Option<u64> {
         self.queue.open().chain(self.queue.sealed()).find_map(|queued| {
             let record = &queued.record;
-            ino.is_none_or(|ino| record.ino == ino || record.dir == ino)
+            ino.is_none_or(|ino| record.affects(ino))
                 .then_some(record.generation)
         })
     }
@@ -233,7 +233,23 @@ pub(super) enum Action {
     Create,
     Link,
     Unlink,
+    Rename(Rename),
+    Rmdir,
     Setattr(ops::SetAttr, Time),
+}
+
+#[derive(Clone)]
+pub(super) struct Rename {
+    pub(super) from_dir: u64,
+    from: [u8; 255],
+    len: u8,
+    old_parent: Inode,
+    pub(super) replaced: u64,
+    pub(super) victim: Inode,
+}
+
+impl Rename {
+    pub(super) fn from(&self) -> &[u8] { &self.from[..usize::from(self.len)] }
 }
 
 /// Only the worker queue and an attempt own funding. A reader can keep
@@ -287,7 +303,22 @@ impl Record {
         &self.name[..usize::from(self.len)]
     }
     fn is_name(&self, dir: u64, name: &[u8]) -> bool {
-        self.len != 0 && self.dir == dir && self.name() == name
+        self.binding(dir, name).is_some()
+    }
+
+    fn binding(&self, dir: u64, name: &[u8]) -> Option<Option<u64>> {
+        if self.len != 0 && self.dir == dir && self.name() == name {
+            return Some(self.cookie.map(|_| self.ino));
+        }
+        if let Action::Rename(rename) = &self.action {
+            if rename.from_dir == dir && rename.from() == name { return Some(None); }
+        }
+        None
+    }
+
+    pub(super) fn affects(&self, ino: u64) -> bool {
+        self.ino == ino || self.dir == ino || matches!(&self.action,
+            Action::Rename(rename) if rename.from_dir == ino || rename.replaced == ino)
     }
 }
 
@@ -317,7 +348,12 @@ impl View {
                 return Ok(record.parent);
             }
             if record.ino == ino {
-                return Ok(record.child);
+                return if matches!(record.action, Action::Rmdir) { Err(Errno(ENOENT)) }
+                    else { Ok(record.child) };
+            }
+            if let Action::Rename(rename) = &record.action {
+                if rename.from_dir == ino { return Ok(rename.old_parent); }
+                if rename.replaced == ino { return Ok(rename.victim); }
             }
         }
         self.base.root.inode(store, ino).map_err(errno)
@@ -345,8 +381,8 @@ impl View {
     ) -> Result<u64, Errno> {
         ops::valid_name(name).map_err(errno)?;
         self.directory(store, dir)?;
-        if let Some(record) = self.newest_first().find(|record| record.is_name(dir, name)) {
-            return record.cookie.map(|_| record.ino).ok_or(Errno(ENOENT));
+        if let Some(bound) = self.newest_first().find_map(|record| record.binding(dir, name)) {
+            return bound.ok_or(Errno(ENOENT));
         }
         self.base
             .root
@@ -566,6 +602,7 @@ pub(super) enum Edit<'a> {
     Unlink(&'a dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>),
     Rmdir(&'a dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>),
     Link(u64, &'a LinkCheck<'a>),
+    Rename(u64, &'a [u8], RenameMode, &'a RenameCheck<'a>),
     Setattr(SetAttr),
 }
 
@@ -605,12 +642,7 @@ impl Edit<'_> {
                 }
                 let mut parent = view.directory(store, dir)?;
                 check(attributes(dir, parent)?, ino, child.uid)?;
-                // Last-link orphan custody belongs to PR 4. A surviving
-                // hard link requires only the four point edits.
-                if child.nlink <= 1 {
-                    return Ok(None);
-                }
-                child.nlink -= 1;
+                child.nlink = child.nlink.checked_sub(1).ok_or(Errno(EIO))?;
                 child.ctime = at;
                 parent.size = parent.size.checked_sub(1).ok_or(Errno(EIO))?;
                 parent.mtime = at;
@@ -625,7 +657,7 @@ impl Edit<'_> {
             }
             Edit::Rmdir(check) => {
                 let ino = lookup?;
-                let parent = view.directory(store, dir)?;
+                let mut parent = view.directory(store, dir)?;
                 let child = view.directory(store, ino)?;
                 check(attributes(dir, parent)?, ino, child.uid)?;
                 if pins.lock().has_open((ino, child.created_generation)) {
@@ -634,7 +666,48 @@ impl Edit<'_> {
                 if child.size != 0 {
                     return Err(Errno(ENOTEMPTY));
                 }
-                Ok(None)
+                parent.size = parent.size.checked_sub(1).ok_or(Errno(EIO))?;
+                parent.nlink = parent.nlink.checked_sub(1).ok_or(Errno(EIO))?;
+                parent.mtime = at;
+                parent.ctime = at;
+                Ok(Some(Draft { ino, parent, child, cookie: None, action: Action::Rmdir }))
+            }
+            Edit::Rename(from_dir, from, mode, check) => {
+                if *mode != RenameMode::Replace { return Ok(None); }
+                let ino = view.lookup(store, *from_dir, from)?;
+                let replaced = match lookup {
+                    Ok(replaced) if replaced != ino => replaced,
+                    Ok(_) | Err(Errno(ENOENT)) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
+                let mut child = view.inode(store, ino)?;
+                let mut victim = view.inode(store, replaced)?;
+                // Directory moves keep the exact ancestor and held-directory checks.
+                if kind(child.mode)? == NodeKind::Directory || kind(victim.mode)? == NodeKind::Directory {
+                    return Ok(None);
+                }
+                let mut old_parent = view.directory(store, *from_dir)?;
+                let mut parent = view.directory(store, dir)?;
+                check(attributes(*from_dir, old_parent)?, attributes(dir, parent)?,
+                    attributes(ino, child)?, Some(attributes(replaced, victim)?))?;
+                // An overwrite removes the existing destination from this
+                // bucket before inserting the new binding of the same length.
+                let cookie = Some(parent.next_index);
+                parent.next_index = parent.next_index.checked_add(1).ok_or(Errno(EMLINK))?;
+                old_parent.size = old_parent.size.checked_sub(1).ok_or(Errno(EIO))?;
+                if *from_dir == dir { parent.size = old_parent.size; }
+                old_parent.mtime = at;
+                old_parent.ctime = at;
+                parent.mtime = at;
+                parent.ctime = at;
+                child.ctime = at;
+                victim.ctime = at;
+                victim.nlink = victim.nlink.checked_sub(1).ok_or(Errno(EIO))?;
+                let mut source = [0; 255];
+                source[..from.len()].copy_from_slice(from);
+                Ok(Some(Draft { ino, parent, child, cookie, action: Action::Rename(Rename {
+                    from_dir: *from_dir, from: source, len: from.len() as u8, old_parent, replaced, victim,
+                }) }))
             }
             Edit::Link(ino, check) => {
                 let mut child = view.inode(store, *ino)?;
@@ -870,11 +943,12 @@ impl<W: Wait + 'static> BreenFs<W> {
     ) -> Result<Result<u64, ExactAdmission<'_, W>>, Errno> {
         let readers = self.inner.overlay.get().expect("deferred namespace mount");
         let booted = dir & ops::TREE_TAGS == 0
-            && !matches!(edit, Edit::Link(ino, _) if ino & ops::TREE_TAGS != 0);
+            && !matches!(edit, Edit::Link(ino, _) | Edit::Rename(ino, ..) if ino & ops::TREE_TAGS != 0);
         let root_frozen = || booted && self.inner.root_frozen.load(Ordering::Acquire);
         let credit = match edit {
-            Edit::Link(..) | Edit::Unlink(_) => EditCredit::LINK,
-            Edit::Rmdir(_) => EditCredit::RMDIR,
+            // The one-leaf certificate covers these point edits, including
+            // the extra ORPHAN insertion for last-link removal.
+            Edit::Link(..) | Edit::Unlink(_) | Edit::Rename(..) | Edit::Rmdir(_) => EditCredit::LINK,
             Edit::Setattr(_) => EditCredit::SETATTR,
             _ => EditCredit::CREATE,
         };
@@ -991,10 +1065,16 @@ impl<W: Wait + 'static> BreenFs<W> {
             } else {
                 None
             };
-            let mut pins = node.as_ref().map(|_| readers.pins.lock());
+            let removing_dir = matches!(record.action, Action::Rmdir);
+            let mut pins = (node.is_some() || removing_dir).then(|| readers.pins.lock());
             let mut live = readers.live.lock();
             if live.failed || root_frozen() {
                 return Err(Errno(EROFS));
+            }
+            if removing_dir
+                && pins.as_ref().expect("directory pin exclusion").has_open((draft.ino, draft.child.created_generation))
+            {
+                return Err(Errno(EBUSY));
             }
             assert_eq!(live.visible() + 1, seq);
             if live

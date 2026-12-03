@@ -163,15 +163,11 @@ pub(crate) fn recover_detailed(
                 .map_err(|e| Failure::new(e.into(), "orphan-roots", space, "valid-root-item"))?;
             roots.push((k.offset, root));
         }
-        for (id, root) in roots {
+        for (id, root) in &roots {
             if root.flags & 1 != 0 { continue; }
             // Descendants outside the ORPHAN range are verified on demand.
             // Do not turn mount recovery into a whole-filesystem scrub.
             let orphan_failure = |error, stage, expected| Failure::new(error, stage, root.root.addr, expected);
-            // A pending trim (TRIM item) is consistent as it stands: reads
-            // stop at the recorded size and growth finishes the trim first.
-            // The mounted writer's publications continue it, parking a
-            // refused batch, so recovery reclaims orphans only (review M6).
             if !btree::range_limit(
                 &DeviceStore(device), root.root,
                 super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, 0),
@@ -179,7 +175,7 @@ pub(crate) fn recover_detailed(
                 1,
             ).map_err(|error| orphan_failure(error.into(), "orphan-scan", "readable-orphan-range"))?.is_empty()
             {
-                let mut files = super::ops::Files::new(DeviceStore(device), &chosen, id, true)
+                let mut files = super::ops::Files::new(DeviceStore(device), &chosen, *id, true)
                     .map_err(|error| orphan_failure(orphan_error(error), "orphan-open", "valid-files-view"))?;
                 if let Some(readers) = &readers {
                     files.set_reuse_bound(readers.reuse_bound.clone());
@@ -188,6 +184,37 @@ pub(crate) fn recover_detailed(
                 chosen = files
                     .fsync_reclaiming(device, &mut committer)
                     .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?;
+                if let Some(readers) = &readers {
+                    (readers.published)(&chosen);
+                }
+            }
+        }
+        // A detached writable root has no writer to advance its trims.
+        // Price each slice against both the v1 reserve and physical node
+        // units. An old image that cannot supply them keeps its pending trim.
+        for (id, root) in roots {
+            if root.flags & 1 != 0 { continue; }
+            while chosen.ro_compat & format::RO_COMPAT_TRIM != 0 {
+                preemption_point();
+                let failure = |error, stage| Failure::new(error, stage, chosen.space_root.addr, "trim-recovery");
+                let mut files = super::ops::Files::new(DeviceStore(device), &chosen, id, true)
+                    .map_err(|error| failure(orphan_error(error), "trim-open"))?;
+                let Some(paths) = files.next_trim_paths()
+                    .map_err(|error| failure(orphan_error(error), "trim-paths"))? else { break; };
+                let (blocks, units) = files.free_capacity();
+                let Some(required) = paths.trim_estimate().and_then(|price| price.blocks().ok()) else { break; };
+                if required > blocks.min(chosen.global_reserve)
+                    || required.div_ceil((NODE_SIZE / BLOCK_SIZE) as u64) > units
+                {
+                    break;
+                }
+                if let Some(readers) = &readers {
+                    files.set_reuse_bound(readers.reuse_bound.clone());
+                }
+                let mut committer = commit::Committer::new(chosen.clone());
+                let Some(next) = committer.commit_recovery_trim(device, &mut files)
+                    .map_err(|error| failure(error, "trim-commit"))? else { break; };
+                chosen = next;
                 if let Some(readers) = &readers {
                     (readers.published)(&chosen);
                 }

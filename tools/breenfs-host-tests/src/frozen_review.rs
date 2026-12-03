@@ -2422,9 +2422,10 @@ fn d8_large_overwrite_prefix_and_birth_suffix_return_all_scratch() {
         true, 2_415_156_311);
     let replaced = open(&fs, &dest);
     enable_deferred_metadata(&fs);
-    // Use the workspace floor from a 512 MiB guest, not the host fixture's
-    // larger workspace. The names and write fill their operation budgets.
-    fs.inner.state.lock().deferred = Some(Deferred::new(512 * 1024 * 1024).unwrap());
+    // Use the 512 MiB guest's scratch size and the host harness's shared
+    // workspace budget.
+    let scratch = Workspace::new(Deferred::WORKSPACE_FLOOR, 1024 * 1024 * 1024).unwrap();
+    fs.inner.state.lock().deferred.as_mut().unwrap().workspace = Arc::new(scratch);
     fs.rename(ROOT_DIR, &source, ROOT_DIR, &dest, RenameMode::Replace,
         &|_, _, _, _| Ok(())).unwrap();
     let (workspace, generation) = {
