@@ -1275,6 +1275,100 @@ So the fault work the fix removes did leave this row; the code-side saving is ab
 - **Major: the oracle could pass with main's production behavior. Closed (check 02c597726, fix 524ab6bdf).** The model in `tests/private_file_store.rs` decided `copy_now` itself, so a `resolve_file_page` that forced it off restored main's sequence with the oracle green. The same was true for a spare frame that was not taken, which `resolve_file_page` decided with its own inline condition. `the_kernel_fault_decides_the_copy_from_the_access_and_the_mapping` now reads `resolve_file_page`. Both the spare frame and `map_absent`'s `copy_now` must come from `copies_at_once` over the faulting access and the mapping, each input bound once, and `copy_resident` must take that spare. The check was red at 16d21e66d, on the spare's inline condition. The fix routes the spare through `copies_at_once`. At the fix, forcing `copy_now` to `false` makes the check fail, and so does a spare that is not taken (one run each, restored after).
 - Deviation (DEV-39(2)): the call site is checked by reading its source, as `executable_frame_sync_structure` does, not by running it. `resolve_file_page` needs the kernel's page table, cache and locks, which a host test cannot link. The fault sequence itself stays driven through `private_store::map_absent`.
 
+## S2. Directory enumeration allocations (December 3)
+
+### Baseline census
+
+`s2readdir-profile-main-20261203` ran the standard warmed `disk.walk` workload at
+`7dd1f7e7e` with a scratch ARM64 `profile` kernel. The census starts with the
+first `O_DIRECTORY` open of the walk's target and ends at the loop's final
+clock read. It charges heap requests and IRQ-mask openings to that thread
+outside interrupt context, including allocation work in retried passes. It
+keeps fixed-size records during the capture and emits them at stop. The
+instrumented receipt reports 10,000 files in 2.761 ms. That receipt is for
+attribution. The forecast uses the uninstrumented comparison below.
+
+| Timed operation | Calls | Heap requests, total / per call | IRQ-mask openings, total / per call |
+|---|---:|---:|---:|
+| Directory openat | 106 | 1,060 / 10.00 | 8,237 / 77.71 |
+| getdents64 | 212 | 22,293 / 105.16 | 47,663 / 224.83 |
+| Directory close | 106 | 0 / 0.00 | 636 / 6.00 |
+
+Each directory had one nonempty 8,192-byte request and one EOF request. The
+positive replies delivered 10,317 entries including dots and copied 408,440
+bytes to user space. Across the 212 calls that is 48.67 entries and 1,926.60
+copied bytes per call. Positive replies averaged 97.33 entries and 3,853.21
+bytes; the largest was 4,048 bytes. Successive records agreed on the resume
+cookie in 106 of 106 directories. The 428-call figure reported with S1 includes
+calls elsewhere in the profiled case; the timed S2 loop has 212.
+
+| getdents64 allocation site | Requests / call | Requests / sample | Requested sizes in bytes |
+|---|---:|---:|---|
+| Single-key DIR_INDEX decode via `dir_records` | 47.67 | 10,105 | 160 each |
+| Owned DIR_INDEX names | 47.67 | 10,105 | 4–15, of which 10,000 are 15 |
+| Reply packing Vec | 4.41 | 935 | 24–6,144 |
+| BreenFS pass batch Vec | 2.92 | 618 | 192–6,144 |
+| Other Vec storage on the directory metadata path | 1.50 | 318 | 128 each |
+| Retained-open dot names | 1.00 | 212 | 1 and 2 |
+
+Directory open uses two descriptor allocations (56 and 80 bytes), four
+further new Vec allocations (96, pathname length 116–146, 224 and 256 bytes
+in this fixture), and four Vec resizes (192, 384, 448 and 896 bytes). The
+remaining open allocations converge on `RawVec::finish_grow` in the link
+register capture. The per-call CSV and complete site/size histogram are in
+`~/Library/Caches/fastr-rollout/2026-12-03/s2readdir/census/`, alongside
+`census.patch` and `census-summary.txt` one level up.
+
+### Ranked fixes and forecast
+
+The reference is S1's plain main half, 2.231 ms against 1.447 ms (1.542×).
+Allow about 30 ns for a small allocate/free pair, including its existing IRQ
+bookkeeping. This is a forecast assumption. The profile counts work and
+puts allocator code in the listing's kernel samples, with too few samples
+to establish a per-allocation service time.
+
+1. **Decode exactly one DIR_INDEX record directly.** Format v1 gives the
+   cookie key exactly one record. Decode that directly in both the
+   transaction and published namespace visitors. Keep the variable-count
+   `DIR_ENTRY` collision-bucket decoder. Expect 10,105 fewer heap requests
+   per sample (47.67 per call), about 0.30 ms, for **walk 1.54× → 1.33×**.
+2. **Grow syscall reply staging to one bounded page after a small buffer fills.** Keep initial lazy growth. When a
+   growth would cross the small-buffer threshold, try a 4 KiB reservation
+   bounded by the caller's byte count. If that reservation fails, keep
+   ordinary fallible growth. A 4 KiB reply can then avoid the remaining
+   intermediate reallocations. A small reply or EOF keeps its small or empty
+   allocation. Expect about 300 fewer resize requests (the 100 full-size
+   directories each skip three grows) and fewer bytes moved as the Vec
+   grows. Allow 0.03 ms for **walk 1.33× → 1.31×**.
+3. **Combine owned names into a reply batch.** The 10,105 name allocations
+   have the next large upside, up to another 0.30 ms (walk **1.31× → 1.10×**
+   at the same unit cost). A batch whose names the sink can borrow would
+   need a shared VFS representation change. Keep that option for the
+   directory-view work. The 212 dot allocations and 618 batch-vector
+   allocations save less, about 0.02 ms together at the small-allocation
+   rate, and can be addressed with the representation.
+4. **Directory opens.** At 1,060 allocations, even removing the 1,060
+   measured open allocations would save only about 0.03 ms (0.02×) at the same unit
+   cost. Leave opens to the pathname and retained-view work.
+
+The timed disk create, stat, unlink, fsync and sequential paths do not
+enumerate directories. Their setup and cleanup can enumerate. Cargo/rustc
+rows can enumerate during the timed command. Earlier profiles show 2–6
+getdents calls for the short rustc probes and 54–72 for the self-host
+compiles. Their paid enumeration time is at most a few tens of microseconds
+on the short probes and under 1 ms per long build in those profiles. Predict
+no change at two decimal places for those rows, including the Cargo rows
+whose directory counts were not isolated. `disk.walk` is the named timing
+forecast. Evaluate the 35 rows against their own Linux halves.
+
+Keep cookie order, the byte ABI, the mount-pass retry boundary, and the
+single copy after the pass completes. Check the allocation budget on a
+fixed warm directory and on reply staging, then boot the three suites in
+one session. The decoder change covers the existing exact and staged
+visitors. The staging change belongs to the ordinary open-directory
+getdents64 path. Neither requires the shared directory-view interface in
+the original D6 proposal.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
