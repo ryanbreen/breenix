@@ -1041,9 +1041,9 @@ pub mod owner {
         /// kick off.
         fn masked(&self) -> bool;
         /// Run `f` with this CPU's IRQs and FIQs both masked, passing it the
-        /// CPU it runs on, named inside the masked section. Nothing else on
-        /// this CPU runs while `f` edits the CPU's own magazines: no hit, no
-        /// slow path and no drain interrupt.
+        /// CPU it runs on, named inside the masked section. No hit, slow
+        /// path or drain interrupt on this CPU runs while `f` edits the
+        /// CPU's own magazines.
         fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R;
         /// Between two polls of a wait.
         fn relax(&mut self);

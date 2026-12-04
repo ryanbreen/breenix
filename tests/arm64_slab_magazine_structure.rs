@@ -561,7 +561,7 @@ fn close_paren(code: &str, open: usize) -> usize {
 /// - `KernelEnv::quiet` runs its closure under `arch_without_interrupts`
 ///   (which sets I and F) and names the CPU inside it.
 /// - Each `serve_mailbox` call in `magazine.rs`, apart from the drain
-///   interrupt's (taken with DAIF fully set), is inside an `env.quiet(`.
+///   interrupt's (taken with DAIF.I and DAIF.F set), is inside an `env.quiet(`.
 #[test]
 fn inline_mailbox_service_runs_with_irqs_and_fiqs_masked() {
     let kmem = strip_comments(&repo_text(KMEM));

@@ -501,7 +501,7 @@ fn the_fronts_one_retry_after_an_owner_answers_or_withholds_a_full_magazine() {
 }
 
 /// Review of #3537 (Major): a requester that migrates during reclaim still
-/// has every other CPU's magazines asked for. The front's request starts on
+/// asks each CPU holding the class, B included. The front's request starts on
 /// A and drains A, is on B when it asks the others, and retries on C. B
 /// holds the class's only supply and takes its drain interrupt; the request
 /// runs unmasked, so on B it would take B's interrupt too. When B is left
