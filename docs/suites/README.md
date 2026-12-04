@@ -2522,7 +2522,7 @@ and framebuffer's PCI owner; `device` has three for identity, resources and
 the firmware framebuffer claim. The [E19 contract](../metal/gt710.md) describes
 the required records and completed-capture scoring. The third milestone uses
 the host-run `console/acceptance` case: the same capture must pass those GT 710
-reporting categories, screen/font read-back and E16's complete 88-case `console`
+reporting categories, screen/font read-back and E16's complete 89-case `console`
 suite, including its memory reclamation record.
 
 Filesystem categories may declare `"root": "breenfs"`. The guest emits `SUITE filesystem ROOT <fs>` before its cases; the verdict requires exactly one valid declaration and scores that category only on the named root. The default ext2 run omits the category.

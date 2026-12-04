@@ -2,6 +2,7 @@
 
 use libbreenix::fs::{self, O_RDONLY};
 use libbreenix::io;
+use libbreenix::types::Fd;
 use libbreenix::process::gettid;
 use libbreenix::time::{now_monotonic, sleep_ms};
 
@@ -166,7 +167,21 @@ fn sample_cpu_ticks() {
     }
 }
 
+/// The heartbeat and counter lines are for the boot gates, which read serial,
+/// not for a person at the console: write them to the console's serial line
+/// only (ruling DEV-235). Without that device they stay on the console.
+fn serial_only() {
+    if let Ok(serial) = fs::open("/dev/console-serial", fs::O_WRONLY) {
+        let _ = io::dup2(serial, Fd::STDOUT);
+        let _ = io::dup2(serial, Fd::STDERR);
+        if serial.raw() > 2 {
+            let _ = io::close(serial);
+        }
+    }
+}
+
 fn main() {
+    serial_only();
     let tid = gettid().map(|tid| tid.raw()).unwrap_or(0);
     let mut next_dump_ms = 20_000;
     let mut sample = 1;

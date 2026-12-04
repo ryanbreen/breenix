@@ -796,8 +796,8 @@ impl TtyDevice {
     pub fn set_session(&self, session: Option<ProcessId>) {
         *self.session.lock() = session;
         // While a session other than init's has the console (a getty and its
-        // login), the screen console draws only kernel warnings and errors
-        // among the console's own output.
+        // login), the screen console draws the console's own output and no
+        // kernel record until a panic.
         if self.is_console() {
             crate::console::console_session(
                 session.is_some_and(|sid| sid.as_u64() != crate::process::RESERVED_INIT_PID),

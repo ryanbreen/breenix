@@ -16,6 +16,9 @@ pub enum DeviceType {
     Kmsg,
     /// Root-only suite records sent solely to the evidence UART.
     ScreenEvidence,
+    /// /dev/console-serial - root-only, write-only: the console's serial line
+    /// without its screen, for diagnostics and harness receipts (ruling DEV-235).
+    ConsoleSerial,
     /// /dev/zero - discards writes, reads return zero bytes
     /// claim-lint:ok: kernel/src/fs/devfs/mod.rs device_read fills the buffer with 0.
     Zero,
@@ -49,6 +52,7 @@ impl DeviceType {
             DeviceType::Ufs => 44,
             DeviceType::Kmsg => 9,
             DeviceType::ScreenEvidence => 40,
+            DeviceType::ConsoleSerial => 45,
             DeviceType::Zero => 3,
             DeviceType::Console => 4,
             DeviceType::Tty => 5,

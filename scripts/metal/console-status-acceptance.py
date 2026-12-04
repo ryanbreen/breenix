@@ -37,7 +37,9 @@ def retained_diff(capture, head):
 def console_duration(path, events):
     """Time this suite's DONE, rather than a later aggregate final marker."""
     serial = (path / 'serial.txt').read_bytes()
-    done = list(re.finditer(rb'^SUITE console DONE passed=88 failed=0 skipped=0 total=88\r?$', serial, re.M))
+    cases = sum(len(c['cases']) for c in json.loads((ROOT / 'docs/suites/console.json').read_text())['categories'])
+    record = f'SUITE console DONE passed={cases} failed=0 skipped=0 total={cases}'.encode()
+    done = list(re.finditer(rb'^' + re.escape(record) + rb'\r?$', serial, re.M))
     handoff = [Decimal(str(e['t'])) for e in events if e.get('event') == 'handoff']
     stamps = [(Decimal(t), int(offset)) for t, offset in
               (line.split() for line in (path / 'serial.ts').read_text().splitlines())]

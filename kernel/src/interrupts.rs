@@ -433,6 +433,8 @@ extern "x86-interrupt" fn double_fault_handler(
     }
 
     // Log comprehensive debug info before panicking
+    // A held console draws this fatal report (ruling DEV-235).
+    crate::console::panic_began();
     log::error!("==================== DOUBLE FAULT ====================");
     log::error!("CR2 (faulting address): {:#x}", cr2);
     log::error!("Error Code: {:#x}", error_code);
@@ -730,6 +732,8 @@ extern "x86-interrupt" fn divide_by_zero_handler(mut stack_frame: InterruptStack
     // Increment preempt count on exception entry
     crate::per_cpu::preempt_disable();
 
+    // A held console draws this fatal report (ruling DEV-235).
+    crate::console::panic_began();
     log::error!("EXCEPTION: DIVIDE BY ZERO\n{:#?}", stack_frame);
     #[cfg(feature = "test_divide_by_zero")]
     {
@@ -761,6 +765,8 @@ extern "x86-interrupt" fn invalid_opcode_handler(mut stack_frame: InterruptStack
     // Increment preempt count on exception entry
     crate::per_cpu::preempt_disable();
 
+    // A held console draws this fatal report (ruling DEV-235).
+    crate::console::panic_began();
     log::error!(
         "EXCEPTION: INVALID OPCODE at {:#x}\n{:#?}",
         stack_frame.instruction_pointer.as_u64(),
@@ -1284,6 +1290,8 @@ extern "x86-interrupt" fn page_fault_handler(
         .then(|| crate::memory::stack::is_guard_page_fault(accessed_addr))
         .flatten()
     {
+        // A held console draws this fatal report (ruling DEV-235).
+        crate::console::panic_began();
         log::error!("STACK OVERFLOW DETECTED!");
         log::error!("Attempted to access guard page at: {:?}", accessed_addr);
         log::error!("Stack bottom (guard page): {:?}", stack.guard_page());
@@ -1359,6 +1367,8 @@ extern "x86-interrupt" fn page_fault_handler(
         return;
     }
 
+    // A held console draws this fatal report (ruling DEV-235).
+    crate::console::panic_began();
     crate::serial_println!("EXCEPTION: PAGE FAULT");
 
     // CRITICAL: Enhanced diagnostics for CR3 switch debugging
@@ -1513,6 +1523,8 @@ extern "x86-interrupt" fn stack_segment_fault_handler(
     // Check if this came from userspace
     let from_userspace = (stack_frame.code_segment.0 & 3) == 3;
 
+    // A held console draws this fatal report (ruling DEV-235).
+    crate::console::panic_began();
     log::error!("EXCEPTION: STACK SEGMENT FAULT (#SS)");
     log::error!("  Error Code: {:#x}", error_code);
 
