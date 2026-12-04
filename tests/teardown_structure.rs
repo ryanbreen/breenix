@@ -8726,8 +8726,8 @@ fn validate_commit_leg_and_group_refusal_tallies(
 
     // init_designation: the leg runs in its own window, after the
     // construction custody counters are read and before the designation
-    // window opens; commit moves nothing, construction and release balance,
-    // and construction took at least the root.
+    // window opens; commit moves the tally by 0 frames, construction plus
+    // release by 0, and construction takes at least 1 frame (the root).
     let init = collapsed(function_body(provider, "init_designation_oracle_test"));
     for required in [
         "let commit_window = match crate::memory::frame_tally::OracleWindow::open() {",
