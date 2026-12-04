@@ -2225,7 +2225,20 @@ DEV-247(1) traced the slab PR's disk.sequential-read rise to the copy-out block 
 
 ### 26.5 Measured
 
-The interleaved sitting (before = main, after = this head) is recorded below once it has run.
+One interleaved sitting on frozen detached trees, before = main d9364b627, after = cd070eb7c (this change), in the order before, after, before, after. Each run is `--cases sequential,network` with 5 samples and its own Linux half. The runs started at 05:07, 05:11, 05:12 and 05:13 ET at 1-minute loads of 8.46, 8.66, 6.61 and 5.36, under the breenix-bench-sitting lock, with no restic running. The rig kernels read back 0x3c/0x38 (before) and 0x0/0x0 (after) on the check in 26.3.
+
+Pooled medians over 10 samples per tree, with the after/before change:
+
+| row | Breenix before | Breenix after | Breenix change | ratio B/L before | ratio B/L after | ratio change |
+|---|---:|---:|---:|---:|---:|---:|
+| disk.sequential-read | 0.0763 s | 0.0749 s | -1.74% | 1.725 | 1.662 | -3.65% |
+| disk.sequential-write | 0.5513 s | 0.5551 s | +0.69% | 1.541 | 1.632 | +5.88% |
+| network.scp-download | 0.1673 s | 0.1671 s | -0.12% | 1.596 | 1.652 | +3.49% |
+
+- In 3 of 3 rows the after range overlaps the before range, and no Breenix median rises by more than 3%. By DEV-82(2), no row is slower.
+- The two ratio rises come from the Linux halves: Linux's pooled medians fell 4.90% (sequential-write) and 3.49% (scp-download) while Breenix's moved +0.69% and -0.12%. Sequential-write's first before run had Linux at 0.5364 s against 0.3367-0.3428 s in the other three runs.
+- By pair, Breenix's after/before change is: sequential-read -8.13% and +0.30%; sequential-write -16.03% and +0.40%; scp-download +3.37% and +1.19%. In scp-download's first pair the after range (0.1330-0.2800 s) contains the before range (0.1670-0.1787 s).
+- The sitting does not show 0x0 reading slower than main's 0x3c/0x38 on the copy-heavy row (sequential-read). It does not show a gain past the host's noise either.
 
 ## Appendix: artifacts
 
