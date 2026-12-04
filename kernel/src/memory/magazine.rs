@@ -1477,6 +1477,11 @@ pub mod owner {
             }
         }
 
+        /// The latest request generation published to owner `cpu`.
+        pub fn requested(&self, cpu: usize) -> u64 {
+            self.slot(cpu).map_or(0, |caches| caches.owner.request.load(Ordering::Acquire))
+        }
+
         /// The last request generation owner `cpu` acknowledged.
         pub fn acknowledged(&self, cpu: usize) -> u64 {
             self.slot(cpu).map_or(0, |caches| caches.owner.ack.load(Ordering::Acquire))

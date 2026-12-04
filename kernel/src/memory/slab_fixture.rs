@@ -4,12 +4,16 @@
 //! oracle can seed exact rounds and interrupt a real hit without touching the
 //! kernel's own caches. Boot-tests only. The test SGI
 //! (`constants::SGI_TEST_ACTION`) runs one armed action on this cache from
-//! hard IRQ context; production kernel allocations do not select it.
+//! hard IRQ context; production kernel allocations do not select it. The
+//! production drain interrupt (`kmem::drain_interrupt`) serves this cache's
+//! mailbox after the kernel's, so a remote drain of the fixture
+//! (`drain_others`) goes through the kernel's request, kick and handler.
 
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
-use super::kmem::{install_root, named_cpu, KernelPages};
+use super::kmem::{install_root, named_cpu, KernelEnv, KernelPages};
+use super::magazine::owner::WaitEnd;
 use super::magazine::{CpuCaches, Kmem};
 use crate::arch_impl::aarch64::constants::MAX_CPUS;
 use crate::arch_impl::aarch64::slab_window::{self, FastRoot};
@@ -90,6 +94,49 @@ pub fn drain_local() {
             FIXTURE.owner_drain_local(cpu, true);
         }
     });
+}
+
+/// Ask the other owners holding the class to drain it, from this CPU, as
+/// `KernelSmall::drain_others` asks for the kernel's caches: the request,
+/// the `SGI_SLAB_DRAIN` kick and the bounded wait. Returns whether each asked
+/// owner acknowledged before the deadline.
+pub fn drain_others() -> bool {
+    FIXTURE.drain_others(named_cpu(), Some(CLASS), &mut KernelEnv) == WaitEnd::Complete
+}
+
+/// The latest drain request generation published to CPU `cpu`'s owner.
+pub fn requested(cpu: usize) -> u64 {
+    FIXTURE.requested(cpu)
+}
+
+static ACKS: AtomicU32 = AtomicU32::new(0);
+static ACKED_ON: AtomicU64 = AtomicU64::new(u64::MAX);
+static ACKED_IN_HARDIRQ: AtomicBool = AtomicBool::new(false);
+
+/// The fixture's part of the drain interrupt on CPU `cpu`, after the
+/// kernel's: one service step, recorded when it acknowledges a request.
+pub fn drain_interrupt(cpu: usize) {
+    let before = FIXTURE.acknowledged(cpu);
+    FIXTURE.drain_interrupt(cpu, &mut KernelEnv);
+    if FIXTURE.acknowledged(cpu) != before {
+        ACKED_ON.store(cpu as u64, Ordering::SeqCst);
+        ACKED_IN_HARDIRQ.store(crate::per_cpu_aarch64::in_hardirq(), Ordering::SeqCst);
+        ACKS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Clear the drain interrupt's record.
+pub fn clear_drain_record() {
+    ACKS.store(0, Ordering::SeqCst);
+    ACKED_ON.store(u64::MAX, Ordering::SeqCst);
+    ACKED_IN_HARDIRQ.store(false, Ordering::SeqCst);
+}
+
+/// The drain interrupt's record since the last clear: how many requests it
+/// acknowledged, the CPU of the last, and whether that ran in hard IRQ
+/// context.
+pub fn drain_record() -> (u32, u64, bool) {
+    (ACKS.load(Ordering::SeqCst), ACKED_ON.load(Ordering::SeqCst), ACKED_IN_HARDIRQ.load(Ordering::SeqCst))
 }
 
 /// Return the depots' rounds and the empty slabs to the page layer.

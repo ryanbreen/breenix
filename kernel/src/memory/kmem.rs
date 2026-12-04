@@ -516,13 +516,16 @@ impl RemoteEnv for KernelEnv {
 
 /// `SGI_SLAB_DRAIN`'s handler, in hard IRQ context after `handle_irq`'s
 /// rewind: one service step of this CPU's mailbox (`Kmem::drain_interrupt`),
-/// raising the interrupt again if more is due.
+/// raising the interrupt again if more is due. A `boot_tests` kernel serves
+/// the slab fixture's mailbox the same way, so its oracle reaches this path.
 #[cfg(target_arch = "aarch64")]
 pub fn drain_interrupt() {
     let Some(cpu) = named_cpu() else { return };
     #[cfg(feature = "profile")]
     crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_SERVE);
     KMEM.drain_interrupt(cpu, &mut KernelEnv);
+    #[cfg(feature = "boot_tests")]
+    super::slab_fixture::drain_interrupt(cpu);
 }
 
 /// Freeze turns a reading or release tries before it is called incomplete.

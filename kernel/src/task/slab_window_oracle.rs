@@ -26,8 +26,11 @@
 //!   U, on A, reads T's saved ELR; V holds B until U has.
 //! - Preempt: `SGI_RESCHEDULE` with a runnable W on A, which reads T's saved
 //!   ELR and takes one object on A before T resumes there.
-//! - Drain (pop only): as Preempt, but W drains A's magazines into the depot
-//!   while T is suspended.
+//! - Drain (pop only): a requester R on CPU B asks A to drain through the
+//!   production request (`Kmem::drain_others`), whose kick raises
+//!   `SGI_SLAB_DRAIN` on A; T injects that interrupt, and A's production
+//!   handler (`kmem::drain_interrupt`) moves A's magazines into the depot
+//!   and acknowledges in hard IRQ context. No switch is involved.
 //!
 //! Before the commit, the partner's operation comes first and T's runs from
 //! the window's start on the CPU it resumes on; after the commit T's comes
@@ -298,6 +301,12 @@ enum Partner {
 }
 
 impl Partner {
+    /// Whether the partner acts in another thread after a switch at the
+    /// injected interrupt, rather than in the interrupt itself.
+    fn switches(self) -> bool {
+        matches!(self, Partner::Migrate | Partner::Preempt)
+    }
+
     fn name(self) -> &'static str {
         match self {
             Partner::Irq => "irq",
@@ -356,6 +365,10 @@ static T_SLOW: AtomicBool = AtomicBool::new(false);
 static T_CPU: AtomicU64 = AtomicU64::new(u64::MAX);
 static W_RESULT: AtomicU64 = AtomicU64::new(0);
 static W_RAN: AtomicBool = AtomicBool::new(false);
+/// T is masked on A and waits for R's kick (Drain).
+static T_ASK: AtomicBool = AtomicBool::new(false);
+/// R's wait: 0 not asked, 1 acknowledged, 2 deadline passed.
+static R_END: AtomicU64 = AtomicU64::new(0);
 
 const T_OK: u64 = 0;
 const T_NOT_ON_A: u64 = 1;
@@ -543,7 +556,7 @@ fn subject(boundary: Boundary) {
     let sgi = match boundary.partner {
         Partner::Irq => {
             slab_fixture::arm(Action::Pop);
-            crate::arch_impl::aarch64::constants::SGI_TEST_ACTION
+            Some(crate::arch_impl::aarch64::constants::SGI_TEST_ACTION)
         }
         Partner::Migrate => {
             if !crate::task::scheduler::set_user_affinity(
@@ -553,11 +566,26 @@ fn subject(boundary: Boundary) {
                 restore();
                 return finish(T_PIN_REFUSED);
             }
-            crate::arch_impl::aarch64::constants::SGI_RESCHEDULE
+            Some(crate::arch_impl::aarch64::constants::SGI_RESCHEDULE)
         }
-        Partner::Preempt | Partner::Drain => crate::arch_impl::aarch64::constants::SGI_RESCHEDULE,
+        Partner::Preempt => Some(crate::arch_impl::aarch64::constants::SGI_RESCHEDULE),
+        // R's request raises SGI_SLAB_DRAIN on A through the production
+        // kick, right after it publishes the request: wait for the request,
+        // so the interrupt found pending below is the drain's and not an
+        // earlier one.
+        Partner::Drain => {
+            let before = slab_fixture::requested(CPU_A);
+            T_ASK.store(true, Ordering::SeqCst);
+            if !spin_until(now_ns() + 50_000_000, || slab_fixture::requested(CPU_A) != before) {
+                restore();
+                return finish(T_NOT_PENDING);
+            }
+            None
+        }
     };
-    crate::arch_impl::aarch64::gic::send_sgi(sgi as u8, CPU_A as u8);
+    if let Some(sgi) = sgi {
+        crate::arch_impl::aarch64::gic::send_sgi(sgi as u8, CPU_A as u8);
+    }
     let mut vector = None;
     if !spin_until(now_ns() + 50_000_000, || {
         vector = pending_vector();
@@ -645,9 +673,9 @@ fn holder_b() {
     crate::per_cpu_aarch64::preempt_enable();
 }
 
-/// W (Preempt, Drain): runnable on A until T is switched out, then read
-/// T's saved ELR and take one object on A, or drain A.
-fn worker_a(partner: Partner) {
+/// W (Preempt): runnable on A until T is switched out, then read T's saved
+/// ELR and take one object on A.
+fn worker_a() {
     PARTNER_READY.store(true, Ordering::SeqCst);
     let deadline = now_ns() + 2 * WAIT_NS;
     while !INJECTED.load(Ordering::SeqCst) {
@@ -662,12 +690,23 @@ fn worker_a(partner: Partner) {
     // says W went first.
     crate::per_cpu_aarch64::preempt_disable();
     read_switched_elr();
-    match partner {
-        Partner::Drain => slab_fixture::drain_local(),
-        _ => W_RESULT.store(slab_fixture::take(true).map_or(0, |o| o.as_ptr() as u64), Ordering::SeqCst),
-    }
+    W_RESULT.store(slab_fixture::take(true).map_or(0, |o| o.as_ptr() as u64), Ordering::SeqCst);
     W_RAN.store(true, Ordering::SeqCst);
     crate::per_cpu_aarch64::preempt_enable();
+}
+
+/// R (Drain): on B, once T is masked on A, ask A to drain through the
+/// production request and kick, and wait for the acknowledgement.
+fn requester_b() {
+    PARTNER_READY.store(true, Ordering::SeqCst);
+    let deadline = now_ns() + 2 * WAIT_NS;
+    while !T_ASK.load(Ordering::SeqCst) {
+        if T_DONE.load(Ordering::SeqCst) || now_ns() >= deadline {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+    R_END.store(if slab_fixture::drain_others() { 1 } else { 2 }, Ordering::SeqCst);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -720,9 +759,11 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     }
     let mut out = [0usize; PEEK];
     let depot_before = slab_fixture::contents(CPU_A, &mut out).depot;
-    for flag in [&PARTNER_READY, &V_HOLDING, &U_READ, &INJECTED, &T_DONE, &T_SLOW, &W_RAN] {
+    for flag in [&PARTNER_READY, &V_HOLDING, &U_READ, &INJECTED, &T_DONE, &T_SLOW, &W_RAN, &T_ASK] {
         flag.store(false, Ordering::SeqCst);
     }
+    R_END.store(0, Ordering::SeqCst);
+    slab_fixture::clear_drain_record();
     T_TID.store(0, Ordering::SeqCst);
     T_SWITCHED_AT.store(u64::MAX, Ordering::SeqCst);
     T_RESULT.store(0, Ordering::SeqCst);
@@ -733,9 +774,8 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let first = match partner {
         Partner::Irq => None,
         Partner::Migrate => Some(kthread_run_on_cpu(reader_a, "swo_read_a", CPU_A).map_err(|_| "could not start U")?),
-        Partner::Preempt | Partner::Drain => {
-            Some(kthread_run_on_cpu(move || worker_a(partner), "swo_work_a", CPU_A).map_err(|_| "could not start W")?)
-        }
+        Partner::Preempt => Some(kthread_run_on_cpu(worker_a, "swo_work_a", CPU_A).map_err(|_| "could not start W")?),
+        Partner::Drain => Some(kthread_run_on_cpu(requester_b, "swo_ask_b", CPU_B).map_err(|_| "could not start R")?),
     };
     let t = kthread_run_on_cpu(move || subject(boundary), "swo_subject", CPU_A).map_err(|_| "could not start T")?;
     let v = if migrate {
@@ -756,12 +796,13 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let t_slow = T_SLOW.load(Ordering::SeqCst);
     let t_cpu = T_CPU.load(Ordering::SeqCst);
     let (ran, handler, ran_on, hardirq) = slab_fixture::record();
+    let (drain_acks, drain_on, drain_hardirq) = slab_fixture::drain_record();
     let partner_result = if partner == Partner::Irq { handler } else { W_RESULT.load(Ordering::SeqCst) };
     let (start, _) = boundary.window();
     let switched_at = T_SWITCHED_AT.load(Ordering::SeqCst);
     let switch_lo = if boundary.precommit() { start } else { boundary.elr() };
     let switched = (switch_lo..=boundary.elr()).contains(&switched_at);
-    let deferred = partner != Partner::Irq && !switched;
+    let deferred = partner.switches() && !switched;
     // Before the commit the partner goes first; after it, or when deferred,
     // T does.
     let partner_first = boundary.precommit() && !deferred;
@@ -822,8 +863,16 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         if partner == Partner::Irq && (ran != 1 || ran_on != CPU_A as u64 || !hardirq) {
             return Err("the test SGI's action did not run once on CPU A in hard IRQ context");
         }
-        if matches!(partner, Partner::Preempt | Partner::Drain) && !W_RAN.load(Ordering::SeqCst) {
+        if partner == Partner::Preempt && !W_RAN.load(Ordering::SeqCst) {
             return Err("W did not run on CPU A while T was suspended");
+        }
+        if partner == Partner::Drain {
+            if R_END.load(Ordering::SeqCst) == 0 {
+                return Err("R did not ask CPU A to drain");
+            }
+            if drain_acks != 1 || drain_on != CPU_A as u64 || !drain_hardirq {
+                return Err("the drain SGI's production handler did not acknowledge R's request once on CPU A in hard IRQ context");
+            }
         }
         let expected_cpu = if t_on_b { CPU_B } else { CPU_A };
         if !deferred && t_cpu != expected_cpu as u64 {
@@ -849,7 +898,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
 
     if verdict.is_err() || deferred {
         crate::serial_println!(
-            "[SLAB_WINDOW:op={}:partner={}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:verdict={}]",
+            "[SLAB_WINDOW:op={}:partner={}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:r_end={}:acks={}:verdict={}]",
             if boundary.op == Op::Pop { "pop" } else { "push" },
             partner.name(),
             boundary.k,
@@ -860,6 +909,8 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             b_loaded,
             depot,
             switched as u8,
+            R_END.load(Ordering::SeqCst),
+            drain_acks,
             if verdict.is_err() { "FAIL" } else { "deferred" },
         );
     }
