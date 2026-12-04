@@ -1440,10 +1440,10 @@ fn a_mount_after_the_view_moves_the_create_and_the_unlink() {
 }
 
 // A walk whose view goes stale on each of its attempts finishes on the live
-// table, as main's walk resolved every pathname (DEV-234(2)): its answer and
-// its edit are the ones main gives for the table, and no EAGAIN, which main
-// never returns from a walk. The churn runs only after a view copy, so the
-// table holds still once the walk stops copying.
+// table, as main's walk resolved a pathname (DEV-234(2)): its answer and its
+// edit are the ones main gives for the table, not EAGAIN, for which main's
+// walk (0f5d81827) has no return. The churn runs only after a view copy, so
+// the table holds still once the walk stops copying.
 #[test]
 fn a_walk_out_of_restarts_finishes_on_the_live_table() {
     use crate::fs::native_namei::unlink_from;
