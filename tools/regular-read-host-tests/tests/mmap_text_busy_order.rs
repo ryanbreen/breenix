@@ -10,6 +10,7 @@
 //! before the check through `bind`, and `deny_write` rises from 0 only while
 //! an exec holds it as its writer (`fs/vfs/exec.rs`, `with_image`).
 const MMAP: &str = include_str!("../../../kernel/src/syscall/mmap.rs");
+const FD: &str = include_str!("../../../kernel/src/ipc/fd.rs");
 
 /// The item that starts at `start`, through its closing brace at column 0.
 fn item<'a>(source: &'a str, start: &str) -> &'a str {
@@ -38,12 +39,64 @@ fn a_running_image_is_refused_before_the_destination_is_cleared() {
     );
 }
 
+/// The method that starts at `start`, through its closing brace in an `impl`.
+fn method<'a>(source: &'a str, start: &str) -> &'a str {
+    let from = source.find(start).unwrap_or_else(|| panic!("missing {start}"));
+    let rest = &source[from..];
+    &rest[..rest.find("\n    }\n").unwrap_or_else(|| panic!("unclosed {start}")) + 6]
+}
+
+/// The name a `let` binds to `expression`, if `source` has such a binding.
+fn bound_to(source: &str, expression: &str) -> Option<String> {
+    let line = source.lines().find(|line| line.contains(expression))?;
+    let binding = line.trim_start().strip_prefix("let ")?.split_once('=')?.0.trim();
+    binding
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_')
+        .then(|| binding.to_string())
+}
+
 #[test]
 fn the_request_keeps_its_open_description_through_publication() {
+    // A descriptor copy holds the open description, and with it the
+    // description's write access, only if it shares the description's `Arc`:
+    // the writer count lives in the description and drops with its last
+    // holder. Descriptors are copied through `try_snapshot` since #3345, which
+    // replaced the derived `Clone` that `descriptor.clone()` used.
     let file_mapping = code(item(MMAP, "fn file_mapping("));
+    let signature = &file_mapping[..file_mapping.find('{').unwrap()];
     assert!(
-        file_mapping.contains("descriptor.clone()"),
+        signature.contains("Result<(crate::ipc::fd::FileDescriptor,"),
         "file_mapping returns only the VNode and a snapshot of write access, not the open description",
+    );
+    let snapshot = "descriptor.try_snapshot()";
+    let returned = match bound_to(&file_mapping, snapshot) {
+        Some(name) => file_mapping.contains(&format!("Ok(({name},")),
+        None => file_mapping.contains(&format!("Ok(({snapshot}?,")),
+    };
+    assert!(
+        returned,
+        "file_mapping does not return a copy of the request's descriptor, so the open description is not held",
+    );
+
+    let fd = code(FD);
+    let description = code(item(&fd, "pub(crate) struct OpenFileDescription {"));
+    assert!(
+        description.contains("writer: spin::Once<crate::memory::file_map::WriteOpen>"),
+        "the open description no longer holds its file's write access",
+    );
+    let try_snapshot = code(method(
+        &fd,
+        "    pub(crate) fn try_snapshot(&self) -> Result<Self, i32> {\n        Ok(self.prepare_copy()",
+    ));
+    assert!(
+        try_snapshot.contains("self.prepare_copy()?.snapshot()"),
+        "FileDescriptor::try_snapshot is not the prepared snapshot",
+    );
+    let prepared_snapshot = code(method(&fd, "    fn snapshot(self) -> FileDescriptor {"));
+    assert!(
+        prepared_snapshot.contains("description: source.description.clone(),"),
+        "a descriptor snapshot does not share the source's open description",
     );
     let map_file = code(item(MMAP, "fn map_file("));
     let parameters = &map_file[..map_file.find('{').unwrap()];
