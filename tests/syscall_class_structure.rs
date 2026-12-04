@@ -1113,6 +1113,78 @@ fn class_a_preemptible_path_reads_per_cpu_state_only_masked() {
     assert!(stale.is_empty(), "allowlisted functions with no unmasked per-CPU read (remove them):\n  {stale:?}");
 }
 
+// ------------------------------------------------- the profiler's tally mask
+
+/// ARM64's IRQ-mask accounting hooks. `opened` runs after each masking DAIF
+/// write, `restoring` before each DAIF restore (it calls `opened` when the
+/// restore keeps IRQs masked), and `ExceptionStretch::begin` at exception entry.
+const MASK_HOOKS: &[&str] = &[
+    "arch_impl/aarch64/irq_mask_account.rs::opened",
+    "arch_impl/aarch64/irq_mask_account.rs::restoring",
+    "arch_impl/aarch64/irq_mask_account.rs::ExceptionStretch::begin",
+];
+
+/// The functions reachable from `file::name` through calls the scan resolves
+/// (each with its first caller), entering masked sections too, and each call
+/// made inside that reach to a `MASK_HOOKS` entry, as its call chain.
+fn hook_reach(file: &str, name: &str) -> (BTreeMap<String, String>, Vec<String>) {
+    let mut codes: BTreeMap<String, String> = BTreeMap::new();
+    let mut queue = vec![Reached { file: file.to_string(), name: name.to_string(), ty: None, caller: "start".into() }];
+    let mut reached = BTreeMap::new();
+    let mut reentries = Vec::new();
+    while let Some(next) = queue.pop() {
+        let key = next.key();
+        if reached.contains_key(&key) {
+            continue;
+        }
+        reached.insert(key.clone(), next.caller.clone());
+        let code = codes
+            .entry(next.file.clone())
+            .or_insert_with(|| code_only(&source(&format!("kernel/src/{}", next.file))))
+            .clone();
+        let bodies: Vec<(usize, usize)> = match &next.ty {
+            Some(ty) => impl_blocks(&code, ty)
+                .into_iter()
+                .flat_map(|(o, c)| fn_bodies(&code[..c], &next.name).into_iter().filter(move |&(b, _)| b > o))
+                .collect(),
+            None => fn_bodies(&code, &next.name),
+        };
+        for (open, close) in bodies {
+            for call in calls_in(&code, open + 1, close) {
+                let ty = call.path.last().filter(|s| s.starts_with(|c: char| c.is_ascii_uppercase())).cloned();
+                let ty = ty.filter(|t| t != "Self");
+                let Some(target_file) = resolve_call(&next.file, &call) else { continue };
+                let target = Reached { file: target_file, name: call.name, ty, caller: key.clone() };
+                if MASK_HOOKS.contains(&target.key().as_str()) {
+                    reentries.push(format!("{} <- {}", target.key(), chain(&reached, &key)));
+                }
+                queue.push(target);
+            }
+        }
+    }
+    (reached, reentries)
+}
+
+/// The IRQ-mask accounting hook counts each stretch it opens
+/// (`profile::tally(TALLY_IRQ_MASK)` under feature `profile`). Red at #3531's
+/// 2b50c510c: `profile::tally_add` masked through `arch_without_interrupts`,
+/// whose ARM64 mask calls `opened` again, so the hook recursed without bound
+/// on its first call, the profiler's `TABLES` IrqSpinLock mask included.
+#[test]
+fn irq_mask_hook_tally_does_not_reenter_mask_accounting() {
+    let (reached, reentries) = hook_reach("arch_impl/aarch64/irq_mask_account.rs", "opened");
+    assert!(
+        reached.contains_key("profile/mod.rs::tally_add"),
+        "the scan did not reach profile::tally_add from the hook; it is broken:\n  {:?}",
+        reached.keys()
+    );
+    assert!(
+        reentries.is_empty(),
+        "irq_mask_account::opened reaches a mask-accounting hook again:\n  {}",
+        reentries.join("\n  ")
+    );
+}
+
 // -------------------------------------------------------------- TSS.RSP0
 
 const TSS_WRITERS: &[&str] = &["set_tss_rsp0(", "update_tss_rsp0("];
