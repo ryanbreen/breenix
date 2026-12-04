@@ -286,11 +286,28 @@ fn a_killed_fault_arms_its_interrupt_after_remasking() {
 
 /// x86 writes the signal frame's xstate bytes with interrupts enabled: the
 /// image is taken under `export_signal`'s mask and copied out after it.
+/// Since #3383 the delivery hands its user-stack copy to `export_signal` as
+/// the writer, so the rule is checked where the writer runs: `export_signal`
+/// masks interrupts only around the export and calls the writer after that
+/// section, and the writer the delivery passes masks nothing itself.
 #[test]
 fn x86_xstate_is_written_outside_the_masked_export() {
+    let fpu = rust_code(&repo_text("kernel/src/arch_impl/x86_64/fpu.rs"));
+    let export = body(&fpu, "pub fn export_signal<");
+    let masked = delimited(export, "arch_without_interrupts(", b'(', b')');
+    assert!(!masked.contains("write("), "the xstate image is written to the user stack inside `export_signal`");
+    let after = &export[export.find(masked).expect("the masked section is in the body") + masked.len()..];
+    assert!(after.contains("write("), "`export_signal` does not call its writer after the masked section");
+    assert_eq!(export.matches("without_interrupts").count(), 1, "`export_signal` masks interrupts outside its one section");
+    for mask in ["disable_interrupts", "interrupts::disable"] {
+        assert!(!export.contains(mask), "`export_signal` masks interrupts (`{mask}`) outside its one section");
+    }
     let code = rust_code(&repo_text("kernel/src/signal/delivery.rs"));
-    let export = delimited(&code, "fpu::export_signal(", b'(', b')');
-    assert!(!export.contains(".write("), "the xstate image is written to the user stack inside `export_signal`");
+    let call = delimited(&code, "fpu::export_signal(", b'(', b')');
+    assert!(call.contains(".write("), "the delivery no longer writes the xstate image through `export_signal`'s writer");
+    for mask in ["without_interrupts", "disable_interrupts", "interrupts::disable"] {
+        assert!(!call.contains(mask), "the xstate writer masks interrupts (`{mask}`)");
+    }
 }
 
 /// The x86 continuation's own return to Ring 3 resumes user time, as the
