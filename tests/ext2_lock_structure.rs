@@ -362,16 +362,51 @@ fn validate_irq_rule(enter_syscall: &str, x86_handler: &str, classify: &str) -> 
     // closure around the dispatch, inline asm such as `cli`) puts the
     // dispatch back at IF=0. Substrings, so `arch_disable_interrupts`,
     // `disable_irq` and `mask_irqs` count too.
+    const MASKING: &[&str] = &["disable", "without_interrupts", "mask_irq", "lock_irq", "block_irq", "asm!"];
+    let remasked = |masking: &str| {
+        format!(
+            "the x86 syscall handler masks interrupts again ({masking}) between the enable and \
+             the dispatch's arm bodies: the syscall runs with IF=0, so the park path is \
+             unreachable from x86 syscalls (#728 review round-2 B1, E2.7; review of #3531)"
+        )
+    };
     let dispatch = dispatch.unwrap_or(enable);
     let between = &x86_handler[enable + "interrupts::enable()".len()..dispatch];
     let between_mask = &mask[enable + "interrupts::enable()".len()..dispatch];
-    for masking in ["disable", "without_interrupts", "mask_irq", "lock_irq", "block_irq", "asm!"] {
+    for masking in MASKING {
         if !code_offsets(between, between_mask, masking).is_empty() {
-            return Err(format!(
-                "the x86 syscall handler masks interrupts again ({masking}) between the enable and \
-                 the dispatch: the syscall runs with IF=0, so the park path is unreachable from x86 \
-                 syscalls (#728 review round-2 B1, E2.7; review of #3531)"
-            ));
+            return Err(remasked(masking));
+        }
+    }
+    // Follow-up review of #3531: the dispatch match's scrutinee and its arm
+    // guards also run before an arm body, so they are scanned too, parsed
+    // with syn to find where the scrutinee ends.
+    #[derive(Default)]
+    struct Dispatch(Option<syn::ExprMatch>);
+    impl<'ast> syn::visit::Visit<'ast> for Dispatch {
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if let (None, syn::Pat::Ident(name), Some(init)) = (&self.0, &local.pat, &local.init) {
+                if let (true, syn::Expr::Match(dispatch)) = (name.ident == "result", &*init.expr) {
+                    self.0 = Some(dispatch.clone());
+                }
+            }
+            syn::visit::visit_local(self, local);
+        }
+    }
+    // `function_body` text runs from `fn NAME(` through the closing brace.
+    let handler: syn::ItemFn = syn::parse_str(x86_handler)
+        .map_err(|error| format!("cannot parse the x86 syscall handler: {error}"))?;
+    let mut found = Dispatch::default();
+    syn::visit::Visit::visit_block(&mut found, &handler.block);
+    let dispatch = found.0.ok_or("the x86 syscall handler has no `let result = match` dispatch")?;
+    let mut before_bodies = vec![quote::ToTokens::to_token_stream(&dispatch.expr).to_string()];
+    before_bodies.extend(dispatch.arms.iter().filter_map(|arm| {
+        arm.guard.as_ref().map(|(_, guard)| quote::ToTokens::to_token_stream(guard).to_string())
+    }));
+    for tokens in before_bodies {
+        let compact: String = tokens.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Some(masking) = MASKING.iter().find(|masking| compact.contains(*masking)) {
+            return Err(remasked(masking));
         }
     }
     let mask = code_mask(enter_syscall);
@@ -840,12 +875,21 @@ fn negative_x86_syscall_remasked_before_dispatch_is_rejected() {
     assert_eq!(real.matches(dispatch).count(), 1, "the dispatch anchor in rust_syscall_handler");
     let mut mutations: Vec<String> = [
         "x86_64::instructions::interrupts::disable();",
-        "crate::arch_disable_interrupts();",
+        "unsafe { crate::arch_disable_interrupts() };",
         "unsafe { core::arch::asm!(\"cli\") };",
     ]
     .iter()
     .map(|mask| real.replacen(anchor, &format!("{anchor}\n    {mask}"), 1))
     .collect();
+    // Follow-up review of #3531: the mask inside the match scrutinee, which
+    // runs before any arm.
+    let scrutinee = "let result = match number {";
+    assert_eq!(real.matches(scrutinee).count(), 1, "the dispatch scrutinee in rust_syscall_handler");
+    mutations.push(real.replacen(scrutinee,
+        "let result = match { x86_64::instructions::interrupts::disable(); number } {", 1));
+    // And in an arm guard, which also runs before the arm body.
+    mutations.push(real.replacen(scrutinee,
+        "let result = match number {\n        _ if { x86_64::instructions::interrupts::disable(); false } => unreachable!(),", 1));
     // The dispatch run inside a masking closure.
     let wrapped = real.replacen(dispatch,
         &format!("x86_64::instructions::interrupts::without_interrupts(|| {{\n    {dispatch}"), 1);
