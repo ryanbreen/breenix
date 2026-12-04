@@ -1022,6 +1022,10 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     let (reported_cpus, reported_cpus_source) = kernel::arch_impl::aarch64::smp::reported_cpus();
     kernel::memory::kmem::init_cpu_slots(reported_cpus as usize);
     kernel::memory::kmem::register_cpu();
+    // The frame-custody gate, on the boot CPU alone: its page cache is
+    // published and no secondary CPU or scheduler runs yet (DEV-244(3)).
+    #[cfg(feature = "boot_tests")]
+    kernel::memory::frame_allocator::run_aarch64_frame_custody_gate();
     // Store the boot TTBR0 as the kernel page table for this CPU.
     // Without this, exception handlers fall back to a wrong hardcoded address.
     let boot_ttbr0: u64;

@@ -8673,6 +8673,512 @@ fn frame_count_oracles_judge_their_own_frames() {
     }
 }
 
+/// DEV-242(3d): the two frame verdicts #3536 left on the global used count.
+/// init_designation's unpublished-construction commit leg read it at four
+/// points through its own helper (`unpublished.rs`), and init_group_refusal
+/// compared it across the whole oracle; 4 and 3 of 50 service-sequence boots
+/// at cd5b55bca failed them with the frame tally around the same code keeping
+/// nothing. Both now read their own window's tally.
+fn validate_commit_leg_and_group_refusal_tallies(
+    sources: &[(String, String)],
+) -> Result<(), String> {
+    let find = |path: &str| {
+        sources
+            .iter()
+            .find(|(candidate, _)| candidate == path)
+            .map(|(_, text)| text.as_str())
+            .ok_or(format!("missing {path}"))
+    };
+    let tally = find("kernel/src/memory/frame_tally.rs")?;
+    let unpublished = find("kernel/src/process/unpublished.rs")?;
+    let provider = find("kernel/src/tracing/providers/teardown.rs")?;
+    let collapsed = |text: &str| {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    // The window reads its armed tally without closing it.
+    if !collapsed(tally).contains("pub fn reading(&self) -> Reading { self.tally.reading() }") {
+        return Err("OracleWindow lost its armed reading".to_owned());
+    }
+
+    // The commit leg reads the caller's window at each of its four steps.
+    let leg = collapsed(function_body(unpublished, "commit_preserves_live_table_for_gate"));
+    for required in [
+        "window: &crate::memory::frame_tally::OracleWindow,",
+        "let before = window.reading(); let page_table = ProcessPageTable::new().ok()?; let constructed = window.reading();",
+        "let mut process = guard.commit(); let committed = window.reading();",
+        "drop(UnpublishedPageTable::from_box(page_table?, GATE_PID)); let released = window.reading();",
+        "Some([before, constructed, committed, released])",
+    ] {
+        if !leg.contains(required) {
+            return Err(format!("the commit leg lost {required}"));
+        }
+    }
+    for global in ["used_frames()", "memory_stats()", "free_list_len_for_gate()"] {
+        if leg.contains(global) || unpublished.contains(&format!("fn {}", global.trim_end_matches("()"))) {
+            return Err(format!("the commit leg reads the global used count again ({global})"));
+        }
+    }
+
+    // init_designation: the leg runs in its own window, after the
+    // construction custody counters are read and before the designation
+    // window opens; commit moves the tally by 0 frames, construction plus
+    // release by 0, and construction takes at least 1 frame (the root).
+    let init = collapsed(function_body(provider, "init_designation_oracle_test"));
+    for required in [
+        "let commit_window = match crate::memory::frame_tally::OracleWindow::open() {",
+        "crate::process::unpublished::commit_preserves_live_table_for_gate(&commit_window);",
+        "let commit_window = commit_window.close();",
+        "(reading.live() - structure + unreturned) as i64 - foreign as i64",
+        "let foreign = reading.foreign.iter().sum::<u64>() - reading.foreign[KERNEL_STACKS];",
+        "constructed.taken.iter().sum::<u64>() - before.taken.iter().sum::<u64>(), commit_net(&committed) - commit_net(&constructed), commit_net(&released) - commit_net(&before),",
+        "commit_moved.abs() + commit_release_residual.abs()",
+        "if commit_window.reading.overflowed && first_failure.is_none() {",
+        "if commit_window.foreign_beyond_stacks() != 0 && first_failure.is_none() {",
+        "if commit_table_taken == 0 && first_failure.is_none() {",
+        "if commit_window.kept() != 0 && first_failure.is_none() {",
+        "if construct_commit_balance != 0 && first_failure.is_none() {",
+    ] {
+        if !init.contains(required) {
+            return Err(format!("init_designation's commit leg lost {required}"));
+        }
+    }
+    let custody = init.find("let construct_roots_retired = PT_ROOTS_RETIRED.aggregate()");
+    let opened = init.find("let commit_window = match crate::memory::frame_tally::OracleWindow::open() {");
+    let closed = init.find("let commit_window = commit_window.close();");
+    let designation = init.find("let designation_window = match crate::memory::frame_tally::OracleWindow::open() {");
+    match (custody, opened, closed, designation) {
+        (Some(custody), Some(opened), Some(closed), Some(designation))
+            if custody < opened && opened < closed && closed < designation => {}
+        _ => return Err("init_designation's commit window is out of order".to_owned()),
+    }
+
+    // init_group_refusal: the whole oracle is one window.
+    let group = collapsed(function_body(provider, "init_group_refusal_oracle_test"));
+    for required in [
+        "let window = match crate::memory::frame_tally::OracleWindow::open() {",
+        "let window = window.close();",
+        "let balance = window.kept() as i64;",
+        "if window.reading.overflowed && first_failure.is_none() {",
+        "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {",
+        "if balance != 0 && first_failure.is_none() {",
+    ] {
+        if !group.contains(required) {
+            return Err(format!("init_group_refusal lost {required}"));
+        }
+    }
+    let opened = group.find("let window = match crate::memory::frame_tally::OracleWindow::open() {");
+    let rows = group.find("let rows_before = manager.process_count();");
+    let cleared = group.find("retired_rows.clear();");
+    let closed = group.find("let window = window.close();");
+    match (opened, rows, cleared, closed) {
+        (Some(opened), Some(rows), Some(cleared), Some(closed))
+            if opened < rows && rows < cleared && cleared < closed => {}
+        _ => return Err("init_group_refusal's window does not cover the oracle".to_owned()),
+    }
+    if group.contains("frame_allocator_used_frames()") {
+        return Err("init_group_refusal reads the global used count again".to_owned());
+    }
+    Ok(())
+}
+
+#[test]
+fn commit_leg_and_group_refusal_judge_their_own_frames() {
+    let sources = rust_sources_below("kernel/src");
+    validate_commit_leg_and_group_refusal_tallies(sources).unwrap_or_else(|reason| panic!("{reason}"));
+
+    // Each weakening below turns the validator red.
+    for (path, needle, replacement) in [
+        (
+            "kernel/src/process/unpublished.rs",
+            "let committed = window.reading();",
+            "let committed = constructed;",
+        ),
+        (
+            "kernel/src/process/unpublished.rs",
+            "let released = window.reading();",
+            "let released = before;",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "commit_moved.abs() + commit_release_residual.abs()",
+            "commit_moved + commit_release_residual",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "    if commit_window.kept() != 0 && first_failure.is_none() {",
+            "    if commit_window.kept() != 0 && false {",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "    if commit_table_taken == 0 && first_failure.is_none() {",
+            "    if commit_table_taken == 0 && false {",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "(reading.live() - structure + unreturned) as i64 - foreign as i64",
+            "(reading.live() - structure) as i64",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "    let balance = window.kept() as i64;\n    if window.reading.overflowed && first_failure.is_none() {\n        first_failure = Some(\"init group refusal",
+            "    let balance = 0i64;\n    if window.reading.overflowed && first_failure.is_none() {\n        first_failure = Some(\"init group refusal",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "    if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {\n        first_failure = Some(\"init group refusal",
+            "    if false {\n        first_failure = Some(\"init group refusal",
+        ),
+    ] {
+        let original = source(sources, path);
+        assert!(original.contains(needle), "mutation needle missing in {path}: {needle}");
+        let mutated = with_replaced_source(sources, path, original.replacen(needle, replacement, 1));
+        assert!(
+            validate_commit_leg_and_group_refusal_tallies(&mutated).is_err(),
+            "validator stayed green with {needle} weakened in {path}"
+        );
+    }
+    // The leg's old shape: its own used-frame helper.
+    let original = source(sources, "kernel/src/process/unpublished.rs");
+    let old_shape = original.replacen(
+        "let before = window.reading();",
+        "let before = window.reading(); let _ = used_frames();",
+        1,
+    );
+    let mutated = with_replaced_source(sources, "kernel/src/process/unpublished.rs", old_shape);
+    assert!(validate_commit_leg_and_group_refusal_tallies(&mutated).is_err());
+}
+
+/// The `name=` fields of the first `[<marker>:<arch>:...]` text in `text`, in order.
+fn marker_fields(text: &str, marker: &str) -> Option<Vec<String>> {
+    let start = text.find(&format!("[{marker}:"))?;
+    let rest = &text[start..];
+    let end = rest.find(']')?;
+    Some(
+        rest[..end]
+            .split(':')
+            .filter_map(|part| part.split_once('=').map(|(name, _)| name.to_owned()))
+            .collect(),
+    )
+}
+
+/// The boot gates match the init oracles' markers literally (the strict
+/// ARM64 gate as a whole line), so the provider's format strings must print
+/// exactly the fields the gates pin, in their order. Diagnostics go on lines
+/// of their own.
+fn validate_init_marker_formats(sources: &[(String, String)], gates: &[(&str, String)]) -> Result<(), String> {
+    let provider = source(sources, "kernel/src/tracing/providers/teardown.rs");
+    for marker in ["INIT_DESIGNATION_ORACLE", "INIT_GROUP_REFUSAL_ORACLE"] {
+        let printed = marker_fields(provider, marker).ok_or(format!("the provider lost {marker}"))?;
+        let mut pinned_by = 0;
+        for (gate, text) in gates {
+            let Some(pinned) = marker_fields(text, marker) else {
+                continue;
+            };
+            pinned_by += 1;
+            if pinned != printed {
+                return Err(format!(
+                    "{gate} pins {marker} fields {pinned:?}, the provider prints {printed:?}"
+                ));
+            }
+        }
+        if pinned_by == 0 {
+            return Err(format!("no gate pins {marker}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn init_oracle_markers_print_the_fields_the_gates_pin() {
+    let sources = rust_sources_below("kernel/src");
+    let gates: Vec<(&str, String)> = [
+        "docker/qemu/run-aarch64-boot-test-strict.sh",
+        "docker/qemu/run-aarch64-full-test.sh",
+        "docker/qemu/run-aarch64-boot-test-native.sh",
+        "docker/qemu/run-x86-boot-tests.sh",
+    ]
+    .into_iter()
+    .map(|gate| (gate, fs::read_to_string(repo_root().join(gate)).expect("read gate")))
+    .collect();
+    validate_init_marker_formats(sources, &gates).unwrap_or_else(|reason| panic!("{reason}"));
+
+    // A field inserted into the designation marker turns it red.
+    let original = source(sources, "kernel/src/tracing/providers/teardown.rs");
+    let needle = ":construct_commit_balance={}:refused={}";
+    assert!(original.contains(needle), "mutation needle missing: {needle}");
+    let mutated = with_replaced_source(
+        sources,
+        "kernel/src/tracing/providers/teardown.rs",
+        original.replacen(needle, ":construct_commit_balance={}:extra={}:refused={}", 1),
+    );
+    assert!(validate_init_marker_formats(&mutated, &gates).is_err());
+}
+
+/// DEV-244(3): creating_dispatch_refusal and clone_admission_oracle count
+/// their own frames with a frame tally, not the global frames-in-use count,
+/// which other CPUs' kernel stacks and slab pages move between two reads.
+/// The ARM64 frame-custody gate keeps its global free count and runs where
+/// only its own frames move it: on the boot CPU, before the secondary CPUs
+/// and the scheduler start.
+fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), String> {
+    let find = |path: &str| {
+        sources
+            .iter()
+            .find(|(candidate, _)| candidate == path)
+            .map(|(_, text)| text.as_str())
+            .ok_or(format!("missing {path}"))
+    };
+    let provider = find("kernel/src/tracing/providers/teardown.rs")?;
+    let fixture = find("kernel/src/memory/frame_allocator_tests.rs")?;
+    let allocator = find("kernel/src/memory/frame_allocator.rs")?;
+    let tally = find("kernel/src/memory/frame_tally.rs")?;
+    let boot = find("kernel/src/main_aarch64.rs")?;
+    // Whitespace collapsed and whole-line comments dropped.
+    let collapsed = |text: &str| {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let ordered = |text: &str, first: &str, second: &str| match (text.find(first), text.find(second)) {
+        (Some(first), Some(second)) => first < second,
+        _ => false,
+    };
+
+    // creating_dispatch_refusal: the window opens before the probe row is
+    // created and closes after the settle loop; its residual is the
+    // window's kept frames, with no foreign return beyond kernel stacks, and
+    // the tally saw the probe's table, leaf and kernel-stack frames.
+    let creating = collapsed(function_body(provider, "creating_dispatch_refusal_test"));
+    const CREATING_OPEN: &str = "let window = match crate::memory::frame_tally::OracleWindow::open() {";
+    const CREATING_CLOSE: &str = "let window = window.close(); window.print(\"CREATING_DISPATCH\");";
+    // The whole settle loop, then the close: no statement of the settle runs
+    // after the tally is read.
+    const CREATING_SETTLE_THEN_CLOSE: &str = "let settle_deadline = retirement_oracle_quiesce_deadline(); let mut settle_rounds = 0u64; let mut stable_rounds = 0u64; let mut settle_sample = reclaim_progress_sample(); let mut settle_timed_out = false; loop { let grace_target = crate::task::scheduler::retirement_grace_target(); crate::task::scheduler::nudge_retirement_grace_for_test(); let grace_elapsed = loop { if crate::task::scheduler::retirement_grace_elapsed(&grace_target) { break true; } if retirement_oracle_clock_now() >= settle_deadline { break false; } core::hint::spin_loop(); }; if !grace_elapsed { settle_timed_out = true; break; } crate::task::process_task::boot_reclaim_deferred_process_resources(); crate::task::scheduler::reclaim_terminated_threads(); core::sync::atomic::fence(Ordering::Acquire); let next_sample = reclaim_progress_sample(); settle_rounds = settle_rounds.saturating_add(1); if crate::task::process_task::boot_reclaim_queue_census() == (0, 0) && next_sample == settle_sample { stable_rounds = stable_rounds.saturating_add(1); if stable_rounds >= 3 { break; } } else { stable_rounds = 0; } settle_sample = next_sample; if retirement_oracle_clock_now() >= settle_deadline { settle_timed_out = true; break; } core::hint::spin_loop(); } core::sync::atomic::fence(Ordering::Acquire); let window = window.close(); window.print(\"CREATING_DISPATCH\");";
+    for required in [
+        CREATING_OPEN,
+        CREATING_CLOSE,
+        "let user_stack_residual = window.kept() as i64;",
+        "if window.reading.overflowed && first_failure.is_none() { first_failure = Some(\"creating-dispatch frame tally overflowed\"); }",
+        "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() { first_failure = Some(\"creating-dispatch returned a frame it did not claim\"); }",
+        "let tally_kernel_stacks = window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS]; if (window.reading.taken.iter().sum::<u64>() - tally_kernel_stacks < table_frames_returned_delta + leaf_frames_returned_delta || window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS] != crate::memory::kernel_stack::KERNEL_STACK_PAGES) && first_failure.is_none() { first_failure = Some(\"creating-dispatch frame tally missed the probe's frames\"); }",
+        "if user_stack_residual != EXPECTED_USER_STACK_RESIDUAL && first_failure.is_none() { first_failure = Some(\"creating-dispatch user-stack residual changed\"); }",
+    ] {
+        if !creating.contains(required) {
+            return Err(format!("creating_dispatch_refusal lost {required}"));
+        }
+    }
+    if !ordered(&creating, CREATING_OPEN, "manager.create_process(")
+        || !creating.contains(CREATING_SETTLE_THEN_CLOSE)
+    {
+        return Err("creating_dispatch_refusal's tally window no longer spans the operation".to_owned());
+    }
+    if creating.matches("OracleWindow::open()").count() != 1 || creating.contains("frame_allocator_used_frames()") {
+        return Err("creating_dispatch_refusal reads the global used count again".to_owned());
+    }
+
+    // clone_admission_oracle: the window opens before row A's PID and closes
+    // after both rows' deferred cleanup; the balance is its kept frames.
+    let clone = collapsed(function_body(provider, "clone_admission_oracle_test"));
+    const CLONE_OPEN: &str = "let window = match crate::memory::frame_tally::OracleWindow::open() {";
+    const CLONE_CLOSE: &str = "let window = window.close(); window.print(\"CLONE_ADMISSION\");";
+    // The whole quiesce loop, then the counters and the close.
+    const CLONE_QUIESCE_THEN_CLOSE: &str = "let quiesce_deadline = retirement_oracle_quiesce_deadline(); while [row_a_pid, row_b_pid].iter().any(|pid| { crate::task::process_task::boot_reclaim_locations(pid.as_u64()) != (false, false) }) { crate::task::scheduler::nudge_retirement_grace_for_test(); let boundary_deadline = retirement_oracle_clock_now().saturating_add(retirement_oracle_clock_delta(1)); while retirement_oracle_clock_now() < boundary_deadline { core::hint::spin_loop(); } crate::task::process_task::boot_reclaim_deferred_process_resources(); if retirement_oracle_clock_now() >= quiesce_deadline { if first_failure.is_none() { first_failure = Some(\"clone admission deferred cleanup did not quiesce\"); } break; } } core::sync::atomic::fence(Ordering::Acquire); let admitted = clone_admission_admitted().saturating_sub(admitted_before); let refused = clone_admission_refused().saturating_sub(refused_before); let creating_refused = creating_refused_count().saturating_sub(creating_before); let window = window.close(); window.print(\"CLONE_ADMISSION\");";
+    for required in [
+        CLONE_OPEN,
+        CLONE_CLOSE,
+        "let balance = window.kept() as i64;",
+        "if window.reading.overflowed && first_failure.is_none() { first_failure = Some(\"clone admission frame tally overflowed\"); }",
+        "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() { first_failure = Some(\"clone admission returned a frame it did not claim\"); }",
+        "if balance != 0 && first_failure.is_none() { first_failure = Some(\"clone admission oracle did not return frame accounting to baseline\"); }",
+    ] {
+        if !clone.contains(required) {
+            return Err(format!("clone_admission_oracle lost {required}"));
+        }
+    }
+    if !ordered(&clone, CLONE_OPEN, "let row_a_pid = manager.allocate_pid();")
+        || !clone.contains(CLONE_QUIESCE_THEN_CLOSE)
+    {
+        return Err("clone_admission_oracle's tally window no longer spans the operation".to_owned());
+    }
+    if clone.matches("OracleWindow::open()").count() != 1 || clone.contains("frame_allocator_used_frames()") {
+        return Err("clone_admission_oracle reads the global used count again".to_owned());
+    }
+    // The pinned spans are plain code: no block comment can hold a copy of
+    // them, and no macro other than serial_println! can reorder them.
+    let plain = |body: &str| {
+        // Spaces out, so `name! {` reads as `name!{`.
+        let body = &body.replace(' ', "");
+        !body.contains("/*")
+            && body.match_indices("!(").all(|(at, _)| {
+                let ident: String = body[..at]
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                ident.is_empty() || ident == "nltnirp_laires"
+            })
+            && !body.contains("![")
+            && !body.contains("!{")
+    };
+    if !plain(&creating) || !plain(&clone) {
+        return Err("a custody oracle's pinned span is inside a comment or macro".to_owned());
+    }
+
+    // tally_class has its 3 arms (the heap's 3 files are left out), and a
+    // return the allocator accepts reaches a free list with no condition
+    // between the tally's note and the list, so the tally's returned count
+    // stands for a published frame.
+    if !collapsed(function_body(tally, "tally_class")).ends_with(
+        "{ match file { Some(file) if HEAP_FILES.contains(&file) => None, Some(KVA_FILE) => Some(KVA_STRUCTURE), _ => Some(class), } }",
+    ) {
+        return Err("the tally's classes gained an arm".to_owned());
+    }
+    if !collapsed(function_body(allocator, "return_lease")).contains(
+        "if outcome == ReturnOutcome::Returned { let wait = frame_ctx() != Ctx::Atomic; tally_return(frame, site); crate::arch_without_interrupts(|| { page_cache_cpu::free(meta, &KernelZones, &KernelCaches, super::kmem::named_cpu(), frame, wait) }); } counted(outcome)",
+    ) {
+        return Err("return_lease no longer lists every return it tallies".to_owned());
+    }
+    if !collapsed(function_body(allocator, "return_block")).contains(
+        "Ok((pfn, order)) => { let site = tally_site(meta, pfn); if tally_armed() { for frame in pfn..pfn + (1 << order) { tally_return(frame, site); } } let zone = meta.entry(pfn).map_or(DMA32, |entry| entry.zone() as usize); KernelZones.with(zone, true, |z| z.free(meta, pfn, order)); counted(ReturnOutcome::Returned) }",
+    ) {
+        return Err("return_block no longer lists every block it tallies".to_owned());
+    }
+    // The free lists are blind to a frame's owner and site, so they cannot
+    // drop the returns of one owner class the tally has already counted.
+    for path in ["kernel/src/memory/page_cache_cpu.rs", "kernel/src/memory/buddy.rs", "kernel/src/memory/zone.rs"] {
+        let code = collapsed(find(path)?);
+        if code.contains("owner") || code.contains("site") {
+            return Err(format!("{path} reads a frame's owner or site"));
+        }
+    }
+
+    // The ARM64 frame-custody gate runs on the boot CPU, interrupts masked,
+    // after its page cache is published and before the scheduler and the
+    // secondary CPUs; the registered test reports that verdict.
+    let main = collapsed(function_body(boot, "kernel_main"));
+    const RUNNER: &str = "kernel::memory::kmem::register_cpu(); #[cfg(feature = \"boot_tests\")] kernel::memory::frame_allocator::run_aarch64_frame_custody_gate();";
+    if main.matches("run_aarch64_frame_custody_gate()").count() != 1
+        || !main.contains(RUNNER)
+        || !ordered(&main, RUNNER, "init_scheduler();")
+        || !ordered(&main, RUNNER, "smp::release_cpu(")
+    {
+        return Err("ARM64 no longer runs the frame-custody gate on the boot CPU alone".to_owned());
+    }
+    let runner = collapsed(function_body(fixture, "run_aarch64_frame_custody_gate"));
+    if !runner.contains("let verdict = crate::arch_without_interrupts(frame_custody_refusal_gate_test); BOOT_CPU_VERDICT.call_once(|| verdict);")
+        || fixture.matches("BOOT_CPU_VERDICT.call_once(").count() != 1
+    {
+        return Err("the ARM64 boot-CPU run no longer records the gate's own verdict".to_owned());
+    }
+    let gate = collapsed(function_body(fixture, "frame_custody_refusal_gate_test"));
+    if !gate.contains("{ #[cfg(target_arch = \"aarch64\")] if let Some(verdict) = BOOT_CPU_VERDICT.get() { return *verdict; } let start = counters();")
+        || gate.matches("free_list_len_for_gate()").count() != 9
+        || gate.matches("free_list_len_for_gate").count() != 9
+        || gate.matches("free_before").count() != 9
+        || gate.matches("let free_before = free_list_len_for_gate();").count() != 4
+        || !gate.contains("if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before { return TestResult::Fail(\"E: block return was not exact\"); }")
+        || !gate.contains("if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before { return TestResult::Fail(\"E: split block frames did not return one at a time\"); }")
+    {
+        return Err("the frame-custody gate no longer reports the boot-CPU run of its global-count steps".to_owned());
+    }
+    Ok(())
+}
+
+#[test]
+fn custody_oracles_judge_their_own_frames() {
+    let sources = rust_sources_below("kernel/src");
+    validate_custody_tally_oracles(sources).unwrap_or_else(|reason| panic!("{reason}"));
+
+    const PROVIDER: &str = "kernel/src/tracing/providers/teardown.rs";
+    const FIXTURE: &str = "kernel/src/memory/frame_allocator_tests.rs";
+    const ALLOCATOR: &str = "kernel/src/memory/frame_allocator.rs";
+    // Each weakening below, one or two replacements, turns the validator red.
+    let window_open = "    // DEV-244(3): the residual counts the frames this thread claims in the\n    // window (`frame_tally`), not the global used count, which other test\n    // threads' kernel stacks and slab pages move.\n    let window = match crate::memory::frame_tally::OracleWindow::open() {\n        Ok(window) => window,\n        Err(reason) => return TestResult::Fail(reason),\n    };\n";
+    for steps in [
+        vec![(PROVIDER, "let user_stack_residual = window.kept() as i64;", "let user_stack_residual = frame_allocator_used_frames() as i64;")],
+        vec![(PROVIDER, "        first_failure = Some(\"creating-dispatch returned a frame it did not claim\");", "        let _ = 0;")],
+        vec![(PROVIDER, "            != crate::memory::kernel_stack::KERNEL_STACK_PAGES)", "            == u64::MAX)")],
+        vec![(PROVIDER, "window.reading.taken.iter().sum::<u64>() - tally_kernel_stacks", "window.reading.taken.iter().sum::<u64>()")],
+        vec![(PROVIDER, "let balance = window.kept() as i64;", "let balance = window.used_delta - window.heap_delta;")],
+        vec![(PROVIDER, "        first_failure = Some(\"clone admission returned a frame it did not claim\");", "        let _ = 0;")],
+        vec![(PROVIDER, "        first_failure = Some(\"clone admission oracle did not return frame accounting to baseline\");", "        let _ = balance;")],
+        // The clone window opened just before it closes: an empty window.
+        vec![
+            (PROVIDER, "    // DEV-244(3): the balance counts the frames this thread claims in the\n    // window (`frame_tally`), not the global used count, which other test\n    // threads' kernel stacks and slab pages move.\n    let window = match crate::memory::frame_tally::OracleWindow::open() {\n        Ok(window) => window,\n        Err(reason) => return TestResult::Fail(reason),\n    };\n", ""),
+            (PROVIDER, "    let window = window.close();\n    window.print(\"CLONE_ADMISSION\");", "    let window = match crate::memory::frame_tally::OracleWindow::open() {\n        Ok(window) => window,\n        Err(reason) => return TestResult::Fail(reason),\n    };\n    let window = window.close();\n    window.print(\"CLONE_ADMISSION\");"),
+        ],
+        // The creating-dispatch window opened after the probe row exists.
+        vec![
+            (PROVIDER, window_open, ""),
+            (PROVIDER, "    PROBE_DISPATCHED.store(false, Ordering::Release);\n", "    let window = match crate::memory::frame_tally::OracleWindow::open() {\n        Ok(window) => window,\n        Err(reason) => return TestResult::Fail(reason),\n    };\n    PROBE_DISPATCHED.store(false, Ordering::Release);\n"),
+        ],
+        vec![("kernel/src/memory/frame_tally.rs", "        Some(file) if HEAP_FILES.contains(&file) => None,", "        Some(file) if file.ends_with(\"manager.rs\") => None,\n        Some(file) if HEAP_FILES.contains(&file) => None,")],
+        vec![(ALLOCATOR, "        tally_return(frame, site);\n        crate::arch_without_interrupts(|| {", "        tally_return(frame, site);\n        if frame % 2 == 0 { return counted(outcome); }\n        crate::arch_without_interrupts(|| {")],
+        vec![("kernel/src/main_aarch64.rs", "    #[cfg(feature = \"boot_tests\")]\n    kernel::memory::frame_allocator::run_aarch64_frame_custody_gate();\n", "")],
+        vec![(FIXTURE, "BOOT_CPU_VERDICT.call_once(|| verdict);", "BOOT_CPU_VERDICT.call_once(|| TestResult::Pass);")],
+        vec![(FIXTURE, "crate::arch_without_interrupts(frame_custody_refusal_gate_test)", "frame_custody_refusal_gate_test()")],
+        vec![(FIXTURE, "        || free_list_len_for_gate() != free_before + 1\n", "")],
+        // Follow-up review: the creating-dispatch close moved up to the
+        // settle loop's first statement.
+        vec![
+            (PROVIDER, "    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n", ""),
+            (PROVIDER, "    let settle_deadline = retirement_oracle_quiesce_deadline();\n    let mut settle_rounds = 0u64;", "    let settle_deadline = retirement_oracle_quiesce_deadline();\n    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n    let mut settle_rounds = 0u64;"),
+        ],
+        // Follow-up review: the clone quiesce loop in a closure run after the close.
+        vec![
+            (PROVIDER, "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]", "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    let mut quiesce = || while [row_a_pid, row_b_pid]"),
+            (PROVIDER, "    window.print(\"CLONE_ADMISSION\");\n", "    window.print(\"CLONE_ADMISSION\");\n    quiesce();\n"),
+        ],
+        // Follow-up review: E accepts an extra free-frame credit.
+        vec![(FIXTURE, "if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before {", "if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() < free_before {")],
+        vec![(FIXTURE, "returned != 4 || free_list_len_for_gate() != free_before {", "returned != 4 || free_list_len_for_gate() < free_before {")],
+        // Round 3: the clone span inside a reordering macro invocation.
+        vec![
+            (PROVIDER, "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]", "    close_first!(let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]"),
+            (PROVIDER, "    window.print(\"CLONE_ADMISSION\");\n", "    window.print(\"CLONE_ADMISSION\"););\n"),
+        ],
+        // Round 3: a copy of the creating span in a block comment.
+        vec![(PROVIDER, "    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n", "    /* let window = window.close(); */\n    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n")],
+        // Round 4: the whole clone span kept intact inside a block comment,
+        // the live close earlier: only the plain-code guard rejects it.
+        vec![
+            (PROVIDER, "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]", "    /* let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]"),
+            (PROVIDER, "    window.print(\"CLONE_ADMISSION\");\n", "    window.print(\"CLONE_ADMISSION\"); */\n"),
+        ],
+        // Round 4: the clone span inside a brace-delimited macro, spaced.
+        vec![
+            (PROVIDER, "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]", "    close_first! { let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]"),
+            (PROVIDER, "    window.print(\"CLONE_ADMISSION\");\n", "    window.print(\"CLONE_ADMISSION\"); }\n"),
+        ],
+        // Round 4: the split return judged against a post-return baseline.
+        vec![(FIXTURE, "    if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {", "    let free_before = memory_stats().free_frames;\n    if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {")],
+        // Round 3: E's free count read through an alias.
+        vec![(FIXTURE, "    let mut frames = [None; 4];\n", "    let read_free = free_list_len_for_gate;\n    let mut frames = [None; 4];\n")],
+        // Round 3: an owner read in associated-function form.
+        vec![("kernel/src/memory/page_cache_cpu.rs", "    let Some(meta) = map.entry(pfn) else { return };\n    let (zone, class)", "    let Some(meta) = map.entry(pfn) else { return };\n    if super::frame_meta::FrameMeta::owner(meta) == 1 { return; }\n    let (zone, class)")],
+        // Follow-up review: the page-cache free drops one owner's returns.
+        vec![("kernel/src/memory/page_cache_cpu.rs", "    let Some(meta) = map.entry(pfn) else { return };\n    let (zone, class)", "    let Some(meta) = map.entry(pfn) else { return };\n    if meta.owner() == 1 { return; }\n    let (zone, class)")],
+    ] {
+        let mut mutated: Vec<(String, String)> = sources.to_vec();
+        for &(path, needle, replacement) in &steps {
+            let original = source(&mutated, path).to_owned();
+            assert!(original.contains(needle), "mutation needle missing in {path}: {needle}");
+            mutated = with_replaced_source(&mutated, path, original.replacen(needle, replacement, 1));
+        }
+        assert!(
+            validate_custody_tally_oracles(&mutated).is_err(),
+            "validator stayed green with {steps:?}"
+        );
+    }
+}
+
 fn validate_process_page_table_runtime_oracle(sources: &[(String, String)]) -> Result<(), ()> {
     let process_memory = source(sources, "kernel/src/memory/process_memory.rs");
     let gate = function_body(process_memory, "page_table_custody_disposition_gate_test");
