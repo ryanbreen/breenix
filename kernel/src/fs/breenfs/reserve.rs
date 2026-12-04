@@ -74,6 +74,73 @@ pub enum Operation {
     DeleteSnapshot,
 }
 
+/// Gross FREE blocks and allocatable four-block node units.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Stock {
+    pub blocks: u64,
+    pub units: u64,
+}
+
+impl Stock {
+    fn covers(self, required: Self) -> bool {
+        self.blocks >= required.blocks && self.units >= required.units
+    }
+}
+
+/// Installed FREE with competing claims charged once and the deletion floor
+/// priced from this cut's settled SPACE and route dependencies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PricedCut {
+    pub free: Stock,
+    pub deletion_floor: Stock,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StepKind {
+    Ordinary,
+    /// The verified suffix from this step restores the floor.
+    Rebuild,
+    /// A funded prefix of the protected deletion, with a certified suffix
+    /// through the productive promotion and the remaining roots' floor.
+    DeletionRoute,
+}
+
+/// The counter check for a privately prepared step, including the combined
+/// successor when maintenance shares a publication with ordinary work.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SettledStep {
+    pub before: PricedCut,
+    pub after: PricedCut,
+    /// Actual allocation demand funded from starting FREE before credit.
+    pub peak: Stock,
+    pub kind: StepKind,
+    /// A protected deletion suffix has exclusive use of the held stock.
+    pub deletion_in_progress: bool,
+}
+
+impl SettledStep {
+    /// Check before publishing or exposing the candidate. A refusal leaves
+    /// the installed cut and queued work available for the next attempt.
+    pub fn check(self) -> Result<(), Error> {
+        if !self.before.free.covers(self.peak) {
+            return Err(Error::ENOSPC);
+        }
+        let allowed = match self.kind {
+            StepKind::DeletionRoute => true,
+            _ if self.deletion_in_progress => false,
+            _ if self.before.free.covers(self.before.deletion_floor) => {
+                self.after.free.covers(self.after.deletion_floor)
+            }
+            StepKind::Rebuild => {
+                self.after.free.covers(self.before.free)
+                    && self.before.deletion_floor.covers(self.after.deletion_floor)
+            }
+            StepKind::Ordinary => false,
+        };
+        if allowed { Ok(()) } else { Err(Error::ENOSPC) }
+    }
+}
+
 /// A grant is consumed by release on its issuing ledger. It is intentionally
 /// neither Copy nor Clone, so one grant cannot be returned twice.
 #[derive(Debug)]
@@ -180,6 +247,20 @@ impl Ledger {
         super::btree::measurement::mutation(1, blocks);
         self.outstanding = outstanding;
         Ok(Grant { blocks })
+    }
+
+    /// Admission of a privately settled candidate through the gross ledger.
+    /// `free_blocks` is the raw ledger input, as in `reserve`. The step's
+    /// priced cuts already account for competing claims.
+    pub fn reserve_settled(
+        &mut self,
+        free_blocks: u64,
+        blocks: u64,
+        operation: Operation,
+        step: SettledStep,
+    ) -> Result<Grant, Error> {
+        step.check()?;
+        self.reserve(free_blocks, blocks, operation)
     }
 
     /// Keep only the operation's remaining transaction debt. Admission already
