@@ -81,8 +81,12 @@ pub fn bavail_excludes_reserve() -> CaseResult {
         expected.get_mut(Path::new("fill")).ok_or("missing fill manifest entry")?
             .bytes.resize(accepted, 0x5a);
         let full = stats(&file)?;
-        check(full.f_bfree >= 4096 && full.f_bavail == full.f_bfree - 4096,
-            &format!("full filesystem reserve differs: {full:?}"))?;
+        // The exact full-volume value depends on the volume's FREE units,
+        // which statfs does not report; the host check
+        // enospc_profile::bavail_reports_ungranted_headroom_after_write_refusal
+        // asserts it from the image (DEV-243(1)).
+        check(full.f_bfree >= 4096 && full.f_bavail <= full.f_bfree - 4096,
+            &format!("reserve missing from full statfs: {full:?}"))?;
         check(tree(&scratch.work)? == expected, "refused write changed the accepted fill tree")
     })
 }

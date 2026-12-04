@@ -1,7 +1,7 @@
 use breenfs_host_tests::{
     block::{BlockDevice, BlockError},
     btree,
-    commit::DeviceStore,
+    commit::{Committer, DeviceStore},
     format::{self, Inode, Root, Superblock, BLOCK_SIZE},
     ops::{self, Files},
     recording::{Event, RecordingDevice, SECTOR_SIZE},
@@ -10,6 +10,7 @@ use breenfs_host_tests::{
     reserve::{Estimate, Stock},
 };
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     process::Command,
@@ -17,6 +18,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Mutex,
     },
+    time::Instant,
 };
 
 /// The scratch directories alive in this process and the run directory that
@@ -87,6 +89,10 @@ impl Drop for Scratch {
 }
 
 fn fixture(kind: &str) -> RecordingDevice {
+    RecordingDevice::new(fixture_bytes(kind)).unwrap()
+}
+
+fn fixture_bytes(kind: &str) -> Vec<u8> {
     let scratch = Scratch::new(kind);
     let path = scratch.file("fixture.img");
     let generator = concat!(
@@ -102,10 +108,10 @@ fn fixture(kind: &str) -> RecordingDevice {
     assert!(generated.status.success(), "{generated:?}");
     let image = fs::read(&path).unwrap();
     fs::remove_file(&path).unwrap();
-    RecordingDevice::new(image).unwrap()
+    image
 }
 
-fn full_check(device: &RecordingDevice, tag: &str) {
+fn checker(device: &RecordingDevice, tag: &str) -> std::process::Output {
     let scratch = Scratch::new(&format!("full-{tag}"));
     let path = scratch.file("check.img");
     fs::write(&path, device.durable_image()).unwrap();
@@ -116,6 +122,11 @@ fn full_check(device: &RecordingDevice, tag: &str) {
         .unwrap();
     fs::remove_file(&path).unwrap();
     drop(scratch);
+    output
+}
+
+fn full_check(device: &RecordingDevice, tag: &str) {
+    let output = checker(device, tag);
     // The approved shrinking editor leaves underfull nodes. Exit 1 is
     // warnings-only; verify the actual warning, and reject any invariant error.
     assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
@@ -149,73 +160,11 @@ fn floor(geometry: recovery_service::Geometry) -> Result<Stock, recovery_service
     })
 }
 
-fn finish(device: &RecordingDevice, pinned: bool) -> Superblock {
-    let mut installed = recover::recover(device, false).unwrap();
-    let certificate = recovery_service::evaluate(device, &installed, &floor)
-        .expect("the funded recovery must certify completion");
-    assert!(device.events().is_empty());
-    eprintln!(
-        "completion {} -> {}: {:?}",
-        installed.generation,
-        certificate.handoff().generation,
-        certificate.work()
-    );
-    let receipts = certificate.receipts();
-    if pinned {
-        assert!(receipts.iter().any(|step| step.space_splits != 0));
-        assert!(receipts.iter().any(|step| step.space_retirements != 0));
-        assert!(receipts
-            .iter()
-            .any(|step| matches!(step.action, Action::Promote { .. })));
-    }
-    let mut verify = |sb: &Superblock, step: &Receipt| check_cut(device, sb, step);
-    let result = recovery_service::replay(
-        device,
-        &mut installed,
-        &certificate,
-        || if pinned { 0 } else { u64::MAX },
-        &floor,
-        &mut verify,
-    );
-    if pinned {
-        let promotion = receipts
-            .iter()
-            .find(|step| step.promotion_bound != 0)
-            .unwrap();
-        eprintln!(
-            "first promotion after pin advances: generation={} start={:?} peak={:?} credit={:?}",
-            promotion.generation,
-            promotion.budget.before.free,
-            promotion.budget.peak,
-            promotion.free_credit
-        );
-        assert_eq!(
-            result,
-            Err(recovery_service::Error::Pinned(promotion.promotion_bound))
-        );
-        assert_eq!(recover::recover(device, false).unwrap(), installed);
-        assert_eq!(installed.generation, promotion.generation);
-        assert_eq!(installed.space_root, promotion.space_root);
-        assert_eq!(
-            device.durable_generations().last(),
-            Some(&installed.generation)
-        );
-        let resumed = recovery_service::evaluate(device, &installed, &floor).unwrap();
-        assert_eq!(resumed.receipts().first(), Some(promotion));
-        recovery_service::replay(
-            device,
-            &mut installed,
-            &resumed,
-            || u64::MAX,
-            &floor,
-            &mut verify,
-        )
-        .unwrap();
-    } else {
-        result.expect("the funded recovery must complete");
-    }
-    assert_eq!(&installed, certificate.handoff());
-    installed
+/// DEV-251(1): below R the evaluator certifies only a non-decreasing
+/// schedule back to R. The "low-8" cut holds 8 COW units and an eligible
+/// 256-block PENDING run, so one promotion reaches a price of 56 units.
+fn promotion_price(_: recovery_service::Geometry) -> Result<Stock, recovery_service::Error> {
+    Ok(Stock { blocks: 4 * 56, units: 56 })
 }
 
 fn check_cut(device: &RecordingDevice, sb: &Superblock, step: &Receipt) {
@@ -274,7 +223,7 @@ fn check_cut(device: &RecordingDevice, sb: &Superblock, step: &Receipt) {
         root, inode, limit, ..
     } = step.action
     {
-        assert!(step.item_edits <= limit && limit <= 16);
+        assert!(step.item_edits <= limit + 4 && limit <= 4096);
         assert!(step.fs_allocations > 0);
         assert!(step.space_allocations > 0);
         assert!(step.space_edits > step.ref_edits);
@@ -296,6 +245,41 @@ fn check_cut(device: &RecordingDevice, sb: &Superblock, step: &Receipt) {
             recorded.map_or(0, |bytes| Inode::decode(&bytes).unwrap().nblocks),
             nblocks
         );
+    }
+}
+
+fn check_receipt_shape(device: &RecordingDevice, before: &Superblock, after: &Superblock, step: &Receipt) {
+    let store = DeviceStore(device);
+    let items = |ptr| ops::items(&store, ptr).unwrap().into_iter().collect::<BTreeMap<_, _>>();
+    let old = items(before.space_root);
+    let new = items(after.space_root);
+    let count = |tree: &BTreeMap<format::Key, Vec<u8>>, kind| {
+        tree.keys().filter(|key| key.item_type == kind).count() as i64
+    };
+    let delta = |kind| count(&new, kind) - count(&old, kind);
+    let changes = |kind| {
+        old.iter().filter(|(key, value)| key.item_type == kind && new.get(key) != Some(value)).count()
+            + new.keys().filter(|key| key.item_type == kind && !old.contains_key(key)).count()
+    };
+    assert_eq!(step.ref_delta, delta(format::REF));
+    assert_eq!(step.dead_delta, delta(format::DEAD));
+    assert_eq!(step.pending_delta, delta(format::PENDING));
+    assert_eq!(step.pending_changes, changes(format::PENDING));
+    assert_eq!(step.dead_edits as usize, changes(format::DEAD));
+    assert!(step.ref_edits as usize >= changes(format::REF));
+    let nodes = |sb: &Superblock| {
+        breenfs_host_tests::txn::Transaction::new_owned(
+            DeviceStore(device), sb.space_root, sb.generation + 1,
+        ).unwrap().space_node_count() as i64
+    };
+    assert_eq!(step.space_splits as i64 - step.space_retirements as i64, nodes(after) - nodes(before));
+
+    if let Action::Orphan { root: id, .. } | Action::Trim { root: id, .. } = step.action {
+        let old_files = items(root(device, before, id).root);
+        let new_files = items(root(device, after, id).root);
+        let changed = old_files.iter().filter(|(key, value)| new_files.get(key) != Some(value)).count()
+            + new_files.keys().filter(|key| !old_files.contains_key(key)).count();
+        assert_eq!(step.item_edits, changed);
     }
 }
 
@@ -333,54 +317,134 @@ fn check_contents(device: &RecordingDevice, files: &Files<'_, DeviceStore<'_>>, 
     assert_eq!(read, [b'A'; BLOCK_SIZE]);
 }
 
+// DEV-251(1): a one-ROOT cut holding R mounts writable with no schedule
+// evaluated or published. The writer's cleanup service then reclaims the
+// crash-left orphan one trim batch (16 extents) per publication.
 #[test]
-fn large_orphan_completes_from_1024_units() {
-    let disk = fixture("orphan");
+fn writable_mount_at_r_leaves_the_orphan_to_bounded_service_steps() {
+    let disk = fixture("orphan-2048");
     let before = recover::recover(&disk, false).unwrap();
     let original = file(&disk, &before, 1);
-    assert_eq!(original.free_capacity(), (4096, 1024));
+    assert_eq!(original.free_capacity(), (8256, 2048));
+    assert!(original.free_capacity().1 >= original.single_root_floor().unwrap().units);
     assert!(original.has_orphans());
-    let victim = btree::search(
-        &DeviceStore(&disk),
-        root(&disk, &before, 1).root,
-        ops::key(16, format::INODE, 0),
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(Inode::decode(&victim).unwrap().nblocks, 1800);
+    let preserved = original.inode(18).unwrap();
+    drop(original);
     assert_eq!(extent_count(&disk, &before, 1, 16), 1800);
 
-    let preserved = original.inode(18).unwrap();
-    let after = finish(&disk, true);
+    let mounted = recover::recover(&disk, true).expect("writable at R");
+    assert_eq!(mounted, before, "the mount published cleanup");
+    assert_eq!(extent_count(&disk, &mounted, 1, 16), 1800);
+    let mut files = Files::new(DeviceStore(&disk), &mounted, 1, true).unwrap();
+    let mut committer = Committer::new(mounted);
+    let mut remaining = 1800;
+    let mut publications = 0;
+    while files.has_orphans() {
+        let sb = files.fsync(&disk, &mut committer).unwrap();
+        files.next_generation(DeviceStore(&disk), &sb).unwrap();
+        publications += 1;
+        let left = extent_count(&disk, &sb, 1, 16);
+        assert!(remaining - left <= 16, "{} extents in one publication", remaining - left);
+        remaining = left;
+        assert!(publications <= 1800 / 16 + 2, "{remaining} extents left");
+    }
+    assert_eq!(remaining, 0);
+    assert!(publications >= 1800 / 16);
+    drop(files);
+
+    let after = recover::recover(&disk, false).unwrap();
     let completed = file(&disk, &after, 1);
     assert!(!completed.has_orphans());
     assert!(completed.inode(16).is_err());
-    assert_eq!(extent_count(&disk, &after, 1, 16), 0);
+    assert_eq!(completed.pending_trim(16), None);
+    assert_eq!(after.ro_compat & format::RO_COMPAT_TRIM, 0);
     assert_eq!(completed.inode(18).unwrap(), preserved);
     check_contents(&disk, &completed, 18);
-    assert_eq!(recover::recover(&disk, false).unwrap(), after);
-    full_check(&disk, "orphan");
+    full_check(&disk, "bounded-service");
 }
 
-#[test]
-fn linked_trim_completes_on_detached_writable_root() {
-    let disk = fixture("trim");
-    let before = recover::recover(&disk, false).unwrap();
-    let original = file(&disk, &before, 2);
-    assert_eq!(original.pending_trim(16), Some(BLOCK_SIZE as u64));
-    assert_eq!(original.inode(16).unwrap().nblocks, 40);
-    assert_eq!(extent_count(&disk, &before, 2, 16), 40);
+fn item_count(device: &RecordingDevice, sb: &Superblock, root_id: u64, ino: u64, kind: u8) -> usize {
+    let root = root(device, sb, root_id);
+    btree::range(&DeviceStore(device), root.root, ops::key(ino, kind, 0), ops::key(ino, kind, u64::MAX))
+        .unwrap()
+        .len()
+}
 
-    let after = finish(&disk, false);
-    let completed = file(&disk, &after, 2);
-    assert_eq!(completed.pending_trim(16), None);
-    assert_eq!(completed.inode(16).unwrap().size, BLOCK_SIZE as u64);
-    assert_eq!(completed.inode(16).unwrap().nblocks, 1);
-    assert_eq!(extent_count(&disk, &after, 2, 16), 1);
-    assert_eq!(after.ro_compat & format::RO_COMPAT_TRIM, 0);
-    check_contents(&disk, &completed, 16);
-    assert_eq!(recover::recover(&disk, false).unwrap(), after);
-    full_check(&disk, "trim");
+// #3542 review: each durable cut the bounded orphan service publishes is
+// one a crash can leave, so each passes the full checker (F7: a TRIM item
+// records its inode's size). A step removes at most 16 extent or xattr
+// items of the orphan (DEV-226), including the step that finishes it.
+#[test]
+fn bounded_orphan_service_cuts_check_and_bound_xattr_removal() {
+    let xattrs = 40;
+    let disk = fixture(&format!("orphan-2048-x{xattrs}"));
+    let mounted = recover::recover(&disk, true).expect("writable at R");
+    let count = |sb: &Superblock| {
+        (item_count(&disk, sb, 1, 16, format::EXTENT), item_count(&disk, sb, 1, 16, format::XATTR))
+    };
+    let mut previous: (usize, usize) = count(&mounted);
+    assert_eq!(previous, (1800, xattrs));
+    full_check(&disk, "orphan-xattr-start");
+    let mut files = Files::new(DeviceStore(&disk), &mounted, 1, true).unwrap();
+    let mut committer = Committer::new(mounted);
+    let mut publications = 0;
+    while files.has_orphans() {
+        let sb = files.fsync(&disk, &mut committer).unwrap();
+        files.next_generation(DeviceStore(&disk), &sb).unwrap();
+        publications += 1;
+        let now = count(&sb);
+        let removed = (previous.0 + previous.1).saturating_sub(now.0 + now.1);
+        assert!(removed <= 16, "publication {publications} removed {removed} items: {previous:?} -> {now:?}");
+        // The first cut holds the orphan mid-cleanup; the ones that drop
+        // the last extent and the xattrs are the other partial shapes.
+        if publications == 1 || (previous.0 != 0 && now.0 == 0) || (now.0 == 0 && now.1 != 0) {
+            full_check(&disk, &format!("orphan-step-{publications}"));
+        }
+        previous = now;
+        assert!(publications <= (1800 + 40) / 16 + 4, "{previous:?} left");
+    }
+    assert_eq!(previous, (0, 0));
+    drop(files);
+    let after = recover::recover(&disk, false).unwrap();
+    let completed = file(&disk, &after, 1);
+    assert!(!completed.has_orphans());
+    assert!(completed.inode(16).is_err());
+    full_check(&disk, "orphan-xattr-done");
+}
+
+// DEV-251(1): below R, replay of the certified promotion stops at a pinned
+// reader before any write and resumes from the installed cut.
+#[test]
+fn below_r_promotion_defers_to_a_pinned_reader() {
+    let disk = fixture("low-8");
+    let mut installed = recover::recover(&disk, false).unwrap();
+    assert_eq!(file(&disk, &installed, 2).free_capacity(), (4096, 8));
+    let certificate = recovery_service::evaluate(&disk, &installed, &promotion_price).unwrap();
+    assert!(disk.events().is_empty());
+    let receipts = certificate.receipts();
+    assert!(matches!(receipts, [step] if matches!(step.action, Action::Promote { .. })), "{receipts:?}");
+    let promotion = receipts[0];
+    assert!(promotion.budget.after.free.units >= 56);
+
+    let before = installed.clone();
+    let result = recovery_service::replay(&disk, &mut installed, &certificate, || 0, &promotion_price,
+        |_, _| panic!("a pinned reader defers the promotion"));
+    assert_eq!(result, Err(recovery_service::Error::Pinned(promotion.promotion_bound)));
+    assert_eq!(installed, before);
+    assert_eq!(recover::recover(&disk, false).unwrap(), before);
+
+    let resumed = recovery_service::evaluate(&disk, &installed, &promotion_price).unwrap();
+    assert_eq!(resumed.receipts(), receipts);
+    let mut previous = installed.clone();
+    recovery_service::replay(&disk, &mut installed, &resumed, || u64::MAX, &promotion_price, |sb, step| {
+        check_cut(&disk, sb, step);
+        check_receipt_shape(&disk, &previous, sb, step);
+        previous = sb.clone();
+    })
+    .unwrap();
+    assert_eq!(&installed, certificate.handoff());
+    assert!(file(&disk, &installed, 2).free_capacity().1 >= 56);
+    full_check(&disk, "below-r-promotion");
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -433,11 +497,11 @@ impl BlockDevice for Fault<'_> {
 }
 
 #[test]
-fn cleanup_crash_cuts_reopen_and_recertify() {
+fn below_r_crash_cuts_reopen_and_recertify() {
     for cut in [Cut::BeforeMetadataFlush, Cut::TornSlot, Cut::BeforeInstall] {
-        let disk = fixture("trim");
+        let disk = fixture("low-8");
         let before = recover::recover(&disk, false).unwrap();
-        let certificate = recovery_service::evaluate(&disk, &before, &floor).unwrap();
+        let certificate = recovery_service::evaluate(&disk, &before, &promotion_price).unwrap();
         let first = certificate.receipts()[0];
         let mut installed = before.clone();
         let fault = Fault {
@@ -450,7 +514,7 @@ fn cleanup_crash_cuts_reopen_and_recertify() {
             &mut installed,
             &certificate,
             || u64::MAX,
-            &floor,
+            &promotion_price,
             |_, _| panic!("the first publication was interrupted"),
         );
         assert!(
@@ -480,21 +544,22 @@ fn cleanup_crash_cuts_reopen_and_recertify() {
                 check_cut(&reopened, &selected, &first);
             }
         }
-        let remaining = recovery_service::evaluate(&reopened, &selected, &floor).unwrap();
+        let remaining = recovery_service::evaluate(&reopened, &selected, &promotion_price).unwrap();
         assert!(reopened.events().is_empty());
         recovery_service::replay(
             &reopened,
             &mut selected,
             &remaining,
             || u64::MAX,
-            &floor,
+            &promotion_price,
             |sb, step| check_cut(&reopened, sb, step),
         )
         .unwrap();
         assert_eq!(&selected, certificate.handoff());
+        // The handoff is at R: the TRIM stays for the mounted writer.
         let files = file(&reopened, &selected, 2);
-        assert_eq!(files.pending_trim(16), None);
-        assert_eq!(files.inode(16).unwrap().nblocks, 1);
+        assert!(files.free_capacity().1 >= 56);
+        assert_eq!(files.pending_trim(16), Some(BLOCK_SIZE as u64));
         check_contents(&reopened, &files, 16);
         full_check(&reopened, &format!("{cut:?}"));
     }
@@ -542,6 +607,151 @@ fn dead_backlog_handoff_prices_one_reap() {
         check_contents(&disk, &file(&disk, &selected, 1), 18);
         eprintln!("{count} DEAD entries at handoff: {:?}", certificate.work());
     }
+}
+
+// DEV-240(2) applies legacy classification to cuts holding one ROOT. The
+// "low" TRIM fixture holds a second, detached ROOT and keeps main's path.
+#[test]
+fn legacy_zero_units_full_check_reports_recovery_space() {
+    let disk = fixture("orphan-low");
+    let output = checker(&disk, "legacy-rs1");
+    let findings = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(4), "{findings}");
+    assert!(findings.lines().any(|line| line.starts_with("error RS1 recovery-space ")),
+            "{findings}");
+}
+
+#[test]
+fn legacy_zero_units_refuses_writable_before_repair() {
+    let disk = fixture("orphan-low");
+    let selected = recover::recover(&disk, false).unwrap();
+    assert_eq!(file(&disk, &selected, 1).free_capacity(), (4096, 0));
+    check_contents(&disk, &file(&disk, &selected, 1), 18);
+    let result = recover::recover(&disk, true);
+    let writes = disk.events().len();
+    assert_eq!(writes, 0, "writable recovery wrote or flushed before refusing");
+    assert_eq!(result, Err(breenfs_host_tests::commit::Error::EIO));
+}
+
+#[test]
+fn streaming_space_census_counts_fetches_without_retaining_each_buffer() {
+    let disk = fixture("wide-space");
+    let selected = recover::recover(&disk, false).unwrap();
+    let certificate = recovery_service::evaluate(&disk, &selected, &floor).unwrap();
+    assert!(certificate.work().fetches > 512);
+    assert!(certificate.work().peak_bytes < 2 * 1024 * 1024);
+    assert_eq!(certificate.handoff(), &selected);
+    assert!(disk.events().is_empty());
+}
+
+// DEV-251(1, 2): R depends on the tree heights, not on the 2,563 SPACE
+// nodes, so this wide cut holds R. It mounts writable without evaluation,
+// and the writer's first service step reclaims the one-extent orphan.
+#[test]
+fn wide_space_orphan_mounts_at_r_and_one_service_step_reclaims_it() {
+    let disk = fixture("wide-orphan");
+    let installed = recover::recover(&disk, false).unwrap();
+    let initial = file(&disk, &installed, 1);
+    assert!(initial.has_orphans());
+    assert_eq!(extent_count(&disk, &installed, 1, 16), 1);
+    assert!(initial.reservation_paths(18).unwrap().space_nodes > 2_563);
+    assert!(initial.free_capacity().1 >= initial.single_root_floor().unwrap().units);
+    drop(initial);
+
+    let started = Instant::now();
+    let mounted = recover::recover(&disk, true).expect("writable at R");
+    eprintln!("wide SPACE writable recovery {:?}", started.elapsed());
+    assert_eq!(mounted, installed);
+    let mut files = Files::new(DeviceStore(&disk), &mounted, 1, true).unwrap();
+    let mut committer = Committer::new(mounted);
+    files.fsync(&disk, &mut committer).unwrap();
+    assert!(!files.has_orphans());
+    drop(files);
+    let after = recover::recover(&disk, false).unwrap();
+    assert_eq!(extent_count(&disk, &after, 1, 16), 0);
+    full_check(&disk, "wide-orphan");
+}
+
+#[test]
+fn unmetered_point_edit_keeps_its_production_change_count() {
+    let disk = fixture("hold-slack");
+    let selected = recover::recover(&disk, false).unwrap();
+    let r = root(&disk, &selected, 1);
+    let mut pointer = r.root;
+    let mut txn = breenfs_host_tests::txn::Transaction::new_owned(
+        DeviceStore(&disk), selected.space_root, selected.generation + 1,
+    ).unwrap();
+    let key = ops::key(17, format::INODE, 0);
+    let bytes = btree::search(&DeviceStore(&disk), pointer, key).unwrap().unwrap();
+    let mut inode = Inode::decode(&bytes).unwrap();
+    inode.mode ^= 0o100;
+    let changed = inode.encode();
+    let before = txn.changes();
+    assert_eq!(txn.insert(&mut pointer, key, &changed).unwrap().as_deref(), Some(bytes.as_slice()));
+    // The two COW nodes contribute a preparation and release each, and
+    // the point edit contributes its completion. Metering adds no change.
+    assert_eq!(txn.changes() - before, 5);
+    assert_eq!(btree::search(&txn.view(), pointer, key).unwrap().as_deref(), Some(changed.as_slice()));
+    assert!(!txn.poisoned());
+}
+
+#[test]
+fn full_check_distinguishes_invalid_stock_from_recovery_space() {
+    let disk = fixture("invalid-stock");
+    assert!(recover::recover(&disk, false).is_ok());
+    assert_eq!(recover::recover(&disk, true), Err(breenfs_host_tests::commit::Error::EIO));
+    assert!(disk.events().is_empty());
+    let output = checker(&disk, "invalid-stock");
+    let findings = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(4), "{findings}");
+    assert!(findings.lines().any(|line| line.starts_with("error RS2 recovery-evaluate ")
+        && line.contains("Invalid")), "{findings}");
+    assert!(!findings.contains("RS1 recovery-space"), "{findings}");
+}
+
+#[test]
+fn single_root_allowance_is_main_less_the_hold() {
+    use breenfs_host_tests::reserve::{Ledger, SingleRoot};
+    let ledger = Ledger::new(4096);
+    let contract = SingleRoot {
+        live: Stock { blocks: 5_600, units: 1_400 },
+        floor: Stock { blocks: 92, units: 23 },
+    };
+    // DEV-250(2a): main's 5,600 - 4,096 = 1,504 blocks, and the unit guard
+    // 4 * (1,400 - H) with H = max(4,096 / 4, 23) = 1,024 also allows 1,504.
+    // No per-block unit charge: data placement is not priced ahead.
+    assert_eq!(ledger.available_single_root(5_600, contract), 1_504);
+    // At U = H the guard binds: the ordinary allowance is 0 blocks.
+    let at_hold = SingleRoot { live: Stock { blocks: 5_600, units: 1_024 }, ..contract };
+    assert_eq!(ledger.available_single_root(5_600, at_hold), 0);
+}
+
+#[test]
+fn writable_selection_reads_space_once_per_node() {
+    use std::sync::atomic::AtomicU64;
+    struct Counts<'a>(&'a RecordingDevice, AtomicU64);
+    impl BlockDevice for Counts<'_> {
+        fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.read_block(block, buf)
+        }
+        fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
+            self.0.write_block(block, buf)
+        }
+        fn block_size(&self) -> usize { self.0.block_size() }
+        fn num_blocks(&self) -> u64 { self.0.num_blocks() }
+        fn flush(&self) -> Result<(), BlockError> { self.0.flush() }
+    }
+
+    let disk = fixture("wide-space");
+    let selected = recover::recover(&disk, false).unwrap();
+    let nodes = file(&disk, &selected, 1).reservation_paths(18).unwrap().space_nodes;
+    let counted = Counts(&disk, AtomicU64::new(0));
+    assert_eq!(recover::recover(&counted, false).unwrap(), selected);
+    let reads = counted.1.load(Ordering::Relaxed);
+    let sectors_per_node = format::NODE_SIZE as u64 / SECTOR_SIZE as u64;
+    let bound = (nodes + 1) * sectors_per_node + 8 * BLOCK_SIZE as u64 / SECTOR_SIZE as u64;
+    assert!(reads <= bound, "{reads} sector reads, bounded by {bound} for {nodes} SPACE nodes");
 }
 
 #[test]

@@ -66,12 +66,19 @@ impl Estimate {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     Allocate,
+    /// Snapshot, writable clone or empty ROOT creation: main's ordinary
+    /// gate, plus the hold on a volume holding one ROOT (DEV-250(4)).
+    CreateRoot,
     Unlink,
     Rmdir,
     /// Shrinking a file; an extension uses Allocate.
     Truncate,
     RemoveXattr,
     DeleteSnapshot,
+    /// A rename that replaces an existing name: main's ordinary block gate,
+    /// and on a volume holding one ROOT a release's floor R in place of the
+    /// hold (DEV-250(2b)).
+    Rename,
 }
 
 /// Gross FREE blocks and allocatable four-block node units.
@@ -85,6 +92,96 @@ impl Stock {
     pub(super) fn covers(self, required: Self) -> bool {
         self.blocks >= required.blocks && self.units >= required.units
     }
+}
+
+/// The D10-1R recovery space contract of a volume holding exactly one ROOT
+/// (DEV-240(2)). Its floor is recovery's own need; there is no deletion route.
+///
+/// Three thresholds, each with one owner (DEV-257(1)): ordinary allocation
+/// stops at the hold H (`Ledger::single_root_hold`), releases at R
+/// (`single_root_floor`), and the cleanup service at R0
+/// (`single_root_service_floor`), with R0 <= R <= H.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SingleRoot {
+    /// FREE of the open transaction, after its own private allocations.
+    pub live: Stock,
+    /// The floor this admission keeps: R, recovery's first COW edit plus one
+    /// bounded cleanup step, for ordinary and release admission; R0 for a
+    /// cleanup-service step.
+    pub floor: Stock,
+}
+
+/// Items one bounded cleanup step releases (DEV-226): 16 extent or xattr
+/// items of one inode (recovery_service's SLICE and the writer's TRIM_BATCH).
+const CLEANUP_ITEMS: u64 = 16;
+
+/// Leaf paths one bounded cleanup step edits: its 16 items, or the INODE,
+/// INLINE and TRIM items and the ORPHAN record when it finalizes.
+const CLEANUP_PATHS: u64 = CLEANUP_ITEMS + 4;
+
+/// The nodes one transaction can copy on a tree of `height`, when `paths`
+/// change paths reach each level below the root: a level holds at most
+/// 441^(height - level) nodes, and a transaction copies each node once.
+fn level_copies(height: u64, paths: u64) -> Result<u64, Error> {
+    let fanout = super::btree::MAX_INTERNAL as u64;
+    let mut nodes: u64 = 1;
+    let mut width: u64 = 1;
+    for _ in 0..height {
+        width = width.saturating_mul(fanout);
+        nodes = nodes.checked_add(paths.min(width)).ok_or(Error::ENOSPC)?;
+    }
+    Ok(nodes)
+}
+
+/// The D10-1R floor R (DEV-251(2)): recovery's first COW edit plus one
+/// bounded cleanup step, from the step's own bound at the volume's tree
+/// heights. It is a constant for each pair of heights and does not price the
+/// SPACE tree's size, so a step that adds SPACE nodes at the same heights
+/// does not raise it.
+///
+/// FS: the step's 20 paths each copy a node and a merge neighbour at each
+/// level below the root, and its one insertion (the TRIM item) can split
+/// each level and add a root. SPACE: each copied FS node and the first
+/// edit's node add two records (allocation and release), each released item
+/// one head, and the ROOT update one more, three item changes apiece, as
+/// main's estimator counts them. Each change reaches its own SPACE leaf at
+/// most, each copied SPACE node can split once, and the root can grow.
+/// Counter arithmetic, without reading a tree.
+pub fn single_root_floor(fs_height: u64, space_height: u64) -> Result<Stock, Error> {
+    edit_floor(fs_height, space_height, CLEANUP_PATHS, CLEANUP_ITEMS)
+}
+
+/// The D10-1R service floor R0 (DEV-257(1)): recovery's first COW edit at
+/// the volume's tree heights, priced as R prices the step, for one FS leaf
+/// path that releases no item. Its owner is the cleanup service (TRIM,
+/// reap and orphan steps), which may spend below R down to R0 but not
+/// below it, under the per-step rule; ordinary allocation stops at H and
+/// releases at R. With fewer paths and items than R's step, R0 is at most R.
+pub fn single_root_service_floor(fs_height: u64, space_height: u64) -> Result<Stock, Error> {
+    edit_floor(fs_height, space_height, 1, 0)
+}
+
+/// Counter arithmetic shared by R and R0: an edit of `paths` FS leaf paths
+/// that releases `items` items, plus the first edit's node.
+fn edit_floor(fs_height: u64, space_height: u64, paths: u64, items: u64) -> Result<Stock, Error> {
+    let fs_nodes = level_copies(fs_height, 2 * paths)?
+        .checked_add(fs_height + 2)
+        .ok_or(Error::ENOSPC)?;
+    let space_changes = fs_nodes.checked_add(1)
+        .and_then(|nodes| nodes.checked_mul(6))
+        .and_then(|changes| changes.checked_add(3 * items + 3))
+        .ok_or(Error::ENOSPC)?;
+    let space_nodes = level_copies(space_height, space_changes)?
+        .checked_mul(2)
+        .and_then(|nodes| nodes.checked_add(1))
+        .ok_or(Error::ENOSPC)?;
+    let units = fs_nodes.checked_add(space_nodes)
+        .and_then(|nodes| nodes.checked_add(1))
+        .ok_or(Error::ENOSPC)?;
+    Ok(Stock {
+        blocks: units.checked_mul(4).ok_or(Error::ENOSPC)?,
+        units,
+    })
 }
 
 /// Installed FREE with competing claims charged once and the deletion floor
@@ -115,24 +212,26 @@ pub struct SettledStep {
     /// Actual allocation demand funded from starting FREE before credit.
     pub peak: Stock,
     pub kind: StepKind,
-    /// The durable ROOT ID whose deletion suffix owns the held stock.
-    pub deletion_in_progress: Option<u64>,
 }
 
 impl SettledStep {
     /// Check before publishing or exposing the candidate. A refusal leaves
     /// the installed cut and queued work available for the next attempt.
     pub fn check(self) -> Result<(), Error> {
+        self.check_with_route(None)
+    }
+
+    fn check_with_route(self, route: Option<u64>) -> Result<(), Error> {
         if !self.before.free.covers(self.peak) {
             return Err(Error::ENOSPC);
         }
         let allowed = match self.kind {
-            StepKind::DeletionRoute(id) => self.deletion_in_progress.is_none_or(|owner| owner == id),
+            StepKind::DeletionRoute(id) => route == Some(id),
             _ if self.before.free.covers(self.before.deletion_floor) => {
                 self.after.free.covers(self.after.deletion_floor)
             }
             StepKind::Rebuild => {
-                self.deletion_in_progress.is_none()
+                route.is_none()
                     && self.after.free.covers(self.before.free)
                     && self.before.deletion_floor.covers(self.after.deletion_floor)
             }
@@ -166,6 +265,7 @@ pub struct Ledger {
     // longer. Each is still released one at a time (E24 coordinator 601(4)).
     retired: u64,
     settled_candidate: bool,
+    deletion_route: Option<u64>,
 }
 
 impl Ledger {
@@ -176,6 +276,7 @@ impl Ledger {
             outstanding: 0,
             retired: 0,
             settled_candidate: false,
+            deletion_route: None,
         }
     }
 
@@ -222,7 +323,7 @@ impl Ledger {
         #[cfg(test)]
         super::btree::measurement::mutation(0, 1);
         let available = match operation {
-            Operation::Allocate => self.available(free_blocks),
+            Operation::Allocate | Operation::CreateRoot | Operation::Rename => self.available(free_blocks),
             Operation::Unlink
             | Operation::Rmdir
             | Operation::Truncate
@@ -253,8 +354,101 @@ impl Ledger {
         Ok(Grant { blocks, settled: false })
     }
 
+    /// Start a certified deletion route. Its successor publications own the
+    /// route until the first productive promotion restores the remaining floor.
+    pub fn begin_deletion(&mut self, root: u64) -> Result<(), Error> {
+        if self.deletion_route.is_some() || self.settled_candidate {
+            return Err(Error::ENOSPC);
+        }
+        self.deletion_route = Some(root);
+        Ok(())
+    }
+
+    /// Finish a route after its terminal cut installs, or cancel before its
+    /// first publication.
+    pub fn end_deletion(&mut self, root: u64) {
+        assert_eq!(self.deletion_route, Some(root));
+        assert!(!self.settled_candidate);
+        self.deletion_route = None;
+    }
+
+    /// Retain the worst possible loss of whole runs for each granted block
+    /// whose physical position is undecided. A one-block allocation can
+    /// consume one unit, so charging only one unit per four blocks is unsafe.
+    pub fn uncharged(&self, free: Stock) -> Stock {
+        let charged = self.charged();
+        Stock {
+            blocks: free.blocks.saturating_sub(charged),
+            units: free.units.saturating_sub(charged),
+        }
+    }
+
+    fn unspent_blocks(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
+        let spent = free_blocks.saturating_sub(contract.live.blocks);
+        self.charged().saturating_sub(spent)
+    }
+
+    /// The ordinary hold H = max(G/4, R) in COW units (DEV-250(2)).
+    pub fn single_root_hold(&self, contract: SingleRoot) -> u64 {
+        (self.global_reserve / 4).max(contract.floor.units)
+    }
+
+    /// Ordinary availability on a volume holding one ROOT, and f_bavail:
+    /// main's block formula plus one unit guard. Granted blocks count four
+    /// to a unit, so an ordinary grant leaves `U - units >= H` (DEV-250(2a)).
+    /// Far above H this is main's figure less at most H's blocks.
+    pub fn available_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
+        let hold = self.single_root_hold(contract);
+        let guard = contract.live.units.saturating_sub(hold).saturating_mul(4)
+            .saturating_sub(self.unspent_blocks(free_blocks, contract));
+        self.available(free_blocks).min(guard)
+    }
+
+    /// The largest release or cleanup-service grant on a volume holding one
+    /// ROOT. A release keeps main's exemption from the global reserve and
+    /// may draw below the hold, down to the contract's floor in both blocks
+    /// and node units: R for a release, which funds a released victim's
+    /// first cleanup step (DEV-250(2b)), and R0 for a cleanup-service step
+    /// (DEV-257(1)).
+    pub fn release_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
+        let blocks = free_blocks.saturating_sub(self.charged()).saturating_sub(contract.floor.blocks);
+        let units = contract.live.units.saturating_sub(contract.floor.units).saturating_mul(4);
+        blocks.min(units.saturating_sub(self.unspent_blocks(free_blocks, contract)))
+    }
+
+    /// Admission on a volume holding one ROOT: ordinary allocation, root
+    /// creation included, stops at the hold and a release at the recovery
+    /// floor. A refusal records the operation's own limit last.
+    pub fn reserve_single_root(
+        &mut self,
+        free_blocks: u64,
+        contract: SingleRoot,
+        blocks: u64,
+        operation: Operation,
+    ) -> Result<Grant, Error> {
+        let limit = match operation {
+            Operation::Allocate | Operation::CreateRoot => self.available_single_root(free_blocks, contract),
+            Operation::Rename => self.available(free_blocks).min(self.release_single_root(free_blocks, contract)),
+            Operation::Unlink
+            | Operation::Rmdir
+            | Operation::Truncate
+            | Operation::RemoveXattr
+            | Operation::DeleteSnapshot => self.release_single_root(free_blocks, contract),
+        };
+        if blocks > limit {
+            // A refused attempt counts as `reserve` counts its own.
+            #[cfg(test)]
+            {
+                super::btree::measurement::mutation(0, 1);
+                observation::record([free_blocks, self.global_reserve, self.outstanding, blocks, limit]);
+            }
+            return Err(Error::ENOSPC);
+        }
+        self.reserve(free_blocks, blocks, operation)
+    }
+
     /// Admission of a privately settled candidate through the gross ledger.
-    /// `free_blocks` is the raw ledger input, as in `reserve`. The step's
+    /// `free` is the raw ledger input, as in `reserve`. The step's
     /// starting stock must match the installed cut after competing claims.
     /// The caller supplies the installed generation and current FREE count
     /// under the mount write lock, and holds the grant through install or
@@ -262,19 +456,20 @@ impl Ledger {
     pub fn reserve_settled(
         &mut self,
         installed_generation: u64,
-        free_blocks: u64,
+        free: Stock,
         blocks: u64,
         operation: Operation,
         step: SettledStep,
     ) -> Result<Grant, Error> {
         if self.settled_candidate
             || step.before.generation != installed_generation
-            || free_blocks.checked_sub(self.charged()) != Some(step.before.free.blocks)
+            || self.charged() > free.blocks
+            || self.uncharged(free) != step.before.free
         {
             return Err(Error::ENOSPC);
         }
-        step.check()?;
-        let mut grant = self.reserve(free_blocks, blocks, operation)?;
+        step.check_with_route(self.deletion_route)?;
+        let mut grant = self.reserve(free.blocks, blocks.max(step.peak.blocks), operation)?;
         grant.settled = true;
         self.settled_candidate = true;
         Ok(grant)

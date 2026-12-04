@@ -22,7 +22,7 @@ use super::{
 };
 use alloc::vec::Vec;
 
-const FREE_OBJECT: u64 = 0xffff_ffff_ffff_ff20;
+pub(super) const FREE_OBJECT: u64 = 0xffff_ffff_ffff_ff20;
 const PENDING_OBJECT: u64 = 0xffff_ffff_ffff_ff30;
 
 /// PENDING records a streaming promotion holds at once.
@@ -346,17 +346,9 @@ impl FreeIndex {
         }
         Ok(())
     }
-    /// Installed FREE capacity. An isolated node consumes exactly one
-    /// unit when taken from the end of a run.
-    pub(super) fn contains_run(&self, start: u64, length: u64) -> bool {
-        self.by_start.range(..=start).next_back().is_some_and(|(&base, &size)| {
-            start.checked_sub(base).and_then(|offset| offset.checked_add(length))
-                .is_some_and(|end| end <= size)
-        })
-    }
-
     pub(super) fn range_count(&self) -> usize { self.by_start.len() }
 
+    /// An isolated node consumes exactly one unit when taken from a run end.
     pub fn capacity(&self) -> (u64, u64) {
         (self.blocks, self.node_units)
     }

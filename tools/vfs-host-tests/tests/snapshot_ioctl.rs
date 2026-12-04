@@ -37,6 +37,259 @@ fn write(fs: &dyn FileSystem, node: &VNode, bytes: &[u8]) {
 }
 
 #[test]
+fn suite_geometry_keeps_main_exact_admission_for_snapshot_and_clone() {
+    for (name, flags, contents) in [
+        (b"frozen".as_slice(), SNAPSHOT_READ_ONLY, b"original snapshot bytes\n".as_slice()),
+        (b"clone".as_slice(), 0, b"live bytes before clone\n".as_slice()),
+    ] {
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let dir = fs.open(2).unwrap();
+        let file = fs.create(2, b"data", NewNode::Regular {
+            attrs: InodeAttrs::new(0o644, 0, 0),
+        }).unwrap();
+        write(fs.as_ref(), &fs.open(file).unwrap(), contents);
+        control(fs.as_ref(), &dir, SNAPSHOT_CREATE, name, flags).unwrap();
+
+        let stats = fs.statfs().unwrap();
+        assert_eq!((stats.blocks, stats.block_size), (16_384, 4_096));
+        assert_eq!(stats.available_blocks, stats.free_blocks - 4096);
+        // With a second ROOT installed, foreground writes retain the same
+        // exact block admission after a cold writable mount too.
+        let writable = mount(cold(&recorder));
+        write(writable.as_ref(), &writable.open(file).unwrap(), b"later");
+        writable.sync().unwrap();
+        let stats = writable.statfs().unwrap();
+        assert_eq!(stats.available_blocks, stats.free_blocks - 4096);
+        writable.shutdown("suite-geometry", u64::MAX).unwrap();
+        let selected = named(cold(&recorder), name, flags == 0).unwrap();
+        let mut bytes = vec![0; contents.len()];
+        let file = selected.open(file).unwrap();
+        assert_eq!(selected.read(&file, 0, &mut bytes).unwrap(), contents.len());
+        assert_eq!(&bytes, contents);
+        assert_eq!(status(selected.as_ref(), &selected.open(2).unwrap()).flags, flags);
+        selected.shutdown("suite-geometry", u64::MAX).unwrap();
+        fs.shutdown("suite-geometry", u64::MAX).unwrap();
+    }
+}
+
+// A pinned last-link unlink at U = R (7 units at one-leaf geometry,
+// DEV-251(2)) would leave less than R and returns ENOSPC intact.
+#[test]
+fn single_root_unlink_cannot_spend_the_recovery_runway() {
+    let path = std::env::temp_dir().join(format!("breenfs-unlink-edge-{}.img", std::process::id()));
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
+    let output = std::process::Command::new("python3")
+        .arg(fixture).arg(&path).arg("unlink-edge-7").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let stats = fs.statfs().unwrap();
+    assert_eq!(stats.available_blocks, 0);
+    let ino = fs.lookup(2, b"next").unwrap();
+    let pin = fs.open(ino).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Err(Errno(ENOSPC))));
+    assert_eq!(fs.lookup(2, b"next").unwrap(), pin.ino);
+    assert_eq!(fs.getattr(pin.ino).unwrap().nlink, 1);
+    fs.shutdown("unlink-edge", u64::MAX).unwrap();
+}
+
+fn recovery_space_image(kind: &str) -> Vec<u8> {
+    let path = std::env::temp_dir().join(format!("breenfs-{kind}-{}.img", std::process::id()));
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
+    let output = std::process::Command::new("python3")
+        .arg(fixture).arg(&path).arg(kind).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    image
+}
+
+// DEV-250(2b), #3542 review: an overwrite rename is a release. Its block
+// check stays main's, and on one ROOT it may draw below H down to R, as an
+// unlink does. The fixture's FREE blocks lie mostly in three-block runs, so
+// main's block allowance is large while U sits between R and H = 1,024.
+#[test]
+fn single_root_overwrite_rename_draws_below_the_hold() {
+    let floor = |image: &[u8]| {
+        let device = Device(Arc::new(RecordingDevice::new(image.to_vec()).unwrap()));
+        let sb = recover::recover(&device, false).unwrap();
+        let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
+        (files.free_capacity().1, files.single_root_floor().unwrap().units, sb.free_blocks - sb.global_reserve)
+    };
+    let funded = recovery_space_image("rename-edge-800");
+    let (units, r, main_blocks) = floor(&funded);
+    assert!(r < units && units <= 4096 / 4 && main_blocks > 4096, "{units} units, R {r}, {main_blocks} blocks");
+    let at_floor = recovery_space_image(&format!("rename-edge-{}", r + 1));
+    assert_eq!(floor(&at_floor).1, r);
+    for (image, expected) in [(funded, Ok(())), (at_floor, Err(Errno(ENOSPC)))] {
+        let fs = mount(Arc::new(Device(Arc::new(RecordingDevice::new(image).unwrap()))));
+        let (next, fill) = (fs.lookup(2, b"next").unwrap(), fs.lookup(2, b"fill").unwrap());
+        let result = fs.rename(2, b"fill", 2, b"next", RenameMode::Replace, &|_, _, _, _| Ok(()));
+        assert_eq!(result, expected, "R {r}");
+        if expected.is_ok() {
+            assert_eq!(fs.lookup(2, b"next").unwrap(), fill);
+            assert_eq!(fs.lookup(2, b"fill").err(), Some(Errno(ENOENT)));
+        } else {
+            assert_eq!((fs.lookup(2, b"next").unwrap(), fs.lookup(2, b"fill").unwrap()), (next, fill));
+            assert_eq!(fs.getattr(next).unwrap().nlink, 1);
+        }
+        fs.shutdown("rename-edge", u64::MAX).unwrap();
+    }
+}
+
+/// The orphan fixture's installed stock, its floors at the cut's own tree
+/// heights, and what is left of inode 16.
+#[derive(Debug, PartialEq)]
+struct OrphanCut {
+    units: u64,
+    r: u64,
+    r0: u64,
+    extents: usize,
+    inode: bool,
+}
+
+fn orphan_cut(image: Vec<u8>) -> OrphanCut {
+    use crate::breenfs::{btree, ops::key, reserve};
+    let device = Device(Arc::new(RecordingDevice::new(image).unwrap()));
+    let sb = recover::recover(&device, false).unwrap();
+    let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
+    let store = DeviceStore(&device);
+    let extents = btree::range(&store, files.root_pointer(),
+        key(16, format::EXTENT, 0), key(16, format::EXTENT, u64::MAX)).unwrap().len();
+    let inode = btree::search(&store, files.root_pointer(), key(16, format::INODE, 0)).unwrap().is_some();
+    let heights = (u64::from(files.root_pointer().level), u64::from(sb.space_root.level));
+    OrphanCut {
+        units: files.free_capacity().1,
+        r: files.single_root_floor().unwrap().units,
+        r0: reserve::single_root_service_floor(heights.0, heights.1).unwrap().units,
+        extents,
+        inode,
+    }
+}
+
+// DEV-257, ledger line 889: the crash-left 1,800-extent orphan at exactly
+// U = R (971 units here). R funds recovery's first COW edit plus one
+// cleanup step, so the cleanup service may spend below R down to R0,
+// recovery's first COW edit, never lower. The mounted worker reclaims the
+// whole orphan from U = R, no cut it installs holds fewer than R0 units,
+// and every cut a crash between steps can leave mounts writable.
+#[test]
+fn mounted_worker_reclaims_the_orphan_at_r_without_crossing_r0() {
+    let r = orphan_cut(recovery_space_image("orphan-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("orphan-{r}"))).unwrap());
+    let start = orphan_cut(recorder.durable_image());
+    assert_eq!((start.units, start.r, start.extents, start.inode), (r, r, 1800, true));
+    assert!(start.r0 < r, "R0 = {} is not below R = {r}", start.r0);
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let (mut pass, mut last, mut same) = (0, start, 0);
+    loop {
+        pass += 1;
+        assert!(pass <= 300, "the orphan is not reclaimed after 300 worker passes: {last:?}");
+        measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS).unwrap();
+        let image = recorder.durable_image();
+        let cut = orphan_cut(image.clone());
+        assert!(cut.units >= cut.r0, "pass {pass} installed {cut:?}, below R0");
+        // Every pass takes a step or promotes stock; eight identical cuts
+        // in a row are a stalled service.
+        same = if cut == last { same + 1 } else { 0 };
+        assert!(same < 8, "the worker made no progress for 8 passes at pass {pass}: {cut:?}");
+        // A crash after this step leaves exactly this cut.
+        let crashed = Arc::new(Device(Arc::new(RecordingDevice::new(image).unwrap())));
+        match BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1) {
+            Ok(remounted) => remounted.shutdown("orphan-floor", u64::MAX).unwrap(),
+            Err(error) => panic!("pass {pass}: {cut:?} does not mount writable: {error:?}"),
+        }
+        if !cut.inode {
+            assert_eq!(cut.extents, 0);
+            break;
+        }
+        last = cut;
+    }
+    fs.shutdown("orphan-floor", u64::MAX).unwrap();
+    mount(cold(&recorder)).shutdown("orphan-floor", u64::MAX).unwrap();
+}
+
+// DEV-241(3), ledger line 835: deleting the last additional ROOT is a
+// transition into the single-root contract. With four COW units, main's
+// exact delete installs (4,080 blocks, 0 units), a cut that writable
+// recovery under the contract rejects. The successor's R is 690 units
+// (FS and SPACE at level 1, DEV-251(2)): refused at 690, exact at 700.
+#[test]
+fn last_snapshot_delete_keeps_the_single_root_floor() {
+    for (units, expected) in [(4, Err(Errno(ENOSPC))), (690, Err(Errno(ENOSPC))), (700, Ok(0))] {
+        let path = std::env::temp_dir()
+            .join(format!("breenfs-snapshot-ioctl-exit-{}-{units}.img", std::process::id()));
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+            "/../breenfs-host-tests/tests/fixtures/snapshot_exit.py");
+        let output = std::process::Command::new("python3")
+            .arg(fixture).arg(&path).arg(units.to_string()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let image = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+        let before = recover::recover(&Device(recorder.clone()), false).unwrap();
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let dir = fs.open(2).unwrap();
+        assert_eq!(status(fs.as_ref(), &dir).roots, 2);
+        assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_DELETE, b"kept", 0), expected, "{units} units");
+        let after = recover::recover(&Device(recorder.clone()), false).unwrap();
+        if expected.is_err() {
+            assert_eq!(status(fs.as_ref(), &dir).roots, 2);
+            assert_eq!((after.generation, after.space_root), (before.generation, before.space_root));
+            let kept = named(cold(&recorder), b"kept", false).unwrap();
+            assert_eq!(status(kept.as_ref(), &kept.open(2).unwrap()).roots, 2);
+            kept.shutdown("snapshot-exit", u64::MAX).unwrap();
+        } else {
+            assert_eq!(status(fs.as_ref(), &dir).roots, 1);
+            assert!(after.generation > before.generation);
+            // The single-root successor opens writable under the contract.
+            mount(cold(&recorder)).shutdown("snapshot-exit", u64::MAX).unwrap();
+        }
+        fs.shutdown("snapshot-exit", u64::MAX).unwrap();
+    }
+}
+
+// #3542 review: with edits in the open generation, the last-snapshot delete
+// publishes that generation before its settled trial. It must not first
+// write back unrelated dirty mappings, whose ordinary grants the two-ROOT
+// exact gate refuses here (FREE equals the global reserve), when the
+// deletion's own single-root successor is funded.
+#[test]
+fn last_snapshot_delete_does_not_write_back_unrelated_mappings() {
+    let path = std::env::temp_dir()
+        .join(format!("breenfs-snapshot-exit-mapped-{}.img", std::process::id()));
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../breenfs-host-tests/tests/fixtures/snapshot_exit.py");
+    let output = std::process::Command::new("python3")
+        .arg(fixture).arg(&path).arg("1000").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let dir = fs.open(2).unwrap();
+    assert_eq!(fs.statfs().unwrap().available_blocks, 0);
+    let fill = fs.open(fs.lookup(2, b"fill").unwrap()).unwrap();
+    fs.mapping_io(&fill).unwrap().publish(&mut |_| Ok(())).unwrap();
+    fill.map.shared_stores(&[0x72; 4096], false);
+    assert!(fill.map.has_dirty());
+    // A release, admitted at no ordinary headroom, leaves the open
+    // generation with an edit.
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_DELETE, b"kept", 0), Ok(0));
+    assert_eq!(status(fs.as_ref(), &dir).roots, 1);
+    assert!(fill.map.has_dirty(), "the delete wrote back an unrelated mapping");
+    fill.map.shared_stores(&[], false);
+    drop(fill);
+    let _ = fs.shutdown("snapshot-exit-mapped", u64::MAX);
+}
+
+#[test]
 fn create_and_clone_are_fsync_class_and_delete_refuses_live_roots() {
     let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
     let device = Arc::new(Device(recorder.clone()));

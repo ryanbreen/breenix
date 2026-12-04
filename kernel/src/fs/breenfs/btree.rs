@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 const HEADER: usize = 48;
 const CAPACITY: usize = NODE_SIZE - HEADER;
 const MAX_PAYLOAD: usize = 6144;
-const MAX_INTERNAL: usize = 441;
+pub(super) const MAX_INTERNAL: usize = 441;
 const MAX_HEIGHT: u8 = 8;
 const UNKNOWN_PAYLOAD_BYTES: usize = usize::MAX;
 /// The most references one FS node holds: an internal node's children, or a
@@ -238,6 +238,7 @@ impl From<format::Error> for Error {
 /// `put` replaces the bytes at that address, and `get` returns its encoded node.
 /// Allocation and reclamation policy belong to the caller, not the B-tree.
 pub trait NodeStore {
+    const METER_POINT_LOOKUPS: bool = false;
     fn get(&self, addr: u64) -> Result<Vec<u8>, Error>;
     /// Immutable stores may retain a verified decoding, keyed by the
     /// complete parent pointer. Mutable stores decode their current bytes.
@@ -440,7 +441,7 @@ fn read_node<S: NodeStore>(
     check_bounds(&node, root, lower, upper)?;
     Ok(node)
 }
-fn check_bounds(node: &Node, root: bool, lower: Option<Key>, upper: Option<Key>) -> Result<(), Error> {
+pub(super) fn check_bounds(node: &Node, root: bool, lower: Option<Key>, upper: Option<Key>) -> Result<(), Error> {
     if (node.len() == 0 && !root)
         || (node.len() != 0
             && (lower.is_some_and(|k| node.key(0) < k)
@@ -777,7 +778,9 @@ pub fn search<S: NodeStore>(store: &S, root: BlockPtr, key: Key) -> Result<Optio
     let mut node = read_node(store, root, true, None, None)?;
     let mut upper = None;
     while node.header.level > 0 {
-        store.item_work(u64::from(node.len().ilog2()) + 2)?;
+        if S::METER_POINT_LOOKUPS {
+            store.item_work(u64::from(node.len().max(1).ilog2()) + 2)?;
+        }
         let i = node.route(key);
         if key < node.key(0) {
             return Ok(None);
@@ -788,6 +791,9 @@ pub fn search<S: NodeStore>(store: &S, root: BlockPtr, key: Key) -> Result<Optio
         let child = read_node(store, ptr, false, lower, upper)?;
         same_tree(&node, &child)?;
         node = child;
+    }
+    if S::METER_POINT_LOOKUPS {
+        store.item_work(u64::from(node.len().max(1).ilog2()) + 1)?;
     }
     let Ok(i) = node.items.binary_search_by_key(&key, |e| e.0) else {
         return Ok(None);
@@ -809,6 +815,9 @@ pub fn search_in<S: NodeStore, R>(
     let tree = node.header.tree;
     let mut upper = None;
     while node.header.level > 0 {
+        if S::METER_POINT_LOOKUPS {
+            store.item_work(u64::from(node.len().max(1).ilog2()) + 2)?;
+        }
         let i = node.route(key);
         if key < node.key(0) {
             return Ok(found(tree, None));
@@ -819,7 +828,9 @@ pub fn search_in<S: NodeStore, R>(
         same_tree(&node, &child)?;
         node = child;
     }
-    store.item_work(u64::from(node.len().max(1).ilog2()) + 1)?;
+    if S::METER_POINT_LOOKUPS {
+        store.item_work(u64::from(node.len().max(1).ilog2()) + 1)?;
+    }
     let item = node.items.binary_search_by_key(&key, |e| e.0).ok().map(|i| &node.items[i].1);
     Ok(found(tree, item))
 }

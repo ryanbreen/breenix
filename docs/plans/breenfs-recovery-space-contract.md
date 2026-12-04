@@ -1,5 +1,559 @@
 # D10 · BreenFS recovery space contract
 
+## DEV-257: the cleanup service's floor R0
+
+DEV-257 settles the orphan at exactly U = R with option (a) and a named
+floor. A one-ROOT volume now has three thresholds, each with one owner,
+defined together in `reserve.rs`:
+
+| Threshold | Owner | Stops at | Code |
+| --- | --- | --- | --- |
+| H = max(G/4, R) | ordinary allocation, root creation, `f_bavail` | H | `Ledger::single_root_hold` |
+| R, first COW edit plus one bounded cleanup step | releases (unlink, rmdir, truncate, remove-xattr, overwrite rename, last-snapshot delete) | R | `single_root_floor` |
+| R0, recovery's first COW edit | the cleanup service (trim, orphan and reap steps), under the per-step rule | R0 | `single_root_service_floor` |
+
+R0 <= R <= H: R0 prices fewer paths and items than R's step, and H is
+max(G/4, R). The writer's service grants
+(`FrozenGeneration::reserve_service`, for trims, orphan steps and reaps)
+and the settled service step (`settled_service`) now use R0 where they
+used R. Release admission and the writable-mount rule are unchanged: a
+cut is writable at U >= R, and below R the evaluator must certify a
+non-decreasing schedule that reaches R.
+
+| Heights (FS, SPACE) | R units | R0 units | R0 blocks |
+| --- | ---: | ---: | ---: |
+| (0, 0) | 7 | 7 | 28 |
+| (0, 1) | 157 | 61 | 244 |
+| (1, 1) | 690 | 100 | 400 |
+| (2, 1) | 971 | 139 | 556 |
+| (1, 2) | 1,332 | 190 | 760 |
+| (2, 2) | 2,105 | 265 | 1,060 |
+
+At one-leaf geometry (0, 0) R0 equals R, because the 20-path step and the
+one-path edit copy the same single nodes.
+
+Check first: `snapshot_ioctl.rs`
+`mounted_worker_reclaims_the_orphan_at_r_without_crossing_r0`, committed
+at 0604d5a69. The test mounts the line-889 fixture (1,800-extent orphan,
+U = R = 971) and runs the mounted worker until inode 16 is gone. After
+each pass it checks two things:
+
+- the installed cut holds at least its own R0;
+- that durable cut, which is what a crash between steps leaves, mounts
+  writable.
+
+Eight identical cuts in a row fail the test as a stalled service. On the
+old admission it fails at pass 8 at 971 units with 1,800 of 1,800 extents left.
+With R0 the worker reclaims the orphan in 113 passes. The first four cuts
+are below R (946, 921, 941 and 961 units; the lowest is 921, against
+R0 = 139), and each of them mounts writable through the evaluator.
+The stock then climbs as PENDING is promoted, to 3,279 units at the last
+cut, whose heights are (0, 1).
+
+DEV-39(2) details at this head:
+
+- **R0's arithmetic.** R0 is R's counter arithmetic for one FS leaf path
+  that releases no item (`edit_floor(h_fs, h_space, 1, 0)`; R is
+  `edit_floor(h_fs, h_space, 20, 16)`). Reason: the ruling defines R0 as
+  recovery's first COW edit, and pricing that edit with the same bound
+  R uses for the step keeps R0 <= R without a second model of a COW edit.
+- **One floor field.** `SingleRoot::floor` carries the floor that binds
+  the admission: R for ordinary and release admission, R0 for a service
+  grant. No new `Operation` variant was added. Reason: a service grant
+  already goes through the release limit (`release_single_root`) with
+  main's release exemption; only the floor differs.
+- **The fence.** An unchanged publication still fences when the service
+  cannot take its step. That now happens at R0 rather than at R.
+- **The replaced worker check.** The worker check at R (`4fc6cab5a`)
+  asserted that each cut kept R and that the orphan stayed at U = R. That
+  was the behaviour DEV-257 rejects. The new check uses the same fixture
+  and keeps the writable remount. It drops the old R + 100 case, because
+  a start at U = R now takes a step on its first pass.
+
+## Review answer at 8cec8b771 (#3542, one Critical, four Majors)
+
+Each finding has its check committed first, red on the code before its
+fix.
+
+| Finding | Check (red before the fix) | Fix |
+| --- | --- | --- |
+| Critical: `/proc/breenix/waits` readable without authorization | `tests/procfs_waits_authorization_test.py`: no `require(Operation::Trace)` before `render_waits` | The `Waits` arm requires `Operation::Trace` before it renders or logs. |
+| Major: the mounted worker at R | `snapshot_ioctl.rs` `mounted_worker_keeps_r_and_services_the_orphan_above_it`: at U = R the first worker pass installed 967 units, below R = 971 | A publication whose only work is a mount-time orphan the service cannot take now fences. A service step the estimate refuses is settled privately (`settled_service`). |
+| Major: partial orphan cut fails F7; the last step removes the remaining xattrs at once | `recovery_space.rs` `bounded_orphan_service_cuts_check_and_bound_xattr_removal`: F7 on the first service cut | The orphan step records no TRIM item and removes at most 16 extent or xattr items. |
+| Major: overwrite rename held at H | `snapshot_ioctl.rs` `single_root_overwrite_rename_draws_below_the_hold`: ENOSPC at U = 800, R = 690, H = 1,024 | `Operation::Rename` keeps main's block gate and the release floor R, with the settled trial. |
+| Major: last-snapshot delete writes back unrelated mappings | `snapshot_ioctl.rs` `last_snapshot_delete_does_not_write_back_unrelated_mappings`: ENOSPC from a dirty mapping | The retry calls `publish_open_generation`, which does not run `sync_mappings`. |
+
+What the worker check found beyond the review. On the 1,800-extent orphan
+fixture (R = 971, H = 1,024), the worker before this fix:
+
+- took no service step at U = R + 1,500;
+- took a step at R + 2,500;
+- at U = R, spent 9 units over its first three idle publications;
+- left a 962-unit image that failed its writable remount.
+
+The idle spend is the fence condition. It required no orphans at all,
+so each publication rewrote an unchanged ROOT. The missing steps come from
+`trim_batch_estimate`, which prices the orphan's paths at more units than
+R. The settled step at R + 2,500 spent 25 units.
+
+DEV-39(2) details at this head:
+
+- **The orphan step's shape.** A step that finds at most `TRIM_BATCH`
+  EXTENT and XATTR items left removes them, the inode, any TRIM item and
+  the ORPHAN record together, as main's reclaim does. A larger orphan loses
+  at most `TRIM_BATCH` extent items per step, then at most `TRIM_BATCH`
+  XATTR buckets per step, and records no TRIM item. Reason: the partial
+  cuts keep F7, and the last step's 16 items plus INLINE, TRIM, INODE and
+  ORPHAN are the 20 paths R prices; the recovery evaluator (`edit_inode`)
+  takes one more step for the inode, which a production step need not
+  copy. A first version deferred the inode to its own step, and two
+  existing host checks caught it (ops.rs
+  `namespace_replacement_and_orphan_recovery`, and the vfs model stream
+  seed 2, which remounted with a half-cleaned orphan).
+- **`Operation::Rename`.** A rename that replaces a name asks for a new
+  `Operation` variant in `reserve.rs`. Its limit is min(main's ordinary
+  block gate, the release floor R). Reason: DEV-250(2b) makes overwrite
+  rename a release, and the production-change table keeps main's
+  `Allocate` block gate for it.
+- **Settled service admission.** When the estimate is refused on one ROOT
+  and U > R, the worker runs the step on `admission_copy` of the
+  preparation. It admits the step if the post-image covers R. The grant is
+  the blocks the copy allocated, through main's release gate. Reason:
+  DEV-227(1a) prices steps from the settled successor. The copy clones the
+  space state once per publication, and only while the estimate refuses.
+- **The fence.** An unchanged publication fences below H, as before. It
+  now also fences when its only orphans are owed to the bounded service
+  (`Files::reclaims_orphans`). Reason: DEV-222(2) requires each installed
+  cut to keep R.
+- **The delete retry.** The last-snapshot retry calls
+  `publish_open_generation`, which is `sync()` without `sync_mappings`.
+  Reason: main's delete only published the generation.
+- **Fixtures.** `orphan-N-xK` adds K XATTR buckets to the orphan, with
+  SipHash-2-4 written in the fixture and checked against its existing
+  DIR_ENTRY offset. `rename-edge-N` adds 6,000 FREE blocks in three-block
+  runs to `unlink-edge-N`.
+
+### The orphan at exactly R (settled by DEV-257, option (a); see above)
+
+At U = R no service step can keep R: an orphan step spends COW units and
+releases its extents to PENDING, not FREE. DEV-222(2) and DEV-227(1b)
+forbid installing a cut below R, so the step defers. The worker check
+asserts that the cut stays at R and remounts writable. The orphan stays
+until something else raises the stock above R plus the step's settled
+cost, which was 25 units on the fixture. Main reclaimed the orphan at
+mount. Closing this needs one of these changes to the contract:
+
+- let the orphan step spend below R;
+- mount at U >= R + one settled step;
+- accept ENOSPC as the answer at R (DEV-227(2)).
+
+## DEV-251 checkpoint
+
+DEV-251 changes how a one-ROOT volume mounts and how R is priced. The
+rest of DEV-250 stands: two thresholds, main's admission and `f_bavail`
+with U far above H, releases down to R, the service under R, and
+wait-and-retry across a publication.
+
+- **Mount at U >= R (DEV-251(1)).** Selection already walks the chosen
+  cut's SPACE tree to count ROOTs. The same walk now sums FREE blocks and
+  units and reads the live ROOT's FS level. When the FREE blocks match the
+  superblock and the stock covers R, a writable mount evaluates no
+  schedule and runs no orphan reclaim (`recover.rs`, `Census::holds_floor`).
+- **Bounded service.** Each orphan found at mount is the writer's service
+  work: one step per publication, in the slot a pending trim uses, and
+  admitted by `reserve_service` against R, as trims are (DEV-227). A step
+  validates the orphan as `reclaim_orphans` does and removes at most 16
+  extents (`TRIM_BATCH`), then at most 16 xattr buckets per step. The
+  inode and ORPHAN record go in the step that finds at most 16 extent and
+  xattr items left, with those items (`ops.rs`,
+  `recovered_orphan_step`; corrected after the #3542 review above, which
+  found the earlier TRIM-to-0 step broke F7). Volumes with more than one ROOT keep
+  main's reclaim at mount.
+- **Below R.** The evaluator certifies a non-decreasing schedule as before,
+  but hands off at the first cut that holds R, leaving remaining work to
+  the service. Before each trial it polls a cap, `EVALUATION_CAP_NS` =
+  2 s on the kernel's monotonic clock. A cap reached first returns
+  `Deadline`, which a writer sees as EIO at the `recovery-space` stage
+  before any write. Read-only recovery is unchanged.
+- **R from the step bound (DEV-251(2)).** `single_root_floor(h_fs,
+  h_space)` is a constant of the two tree heights. The size of the SPACE
+  tree no longer enters it. See the formula under *Floor, hold and
+  availability*.
+
+| Heights (FS, SPACE) | R units | R blocks |
+| --- | ---: | ---: |
+| (0, 0) | 7 | 28 |
+| (0, 1) | 157 | 628 |
+| (1, 1) | 690 | 2,760 |
+| (2, 1) | 971 | 3,884 |
+| (1, 2) | 1,332 | 5,328 |
+| (2, 2) | 2,105 | 8,420 |
+
+| Volume | Heights | G (blocks) | R | H = max(G/4, R) |
+| --- | --- | ---: | ---: | ---: |
+| 64 MiB suite scratch, as formatted | (0, 0) | 4,096 | 7 | 1,024 |
+| 64 MiB with a level-1 FS and SPACE | (1, 1) | 4,096 | 690 | 1,024 |
+| 8 GiB rig seed | (1, 1) | 10,485 | 690 | 2,621 |
+| 8 GiB at level 2 | (2, 2) | 10,485 | 2,105 | 2,621 |
+
+G is mkfs's `clamp(total/200, 4096, 262144)`. In these four rows R stays
+below G/4, so H, ordinary admission and `f_bavail` stay as DEV-250
+recorded them. DEV-251(2) asks for an R larger than the plan's F_U to be
+stated: the 8 GiB rig seed's R is 690 units against the old F_U of 200.
+The 64 MiB scratch falls from 23 to 7, and the fragmented fixture from
+8,845 to 2,105.
+
+DEV-251(1) timing, host release probe (`examples/recovery_probe.rs`). The
+fragmented 8 GiB fixture has a 100,000-extent orphan, FS and SPACE at
+level 2, and a fixture G of 4,096. Its R is 2,105 units, so H = 2,105.
+
+| Tail COW units | Path | Result |
+| --- | --- | --- |
+| 9,000 (U >= R) | writable `recover(true)` | 58.0 ms and 56.3 ms (two runs) |
+| 9,000 (U >= R) | `recover(true)` plus the first writable files view | 341.8 ms and 371.4 ms |
+| 2,000 (U < R) | writable `recover_within` with the 2 s cap | EIO in 303 ms after 14 cap polls; the evaluator refused (RecoverySpace) before the cap |
+| 2,000 (U < R) | read-only recovery | selects the cut |
+
+The orphan is still on disk after the U >= R mount. On the 1,800-extent
+fixture the writer reclaims it at no more than 16 extents per publication,
+113 or 114 publications (`recovery_space.rs`). The forced-cap
+path is the deterministic check `recovery_bounds.rs`.
+
+DEV-39(2) details recorded at this head:
+
+- R counts distinct node copies, not change paths. A level of height `k`
+  below the root holds at most `441^k` nodes, and one transaction copies a
+  node once, so each level is capped at that width. Reason: the per-path
+  count gave R = 198 at one-leaf geometry, which refused the 64 MiB
+  cleanup that the tree's own size makes trivial.
+- The census declines the O(1) path when a FREE or ROOT record does not
+  decode or the summed FREE blocks differ from the superblock. The
+  evaluator then decides. Reason: the evaluator already classifies such
+  cuts (RS2), and the census must not admit what it could not read.
+- A FREE run shorter than four blocks adds blocks but no COW unit, as in
+  the FREE index.
+- Tests of the old behaviour are restated, not weakened:
+  - Whole-schedule evaluation at mount and the orphan reclaimed at mount
+    became "mounts at R, the service reclaims in bounded steps".
+  - The 64 MiB fixtures moved from R = 23 to R = 7: `unlink-edge-11`
+    (R + 4), `unlink-edge-7` (at R), and `promote-edge-4`, which keeps the
+    eligible PENDING range below R.
+  - The snapshot delete is checked on either side of its successor's
+    R(1,1) = 690: refused at 4 and 690 units, exact at 700 and 1,024.
+  - m7 counts the space that admits a shrink above R.
+  - The fragmented drain fixture keeps 450 alternate eight-block holes, so
+    its cut holds R and the full check's RS1 stays clean.
+- `recovery_step::single_root_service_reaps_between_floor_and_hold`
+  keeps its fixture of 200 units, which lies between R = 7 and H = 1,024.
+
+DEV-251 checks, committed first at `021e307c3` and run against the
+previous production code (`check-red.log` and `check-red-behaviour.log`
+in `~/Library/Caches/fastr-rollout/2026-12-04/d10pr3/`):
+
+| Check | Before DEV-251 | Head |
+| --- | --- | --- |
+| `recovery_bounds.rs`: R by heights; forced cap gives `Deadline` and writable EIO with no write; a cut at R mounts with no cap poll | red: does not compile (no `recover_within`, `evaluate_within`, `Deadline` or two-height floor) | pass |
+| 1,800-extent orphan mounts at R; the writer reclaims it at 16 or fewer extents per publication | red | 113 or 114 publications |
+| Wide SPACE orphan mounts at R; one service step reclaims it | red | pass |
+| Below-R promotion defers to a pinned reader; its crash cuts recertify | red (low-8 at the old R) | pass |
+| Namespace recovery leaves its orphan to the first publication | red: reclaimed at mount | pass |
+| 64 MiB release and recovery boundaries at R = 7 (five `recovery_step` cases) | red: old R = 23 | pass |
+| m7 shrink above R; fragmented drain holding R | green restatements | pass |
+
+The DEV-250(3) timing stop below measured the previous evaluator, which
+simulated the whole schedule from a cut above R. This head no longer runs
+that path at U >= R.
+
+## DEV-250 checkpoint
+
+DEV-250 supersedes DEV-245/246 where they conflict. On a one-ROOT volume
+admission uses two thresholds. `R` is recovery's first COW edit plus one
+bounded cleanup step, the `F_U` price below. `H = max(G/4, R)`.
+
+- Ordinary allocation, CreateRoot and `f_bavail` use main's block formula
+  with one units guard, `U - grant units >= H`. Metadata grants carry no
+  per-block unit charge.
+- Releases and the cleanup service may spend down to R. Below R a release
+  returns ENOSPC with its name, links and contents unchanged.
+- A release or service step that a publication delays waits for it and
+  retries through main's pressure path.
+- A cut is writable when `U >= R`. Below R, writers get recovery-space EIO
+  unless a certified non-decreasing schedule reaches R.
+- This head removes the low-stock mode, the `4(K-F_U)/3` margin and the
+  per-operation release arithmetic.
+
+DEV-39(2) details recorded at this head:
+
+- The release path tries main's estimate grant first. When R refuses it
+  and the open generation retains no grants, a settled private trial admits
+  the release if the post-image FREE stock covers R at its own geometry.
+  With retained grants, the refusal goes to the pressure path, which
+  publishes them first. Reason: a trial that ran with retained grants left
+  their metadata debt unfunded, and the 900-row grant oracle caught it.
+- Recovery steps start at 4,096 extents and halve to 1 against the
+  remaining budget. The step stays stateless, so a restart certifies the
+  same handoff. Reason: the 16-item slice needed more than 100 receipts
+  for an 1,800-extent orphan.
+- The wide-orphan and 2,560-unit fixtures sit below R at whole-tree SPACE
+  pricing. Their tests assert RecoverySpace with the production price and
+  check the work and restart bounds with no route price. Reason: DEV-250(2e)
+  refuses those cuts.
+- The evaluator samples the kernel heap at each meter charge and prints
+  `heap_peak_bytes` and `meter_peak_bytes` on the serial console
+  (DEV-250(4)). Host builds report 0.
+
+### DEV-250(3) timing stop
+
+The host release probe used an 8 GiB fixture with about 1.01 million FREE
+runs and a crash-left orphan of 100,000 extents. The evaluator is
+read-only. Writable recovery ran on an APFS clone of the fixture.
+
+| Tail COW units (R) | Evaluation | Receipts / attempts | Writable recovery | Writable open, total |
+| --- | ---: | ---: | ---: | ---: |
+| 8,192 (R = 8,859) | 0.306 s, RecoverySpace | 0 | not run (below R) | not run |
+| 9,000 (R = 8,845) | 29.58 s | 1,107 / 12,035 | 37.83 s | 38.16 s |
+| 12,000 (R = 8,793) | 0.478 s | 26 / 26 | 1.62 s | 1.93 s |
+
+Just above R, each step's halving search runs up to 13 whole-tree trial
+edits before one fits, which takes the worst case past 2 s. Logs are under
+`~/Library/Caches/fastr-rollout/2026-12-03/d10pr3/d10single/two-thresholds/`.
+The earlier 4.505 s evaluation and 107.201 s writable open were measured on
+the pre-DEV-250 code at `b235e0623`.
+
+## DEV-240 scope
+
+**D10-1R** applies when the volume has exactly one durable ROOT, the live
+root. Price the first recovery COW edit and one bounded ORPHAN or TRIM
+cleanup step at the volume's geometry, and use that floor for the recovery
+hold and `f_bavail`. The merged slice-2 service evaluates and replays the
+cleanup. A legacy cut with `U = 0` receives RS1 from the full checker
+and writable EIO before any disk write. The selected generation remains
+available read-only. A positive cut can mount writable below the floor. The D8 `RECOVERY_SPACE_CONTRACT` precondition
+is satisfied only on a volume using this single-root contract. D8's other
+activation preconditions still apply, and the compile-time constant stays
+false until D8 activation also gates deferral per volume.
+
+Creating the first snapshot or clone drains deferred state and uses main's
+exact admission. A volume with an additional ROOT also uses main's exact
+path, including in the 64 MiB acceptance cases. DEV-241 makes deleting
+the last additional ROOT the one exception. The DEV-236 to
+DEV-239 bounds and counterexamples below are the starting point for
+**D10-M**, the separate design for bounded SPACE settlement, closure during
+ordinary writes, and restart.
+
+### Floor, hold and availability
+
+The floor is counter arithmetic on the two tree heights. No tree is read
+(`reserve::single_root_floor`). One cleanup step edits a bounded batch of
+16 extent or xattr items of one inode, or finalizes its INODE, INLINE and
+TRIM items and the ORPHAN record: 20 FS leaf paths. Under DEV-251(2) the
+SPACE tree's node count no longer enters R. With `W = 441`, the internal
+fanout, and `copies(h, p) = 1 + sum over k = 1..h of min(p, W^k)`:
+
+```text
+N_fs    = copies(h_fs, 40) + h_fs + 2        (20 paths and a merge neighbour each,
+                                              one split per level, a new root)
+C_space = 6*(N_fs + 1) + 3*16 + 3             (allocation and release records,
+                                              item heads, the ROOT update)
+N_space = 2*copies(h_space, C_space) + 1      (each copy may split, a new root)
+R   = F_U = N_fs + N_space + 1                (and the first edit's node)
+R0  = the same with 1 path and 0 items        (recovery's first COW edit, DEV-257)
+F_B = 4*R
+H   = max(floor(G/4), R)
+A   = min(A_main, max(0, 4*(U - H) - s))             (ordinary, f_bavail)
+A_r = min(b - charged - F_B, max(0, 4*(U - R) - s))   (releases)
+A_s = min(b - charged - 4*R0, max(0, 4*(U - R0) - s)) (cleanup service)
+```
+
+DEV-257 replaced the service's R with R0 in `A_s` and in the settled
+service step; see "DEV-257: the cleanup service's floor R0" at the top.
+
+Here `U` is the live FREE units and `s` the ledger's unspent grant blocks.
+With U far above H, `A = A_main` and admission and commit cadence equal
+main's.
+
+| Volume | Geometry | `R` | `H` | `f_bavail` (main) |
+| --- | --- | ---: | ---: | ---: |
+| 8 GiB rig seed | FS level 1; SPACE level 1, 79 nodes; `G = 10,485`; U = 486,026 | 690 | 2,621 | 1,933,620 (1,933,621) |
+| 64 MiB suite scratch | FS level 0, one SPACE leaf, one FREE run of 16,352 blocks; `G = 4,096` | 7 | 1,024 | 12,256 (12,256) |
+
+Figures use the FREE and tree census in
+`~/Library/Caches/fastr-rollout/2026-12-03/d10/bench-geometry.txt` and the
+formula above. They are arithmetic, not mounted measurements. DEV-250
+priced R at 200 and 23 on these rows. H is unchanged, so `f_bavail` is too.
+
+Checkpoints of a cut below H skip optional access-time edits. Below H an
+unedited fence keeps the ROOT record and can mature PENDING without
+allocating a replacement for an identical record.
+
+### Writable recovery and RS1
+
+`recover_detailed` counts ROOT items in the selected cut. With exactly one
+and FREE stock that holds R, it mounts writable without evaluation, and
+its orphans go to the writer's bounded service (DEV-251(1)). With exactly
+one below R, it runs the slice-2 evaluator, priced at R and capped at
+2 s, before any device write, including slot repair. A space refusal returns EIO at the
+`recovery-space` stage. Other evaluation failures report
+`recovery-evaluate` (RS2 in the full checker), separate from RS1. Evaluation
+and restart work limits scale with the partition's block count. Selection
+verifies each SPACE node once, checking parent bounds and the FS ROOT
+pointers on the same walk. Otherwise slot repair runs, and the certificate replays
+through the same publication, publishing each cut to concurrent readers
+and stopping at a reader's pin. A cut with more than one ROOT keeps main's
+orphan loop. `breenfs-check --full` adds
+`error RS1 recovery-space generation G: B=… U=…` and exits 4 when the
+evaluator refuses a single-ROOT cut. That pass runs the writer's
+evaluator on purpose. The format checks stay independent.
+
+### Last snapshot deletion and the single-root floor
+
+One 64 MiB v1 image has two ROOTs sharing the live FS tree, 4,096 FREE
+blocks in runs holding just four COW units, and no PENDING, DEAD, ORPHAN
+or TRIM. On main `6607658ae`, the production `SNAPSHOT_DELETE` ioctl
+returns success and installs generation 3 with one ROOT and FREE stock
+`(4,080 blocks, 0 COW units)`. Both images pass the independent full checker with
+exit 0. A cold writable reopen on main succeeds without a write. Slice 2
+returns `RecoverySpace` for the successor with a floor of only one
+four-block node.
+
+DEV-241 approves the transition rule. Deleting the last additional ROOT
+is admitted from the settled single-root post-image: the private
+deletion must leave `F` in blocks and units at the post-delete
+geometry. Otherwise `SNAPSHOT_DELETE` returns ENOSPC before visibility
+with the ROOT and its references intact. A funded deletion runs main's exact
+path unchanged. The durable PENDING bootstrap alternative is not
+authorized and belongs to D10-M if that design needs it.
+
+### Checks
+
+Each check was committed before the production change and run against
+main `6607658ae` with only the check applied. Logs are in
+`~/Library/Caches/fastr-rollout/2026-12-03/d10pr3/d10single/`.
+
+| Check | Main | Head |
+| --- | --- | --- |
+| Pinned unlink with `f_bavail = 0` (64 MiB, line 762 shape) | red: unlink succeeds (`unlink-red.log`) | ENOSPC, name and link kept |
+| 1,800-extent orphan, writable recovery from (4,096, 1,024) | red: EIO (`large-red.log`, `legacy-red-main.log`) | completes, full check warnings only |
+| Last snapshot delete at 4 and 512 units (DEV-241(3)) | red at 4 units: `Ok(0)` (`snapshot-exit-red-main.log`) | ENOSPC at 4, exact success at 512 |
+| Single-ROOT zero-unit orphan, `--full` RS1 | red: exit 1, no RS1 (`legacy-red-main.log`) | exit 4 with RS1 |
+| Same cut, writable recovery | green control: EIO, no write | EIO before any write |
+| 64 MiB snapshot and clone keep main's exact admission | green control (`snapshot-exact-main.log`) | unchanged |
+| Fragmented hold (8,192 blocks, 1,024 units) | red at e7f95fa51 (ledger line 818) | `f_bavail = 0`, create and write ENOSPC |
+| ARM64 boot stack, single-root recovery path (`tests/arm64_breenfs_boot_stack_test.py`) | red at 72c1339f7: 107,168 of 65,536 bytes; main has no `evaluate` symbol | 56,400 of 65,536 bytes |
+| Single-root orphan on a sparse SPACE tree with 2,838 nodes | `6ca70725e`: evaluator returns `Limit` before any write | Certifies cleanup and the same handoff on cold restart from both published cuts |
+| ARM64 production point-edit lookup (`tests/arm64_breenfs_point_lookup_test.py`) | Integer-log trap branches in the unmetered `search_in` specializations | Metering has no trap branch; metered stores retain the same charge for valid nodes |
+
+DEV-250 checks, committed first at `a7756ca32` and run against the
+production code at `f3b6e1ff6` (`run2-check-red.log` in the
+`two-thresholds` notes):
+
+| Check (`recovery_step.rs`, `recovery_space.rs`) | Before DEV-250 | Head |
+| --- | --- | --- |
+| One-ROOT `f_bavail` is main's less at most H | red: far below main's | min(main, 4(U - H) - s) |
+| Allowance at U = H + 480 and at U = H | red: 1,377 blocks | 1,504 blocks; 0 at U = H |
+| Closed small-file unlink at U = R + 4 | green control | succeeds |
+| Pinned unlink at U = R | red: admitted | ENOSPC, name, links and contents kept |
+| Below R with no restoring schedule | red: writable | EIO before any write |
+| Recovery restores R before handoff (14 units, R = 23) | red: handoff below R | handoff at or above R |
+| Release during a publication | green control | waits and succeeds |
+| Service step between R and H | green control | reaps |
+| 1,800-extent orphan receipts | red: more than 4 | at most 8 |
+
+In the earlier table, the Head column of the pinned-unlink and
+fragmented-hold rows records the DEV-245/246 head. At this head the pinned
+unlink at R refuses as shown in the DEV-250 table, and the fragmented hold
+(U = H = 1,024) still gives `f_bavail = 0`.
+
+The wide-tree host check measured 78.5 ms in evaluation and 2.78 s in
+recording-device replay, excluding the cold-restart assertions.
+
+DEV-246 host release timings:
+
+| 8 GiB image | Production evaluator | Writable mount in host adapter |
+| --- | ---: | ---: |
+| ARM64 rig seed | 2.83 ms | 8.85 ms |
+| Fragmented with 8,192 COW units, 1,050,518 FREE blocks and one orphan | 248 ms | 1.30 s |
+
+The fragmented certificate made two cleanup receipts, counted 2,130,925
+item actions and 9,513 node fetches, and charged 524,465,872 peak bytes.
+The byte meter accounts for scratch and retained allocations, including
+conservative charges for FREE ranges. The evaluator measurement excludes
+slot selection and uses the host release build without the host test
+assertions. Mounted timings include selection, evaluation and replay.
+
+The follow-up host release probe combined the fragmented 8 GiB geometry
+with a 100,000-extent orphan. The cut started with 1,050,518 FREE blocks
+and 8,192 COW units. Evaluation took 112.75 s and issued 12,261 receipts
+with 6,242,117 node fetches. This exceeds DEV-246(2)'s 2 s threshold before
+writable replay or VFS setup. A separate 1,024-extent cut evaluated in
+451 ms and completed writable recovery in 1.41 s.
+
+### Production changes against main (D10-1R)
+
+| Entry point | Main | D10-1R (DEV-250) |
+| --- | --- | --- |
+| Create, write, CreateRoot and `f_bavail` on one ROOT | `b - G - charged` | min(main, 4(U - H) - s); no per-block unit charge on metadata grants |
+| Unlink, rmdir, truncate-shrink and remove-xattr on one ROOT | admitted against `b - charged` | main's estimate against R; when R refuses and no grants are retained, a settled private trial admits it if the post-image covers R; otherwise main's pressure path publishes and retries; below R, ENOSPC with the name, links and contents kept |
+| Commit-time TRIM and DEAD reap | block-only release grant | admitted against R; below H an unedited fence keeps the ROOT record |
+| Orphans found at a single-ROOT writable mount | reclaimed whole at mount | one bounded service step per publication, at most 16 extents, admitted against R in the trim slot (DEV-251(1)) |
+| `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
+| Writable mount or recovery of a single-ROOT cut | main's orphan loop | at U >= R, writable from the selection walk's FREE count with no evaluation; below R, writable only after a certified non-decreasing schedule reaches R within 2 s (steps of 4,096 extents halving to 1), otherwise EIO at `recovery-space` before any write |
+| `breenfs-check --full` on such a cut | no recovery-space finding | RS1 for recovery-space and RS2 for other evaluator failures, exit 4 |
+| Recovery evaluator | no bounded recovery evaluator | carries one FREE index between steps, journals edited ranges, and prints its kernel heap and meter peaks |
+| `statfs` after filling the 64 MiB scratch to ENOSPC (guest case `enospc/bavail-excludes-reserve`) | `f_bavail = f_bfree - 4096` | the case bounds `f_bavail <= f_bfree - 4096` (DEV-243(1)); not re-measured at this head |
+| Volumes with more than one ROOT | exact | unchanged |
+
+### Design details (DEV-39(2))
+
+- The restart bound uses the cut's exact PENDING item count for the second PENDING scan because the other typed item ranges are disjoint.
+- The wide-tree orphan check uses live REF keys to create the wide topology because fragmented FREE can independently exhaust the trial workspace before the restart bound is evaluated.
+- Point lookups meter only stores that opt in at compile time, because the production stat and edit specializations must omit the extra work and integer-log branch.
+- The mount keeps the installed generation's FREE units next to its
+  superblock, updated at each install, because the D8 scratch fork has no
+  FREE index to read.
+- A release that needs a settled trial waits and revalidates through ordinary publication admission when the view has a log or uncaptured dirty data, because neither view can price a settled post-image.
+- A single-root refusal records the operation's own limit (`A`, or the
+  release limit) as the ledger observation's last field, where main records
+  `A_main`.
+- Existing host checks that asserted main's one-ROOT `f_bavail = b - G - s`
+  now compare with the block, hold and split-run bounds, where `U` and
+  `F_U` are read from the image's own FREE index. The D8
+  pressure-attribution oracle compares a refusal with that limit. The
+  publication backstop asks one block past the release limit, which now
+  leaves `F`. The orphan-recovery check expects the evaluator's certified
+  handoff generation instead of main's single cleanup commit.
+- Root creation keeps its own `Operation::CreateRoot`. Under DEV-250(4)
+  it takes the H guard like ordinary allocation.
+- The writable refusal for the zero-unit cut is a green control on main,
+  which already returns EIO there without a write. The legacy checks moved
+  from the two-ROOT "low" TRIM fixture to a single-ROOT orphan fixture,
+  since DEV-240 keeps two-ROOT cuts on main's path.
+- The three DEV-236 to DEV-238 multi-root checks left the branch as D10-M
+  oracles. Copies are in the rollout cache under `d10single/d10m-oracles/`.
+- The ARM64 root mount runs on the 64 KiB boot stack. With the evaluator
+  under `recover_detailed` below `mount_with`'s 30,176-byte frame, the
+  after half of the first matched pair stalled in the root mount after the
+  BreenFS CRC-32C boot line. `mount_with` now recovers first and builds
+  the mount in an out-of-line `mount_recovered`. The evaluator's candidate
+  producers write through one caller slot (frame 20,928 to 7,600 bytes).
+  Main's orphan reclamation moved verbatim into an out-of-line
+  `reclaim_orphans`. The boot stack check covers the evaluator's deepest
+  direct-call chain to `FrozenCommit::prepare`, plus a 16 KiB reserve
+  for the generic calls below it.
+- The guest case `enospc/bavail-excludes-reserve` bounds the full-volume
+  value (`f_bavail <= f_bfree - 4096`) instead of main's equality, and
+  `enospc_profile::bavail_reports_ungranted_headroom_after_write_refusal`
+  asserts the exact allowance from the image's FREE index (DEV-243(1)).
+
+### Open review decisions for D10-1R
+
+DEV-250 settles the DEV-245(1) and DEV-246 decisions recorded here earlier.
+Issue #3544 tracks the open findings. DEV-251(1) replaced the
+DEV-250(3) timing stop: at U >= R the mount runs no evaluation, and below
+R the evaluation is capped at 2 s.
+
+## Original contract and multi-root design record
+
 DEV-225(4) approves the D10 design under DEV-223(2). The contract uses
 BreenFS v1 layout, keys and reference counts. DEV-220 introduced one
 recovery service, DEV-222 gave recovery precedence at the space boundary,
@@ -15,6 +569,12 @@ and requires each deletion route to leave the remaining routes funded.
 DEV-230(1) adds one maximum cleanup step's debit above that floor
 and requires linear pricing in the number of named roots.
 [Per-step stock invariant](#per-step-stock-invariant)
+
+DEV-236 replaces the exact route pricing and work-based root limit described
+below. DEV-237 approves the slice 3 stock calculation in
+[Maximum-geometry stock](#dev-236-maximum-geometry-stock).
+DEV-238 defines when deletion completes and the removed root's hold returns.
+[Deletion completion](#dev-238-deletion-completion)
 
 **Answers to ledger line 764**
 
@@ -579,33 +1139,34 @@ Price a witness for each durable named root that can be deleted after
 its mount claims are released. This includes mounted snapshots, clones,
 attached staging roots, and the named active root. Exclude the permanent
 default ROOT (ID 1). Main's selection and mount checks still govern
-execution, so a busy root returns EBUSY. Under
-DEV-226(3), the witness prices the fixed DEV-225(4b) route in real
-FREE geometry. It includes ROOT removal, the tree-root REF drop,
-SPACE settlement, one reap of the dropped tree root if it went DEAD,
-and the first productive promotion. Include the T−2 fence needed for
-the releases that promotion uses. Its length is independent of
-snapshot divergence. When the dropped root is still referenced, the
-route can use PENDING it actually produces or already has funded. A
-REF decrement by itself gives no free-space credit.
+execution, so a busy root returns EBUSY. DEV-236 and DEV-237 set
+the constant route price at the volume's maximum geometry. The route
+includes ROOT removal, the tree-root REF drop, SPACE settlement and
+the bounded reap of the dropped parent if it went DEAD. The length
+is independent of snapshot divergence. A REF decrement by itself gives
+no free-space credit.
 
-Recheck or replace any affected witness before a mutation invalidates it.
-Price the post-create hold from the settled candidate including the
-new ROOT and its sharing and cleanup obligations. Snapshot or clone
+Price the post-create hold from the settled candidate's ROOT count,
+including the new ROOT, and account for sharing and cleanup obligations.
+Snapshot or clone
 creation returns ENOSPC only when the scaled hold cannot be funded.
 Return EAGAIN before visibility if adding the root would exceed
 the pricing budget below or the ordered retry runs out of work before
 it can decide whether the hold fits. Keep route pricing,
 prior cleanup and any hold-restoration obligation in one prefix budget
-so a generation or grant is charged once. The fixed route ends at the
-first productive promotion with the remaining roots' routes funded.
-Descendant DEAD work uses the per-step stock check.
+so a generation or grant is charged once. The route ends when ROOT/REF
+removal is durable, no dropped DEAD parent remains, and the installed
+cut funds the remaining roots' floor. The completed route
+returns the removed ROOT's hold. Descendant DEAD work and PENDING
+promotion use the ordinary per-step stock check.
 
 DEV-39(2) admission detail. Snapshot and clone creation use a
 retryable EAGAIN for the pricing limit or when work ends with funding
 undecided, because neither result establishes a space shortage.
 
-The grant and the installed debit are distinct:
+The grant and the installed debit are distinct. The calculations below
+record the earlier exact-price examples. The production route uses the
+[DEV-236 stock bound](#dev-236-maximum-geometry-stock).
 
 1. Main's snapshot-delete branch calls
    `reserve_metadata(&[2], 1, false, false, DeleteSnapshot)`. The
@@ -716,14 +1277,14 @@ Require the certified worker to continue through that cut.
 
 ##### Per-step stock invariant
 
-Price each protected deletion route from the **settled successor**.
+Apply the constant charge to the durable named ROOT count in the
+**settled successor**.
 Use its SPACE root level and reachable node count, the actual FREE
-runs, and the witness dependencies. Price each successive route
-transaction from its own settled input, including any change of
-level or node count inside the route. The 79-node rig census prices
-only the pristine example. Use `F_B,F_U` for the recursive block and
-unit floor defined below. Charge route checks to the same admission
-or recovery work meters.
+runs, and the witness dependencies. Check each route transaction
+against its step share and the retained stock for the rest of the
+route and the remaining roots. Use `F_B,F_U` for the recursive block
+and unit floor. Charge route checks to the same admission or
+recovery work meters.
 Only one route spends the hold at a time. The gross delete grant
 contributes a peak block demand. Meter actual debits through SPACE
 closure and credit only releases installed as FREE. Reuse a price
@@ -767,17 +1328,14 @@ fixture. It gives no disk-image reachability estimate.
 
 Only the DEV-225(4b) route may spend stock below the floor.
 Where a durable named root exists, deferral retains its price and
-funding. A certified route's
-placement trace funds ROOT removal, the REF drop and SPACE settlement,
-the dropped-root reap if needed, the slot-only T−2 advance if needed,
-and a promotion with an actual installed gain. The age advance needs
-no node stock. The promotion allocates from starting FREE and takes
-credit at install. A funded route can execute this prefix without an
-intervening ordinary grant or descendant reap once the root can be
-deleted. The first productive
-promotion returns actual FREE blocks or units with the other count
-nondecreasing. A promotion that cannot produce that gain supplies no
-witness.
+funding. A certified route's placement trace funds ROOT removal, the REF
+drop, SPACE settlement and the reap of the dropped parent if needed.
+Once the root can be deleted, the route can execute without an intervening
+ordinary grant or descendant reap. DEV-238 returns the removed root's hold
+once the removal is durable, the dropped parent is gone and the installed
+cut funds the remaining roots' floor. A net FREE gain is unnecessary.
+Uniquely owned space returns through ordinary PENDING promotion after
+the required fences and under the per-step floor.
 Wait for any blocking device pin to drain outside mount exclusion.
 Mounting, attaching, detaching or releasing a view can change which
 route may run. The claim change alone leaves the floor unchanged.
@@ -786,8 +1344,8 @@ reap from 554 units must defer at 554 with the root either attached
 or detached. Its successor would have 395 units.
 
 Certify the finite route and its restart suffixes before entering
-it, including the promotion's starting stock and the stock at return
-to ordinary service. Once a route crosses the floor, its certified
+it, including the stock at return to ordinary service. Once a route
+crosses the floor, its certified
 suffix has priority over competing grants and unrelated service.
 Each publishable cut must allow the evaluator to reconstruct a
 funded suffix from the durable ROOT, REF, DEAD and PENDING state
@@ -1083,7 +1641,7 @@ read-only census and artifact path are in
 | Create/open-create, mknod, mkdir, symlink, link, chmod/chown/explicit times, setxattr including replacement, non-overwrite rename and named-root rename | Continue through their ordinary admission paths. ENOSPC can occur at the lower availability or when a would-be post-image cannot fund existing debt. Existing link, inode, cookie and collision limits retain their errors. Same-inode rename and other no-ops take no reserve. |
 | Write, pwrite, append, synchronous write, truncate-extend, mapped file writeback | Same ordinary boundary. An unaffordable part of a large write preserves the existing short-write/error rule. A mapped writeback refusal can be observed by a sync that stages mapped dirty pages, including `msync(MS_SYNC)`, `fsync` and `syncfs` where they stage those pages. Dirty pages already accepted to a filesystem generation keep their grant. |
 | Mutation that invalidates a funded snapshot-deletion witness | Reprice the recursive floor from the settled candidate. Refuse before visibility if the ordered retry cannot certify the per-step check and fund the resulting hold or an allowed continuation. |
-| Last-link unlink, non-last unlink, rmdir, overwrite rename, truncate-shrink (including an existing file opened with `O_TRUNC`), remove-xattr and delete-root/snapshot | DEV-225(4f) widens DEV-222(3) to these releases. Return ENOSPC before visibility when neither the candidate nor the ordered exact attempt satisfies the hold or funds a restoring continuation and existing debt while preserving the successor floor. The protected root-deletion route alone can cross that floor. This includes metadata-only and shared releases. Keep the old name, link count and open contents on refusal. Keep main's gross block gate per caller, including `Operation::Allocate` for overwrite rename, and the zeroed partial-block requirement on shrink. |
+| Last-link unlink, non-last unlink, rmdir, overwrite rename, truncate-shrink (including an existing file opened with `O_TRUNC`), remove-xattr and delete-root/snapshot | DEV-225(4f) widens DEV-222(3) to these releases. Return ENOSPC before visibility when neither the candidate nor the ordered exact attempt satisfies the hold or funds a restoring continuation and existing debt while preserving the successor floor. The protected root-deletion route alone can cross that floor. This includes metadata-only and shared releases. Keep the old name, link count and open contents on refusal. Keep main's gross block gate per caller, including main's `Allocate` block gate for overwrite rename (asked for as `Operation::Rename`, review answer above), and the zeroed partial-block requirement on shrink. |
 | Ordinary allocation on fragmented FREE | Specified ENOSPC when the usable four-block runs bind even with a positive raw main allowance. For example, `b=20,970,u=2,621` on the rig gives main 10,485 available blocks and D10 `f_bavail=0`. Short holes cannot fund COW. |
 | Snapshot, writable clone, empty root creation and operations preparing or switching writable staging roots | Price the scaled hold with the proposed ROOT and its debt. Snapshot or clone creation returns ENOSPC only if that hold cannot be funded after creation. Return EAGAIN if the new root exceeds the pricing limit or certification runs out of work before deciding. The pricing limit applies only to snapshot or clone creation. Empty-root creation has no inherited cleanup debt. A claim-only switch, attach or detach leaves the floor unchanged and needs no new grant. Apply the same post-image rule to any staging change that publishes ROOT or queued data. |
 | Internal services, checkpoint, fsync of admitted state, mount and checker | An unfunded optional touch or housekeeping request defers. Maintenance defers when it fails the per-step stock check. A certified below-floor schedule can support writable handoff. Normal publication, final-close service and recovery of a certified state have no space-error or space-latch path. Main's orphan/trim/settlement ENOSPC-to-EIO path moves to pre-visibility admission or legacy mount rejection. For legacy input, writable mount may newly return EIO for a failed certificate, or can now succeed if bounded cleanup works where main's monolithic transaction failed. Full checker reports RS1 for an uncertified schedule. Kernel writable recovery reports EIO at the pre-write recovery-space stage. Actual media/checksum EIO, existing I/O latch behavior, transient ENOMEM/retry and read-only enforcement keep their meanings. Certificate preparation adds fallible memory and metadata reads, which may report ENOMEM or the underlying read error before admitting the triggering operation. |
@@ -1367,6 +1925,317 @@ and the crash cuts can have a single durable slot.
 The kernel mount, checker verdict and production callers still use their
 existing interfaces. The fixture supplies the recursive floor at each
 settled geometry. Slice 3 owns the durable appraisal and activation.
+
+
+### Slice 3 pre-wiring checks
+
+The streaming census charges a 512 KiB workspace for the decoded path
+and transient read buffers. A cold fetch still counts against the
+fetch meter. Decodings retained in a trial's transaction cache are
+charged 64 KiB each for the lifetime of the trial. The FREE, DEAD and
+PENDING indices have their own charges. A restart bound charges at most
+`858N+P` actions and `5N+1` fetches for a SPACE tree of `N` nodes and `P`
+PENDING items. Each node holds at most 778 leaf items and each of four
+typed walks spends at most 20 routing actions per node. The walks have
+disjoint item ranges except that they visit PENDING twice. The fifth walk
+counts topology. Restart also charges up to 24 fetches and 480 actions
+per already-scanned root. With an empty suffix, no earlier roots and no
+PENDING items, the restart check covers up to 4,888 nodes by item actions
+and 104,857 nodes by fetches. The actual suffix, PENDING count and 32 MiB
+workspace reduce what the evaluator can certify. Initial handoff with no intermediate checkpoint uses the
+metered work of the actual scan.
+
+DEV-39(2) custody detail. The reservation ledger owns the identity of
+an active deletion route across grants. A settled receipt describes
+the step; the ledger supplies the owner and recomputes the stock net of
+competing claims. A scalar grant without a physical placement can
+cost one usable unit per granted block, so the pre-wiring ledger uses
+that bound. The installed-tree check derives REF, DEAD and PENDING
+deltas, net SPACE topology change and FS item changes from both cuts.
+The PENDING receipt counts changed installed keys.
+
+#### Exact repricing at a SPACE split
+
+A host fixture with one named root sharing the default tree starts at
+SPACE level 1 with 442 nodes and FREE of 1,639,118 blocks and 409,779
+units. One 4 KiB write in a sparse hole installs at SPACE level 2,
+leaving 1,637,313 blocks and 409,328 units. That write COWs the shared
+root; deleting the named root then creates one DEAD parent with 441
+outgoing references. The actual settled reap uses 88,820 item actions
+and 13,345 fetches after the allocator census, and allocates 1,780
+blocks. The v1 checker reports only underfull-node warnings both before
+the write and after the published root deletion. The host reproducer
+and logs are in `~/Library/Caches/fastr-rollout/2026-12-03/d10pr3/`.
+
+Deleting the named root directly from the shared input leaves no
+DEAD parent and stays at SPACE level 1. The ordinary write changes
+both facts with the same root count.
+
+The measured reap exceeds the 41,936 actions available to the
+entire foreground reprice on this volume. It does so at one named
+root, even before adding a delete, fence, promotion, or ordered retry
+to the charge. Pricing only the current shared REF is insufficient
+because the unchanged root count can become an exclusive drop after
+an ordinary write. A positive root-count cap with the existing exact
+cold trial therefore needs a different pricing method or certificate
+renewal outside foreground admission. The wiring needs a decision on
+that boundary under DEV-39(2); the test above supplies a reachable
+post-write input to check the decision. <!-- claim-lint:ok: shared-space-growth.log and shared-space-control-deletion.log contain the host replay counts and the no-write deletion control. -->
+
+#### DEV-236 maximum-geometry stock
+
+Hold one constant stock share for each durable named ROOT other than ID 1.
+The hold changes with ROOT count. Under the existing grant exclusion, the
+foreground recovery-space guard uses only that count and the block, unit
+and debt counters.
+
+- A v1 node uses four 4 KiB blocks. The 8 GiB disk can accommodate a SPACE
+  root at level 7, the format maximum. Even requiring two children at the
+  root, the minimum-height construction uses `1 + 2*7 = 15` SPACE nodes.
+  Internal nodes can have one child below the root, and low occupancy is a
+  checker warning. The volume therefore gives no lower maximum height.
+- An internal DEAD parent can name
+  `floor((16,384-48)/37) = 441` children. It and its 441 children need
+  `442*4 = 1,768` blocks. A leaf can name at most
+  `floor((16,384-48)/(21+24)) = 363` extents. The route therefore budgets
+  `ceil(441/16) = 28` reap steps, with retirement of the parent in the
+  last step. The approved 30-step stock envelope includes the
+  ROOT/REF settlement and retains the original promotion share.
+  DEV-238 moves promotion to ordinary service. Descendant DEAD work
+  and PENDING promotion are governed by the ordinary per-step floor.
+- Use the hard preparation limit through settlement at level 7, charging
+  COW, rebalances, splits, retired allocations and generated SPACE
+  edits. The bounded service charges 96 KiB per node allocation against a
+  32 MiB trial limit with 512 KiB of fixed scratch. With the same limit on
+  the live service, `S = min(floor(G/4), floor((32*1024-512)/96))` caps each
+  accepted step before credit. Other charges can only lower the number of
+  allocations that fit. `S = 336` units and `4S = 1,344` blocks on this disk.
+  For scale, the legacy path multiplier alone prices a reap slice with
+  `2*16+2 = 34` external edits at `34*(7+1) = 272` units. Across 28 slices
+  that estimate is 7,616 units before the ROOT step, promotion or margin.
+  It is a grant comparison and does not certify actual settled debits.
+
+[V1 node and volume format](../fs/breenfs-format.md#22-nodes-and-keys)
+[Checker occupancy](../../tools/breenfs/src/check/walk.rs#L295)
+[Service meter](../../kernel/src/fs/breenfs/recovery_service.rs#L21)
+[Allocation charges](../../kernel/src/fs/breenfs/txn.rs#L849)
+
+The approved per-root stock envelope is `R = (2+ceil(441/16))*S`, or
+**10,080 units and 40,320 blocks**. Charge the maximum cleanup step as
+`S`, giving `K(N) = max(floor(G/4), N*R+S)` units and
+`H_B(N) = max(G, 4*(N*R+S))` blocks. Use checked arithmetic. The
+rig cap is `floor((floor(V/4)-S)/R) = 51` named roots for
+`V = 2,097,152` blocks. The cap counts snapshots and clones together and
+excludes the default ROOT. Attempting to create a 52nd snapshot or clone
+returns EAGAIN. Within the cap, the candidate's charged FREE and the gross
+gate can cause ENOSPC. The recorded pristine FREE could cover at most 48 named
+roots before any creation debits. Ordinary writes use the constant floor,
+including through a SPACE split.
+
+| Named roots | K (units) | Block hold | Hold as share of volume | `f_bavail` on the recorded pristine stock |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 2,621 | 10,485 | 0.5000% | 1,933,620 |
+| 1 | 10,416 | 41,664 | 1.9867% | 1,902,440 |
+
+The availability comparison uses the same starting stock in both rows,
+`B=1,944,106`, `U=486,026`, before any root creation debit. The calculation
+is `min(max(0, B-H_B), 4*max(0, U-K))`. DEV-237 accepts the
+10,416-unit hold for one named root, 41,664 blocks or 1.99% of
+the rig volume. Subsequent named roots increase the hold by 10,080
+units (39.375 MiB).
+
+Before each protected install, compare the exact starting stock, peak and
+installed receipt with the step's share and the floor for the remaining
+route and other roots. Log a share overrun with the ROOT, generation, work
+kind, share and actual peak. Defer that step before publication, preserving
+its queued work. The arithmetic funds the specified number of accepted
+steps. Completion still requires evidence that a full 16-edge slice fits the
+meters at maximum geometry, that the existing gross delete grant fits at
+the floor, and that partial DEAD progress survives a crash. The saved
+SPACE-growth replay is the input for the check-first case. Assert the 4 KiB write
+publishes at level 2, then require deletion to complete with at most 16
+outgoing references per step and a clean full-checker result apart from
+the fixture's occupancy warnings.
+
+#### DEV-238 deletion completion
+
+A shared-root deletion can have no productive promotion. A valid 8 GiB
+v1 fixture has a default root and a snapshot sharing one FS leaf, one
+SPACE leaf, and no PENDING or DEAD work. ROOT removal drops the FS REF
+from two to one, then replaces the SPACE leaf. The only pending run
+is the old SPACE leaf's four blocks. Once that run is eligible, the
+promotion needs a new SPACE leaf. It credits four FREE blocks and
+allocates four FREE blocks, quarantining the prior leaf. Repeating the
+fence and promotion produces the same stock. The hold for the removed
+root, meanwhile, is no longer needed.
+
+The host replay installed ROOT removal with FREE falling from
+`(2,097,120 blocks, 524,280 units)` to `(2,097,116 blocks, 524,279 units)`.
+The evaluator declined the only eligible promotion when asked to restore
+one more unit. Three installed control promotions each preserved both
+FREE counters. The full checker accepted the start and end cuts
+with exit status 0. Evidence is in `d10pr3/shared-root-promotion.log` and the
+companion full-checker logs.
+
+DEV-238 sets the completion boundary at durable ROOT/REF removal when
+no dropped DEAD parent remains and installed stock funds the remaining
+roots' floor. Return the removed ROOT's hold at that cut, regardless of
+the change in installed FREE. The shared root in this fixture returns its
+hold while the live root keeps the same FS leaf. The SPACE PENDING run
+and any uniquely owned space re-enter FREE through ordinary promotion
+under the per-step floor and reuse rules. In the line-819 case the first
+441-reference reap takes 28 service steps of at most 16 references each.
+
+#### Standard acceptance volume
+
+The ARM64 filesystem suite's snapshot and clone cases select an empty v1
+scratch volume with 16,384 blocks of 4 KiB. They require the first named
+root to be admitted. The standard formatter produced 16,352 FREE blocks
+and a 4,096-block global reserve. The DEV-236 formula gives
+`S = min(1024, 336) = 336` units and `R = 30*S = 10,080` units.
+The first root requires `K = R+S = 10,416` units, or 41,664 blocks.
+Dividing the raw volume by four gives an upper bound of 4,096 units.
+Its volume cap is `0`, so the first snapshot or clone hits the cap before
+candidate debits. Reducing the route by the former promotion share
+would still require 10,080 units including the cleanup margin.
+
+The existing VFS reproduction of `delete-returns-space` passed on
+the main-equivalent path, returning 1,028 blocks against a 1,024-block
+requirement. Applying just the stock cap temporarily at
+`snapshot_request` made the same check fail at `SNAPSHOT_CREATE`
+with EAGAIN. The probe was removed after the check. The logs are in
+`d10pr3/dev238-standard-scratch-{stock,main-vfs,cap-vfs}.log`.
+A volume-specific price that admits snapshots on this geometry needs
+a new bound for the maximum route and cleanup step. The standard
+acceptance case continues to require the 64 MiB volume.
+[Scratch formatter](../../scripts/breenfs-suite-fixtures.sh)
+[Snapshot and clone cases](../../userspace/programs/src/filesystem_snapshots.rs)
+[Existing VFS reproduction](../../tools/vfs-host-tests/tests/snapshot_case_setup.rs)
+
+#### DEV-239 volume geometry and SPACE settlement
+
+V1 reserves 24 blocks for the prefix and slot rings. With one live
+FS root, `floor((V-24)/4)-1` bounds the number of SPACE nodes for a
+`V`-block image. The bound counts the entire partition available to
+nodes. Simultaneously holding FS descendants, file data or FREE takes
+blocks out of that bound. A level-7 tree needs as few as 15 nodes with
+two root children and one child per non-root internal node. A parent
+with 441 distinct children needs 442 nodes. Sparse nodes are valid
+under v1, so both volumes can carry level 7 and 441 outgoing edges
+in the same image. The 64 MiB level-7 witness has 1,584 SPACE nodes,
+441 children under its named FS root and 7,811 FREE blocks.
+
+| Volume | SPACE node ceiling | Max level / DEAD fan-out | Trial allocation ceiling `S` (units) | Fixed equal-share `R` / one-root `K` (units) | Volume cap under that envelope |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16,384 blocks | 4,089 | 7 / 441 | 336 | 10,080 / 10,416 | 0 |
+| 2,097,152 blocks | 524,281 | 7 / 441 | 336 | 10,080 / 10,416 | 51 |
+
+The trial ceiling is `min(floor(G/4), floor((32 MiB - 512 KiB)/96 KiB))`
+in both rows. It caps allocations in an accepted trial. Each route
+also needs to finish its required steps under that ceiling.
+The 8 GiB values retain DEV-237's approved stock and cap. The 64 MiB
+row records the rejected equal-share result from the same calculation.
+A usable per-root bound and cap for 64 MiB remain open in
+[#3530](https://github.com/ryanbreen/breenix/issues/3530).
+
+Exact foreground pricing with the current engine also fails at 64 MiB.
+On a level-2 SPACE image with 446 SPACE nodes and a 441-edge named
+parent, ROOT removal installed at generation 3 with 12,331 FREE
+blocks. Preparing the first reap used 67,157 item actions and 10,559
+fetches after the allocator census. The 64 MiB foreground limits are
+16,384 actions and 8,320 fetches at `G=4,096`. This witness defeats
+the block-count argument for repricing even one root by that path.
+
+The capped service has a separate liveness defect at both sizes.
+The SPACE feedback witness has 2,100 leaves and six internal nodes.
+The leaf containing ROOT and FREE is at address `A0`. Each leaf at
+`A(i+1)` contains the REF for the leaf at `Ai`. The ROOT edit
+copies `A0` and queues its REF removal. Settlement of that removal
+then copies the next leaf and queues its REF removal. The delayed
+REF heads repeat that pattern through SPACE closure. The tests start
+at generation 2 with one named FS leaf and no DEAD or PENDING.
+Both images pass the full checker with occupancy warnings.
+
+- At 8 GiB, the cut has 522,174 FREE units. The atomic ROOT/REF
+  trial refuses at 336 units. With that cap lifted, it settles
+  after allocating 8,424 blocks (2,106 units) and using 129,256 item
+  actions and 26,693 fetches. A trial that disables sibling
+  rebalancing in recovery still allocates 2,106 units.
+- At 64 MiB, the same layout has 1,982 FREE units. The same atomic
+  step exhausts FREE even with the trial limit raised to 4,096
+  units. Disabling sibling rebalancing still exhausts FREE.
+
+Both trials are private and leave generation 2 selected. Splitting
+the dropped parent's outgoing edges cannot address work that occurs
+during ROOT/REF removal. With the current SPACE closure, treating the
+trial ceiling as a serviceability bound would admit an 8 GiB volume
+whose protected deletion cannot progress despite funded stock.
+Activation stops at this deterministic check. A possible resolution
+is bounded SPACE compaction before the protected publication, with a
+writer invariant that preserves the resulting closure bound. It
+requires a crash-safe preparation order and must preserve
+the bound across ordinary writes. The new
+64 MiB host check exercises both creation modes and the whole-unit
+availability rule on the suite geometry.
+
+The reproduction is `d10pr3/dev239/reproduce-dev239.sh` under the
+December 3 rollout cache. The counter path uses the production
+[settlement loop](../../kernel/src/fs/breenfs/txn.rs#L1537) and
+[node allocator](../../kernel/src/fs/breenfs/txn.rs#L849).
+
+#### DEV-236 create and unlink forecast
+
+The old unlink forecast charged `16*0.25 + 4*0.50 = 6 µs` to re-run a
+private victim/settlement check, then 12 ns for the guard. That adds
+6.012 µs per file. Holding named-root stock constant removes the new
+foreground trial. For the warmed, no-pressure path use the existing
+namespace reservation, and check the proposed grant and resulting debt
+against the charged stock before visibility. A last unlink includes its
+cleanup debt in that comparison. Keep the original namespace and ORPHAN
+edits, and have the existing worker use the already funded cleanup when
+it sees the closed victim. The warmed workload writes one extent per
+file. Its cleanup can remove the extent, inode and ORPHAN in one bounded
+packet in the existing publication. This avoids an intermediate INODE
+rewrite, a second ROOT edit and another publication for the same victim.
+Directly replaying slice 2's separate extent and final transactions would
+add those costs. This forecast assumes the common packet uses the existing
+worker's edit pass and adds no preparatory walk or publication.
+
+| Operation | Added work in the warmed forecast | Added time per file |
+| --- | --- | ---: |
+| Create/open | One combined grant/stock/debt comparison against the fixed hold. No extra node read, edit or flush. | 12 ns |
+| First 128-byte write | One grant/stock comparison and one placement comparison for the one data run. | 24 ns |
+| Close | Existing pin release. The writer already charged the file's work. | 0 ns |
+| Closed last unlink | One combined grant/stock/debt comparison. The existing ORPHAN edits supply the cleanup obligation. | 12 ns |
+| Closed victim cleanup | One exact settled-stock check in the worker. Charge the whole check to the unlink row as a conservative timing allowance. | 12 ns |
+| Named-root pricing, private trials and new publications in either row | 0 occurrences in the warmed forecast. | 0 ns |
+
+The checks above use counter arithmetic. The 12 ns per check is the
+existing design proxy, with no measured instruction cost at this head.
+Existing debt includes funded pending work. A stale or unfunded obligation
+must use the existing pressure handoff or refuse before visibility.
+Do not add per-call scans to resolve it. The forecast has 734.6 ns of
+headroom per create iteration and 478.5 ns per unlink against a 3% increase
+over D7. At its 1,753.232 µs fsync price, one extra publication per 100
+files alone adds 17.53 µs per file and would fail that gate. The paired
+work count must verify the common packet and compare actual publications,
+allocations and reads before treating these proxy numbers as observed.
+
+| Row | D7 / sequential reference ratio | Revised predicted ratio | Relative rise |
+| --- | ---: | ---: | ---: |
+| `disk.create` | 6.170× | 6.178× | 0.14% |
+| `disk.sequential-write` | 1.610× | 1.610× at reference precision | — |
+| `disk.unlink` | 6.321× | 6.330× | 0.14% |
+
+The older headline's 6.412× unlink reference gives about 6.421× with the
+same 24 ns allowance. The forecast adds 12 ns per actual sequential data
+placement and uses DEV-228(1)'s 0.565 s / 0.351 s reference. For 1,024
+runs, placement adds 0.0123 ms. These are reference-based forecasts.
+[D7 paired reference](phase3-d7-create-unlink.md#rig-reference)
+[Phase 3 headline](phase3-gap-plan-20261201.md#25-s1-fix-4-one-mount-table-read-per-pathname-walk-lane-p-december-3)
+[Benchmark workload](../../userland/bbench/src/io_work.rs#L69)
+[Existing create and unlink paths](../../kernel/src/fs/breenfs/vfs.rs#L4611)
+[Existing orphan reclaim](../../kernel/src/fs/breenfs/ops.rs#L2284)
 
 For later implementation, run the scoped deterministic checks according
 to DEV-30, with no effort-suite run. The coordinator can authorize a targeted

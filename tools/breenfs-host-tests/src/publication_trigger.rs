@@ -107,7 +107,11 @@ fn populated_replay_publishes_reservations_in_background() {
     measurement::take_events(); measurement::take_work();
     let state = fs.inner.state.lock();
     assert!(!state.grants.is_empty());
-    let blocks = state.durable.free_blocks - state.reservations.outstanding() + 1;
+    // One block past the release limit: main's gross gate, or on this
+    // one-ROOT volume the D10-1R recovery floor (DEV-225(4f)).
+    let free = state.durable.free_blocks;
+    let blocks = state.single_root(Operation::Unlink)
+        .map_or(free - state.reservations.outstanding(), |contract| state.reservations.release_single_root(free, contract)) + 1;
     assert!(blocks <= state.durable.free_blocks);
     let (mut state, grant) = fs.reserve_with_pressure(CostOp::Unlink, state,
         || Ok(fs.inner.state.lock()), |s| s.reserve_blocks(blocks, Operation::Unlink)).unwrap();

@@ -505,8 +505,19 @@ fn namespace_replacement_and_orphan_recovery() {
         recover::recover(d.as_ref(), false).unwrap().generation,
         orphan_sb.generation
     );
+    // One ROOT holding R: writable recovery checks stock only and leaves
+    // the orphan to the writer (DEV-251(1)), whose first service step
+    // releases its extents and removes the inode.
+    let certificate = recovery_service::evaluate(d.as_ref(), &orphan_sb, &recovery_service::single_root_price).unwrap();
+    assert!(certificate.receipts().is_empty());
     let recovered = recover::recover(d.as_ref(), true).unwrap();
-    assert_eq!(recovered.generation, orphan_sb.generation + 1);
+    assert_eq!(recovered.generation, orphan_sb.generation);
+    let mut files = ops::Files::new(commit::DeviceStore(d.as_ref()), &recovered, 1, true).unwrap();
+    assert!(files.has_orphans());
+    let mut committer = Committer::new(recovered);
+    let released = files.fsync(d.as_ref(), &mut committer).unwrap().generation;
+    assert!(!files.has_orphans());
+    drop(files);
     let (_, space) = tree(d.as_ref());
     let root = disk::Root::decode(&space.iter().find(|(k, _)| *k == root_key).unwrap().1).unwrap();
     let fs = ops::items(&commit::DeviceStore(d.as_ref()), root.root).unwrap();
@@ -518,7 +529,7 @@ fn namespace_replacement_and_orphan_recovery() {
             let p = disk::Pending::decode(v).unwrap();
             k.offset <= addr
                 && addr < k.offset + p.length
-                && p.released_generation == recovered.generation
+                && p.released_generation == released
         }));
     }
     test_image::check(&d.durable_image(), "orphan-after-recovery");
@@ -791,15 +802,18 @@ fn drain_splits_a_run_across_fragmented_free_space() {
     let chunk = vec![0x39; 256 * BLOCK_SIZE];
     let mut ballast_end = 0;
     // File allocations use multiples of four blocks, leaving room for
-    // four-block metadata nodes even after alternate files are removed.
-    for _ in 0..54 {
+    // four-block metadata nodes even after alternate files are removed. The
+    // alternate holes keep the cut above the recovery floor R at this
+    // geometry (DEV-251(2)), so the full check's writable-recovery verdict
+    // holds.
+    for _ in 0..30 {
         files
             .write(&device, ballast, ballast_end, &chunk, at)
             .unwrap();
         ballast_end += chunk.len() as u64;
     }
-    for n in 0..256 {
-        let name = format!("fill{n:03}");
+    for n in 0..900 {
+        let name = format!("fill{n:04}");
         let file = files.create(2, name.as_bytes(), 0o600, at).unwrap();
         files
             .write(&device, file, 0, &chunk[..8 * BLOCK_SIZE], at)
@@ -807,9 +821,9 @@ fn drain_splits_a_run_across_fragmented_free_space() {
     }
     sb = files.fsync(&device, &mut committer).unwrap();
     files = Files::new(commit::DeviceStore(&device), &sb, 1, true).unwrap();
-    for n in (0..256).step_by(2) {
+    for n in (0..900).step_by(2) {
         files
-            .unlink(2, format!("fill{n:03}").as_bytes(), at)
+            .unlink(2, format!("fill{n:04}").as_bytes(), at)
             .unwrap();
     }
     // The deletion commit quarantines its blocks; two further fsyncs promote

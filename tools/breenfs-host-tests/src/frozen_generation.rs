@@ -374,12 +374,19 @@ fn create_during_publication(
     let lock_id = &fs.inner.state as *const _ as usize;
     let signal_id = Arc::as_ptr(&fs.inner.signal) as usize;
     let worker_epoch = fs.inner.signal.worker.epoch();
-    let (generation, free, reserve, frozen, open) = {
+    let (generation, free, reserve, frozen, open, expected_available) = {
         let state = fs.inner.state.lock();
-        (state.durable.generation, state.durable.free_blocks, state.durable.global_reserve,
-            if state.pending.is_some() { frozen_grants } else { 0 }, state.grants.blocks)
+        let free = state.durable.free_blocks;
+        // A refusal on this one-ROOT volume reports D10-1R's allowance
+        // (DEV-225(4e)): main's, or less where FREE units bind.
+        let available = state.single_root(Operation::Allocate)
+            .map(|contract| state.reservations.available_single_root(free, contract))
+            .expect("one ROOT");
+        (state.durable.generation, free, state.durable.global_reserve,
+            if state.pending.is_some() { frozen_grants } else { 0 }, state.grants.blocks, available)
     };
-    let expected_available = free.saturating_sub(reserve).saturating_sub(frozen + open);
+    let main_available = free.saturating_sub(reserve).saturating_sub(frozen + open);
+    assert!(expected_available <= main_available);
     let costs = Rc::new(RefCell::new(CreateCosts::default()));
     let (capture, live, publication) = (costs.clone(), fs.clone(), pause.clone());
     context::observer(Some(Box::new(move |event| match event {
@@ -479,8 +486,10 @@ fn create_during_publication(
     }
     assert_eq!(fs.inner.state.lock().durable.generation, installed);
     if costs.waits.is_empty() {
+        // The grant record keeps main's gate, which admission also passes.
         assert_eq!((admitted_free, admitted_reserve, charged_with_grant - request, available),
-            (free, reserve, frozen + open, expected_available));
+            (free, reserve, frozen + open, main_available));
+        assert!(request <= expected_available);
     }
     (costs.waits.len(), costs.locks, replay, available - request, costs.pressure_work.len())
 }
