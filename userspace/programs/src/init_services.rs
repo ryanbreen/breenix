@@ -225,6 +225,20 @@ impl Entry {
 /// session's start and end, a crash loop, and the boot receipts serial gates
 /// read. Without a log (an init that does not publish), notices stay on the
 /// console.
+/// A receipt the boot harnesses read from serial goes to the console's serial
+/// line and not its screen (ruling DEV-235): a person at a held console sees
+/// only the login prompt and their session. Before /dev/console-serial can be
+/// opened (no devfs yet), the receipt goes to the console as before, so serial
+/// still carries it.
+fn to_serial(text: &str) {
+    // Earlier console output reaches serial before the receipt.
+    let _ = std::io::stdout().flush();
+    match std::fs::OpenOptions::new().write(true).open("/dev/console-serial") {
+        Ok(mut serial) => { let _ = serial.write_all(text.as_bytes()); }
+        Err(_) => print!("{}", text),
+    }
+}
+
 struct Notices {
     console_owned: bool,
     log: Option<Log>,
@@ -644,7 +658,9 @@ impl Supervisor {
         if n != nonce.len() as i64 { return; }
         let text: String = nonce.iter().map(|b| format!("{:02x}", b)).collect();
         if std::fs::write("/run/breenix/shutdown-nonce", format!("{}\n", text)).is_err() { return; }
-        print!("[init] shutdown nonce={}\n", text);
+        // The harnesses' shutdown challenge, read from serial: a getty prompt may
+        // already be on the line, so the receipt starts its own.
+        to_serial(&format!("\n[init] shutdown nonce={}\n", text));
         self.shutdown_nonce_ready = true;
     }
 
@@ -763,10 +779,10 @@ impl Supervisor {
                                 if output.stream == "stdout" && readiness {
                                     // Getty writes its prompt from another process. Send the
                                     // line break and receipt together so the receipt starts a line.
-                                    print!("{receipt}");
+                                    to_serial(receipt);
                                 } else if (output.stream == "stdout" && oracle) || desktop {
                                     if let Ok(text) = core::str::from_utf8(line) {
-                                        print!("{}\n", text);
+                                        to_serial(&format!("{}\n", text));
                                     }
                                 }
                             });
@@ -840,7 +856,7 @@ impl Supervisor {
         if self.publish && entry.log.is_none() {
             entry.log = Some(Log::new(Path::new("/var/log"), &entry.def.name, &self.boot_id)
                 .unwrap_or_else(|e| {
-                    println!("[init] {}: log unavailable; starting anyway: {}", entry.def.name, e);
+                    to_serial(&format!("[init] {}: log unavailable; starting anyway: {}\n", entry.def.name, e));
                     Log::deferred(Path::new("/var/log"), &entry.def.name, &self.boot_id)
                 }));
         }

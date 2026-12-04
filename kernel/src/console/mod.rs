@@ -41,9 +41,10 @@
 //!
 //! The console starts in init's session. While it is there, or in no session,
 //! kernel log records of INFO and above are drawn; while another session has
-//! it as its controlling terminal (a getty and the login it starts), only
-//! warnings and errors are, so the console's user is not shown the per-second
-//! census lines. Serial keeps each record. Once a process takes the display
+//! it as its controlling terminal (a getty and the login it starts), kernel
+//! records stay off the screen, warnings and errors included, until a panic
+//! (ruling DEV-235), so the console's user sees only their own session.
+//! Serial keeps each record. Once a process takes the display
 //! (`take_display`) the console stops drawing.
 
 pub mod boxdraw;
@@ -57,7 +58,7 @@ pub use replies::deliver_queued_replies;
 pub use records::log_record;
 #[cfg(target_arch = "aarch64")]
 pub use records::{log_bytes, log_bytes_at};
-pub use records::{console_session, write_tty};
+pub use records::{console_session, panic_began, write_tty};
 pub mod keymap;
 pub mod keys;
 pub mod raster;
@@ -1155,7 +1156,7 @@ fn render_thread(display: &'static Display, attached: Attached) {
         let session = SESSION.load(Ordering::Acquire);
         if session != last_session {
             if session {
-                say!(info, "{} the console has a session: only kernel warnings and errors are drawn", TAG);
+                say!(info, "{} the console has a session: kernel records stay off the screen", TAG);
             } else {
                 say!(info, "{} the console's session ended: the kernel log is drawn again", TAG);
             }

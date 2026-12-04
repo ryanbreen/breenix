@@ -1430,6 +1430,14 @@ fn reclaim_stalled(local: &mut Held) {
                 remote.queue().push_back(tid);
                 continue;
             }
+            // A boot-test probe pinned to this CPU stays on it, as
+            // `steal_from` and `Scheduler::reclaim_unschedulable_cpu_queues`
+            // keep it: `census_widen_oracle` pins one to a CPU that has
+            // stopped scheduling so the strand census can see it queued there.
+            #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
+            if super::retain_cpu_affine_test_thread(remote.queue(), tid, local.cpu) {
+                continue;
+            }
             if accepting && remote.thread(tid).is_some_and(|thread| thread.cpu_affinity.is_some()) {
                 remote.queue().push_back(tid);
                 continue;

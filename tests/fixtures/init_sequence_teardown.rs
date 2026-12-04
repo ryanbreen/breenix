@@ -181,6 +181,9 @@ impl Read for Reader {
 }
 struct Output { reader: Reader, lines: Lines, stream: &'static str, ended: bool }
 fn desktop_log_receipt(_: &[u8]) -> bool { false }
+// drain_logs forwards serial receipts here; no fixture service makes one.
+#[allow(dead_code)]
+fn to_serial(_: &str) {}
 fn login_terminal(_: &Definition) -> Option<Option<&str>> { None }
 const TICK_MS: u64 = 50;
 struct Supervisor { entries: Vec<Entry>, changed: bool, notices: Notices }

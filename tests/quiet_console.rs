@@ -284,7 +284,12 @@ fn login_prompt_survives_usb_records_and_periodic_and_immediate_census() {
         .lock()
         .unwrap()
         .contains("DISPATCH_STRAND_CENSUS"));
+    // Ruling DEV-235: warnings and errors stay off a held console too.
+    let quiet = with_grid(|console| console.vts[0].grid.generation()).unwrap();
     records::log_record(Level::Warn, &format_args!("input unavailable"));
+    records::log_record(Level::Error, &format_args!("disk error"));
+    assert_eq!(with_grid(|console| console.vts[0].grid.generation()).unwrap(), quiet,
+        "a warning or error was drawn on a console a session holds");
     records::write_tty(b"root", |_| {});
     assert!(
         with_grid(|console| {
@@ -294,6 +299,12 @@ fn login_prompt_survives_usb_records_and_periodic_and_immediate_census() {
         .unwrap()
             > before.0
     );
+    // A panic still draws on the held console.
+    let held = with_grid(|console| console.vts[0].grid.generation()).unwrap();
+    records::panic_began();
+    records::log_record(Level::Error, &format_args!("KERNEL PANIC: fixture"));
+    assert!(with_grid(|console| console.vts[0].grid.generation()).unwrap() > held,
+        "a panic's record was not drawn on the held console");
     records::console_session(false);
     let before = with_grid(|console| {
         let g = &mut console.vts[0].grid;
