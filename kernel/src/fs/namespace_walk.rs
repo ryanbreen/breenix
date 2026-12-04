@@ -2,9 +2,10 @@
 use super::*;
 
 /// The namespace root as `Mount::root()` and its `root_inode` name it, from
-/// the walk's copy of the mount table.
+/// the walk's copy of the mount table, or the live table for the live view.
 pub(super) fn namespace_root(view: &mounts::NamespaceView) -> Node {
-    Node::Fs(Mount(view.mount), view.root)
+    let (mount, root) = view.root();
+    Node::Fs(Mount(mount), root)
 }
 pub(super) fn top(stack: &[Frame<'_>], view: &mounts::NamespaceView) -> Node {
     stack.last().map_or_else(|| namespace_root(view), |frame| frame.node)
