@@ -1,0 +1,964 @@
+//! Bounded cleanup of the selected v1 checkpoint. Evaluation and replay use
+//! identical allocations, edits, encoding and publication. The allocator
+//! used by the evaluator reads simulated writes from its private overlay.
+use super::{
+    btree::{self, NodeStore},
+    commit::{self, Committer, DeviceStore, PreparedCommit},
+    format::{self, BlockPtr, Extent, Inode, Pending, Root, Superblock, BLOCK_SIZE, NODE_SIZE},
+    ops::{key, TrimMark, ORPHAN_OBJECT},
+    ordered::OrderedMap,
+    reserve::{PricedCut, SettledStep, StepKind, Stock},
+    space,
+    txn::{SpaceState, Transaction},
+};
+use crate::block::BlockDevice;
+use alloc::vec::Vec;
+use core::cell::Cell;
+
+const ROOT_OBJECT: u64 = 0xffff_ffff_ffff_ff10;
+const PENDING_OBJECT: u64 = 0xffff_ffff_ffff_ff30;
+const SLICE: usize = 16;
+const MAX_STEPS: u64 = 16_384;
+const MAX_ITEMS: u64 = 4_194_304;
+const MAX_FETCHES: u64 = 524_288;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    RecoverySpace,
+    Limit,
+    Pinned(u64),
+    Stale,
+    Invalid,
+    Memory,
+    Commit(commit::Error),
+    Tree(btree::Error),
+}
+
+impl From<btree::Error> for Error {
+    fn from(error: btree::Error) -> Self {
+        match error {
+            btree::Error::Read(e) if e.cause == btree::ReadCause::Allocation => Self::Memory,
+            _ => Self::Tree(error),
+        }
+    }
+}
+impl From<format::Error> for Error {
+    fn from(error: format::Error) -> Self {
+        match error {
+            format::Error::NoMemory => Self::Memory,
+            _ => Self::Invalid,
+        }
+    }
+}
+impl From<space::Error> for Error {
+    fn from(error: space::Error) -> Self {
+        match error {
+            space::Error::ENOSPC => Self::RecoverySpace,
+            space::Error::Tree(error) => error.into(),
+            _ => Self::Invalid,
+        }
+    }
+}
+impl From<super::txn::Error> for Error {
+    fn from(error: super::txn::Error) -> Self {
+        match error {
+            super::txn::Error::Invalid => Self::Invalid,
+            super::txn::Error::Tree(error) => error.into(),
+            super::txn::Error::Space(error) => error.into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    pub attempts: u64,
+    pub items: u64,
+    pub fetches: u64,
+    pub peak_bytes: usize,
+}
+
+// Retained buffers and transient scratch are charged separately. Each
+// candidate starts a fresh scratch account, including an allowance for the
+// bounded B-tree stack, range input, map chunk directories and encode stack.
+#[derive(Default)]
+struct Meter {
+    work: Cell<Work>,
+    retained: Cell<usize>,
+    scratch: Cell<usize>,
+    limited: Cell<bool>,
+}
+impl Meter {
+    fn count(&self, attempts: u64, items: u64, fetches: u64) -> Result<(), Error> {
+        let mut work = self.work.get();
+        work.attempts = work.attempts.checked_add(attempts).ok_or(Error::Limit)?;
+        work.items = work.items.checked_add(items).ok_or(Error::Limit)?;
+        work.fetches = work.fetches.checked_add(fetches).ok_or(Error::Limit)?;
+        if work.attempts > MAX_STEPS || work.items > MAX_ITEMS || work.fetches > MAX_FETCHES {
+            self.limited.set(true);
+            return Err(Error::Limit);
+        }
+        self.work.set(work);
+        Ok(())
+    }
+
+    fn bytes(&self, cell: &Cell<usize>, extra: usize) -> Result<(), Error> {
+        let next = cell.get().checked_add(extra).ok_or(Error::Limit)?;
+        let peak = self
+            .scratch
+            .get()
+            .checked_add(self.retained.get())
+            .and_then(|n| n.checked_add(extra))
+            .ok_or(Error::Limit)?;
+        if peak > MAX_BYTES {
+            self.limited.set(true);
+            return Err(Error::Limit);
+        }
+        cell.set(next);
+        let mut work = self.work.get();
+        work.peak_bytes = work.peak_bytes.max(peak);
+        self.work.set(work);
+        Ok(())
+    }
+
+    fn trial(&self) -> Result<(), Error> {
+        self.scratch.set(0);
+        self.limited.set(false);
+        self.count(1, 0, 0)?;
+        self.bytes(&self.scratch, 512 * 1024)
+    }
+
+    fn as_tree(&self, result: Result<(), Error>) -> Result<(), btree::Error> {
+        result.map_err(|_| btree::Error::Store)
+    }
+}
+
+type Overlay = OrderedMap<u64, Vec<u8>>;
+type PendingIndex = OrderedMap<u64, Pending>;
+
+#[derive(Clone, Copy)]
+struct Store<'a> {
+    disk: &'a dyn BlockDevice,
+    overlay: &'a Overlay,
+    meter: &'a Meter,
+}
+impl NodeStore for Store<'_> {
+    fn get(&self, addr: u64) -> Result<Vec<u8>, btree::Error> {
+        self.fetch_work()?;
+        self.memory_work(64 * 1024)?;
+        if let Some(bytes) = self.overlay.get(&addr) {
+            return format::copied(bytes).map_err(Into::into);
+        }
+        DeviceStore(self.disk).get(addr)
+    }
+    fn put(&mut self, _: u64, _: Vec<u8>) -> Result<(), btree::Error> {
+        Err(btree::Error::Store)
+    }
+    fn alloc(&mut self) -> Result<u64, btree::Error> {
+        Err(btree::Error::Store)
+    }
+    fn item_work(&self, count: u64) -> Result<(), btree::Error> {
+        self.meter.as_tree(self.meter.count(0, count, 0))
+    }
+    fn fetch_work(&self) -> Result<(), btree::Error> {
+        self.meter.as_tree(self.meter.count(0, 0, 1))
+    }
+    fn memory_work(&self, bytes: usize) -> Result<(), btree::Error> {
+        self.meter
+            .as_tree(self.meter.bytes(&self.meter.scratch, bytes))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Orphan {
+        root: u64,
+        inode: u64,
+        limit: usize,
+    },
+    Trim {
+        root: u64,
+        inode: u64,
+        eof: u64,
+        limit: usize,
+    },
+    Reap,
+    Promote {
+        count: usize,
+    },
+    Fence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub action: Action,
+    pub generation: u64,
+    pub space_root: BlockPtr,
+    pub successor: BlockPtr,
+    pub budget: SettledStep,
+    pub item_edits: usize,
+    pub fs_allocations: u64,
+    pub space_allocations: u64,
+    pub space_edits: u64,
+    pub space_splits: u64,
+    pub space_retirements: u64,
+    pub ref_edits: u64,
+    pub dead_edits: u64,
+    pub ref_delta: i64,
+    pub dead_delta: i64,
+    pub pending_delta: i64,
+    pub pending_changes: usize,
+    pub promotion_bound: u64,
+    pub placement: u64,
+    pub free_credit: Stock,
+}
+
+#[derive(Clone, Copy)]
+pub struct Geometry {
+    pub generation: u64,
+    pub space_root: BlockPtr,
+    pub space_nodes: u64,
+    pub named_roots: usize,
+}
+
+/// Durable route appraisal is supplied by the caller. Slice 2 consumes a
+/// price for each settled geometry, including a different successor shape.
+pub trait Price {
+    fn floor(&self, geometry: Geometry) -> Result<Stock, Error>;
+}
+impl<F: Fn(Geometry) -> Result<Stock, Error>> Price for F {
+    fn floor(&self, geometry: Geometry) -> Result<Stock, Error> {
+        self(geometry)
+    }
+}
+
+pub struct Certificate {
+    start: Superblock,
+    receipts: Vec<Receipt>,
+    handoff: Superblock,
+    first_deferred_reap: Option<Receipt>,
+    work: Work,
+}
+impl Certificate {
+    pub fn receipts(&self) -> &[Receipt] {
+        &self.receipts
+    }
+    pub fn handoff(&self) -> &Superblock {
+        &self.handoff
+    }
+    /// The first optional reap after handoff, if it fits this cut. Its
+    /// receipt is scoped to this generation and must be prepared again.
+    pub fn first_deferred_reap(&self) -> Option<Receipt> {
+        self.first_deferred_reap
+    }
+
+    pub fn work(&self) -> Work {
+        self.work
+    }
+}
+
+struct Census {
+    state: SpaceState,
+    pending: PendingIndex,
+    roots: Vec<u64>,
+    named_roots: usize,
+    index_bytes: usize,
+}
+
+fn stock(pair: (u64, u64)) -> Stock {
+    Stock {
+        blocks: pair.0,
+        units: pair.1,
+    }
+}
+
+fn generation(sb: &Superblock) -> Result<u64, Error> {
+    sb.generation.checked_add(1).ok_or(Error::Invalid)
+}
+
+fn census(store: Store<'_>, sb: &Superblock) -> Result<Census, Error> {
+    let mut txn = Transaction::new_recovery(store, sb.space_root, generation(sb)?)?;
+    let mut roots = Vec::new();
+    let mut named_roots = 0;
+    btree::visit_range(
+        &store,
+        sb.space_root,
+        key(ROOT_OBJECT, format::ROOT, 1),
+        key(ROOT_OBJECT, format::ROOT, u64::MAX),
+        &mut |k, bytes| {
+            let root = Root::decode(bytes)?;
+            named_roots += usize::from(k.offset != 1);
+            if root.flags & 1 == 0 {
+                store.meter.bytes(&store.meter.retained, 64)?;
+                roots.try_reserve(1).map_err(|_| Error::Memory)?;
+                roots.push(k.offset);
+            }
+            Ok::<_, Error>(true)
+        },
+    )?;
+    let mut pending = PendingIndex::new();
+    btree::visit_range(
+        &store,
+        sb.space_root,
+        key(PENDING_OBJECT, format::PENDING, 0),
+        key(PENDING_OBJECT, format::PENDING, u64::MAX),
+        &mut |k, bytes| {
+            store.meter.bytes(&store.meter.retained, 128)?;
+            pending
+                .put(k.offset, Pending::decode(bytes)?)
+                .map_err(|_| Error::Memory)?;
+            Ok::<_, Error>(true)
+        },
+    )?;
+    let state = txn.take_recovery_space()?;
+    let index_bytes = state.recovery_index_bytes().ok_or(Error::Limit)?;
+    // Index construction charged scratch before insertion. Transfer its
+    // live account now that the census transaction is being dropped.
+    store.meter.scratch.set(0);
+    store.meter.bytes(&store.meter.retained, index_bytes)?;
+    if state.free().capacity().0 != sb.free_blocks {
+        return Err(Error::Invalid);
+    }
+    Ok(Census {
+        state,
+        pending,
+        roots,
+        named_roots,
+        index_bytes,
+    })
+}
+
+fn root(store: &impl NodeStore, space: BlockPtr, id: u64) -> Result<Root, Error> {
+    let bytes =
+        btree::search(store, space, key(ROOT_OBJECT, format::ROOT, id))?.ok_or(Error::Invalid)?;
+    Ok(Root::decode(&bytes)?)
+}
+
+fn mandatory(
+    store: &impl NodeStore,
+    sb: &Superblock,
+    roots: &[u64],
+    cursor: &mut usize,
+) -> Result<Option<Action>, Error> {
+    while let Some(&id) = roots.get(*cursor) {
+        let r = root(store, sb.space_root, id)?;
+        let orphan = btree::range_limit(
+            store,
+            r.root,
+            key(ORPHAN_OBJECT, format::ORPHAN, 0),
+            key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX),
+            1,
+        )?;
+        let trim = btree::range_limit(
+            store,
+            r.root,
+            key(ORPHAN_OBJECT, format::TRIM, 0),
+            key(ORPHAN_OBJECT, format::TRIM, u64::MAX),
+            1,
+        )?;
+        if let Some((k, bytes)) = orphan
+            .first()
+            .filter(|(k, _)| trim.first().is_none_or(|(t, _)| k.offset <= t.offset))
+        {
+            if !bytes.is_empty() {
+                return Err(Error::Invalid);
+            }
+            return Ok(Some(Action::Orphan {
+                root: id,
+                inode: k.offset,
+                limit: SLICE,
+            }));
+        }
+        if let Some((k, bytes)) = trim.first() {
+            let eof = u64::from_le_bytes(bytes.as_slice().try_into().map_err(|_| Error::Invalid)?);
+            return Ok(Some(Action::Trim {
+                root: id,
+                inode: k.offset,
+                eof,
+                limit: SLICE,
+            }));
+        }
+        *cursor += 1;
+    }
+    Ok(None)
+}
+
+fn edit_inode(
+    txn: &mut Transaction<'_, Store<'_>>,
+    sb: &Superblock,
+    action: Action,
+) -> Result<usize, Error> {
+    let (id, ino, eof, limit) = match action {
+        Action::Orphan { root, inode, limit } => (root, inode, None, limit),
+        Action::Trim {
+            root,
+            inode,
+            eof,
+            limit,
+        } => (root, inode, Some(eof), limit),
+        _ => return Err(Error::Invalid),
+    };
+    let mut r = root(&txn.view(), sb.space_root, id)?;
+    let inode_key = key(ino, format::INODE, 0);
+    let bytes = btree::search(&txn.view(), r.root, inode_key)?.ok_or(Error::Invalid)?;
+    let mut inode = Inode::decode(&bytes)?;
+    let block = BLOCK_SIZE as u64;
+    let old_blocks = inode.nblocks;
+    let stop = match eof {
+        Some(eof) if inode.size == eof && inode.mode & 0o170000 == 0o100000 => eof
+            .div_ceil(block)
+            .checked_mul(block)
+            .ok_or(Error::Invalid)?,
+        Some(_) => return Err(Error::Invalid),
+        None if inode.nlink == 0 => 0,
+        None => return Err(Error::Invalid),
+    };
+    let lower = stop.saturating_sub(255 * block);
+    let mut batch = Vec::new();
+    batch
+        .try_reserve_exact(limit + 1)
+        .map_err(|_| Error::Memory)?;
+    btree::visit_range(
+        &txn.view(),
+        r.root,
+        key(ino, format::EXTENT, lower),
+        key(ino, format::EXTENT, u64::MAX),
+        &mut |k, bytes| {
+            let extent = Extent::decode(bytes)?;
+            let end = k
+                .offset
+                .checked_add(u64::from(extent.num_blocks) * block)
+                .ok_or(Error::Invalid)?;
+            if end > stop {
+                batch.push((k, Some(extent)));
+            }
+            Ok::<_, Error>(batch.len() <= limit)
+        },
+    )?;
+    if eof.is_none() && batch.len() <= limit {
+        btree::visit_range(
+            &txn.view(),
+            r.root,
+            key(ino, format::XATTR, 0),
+            key(ino, format::XATTR, u64::MAX),
+            &mut |k, _| {
+                batch.push((k, None));
+                Ok::<_, Error>(batch.len() <= limit)
+            },
+        )?;
+    }
+    let final_batch = batch.len() <= limit;
+    let item_edits = batch.len().min(limit);
+    for (k, extent) in batch.into_iter().take(limit) {
+        if let Some(mut e) = extent {
+            let keep = stop.saturating_sub(k.offset) / block;
+            inode.nblocks = inode
+                .nblocks
+                .checked_sub(u64::from(e.num_blocks) - keep)
+                .ok_or(Error::Invalid)?;
+            if keep != 0 {
+                e.num_blocks = u32::try_from(keep).map_err(|_| Error::Invalid)?;
+                txn.recovery_shrink(&mut r.root, k, Some(&e.encode()))?;
+                continue;
+            }
+        }
+        txn.recovery_shrink(&mut r.root, k, None)?;
+    }
+
+    let trim = key(ORPHAN_OBJECT, format::TRIM, ino);
+    if eof.is_none() && item_edits == 0 {
+        for k in [key(ino, format::INLINE, 0), trim] {
+            if btree::search(&txn.view(), r.root, k)?.is_some() {
+                txn.recovery_shrink(&mut r.root, k, None)?;
+            }
+        }
+        txn.recovery_shrink(&mut r.root, inode_key, None)?;
+        txn.recovery_shrink(&mut r.root, key(ORPHAN_OBJECT, format::ORPHAN, ino), None)?;
+    } else {
+        if inode.nblocks != old_blocks {
+            txn.recovery_shrink(&mut r.root, inode_key, Some(&inode.encode()))?;
+        }
+        if eof.is_some() && final_batch {
+            txn.recovery_shrink(&mut r.root, trim, None)?;
+        }
+    }
+    txn.update_root(id, r)?;
+    Ok(item_edits)
+}
+
+struct Candidate {
+    prepared: PreparedCommit,
+    state: SpaceState,
+    pending: Vec<(u64, Option<Pending>)>,
+    index_bytes: usize,
+    released: Vec<(u64, u64)>,
+    receipt: Receipt,
+}
+
+fn prepare(
+    store: Store<'_>,
+    sb: &Superblock,
+    census: &Census,
+    action: Action,
+    price: &impl Price,
+) -> Result<Candidate, Error> {
+    store.meter.trial()?;
+    store.memory_work(census.index_bytes)?;
+    let state = census.state.try_clone()?;
+    let geometry = |generation, space_root, space_nodes| Geometry {
+        generation,
+        space_root,
+        space_nodes,
+        named_roots: census.named_roots,
+    };
+    let mut txn = Transaction::new_owned_continuing(store, sb.space_root, generation(sb)?, state)?;
+    let before = PricedCut {
+        generation: sb.generation,
+        free: stock(txn.free_capacity()),
+        deletion_floor: price.floor(geometry(
+            sb.generation,
+            sb.space_root,
+            txn.space_node_count(),
+        ))?,
+    };
+    txn.begin_recovery(sb.global_reserve / 4)?;
+    let mut item_edits = 0;
+    let mut promotion_bound = 0;
+    match action {
+        Action::Orphan { .. } | Action::Trim { .. } => {
+            item_edits = edit_inode(&mut txn, sb, action)?
+        }
+        Action::Reap => {
+            txn.reap_step()?.ok_or(Error::Invalid)?;
+        }
+        Action::Promote { count } => {
+            let mut runs = [(
+                0,
+                Pending {
+                    length: 0,
+                    released_generation: 0,
+                },
+            ); SLICE];
+            let cap = txn.generation().saturating_sub(2);
+            let mut selected = 0;
+            for (&start, &pending) in &census.pending {
+                store.meter.count(0, 1, 0)?;
+                if pending.released_generation > cap {
+                    continue;
+                }
+                runs[selected] = (start, pending);
+                selected += 1;
+                promotion_bound = promotion_bound.max(pending.released_generation);
+                if selected == count {
+                    break;
+                }
+            }
+            if selected != count {
+                return Err(Error::Invalid);
+            }
+            txn.recovery_promote(&runs[..count], promotion_bound)?;
+        }
+        Action::Fence => {}
+    }
+    let mut committer = Committer::new(sb.clone());
+    let frozen = committer.freeze().map_err(Error::Commit)?;
+    let data = OrderedMap::<u64, Vec<u8>>::new();
+    let prepared = frozen
+        .prepare(
+            store.disk,
+            &mut txn,
+            &data,
+            TrimMark {
+                pending: false,
+                seen: sb.ro_compat & format::RO_COMPAT_TRIM != 0,
+            },
+        )
+        .map_err(Error::Commit)?;
+    let next = prepared.superblock();
+    let after = PricedCut {
+        generation: next.generation,
+        free: stock(txn.free_capacity()),
+        deletion_floor: price.floor(geometry(
+            next.generation,
+            next.space_root,
+            txn.space_node_count(),
+        ))?,
+    };
+    let (units, space_allocations) = txn.recovery_allocations();
+    let peak = Stock {
+        blocks: 4 * units,
+        units,
+    };
+    if after.free.blocks != next.free_blocks {
+        return Err(Error::Invalid);
+    }
+    if matches!(action, Action::Promote { .. })
+        && (!after.free.covers(before.free) || after.free == before.free)
+    {
+        return Err(Error::RecoverySpace);
+    }
+    let budget = SettledStep {
+        before,
+        after,
+        peak,
+        kind: if before.free.covers(before.deletion_floor) {
+            StepKind::Ordinary
+        } else {
+            StepKind::Rebuild
+        },
+        deletion_in_progress: None,
+    };
+    budget.check()?;
+    // Price the actual starting ranges, including private nodes retired
+    // during SPACE closure. Promotion itself cannot supply these addresses.
+    let placement = txn.recovery_placement(census.state.free())?;
+    let credit = |end: u64, debit: u64, start: u64| {
+        end.checked_add(debit)
+            .and_then(|n| n.checked_sub(start))
+            .ok_or(Error::Invalid)
+    };
+    let free_credit = Stock {
+        blocks: credit(after.free.blocks, peak.blocks, before.free.blocks)?,
+        units: credit(after.free.units, peak.units, before.free.units)?,
+    };
+    let work = txn.recovery_work()?;
+    let mut pending = Vec::new();
+    pending
+        .try_reserve_exact(work.pending.len())
+        .map_err(|_| Error::Memory)?;
+    pending.extend(work.pending.iter().map(|(&k, &value)| (k, value)));
+    let mut released = Vec::new();
+    released
+        .try_reserve_exact(work.released.len())
+        .map_err(|_| Error::Memory)?;
+    released.extend_from_slice(&work.released);
+    let receipt = Receipt {
+        action,
+        generation: sb.generation,
+        space_root: sb.space_root,
+        successor: next.space_root,
+        budget,
+        item_edits,
+        fs_allocations: units - space_allocations,
+        space_allocations,
+        space_edits: work.space_edits,
+        space_splits: work.splits,
+        space_retirements: work.retirements,
+        ref_edits: work.ref_edits,
+        dead_edits: work.dead_edits,
+        ref_delta: work.ref_delta,
+        dead_delta: work.dead_delta,
+        pending_delta: work.pending_delta,
+        pending_changes: pending.len(),
+        promotion_bound,
+        placement,
+        free_credit,
+    };
+    let state = txn.take_recovery_space()?;
+    let index_bytes = state.recovery_index_bytes().ok_or(Error::Limit)?;
+    Ok(Candidate {
+        prepared,
+        state,
+        pending,
+        index_bytes,
+        released,
+        receipt,
+    })
+}
+
+fn advance_overlay(
+    census: &mut Census,
+    candidate: Candidate,
+    overlay: &mut Overlay,
+    meter: &Meter,
+) -> Result<Superblock, Error> {
+    for &(start, length) in &candidate.released {
+        while let Some((&addr, _)) = overlay.range(start..start + length).next() {
+            overlay.remove(&addr);
+            meter.retained.set(meter.retained.get() - 2 * NODE_SIZE);
+        }
+    }
+    for (ptr, bytes) in candidate.prepared.encoded_nodes() {
+        meter.bytes(&meter.retained, 2 * NODE_SIZE)?;
+        if overlay
+            .put(ptr.addr, format::copied(bytes)?)
+            .map_err(|_| Error::Memory)?
+            .is_some()
+        {
+            return Err(Error::Invalid);
+        }
+    }
+    stage_index(census, &candidate, meter)?;
+    Ok(install(census, candidate, meter))
+}
+
+fn stage_index(census: &mut Census, candidate: &Candidate, meter: &Meter) -> Result<(), Error> {
+    let fresh = candidate
+        .pending
+        .iter()
+        .filter(|(start, pending)| pending.is_some() && !census.pending.contains_key(start))
+        .count();
+    meter.bytes(&meter.retained, fresh.checked_mul(128).ok_or(Error::Limit)?)?;
+    census
+        .pending
+        .reserve_inserts(fresh)
+        .map_err(|_| Error::Memory)?;
+    // The trial account already covers the successor's live index. Only
+    // change the retained account when the candidate installs.
+    Ok(())
+}
+
+fn install(census: &mut Census, candidate: Candidate, meter: &Meter) -> Superblock {
+    for (start, pending) in candidate.pending {
+        if let Some(pending) = pending {
+            census.pending.insert_reserved(start, pending);
+        } else if census.pending.remove(&start).is_some() {
+            meter.retained.set(meter.retained.get() - 128);
+        }
+    }
+    census.state = candidate.state;
+    meter
+        .retained
+        .set(meter.retained.get() - census.index_bytes + candidate.index_bytes);
+    census.index_bytes = candidate.index_bytes;
+    candidate.prepared.superblock().clone()
+}
+
+fn retry(
+    store: Store<'_>,
+    sb: &Superblock,
+    census: &Census,
+    action: Action,
+    price: &impl Price,
+) -> Result<Option<Candidate>, Error> {
+    match prepare(store, sb, census, action, price) {
+        Ok(candidate) => Ok(Some(candidate)),
+        Err(_) if store.meter.limited.get() => Err(Error::Limit),
+        Err(Error::RecoverySpace) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn promotion(
+    store: Store<'_>,
+    sb: &Superblock,
+    census: &Census,
+    price: &impl Price,
+) -> Result<Option<Candidate>, Error> {
+    let threshold = sb.generation.saturating_sub(1);
+    let mut count = 0;
+    for pending in census.pending.values() {
+        store.meter.count(0, 1, 0)?;
+        count += usize::from(pending.released_generation <= threshold);
+        if count == SLICE {
+            break;
+        }
+    }
+    while count != 0 {
+        if let Some(candidate) = retry(store, sb, census, Action::Promote { count }, price)? {
+            return Ok(Some(candidate));
+        }
+        count /= 2;
+    }
+    Ok(None)
+}
+
+/// The index is rebuilt at a restart cut by streaming five SPACE walks.
+/// Each node has at most 778 item slots. Per-walk routing and item scans
+/// are charged at the cold-read cost on restart.
+fn restart_fits(now: Work, total: Work, nodes: u64) -> bool {
+    let Some(items) = nodes.checked_mul(5 * (778 + 20)) else {
+        return false;
+    };
+    let Some(fetches) = nodes.checked_mul(5) else {
+        return false;
+    };
+    total
+        .items
+        .checked_sub(now.items)
+        .and_then(|n| n.checked_add(items))
+        .is_some_and(|n| n <= MAX_ITEMS)
+        && total
+            .fetches
+            .checked_sub(now.fetches)
+            .and_then(|n| n.checked_add(fetches))
+            .is_some_and(|n| n <= MAX_FETCHES)
+}
+
+/// Certify a full mandatory schedule from the selected cut, without writing
+/// even a companion slot. The optional DEAD tail remains in the handoff
+/// census and goes through the same single-node limit when serviced.
+pub fn evaluate(
+    device: &dyn BlockDevice,
+    selected: &Superblock,
+    price: &impl Price,
+) -> Result<Certificate, Error> {
+    if selected.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
+        return Err(Error::Invalid);
+    }
+    let meter = Meter::default();
+    let mut overlay = Overlay::new();
+    let mut census = census(
+        Store {
+            disk: device,
+            overlay: &overlay,
+            meter: &meter,
+        },
+        selected,
+    )?;
+    let mut current = selected.clone();
+    let mut receipts = Vec::new();
+    let mut restart_cuts = Vec::new();
+    let mut root_cursor = 0;
+    let first_deferred_reap = loop {
+        let reader = Store {
+            disk: device,
+            overlay: &overlay,
+            meter: &meter,
+        };
+        let must = mandatory(&reader, &current, &census.roots, &mut root_cursor)?;
+        let free = stock(census.state.free().capacity());
+        let floor = price.floor(Geometry {
+            generation: current.generation,
+            space_root: current.space_root,
+            space_nodes: census.state.recovery_space_nodes(),
+            named_roots: census.named_roots,
+        })?;
+        let terminal = Stock {
+            blocks: floor.blocks.max(4),
+            units: floor.units.max(1),
+        };
+        if must.is_none() && free.covers(terminal) {
+            let deferred = if census.state.recovery_dead_count() == 0 {
+                None
+            } else {
+                retry(reader, &current, &census, Action::Reap, price)?
+                    .map(|candidate| candidate.receipt)
+            };
+            break deferred;
+        }
+        let mut candidate = None;
+        // Keep room to convert eligible releases before approaching the last
+        // allocatable run. This is a scheduling choice, not an admission floor.
+        if free.units < current.global_reserve / 8 {
+            candidate = promotion(reader, &current, &census, price)?;
+        }
+        if candidate.is_none() {
+            if let Some(action) = must {
+                for limit in [16, 8, 4, 2, 1] {
+                    let action = match action {
+                        Action::Orphan { root, inode, .. } => Action::Orphan { root, inode, limit },
+                        Action::Trim {
+                            root, inode, eof, ..
+                        } => Action::Trim {
+                            root,
+                            inode,
+                            eof,
+                            limit,
+                        },
+                        _ => return Err(Error::Invalid),
+                    };
+                    if let Some(next) = retry(reader, &current, &census, action, price)? {
+                        candidate = Some(next);
+                        break;
+                    }
+                }
+            }
+        }
+        if candidate.is_none() && census.state.recovery_dead_count() != 0 {
+            candidate = retry(reader, &current, &census, Action::Reap, price)?;
+        }
+        if candidate.is_none() {
+            candidate = promotion(reader, &current, &census, price)?;
+        }
+        if candidate.is_none() {
+            let mut matures = false;
+            for p in census.pending.values() {
+                meter.count(0, 1, 0)?;
+                if p.released_generation == current.generation {
+                    matures = true;
+                    break;
+                }
+            }
+            if matures {
+                let fence = prepare(reader, &current, &census, Action::Fence, price)?;
+                let checkpoint = fence.prepared.superblock().clone();
+                drop(fence);
+                if promotion(reader, &checkpoint, &census, price)?.is_some() {
+                    candidate = Some(prepare(reader, &current, &census, Action::Fence, price)?);
+                }
+            }
+        }
+        let candidate = candidate.ok_or(Error::RecoverySpace)?;
+        meter.bytes(
+            &meter.retained,
+            2 * (core::mem::size_of::<Receipt>() + core::mem::size_of::<(Work, u64)>()),
+        )?;
+        restart_cuts.try_reserve(1).map_err(|_| Error::Memory)?;
+        receipts.try_reserve(1).map_err(|_| Error::Memory)?;
+        receipts.push(candidate.receipt);
+        current = advance_overlay(&mut census, candidate, &mut overlay, &meter)?;
+        restart_cuts.push((meter.work.get(), census.state.recovery_space_nodes()));
+    };
+    let work = meter.work.get();
+    if !restart_cuts
+        .into_iter()
+        .rev()
+        .all(|(cut, nodes)| restart_fits(cut, work, nodes))
+    {
+        return Err(Error::Limit);
+    }
+    Ok(Certificate {
+        start: selected.clone(),
+        receipts,
+        handoff: current,
+        first_deferred_reap,
+        work,
+    })
+}
+
+/// Replay a checked schedule. A pinned device reader defers only the
+/// promotion that needs its generation to advance. The caller retains the
+/// last installed superblock on a publication error and reopens the device.
+pub fn replay(
+    device: &dyn BlockDevice,
+    installed: &mut Superblock,
+    certificate: &Certificate,
+    reader_bound: impl Fn() -> u64,
+    price: &impl Price,
+    mut published: impl FnMut(&Superblock, &Receipt),
+) -> Result<(), Error> {
+    if installed != &certificate.start {
+        return Err(Error::Stale);
+    }
+    let meter = Meter::default();
+    let overlay = Overlay::new();
+    let store = Store {
+        disk: device,
+        overlay: &overlay,
+        meter: &meter,
+    };
+    let mut census = census(store, installed)?;
+    let empty = OrderedMap::<u64, Vec<u8>>::new();
+    for receipt in &certificate.receipts {
+        if receipt.promotion_bound > reader_bound() {
+            return Err(Error::Pinned(receipt.promotion_bound));
+        }
+        let candidate = prepare(store, installed, &census, receipt.action, price)?;
+        if candidate.receipt != *receipt {
+            return Err(Error::Stale);
+        }
+        stage_index(&mut census, &candidate, &meter)?;
+        if receipt.promotion_bound > reader_bound() {
+            return Err(Error::Pinned(receipt.promotion_bound));
+        }
+        candidate
+            .prepared
+            .write_direct(device, &empty)
+            .map_err(Error::Commit)?;
+        candidate.prepared.mark_installed();
+        *installed = install(&mut census, candidate, &meter);
+        published(installed, receipt);
+    }
+    Ok(())
+}

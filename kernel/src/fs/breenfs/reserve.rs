@@ -82,7 +82,7 @@ pub struct Stock {
 }
 
 impl Stock {
-    fn covers(self, required: Self) -> bool {
+    pub(super) fn covers(self, required: Self) -> bool {
         self.blocks >= required.blocks && self.units >= required.units
     }
 }
@@ -91,6 +91,7 @@ impl Stock {
 /// priced from this cut's settled SPACE and route dependencies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PricedCut {
+    pub generation: u64,
     pub free: Stock,
     pub deletion_floor: Stock,
 }
@@ -102,7 +103,7 @@ pub enum StepKind {
     Rebuild,
     /// A funded prefix of the protected deletion, with a certified suffix
     /// through the productive promotion and the remaining roots' floor.
-    DeletionRoute,
+    DeletionRoute(u64),
 }
 
 /// The counter check for a privately prepared step, including the combined
@@ -114,8 +115,8 @@ pub struct SettledStep {
     /// Actual allocation demand funded from starting FREE before credit.
     pub peak: Stock,
     pub kind: StepKind,
-    /// A protected deletion suffix has exclusive use of the held stock.
-    pub deletion_in_progress: bool,
+    /// The durable ROOT ID whose deletion suffix owns the held stock.
+    pub deletion_in_progress: Option<u64>,
 }
 
 impl SettledStep {
@@ -126,13 +127,13 @@ impl SettledStep {
             return Err(Error::ENOSPC);
         }
         let allowed = match self.kind {
-            StepKind::DeletionRoute => true,
-            _ if self.deletion_in_progress => false,
+            StepKind::DeletionRoute(id) => self.deletion_in_progress.is_none_or(|owner| owner == id),
             _ if self.before.free.covers(self.before.deletion_floor) => {
                 self.after.free.covers(self.after.deletion_floor)
             }
             StepKind::Rebuild => {
-                self.after.free.covers(self.before.free)
+                self.deletion_in_progress.is_none()
+                    && self.after.free.covers(self.before.free)
                     && self.before.deletion_floor.covers(self.after.deletion_floor)
             }
             StepKind::Ordinary => false,
@@ -147,6 +148,7 @@ impl SettledStep {
 #[must_use = "retain the grant until its transaction is durable or discarded"]
 pub struct Grant {
     blocks: u64,
+    settled: bool,
 }
 
 impl Grant {
@@ -163,6 +165,7 @@ pub struct Ledger {
     // its allocations have left free_blocks, so admission charges them no
     // longer. Each is still released one at a time (E24 coordinator 601(4)).
     retired: u64,
+    settled_candidate: bool,
 }
 
 impl Ledger {
@@ -172,6 +175,7 @@ impl Ledger {
             global_reserve,
             outstanding: 0,
             retired: 0,
+            settled_candidate: false,
         }
     }
 
@@ -246,21 +250,34 @@ impl Ledger {
         #[cfg(test)]
         super::btree::measurement::mutation(1, blocks);
         self.outstanding = outstanding;
-        Ok(Grant { blocks })
+        Ok(Grant { blocks, settled: false })
     }
 
     /// Admission of a privately settled candidate through the gross ledger.
     /// `free_blocks` is the raw ledger input, as in `reserve`. The step's
-    /// priced cuts already account for competing claims.
+    /// starting stock must match the installed cut after competing claims.
+    /// The caller supplies the installed generation and current FREE count
+    /// under the mount write lock, and holds the grant through install or
+    /// abandonment. Equal stock after a fence does not renew an old receipt.
     pub fn reserve_settled(
         &mut self,
+        installed_generation: u64,
         free_blocks: u64,
         blocks: u64,
         operation: Operation,
         step: SettledStep,
     ) -> Result<Grant, Error> {
+        if self.settled_candidate
+            || step.before.generation != installed_generation
+            || free_blocks.checked_sub(self.charged()) != Some(step.before.free.blocks)
+        {
+            return Err(Error::ENOSPC);
+        }
         step.check()?;
-        self.reserve(free_blocks, blocks, operation)
+        let mut grant = self.reserve(free_blocks, blocks, operation)?;
+        grant.settled = true;
+        self.settled_candidate = true;
+        Ok(grant)
     }
 
     /// Keep only the operation's remaining transaction debt. Admission already
@@ -281,6 +298,9 @@ impl Ledger {
     /// Return the exact grant after a durable commit or a discarded transaction.
     /// The grant must come from this ledger; release changes no free-block count.
     pub fn release(&mut self, grant: Grant) {
+        if grant.settled {
+            assert!(core::mem::replace(&mut self.settled_candidate, false));
+        }
         #[cfg(test)]
         super::btree::measurement::mutation(3, grant.blocks);
         self.outstanding = self

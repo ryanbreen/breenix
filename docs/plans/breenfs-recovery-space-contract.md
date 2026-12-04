@@ -1326,6 +1326,48 @@ DEAD ownership and write cuts, since the trace gives an arithmetic counterexampl
 and has no demonstrated disk geometry. The below-floor cases supply the certified
 suffix at the same boundary; reconstruction from the selected cut is in slice 2.
 
+### Slice 2 implementation
+
+The host adapter evaluates the selected checkpoint through the BreenFS
+transaction editor and encodes each proposed successor with the existing
+publication code. The evaluator retains a private overlay and compact
+receipts. Replay prepares each receipt against its installed predecessor,
+checks the allocation placement and SPACE settlement, and writes through
+the existing metadata and slot barriers. A live reader pin can park a
+receipt before the promotion writes. The receipt names the released
+generation it needs. The retention of a prepared optional reap at
+handoff is a work and funding check for one node. The live writer can
+defer that reap and recheck it at its actual installed cut.
+
+The settled ledger checks the supplied installed generation and the
+gross FREE count less outstanding charges before reserving a candidate.
+Only one settled candidate holds a grant at a time. The protected
+deletion receipt names its ROOT ID. Funded ordinary work can install
+above the floor while that route is active. Only the route owner may
+use the protected suffix.
+
+DEV-39(2) scheduling detail. Under half the base cleanup unit budget,
+the evaluator considers a productive promotion before the next inode
+slice so that it can still pay the promotion's SPACE COW from starting
+FREE. The post-step floor check still applies to each candidate.
+
+DEV-39(2) fixture detail. The staged-root companion derives its
+fixed-envelope price from the actual installed SPACE geometry, whose
+level and node count differ from the synthetic line-783 trace; attach
+and detach exercise the same durable named ROOT. The block-only
+companion passes on slice 1 because its two-dimensional comparison
+already handles this case.
+
+DEV-39(2) checker detail. The host fixture requires the full checker to
+reject any invariant finding and allows the checker's
+warnings-only exit for underfull nodes and crash-slot census warnings,
+since the shrinking editor deliberately preserves underfull siblings
+and the crash cuts can have a single durable slot.
+
+The kernel mount, checker verdict and production callers still use their
+existing interfaces. The fixture supplies the recursive floor at each
+settled geometry. Slice 3 owns the durable appraisal and activation.
+
 For later implementation, run the scoped deterministic checks according
 to DEV-30, with no effort-suite run. The coordinator can authorize a targeted
 ARM64 acceptance or matched pair for the publication and allocator

@@ -31,6 +31,8 @@ pub mod format;
 pub mod node_cache;
 #[path = "../../../kernel/src/fs/breenfs/recover.rs"]
 pub mod recover;
+#[path = "../../../kernel/src/fs/breenfs/recovery_service.rs"]
+pub mod recovery_service;
 #[path = "../../../kernel/src/fs/breenfs/reserve.rs"]
 pub mod reserve;
 #[path = "../../../kernel/src/fs/breenfs/scrub.rs"]
