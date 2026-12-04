@@ -154,8 +154,10 @@ def score(directory):
             if spec['marker'] == WRITE_FENCE and not fence_matches:
                 break
             alternatives = spec['marker'].split('|')
+            match = spec.get('match', 'contains')
             for index in range(cursor, len(lines)):
-                if (lines[index] in alternatives if spec.get('match') == 'line'
+                if (lines[index] in alternatives if match == 'line'
+                        else any(lines[index].startswith(marker) for marker in alternatives) if match == 'prefix'
                         else any(marker in lines[index] for marker in alternatives)):
                     reached += 1
                     cursor = index + 1

@@ -674,9 +674,14 @@
             "marker": "fbcon row: metal-login-ok 42"
           },
           {
-            "name": "Getty reacquired the console after logout",
-            "marker": "[getty] console acquired",
+            "name": "The console session ended and getty restarted",
+            "marker": "[init] console session ended; restarting getty",
             "match": "line"
+          },
+          {
+            "name": "Getty reacquired the console and prompted after logout",
+            "marker": "Breenix login: ",
+            "match": "prefix"
           }
         ]
       }

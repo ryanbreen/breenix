@@ -28,6 +28,7 @@ class ConsoleTest(unittest.TestCase):
         driver.console_step = 0
         driver.console_done = False
         driver.final_seen = True
+        driver.final_marker = None
         driver.required_stages = []
         driver.console_intent = None
         driver.seen = set()
@@ -99,12 +100,20 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(driver.console_send.call_args.args[0], 'cat /proc/fbcon/check')
         # Logout waits for the check's line and then the prompt after its rows.
         driver.challenge_console('fbcon check: shadow and screen identical, 7 glyph cells match the font', complete=True)
-        for text in ['fbcon row: metal-login-ok 42', 'bsh /root> ',
-                     '[init] console session ended; restarting getty', '[getty] console acquired']:
+        # A prompt before init reports the session's end is not the reacquired console's.
+        for text in ['fbcon row: metal-login-ok 42', 'bsh /root> ', 'Breenix login: ',
+                     '[init] console session ended; restarting getty']:
             driver.challenge_console(text)
         self.assertFalse(driver.console_done)
+        # Another writer's line that merely contains the prompt is not getty's prompt, which
+        # starts its own line on the cleared screen.
+        for text in ['status: waiting for Breenix login: ', 'x Breenix login: ']:
+            driver.challenge_console(text)
+            driver.challenge_console(text, complete=True)
+        self.assertFalse(driver.console_done)
+        # A key typed at the machine and echoed in the same read still follows getty's prompt.
         with self.assertRaises(boot.Finish) as result:
-            driver.challenge_console('Breenix login: ')
+            driver.challenge_console('Breenix login: x')
         self.assertEqual(result.exception.status, 0)
         self.assertTrue(driver.console_done)
         self.assertEqual([call.args[0] for call in driver.console_send.call_args_list],
@@ -153,19 +162,19 @@ class ConsoleTest(unittest.TestCase):
         driver = self.driver()
         driver.args.disk = 'root'
         driver.seen = set()
-        driver.console_step = 11
+        driver.console_step = 10
         driver.challenge_console('Breenix login: ')
         self.assertTrue(driver.console_done)
-        driver.console_step = 11
+        driver.console_step = 10
         driver.seen.add('disk-root')
         with self.assertRaises(boot.Finish) as result:
             driver.challenge_console('Breenix login: ')
         self.assertEqual(result.exception.status, 0)
         # A disk-root console boot also needs the kernel's account of its intent.
         driver.console_intent = 'measure'
-        driver.console_step = 11
+        driver.console_step = 10
         driver.challenge_console('Breenix login: ')
-        driver.console_step = 11
+        driver.console_step = 10
         driver.seen.add('console-intent')
         with self.assertRaises(boot.Finish) as result:
             driver.challenge_console('Breenix login: ')
@@ -201,7 +210,7 @@ class ConsoleTest(unittest.TestCase):
         try:
             driver = fixture.driver
             driver.args.mode = 'console'
-            driver.console_step = 11
+            driver.console_step = 10
             driver.final_seen = True
             driver.required_stages = []
             driver.on_line = Mock(side_effect=boot.Finish(existing.m.EXIT_SHORT, 'disk mismatch'))
@@ -228,8 +237,24 @@ class ConsoleTest(unittest.TestCase):
                                        'tools/breenix-runs/Sources/BreenixRuns/Resources/boot-stages-x86_64.json').read_text())
         groups = boot.measured_stages(definition, 'console', catalog, 'ramdisk')
         self.assertIn(('fbcon row: metal-login-ok 42', 'contains'), [stage for group in groups for stage in group])
-        self.assertEqual(boot.final_marker(definition, 'console', catalog, 'ramdisk'),
-                         ('[getty] console acquired', 'line'))
+        # Logout is init's whole session-ended line, then getty's prompt on the reacquired console.
+        login = next(group for group in groups if ('fbcon row: metal-login-ok 42', 'contains') in group)
+        self.assertEqual(login[-2:], [('[init] console session ended; restarting getty', 'line'),
+                                      ('Breenix login: ', 'prefix')])
+        self.assertEqual(boot.final_marker(definition, 'console', catalog, 'ramdisk'), ('Breenix login: ', 'prefix'))
+
+    def test_unterminated_prompt_after_logout_completes_the_measured_stages(self):
+        driver = self.driver()
+        driver.args.disk = None
+        driver.final_seen = False
+        driver.final_marker = ('Breenix login: ', 'prefix')
+        driver.required_stages = [[('Breenix login: ', 'prefix')]]
+        driver.console_step = 10
+        with self.assertRaises(boot.Finish) as result:
+            driver.challenge_console('Breenix login: ')
+        self.assertEqual(result.exception.status, 0)
+        self.assertEqual(driver.required_stages, [[]])
+        self.assertTrue(driver.final_seen)
 
     def test_console_input_options_are_validated_before_host_access(self):
         runner = existing.load_script('metal-run')

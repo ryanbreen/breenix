@@ -1009,6 +1009,12 @@ name = "teardown_structure"
 name = "terminal_edge_capture_structure"
 
 [[test]]
+name = "console_fatal_mark_structure"
+
+[[test]]
+name = "held_console_writers_structure"
+
+[[test]]
 name = "timer_overruns"
 
 [[test]]

@@ -153,7 +153,7 @@ pub fn poll_fd(fd_entry: &FileDescriptor, events: i16) -> i16 {
             // Device files have different poll behavior based on type
             use crate::fs::devfs::DeviceType;
             match device_type {
-                DeviceType::Kmsg | DeviceType::ScreenEvidence => { revents |= events & events::POLLOUT; }
+                DeviceType::Kmsg | DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => { revents |= events & events::POLLOUT; }
                 DeviceType::Rtc => {} // Only RTC_RD_TIME is implemented.
                 DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => {}
                 DeviceType::Disk(_) => {}
