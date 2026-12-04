@@ -8420,24 +8420,32 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
     let tally = find("kernel/src/memory/frame_tally.rs")?;
     let process_memory = find("kernel/src/memory/process_memory.rs")?;
     let provider = find("kernel/src/tracing/providers/teardown.rs")?;
-    // Whitespace collapsed, string literals kept (the failure messages are pinned).
-    let collapsed = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Whitespace collapsed and whole-line comments dropped, string literals
+    // kept (the failure messages are pinned).
+    let collapsed = |text: &str| {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let has_fn = |text: &str, name: &str| text.contains(&format!("fn {name}("));
-    for name in ["tally_claim", "tally_return", "tally_site", "allocated_site"] {
+    for name in ["tally_claim", "tally_return", "tally_site", "tally_armed", "allocated_site"] {
         if !has_fn(allocator, name) {
             return Err(format!("frame_allocator.rs lost {name}"));
         }
     }
 
     // The 4 claim paths tell the tally; the 2 return paths tell it before the
-    // frame can reach a free list and be claimed again.
+    // frame can reach a free list and be claimed again. Read without comments,
+    // so a commented-out call does not count.
     for (function, call) in [
         ("allocate_claimed", "tally_claim(found, site, owner);"),
         ("allocate_frames_ahead", "tally_claim(pfn, site, 0);"),
         ("allocate_run", "tally_claim(base + index, site, owner);"),
-        ("alloc_pages", "tally_claim(frame, site, 0);"),
+        ("alloc_pages", "if tally_armed() { for frame in pfn..pfn + (1 << order) { tally_claim(frame, site, 0); } }"),
     ] {
-        if function_body(allocator, function).matches(call).count() != 1 {
+        if normalized_code(function_body(allocator, function)).matches(call).count() != 1 {
             return Err(format!("{function} does not tell the frame tally its claim"));
         }
     }
@@ -8445,7 +8453,7 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
     let site = returned.find("let site = tally_site(meta, frame);");
     let retire = returned.find("meta.retire(frame, lease.generation)");
     let guard = returned.find("if outcome == ReturnOutcome::Returned {");
-    let note = returned.find("tally_return(frame, site);");
+    let note = returned.find("let wait = frame_ctx() != Ctx::Atomic; tally_return(frame, site);");
     let free = returned.find("page_cache_cpu::free(meta, ");
     match (site, retire, guard, note, free) {
         (Some(site), Some(retire), Some(guard), Some(note), Some(free))
@@ -8453,31 +8461,58 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
         _ => return Err("return_lease does not tell the tally before the free list".to_owned()),
     }
     let block = normalized_code(function_body(allocator, "return_block"));
-    match (block.find("tally_return(frame, site);"), block.find("z.free(meta, pfn, order)")) {
+    let note = "if tally_armed() { for frame in pfn..pfn + (1 << order) { tally_return(frame, site); } }";
+    match (block.find(note), block.find("z.free(meta, pfn, order)")) {
         (Some(note), Some(free)) if note < free => {}
         _ => return Err("return_block does not tell the tally before the free list".to_owned()),
     }
 
-    // Only the heap's layers and the VA windows' own pages are outside a
-    // tally, and only the owner thread's claims outside interrupts count.
-    if !collapsed(tally).contains(
-        "const EXCLUDED_FILES: [&str; 4] = [ \"memory/kmem.rs\", \"memory/heap.rs\", \"memory/large.rs\", \"memory/kva.rs\", ];",
-    ) {
-        return Err("the tally's excluded sites changed".to_owned());
+    // Only the heap's 3 layers are outside a tally. The VA windows' own pages
+    // count in their own class, bounded by the windows' settled structure
+    // growth. Only the owner thread's claims, outside interrupts, read with
+    // interrupts masked, count.
+    let code = collapsed(tally);
+    for required in [
+        "const HEAP_FILES: [&str; 3] = [\"memory/kmem.rs\", \"memory/heap.rs\", \"memory/large.rs\"];",
+        "const KVA_FILE: &str = \"memory/kva.rs\";",
+        "Some(file) if HEAP_FILES.contains(&file) => None, Some(KVA_FILE) => Some(KVA_STRUCTURE), _ => Some(class),",
+    ] {
+        if !code.contains(required) {
+            return Err(format!("the tally's site classes changed: {required}"));
+        }
+    }
+    let key = normalized_code(function_body(tally, "current_key"));
+    if !key.starts_with("fn current_key() -> (usize, bool) { crate::arch_without_interrupts(|| {") {
+        return Err("the tally reads the thread key with interrupts enabled".to_owned());
     }
     let claim = normalized_code(function_body(tally, "note_claim"));
-    if !claim.contains("if owner > BUSY && owner == current_key() && !in_interrupt() {")
-        || !claim.contains("if !excluded(file) { SET.insert(pfn, class); }")
+    if !claim.contains("IN_FLIGHT.fetch_add(1, Ordering::SeqCst); let owner = OWNER.load(Ordering::SeqCst);")
+        || !claim.contains("if owner > BUSY && current_key() == (owner, false) {")
+        || !claim.contains("if let Some(class) = tally_class(file, class) { SET.insert(pfn, class); }")
     {
         return Err("the tally's claim filter changed".to_owned());
     }
     let ret = normalized_code(function_body(tally, "note_return"));
-    if !ret.contains("&& SET.remove(pfn).is_none()") {
+    if !ret.contains("IN_FLIGHT.fetch_add(1, Ordering::SeqCst); let owner = OWNER.load(Ordering::SeqCst);")
+        || !ret.contains("if owner > BUSY && SET.remove(pfn).is_none() && current_key() == (owner, false) {")
+        || !ret.contains("SET.note_foreign(class);")
+    {
         return Err("the tally no longer takes a returned frame out of its set".to_owned());
     }
-    let kept = normalized_code(function_body(tally, "kept_nothing"));
-    if !kept.contains("self.reading.live() == 0 && !self.reading.overflowed") {
-        return Err("kept_nothing no longer requires an empty, complete tally".to_owned());
+    let arm = normalized_code(function_body(tally, "arm"));
+    if !arm.contains("OWNER .compare_exchange(0, BUSY, Ordering::SeqCst, Ordering::SeqCst)")
+        || !arm.contains("while IN_FLIGHT.load(Ordering::SeqCst) != 0 {")
+    {
+        return Err("the tally's arming handshake is no longer SeqCst".to_owned());
+    }
+    let kept = normalized_code(function_body(tally, "kept"));
+    let nothing = normalized_code(function_body(tally, "kept_nothing"));
+    let foreign = normalized_code(function_body(tally, "foreign_beyond_stacks"));
+    if !kept.contains("self.reading.live() - structure + structure.saturating_sub(allowed)")
+        || !nothing.contains("self.kept() == 0 && !self.reading.overflowed")
+        || !foreign.contains("self.reading.foreign.iter().sum::<u64>() - self.reading.foreign[KERNEL_STACKS]")
+    {
+        return Err("the tally's kept or foreign verdict changed".to_owned());
     }
 
     // F4 (ARM64): no kept frame, no foreign return, and anti-vacuity against
@@ -8490,7 +8525,7 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
     for required in [
         "let window = match crate::memory::frame_tally::OracleWindow::open() {",
         "drop(unpublished); let window = window.close();",
-        "if !window.kept_nothing() || window.reading.foreign != 0 || window.reading.taken.iter().sum::<u64>() < custody_frames {",
+        "if !window.kept_nothing() || window.reading.foreign.iter().sum::<u64>() != 0 || window.reading.taken.iter().sum::<u64>() < custody_frames {",
         "F4: failed exec kept a frame it claimed",
     ] {
         if !arm64.contains(required) {
@@ -8501,14 +8536,27 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
         return Err("F4's ARM64 verdict compares the global used count again".to_owned());
     }
 
+    // The retire cohort: no foreign return beyond kernel stacks, and since
+    // 403f55016 no ARM64 exit walks leaves under PM.
+    let retire = collapsed(function_body(provider, "fork_exit_defer_reclaim_pairing_test"));
+    for required in [
+        "if window.foreign_beyond_stacks() != 0 { return TestResult::Fail( \"retire leak oracle: the cohort returned a frame it did not claim\", );",
+        "#[cfg(target_arch = \"aarch64\")] if TEARDOWN_MASKED_FRAMES_WALKED .aggregate() .saturating_sub(masked_frames_walked_before) != 0 || FD_CLOSES_UNDER_PM .aggregate() .saturating_sub(fd_closes_under_pm_before) == 0 { return TestResult::Fail(\"ARM64 deferred exits walked leaves or lost the FD workload\");",
+    ] {
+        if !retire.contains(required) {
+            return Err(format!("the retire cohort lost {required}"));
+        }
+    }
+
     // exec_detach: both residuals are the window's own frames.
     let detach = collapsed(function_body(provider, "exec_detach_oracle_test"));
     for required in [
         "let window = match crate::memory::frame_tally::OracleWindow::open() {",
         "let window = window.close();",
-        "let stack_residual = window.reading.live() as i64;",
+        "let stack_residual = window.kept() as i64;",
         "let kstack_frames_released = window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS];",
-        "if window.reading.overflowed && first_failure.is_none() {",
+        "if window.reading.overflowed && first_failure.is_none() { first_failure = Some(\"exec detach frame tally overflowed\"); }",
+        "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {",
         "if stack_residual != EXPECTED_STACK_RESIDUAL && first_failure.is_none() {",
         "if EXPECTED_STACK_RESIDUAL_PRE_KSTACK_RELEASE - stack_residual != kstack_frames_released as i64",
     ] {
@@ -8524,9 +8572,11 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
     let init = collapsed(function_body(provider, "init_designation_oracle_test"));
     for required in [
         "let construct_window = match crate::memory::frame_tally::OracleWindow::open() {",
-        "let construct_residual = construct_window.reading.live() as i64;",
+        "let construct_residual = construct_window.kept() as i64;",
         "let designation_window = match crate::memory::frame_tally::OracleWindow::open() {",
-        "let designation_balance = designation_window.reading.live() as i64;",
+        "let designation_balance = designation_window.kept() as i64;",
+        "if (construct_window.reading.overflowed || designation_window.reading.overflowed) && first_failure.is_none() { first_failure = Some(\"init designation frame tally overflowed\"); }",
+        "if (construct_window.foreign_beyond_stacks() != 0 || designation_window.foreign_beyond_stacks() != 0) && first_failure.is_none() {",
         "if construct_residual != 0 && first_failure.is_none() {",
         "if designation_balance != 0 && first_failure.is_none() {",
     ] {
@@ -8548,33 +8598,48 @@ fn frame_count_oracles_judge_their_own_frames() {
     // Each weakening below turns the validator red.
     for (path, needle, replacement) in [
         ("kernel/src/memory/frame_allocator.rs", "tally_claim(found, site, owner);", ""),
+        ("kernel/src/memory/frame_allocator.rs", "tally_claim(pfn, site, 0);", "// tally_claim(pfn, site, 0);"),
         ("kernel/src/memory/frame_allocator.rs", "tally_claim(frame, site, 0);", ""),
         (
             "kernel/src/memory/frame_allocator.rs",
             "Ctx::Atomic;\n        tally_return(frame, site);",
-            "Ctx::Atomic;",
+            "Ctx::Atomic;\n        if pfn(lease.frame) % 2 == 0 {\n            tally_return(frame, site);\n        }",
         ),
+        ("kernel/src/memory/frame_tally.rs", "\"memory/large.rs\"];", "\"memory/large.rs\", \"memory/kernel_stack.rs\"];"),
+        ("kernel/src/memory/frame_tally.rs", "Some(KVA_FILE) => Some(KVA_STRUCTURE),", "Some(KVA_FILE) => None,"),
+        ("kernel/src/memory/frame_tally.rs", "current_key() == (owner, false) {\n        let (file, class)", "current_key().0 == owner {\n        let (file, class)"),
+        ("kernel/src/memory/frame_tally.rs", "OWNER\n            .compare_exchange(0, BUSY, Ordering::SeqCst, Ordering::SeqCst)", "OWNER\n            .compare_exchange(0, BUSY, Ordering::AcqRel, Ordering::Acquire)"),
+        ("kernel/src/memory/frame_tally.rs", "self.kept() == 0 && !self.reading.overflowed", "!self.reading.overflowed"),
         (
             "kernel/src/memory/frame_tally.rs",
-            "\"memory/kva.rs\",\n];",
-            "\"memory/kva.rs\",\n    \"memory/process_memory.rs\",\n];",
+            "self.reading.live() - structure + structure.saturating_sub(allowed)",
+            "self.reading.live() - structure",
         ),
-        ("kernel/src/memory/frame_tally.rs", "owner == current_key() && !in_interrupt()", "!in_interrupt()"),
-        (
-            "kernel/src/memory/frame_tally.rs",
-            "self.reading.live() == 0 && !self.reading.overflowed",
-            "!self.reading.overflowed",
-        ),
-        ("kernel/src/memory/process_memory.rs", "|| window.reading.foreign != 0", ""),
+        ("kernel/src/memory/process_memory.rs", "|| window.reading.foreign.iter().sum::<u64>() != 0", ""),
         (
             "kernel/src/tracing/providers/teardown.rs",
-            "let stack_residual = window.reading.live() as i64;",
+            "if window.foreign_beyond_stacks() != 0 {",
+            "if window.foreign_beyond_stacks() != 0 && false {",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "        .saturating_sub(masked_frames_walked_before)\n        != 0\n        || FD_CLOSES_UNDER_PM",
+            "        .saturating_sub(masked_frames_walked_before)\n        == 0\n        || FD_CLOSES_UNDER_PM",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "let stack_residual = window.kept() as i64;",
             "let stack_residual = frame_allocator_used_frames() as i64;",
         ),
         (
             "kernel/src/tracing/providers/teardown.rs",
-            "let designation_balance = designation_window.reading.live() as i64;",
+            "let designation_balance = designation_window.kept() as i64;",
             "let designation_balance = 0i64;",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "        first_failure = Some(\"init designation frame tally overflowed\");",
+            "        let _ = 0;",
         ),
     ] {
         let original = source(sources, path);
