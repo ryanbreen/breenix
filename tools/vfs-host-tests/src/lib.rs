@@ -152,6 +152,11 @@ pub mod breenfs;
 // small_files_stat under worker_wakes) name these from the crate root, where
 // breenfs-host-tests declares them.
 pub use breenfs::{btree, commit_policy, preempt, recording};
+// BreenFS's recovery_step check, compiled with vfs.rs, formats its image
+// with breenfs-mkfs through this module, as in breenfs-host-tests.
+#[cfg(test)]
+#[path = "../../breenfs-host-tests/src/test_image.rs"]
+pub mod test_image;
 /// The kernel's lock types (E2.6a), compiled unchanged: BreenFS's
 /// `MountLock` is a `sync::SleepLock`.
 #[path = "../../../kernel/src/sync/lock_core.rs"]
