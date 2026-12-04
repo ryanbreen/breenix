@@ -6251,6 +6251,8 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
         frames_mapped_delta: u64,
         frames_released_delta: u64,
         frame_balance: i64,
+        cohort_frames_mapped: u64,
+        cohort_frames_released: u64,
         frame_used_delta: i64,
         frame_used_bounded: u64,
         live_checks: u64,
@@ -6319,7 +6321,7 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
     }
 
     static WINDOW_POOL: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
-    static WINDOW_COHORT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static WINDOW_COHORT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
     static WINDOW_TAKEN: core::sync::atomic::AtomicBool =
         core::sync::atomic::AtomicBool::new(false);
 
@@ -6343,6 +6345,8 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
             cohort.returned,
             cohort.double_returned,
             cohort.foreign_returned,
+            cohort.frames_mapped,
+            cohort.frames_released,
         ];
         for (cell, value) in WINDOW_COHORT.iter().zip(cohort_values) {
             cell.store(value, Ordering::Relaxed);
@@ -6411,6 +6415,8 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
                 returned: cohort[1],
                 double_returned: cohort[2],
                 foreign_returned: cohort[3],
+                frames_mapped: cohort[4],
+                frames_released: cohort[5],
             },
         )
     }
@@ -6669,6 +6675,12 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
         .saturating_sub(stress_before.frames_released);
     measurements.frame_balance =
         measurements.frames_mapped_delta as i64 - measurements.frames_released_delta as i64;
+    measurements.cohort_frames_mapped = cohort_after
+        .frames_mapped
+        .saturating_sub(cohort_before.frames_mapped);
+    measurements.cohort_frames_released = cohort_after
+        .frames_released
+        .saturating_sub(cohort_before.frames_released);
     measurements.frame_used_delta = frame_used_after as i64 - frame_used_before as i64;
     measurements.frame_used_bounded = u64::from(measurements.frame_used_delta < 128);
     measurements.drop_refused_live = stress_after
@@ -7155,22 +7167,23 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
             "ownership stress enrolled more slots than the allocator handed out",
         );
     }
-    // Frame accounting is per allocation and per return, so pinning it to the
-    // global slot deltas is exact on both arches whatever else is running;
-    // the old mapped-equals-released pair carried the same window race as the
-    // slot equality did.
+    // DEV-248(3): frame accounting is judged on the cohort's own slots. The
+    // global frame and slot counters are counted at different points of an
+    // allocation (before and after its 128 KiB zeroing) and of a return, so an
+    // allocation or return on another CPU that straddles either read splits the
+    // global pair by one stack; the stress window opens inside one on purpose.
     // Each stack is one buddy block of `KERNEL_STACK_PAGES` frames on both
     // architectures (E1-10), mapped when it is allocated and handed back to
     // the stack window when it is returned.
     let stack_pages = crate::memory::kernel_stack::KERNEL_STACK_PAGES;
-    if measurements.frames_mapped_delta != stack_pages * measurements.slot_alloc_delta {
+    if measurements.cohort_frames_mapped != stack_pages * measurements.cohort_enrolled {
         note_failure(
             &mut first_failure,
             &mut violations,
             "ownership stress did not map one stack of frames per stack",
         );
     }
-    if measurements.frames_released_delta != stack_pages * measurements.slot_free_delta {
+    if measurements.cohort_frames_released != stack_pages * measurements.cohort_returned {
         note_failure(
             &mut first_failure,
             &mut violations,
@@ -7295,6 +7308,13 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
     #[cfg(target_arch = "x86_64")]
     let arch = "x86";
     let balance = violations;
+    crate::serial_println!(
+        "[KSTACK_OWNER_FRAMES:{}:stack_pages={}:cohort_frames_mapped={}:cohort_frames_released={}]",
+        arch,
+        stack_pages,
+        measurements.cohort_frames_mapped,
+        measurements.cohort_frames_released
+    );
     crate::serial_println!(
         "[KSTACK_OWNER_ORACLE:{}:creation_rows={}:creation_owned={}:one_owner={}:two_owner={}:zero_owner={}:fork_rows={}:fork_owned={}:slot_returns_exact_one={}:slot_alloc_delta={}:slot_free_delta={}:slot_balance={}:cohort_enrolled={}:cohort_returned={}:cohort_double_return={}:foreign_alloc_delta={}:foreign_returned={}:frames_mapped_delta={}:frames_released_delta={}:frame_balance={}:frame_used_delta={}:frame_used_bounded={}:live_checks={}:live_refusals_production={}:live_refusals_injected={}:drop_refused_live={}:pte_overwrite_refusals={}:pub_pooled={}:pub_sched_owned={}:pub_row_residual={}:pub_unowned={}:classifier_sched_owned={}:classifier_row_residual={}:classifier_unowned={}:classifier_not_pooled={}:sched_publications={}:sched_pm_held_production={}:sched_pm_held_injected={}:reconciliation_diff={}:reconciliation_skew_bound={}:balance={}]",
         arch,
