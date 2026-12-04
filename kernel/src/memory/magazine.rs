@@ -1149,9 +1149,12 @@ pub mod owner {
         /// The loaded magazine is empty or absent and the spare is empty:
         /// trade for a filled magazine at the depot, or fill from the slabs.
         ///
-        /// A refill whose class last spilled on this owner keeps half of the
-        /// depot's magazine and returns the other half in the emptied loaded
-        /// magazine, in the same exchange (DEV-254(2)). With one populated
+        /// A refill whose class last spilled on this owner moves half of the
+        /// depot's magazine into its emptied loaded magazine, which stays
+        /// loaded, and returns the depot's magazine with the other half, in
+        /// the same exchange (DEV-254(2)). The magazine that goes back came
+        /// from the depot in this exchange, not from this owner's slots
+        /// (`the_split_refill_keeps_the_loaded_magazine_in_place`). With one populated
         /// magazine, installing it whole leaves an owner that alternates
         /// allocations and frees across the boundary at the full edge, so its
         /// next frees spill it again: two depot exchanges a cycle, which main's
@@ -1174,26 +1177,32 @@ pub mod owner {
             if !filled.is_null() {
                 depot.rounds.fetch_sub(unsafe { rounds(filled) }, Ordering::Relaxed);
                 let emptied = pair.loaded;
-                // SAFETY: `emptied` is this CPU's and holds no rounds (the
-                // caller found it empty); `filled` left the depot under its
-                // lock. Moving rounds between them keeps each within its
-                // capacity, and `accept` counts the returned rounds back into
-                // the depot under the same lock.
-                if spilled && !emptied.is_null() && unsafe { rounds(emptied) } == 0 {
-                    let half = unsafe { (rounds(filled) / 2).min((*emptied).capacity as usize) };
-                    for _ in 0..half {
-                        unsafe { push(emptied, pop(filled)) };
-                    }
-                    unsafe { depot.accept(&mut state, emptied) };
-                } else if !pair.loaded.is_null() {
-                    if pair.previous.is_null() {
-                        pair.previous = pair.loaded;
-                    } else {
-                        unsafe { state.empty.link(pair.loaded) };
-                    }
-                }
                 caches.owner.attached.fetch_or(bit, Ordering::Release);
-                pair.loaded = filled;
+                if spilled && !emptied.is_null() && unsafe { rounds(emptied) } == 0 {
+                    // SAFETY: `emptied` is this CPU's loaded magazine and holds
+                    // no rounds (the caller found it empty); `filled` left the
+                    // depot under its lock and no CPU's window has seen it.
+                    // The loaded magazine stays in place and takes the kept
+                    // half within its capacity; `filled` goes back with the
+                    // rest, which `accept` counts into the depot under the
+                    // same lock.
+                    unsafe {
+                        let keep = (rounds(filled) - rounds(filled) / 2).min((*emptied).capacity as usize);
+                        for _ in 0..keep {
+                            push(emptied, pop(filled));
+                        }
+                        depot.accept(&mut state, filled);
+                    }
+                } else {
+                    if !pair.loaded.is_null() {
+                        if pair.previous.is_null() {
+                            pair.previous = pair.loaded;
+                        } else {
+                            unsafe { state.empty.link(pair.loaded) };
+                        }
+                    }
+                    pair.loaded = filled;
+                }
             }
             let size = depot.size.load(Ordering::Relaxed);
             drop(state);
