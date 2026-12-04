@@ -11,6 +11,11 @@ KIND = sys.argv[2]
 # boundaries; "low-N" is the eligible-PENDING cut and "orphan-N" the
 # 1,800-extent orphan, each with N units, DEV-251). "promote-edge-N" is
 # "unlink-edge" with N units that keeps its eligible PENDING range.
+# "orphan-N-xK" gives that orphan K one-record XATTR buckets.
+ORPHAN_XATTRS = 0
+if KIND.startswith("orphan-") and "-x" in KIND:
+    KIND, xattr_count = KIND.rsplit("-x", 1)
+    ORPHAN_XATTRS = int(xattr_count)
 EDGE_UNITS = None
 for base in ("unlink-edge-", "promote-edge-", "dead-edge-", "low-", "orphan-"):
     if KIND.startswith(base) and KIND.removeprefix(base).isdigit():
@@ -69,6 +74,40 @@ def crc(data):
     for byte in data:
         value = (value >> 8) ^ CRC_TABLE[(value ^ byte) & 255]
     return value ^ 0xFFFFFFFF
+
+def siphash24(key, message):
+    """SipHash-2-4 (Aumasson and Bernstein, 2012): the name hash of XATTR
+    and DIR_ENTRY offsets, keyed by the ROOT's 16-byte hash key."""
+    mask = (1 << 64) - 1
+    def rotl(x, b):
+        return ((x << b) | (x >> (64 - b))) & mask
+    k0 = int.from_bytes(key[:8], "little")
+    k1 = int.from_bytes(key[8:], "little")
+    v = [k0 ^ 0x736F6D6570736575, k1 ^ 0x646F72616E646F6D,
+         k0 ^ 0x6C7967656E657261, k1 ^ 0x7465646279746573]
+    def rounds(n):
+        for _ in range(n):
+            v[0] = (v[0] + v[1]) & mask; v[1] = rotl(v[1], 13); v[1] ^= v[0]; v[0] = rotl(v[0], 32)
+            v[2] = (v[2] + v[3]) & mask; v[3] = rotl(v[3], 16); v[3] ^= v[2]
+            v[0] = (v[0] + v[3]) & mask; v[3] = rotl(v[3], 21); v[3] ^= v[0]
+            v[2] = (v[2] + v[1]) & mask; v[1] = rotl(v[1], 17); v[1] ^= v[2]; v[2] = rotl(v[2], 32)
+    tail = len(message) % 8
+    for i in range(0, len(message) - tail, 8):
+        m = int.from_bytes(message[i:i + 8], "little")
+        v[3] ^= m
+        rounds(2)
+        v[0] ^= m
+    last = ((len(message) & 255) << 56) | int.from_bytes(message[len(message) - tail:], "little")
+    v[3] ^= last
+    rounds(2)
+    v[0] ^= last
+    v[2] ^= 0xFF
+    rounds(4)
+    return v[0] ^ v[1] ^ v[2] ^ v[3]
+
+# The ROOT records below store bytes(16) as the hash key. The DIR_ENTRY
+# offset written for "next" ties siphash24 to the kernel's hash.
+assert siphash24(bytes(16), b"next") == 1850141795194614755
 
 def inode(mode, links, size=0, blocks=0, parent=0, cookie=0):
     result = bytearray(128)
@@ -224,7 +263,11 @@ while True:
     prefix = sorted(entry for entry in fs_records if entry[0][0] <= 16)
     suffix = [entry for entry in fs_records if entry[0][0] > 16]
     orphan_leaves = chunks(orphan_records) if FRAGMENTED_ORPHAN > 1 else [[item] for item in orphan_records]
-    fs_leaves = [prefix] + orphan_leaves + chunks(suffix)
+    # XATTR (0x30) items sort after the orphan's EXTENT (0x20) items.
+    xattr_records = [((16, 0x30, siphash24(bytes(16), name)), pack("<BH", len(name), 1) + name + b"v")
+                     for name in (f"user.k{n}".encode() for n in range(ORPHAN_XATTRS))]
+    xattr_leaves = chunks(sorted(xattr_records)) if xattr_records else []
+    fs_leaves = [prefix] + orphan_leaves + xattr_leaves + chunks(suffix)
     if DEAD_COUNT or EDGE or UNLINK_EDGE:
         fs_leaves = chunks(fs_records)
     fs_count = node_total(len(fs_leaves))

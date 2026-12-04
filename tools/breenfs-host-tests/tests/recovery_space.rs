@@ -363,6 +363,55 @@ fn writable_mount_at_r_leaves_the_orphan_to_bounded_service_steps() {
     full_check(&disk, "bounded-service");
 }
 
+fn item_count(device: &RecordingDevice, sb: &Superblock, root_id: u64, ino: u64, kind: u8) -> usize {
+    let root = root(device, sb, root_id);
+    btree::range(&DeviceStore(device), root.root, ops::key(ino, kind, 0), ops::key(ino, kind, u64::MAX))
+        .unwrap()
+        .len()
+}
+
+// #3542 review: each durable cut the bounded orphan service publishes is
+// one a crash can leave, so each passes the full checker (F7: a TRIM item
+// records its inode's size). A step removes at most 16 extent or xattr
+// items of the orphan (DEV-226), including the step that finishes it.
+#[test]
+fn bounded_orphan_service_cuts_check_and_bound_xattr_removal() {
+    let xattrs = 40;
+    let disk = fixture(&format!("orphan-2048-x{xattrs}"));
+    let mounted = recover::recover(&disk, true).expect("writable at R");
+    let count = |sb: &Superblock| {
+        (item_count(&disk, sb, 1, 16, format::EXTENT), item_count(&disk, sb, 1, 16, format::XATTR))
+    };
+    let mut previous: (usize, usize) = count(&mounted);
+    assert_eq!(previous, (1800, xattrs));
+    full_check(&disk, "orphan-xattr-start");
+    let mut files = Files::new(DeviceStore(&disk), &mounted, 1, true).unwrap();
+    let mut committer = Committer::new(mounted);
+    let mut publications = 0;
+    while files.has_orphans() {
+        let sb = files.fsync(&disk, &mut committer).unwrap();
+        files.next_generation(DeviceStore(&disk), &sb).unwrap();
+        publications += 1;
+        let now = count(&sb);
+        let removed = (previous.0 + previous.1).saturating_sub(now.0 + now.1);
+        assert!(removed <= 16, "publication {publications} removed {removed} items: {previous:?} -> {now:?}");
+        // The first cut holds the orphan mid-cleanup; the ones that drop
+        // the last extent and the xattrs are the other partial shapes.
+        if publications == 1 || (previous.0 != 0 && now.0 == 0) || (now.0 == 0 && now.1 != 0) {
+            full_check(&disk, &format!("orphan-step-{publications}"));
+        }
+        previous = now;
+        assert!(publications <= (1800 + 40) / 16 + 4, "{previous:?} left");
+    }
+    assert_eq!(previous, (0, 0));
+    drop(files);
+    let after = recover::recover(&disk, false).unwrap();
+    let completed = file(&disk, &after, 1);
+    assert!(!completed.has_orphans());
+    assert!(completed.inode(16).is_err());
+    full_check(&disk, "orphan-xattr-done");
+}
+
 // DEV-251(1): below R, replay of the certified promotion stops at a pinned
 // reader before any write and resumes from the installed cut.
 #[test]
