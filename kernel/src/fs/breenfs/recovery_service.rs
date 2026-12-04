@@ -30,6 +30,9 @@ const WALK_SCRATCH: usize = 512 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     RecoverySpace,
+    /// The caller's time cap ended evaluation before a certified handoff
+    /// (DEV-251(1)): an uncertified cut, read-only for writers.
+    Deadline,
     Limit,
     Pinned(u64),
     Stale,
@@ -941,15 +944,14 @@ fn restart_fits(limits: &Limits, now: Work, total: Work, nodes: u64, pending_ite
             .is_some_and(|n| n <= limits.fetches)
 }
 
-/// D10-1R (DEV-250(2e)): the price of a cut with one ROOT is R, recovery's
-/// first COW edit plus one bounded cleanup step at the cut's geometry. A step
-/// from at least R must keep R; below R only a non-decreasing step is
-/// admitted, and the handoff needs R.
+/// D10-1R (DEV-250(2e), DEV-251(2)): the price of a cut with one ROOT is R,
+/// recovery's first COW edit plus one bounded cleanup step at the cut's tree
+/// heights. Below R only a non-decreasing step is admitted, and the handoff
+/// needs R.
 pub fn single_root_price(geometry: Geometry) -> Result<Stock, Error> {
     Ok(super::reserve::single_root_floor(
         geometry.fs_height,
         u64::from(geometry.space_root.level),
-        geometry.space_nodes,
     )?)
 }
 
@@ -970,13 +972,28 @@ pub fn single_root(device: &dyn BlockDevice, sb: &Superblock) -> Result<Option<u
     Ok(if found.0 == 1 { found.1 } else { None })
 }
 
-/// Certify a full mandatory schedule from the selected cut, without writing
-/// even a companion slot. The optional DEAD tail remains in the handoff
-/// census and goes through the same single-node limit when serviced.
+/// `evaluate_within` with no time cap: the full checker's classification.
 pub fn evaluate(
     device: &dyn BlockDevice,
     selected: &Superblock,
     price: &impl Price,
+) -> Result<Certificate, Error> {
+    evaluate_within(device, selected, price, &|| false)
+}
+
+/// Certify a schedule from the selected cut to the first cut holding its
+/// price R, without writing even a companion slot (DEV-251(1)). A cut that
+/// already holds R hands off with no receipt; the mounted writer's cleanup
+/// service runs the remaining orphan and TRIM work in bounded steps, each
+/// checked against R. Below R, `expired` is polled before every trial, and
+/// a cap reached before the handoff is `Deadline`. The optional DEAD tail
+/// remains in the handoff census and goes through the same single-node
+/// limit when serviced.
+pub fn evaluate_within(
+    device: &dyn BlockDevice,
+    selected: &Superblock,
+    price: &impl Price,
+    expired: &dyn Fn() -> bool,
 ) -> Result<Certificate, Error> {
     if selected.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
         return Err(Error::Invalid);
@@ -998,6 +1015,9 @@ pub fn evaluate(
     let mut root_cursor = 0;
     let mut candidate = None;
     let first_deferred_reap = loop {
+        if expired() {
+            return Err(Error::Deadline);
+        }
         let reader = Store {
             disk: device,
             overlay: &overlay,
@@ -1016,7 +1036,9 @@ pub fn evaluate(
             blocks: floor.blocks.max(4),
             units: floor.units.max(1),
         };
-        if must.is_none() && free.covers(terminal) {
+        // DEV-251(1): hand off at the first cut holding R, with or without
+        // mandatory work left. The writer's service steps keep R from here.
+        if free.covers(terminal) {
             let deferred = if census.state.recovery_dead_count() == 0 {
                 None
             } else {
@@ -1034,6 +1056,9 @@ pub fn evaluate(
             if let Some(action) = must {
                 let mut limit = MAX_STEP;
                 while limit != 0 {
+                    if expired() {
+                        return Err(Error::Deadline);
+                    }
                     let action = match action {
                         Action::Orphan { root, inode, .. } => Action::Orphan { root, inode, limit },
                         Action::Trim {
@@ -1080,13 +1105,9 @@ pub fn evaluate(
                 }
             }
         }
+        // Below R with no admissible step, no restoring schedule exists:
+        // recovery space (DEV-250(2e)).
         let Some(receipt) = candidate.as_ref().map(|candidate| candidate.receipt) else {
-            // DEV-250(2e): a cut holding R is writable even when no further
-            // step keeps R. The mounted writer reclaims what remains, as on
-            // main. Below R no restoring schedule exists: recovery space.
-            if free.covers(terminal) {
-                break None;
-            }
             return Err(Error::RecoverySpace);
         };
         meter.bytes(

@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 const HEADER: usize = 48;
 const CAPACITY: usize = NODE_SIZE - HEADER;
 const MAX_PAYLOAD: usize = 6144;
-const MAX_INTERNAL: usize = 441;
+pub(super) const MAX_INTERNAL: usize = 441;
 const MAX_HEIGHT: u8 = 8;
 const UNKNOWN_PAYLOAD_BYTES: usize = usize::MAX;
 /// The most references one FS node holds: an internal node's children, or a

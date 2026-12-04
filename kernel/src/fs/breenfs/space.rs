@@ -22,7 +22,7 @@ use super::{
 };
 use alloc::vec::Vec;
 
-const FREE_OBJECT: u64 = 0xffff_ffff_ffff_ff20;
+pub(super) const FREE_OBJECT: u64 = 0xffff_ffff_ffff_ff20;
 const PENDING_OBJECT: u64 = 0xffff_ffff_ffff_ff30;
 
 /// PENDING records a streaming promotion holds at once.

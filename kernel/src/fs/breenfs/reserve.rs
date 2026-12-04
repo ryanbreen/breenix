@@ -100,26 +100,57 @@ pub struct SingleRoot {
     pub floor: Stock,
 }
 
-/// Leaf paths one bounded cleanup step edits: at most 16 extent or xattr
-/// items of one inode, or its INODE, INLINE and TRIM items and the ORPHAN
-/// record when it finalizes (recovery_service's SLICE).
-const CLEANUP_PATHS: u64 = 16 + 4;
+/// Items one bounded cleanup step releases (DEV-226): 16 extent or xattr
+/// items of one inode (recovery_service's SLICE and the writer's TRIM_BATCH).
+const CLEANUP_ITEMS: u64 = 16;
 
-/// The D10-1R floor at a volume's live geometry: one COW node for the first
-/// edit, plus one cleanup step that copies up to 20 FS leaf paths and
-/// settles SPACE. SPACE is priced at its whole-tree bound, because one
-/// settlement can copy each SPACE leaf in turn (ledger line 832). Counter
-/// arithmetic on the geometry, without reading a tree.
-pub fn single_root_floor(fs_height: u64, space_height: u64, space_nodes: u64) -> Result<Stock, Error> {
-    let step = Estimate {
-        uncopied_fs_nodes: CLEANUP_PATHS.checked_mul(fs_height + 1).ok_or(Error::ENOSPC)?,
-        space_changes: u64::MAX,
-        space_height,
-        space_nodes,
-        ..Estimate::default()
+/// Leaf paths one bounded cleanup step edits: its 16 items, or the INODE,
+/// INLINE and TRIM items and the ORPHAN record when it finalizes.
+const CLEANUP_PATHS: u64 = CLEANUP_ITEMS + 4;
+
+/// The nodes one transaction can copy on a tree of `height`, when `paths`
+/// change paths reach each level below the root: a level holds at most
+/// 441^(height - level) nodes, and a transaction copies each node once.
+fn level_copies(height: u64, paths: u64) -> Result<u64, Error> {
+    let fanout = super::btree::MAX_INTERNAL as u64;
+    let mut nodes: u64 = 1;
+    let mut width: u64 = 1;
+    for _ in 0..height {
+        width = width.saturating_mul(fanout);
+        nodes = nodes.checked_add(paths.min(width)).ok_or(Error::ENOSPC)?;
     }
-    .blocks()?;
-    let units = (step / 4).checked_add(1).ok_or(Error::ENOSPC)?;
+    Ok(nodes)
+}
+
+/// The D10-1R floor R (DEV-251(2)): recovery's first COW edit plus one
+/// bounded cleanup step, from the step's own bound at the volume's tree
+/// heights. It is a constant for each pair of heights and never prices the
+/// SPACE tree's size, so a step that adds SPACE nodes at the same heights
+/// does not raise it.
+///
+/// FS: the step's 20 paths each copy a node and a merge neighbour at every
+/// level below the root, and its one insertion (the TRIM item) can split
+/// each level and add a root. SPACE: each copied FS node and the first
+/// edit's node add two records (allocation and release), each released item
+/// one head, and the ROOT update one more, three item changes apiece, as
+/// main's estimator counts them. Every change reaches its own SPACE leaf at
+/// most, each copied SPACE node can split once, and the root can grow.
+/// Counter arithmetic, without reading a tree.
+pub fn single_root_floor(fs_height: u64, space_height: u64) -> Result<Stock, Error> {
+    let fs_nodes = level_copies(fs_height, 2 * CLEANUP_PATHS)?
+        .checked_add(fs_height + 2)
+        .ok_or(Error::ENOSPC)?;
+    let space_changes = fs_nodes.checked_add(1)
+        .and_then(|nodes| nodes.checked_mul(6))
+        .and_then(|changes| changes.checked_add(3 * CLEANUP_ITEMS + 3))
+        .ok_or(Error::ENOSPC)?;
+    let space_nodes = level_copies(space_height, space_changes)?
+        .checked_mul(2)
+        .and_then(|nodes| nodes.checked_add(1))
+        .ok_or(Error::ENOSPC)?;
+    let units = fs_nodes.checked_add(space_nodes)
+        .and_then(|nodes| nodes.checked_add(1))
+        .ok_or(Error::ENOSPC)?;
     Ok(Stock {
         blocks: units.checked_mul(4).ok_or(Error::ENOSPC)?,
         units,

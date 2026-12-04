@@ -4116,9 +4116,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             None
         };
         drop(publication);
-        // Recovery leaves pending trims to this writer's publications, which
-        // park and retry a refused batch (review M6): ask for the first.
-        let trims_pending = writable && files.has_trims();
+        // Recovery leaves pending trims, and on a one-ROOT volume the orphans
+        // it found (DEV-251(1)), to this writer's publications, which park
+        // and retry a refused batch (review M6): ask for the first.
+        let trims_pending = writable && files.has_service_work();
         let dead_remaining = roots.iter().filter(|(key, _)| key.item_type == format::DEAD).count() as u64;
         let mut catalogue = OrderedMap::new();
         for (key, bytes) in roots.into_iter().filter(|(key, _)| key.item_type == format::ROOT) {
@@ -6268,7 +6269,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         match result {
             Ok(Preparation { prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed, replay }) => {
                 Ok(PreparedGeneration {
-                    trims_remaining: files.has_trims(),
+                    trims_remaining: files.has_service_work(),
                     next: files, replay, prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed,
                 })
             }
@@ -6304,7 +6305,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut reap = None;
         // A pending trim runs one batch per generation, as reaping does, when
         // the ledger grants the batch's blocks; a refused grant leaves the
-        // trim pending for a later generation (DEV-97(3)).
+        // trim pending for a later generation (DEV-97(3)). On a one-ROOT
+        // volume an orphan found at mount takes the same slot, one batch per
+        // generation, admitted against R (DEV-251(1)).
         let mut trim = None;
         let mut trimmed = None;
         let reaped = (|| -> Result<u64, ops::Error> {
@@ -6344,9 +6347,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // and must not discard already acknowledged dirty writes.
                 if frozen.grants.try_reserve(1).is_ok() {
                     let blocks = txn.reap_reservation_blocks()?;
-                    let (height, nodes) = txn.space_geometry();
+                    let (height, _) = txn.space_geometry();
                     reap = frozen.reserve_service(blocks, Operation::DeleteSnapshot,
-                        txn.free_capacity(), super::reserve::single_root_floor(fs_height, height, nodes));
+                        txn.free_capacity(), super::reserve::single_root_floor(fs_height, height));
                 }
                 if reap.is_some() {
                     for _ in 0..super::txn::REAP_PER_COMMIT {

@@ -1908,8 +1908,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
 
     /// D10-1R recovery floor at the live FS and SPACE geometry (DEV-240(2)).
     pub fn single_root_floor(&self) -> Result<super::reserve::Stock, super::space::Error> {
-        let (space_height, space_nodes) = self.txn.space_geometry();
-        super::reserve::single_root_floor(u64::from(self.root.root.level), space_height, space_nodes)
+        let (space_height, _) = self.txn.space_geometry();
+        super::reserve::single_root_floor(u64::from(self.root.root.level), space_height)
     }
 
     fn add_entry(
@@ -2310,10 +2310,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // proportional to the unlinked inodes, at commit. Each entry, with or
         // without work, is one item between points.
         let mut cursor = 0;
-        while let Some((&ino, &Orphan { work, .. })) = self.orphans.range(cursor..).next() {
+        let bounded = self.bounded_recovery();
+        while let Some((&ino, &Orphan { work, unvalidated })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
             if !work { continue; }
+            // A one-ROOT mount leaves the orphans it found to the bounded
+            // service, one step per publication (DEV-251(1)).
+            if bounded && unvalidated { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino));
             let value = btree::search(&self.txn.view(), self.tree(ino).root, k)?.ok_or(Error::EIO)?;
@@ -2863,10 +2867,52 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn pending_trim(&self, ino: u64) -> Option<u64> { self.trims.get(&ino).copied() }
     /// The file the next publication's trim batch belongs to.
     pub fn next_trim(&self) -> Option<u64> { self.trims.first_key_value().map(|(&ino, _)| ino) }
-    /// The COW paths of the next publication's trim batch: its file's items
-    /// and its TRIM item under the orphan object.
+    /// A writable view of a volume holding one ROOT reclaims the orphans it
+    /// found at mount through the bounded service (DEV-251(1)).
+    fn bounded_recovery(&self) -> bool { self.writable && self.roots.len() == 1 }
+    /// The first orphan found at mount that the bounded service still owes.
+    pub fn next_recovered_orphan(&self) -> Option<u64> {
+        if !self.bounded_recovery() { return None; }
+        self.orphans.iter().find(|(_, orphan)| orphan.work && orphan.unvalidated).map(|(&ino, _)| ino)
+    }
+    /// The file of the next publication's service step: a pending trim
+    /// first, then an orphan found at mount.
+    pub fn next_service(&self) -> Option<u64> { self.next_trim().or_else(|| self.next_recovered_orphan()) }
+    /// Whether the cleanup service owes a step.
+    pub fn has_service_work(&self) -> bool { self.next_service().is_some() }
+    /// The COW paths of the next publication's service step: its file's
+    /// items and its TRIM item under the orphan object.
     pub fn next_trim_paths(&self) -> Result<Option<txn::ReservationPaths>, Error> {
-        self.next_trim().map(|ino| self.metadata_reservation_paths(&[ino], false, true)).transpose()
+        self.next_service().map(|ino| self.metadata_reservation_paths(&[ino], false, true)).transpose()
+    }
+    /// One bounded step of an orphan found at mount (DEV-251(1)): the
+    /// orphan is checked as `reclaim_orphans` checks it, then loses one trim
+    /// batch of extents. With extents still left, the batch records a TRIM
+    /// to size 0 and later publications run it as a trim. The step that
+    /// finds no more extents removes the inode's remaining items and the
+    /// ORPHAN record, as main's reclaim does.
+    fn recovered_orphan_step(&mut self, ino: u64) -> Result<(), Error> {
+        self.whole(|files| {
+            files.require_writable()?;
+            let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ files.tag(ino));
+            let value = btree::search(&files.txn.view(), files.tree(ino).root, k)?.ok_or(Error::EIO)?;
+            if !value.is_empty() { return Err(Error::EIO); }
+            let mut inode = files.stored_inode(ino).map_err(|error| {
+                if error == Error::ENOENT { Error::EIO } else { error }
+            })?;
+            if inode.nlink != 0 || inode_kind(inode.mode)? == 2 {
+                return Err(Error::EIO);
+            }
+            let (nblocks, more) = files.trim_batch(ino, 0)?;
+            if more {
+                inode.nblocks = nblocks;
+                return files.put_inode(ino, inode);
+            }
+            files.delete_inode(ino)?;
+            files.delete(ino, k)?;
+            files.orphans.remove(&ino);
+            Ok(())
+        })
     }
     /// One trim batch: at most TRIM_BATCH of `ino`'s EXTENT items at or past
     /// `size` rounded up to a block change, in key order. The item that
@@ -3103,9 +3149,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(&mut self.txn)
     }
 
-    /// `prepare_commit`, running the trim batch only when given `trimmed`,
-    /// which then names the file the batch trimmed. The mount runs one when
-    /// its ledger grants the batch's blocks.
+    /// `prepare_commit`, running the service step (a trim batch, or a step
+    /// of an orphan found at mount) only when given `trimmed`, which then
+    /// names the file the step trimmed. The mount runs one when its ledger
+    /// grants the batch's blocks.
     pub fn prepare_commit_trimming(&mut self, reuse_bound: u64, trimmed: Option<&mut Option<u64>>)
         -> Result<&mut Transaction<'a, S>, Error> {
         preemption_point();
@@ -3113,8 +3160,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.begin_preparation();
         self.reclaim_orphans()?;
         if let Some(trimmed) = trimmed {
-            *trimmed = self.next_trim();
-            if let Some(ino) = *trimmed { self.trim_step(ino)?; }
+            *trimmed = self.next_service();
+            match *trimmed {
+                Some(ino) if self.trims.contains_key(&ino) => { self.trim_step(ino)?; }
+                Some(ino) => self.recovered_orphan_step(ino)?,
+                None => {}
+            }
         }
         self.txn.promote_pending(reuse_bound)?;
         self.txn.update_root(self.root_id, self.root.try_clone()?)?;
