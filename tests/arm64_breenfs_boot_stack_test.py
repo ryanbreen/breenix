@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,18 +30,13 @@ SINGLE_ROOT_PATH = BOOT_PATH + (
     "kernel::fs::breenfs::recovery_service::prepare::",
     "kernel::fs::breenfs::commit::FrozenCommit::prepare::",
 )
-PUBLICATION_PATH = (
-    "BreenFs$LT$W$GT$::commit_due::",
-    "BreenFs$LT$W$GT$::commit_generation_up_to::",
-    "BreenFs$LT$W$GT$::freeze::",
-    "Files$LT$S$GT$::fork_restartable::",
-    "Transaction$LT$S$GT$::fork_restartable::",
-    "Transaction$LT$S$GT$::copy_unfrozen::",
-    "kernel::fs::breenfs::txn::SpaceState::try_clone::",
-)
+# The publication worker's path is walked through the call graph, not listed:
+# a fixed list missed the frames that later commits put between its entries.
+PUBLICATION_ROOT = "BreenFs$LT$W$GT$::commit_due::"
+PUBLICATION_LEAF = "kernel::fs::breenfs::txn::SpaceState::try_clone::"
 
 
-def frame_size(disassembly):
+def frame_size(disassembly, required=True):
     """Count AArch64 stack reservations from the LLVM function prologue."""
     size = 0
     for line in disassembly.splitlines():
@@ -50,9 +46,65 @@ def frame_size(disassembly):
             size += int(match[1], 0)
         elif re.search(r"\b(?:bl|blr|ret)\s", line):
             break
-    if not size:
+    if required and not size:
         raise ValueError("expected a stack frame in the function prologue")
     return size
+
+
+def heaviest_chain(disassembly, root, leaf):
+    """The direct-call chain from `root` to `leaf` whose prologue frames sum highest.
+
+    Returns (total, [(frame, function), ...]). Only `bl` edges are followed: an
+    indirect call on the path would hide its callee's frame from the sum.
+    """
+    prologues, calls = {}, {}
+    current = None
+    for line in disassembly.splitlines():
+        if match := re.match(r"^[0-9a-f]+ <(.+)>:$", line):
+            current = match[1]
+            prologues[current], calls[current] = [], set()
+        elif current is not None:
+            if len(prologues[current]) < 64:
+                prologues[current].append(line)
+            if match := re.search(r"\bbl\s+0x[0-9a-f]+ <(.+?)(?:\+0x[0-9a-f]+)?>$", line):
+                calls[current].add(match[1])
+
+    def named(name):
+        found = [function for function in prologues if re.search(re.escape(name) + r"h[0-9a-f]+$", function)]
+        if len(found) != 1:
+            raise ValueError(f"expected one function for {name}, got {len(found)}")
+        return found[0]
+
+    root, leaf = named(root), named(leaf)
+    frames, best, open_calls = {}, {}, set()
+
+    def frame(function):
+        if function not in frames:
+            frames[function] = frame_size("\n".join(prologues[function]), required=False)
+        return frames[function]
+
+    def walk(function):
+        if function == leaf:
+            return frame(function), [(frame(function), function)]
+        if function in best:
+            return best[function]
+        if function in open_calls:
+            return None
+        open_calls.add(function)
+        heaviest = None
+        for callee in calls[function]:
+            if callee in prologues and (found := walk(callee)) and (heaviest is None or found[0] > heaviest[0]):
+                heaviest = found
+        open_calls.discard(function)
+        best[function] = None if heaviest is None else (
+            frame(function) + heaviest[0], [(frame(function), function)] + heaviest[1])
+        return best[function]
+
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
+    chain = walk(root)
+    if chain is None:
+        raise ValueError(f"no direct-call path from {root} to {leaf}")
+    return chain
 
 
 def check(kernel, objdump, path):
@@ -95,7 +147,14 @@ def check(kernel, objdump, path):
         # ARM64 kernel_stack.rs gives the worker 128 KiB. Leave a page for
         # the allocator below the space copy, the thread entry and its trap
         # frame. The saved worker fault crossed into the 4 KiB guard.
-        budget("BreenFS publication freeze", 128 * 1024, PUBLICATION_PATH, 4096)
+        total, chain = heaviest_chain(dump("--disassemble", "--demangle", "--no-show-raw-insn"),
+                                      PUBLICATION_ROOT, PUBLICATION_LEAF)
+        stack_size, reserve = 128 * 1024, 4096
+        report = (f"BreenFS publication freeze: {total + reserve} bytes of {stack_size} available "
+                  f"(frames: {[size for size, _ in chain]})")
+        if total + reserve > stack_size:
+            raise SystemExit(report + "\n" + "\n".join(f"  {size:6} {name}" for size, name in chain))
+        print(report)
 
 
 if __name__ == "__main__":
