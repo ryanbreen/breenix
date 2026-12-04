@@ -21,10 +21,14 @@ impl Write for Line {
     }
 }
 
-/// A panic has begun: its records draw even on a console a session holds.
+/// A panic or a fatal kernel fault has begun: its records draw even on a
+/// console a session holds.
 static PANIC: AtomicBool = AtomicBool::new(false);
 
-/// The panic handler calls this before it logs, so the panic reaches the screen.
+/// Called before a panic or a fatal kernel fault reports, so the report reaches
+/// the screen: by `output_accounting::panicking()` at the start of both panic
+/// handlers, and by each x86 kernel-fatal exception before its first record
+/// (`tests/console_fatal_mark_structure.rs`), the invalid-opcode halt among them.
 pub fn panic_began() {
     PANIC.store(true, Ordering::Release);
 }

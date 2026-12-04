@@ -1784,9 +1784,11 @@ class Driver:
             self.console_send('exit', paced=True)
         elif step == 9 and '[init] console session ended; restarting getty' in text:
             self.console_step = 10
-        elif step == 10 and 'Breenix login: ' in text:
+        elif step == 10 and text == 'Breenix login: ':
             # Getty writes its prompt only after it has reacquired the console, on a
-            # cleared screen and with no marker of its own there.
+            # cleared screen and with no marker of its own there. The reset and clear in
+            # front of it start a line, so the prompt is the whole line: another writer's
+            # line that merely contains the prompt's text is not it.
             self.console_step = 11
             self.console_done = True
             self.event('console-logout-returned-to-getty')

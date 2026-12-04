@@ -680,7 +680,8 @@
           },
           {
             "name": "Getty reacquired the console and prompted after logout",
-            "marker": "Breenix login: "
+            "marker": "Breenix login: ",
+            "match": "line"
           }
         ]
       }

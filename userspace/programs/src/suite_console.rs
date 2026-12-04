@@ -478,14 +478,18 @@ fn screen_log_quiet_in_session() -> CaseResult {
         libbreenix::process::waitpid(pid.raw() as i32, &mut status, 0).map_err(|e| format!("waitpid: {e}"))?;
         require(status == 0, "INFO producer failed")?;
         // This is a real invalid memory request, refused before any mapping: a WARN record.
+        let warn = "sys_mmap: length is 0";
+        let warns = || std::fs::read_to_string("/proc/kmsg").map(|log| log.matches(warn).count())
+            .map_err(|e| format!("root kmsg: {e}"));
+        let warns_before = warns()?;
         let ret = unsafe { raw::syscall6(nr::MMAP, 0, 0, 3, 0x22, u64::MAX, 0) };
         require(ret as i64 == -22, "zero-length mmap did not fail with EINVAL")?;
-        // Both records reach the kernel log; then a TTY row is drawn after them.
+        // Both records, this WARN a new one, reach the kernel log; then a TTY row is drawn after them.
         let info = format!("sys_setsid: process {} created new session", pid.raw());
         let mut logged = false;
         for _ in 0..20 {
             let log = std::fs::read_to_string("/proc/kmsg").map_err(|e| format!("root kmsg: {e}"))?;
-            if log.contains(&info) && log.contains("sys_mmap: length is 0") { logged = true; break; }
+            if log.contains(&info) && log.matches(warn).count() > warns_before { logged = true; break; }
             pause()?;
         }
         require(logged, "the INFO and WARN records did not reach the kernel log")?;
@@ -1383,8 +1387,9 @@ fn getty_held_screen_only_prompt() -> CaseResult {
             &format!("tty1's held login screen shows {shown:?}"))?;
         let check = screen_check()?;
         identical(&check)?;
-        require(check.lines().filter(|l| l.starts_with("console row: ")).all(|l| l == "console row: Breenix login:"),
-            "the displayed tty1 rows are not the login prompt alone")?;
+        let displayed: Vec<_> = check.lines().filter(|l| l.starts_with("console row: ")).collect();
+        require(displayed == ["console row: Breenix login:"],
+            &format!("the displayed tty1 rows are {displayed:?}, not the login prompt alone"))?;
         activate(1)
     })
 }

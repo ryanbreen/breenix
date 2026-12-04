@@ -1574,7 +1574,7 @@ authentication, the whole answer line `metal-login-ok 42`, the root-only `/proc/
 with that answer on a row,
 logout (init's `[init] console session ended; restarting getty` line) and a new login prompt, which getty writes only
 after it has reacquired the console as its controlling terminal. Getty draws its first prompt on a cleared screen
-(CUP then ED 2) and keeps its `[getty] console acquired` marker in its service log, off the screen. Its run records `input: sol` and
+(RIS, then CUP and ED 2, so the last session's pen and modes are gone too) and keeps its `[getty] console acquired` marker in its service log, off the screen. Its run records `input: sol` and
 `evidenceEligible: true`.
 
 The recovery form `--mode console --input sol --disk install` remains available.

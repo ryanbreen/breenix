@@ -14,12 +14,15 @@ use std::os::unix::io::FromRawFd;
 
 const O_NOCTTY: u32 = 0o400;
 const PROMPT: &[u8] = b"Breenix login: ";
-/// The first prompt starts on a blank screen: ECMA-48 CUP (cursor to row 1,
-/// column 1) and ED 2 (erase the whole display) erase the terminal's earlier
-/// output (boot or service messages, the last session's output) from the login
-/// screen. One write keeps the clear and the prompt together; the service log
-/// copy gets the prompt alone.
-const FIRST_PROMPT: &[u8] = b"\x1b[H\x1b[2JBreenix login: ";
+/// The first prompt starts on a blank screen in the terminal's initial state:
+/// ECMA-48 RIS (reset to initial state) drops whatever the last session left
+/// set (a concealing or reverse pen, the alternate screen, a scroll region,
+/// a hidden cursor), then CUP (cursor to row 1, column 1) and ED 2 (erase the
+/// whole display) erase the terminal's earlier output (boot or service
+/// messages, the last session's output) from the login screen. One write keeps
+/// the reset, the clear and the prompt together; the service log copy gets the
+/// prompt alone.
+const FIRST_PROMPT: &[u8] = b"\x1bc\x1b[H\x1b[2JBreenix login: ";
 /// An empty name reprompts on a new line of the same screen.
 const REPROMPT: &[u8] = b"\nBreenix login: ";
 
@@ -124,8 +127,13 @@ fn main() {
     let mut output = copy(Fd::STDOUT);
     let mut errors = copy(Fd::STDERR);
     if let Err(e) = run(&mut output) {
-        if let Some(log) = &mut errors { let _ = writeln!(log, "getty: {}", e); }
-        eprintln!("getty: {}", e);
+        // A supervised getty's error is a diagnostic for its service log, not
+        // the login screen (ruling DEV-235); an unsupervised one has only its
+        // terminal to report on.
+        match &mut errors {
+            Some(log) => { let _ = writeln!(log, "getty: {}", e); }
+            None => eprintln!("getty: {}", e),
+        }
         std::process::exit(1);
     }
 }
