@@ -6567,6 +6567,17 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
     }
 
     let frame_used_before = frame_allocator_used_frames();
+    // DEV-242(3a), DEV-248(3): the orphan verdict counts the frames this
+    // thread claims in the stress window (`frame_tally`); the global used
+    // count, which heap growth (#3302) and other test threads move, is printed
+    // only.
+    let frame_window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => Some(window),
+        Err(reason) => {
+            note_failure(&mut first_failure, &mut violations, reason);
+            None
+        }
+    };
     // #646: the global slot counters move for each kernel stack the system
     // allocates or frees, so they cannot carry the oracle's own allocation/return
     // equality. Enrol the slots this loop allocates and match the returns by slot
@@ -6642,6 +6653,10 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
     let stress_after = crate::memory::kernel_stack::kernel_stack_pool_counters();
     let cohort_after = crate::memory::kernel_stack::kernel_stack_cohort_counters();
     let frame_used_after = frame_allocator_used_frames();
+    let frame_window = frame_window.map(|window| window.close());
+    if let Some(window) = frame_window.as_ref() {
+        window.print("KSTACK_OWNER");
+    }
     measurements.slot_alloc_delta = stress_after
         .slots_allocated
         .saturating_sub(stress_before.slots_allocated);
@@ -6682,7 +6697,13 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
         .frames_released
         .saturating_sub(cohort_before.frames_released);
     measurements.frame_used_delta = frame_used_after as i64 - frame_used_before as i64;
-    measurements.frame_used_bounded = u64::from(measurements.frame_used_delta < 128);
+    // 1 when the stress window kept no frame it claimed (the tally's verdict);
+    // `frame_used_delta` above is the global count, printed only.
+    measurements.frame_used_bounded = u64::from(
+        frame_window
+            .as_ref()
+            .is_some_and(|window| window.kept_nothing()),
+    );
     measurements.drop_refused_live = stress_after
         .drop_refused_live
         .saturating_sub(stress_before.drop_refused_live);
@@ -7190,18 +7211,24 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
             "ownership stress did not release one stack of frames per returned stack",
         );
     }
-    if measurements.frame_used_delta >= 128 {
-        note_failure(
-            &mut first_failure,
-            &mut violations,
-            "ownership stress orphaned at least one stack of frames",
-        );
-    }
+    // DEV-242(3a), DEV-248(3): a frame the stress window claimed and kept is
+    // an orphan, whatever the heap or other threads did to the global count.
     if measurements.frame_used_bounded != 1 {
         note_failure(
             &mut first_failure,
             &mut violations,
-            "ownership stress frame-used bound flag was not asserted",
+            "ownership stress kept a frame it claimed",
+        );
+    }
+    // Anti-vacuity: the tally saw at least the cohort's own stack frames.
+    let tally_stack_frames = frame_window.as_ref().map_or(0, |window| {
+        window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS]
+    });
+    if tally_stack_frames < stack_pages * measurements.cohort_enrolled {
+        note_failure(
+            &mut first_failure,
+            &mut violations,
+            "ownership stress tally did not see its stacks' frames",
         );
     }
     if measurements.drop_refused_live != 0 {
