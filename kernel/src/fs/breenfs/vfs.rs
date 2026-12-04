@@ -1210,6 +1210,7 @@ struct DeniedGrant {
 #[derive(Debug)]
 enum AdmissionError {
     Denied(DeniedGrant),
+    ReleaseViewBusy,
     Other(Errno),
 }
 impl From<Errno> for AdmissionError {
@@ -1222,6 +1223,7 @@ impl AdmissionError {
     fn errno(&self) -> Errno {
         match self {
             Self::Denied(_) => Errno(ENOSPC),
+            Self::ReleaseViewBusy => Errno(EAGAIN),
             Self::Other(error) => *error,
         }
     }
@@ -2690,9 +2692,9 @@ impl<W: Wait> MountState<W> {
         operation: Operation,
         bound: u64,
         edit: impl FnOnce(&mut FilesView<W>) -> Result<(), ops::Error>,
-    ) -> Result<FilesView<W>, Errno> {
+    ) -> Result<FilesView<W>, AdmissionError> {
         if self.files.log.is_some() || self.dirty_bytes != 0 {
-            return Err(Errno(ENOSPC));
+            return Err(AdmissionError::ReleaseViewBusy);
         }
         let last_root = self.roots.len() == 2 && operation == Operation::DeleteSnapshot;
         let before = self.low_stock();
@@ -2723,7 +2725,7 @@ impl<W: Wait> MountState<W> {
         operation: Operation,
         bound: u64,
         edit: impl FnOnce(&mut FilesView<W>) -> Result<(), ops::Error>,
-    ) -> Result<(), Errno> {
+    ) -> Result<(), AdmissionError> {
         self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         let trial = self.trial_release(operation, bound, edit)?;
         let blocks = trial.admission_allocated().saturating_sub(self.files.admission_allocated());
@@ -5062,6 +5064,26 @@ impl<W: Wait + 'static> BreenFs<W> {
             let denial = match result {
                 Ok(grant) => return Ok((state, grant)),
                 Err(AdmissionError::Denied(denial)) => denial,
+                Err(AdmissionError::ReleaseViewBusy) => {
+                    // A release needs real FREE placement. Wait for the
+                    // frozen cut, help materialize its replay, or drain open
+                    // dirty data, then revalidate the whole operation.
+                    let observed = self.inner.signal.epoch();
+                    let pending = state.pending.is_some();
+                    let can_replay = state.replaying() && memory::ready(state.memory_wait);
+                    drop(state);
+                    if self.is_worker() {
+                        self.inner.worker_deferred.store(true, Ordering::Release);
+                        return Err(Errno(EAGAIN));
+                    }
+                    if pending {
+                        self.mutation_wait(cost, observed, None)?;
+                    } else if !can_replay {
+                        self.await_publication(cost, observed)?;
+                    }
+                    state = readmit()?;
+                    continue;
+                }
                 Err(AdmissionError::Other(error)) => {
                     if error == Errno(ENOSPC) {
                         self.note_refusal(&state, cost, state.durable.generation, None);

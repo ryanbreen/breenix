@@ -172,6 +172,7 @@ assertions. Mounted timings include selection, evaluation and replay.
 - The mount keeps the installed generation's FREE units next to its
   superblock, updated at each install, because the D8 scratch fork has no
   FREE index to read.
+- A low-stock release waits and revalidates through ordinary publication admission when the view is scratch-backed or has uncaptured dirty data, because neither view can price a settled post-image.
 - A single-root refusal records the operation's own limit (`A`, or the
   release limit) as the ledger observation's last field, where main records
   `A_main`.
