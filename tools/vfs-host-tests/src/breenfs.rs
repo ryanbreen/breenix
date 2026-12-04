@@ -26,6 +26,8 @@ pub mod ops;
 pub mod ordered;
 #[path = "../../../kernel/src/fs/breenfs/recover.rs"]
 pub mod recover;
+#[path = "../../../kernel/src/fs/breenfs/recovery_service.rs"]
+pub mod recovery_service;
 #[path = "../../../kernel/src/fs/breenfs/reserve.rs"]
 pub mod reserve;
 #[path = "../../../kernel/src/random/siphash.rs"]

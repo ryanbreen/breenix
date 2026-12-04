@@ -29,6 +29,7 @@ fn stock(units: u64) -> Stock {
 
 fn cut(units: u64, deletion_floor: Stock) -> PricedCut {
     PricedCut {
+        generation: 1,
         free: stock(units),
         deletion_floor,
     }
@@ -40,7 +41,7 @@ fn reap(before: PricedCut, after: PricedCut) -> SettledStep {
         after,
         peak: REAP,
         kind: StepKind::Ordinary,
-        deletion_in_progress: false,
+        deletion_in_progress: None,
     }
 }
 
@@ -88,7 +89,13 @@ fn publish_reap(
     let blocks = txn.reap_reservation_blocks().unwrap();
     let dead = txn.reap_step().unwrap().unwrap();
     txn.settle().unwrap();
+    let step = SettledStep {
+        before: PricedCut { generation: installed.generation, ..step.before },
+        after: PricedCut { generation: installed.generation + 1, ..step.after },
+        ..step
+    };
     let grant = ledger.reserve_settled(
+        installed.generation,
         step.before.free.blocks,
         blocks,
         Operation::DeleteSnapshot,
@@ -137,7 +144,7 @@ fn reserve_result(
     step: SettledStep,
 ) -> Result<(), Error> {
     let grant =
-        ledger.reserve_settled(step.before.free.blocks, step.peak.blocks, operation, step)?;
+        ledger.reserve_settled(step.before.generation, step.before.free.blocks, step.peak.blocks, operation, step)?;
     ledger.release(grant);
     Ok(())
 }
@@ -211,10 +218,15 @@ fn a_staged_roots_floor_survives_attach_and_detach() {
         .unwrap();
         assert_eq!(roots.len(), 1);
         assert_eq!(format::Root::decode(&roots[0].1).unwrap().name, b"staged");
-        route_envelope(1, 79)
+        let txn = Transaction::new_owned(
+            DeviceStore(device.as_ref()), sb.space_root, sb.generation + 1,
+        ).unwrap();
+        route_envelope(u64::from(sb.space_root.level), txn.space_node_count())
     };
     let mut ledger = Ledger::new(10_485);
     let mut outcomes = Vec::new();
+    let detached_floor = floor();
+    assert_ne!(detached_floor, FLOOR, "fixture has its own installed SPACE geometry");
     for action in [0, 1, 2] {
         match action {
             1 => {
@@ -232,7 +244,9 @@ fn a_staged_roots_floor_survives_attach_and_detach() {
             }
         );
         let deletion_floor = floor();
-        let step = reap(cut(554, deletion_floor), cut(395, deletion_floor));
+        assert_eq!(deletion_floor, detached_floor);
+        let after = deletion_floor.units - 1;
+        let step = reap(cut(after + REAP.units, deletion_floor), cut(after, deletion_floor));
         outcomes.push(reserve_result(&mut ledger, Operation::DeleteSnapshot, step));
     }
     assert_eq!(outcomes, [Err(Error::ENOSPC); 3]);
@@ -253,7 +267,7 @@ fn below_floor_only_funded_nondecreasing_steps_rebuild() {
                 units: peak,
             },
             kind: StepKind::Rebuild,
-            deletion_in_progress: false,
+            deletion_in_progress: None,
         };
         assert_eq!(
             reserve_result(&mut ledger, Operation::DeleteSnapshot, step),
@@ -288,6 +302,7 @@ fn below_floor_only_funded_nondecreasing_steps_rebuild() {
             "units grow but gross FREE falls",
             SettledStep {
                 after: PricedCut {
+                    generation: rebuild.after.generation,
                     free: lower_blocks,
                     deletion_floor: FLOOR,
                 },
@@ -337,13 +352,13 @@ fn deletion_suffix_has_priority_and_only_installed_promotion_funds_retry() {
     // The protected prefix can install below the floor, and until its
     // promotion installs even a stock-neutral unrelated step must wait.
     let protected = SettledStep {
-        kind: StepKind::DeletionRoute,
+        kind: StepKind::DeletionRoute(2),
         ..reap(start, cut(395, FLOOR))
     };
     let after_drop = protected.after;
     let fence = SettledStep {
         kind: StepKind::Rebuild,
-        deletion_in_progress: true,
+        deletion_in_progress: Some(2),
         peak: Stock {
             blocks: 0,
             units: 0,
@@ -352,8 +367,8 @@ fn deletion_suffix_has_priority_and_only_installed_promotion_funds_retry() {
     };
     let retry = reap(after_drop, cut(236, FLOOR));
     let promotion = SettledStep {
-        kind: StepKind::DeletionRoute,
-        deletion_in_progress: true,
+        kind: StepKind::DeletionRoute(2),
+        deletion_in_progress: Some(2),
         ..reap(after_drop, cut(636, FLOOR))
     };
     let installed = promotion.after;
@@ -371,4 +386,69 @@ fn deletion_suffix_has_priority_and_only_installed_promotion_funds_retry() {
         ]
     );
     assert_eq!(ledger.outstanding(), 0);
+}
+
+#[test]
+fn settled_candidates_cannot_share_an_installed_cut() {
+    let mut ledger = Ledger::new(0);
+    let before = cut(640, FLOOR);
+    let step = reap(before, cut(481, FLOOR));
+    let first = ledger.reserve_settled(
+        before.generation, before.free.blocks, REAP.blocks, Operation::Allocate, step,
+    ).unwrap();
+    let second = ledger.reserve_settled(
+        before.generation, before.free.blocks, REAP.blocks, Operation::Allocate, step,
+    );
+    assert_eq!(second.err(), Some(Error::ENOSPC));
+    ledger.release(first);
+    let stale = ledger.reserve_settled(before.generation + 1, before.free.blocks,
+        REAP.blocks, Operation::Allocate, step);
+    assert_eq!(stale.err(), Some(Error::ENOSPC), "a fence keeps stock but changes the cut");
+}
+
+#[test]
+fn protected_route_excludes_a_second_route_but_allows_funded_ordinary_work() {
+    let mut ledger = Ledger::new(0);
+    let before = cut(640, FLOOR);
+    let ordinary = SettledStep {
+        deletion_in_progress: Some(2),
+        ..reap(before, cut(481, FLOOR))
+    };
+    let other = SettledStep {
+        kind: StepKind::DeletionRoute(3),
+        ..ordinary
+    };
+    let decisions = [other, ordinary]
+        .map(|step| reserve_result(&mut ledger, Operation::DeleteSnapshot, step));
+    assert_eq!(decisions, [Err(Error::ENOSPC), Ok(())]);
+}
+
+#[test]
+fn settled_grant_requires_blocks_even_when_units_fit() {
+    let mut ledger = Ledger::new(0);
+    let start = PricedCut {
+        generation: 1,
+        free: Stock { blocks: 1000, units: 250 },
+        deletion_floor: Stock { blocks: 0, units: 0 },
+    };
+    // The exact metadata and data placement costs 1001 blocks.
+    let step = SettledStep {
+        before: start,
+        after: start,
+        peak: Stock { blocks: 1001, units: 1 },
+        kind: StepKind::Ordinary,
+        deletion_in_progress: None,
+    };
+    assert_eq!(step.check(), Err(Error::ENOSPC));
+    let after = PricedCut {
+        generation: 2,
+        free: Stock { blocks: 900, units: 225 },
+        deletion_floor: Stock { blocks: 901, units: 220 },
+    };
+    let step = SettledStep {
+        after,
+        peak: Stock { blocks: 100, units: 25 },
+        ..step
+    };
+    assert_eq!(reserve_result(&mut ledger, Operation::Allocate, step), Err(Error::ENOSPC));
 }

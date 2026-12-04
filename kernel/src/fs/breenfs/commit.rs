@@ -316,7 +316,7 @@ impl FrozenCommit {
             waiter.status.store(status, Ordering::Release);
         }
     }
-    fn prepare<S: NodeStore, D: DataRuns>(
+    pub(super) fn prepare<S: NodeStore, D: DataRuns>(
         &self,
         device: &dyn BlockDevice,
         txn: &mut Transaction<'_, S>,
@@ -546,7 +546,7 @@ impl PreparedCommit {
                 start + (bytes.len() / BLOCK_SIZE) as u64 > addr
             })
     }
-    fn write_direct(
+    pub(super) fn write_direct(
         &self,
         device: &dyn BlockDevice,
         data: &impl DataRuns,

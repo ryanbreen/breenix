@@ -165,6 +165,16 @@ impl SpaceState {
         }
     }
 
+    pub(super) fn recovery_dead_count(&self) -> u64 {
+        self.dead.count()
+    }
+    pub(super) fn recovery_index_bytes(&self) -> Option<usize> {
+        self.free.range_count().checked_mul(256)?
+            .checked_add(self.dead.addresses.len().checked_mul(128)?)
+    }
+    pub(super) fn recovery_space_nodes(&self) -> u64 {
+        self.space_nodes
+    }
     pub fn free(&self) -> &space::FreeIndex {
         &self.free
     }
@@ -231,13 +241,14 @@ impl<S> View<'_, S> {
 impl<S: NodeStore> NodeStore for View<'_, S> {
     fn read_node(&self, ptr: BlockPtr) -> Result<Arc<Node>, btree::Error> {
         if let Some(node) = self.private(ptr.addr) {
+            self.base.fetch_work()?;
             return read_private(node, ptr);
         }
         if let Some(copy) = self.pool.and_then(|pool| pool.copy(ptr)) {
             return Ok(copy.clone());
         }
         if let Some((key, node)) = self.reads.borrow().as_ref().and_then(|reads| reads.get(&ptr.addr)) {
-            if *key == ptr { return Ok(node.clone()); }
+            if *key == ptr { self.base.fetch_work()?; return Ok(node.clone()); }
         }
         let node = self.base.read_node(ptr)?;
         if let Some(reads) = self.reads.borrow_mut().as_mut() {
@@ -248,10 +259,12 @@ impl<S: NodeStore> NodeStore for View<'_, S> {
     }
     fn get(&self, addr: u64) -> Result<Vec<u8>, btree::Error> {
         if let Some(node) = self.private(addr) {
+            self.base.fetch_work()?;
             return node.encode().map(|(_, bytes)| bytes);
         }
         self.base.get(addr)
     }
+    fn item_work(&self, count: u64) -> Result<(), btree::Error> { self.base.item_work(count) }
     fn put(&mut self, _: u64, _: Vec<u8>) -> Result<(), btree::Error> {
         Err(btree::Error::Store)
     }
@@ -301,6 +314,7 @@ pub struct Transaction<'a, S> {
     // has it); settlement applies the SPACE edits.
     promotion: Option<space::Promotion>,
     promoted: bool,
+    recovery: Option<RecoveryWork>,
     failure: Option<Error>,
     // Counts successful changes, so a caller can tell whether an error came
     // before or after an operation's first change (E1-15 review C1).
@@ -324,6 +338,23 @@ pub struct Transaction<'a, S> {
     // a head and a count entry (review C2).
     planned_counts: usize,
 }
+/// Private settlement observations and limits for one recovery candidate.
+#[derive(Default)]
+pub struct RecoveryWork {
+    limit: u64,
+    edit_limit: u64,
+    pub space_edits: u64,
+    pub splits: u64,
+    pub retirements: u64,
+    pub ref_edits: u64,
+    pub dead_edits: u64,
+    pub ref_delta: i64,
+    pub dead_delta: i64,
+    pub pending_delta: i64,
+    pub pending: OrderedMap<u64, Option<format::Pending>>,
+    pub released: Vec<(u64, u64)>,
+}
+
 /// Tree geometry for the caller's reservation policy.
 pub struct ReservationPaths {
     pub uncopied_fs_nodes: u64,
@@ -370,6 +401,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             staged: OrderedMap::new(),
             promotion: None,
             promoted: false,
+            recovery: None,
             failure: None,
             changes: 0,
             next_root_id: 0,
@@ -438,6 +470,21 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub fn new_owned(base: S, space_root: BlockPtr, generation: u64) -> Result<Self, Error> {
         Self::with_backing(Backing::Owned(base), space_root, generation, None)
     }
+    /// Build the recovery indices using bounded streaming SPACE scans.
+    pub fn new_recovery(base: S, space_root: BlockPtr, generation: u64) -> Result<Self, Error> {
+        let (free, quarantine) = space::open(&base, space_root)?;
+        let state = SpaceState {
+            dead: DeadNodes { addresses: space::stream_dead(&base, space_root)? },
+            space_nodes: btree::reservation_nodes(&base, space_root, None, 0)?,
+            free,
+            quarantine,
+            data_goal: 0,
+            reuse_bound: None,
+            journal: None,
+        };
+        Self::new_owned_continuing(base, space_root, generation, state)
+    }
+
     /// Continue a mount from its preceding transaction's settled space state
     /// at this space root. This constructor walks no part of SPACE.
     pub fn new_owned_continuing(
@@ -803,8 +850,18 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         goal: Option<u64>,
         short_data: bool,
     ) -> Result<(u64, u64), Error> {
+        if let Some(work) = &self.recovery {
+            if kind == Kind::Data
+                || self.allocated_blocks.checked_add(length).is_none_or(|n| n > work.limit)
+            {
+                return Err(space::Error::ENOSPC.into());
+            }
+        }
         if !space::valid_shape(length, kind as u8, 1, crcs.len()) {
             return Err(Error::Space(space::Error::Invalid));
+        }
+        if self.recovery.is_some() {
+            self.base.get().memory_work(96 * 1024)?;
         }
         // The head's CRC copy is taken before the FREE index changes.
         let mut head_crcs = Vec::new();
@@ -818,7 +875,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             (start, length)
         } else {
             let mut choice = self.state.free.choose(length, goal, false);
-            if choice.is_none() {
+            if choice.is_none() && self.recovery.is_none() {
                 self.promote_eligible(u64::MAX)?;
                 choice = self.state.free.choose(length, goal, short_data);
             }
@@ -847,7 +904,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// Make PENDING released at or before G-2 allocatable, once per
     /// transaction: the FREE index gains it now, SPACE at settlement.
     fn promote_eligible(&mut self, bound: u64) -> Result<(), Error> {
-        if self.promoted || self.scratch.is_some() || self.state.journal.is_some() {
+        if self.promoted || self.recovery.is_some() || self.scratch.is_some() || self.state.journal.is_some() {
             return Ok(());
         }
         let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
@@ -1025,6 +1082,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 return Err(Error::Invalid);
             }
             for (start, length) in outgoing(&node)? {
+                self.base.get().item_work(1)?;
                 preemption_point();
                 self.release(start, length, h.level != 0)?;
             }
@@ -1058,6 +1116,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 return Err(Error::Invalid);
             }
             each_outgoing(node, |start, length| {
+                self.base.get().item_work(1)?;
                 preemption_point();
                 self.increment(start, length)
             })?;
@@ -1159,10 +1218,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// Insert into an FS tree. EXTENT insertion transfers a caller-owned data
     /// reference; replacement of a different REF releases the old reference.
     pub fn insert(&mut self, root: &mut BlockPtr, key: Key, value: &[u8]) -> Result<Option<btree::Value>, Error> {
-        self.change(root, key, Some(value))
+        self.change(root, key, Some(value), false)
     }
     pub fn delete(&mut self, root: &mut BlockPtr, key: Key) -> Result<Option<btree::Value>, Error> {
-        self.change(root, key, None)
+        self.change(root, key, None, false)
     }
     /// Remove one local inode's complete key range. The worker calls this on
     /// a private attempt so a refused cut cannot change a visible root.
@@ -1274,6 +1333,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         root: &mut BlockPtr,
         key: Key,
         value: Option<&[u8]>,
+        shrinking: bool,
     ) -> Result<Option<btree::Value>, Error> {
         self.healthy()?;
         let result = (|| {
@@ -1303,6 +1363,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             drop(old);
             let mut store = EditStore { txn: self, tree: 1 };
             let old = match value {
+                _ if shrinking => btree::shrink(&mut store, root, key, value)?,
                 Some(value) => btree::insert(&mut store, root, key, value)?,
                 None => btree::delete(&mut store, root, key)?,
             };
@@ -1356,6 +1417,84 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub fn set_reuse_bound(&mut self, bound: alloc::sync::Arc<core::sync::atomic::AtomicU64>) {
         self.state.reuse_bound = Some(bound);
     }
+    /// Enable bounded, FREE-only recovery preparation on a fresh transaction.
+    pub fn begin_recovery(&mut self, max_units: u64) -> Result<(), Error> {
+        self.publishable()?;
+        if self.allocated_blocks != 0 || self.state.journal.is_some() || self.recovery.is_some() {
+            return Err(Error::Invalid);
+        }
+        self.recovery = Some(RecoveryWork {
+            limit: max_units.checked_mul(4).ok_or(Error::Invalid)?,
+            edit_limit: max_units.checked_mul(8).and_then(|n| n.checked_add(4 * (63_954 + 1 + 64)))
+                .ok_or(Error::Invalid)?,
+            ..RecoveryWork::default()
+        });
+        self.begin_preparation();
+        Ok(())
+    }
+
+    pub(super) fn recovery_shrink(
+        &mut self, root: &mut BlockPtr, key: Key, value: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        if self.recovery.is_none() { return Err(Error::Invalid); }
+        self.change(root, key, value, true)?.ok_or(Error::Invalid)?;
+        Ok(())
+    }
+
+    pub(super) fn recovery_promote(
+        &mut self, runs: &[(u64, format::Pending)], reader: u64,
+    ) -> Result<(), Error> {
+        if self.recovery.is_none() || runs.is_empty() || runs.len() > 16 {
+            return Err(Error::Invalid);
+        }
+        let limit = self.generation.checked_sub(2).ok_or(Error::Invalid)?.min(reader);
+        let mut root = self.space_root;
+        for &(start, pending) in runs {
+            if pending.released_generation > limit { return Err(Error::Invalid); }
+            let result = space::promote_selected(
+                &mut EditStore { txn: self, tree: 2 }, &mut root, start, pending,
+            );
+            self.result(result.map_err(Error::from))?;
+        }
+        self.space_root = root;
+        let result = self.settle_changes();
+        self.result(result)?;
+        // Allocation and SPACE settlement are finished. Only now
+        // can the selected releases affect the installed FREE index.
+        for &(start, pending) in runs {
+            self.state.free.insert(start, pending.length)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn recovery_work(&self) -> Result<&RecoveryWork, Error> {
+        self.settled()?;
+        self.recovery.as_ref().ok_or(Error::Invalid)
+    }
+
+    /// The service owns an exact installed pending-run index. It carries the
+    /// FREE and DEAD indices forward but needs no duplicate quarantine history.
+    pub(super) fn take_recovery_space(&mut self) -> Result<SpaceState, Error> {
+        let mut state = self.take_space_state()?;
+        state.quarantine = space::Quarantine::default();
+        Ok(state)
+    }
+
+    pub(super) fn recovery_placement(&self, free: &space::FreeIndex) -> Result<u64, Error> {
+        self.settled()?;
+        let mut hash = 0u64;
+        for &addr in &self.allocated {
+            self.base.get().item_work(1)?;
+            if !free.contains_run(addr, 4) { return Err(Error::Invalid); }
+            hash = hash.rotate_left(7) ^ addr;
+        }
+        Ok(hash)
+    }
+
+    pub(super) fn recovery_allocations(&self) -> (u64, u64) {
+        (self.allocated_blocks / 4, self.space_allocated_blocks / 4)
+    }
+
     /// Make PENDING released at or before G-2 FREE in this transaction
     /// (design 2.5 reuse rule): the FREE index at once, SPACE at settlement.
     /// Releases after `bound`, the device's oldest pinned generation, stay
@@ -1373,6 +1512,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// Quarantine a range released in this generation; settlement writes the
     /// coalesced runs to PENDING.
     fn stage(&mut self, start: u64, length: u64) -> Result<(), Error> {
+        if let Some(work) = &mut self.recovery {
+            work.released.try_reserve(1).map_err(no_memory)?;
+            work.released.push((start, length));
+        }
         Ok(space::insert_run(&mut self.staged, start, length)?)
     }
     /// Apply deferred changes to the real COW SPACE tree: the promotion, ROOT
@@ -1407,6 +1550,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     }
                 }
             } else if let Some((extent, head)) = self.heads.pop_first() {
+                self.base.get().item_work(1)?;
                 self.apply_head(&mut root, extent, head)?;
             } else if !self.staged.is_empty() {
                 // Promotion during these edits only touches older generations.
@@ -1598,6 +1742,7 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
     fn take_decoded(&mut self, ptr: BlockPtr) -> Result<Arc<Node>, btree::Error> {
         if self.txn.known_count(ptr.addr, 4) == Some(1) {
             if let Some(node) = self.txn.nodes.remove(&ptr.addr) {
+                self.txn.base.get().fetch_work()?;
                 read_private(&node, ptr)?;
                 return Ok(node);
             }
@@ -1638,8 +1783,42 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
     fn reserve_owned(&mut self, ptr: BlockPtr, room: usize) -> Result<bool, btree::Error> {
         self.txn.reserve_owned(ptr, room).map_err(unchanged)
     }
+    fn item_work(&self, count: u64) -> Result<(), btree::Error> {
+        self.txn.base.get().item_work(count)
+    }
+    fn edit_work(&mut self, tree: u8) -> Result<(), btree::Error> {
+        self.item_work(1)?;
+        let result = (|| {
+            if let Some(work) = &mut self.txn.recovery {
+                if tree == 2 {
+                    if work.space_edits == work.edit_limit { return Err(space::Error::ENOSPC.into()); }
+                    work.space_edits += 1;
+                }
+            }
+            Ok(())
+        })();
+        self.bridge(result)
+    }
     fn item_changed(&mut self, key: Key, old: Option<&[u8]>, new: Option<&[u8]>) -> Result<(), btree::Error> {
-        if self.tree != 2 || key.item_type != format::FREE { return Ok(()); }
+        if self.tree != 2 { return Ok(()); }
+        let result = (|| {
+            if let Some(work) = &mut self.txn.recovery {
+                let delta = i64::from(new.is_some()) - i64::from(old.is_some());
+                match key.item_type {
+                    format::REF => { work.ref_edits += 1; work.ref_delta += delta; }
+                    format::DEAD => { work.dead_edits += 1; work.dead_delta += delta; }
+                    format::PENDING => {
+                        work.pending_delta += delta;
+                        let pending = new.map(format::Pending::decode).transpose()?;
+                        work.pending.put(key.offset, pending).map_err(no_memory)?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })();
+        self.bridge(result)?;
+        if key.item_type != format::FREE { return Ok(()); }
         let length = |payload: Option<&[u8]>| {
             payload.map_or(Ok(0), |bytes| {
                 let length = Free::decode(bytes)?.length;
@@ -1658,7 +1837,10 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
             let addr = self.txn.reserve(4, node_kind(self.tree)?, &[])?;
             // Only a new split node adds to the reachable topology. COW
             // internally calls reserve directly and replaces one node for one.
-            if self.tree == 2 { self.txn.space_nodes += 1; }
+            if self.tree == 2 {
+                self.txn.space_nodes += 1;
+                if let Some(work) = &mut self.txn.recovery { work.splits += 1; }
+            }
             Ok(addr)
         })();
         self.bridge(result)
@@ -1672,6 +1854,7 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
             self.txn.release(header.addr, 4, false)?;
             if self.tree == 2 {
                 self.txn.space_nodes = self.txn.space_nodes.checked_sub(1).ok_or(Error::Invalid)?;
+                if let Some(work) = &mut self.txn.recovery { work.retirements += 1; }
             }
             Ok(())
         })();
