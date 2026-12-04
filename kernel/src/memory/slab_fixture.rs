@@ -126,6 +126,10 @@ pub fn irq_entries(cpu: usize) -> u64 {
 /// kernel's: one service step, recorded when it acknowledges a request,
 /// with the IRQ entry that acknowledged it.
 pub fn drain_interrupt(cpu: usize) {
+    // Counted before the step can publish an acknowledgement and released
+    // after the record is written: `settle_drain` waits out a step whose
+    // acknowledgement is published and whose record is not yet written.
+    IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
     let before = FIXTURE.acknowledged(cpu);
     FIXTURE.drain_interrupt(cpu, &mut KernelEnv);
     if FIXTURE.acknowledged(cpu) != before {
@@ -133,6 +137,35 @@ pub fn drain_interrupt(cpu: usize) {
         ACKED_IN_HARDIRQ.store(crate::per_cpu_aarch64::in_hardirq(), Ordering::SeqCst);
         ACKED_AT_ENTRY.store(irq_entries(cpu), Ordering::SeqCst);
         ACKS.fetch_add(1, Ordering::SeqCst);
+    }
+    IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// Fixture drain steps between their start and their record.
+static IN_FLIGHT: AtomicU32 = AtomicU32::new(0);
+
+/// Wait at most `limit_ns` until CPU `cpu`'s acknowledged generation has
+/// reached its latest fixture request generation and no drain step is
+/// between its acknowledgement and its record. A requester can see the acknowledgement
+/// and return before the handler writes the record, and a requester that
+/// timed out returns before a late drain interrupt arrives; either way a
+/// record read at once could miss an acknowledgement that the handler then
+/// makes. Returns whether it settled.
+pub fn settle_drain(cpu: usize, limit_ns: u64) -> bool {
+    let now = || crate::arch_ticks_to_nanos(crate::arch_read_timestamp());
+    let deadline = now().saturating_add(limit_ns);
+    loop {
+        // The acknowledgement first: a step that published it had already
+        // raised `IN_FLIGHT`, so the count read next includes it until its
+        // record is written.
+        let served = FIXTURE.acknowledged(cpu) >= FIXTURE.requested(cpu);
+        if served && IN_FLIGHT.load(Ordering::SeqCst) == 0 {
+            return true;
+        }
+        if now() >= deadline {
+            return false;
+        }
+        core::hint::spin_loop();
     }
 }
 

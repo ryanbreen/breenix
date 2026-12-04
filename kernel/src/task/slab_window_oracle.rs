@@ -62,6 +62,10 @@ const DAIF_I: u64 = 1 << 7;
 /// Rounds seeded on each CPU a case uses.
 const SEED: usize = 3;
 const ATTEMPTS: u32 = 5;
+/// How long a drain case waits for the handler's record to catch up with
+/// CPU A's mailbox (`slab_fixture::settle_drain`); 250 times the
+/// requester's own 200 µs wait.
+const DRAIN_SETTLE_NS: u64 = 50_000_000;
 
 /// The registers the trampoline loads (x0 to x15), then the frame.
 #[repr(C)]
@@ -805,6 +809,12 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let t_slow = T_SLOW.load(Ordering::SeqCst);
     let t_cpu = T_CPU.load(Ordering::SeqCst);
     let (ran, handler, ran_on, hardirq) = slab_fixture::record();
+    // R can return on the acknowledgement before the handler records it, or
+    // time out before a late drain interrupt arrives: let the record catch
+    // up with the mailbox before reading it (review of #3537, round 3).
+    if partner == Partner::Drain {
+        let _ = slab_fixture::settle_drain(CPU_A, DRAIN_SETTLE_NS);
+    }
     let drain = slab_fixture::drain_record();
     let drain_at = drain_entry(drain.acks, T_ENTRY_BEFORE.load(Ordering::SeqCst), drain.entry);
     let partner_result = if partner == Partner::Irq { handler } else { W_RESULT.load(Ordering::SeqCst) };
