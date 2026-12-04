@@ -292,6 +292,17 @@
    ]
   },
   {
+   "file": "kernel/src/console/mod.rs",
+   "owner": "E1-19",
+   "error": "the render thread logs that its metadata allocation failed and returns without drawing",
+   "rollback": "before the render thread draws any row: ShownRows::new returns None before either list is filled",
+   "functions": [
+    "ShownRows::new"
+   ],
+   "status": "converted",
+   "reason": "Both lists take their exact length with try_reserve_exact before resize, so the resizes stay within reserved room."
+  },
+  {
    "file": "kernel/src/console/panel.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -870,6 +881,19 @@
    "status": "converted"
   },
   {
+   "file": "kernel/src/fs/breenfs/node_cache.rs",
+   "owner": "E1-15",
+   "error": "none: a refused table or tracking reservation leaves the node uncached, and reads take the device miss path",
+   "rollback": "before the node is admitted to the decoded cache or the batch is tracked",
+   "functions": [
+    "DecodedLru::push",
+    "DecodedNodes::insert_locked",
+    "DecodedNodes::retire_overwritten_with_tracking"
+   ],
+   "status": "converted",
+   "reason": "insert_locked reserves the entry and bucket tables exactly (`slots`, from the mount's fixed limit) before resize, and calls DecodedLru::push only when a free slot exists or the entries are below `slots`. retire_overwritten_with_tracking takes try_reserve(1) before its push."
+  },
+  {
    "file": "kernel/src/fs/breenfs/ops.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
@@ -1044,6 +1068,17 @@
    "status": "converted"
   },
   {
+   "file": "kernel/src/fs/breenfs/space.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from reserve_ranges, before a range moves",
+   "rollback": "before the FREE index changes: reserve_ranges takes the undo room first",
+   "functions": [
+    "FreeIndex::take"
+   ],
+   "status": "converted",
+   "reason": "The undo push uses room reserve_ranges took: three undo entries per range. insert reserves one range and makes at most two takes and one put, remove reserves two and makes one take and two puts, and rollback replays with the journal taken out, so it pushes nothing."
+  },
+  {
    "file": "kernel/src/fs/breenfs/txn.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
@@ -1089,6 +1124,28 @@
    ],
    "status": "converted",
    "reason": "E1-15b (DEV-88(3)): the restartable preparation's copy of N's heads, ROOT changes, promotion and space state."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/txn.rs",
+   "owner": "E1-15",
+   "error": "an allocation-class tree error from FreeIndex::insert's reserve_ranges, which the recovery service returns as Error::Memory",
+   "rollback": "before the private recovery transaction is frozen: a refusal drops it with no disk change",
+   "functions": [
+    "Transaction::recovery_promote"
+   ],
+   "status": "converted",
+   "reason": "The flagged call is FreeIndex::insert, which reserves its ranges before it moves one."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/txn.rs",
+   "owner": "E1-15",
+   "error": "an allocation-class error, returned to its two callers (reap_step and the settlement that applies reference heads), which record it as the transaction's failure through Transaction::result",
+   "rollback": "in a recovery transaction, the recovery list's try_reserve(1) refuses before anything is recorded. insert_run's own reservation refuses after the caller's tree edit (a reap's SPACE edit, or settlement's reference edit) and, in recovery, after the release is in the recovery list; the error fails the transaction, and a recovery caller drops its private attempt",
+   "functions": [
+    "Transaction::stage"
+   ],
+   "status": "converted",
+   "reason": "The recovery list's push follows try_reserve(1) in the same branch; insert_run has its own converted row."
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
@@ -1593,6 +1650,17 @@
    ],
    "status": "converted",
    "reason": "#3347 restores the E1-14 rows after byte-path helpers moved from namei.rs."
+  },
+  {
+   "file": "kernel/src/fs/path_bytes.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the walk resolves the components: pending is the walk's own list",
+   "functions": [
+    "extend_components"
+   ],
+   "status": "converted",
+   "reason": "Each push follows try_reserve(1)."
   },
   {
    "file": "kernel/src/fs/permissions.rs",
@@ -2845,6 +2913,17 @@
    "reason": "Procfs owns the upload catalogue output and propagates its allocation refusal."
   },
   {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-19",
+   "error": "none: release_spare returns false and every row stays",
+   "rollback": "per table: the six tables and the backlog are each replaced independently. A refused one keeps its memory and rows, every successful replacement stands, and the call returns false when any was refused",
+   "functions": [
+    "Core::release_spare"
+   ],
+   "status": "converted",
+   "reason": "The backlog's replacement takes try_reserve_exact(len + retirement slots) before extend moves the queued requests into it."
+  },
+  {
    "file": "kernel/src/gpu/panic.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2897,6 +2976,17 @@
    "functions": [
     "Rows::try_copy"
    ]
+  },
+  {
+   "file": "kernel/src/gpu/rows.rs",
+   "owner": "E1-19",
+   "error": "none: a refused exact allocation returns false, and the table keeps its memory and its rows",
+   "rollback": "before any row moves",
+   "functions": [
+    "Rows::release_spare"
+   ],
+   "status": "converted",
+   "reason": "The replacement takes try_reserve_exact(len) before append moves the rows into it."
   },
   {
    "file": "kernel/src/gpu/screen.rs",
@@ -3558,6 +3648,18 @@
    "status": "ordered-map",
    "collects": 1,
    "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "grants: each grant is taken only after its own try_reserve; a refused one takes no trim (or no reap) grant and leaves that work for a later generation, independently of the other. touched: ENOMEM from the preparation, before reap admission; its error path releases the trim grant, and the caller parks the frozen generation for a retry, or abandons it when the generation is protected (already parked or waiting for memory)",
+   "rollback": "grant pushes: before the grant whose reservation refused is taken. touched: after the trim grant and the trim batch's edit to the private preparation copy; the trim grant is released and the copy is rolled back or dropped, so the installed generation is unchanged",
+   "functions": [
+    "BreenFs::commit_generation_attempt",
+    "BreenFs::prepare_attempt"
+   ],
+   "status": "converted",
+   "reason": "prepare_attempt takes frozen.grants.try_reserve(1 + reap) before the trim grant, try_reserve(1) before the reap grant, and touched.try_reserve(1) before its push. commit_generation_attempt pushes at most those two grants into the same list, which nothing else pushes to after the freeze."
   },
   {
    "file": "kernel/src/memory/file_map.rs",
@@ -5342,6 +5444,18 @@
    "reason": "DEV-68(1): the virtual directory name is copied into room reserved first."
   },
   {
+   "file": "kernel/src/fs/namei.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the walk returns a resolution: the stack and paths are the walk's own",
+   "functions": [
+    "frames_with_cache",
+    "walk_in"
+   ],
+   "status": "converted",
+   "reason": "Each frame push follows try_reserve(1), and each path's push and extend_from_slice follow try_reserve(name.len() + 1), in the same branch."
+  },
+  {
    "file": "kernel/src/drivers/block_wait.rs",
    "owner": "E1-18",
    "status": "converted",
@@ -5351,6 +5465,79 @@
     "AdmissionWait::wait"
    ],
    "reason": "The push links an intrusive wait node, not a heap collection; #3368 merged the site without a row (added by E1-13)."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/deferred.rs",
+   "owner": "E1-15",
+   "error": "none after creation: with_slots' try_reserve_exact refusal is ENOMEM when the overlay is created; a full batch or uncovered credit returns the record to the caller",
+   "rollback": "before the record is queued: a refused append hands the record back unchanged",
+   "functions": [
+    "EditQueue::admit_or_drain",
+    "EditQueue::append"
+   ],
+   "status": "converted",
+   "reason": "Each batch reserves `slots` record slots when it is created. grant refuses an append once the open batch holds `slots` records, seal swaps the two reserved lists, and retire swaps in a spare whose capacity it asserts is at least `slots`, so push_back stays within reserved room. admit_or_drain's flagged call is EditQueue::append."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/overlay.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from Pins::reserve (reserve_inserts) before the pin is taken; admit_namespace's flagged call is EditQueue::append, which allocates nothing",
+   "rollback": "before the node is pinned or the edit is queued",
+   "functions": [
+    "BreenFs::admit_namespace",
+    "BreenFs::open_deferred",
+    "PinSlot::install"
+   ],
+   "status": "converted",
+   "reason": "Pins::insert is OrderedMap::insert_reserved into room that PinSlot::reserve, or open_deferred's pins.reserve() under the same pins lock, took; each reservation covers the outstanding PinSlots plus one."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/recovery_service.rs",
+   "owner": "E1-15",
+   "error": "Error::Memory: the cleanup step is refused",
+   "rollback": "census and edit_inode: before the candidate is frozen. prepare and evaluate: after the private committer has frozen and prepared the candidate in memory and before its disk write; the candidate is dropped (in evaluate, before it advances the in-memory overlay). In replay, receipts written and installed before the refused one stay installed",
+   "functions": [
+    "census",
+    "edit_inode",
+    "evaluate",
+    "prepare"
+   ],
+   "status": "converted",
+   "reason": "census and evaluate take try_reserve(1) before each push; evaluate's come after prepare returns its candidate. edit_inode reserves limit + 1 entries, and its visits stop once the batch holds more than limit. prepare reserves exactly the pending and released counts before extend and extend_from_slice, after frozen.prepare."
+  },
+  {
+   "file": "kernel/src/fs/vfs/path_cache.rs",
+   "owner": "E1-14",
+   "error": "none: a refused page leaves the name uncached",
+   "rollback": "before the binding is published to the name page",
+   "functions": [
+    "fill_name"
+   ],
+   "status": "converted",
+   "reason": "The page comes from Page::try_new, and the flagged insert is NamePage::insert, which writes one way of the page's fixed bindings array."
+  },
+  {
+   "file": "kernel/src/memory/checkpoint.rs",
+   "owner": "E1-12",
+   "error": "NoMemory, which Deferred::new and fund_for_nodes map to ENOMEM. admit_namespace treats a refused fund as funding refused and takes the exact admission path; the mount's Deferred::new(ram).ok() mounts without deferred admission, which DEFERRED_ADMISSION keeps off today",
+   "rollback": "before the workspace or credits exist: dropping Budget and Credits returns what was taken",
+   "functions": [
+    "Credits::new",
+    "Loan::allocate",
+    "Workspace::new"
+   ],
+   "status": "converted",
+   "reason": "Workspace::new reserves its exact backing before resize. Credits::new reserves its class list exactly before its pushes. Loan::allocate checks alloc's null return; its flagged extend is Layout::extend, which does not allocate."
+  },
+  {
+   "file": "kernel/src/memory/frame_tally.rs",
+   "owner": "test",
+   "error": "none: TallySet::insert does not allocate; a full set records overflow in its flag. Built only with the boot_tests feature",
+   "rollback": "none: test fixture",
+   "functions": [
+    "note_claim"
+   ],
+   "reason": "memory/mod.rs declares frame_tally only with the boot_tests feature. The flagged insert is TallySet::insert, a store into a fixed static array of atomics, which does not allocate."
   },
   {
    "file": "kernel/src/process/unpublished.rs",
@@ -5378,6 +5565,19 @@
     "x86_shadow_proof_case"
    ],
    "reason": "boot_tests code: the E1-13 guard scans without that feature (E1-13 review of its rows)."
+  },
+  {
+   "file": "kernel/src/task/process_task.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM from the /proc/breenix/frames read",
+   "rollback": "before the read returns any bytes: the queues are only copied",
+   "functions": [
+    "PendingProcessReclaim::census_snapshot",
+    "census_queue",
+    "reclaim_receipt_census"
+   ],
+   "status": "converted",
+   "reason": "census_queue reserves the queue's length before its pushes, census_snapshot reserves its exact root count before extend, and reclaim_receipt_census reserves the snapshot count before its pushes."
   },
   {
    "file": "kernel/src/task/reclaim_busy_oracle.rs",
