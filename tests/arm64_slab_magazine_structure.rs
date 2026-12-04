@@ -518,3 +518,95 @@ fn a_store_inside_the_pop_window_is_refused() {
     let problems = window_violations(&fake);
     assert!(problems.iter().any(|problem| problem.contains("breenix_slab_pop makes 1 stores")), "{problems:?}");
 }
+
+/// Index just past the parenthesis that closes the one at `open`, skipping
+/// string literals.
+fn close_paren(code: &str, open: usize) -> usize {
+    let bytes = code.as_bytes();
+    assert_eq!(bytes[open], b'(');
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut i = open;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_string {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                in_string = false;
+            }
+        } else if c == b'"' {
+            in_string = true;
+        } else if c == b'(' {
+            depth += 1;
+        } else if c == b')' {
+            depth -= 1;
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    panic!("unbalanced parentheses from byte {open}");
+}
+
+/// An owner edits its magazines inline, outside its drain interrupt, only
+/// with IRQs and FIQs both masked (review of #3537, Critical). VMware
+/// delivers the GIC's interrupts as FIQs, so a wait loop that tests DAIF.I
+/// alone can serve its mailbox while a FIQ's hit or slow-path free edits the
+/// same magazines, or spins on the magazine lock the service holds.
+/// - `KernelEnv::masked` treats either DAIF.I or DAIF.F as masked.
+/// - `KernelEnv::quiet` runs its closure under `arch_without_interrupts`
+///   (which sets I and F) and names the CPU inside it.
+/// - Each `serve_mailbox` call in `magazine.rs`, apart from the drain
+///   interrupt's (taken with DAIF fully set), is inside an `env.quiet(`.
+#[test]
+fn inline_mailbox_service_runs_with_irqs_and_fiqs_masked() {
+    let kmem = strip_comments(&repo_text(KMEM));
+    let magazine = strip_comments(&repo_text(MAGAZINE));
+    let mut problems = Vec::new();
+    match one_function(&kmem, KMEM, "masked", "daif") {
+        Ok((_, body)) => {
+            let body = norm(body);
+            if !(body.contains("1 << 7") && body.contains("1 << 6")) {
+                problems.push(format!("KernelEnv::masked does not read both DAIF.I and DAIF.F: {body}"));
+            }
+        }
+        Err(problem) => problems.push(problem),
+    }
+    match one_function(&kmem, KMEM, "quiet", "named_cpu") {
+        Ok((_, body)) => {
+            if !norm(body).contains("crate::arch_without_interrupts(|| f(named_cpu()))") {
+                problems.push("KernelEnv::quiet does not name the CPU inside arch_without_interrupts".into());
+            }
+        }
+        Err(problem) => problems.push(problem),
+    }
+    let exempt: Vec<(usize, usize)> = ["serve_mailbox", "serve_mailbox_observed", "drain_interrupt"]
+        .iter()
+        .flat_map(|name| functions(&magazine, name))
+        .map(|(sig, body)| {
+            let start = sig.as_ptr() as usize - magazine.as_ptr() as usize;
+            (start, start + sig.len() + body.len())
+        })
+        .collect();
+    let quiet: Vec<(usize, usize)> = magazine
+        .match_indices("env.quiet(")
+        .map(|(at, needle)| (at, close_paren(&magazine, at + needle.len() - 1)))
+        .collect();
+    let mut served = 0;
+    for (at, _) in magazine.match_indices(".serve_mailbox(") {
+        served += 1;
+        let inside = |ranges: &[(usize, usize)]| ranges.iter().any(|&(from, to)| from < at && at < to);
+        if !inside(&exempt) && !inside(&quiet) {
+            let line = magazine[..at].lines().count();
+            problems.push(format!("{MAGAZINE}:{line} serves a mailbox outside `env.quiet(`"));
+        }
+    }
+    if served == 0 {
+        problems.push(format!("{MAGAZINE} never calls serve_mailbox"));
+    }
+    report(problems);
+}
