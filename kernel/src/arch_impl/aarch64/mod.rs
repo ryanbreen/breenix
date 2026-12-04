@@ -35,6 +35,7 @@ pub mod privilege;
 pub mod psci;
 pub mod return_work;
 pub mod smp;
+pub mod slab_window;
 pub mod sp_frame_slot;
 #[cfg(feature = "boot_tests")]
 pub mod sync_return_probe;

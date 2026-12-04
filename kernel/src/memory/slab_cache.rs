@@ -86,6 +86,13 @@ impl<T> SpinLock<T> {
         }
     }
 
+    /// The protected value's address, for code that reaches it without the
+    /// lock under a protocol of its own (ARM64's slab windows, which read
+    /// only the owner's own magazines).
+    pub fn data_ptr(&self) -> *mut T {
+        self.value.get()
+    }
+
     #[inline]
     pub fn try_lock(&self) -> Option<Guard<'_, T>> {
         if self.held.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {

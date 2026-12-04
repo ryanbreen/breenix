@@ -8065,6 +8065,20 @@ fn test_preempt_window_oracle() -> TestResult {
     }
 }
 
+/// Plan section 24.7(2): an interrupt-context allocation, a preemption, a
+/// migration and an owner drain at each boundary of the slab magazine hit
+/// (`task::slab_window_oracle`).
+fn test_slab_window_oracle() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::task::slab_window_oracle::run()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Fail("slab_window_oracle is an ARM64 test")
+    }
+}
+
 // =============================================================================
 // ProcessContext Stage Tests
 // =============================================================================
@@ -11188,6 +11202,13 @@ static SCHEDULER_TESTS: &[TestDef] = &[
         func: test_preempt_window_oracle,
         arch: Arch::Aarch64,
         timeout_ms: 60000,
+        stage: TestStage::PostScheduler,
+    },
+    TestDef {
+        name: "slab_window_oracle",
+        func: test_slab_window_oracle,
+        arch: Arch::Aarch64,
+        timeout_ms: 180000,
         stage: TestStage::PostScheduler,
     },
 ];

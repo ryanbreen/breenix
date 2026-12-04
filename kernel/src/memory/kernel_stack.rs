@@ -21,7 +21,7 @@ use crate::memory::kva_extent::Allocation;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "boot_tests")]
-use core::sync::atomic::AtomicU8;
+use core::sync::atomic::{AtomicU8, AtomicUsize};
 #[cfg(target_arch = "x86_64")]
 use x86_64::VirtAddr;
 
@@ -100,6 +100,19 @@ static KSTACK_COHORT_RETURNED: AtomicU64 = AtomicU64::new(0);
 static KSTACK_COHORT_DOUBLE_RETURN: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "boot_tests")]
 static KSTACK_FOREIGN_RETURNED: AtomicU64 = AtomicU64::new(0);
+// DEV-248(3): frames by owner. The global frame counters and the global slot
+// counters are counted at different points of an allocation (before and after
+// its 128 KiB zeroing), so one allocation on another CPU straddling a read
+// splits them by one stack. Each slot records the frames its current
+// allocation counted, and a cohort enrolment or return carries that slot's
+// frames into the cohort's own totals, which no other owner's stack can reach.
+#[cfg(feature = "boot_tests")]
+static KSTACK_SLOT_FRAMES_MAPPED: [AtomicU64; COHORT_TABLE_SLOTS] =
+    [const { AtomicU64::new(0) }; COHORT_TABLE_SLOTS];
+#[cfg(feature = "boot_tests")]
+static KSTACK_COHORT_FRAMES_MAPPED: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "boot_tests")]
+static KSTACK_COHORT_FRAMES_RELEASED: AtomicU64 = AtomicU64::new(0);
 #[cfg(all(feature = "boot_tests", target_arch = "x86_64"))]
 static KSTACK_QUIESCE_BASELINE_OUTSTANDING: AtomicU64 = AtomicU64::new(u64::MAX);
 #[cfg(all(feature = "boot_tests", target_arch = "x86_64"))]
@@ -138,8 +151,21 @@ fn cohort_note_allocation(index: usize) {
     if let Some(state) = KSTACK_COHORT_STATE.get(index) {
         state.store(COHORT_STATE_ABSENT, Ordering::Release);
     }
+    if let Some(frames) = KSTACK_SLOT_FRAMES_MAPPED.get(index) {
+        frames.store(0, Ordering::Release);
+    }
     #[cfg(target_arch = "x86_64")]
     quiesce_note_allocation(index);
+}
+
+/// Record the frames this slot's allocation counted in `KSTACK_FRAMES_MAPPED`,
+/// for the cohort to take if the slot is enrolled (DEV-248(3)).
+#[cfg(feature = "boot_tests")]
+#[inline]
+fn cohort_note_frames_mapped(index: usize, frames: u64) {
+    if let Some(slot_frames) = KSTACK_SLOT_FRAMES_MAPPED.get(index) {
+        slot_frames.store(frames, Ordering::Release);
+    }
 }
 
 #[cfg(all(feature = "boot_tests", target_arch = "x86_64"))]
@@ -168,16 +194,19 @@ fn quiesce_note_owned_or_returned(index: usize) {
 /// Classify a slot return by identity. Runs inside `KernelStack::drop`, before
 /// the slot's VA is released, so the index cannot be reallocated underneath
 /// the classification.
+///
+/// True for a cohort return (enrolled, not yet returned), whose released
+/// frames the caller adds to the cohort with `cohort_note_frames_released`.
 #[cfg(feature = "boot_tests")]
 #[inline]
-fn cohort_note_return(index: usize) {
+fn cohort_note_return(index: usize) -> bool {
     let Some(state) = KSTACK_COHORT_STATE.get(index) else {
         KSTACK_FOREIGN_RETURNED.fetch_add(1, Ordering::Relaxed);
         #[cfg(target_arch = "x86_64")]
         quiesce_note_owned_or_returned(index);
-        return;
+        return false;
     };
-    match state.compare_exchange(
+    let cohort = match state.compare_exchange(
         COHORT_STATE_ENROLLED,
         COHORT_STATE_RETURNED,
         Ordering::AcqRel,
@@ -185,16 +214,61 @@ fn cohort_note_return(index: usize) {
     ) {
         Ok(_) => {
             KSTACK_COHORT_RETURNED.fetch_add(1, Ordering::Relaxed);
+            true
         }
         Err(COHORT_STATE_RETURNED) => {
             KSTACK_COHORT_DOUBLE_RETURN.fetch_add(1, Ordering::Relaxed);
+            false
         }
         Err(_) => {
             KSTACK_FOREIGN_RETURNED.fetch_add(1, Ordering::Relaxed);
+            false
         }
-    }
+    };
     #[cfg(target_arch = "x86_64")]
     quiesce_note_owned_or_returned(index);
+    cohort
+}
+
+/// Add the frames a cohort return released to the cohort's own total.
+#[cfg(feature = "boot_tests")]
+#[inline]
+fn cohort_note_frames_released(cohort: bool, frames: u64) {
+    if cohort {
+        KSTACK_COHORT_FRAMES_RELEASED.fetch_add(frames, Ordering::Relaxed);
+    }
+}
+
+/// A `fn()` the next stack allocation runs between counting its frames and
+/// counting its slot, once (DEV-248(3)). It holds 0 while disarmed.
+#[cfg(feature = "boot_tests")]
+static COUNTER_WINDOW_PROBE: AtomicUsize = AtomicUsize::new(0);
+
+/// Arm `probe` to run inside the next stack allocation's counter window: after
+/// `KSTACK_FRAMES_MAPPED` has counted that stack and before
+/// `KSTACK_SLOTS_ALLOCATED` has. Whichever allocation reaches the window first
+/// takes it, on any CPU.
+#[cfg(feature = "boot_tests")]
+pub fn arm_counter_window_probe(probe: fn()) {
+    COUNTER_WINDOW_PROBE.store(probe as usize, Ordering::Release);
+}
+
+/// Disarm the probe. True when no allocation took it.
+#[cfg(feature = "boot_tests")]
+pub fn disarm_counter_window_probe() -> bool {
+    COUNTER_WINDOW_PROBE.swap(0, Ordering::AcqRel) != 0
+}
+
+#[cfg(feature = "boot_tests")]
+#[inline]
+fn run_counter_window_probe() {
+    let raw = COUNTER_WINDOW_PROBE.swap(0, Ordering::AcqRel);
+    if raw != 0 {
+        // SAFETY: `arm_counter_window_probe` is the one writer of a value
+        // other than 0, and it writes a `fn()`.
+        let probe = unsafe { core::mem::transmute::<usize, fn()>(raw) };
+        probe();
+    }
 }
 
 /// Identity-scoped slot accounting for the ownership oracle.
@@ -205,6 +279,10 @@ pub struct KernelStackCohortCounters {
     pub returned: u64,
     pub double_returned: u64,
     pub foreign_returned: u64,
+    /// Frames the enrolled slots' allocations counted as mapped.
+    pub frames_mapped: u64,
+    /// Frames the cohort's returns counted as released.
+    pub frames_released: u64,
 }
 
 #[cfg(feature = "boot_tests")]
@@ -214,6 +292,8 @@ pub fn kernel_stack_cohort_counters() -> KernelStackCohortCounters {
         returned: KSTACK_COHORT_RETURNED.load(Ordering::Relaxed),
         double_returned: KSTACK_COHORT_DOUBLE_RETURN.load(Ordering::Relaxed),
         foreign_returned: KSTACK_FOREIGN_RETURNED.load(Ordering::Relaxed),
+        frames_mapped: KSTACK_COHORT_FRAMES_MAPPED.load(Ordering::Relaxed),
+        frames_released: KSTACK_COHORT_FRAMES_RELEASED.load(Ordering::Relaxed),
     }
 }
 
@@ -629,6 +709,12 @@ impl KernelStack {
     pub fn enroll_in_measurement_cohort(&self) {
         if let Some(state) = KSTACK_COHORT_STATE.get(self.slot()) {
             state.store(COHORT_STATE_ENROLLED, Ordering::Release);
+            // Taken once: enrolling a slot again without a new allocation adds
+            // no frames, so the oracle's frames-per-stack check sees it.
+            let frames = KSTACK_SLOT_FRAMES_MAPPED
+                .get(self.slot())
+                .map_or(0, |slot_frames| slot_frames.swap(0, Ordering::AcqRel));
+            KSTACK_COHORT_FRAMES_MAPPED.fetch_add(frames, Ordering::Relaxed);
             KSTACK_COHORT_ENROLLED.fetch_add(1, Ordering::Relaxed);
             #[cfg(target_arch = "x86_64")]
             quiesce_note_owned_or_returned(self.slot());
@@ -647,10 +733,13 @@ impl KernelStack {
     /// the flush that covers them.
     fn return_slot(&self) {
         #[cfg(feature = "boot_tests")]
-        cohort_note_return(self.slot());
+        let cohort = cohort_note_return(self.slot());
         #[cfg(all(feature = "boot_tests", target_arch = "x86_64"))]
         live_note(self.slot(), false);
         free_stack_slot(self.allocation);
+        // The frames `free_stack_slot` just counted in `KSTACK_FRAMES_RELEASED`.
+        #[cfg(feature = "boot_tests")]
+        cohort_note_frames_released(cohort, KERNEL_STACK_PAGES);
         KSTACK_SLOTS_FREED.fetch_add(1, Ordering::Relaxed);
         if let Some(pid) = self.owner_pid {
             // This recorder runs inside Drop: it must remain allocation-free
@@ -707,6 +796,12 @@ pub fn allocate_kernel_stack() -> Result<KernelStack, &'static str> {
         return Err("kernel-stack allocator selected a live slot");
     }
     KSTACK_FRAMES_MAPPED.fetch_add(KERNEL_STACK_PAGES, Ordering::Relaxed);
+    #[cfg(feature = "boot_tests")]
+    cohort_note_frames_mapped(stack.slot, KERNEL_STACK_PAGES);
+    // Boot tests only: the ownership oracle reads its counters here, after this
+    // stack's frames are counted and before its slot is (DEV-248(3)).
+    #[cfg(feature = "boot_tests")]
+    run_counter_window_probe();
 
     // ROOT FIX (launcher-spawn EC=0x0/EC=0xe crash,
     // docs/planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md): scrub the

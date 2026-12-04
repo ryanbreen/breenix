@@ -1760,6 +1760,10 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     #[cfg(all(feature = "btrt", not(feature = "testing")))]
     kernel::test_framework::btrt::finalize();
 
+    // Plan section 24.9's unit costs, in measurement builds only.
+    #[cfg(feature = "slab_calibrate")]
+    kernel::memory::slab_calibrate::run();
+
     serial_println!();
     serial_println!("========================================");
     serial_println!("  Breenix ARM64 Boot Complete!");

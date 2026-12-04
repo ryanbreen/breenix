@@ -503,7 +503,8 @@ pub fn preempt_update_window() -> Option<(u64, u64)> {
 }
 
 /// The first statement of `handle_irq`: an IRQ or FIQ taken from EL1 inside
-/// a preempt-count window resumes at the window's start. It runs before the
+/// a preempt-count window or a slab magazine hit's window
+/// (`slab_window.rs`) resumes at the window's start. It runs before the
 /// switch decision, which reads and saves this frame's ELR.
 #[inline(always)]
 pub fn rewind_preempt_window(frame: *mut super::exception_frame::Aarch64ExceptionFrame) {
@@ -518,11 +519,17 @@ pub fn rewind_preempt_window(frame: *mut super::exception_frame::Aarch64Exceptio
     let (read_start, read_commit) = preempt_read_window();
     let update_start = breenix_preempt_update as usize as u64;
     let update_commit = breenix_preempt_update_commit as usize as u64;
+    // The slab magazine hits (plan section 24.4): an interrupt before the
+    // count's commit restarts the hit on the CPU the thread resumes on.
+    let (pop_start, pop_commit) = super::slab_window::pop_window();
+    let (push_start, push_commit) = super::slab_window::push_window();
     frame.elr = restart_point(
         frame.elr,
         &[
             Window { start: update_start, commit: update_commit },
             Window { start: read_start, commit: read_commit },
+            Window { start: pop_start, commit: pop_commit },
+            Window { start: push_start, commit: push_commit },
         ],
     );
 }
