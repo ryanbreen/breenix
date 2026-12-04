@@ -45,7 +45,7 @@
         },
         {
           "id": "log-quiet-in-session",
-          "title": "Only warnings and errors are drawn once a login session holds tty1"
+          "title": "Kernel records, warnings and errors included, stay off tty1 once a login session holds it"
         },
         {
           "id": "display-taken-stops-drawing",
@@ -354,6 +354,10 @@
         {
           "id": "independent-sessions",
           "title": "Sessions on two terminals have their own controlling terminals and process groups"
+        },
+        {
+          "id": "held-screen-only-prompt",
+          "title": "With getty holding tty1 for 3 s, its screen shows exactly the cleared login prompt"
         }
       ]
     },

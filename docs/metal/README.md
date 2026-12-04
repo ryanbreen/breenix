@@ -205,8 +205,9 @@ On x86 its lines keep the `[fbcon]` tag and `/proc/fbcon/check` the text below, 
   read take the same row token, so they do not interleave with the console's rows. When a process takes the display
   (`sys_take_over_display`) the console stops drawing.
 - **The log on the screen.** The console starts in init's session. While it is there, or in no session, records of
-  INFO and above are drawn; while another session has it as its controlling terminal (a getty and its login), only
-  warnings and errors are, so the per-second census does not scroll the user's session away. When that session ends
+  INFO and above are drawn; while another session has it as its controlling terminal (a getty and its login), kernel
+  records stay off the screen, warnings and errors included, until a panic (ruling DEV-235), so the login screen
+  and the user's session show only their own output. When that session ends
   the full log comes back. Serial keeps each record.
 - **Write-combining.** Each CPU programs the same page attribute table in its per-CPU init, before it is online:
   entry 1, power-up write-through and unused by the kernel, becomes write-combining (Intel SDM Vol. 3A, "Page

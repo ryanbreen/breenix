@@ -29,7 +29,7 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
         case("scanout-grid", "The scanned-out screen shows the foreground terminal's grid at the size rule's scale, and no diagnostic-only kernel line", screen_scanout_grid),
         case("cursor-drawn", "The cursor band is drawn in the cursor cell and in no other cell", screen_cursor_drawn),
         case("log-on-tty1", "Kernel records at INFO and above appear on tty1 while no login session holds it", screen_log_on_tty1),
-        case("log-quiet-in-session", "Only warnings and errors are drawn once a login session holds tty1", screen_log_quiet_in_session),
+        case("log-quiet-in-session", "Kernel records, warnings and errors included, stay off tty1 once a login session holds it", screen_log_quiet_in_session),
         case("display-taken-stops-drawing", "The console does not draw while a process owns the display", screen_display_taken_stops_drawing),
         case("display-released-redraws", "Giving the display back redraws the foreground terminal", screen_display_released_redraws),
     ]),
@@ -110,6 +110,7 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
         case("root-login-on-vt", "Root logs in with its own password on a numbered terminal under the shipped ROOT_LOGIN no", getty_root_login_on_vt),
         case("logout-reacquires", "After logout the terminal's getty is respawned and prompts again", getty_logout_reacquires),
         case("independent-sessions", "Sessions on two terminals have their own controlling terminals and process groups", getty_independent_sessions),
+        case("held-screen-only-prompt", "With getty holding tty1 for 3 s, its screen shows exactly the cleared login prompt", getty_held_screen_only_prompt),
     ]),
     category("keys", "Switching from the keyboard", &[
         case("alt-fn", "Alt+F1 to F6 switch from a text terminal", keys_alt_fn),
@@ -476,13 +477,27 @@ fn screen_log_quiet_in_session() -> CaseResult {
         let mut status = 0;
         libbreenix::process::waitpid(pid.raw() as i32, &mut status, 0).map_err(|e| format!("waitpid: {e}"))?;
         require(status == 0, "INFO producer failed")?;
-        // This is a real invalid memory request, refused before any mapping.
+        // This is a real invalid memory request, refused before any mapping: a WARN record.
         let ret = unsafe { raw::syscall6(nr::MMAP, 0, 0, 3, 0x22, u64::MAX, 0) };
         require(ret as i64 == -22, "zero-length mmap did not fail with EINVAL")?;
-        let text = wait_for_row("sys_mmap: length is 0")?;
-        require(!text.lines().any(|line| line.starts_with("console row: ") &&
-            line.contains(&format!("sys_setsid: process {} created new session", pid.raw()))),
-            "INFO was drawn during the login session")
+        // Both records reach the kernel log; then a TTY row is drawn after them.
+        let info = format!("sys_setsid: process {} created new session", pid.raw());
+        let mut logged = false;
+        for _ in 0..20 {
+            let log = std::fs::read_to_string("/proc/kmsg").map_err(|e| format!("root kmsg: {e}"))?;
+            if log.contains(&info) && log.contains("sys_mmap: length is 0") { logged = true; break; }
+            pause()?;
+        }
+        require(logged, "the INFO and WARN records did not reach the kernel log")?;
+        let after = marker("after-records")?;
+        tty_write(&format!("\r\n{after}\r\n"))?;
+        wait_for_row(&after)?;
+        pause()?;
+        let text = screen_check()?;
+        identical(&text)?;
+        let drawn = |needle: &str| text.lines().any(|line| line.starts_with("console row: ") && line.contains(needle));
+        require(!drawn(&info), "INFO was drawn during the login session")?;
+        require(!drawn("sys_mmap: length is 0"), "a WARN record was drawn during the login session")
     })
 }
 
@@ -1349,6 +1364,27 @@ fn getty_independent_sessions() -> CaseResult {
         require(vt_text(2)?.contains(&first) && vt_text(5)?.contains(&second),
             "a VT lost its independent login session")?;
         account.restore()?;
+        activate(1)
+    })
+}
+
+// Ruling DEV-235: a console getty holds shows the login prompt at the top of a
+// cleared screen, and that prompt alone stays there while it waits for a name.
+fn getty_held_screen_only_prompt() -> CaseResult {
+    measured(|| {
+        let _init = start_gettys()?;
+        wait_vt(1, "Breenix login: ")?;
+        activate(1)?;
+        libbreenix::time::sleep_ms(3_000).map_err(|e| format!("sleep: {e}"))?;
+        let text = vt_text(1)?;
+        let rows: Vec<_> = text.lines().map(str::trim_end).collect();
+        let shown: Vec<_> = rows.iter().filter(|row| !row.is_empty()).collect();
+        require(rows.first() == Some(&"Breenix login:") && shown.len() == 1,
+            &format!("tty1's held login screen shows {shown:?}"))?;
+        let check = screen_check()?;
+        identical(&check)?;
+        require(check.lines().filter(|l| l.starts_with("console row: ")).all(|l| l == "console row: Breenix login:"),
+            "the displayed tty1 rows are not the login prompt alone")?;
         activate(1)
     })
 }

@@ -13,8 +13,15 @@ use std::io::Write;
 use std::os::unix::io::FromRawFd;
 
 const O_NOCTTY: u32 = 0o400;
-/// CUP (cursor to row 1, column 1) and ED 2 (erase the whole display).
-const CLEAR_SCREEN: &[u8] = b"\x1b[H\x1b[2J";
+const PROMPT: &[u8] = b"Breenix login: ";
+/// The first prompt starts on a blank screen: ECMA-48 CUP (cursor to row 1,
+/// column 1) and ED 2 (erase the whole display) erase the terminal's earlier
+/// output (boot or service messages, the last session's output) from the login
+/// screen. One write keeps the clear and the prompt together; the service log
+/// copy gets the prompt alone.
+const FIRST_PROMPT: &[u8] = b"\x1b[H\x1b[2JBreenix login: ";
+/// An empty name reprompts on a new line of the same screen.
+const REPROMPT: &[u8] = b"\nBreenix login: ";
 
 fn check<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, String> {
     result.map_err(|e| e.to_string())
@@ -67,15 +74,10 @@ fn run(log: &mut Option<std::fs::File>) -> Result<(), String> {
     let mut name = Vec::new();
     let mut first = true;
     loop {
-        let prompt: &[u8] = if first { b"Breenix login: " } else { b"\nBreenix login: " };
-        if let Some(log) = log { check(log.write_all(prompt))?; }
-        // The first prompt starts on a blank screen (ECMA-48 CUP to the home
-        // position, then ED 2), which erases the terminal's earlier output (boot
-        // or service messages, the last session's output) from the login screen.
-        // One write keeps the clear and the prompt together.
-        let screen = if first { [CLEAR_SCREEN, prompt].concat() } else { prompt.to_vec() };
+        let (screen, logged) = if first { (FIRST_PROMPT, PROMPT) } else { (REPROMPT, REPROMPT) };
         first = false;
-        check(std::io::stdout().write_all(&screen))?;
+        if let Some(log) = log { check(log.write_all(logged))?; }
+        check(std::io::stdout().write_all(screen))?;
         check(std::io::stdout().flush())?;
         // Unbuffered: no bytes belonging to login are retained by getty.
         loop {

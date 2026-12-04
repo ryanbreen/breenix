@@ -56,12 +56,16 @@ mode 0600.
 - tty1's output goes to serial regardless of which VT is in the foreground, and into tty1's grid. Output of
   tty2 to tty6 does not go to serial.
 - The `shell`, `console` and `default` boot modes and C4's getty keep using this device.
+- `/dev/console-serial` (root, write-only, 0200) sends bytes to the console's serial line as tty1's output goes
+  there (LF as CR LF), and not to the screen or the kernel log. ARM64's `/usr/bin/heartbeat` writes its
+  `[heartbeat]` and `[net-rx-counters]` lines there, and init writes the bsshd readiness, bssh oracle and desktop
+  receipts there, so serial readers keep them and a held console does not show them (ruling DEV-235).
 
 ### 1.3 The kernel log on the screen
 
 The kernel log is drawn on tty1 only, under C1's policy: records at INFO and above while tty1 belongs to
-init's session or to no session, then warnings and errors only once a getty or login session holds tty1.
-Serial keeps each record. Screen records select the main screen, use the default pen and full-screen
+init's session or to no session. Once a getty or login session holds tty1, kernel records stay off the screen,
+warnings and errors included, until a panic, whose records draw (ruling DEV-235). Serial keeps each record. Screen records select the main screen, use the default pen and full-screen
 scrolling, and discard control bytes other than LF (which starts a new line). TTY parser state and drawing
 modes are preserved; an active alternate screen is left so warnings remain visible. Records written while
 another VT is in the foreground go into tty1's grid and scrollback and are not drawn over the foreground VT. While the splash is up, records go into tty1's grid, so
