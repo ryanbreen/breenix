@@ -1,5 +1,39 @@
 # D10 · BreenFS recovery space contract
 
+## DEV-250 checkpoint
+
+DEV-250 supersedes the low-stock policy below. The requested ordinary hold
+is `H = max(G/4, R)`, where `R` is the existing `F_U` price. Ordinary
+admission and availability start with main's block formula and apply the
+unit guard at H. Releases and cleanup protect R. At a cut below R, writable
+recovery needs a certified non-decreasing schedule that reaches R.
+
+This revision changes only recovery's FREE index handling. The two-threshold
+admission and handoff changes remain open at the timing stop. The sections
+below describe the draft's current behavior and the earlier evidence.
+
+DEV-39(2) detail. A recovery trial borrows the FREE index and uses its existing
+undo journal because it can return the old placement on refusal without
+rebuilding either ordering of the installed index.
+
+The release host evaluator took 4.505 s on the sparse 8 GiB fixture with
+100,000 orphan extents, 1,017,751 FREE runs and 8,192 starting COW units.
+It issued 12,261 receipts and counted 6,242,117 node fetches. The meter
+charged a peak of 301,641,616 bytes and the host process reached 92,110,848
+bytes of resident memory. Evaluation alone exceeded the 2 s gate. The
+same host probe took 107.201 s to recover and open a writable core Files
+view, including 106.805 s in recovery. It reached generation 12,263 with
+the orphan removed. Replay publishes each receipt separately, with
+24,522 flush calls across those publications. The host timing excludes
+the outer VFS mount and no in-kernel heap measurement was taken.
+
+The fragmented FREE host check measured 5,919,840 charged bytes before
+the journal fix against its 4 MiB cap. After the fix it passed, replayed
+the handoff, and removed the orphan. The crash-cut and promotion
+checks also passed. The timed probe predates extraction of the
+discard helper. Its 12,261 attempts produced 12,261 receipts without
+using the speculative discard path.
+
 ## DEV-240 scope
 
 **D10-1R** applies when the volume has exactly one durable ROOT, the live
@@ -174,6 +208,7 @@ writable replay or VFS setup. A separate 1,024-extent cut evaluated in
 | `statfs` after filling the 64 MiB scratch to ENOSPC (guest case `enospc/bavail-excludes-reserve`) | `f_bavail = f_bfree - 4096` (131 at `f_bfree = 4,227`) | `f_bavail = 120` at `f_bfree = 4,227` (ledger line 842); the case bounds `f_bavail <= f_bfree - 4096` (DEV-243(1)) |
 | `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
 | Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | geometry-scaled iteration and restart, writable low stock after mandatory cleanup, and EIO at `recovery-space` for `U = 0` |
+| Recovery evaluator and replay FREE accounting | no bounded recovery evaluator | carry one FREE index between steps and reverse only the edited ranges on a rejected trial |
 | `breenfs-check --full` on such a cut | no recovery-space finding | RS1 for recovery-space and RS2 for other evaluator failures, exit 4 |
 | Commit-time TRIM and DEAD reap | block-only release grant | single-root worker uses unit-aware release admission |
 | Snapshot or clone creation, and volumes with more than one ROOT | exact | unchanged |

@@ -175,6 +175,31 @@ impl SpaceState {
     pub(super) fn recovery_space_nodes(&self) -> u64 {
         self.space_nodes
     }
+    pub(super) fn recovery_seed(&self) -> Result<Self, Error> {
+        Ok(Self {
+            dead: self.dead.try_clone()?,
+            space_nodes: self.space_nodes,
+            data_goal: self.data_goal,
+            ..Self::default()
+        })
+    }
+
+    /// Only FREE moves into the trial. The installed DEAD state is still
+    /// available for a retry, and PENDING is tracked by the service.
+    fn borrow_recovery_free(&mut self, installed: &mut Self) {
+        self.free = core::mem::take(&mut installed.free);
+        self.free.journal();
+    }
+
+    pub(super) fn restore_recovery_free(&mut self, trial: &mut Self) -> Result<(), Error> {
+        trial.free.rollback()?;
+        self.free = core::mem::take(&mut trial.free);
+        Ok(())
+    }
+
+    pub(super) fn accept_recovery_free(&mut self) {
+        self.free.commit_journal();
+    }
     pub fn free(&self) -> &space::FreeIndex {
         &self.free
     }
@@ -1483,6 +1508,14 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         Ok(())
     }
 
+    pub(super) fn borrow_recovery_free(&mut self, installed: &mut SpaceState) {
+        self.state.borrow_recovery_free(installed);
+    }
+
+    pub(super) fn restore_recovery_free(&mut self, installed: &mut SpaceState) -> Result<(), Error> {
+        installed.restore_recovery_free(&mut self.state)
+    }
+
     pub(super) fn recovery_shrink(
         &mut self, root: &mut BlockPtr, key: Key, value: Option<&[u8]>,
     ) -> Result<(), Error> {
@@ -1522,6 +1555,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         self.recovery.as_ref().ok_or(Error::Invalid)
     }
 
+    pub(super) fn recovery_index_bytes(&self) -> Option<usize> {
+        self.state.recovery_index_bytes()
+    }
+
     /// The service owns an exact installed pending-run index. It carries the
     /// FREE and DEAD indices forward but needs no duplicate quarantine history.
     pub(super) fn take_recovery_space(&mut self) -> Result<SpaceState, Error> {
@@ -1530,12 +1567,14 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         Ok(state)
     }
 
-    pub(super) fn recovery_placement(&self, free: &space::FreeIndex) -> Result<u64, Error> {
+    pub(super) fn recovery_placement(&self) -> Result<u64, Error> {
         self.settled()?;
         let mut hash = 0u64;
+        // The allocator removes each address from the installed FREE index
+        // as it is selected. Recovery credits promotions after the final
+        // allocation, so no address in this set could use those credits.
         for &addr in &self.allocated {
             self.base.get().item_work(1)?;
-            if !free.contains_run(addr, 4) { return Err(Error::Invalid); }
             hash = hash.rotate_left(7) ^ addr;
         }
         Ok(hash)

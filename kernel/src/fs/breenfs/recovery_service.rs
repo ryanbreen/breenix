@@ -527,6 +527,8 @@ fn edit_inode(
     Ok(item_edits)
 }
 
+// A prepared candidate temporarily owns the journaled FREE index. Install
+// accepts it. A speculative candidate must return it before the next trial.
 struct Candidate {
     prepared: PreparedCommit,
     state: SpaceState,
@@ -539,21 +541,38 @@ struct Candidate {
 fn prepare(
     store: Store<'_>,
     sb: &Superblock,
-    census: &Census,
+    census: &mut Census,
     action: Action,
     price: &impl Price,
     ledger: &Ledger,
 ) -> Result<Candidate, Error> {
     store.meter.trial()?;
-    store.memory_work(census.index_bytes)?;
-    let state = census.state.try_clone()?;
+    let state = census.state.recovery_seed()?;
+    let mut txn = Transaction::new_owned_continuing(store, sb.space_root, generation(sb)?, state)?;
+    txn.begin_recovery(sb.global_reserve / 4)?;
+    txn.borrow_recovery_free(&mut census.state);
+    let result = prepare_trial(store, sb, census, action, price, ledger, &mut txn);
+    if result.is_err() {
+        txn.restore_recovery_free(&mut census.state)?;
+    }
+    result
+}
+
+fn prepare_trial(
+    store: Store<'_>,
+    sb: &Superblock,
+    census: &Census,
+    action: Action,
+    price: &impl Price,
+    ledger: &Ledger,
+    txn: &mut Transaction<'_, Store<'_>>,
+) -> Result<Candidate, Error> {
     let geometry = |generation, space_root, space_nodes| Geometry {
         generation,
         space_root,
         space_nodes,
         named_roots: census.named_roots,
     };
-    let mut txn = Transaction::new_owned_continuing(store, sb.space_root, generation(sb)?, state)?;
     let before = PricedCut {
         generation: sb.generation,
         free: ledger.uncharged(stock(txn.free_capacity())),
@@ -563,12 +582,11 @@ fn prepare(
             txn.space_node_count(),
         ))?,
     };
-    txn.begin_recovery(sb.global_reserve / 4)?;
     let mut item_edits = 0;
     let mut promotion_bound = 0;
     match action {
         Action::Orphan { .. } | Action::Trim { .. } => {
-            item_edits = edit_inode(&mut txn, sb, action)?
+            item_edits = edit_inode(txn, sb, action)?
         }
         Action::Reap => {
             txn.reap_step()?.ok_or(Error::Invalid)?;
@@ -608,7 +626,7 @@ fn prepare(
     let prepared = frozen
         .prepare(
             store.disk,
-            &mut txn,
+            txn,
             &data,
             TrimMark {
                 pending: false,
@@ -652,7 +670,7 @@ fn prepare(
     budget.check()?;
     // Price the actual starting ranges, including private nodes retired
     // during SPACE closure. Promotion itself cannot supply these addresses.
-    let placement = txn.recovery_placement(census.state.free())?;
+    let placement = txn.recovery_placement()?;
     let credit = |end: u64, debit: u64, start: u64| {
         end.checked_add(debit)
             .and_then(|n| n.checked_sub(start))
@@ -697,8 +715,8 @@ fn prepare(
         placement,
         free_credit,
     };
+    let index_bytes = txn.recovery_index_bytes().ok_or(Error::Limit)?;
     let state = txn.take_recovery_space()?;
-    let index_bytes = state.recovery_index_bytes().ok_or(Error::Limit)?;
     Ok(Candidate {
         prepared,
         state,
@@ -750,8 +768,9 @@ fn stage_index(census: &mut Census, candidate: &Candidate, meter: &Meter) -> Res
         .pending
         .reserve_inserts(fresh)
         .map_err(|_| Error::Memory)?;
-    // The trial account already covers the successor's live index. Only
-    // change the retained account when the candidate installs.
+    // FREE is already charged as retained at the old size. Reserve the
+    // difference before installing any index growth.
+    meter.bytes(&meter.scratch, candidate.index_bytes.saturating_sub(census.index_bytes))?;
     Ok(())
 }
 
@@ -764,11 +783,20 @@ fn install(census: &mut Census, candidate: Candidate, meter: &Meter) -> Superblo
         }
     }
     census.state = candidate.state;
+    census.state.accept_recovery_free();
     meter
         .retained
         .set(meter.retained.get() - census.index_bytes + candidate.index_bytes);
     census.index_bytes = candidate.index_bytes;
     candidate.prepared.superblock().clone()
+}
+
+#[inline(never)]
+fn discard(census: &mut Census, slot: &mut Option<Candidate>) -> Result<(), Error> {
+    if let Some(mut candidate) = slot.take() {
+        census.state.restore_recovery_free(&mut candidate.state)?;
+    }
+    Ok(())
 }
 
 /// Candidate producers write through the caller's `slot`. Evaluate runs
@@ -780,7 +808,7 @@ fn retry(
     slot: &mut Option<Candidate>,
     store: Store<'_>,
     sb: &Superblock,
-    census: &Census,
+    census: &mut Census,
     action: Action,
     price: &impl Price,
 ) -> Result<(), Error> {
@@ -799,7 +827,7 @@ fn fence(
     slot: &mut Option<Candidate>,
     store: Store<'_>,
     sb: &Superblock,
-    census: &Census,
+    census: &mut Census,
     price: &impl Price,
     ledger: &Ledger,
 ) -> Result<(), Error> {
@@ -812,7 +840,7 @@ fn promotion(
     slot: &mut Option<Candidate>,
     store: Store<'_>,
     sb: &Superblock,
-    census: &Census,
+    census: &mut Census,
     price: &impl Price,
 ) -> Result<(), Error> {
     *slot = None;
@@ -943,7 +971,7 @@ pub fn evaluate(
             let deferred = if census.state.recovery_dead_count() == 0 {
                 None
             } else {
-                retry(&mut candidate, reader, &current, &census, Action::Reap, price)?;
+                retry(&mut candidate, reader, &current, &mut census, Action::Reap, price)?;
                 candidate.as_ref().map(|candidate| candidate.receipt)
             };
             break deferred;
@@ -951,7 +979,7 @@ pub fn evaluate(
         // Keep room to convert eligible releases before approaching the last
         // allocatable run. This is a scheduling choice, not an admission floor.
         if free.units < current.global_reserve / 8 {
-            promotion(&mut candidate, reader, &current, &census, price)?;
+            promotion(&mut candidate, reader, &current, &mut census, price)?;
         }
         if candidate.is_none() {
             if let Some(action) = must {
@@ -968,7 +996,7 @@ pub fn evaluate(
                         },
                         _ => return Err(Error::Invalid),
                     };
-                    retry(&mut candidate, reader, &current, &census, action, price)?;
+                    retry(&mut candidate, reader, &current, &mut census, action, price)?;
                     if candidate.is_some() {
                         break;
                     }
@@ -976,10 +1004,10 @@ pub fn evaluate(
             }
         }
         if candidate.is_none() && census.state.recovery_dead_count() != 0 {
-            retry(&mut candidate, reader, &current, &census, Action::Reap, price)?;
+            retry(&mut candidate, reader, &current, &mut census, Action::Reap, price)?;
         }
         if candidate.is_none() {
-            promotion(&mut candidate, reader, &current, &census, price)?;
+            promotion(&mut candidate, reader, &current, &mut census, price)?;
         }
         if candidate.is_none() {
             let mut matures = false;
@@ -991,13 +1019,13 @@ pub fn evaluate(
                 }
             }
             if matures {
-                fence(&mut candidate, reader, &current, &census, price, &ledger)?;
+                fence(&mut candidate, reader, &current, &mut census, price, &ledger)?;
                 let checkpoint = candidate.as_ref().ok_or(Error::Invalid)?.prepared.superblock().clone();
-                candidate = None;
-                promotion(&mut candidate, reader, &checkpoint, &census, price)?;
+                discard(&mut census, &mut candidate)?;
+                promotion(&mut candidate, reader, &checkpoint, &mut census, price)?;
                 if candidate.is_some() {
-                    candidate = None;
-                    fence(&mut candidate, reader, &current, &census, price, &ledger)?;
+                    discard(&mut census, &mut candidate)?;
+                    fence(&mut candidate, reader, &current, &mut census, price, &ledger)?;
                 }
             }
         }
@@ -1061,7 +1089,7 @@ pub fn replay(
         if receipt.promotion_bound > reader_bound() {
             return Err(Error::Pinned(receipt.promotion_bound));
         }
-        let candidate = prepare(store, installed, &census, receipt.action, price, &ledger)?;
+        let candidate = prepare(store, installed, &mut census, receipt.action, price, &ledger)?;
         if candidate.receipt != *receipt {
             return Err(Error::Stale);
         }
