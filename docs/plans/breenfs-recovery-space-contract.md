@@ -1,5 +1,76 @@
 # D10 · BreenFS recovery space contract
 
+## Review answer at 8cec8b771 (#3542, one Critical, four Majors)
+
+Each finding has its check committed first, red on the code before its
+fix.
+
+| Finding | Check (red before the fix) | Fix |
+| --- | --- | --- |
+| Critical: `/proc/breenix/waits` readable without authorization | `tests/procfs_waits_authorization_test.py`: no `require(Operation::Trace)` before `render_waits` | The `Waits` arm requires `Operation::Trace` before it renders or logs. |
+| Major: the mounted worker at R | `snapshot_ioctl.rs` `mounted_worker_keeps_r_and_services_the_orphan_above_it`: at U = R the first worker pass installed 967 units, below R = 971 | A publication whose only work is a mount-time orphan the service cannot take now fences. A service step the estimate refuses is settled privately (`settled_service`). |
+| Major: partial orphan cut fails F7; the last step removes the remaining xattrs at once | `recovery_space.rs` `bounded_orphan_service_cuts_check_and_bound_xattr_removal`: F7 on the first service cut | The orphan step records no TRIM item and removes at most 16 extent or xattr items. |
+| Major: overwrite rename held at H | `snapshot_ioctl.rs` `single_root_overwrite_rename_draws_below_the_hold`: ENOSPC at U = 800, R = 690, H = 1,024 | `Operation::Rename` keeps main's block gate and the release floor R, with the settled trial. |
+| Major: last-snapshot delete writes back unrelated mappings | `snapshot_ioctl.rs` `last_snapshot_delete_does_not_write_back_unrelated_mappings`: ENOSPC from a dirty mapping | The retry calls `publish_open_generation`, which does not run `sync_mappings`. |
+
+What the worker check found beyond the review. On the 1,800-extent orphan
+fixture (R = 971, H = 1,024), the worker before this fix:
+
+- took no service step at U = R + 1,500;
+- took a step at R + 2,500;
+- at U = R, spent 9 units over its first three idle publications;
+- left a 962-unit image that failed its writable remount.
+
+The idle spend is the fence condition. It required no orphans at all,
+so each publication rewrote an unchanged ROOT. The missing steps come from
+`trim_batch_estimate`, which prices the orphan's paths at more units than
+R. The settled step at R + 2,500 spent 25 units.
+
+DEV-39(2) details at this head:
+
+- **The orphan step's shape.** A step removes at most `TRIM_BATCH` extent
+  items and records no TRIM item. Once the extents are gone, a step removes
+  at most `TRIM_BATCH` XATTR buckets. The inode, any TRIM item and the
+  ORPHAN record go only in a step that finds neither. Reason: this is the
+  recovery evaluator's own orphan shape (`edit_inode`), and its cuts keep
+  F7.
+- **`Operation::Rename`.** A rename that replaces a name asks for a new
+  `Operation` variant in `reserve.rs`. Its limit is min(main's ordinary
+  block gate, the release floor R). Reason: DEV-250(2b) makes overwrite
+  rename a release, and the production-change table keeps main's
+  `Allocate` block gate for it.
+- **Settled service admission.** When the estimate is refused on one ROOT
+  and U > R, the worker runs the step on `admission_copy` of the
+  preparation. It admits the step if the post-image covers R. The grant is
+  the blocks the copy allocated, through main's release gate. Reason:
+  DEV-227(1a) prices steps from the settled successor. The copy clones the
+  space state once per publication, and only while the estimate refuses.
+- **The fence.** An unchanged publication fences below H, as before. It
+  now also fences when its only orphans are owed to the bounded service
+  (`Files::reclaims_orphans`). Reason: DEV-222(2) requires each installed
+  cut to keep R.
+- **The delete retry.** The last-snapshot retry calls
+  `publish_open_generation`, which is `sync()` without `sync_mappings`.
+  Reason: main's delete only published the generation.
+- **Fixtures.** `orphan-N-xK` adds K XATTR buckets to the orphan, with
+  SipHash-2-4 written in the fixture and checked against its existing
+  DIR_ENTRY offset. `rename-edge-N` adds 6,000 FREE blocks in three-block
+  runs to `unlink-edge-N`.
+
+### Open: the orphan at exactly R (needs a ruling)
+
+At U = R no service step can keep R: an orphan step spends COW units and
+releases its extents to PENDING, not FREE. DEV-222(2) and DEV-227(1b)
+forbid installing a cut below R, so the step defers. The worker check
+asserts that the cut stays at R and remounts writable. The orphan stays
+until something else raises the stock above R plus the step's settled
+cost, which was 25 units on the fixture. Main reclaimed the orphan at
+mount. Closing this needs one of these changes to the contract:
+
+- let the orphan step spend below R;
+- mount at U >= R + one settled step;
+- accept ENOSPC as the answer at R (DEV-227(2)).
+
 ## DEV-251 checkpoint
 
 DEV-251 changes how a one-ROOT volume mounts and how R is priced. The
@@ -15,10 +86,11 @@ wait-and-retry across a publication.
 - **Bounded service.** Each orphan found at mount is the writer's service
   work: one step per publication, in the slot a pending trim uses, and
   admitted by `reserve_service` against R, as trims are (DEV-227). A step
-  validates the orphan as `reclaim_orphans` does and trims at most 16
-  extents (`TRIM_BATCH`). While extents remain it records a TRIM to size
-  0, and the inode and ORPHAN record go in the step that finds its extents gone
-  (`ops.rs`, `recovered_orphan_step`). Volumes with more than one ROOT keep
+  validates the orphan as `reclaim_orphans` does and removes at most 16
+  extents (`TRIM_BATCH`), then at most 16 xattr buckets per step. The
+  inode and ORPHAN record go in a step that finds neither (`ops.rs`,
+  `recovered_orphan_step`; corrected after the #3542 review above, which
+  found the earlier TRIM-to-0 step broke F7). Volumes with more than one ROOT keep
   main's reclaim at mount.
 - **Below R.** The evaluator certifies a non-decreasing schedule as before,
   but hands off at the first cut that holds R, leaving remaining work to
@@ -1487,7 +1559,7 @@ read-only census and artifact path are in
 | Create/open-create, mknod, mkdir, symlink, link, chmod/chown/explicit times, setxattr including replacement, non-overwrite rename and named-root rename | Continue through their ordinary admission paths. ENOSPC can occur at the lower availability or when a would-be post-image cannot fund existing debt. Existing link, inode, cookie and collision limits retain their errors. Same-inode rename and other no-ops take no reserve. |
 | Write, pwrite, append, synchronous write, truncate-extend, mapped file writeback | Same ordinary boundary. An unaffordable part of a large write preserves the existing short-write/error rule. A mapped writeback refusal can be observed by a sync that stages mapped dirty pages, including `msync(MS_SYNC)`, `fsync` and `syncfs` where they stage those pages. Dirty pages already accepted to a filesystem generation keep their grant. |
 | Mutation that invalidates a funded snapshot-deletion witness | Reprice the recursive floor from the settled candidate. Refuse before visibility if the ordered retry cannot certify the per-step check and fund the resulting hold or an allowed continuation. |
-| Last-link unlink, non-last unlink, rmdir, overwrite rename, truncate-shrink (including an existing file opened with `O_TRUNC`), remove-xattr and delete-root/snapshot | DEV-225(4f) widens DEV-222(3) to these releases. Return ENOSPC before visibility when neither the candidate nor the ordered exact attempt satisfies the hold or funds a restoring continuation and existing debt while preserving the successor floor. The protected root-deletion route alone can cross that floor. This includes metadata-only and shared releases. Keep the old name, link count and open contents on refusal. Keep main's gross block gate per caller, including `Operation::Allocate` for overwrite rename, and the zeroed partial-block requirement on shrink. |
+| Last-link unlink, non-last unlink, rmdir, overwrite rename, truncate-shrink (including an existing file opened with `O_TRUNC`), remove-xattr and delete-root/snapshot | DEV-225(4f) widens DEV-222(3) to these releases. Return ENOSPC before visibility when neither the candidate nor the ordered exact attempt satisfies the hold or funds a restoring continuation and existing debt while preserving the successor floor. The protected root-deletion route alone can cross that floor. This includes metadata-only and shared releases. Keep the old name, link count and open contents on refusal. Keep main's gross block gate per caller, including main's `Allocate` block gate for overwrite rename (asked for as `Operation::Rename`, review answer above), and the zeroed partial-block requirement on shrink. |
 | Ordinary allocation on fragmented FREE | Specified ENOSPC when the usable four-block runs bind even with a positive raw main allowance. For example, `b=20,970,u=2,621` on the rig gives main 10,485 available blocks and D10 `f_bavail=0`. Short holes cannot fund COW. |
 | Snapshot, writable clone, empty root creation and operations preparing or switching writable staging roots | Price the scaled hold with the proposed ROOT and its debt. Snapshot or clone creation returns ENOSPC only if that hold cannot be funded after creation. Return EAGAIN if the new root exceeds the pricing limit or certification runs out of work before deciding. The pricing limit applies only to snapshot or clone creation. Empty-root creation has no inherited cleanup debt. A claim-only switch, attach or detach leaves the floor unchanged and needs no new grant. Apply the same post-image rule to any staging change that publishes ROOT or queued data. |
 | Internal services, checkpoint, fsync of admitted state, mount and checker | An unfunded optional touch or housekeeping request defers. Maintenance defers when it fails the per-step stock check. A certified below-floor schedule can support writable handoff. Normal publication, final-close service and recovery of a certified state have no space-error or space-latch path. Main's orphan/trim/settlement ENOSPC-to-EIO path moves to pre-visibility admission or legacy mount rejection. For legacy input, writable mount may newly return EIO for a failed certificate, or can now succeed if bounded cleanup works where main's monolithic transaction failed. Full checker reports RS1 for an uncertified schedule. Kernel writable recovery reports EIO at the pre-write recovery-space stage. Actual media/checksum EIO, existing I/O latch behavior, transient ENOMEM/retry and read-only enforcement keep their meanings. Certificate preparation adds fallible memory and metadata reads, which may report ENOMEM or the underlying read error before admitting the triggering operation. |
