@@ -8853,6 +8853,72 @@ fn commit_leg_and_group_refusal_judge_their_own_frames() {
     assert!(validate_commit_leg_and_group_refusal_tallies(&mutated).is_err());
 }
 
+/// The `name=` fields of the first `[<marker>:<arch>:...]` text in `text`, in order.
+fn marker_fields(text: &str, marker: &str) -> Option<Vec<String>> {
+    let start = text.find(&format!("[{marker}:"))?;
+    let rest = &text[start..];
+    let end = rest.find(']')?;
+    Some(
+        rest[..end]
+            .split(':')
+            .filter_map(|part| part.split_once('=').map(|(name, _)| name.to_owned()))
+            .collect(),
+    )
+}
+
+/// The boot gates match the init oracles' markers literally (the strict
+/// ARM64 gate as a whole line), so the provider's format strings must print
+/// exactly the fields the gates pin, in their order. Diagnostics go on lines
+/// of their own.
+fn validate_init_marker_formats(sources: &[(String, String)], gates: &[(&str, String)]) -> Result<(), String> {
+    let provider = source(sources, "kernel/src/tracing/providers/teardown.rs");
+    for marker in ["INIT_DESIGNATION_ORACLE", "INIT_GROUP_REFUSAL_ORACLE"] {
+        let printed = marker_fields(provider, marker).ok_or(format!("the provider lost {marker}"))?;
+        let mut pinned_by = 0;
+        for (gate, text) in gates {
+            let Some(pinned) = marker_fields(text, marker) else {
+                continue;
+            };
+            pinned_by += 1;
+            if pinned != printed {
+                return Err(format!(
+                    "{gate} pins {marker} fields {pinned:?}, the provider prints {printed:?}"
+                ));
+            }
+        }
+        if pinned_by == 0 {
+            return Err(format!("no gate pins {marker}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn init_oracle_markers_print_the_fields_the_gates_pin() {
+    let sources = rust_sources_below("kernel/src");
+    let gates: Vec<(&str, String)> = [
+        "docker/qemu/run-aarch64-boot-test-strict.sh",
+        "docker/qemu/run-aarch64-full-test.sh",
+        "docker/qemu/run-aarch64-boot-test-native.sh",
+        "docker/qemu/run-x86-boot-tests.sh",
+    ]
+    .into_iter()
+    .map(|gate| (gate, fs::read_to_string(repo_root().join(gate)).expect("read gate")))
+    .collect();
+    validate_init_marker_formats(sources, &gates).unwrap_or_else(|reason| panic!("{reason}"));
+
+    // A field inserted into the designation marker turns it red.
+    let original = source(sources, "kernel/src/tracing/providers/teardown.rs");
+    let needle = ":construct_commit_balance={}:refused={}";
+    assert!(original.contains(needle), "mutation needle missing: {needle}");
+    let mutated = with_replaced_source(
+        sources,
+        "kernel/src/tracing/providers/teardown.rs",
+        original.replacen(needle, ":construct_commit_balance={}:extra={}:refused={}", 1),
+    );
+    assert!(validate_init_marker_formats(&mutated, &gates).is_err());
+}
+
 fn validate_process_page_table_runtime_oracle(sources: &[(String, String)]) -> Result<(), ()> {
     let process_memory = source(sources, "kernel/src/memory/process_memory.rs");
     let gate = function_body(process_memory, "page_table_custody_disposition_gate_test");

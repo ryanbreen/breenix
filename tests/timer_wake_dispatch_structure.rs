@@ -407,6 +407,7 @@ fn assert_stale_timer_waits_share_one_hold(body: &str) {
         code.find(needle)
             .unwrap_or_else(|| panic!("the stale-timer oracle no longer calls `{needle}`"))
     };
+    let room = at("reserve_timer_room_for_gate(");
     let a = at("block_current_for_io_with_timeout(Some(deadline_a))");
     let completed = at("unblock_for_io(tid)");
     let b = at("block_current_for_timer(deadline_b)");
@@ -422,6 +423,17 @@ fn assert_stale_timer_waits_share_one_hold(body: &str) {
         "the stale-timer oracle must arm wait B in the same scheduler hold that completes wait A: \
          between two holds, A's entry can be disposed of while A's record is still the thread's"
     );
+    // A full heap compacts on push and drops A's dead entry with no pop
+    // record, so B's own push could lose it on a correct kernel: room for
+    // both pushes is reserved first, in the same hold.
+    assert!(
+        room < a && !code[room..a].contains("with_scheduler("),
+        "the stale-timer oracle must reserve its CPU heap's room for A and B in the same hold, \
+         before A's push"
+    );
+    for marker_field in ["a_held_at_b=", "a_counted_at_b="] {
+        assert!(code.contains(marker_field), "the stale-timer marker lost `{marker_field}`");
+    }
     for verdict in [
         "if !a_entry_present_at_b {",
         "if woke_at < deadline_b {",
@@ -442,11 +454,48 @@ fn the_stale_timer_oracle_arms_both_waits_in_one_hold() {
     let scheduler = read(SCHEDULER_SOURCE);
     assert!(item_body(&scheduler, "fn timer_heap_holds_for_gate(")
         .contains("self.timer_heap.heaps.iter().any(|heap| heap.holds(Reverse((wake_time, tid))))"));
+    let room = item_body(&scheduler, "fn reserve_timer_room_for_gate(");
+    assert!(
+        room.contains("Self::current_cpu_id()") && room.contains(".reserve_more(extra)"),
+        "the oracle's room must be reserved on the current CPU's heap"
+    );
+    let heap = read("kernel/src/task/scheduler/deadline_heap.rs");
+    assert!(item_body(&heap, "fn reserve_more(").contains("self.heap.try_reserve(extra)"));
+}
+
+/// The oracle's shape at 2bbf34b94: one hold, but no room reserved, so B's
+/// own push could compact A's entry away on a correct kernel.
+const NO_ROOM_BODY: &str = r#"fn test_stale_timer_entry_cannot_end_later_wait() -> TestResult {
+    let armed = crate::task::scheduler::with_scheduler(|sched| {
+        if !sched.block_current_for_io_with_timeout(Some(deadline_a)) {
+            return Err("wait A did not complete before its deadline");
+        }
+        sched.unblock_for_io(tid);
+        sched.block_current_for_timer(deadline_b);
+        Ok(sched.timer_heap_holds_for_gate(deadline_a, tid))
+    });
+    crate::task::scheduler::yield_current();
+    let _ = "a_held_at_b=a_counted_at_b=";
+    if !a_entry_present_at_b {
+    }
+    if woke_at < deadline_b {
+    }
+    if record.deadline_ns != deadline_b || record.own_entry != TimerPop::WakeTimeSet {
+    }
+    if record.stale_entries == 0 {
+    }
+}"#;
+
+#[test]
+#[should_panic(expected = "reserve_timer_room_for_gate")]
+fn the_room_check_rejects_a_hold_without_reserved_room() {
+    assert_stale_timer_waits_share_one_hold(NO_ROOM_BODY);
 }
 
 /// The oracle's shape on main before DEV-242(3d): A and B in separate holds.
 const SPLIT_HOLD_BODY: &str = r#"fn test_stale_timer_entry_cannot_end_later_wait() -> TestResult {
     let completed_early = crate::task::scheduler::with_scheduler(|sched| {
+        sched.reserve_timer_room_for_gate(TIMER_ROOM);
         if !sched.block_current_for_io_with_timeout(Some(deadline_a)) {
             return false;
         }
@@ -459,6 +508,7 @@ const SPLIT_HOLD_BODY: &str = r#"fn test_stale_timer_entry_cannot_end_later_wait
         sched.timer_heap_holds_for_gate(deadline_a, tid)
     });
     crate::task::scheduler::yield_current();
+    println!("a_held_at_b={} a_counted_at_b={}", held, counted);
     if !a_entry_present_at_b {
     }
     if woke_at < deadline_b {
