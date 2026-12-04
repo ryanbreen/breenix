@@ -1,0 +1,192 @@
+"""Encode the D10 v1 pressure cut, or a linked TRIM on a detached root."""
+from pathlib import Path
+from struct import pack, pack_into
+import sys
+
+BLOCK = 4096
+NODE = 4 * BLOCK
+TOTAL = 32768
+TRIM = sys.argv[2] == "trim"
+VICTIM_EXTENTS = 40 if TRIM else 1800
+UNITS = 1024
+FREE_COUNT = 4 * UNITS
+UUID = bytes(range(16))
+GENERATION = 2
+ORPHAN = 0xFFFFFFFFFFFFFF00
+ROOT = 0xFFFFFFFFFFFFFF10
+FREE = 0xFFFFFFFFFFFFFF20
+image = bytearray(TOTAL * BLOCK)
+
+def crc_entry(byte):
+    for _ in range(8):
+        byte = (byte >> 1) ^ (0x82F63B78 if byte & 1 else 0)
+    return byte
+
+CRC_TABLE = [crc_entry(byte) for byte in range(256)]
+
+def crc(data):
+    value = 0xFFFFFFFF
+    for byte in data:
+        value = (value >> 8) ^ CRC_TABLE[(value ^ byte) & 255]
+    return value ^ 0xFFFFFFFF
+
+def inode(mode, links, size=0, blocks=0, parent=0, cookie=0):
+    result = bytearray(128)
+    pack_into("<4I6Q", result, 0, mode, links, 0, 0,
+              size, blocks, parent, 0, cookie, 1)
+    return result
+
+def encode_ptr(pointer):
+    return pack("<QQIB3x", *pointer)
+
+def chunks(entries):
+    result = [[]]
+    used = 48
+    for key, payload in sorted(entries):
+        width = 21 + len(payload)
+        if used + width > NODE:
+            result.append([])
+            used = 48
+        result[-1].append((key, payload))
+        used += width
+    return result
+
+def write_node(address, tree, level, entries):
+    raw = bytearray(NODE)
+    pack_into("<8sIBBH16sQQ", raw, 0, b"BREENFSN", 0, tree, level,
+              len(entries), UUID, address, GENERATION)
+    end = NODE
+    for index, (key, payload) in enumerate(entries):
+        if level == 0:
+            end -= len(payload)
+            raw[end:end + len(payload)] = payload
+            pack_into("<QBQHH", raw, 48 + index * 21, *key, end, len(payload))
+        else:
+            pack_into("<QBQQQI", raw, 48 + index * 37, *key, *payload[:3])
+    checksum = crc(raw[12:])
+    pack_into("<I", raw, 8, checksum)
+    image[address * BLOCK:(address + 4) * BLOCK] = raw
+    return (address, GENERATION, checksum, level)
+
+def node_total(leaves):
+    total = leaves
+    while leaves > 1:
+        leaves = (leaves + 299) // 300
+        total += leaves
+    return total
+
+def write_tree(tree, leaves, addresses):
+    addresses = iter(addresses)
+    children = [(leaf[0][0], write_node(next(addresses), tree, 0, leaf)) for leaf in leaves]
+    level = 0
+    while len(children) > 1:
+        level += 1
+        children = [(group[0][0], write_node(next(addresses), tree, level, group))
+                    for i in range(0, len(children), 300) if (group := children[i:i+300])]
+    assert next(addresses, None) is None
+    return children[0][1]
+
+def reference(kind, length):
+    return pack("<IB3xQ", 1, kind, 1) + (pack("<I", data_crc) * length if kind == 3 else b"")
+
+def records(node_count):
+    used = 20 + 4 * node_count
+    runs = []
+    free = []
+    remaining = FREE_COUNT - UNITS * 4
+    sizes = [4] * UNITS + [3] * (remaining // 3)
+    if remaining % 3:
+        sizes.append(remaining % 3)
+    for size in sizes:
+        free.append((used + 1, size))
+        runs.append((used, 1))
+        used += size + 1
+    while used < TOTAL - 4:
+        length = 1 if len(runs) < VICTIM_EXTENTS else min(256, TOTAL - 4 - used)
+        runs.append((used, length))
+        used += length
+    return runs, free
+
+data_block = b"A" * BLOCK
+data_crc = crc(data_block)
+node_count = VICTIM_EXTENTS + 20
+while True:
+    data_runs, free_runs = records(node_count)
+    assert all(length == 1 for _, length in data_runs[:VICTIM_EXTENTS])
+    orphan_runs = data_runs[:VICTIM_EXTENTS]
+    named_runs = data_runs[VICTIM_EXTENTS:]
+    blocks = sum(length for _, length in named_runs)
+    fs_records = [
+        ((2, 1, 0), inode(0o40755, 2, size=3 if TRIM else 2, parent=2, cookie=5 if TRIM else 4)),
+        ((16, 1, 0), inode(0o100644, int(TRIM), size=BLOCK if TRIM else VICTIM_EXTENTS * BLOCK, blocks=VICTIM_EXTENTS)),
+        ((17, 1, 0), inode(0o100644, 1)),
+        ((18, 1, 0), inode(0o100644, 1, size=blocks * BLOCK, blocks=blocks)),
+        ((2, 0x10, 1850141795194614755), pack("<QBB4s", 17, 1, 4, b"next")),
+        ((2, 0x11, 2), pack("<QBB4s", 17, 1, 4, b"next")),
+        ((2, 0x10, 12185459913159613724), pack("<QBB4s", 18, 1, 4, b"fill")),
+        ((2, 0x11, 3), pack("<QBB4s", 18, 1, 4, b"fill")),
+    ]
+    if TRIM:
+        # Link victim under the name "next", and preserve the original second file
+        # as its own inode only in the large ORPHAN fixture.
+        fs_records = [(key, value) for key, value in fs_records
+                      if key != (17, 1, 0)]
+        fs_records[0] = ((2, 1, 0), inode(0o40755, 2, size=2, parent=2, cookie=4))
+        fs_records = [(key, pack("<QBB4s", 16, 1, 4, b"next")
+                       if key in ((2, 0x10, 1850141795194614755), (2, 0x11, 2))
+                       else value) for key, value in fs_records]
+        fs_records.append(((ORPHAN, 0x41, 16), pack("<Q", BLOCK)))
+    else:
+        fs_records.append(((ORPHAN, 0x40, 16), b""))
+    offset = 0
+    for address, length in named_runs:
+        fs_records.append(((18, 0x20, offset * BLOCK),
+                           pack("<QIIII", address, length, 0, length, 0)))
+        offset += length
+    orphan_records = [((16, 0x20, i * BLOCK), pack("<QIIII", address, 1, 0, 1, 0))
+                      for i, (address, _) in enumerate(orphan_runs)]
+    prefix = sorted(entry for entry in fs_records if entry[0][0] <= 16)
+    suffix = [entry for entry in fs_records if entry[0][0] > 16]
+    fs_leaves = [prefix] + [[item] for item in orphan_records] + chunks(suffix)
+    fs_count = node_total(len(fs_leaves))
+    addresses = list(range(20, 20 + 4 * node_count, 4))
+    space_records = [((addr, 0x80, size), reference(3, size)) for addr, size in data_runs]
+    space_records += [((FREE, 0x81, addr), pack("<Q", size)) for addr, size in free_runs]
+    space_records += [((addr, 0x80, 4), reference(1 if i < fs_count + int(TRIM) else 2, 4))
+                      for i, addr in enumerate(addresses)]
+    space_records.append(((ROOT, 0x90, 1), bytes(65) + b"root"))
+    if TRIM:
+        space_records.append(((ROOT, 0x90, 2), bytes(65) + b"staged"))
+    space_leaves = chunks(space_records)
+    expected_nodes = fs_count + int(TRIM) + node_total(len(space_leaves))
+    if expected_nodes == node_count:
+        break
+    node_count = expected_nodes
+fs_root = write_tree(1, fs_leaves, addresses[:fs_count])
+root_record = (encode_ptr(fs_root) + pack("<QQQ", 19, 0, 1) + bytes(16) + bytes([4]) + b"root")
+if TRIM:
+    default = write_node(addresses[fs_count], 1, 0,
+                         [((2, 1, 0), inode(0o40755, 2, parent=2, cookie=2))])
+    space_records[-2] = ((ROOT, 0x90, 1), encode_ptr(default)
+                        + pack("<QQQ", 16, 0, 1) + bytes(16) + bytes([4]) + b"root")
+    space_records[-1] = ((ROOT, 0x90, 2), root_record[:-5] + bytes([6]) + b"staged")
+else:
+    space_records[-1] = ((ROOT, 0x90, 1), root_record)
+space_root = write_tree(2, chunks(space_records), addresses[fs_count + int(TRIM):])
+for address, length in data_runs:
+    image[address * BLOCK:(address + length) * BLOCK] = data_block * length
+
+free_blocks = sum(length for _, length in free_runs)
+node_units = sum(length // 4 for _, length in free_runs)
+assert (free_blocks, node_units) == (FREE_COUNT, UNITS)
+for ring, start in enumerate((16, TOTAL - 4)):
+    slot = GENERATION % 4
+    raw = bytearray(BLOCK)
+    pack_into("<8sII16sQBB2xII4x4Q", raw, 0, b"BREENFSS", 0, 1, UUID,
+              GENERATION, ring, slot, BLOCK, NODE, TOTAL, 0, int(TRIM), 1)
+    raw[88:112] = encode_ptr(space_root)
+    pack_into("<QQQ", raw, 112, free_blocks, 4096, 3 if TRIM else 2)
+    pack_into("<I", raw, 8, crc(raw[12:]))
+    image[(start + slot) * BLOCK:(start + slot + 1) * BLOCK] = raw
+Path(sys.argv[1]).write_bytes(image)
+print(f"generation={GENERATION} FREE={free_blocks} node_units={node_units} PENDING=0 DEAD=0 ORPHAN=1")
