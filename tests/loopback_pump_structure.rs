@@ -596,9 +596,18 @@ fn validate_wake_waiting_threads_is_arch_neutral(source: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Both public accept entries (`tcp_accept` and the socket layer's
+/// `tcp_accept_socket`) pick their child through the shared `accept` helper,
+/// so the finished-handshake filter is checked there and each entry must
+/// route through it.
 fn validate_tcp_accept_takes_only_established_children(source: &str) -> Result<(), String> {
-    let accept =
-        function_body(source, "tcp_accept").ok_or_else(|| "missing tcp_accept".to_string())?;
+    for entry in ["tcp_accept", "tcp_accept_socket"] {
+        let body = function_body(source, entry).ok_or_else(|| format!("missing {entry}"))?;
+        if !has_identifier(body, "accept") {
+            return Err(format!("{entry} no longer takes its child through accept"));
+        }
+    }
+    let accept = function_body(source, "accept").ok_or_else(|| "missing accept".to_string())?;
     if !compact_code(accept).contains("conn.parent==Some(id)&&conn.acceptable()") {
         return Err("tcp_accept no longer requires a finished handshake".to_string());
     }
