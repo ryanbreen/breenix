@@ -500,6 +500,28 @@ fn the_fronts_one_retry_after_an_owner_answers_or_withholds_a_full_magazine() {
     }
 }
 
+/// Review of #3537 (Major): a requester that migrates during reclaim still
+/// has every other CPU's magazines asked for. The front's request starts on
+/// A and drains A, is on B when it asks the others, and retries on C. B
+/// holds the class's only supply and takes its drain interrupt; the request
+/// runs unmasked, so on B it would take B's interrupt too. When B is left
+/// out of the fan-out because the request ran there when it asked, its
+/// magazine stays with it, and the retry on C fails.
+#[test]
+fn a_requester_that_migrates_during_reclaim_leaves_no_cpu_unasked() {
+    let kmem = world(3);
+    let c = class(64);
+    let (a, b, other) = (0, 1, 2);
+    populate(kmem, b, c, ROUNDS[0]);
+    let _live = exhaust(kmem, c);
+    // take (A), drain_own (A), drain_others (B), the retry (C).
+    let small = OwnerSmall::new(kmem, &[a, a, b, other], &[a, b, other]);
+    let result = front_allocate(&small, c);
+    assert_eq!(kmem.cpu_rounds(b, c), (0, 0), "B, where the request ran when it asked, kept its magazine");
+    assert!(result.is_ok(), "the retry on C found no round although B's magazine was the supply");
+    assert_eq!(small.machine.borrow().cpu, other, "the request did not finish on C");
+}
+
 /// Plan 24.3(4): a request published after an owner read its requests is
 /// not completed by that owner's acknowledgement of the earlier one; the
 /// owner's next drain interrupt serves it.
