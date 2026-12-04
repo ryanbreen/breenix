@@ -400,17 +400,18 @@ struct Tables {
     names_dropped: u64,
 }
 
-static TABLES: spin::Mutex<Tables> = spin::Mutex::new(Tables {
+static TABLES: crate::sync::IrqSpinLock<Tables> = crate::sync::IrqSpinLock::new(Tables {
     images: Vec::new(),
     images_dropped: 0,
     names: Vec::new(),
     names_dropped: 0,
 });
 
-/// Run `f` on the tables with local IRQs masked, so a holder cannot be
-/// preempted while another CPU spins for the lock.
+/// Run `f` on the tables. The lock masks local IRQs and raises the
+/// preemption depth, so a holder cannot be preempted while another CPU spins
+/// for it.
 fn with_tables<R>(f: impl FnOnce(&mut Tables) -> R) -> R {
-    crate::arch_without_interrupts(|| f(&mut TABLES.lock()))
+    f(&mut TABLES.lock())
 }
 
 #[inline(always)]
