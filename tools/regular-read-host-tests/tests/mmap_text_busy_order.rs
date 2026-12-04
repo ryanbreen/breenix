@@ -69,10 +69,18 @@ fn the_request_keeps_its_open_description_through_publication() {
         signature.contains("Result<(crate::ipc::fd::FileDescriptor,"),
         "file_mapping returns only the VNode and a snapshot of write access, not the open description",
     );
+    // The snapshot itself is what file_mapping returns: a binding of it is
+    // named once more after its `let`, in the returned tuple, so it is not
+    // shadowed, consumed or rebuilt (as `FileDescriptor::new(snapshot.kind)`
+    // would, with a fresh description) on the way.
     let snapshot = "descriptor.try_snapshot()";
     let returned = match bound_to(&file_mapping, snapshot) {
-        Some(name) => file_mapping.contains(&format!("Ok(({name},")),
-        None => file_mapping.contains(&format!("Ok(({snapshot}?,")),
+        Some(name) => {
+            let after = &file_mapping[file_mapping.find(snapshot).unwrap()..];
+            let after = &after[after.find('\n').unwrap_or(after.len())..];
+            mentions(after, &name) == 1 && after.contains(&format!("Ok(({name},"))
+        }
+        None => file_mapping.contains(&format!("Ok(({snapshot}")),
     };
     assert!(
         returned,
@@ -104,4 +112,32 @@ fn the_request_keeps_its_open_description_through_publication() {
         parameters.contains("FileDescriptor"),
         "map_file does not hold the descriptor's open description while it publishes the binding",
     );
+    // It keeps the descriptor to the end: the body only borrows it, so no
+    // drop or move ends the description's hold before the binding is
+    // published or refused.
+    let held = parameters
+        .split(',')
+        .find(|parameter| parameter.contains("FileDescriptor"))
+        .and_then(|parameter| parameter.split_once(':'))
+        .and_then(|(name, _)| name.rsplit('(').next())
+        .map(|name| name.trim().to_string())
+        .unwrap();
+    let body = &map_file[parameters.len()..];
+    assert_eq!(
+        mentions(body, &held),
+        body.matches(&format!("&{held}")).count(),
+        "map_file releases the descriptor before it publishes the binding",
+    );
+}
+
+/// How many times `name` appears in `source` as a whole identifier.
+fn mentions(source: &str, name: &str) -> usize {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    source
+        .match_indices(name)
+        .filter(|(at, _)| {
+            !source[..*at].chars().next_back().is_some_and(ident)
+                && !source[at + name.len()..].chars().next().is_some_and(ident)
+        })
+        .count()
 }
