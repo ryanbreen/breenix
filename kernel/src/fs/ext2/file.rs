@@ -211,6 +211,122 @@ pub fn get_block_num<B: BlockDevice + ?Sized>(
     })
 }
 
+/// One pointer block's entries, kept while a walk stays inside it.
+struct PointerTable {
+    block: u32,
+    entries: Vec<u32>,
+}
+
+/// Entry `index` of pointer block `block` (0: a hole), read once per run of
+/// lookups inside the same block.
+fn pointer_at<B: BlockDevice + ?Sized>(
+    device: &B,
+    table: &mut Option<PointerTable>,
+    block: u32,
+    block_size: usize,
+    index: u32,
+) -> Result<Option<u32>, BlockError> {
+    if block == 0 {
+        return Ok(None);
+    }
+    if table.as_ref().is_none_or(|table| table.block != block) {
+        let entries = read_indirect_block(device, block, block_size)?;
+        *table = Some(PointerTable { block, entries });
+    }
+    let entry = table
+        .as_ref()
+        .and_then(|table| table.entries.get(index as usize).copied())
+        .ok_or(BlockError::IoError)?;
+    Ok((entry != 0).then_some(entry))
+}
+
+/// The data blocks of `inode` over `[offset, offset + len)` (`len` 0: to the
+/// end of the file), clamped to its size: `each(first, count)` for each run of
+/// physically consecutive blocks, in file order. Holes end a run and are not
+/// reported. Each pointer block is read once while the walk stays inside it,
+/// as `get_block_num` would map each block on its own. An absent pointer
+/// block skips its whole subtree, and the walk ends at the triple-indirect
+/// range's end, so its cost follows the blocks and pointer tables the file
+/// has, not its size: a sparse terabyte is a few steps (Sol review of #3539).
+pub fn for_each_data_run<B: BlockDevice + ?Sized>(
+    device: &B,
+    inode: &Ext2Inode,
+    superblock: &Ext2Superblock,
+    offset: u64,
+    len: u64,
+    mut each: impl FnMut(u32, u32),
+) -> Result<(), BlockError> {
+    let block_size = superblock.block_size();
+    let size = inode.size();
+    let end = if len == 0 { size } else { offset.saturating_add(len).min(size) };
+    if block_size < 4 || offset >= end {
+        return Ok(());
+    }
+    let p = (block_size / 4) as u64;
+    let direct = u64::from(DIRECT_BLOCKS);
+    let single_end = direct + p;
+    let double_end = single_end + p * p;
+    let triple_end = double_end + p * p * p;
+    let mut logical = offset / block_size as u64;
+    let last = end.div_ceil(block_size as u64).min(triple_end);
+    let i_block = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_block)) };
+    let mut tables: [Option<PointerTable>; 6] = Default::default();
+    let [single, double_outer, double_inner, triple_outer, triple_middle, triple_inner] = &mut tables;
+    let mut run: Option<(u32, u32)> = None;
+    while logical < last {
+        // The block at `logical`, and the next logical block that can have one.
+        let (physical, next) = if logical < direct {
+            (Some(i_block[logical as usize]).filter(|&block| block != 0), logical + 1)
+        } else if logical < single_end {
+            match i_block[SINGLE_INDIRECT] {
+                0 => (None, single_end),
+                table => (pointer_at(device, single, table, block_size, (logical - direct) as u32)?, logical + 1),
+            }
+        } else if logical < double_end {
+            let index = logical - single_end;
+            match i_block[DOUBLE_INDIRECT] {
+                0 => (None, double_end),
+                table => match pointer_at(device, double_outer, table, block_size, (index / p) as u32)? {
+                    Some(inner) => {
+                        (pointer_at(device, double_inner, inner, block_size, (index % p) as u32)?, logical + 1)
+                    }
+                    None => (None, single_end + (index / p + 1) * p),
+                },
+            }
+        } else {
+            let index = logical - double_end;
+            match i_block[TRIPLE_INDIRECT] {
+                0 => (None, triple_end),
+                table => match pointer_at(device, triple_outer, table, block_size, (index / (p * p)) as u32)? {
+                    Some(middle) => match pointer_at(device, triple_middle, middle, block_size, (index / p % p) as u32)? {
+                        Some(inner) => {
+                            (pointer_at(device, triple_inner, inner, block_size, (index % p) as u32)?, logical + 1)
+                        }
+                        None => (None, double_end + (index / p + 1) * p),
+                    },
+                    None => (None, double_end + (index / (p * p) + 1) * p * p),
+                },
+            }
+        };
+        logical = next;
+        match (run, physical) {
+            (Some((start, count)), Some(block)) if start.checked_add(count) == Some(block) => {
+                run = Some((start, count + 1));
+            }
+            (previous, physical) => {
+                if let Some((start, count)) = previous {
+                    each(start, count);
+                }
+                run = physical.map(|block| (block, 1));
+            }
+        }
+    }
+    if let Some((start, count)) = run {
+        each(start, count);
+    }
+    Ok(())
+}
+
 /// Read the entire contents of a file
 ///
 /// # Arguments
