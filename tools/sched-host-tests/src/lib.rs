@@ -83,6 +83,12 @@ thread_local! {
 #[cfg(test)]
 fn send_deferred_sgis(_: usize) {}
 
+/// The fixture has no interrupts to mask (`Dispatch::has_ready_work`).
+#[cfg(test)]
+fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 #[cfg(test)]
 fn note_pinned_hold(_: u64, _: usize) {
     panic!("fixture has no held timer wake");
