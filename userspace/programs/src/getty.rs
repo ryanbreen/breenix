@@ -6,11 +6,27 @@
 //! recorded in the authentication log (`docs/users/design.md`, section 3); then
 //! the terminal is revoked from the descriptions still open on it (vhangup), so
 //! a process left from the last session cannot read the next login's input.
+//! The first prompt is drawn on a cleared screen; getty's acquisition marker
+//! goes to its service log, not to the terminal.
 use libbreenix::{io, process, signal, termios, types::Fd};
 use std::io::Write;
 use std::os::unix::io::FromRawFd;
 
 const O_NOCTTY: u32 = 0o400;
+const PROMPT: &[u8] = b"Breenix login: ";
+/// The first prompt starts on a blank screen in the terminal's initial state.
+/// ECMA-48 CAN ends a control string or sequence the last session left
+/// unfinished (an OSC title, a DCS, a CSI without its final byte), which would
+/// otherwise swallow what follows. RIS (reset to initial state) drops what the
+/// last session left set (a concealing or reverse pen, the alternate screen,
+/// a scroll region, a hidden cursor). CUP (cursor to row 1, column 1) and ED 2
+/// (erase the whole display) erase the terminal's earlier output (boot or
+/// service messages, the last session's output) from the login screen. One
+/// write keeps the reset, the clear and the prompt together; the service log
+/// copy gets the prompt alone.
+const FIRST_PROMPT: &[u8] = b"\x18\x1bc\x1b[H\x1b[2JBreenix login: ";
+/// An empty name reprompts on a new line of the same screen.
+const REPROMPT: &[u8] = b"\nBreenix login: ";
 
 fn check<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, String> {
     result.map_err(|e| e.to_string())
@@ -55,16 +71,18 @@ fn run(log: &mut Option<std::fs::File>) -> Result<(), String> {
     t.c_cc[4] = 4; t.c_cc[10] = 26;
     check(termios::tcsetattr(Fd::STDIN, termios::TCSAFLUSH, &t))?;
     if console { check(termios::console_input_proof(Fd::STDIN, 0))?; }
-    let acquired = b"[getty] console acquired\n";
-    if let Some(log) = log { check(log.write_all(acquired))?; }
-    check(std::io::stdout().write_all(acquired))?;
+    // The acquisition marker is for the service log only; the terminal gets
+    // the login prompt.
+    if let Some(log) = log { check(log.write_all(b"[getty] console acquired\n"))?; }
     // An empty name refreshes the prompt on this same terminal session.
     // Exiting would make the respawn revoke and flush a name typed behind it.
     let mut name = Vec::new();
+    let mut first = true;
     loop {
-        let prompt = b"\nBreenix login: ";
-        if let Some(log) = log { check(log.write_all(prompt))?; }
-        check(std::io::stdout().write_all(prompt))?;
+        let (screen, logged) = if first { (FIRST_PROMPT, PROMPT) } else { (REPROMPT, REPROMPT) };
+        first = false;
+        if let Some(log) = log { check(log.write_all(logged))?; }
+        check(std::io::stdout().write_all(screen))?;
         check(std::io::stdout().flush())?;
         // Unbuffered: no bytes belonging to login are retained by getty.
         loop {
@@ -111,8 +129,13 @@ fn main() {
     let mut output = copy(Fd::STDOUT);
     let mut errors = copy(Fd::STDERR);
     if let Err(e) = run(&mut output) {
-        if let Some(log) = &mut errors { let _ = writeln!(log, "getty: {}", e); }
-        eprintln!("getty: {}", e);
+        // A supervised getty's error is a diagnostic for its service log, not
+        // the login screen (ruling DEV-235); an unsupervised one has only its
+        // terminal to report on.
+        match &mut errors {
+            Some(log) => { let _ = writeln!(log, "getty: {}", e); }
+            None => eprintln!("getty: {}", e),
+        }
         std::process::exit(1);
     }
 }
