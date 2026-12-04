@@ -125,8 +125,8 @@ impl RemoteEnv for Env {
         self.masked
     }
 
-    fn cpu(&self) -> Option<usize> {
-        self.cpu
+    fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R {
+        f(self.cpu)
     }
 }
 

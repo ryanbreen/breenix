@@ -1032,10 +1032,16 @@ pub mod owner {
         fn kick(&mut self, cpu: usize);
         /// A monotonic clock in nanoseconds.
         fn now_ns(&mut self) -> u64;
-        /// Whether this CPU's interrupts are masked, so it takes no kick.
+        /// Whether this CPU may not take its own drain interrupt now: its
+        /// IRQs or its FIQs are masked. VMware delivers the GIC's interrupts
+        /// as FIQs, QEMU and Parallels as IRQs, so either bit can hold the
+        /// kick off.
         fn masked(&self) -> bool;
-        /// The CPU the requester runs on now, if it can name itself.
-        fn cpu(&self) -> Option<usize>;
+        /// Run `f` with this CPU's IRQs and FIQs both masked, passing it the
+        /// CPU it runs on, named inside the masked section. Nothing else on
+        /// this CPU runs while `f` edits the CPU's own magazines: no hit, no
+        /// slow path and no drain interrupt.
+        fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R;
     }
 
     /// A diagnostic freeze's kind (plan section 24.3(5)).
@@ -1303,13 +1309,16 @@ pub mod owner {
         }
 
         /// One poll of a requester's wait: the way it ended, or no result yet
-        /// while it waits. A requester whose interrupts are masked serves its
-        /// own mailbox first, so two masked requesters drain each other.
+        /// while it waits. A requester that may not take its own drain
+        /// interrupt serves its own mailbox first, with IRQs and FIQs masked
+        /// (`RemoteEnv::quiet`), so two masked requesters drain each other.
         pub fn step_remote_drain(&self, wait: &RemoteWait, env: &mut impl RemoteEnv) -> Option<WaitEnd> {
             if env.masked() {
-                if let Some(cpu) = env.cpu() {
-                    while self.serve_mailbox(cpu) {}
-                }
+                env.quiet(|cpu| {
+                    if let Some(cpu) = cpu {
+                        while self.serve_mailbox(cpu) {}
+                    }
+                });
             }
             let complete = wait.tickets.iter().enumerate().all(|(cpu, &ticket)| {
                 ticket == 0
@@ -1474,13 +1483,16 @@ pub mod owner {
         }
 
         /// One poll of the freeze's acknowledgements: the way the wait ended,
-        /// or no result yet. A controller whose interrupts are masked serves
-        /// its own mailbox first.
+        /// or no result yet. A controller that may not take its own drain
+        /// interrupt serves its own mailbox first, as `step_remote_drain`
+        /// does.
         pub fn freeze_step(&self, turn: &FreezeTurn, env: &mut impl RemoteEnv) -> Option<WaitEnd> {
             if env.masked() {
-                if let Some(cpu) = env.cpu() {
-                    while self.serve_mailbox(cpu) {}
-                }
+                env.quiet(|cpu| {
+                    if let Some(cpu) = cpu {
+                        while self.serve_mailbox(cpu) {}
+                    }
+                });
             }
             let complete = (0..self.slot_count()).all(|cpu| {
                 self.slot(cpu).is_none_or(|caches| caches.owner.freeze_ack.load(Ordering::Acquire) == turn.word)

@@ -492,15 +492,20 @@ impl RemoteEnv for KernelEnv {
         crate::arch_ticks_to_nanos(crate::arch_read_timestamp())
     }
 
+    /// DAIF.I or DAIF.F: either one holds this CPU's drain interrupt off,
+    /// since VMware delivers the GIC's interrupts as FIQs.
     fn masked(&self) -> bool {
         let daif: u64;
         // SAFETY: reads a status register.
         unsafe { core::arch::asm!("mrs {}, daif", out(reg) daif, options(nomem, nostack, preserves_flags)) };
-        daif & (1 << 7) != 0
+        daif & ((1 << 7) | (1 << 6)) != 0
     }
 
-    fn cpu(&self) -> Option<usize> {
-        named_cpu()
+    /// `arch_without_interrupts` sets DAIF.I and DAIF.F, so no hit, slow
+    /// path or drain interrupt on this CPU runs inside `f`, and the CPU
+    /// named inside cannot change under it.
+    fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R {
+        crate::arch_without_interrupts(|| f(named_cpu()))
     }
 }
 
