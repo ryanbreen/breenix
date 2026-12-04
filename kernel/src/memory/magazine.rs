@@ -1491,6 +1491,13 @@ pub mod owner {
             Some(false)
         }
 
+        /// Host tests: the address of owner `cpu`'s loaded magazine of
+        /// `class` (0 when absent), to tell magazines apart.
+        #[cfg(test)]
+        pub fn loaded_magazine(&self, cpu: usize, class: usize) -> usize {
+            self.slot(cpu).map_or(0, |caches| caches.lock.lock()[class].loaded as usize)
+        }
+
         /// Rounds in owner `cpu`'s loaded and previous magazines of `class`,
         /// for a test whose owner is quiescent.
         pub fn cpu_rounds(&self, cpu: usize, class: usize) -> (usize, usize) {

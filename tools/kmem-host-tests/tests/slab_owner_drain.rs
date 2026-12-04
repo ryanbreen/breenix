@@ -520,6 +520,34 @@ fn a_refill_with_no_spill_before_it_installs_the_depot_magazine_whole() {
     assert_eq!(kmem.depot_rounds(c), 0, "the second refill returned rounds to the depot");
 }
 
+/// DEV-254(2): the split refill keeps the owner's loaded magazine in place
+/// and returns the depot's magazine, which no window of this owner has
+/// read. At ecf8a7786 the split published the emptied loaded magazine to
+/// the depot and installed the depot's one; that kernel failed 2 of 2
+/// profile boots (breenfs-commit overflowed its stack in
+/// `OrderedMap::try_clone_with`, serials under
+/// ~/Library/Caches/fastr-rollout/2026-12-04/slab-forkexec/run3-failed),
+/// and with the split disabled it booted 1 of 1.
+#[test]
+fn the_split_refill_keeps_the_loaded_magazine_in_place() {
+    let kmem = world(2);
+    let c = class(64);
+    let size = ROUNDS[0];
+    populate(kmem, 1, c, size);
+    kmem.owner_free(objects(kmem, c, 1)[0], c, Some(1));
+    let loaded = kmem.loaded_magazine(1, c);
+    assert_ne!(loaded, 0, "setup: the spill installed a magazine");
+    // The one round, then the refill that follows the spill.
+    let held: Vec<NonNull<u8>> = (0..2).map(|_| kmem.owner_alloc(c, Some(1), true).expect("an object")).collect();
+    assert_eq!(kmem.loaded_magazine(1, c), loaded, "the split refill installed another magazine");
+    let (rounds, previous) = kmem.cpu_rounds(1, c);
+    assert_eq!((rounds, previous), (size - size / 2 - 1, 0), "the owner kept other than half of the depot's magazine");
+    assert_eq!(kmem.depot_rounds(c), size / 2, "the depot's magazine went back without the other half");
+    for object in held {
+        kmem.owner_free(object, c, Some(1));
+    }
+}
+
 /// Plan 24.3(4), 24.7(3) and 24.10, the bound, through the allocator's
 /// front. Owner B holds the class's only supply in one 127-round magazine.
 /// A request on A misses; the front drains A, asks B through
