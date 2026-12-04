@@ -39,11 +39,12 @@ fn promotion_price(_: Geometry) -> Result<Stock, recovery_service::Error> {
     Ok(Stock { blocks: 4 * 56, units: 56 })
 }
 
-// DEV-251(1): below R the evaluation is capped. A cap reached before the
-// certified handoff refuses the cut, which a writable mount reports as
-// recovery-space EIO before any write; the same cut certifies uncapped.
+// DEV-251(1), DEV-259(3a): below the mount's price the evaluation is
+// capped. A cap reached before the certified handoff refuses the cut, which
+// a writable mount reports as recovery-space EIO before any write; the same
+// cut certifies uncapped.
 #[test]
-fn below_r_evaluation_stops_at_its_cap() {
+fn below_r0_evaluation_stops_at_its_cap() {
     let disk = fixture("low-8");
     let selected = recover::recover(&disk, false).unwrap();
     let polls = Cell::new(0);
@@ -57,25 +58,30 @@ fn below_r_evaluation_stops_at_its_cap() {
     assert_eq!(certified.receipts().len(), 1);
     assert!(disk.events().is_empty());
 
-    // A one-ROOT cut below R: the 1,800-extent orphan with 512 units.
-    let below = fixture("orphan-512");
+    // A one-ROOT cut below R0 (139 units at heights (2, 1)): the
+    // 1,800-extent orphan with 100 units.
+    let below = fixture("orphan-100");
     assert_eq!(recover::recover_within(&below, true, &|| true),
         Err(breenfs_host_tests::commit::Error::EIO));
     assert!(below.events().is_empty(), "writable recovery wrote before refusing");
 }
 
-// DEV-251(1): a one-ROOT cut whose FREE stock holds R mounts writable from
-// the selection walk's count alone. The evaluator, the only caller of the
-// cap, does not run (the test counts its polls), even with the 1,800-extent orphan still on disk.
+// DEV-251(1), DEV-259(3a): a one-ROOT cut whose FREE stock holds R0 mounts
+// writable from the selection walk's count alone. The evaluator, the only
+// caller of the cap, does not run (the test counts its polls), even with
+// the 1,800-extent orphan still on disk: above R (2,048 units), and between
+// R0 and R (512 units, R0 = 139 and R = 971 at heights (2, 1)).
 #[test]
-fn writable_mount_at_r_evaluates_no_schedule() {
-    let disk = fixture("orphan-2048");
-    let selected = recover::recover(&disk, false).unwrap();
-    let polls = Cell::new(0);
-    let mounted = recover::recover_within(&disk, true, &|| {
-        polls.set(polls.get() + 1);
-        true
-    });
-    assert_eq!(mounted, Ok(selected));
-    assert_eq!(polls.get(), 0, "a cut at R ran the schedule evaluation");
+fn writable_mount_at_r0_evaluates_no_schedule() {
+    for kind in ["orphan-2048", "orphan-512"] {
+        let disk = fixture(kind);
+        let selected = recover::recover(&disk, false).unwrap();
+        let polls = Cell::new(0);
+        let mounted = recover::recover_within(&disk, true, &|| {
+            polls.set(polls.get() + 1);
+            true
+        });
+        assert_eq!(mounted, Ok(selected), "{kind}");
+        assert_eq!(polls.get(), 0, "{kind} ran the schedule evaluation");
+    }
 }
