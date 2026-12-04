@@ -1557,6 +1557,77 @@ acceptance case continues to require the 64 MiB volume.
 [Snapshot and clone cases](../../userspace/programs/src/filesystem_snapshots.rs)
 [Existing VFS reproduction](../../tools/vfs-host-tests/tests/snapshot_case_setup.rs)
 
+#### DEV-239 volume geometry and SPACE settlement
+
+V1 reserves 24 blocks for the prefix and slot rings. With one live
+FS root, `floor((V-24)/4)-1` bounds the number of SPACE nodes for a
+`V`-block image. The bound counts the entire partition available to
+nodes. Simultaneously holding FS descendants, file data or FREE takes
+blocks out of that bound. A level-7 tree needs as few as 15 nodes with
+two root children and one child per non-root internal node. A parent
+with 441 distinct children needs 442 nodes. Sparse nodes are valid
+under v1, so both volumes can carry level 7 and 441 outgoing edges
+in the same image. The 64 MiB level-7 witness has 1,584 SPACE nodes,
+441 children under its named FS root and 7,811 FREE blocks.
+
+| Volume | SPACE node ceiling | Max level / DEAD fan-out | Trial allocation ceiling `S` (units) | Fixed equal-share `R` / one-root `K` (units) | Volume cap under that envelope |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 16,384 blocks | 4,089 | 7 / 441 | 336 | 10,080 / 10,416 | 0 |
+| 2,097,152 blocks | 524,281 | 7 / 441 | 336 | 10,080 / 10,416 | 51 |
+
+The trial ceiling is `min(floor(G/4), floor((32 MiB - 512 KiB)/96 KiB))`
+in both rows. It caps allocations in an accepted trial. Each route
+also needs to finish its required steps under that ceiling.
+The 8 GiB values retain DEV-237's approved stock and cap. The 64 MiB
+row records the rejected equal-share result from the same calculation.
+A usable per-root bound and cap for 64 MiB remain open in
+[#3530](https://github.com/ryanbreen/breenix/issues/3530).
+
+Exact foreground pricing with the current engine also fails at 64 MiB.
+On a level-2 SPACE image with 446 SPACE nodes and a 441-edge named
+parent, ROOT removal installed at generation 3 with 12,331 FREE
+blocks. Preparing the first reap used 67,157 item actions and 10,559
+fetches after the allocator census. The 64 MiB foreground limits are
+16,384 actions and 8,320 fetches at `G=4,096`. This witness defeats
+the block-count argument for repricing even one root by that path.
+
+The capped service has a separate liveness defect at both sizes.
+The SPACE feedback witness has 2,100 leaves and six internal nodes.
+The leaf containing ROOT and FREE is at address `A0`. Each leaf at
+`A(i+1)` contains the REF for the leaf at `Ai`. The ROOT edit
+copies `A0` and queues its REF removal. Settlement of that removal
+then copies the next leaf and queues its REF removal. The delayed
+REF heads repeat that pattern through SPACE closure. The tests start
+at generation 2 with one named FS leaf and no DEAD or PENDING.
+Both images pass the full checker with occupancy warnings.
+
+- At 8 GiB, the cut has 522,174 FREE units. The atomic ROOT/REF
+  trial refuses at 336 units. With that cap lifted, it settles
+  after allocating 8,424 blocks (2,106 units) and using 129,256 item
+  actions and 26,693 fetches. A trial that disables sibling
+  rebalancing in recovery still allocates 2,106 units.
+- At 64 MiB, the same layout has 1,982 FREE units. The same atomic
+  step exhausts FREE even with the trial limit raised to 4,096
+  units. Disabling sibling rebalancing still exhausts FREE.
+
+Both trials are private and leave generation 2 selected. Splitting
+the dropped parent's outgoing edges cannot address work that occurs
+during ROOT/REF removal. With the current SPACE closure, treating the
+trial ceiling as a serviceability bound would admit an 8 GiB volume
+whose protected deletion cannot progress despite funded stock.
+Activation stops at this deterministic check. A possible resolution
+is bounded SPACE compaction before the protected publication, with a
+writer invariant that preserves the resulting closure bound. It
+requires a crash-safe preparation order and must preserve
+the bound across ordinary writes. The new
+64 MiB host check exercises both creation modes and the whole-unit
+availability rule on the suite geometry.
+
+The reproduction is `d10pr3/dev239/reproduce-dev239.sh` under the
+December 3 rollout cache. The counter path uses the production
+[settlement loop](../../kernel/src/fs/breenfs/txn.rs#L1537) and
+[node allocator](../../kernel/src/fs/breenfs/txn.rs#L849).
+
 #### DEV-236 create and unlink forecast
 
 The old unlink forecast charged `16*0.25 + 4*0.50 = 6 µs` to re-run a
