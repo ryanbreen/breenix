@@ -492,8 +492,10 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         let mount_flags = crate::fs::vfs::mount::flags_at(&resolved.path);
         // A mount or unmount since the walk began could pair the walk's
         // target with another mount's flags; resolve again before acting.
-        // The last attempt acts as main did, without this check, so mount
-        // churn alone cannot end the open in EAGAIN (DEV-234(2)).
+        // These retries have their own budget, and once it is spent the
+        // attempt acts as main's did, without this check: mount churn alone
+        // cannot end the open in EAGAIN or spend a create race's attempts
+        // (DEV-234(2)).
         if retries.retry_topology(crate::fs::vfs::path_cache::topology() != topology) {
             continue;
         }
