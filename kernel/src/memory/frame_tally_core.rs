@@ -40,6 +40,8 @@ pub struct Reading {
     /// Frames the owner returned that were not claimed under the tally, by
     /// the class of the code that allocated them.
     pub foreign: [u64; CLASSES],
+    /// Releases of structure pages the tally holds (`note_structure_release`).
+    pub structure_released: u64,
     /// An insert found no free slot; the reading undercounts and fails.
     pub overflowed: bool,
 }
@@ -69,6 +71,7 @@ pub struct TallySet<const N: usize> {
     taken: [AtomicU64; CLASSES],
     returned: [AtomicU64; CLASSES],
     foreign: [AtomicU64; CLASSES],
+    structure_released: AtomicU64,
     overflowed: AtomicBool,
 }
 
@@ -79,6 +82,7 @@ impl<const N: usize> TallySet<N> {
             taken: [const { AtomicU64::new(0) }; CLASSES],
             returned: [const { AtomicU64::new(0) }; CLASSES],
             foreign: [const { AtomicU64::new(0) }; CLASSES],
+            structure_released: AtomicU64::new(0),
             overflowed: AtomicBool::new(false),
         }
     }
@@ -96,6 +100,7 @@ impl<const N: usize> TallySet<N> {
         for count in self.taken.iter().chain(&self.returned).chain(&self.foreign) {
             count.store(0, Ordering::Relaxed);
         }
+        self.structure_released.store(0, Ordering::Relaxed);
         self.overflowed.store(false, Ordering::SeqCst);
     }
 
@@ -146,6 +151,31 @@ impl<const N: usize> TallySet<N> {
         None
     }
 
+    /// Whether the set holds frame `pfn` (claimed and not returned).
+    fn holds(&self, pfn: u64) -> bool {
+        let mut index = Self::home(pfn);
+        for _ in 0..N {
+            let current = self.slots[index].load(Ordering::Acquire);
+            if current == EMPTY {
+                return false;
+            }
+            if current != GONE && pfn_of(current) == pfn {
+                return true;
+            }
+            index = (index + 1) % N;
+        }
+        false
+    }
+
+    /// Count a structure page the set holds that its owner is giving up: it
+    /// must come back with a return. A page the set does not hold is not
+    /// counted.
+    pub fn note_structure_release(&self, pfn: u64) {
+        if self.holds(pfn) {
+            self.structure_released.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     /// Count a frame the owner returned that the set does not hold.
     pub fn note_foreign(&self, class: usize) {
         self.foreign[class % CLASSES].fetch_add(1, Ordering::SeqCst);
@@ -158,6 +188,7 @@ impl<const N: usize> TallySet<N> {
             reading.returned[class] = self.returned[class].load(Ordering::SeqCst);
             reading.foreign[class] = self.foreign[class].load(Ordering::SeqCst);
         }
+        reading.structure_released = self.structure_released.load(Ordering::SeqCst);
         reading.overflowed = self.overflowed.load(Ordering::SeqCst);
         reading
     }

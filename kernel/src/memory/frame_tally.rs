@@ -13,9 +13,10 @@
 //! Excluded sites are the heap's own layers (slab pages, spans, vmap blocks
 //! and the emergency reserve, which `kmem::heap_frames` accounts for): 3
 //! source files. The kernel VA windows' table and extent-node pages (kva.rs)
-//! are counted in a class of their own, `KVA_STRUCTURE`: a window keeps them
-//! across unmaps, so a window may keep as many as the windows' installed
-//! structure grew, and no more. Frames from the other sites count as kept: a
+//! are counted in a class of their own, `KVA_STRUCTURE`: a window keeps the
+//! pages it installs, and `TableFrames::free` notes each page it gives up
+//! (`note_structure_release`), so a given-up page with no return is
+//! counted as kept. Frames from the other sites count as kept: a
 //! page-table frame, a leaf, a kernel stack.
 //!
 //! Frames the owner returns that the tally did not claim are counted by class
@@ -166,6 +167,19 @@ pub(super) fn note_return(pfn: u64, describe: impl FnOnce() -> (Option<&'static 
     IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// A VA window is giving up structure page `pfn` (`TableFrames::free`); a
+/// page the armed tally holds must now come back with a return.
+pub(super) fn note_structure_release(pfn: u64) {
+    if !armed() {
+        return;
+    }
+    IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+    if OWNER.load(Ordering::SeqCst) > BUSY {
+        SET.note_structure_release(pfn);
+    }
+    IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+}
+
 /// The global frames in use, as the old oracles read them: after the stack
 /// window gives back the frames of stacks already freed (x86 keeps them on
 /// a pending list until a flush; ARM64 flushes at each release).
@@ -175,27 +189,12 @@ fn used_frames() -> usize {
     stats.managed_frames.saturating_sub(stats.free_frames)
 }
 
-/// The VA windows' installed table pages plus their node pages, read while
-/// no window is growing its tables (`kva::table_stamp`), so a table page
-/// reserved for a map in flight is not counted. Unread when growth did not
-/// settle within 1,000,000 tries.
-fn kva_structure() -> Option<u64> {
-    for _ in 0..1_000_000 {
-        if let Some((_, tables)) = super::kva::table_stamp() {
-            return Some(tables + super::kva::node_pages() as u64);
-        }
-        core::hint::spin_loop();
-    }
-    None
-}
-
 /// One oracle window: a tally armed for it, and the global counts that
 /// explain the used-frame count's movement across it.
 pub struct OracleWindow {
     tally: FrameTally,
     used: usize,
     heap: usize,
-    kva: Option<u64>,
 }
 
 /// What an oracle window ended with.
@@ -206,8 +205,6 @@ pub struct ClosedWindow {
     pub used_delta: i64,
     /// Of that movement: heap frames (`kmem::heap_frames`).
     pub heap_delta: i64,
-    /// The VA windows' installed structure growth, when both readings settled.
-    pub kva_delta: Option<i64>,
     live: [(u64, usize); 4],
     listed: usize,
 }
@@ -216,21 +213,14 @@ impl OracleWindow {
     pub fn open() -> Result<OracleWindow, &'static str> {
         let used = used_frames();
         let heap = super::kmem::heap_frames().0;
-        let kva = kva_structure();
         let tally = FrameTally::arm()?;
-        Ok(OracleWindow {
-            tally,
-            used,
-            heap,
-            kva,
-        })
+        Ok(OracleWindow { tally, used, heap })
     }
 
     /// Read the tally and disarm it. The stack window's flush (in
     /// `used_frames`) runs first, so x86 stacks the window freed are back.
     pub fn close(self) -> ClosedWindow {
         let used = used_frames();
-        let kva = kva_structure();
         let reading = self.tally.reading();
         let mut live = [(0, 0); 4];
         let listed = self.tally.live_frames(&mut live);
@@ -240,10 +230,6 @@ impl OracleWindow {
             reading,
             used_delta: used as i64 - self.used as i64,
             heap_delta: heap as i64 - self.heap as i64,
-            kva_delta: self
-                .kva
-                .zip(kva)
-                .map(|(before, after)| after as i64 - before as i64),
             live,
             listed,
         }
@@ -252,13 +238,14 @@ impl OracleWindow {
 
 impl ClosedWindow {
     /// The frames the operation claimed and kept that it may not keep: each
-    /// kept frame outside the VA windows' structure, and the structure pages
-    /// it kept beyond the windows' installed structure growth (each of them
-    /// when that growth could not be read settled).
+    /// kept frame outside the VA windows' structure, and each structure page
+    /// the window gave up (`note_structure_release`) that did not come back.
+    /// A structure page the window installed and keeps is allowed.
     pub fn kept(&self) -> u64 {
         let structure = self.reading.kept(KVA_STRUCTURE);
-        let allowed = self.kva_delta.map_or(0, |delta| delta.max(0) as u64);
-        self.reading.live() - structure + structure.saturating_sub(allowed)
+        let released = self.reading.structure_released;
+        let unreturned = released.saturating_sub(self.reading.returned[KVA_STRUCTURE]);
+        self.reading.live() - structure + unreturned
     }
 
     /// The operation kept 0 frames it may not keep (`kept`), and the set did
@@ -281,13 +268,13 @@ impl ClosedWindow {
     pub fn print(&self, label: &str) {
         let reading = &self.reading;
         crate::serial_println!(
-            "[FRAME_TALLY:{}:taken={}:returned={}:live={}:kva_kept={}:kva_delta={}:foreign={}:foreign_stacks={}:overflowed={}:kstack_returned={}:used_delta={}:heap_delta={}]",
+            "[FRAME_TALLY:{}:taken={}:returned={}:live={}:kva_kept={}:kva_released={}:foreign={}:foreign_stacks={}:overflowed={}:kstack_returned={}:used_delta={}:heap_delta={}]",
             label,
             reading.taken.iter().sum::<u64>(),
             reading.returned.iter().sum::<u64>(),
             reading.live(),
             reading.kept(KVA_STRUCTURE),
-            self.kva_delta.unwrap_or(i64::MIN),
+            reading.structure_released,
             reading.foreign.iter().sum::<u64>(),
             reading.foreign[KERNEL_STACKS],
             u8::from(reading.overflowed),

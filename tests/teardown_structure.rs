@@ -8508,7 +8508,7 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
     let kept = normalized_code(function_body(tally, "kept"));
     let nothing = normalized_code(function_body(tally, "kept_nothing"));
     let foreign = normalized_code(function_body(tally, "foreign_beyond_stacks"));
-    if !kept.contains("self.reading.live() - structure + self.reading.structure_released.saturating_sub(self.reading.returned[KVA_STRUCTURE])")
+    if !kept.contains("let released = self.reading.structure_released; let unreturned = released.saturating_sub(self.reading.returned[KVA_STRUCTURE]); self.reading.live() - structure + unreturned")
         || !nothing.contains("self.kept() == 0 && !self.reading.overflowed")
         || !foreign.contains("self.reading.foreign.iter().sum::<u64>() - self.reading.foreign[KERNEL_STACKS]")
     {
@@ -8628,7 +8628,7 @@ fn frame_count_oracles_judge_their_own_frames() {
         ("kernel/src/memory/frame_tally.rs", "self.kept() == 0 && !self.reading.overflowed", "!self.reading.overflowed"),
         (
             "kernel/src/memory/frame_tally.rs",
-            "self.reading.live() - structure + self.reading.structure_released.saturating_sub(self.reading.returned[KVA_STRUCTURE])",
+            "self.reading.live() - structure + unreturned",
             "self.reading.live() - structure",
         ),
         (

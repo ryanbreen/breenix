@@ -117,6 +117,9 @@ impl TablePages for TableFrames {
     }
     fn free(&mut self, page: u64) {
         TABLE_PAGES.fetch_sub(1, Ordering::Relaxed);
+        // A boot oracle's frame tally expects this page back (DEV-242(3a)).
+        #[cfg(feature = "boot_tests")]
+        super::frame_tally::note_structure_release(page / 4096);
         free_frame(page);
     }
 }
@@ -148,14 +151,6 @@ pub(super) fn table_stamp() -> Option<(u64, u64)> {
     let ended = TABLE_GROWTH_END.load(Ordering::SeqCst);
     let pages = TABLE_PAGES.load(Ordering::Relaxed) as u64;
     (ended == TABLE_GROWTH_BEGIN.load(Ordering::SeqCst)).then_some((ended, pages))
-}
-
-/// The windows' extent-node pages, which `add_node_page` adds for the rest
-/// of the boot. With `table_stamp`'s table pages, a boot oracle's frame tally
-/// bounds the window structure an operation may keep (`frame_tally`).
-#[cfg(feature = "boot_tests")]
-pub(super) fn node_pages() -> usize {
-    NODE_PAGES.load(Ordering::Relaxed)
 }
 
 struct Windows {
