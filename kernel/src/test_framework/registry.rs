@@ -7805,6 +7805,39 @@ fn test_stale_timer_entry_cannot_end_later_wait() -> TestResult {
 /// handoff, so a wait that lasts until the deadline was ended by no wake.
 const OWED_WAKE_WAITER_DEADLINE_NS: u64 = 3_000_000_000;
 
+/// Take an interrupt with a reschedule pending, here and now, as a timer tick
+/// or a reschedule SGI from another CPU can at any instruction. On ARM64 it is
+/// a reschedule SGI to this CPU, waited for until this CPU acknowledges a
+/// reschedule SGI (its per-CPU count at the GIC acknowledgement moves), for at
+/// most 10 ms. Returns whether one was taken. A reschedule SGI another CPU
+/// sends inside that wait counts too; it is an interrupt exit with a
+/// reschedule pending in the same window. The x86 path takes no forced
+/// interrupt and returns true.
+fn take_reschedule_interrupt_now() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::arch_impl::aarch64::constants::SGI_RESCHEDULE;
+        use crate::arch_impl::aarch64::exception::IRQ_SOURCES;
+        let counted_cpu = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
+        let taken = || IRQ_SOURCES.get(counted_cpu, SGI_RESCHEDULE as usize);
+        let before = taken();
+        let cpu = crate::arch_impl::aarch64::cpu::cpu_id() as u8;
+        crate::arch_impl::aarch64::gic::send_sgi(SGI_RESCHEDULE as u8, cpu);
+        let start = crate::arch_read_timestamp();
+        while taken() == before {
+            if crate::arch_ticks_to_nanos(crate::arch_read_timestamp().wrapping_sub(start)) >= 10_000_000 {
+                // An SGI taken between the last count read and the clock read
+                // still counts.
+                return taken() != before;
+            }
+            core::hint::spin_loop();
+        }
+        true
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    true
+}
+
 /// An interrupt-context wake that finds the queue lock held is not lost (E2.1,
 /// brief B1 requirements 1 and 4).
 ///
@@ -7817,6 +7850,14 @@ const OWED_WAKE_WAITER_DEADLINE_NS: u64 = 3_000_000_000;
 /// hard-IRQ count raised. The wake finds the lock held and returns 0. The
 /// waiter's wait must still end through that wake once the lock is released,
 /// not at its own deadline.
+///
+/// DEV-242(3d): the waiter holds a preemption level from its registration to
+/// its sleep, as `schedule_current_wait` requires, and takes a reschedule
+/// interrupt between them on purpose. Before, it held none, and an interrupt
+/// that landed there switched it out asleep before it set `QUEUED`; this
+/// thread then waited for `QUEUED` until the waiter's deadline ended the wait,
+/// and the case failed with "the waiter's wait ended before the wake was
+/// raised" in 5 of 50 gate boots.
 fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
     use crate::task::thread::ThreadState;
     use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
@@ -7827,22 +7868,32 @@ fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
     static QUEUED: AtomicBool = AtomicBool::new(false);
     static DEADLINE: AtomicU64 = AtomicU64::new(0);
     static ENDED_AT: AtomicU64 = AtomicU64::new(0);
+    static FORCED_EXIT_TAKEN: AtomicBool = AtomicBool::new(false);
     RAISED.store(false, Ordering::SeqCst);
     QUEUED.store(false, Ordering::SeqCst);
     DEADLINE.store(0, Ordering::SeqCst);
     ENDED_AT.store(0, Ordering::SeqCst);
+    FORCED_EXIT_TAKEN.store(false, Ordering::SeqCst);
 
     let waiter = || {
+        // `schedule_current_wait`'s caller holds one preemption level from
+        // its registration to its sleep. Without it, an interrupt exit after
+        // the registration published the waiter blocked switches it out as
+        // asleep (`park::exit_thread` sees `BlockedOnIo` with an idle wait
+        // word), before it says it is queued.
+        crate::per_cpu::preempt_disable();
         let deadline = monotonic_now_ns().saturating_add(OWED_WAKE_WAITER_DEADLINE_NS);
         DEADLINE.store(deadline, Ordering::SeqCst);
         let outcome = QUEUE.prepare_to_wait_checked(ThreadState::BlockedOnIO, Some(deadline), || {
             !RAISED.load(Ordering::SeqCst)
         });
         if outcome == PrepareOutcome::Queued {
+            FORCED_EXIT_TAKEN.store(take_reschedule_interrupt_now(), Ordering::SeqCst);
             QUEUED.store(true, Ordering::SeqCst);
             crate::task::waitqueue::schedule_current_wait();
         }
         QUEUE.finish_wait();
+        crate::per_cpu::preempt_enable();
         ENDED_AT.store(monotonic_now_ns().max(1), Ordering::SeqCst);
     };
     let handle = match crate::task::kthread::kthread_run(waiter, "owed_wake_waiter") {
@@ -7906,6 +7957,11 @@ fn test_irq_wake_under_held_queue_lock_is_not_lost() -> TestResult {
     }
     if ended_at < raised_at {
         return TestResult::Fail("the waiter's wait ended before the wake was raised");
+    }
+    if !FORCED_EXIT_TAKEN.load(Ordering::SeqCst) {
+        return TestResult::Fail(
+            "the waiter took no reschedule interrupt between its registration and its sleep: the case did not reach its fixed point",
+        );
     }
 
     TestResult::Pass
