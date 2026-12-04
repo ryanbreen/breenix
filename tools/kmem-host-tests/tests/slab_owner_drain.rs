@@ -1,16 +1,23 @@
 //! Plan section 24.7(3): the owner-local magazine protocol of section 24.3,
-//! through the kernel's own `magazine.rs`, with simulated CPUs, a simulated
-//! page layer and a fake clock. No threads and no timing: each CPU's steps run
-//! in the order a test names, and a CPU's drain interrupt runs only where a
-//! test delivers it (`serve_mailbox`).
+//! through the kernel's own `magazine.rs` and, for a request that misses,
+//! the allocator's own front (`kmem_core.rs`), with simulated CPUs, a
+//! simulated page layer and a fake clock. No threads and no timing: each
+//! CPU's steps run in the order a test names. A CPU takes its drain
+//! interrupt only where a test delivers it, and a delivery runs
+//! `Kmem::drain_interrupt`, the body of the kernel's `SGI_SLAB_DRAIN`
+//! handler, again each time it raises itself.
 //!
-//! - Bound: a free that spills a full magazine with an empty spare present
-//!   leaves one populated magazine with the owner and the spilled rounds in the
-//!   depot. An owner that does not take its drain interrupt keeps at most that
-//!   one magazine; the requester's wait ends at its deadline, its one retry
-//!   fails when those rounds are the only supply, and the delayed interrupt
-//!   then moves them exactly once. A request published after the owner read
-//!   its requests stays pending.
+//! - Bound, through the front: another owner's one maximum-capacity
+//!   magazine (127 rounds) is the only supply. A request misses, and the
+//!   front drains its own CPU, asks the others (`Kmem::drain_others`, as
+//!   `KernelSmall::drain_others` calls it) and retries once. An owner that
+//!   takes its interrupt lets the retry succeed before the deadline. One
+//!   that withholds it keeps exactly that magazine, 127 × S bytes; the wait
+//!   ends at `DRAIN_WAIT_NS`, the retry fails, and the delayed interrupt
+//!   then moves the magazine once.
+//! - Spill: a free that finds a full 127-round magazine, with an empty spare
+//!   present, publishes it to the depot and keeps one populated magazine.
+//! - A request published after the owner read its requests stays pending.
 //! - Mutual drain: two masked requesters, each asking for the class the other
 //!   holds, serve each other's requests from their wait loops and both
 //!   complete; neither edits the other's magazines.
@@ -18,15 +25,21 @@
 //!   acknowledged it, and an acknowledgement that arrives after the
 //!   controller cancelled leaves the owner unfrozen and does not satisfy a
 //!   later freeze.
+//! - A masked wait poll serves one step of its own mailbox, then reads the
+//!   clock (review of #3537).
 //!
 //! Check-first: on origin/main eae00a31a a requester drains other CPUs'
 //! magazines itself under their locks, and a free keeps a full magazine as
-//! the previous one, so each test here fails there.
+//! the previous one, so the protocol tests fail there.
+use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ptr::NonNull;
 use std::sync::atomic::AtomicPtr;
 
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/kmem_core.rs"]
+mod kmem_core;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/memory/magazine.rs"]
 mod magazine;
@@ -34,6 +47,7 @@ mod magazine;
 #[path = "../../../kernel/src/memory/slab_cache.rs"]
 mod slab_cache;
 
+use kmem_core::{AllocError, Cpu, Ctx, Front, Large, Miss, Pool, Reclaim, Registry, Small, Stats};
 use magazine::owner::{FreezeKind, RemoteEnv, WaitEnd, DRAIN_WAIT_NS};
 use magazine::{CpuCaches, Kmem, ROUNDS};
 use slab_cache::{class_of, Backing, Short, Slab, CLASSES};
@@ -98,6 +112,11 @@ fn world(cpus: usize) -> &'static Kmem<SimPages> {
     kmem
 }
 
+/// The clock's reading when a test starts.
+const START: u64 = 1_000;
+/// The largest magazine: `ROUNDS`'s last index.
+const MAX: usize = ROUNDS.len() - 1;
+
 /// One requester's CPU: a fake clock, the kicks it sent, and its mask.
 struct Env {
     now: u64,
@@ -108,7 +127,7 @@ struct Env {
 
 impl Env {
     fn on(cpu: usize, masked: bool) -> Self {
-        Self { now: 1_000, kicks: Vec::new(), masked, cpu: Some(cpu) }
+        Self { now: START, kicks: Vec::new(), masked, cpu: Some(cpu) }
     }
 }
 
@@ -130,6 +149,239 @@ impl RemoteEnv for Env {
     }
 
     fn relax(&mut self) {}
+}
+
+/// Deliver CPU `cpu`'s drain interrupt: `Kmem::drain_interrupt`, again each
+/// time it raises itself. Returns the deliveries.
+fn interrupt(kmem: &Kmem<SimPages>, cpu: usize) -> usize {
+    let mut env = Env::on(cpu, true);
+    let mut deliveries = 0;
+    loop {
+        deliveries += 1;
+        kmem.drain_interrupt(cpu, &mut env);
+        if !env.kicks.contains(&cpu) {
+            return deliveries;
+        }
+        env.kicks.clear();
+    }
+}
+
+/// A requester's CPU in a machine of simulated CPUs. Between two polls of a
+/// wait (`relax`) the clock advances `tick` ns, and each kicked CPU that
+/// takes its drain interrupt runs it (`Kmem::drain_interrupt`): the
+/// requester's own CPU when its interrupts are not masked, another CPU when
+/// it is in `answers`. A kick to a CPU that does not take it stays pending.
+struct Machine {
+    kmem: &'static Kmem<SimPages>,
+    now: u64,
+    tick: u64,
+    masked: bool,
+    cpu: usize,
+    answers: HashSet<usize>,
+    pending: Vec<usize>,
+    delivered: Vec<usize>,
+}
+
+impl Machine {
+    fn new(kmem: &'static Kmem<SimPages>, cpu: usize, answers: &[usize]) -> Self {
+        Self {
+            kmem,
+            now: START,
+            tick: DRAIN_WAIT_NS / 50,
+            masked: false,
+            cpu,
+            answers: answers.iter().copied().collect(),
+            pending: Vec::new(),
+            delivered: Vec::new(),
+        }
+    }
+
+    /// Run the drain interrupt of each kicked CPU that takes it.
+    fn deliver(&mut self) {
+        for cpu in std::mem::take(&mut self.pending) {
+            let takes = if cpu == self.cpu { !self.masked } else { self.answers.contains(&cpu) };
+            if takes {
+                self.delivered.push(cpu);
+                let kmem = self.kmem;
+                kmem.drain_interrupt(cpu, self);
+            } else {
+                self.pending.push(cpu);
+            }
+        }
+    }
+}
+
+impl RemoteEnv for Machine {
+    fn kick(&mut self, cpu: usize) {
+        self.pending.push(cpu);
+    }
+
+    fn now_ns(&mut self) -> u64 {
+        self.now
+    }
+
+    fn masked(&self) -> bool {
+        self.masked
+    }
+
+    fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R {
+        f(Some(self.cpu))
+    }
+
+    fn relax(&mut self) {
+        self.now += self.tick;
+        self.deliver();
+    }
+}
+
+/// The slab layer as `KernelSmall` reaches it on ARM64, over the host
+/// `Kmem`: the same owner calls on the requester's CPU, `machine.cpu`.
+/// Before each of the front's calls the requester moves to the next CPU on
+/// `route`, if any is left, as a thread that migrates between them would.
+struct OwnerSmall {
+    kmem: &'static Kmem<SimPages>,
+    machine: RefCell<Machine>,
+    route: RefCell<VecDeque<usize>>,
+}
+
+impl OwnerSmall {
+    fn new(kmem: &'static Kmem<SimPages>, route: &[usize], answers: &[usize]) -> Self {
+        Self {
+            kmem,
+            machine: RefCell::new(Machine::new(kmem, route[0], answers)),
+            route: RefCell::new(route.iter().copied().collect()),
+        }
+    }
+
+    /// The CPU the requester runs this call on.
+    fn step(&self) -> usize {
+        let mut machine = self.machine.borrow_mut();
+        if let Some(next) = self.route.borrow_mut().pop_front() {
+            machine.cpu = next;
+        }
+        machine.cpu
+    }
+}
+
+fn layout_class(layout: Layout) -> Option<usize> {
+    class_of(layout.size(), layout.align())
+}
+
+impl Small for OwnerSmall {
+    fn serves(&self, layout: Layout) -> bool {
+        layout_class(layout).is_some()
+    }
+
+    fn take(&self, layout: Layout, wait: bool) -> Result<NonNull<u8>, Miss> {
+        let class = layout_class(layout).ok_or(Miss::Exhausted)?;
+        let cpu = self.step();
+        self.kmem.owner_alloc(class, Some(cpu), wait).map_err(|short| match short {
+            Short::Busy => Miss::Busy,
+            Short::NoPage => Miss::Exhausted,
+        })
+    }
+
+    unsafe fn give(&self, ptr: NonNull<u8>, layout: Layout) {
+        let class = layout_class(layout).expect("a slab layout");
+        self.kmem.check(ptr, class);
+        let cpu = self.step();
+        self.kmem.owner_free(ptr, class, Some(cpu));
+    }
+
+    fn same_object(&self, old: Layout, new: Layout) -> bool {
+        layout_class(old) == layout_class(new)
+    }
+
+    fn drain_own(&self, wait: bool) {
+        let cpu = self.step();
+        self.kmem.owner_drain_local(cpu, wait);
+    }
+
+    fn drain(&self, cpu: usize) -> bool {
+        self.machine.borrow().cpu == cpu && self.kmem.owner_drain_local(cpu, false)
+    }
+
+    fn drain_others(&self, wanted: Option<Layout>) {
+        let class = wanted.and_then(layout_class);
+        let cpu = self.step();
+        let mut machine = self.machine.borrow_mut();
+        self.kmem.drain_others(Some(cpu), class, &mut *machine);
+    }
+
+    fn cpus(&self) -> usize {
+        self.kmem.slot_count()
+    }
+
+    fn release_freed(&self, _target: usize) -> usize {
+        0
+    }
+}
+
+/// No span or vmap layer: these tests route only slab requests.
+struct NoLarge;
+
+impl Large for NoLarge {
+    fn take(&self, _: Layout, _: Ctx) -> Result<NonNull<u8>, AllocError> {
+        Err(AllocError::NO_FRAME)
+    }
+
+    fn contains(&self, _: NonNull<u8>) -> bool {
+        false
+    }
+
+    unsafe fn give(&self, _: NonNull<u8>, _: Layout) {
+        unreachable!("no block comes from this layer")
+    }
+
+    unsafe fn resize(&self, _: NonNull<u8>, _: Layout, _: usize, _: Ctx) -> Result<NonNull<u8>, AllocError> {
+        unreachable!("no block comes from this layer")
+    }
+}
+
+/// An empty emergency reserve.
+struct NoReserve;
+
+impl Pool for NoReserve {
+    fn take(&self, _: Layout, _: bool) -> Result<NonNull<u8>, Miss> {
+        Err(Miss::Exhausted)
+    }
+
+    fn contains(&self, _: NonNull<u8>) -> bool {
+        false
+    }
+
+    unsafe fn give(&self, _: NonNull<u8>) {
+        unreachable!("the reserve gives no block")
+    }
+
+    unsafe fn resize(&self, _: NonNull<u8>, _: usize) -> bool {
+        false
+    }
+}
+
+struct OnCpu(usize);
+
+impl Cpu for OnCpu {
+    fn in_interrupt(&self) -> bool {
+        false
+    }
+
+    fn id(&self) -> usize {
+        self.0
+    }
+
+    fn masked<R>(&self, f: impl FnOnce() -> R) -> R {
+        f()
+    }
+}
+
+/// One `class` request through the allocator's front in `NoReclaim`, which
+/// runs 7.2's drains and its one retry but no shrinker.
+fn front_allocate(small: &OwnerSmall, class: usize) -> Result<NonNull<u8>, AllocError> {
+    let (shrinkers, reclaim, stats) = (Registry::new(), Reclaim::new(), Stats::new());
+    let front = Front { large: &NoLarge, reserve: &NoReserve, small, shrinkers: &shrinkers, reclaim: &reclaim, stats: &stats };
+    let cpu = small.machine.borrow().cpu;
+    front.allocate(Layout::from_size_align(CLASSES[class], 8).unwrap(), Ctx::NoReclaim, &OnCpu(cpu))
 }
 
 fn class(size: usize) -> usize {
@@ -161,39 +413,22 @@ fn exhaust(kmem: &Kmem<SimPages>, class: usize) -> Vec<NonNull<u8>> {
     taken
 }
 
-/// Poll `wait` with the clock advancing `step` ns per poll, running `deliver`
-/// after each poll that did not end it.
-fn run_wait(
-    kmem: &Kmem<SimPages>,
-    wait: &magazine::owner::RemoteWait,
-    env: &mut Env,
-    step: u64,
-    mut deliver: impl FnMut(&mut Env),
-) -> WaitEnd {
-    for _ in 0..10_000 {
-        if let Some(end) = kmem.step_remote_drain(wait, env) {
-            return end;
-        }
-        env.now += step;
-        deliver(env);
-    }
-    panic!("a wait neither completed nor reached its deadline");
-}
-
-/// Plan 24.3(3) and 24.7(3): a free that spills a full magazine, with an
-/// empty spare present, publishes the full one to the depot and refills the
-/// loaded slot from the spare, so the owner keeps one populated magazine.
-/// On origin/main the full magazine stays as the previous one.
+/// Plan 24.3(3) and 24.7(3): a free that spills a full 127-round magazine,
+/// with an empty spare present, publishes the full one to the depot and
+/// refills the loaded slot from the spare, so the owner keeps one populated
+/// magazine. On origin/main the full magazine stays as the previous one.
 #[test]
 fn a_spill_with_an_empty_spare_leaves_one_populated_magazine_with_the_owner() {
     let kmem = world(2);
     let c = class(64);
-    let size = ROUNDS[0];
+    kmem.set_magazine_size(c, MAX);
+    let size = ROUNDS[MAX];
+    assert_eq!(size, 127);
     populate(kmem, 1, c, size);
     let mut held: Vec<NonNull<u8>> = objects(kmem, c, 1);
     kmem.owner_free(held.pop().unwrap(), c, Some(1));
-    // Two allocations: the loaded magazine runs out and the next exchange
-    // installs a filled one, leaving the emptied one as the spare.
+    // The loaded magazine runs out and the next exchange installs the
+    // filled one, leaving the emptied one as the spare.
     for _ in 0..size + 1 {
         held.push(kmem.owner_alloc(c, Some(1), true).expect("an object"));
     }
@@ -210,84 +445,88 @@ fn a_spill_with_an_empty_spare_leaves_one_populated_magazine_with_the_owner() {
     assert_eq!(kmem.depot_rounds(c), size, "the spilled magazine's rounds are in the depot");
 }
 
-/// Plan 24.3(4) and 24.7(3), the bound: an owner that does not take its
-/// drain interrupt keeps at most one magazine; the requester's wait ends at
-/// its deadline with the acknowledging owner's rounds moved; its one retry
-/// fails when the withheld rounds are the only supply; the delayed interrupt
-/// then moves them once; and a request published after the owner read its
-/// requests stays pending.
+/// Plan 24.3(4), 24.7(3) and 24.10, the bound, through the allocator's
+/// front. Owner B holds the class's only supply in one 127-round magazine.
+/// A request on A misses; the front drains A, asks B through
+/// `Kmem::drain_others` and retries once.
+/// - B takes its drain interrupt: the wait completes before its deadline
+///   and the retry succeeds from the depot.
+/// - B withholds it: the wait ends at `DRAIN_WAIT_NS`, the retry fails with
+///   no frame, and B keeps exactly one magazine, 127 × S bytes. The delayed
+///   interrupt then moves it to the depot once, and a later request gets a
+///   round.
 #[test]
-fn a_withheld_owner_strands_one_magazine_and_the_single_retry_fails() {
+fn the_fronts_one_retry_after_an_owner_answers_or_withholds_a_full_magazine() {
+    for answers in [true, false] {
+        let kmem = world(2);
+        let c = class(64);
+        kmem.set_magazine_size(c, MAX);
+        let (a, b) = (0, 1);
+        populate(kmem, b, c, ROUNDS[MAX]);
+        let _live = exhaust(kmem, c);
+        let answering: &[usize] = if answers { &[b] } else { &[] };
+        let small = OwnerSmall::new(kmem, &[a], answering);
+
+        let result = front_allocate(&small, c);
+        let now = small.machine.borrow().now;
+        if answers {
+            assert!(result.is_ok(), "the front's one retry failed after the owner drained");
+            assert!(now < START + DRAIN_WAIT_NS, "the wait reached its deadline although the owner answered");
+            assert_eq!(small.machine.borrow().delivered, vec![b], "B's drain interrupt ran other than once");
+            assert_eq!(kmem.cpu_rounds(b, c), (0, 0), "B kept rounds after its drain");
+            assert_eq!(
+                (kmem.cpu_rounds(a, c), kmem.depot_rounds(c)),
+                ((ROUNDS[MAX] - 1, 0), 0),
+                "the retry did not take B's drained magazine from the depot"
+            );
+            continue;
+        }
+        assert_eq!(result.err(), Some(AllocError::NO_FRAME), "the retry found a round although B withheld its only supply");
+        assert!(now >= START + DRAIN_WAIT_NS, "the wait ended before its deadline");
+        let (stranded, previous) = kmem.cpu_rounds(b, c);
+        assert_eq!(previous, 0, "the withheld owner holds a second populated magazine");
+        assert_eq!(stranded, 127, "the withheld owner keeps other than one full magazine");
+        assert_eq!(stranded * CLASSES[c], 127 * 64, "the stranded bytes are not one 127-round magazine of 64-byte objects");
+        assert_eq!(kmem.depot_rounds(c), 0);
+
+        // B takes the pending interrupt late: its magazine moves once.
+        small.machine.borrow_mut().answers.insert(b);
+        small.machine.borrow_mut().relax();
+        assert_eq!(kmem.cpu_rounds(b, c), (0, 0), "the delayed interrupt left B's magazine with it");
+        assert_eq!(kmem.depot_rounds(c), 127, "the delayed interrupt did not move B's rounds to the depot");
+        assert_eq!(interrupt(kmem, b), 1, "a second late interrupt raised itself again");
+        assert_eq!(kmem.depot_rounds(c), 127, "a second late interrupt moved rounds again");
+        assert!(front_allocate(&small, c).is_ok(), "a request after the delayed drain got no round");
+    }
+}
+
+/// Plan 24.3(4): a request published after an owner read its requests is
+/// not completed by that owner's acknowledgement of the earlier one; the
+/// owner's next drain interrupt serves it.
+#[test]
+fn a_request_published_during_service_stays_pending() {
     let kmem = world(3);
     let c = class(64);
-    let n = ROUNDS[0];
-    let (requester, withheld, acknowledging) = (0, 1, 2);
-    populate(kmem, withheld, c, n);
-    populate(kmem, acknowledging, c, n);
-    let _live = exhaust(kmem, c);
-    assert!(kmem.owner_alloc(c, Some(requester), true).is_err(), "setup: the requester's first try misses");
-
-    let mut env = Env::on(requester, false);
-    let wait = kmem.begin_remote_drain(Some(requester), 1 << c, &mut env);
-    assert_eq!(
-        kmem.cpu_rounds(withheld, c),
-        (n, 0),
-        "the requester moved the withheld owner's magazine itself: a remote CPU edited a live magazine"
-    );
-    let end = run_wait(kmem, &wait, &mut env, DRAIN_WAIT_NS / 50, |env| {
-        if let Some(index) = env.kicks.iter().position(|&cpu| cpu == acknowledging) {
-            env.kicks.remove(index);
-            while kmem.serve_mailbox(acknowledging) {}
-        }
-    });
-    assert_eq!(end, WaitEnd::TimedOut, "the wait ends at its deadline while one owner has not acknowledged");
-    assert!(env.now >= 1_000 + DRAIN_WAIT_NS, "the wait ended before its deadline");
-    assert_eq!(kmem.cpu_rounds(acknowledging, c), (0, 0), "the acknowledging owner's magazine left it");
-    assert_eq!(kmem.depot_rounds(c), n, "its rounds reached the depot");
-
-    // A competitor takes what the acknowledging owner gave back.
-    let competitor: Vec<_> = (0..n).map(|_| kmem.owner_alloc(c, Some(acknowledging), true).expect("a round")).collect();
-    assert_eq!(competitor.len(), n);
-    assert_eq!(
-        kmem.owner_alloc(c, Some(requester), true).err(),
-        Some(Short::NoPage),
-        "the one retry fails: the withheld rounds are the only supply"
-    );
-    let (stranded, previous) = kmem.cpu_rounds(withheld, c);
-    assert_eq!(previous, 0, "the withheld owner holds no second populated magazine");
-    assert!(stranded * CLASSES[c] <= 127 * CLASSES[c], "stranded bytes exceed one maximum-capacity magazine");
-    assert_eq!(stranded, n);
-
-    // The delayed interrupt moves the withheld rounds once.
-    while kmem.serve_mailbox(withheld) {}
-    assert_eq!(kmem.cpu_rounds(withheld, c), (0, 0));
-    assert_eq!(kmem.depot_rounds(c), n, "the delayed drain moved the withheld magazine to the depot");
-    assert!(!kmem.serve_mailbox(withheld));
-    assert_eq!(kmem.depot_rounds(c), n, "a second delivery moved the rounds again");
-
-    // A newer request, published after the owner read the pending one, is
-    // left pending by that owner's acknowledgement.
-    let again = kmem.owner_alloc(c, Some(withheld), true).expect("a round from the depot");
-    kmem.owner_free(again, c, Some(withheld));
-    let mut first_env = Env::on(requester, false);
-    let first = kmem.begin_remote_drain(Some(requester), 1 << c, &mut first_env);
-    let mut newer_env = Env::on(acknowledging, false);
+    let (first_cpu, owner, newer_cpu) = (0, 1, 2);
+    populate(kmem, owner, c, ROUNDS[0]);
+    let mut first_env = Env::on(first_cpu, false);
+    let first = kmem.begin_remote_drain(Some(first_cpu), 1 << c, &mut first_env);
+    let mut newer_env = Env::on(newer_cpu, false);
     let mut newer = None;
-    kmem.serve_mailbox_observed(withheld, || {
-        newer = Some(kmem.begin_remote_drain(Some(acknowledging), 1 << c, &mut newer_env));
+    let more = kmem.serve_mailbox_observed(owner, || {
+        newer = Some(kmem.begin_remote_drain(Some(newer_cpu), 1 << c, &mut newer_env));
     });
     let newer = newer.expect("the newer request was published inside the service");
-    // The acknowledging owner still has its emptied magazine attached, so
-    // the first request asked it too.
-    while kmem.serve_mailbox(acknowledging) {}
+    assert!(more, "the service did not raise its interrupt again for the newer request");
     assert_eq!(kmem.step_remote_drain(&first, &mut first_env), Some(WaitEnd::Complete));
     assert_eq!(
         kmem.step_remote_drain(&newer, &mut newer_env),
         None,
         "the acknowledgement of the earlier request completed a request published after the owner read its requests"
     );
-    while kmem.serve_mailbox(withheld) {}
+    interrupt(kmem, owner);
     assert_eq!(kmem.step_remote_drain(&newer, &mut newer_env), Some(WaitEnd::Complete));
+    assert_eq!(kmem.depot_rounds(c), ROUNDS[0], "the owner's rounds did not reach the depot once");
 }
 
 /// Plan 24.3(4) and 24.7(3), mutual drain: A and B, both masked, each ask
@@ -338,9 +577,9 @@ fn two_masked_owners_draining_each_other_both_complete() {
             continue;
         }
         assert_eq!((end_a, end_b), (Some(WaitEnd::Complete), Some(WaitEnd::Complete)));
-        assert!(env_a.now < 1_000 + DRAIN_WAIT_NS && env_b.now < 1_000 + DRAIN_WAIT_NS, "a mutual drain waited out its deadline");
+        assert!(env_a.now < START + DRAIN_WAIT_NS && env_b.now < START + DRAIN_WAIT_NS, "a mutual drain waited out its deadline");
         assert_eq!((kmem.depot_rounds(ca), kmem.depot_rounds(cb)), (n, n), "each side moved its magazine once");
-        assert!(!kmem.serve_mailbox(a) && !kmem.serve_mailbox(b));
+        assert_eq!(interrupt(kmem, a) + interrupt(kmem, b), 2, "a late interrupt raised itself again");
         assert_eq!((kmem.depot_rounds(ca), kmem.depot_rounds(cb)), (n, n), "the late interrupts moved rounds again");
         assert!(kmem.owner_alloc(cb, Some(a), false).is_ok(), "A's retry");
         assert!(kmem.owner_alloc(ca, Some(b), false).is_ok(), "B's retry");
@@ -362,8 +601,8 @@ fn a_freeze_completes_only_on_acknowledgement_and_a_late_one_after_cancel_is_dro
 
     let turn = kmem.freeze_begin(FreezeKind::Stamp, &mut env).expect("the freeze turn");
     assert_eq!(kmem.freeze_step(&turn, &mut env), None, "the freeze completed before either owner acknowledged");
-    while kmem.serve_mailbox(0) {}
-    while kmem.serve_mailbox(1) {}
+    interrupt(kmem, 0);
+    interrupt(kmem, 1);
     assert_eq!(kmem.freeze_step(&turn, &mut env), Some(WaitEnd::Complete));
     let live = kmem.frozen_class_live(&turn, c).expect("a frozen reading");
     assert_eq!(live.live, 0, "the magazine's rounds are not live objects");
@@ -377,30 +616,26 @@ fn a_freeze_completes_only_on_acknowledgement_and_a_late_one_after_cancel_is_dro
 
     // Cancel: owner 1 does not acknowledge before the deadline.
     let turn = kmem.freeze_begin(FreezeKind::Stamp, &mut env).expect("the freeze turn");
-    while kmem.serve_mailbox(0) {}
+    interrupt(kmem, 0);
     env.now += DRAIN_WAIT_NS + 1;
     assert_eq!(kmem.freeze_step(&turn, &mut env), Some(WaitEnd::TimedOut));
     kmem.freeze_end(turn);
-    while kmem.serve_mailbox(1) {}
+    interrupt(kmem, 1);
     let _late = kmem.owner_alloc(c, Some(1), true).expect("an allocation after the late acknowledgement");
     assert_eq!(kmem.cpu_rounds(1, c), (n - 2, 0), "the late acknowledgement left the owner frozen");
     let turn = kmem.freeze_begin(FreezeKind::Stamp, &mut env).expect("the next freeze turn");
-    while kmem.serve_mailbox(0) {}
+    interrupt(kmem, 0);
     assert_eq!(kmem.freeze_step(&turn, &mut env), None, "a stale acknowledgement satisfied a later freeze");
-    while kmem.serve_mailbox(1) {}
+    interrupt(kmem, 1);
     assert_eq!(kmem.freeze_step(&turn, &mut env), Some(WaitEnd::Complete));
     kmem.freeze_end(turn);
 
     // A release freeze moves each owner's magazines to the depots before it
-    // acknowledges, one magazine per service step.
+    // acknowledges, one magazine per interrupt.
     let turn = kmem.freeze_begin(FreezeKind::Release, &mut env).expect("a release turn");
     assert_eq!(kmem.freeze_step(&turn, &mut env), None);
-    let mut steps = 0;
-    while kmem.serve_mailbox(1) {
-        steps += 1;
-    }
-    while kmem.serve_mailbox(0) {}
-    assert!(steps >= 1, "the owner moved its magazine and acknowledged in one step");
+    assert_eq!(interrupt(kmem, 1), 2, "the owner did not move its magazine in one interrupt and acknowledge in the next");
+    interrupt(kmem, 0);
     assert_eq!(kmem.freeze_step(&turn, &mut env), Some(WaitEnd::Complete));
     assert_eq!(kmem.cpu_rounds(1, c), (0, 0), "a released owner still holds rounds");
     assert_eq!(kmem.depot_rounds(c), n - 2);

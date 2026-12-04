@@ -1477,6 +1477,14 @@ pub mod owner {
             }
         }
 
+        /// Host tests: magazines of `class` made from now on hold
+        /// `ROUNDS[index]` rounds, as the depot's growth (6.3) leaves them
+        /// after contended intervals.
+        #[cfg(test)]
+        pub fn set_magazine_size(&self, class: usize, index: usize) {
+            self.depots[class].size.store(index.min(ROUNDS.len() - 1), Ordering::Relaxed);
+        }
+
         /// The latest request generation published to owner `cpu`.
         pub fn requested(&self, cpu: usize) -> u64 {
             self.slot(cpu).map_or(0, |caches| caches.owner.request.load(Ordering::Acquire))
