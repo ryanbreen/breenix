@@ -13,6 +13,60 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+CHAR = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])'")
+RAW = re.compile(r'r(#*)"')
+
+
+def brace_depths(text):
+    """Brace depth before each byte of Rust source, skipping comments, strings and chars."""
+    depths, depth, i = [0] * (len(text) + 1), 0, 0
+    while i < len(text):
+        skip = 0
+        if text.startswith("//", i):
+            skip = (text.find("\n", i) + 1 or len(text) + 1) - 1 - i
+        elif text.startswith("/*", i):
+            skip = text.index("*/", i) + 2 - i
+        elif (raw := RAW.match(text, i)) and not (text[i - 1:i].isalnum() or text[i - 1:i] == "_"):
+            skip = text.index('"' + raw.group(1), raw.end()) + 1 + len(raw.group(1)) - i
+        elif text[i] == '"':
+            j = i + 1
+            while text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            skip = j + 1 - i
+        elif text[i] == "'" and (char := CHAR.match(text, i)):
+            skip = char.end() - i
+        if skip:
+            depths[i:i + skip] = [depth] * skip
+            i += skip
+            continue
+        depths[i] = depth
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        i += 1
+    depths[len(text)] = depth
+    return depths
+
+
+def outer_attributes(source, item):
+    """The attributes directly above `item`, across blank lines, comments and multi-line attributes."""
+    found, end = [], item
+    while True:
+        head = source[:end].rstrip()
+        last = head.rsplit("\n", 1)[-1].lstrip()
+        if last.startswith("//"):
+            end = len(head) - len(head.rsplit("\n", 1)[-1])
+        elif head.endswith("]"):
+            depth, j = 0, len(head) - 1
+            while True:
+                depth += {"]": 1, "[": -1}.get(head[j], 0)
+                if depth == 0:
+                    break
+                j -= 1
+            if not head[:j].endswith("#"):
+                return found
+            found.append(head[j - 1:])
+            end = j - 1
+        else:
+            return found
 
 
 class XhciProcfsX86(unittest.TestCase):
@@ -21,25 +75,34 @@ class XhciProcfsX86(unittest.TestCase):
         attrs = r'(?:^[ \t]*#\[[^\n]+\]\n)*'
         module = re.search(attrs + r'^mod xhci;', source, re.M).group()
         # The routes must come from the reader x86 compiles. A reader split by
-        # architecture would let this harness take another target's arms.
+        # architecture, or routes nested in conditional blocks, would let this
+        # harness take another target's arms.
         readers = [m.start() for m in re.finditer(r'^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?fn read_entry\(',
                                                    source, re.M)]
         self.assertEqual(len(readers), 1, "procfs must define read_entry once, for every architecture")
-        preceding = source[:readers[0]].splitlines()
-        while preceding and preceding[-1].lstrip().startswith(("#[", "//")):
-            line = preceding.pop()
-            self.assertNotIn("cfg", line, "read_entry must not be conditionally compiled")
-        reader = source[readers[0]:source.index("\n}\n", readers[0])]
-        arms = re.findall(
-            attrs + r'^[ \t]*ProcEntryType::Xhci(?:Trace|Counters|Pointers) => [^\n]+',
-            reader, re.M,
-        )
+        for attribute in outer_attributes(source, readers[0]):
+            self.assertNotIn("cfg", attribute, "read_entry must not be conditionally compiled")
+        depths = brace_depths(source)
+        body = source.index("{", readers[0])
+        end = next(i for i in range(body + 1, len(source)) if depths[i + 1] == depths[body])
+        reader = source[readers[0]:end + 1]
+        outer = re.search(r'\bmatch entry_type \{', reader)
+        self.assertTrue(outer, "read_entry no longer matches on entry_type")
+        top = depths[readers[0] + outer.end()]
+        arms = []
+        for arm in re.finditer(attrs + r'^([ \t]*)ProcEntryType::Xhci(?:Trace|Counters|Pointers) => [^\n]+',
+                               reader, re.M):
+            self.assertEqual(depths[readers[0] + arm.end(1)], top,
+                             f"xHCI route is not an arm of read_entry's match: {arm.group().strip()}")
+            arms.append(arm.group())
         for name in ("Trace", "Counters", "Pointers"):
             self.assertTrue(any(f"ProcEntryType::Xhci{name} =>" in arm for arm in arms),
                             f"procfs xHCI {name} match arm is missing")
         # The routes hand generator results to procfs's own `text` conversion.
         start = source.index("\nfn text(") + 1
-        route_text = source[start:source.index("\n}\n", start) + 3]
+        body = source.index("{", start)
+        route_text = source[start:next(i for i in range(body + 1, len(source))
+                                       if depths[i + 1] == depths[body]) + 1] + "\n"
         generator = ROOT / "kernel/src/fs/procfs/xhci.rs"
         helpers = ROOT / "kernel/src/fs/procfs/text.rs"
         module = module.replace('mod xhci;', f'#[path = "{generator}"] mod xhci;')
