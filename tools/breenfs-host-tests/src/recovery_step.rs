@@ -372,3 +372,63 @@ fn deletion_suffix_has_priority_and_only_installed_promotion_funds_retry() {
     );
     assert_eq!(ledger.outstanding(), 0);
 }
+
+#[test]
+fn settled_candidates_cannot_share_an_installed_cut() {
+    let mut ledger = Ledger::new(0);
+    let before = cut(640, FLOOR);
+    let step = reap(before, cut(481, FLOOR));
+    let first = ledger.reserve_settled(
+        before.free.blocks, REAP.blocks, Operation::Allocate, step,
+    ).unwrap();
+    let second = ledger.reserve_settled(
+        before.free.blocks, REAP.blocks, Operation::Allocate, step,
+    );
+    assert_eq!(second.err(), Some(Error::ENOSPC));
+    ledger.release(first);
+}
+
+#[test]
+fn protected_route_excludes_a_second_route_but_allows_funded_ordinary_work() {
+    let mut ledger = Ledger::new(0);
+    let before = cut(640, FLOOR);
+    let ordinary = SettledStep {
+        deletion_in_progress: true,
+        ..reap(before, cut(481, FLOOR))
+    };
+    let other = SettledStep {
+        kind: StepKind::DeletionRoute,
+        ..ordinary
+    };
+    let decisions = [other, ordinary]
+        .map(|step| reserve_result(&mut ledger, Operation::DeleteSnapshot, step));
+    assert_eq!(decisions, [Err(Error::ENOSPC), Ok(())]);
+}
+
+#[test]
+fn settled_grant_requires_blocks_even_when_units_fit() {
+    let mut ledger = Ledger::new(0);
+    let start = PricedCut {
+        free: Stock { blocks: 1000, units: 250 },
+        deletion_floor: Stock { blocks: 0, units: 0 },
+    };
+    // The exact metadata and data placement costs 1001 blocks.
+    let step = SettledStep {
+        before: start,
+        after: start,
+        peak: Stock { blocks: 1001, units: 1 },
+        kind: StepKind::Ordinary,
+        deletion_in_progress: false,
+    };
+    assert_eq!(step.check(), Err(Error::ENOSPC));
+    let after = PricedCut {
+        free: Stock { blocks: 900, units: 225 },
+        deletion_floor: Stock { blocks: 901, units: 220 },
+    };
+    let step = SettledStep {
+        after,
+        peak: Stock { blocks: 100, units: 25 },
+        ..step
+    };
+    assert_eq!(reserve_result(&mut ledger, Operation::Allocate, step), Err(Error::ENOSPC));
+}
