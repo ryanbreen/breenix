@@ -328,6 +328,14 @@ fn packet_pool_rejects_provisioning_after_frame() {
 }
 
 #[test]
+#[should_panic(expected = "publication must not reallocate the slot array (into_boxed_slice)")]
+fn packet_pool_rejects_a_reallocating_publication() {
+    let code = code_of("kernel/src/net/packet.rs")
+        .replace("slots: self.slots.leak(),", "slots: self.slots.leak(), _boxed: self.slots.into_boxed_slice(),");
+    check_packet_pool(&code);
+}
+
+#[test]
 #[should_panic(expected = "unreviewed call .collect(")]
 fn packet_pool_rejects_an_unreviewed_generic_call() {
     let code = code_of("kernel/src/net/packet.rs").replace(
@@ -362,7 +370,17 @@ fn check_packet_pool(code: &str) {
     let reserve = fn_bodies(code, "provision")[0];
     assert_eq!(reserve.matches(".try_reserve_exact(").count(), 1, "reserve packet slots exactly once");
     assert!(reserve.find(".try_reserve_exact(") < reserve.find("while "), "reserve slots before DMA runs");
-    assert!(fn_bodies(code, "finish")[0].contains("into_boxed_slice()"), "the leaked slot slice must discard spare capacity");
+    // Publication leaks the reserved Vec in place (#3428, ef4571f7d): the
+    // slice is exactly the provisioned slots, and nothing reallocates after
+    // DMA backing exists, so a partial pool cannot fail or move at publication.
+    let finish = fn_bodies(code, "finish")[0];
+    assert!(
+        finish.contains("slots: self.slots.leak(),"),
+        "the published slot slice must be the reserved Vec leaked in place"
+    );
+    for realloc in ["into_boxed_slice", "shrink_to", "Box::", "to_vec", "collect", "clone", "extend", "push"] {
+        assert!(!finish.contains(realloc), "publication must not reallocate the slot array ({realloc})");
+    }
 }
 
 fn check_packet_pool_calls(pool: &str) {
