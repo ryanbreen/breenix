@@ -1307,6 +1307,25 @@ gate. Turn on D8 deferred admission only after the separate coordinator
 activation ruling. Keep #3511 open until the production checker and
 mount verdicts land.
 
+### Slice 1 implementation
+
+The BreenFS reservation ledger accepts a settled step through its certified
+admission gate. The step carries a priced cut on each side of settlement
+and the peak funded from starting FREE. The gate checks both stock dimensions,
+uses the successor's own floor, and gives a certified deletion suffix priority.
+The same decision can check a step with a grant already in custody. Slice 2
+supplies the prepared service receipts and writable handoff evaluation. Slice 3
+supplies durable repricing and switches admission, the service, mount and checker
+together. The existing scalar production callers retain their policy until that
+switch. The scaled hold, `f_bavail` and the DEV-231(2) root-count cap belong to that
+switch, including the at-cap SPACE-growing write.
+
+DEV-39(2) fixture detail. The line-783 test injects the stock receipts at the
+reservation boundary and uses the production allocator, reaper and recorder for
+DEAD ownership and write cuts, since the trace gives an arithmetic counterexample
+and has no demonstrated disk geometry. The below-floor cases supply the certified
+suffix at the same boundary; reconstruction from the selected cut is in slice 2.
+
 For later implementation, run the scoped deterministic checks according
 to DEV-30, with no effort-suite run. The coordinator can authorize a targeted
 ARM64 acceptance or matched pair for the publication and allocator
