@@ -320,6 +320,74 @@ fn file_unlinked_while_open_near_r_is_reclaimed_above_r0() {
     fs.shutdown("unlinked-open", u64::MAX).unwrap();
 }
 
+// DEV-261(3): routing an orphan unlinked while open through the bounded
+// service is for a volume near its floor. On a one-ROOT volume with room,
+// 8 temp files unlinked while open and then closed are reclaimed, 8 of 8, in
+// the next commit and land at the same U as the same files unlinked closed, the
+// one-commit reclaim main had before #3571. Each file has 20 one-page
+// extents, more than one service batch (TRIM_BATCH = 16).
+#[test]
+fn files_unlinked_while_open_on_a_volume_with_room_go_in_one_commit() {
+    use crate::breenfs::{btree, ops::key};
+    // ops::ORPHAN_OBJECT, the object that holds the ORPHAN items.
+    const ORPHAN_OBJECT: u64 = 0xffff_ffff_ffff_ff00;
+    const FILES: usize = 8;
+    const EXTENTS: u64 = 20;
+    let base = {
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        for n in 0..FILES {
+            let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
+                attrs: InodeAttrs::new(0o600, 0, 0),
+            }).unwrap();
+            let node = fs.open(ino).unwrap();
+            // Pages 0, 2, 4, ...: each written page is its own EXTENT item.
+            for page in 0..EXTENTS {
+                fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX,
+                    clear_setid: false }, &[n as u8 + 1; 4096]).unwrap();
+            }
+        }
+        fs.sync().unwrap();
+        fs.shutdown("temp-files", u64::MAX).unwrap();
+        recorder.durable_image()
+    };
+    // (generations the sync installed, U, files whose INODE or EXTENT items
+    // remain, ORPHAN items left).
+    let unlink_all = |open: bool| {
+        let recorder = Arc::new(RecordingDevice::new(base.clone()).unwrap());
+        let device = Device(recorder.clone());
+        let before = generation_on(&device);
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let mut inos = Vec::new();
+        let mut held = Vec::new();
+        for n in 0..FILES {
+            let name = format!("temp{n}");
+            let ino = fs.lookup(2, name.as_bytes()).unwrap();
+            inos.push(ino);
+            if open { held.push(fs.open(ino).unwrap()); }
+            assert_eq!(fs.unlink_file(2, name.as_bytes(), &|_, _| Ok(())), Some(Ok(())));
+        }
+        drop(held);
+        fs.sync().unwrap();
+        let sb = recover::recover(&device, false).unwrap();
+        let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
+        let store = DeviceStore(&device);
+        let root = files.root_pointer();
+        let left = inos.iter().filter(|&&ino| !btree::range(&store, root,
+            key(ino, format::INODE, 0), key(ino, u8::MAX, u64::MAX)).unwrap().is_empty()).count();
+        let orphans = btree::range(&store, root, key(ORPHAN_OBJECT, format::ORPHAN, 0),
+            key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX)).unwrap().len();
+        let result = (sb.generation - before, files.free_capacity().1, left, orphans);
+        fs.shutdown("temp-files", u64::MAX).unwrap();
+        result
+    };
+    let closed = unlink_all(false);
+    let open = unlink_all(true);
+    println!("TEMP_FILES files={FILES} extents={EXTENTS} closed={closed:?} open={open:?}");
+    assert_eq!((closed.0, closed.2, closed.3), (1, 0, 0), "unlinked closed: {closed:?}");
+    assert_eq!(open, closed, "unlinked while open (generations, U, files left, orphans) against closed");
+}
+
 // DEV-259(4), #3542 review Minor: R0 is pinned, in value and in effect. Its
 // units at heights (0, 0), (1, 1), (2, 1) and (2, 2) are 7, 100, 139 and
 // 265. One unit above R0 on the 1,800-extent orphan (heights (2, 1)), the
