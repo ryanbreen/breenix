@@ -20,6 +20,7 @@ pub mod ordered;
 mod preempt;
 pub mod probe;
 pub mod recover;
+pub mod recovery_service;
 pub mod reserve;
 pub mod scrub;
 pub(crate) use crate::random::siphash;

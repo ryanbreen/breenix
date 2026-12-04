@@ -246,6 +246,12 @@ pub trait NodeStore {
     }
     fn put(&mut self, addr: u64, bytes: Vec<u8>) -> Result<(), Error>;
     fn alloc(&mut self) -> Result<u64, Error>;
+    /// Recovery meters charge work before visiting or editing items.
+    fn item_work(&self, _: u64) -> Result<(), Error> { Ok(()) }
+    fn fetch_work(&self) -> Result<(), Error> { Ok(()) }
+    fn memory_work(&self, _: usize) -> Result<(), Error> { Ok(()) }
+    fn edit_work(&mut self, _: u8) -> Result<(), Error> { self.item_work(1) }
+
     /// In-memory transaction stores stage nodes with checksum-free pointers.
     /// Publication resolves these pointers and encodes each final node once.
     fn stages_decoded(&self) -> bool { false }
@@ -771,6 +777,7 @@ pub fn search<S: NodeStore>(store: &S, root: BlockPtr, key: Key) -> Result<Optio
     let mut node = read_node(store, root, true, None, None)?;
     let mut upper = None;
     while node.header.level > 0 {
+        store.item_work(u64::from(node.len().ilog2()) + 2)?;
         let i = node.route(key);
         if key < node.key(0) {
             return Ok(None);
@@ -812,6 +819,7 @@ pub fn search_in<S: NodeStore, R>(
         same_tree(&node, &child)?;
         node = child;
     }
+    store.item_work(u64::from(node.len().max(1).ilog2()) + 1)?;
     let item = node.items.binary_search_by_key(&key, |e| e.0).ok().map(|i| &node.items[i].1);
     Ok(found(tree, item))
 }
@@ -966,6 +974,7 @@ fn visit_range_ordered<S: NodeStore, E: From<Error>>(
         visit: &mut dyn FnMut(Key, &[u8]) -> Result<bool, E>,
     ) -> Result<bool, E> {
         preemption_point();
+        store.item_work(2 * (u64::from(node.len().max(1).ilog2()) + 1))?;
         if node.header.level == 0 {
             let start = node.items.partition_point(|(key, _)| *key < lower);
             let end = node.items.partition_point(|(key, _)| *key <= upper);
@@ -974,6 +983,7 @@ fn visit_range_ordered<S: NodeStore, E: From<Error>>(
                 let i = if reverse { end - 1 - step } else { start + step };
                 #[cfg(test)] measurement::edit_cost(|c| c.slots += 1);
                 let (key, bytes) = &node.items[i];
+                store.item_work(1)?;
                 if !visit(*key, bytes)? { return Ok(false); }
             }
         } else {
@@ -1408,8 +1418,10 @@ impl<S: NodeStore> Edit<'_, S> {
         upper: Option<Key>,
         key: Key,
         value: Option<&[u8]>,
+        shrinking: bool,
     ) -> Result<(Links, Option<Value>), Error> {
         let mut node = Self::own(node)?;
+        self.store.item_work(u64::from(node.len().max(1).ilog2()) + 1)?;
         self.store.prepare_node(&mut node)?;
         let old;
         if node.header.level == 0 {
@@ -1417,6 +1429,7 @@ impl<S: NodeStore> Edit<'_, S> {
                 Ok(i) => {
                     old = Some(node.items[i].1.clone());
                     if let Some(value) = value {
+                        if shrinking && value.len() > node.items[i].1.len() { return Err(Error::InvalidNode); }
                         node.replace_payload(i, self.value(value)?);
                     } else {
                         let (_, value) = node.items.remove(i);
@@ -1426,6 +1439,7 @@ impl<S: NodeStore> Edit<'_, S> {
                 Err(i) => {
                     old = None;
                     if let Some(value) = value {
+                        if shrinking { return Err(Error::InvalidNode); }
                         node.items.try_reserve(1).map_err(|_| Error::allocation(node.header.addr))?;
                         let value = self.value(value)?;
                         *node.payload_bytes.get_mut() += value.len();
@@ -1448,13 +1462,14 @@ impl<S: NodeStore> Edit<'_, S> {
                 node.children.get(i + 1).map(|e| e.key).or(upper),
                 key,
                 value,
+                shrinking,
             )?;
             old = previous;
             let replaced = links.len;
             node.children.try_reserve(replaced.saturating_sub(1))
                 .map_err(|_| Error::allocation(node.header.addr))?;
             node.children.splice(i..i + 1, links.iter());
-            if replaced == 1 {
+            if replaced == 1 && !shrinking {
                 self.rebalance(&mut node, i, upper)?;
             }
         }
@@ -1472,6 +1487,7 @@ fn change<S: NodeStore>(
     root: &mut BlockPtr,
     key: Key,
     value: Option<&[u8]>,
+    shrinking: bool,
 ) -> Result<Option<Value>, Error> {
     let mut pool = store.take_pool();
     let writes = pool.as_mut().map(|pool| core::mem::take(&mut pool.writes)).unwrap_or_default();
@@ -1485,7 +1501,7 @@ fn change<S: NodeStore>(
         #[cfg(test)]
         writes_count: 0,
     };
-    let result = edit_tree(&mut edit, root, key, value);
+    let result = edit_tree(&mut edit, root, key, value, shrinking);
     let Edit { store, pool, mut writes, .. } = edit;
     if let Some(mut pool) = pool {
         writes.clear();
@@ -1500,10 +1516,12 @@ fn edit_tree<S: NodeStore>(
     root: &mut BlockPtr,
     key: Key,
     value: Option<&[u8]>,
+    shrinking: bool,
 ) -> Result<Option<Value>, Error> {
     let original = edit.take(*root, true, None, None)?;
     let header = original.header;
-    let (links, old) = edit.change(original, true, None, key, value)?;
+    edit.store.edit_work(header.tree)?;
+    let (links, old) = edit.change(original, true, None, key, value, shrinking)?;
     let mut new_root = match links.len {
         0 => {
             let empty = Node::empty(NodeHeader {
@@ -1530,9 +1548,12 @@ fn edit_tree<S: NodeStore>(
             child_ptr(edit.save(node)?, root.level + 1)
         }
     };
+    let new_root_generation = new_root.generation;
     loop {
         let node = edit.load(new_root, true, None, None)?;
-        if node.header.level == 0 || node.len() != 1 {
+        if node.header.level == 0 || node.len() != 1
+            || (shrinking && node.header.generation != new_root_generation)
+        {
             break;
         }
         edit.store.retire(node.header)?;
@@ -1566,7 +1587,7 @@ pub fn insert<S: NodeStore>(
     if value.len() > MAX_PAYLOAD {
         return Err(Error::PayloadTooLarge);
     }
-    change(store, root, key, Some(value))
+    change(store, root, key, Some(value), false)
 }
 
 /// Remove a key, returning the optional previous value.
@@ -1575,7 +1596,14 @@ pub fn delete<S: NodeStore>(
     root: &mut BlockPtr,
     key: Key,
 ) -> Result<Option<Value>, Error> {
-    change(store, root, key, None)
+    change(store, root, key, None, false)
+}
+
+/// Remove or shrink one existing payload without rebalancing its siblings.
+pub fn shrink<S: NodeStore>(
+    store: &mut S, root: &mut BlockPtr, key: Key, value: Option<&[u8]>,
+) -> Result<Option<Value>, Error> {
+    change(store, root, key, value, true)
 }
 
 /// Range cuts detach intact subtrees and visit only the two boundary paths.

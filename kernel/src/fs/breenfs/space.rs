@@ -348,6 +348,15 @@ impl FreeIndex {
     }
     /// Installed FREE capacity. An isolated node consumes exactly one
     /// unit when taken from the end of a run.
+    pub(super) fn contains_run(&self, start: u64, length: u64) -> bool {
+        self.by_start.range(..=start).next_back().is_some_and(|(&base, &size)| {
+            start.checked_sub(base).and_then(|offset| offset.checked_add(length))
+                .is_some_and(|end| end <= size)
+        })
+    }
+
+    pub(super) fn range_count(&self) -> usize { self.by_start.len() }
+
     pub fn capacity(&self) -> (u64, u64) {
         (self.blocks, self.node_units)
     }
@@ -608,6 +617,7 @@ pub fn open<S: NodeStore>(store: &S, root: BlockPtr) -> Result<(FreeIndex, Quara
         preemption_point();
         if key.object == FREE_OBJECT {
             let (start, length) = free_record(key, bytes)?;
+            store.memory_work(256)?;
             free.push(start, length)?;
         } else {
             let (_, length, generation) = pending_record(key, bytes)?;
@@ -862,6 +872,32 @@ impl Promotion {
             cursor = last.checked_add(1).ok_or(Error::Invalid)?;
         }
     }
+}
+
+/// Apply exactly the selected PENDING records to SPACE. The service keeps
+/// these runs out of its allocation index until the final head has settled.
+pub(super) fn promote_selected<S: NodeStore>(
+    store: &mut S, root: &mut BlockPtr, start: u64, pending: Pending,
+) -> Result<(), Error> {
+    let old = btree::delete(store, root, pending_key(start))?.ok_or(Error::Invalid)?;
+    if Pending::decode(&old)? != pending { return Err(Error::Invalid); }
+    add_free(store, root, start, pending.length)
+}
+
+/// The recovery census keeps only DEAD addresses while streaming REF keys.
+pub(super) fn stream_dead<S: NodeStore>(store: &S, root: BlockPtr) -> Result<OrderedSet<u64>, Error> {
+    let mut dead = OrderedSet::new();
+    btree::visit_range(store, root, key(0, 0, 0),
+        key(0xffff_ffff_ffff_ff0f, u8::MAX, u64::MAX), &mut |k, value| {
+            preemption_point();
+            if k.item_type == format::DEAD {
+                if k.offset != 4 || !value.is_empty() { return Err(Error::Invalid); }
+                store.memory_work(128)?;
+                dead.try_insert(k.object)?;
+            }
+            Ok::<_, Error>(true)
+        })?;
+    Ok(dead)
 }
 
 /// Collect the DEAD address index once when opening a mount. REF and DEAD keys
