@@ -801,14 +801,16 @@ fn promotion(
     Ok(())
 }
 
-/// Restart does one topology walk and four typed range walks. Only
-/// PENDING appears in two scans. Account for four routing probes per node
+/// Restart does one topology walk and four typed range walks. Charge each
+/// leaf item at most once, plus one action per actual PENDING item for its
+/// second scan. Account for four routing probes per node
 /// and the extra root fetch when opening the reconstructed transaction.
 /// The skipped roots of the original scan need three probes each at restart:
 /// the SPACE lookup and two empty marker ranges, each at most eight nodes.
-fn restart_fits(now: Work, total: Work, nodes: u64, skipped_roots: usize) -> bool {
+fn restart_fits(now: Work, total: Work, nodes: u64, pending_items: usize, skipped_roots: usize) -> bool {
     let skipped_fetches = 24 * skipped_roots as u64;
-    let Some(items) = nodes.checked_mul(2 * 778 + 4 * 20)
+    let Some(items) = nodes.checked_mul(778 + 4 * 20)
+        .and_then(|items| items.checked_add(pending_items as u64))
         .and_then(|items| items.checked_add(20 * skipped_fetches))
     else {
         return false;
@@ -967,19 +969,19 @@ pub fn evaluate(
         let receipt = candidate.as_ref().ok_or(Error::RecoverySpace)?.receipt;
         meter.bytes(
             &meter.retained,
-            2 * (core::mem::size_of::<Receipt>() + core::mem::size_of::<(Work, u64, usize)>()),
+            2 * (core::mem::size_of::<Receipt>() + core::mem::size_of::<(Work, u64, usize, usize)>()),
         )?;
         restart_cuts.try_reserve(1).map_err(|_| Error::Memory)?;
         receipts.try_reserve(1).map_err(|_| Error::Memory)?;
         receipts.push(receipt);
         current = advance_overlay(&mut census, &mut candidate, &mut overlay, &meter)?;
-        restart_cuts.push((meter.work.get(), census.state.recovery_space_nodes(), root_cursor));
+        restart_cuts.push((meter.work.get(), census.state.recovery_space_nodes(), census.pending.len(), root_cursor));
     };
     let work = meter.work.get();
     if !restart_cuts
         .into_iter()
         .rev()
-        .all(|(cut, nodes, skipped_roots)| restart_fits(cut, work, nodes, skipped_roots))
+        .all(|(cut, nodes, pending_items, skipped_roots)| restart_fits(cut, work, nodes, pending_items, skipped_roots))
     {
         return Err(Error::Limit);
     }

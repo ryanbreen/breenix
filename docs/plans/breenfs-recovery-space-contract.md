@@ -120,6 +120,7 @@ main `6607658ae` with only the check applied. Logs are in
 | 64 MiB snapshot and clone keep main's exact admission | green control (`snapshot-exact-main.log`) | unchanged |
 | Fragmented hold (8,192 blocks, 1,024 units) | red at e7f95fa51 (ledger line 818) | `f_bavail = 0`, create and write ENOSPC |
 | ARM64 boot stack, single-root recovery path (`tests/arm64_breenfs_boot_stack_test.py`) | red at 72c1339f7: 107,168 of 65,536 bytes; main has no `evaluate` symbol | 56,400 of 65,536 bytes |
+| Single-root orphan on a sparse SPACE tree with more than 2,563 nodes | `6ca70725e`: evaluator returns `Limit` before any write | Certifies cleanup and certifies the same handoff on cold restart from every published cut |
 
 ### Production changes against main (D10-1R)
 
@@ -130,12 +131,13 @@ main `6607658ae` with only the check applied. Logs are in
 | `statfs` on a single-ROOT mount | `f_bavail = b - G - charged` | `f_bavail = A` |
 | `statfs` after filling the 64 MiB scratch to ENOSPC (guest case `enospc/bavail-excludes-reserve`) | `f_bavail = f_bfree - 4096` (131 at `f_bfree = 4,227`) | `f_bavail = 120` at `f_bfree = 4,227` (ledger line 842); the case bounds `f_bavail <= f_bfree - 4096` (DEV-243(1)) |
 | `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
-| Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | EIO at `recovery-space` before any write when the evaluator refuses, including a cut with no cleanup owed but no free COW unit; bounded completion where main's single transaction failed |
+| Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | EIO at `recovery-space` before any write when the evaluator refuses, including a cut with no cleanup owed but no free COW unit, or a cut whose scan and restart suffix exceed the fixed work limits even with ample FREE; bounded completion where main's single transaction failed |
 | `breenfs-check --full` on such a cut | no recovery-space finding | RS1, exit 4 |
 | Snapshot or clone creation, and volumes with more than one ROOT | exact | unchanged |
 
 ### Design details (DEV-39(2))
 
+- The restart bound uses the cut's exact PENDING item count for the second PENDING scan because the other typed item ranges are disjoint.
 - The unspent part of the ledger charge is priced at one unit per four
   blocks, as COW nodes and run-end data allocation take, and `A` is the
   exact inverse of that test, so it loses no block to rounding. Data that
@@ -1564,14 +1566,15 @@ and transient read buffers. A cold fetch still counts against the
 fetch meter. Decodings retained in a trial's transaction cache are
 charged 64 KiB each for the lifetime of the trial. The FREE, DEAD and
 PENDING indices have their own charges. A restart bound charges at most
-`1,636N` actions and `5N+1` fetches for a SPACE tree of `N` nodes.
-The per-node item bound is `2*778 + 4*20 = 1,636`. The four typed range scans have
-disjoint records except for PENDING, which is read twice, and the fifth
-scan counts topology. Restart also charges up to 24 fetches and 480
-actions per already-scanned root. With an empty suffix and no earlier
-roots the conservative restart check covers up to 2,563 nodes by
-item actions and 104,857 nodes by fetches. The actual suffix and
-the 32 MiB workspace reduce those limits. Initial handoff with no intermediate checkpoint uses the
+`858N+P` actions and `5N+1` fetches for a SPACE tree of `N` nodes and `P`
+PENDING items. Each node holds at most 778 leaf items and each of four
+typed walks spends at most 20 routing actions per node. The walks have
+disjoint item ranges except that they visit PENDING twice. The fifth walk
+counts topology. Restart also charges up to 24 fetches and 480 actions
+per already-scanned root. With an empty suffix, no earlier roots and no
+PENDING items, the restart check covers up to 4,888 nodes by item actions
+and 104,857 nodes by fetches. The actual suffix, PENDING count and 32 MiB
+workspace reduce what the evaluator can certify. Initial handoff with no intermediate checkpoint uses the
 metered work of the actual scan.
 
 DEV-39(2) custody detail. The reservation ledger owns the identity of
