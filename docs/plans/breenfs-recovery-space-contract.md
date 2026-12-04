@@ -28,12 +28,18 @@ R. The settled step at R + 2,500 spent 25 units.
 
 DEV-39(2) details at this head:
 
-- **The orphan step's shape.** A step removes at most `TRIM_BATCH` extent
-  items and records no TRIM item. Once the extents are gone, a step removes
-  at most `TRIM_BATCH` XATTR buckets. The inode, any TRIM item and the
-  ORPHAN record go only in a step that finds neither. Reason: this is the
-  recovery evaluator's own orphan shape (`edit_inode`), and its cuts keep
-  F7.
+- **The orphan step's shape.** A step that finds at most `TRIM_BATCH`
+  EXTENT and XATTR items left removes them, the inode, any TRIM item and
+  the ORPHAN record together, as main's reclaim does. A larger orphan loses
+  at most `TRIM_BATCH` extent items per step, then at most `TRIM_BATCH`
+  XATTR buckets per step, and records no TRIM item. Reason: the partial
+  cuts keep F7, and the last step's 16 items plus INLINE, TRIM, INODE and
+  ORPHAN are the 20 paths R prices; the recovery evaluator (`edit_inode`)
+  takes one more step for the inode, which a production step need not
+  copy. A first version deferred the inode to its own step, and two
+  existing host checks caught it (ops.rs
+  `namespace_replacement_and_orphan_recovery`, and the vfs model stream
+  seed 2, which remounted with a half-cleaned orphan).
 - **`Operation::Rename`.** A rename that replaces a name asks for a new
   `Operation` variant in `reserve.rs`. Its limit is min(main's ordinary
   block gate, the release floor R). Reason: DEV-250(2b) makes overwrite
@@ -88,7 +94,8 @@ wait-and-retry across a publication.
   admitted by `reserve_service` against R, as trims are (DEV-227). A step
   validates the orphan as `reclaim_orphans` does and removes at most 16
   extents (`TRIM_BATCH`), then at most 16 xattr buckets per step. The
-  inode and ORPHAN record go in a step that finds neither (`ops.rs`,
+  inode and ORPHAN record go in the step that finds at most 16 extent and
+  xattr items left, with those items (`ops.rs`,
   `recovered_orphan_step`; corrected after the #3542 review above, which
   found the earlier TRIM-to-0 step broke F7). Volumes with more than one ROOT keep
   main's reclaim at mount.
