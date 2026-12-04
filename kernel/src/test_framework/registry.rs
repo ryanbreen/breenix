@@ -7773,7 +7773,9 @@ fn take_reschedule_interrupt_now() -> bool {
         let start = crate::arch_read_timestamp();
         while taken() == before {
             if crate::arch_ticks_to_nanos(crate::arch_read_timestamp().wrapping_sub(start)) >= 10_000_000 {
-                return false;
+                // An SGI taken between the last count read and the clock read
+                // still counts.
+                return taken() != before;
             }
             core::hint::spin_loop();
         }
