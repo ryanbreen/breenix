@@ -43,7 +43,7 @@ use super::{
     ops::{self, DeferredRun, Files, ReadError},
     ordered::{OrderedMap, OrderedSet},
     recover,
-    reserve::{Estimate, Grant, Ledger, Operation},
+    reserve::{Estimate, Grant, Ledger, Operation, SingleRoot, Stock},
     space::PendingSummary,
 };
 use crate::{
@@ -961,6 +961,9 @@ struct MountState<W: Wait + 'static> {
     refresh: OrderedSet<u64>,
     committer: Option<Committer>,
     durable: Superblock,
+    // FREE COW units of `durable`, for the D10-1R contract while the open
+    // view is a scratch fork without a FREE index.
+    durable_units: u64,
     durable_pending: Option<PendingSummary>,
     failed: bool,
     failure: Option<(&'static str, i32)>,
@@ -1258,6 +1261,19 @@ impl SharedLedger {
         -> Result<Grant, DeniedGrant> {
         let mut ledger = self.0.lock();
         ledger.reserve(free_blocks, blocks, operation)
+            .map_err(|_| DeniedGrant { charged: ledger.charged(), request: blocks })
+    }
+    fn available_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
+        self.0.lock().available_single_root(free_blocks, contract)
+    }
+    #[cfg(test)]
+    fn release_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
+        self.0.lock().release_single_root(free_blocks, contract)
+    }
+    fn reserve_single_root(&mut self, free_blocks: u64, contract: SingleRoot, blocks: u64, operation: Operation)
+        -> Result<Grant, DeniedGrant> {
+        let mut ledger = self.0.lock();
+        ledger.reserve_single_root(free_blocks, contract, blocks, operation)
             .map_err(|_| DeniedGrant { charged: ledger.charged(), request: blocks })
     }
     fn settle(&mut self, grant: &mut Grant, blocks: u64) -> Result<(), super::space::Error> {
@@ -2629,8 +2645,31 @@ impl<W: Wait> MountState<W> {
         Ok(Some((growth.level_after(edits).max(paths.fs_height), 4 * (2 * nodes + 1))))
     }
     fn reserve_blocks(&mut self, blocks: u64, operation: Operation) -> Result<Grant, AdmissionError> {
-        self.reservations.reserve(self.durable.free_blocks, blocks, operation)
-            .map_err(AdmissionError::Denied)
+        match self.single_root(operation) {
+            Some(contract) => self.reservations.reserve_single_root(self.durable.free_blocks, contract, blocks, operation),
+            None => self.reservations.reserve(self.durable.free_blocks, blocks, operation),
+        }
+        .map_err(AdmissionError::Denied)
+    }
+    /// The D10-1R contract for `operation` (DEV-240(2)): admission on a
+    /// volume holding one ROOT, and the deletion that would leave it with one
+    /// (DEV-241). Root creation and other volumes keep main's exact gate.
+    /// Counter arithmetic only.
+    fn single_root(&self, operation: Operation) -> Option<SingleRoot> {
+        let contract = match self.roots.len() {
+            1 => operation != Operation::CreateRoot,
+            2 => operation == Operation::DeleteSnapshot,
+            _ => false,
+        };
+        if !contract {
+            return None;
+        }
+        // A scratch fork allocates fake addresses, not FREE blocks: its
+        // grants stay unspent against the installed stock.
+        let (blocks, units) = self.files.live_free().unwrap_or((self.durable.free_blocks, self.durable_units));
+        // An unpriceable geometry gets an unreachable floor (ENOSPC).
+        let floor = self.files.single_root_floor().unwrap_or(Stock { blocks: u64::MAX, units: u64::MAX });
+        Some(SingleRoot { live: Stock { blocks, units }, floor })
     }
     /// Called with mutation admission held, before publishing dirty pages or
     /// inode changes. Clean mapped blocks also need fresh COW allocations.
@@ -3903,6 +3942,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // (DEV-217(2)'s competing-allocation and durable-reopen check).
         const SHARED_SPACE_FUNDING: bool = true;
         // D10 owns the recovery space contract required for activation (DEV-223).
+        // D10-1R wires it only while a volume holds one ROOT (DEV-240(2)), so
+        // this stays false until activation also gates deferral per volume.
         const RECOVERY_SPACE_CONTRACT: bool = false;
         const _: () = assert!(
             !DEFERRED_ADMISSION || (SHARED_SPACE_FUNDING && RECOVERY_SPACE_CONTRACT)
@@ -3976,6 +4017,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let ledger = Arc::try_new(Mutex::new(Ledger::new(durable.global_reserve)))
             .map_err(|_| Errno(ENOMEM))?;
         let generation = AtomicU64::new(durable.generation + 1);
+        let durable_units = files.free_capacity().1;
         // Allocate first so the compiler can build the enlarged publication
         // state in its final storage instead of passing a Mount by value to
         // Arc::try_new on the early boot stack.
@@ -4013,6 +4055,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 marked: Vec::new(),
                 root_epoch: 0,
                 durable,
+                durable_units,
                 durable_pending,
                 failed: false,
                 failure: None,
@@ -4341,8 +4384,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             let files = state.observed(result)?;
             state.inodes.clear();
+            let units = files.free_capacity().1;
             state.files.files = state.edited(&[], Ok(files))?;
             state.durable = sb;
+            state.durable_units = units;
             // A population that filled from the old view merges after this:
             // mark its claim so it fills again from the new one (E3 plan 6.1a).
             for entry in state.nodes.values() {
@@ -5890,6 +5935,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             next.discard_preparation_caches();
             next.finish_journal();
         }
+        let installed_units = next.free_capacity().1;
         let mut refresh = core::mem::take(&mut frozen.dirty_nodes);
         for ino in touched { refresh.insert_reserved(ino); }
         let mut retired_base = None;
@@ -5942,6 +5988,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     frozen.ledger.retire(frozen.grants.blocks);
                 }
                 state.durable = sb.clone();
+                state.durable_units = installed_units;
                 state.marked.retain(|&(generation, _)| generation > sb.generation);
                 state.durable_pending = Some(durable_pending);
                 *self.inner.mounted_root.device.published.lock() = Some(sb.clone());
@@ -6962,7 +7009,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // before the change (review C6).
                 let owned = format::copied(name).map_err(|_| Errno(ENOMEM))?;
                 state.roots.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
-                let grant = state.reserve_metadata(&[2], if empty { 2 } else { 1 }, false, false, Operation::Allocate)?;
+                let grant = state.reserve_metadata(&[2], if empty { 2 } else { 1 }, false, false, Operation::CreateRoot)?;
                 let result = if empty {
                     state.files.create_empty_root(name, now())
                 } else {
@@ -7203,7 +7250,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             block_size: BLOCK_SIZE as u64,
             blocks: sb.total_blocks,
             free_blocks: sb.free_blocks,
-            available_blocks: state.reservations.available(sb.free_blocks),
+            available_blocks: match state.single_root(Operation::Allocate) {
+                Some(contract) => state.reservations.available_single_root(sb.free_blocks, contract),
+                None => state.reservations.available(sb.free_blocks),
+            },
             inodes: 0,
             free_inodes: 0,
             max_name_len: 255,

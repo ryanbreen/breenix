@@ -1,6 +1,7 @@
 //! Eight-slot recovery and abandoned publication cleanup (design 2.5).
 use super::preempt::preemption_point;
 use super::{
+    recovery_service as service,
     btree::{self, NodeStore},
     commit::{self, DeviceStore, Error},
     format::{
@@ -92,9 +93,11 @@ pub(crate) fn recover_detailed(
     slots.sort_by(|a, b| b.1.generation.cmp(&a.1.generation));
     let mut chosen = None;
     let mut rejected = invalid.first().map(|&(block, _)| block);
+    let mut single_root = false;
     for (block, sb) in &slots {
         match space_items(&DeviceStore(device), sb) {
-            Ok(_) => {
+            Ok(items) => {
+                single_root = items.iter().filter(|(k, _)| k.item_type == format::ROOT).count() == 1;
                 chosen = Some((*block, sb.clone()));
                 break;
             }
@@ -107,6 +110,15 @@ pub(crate) fn recover_detailed(
         if chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
             return Err(Failure::new(Error::ReadOnly, "writable-features", chosen_block, "writable-features"));
         }
+        // D10-1R (DEV-240(2), DEV-241): a cut with one ROOT is writable only
+        // when the bounded service certifies its cleanup schedule and handoff.
+        // Decide before any write, including slot repair (DEV-225(4a)).
+        let certificate = if single_root {
+            Some(service::evaluate(device, &chosen, &service::single_root_price)
+                .map_err(|error| service_failure(error, "recovery-space", chosen.space_root.addr))?)
+        } else {
+            None
+        };
         let mut changed = false;
         let write = |block, bytes: &[u8]| commit::write(device, block, bytes)
             .map_err(|e| Failure::new(e, "superblock-repair", block, "writable-slot"));
@@ -150,6 +162,19 @@ pub(crate) fn recover_detailed(
                 crate::serial_println!("\n[breenfs] recovered-superblock ring={} slot={} generation={}",
                     ring, chosen.slot, chosen.generation);
             }
+        }
+        if let Some(certificate) = certificate {
+            let bound = || readers.as_ref().map_or(u64::MAX, |readers| {
+                readers.reuse_bound.load(core::sync::atomic::Ordering::Acquire)
+            });
+            let space = chosen.space_root.addr;
+            service::replay(device, &mut chosen, &certificate, bound, &service::single_root_price, |sb, _| {
+                if let Some(readers) = &readers {
+                    (readers.published)(sb);
+                }
+            })
+            .map_err(|error| service_failure(error, "recovery-commit", space))?;
+            return Ok(chosen);
         }
         // Resume committed orphan work before exposing a writable mount.
         let space = chosen.space_root.addr;
@@ -195,6 +220,19 @@ pub(crate) fn recover_detailed(
         }
     }
     Ok(chosen)
+}
+
+/// A refused certificate (space or the fixed work limits) is the
+/// recovery-space stage; other failures keep their read and memory meanings.
+fn service_failure(error: service::Error, stage: &'static str, block: u64) -> Failure {
+    let (error, stage, expected) = match error {
+        service::Error::RecoverySpace | service::Error::Limit => (Error::EIO, "recovery-space", "certified-cleanup"),
+        service::Error::Memory => (no_memory(()), stage, "certified-cleanup"),
+        service::Error::Tree(error) => (tree_error(error), stage, "readable-cleanup"),
+        service::Error::Commit(error) => (error, stage, "durable-cleanup"),
+        service::Error::Pinned(_) | service::Error::Stale | service::Error::Invalid => (Error::EIO, stage, "certified-cleanup"),
+    };
+    Failure::new(error, stage, block, expected)
 }
 
 fn orphan_error(error: super::ops::Error) -> Error {

@@ -1887,6 +1887,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn free_capacity(&self) -> (u64, u64) {
         self.txn.free_capacity()
     }
+    /// `free_capacity` where this view holds a FREE index; a scratch fork
+    /// holds no index and returns no stock.
+    pub fn live_free(&self) -> Option<(u64, u64)> {
+        self.txn.live_free()
+    }
+
+    /// D10-1R recovery floor at the live FS and SPACE geometry (DEV-240(2)).
+    pub fn single_root_floor(&self) -> Result<super::reserve::Stock, super::space::Error> {
+        let (space_height, space_nodes) = self.txn.space_geometry();
+        super::reserve::single_root_floor(u64::from(self.root.root.level), space_height, space_nodes)
+    }
 
     fn add_entry(
         &mut self,

@@ -66,6 +66,9 @@ impl Estimate {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     Allocate,
+    /// Snapshot, writable clone or empty ROOT creation: the ordinary gate
+    /// of main, unchanged on any volume (DEV-240(2)).
+    CreateRoot,
     Unlink,
     Rmdir,
     /// Shrinking a file; an extension uses Allocate.
@@ -85,6 +88,42 @@ impl Stock {
     pub(super) fn covers(self, required: Self) -> bool {
         self.blocks >= required.blocks && self.units >= required.units
     }
+}
+
+/// The D10-1R recovery space contract of a volume holding exactly one ROOT
+/// (DEV-240(2)). Its floor is recovery's own need; there is no deletion route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SingleRoot {
+    /// FREE of the open transaction, after its own private allocations.
+    pub live: Stock,
+    /// Recovery's first COW edit plus one bounded cleanup step.
+    pub floor: Stock,
+}
+
+/// Leaf paths one bounded cleanup step edits: at most 16 extent or xattr
+/// items of one inode, or its INODE, INLINE and TRIM items and the ORPHAN
+/// record when it finalizes (recovery_service's SLICE).
+const CLEANUP_PATHS: u64 = 16 + 4;
+
+/// The D10-1R floor at a volume's live geometry: one COW node for the first
+/// edit, plus one cleanup step that copies up to 20 FS leaf paths and
+/// settles SPACE. SPACE is priced at its whole-tree bound, because one
+/// settlement can copy each SPACE leaf in turn (ledger line 832). Counter
+/// arithmetic on the geometry, without reading a tree.
+pub fn single_root_floor(fs_height: u64, space_height: u64, space_nodes: u64) -> Result<Stock, Error> {
+    let step = Estimate {
+        uncopied_fs_nodes: CLEANUP_PATHS.checked_mul(fs_height + 1).ok_or(Error::ENOSPC)?,
+        space_changes: u64::MAX,
+        space_height,
+        space_nodes,
+        ..Estimate::default()
+    }
+    .blocks()?;
+    let units = (step / 4).checked_add(1).ok_or(Error::ENOSPC)?;
+    Ok(Stock {
+        blocks: units.checked_mul(4).ok_or(Error::ENOSPC)?,
+        units,
+    })
 }
 
 /// Installed FREE with competing claims charged once and the deletion floor
@@ -226,7 +265,7 @@ impl Ledger {
         #[cfg(test)]
         super::btree::measurement::mutation(0, 1);
         let available = match operation {
-            Operation::Allocate => self.available(free_blocks),
+            Operation::Allocate | Operation::CreateRoot => self.available(free_blocks),
             Operation::Unlink
             | Operation::Rmdir
             | Operation::Truncate
@@ -284,6 +323,66 @@ impl Ledger {
             blocks: free.blocks.saturating_sub(charged),
             units: free.units.saturating_sub(charged),
         }
+    }
+
+    /// Blocks a further grant may take while `hold` units stay free:
+    /// `max(0, 4 * (U - hold) - s)`, where `U` is the live FREE units and `s`
+    /// the unspent charge. A grant of `x` fits exactly when
+    /// `ceil((s + x) / 4) <= U - hold`: one unit per four blocks, as COW
+    /// nodes and run-end data allocation take (DEV-225(4e)). Blocks the open
+    /// transaction already took are gone from `live`. Data that splits more
+    /// runs than that can take up to 3/4 of a unit more per block. The
+    /// hold's margin over the floor, `K - F`, absorbs that.
+    fn unit_blocks_left(&self, free_blocks: u64, contract: SingleRoot, hold: u64) -> u64 {
+        let spent = free_blocks.saturating_sub(contract.live.blocks);
+        let unspent = self.charged().saturating_sub(spent);
+        contract.live.units.saturating_sub(hold).saturating_mul(4).saturating_sub(unspent)
+    }
+
+    /// D10-1R ordinary availability (DEV-225(4e), DEV-240(2)):
+    /// `min(A_main, max(0, 4 * (U - K) - s))` with `K = max(G / 4, F)` in units.
+    pub fn available_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
+        let hold = (self.global_reserve / 4).max(contract.floor.units);
+        self.available(free_blocks).min(self.unit_blocks_left(free_blocks, contract, hold))
+    }
+
+    /// The largest release grant on a volume holding one ROOT. A release
+    /// keeps main's exemption from the global reserve but stops at the
+    /// recovery floor in both blocks and node units, which funds a released
+    /// victim's first cleanup step (DEV-225(4f)).
+    pub fn release_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
+        let blocks = free_blocks.saturating_sub(self.charged()).saturating_sub(contract.floor.blocks);
+        blocks.min(self.unit_blocks_left(free_blocks, contract, contract.floor.units))
+    }
+
+    /// Admission on a volume holding one ROOT: ordinary allocation stops at
+    /// the hold and a release at the recovery floor. A refusal records the
+    /// operation's own limit last.
+    pub fn reserve_single_root(
+        &mut self,
+        free_blocks: u64,
+        contract: SingleRoot,
+        blocks: u64,
+        operation: Operation,
+    ) -> Result<Grant, Error> {
+        let limit = match operation {
+            Operation::Allocate | Operation::CreateRoot => self.available_single_root(free_blocks, contract),
+            Operation::Unlink
+            | Operation::Rmdir
+            | Operation::Truncate
+            | Operation::RemoveXattr
+            | Operation::DeleteSnapshot => self.release_single_root(free_blocks, contract),
+        };
+        if blocks > limit {
+            // A refused attempt counts as `reserve` counts its own.
+            #[cfg(test)]
+            {
+                super::btree::measurement::mutation(0, 1);
+                observation::record([free_blocks, self.global_reserve, self.outstanding, blocks, limit]);
+            }
+            return Err(Error::ENOSPC);
+        }
+        self.reserve(free_blocks, blocks, operation)
     }
 
     /// Admission of a privately settled candidate through the gross ledger.

@@ -144,6 +144,12 @@ fn bytes(fs: &dyn FileSystem, node: &VNode, expected: &[u8]) {
     assert_eq!(&actual[..expected.len()], expected);
 }
 
+/// `f_bavail` with no grant outstanding: D10-1R's allowance on this one-ROOT
+/// volume, which is main's `b - G` unless FREE units bind (DEV-225(4e)).
+fn bavail(disk: &Disk) -> u64 {
+    crate::single_root_bavail::single_root_available(disk.bytes.lock().unwrap().clone(), 0)
+}
+
 fn with_root(populated: bool, run: impl FnOnce(&dyn FileSystem, &VNode, &VNode, &Disk)) {
     let disk = Arc::new(Disk { bytes: Mutex::new(if populated { populated_image() } else { crate::model::image() }), writable: true });
     let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), 2415, 1).unwrap();
@@ -151,7 +157,7 @@ fn with_root(populated: bool, run: impl FnOnce(&dyn FileSystem, &VNode, &VNode, 
         let stats = fs.statfs().unwrap();
         println!("GEOMETRY free={} reserve=4096", stats.free_blocks);
         assert!((16000..=16400).contains(&stats.free_blocks));
-        assert_eq!(stats.available_blocks, stats.free_blocks - 4096);
+        assert_eq!(stats.available_blocks, bavail(&disk));
     }
     let file = create(fs.as_ref(), b"data");
     let marker = create(fs.as_ref(), b"marker");
@@ -222,7 +228,7 @@ fn statfs_allocation_returns_two_data_blocks() {
         write(fs, file, 0, &[0x5a; 8192]);
         commits(fs, marker, disk);
         let before = fs.statfs().unwrap();
-        assert_eq!(before.available_blocks, before.free_blocks - 4096);
+        assert_eq!(before.available_blocks, bavail(disk));
         assert_eq!((before.inodes, before.free_inodes), (0, 0));
         assert_eq!(fs.getattr(file.ino).unwrap().blocks, 16);
         bytes(fs, file, &[0x5a; 8192]);
@@ -231,7 +237,7 @@ fn statfs_allocation_returns_two_data_blocks() {
         let after = fs.statfs().unwrap();
         println!("statfs allocation FREE {}->{}", before.free_blocks, after.free_blocks);
         assert!(after.free_blocks >= before.free_blocks + 2);
-        assert_eq!(after.available_blocks, after.free_blocks - 4096);
+        assert_eq!(after.available_blocks, bavail(disk));
         bytes(fs, file, b"");
     });
 }

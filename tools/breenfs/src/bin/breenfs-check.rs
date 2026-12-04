@@ -2,11 +2,14 @@
 //!
 //! Checks a breenfs image against docs/fs/breenfs-format.md section 3 and prints one finding per
 //! line: `error <ID> <detail>` or `warning <detail>`. Exit 0 clean, 1 warnings only, 4 any
-//! error, 8 unreadable or no valid superblock slot. A usage error also exits 8, since no
+//! error, 8 unreadable or no valid superblock slot. With --full, a single-ROOT cut whose
+//! writable cleanup the bounded recovery service cannot certify adds RS1. A usage error also exits 8, since no
 //! image was checked.
 
 #[path = "../check/mod.rs"]
 mod check;
+#[path = "../recovery_space.rs"]
+mod recovery_space;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -35,7 +38,13 @@ fn main() {
         eprintln!("{USAGE}");
         exit(check::EXIT_UNREADABLE);
     };
-    let outcome = check::check(&image, full);
+    let mut outcome = check::check(&image, full);
+    if full && outcome.code != check::EXIT_UNREADABLE {
+        if let Some(detail) = recovery_space::finding(&image) {
+            outcome.lines.push(format!("error RS1 {detail}"));
+            outcome.code = 4;
+        }
+    }
     let mut out = io::stdout().lock();
     for line in &outcome.lines {
         if writeln!(out, "{line}").is_err() {

@@ -82,8 +82,10 @@ fn operation(label: &str, run: impl FnOnce(), total: &mut Counts, ok: &mut bool)
                 // actual refused grant and a successful re-admission.
                 let pressure_admitted = pressure == [true] && attempts.len() == 2
                     && attempts[0].error == Some(crate::syscall_errno::ENOSPC)
-                    && attempts[0].refusal.is_some_and(|[free, _, outstanding, blocks, _]| {
-                        blocks > free.saturating_sub(outstanding)
+                    // This volume holds one ROOT: the record's last field is
+                    // the operation's D10-1R limit (DEV-240(2)).
+                    && attempts[0].refusal.is_some_and(|[free, _, outstanding, blocks, limit]| {
+                        limit <= free.saturating_sub(outstanding) && blocks > limit
                     })
                     && attempts[1].error.is_none() && attempts[1].refusal.is_none();
                 if !ordinary { println!("ADMISSION {label} attempts={attempts:?} pressure={pressure:?}"); }

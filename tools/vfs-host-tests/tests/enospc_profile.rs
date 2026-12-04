@@ -187,7 +187,10 @@ fn bavail_reports_ungranted_headroom_after_write_refusal() {
         observation::take().unwrap();
     assert_eq!(reserve, 4096);
     assert!(free >= reserve + outstanding);
-    assert_eq!(available, free - reserve - outstanding);
+    // One ROOT: the refusal reports D10-1R's allowance, read here from the
+    // image's FREE units; main's b - G - s bounds it (DEV-225(4e)).
+    assert_eq!(available, crate::single_root_bavail::single_root_available(disk.bytes.lock().unwrap().clone(), outstanding));
+    assert!(available <= free - reserve - outstanding);
     assert!(rejected > available);
     assert!(available > 0);
     assert_eq!(outstanding, 0);
@@ -209,7 +212,8 @@ fn bavail_reports_ungranted_headroom_after_write_refusal() {
                 let [free, reserve, outstanding, rejected, available] = observation::take().unwrap();
                 assert_eq!(reserve, 4096);
                 assert!(free >= reserve + outstanding);
-                assert_eq!(available, free - reserve - outstanding);
+                assert_eq!(available, crate::single_root_bavail::single_root_available(disk.bytes.lock().unwrap().clone(), outstanding));
+                assert!(available <= free - reserve - outstanding);
                 assert!(rejected > available);
                 assert_eq!(outstanding, 0);
                 let full = fs.statfs().unwrap();

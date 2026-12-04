@@ -714,8 +714,17 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub fn space_node_count(&self) -> u64 {
         self.space_nodes
     }
+    /// The live SPACE root's level and node count.
+    pub fn space_geometry(&self) -> (u64, u64) {
+        (u64::from(self.space_root.level), self.space_nodes)
+    }
     pub(super) fn free_capacity(&self) -> (u64, u64) {
         self.state.free.capacity()
+    }
+    /// The live FREE stock where this transaction holds a FREE index. A
+    /// scratch fork (`fork`) holds no index and returns no stock.
+    pub(super) fn live_free(&self) -> Option<(u64, u64)> {
+        self.scratch.is_none().then(|| self.state.free.capacity())
     }
 
     /// Certify one create or non-last unlink when the installed FS and SPACE trees

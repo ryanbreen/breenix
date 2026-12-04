@@ -505,8 +505,16 @@ fn namespace_replacement_and_orphan_recovery() {
         recover::recover(d.as_ref(), false).unwrap().generation,
         orphan_sb.generation
     );
+    // One ROOT: writable recovery replays the slice-2 service's certified
+    // schedule (DEV-240(2)): bounded ORPHAN steps on this inode, the first
+    // releasing its extents and the last removing the inode.
+    let certificate = recovery_service::evaluate(d.as_ref(), &orphan_sb, &recovery_service::single_root_price).unwrap();
+    let steps = certificate.receipts();
+    assert!(!steps.is_empty() && steps.iter().all(|step|
+        matches!(step.action, recovery_service::Action::Orphan { inode, .. } if inode == ino)));
+    let released = steps[0].successor.generation;
     let recovered = recover::recover(d.as_ref(), true).unwrap();
-    assert_eq!(recovered.generation, orphan_sb.generation + 1);
+    assert_eq!(recovered.generation, certificate.handoff().generation);
     let (_, space) = tree(d.as_ref());
     let root = disk::Root::decode(&space.iter().find(|(k, _)| *k == root_key).unwrap().1).unwrap();
     let fs = ops::items(&commit::DeviceStore(d.as_ref()), root.root).unwrap();
@@ -518,7 +526,7 @@ fn namespace_replacement_and_orphan_recovery() {
             let p = disk::Pending::decode(v).unwrap();
             k.offset <= addr
                 && addr < k.offset + p.length
-                && p.released_generation == recovered.generation
+                && p.released_generation == released
         }));
     }
     test_image::check(&d.durable_image(), "orphan-after-recovery");

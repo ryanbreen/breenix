@@ -173,6 +173,8 @@ pub mod irq_safe_mutex {
     // Host tests run on OS threads and have no guest interrupts to mask.
     pub type IrqSafeMutex<T> = spin::Mutex<T>;
 }
+#[cfg(test)]
+mod single_root_bavail;
 #[path = "../tests/read_conformance.rs"]
 mod read_conformance;
 #[path = "../tests/manifest_walk.rs"]

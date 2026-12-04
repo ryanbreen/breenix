@@ -802,6 +802,33 @@ fn restart_fits(now: Work, total: Work, nodes: u64, skipped_roots: usize) -> boo
             .is_some_and(|n| n <= MAX_FETCHES)
 }
 
+/// D10-1R (DEV-240(2)): the price of a cut with one ROOT. With no other root
+/// there is no deletion route for cleanup to keep funded, so each step needs
+/// only its own peak and the handoff keeps the evaluator's one-node terminal.
+pub fn single_root_price(_: Geometry) -> Result<Stock, Error> {
+    Ok(Stock {
+        blocks: 0,
+        units: 0,
+    })
+}
+
+/// The ROOT ID when `sb` holds exactly one ROOT item. The walk reads the
+/// ROOT key range of SPACE and stops at a second ROOT.
+pub fn single_root(device: &dyn BlockDevice, sb: &Superblock) -> Result<Option<u64>, Error> {
+    let mut found = (0, None);
+    btree::visit_range(
+        &DeviceStore(device),
+        sb.space_root,
+        key(ROOT_OBJECT, format::ROOT, 0),
+        key(ROOT_OBJECT, format::ROOT, u64::MAX),
+        &mut |k, _| {
+            found = (found.0 + 1, Some(k.offset));
+            Ok::<_, Error>(found.0 < 2)
+        },
+    )?;
+    Ok(if found.0 == 1 { found.1 } else { None })
+}
+
 /// Certify a full mandatory schedule from the selected cut, without writing
 /// even a companion slot. The optional DEAD tail remains in the handoff
 /// census and goes through the same single-node limit when serviced.
