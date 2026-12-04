@@ -455,6 +455,71 @@ fn a_spill_with_an_empty_spare_leaves_one_populated_magazine_with_the_owner() {
     assert_eq!(kmem.depot_rounds(c), size, "the spilled magazine's rounds are in the depot");
 }
 
+/// DEV-254(2): an owner whose allocations and frees alternate across a
+/// magazine boundary (fork-exec's pattern) trades at the depot in its first
+/// cycle and in 0 of the 39 after it. A refill right after a spill keeps
+/// half of the depot's magazine and returns the other half in the same
+/// exchange, so the owner sits mid-magazine instead of at the full edge. On
+/// afb06cc26 the refill installs the whole magazine and each of the 39
+/// cycles pays two exchanges (the profile counted 5.0 depot exchanges each
+/// way per fork-exec there, 1.4 on main). The owner holds at most one
+/// magazine's rounds after each of the 40 cycles.
+#[test]
+fn an_owner_alternating_across_a_magazine_boundary_settles_without_depot_exchanges() {
+    let kmem = world(2);
+    let c = class(64);
+    let size = ROUNDS[0];
+    populate(kmem, 1, c, size);
+    // One more free spills the full magazine: the owner keeps one round.
+    kmem.owner_free(objects(kmem, c, 1)[0], c, Some(1));
+    assert_eq!((kmem.cpu_rounds(1, c), kmem.depot_rounds(c)), ((1, 0), size), "setup: the spill");
+    let mut seen = Vec::new();
+    for cycle in 0..40 {
+        let held: Vec<NonNull<u8>> = (0..3).map(|_| kmem.owner_alloc(c, Some(1), true).expect("an object")).collect();
+        let after_alloc = kmem.depot_rounds(c);
+        for object in held {
+            kmem.owner_free(object, c, Some(1));
+        }
+        let after_free = kmem.depot_rounds(c);
+        let (loaded, previous) = kmem.cpu_rounds(1, c);
+        assert!(loaded <= size && previous == 0, "cycle {cycle}: the owner holds ({loaded}, {previous}) rounds");
+        if cycle > 0 {
+            seen.push((after_alloc, after_free));
+        }
+    }
+    // An exchange moves rounds into or out of the depot (a spill adds a
+    // full magazine, a refill takes at least one round), so a settled owner
+    // leaves the depot's count the same after both phases of a cycle.
+    let first = seen[0];
+    assert!(
+        seen.iter().all(|&(after_alloc, after_free)| after_alloc == after_free && (after_alloc, after_free) == first),
+        "the depot's rounds after each allocation and free phase moved, so the owner kept trading at the depot: {seen:?}"
+    );
+}
+
+/// DEV-254(2): only a refill that follows a spill keeps half. An owner
+/// that only allocates installs each depot magazine whole, so a sustained
+/// one-way flow pays one exchange per magazine, as before.
+#[test]
+fn a_refill_with_no_spill_before_it_installs_the_depot_magazine_whole() {
+    let kmem = world(2);
+    let c = class(64);
+    let size = ROUNDS[0];
+    // CPU 0 frees three magazines' worth: two spills reach the depot.
+    for object in objects(kmem, c, 3 * size) {
+        kmem.owner_free(object, c, Some(0));
+    }
+    assert_eq!(kmem.depot_rounds(c), 2 * size, "setup: two spilled magazines in the depot");
+    // CPU 1 has not spilled. Its first allocation installs one magazine,
+    // and once that runs out the next refill installs the other one whole.
+    let mut held: Vec<NonNull<u8>> = Vec::new();
+    for _ in 0..size + 1 {
+        held.push(kmem.owner_alloc(c, Some(1), true).expect("an object"));
+    }
+    assert_eq!(kmem.cpu_rounds(1, c), (size - 1, 0), "the second refill kept less than the whole magazine");
+    assert_eq!(kmem.depot_rounds(c), 0, "the second refill returned rounds to the depot");
+}
+
 /// Plan 24.3(4), 24.7(3) and 24.10, the bound, through the allocator's
 /// front. Owner B holds the class's only supply in one 127-round magazine.
 /// A request on A misses; the front drains A, asks B through
