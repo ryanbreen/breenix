@@ -24,21 +24,25 @@
 //! The sample is taken before the child exits, so before SIGCHLD is sent, and
 //! it counts only if the reads had not ended when it was taken.
 //! The handler records the sender's si_pid, which must be the child's, and
-//! must run before the reads end. An attempt that misses either repeats with
-//! a longer hold, up to the last, and a race the last hold misses is a FAIL.
+//! must run before the reads end. An attempt that misses either repeats, up
+//! to the last, and a race the last attempt misses is a FAIL.
 //!
 //! Each file read here first gives back the kernel's cached copies of it
-//! (`POSIX_FADV_DONTNEED`), and stage 2 does so before each pass, so each
-//! read reaches the block device. Since E3-10 (#3392) the block cache, which
-//! holds ext2's file data, is a thirty-second of RAM: about 16 MiB on the
-//! gate's 512 MiB machine, where it was 8 MiB. Both files then stayed
-//! resident after stage 1, so stage 2's passes were served from memory and
-//! did not park, and the race went unexercised at the last hold in 50 of 50
-//! service-sequence boots. Before, the two files together overran the cache
-//! and each pass evicted the blocks the next one needed, which is how the
-//! passes reached the device. A miss for the not-parked case names the
-//! device reads the cache counted during its passes (`/proc/block/cache`),
-//! so a read served from memory shows.
+//! (`POSIX_FADV_DONTNEED`) so that it reaches the block device, and must
+//! show it did: the block cache's miss count (`/proc/block/cache`, one per
+//! device block) must grow by at least the file's 512-byte sectors across
+//! the read. Other processes' misses can only add to it, so a read served
+//! from memory fails. Stage 2 gives the file back before the watcher's go
+//! byte, so the watcher's window holds only `read` calls: a `D` it samples
+//! is a read's wait on a published request. Each attempt is one pass.
+//!
+//! Since E3-10 (#3392) the block cache, which holds ext2's file data, is a
+//! thirty-second of RAM: about 16 MiB on the gate's 512 MiB machine, where
+//! it was 8 MiB. Both files then stayed resident after stage 1, so stage 2's
+//! re-reads were served from memory and did not park, and the race went
+//! unexercised in 50 of 50 service-sequence boots. Before, the two files
+//! together overran the cache and each pass evicted the blocks the next one
+//! needed, which is how the re-reads reached the device.
 //!
 //! Both outcomes are printed as a single pinned marker line. The line is
 //! emitted twice because console output interleaves at byte granularity, so a
@@ -66,9 +70,10 @@ const FILE_B: &str = "/usr/sbin/bsshd";
 const MIN_BYTES: u64 = 256 * 1024;
 /// Stage 1's child sleep before exit.
 const CHILD_SLEEP_MS: u64 = 120;
-/// Stage 2's passes over the file per attempt: each attempt that does not
-/// exercise the race holds the read open for longer, up to the last.
-const HOLDS: [u32; 4] = [1, 2, 4, 8];
+/// Stage 2's attempts, each one pass over the file from the device.
+const ATTEMPTS: u32 = 8;
+/// The block cache's unit for misses.
+const SECTOR: u64 = 512;
 /// Stage 2 child exit codes: it saw the reader parked on a block request and
 /// exited at once; the reads ended before it saw that; it could not observe
 /// the reader.
@@ -105,16 +110,37 @@ fn drop_cached(fd: Fd, stage: &'static str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The device reads the block cache has counted (`device_reads` in
-/// `/proc/block/cache`), if that file can be read.
-fn device_reads() -> Option<u64> {
-    let fd = fs::open(BLOCK_CACHE, fs::O_RDONLY).ok()?;
-    let mut buf = [0u8; 512];
-    let n = fs::read(fd, &mut buf);
-    let _ = io::close(fd);
-    let text = core::str::from_utf8(&buf[..n.ok()?]).ok()?;
-    text.lines()
-        .find_map(|line| line.strip_prefix("device_reads ")?.split(' ').next()?.parse().ok())
+/// The block cache's miss count (`misses` in `/proc/block/cache`): one per
+/// device block a read had to fetch from the device.
+fn cache_misses(stage: &'static str) -> Result<u64, Failure> {
+    let counted = (|| {
+        let fd = fs::open(BLOCK_CACHE, fs::O_RDONLY).ok()?;
+        let mut buf = [0u8; 512];
+        let n = fs::read(fd, &mut buf);
+        let _ = io::close(fd);
+        let text = core::str::from_utf8(&buf[..n.ok()?]).ok()?;
+        text.lines()
+            .find_map(|line| line.strip_prefix("misses ")?.split(' ').next()?.parse().ok())
+    })();
+    counted.ok_or_else(|| fail(stage, "no_cache_counters".to_string()))
+}
+
+/// Give back `fd`'s cached copies, and return the miss count its next read
+/// is measured from.
+fn uncached(fd: Fd, stage: &'static str) -> Result<u64, Failure> {
+    drop_cached(fd, stage)?;
+    cache_misses(stage)
+}
+
+/// A read of `size` bytes since `before` reached the device: the cache
+/// missed at least the file's sectors. Other processes' misses only add.
+fn require_device(stage: &'static str, before: u64, size: u64) -> Result<(), Failure> {
+    let missed = cache_misses(stage)?.saturating_sub(before);
+    let need = size.div_ceil(SECTOR);
+    if missed < need {
+        return Err(fail(stage, format!("misses={}:need={}", missed, need)));
+    }
+    Ok(())
 }
 
 /// The si_pid of the last SIGCHLD handled, or 0.
@@ -147,6 +173,8 @@ struct ReadStages {
     open: &'static str,
     fstat: &'static str,
     read: &'static str,
+    /// The read was served from memory, or the cache could not be read.
+    cached: &'static str,
 }
 
 struct RaceStages {
@@ -160,7 +188,7 @@ struct RaceStages {
     slow2: &'static str,
 }
 
-/// Read `path` to EOF, returning `(bytes_read, stat_size)`.
+/// Read `path` to EOF from the device, returning `(bytes_read, stat_size)`.
 fn read_whole(path: &str, stages: &ReadStages) -> Result<(u64, u64), Failure> {
     let fd = match fs::open(path, fs::O_RDONLY) {
         Ok(fd) => fd,
@@ -174,10 +202,13 @@ fn read_whole(path: &str, stages: &ReadStages) -> Result<(u64, u64), Failure> {
             return Err(fail(stages.fstat, format!("{}", e)));
         }
     };
-    if let Err(failure) = drop_cached(fd, stages.open) {
-        let _ = io::close(fd);
-        return Err(failure);
-    }
+    let before = match uncached(fd, stages.cached) {
+        Ok(before) => before,
+        Err(failure) => {
+            let _ = io::close(fd);
+            return Err(failure);
+        }
+    };
 
     let mut buf = vec![0u8; CHUNK];
     let mut total: u64 = 0;
@@ -192,6 +223,7 @@ fn read_whole(path: &str, stages: &ReadStages) -> Result<(u64, u64), Failure> {
         }
     }
     let _ = io::close(fd);
+    require_device(stages.cached, before, size)?;
     Ok((total, size))
 }
 
@@ -337,6 +369,7 @@ const SIG_STAGES: RaceStages = RaceStages {
         open: "sig_open1",
         fstat: "sig_fstat1",
         read: "sig_read1",
+        cached: "sig_cached1",
     },
     small1: "sig_small1",
     short1: "sig_short1",
@@ -344,25 +377,18 @@ const SIG_STAGES: RaceStages = RaceStages {
         open: "sig_open2",
         fstat: "sig_fstat2",
         read: "sig_read2",
+        cached: "sig_cached2",
     },
     small2: "sig_small2",
     short2: "sig_short2",
     slow2: "sig_slow2",
 };
 
-/// What one attempt's reads saw: whether the watcher's SIGCHLD was handled
-/// before they ended, and the device reads the block cache counted across
-/// them, if `/proc/block/cache` could be read.
-struct HeldReads {
-    handled: bool,
-    device_reads: Option<u64>,
-}
-
-/// Read FILE_A `hold` times with the watcher told when the reads begin and
-/// end, giving back its cached copies before each pass so each one reaches
-/// the device. The pointer blocks stay cached, so only the data is read
-/// again.
-fn held_reads(child: Pid, hold: u32, ctl: Fd) -> Result<HeldReads, Failure> {
+/// Read FILE_A once from the device with the watcher told when the reads
+/// begin and end. Its cached copies are given back before the go byte, so
+/// the watcher's window holds only `read` calls. Returns whether the
+/// watcher's SIGCHLD was handled before the reads ended.
+fn held_read(child: Pid, ctl: Fd) -> Result<bool, Failure> {
     let stages = &SIG_STAGES.first;
     let fd = fs::open(FILE_A, fs::O_RDONLY).map_err(|e| fail(stages.open, format!("{}", e)))?;
     let result = (|| {
@@ -371,31 +397,24 @@ fn held_reads(child: Pid, hold: u32, ctl: Fd) -> Result<HeldReads, Failure> {
             return Err(fail(SIG_STAGES.small1, format!("{}", size)));
         }
         let mut buf = vec![0xa5u8; CHUNK];
-        drop_cached(fd, stages.open)?;
-        let before = device_reads();
+        let before = uncached(fd, stages.cached)?;
         if io::write(ctl, b"g").is_err() {
             return Err(fail("sig_ctl", "go".to_string()));
         }
-        for pass in 0..hold {
-            if pass != 0 {
-                drop_cached(fd, stages.open)?;
-            }
-            fs::lseek(fd, 0, fs::SEEK_SET).map_err(|e| fail(stages.read, format!("seek:{}", e)))?;
-            let mut total: u64 = 0;
-            loop {
-                match fs::read(fd, &mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => total += n as u64,
-                    Err(e) => return Err(fail(stages.read, format!("{}", e))),
-                }
-            }
-            if total != size {
-                return Err(fail(SIG_STAGES.short1, format!("{}of{}", total, size)));
+        let mut total: u64 = 0;
+        loop {
+            match fs::read(fd, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => total += n as u64,
+                Err(e) => return Err(fail(stages.read, format!("{}", e))),
             }
         }
         let handled = SIGCHLD_PID.load(Ordering::SeqCst) == child.raw() as i32;
-        let device_reads = before.zip(device_reads()).map(|(before, after)| after.saturating_sub(before));
-        Ok(HeldReads { handled, device_reads })
+        if total != size {
+            return Err(fail(SIG_STAGES.short1, format!("{}of{}", total, size)));
+        }
+        require_device(stages.cached, before, size)?;
+        Ok(handled)
     })();
     let _ = io::close(fd);
     result
@@ -403,11 +422,11 @@ fn held_reads(child: Pid, hold: u32, ctl: Fd) -> Result<HeldReads, Failure> {
 
 enum Attempt {
     Exercised,
-    NotParked(Option<u64>),
+    NotParked,
     HandledAfterReads,
 }
 
-fn parked_attempt(reader: Pid, hold: u32) -> Result<Attempt, Failure> {
+fn parked_attempt(reader: Pid, attempt: u32) -> Result<Attempt, Failure> {
     let (ctl_r, ctl_w) = io::pipe().map_err(|e| fail("sig_pipe", format!("{}", e)))?;
     SIGCHLD_PID.store(0, Ordering::SeqCst);
     let child = match process::fork() {
@@ -420,13 +439,13 @@ fn parked_attempt(reader: Pid, hold: u32) -> Result<Attempt, Failure> {
     };
     // The reader keeps its read end until the reads end, so a write to the
     // pipe finds a reader even after the child has exited.
-    let reads = held_reads(child, hold, ctl_w);
+    let read = held_read(child, ctl_w);
     let _ = io::close(ctl_w);
     let _ = io::close(ctl_r);
     let code = wait_child(child, "sig_waitpid")?;
-    let reads = reads?;
+    let handled_during_read = read?;
     if code == CHILD_NO_OBSERVATION {
-        return Err(fail("sig_observe", format!("hold={}", hold)));
+        return Err(fail("sig_observe", format!("attempt={}", attempt)));
     }
     if code != CHILD_SAW_PARKED && code != CHILD_NOT_PARKED {
         return Err(fail("sig_waitpid", format!("code={}", code)));
@@ -441,8 +460,8 @@ fn parked_attempt(reader: Pid, hold: u32) -> Result<Attempt, Failure> {
         return Err(fail("sig_handler_never_ran", format!("si_pid={}", sender)));
     }
     Ok(if code == CHILD_NOT_PARKED {
-        Attempt::NotParked(reads.device_reads)
-    } else if !reads.handled {
+        Attempt::NotParked
+    } else if !handled_during_read {
         Attempt::HandledAfterReads
     } else {
         Attempt::Exercised
@@ -457,6 +476,7 @@ fn run() -> Result<u32, Failure> {
             open: "ign_open1",
             fstat: "ign_fstat1",
             read: "ign_read1",
+            cached: "ign_cached1",
         },
         small1: "ign_small1",
         short1: "ign_short1",
@@ -464,6 +484,7 @@ fn run() -> Result<u32, Failure> {
             open: "ign_open2",
             fstat: "ign_fstat2",
             read: "ign_read2",
+            cached: "ign_cached2",
         },
         small2: "ign_small2",
         short2: "ign_short2",
@@ -488,29 +509,26 @@ fn run() -> Result<u32, Failure> {
     }
     let reader = process::getpid().map_err(|e| fail("sig_getpid", format!("{}", e)))?;
 
-    let mut missed = String::new();
-    for hold in HOLDS {
-        match parked_attempt(reader, hold)? {
+    let mut missed = "not_parked";
+    for attempt in 1..=ATTEMPTS {
+        match parked_attempt(reader, attempt)? {
             Attempt::Exercised => {
                 probe(&SIG_STAGES)?;
-                return Ok(hold);
+                return Ok(attempt);
             }
-            Attempt::NotParked(device_reads) => {
-                let reads = device_reads.map_or("na".to_string(), |n| n.to_string());
-                missed = format!("not_parked:hold={}:dev_reads={}", hold, reads);
-            }
-            Attempt::HandledAfterReads => missed = format!("handled_after_reads:hold={}", hold),
+            Attempt::NotParked => missed = "not_parked",
+            Attempt::HandledAfterReads => missed = "handled_after_reads",
         }
     }
-    Err(fail("sig_race_not_exercised", missed))
+    Err(fail("sig_race_not_exercised", format!("{}:attempts={}", missed, ATTEMPTS)))
 }
 
 fn main() {
     match run() {
-        Ok(hold) => {
+        Ok(attempt) => {
             emit(&format!(
-                "[BLOCK_EINTR_ORACLE:PASS:stages=2:reads=4:short=0:eintr=0:handled=1:parked=1:hold={}]",
-                hold
+                "[BLOCK_EINTR_ORACLE:PASS:stages=2:reads=4:short=0:eintr=0:handled=1:parked=1:attempt={}]",
+                attempt
             ));
             process::exit(0);
         }
