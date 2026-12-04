@@ -4689,18 +4689,22 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
     {
         core::hint::spin_loop();
     }
-    if crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top)
-        && first_failure.is_none()
-    {
+    let probe_left_stack = !crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top);
+    if !probe_left_stack && first_failure.is_none() {
         first_failure = Some("creating-dispatch probe did not leave its kernel stack");
     }
 
+    // A probe still on its stack at the deadline keeps its row, and with it
+    // the stack's owner: dropping the row then would lose the stack for good.
+    // The oracle has already failed.
     let mut retirement_blockers = [true; 3];
-    if let Err(reason) =
-        retire_and_remove_owned_row(pid, probe_reference_clear, &mut retirement_blockers)
-    {
-        if first_failure.is_none() {
-            first_failure = Some(reason);
+    if probe_left_stack {
+        if let Err(reason) =
+            retire_and_remove_owned_row(pid, probe_reference_clear, &mut retirement_blockers)
+        {
+            if first_failure.is_none() {
+                first_failure = Some(reason);
+            }
         }
     }
 
