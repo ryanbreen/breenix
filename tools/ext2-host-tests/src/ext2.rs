@@ -106,8 +106,63 @@ pub struct FsStats {
 }
 pub struct ShrinkTicket(u32, reclaim::Reclaim);
 
+/// `Ext2Fs::device`. The kernel's is an `Arc<MountDevice>` (fs/ext2/mod.rs),
+/// and `Ext2Fs::host_new` mounts through `MountDevice` and the system cache
+/// the same way (`Mount`). Checks that build a mount on a bare disk, or swap
+/// one in to inject faults, get `Bare`: that disk, with no cache in front.
+pub enum HostDevice {
+    Mount(Box<mount_device::MountDevice>),
+    Bare(Box<dyn crate::block::BlockDevice>),
+}
+impl HostDevice {
+    pub fn bare(device: Box<dyn crate::block::BlockDevice>) -> Self {
+        Self::Bare(device)
+    }
+
+    /// The device as the kernel's `fs.device.as_ref()` gives it.
+    pub fn as_ref(&self) -> &dyn crate::block::BlockDevice {
+        &**self
+    }
+
+    pub fn into_inner(self) -> Box<dyn crate::block::BlockDevice> {
+        match self {
+            Self::Mount(mount) => mount,
+            Self::Bare(device) => device,
+        }
+    }
+
+    /// The kernel's `MountDevice::release_clean_data`, which
+    /// `Ext2Adapter::advise_dontneed` calls on `fs.device`. That method is
+    /// `pub(super)`, visible to the kernel's adapter in fs/ext2 but not to
+    /// this harness's adapter module, so the call goes through here. A bare
+    /// disk has no cache in front, so this returns Ok(0), the value an
+    /// uncached `MountDevice` returns.
+    pub fn release_clean_data(
+        &self,
+        inode: &Ext2Inode,
+        superblock: &Ext2Superblock,
+        offset: u64,
+        len: u64,
+    ) -> Result<usize, crate::block::BlockError> {
+        match self {
+            Self::Mount(mount) => mount.release_clean_data(inode, superblock, offset, len),
+            Self::Bare(_) => Ok(0),
+        }
+    }
+}
+impl core::ops::Deref for HostDevice {
+    type Target = dyn crate::block::BlockDevice;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Mount(mount) => mount.as_ref(),
+            Self::Bare(device) => device.as_ref(),
+        }
+    }
+}
+
 pub struct Ext2Fs {
-    pub device: Box<dyn crate::block::BlockDevice>,
+    pub device: HostDevice,
     pub superblock: Ext2Superblock,
     pub block_groups: Vec<Ext2BlockGroupDesc>,
     durable_epoch: core::sync::atomic::AtomicU64,
@@ -186,7 +241,7 @@ impl Ext2Fs {
     }
 
     pub fn host_new(device: Box<dyn crate::block::BlockDevice>, superblock: Ext2Superblock, block_groups: Vec<Ext2BlockGroupDesc>) -> Self {
-        Self { device: Box::new(mount_device::MountDevice::new(device, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true)), superblock, block_groups, durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW }
+        Self { device: HostDevice::Mount(Box::new(mount_device::MountDevice::new(device, alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)), true))), superblock, block_groups, durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW }
     }
     /// Lay down a fixture directory's records, block by block.
     pub fn write_directory_for_host(&self, ino: u32, data: &[u8]) -> Result<(), &'static str> {
@@ -324,10 +379,10 @@ pub(crate) mod reclaim_checks {
         let flushes = Arc::new(core::sync::atomic::AtomicUsize::new(0));
         let fail_flush = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let mut fs = Ext2Fs {
-            device: Box::new(BarrierDisk {
+            device: HostDevice::bare(Box::new(BarrierDisk {
                 disk: Disk { data: data.clone(), fail: Arc::new(Mutex::new(None)) },
                 flushes: flushes.clone(), fail_flush: fail_flush.clone(),
-            }),
+            })),
             superblock: sb, block_groups: vec![group],
             durable_epoch: core::sync::atomic::AtomicU64::new(0),
             live_inodes: LiveInodes,
@@ -399,11 +454,11 @@ pub(crate) mod reclaim_checks {
         fs.write_inode(1, &inode).unwrap();
         let fail = Arc::new(Mutex::new(None));
         let writes = Arc::new(core::sync::atomic::AtomicUsize::new(0));
-        fs.device = Box::new(BitmapDisk {
+        fs.device = HostDevice::bare(Box::new(BitmapDisk {
             disk: Disk { data: data.clone(), fail: fail.clone() },
             bitmap_writes: writes.clone(),
             barriers: Arc::new(core::sync::atomic::AtomicUsize::new(0)),
-        });
+        }));
         (fs, data, fail, writes)
     }
 
@@ -680,10 +735,10 @@ pub(crate) mod reclaim_checks {
         let mut group: Ext2BlockGroupDesc = unsafe { core::mem::zeroed() };
         group.bg_inode_table = 8;
         let mut fs = Ext2Fs {
-            device: Box::new(Disk {
+            device: HostDevice::bare(Box::new(Disk {
                 data,
                 fail: Arc::new(Mutex::new(None)),
-            }),
+            })),
             superblock: sb,
             block_groups: vec![group],
             durable_epoch: core::sync::atomic::AtomicU64::new(0),
@@ -712,8 +767,8 @@ pub(crate) mod reclaim_checks {
         group.bg_free_inodes_count = 127;
         group.bg_used_dirs_count = 1;
         data.lock().unwrap()[4 * 4096] = 1;
-        let mut fs = Ext2Fs { device: Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) }), superblock: sb, block_groups: vec![group], durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
+        let mut fs = Ext2Fs { device: HostDevice::bare(Box::new(Disk { data: data.clone(),
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
         let mut inode = Ext2Inode::new_regular_file(0o600, 0, 0);
         inode.i_mode = EXT2_S_IFDIR | 0o700;
         // remove_directory commits the namespace and zero-link inode before
@@ -752,8 +807,8 @@ pub(crate) mod reclaim_checks {
             bytes[20 * 4096..20 * 4096 + 4].copy_from_slice(&101u32.to_le_bytes());
             bytes[20 * 4096 + 4..20 * 4096 + 8].copy_from_slice(&512u32.to_le_bytes());
         }
-        let mut fs = Ext2Fs { device: Box::new(Disk { data: data.clone(),
-            fail: Arc::new(Mutex::new(None)) }), superblock: sb, block_groups: vec![group], durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
+        let mut fs = Ext2Fs { device: HostDevice::bare(Box::new(Disk { data: data.clone(),
+            fail: Arc::new(Mutex::new(None)) })), superblock: sb, block_groups: vec![group], durable_epoch: core::sync::atomic::AtomicU64::new(0), live_inodes: LiveInodes, namespace: generation::Namespace::RAW };
         fs.write_inode(1, &inode).unwrap();
         let mut progress = reclaim::Reclaim::shrink(inode, 13);
         inode.i_links_count = 2;
@@ -803,10 +858,10 @@ pub(crate) mod reclaim_checks {
             }
         }
         let mut fs = Ext2Fs {
-            device: Box::new(Disk {
+            device: HostDevice::bare(Box::new(Disk {
                 data: data.clone(),
                 fail: fail.clone(),
-            }),
+            })),
             superblock: sb,
             block_groups: vec![group],
             durable_epoch: core::sync::atomic::AtomicU64::new(0),
@@ -899,7 +954,7 @@ pub(crate) mod reclaim_checks {
             dir[4..6].copy_from_slice(&4096u16.to_le_bytes());
         }
         let mut fs = Ext2Fs {
-            device: Box::new(Disk { data: data.clone(), fail: fail.clone() }),
+            device: HostDevice::bare(Box::new(Disk { data: data.clone(), fail: fail.clone() })),
             superblock: sb,
             block_groups: vec![group],
             durable_epoch: core::sync::atomic::AtomicU64::new(0),
