@@ -2894,11 +2894,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// One bounded step of an orphan found at mount (DEV-251(1)): the
     /// orphan is checked as `reclaim_orphans` checks it, then loses at most
     /// TRIM_BATCH extent items or, once those are gone, TRIM_BATCH xattr
-    /// buckets (DEV-226). The step that finds neither removes the inode's
-    /// remaining items and the ORPHAN record, as main's reclaim does. A step
-    /// records no TRIM item, so its cut keeps F7 and has the shape the
-    /// recovery evaluator's own orphan step leaves (#3542 review; checked by
-    /// recovery_space.rs `bounded_orphan_service_cuts_check_and_bound_xattr_removal`).
+    /// buckets (DEV-226). A step that finds at most TRIM_BATCH extent and
+    /// xattr items left removes the inode with them and the ORPHAN record,
+    /// as main's reclaim does: those items, INLINE, TRIM, INODE and ORPHAN
+    /// are the 20 paths R prices for one step. A step records no TRIM item,
+    /// so its cut keeps F7 (#3542 review; checked by recovery_space.rs
+    /// `bounded_orphan_service_cuts_check_and_bound_xattr_removal`, and the
+    /// one-step reclaim of a small orphan by ops.rs
+    /// `namespace_replacement_and_orphan_recovery`).
     fn recovered_orphan_step(&mut self, ino: u64) -> Result<(), Error> {
         self.whole(|files| {
             files.require_writable()?;
@@ -2911,12 +2914,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             if inode.nlink != 0 || inode_kind(inode.mode)? == 2 {
                 return Err(Error::EIO);
             }
-            let (nblocks, _, removed) = files.extent_batch(ino, 0)?;
-            if removed != 0 {
-                inode.nblocks = nblocks;
-                return files.put_inode(ino, inode);
-            }
-            if files.xattr_batch(ino)? != 0 {
+            if !files.fits_one_batch(ino)? {
+                let (nblocks, _, removed) = files.extent_batch(ino, 0)?;
+                if removed != 0 {
+                    inode.nblocks = nblocks;
+                    return files.put_inode(ino, inode);
+                }
+                files.xattr_batch(ino)?;
                 return Ok(());
             }
             files.set_trim(ino, None)?;
@@ -2925,6 +2929,19 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             files.orphans.remove(&ino);
             Ok(())
         })
+    }
+    /// Whether `ino` has at most TRIM_BATCH EXTENT and XATTR items together.
+    fn fits_one_batch(&self, ino: u64) -> Result<bool, Error> {
+        let mut count = 0;
+        for kind in [format::EXTENT, format::XATTR] {
+            self.visit(ino, self.inode_key(ino, kind, 0), self.inode_key(ino, kind, u64::MAX), &mut |_, _| {
+                preemption_point();
+                count += 1;
+                Ok(count <= TRIM_BATCH)
+            })?;
+            if count > TRIM_BATCH { return Ok(false); }
+        }
+        Ok(true)
     }
     /// Remove at most TRIM_BATCH of `ino`'s XATTR buckets, in key order.
     /// Returns how many went.
