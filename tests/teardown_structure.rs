@@ -8673,6 +8673,185 @@ fn frame_count_oracles_judge_their_own_frames() {
     }
 }
 
+/// DEV-244(3): creating_dispatch_refusal, clone_admission_oracle and the
+/// ARM64 frame-custody refusal gate count their own frames with a frame
+/// tally, not the global frames-in-use or free count, which other CPUs'
+/// kernel stacks and slab pages move between two reads.
+fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), String> {
+    let find = |path: &str| {
+        sources
+            .iter()
+            .find(|(candidate, _)| candidate == path)
+            .map(|(_, text)| text.as_str())
+            .ok_or(format!("missing {path}"))
+    };
+    let provider = find("kernel/src/tracing/providers/teardown.rs")?;
+    let fixture = find("kernel/src/memory/frame_allocator_tests.rs")?;
+    let collapsed = |text: &str| {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    // creating_dispatch_refusal: the residual is the window's kept frames; no
+    // foreign return beyond kernel stacks; the tally saw the probe's table,
+    // leaf and kernel-stack frames.
+    let creating = collapsed(function_body(provider, "creating_dispatch_refusal_test"));
+    for required in [
+        "let window = match crate::memory::frame_tally::OracleWindow::open() {",
+        "let window = window.close();",
+        "let user_stack_residual = window.kept() as i64;",
+        "if window.reading.overflowed && first_failure.is_none() { first_failure = Some(\"creating-dispatch frame tally overflowed\"); }",
+        "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() { first_failure = Some(\"creating-dispatch returned a frame it did not claim\"); }",
+        "if (window.reading.taken.iter().sum::<u64>() < table_frames_returned_delta + leaf_frames_returned_delta || window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS] != crate::memory::kernel_stack::KERNEL_STACK_PAGES) && first_failure.is_none() { first_failure = Some(\"creating-dispatch frame tally missed the probe's frames\"); }",
+        "if user_stack_residual != EXPECTED_USER_STACK_RESIDUAL && first_failure.is_none() {",
+    ] {
+        if !creating.contains(required) {
+            return Err(format!("creating_dispatch_refusal lost {required}"));
+        }
+    }
+    if creating.contains("frame_allocator_used_frames()") {
+        return Err("creating_dispatch_refusal reads the global used count again".to_owned());
+    }
+
+    // clone_admission_oracle: the balance is the window's kept frames, with
+    // no foreign return beyond kernel stacks.
+    let clone = collapsed(function_body(provider, "clone_admission_oracle_test"));
+    for required in [
+        "let window = match crate::memory::frame_tally::OracleWindow::open() {",
+        "let window = window.close();",
+        "let balance = window.kept() as i64;",
+        "if window.reading.overflowed && first_failure.is_none() { first_failure = Some(\"clone admission frame tally overflowed\"); }",
+        "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() { first_failure = Some(\"clone admission returned a frame it did not claim\"); }",
+        "if balance != 0 && first_failure.is_none() {",
+    ] {
+        if !clone.contains(required) {
+            return Err(format!("clone_admission_oracle lost {required}"));
+        }
+    }
+    if clone.contains("frame_allocator_used_frames()") {
+        return Err("clone_admission_oracle reads the global used count again".to_owned());
+    }
+
+    // The frame-custody gate: its free count is the gate's own on ARM64 (its
+    // tally's returns, foreign returns included, less its claims) and the
+    // global count only on x86, which runs the gate before the other CPUs.
+    let gate = collapsed(function_body(fixture, "frame_custody_refusal_gate_test"));
+    if gate.contains("free_list_len_for_gate()") {
+        return Err("the frame-custody gate reads the global free count directly again".to_owned());
+    }
+    let free = collapsed(function_body(fixture, "free"));
+    for required in [
+        "#[cfg(target_arch = \"aarch64\")] { let reading = self.tally.reading(); let gave: u64 = reading.returned.iter().sum::<u64>() + reading.foreign.iter().sum::<u64>(); let took: u64 = reading.taken.iter().sum(); gave as i64 - took as i64 }",
+        "#[cfg(not(target_arch = \"aarch64\"))] { free_list_len_for_gate() as i64 }",
+    ] {
+        if !free.contains(required) {
+            return Err(format!("the gate's free count lost {required}"));
+        }
+    }
+    let arm = collapsed(function_body(fixture, "arm"));
+    if !arm.contains("tally: crate::memory::frame_tally::FrameTally::arm()?,") {
+        return Err("the gate no longer arms a frame tally on ARM64".to_owned());
+    }
+    let holding = collapsed(function_body(fixture, "lists_holding"));
+    let once = collapsed(function_body(fixture, "listed_once"));
+    if !holding.contains("let cached = entry.flags() & PCP_CACHED != 0;")
+        || !holding.contains("u8::from(cached) + u8::from(in_block)")
+        || !once.contains("lists_holding(frame) == 1 || frame_state(frame).is_some_and(|(_, current)| current != generation)")
+    {
+        return Err("the gate's one-list check changed".to_owned());
+    }
+    for required in [
+        "let gate = match GateFrames::arm() {",
+        "|| gate.free() != free_before + 1 || !listed_once(lease.frame, lease.generation) || !healthy_round_trip()",
+        "if after_untracked[3] != before_untracked[3] + 1 || gate.free() != free_before {",
+        "|| gate.free() != free_before || lists_holding(never_frame) != 0 || !healthy_round_trip()",
+        "if return_block(whole) != ReturnOutcome::Returned || gate.free() != free_before || !block.iter().all(|&(frame, generation)| listed_once(frame, generation))",
+        "|| gate.free() != free_before || !frames.into_iter().flatten().all(|lease| listed_once(lease.frame, lease.generation))",
+        "if !gate.exact() { return TestResult::Fail(\"A-E: the gate's frame tally overflowed\"); }",
+    ] {
+        if !gate.contains(required) {
+            return Err(format!("the frame-custody gate lost {required}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn custody_oracles_judge_their_own_frames() {
+    let sources = rust_sources_below("kernel/src");
+    validate_custody_tally_oracles(sources).unwrap_or_else(|reason| panic!("{reason}"));
+
+    // Each weakening below turns the validator red.
+    for (path, needle, replacement) in [
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "let user_stack_residual = window.kept() as i64;",
+            "let user_stack_residual = frame_allocator_used_frames() as i64;",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "        first_failure = Some(\"creating-dispatch returned a frame it did not claim\");",
+            "        let _ = 0;",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "            != crate::memory::kernel_stack::KERNEL_STACK_PAGES)",
+            "            == u64::MAX)",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "let balance = window.kept() as i64;",
+            "let balance = window.used_delta - window.heap_delta;",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "        first_failure = Some(\"clone admission returned a frame it did not claim\");",
+            "        let _ = 0;",
+        ),
+        (
+            "kernel/src/memory/frame_allocator_tests.rs",
+            "        || gate.free() != free_before + 1\n",
+            "        || free_list_len_for_gate() != free_before as usize + 1\n",
+        ),
+        (
+            "kernel/src/memory/frame_allocator_tests.rs",
+            "+ reading.foreign.iter().sum::<u64>();",
+            ";",
+        ),
+        (
+            "kernel/src/memory/frame_allocator_tests.rs",
+            "u8::from(cached) + u8::from(in_block)",
+            "u8::from(cached || in_block)",
+        ),
+        (
+            "kernel/src/memory/frame_allocator_tests.rs",
+            "        || lists_holding(never_frame) != 0\n",
+            "",
+        ),
+        (
+            "kernel/src/memory/frame_allocator_tests.rs",
+            "        || !block.iter().all(|&(frame, generation)| listed_once(frame, generation))\n",
+            "",
+        ),
+        (
+            "kernel/src/memory/frame_allocator_tests.rs",
+            "            tally: crate::memory::frame_tally::FrameTally::arm()?,",
+            "            tally: crate::memory::frame_tally::FrameTally::arm().unwrap_or_else(|_| loop {}),",
+        ),
+    ] {
+        let original = source(sources, path);
+        assert!(original.contains(needle), "mutation needle missing in {path}: {needle}");
+        let mutated = with_replaced_source(sources, path, original.replacen(needle, replacement, 1));
+        assert!(
+            validate_custody_tally_oracles(&mutated).is_err(),
+            "validator stayed green with {needle} weakened in {path}"
+        );
+    }
+}
+
 fn validate_process_page_table_runtime_oracle(sources: &[(String, String)]) -> Result<(), ()> {
     let process_memory = source(sources, "kernel/src/memory/process_memory.rs");
     let gate = function_body(process_memory, "page_table_custody_disposition_gate_test");
