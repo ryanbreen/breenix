@@ -1128,7 +1128,7 @@
   {
    "file": "kernel/src/fs/breenfs/txn.rs",
    "owner": "E1-15",
-   "error": "ENOMEM from FreeIndex::insert's reserve_ranges",
+   "error": "an allocation-class tree error from FreeIndex::insert's reserve_ranges, which the recovery service returns as Error::Memory",
    "rollback": "before the private recovery transaction is frozen: a refusal drops it with no disk change",
    "functions": [
     "Transaction::recovery_promote"
@@ -1139,8 +1139,8 @@
   {
    "file": "kernel/src/fs/breenfs/txn.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before the release is staged: the recovery list's try_reserve(1) precedes insert_run",
+   "error": "an allocation-class error, returned to its two callers (reap_step and the settlement that applies reference heads), which record it as the transaction's failure through Transaction::result",
+   "rollback": "the recovery list's try_reserve(1) refuses before anything is recorded. insert_run's own reservation refuses after the release is in the recovery list and after the caller's tree edit (a reap changes the private SPACE root first); the error fails the transaction, and a recovery caller drops its private attempt",
    "functions": [
     "Transaction::stage"
    ],
@@ -2915,8 +2915,8 @@
   {
    "file": "kernel/src/gpu/mod.rs",
    "owner": "E1-19",
-   "error": "none: a refused exact allocation returns false, and the table keeps its memory and its rows",
-   "rollback": "before any row moves",
+   "error": "none: release_spare returns false and every row stays",
+   "rollback": "per table: a table whose exact allocation is refused keeps its memory and rows, while tables released before it stay released; the backlog is replaced last, so its refusal leaves the six tables released and returns false",
    "functions": [
     "Core::release_spare"
    ],
@@ -3652,8 +3652,8 @@
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "ENOMEM from the preparation when touched's reservation is refused; a refused grants reservation takes no trim or reap grant, which leaves the trim or reap for a later generation",
-   "rollback": "before the trim or reap grant is taken",
+   "error": "grants: a refused try_reserve takes no trim or reap grant, which leaves the trim or reap for a later generation. touched: ENOMEM from the preparation; its error path releases the trim and reap grants, and the caller parks the frozen generation for a retry, or abandons it when the generation is protected (already parked or waiting for memory)",
+   "rollback": "grant pushes: before either grant is taken. touched: after the trim grant and the trim batch's edit to the private preparation copy; the grant is released and the copy is rolled back or dropped, so the installed generation is unchanged",
    "functions": [
     "BreenFs::commit_generation_attempt",
     "BreenFs::prepare_attempt"
@@ -5495,7 +5495,7 @@
    "file": "kernel/src/fs/breenfs/recovery_service.rs",
    "owner": "E1-15",
    "error": "Error::Memory: the cleanup step is refused",
-   "rollback": "before the cleanup step is frozen or written: each list is private to the evaluation",
+   "rollback": "census, edit_inode and evaluate: before the candidate is frozen. prepare: after the private committer has frozen and prepared the candidate in memory and before its disk write; the candidate is dropped. In replay, receipts written and installed before the refused one stay installed",
    "functions": [
     "census",
     "edit_inode",
@@ -5503,7 +5503,7 @@
     "prepare"
    ],
    "status": "converted",
-   "reason": "census and evaluate take try_reserve(1) before each push. edit_inode reserves limit + 1 entries, and its visits stop once the batch holds more than limit. prepare reserves exactly the pending and released counts before extend and extend_from_slice."
+   "reason": "census and evaluate take try_reserve(1) before each push. edit_inode reserves limit + 1 entries, and its visits stop once the batch holds more than limit. prepare reserves exactly the pending and released counts before extend and extend_from_slice, after frozen.prepare."
   },
   {
    "file": "kernel/src/fs/vfs/path_cache.rs",
@@ -5519,7 +5519,7 @@
   {
    "file": "kernel/src/memory/checkpoint.rs",
    "owner": "E1-12",
-   "error": "NoMemory, which the BreenFS mount maps to ENOMEM",
+   "error": "NoMemory, which Deferred::new and fund_for_nodes map to ENOMEM. admit_namespace treats a refused fund as funding refused and takes the exact admission path; the mount's Deferred::new(ram).ok() mounts without deferred admission, which DEFERRED_ADMISSION keeps off today",
    "rollback": "before the workspace or credits exist: dropping Budget and Credits returns what was taken",
    "functions": [
     "Credits::new",
@@ -5532,7 +5532,7 @@
   {
    "file": "kernel/src/memory/frame_tally.rs",
    "owner": "test",
-   "error": "panic: built only with the boot_tests feature",
+   "error": "none: TallySet::insert does not allocate; a full set records overflow in its flag. Built only with the boot_tests feature",
    "rollback": "none: test fixture",
    "functions": [
     "note_claim"
