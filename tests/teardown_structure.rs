@@ -9183,10 +9183,10 @@ fn custody_oracles_judge_their_own_frames() {
 /// both of its frame verdicts, the failed execs' and the cohort's, by a frame
 /// tally of its own thread (#3536's `OracleWindow`), not the global
 /// frames-in-use count, which heap growth (#3302) and other CPUs' frames move.
-/// Each window keeps 0 frames outside its installed KVA structure (heap
-/// frames are kmem's own accounting and outside a tally), returns no frame it
-/// did not claim (kernel stacks exempt), does not overflow, and saw the frames
-/// the operation takes.
+/// Each window keeps 0 frames outside the KVA-structure pages it holds with
+/// no release noted (heap frames are kmem's own accounting and outside a
+/// tally), returns no frame it did not claim (kernel stacks exempt), does not
+/// overflow, and saw the frames the operation takes.
 fn validate_exec_cohort_tally(sources: &[(String, String)]) -> Result<(), String> {
     let provider = sources
         .iter()
@@ -9249,21 +9249,70 @@ fn validate_exec_cohort_tally(sources: &[(String, String)]) -> Result<(), String
 
     // One binding each: no later shadow replaces what a verdict or a pinned
     // marker reads, and no global count is read at all. A binding is the name
-    // as a whole identifier on the pattern side of a `let` statement, in any
-    // spelling (typed, `mut`, destructured).
+    // as a whole identifier on the pattern side of a `let`, `if let` or
+    // `while let`: plain, typed, `mut`, tuple or struct pattern, with or
+    // without outer attributes on the statement.
     let bindings = |name: &str| {
         let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        // Outer attributes (`#[...]`, bracket-matched) off the front.
+        fn strip_attributes(mut segment: &str) -> &str {
+            loop {
+                segment = segment.trim_start();
+                if !segment.starts_with("#[") {
+                    break segment;
+                }
+                let mut depth = 0usize;
+                let mut close = None;
+                for (index, c) in segment.char_indices() {
+                    match c {
+                        '[' => depth += 1,
+                        ']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = Some(index);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                match close {
+                    Some(index) => segment = &segment[index + 1..],
+                    None => break segment,
+                }
+            }
+        }
+        let binds_here = |segment: &str| {
+            let segment = strip_attributes(segment);
+            ["let ", "let(", "if let ", "while let ", "else if let "]
+                .iter()
+                .any(|head| segment.starts_with(head))
+                && !segment.contains('=')
+        };
         cohort
             .match_indices(name)
             .filter(|&(at, _)| {
                 let before = cohort[..at].chars().next_back().map_or(false, is_ident);
                 let after = cohort[at + name.len()..].chars().next().map_or(false, is_ident);
-                let start = cohort[..at].rfind([';', '{', '}']).map_or(0, |index| index + 1);
-                let pattern = &cohort[start..at];
-                !before
-                    && !after
-                    && (pattern.trim_start().starts_with("let ") || pattern.trim_start().starts_with("let("))
-                    && !pattern.contains('=')
+                if before || after {
+                    return false;
+                }
+                // From the nearest statement or block boundary back; a `{`
+                // with no `=` or `;` after it may open a struct pattern, so
+                // the walk continues past it.
+                let mut end = at;
+                loop {
+                    let boundary = cohort[..end].rfind([';', '{', '}']);
+                    let start = boundary.map_or(0, |index| index + 1);
+                    let segment = &cohort[start..at];
+                    if binds_here(segment) {
+                        return true;
+                    }
+                    match boundary {
+                        Some(index) if cohort[index..].starts_with('{') && !segment.contains('=') => end = index,
+                        _ => return false,
+                    }
+                }
             })
             .count()
     };
@@ -9315,6 +9364,10 @@ fn exec_cohort_judges_its_own_frames() {
     let cohort_close_before_quiesce = format!("{COHORT_CLOSE}{COHORT_QUIESCE}");
     let failed_close_before_execs = format!("{FAILED_CLOSE}    let mut closes = crate::ipc::fd::DeferredFdCloses::default();\n    let (plain, plain_kept,");
     let cohort_open_after_forks = format!("{COHORT_OPEN}{COHORT_QUIESCE}");
+    const FAILED_DELTAS_END: &str = "        .saturating_sub(failed_leaves_before);\n";
+    let failed_destructured_shadow = format!("{FAILED_DELTAS_END}    let (balance, _): (i64, ()) = (balance.min(0), ());\n");
+    let failed_mut_shadow = format!("{FAILED_DELTAS_END}    let mut balance = balance;\n    balance = balance.min(0);\n");
+    let failed_struct_shadow = format!("{FAILED_DELTAS_END}    struct Shadow {{ balance: i64 }}\n    let Shadow {{ balance }} = Shadow {{ balance: balance.min(0) }};\n");
     // Each weakening below, one or two replacements, turns the validator red.
     for steps in [
         vec![(PROVIDER, "let balance = failed_window.kept() as i64;", "let balance = 0i64;")],
@@ -9339,8 +9392,13 @@ fn exec_cohort_judges_its_own_frames() {
         vec![(PROVIDER, "    let allocator_balance = cohort_window.kept() as i64;\n", "    let allocator_balance = cohort_window.kept() as i64;\n    let allocator_balance = allocator_balance + frame_allocator_used_frames() as i64;\n")],
         // Review round 1: a typed shadow of either balance hides a leak.
         vec![(PROVIDER, "    let allocator_balance = cohort_window.kept() as i64;\n", "    let allocator_balance = cohort_window.kept() as i64;\n    let allocator_balance: i64 = allocator_balance.min(0);\n")],
-        vec![(PROVIDER, "    let balance = failed_window.kept() as i64;\n", "    let balance = failed_window.kept() as i64;\n    let (balance, _): (i64, ()) = (balance.min(0), ());\n")],
-        vec![(PROVIDER, "    let balance = failed_window.kept() as i64;\n", "    let balance = failed_window.kept() as i64;\n    let mut balance = balance;\n    balance = balance.min(0);\n")],
+        // Placed after the pinned failed-exec span, so only the binding count
+        // can reject them.
+        vec![(PROVIDER, FAILED_DELTAS_END, &failed_destructured_shadow)],
+        vec![(PROVIDER, FAILED_DELTAS_END, &failed_mut_shadow)],
+        // Review round 2: an attributed shadow and a struct-pattern shadow.
+        vec![(PROVIDER, "    let allocator_balance = cohort_window.kept() as i64;\n", "    let allocator_balance = cohort_window.kept() as i64;\n    #[cfg(target_arch = \"x86_64\")]\n    let allocator_balance = allocator_balance.min(0);\n")],
+        vec![(PROVIDER, FAILED_DELTAS_END, &failed_struct_shadow)],
         // A commented copy of the close ahead of the live one.
         vec![(PROVIDER, COHORT_CLOSE, "    /* let cohort_window = cohort_window.close(); */\n    let cohort_window = cohort_window.close();\n    cohort_window.print(\"EXEC_COHORT\");\n")],
     ] {
