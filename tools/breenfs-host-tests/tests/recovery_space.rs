@@ -26,7 +26,7 @@ static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
 
 /// Claims a new run directory `<base>/breenfs-recovery-space-<pid>-<k>`.
 /// `create_dir` is exclusive, so a directory left by an interrupted earlier
-/// process that had this process id is skipped, never reused.
+/// process that had this process id is skipped rather than reused.
 fn claim_run_dir(base: &Path) -> PathBuf {
     let mut k = 0u64;
     loop {
