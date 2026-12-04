@@ -57,6 +57,9 @@ fn no_pm_at_cleanup(nodes: &[Node], inherited: &BTreeSet<String>) -> Result<usiz
             "close_read",
             "close_write",
             "close_extracted_fds",
+            // The single-descriptor close close_extracted_fds runs per entry;
+            // dup_to closes its overwritten descriptor through it.
+            "close_extracted_fd",
             "wake_up",
             "wake_up_one",
             "wake_up_n",
@@ -120,8 +123,12 @@ fn new_writer_close_notifications_are_owned_and_deferred() {
     ));
     let zero = compact(&function(&pipe, "try_new_zero_refs"));
     assert!(zero.contains("readers:0") && zero.contains("writers:0"));
-    let anonymous = compact(&function(&pipe, "new"));
+    // The anonymous constructor is fallible (`try_new`) and is what pipe()
+    // creates its buffer through.
+    let anonymous = compact(&function(&pipe, "try_new"));
+    assert!(anonymous.contains("Self::try_new_zero_refs()?"));
     assert!(anonymous.contains("pipe.readers=1") && anonymous.contains("pipe.writers=1"));
+    assert!(contains(&function(&pipe, "create_pipe"), "PipeBuffer::try_new()?"));
 }
 
 fn writer_edges(pipe: &str, helper: &str) -> Result<(), &'static str> {
@@ -350,16 +357,22 @@ fn dup_exec_and_row_drop_keep_cleanup_outside_pm() {
             );
         }
     }
+    // Extracted entries go into the caller's closes, in room it reserved
+    // before taking PROCESS_MANAGER (push_reserved never allocates).
     assert!(contains(
         &function(&fd, "close_cloexec"),
-        "closes.entries.push("
+        "push_reserved(&mutcloses.entries,"
     ));
     let mut callers = Vec::new();
     all_function_bodies(&lex(&read("kernel/src/syscall/handlers.rs")), &mut callers);
     all_function_bodies(&lex(&read("kernel/src/arch_impl/aarch64/syscall_entry.rs")), &mut callers);
+    // Since #3371 the closes live in the ExecRoom made before the kill; each
+    // exec system call declares the slot it moves them into before any PM
+    // guard, takes them from the room on commit, and drops them last.
+    let slot = "Option<crate::ipc::fd::DeferredFdCloses>";
     let execs: Vec<_> = callers
         .iter()
-        .filter(|(_, body)| contains(body, "DeferredFdCloses::default()"))
+        .filter(|(_, body)| contains(body, slot))
         .collect();
     assert_eq!(execs.len(), 2, "each architecture must own exec cleanup outside PM");
     let owners: BTreeSet<_> = execs.iter().map(|(name, _)| name.as_str()).collect();
@@ -367,10 +380,16 @@ fn dup_exec_and_row_drop_keep_cleanup_outside_pm() {
     for (name, body) in execs {
         let body = compact(body);
         assert!(
-            body.find("DeferredFdCloses::default()").unwrap() < body.find("manager()").unwrap(),
+            body.find(slot).unwrap() < body.find("manager()").unwrap(),
             "{name}: RAII cleanup must be declared before PM for reverse destruction"
         );
-        assert!(body.contains("&mutcloses"));
+        let taken = body
+            .rfind("closed=Some(room.take_closes())")
+            .unwrap_or_else(|| panic!("{name}: the committed exec's closes leave the room"));
+        assert!(
+            body.rfind("drop(closed)").is_some_and(|at| at > taken),
+            "{name}: the exec's closes are dropped as its last step"
+        );
     }
     let mut manager_functions = Vec::new();
     all_function_bodies(
@@ -387,12 +406,26 @@ fn dup_exec_and_row_drop_keep_cleanup_outside_pm() {
         "both architectures' exec/execv paths must be inventoried"
     );
     for (name, body) in execs {
+        // The closes are the caller's: a `closes` parameter, or the caller's
+        // `room: &mut ExecRoom` (exec_process_with_argv).
         assert!(
-            contains(body, "close_cloexec(ipc_close_pid,closes)"),
+            contains(body, "close_cloexec(ipc_close_pid,closes)")
+                || contains(body, "close_cloexec(ipc_close_pid,&mutroom.closes)"),
             "{name} lost caller-owned cleanup"
         );
+        // `ExecRoom{` as its own name: `HeldExecRoom{..}` is the room's
+        // held part, destructured from the caller's room.
+        let tokens = compact(body);
+        let builds_room = tokens.match_indices("ExecRoom{").any(|(at, _)| {
+            !tokens[..at]
+                .bytes()
+                .last()
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        });
         assert!(
-            !contains(body, "DeferredFdCloses::default()"),
+            !contains(body, "DeferredFdCloses::default()")
+                && !builds_room
+                && !contains(body, "prepare_exec_room"),
             "{name} owns cleanup under caller PM"
         );
     }
