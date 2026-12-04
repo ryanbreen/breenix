@@ -97,6 +97,12 @@ breenix_uaccess_fixup:
 // when the buffer is revoked between the fault and the retry
 // (tests/arm64_usercopy_test.py, `revoked`).
 //
+// Each block loop starts on a 64-byte line (`.p2align 6`), so a change to the
+// text linked ahead of this section cannot move the loop within its cache line
+// (DEV-247(2); tests/arm64_copy_loop_alignment_test.py checks the built
+// kernel). The alignment padding follows an unconditional branch, so no copy
+// executes it.
+//
 // With FEAT_MOPS the Rust callers use the forward-only copy instead, with
 // unprivileged reads (CPYF*RT) or writes (CPYF*WT). A fault the handler cannot
 // resolve, or a Memory Copy exception taken because the copy moved to a CPU
@@ -232,7 +238,9 @@ breenix_uaccess_load_head:
     b.ne .Lread_head
 .Lread_more:
     cmp x2, #64
-    b.lo .Lread_last
+    b.hs .Lread_block
+    b .Lread_last
+    .p2align 6
 .Lread_block:
 breenix_uaccess_load_block:
     ldtr x3, [x1]
@@ -378,7 +386,9 @@ breenix_uaccess_store_head:
     b.ne .Lwrite_head
 .Lwrite_more:
     cmp x2, #64
-    b.lo .Lwrite_last
+    b.hs .Lwrite_block
+    b .Lwrite_last
+    .p2align 6
 .Lwrite_block:
     ldp x3, x4, [x1]
     ldp x5, x6, [x1, #16]
