@@ -8712,6 +8712,9 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
     let creating = collapsed(function_body(provider, "creating_dispatch_refusal_test"));
     const CREATING_OPEN: &str = "let window = match crate::memory::frame_tally::OracleWindow::open() {";
     const CREATING_CLOSE: &str = "let window = window.close(); window.print(\"CREATING_DISPATCH\");";
+    // The whole settle loop, then the close: no statement of the settle runs
+    // after the tally is read.
+    const CREATING_SETTLE_THEN_CLOSE: &str = "let settle_deadline = retirement_oracle_quiesce_deadline(); let mut settle_rounds = 0u64; let mut stable_rounds = 0u64; let mut settle_sample = reclaim_progress_sample(); let mut settle_timed_out = false; loop { let grace_target = crate::task::scheduler::retirement_grace_target(); crate::task::scheduler::nudge_retirement_grace_for_test(); let grace_elapsed = loop { if crate::task::scheduler::retirement_grace_elapsed(&grace_target) { break true; } if retirement_oracle_clock_now() >= settle_deadline { break false; } core::hint::spin_loop(); }; if !grace_elapsed { settle_timed_out = true; break; } crate::task::process_task::boot_reclaim_deferred_process_resources(); crate::task::scheduler::reclaim_terminated_threads(); core::sync::atomic::fence(Ordering::Acquire); let next_sample = reclaim_progress_sample(); settle_rounds = settle_rounds.saturating_add(1); if crate::task::process_task::boot_reclaim_queue_census() == (0, 0) && next_sample == settle_sample { stable_rounds = stable_rounds.saturating_add(1); if stable_rounds >= 3 { break; } } else { stable_rounds = 0; } settle_sample = next_sample; if retirement_oracle_clock_now() >= settle_deadline { settle_timed_out = true; break; } core::hint::spin_loop(); } core::sync::atomic::fence(Ordering::Acquire); let window = window.close(); window.print(\"CREATING_DISPATCH\");";
     for required in [
         CREATING_OPEN,
         CREATING_CLOSE,
@@ -8726,7 +8729,7 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
         }
     }
     if !ordered(&creating, CREATING_OPEN, "manager.create_process(")
-        || !ordered(&creating, "let settle_deadline = retirement_oracle_quiesce_deadline();", CREATING_CLOSE)
+        || !creating.contains(CREATING_SETTLE_THEN_CLOSE)
     {
         return Err("creating_dispatch_refusal's tally window no longer spans the operation".to_owned());
     }
@@ -8739,6 +8742,8 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
     let clone = collapsed(function_body(provider, "clone_admission_oracle_test"));
     const CLONE_OPEN: &str = "let window = match crate::memory::frame_tally::OracleWindow::open() {";
     const CLONE_CLOSE: &str = "let window = window.close(); window.print(\"CLONE_ADMISSION\");";
+    // The whole quiesce loop, then the counters and the close.
+    const CLONE_QUIESCE_THEN_CLOSE: &str = "let quiesce_deadline = retirement_oracle_quiesce_deadline(); while [row_a_pid, row_b_pid].iter().any(|pid| { crate::task::process_task::boot_reclaim_locations(pid.as_u64()) != (false, false) }) { crate::task::scheduler::nudge_retirement_grace_for_test(); let boundary_deadline = retirement_oracle_clock_now().saturating_add(retirement_oracle_clock_delta(1)); while retirement_oracle_clock_now() < boundary_deadline { core::hint::spin_loop(); } crate::task::process_task::boot_reclaim_deferred_process_resources(); if retirement_oracle_clock_now() >= quiesce_deadline { if first_failure.is_none() { first_failure = Some(\"clone admission deferred cleanup did not quiesce\"); } break; } } core::sync::atomic::fence(Ordering::Acquire); let admitted = clone_admission_admitted().saturating_sub(admitted_before); let refused = clone_admission_refused().saturating_sub(refused_before); let creating_refused = creating_refused_count().saturating_sub(creating_before); let window = window.close(); window.print(\"CLONE_ADMISSION\");";
     for required in [
         CLONE_OPEN,
         CLONE_CLOSE,
@@ -8752,7 +8757,7 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
         }
     }
     if !ordered(&clone, CLONE_OPEN, "let row_a_pid = manager.allocate_pid();")
-        || !ordered(&clone, "clone admission deferred cleanup did not quiesce", CLONE_CLOSE)
+        || !clone.contains(CLONE_QUIESCE_THEN_CLOSE)
     {
         return Err("clone_admission_oracle's tally window no longer spans the operation".to_owned());
     }
@@ -8779,6 +8784,14 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
     ) {
         return Err("return_block no longer lists every block it tallies".to_owned());
     }
+    // The free lists are blind to a frame's owner and site, so they cannot
+    // drop the returns of one owner class the tally has already counted.
+    for path in ["kernel/src/memory/page_cache_cpu.rs", "kernel/src/memory/buddy.rs", "kernel/src/memory/zone.rs"] {
+        let code = collapsed(find(path)?);
+        if code.contains(".owner()") || code.contains(".site()") {
+            return Err(format!("{path} reads a frame's owner or site"));
+        }
+    }
 
     // The ARM64 frame-custody gate runs on the boot CPU, interrupts masked,
     // after its page cache is published and before the scheduler and the
@@ -8801,6 +8814,8 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
     let gate = collapsed(function_body(fixture, "frame_custody_refusal_gate_test"));
     if !gate.contains("{ #[cfg(target_arch = \"aarch64\")] if let Some(verdict) = BOOT_CPU_VERDICT.get() { return *verdict; } let start = counters();")
         || gate.matches("free_list_len_for_gate()").count() != 9
+        || !gate.contains("if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before {")
+        || !gate.contains("if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {")
     {
         return Err("the frame-custody gate no longer reports the boot-CPU run of its global-count steps".to_owned());
     }
@@ -8841,6 +8856,22 @@ fn custody_oracles_judge_their_own_frames() {
         vec![(FIXTURE, "BOOT_CPU_VERDICT.call_once(|| verdict);", "BOOT_CPU_VERDICT.call_once(|| TestResult::Pass);")],
         vec![(FIXTURE, "crate::arch_without_interrupts(frame_custody_refusal_gate_test)", "frame_custody_refusal_gate_test()")],
         vec![(FIXTURE, "        || free_list_len_for_gate() != free_before + 1\n", "")],
+        // Follow-up review: the creating-dispatch close moved up to the
+        // settle loop's first statement.
+        vec![
+            (PROVIDER, "    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n", ""),
+            (PROVIDER, "    let settle_deadline = retirement_oracle_quiesce_deadline();\n    let mut settle_rounds = 0u64;", "    let settle_deadline = retirement_oracle_quiesce_deadline();\n    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n    let mut settle_rounds = 0u64;"),
+        ],
+        // Follow-up review: the clone quiesce loop in a closure run after the close.
+        vec![
+            (PROVIDER, "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]", "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    let mut quiesce = || while [row_a_pid, row_b_pid]"),
+            (PROVIDER, "    window.print(\"CLONE_ADMISSION\");\n", "    window.print(\"CLONE_ADMISSION\");\n    quiesce();\n"),
+        ],
+        // Follow-up review: E accepts an extra free-frame credit.
+        vec![(FIXTURE, "if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before {", "if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() < free_before {")],
+        vec![(FIXTURE, "returned != 4 || free_list_len_for_gate() != free_before {", "returned != 4 || free_list_len_for_gate() < free_before {")],
+        // Follow-up review: the page-cache free drops one owner's returns.
+        vec![("kernel/src/memory/page_cache_cpu.rs", "    let Some(meta) = map.entry(pfn) else { return };\n    let (zone, class)", "    let Some(meta) = map.entry(pfn) else { return };\n    if meta.owner() == 1 { return; }\n    let (zone, class)")],
     ] {
         let mut mutated: Vec<(String, String)> = sources.to_vec();
         for &(path, needle, replacement) in &steps {
