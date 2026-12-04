@@ -1140,7 +1140,7 @@
    "file": "kernel/src/fs/breenfs/txn.rs",
    "owner": "E1-15",
    "error": "an allocation-class error, returned to its two callers (reap_step and the settlement that applies reference heads), which record it as the transaction's failure through Transaction::result",
-   "rollback": "the recovery list's try_reserve(1) refuses before anything is recorded. insert_run's own reservation refuses after the release is in the recovery list and after the caller's tree edit (a reap changes the private SPACE root first); the error fails the transaction, and a recovery caller drops its private attempt",
+   "rollback": "in a recovery transaction, the recovery list's try_reserve(1) refuses before anything is recorded. insert_run's own reservation refuses after the caller's tree edit (a reap's SPACE edit, or settlement's reference edit) and, in recovery, after the release is in the recovery list; the error fails the transaction, and a recovery caller drops its private attempt",
    "functions": [
     "Transaction::stage"
    ],
@@ -2916,7 +2916,7 @@
    "file": "kernel/src/gpu/mod.rs",
    "owner": "E1-19",
    "error": "none: release_spare returns false and every row stays",
-   "rollback": "per table: a table whose exact allocation is refused keeps its memory and rows, while tables released before it stay released; the backlog is replaced last, so its refusal leaves the six tables released and returns false",
+   "rollback": "per table: the six tables and the backlog are each replaced independently. A refused one keeps its memory and rows, every successful replacement stands, and the call returns false when any was refused",
    "functions": [
     "Core::release_spare"
    ],
@@ -3652,8 +3652,8 @@
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "grants: a refused try_reserve takes no trim or reap grant, which leaves the trim or reap for a later generation. touched: ENOMEM from the preparation; its error path releases the trim and reap grants, and the caller parks the frozen generation for a retry, or abandons it when the generation is protected (already parked or waiting for memory)",
-   "rollback": "grant pushes: before either grant is taken. touched: after the trim grant and the trim batch's edit to the private preparation copy; the grant is released and the copy is rolled back or dropped, so the installed generation is unchanged",
+   "error": "grants: each grant is taken only after its own try_reserve; a refused one takes no trim (or no reap) grant and leaves that work for a later generation, independently of the other. touched: ENOMEM from the preparation, before reap admission; its error path releases the trim grant, and the caller parks the frozen generation for a retry, or abandons it when the generation is protected (already parked or waiting for memory)",
+   "rollback": "grant pushes: before the grant whose reservation refused is taken. touched: after the trim grant and the trim batch's edit to the private preparation copy; the trim grant is released and the copy is rolled back or dropped, so the installed generation is unchanged",
    "functions": [
     "BreenFs::commit_generation_attempt",
     "BreenFs::prepare_attempt"
@@ -5495,7 +5495,7 @@
    "file": "kernel/src/fs/breenfs/recovery_service.rs",
    "owner": "E1-15",
    "error": "Error::Memory: the cleanup step is refused",
-   "rollback": "census, edit_inode and evaluate: before the candidate is frozen. prepare: after the private committer has frozen and prepared the candidate in memory and before its disk write; the candidate is dropped. In replay, receipts written and installed before the refused one stay installed",
+   "rollback": "census and edit_inode: before the candidate is frozen. prepare and evaluate: after the private committer has frozen and prepared the candidate in memory and before its disk write; the candidate is dropped (in evaluate, before it advances the in-memory overlay). In replay, receipts written and installed before the refused one stay installed",
    "functions": [
     "census",
     "edit_inode",
@@ -5503,7 +5503,7 @@
     "prepare"
    ],
    "status": "converted",
-   "reason": "census and evaluate take try_reserve(1) before each push. edit_inode reserves limit + 1 entries, and its visits stop once the batch holds more than limit. prepare reserves exactly the pending and released counts before extend and extend_from_slice, after frozen.prepare."
+   "reason": "census and evaluate take try_reserve(1) before each push; evaluate's come after prepare returns its candidate. edit_inode reserves limit + 1 entries, and its visits stop once the batch holds more than limit. prepare reserves exactly the pending and released counts before extend and extend_from_slice, after frozen.prepare."
   },
   {
    "file": "kernel/src/fs/vfs/path_cache.rs",
