@@ -473,7 +473,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         Err(errno) => return SyscallResult::Err(errno),
     };
     // Bound namespace contention so the syscall returns to signal delivery.
-    for _ in 0..16 {
+    const ATTEMPTS: u32 = 16;
+    for attempt in 1..=ATTEMPTS {
         // The mount table this attempt's walk and flags_at must both see.
         let topology = crate::fs::vfs::path_cache::topology();
         let resolve = if want_creat && want_excl {
@@ -491,7 +492,9 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         let mount_flags = crate::fs::vfs::mount::flags_at(&resolved.path);
         // A mount or unmount since the walk began could pair the walk's
         // target with another mount's flags; resolve again before acting.
-        if crate::fs::vfs::path_cache::topology() != topology {
+        // The last attempt acts as main did, without this check, so mount
+        // churn alone cannot end the open in EAGAIN (DEV-234(2)).
+        if attempt < ATTEMPTS && crate::fs::vfs::path_cache::topology() != topology {
             continue;
         }
 
