@@ -2059,19 +2059,19 @@ For an n-component absolute pathname in the root mount that names a file or an a
   - the path cache's topology generation;
   - each crossing in the table, in table order: each cover key with what `enter` returns for it, and each virtual cover's parent key and final name.
   The copy is in fixed stack arrays (16 covers, 8 virtual covers, 16-byte names), so the walk makes no new heap allocation. A table that does not fit leaves the view incomplete, and the questions it cannot answer go to the live table.
-- **The walk asks the view** for the namespace root, the virtual covers, the covers and the root mount's filesystem. Main's other reads stay live: a non-root mount's filesystem after a crossing, `covered_parent` for `..` out of a daemon mount, the working directory's ancestry, and any question an incomplete view cannot answer. Each live read marks the view.
-- **Closing check.** A walk whose view was marked starts again on a new view when the topology has moved since the view was taken. The walk reads the topology with `path_cache::topology()`, a lock-free load. It checks before the unlink callback can edit, and before it returns any other result, error results included. After 16 restarts the last attempt's answer stands. That answer is one main can give, because main asks each question of the live table.
+- **The walk asks the view** for the namespace root, the virtual covers, the covers and the root mount's filesystem. Main's other reads stay live: a non-root mount's filesystem after a crossing, `covered_parent` for `..` out of a daemon mount, the working directory's ancestry, and any question an incomplete view cannot answer.
+- **Closing check.** A walk starts again on a new view when the topology has moved since the view was taken (section 25.7 replaced the first version, which checked only walks that had read the live table). The walk reads the topology with `path_cache::topology()`, a lock-free load. It checks before the unlink callback can edit, and before it returns any other result, error results included. After 16 restarts the walk fails with EAGAIN, as `sys_open_from` does when its own 16 attempts run out.
 - **The cache-only stat** (`cached_stat_from`) uses the same view in place of section 22's `RootView`. It asks the same questions about the root mount.
 
 ### 25.3 Contracts
 
 - **A racing mount or unmount gives the old answer or the new one, not a mix.** The five table edits that add, remove or rebind an entry (`register`, `register_with`, `mount`, `bind_home_if_unmounted`, `unmount`) advance the topology while they hold the table (section 22).
-  - A walk that asks only the view answers from the one table state it copied, so a change after the view gives the old answer.
-  - A walk that also read the live table can have seen a later state only through an edit that released the lock after the view was taken. That edit advanced the topology before releasing, so the closing load sees the change, and the walk starts again on the new table and gives the new answer.
+  - A walk answers only when the topology at its closing load equals the view's. No edit landed between the copy and that load, so the copied table and the walk's live reads describe the table as it still is when the walk returns.
+  - An edit after the copy advanced the topology before releasing the table, so the closing load sees it, and the walk starts again on the new table and gives the new answer.
   - Main checks each question against the table as it is at that moment, so it can mix. `a_walk_answers_from_one_table_across_a_racing_mount` shows main returning ENOENT for an unmount that lands between its crossing into a mount and its request for that mount's filesystem.
 - **No freed mount.** The view holds the root filesystem by `Arc` and otherwise copies mount ids and inode numbers. Mount ids are not reused: `MountTable::allocate_id` counts up, and `insert` raises `next_id` past any id it inserts.
 - **Crossing a mount point switches filesystems as main does.** For a key, the view's cover answer is the first copied entry with that cover, in table order. That is what `MountTable::enter` finds and `mount::entered` returns. The virtual-cover answer is the first virtual entry with that parent key and final name, as in `mount::virtual_cover`. The walk asks in the same places and order, so it crosses at the same components.
-- **Results and errors are byte-identical.** On an unchanged table each question returns what main's live read returns. The targets, the physical pathnames, the errors (ENOENT or EOPNOTSUPP for a missing or non-filesystem root) and the path-cache calls, in their order and with their counters, are as on main. A restart happens only after a live read and a topology change.
+- **Results and errors are byte-identical.** On an unchanged table each question returns what main's live read returns. The targets, the physical pathnames, the errors (ENOENT or EOPNOTSUPP for a missing or non-filesystem root) and the path-cache calls, in their order and with their counters, are as on main. A restart happens only after a topology change.
 - **Side effects.** The one side effect inside a walk is the unlink callback. The walk checks the view before calling it and does not start again after it has returned an answer. A callback that declines has not edited: `unlink_file` declines for directories that may cover mounts and for backends that need the regular lookup (`vfs/mod.rs:452-457`).
 
 ### 25.4 Work-count oracle (check first, 6e05ff466)
@@ -2145,6 +2145,22 @@ The geometric mean over 35 rows is 1.308 before and 1.305 after. As section 25.5
   - The change can move bcc by at most its openat time, which is under 0.2% of the build. The count shows that time fell. The +26% Breenix move happened in the half where the host load reached 17, and the paired Linux build slowed 15.6% in that half.
 - **Moved with Linux:** compile.bld (+7.5% Breenix, Linux +7.3%), compile.bmake (+29.9%, +32.3%), compile.bobj (+4.2%, +3.8%), compile.hello-object (+4.7%, +4.4%), process.fork-exec (+48.0%, +58.2%) and network.scp-download (+3.0%, +2.9%). Each paired ratio is flat or fell.
 - **Not reached (DEV-114(1)):** network.tcp-host-to-guest (+7.0%, ranges disjoint, ratio 1.385 to 1.560) and network.tcp-guest-to-host (ratio +3.2%, Breenix +1.4%). disk.sequential-read's ratio rose 5.9% on a Breenix move of +2.4%, which is under the bar.
+
+### 25.7 Review answer: the mount the syscall acts on (December 3)
+
+The review of 8935b4c7f found two gaps in section 25.3's contract.
+
+- **Critical: a mount published after the copy and before the crossing.** A walk that asked only the view gave the old table's answer, and the syscall then acted on it after the new mount was published. An O_CREAT|O_EXCL open of `/m/new` selected the directory below a new mount over `/m`, where main's live crossing selects the new mount (EROFS for a read-only one). An unlink edited the leaf below the cover.
+  - Fix: the closing check no longer depends on a live read. So a walk answers, or lets the unlink callback edit, only when the table has not changed since its view.
+  - `sys_open_from` reads the topology before it resolves and again after `flags_at`. If an edit landed in between, it resolves again before it creates or truncates anything, so the target and its mount flags come from one table.
+  - What remains is the window between that last load and the filesystem's own edit. Main has the same window from its crossing to the edit. Closing it would mean holding the mount table across filesystem I/O, a lock-order change that this PR does not make.
+- **Major: running out of restarts.** After 16 restarts, the last attempt's answer stood even when its view was stale, and the unlink callback ran on it.
+  - Fix: a walk out of restarts fails with EAGAIN without calling the callback. This is the same bound and errno `sys_open_from` already uses for its own namespace contention.
+- **Deviation (DEV-39(2)):** section 25.2's live-read marks are removed. With the check unconditional, the marks no longer change any outcome of a walk, so they were dead state. The check is one lock-free load per walk, as in the marked case.
+- **Checks** in `tools/vfs-host-tests/tests/name_cache.rs`, through a `cfg(test)` hook that runs a table change just after a view copy:
+  - `a_mount_after_the_view_moves_the_create_and_the_unlink`: red at 8935b4c7f, where the create's walk selected the covered directory, (1, 16) against (2, 2).
+  - `a_walk_out_of_restarts_neither_answers_nor_edits`: red at 8935b4c7f, which returned ENOENT for the retired mount.
+  - `sys_open_from`'s topology check has no host check, because the syscall layer is not compiled into a host crate.
 
 ## Appendix: artifacts
 

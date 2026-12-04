@@ -7,7 +7,6 @@ pub use crate::fs::attrs::MountFlags;
 use crate::fs::errno::Errno;
 use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
-use core::cell::Cell;
 use spin::Mutex;
 
 pub enum Backend {
@@ -318,11 +317,12 @@ const VIEW_NAME: usize = 16;
 /// incomplete, and those questions go to the live table.
 ///
 /// A question the view does not hold (another mount's filesystem, a daemon
-/// mount's parent, anything an incomplete view is asked) reads the live table
-/// and marks the view. A marked view is `stale` once the topology has moved
-/// since the copy: register, register_with, mount, bind_home_if_unmounted and
-/// unmount (5 of 5 entry edits here) advance it holding the table, so a live
-/// read that saw a later table is always followed by a stale view.
+/// mount's parent, anything an incomplete view is asked) reads the live table.
+/// The view is `stale` once the topology has moved since the copy:
+/// register, register_with, mount, bind_home_if_unmounted and unmount (5 of 5
+/// entry edits here) advance it holding the table. A walk that finds its view
+/// not stale answered from the table as it still is, including any live read
+/// it made, so the syscall acts on the mounts that table selects.
 pub struct NamespaceView {
     /// The namespace root's mount and root inode, as `find_mount("/")` and
     /// `root_inode` give them (`usize::MAX` and 0 with no `/` entry).
@@ -336,7 +336,6 @@ pub struct NamespaceView {
     virtuals: [(InodeKey, u8, [u8; VIEW_NAME]); VIEW_VIRTUALS],
     virtual_count: usize,
     complete: bool,
-    live: Cell<bool>,
 }
 
 impl NamespaceView {
@@ -345,14 +344,12 @@ impl NamespaceView {
         if id == self.mount {
             return self.fs.clone();
         }
-        self.live.set(true);
         filesystem(id)
     }
 
     /// As `enter(key)` on the copied table.
     pub fn enter(&self, key: InodeKey) -> Option<Entered> {
         if !self.complete {
-            self.live.set(true);
             return enter(key);
         }
         self.covers[..self.cover_count]
@@ -364,7 +361,6 @@ impl NamespaceView {
     /// As `virtual_cover(parent, name)` on the copied table.
     pub fn virtual_cover(&self, parent: InodeKey, name: &[u8]) -> Option<Entered> {
         if !self.complete {
-            self.live.set(true);
             return virtual_cover(parent, name);
         }
         self.virtuals[..self.virtual_count]
@@ -375,18 +371,12 @@ impl NamespaceView {
 
     /// As `covered_parent(id)`, from the live table.
     pub fn covered_parent(&self, id: usize) -> Option<InodeKey> {
-        self.live.set(true);
         covered_parent(id)
     }
 
-    /// Record a mount-table read the caller made outside the view.
-    pub fn read_live(&self) {
-        self.live.set(true);
-    }
-
-    /// A live read was made and the table has changed since the copy.
+    /// The table has changed since the copy (a lock-free load).
     pub fn stale(&self) -> bool {
-        self.live.get() && path_cache::topology() != self.topology
+        path_cache::topology() != self.topology
     }
 
     fn copy(&mut self, entry: &MountPoint) -> bool {
@@ -431,7 +421,6 @@ pub fn namespace_view() -> NamespaceView {
         virtuals: [((0, 0), 0, [0; VIEW_NAME]); VIEW_VIRTUALS],
         virtual_count: 0,
         complete: true,
-        live: Cell::new(false),
     };
     view.complete = table.iter().all(|entry| view.copy(entry));
     drop(table);

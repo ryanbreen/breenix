@@ -504,16 +504,17 @@ pub(crate) fn unlink_from(
     walk_with_unlink(path, Mode::Entry, start, cred, Some(unlink))
 }
 
-/// Walks that read the live mount table and saw it change start again on a
-/// new view at most this many times; the last attempt's answer then stands.
+/// A walk whose view went stale starts again on a new view at most this many
+/// times, then fails with EAGAIN, as sys_open_from bounds its own retries.
 const MAX_VIEW_RESTARTS: u32 = 16;
 
 /// The full walk. Its mount-table questions are answered from one view of
-/// the table (`mount::namespace_view`). A walk that also read the live table
-/// (another mount's filesystem, the working directory's ancestry, an
-/// incomplete view) starts again on a new view when the table changed since
-/// its view, so its answer comes from one table: before the unlink callback
-/// may edit, and before any other answer is returned.
+/// the table (`mount::namespace_view`), and the questions the view does not
+/// hold from the live table. Before the unlink callback may edit, and before
+/// any answer is returned, the walk checks that the table has not changed
+/// since its view; if it has, the walk starts again on a new view. So each
+/// answer, live reads included, is the one the table still gives when the
+/// walk ends, and the mount it selects is the one the syscall acts on.
 fn walk_with_unlink(
     path: &[u8],
     mode: Mode,
@@ -527,28 +528,23 @@ fn walk_with_unlink(
     if path.len() >= PATH_MAX {
         return Err(ENAMETOOLONG as u64);
     }
-    let mut restarts = 0;
-    loop {
+    for _ in 0..=MAX_VIEW_RESTARTS {
         let view = mounts::namespace_view();
-        let mut attempt = Attempt { may_restart: restarts < MAX_VIEW_RESTARTS, edited: false };
-        let result = walk_in(&view, &mut attempt, path, mode, start.as_ref(), cred, unlink);
-        if attempt.edited || !attempt.may_restart || !view.stale() {
+        let mut edited = false;
+        let result = walk_in(&view, &mut edited, path, mode, start.as_ref(), cred, unlink);
+        // An unlink callback that answered checked the view just before it.
+        if edited || !view.stale() {
             return result;
         }
-        restarts += 1;
     }
+    Err(crate::syscall::errno::EAGAIN as u64)
 }
 
-/// One walk on one view: whether it may still start again, and whether the
-/// unlink callback answered (after which it may not).
-struct Attempt {
-    may_restart: bool,
-    edited: bool,
-}
-
+/// One walk on one view; `edited` records that the unlink callback answered,
+/// after which the walk may not start again.
 fn walk_in(
     view: &mounts::NamespaceView,
-    attempt: &mut Attempt,
+    edited: &mut bool,
     path: &[u8],
     mode: Mode,
     start: Option<&WorkingDir>,
@@ -564,12 +560,6 @@ fn walk_in(
         (try_current_working_dir()?, WorkingDir::Root)
     };
     let start = start.unwrap_or(&cwd);
-    // A filesystem or daemon directory's frames are rebuilt from the live
-    // table (`ancestry`, `user_frames`).
-    let rebuilt = |dir: &WorkingDir| matches!(dir, WorkingDir::Fs { .. } | WorkingDir::User { .. });
-    if rebuilt(&root) || (!absolute && rebuilt(start)) {
-        view.read_live();
-    }
     // The directory `/` names, which `..` does not leave.
     let open_cache = mode.open_cache();
     let root = frames_with_cache(&root, open_cache)?;
@@ -640,8 +630,6 @@ fn walk_in(
             }
             Some((node, inode))
         } else if let Node::User(mount, node) = current {
-            // Daemon requests pin their mount in the live table.
-            view.read_live();
             let attr = super::ufs::path::getattr(mount, node)?;
             let attrs = super::ufs::path::attrs(attr);
             if !attrs.is_dir() { return Err(ENOTDIR as u64); }
@@ -752,13 +740,13 @@ fn walk_in(
                     if length >= PATH_MAX {
                         return Err(ENAMETOOLONG as u64);
                     }
-                    // Edit only on an answer from one table: a stale view
+                    // Edit only on the table as it still is: a stale view
                     // returns here and walk_with_unlink starts again.
-                    if attempt.may_restart && view.stale() {
+                    if view.stale() {
                         return Err(crate::syscall::errno::EAGAIN as u64);
                     }
                     if let Some(result) = unlink(&parent_node, &name) {
-                        attempt.edited = true;
+                        *edited = true;
                         result?;
                         return Ok(None);
                     }
