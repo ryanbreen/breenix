@@ -248,4 +248,34 @@ fn ready_work_check_refuses_a_lock_outside_the_mask() {
         ready_work_lock_masked(&moved).is_err(),
         "leg 4: a guard moved out by value must be refused"
     );
+
+    // Leg 5 (#3553 follow-up review): a `move` closure captures the guard
+    // inside the masked call, is stored outside it, and runs, using and
+    // dropping the guard, after the mask is restored.
+    let deferred = RQ_ARM64
+        .replacen(
+            "        crate::arch_without_interrupts(|| {\n            let cpu",
+            "        let mut check_queue = None;\n        let ready = crate::arch_without_interrupts(|| {\n            let cpu",
+            1,
+        )
+        .replacen(
+            "            let queue = unsafe",
+            "            check_queue = Some(move || {\n            let queue = unsafe",
+            1,
+        )
+        .replacen(
+            "                    && stack_home(&held, tid).is_none_or(|home| home == cpu)\n            })\n        })\n    }",
+            "                    && stack_home(&held, tid).is_none_or(|home| home == cpu)\n            })\n            });\n            false\n        });\n        ready || check_queue.is_some_and(|check| check())\n    }",
+            1,
+        );
+    assert_ne!(deferred, RQ_ARM64, "leg 5 mutation anchor");
+    assert!(
+        deferred.contains("check_queue = Some(move ||")
+            && deferred.contains("ready || check_queue"),
+        "leg 5: each of its three anchors must apply"
+    );
+    assert!(
+        ready_work_lock_masked(&deferred).is_err(),
+        "leg 5: a guard captured by a move closure that runs after the mask must be refused"
+    );
 }
