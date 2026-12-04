@@ -8767,6 +8767,8 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
     // The pinned spans are plain code: no block comment can hold a copy of
     // them, and no macro other than serial_println! can reorder them.
     let plain = |body: &str| {
+        // Spaces out, so `name! {` reads as `name!{`.
+        let body = &body.replace(' ', "");
         !body.contains("/*")
             && body.match_indices("!(").all(|(at, _)| {
                 let ident: String = body[..at]
@@ -8833,6 +8835,8 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
     if !gate.contains("{ #[cfg(target_arch = \"aarch64\")] if let Some(verdict) = BOOT_CPU_VERDICT.get() { return *verdict; } let start = counters();")
         || gate.matches("free_list_len_for_gate()").count() != 9
         || gate.matches("free_list_len_for_gate").count() != 9
+        || gate.matches("free_before").count() != 9
+        || gate.matches("let free_before = free_list_len_for_gate();").count() != 4
         || !gate.contains("if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before { return TestResult::Fail(\"E: block return was not exact\"); }")
         || !gate.contains("if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before { return TestResult::Fail(\"E: split block frames did not return one at a time\"); }")
     {
@@ -8896,6 +8900,19 @@ fn custody_oracles_judge_their_own_frames() {
         ],
         // Round 3: a copy of the creating span in a block comment.
         vec![(PROVIDER, "    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n", "    /* let window = window.close(); */\n    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n")],
+        // Round 4: the whole clone span kept intact inside a block comment,
+        // the live close earlier: only the plain-code guard rejects it.
+        vec![
+            (PROVIDER, "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]", "    /* let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]"),
+            (PROVIDER, "    window.print(\"CLONE_ADMISSION\");\n", "    window.print(\"CLONE_ADMISSION\"); */\n"),
+        ],
+        // Round 4: the clone span inside a brace-delimited macro, spaced.
+        vec![
+            (PROVIDER, "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]", "    close_first! { let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]"),
+            (PROVIDER, "    window.print(\"CLONE_ADMISSION\");\n", "    window.print(\"CLONE_ADMISSION\"); }\n"),
+        ],
+        // Round 4: the split return judged against a post-return baseline.
+        vec![(FIXTURE, "    if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {", "    let free_before = memory_stats().free_frames;\n    if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {")],
         // Round 3: E's free count read through an alias.
         vec![(FIXTURE, "    let mut frames = [None; 4];\n", "    let read_free = free_list_len_for_gate;\n    let mut frames = [None; 4];\n")],
         // Round 3: an owner read in associated-function form.
