@@ -10,8 +10,8 @@ use breenfs_host_tests::{
     reserve::{Estimate, Stock},
 };
 use std::{
-    fs,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -19,37 +19,48 @@ use std::{
     },
 };
 
-/// Scratch directories alive in this process. The lock also serializes
-/// creating and removing the per-run directory that holds them.
-static LIVE_SCRATCH: Mutex<usize> = Mutex::new(0);
+/// The scratch directories alive in this process and the run directory that
+/// holds them. The lock serializes claiming and removing the run directory.
+static RUN: Mutex<(usize, Option<PathBuf>)> = Mutex::new((0, None));
 static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
 
-/// One fixture's private directory, `<tmp>/breenfs-recovery-space-<pid>/<n>-<name>`.
+/// Claims a new run directory `<base>/breenfs-recovery-space-<pid>-<k>`.
+/// `create_dir` is exclusive, so a directory left by an interrupted earlier
+/// process that had this process id is skipped, never reused.
+fn claim_run_dir(base: &Path) -> PathBuf {
+    let mut k = 0u64;
+    loop {
+        let run = base.join(format!("breenfs-recovery-space-{}-{k}", std::process::id()));
+        match fs::create_dir(&run) {
+            Ok(()) => return run,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => k += 1,
+            Err(error) => panic!("claiming {}: {error}", run.display()),
+        }
+    }
+}
+
+/// One fixture's private directory, `<run>/<n>-<name>`.
 /// The tests of this binary run on parallel threads of one process, so the
 /// process id alone does not separate them: two tests that both built the
 /// "trim" image once shared one path, and one test's cleanup removed the
 /// other's image (NotFound). The counter gives each use its own directory.
 /// `create_dir` refuses a directory that already exists, so a shared path
-/// fails here instead of racing. Drop removes the directory, and the per-run
+/// fails here instead of racing. Drop removes the directory, and the run
 /// directory with the last one, also when the test panics.
 struct Scratch(PathBuf);
 
 impl Scratch {
-    fn run_dir() -> PathBuf {
-        std::env::temp_dir().join(format!("breenfs-recovery-space-{}", std::process::id()))
-    }
-
     fn new(name: &str) -> Self {
-        let mut live = LIVE_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
-        let run = Self::run_dir();
-        fs::create_dir_all(&run).unwrap();
+        let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
+        let (live, dir) = &mut *run;
+        let parent = dir.get_or_insert_with(|| claim_run_dir(&std::env::temp_dir()));
         let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
-        let dir = run.join(format!("{n}-{name}"));
-        if let Err(error) = fs::create_dir(&dir) {
-            panic!("fixture path {} is already in use: {error}", dir.display());
+        let path = parent.join(format!("{n}-{name}"));
+        if let Err(error) = fs::create_dir(&path) {
+            panic!("fixture path {} is already in use: {error}", path.display());
         }
         *live += 1;
-        Self(dir)
+        Self(path)
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -59,11 +70,13 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let mut live = LIVE_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
         let removed = fs::remove_dir_all(&self.0);
-        *live -= 1;
-        if *live == 0 {
-            let _ = fs::remove_dir(Self::run_dir());
+        run.0 -= 1;
+        if run.0 == 0 {
+            if let Some(dir) = run.1.take() {
+                let _ = fs::remove_dir(dir);
+            }
         }
         if let Err(error) = removed {
             if !std::thread::panicking() {
@@ -88,6 +101,7 @@ fn fixture(kind: &str) -> RecordingDevice {
         .unwrap();
     assert!(generated.status.success(), "{generated:?}");
     let image = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
     RecordingDevice::new(image).unwrap()
 }
 
@@ -100,6 +114,7 @@ fn full_check(device: &RecordingDevice, tag: &str) {
         .arg(&path)
         .output()
         .unwrap();
+    fs::remove_file(&path).unwrap();
     drop(scratch);
     // The approved shrinking editor leaves underfull nodes. Exit 1 is
     // warnings-only; verify the actual warning, and reject any invariant error.
@@ -545,4 +560,18 @@ fn concurrent_fixtures_of_one_kind_get_private_paths() {
     assert_eq!(fs::read(&a).unwrap(), b"first");
     drop(first);
     assert!(!a.exists());
+}
+
+#[test]
+fn a_stale_run_directory_with_this_pid_does_not_block_fixtures() {
+    // An earlier process with this process id was interrupted with fixture
+    // 1-trim live, leaving its run directory behind. The counter here
+    // restarts at 0, so this run can ask for 1-trim again.
+    let base = Scratch::new("stale-base");
+    let earlier = claim_run_dir(&base.0);
+    fs::create_dir(earlier.join("1-trim")).unwrap();
+    let run = claim_run_dir(&base.0);
+    assert_ne!(run, earlier);
+    fs::create_dir(run.join("1-trim")).unwrap();
+    assert!(earlier.join("1-trim").exists());
 }
