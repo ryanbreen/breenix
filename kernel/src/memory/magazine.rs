@@ -995,6 +995,9 @@ pub mod owner {
         freeze_req: AtomicU64,
         freeze_ack: AtomicU64,
         freeze_seen: AtomicU64,
+        /// Classes whose last depot exchange on this owner was a spill.
+        /// Only the owner reads or writes it, on its slow path.
+        spilled: AtomicU64,
     }
 
     impl OwnerState {
@@ -1010,6 +1013,7 @@ pub mod owner {
                 freeze_req: AtomicU64::new(0),
                 freeze_ack: AtomicU64::new(0),
                 freeze_seen: AtomicU64::new(0),
+                spilled: AtomicU64::new(0),
             }
         }
     }
@@ -1144,6 +1148,16 @@ pub mod owner {
 
         /// The loaded magazine is empty or absent and the spare is empty:
         /// trade for a filled magazine at the depot, or fill from the slabs.
+        ///
+        /// A refill whose class last spilled on this owner keeps half of the
+        /// depot's magazine and returns the other half in the emptied loaded
+        /// magazine, in the same exchange (DEV-254(2)). With one populated
+        /// magazine, installing it whole leaves an owner that alternates
+        /// allocations and frees across the boundary at the full edge, so its
+        /// next frees spill it again: two depot exchanges a cycle, which main's
+        /// two populated magazines absorb. Mid-magazine, the alternation runs
+        /// in the loaded magazine. A refill with no spill before it installs
+        /// the magazine whole, so a one-way flow still trades once a magazine.
         unsafe fn owner_refill(
             &self,
             class: usize,
@@ -1154,11 +1168,24 @@ pub mod owner {
             let bit = 1u64 << class;
             let depot = &self.depots[class];
             let mut state = depot.state.lock_if(wait).ok_or(Short::Busy)?;
+            let spilled = caches.owner.spilled.fetch_and(!bit, Ordering::Relaxed) & bit != 0;
             let surplus = unsafe { state.update(self.backing.now_ms(), depot.state.contentions(), &depot.size, wait) };
             let filled = unsafe { state.pop_filled() };
             if !filled.is_null() {
                 depot.rounds.fetch_sub(unsafe { rounds(filled) }, Ordering::Relaxed);
-                if !pair.loaded.is_null() {
+                let emptied = pair.loaded;
+                // SAFETY: `emptied` is this CPU's and holds no rounds (the
+                // caller found it empty); `filled` left the depot under its
+                // lock. Moving rounds between them keeps each within its
+                // capacity, and `accept` counts the returned rounds back into
+                // the depot under the same lock.
+                if spilled && !emptied.is_null() && unsafe { rounds(emptied) } == 0 {
+                    let half = unsafe { (rounds(filled) / 2).min((*emptied).capacity as usize) };
+                    for _ in 0..half {
+                        unsafe { push(emptied, pop(filled)) };
+                    }
+                    unsafe { depot.accept(&mut state, emptied) };
+                } else if !pair.loaded.is_null() {
                     if pair.previous.is_null() {
                         pair.previous = pair.loaded;
                     } else {
@@ -1225,6 +1252,8 @@ pub mod owner {
                 if !pair.loaded.is_null() {
                     depot.accept(&mut state, pair.loaded);
                     pair.loaded = ptr::null_mut();
+                    // The next refill keeps half (`owner_refill`).
+                    caches.owner.spilled.fetch_or(bit, Ordering::Relaxed);
                 }
                 let mut empty = if pair.previous.is_null() {
                     state.pop_empty()
