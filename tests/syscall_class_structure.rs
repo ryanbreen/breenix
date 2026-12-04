@@ -500,6 +500,37 @@ const PER_CPU_ALLOWLIST: &[&str] = &[
     "syscall/userptr.rs",
 ];
 
+/// Unpinned per-CPU reads that only pick a counter shard, by file, type and
+/// method, and why a stale CPU there is harmless. Only these methods' reads are
+/// exempt; any other unpinned read in the file still counts.
+const SHARD_INDEX_READS: &[(&str, &str, &str, &str)] = &[(
+    "fs/vfs/path_cache.rs",
+    "Counter",
+    "increment",
+    "the CPU indexes COUNTERS for one Relaxed fetch_add, and Counter::total, the only reader, sums \
+     every CPU's shard: a migration between the read and the add moves the unit to another shard \
+     and leaves every total exact (#3445, ce88b60c3)",
+)];
+
+/// The offsets of `ty::name`'s bodies in `code`.
+fn method_bodies(code: &str, ty: &str, name: &str) -> Vec<(usize, usize)> {
+    impl_blocks(code, ty)
+        .into_iter()
+        .flat_map(|(o, c)| fn_bodies(&code[..c], name).into_iter().filter(move |&(b, _)| b > o))
+        .collect()
+}
+
+/// The unpinned reads of the file at `rel` outside its `SHARD_INDEX_READS`
+/// methods.
+fn census_reads(rel: &str, code: &str) -> Vec<usize> {
+    let exempt: Vec<_> = SHARD_INDEX_READS
+        .iter()
+        .filter(|(file, ..)| *file == rel)
+        .flat_map(|(_, ty, name, _)| method_bodies(code, ty, name))
+        .collect();
+    unpinned_reads(code).into_iter().filter(|&at| !exempt.iter().any(|&(o, c)| o < at && at < c)).collect()
+}
+
 fn per_cpu_census() -> BTreeSet<String> {
     let root = repo_root().join("kernel/src");
     let mut files = Vec::new();
@@ -508,9 +539,47 @@ fn per_cpu_census() -> BTreeSet<String> {
     }
     files
         .into_iter()
-        .filter(|path| !unpinned_reads(&code_only(&fs::read_to_string(path).unwrap())).is_empty())
         .map(|path| path.strip_prefix(&root).unwrap().to_string_lossy().into_owned())
+        .filter(|rel| !census_reads(rel, &code_only(&fs::read_to_string(root.join(rel)).unwrap())).is_empty())
         .collect()
+}
+
+/// Each shard-index exemption still has its unpinned read, and the method
+/// still only adds to the CPU's shard.
+#[test]
+fn shard_index_reads_are_exact_and_still_shard_only() {
+    for (file, ty, name, _) in SHARD_INDEX_READS {
+        let code = code_only(&source(&format!("kernel/src/{file}")));
+        let bodies = method_bodies(&code, ty, name);
+        assert!(!bodies.is_empty(), "{file}: no {ty}::{name}");
+        let reads: usize = bodies
+            .iter()
+            .map(|&(o, c)| unpinned_reads(&code).into_iter().filter(|&at| o < at && at < c).count())
+            .sum();
+        assert!(reads > 0, "{file}: {ty}::{name} has no unpinned per-CPU read (remove the exemption)");
+        for &(o, c) in &bodies {
+            let body = &code[o..c];
+            let words = body
+                .split(|ch: char| !is_ident(ch))
+                .filter(|word| *word == "cpu")
+                .count();
+            assert!(
+                body.matches(".fetch_add(").count() == 1
+                    && body.matches("COUNTERS[cpu]").count() == 1
+                    && words == body.matches("let cpu").count() + 1,
+                "{file}: {ty}::{name} uses its CPU for more than one shard add:\n{body}"
+            );
+        }
+        // No reader looks at one shard: every other use of the array is a
+        // whole-array iteration.
+        let indexed = code.matches("COUNTERS[").count();
+        assert_eq!(indexed, bodies.len(), "{file}: COUNTERS is indexed outside {ty}::{name}");
+        let total = method_bodies(&code, ty, "total");
+        assert!(
+            total.len() == 1 && code[total[0].0..total[0].1].contains("COUNTERS.iter()"),
+            "{file}: {ty}::total must sum every shard"
+        );
+    }
 }
 
 #[test]
