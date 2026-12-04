@@ -17,7 +17,7 @@ and requires linear pricing in the number of named roots.
 [Per-step stock invariant](#per-step-stock-invariant)
 
 DEV-236 replaces the exact route pricing and work-based root limit described
-below. The slice 3 calculation and stop decision are in
+below. DEV-237 approves the slice 3 stock calculation in
 [Maximum-geometry stock](#dev-236-maximum-geometry-stock).
 
 **Answers to ledger line 764**
@@ -1464,17 +1464,17 @@ and debt counters.
 [Service meter](../../kernel/src/fs/breenfs/recovery_service.rs#L21)
 [Allocation charges](../../kernel/src/fs/breenfs/txn.rs#L849)
 
-The proposed per-root stock envelope is `R = (2+ceil(441/16))*S`, or
+The approved per-root stock envelope is `R = (2+ceil(441/16))*S`, or
 **10,080 units and 40,320 blocks**. Charge the maximum cleanup step as
 `S`, giving `K(N) = max(floor(G/4), N*R+S)` units and
 `H_B(N) = max(G, 4*(N*R+S))` blocks. Use checked arithmetic. The
-stock-only ceiling is `floor((floor(V/4)-S)/R) = 51` named roots for
-`V = 2,097,152` blocks. Actual grants are subject to the tighter ceiling
-imposed by charged FREE, including the candidate's costs and the existing
-gross gate. The recorded pristine stock could cover at most 48 shares before
-any costs of creating roots. Root creation beyond the funded stock returns
-ENOSPC. Ordinary writes use the precomputed floor, including through a SPACE
-split.
+rig cap is `floor((floor(V/4)-S)/R) = 51` named roots for
+`V = 2,097,152` blocks. The cap counts snapshots and clones together and
+excludes the default ROOT. Attempting to create a 52nd snapshot or clone
+returns EAGAIN. Within the cap, the candidate's charged FREE and the gross
+gate can cause ENOSPC. The recorded pristine FREE could cover at most 48 named
+roots before any creation debits. Ordinary writes use the constant floor,
+including through a SPACE split.
 
 | Named roots | K (units) | Block hold | Hold as share of volume | `f_bavail` on the recorded pristine stock |
 | ---: | ---: | ---: | ---: | ---: |
@@ -1483,9 +1483,10 @@ split.
 
 The availability comparison uses the same starting stock in both rows,
 `B=1,944,106`, `U=486,026`, before any root creation debit. The calculation
-is `min(max(0, B-H_B), 4*max(0, U-K))`. The 1% threshold
-allows at most 5,242 whole units. Even with the tighter memory-metered
-share for each step, a single named root crosses the threshold.
+is `min(max(0, B-H_B), 4*max(0, U-K))`. DEV-237 accepts the
+10,416-unit hold for one named root, 41,664 blocks or 1.99% of
+the rig volume. Subsequent named roots increase the hold by 10,080
+units (39.375 MiB).
 
 Before each protected install, compare the exact starting stock, peak and
 installed receipt with the step's share and the floor for the remaining
@@ -1495,12 +1496,40 @@ its queued work. The arithmetic funds the specified number of accepted
 steps. Completion still requires evidence that a full 16-edge slice fits the
 meters at maximum geometry, that a bounded promotion can return net stock,
 that the existing gross delete grant fits at the floor, and that partial
-DEAD progress survives a crash. Stop at the pre-wiring gate. The saved
-SPACE-growth replay is
-the input for the eventual check-first case. Assert the 4 KiB write
+DEAD progress survives a crash. The saved SPACE-growth replay is
+the input for the check-first case. Assert the 4 KiB write
 publishes at level 2, then require deletion to complete with at most 16
 outgoing references per step and a clean full-checker result apart from
 the fixture's occupancy warnings.
+
+#### DEV-39(2) deletion completion decision
+
+A shared-root deletion can have no productive promotion. A valid 8 GiB
+v1 fixture has a default root and a snapshot sharing one FS leaf, one
+SPACE leaf, and no PENDING or DEAD work. ROOT removal drops the FS REF
+from two to one, then replaces the SPACE leaf. The only pending run
+is the old SPACE leaf's four blocks. Once that run is eligible, the
+promotion needs a new SPACE leaf. It credits four FREE blocks and
+allocates four FREE blocks, quarantining the prior leaf. Repeating the
+fence and promotion produces the same stock. The hold for the removed
+root, meanwhile, is no longer needed.
+
+The host replay installed ROOT removal with FREE falling from
+`(2,097,120 blocks, 524,280 units)` to `(2,097,116 blocks, 524,279 units)`.
+The evaluator declined the only eligible promotion when asked to restore
+one more unit. Three installed control promotions each preserved both
+FREE counters. The full checker accepted the start and end cuts
+with exit status 0. Evidence is in `d10pr3/shared-root-promotion.log` and the
+companion full-checker logs.
+
+The current terminal condition requires an installed FREE gain before
+returning to ordinary service. The constant reserve can pay for this
+route's preparation but cannot produce that gain. The phase boundary
+needs a ruling. The proposed terminal condition for this case is durable
+ROOT/REF removal with no dropped DEAD parent and stock sufficient for
+the remaining roots' floor. The removed root's hold would become
+available at that cut, and the SPACE PENDING run would stay under
+the existing reuse rules.
 
 #### DEV-236 create and unlink forecast
 
