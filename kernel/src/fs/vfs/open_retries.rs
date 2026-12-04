@@ -5,8 +5,8 @@
 /// A lost create race (`EEXIST` without `O_EXCL`) retries as main did: 16
 /// attempts, then EAGAIN. A topology change between the walk and `flags_at`
 /// retries up to `TOPOLOGY` times; after those the attempt acts on its walk
-/// without the check, as main's did, so mount churn alone never ends an open
-/// in EAGAIN and never takes an attempt from a create race (DEV-234(2)).
+/// without the check, as main's did. So mount churn on its own does not end
+/// an open in EAGAIN or take an attempt from a create race (DEV-234(2)).
 pub struct OpenRetries {
     races: u32,
     topology: u32,
