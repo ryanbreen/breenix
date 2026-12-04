@@ -8508,11 +8508,27 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
     let kept = normalized_code(function_body(tally, "kept"));
     let nothing = normalized_code(function_body(tally, "kept_nothing"));
     let foreign = normalized_code(function_body(tally, "foreign_beyond_stacks"));
-    if !kept.contains("self.reading.live() - structure + structure.saturating_sub(allowed)")
+    if !kept.contains("self.reading.live() - structure + self.reading.structure_released.saturating_sub(self.reading.returned[KVA_STRUCTURE])")
         || !nothing.contains("self.kept() == 0 && !self.reading.overflowed")
         || !foreign.contains("self.reading.foreign.iter().sum::<u64>() - self.reading.foreign[KERNEL_STACKS]")
     {
         return Err("the tally's kept or foreign verdict changed".to_owned());
+    }
+    // A window structure page the window gives up (`TableFrames::free`) is
+    // noted to the tally before it is returned, so a dropped return is kept
+    // with no install to excuse it. The bound is the window's own releases,
+    // not a global table count another CPU's maps move.
+    let kva = find("kernel/src/memory/kva.rs")?;
+    let release = normalized_code(function_body(kva, "free"));
+    match (
+        release.find("super::frame_tally::note_structure_release(page / 4096);"),
+        release.find("free_frame(page);"),
+    ) {
+        (Some(note), Some(free)) if note < free => {}
+        _ => return Err("TableFrames::free does not note its release to the tally".to_owned()),
+    }
+    if tally.contains("table_stamp") {
+        return Err("the tally bounds window structure by a global table count again".to_owned());
     }
 
     // F4 (ARM64): no kept frame, no foreign return, and anti-vacuity against
@@ -8556,7 +8572,7 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
         "let stack_residual = window.kept() as i64;",
         "let kstack_frames_released = window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS];",
         "if window.reading.overflowed && first_failure.is_none() { first_failure = Some(\"exec detach frame tally overflowed\"); }",
-        "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {",
+        "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() { first_failure = Some(\"exec detach returned a frame it did not claim\"); }",
         "if stack_residual != EXPECTED_STACK_RESIDUAL && first_failure.is_none() {",
         "if EXPECTED_STACK_RESIDUAL_PRE_KSTACK_RELEASE - stack_residual != kstack_frames_released as i64",
     ] {
@@ -8576,7 +8592,7 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
         "let designation_window = match crate::memory::frame_tally::OracleWindow::open() {",
         "let designation_balance = designation_window.kept() as i64;",
         "if (construct_window.reading.overflowed || designation_window.reading.overflowed) && first_failure.is_none() { first_failure = Some(\"init designation frame tally overflowed\"); }",
-        "if (construct_window.foreign_beyond_stacks() != 0 || designation_window.foreign_beyond_stacks() != 0) && first_failure.is_none() {",
+        "if (construct_window.foreign_beyond_stacks() != 0 || designation_window.foreign_beyond_stacks() != 0) && first_failure.is_none() { first_failure = Some(\"init designation returned a frame it did not claim\"); }",
         "if construct_residual != 0 && first_failure.is_none() {",
         "if designation_balance != 0 && first_failure.is_none() {",
     ] {
@@ -8612,8 +8628,13 @@ fn frame_count_oracles_judge_their_own_frames() {
         ("kernel/src/memory/frame_tally.rs", "self.kept() == 0 && !self.reading.overflowed", "!self.reading.overflowed"),
         (
             "kernel/src/memory/frame_tally.rs",
-            "self.reading.live() - structure + structure.saturating_sub(allowed)",
+            "self.reading.live() - structure + self.reading.structure_released.saturating_sub(self.reading.returned[KVA_STRUCTURE])",
             "self.reading.live() - structure",
+        ),
+        (
+            "kernel/src/memory/kva.rs",
+            "super::frame_tally::note_structure_release(page / 4096);",
+            "let _ = page;",
         ),
         ("kernel/src/memory/process_memory.rs", "|| window.reading.foreign.iter().sum::<u64>() != 0", ""),
         (

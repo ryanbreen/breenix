@@ -105,5 +105,29 @@ fn returns_from_other_threads_balance_the_owners_claims() {
     }
     let reading = set.reading();
     assert_eq!(reading.live(), 1);
-    assert_eq!(reading.taken[1234 % 8] - reading.returned[1234 % 8], 1);
+    assert_eq!(reading.kept(1234 % 8), 1);
+}
+
+#[test]
+fn a_released_structure_page_that_is_not_returned_shows() {
+    // Three window-structure pages claimed: one installed and kept, one
+    // released and returned, one released and not returned (the leak).
+    const STRUCTURE: usize = 8;
+    let set: TallySet<64> = TallySet::new();
+    for pfn in [10, 11, 12] {
+        set.insert(pfn, STRUCTURE);
+    }
+    set.note_structure_release(11);
+    assert_eq!(set.remove(11), Some(STRUCTURE));
+    set.note_structure_release(12);
+    // A page the window did not claim is not counted as its release.
+    set.note_structure_release(99);
+    let reading = set.reading();
+    assert_eq!(reading.kept(STRUCTURE), 2);
+    assert_eq!(reading.structure_released, 2);
+    assert_eq!(
+        reading.structure_released - reading.returned[STRUCTURE],
+        1,
+        "1 released page was not returned"
+    );
 }
