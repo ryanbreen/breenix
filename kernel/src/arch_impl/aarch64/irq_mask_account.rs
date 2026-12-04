@@ -40,14 +40,19 @@
 //! as masked when it was not; that can only fail a starved window, not pass
 //! one, and the next IRQ entry corrects it. It also leaves the CPU without
 //! an enabled time, which can only shorten a held stretch. A missed `opened`
-//! would hide a stretch, so a DAIF write that masks needs one. Four have none: the two in
+//! would hide a stretch, so a DAIF write that masks needs one. Outside the
+//! profiler, four have none: the two in
 //! boot.S, which run before per-CPU data exists, and the two in
 //! syscall_entry.S. The syscall entry's runs straight-line code to its
 //! unmask, and the syscall return's runs straight-line code to its call to
 //! `check_need_resched_and_switch_arm64`, which opens the stretch. Those two
 //! also keep the enabled time from before the syscall across their
 //! straight-line code, which can lengthen a held stretch by that code's
-//! duration only.
+//! duration only. A fifth, under feature `profile`, is the profiler's tally
+//! mask (`profile::tally_without_interrupts`): `opened` tallies through it,
+//! so it cannot call `opened`. It masks the tally's CPU read and add,
+//! straight-line code, and writes the saved DAIF back with no `closing`, so it
+//! can hide a stretch, or lengthen a held one, by that code's duration only.
 //! claim-lint:ok: counted with `git grep -n -i 'msr *daif' -- kernel/src` (#1715).
 //!
 //! Kernels without `testing` or `boot_tests` compile the hooks to empty

@@ -378,10 +378,12 @@ fn negative_reordered_page_table_before_reclaim_is_rejected() {
     // body (still exactly one call site the way the shape check reads it: the
     // original call text itself is deleted). This proves the *ordering*
     // assertion, not merely the *presence* count -- the mutation is applied
-    // and the validator is required to reject it, 1 of 1.
+    // and the validator is required to reject it, 1 of 1. Since #3359 (E1-12)
+    // the call is chained into `.and_then(... UnpublishedPageTable::new ...)`
+    // before the match block, so the anchor ends at the call itself.
     let without_original = body.replacen(
-        "let child_page_table = match crate::memory::process_memory::ProcessPageTable::new() {",
-        "let child_page_table = match Ok::<(), ()>(()).map(|_| unreachable!()) {",
+        "let child_page_table = match crate::memory::process_memory::ProcessPageTable::new()",
+        "let child_page_table = match Ok::<(), ()>(()).map(|_| unreachable!())",
         1,
     );
     assert_ne!(without_original, body, "mutation did not apply (original call site)");

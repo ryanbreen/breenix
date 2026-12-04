@@ -425,17 +425,18 @@ struct Tables {
     names_dropped: u64,
 }
 
-static TABLES: spin::Mutex<Tables> = spin::Mutex::new(Tables {
+static TABLES: crate::sync::IrqSpinLock<Tables> = crate::sync::IrqSpinLock::new(Tables {
     images: Vec::new(),
     images_dropped: 0,
     names: Vec::new(),
     names_dropped: 0,
 });
 
-/// Run `f` on the tables with local IRQs masked, so a holder cannot be
-/// preempted while another CPU spins for the lock.
+/// Run `f` on the tables. The lock masks local IRQs and raises the
+/// preemption depth, so a holder cannot be preempted while another CPU spins
+/// for it.
 fn with_tables<R>(f: impl FnOnce(&mut Tables) -> R) -> R {
-    crate::arch_without_interrupts(|| f(&mut TABLES.lock()))
+    f(&mut TABLES.lock())
 }
 
 #[inline(always)]
@@ -750,12 +751,34 @@ pub fn tally(kind: usize) {
     tally_add(kind, 1);
 }
 
-/// Count `amount` units of `kind` on this CPU. A migration between reading the
-/// CPU and the add lands the count on the CPU left; the syscall it belongs to is
-/// then not clean (`SyscallScope`), and is not tallied.
+/// Count `amount` units of `kind` on this CPU. The CPU read and the add run
+/// with local IRQs masked: a migration between them would land the count on
+/// the CPU left, inside a clean call another thread is measuring there.
 #[inline(always)]
 pub fn tally_add(kind: usize, amount: u64) {
-    TALLY[tally_cpu()][kind.min(TALLIES - 1)].fetch_add(amount, Ordering::Relaxed);
+    tally_without_interrupts(|| {
+        TALLY[tally_cpu()][kind.min(TALLIES - 1)].fetch_add(amount, Ordering::Relaxed);
+    });
+}
+
+/// Run `f` with local IRQs and FIQs masked, then write DAIF back as it was.
+///
+/// Unlike `arch_without_interrupts` this mask calls no IRQ-mask accounting
+/// hook. `irq_mask_account::opened` tallies `TALLY_IRQ_MASK` through
+/// `tally_add`, so a hooked mask here would re-enter the hook on its first
+/// call; and `TALLY_IRQ_MASK` keeps counting the kernel's masks, not the
+/// tally's own. The masked code is the tally's CPU read and add, straight-line
+/// code, so a testing kernel's accounting misses at most that code's duration
+/// (`irq_mask_account`'s module doc lists this mask).
+#[inline(always)]
+fn tally_without_interrupts(f: impl FnOnce()) {
+    let daif: u64;
+    // SAFETY: saves DAIF and masks IRQ and FIQ on this CPU. No `nomem`: the
+    // asm orders the CPU read and the add inside the masked section.
+    unsafe { core::arch::asm!("mrs {}, daif", "msr daifset, #3", out(reg) daif, options(nostack)) };
+    f();
+    // SAFETY: writes back the DAIF value saved above.
+    unsafe { core::arch::asm!("msr daif, {}", in(reg) daif, options(nostack)) };
 }
 
 /// Record newfstatat's stage mark `index` (`STAT_MARKS`) on this CPU.

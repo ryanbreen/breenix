@@ -14,12 +14,15 @@
 //!   1. The two park-capable acquisition paths (`ext2_acquire`,
 //!      `ext2_acquire_write`) are gated by `ext2_lock_can_sleep()` and keep
 //!      a spin fallback for when it returns false (C1).
-//!   2. x86 syscalls, which run with IF=0, can still park, while an
-//!      IRQ-masked caller on aarch64 is refused (C3). Since E2.2,
-//!      `ext2_lock_can_sleep()` is the park contract's decision
-//!      (`task::park::sleepable_braked`), so this is pinned there: an x86
-//!      syscall's park baseline masks IRQs, and `classify` refuses a masked
-//!      context only when its baseline does not.
+//!   2. x86 syscalls can still park, while an IRQ-masked caller is refused
+//!      (C3). Since E2.2, `ext2_lock_can_sleep()` is the park contract's
+//!      decision (`task::park::sleepable_braked`), so this is pinned there.
+//!      Since E2.7 (#3321) x86 syscalls run with interrupts enabled:
+//!      `rust_syscall_handler` enables them after kill custody opens and
+//!      before it dispatches (B1: without that, x86 syscalls ran with IF=0
+//!      and could not park), a syscall's park baseline records IRQs
+//!      unmasked on both architectures, and `classify` refuses a masked
+//!      context whose baseline does not mask them.
 //!   3. `Ext2ReadGuard`/`Ext2WriteGuard::drop` release the inner guard
 //!      before waking waiters — `EXT2_STATE` released before `WAITQUEUE`
 //!      is touched (C9).
@@ -329,17 +332,91 @@ fn validate_gate_is_park_contract(fn_body: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// B1/C3 at the park contract: an x86 syscall's baseline masks IRQs, so an
-/// IF=0 syscall is not refused (review B1), and a masked context is refused
-/// only when its baseline does not mask them, so an IRQ-masked aarch64
-/// caller is (C3).
-fn validate_irq_rule(enter_syscall: &str, classify: &str) -> Result<(), String> {
-    let mask = code_mask(enter_syscall);
-    if code_offsets(enter_syscall, &mask, "baseline_irqs_masked.store(cfg!(target_arch = \"x86_64\")").is_empty() {
+/// B1/C3 at the park contract (since E2.7, #3321): the x86 syscall handler
+/// enables interrupts after kill custody opens and before it dispatches, with
+/// no masking call between that enable and the dispatch, so an x86 syscall is
+/// not IF=0 and can park (review B1); a syscall's baseline
+/// records IRQs unmasked, so a masked context inside a syscall is not
+/// admitted on either architecture; and a masked context is refused when its
+/// baseline does not mask IRQs, so an IRQ-masked caller is (C3).
+fn validate_irq_rule(enter_syscall: &str, x86_handler: &str, classify: &str) -> Result<(), String> {
+    let mask = code_mask(x86_handler);
+    let custody = code_offsets(x86_handler, &mask, "KillCustody::enter_syscall").into_iter().next();
+    let dispatch = code_offsets(x86_handler, &mask, "let result = match").into_iter().next();
+    let last_enable = match (custody, dispatch) {
+        (Some(custody), Some(dispatch)) => code_offsets(x86_handler, &mask, "interrupts::enable()")
+            .into_iter()
+            .filter(|offset| custody < *offset && *offset < dispatch)
+            .last(),
+        _ => None,
+    };
+    let Some(enable) = last_enable else {
         return Err(
-            "x86 syscall entry no longer records an IRQ-masked baseline: every x86 syscall runs \
-             with IF=0 (syscall/entry.asm's cli), so the park path is unreachable from x86 \
-             syscalls again (#728 review round-2 B1)"
+            "the x86 syscall handler no longer enables interrupts between kill custody and the \
+             dispatch: every x86 syscall runs with IF=0 (syscall/entry.asm's cli) again, so the \
+             park path is unreachable from x86 syscalls (#728 review round-2 B1, E2.7)"
+                .to_string(),
+        );
+    };
+    // Review of #3531: a mask after the enable (a disable call, a masking
+    // closure around the dispatch, inline asm such as `cli`) puts the
+    // dispatch back at IF=0. Substrings, so `arch_disable_interrupts`,
+    // `disable_irq` and `mask_irqs` count too.
+    const MASKING: &[&str] = &["disable", "without_interrupts", "mask_irq", "lock_irq", "block_irq", "asm!"];
+    let remasked = |masking: &str| {
+        format!(
+            "the x86 syscall handler masks interrupts again ({masking}) between the enable and \
+             the dispatch's arm bodies: the syscall runs with IF=0, so the park path is \
+             unreachable from x86 syscalls (#728 review round-2 B1, E2.7; review of #3531)"
+        )
+    };
+    let dispatch = dispatch.unwrap_or(enable);
+    let between = &x86_handler[enable + "interrupts::enable()".len()..dispatch];
+    let between_mask = &mask[enable + "interrupts::enable()".len()..dispatch];
+    for masking in MASKING {
+        if !code_offsets(between, between_mask, masking).is_empty() {
+            return Err(remasked(masking));
+        }
+    }
+    // Follow-up review of #3531: the dispatch match's scrutinee and its arm
+    // guards also run before an arm body, so they are scanned too, parsed
+    // with syn to find where the scrutinee ends.
+    #[derive(Default)]
+    struct Dispatch(Option<syn::ExprMatch>);
+    impl<'ast> syn::visit::Visit<'ast> for Dispatch {
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if let (None, syn::Pat::Ident(name), Some(init)) = (&self.0, &local.pat, &local.init) {
+                if let (true, syn::Expr::Match(dispatch)) = (name.ident == "result", &*init.expr) {
+                    self.0 = Some(dispatch.clone());
+                }
+            }
+            syn::visit::visit_local(self, local);
+        }
+    }
+    // `function_body` text runs from `fn NAME(` through the closing brace.
+    let handler: syn::ItemFn = syn::parse_str(x86_handler)
+        .map_err(|error| format!("cannot parse the x86 syscall handler: {error}"))?;
+    let mut found = Dispatch::default();
+    syn::visit::Visit::visit_block(&mut found, &handler.block);
+    let dispatch = found.0.ok_or("the x86 syscall handler has no `let result = match` dispatch")?;
+    let mut before_bodies = vec![quote::ToTokens::to_token_stream(&dispatch.expr).to_string()];
+    before_bodies.extend(dispatch.arms.iter().filter_map(|arm| {
+        arm.guard.as_ref().map(|(_, guard)| quote::ToTokens::to_token_stream(guard).to_string())
+    }));
+    for tokens in before_bodies {
+        let compact: String = tokens.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Some(masking) = MASKING.iter().find(|masking| compact.contains(*masking)) {
+            return Err(remasked(masking));
+        }
+    }
+    let mask = code_mask(enter_syscall);
+    let stores = code_offsets(enter_syscall, &mask, "baseline_irqs_masked.store(");
+    let unmasked = code_offsets(enter_syscall, &mask, "baseline_irqs_masked.store(false, Ordering::Relaxed)");
+    if unmasked.is_empty() || stores != unmasked {
+        return Err(
+            "syscall entry no longer records an unmasked IRQ baseline: syscalls run with \
+             interrupts enabled on both architectures (E2.7), so a masked baseline would admit \
+             an IRQ-masked park inside a syscall (C3)"
                 .to_string(),
         );
     }
@@ -618,7 +695,13 @@ fn can_sleep_gate_is_the_park_contract() {
 fn park_contract_keeps_the_irq_rule() {
     let park = repo_text("kernel/src/task/park.rs");
     let core = repo_text("kernel/src/task/park_core.rs");
-    validate_irq_rule(function_body(&park, "enter_syscall"), function_body(&core, "classify")).unwrap();
+    let handler = repo_text("kernel/src/syscall/handler.rs");
+    validate_irq_rule(
+        function_body(&park, "enter_syscall"),
+        function_body(&handler, "rust_syscall_handler"),
+        function_body(&core, "classify"),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -757,22 +840,86 @@ fn negative_gate_deciding_by_hand_is_rejected() {
 }
 
 #[test]
-fn negative_x86_syscall_baseline_unmasked_is_rejected() {
-    // The B1 regression at its new home: an x86 syscall recorded with an
-    // unmasked baseline is refused as IrqsMasked in each x86 syscall (IF=0).
+fn negative_x86_syscall_without_interrupt_enable_is_rejected() {
+    // The B1 regression at its new home: with no enable before the dispatch,
+    // x86 syscalls run with IF=0 and an unmasked baseline refuses their
+    // parks as IrqsMasked.
+    let park = repo_text("kernel/src/task/park.rs");
     let core = repo_text("kernel/src/task/park_core.rs");
-    let classify = function_body(&core, "classify");
-    let enter = "fn enter_syscall() {\n    thread.park.baseline_irqs_masked.store(false, Ordering::Relaxed);\n}";
-    let err = validate_irq_rule(enter, classify).unwrap_err();
+    let handler = repo_text("kernel/src/syscall/handler.rs");
+    let real = function_body(&handler, "rust_syscall_handler");
+    let anchor = "x86_64::instructions::interrupts::enable();";
+    assert!(real.contains(anchor), "the mutation's anchor is absent from rust_syscall_handler");
+    let dropped = real.replacen(anchor, "", 1);
+    let err = validate_irq_rule(function_body(&park, "enter_syscall"), &dropped, function_body(&core, "classify"))
+        .unwrap_err();
     assert!(err.contains("B1"), "unexpected message: {err}");
+    // Enabling after the dispatch is just as unreachable.
+    let late = format!("{}\n    {anchor}\n}}", dropped.trim_end().trim_end_matches('}'));
+    let err = validate_irq_rule(function_body(&park, "enter_syscall"), &late, function_body(&core, "classify"))
+        .unwrap_err();
+    assert!(err.contains("B1"), "unexpected message: {err}");
+}
+
+#[test]
+fn negative_x86_syscall_remasked_before_dispatch_is_rejected() {
+    // Review of #3531: a mask between the enable and the dispatch puts the
+    // syscall back at IF=0, the same B1 regression as a missing enable.
+    let park = repo_text("kernel/src/task/park.rs");
+    let core = repo_text("kernel/src/task/park_core.rs");
+    let handler = repo_text("kernel/src/syscall/handler.rs");
+    let real = function_body(&handler, "rust_syscall_handler");
+    let anchor = "x86_64::instructions::interrupts::enable();";
+    let dispatch = "let result = match";
+    assert_eq!(real.matches(anchor).count(), 1, "the enable anchor in rust_syscall_handler");
+    assert_eq!(real.matches(dispatch).count(), 1, "the dispatch anchor in rust_syscall_handler");
+    let mut mutations: Vec<String> = [
+        "x86_64::instructions::interrupts::disable();",
+        "unsafe { crate::arch_disable_interrupts() };",
+        "unsafe { core::arch::asm!(\"cli\") };",
+    ]
+    .iter()
+    .map(|mask| real.replacen(anchor, &format!("{anchor}\n    {mask}"), 1))
+    .collect();
+    // Follow-up review of #3531: the mask inside the match scrutinee, which
+    // runs before any arm.
+    let scrutinee = "let result = match number {";
+    assert_eq!(real.matches(scrutinee).count(), 1, "the dispatch scrutinee in rust_syscall_handler");
+    mutations.push(real.replacen(scrutinee,
+        "let result = match { x86_64::instructions::interrupts::disable(); number } {", 1));
+    // And in an arm guard, which also runs before the arm body.
+    mutations.push(real.replacen(scrutinee,
+        "let result = match number {\n        _ if { x86_64::instructions::interrupts::disable(); false } => unreachable!(),", 1));
+    // The dispatch run inside a masking closure.
+    let wrapped = real.replacen(dispatch,
+        &format!("x86_64::instructions::interrupts::without_interrupts(|| {{\n    {dispatch}"), 1);
+    mutations.push(format!("{}\n    }})\n}}", wrapped.trim_end().trim_end_matches('}')));
+    for mutated in &mutations {
+        let err = validate_irq_rule(function_body(&park, "enter_syscall"), mutated, function_body(&core, "classify"))
+            .expect_err("a mask between the enable and the dispatch passed");
+        assert!(err.contains("B1"), "unexpected message: {err}");
+    }
+}
+
+#[test]
+fn negative_x86_syscall_baseline_masked_is_rejected() {
+    // The pre-E2.7 baseline, now that x86 syscalls run with IRQs enabled:
+    // a masked baseline would admit a park with IRQs masked inside a syscall.
+    let core = repo_text("kernel/src/task/park_core.rs");
+    let handler = repo_text("kernel/src/syscall/handler.rs");
+    let enter = "fn enter_syscall() {\n    thread.park.baseline_irqs_masked.store(cfg!(target_arch = \"x86_64\"), Ordering::Relaxed);\n}";
+    let err = validate_irq_rule(enter, function_body(&handler, "rust_syscall_handler"), function_body(&core, "classify"))
+        .unwrap_err();
+    assert!(err.contains("unmasked IRQ baseline"), "unexpected message: {err}");
 }
 
 #[test]
 fn negative_masked_context_admitted_is_rejected() {
     let park = repo_text("kernel/src/task/park.rs");
+    let handler = repo_text("kernel/src/syscall/handler.rs");
     let enter = function_body(&park, "enter_syscall");
     let classify = "fn classify(inputs: ContextInputs) -> ParkContext {\n    ParkContext::Sleepable\n}";
-    let err = validate_irq_rule(enter, classify).unwrap_err();
+    let err = validate_irq_rule(enter, function_body(&handler, "rust_syscall_handler"), classify).unwrap_err();
     assert!(err.contains("C3"), "unexpected message: {err}");
 }
 

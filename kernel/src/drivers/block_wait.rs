@@ -193,6 +193,12 @@ impl AdmissionWait {
         self.wake(usize::MAX);
     }
 
+    /// Whether a waiter is linked on this queue now (boot-test oracles).
+    #[cfg(feature = "boot_tests")]
+    pub(crate) fn has_waiters(&self) -> bool {
+        self.waiters.lock().head.is_some()
+    }
+
     fn wake(&self, limit: usize) {
         {
             let mut waiters = self.waiters.lock();

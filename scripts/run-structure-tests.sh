@@ -10,8 +10,10 @@
 # "ERROR: forked Rust library not found at <repo>/rust-fork/library". That is a
 # build DEPENDENCY failure, so it happens before the integration test is
 # compiled, and it is unrelated to what the test reads. The structure test files
-# are std-only and depend on no crate in this workspace -- they read the tree
-# from disk -- so `rustc --test` compiles and runs them directly.
+# depend on no crate in this workspace -- they read the tree from disk -- so
+# `rustc --test` compiles and runs them directly. Most are std-only; the few
+# that parse source with syn/quote/proc-macro2 or read JSON with serde_json get
+# those crates from the standalone tools/structure-deps crate (see below).
 #
 # WHAT THIS DOES AND DOES NOT DO
 #
@@ -65,7 +67,45 @@ RUSTC_BIN="$(command -v rustc || true)"
 if [[ -z "$RUSTC_BIN" ]]; then
     RUSTC_BIN="${CARGO_HOME:-$HOME/.cargo}/bin/rustc"
 fi
-CARGO_MANIFEST_DIR="${REPO_ROOT}" "$RUSTC_BIN" --edition=2021 --test "${SOURCE}" -o "${BINARY}"
+# A few suites parse kernel source with syn, quote and proc-macro2 or read JSON
+# with serde_json (the root Cargo.toml's dev-dependencies). Build exactly those
+# crates from tools/structure-deps (its own workspace, committed Cargo.lock,
+# its own target directory tools/structure-deps/target, not the root target/)
+# with the toolchain that compiles the suite, and pass them with --extern. A
+# std-only suite does not reference them, so rustc does not load them. A tree
+# without tools/structure-deps (a fixture) or a host whose build fails compiles
+# std-only, so a suite that needs the crates fails to
+# compile and stays red.
+EXTERN_ARGS=()
+DEPS_DIR="${REPO_ROOT}/tools/structure-deps"
+if [[ -f "${DEPS_DIR}/Cargo.toml" ]]; then
+    SYSROOT="$("$RUSTC_BIN" --print sysroot)"
+    CARGO_BIN="${SYSROOT}/bin/cargo"
+    [[ -x "$CARGO_BIN" ]] || CARGO_BIN="$(command -v cargo || true)"
+    DEPS_TARGET="${DEPS_DIR}/target"
+    # The suites run on the host, so the crates are built for the host triple
+    # named explicitly (overriding CARGO_BUILD_TARGET and any build.target in a
+    # Cargo config the caller's directory picks up), and their search directory
+    # is taken from the artifact paths Cargo reports rather than assumed.
+    HOST_TRIPLE="$("${SYSROOT}/bin/rustc" -vV | sed -n 's/^host: //p')"
+    if [[ -n "$CARGO_BIN" && -n "$HOST_TRIPLE" ]] && DEPS_EXTERNS="$(
+        RUSTC="${SYSROOT}/bin/rustc" "$CARGO_BIN" build --release --locked --quiet \
+            --target "${HOST_TRIPLE}" \
+            --manifest-path "${DEPS_DIR}/Cargo.toml" --target-dir "${DEPS_TARGET}" \
+            --message-format=json | python3 "${DEPS_DIR}/externs.py"
+    )"; then
+        first_extern="$(head -n 1 <<<"$DEPS_EXTERNS")"
+        EXTERN_ARGS+=(-L "dependency=$(dirname "${first_extern#*=}")")
+        while IFS= read -r extern_arg; do
+            EXTERN_ARGS+=(--extern "$extern_arg")
+        done <<<"$DEPS_EXTERNS"
+    else
+        echo "warning: could not build tools/structure-deps; compiling ${STEM} std-only" >&2
+    fi
+fi
+
+CARGO_MANIFEST_DIR="${REPO_ROOT}" "$RUSTC_BIN" --edition=2021 --test "${SOURCE}" -o "${BINARY}" \
+    ${EXTERN_ARGS[@]+"${EXTERN_ARGS[@]}"}
 
 echo "== running ${STEM} ${FILTER} =="
 if [[ -n "${FILTER}" ]]; then
