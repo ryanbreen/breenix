@@ -97,6 +97,51 @@ fn single_root_unlink_cannot_spend_the_recovery_runway() {
     fs.shutdown("unlink-edge", u64::MAX).unwrap();
 }
 
+fn recovery_space_image(kind: &str) -> Vec<u8> {
+    let path = std::env::temp_dir().join(format!("breenfs-{kind}-{}.img", std::process::id()));
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
+    let output = std::process::Command::new("python3")
+        .arg(fixture).arg(&path).arg(kind).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    image
+}
+
+// DEV-250(2b), #3542 review: an overwrite rename is a release. Its block
+// check stays main's, and on one ROOT it may draw below H down to R, as an
+// unlink does. The fixture's FREE blocks lie mostly in three-block runs, so
+// main's block allowance is large while U sits between R and H = 1,024.
+#[test]
+fn single_root_overwrite_rename_draws_below_the_hold() {
+    let floor = |image: &[u8]| {
+        let device = Device(Arc::new(RecordingDevice::new(image.to_vec()).unwrap()));
+        let sb = recover::recover(&device, false).unwrap();
+        let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
+        (files.free_capacity().1, files.single_root_floor().unwrap().units, sb.free_blocks - sb.global_reserve)
+    };
+    let funded = recovery_space_image("rename-edge-800");
+    let (units, r, main_blocks) = floor(&funded);
+    assert!(r < units && units <= 4096 / 4 && main_blocks > 4096, "{units} units, R {r}, {main_blocks} blocks");
+    let at_floor = recovery_space_image(&format!("rename-edge-{}", r + 1));
+    assert_eq!(floor(&at_floor).1, r);
+    for (image, expected) in [(funded, Ok(())), (at_floor, Err(Errno(ENOSPC)))] {
+        let fs = mount(Arc::new(Device(Arc::new(RecordingDevice::new(image).unwrap()))));
+        let (next, fill) = (fs.lookup(2, b"next").unwrap(), fs.lookup(2, b"fill").unwrap());
+        let result = fs.rename(2, b"fill", 2, b"next", RenameMode::Replace, &|_, _, _, _| Ok(()));
+        assert_eq!(result, expected, "R {r}");
+        if expected.is_ok() {
+            assert_eq!(fs.lookup(2, b"next").unwrap(), fill);
+            assert_eq!(fs.lookup(2, b"fill").err(), Some(Errno(ENOENT)));
+        } else {
+            assert_eq!((fs.lookup(2, b"next").unwrap(), fs.lookup(2, b"fill").unwrap()), (next, fill));
+            assert_eq!(fs.getattr(next).unwrap().nlink, 1);
+        }
+        fs.shutdown("rename-edge", u64::MAX).unwrap();
+    }
+}
+
 // DEV-241(3), ledger line 835: deleting the last additional ROOT is a
 // transition into the single-root contract. With four COW units, main's
 // exact delete installs (4,080 blocks, 0 units), a cut that writable

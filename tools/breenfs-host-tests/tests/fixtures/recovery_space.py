@@ -12,17 +12,20 @@ KIND = sys.argv[2]
 # 1,800-extent orphan, each with N units, DEV-251). "promote-edge-N" is
 # "unlink-edge" with N units that keeps its eligible PENDING range.
 # "orphan-N-xK" gives that orphan K one-record XATTR buckets.
+# "rename-edge-N" is "unlink-edge-N" with RENAME_FRAGMENTS more FREE blocks
+# in three-block runs: blocks for main's grant but no COW unit.
 ORPHAN_XATTRS = 0
 if KIND.startswith("orphan-") and "-x" in KIND:
     KIND, xattr_count = KIND.rsplit("-x", 1)
     ORPHAN_XATTRS = int(xattr_count)
 EDGE_UNITS = None
-for base in ("unlink-edge-", "promote-edge-", "dead-edge-", "low-", "orphan-"):
+for base in ("unlink-edge-", "promote-edge-", "rename-edge-", "dead-edge-", "low-", "orphan-"):
     if KIND.startswith(base) and KIND.removeprefix(base).isdigit():
         EDGE_UNITS = int(KIND.removeprefix(base))
         KIND = base[:-1]
 PROMOTE_EDGE = KIND == "promote-edge"
-UNLINK_EDGE = KIND in ("unlink-edge", "invalid-stock", "promote-edge")
+RENAME_FRAGMENTS = 6000 if KIND == "rename-edge" else 0
+UNLINK_EDGE = KIND in ("unlink-edge", "invalid-stock", "promote-edge", "rename-edge")
 GROWTH_ORPHAN = KIND == "wide-growth-orphan"
 FRAGMENTED = KIND.startswith("fragmented-8g")
 # "fragmented-8g-E" or "fragmented-8g-E-uN": E orphan extents, N tail COW units.
@@ -48,7 +51,7 @@ UNITS = FREE_COUNT // 4 if WIDE_ORPHAN else (
 )
 if EDGE_UNITS is not None:
     UNITS = EDGE_UNITS
-    FREE_COUNT = max(FREE_COUNT, 4 * UNITS + 64)
+    FREE_COUNT = max(FREE_COUNT, 4 * UNITS + 64) + RENAME_FRAGMENTS
 PENDING_START = 512 if UNLINK_EDGE else (TOTAL - 260 if LOW else TOTAL - 4)
 UUID = bytes(range(16))
 GENERATION = 2
