@@ -291,12 +291,13 @@ fn file_unlinked_while_open_near_r_is_reclaimed_above_r0() {
     drop(open);
     // The sync applies the close and publishes; the worker does the rest.
     let synced = fs.sync();
-    let (mut pass, mut last, mut same) = (0, start, 0);
+    let (mut pass, mut last, mut same, mut lowest) = (0, start, 0, u64::MAX);
     loop {
         let image = recorder.durable_image();
         let cut = orphan_cut(image.clone());
         assert_eq!(synced, Ok(()), "the sync after the close failed at {cut:?}");
         assert!(cut.units >= cut.r0, "pass {pass} installed {cut:?}, below R0");
+        lowest = lowest.min(cut.units);
         same = if cut == last { same + 1 } else { 0 };
         assert!(same < 8, "the worker made no progress for 8 passes at pass {pass}: {cut:?}");
         let crashed = Arc::new(Disk { bytes: Mutex::new(image), writable: true });
@@ -306,6 +307,8 @@ fn file_unlinked_while_open_near_r_is_reclaimed_above_r0() {
         }
         if !cut.inode {
             assert_eq!(cut.extents, 0);
+            println!("unlinked while open: {pass} worker passes after the sync, lowest {lowest} units \
+                against R0 = {}, last {} units", cut.r0, cut.units);
             break;
         }
         last = cut;
