@@ -47,7 +47,14 @@ margin as available regardless of the remaining FREE placement. Blocks
 the open transaction already took are absent from `U`. A scratch fork
 uses installed `U` and charges its whole outstanding grant as unspent.
 
-Ordinary allocation and `f_bavail` use `A`. Low-stock checkpoints
+`f_bavail` uses `A` for an unspecified request. Foreground allocation
+also applies the gross block and hold bounds, but charges the recovery
+floor for the request's actual mix of metadata and data. A metadata node
+costs one unit per four blocks. Each data block may cost one unit;
+the dirty maps of the open and frozen generations supply the upper bound on
+data blocks still owed by earlier grants.
+
+Low-stock checkpoints
 skip optional access-time edits to keep COW capacity available for releases.
 A release at or above the floor retains main's exemption from `G`. It is bounded by
 `b - charged - F_B` and `4*(U - F_U) - s`. Commit-time TRIM and DEAD
@@ -173,6 +180,7 @@ assertions. Mounted timings include selection, evaluation and replay.
   superblock, updated at each install, because the D8 scratch fork has no
   FREE index to read.
 - A low-stock release waits and revalidates through ordinary publication admission when the view is scratch-backed or has uncaptured dirty data, because neither view can price a settled post-image.
+- Foreground allocation passes the data portion of a grant to the unit bound, because a four-block tree node cannot incur the split cost of four separate data blocks.
 - A single-root refusal records the operation's own limit (`A`, or the
   release limit) as the ledger observation's last field, where main records
   `A_main`.

@@ -1272,10 +1272,10 @@ impl SharedLedger {
     fn release_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
         self.0.lock().release_single_root(free_blocks, contract)
     }
-    fn reserve_single_root(&mut self, free_blocks: u64, contract: SingleRoot, blocks: u64, operation: Operation)
+    fn reserve_single_root(&mut self, free_blocks: u64, contract: SingleRoot, blocks: u64, operation: Operation, data: (u64, u64))
         -> Result<Grant, DeniedGrant> {
         let mut ledger = self.0.lock();
-        ledger.reserve_single_root(free_blocks, contract, blocks, operation)
+        ledger.reserve_single_root(free_blocks, contract, blocks, operation, data)
             .map_err(|_| DeniedGrant { charged: ledger.charged(), request: blocks })
     }
     fn settle(&mut self, grant: &mut Grant, blocks: u64) -> Result<(), super::space::Error> {
@@ -2646,12 +2646,19 @@ impl<W: Wait> MountState<W> {
         // scratch generation's grants through replay.
         Ok(Some((growth.level_after(edits).max(paths.fs_height), 4 * (2 * nodes + 1))))
     }
-    fn reserve_blocks(&mut self, blocks: u64, operation: Operation) -> Result<Grant, AdmissionError> {
+    fn reserve_blocks(&mut self, blocks: u64, operation: Operation, new_data: u64) -> Result<Grant, AdmissionError> {
         match self.single_root(operation) {
             Some(contract) if operation == Operation::Allocate && self.durable_units < contract.floor.units => {
                 return Err(AdmissionError::Other(Errno(ENOSPC)));
             }
-            Some(contract) => self.reservations.reserve_single_root(self.durable.free_blocks, contract, blocks, operation),
+            Some(contract) => {
+                // Dirty pages in both generations bound the data allocations
+                // still owed by the grants. Namespace and service edits only
+                // allocate four-block tree nodes.
+                let frozen = self.pending.as_ref().map_or(0, |pages| pages.bytes);
+                let held_data = self.dirty_bytes.saturating_add(frozen) / BLOCK_SIZE as u64;
+                self.reservations.reserve_single_root(self.durable.free_blocks, contract, blocks, operation, (held_data, new_data))
+            }
             None => self.reservations.reserve(self.durable.free_blocks, blocks, operation),
         }
         .map_err(AdmissionError::Denied)
@@ -2811,7 +2818,7 @@ impl<W: Wait> MountState<W> {
             let blocks = (1 + metadata + 4 + (first_write_space - self.first_write_space))
                 .checked_add(unpaid).and_then(|blocks| blocks.checked_add(extra)).ok_or(Errno(ENOSPC))?;
             self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-            let grant = self.reserve_blocks(blocks, operation)?;
+            let grant = self.reserve_blocks(blocks, operation, 1)?;
             return Ok(DataGrant { grant, metadata: metadata + 4, first_write_space, funded_debt,
                 replay_space: replay.map(|(_, space)| space), drain_growth: 1 });
         }
@@ -2852,7 +2859,7 @@ impl<W: Wait> MountState<W> {
         let grant = if checked {
             self.reservations.reserve(self.durable.free_blocks, blocks, operation).map_err(AdmissionError::Denied)
         } else {
-            self.reserve_blocks(blocks, operation)
+            self.reserve_blocks(blocks, operation, new_pages)
         };
         grant.map(|grant| DataGrant { grant, metadata, first_write_space: self.first_write_space, funded_debt,
                 replay_space: None, drain_growth: pages.saturating_mul(511) })
@@ -2920,7 +2927,7 @@ impl<W: Wait> MountState<W> {
                 let blocks = blocks.checked_add(current.saturating_sub(self.metadata_reserved))
                     .ok_or(Errno(ENOSPC))?;
                 self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-                let grant = self.reserve_blocks(blocks, Operation::Allocate)?;
+                let grant = self.reserve_blocks(blocks, Operation::Allocate, 0)?;
                 return Ok(MetadataGrant { grant, replay_space: Some(space) });
             }
             return self.reserve_metadata(&[dir], 5, true, false, Operation::Allocate).map(Into::into);
@@ -2992,7 +2999,7 @@ impl<W: Wait> MountState<W> {
         let standalone = estimate.blocks().map_err(|_| Errno(ENOSPC))?;
         let blocks = standalone.max(combined.saturating_sub(self.metadata_reserved));
         self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-        self.reserve_blocks(blocks, operation)
+        self.reserve_blocks(blocks, operation, estimate.data_blocks)
     }
     fn finish_metadata<T>(&mut self, objects: &[u64], reservation: impl Into<MetadataGrant>, result: Result<T, ops::Error>) -> Result<T, Errno> {
         let MetadataGrant { mut grant, replay_space } = reservation.into();
@@ -3560,7 +3567,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
         if self.single_root {
             let floor = floor.ok()?;
             let contract = SingleRoot { live: Stock { blocks: live.0, units: live.1 }, floor };
-            self.ledger.reserve_single_root(self.free_blocks, contract, blocks, operation).ok()
+            self.ledger.reserve_single_root(self.free_blocks, contract, blocks, operation, (0, 0)).ok()
         } else {
             self.ledger.reserve(self.free_blocks, blocks, operation).ok()
         }

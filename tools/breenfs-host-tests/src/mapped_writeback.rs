@@ -616,7 +616,7 @@ fn interleave_pressure<T>(fs: &BreenFs<NoWait>, cut: FreezeCut, inspect: impl Fn
             let state = fs.mutation_lock(CostOp::Create);
             let result = fs.reserve_with_pressure(
                 CostOp::Create, state, || Ok(fs.mutation_lock(CostOp::Create)), |state| {
-                    state.reserve_blocks(u64::MAX, Operation::Allocate)
+                    state.reserve_blocks(u64::MAX, Operation::Allocate, 0)
                 },
             );
             assert!(matches!(result, Err(Errno(ENOSPC))));
