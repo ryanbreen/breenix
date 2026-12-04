@@ -324,8 +324,10 @@ pub(crate) fn block_wedge_oracle_test() -> crate::test_framework::registry::Test
     };
 
     let setup_deadline = block_wedge_oracle_now_ns().saturating_add(BLOCK_WEDGE_ORACLE_SETUP_NS);
+    // Both requesters ask for a write range, and since #3368 a write waits for
+    // its range on `write_ranges`, not on `waiters`.
     let waiter_parked = block_wedge_oracle_wait_until(setup_deadline, || {
-        BLOCK_WEDGE_ORACLE_GATE.waiters.has_waiters()
+        BLOCK_WEDGE_ORACLE_GATE.write_ranges.has_waiters()
             || BLOCK_WEDGE_ORACLE_PARKED_STATE.load(Ordering::Acquire)
                 >= BLOCK_WEDGE_ORACLE_BAD_CONTEXT
     });
@@ -334,7 +336,7 @@ pub(crate) fn block_wedge_oracle_test() -> crate::test_framework::registry::Test
     {
         return TestResult::Fail("block wedge oracle parked lock was not sleep-permitted");
     }
-    if !waiter_parked || !BLOCK_WEDGE_ORACLE_GATE.waiters.has_waiters() {
+    if !waiter_parked || !BLOCK_WEDGE_ORACLE_GATE.write_ranges.has_waiters() {
         return TestResult::Fail(
             "block wedge oracle requester never parked on the real wait queue",
         );
@@ -350,6 +352,7 @@ pub(crate) fn block_wedge_oracle_test() -> crate::test_framework::registry::Test
     }
     if !matches!(kthread_join(&parked_handle), Ok(0))
         || BLOCK_WEDGE_ORACLE_PARKED_STATE.load(Ordering::Acquire) != BLOCK_WEDGE_ORACLE_REFUSED
+        || BLOCK_WEDGE_ORACLE_GATE.write_ranges.has_waiters()
         || BLOCK_WEDGE_ORACLE_GATE.waiters.has_waiters()
     {
         return TestResult::Fail("block wedge oracle left a parked requester behind");

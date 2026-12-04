@@ -1472,7 +1472,7 @@ fn overdue_scan() {
         scheduler::with_current(|scheduler| scheduler.block_current_for_timer(wake_at));
         scheduler::yield_current();
         while scheduler::thread_state(tid) == Some(ThreadState::BlockedOnTimer) {
-            crate::arch_halt_with_interrupts();
+            crate::arch_halt_while_blocked();
         }
         retire_overdue_commands(monotonic_ns());
     }

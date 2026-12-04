@@ -53,29 +53,100 @@ fn attribute_syscalls_use_the_trait() {
     }
 }
 
-#[test]
-fn open_and_access_use_the_trait() {
-    use syn::visit::{self, Visit};
-
-    #[derive(Default)]
-    struct Boundary { backend: Vec<String>, calls: Vec<String> }
-    impl<'ast> Visit<'ast> for Boundary {
-        fn visit_ident(&mut self, ident: &'ast syn::Ident) {
-            if matches!(ident.to_string().as_str(), "ext2" | "ext2_errno" | "Ext2Fs"
-                | "Ext2Inode" | "Ext2FileType" | "FileHandle" | "ShrinkTicket"
-                | "ino32" | "read_inode" | "lookup_in_dir_bytes" | "create_file"
-                | "pin_loaded_inode" | "begin_resize_file_as" | "verify") {
-                self.backend.push(ident.to_string());
+#[derive(Default)]
+struct OpenBoundary {
+    backend: Vec<String>,
+    calls: Vec<String>,
+    /// Callee paths of `f(..)` calls, as written: `FileSystem::resize`, `resolve`.
+    callees: Vec<String>,
+    /// `let name = <path or if/match choosing paths>`: the paths a local may hold.
+    selected: Vec<(String, Vec<String>)>,
+}
+impl OpenBoundary {
+    fn of(f: &syn::ItemFn) -> Self {
+        use syn::visit::Visit;
+        let mut boundary = Self::default();
+        boundary.visit_item_fn(f);
+        boundary
+    }
+    /// Called functions; a local holding a selected function stands for each
+    /// function it may hold (`let resolve = if .. { resolve_attrs_at } ..; resolve(..)`).
+    fn called(&self) -> Vec<String> {
+        let mut called = Vec::new();
+        for callee in &self.callees {
+            match self.selected.iter().find(|(local, _)| local == callee) {
+                Some((_, paths)) => called.extend(paths.iter().cloned()),
+                None => called.push(callee.clone()),
             }
         }
-        fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
-            self.calls.push(expr.method.to_string());
-            visit::visit_expr_method_call(self, expr);
+        called
+    }
+    fn calls_path(&self, name: &str) -> bool {
+        self.called().iter().any(|path| path == name || path.ends_with(&format!("::{name}")))
+    }
+}
+fn path_text(path: &syn::Path) -> String {
+    path.segments.iter().map(|s| s.ident.to_string()).collect::<Vec<_>>().join("::")
+}
+/// The function paths an initializer evaluates to, through if/else and match.
+fn selected_paths(expr: &syn::Expr, out: &mut Vec<String>) -> bool {
+    fn block(block: &syn::Block, out: &mut Vec<String>) -> bool {
+        match block.stmts.last() {
+            Some(syn::Stmt::Expr(expr, None)) => selected_paths(expr, out),
+            _ => false,
         }
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel/src");
-    let parsed = syn::parse_file(&fs::read_to_string(root.join("syscall/fs.rs")).unwrap()).unwrap();
-    let mut boundary = Boundary::default();
+    match expr {
+        syn::Expr::Path(path) => { out.push(path_text(&path.path)); true }
+        syn::Expr::Paren(inner) => selected_paths(&inner.expr, out),
+        syn::Expr::Block(inner) => block(&inner.block, out),
+        syn::Expr::If(inner) => block(&inner.then_branch, out)
+            && inner.else_branch.as_ref().is_some_and(|(_, other)| selected_paths(other, out)),
+        syn::Expr::Match(inner) => inner.arms.iter().all(|arm| selected_paths(&arm.body, out)),
+        _ => false,
+    }
+}
+impl<'ast> syn::visit::Visit<'ast> for OpenBoundary {
+    fn visit_ident(&mut self, ident: &'ast syn::Ident) {
+        if matches!(ident.to_string().as_str(), "ext2" | "ext2_errno" | "Ext2Fs"
+            | "Ext2Inode" | "Ext2FileType" | "FileHandle" | "ShrinkTicket"
+            | "ino32" | "read_inode" | "lookup_in_dir_bytes" | "create_file"
+            | "pin_loaded_inode" | "begin_resize_file_as" | "verify") {
+            self.backend.push(ident.to_string());
+        }
+    }
+    fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
+        self.calls.push(expr.method.to_string());
+        syn::visit::visit_expr_method_call(self, expr);
+    }
+    fn visit_expr_call(&mut self, expr: &'ast syn::ExprCall) {
+        // Only a call's callee counts: a path named as a value (a function
+        // item bound to a local that no call uses) is not an operation
+        // (review of #3531).
+        if let syn::Expr::Path(path) = &*expr.func {
+            self.callees.push(path_text(&path.path));
+        }
+        syn::visit::visit_expr_call(self, expr);
+    }
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let (syn::Pat::Ident(name), Some(init)) = (&local.pat, &local.init) {
+            let mut paths = Vec::new();
+            if init.diverge.is_none() && selected_paths(&init.expr, &mut paths) {
+                self.selected.push((name.ident.to_string(), paths));
+            }
+        }
+        syn::visit::visit_local(self, local);
+    }
+}
+
+/// The open/access half of the boundary over `syscall/fs.rs` source text.
+fn open_and_access_check(source: &str) -> Result<(), String> {
+    use syn::visit::Visit;
+    let parsed = syn::parse_file(source).map_err(|error| error.to_string())?;
+    let function = |name: &str| parsed.items.iter().find_map(|item| match item {
+        syn::Item::Fn(f) if f.sig.ident == name => Some(f), _ => None,
+    }).ok_or_else(|| format!("missing fs.rs::{name}"));
+    let mut boundary = OpenBoundary::default();
     for item in &parsed.items {
         if let syn::Item::Fn(f) = item {
             let name = f.sig.ident.to_string();
@@ -86,10 +157,88 @@ fn open_and_access_use_the_trait() {
             }
         }
     }
-    assert!(boundary.backend.is_empty(), "backend names: {}", boundary.backend.join(", "));
-    for operation in ["lookup", "getattr", "create_open", "resize"] {
-        assert!(boundary.calls.iter().any(|name| name == operation), "open/access must use {operation}");
+    if !boundary.backend.is_empty() {
+        return Err(format!("backend names: {}", boundary.backend.join(", ")));
     }
+    for operation in ["getattr", "create_open", "resize"] {
+        // A trait method called as `fs.op(..)` or as `FileSystem::op(fs, ..)` (#3346).
+        let trait_path = format!("FileSystem::{operation}");
+        if !(boundary.calls.iter().any(|name| name == operation) || boundary.calls_path(&trait_path)) {
+            return Err(format!("open/access must call {operation}"));
+        }
+    }
+    // Names are resolved by the shared VFS resolver (#3445 removed the open
+    // path's own pre-create lookup: create_open rechecks the absent name under
+    // mutation exclusion), checked per entry point (review of #3531): open
+    // calls resolve_at, and resolve_attrs_at for O_CREAT|O_EXCL; access calls
+    // resolve_attrs_at, and sys_access goes through sys_faccessat. A resolver
+    // miss must reach the backend through the trait's lookup.
+    let open = OpenBoundary::of(function("sys_open_from")?);
+    for resolver in ["resolve_at", "resolve_attrs_at"] {
+        if !open.calls_path(resolver) {
+            return Err(format!("sys_open_from must resolve names through metadata::{resolver}"));
+        }
+    }
+    if !OpenBoundary::of(function("sys_faccessat")?).calls_path("resolve_attrs_at") {
+        return Err("sys_faccessat must resolve names through metadata::resolve_attrs_at".into());
+    }
+    if !OpenBoundary::of(function("sys_access")?).calls_path("sys_faccessat") {
+        return Err("sys_access must go through sys_faccessat".into());
+    }
+    Ok(())
+}
+
+fn open_source() -> String {
+    fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel/src/syscall/fs.rs")).unwrap()
+}
+
+/// Apply one exact edit to real source; the needle must be present once.
+fn mutate(source: &str, needle: &str, replacement: &str) -> String {
+    assert_eq!(source.matches(needle).count(), 1, "mutation needle not found once: {needle}");
+    source.replacen(needle, replacement, 1)
+}
+
+#[test]
+fn open_truncate_resize_function_item_is_rejected() {
+    // Review of #3531: naming `resize` as a function item is not a truncate.
+    let mutated = mutate(&open_source(),
+        "if let Err(error) = FileSystem::resize(fs.as_ref(), &node, 0, cred.euid != 0, &|_| Ok(())) {\n                return SyscallResult::Err(error.into());\n            }",
+        "let _resize = <dyn FileSystem as FileSystem>::resize;");
+    assert_eq!(open_and_access_check(&mutated), Err("open/access must call resize".into()),
+        "an uncalled FileSystem::resize item must fail the resize check");
+}
+
+#[test]
+fn faccessat_with_another_resolver_is_rejected() {
+    // Review of #3531: sys_faccessat switching resolvers while sys_open_from
+    // still names both must fail.
+    let mutated = mutate(&open_source(),
+        "super::metadata::resolve_attrs_at(dirfd, &path, flags & AT_SYMLINK_NOFOLLOW == 0, &cred)",
+        "super::metadata::resolve_at(dirfd, &path, flags & AT_SYMLINK_NOFOLLOW == 0, &cred)");
+    assert_eq!(open_and_access_check(&mutated),
+        Err("sys_faccessat must resolve names through metadata::resolve_attrs_at".into()),
+        "sys_faccessat without resolve_attrs_at must fail the per-function resolver check");
+}
+
+#[test]
+fn open_and_access_use_the_trait() {
+    use syn::visit::Visit;
+    type Boundary = OpenBoundary;
+
+    if let Err(error) = open_and_access_check(&open_source()) {
+        panic!("{error}");
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel/src");
+    let path_cache = syn::parse_file(&fs::read_to_string(root.join("fs/vfs/path_cache.rs")).unwrap()).unwrap();
+    let uncached = path_cache.items.iter().find_map(|item| match item {
+        syn::Item::Fn(f) if f.sig.ident == "uncached" => Some(f),
+        _ => None,
+    }).expect("path_cache must keep its uncached backend lookup");
+    let mut miss = Boundary::default();
+    miss.visit_item_fn(uncached);
+    assert!(miss.backend.is_empty(), "path_cache miss names the backend: {}", miss.backend.join(", "));
+    assert!(miss.calls.iter().any(|name| name == "lookup_open"),
+        "a path_cache miss must look the name up through FileSystem::lookup_open");
     // The create-open primitive must prepare the VNode before publication,
     // rather than compose create followed by a fallible open of the new name.
     let adapter = syn::parse_file(&fs::read_to_string(root.join("fs/ext2/adapter.rs")).unwrap()).unwrap();
@@ -300,6 +449,8 @@ fn no_ext2_error_strings_above_ext2() {
         ("gpu/mod.rs", "submit_stream", "native crossing allocation"),
         ("drivers/virtio/block_mmio.rs", "test_invalid_sector", "Sector out of range"),
         ("gpu/gk208/gr/channel.rs", "issue_words", "GR control stream not consumed; backing retained"),
+        // The census's own text-allocation failure, kept apart from registry errors (#3354).
+        ("gpu/gk208/resource.rs", "try_ownership_census", "native ownership census allocation"),
     ];
 
     fn error_value(expr: &syn::Expr) -> bool {

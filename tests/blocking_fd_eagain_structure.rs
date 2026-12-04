@@ -89,9 +89,18 @@ pub fn lex(source: &str) -> Vec<Node> {
                 out.push(Node::Token("LITERAL".into()));
                 continue;
             }
+            // A char literal's one character is 1 to 4 UTF-8 bytes ('a', '\u{FFFD}'
+            // spelled literally); a lifetime ('a) has no closing quote after it.
+            let char_width = match bytes.get(*at + 1) {
+                Some(0xC0..=0xDF) => 2,
+                Some(0xE0..=0xEF) => 3,
+                Some(0xF0..=0xF7) => 4,
+                _ => 1,
+            };
             if c == b'"'
                 || (c == b'\''
-                    && (bytes.get(*at + 2) == Some(&b'\'') || bytes.get(*at + 1) == Some(&b'\\')))
+                    && (bytes.get(*at + 1 + char_width) == Some(&b'\'')
+                        || bytes.get(*at + 1) == Some(&b'\\')))
             {
                 *at += 1;
                 loop {
@@ -598,6 +607,16 @@ fn parser_tracks_renames_negation_formatting_and_extracted_errors() {
         "route"
     )
     .is_ok());
+}
+
+/// A char literal holding a multi-byte character (kernel/src/log_buffer.rs
+/// pushes a literal U+FFFD) is one literal, and a lifetime stays a token.
+#[test]
+fn lexer_reads_multibyte_char_literals_and_keeps_lifetimes() {
+    let nodes = lex("fn f<'a>(t: &'a str) { text.push('\u{FFFD}'); let c = '\u{1F600}'; }");
+    let tokens = compact(&nodes);
+    assert!(tokens.contains("text.push(LITERAL);letc=LITERAL;"), "{tokens}");
+    assert!(tokens.contains("t:&'astr"), "{tokens}");
 }
 
 #[test]
