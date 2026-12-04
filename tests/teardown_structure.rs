@@ -8974,7 +8974,7 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
         // the window fails by name.
         "let kstack_drops_refused_before = crate::memory::kernel_stack::kernel_stack_pool_counters().drop_refused_live;",
         "( thread_id, root, kernel_stack_top.as_u64(), Box::new(scheduler_thread), )",
-        "let off_stack_deadline = retirement_oracle_quiesce_deadline(); while crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top) && retirement_oracle_clock_now() < off_stack_deadline { core::hint::spin_loop(); } if crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top) && first_failure.is_none() { first_failure = Some(\"creating-dispatch probe did not leave its kernel stack\"); } let mut retirement_blockers = [true; 3]; if let Err(reason) = retire_and_remove_owned_row(pid, probe_reference_clear, &mut retirement_blockers)",
+        "let off_stack_deadline = retirement_oracle_quiesce_deadline(); while crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top) && retirement_oracle_clock_now() < off_stack_deadline { core::hint::spin_loop(); } let probe_left_stack = !crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top); if !probe_left_stack && first_failure.is_none() { first_failure = Some(\"creating-dispatch probe did not leave its kernel stack\"); } let mut retirement_blockers = [true; 3]; if probe_left_stack { if let Err(reason) = retire_and_remove_owned_row(pid, probe_reference_clear, &mut retirement_blockers)",
         "if crate::memory::kernel_stack::kernel_stack_pool_counters().drop_refused_live != kstack_drops_refused_before && first_failure.is_none() { first_failure = Some(\"creating-dispatch dropped a kernel stack a CPU was still on\"); }",
     ] {
         if !creating.contains(required) {
@@ -9166,6 +9166,8 @@ fn custody_oracles_judge_their_own_frames() {
         ],
         // Item i: the row dropped without waiting for the probe to leave its stack.
         vec![(PROVIDER, "    while crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top)\n        && retirement_oracle_clock_now() < off_stack_deadline\n", "    while false\n        && retirement_oracle_clock_now() < off_stack_deadline\n")],
+        // Item i review: the row retired on the timeout path too.
+        vec![(PROVIDER, "    if probe_left_stack {\n        if let Err(reason) =", "    if probe_left_stack || true {\n        if let Err(reason) =")],
         // Item i: a refused stack drop no longer named.
         vec![(PROVIDER, "        first_failure = Some(\"creating-dispatch dropped a kernel stack a CPU was still on\");", "        let _ = 0;")],
         // Round 4: the split return judged against a post-return baseline.
