@@ -2240,6 +2240,32 @@ Pooled medians over 10 samples per tree, with the after/before change:
 - By pair, Breenix's after/before change is: sequential-read -8.13% and +0.30%; sequential-write -16.03% and +0.40%; scp-download +3.37% and +1.19%. In scp-download's first pair the after range (0.1330-0.2800 s) contains the before range (0.1670-0.1787 s).
 - The sitting does not show 0x0 reading slower than main's 0x3c/0x38 on the copy-heavy row (sequential-read). It does not show a gain past the host's noise either.
 
+## 27. The ARM64 BreenFS stack budgets walk the call graph (DEV-260(1), December 4)
+
+`tests/arm64_breenfs_boot_stack_test.py` has three budgets: early recovery and single-root recovery on the 64 KiB boot stack, and publication on the commit worker's 128 KiB stack. At 5d64203e6 each one summed a fixed list of frames. Lane P built the call-graph walk on the slab branch (d6b680b37 and e407c65b5, recorded there as plan §24.10 detail 28 in b68e69352). DEV-260(1) lands it on main as its own test-only PR, without the slab change.
+
+**The lists on main's kernels.** In main's production and profile ARM64 kernels, LLVM inlines `recover_detailed`, `recovery_service::evaluate` and `FrozenCommit::prepare`. Both boot budgets therefore stop with "expected one symbol for ...recover_detailed" before they read a frame. The publication list still passes, but it reads 83,856 bytes because it misses the three frames that 0dc9c767f put between its entries: `commit_generation_up_to`'s closure, `checkpoint::with_source` and `commit_generation_attempt` at 39,888 bytes (production).
+
+**The walk.** Each budget takes the heaviest direct-call (`bl`) chain from its root to its leaf in the disassembly. The root is `kernel_main_linked` for the boot budgets and `commit_due` for publication. Each leaf list gives the leaf and the caller it may be inlined into, deepest first:
+
+- early recovery: `recover_capped`, then `recover_detailed`;
+- single-root recovery: `FrozenCommit::prepare`, then `recovery_service::prepare`;
+- publication: `SpaceState::try_clone`.
+
+Main's reserves are unchanged: 272 bytes for the IRQ save, plus 16 KiB below `FrozenCommit::prepare` for the single-root budget, and 4 KiB for publication.
+
+**Measured at 5d64203e6** (bytes used including the reserve; one run of each check per kernel; kernels built from this branch, whose diff touches no kernel input):
+
+| Budget (stack) | Main's list, production | Walk, production | Main's list, profile | Walk, profile |
+|---|---:|---:|---:|---:|
+| Early recovery (65,536) | raises, no reading | 15,376 | raises, no reading | 15,344 |
+| Single-root recovery (65,536) | raises, no reading | 54,880 | raises, no reading | 54,624 |
+| Publication (131,072) | 83,856 | 124,000 | 83,856 | 124,032 |
+
+The closest margin is publication on the profile kernel, 7,040 bytes below 131,072. #3567 (shrinking those frames) stays open.
+
+**Deviation (DEV-39(2)).** Main has no §24.10, so the slab branch's detail 28 lands here as its own section.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
