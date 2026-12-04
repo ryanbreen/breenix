@@ -252,6 +252,20 @@ fn has_identifier(source: &str, identifier: &str) -> bool {
     !identifier_offsets(source, &code_mask(source), identifier).is_empty()
 }
 
+/// Whether `source` calls `name(..)` as a bare free function: the identifier
+/// in code, followed by `(`, and not reached through `.` or a `::` path.
+fn calls_free_function(source: &str, name: &str) -> bool {
+    let mask = code_mask(source);
+    let bytes = source.as_bytes();
+    let code_byte = |index: usize| mask[index] && !bytes[index].is_ascii_whitespace();
+    identifier_offsets(source, &mask, name).into_iter().any(|offset| {
+        let after = (offset + name.len()..bytes.len()).find(|index| code_byte(*index));
+        let before = (0..offset).rev().find(|index| code_byte(*index));
+        after.is_some_and(|index| bytes[index] == b'(')
+            && !before.is_some_and(|index| matches!(bytes[index], b'.' | b':'))
+    })
+}
+
 fn code_text_offset(source: &str, text: &str) -> Option<usize> {
     let mask = code_mask(source);
     source.match_indices(text).find_map(|(offset, _)| {
@@ -599,12 +613,24 @@ fn validate_wake_waiting_threads_is_arch_neutral(source: &str) -> Result<(), Str
 /// Both public accept entries (`tcp_accept` and the socket layer's
 /// `tcp_accept_socket`) pick their child through the shared `accept` helper,
 /// so the finished-handshake filter is checked there and each entry must
-/// route through it.
+/// route through it: each entry calls `accept(..)` as a free function, binds
+/// no local of that name, and does not reach the connection table itself
+/// (review of #3531: naming `accept` alone let an entry inline a filterless
+/// selection and return it through `let accept = ..; accept`).
 fn validate_tcp_accept_takes_only_established_children(source: &str) -> Result<(), String> {
     for entry in ["tcp_accept", "tcp_accept_socket"] {
         let body = function_body(source, entry).ok_or_else(|| format!("missing {entry}"))?;
-        if !has_identifier(body, "accept") {
-            return Err(format!("{entry} no longer takes its child through accept"));
+        if !calls_free_function(body, "accept") {
+            return Err(format!("{entry} no longer calls the shared accept helper"));
+        }
+        let compact = compact_code(body);
+        if compact.contains("letaccept") || compact.contains("letmutaccept") {
+            return Err(format!("{entry} binds a local named accept"));
+        }
+        for selection in ["with_tcp_connections", "connections_on_port"] {
+            if has_identifier(body, selection) {
+                return Err(format!("{entry} selects a child itself through {selection}"));
+            }
         }
     }
     let accept = function_body(source, "accept").ok_or_else(|| "missing accept".to_string())?;
@@ -1712,6 +1738,36 @@ fn tcp_accept_validator_rejects_half_open_children() {
     );
     assert_ne!(mutated, source, "fixture mutation must apply");
     assert!(validate_tcp_accept_takes_only_established_children(&mutated).is_err());
+}
+
+#[test]
+fn tcp_accept_validator_rejects_an_entry_that_selects_without_the_helper() {
+    // Review of #3531: an entry that inlines the selection without
+    // `conn.acceptable()` and returns it through a local named `accept`.
+    let source = repo_text("kernel/src/net/tcp.rs");
+    let inline = |result: &str| {
+        format!(
+            "let accept = with_tcp_connections(|connections| {{\n        \
+             let child = connections\n            .connections_on_port(id.port)\n            \
+             .filter(|conn| conn.parent == Some(id))\n            \
+             .min_by_key(|conn| conn.accept_order)?\n            .id;\n        \
+             let conn = connections.get_mut(&child)?;\n        conn.parent = None;\n        \
+             conn.parent_owner = None;\n        Some(Ok(conn.id))\n    }});\n    {result}"
+        )
+    };
+    for (entry, call, result) in [
+        ("tcp_accept", "accept(id, false).and_then(Result::ok)", "accept.and_then(Result::ok)"),
+        ("tcp_accept_socket", "accept(id, true)", "accept"),
+    ] {
+        let body = function_body(&source, entry).expect("entry in fixture");
+        assert_eq!(body.matches(call).count(), 1, "{entry} fixture call");
+        let mutated = source.replacen(body, &body.replacen(call, &inline(result), 1), 1);
+        assert_ne!(mutated, source, "fixture mutation must apply");
+        assert!(
+            validate_tcp_accept_takes_only_established_children(&mutated).is_err(),
+            "{entry} inlining a filterless selection passed"
+        );
+    }
 }
 
 #[test]
