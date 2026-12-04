@@ -9183,8 +9183,10 @@ fn custody_oracles_judge_their_own_frames() {
 /// both of its frame verdicts, the failed execs' and the cohort's, by a frame
 /// tally of its own thread (#3536's `OracleWindow`), not the global
 /// frames-in-use count, which heap growth (#3302) and other CPUs' frames move.
-/// Each window keeps 0 frames, returns no frame it did not claim (kernel
-/// stacks exempt), does not overflow, and saw the frames the operation takes.
+/// Each window keeps 0 frames outside its installed KVA structure (heap
+/// frames are kmem's own accounting and outside a tally), returns no frame it
+/// did not claim (kernel stacks exempt), does not overflow, and saw the frames
+/// the operation takes.
 fn validate_exec_cohort_tally(sources: &[(String, String)]) -> Result<(), String> {
     let provider = sources
         .iter()
@@ -9204,14 +9206,16 @@ fn validate_exec_cohort_tally(sources: &[(String, String)]) -> Result<(), String
     let at = |needle: &str| cohort.find(needle).ok_or(format!("exec cohort lost {needle}"));
 
     // The failed-exec window opens before the two execs, with the custody
-    // reads it is judged against, and closes as soon as they return.
+    // reads it is judged against, and closes as soon as they return. The
+    // corrupt image stops the argv exec in `prepare_exec_image`.
     const FAILED_OPEN: &str = "let failed_window = match crate::memory::frame_tally::OracleWindow::open() { Ok(window) => window, Err(reason) => return TestResult::Fail(reason), }; let failed_roots_before = PT_ROOTS_RETIRED.aggregate(); let failed_tables_before = PT_TABLE_FRAMES_RETURNED.aggregate(); let failed_leaves_before = LEAF_FRAMES_RETURNED.aggregate();";
     const FAILED_CLOSE: &str = "(plain, plain_kept, with_argv, argv_kept, name_kept) }; let failed_window = failed_window.close(); failed_window.print(\"EXEC_FAILED_PROD\"); let balance = failed_window.kept() as i64; let failed_roots_retired = PT_ROOTS_RETIRED .aggregate() .saturating_sub(failed_roots_before); let failed_tables_returned = PT_TABLE_FRAMES_RETURNED .aggregate() .saturating_sub(failed_tables_before); let failed_leaves_returned = LEAF_FRAMES_RETURNED .aggregate() .saturating_sub(failed_leaves_before);";
     let failed_open = at(FAILED_OPEN)?;
     let failed_close = at(FAILED_CLOSE)?;
     let plain_exec = at("manager.exec_process(parent_pid, &corrupt, Some(\"corrupt_exec\"), &mut closes);")?;
-    let argv_exec = at("manager.exec_process_with_argv(parent_pid, &mut room);")?;
-    if !(failed_open < plain_exec && plain_exec < argv_exec && argv_exec < failed_close) {
+    let argv_exec = at("crate::process::manager::ProcessManager::prepare_exec_image( parent_pid, &corrupt,")?;
+    let argv_commit = at("manager.exec_process_with_argv(parent_pid, &mut room);")?;
+    if !(failed_open < plain_exec && plain_exec < argv_exec && argv_exec < argv_commit && argv_commit < failed_close) {
         return Err("the failed-exec tally window no longer spans both execs".to_owned());
     }
     for required in [
@@ -9244,19 +9248,42 @@ fn validate_exec_cohort_tally(sources: &[(String, String)]) -> Result<(), String
     }
 
     // One binding each: no later shadow replaces what a verdict or a pinned
-    // marker reads, and no global count is read at all.
+    // marker reads, and no global count is read at all. A binding is the name
+    // as a whole identifier on the pattern side of a `let` statement, in any
+    // spelling (typed, `mut`, destructured).
+    let bindings = |name: &str| {
+        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        cohort
+            .match_indices(name)
+            .filter(|&(at, _)| {
+                let before = cohort[..at].chars().next_back().map_or(false, is_ident);
+                let after = cohort[at + name.len()..].chars().next().map_or(false, is_ident);
+                let start = cohort[..at].rfind([';', '{', '}']).map_or(0, |index| index + 1);
+                let pattern = &cohort[start..at];
+                !before
+                    && !after
+                    && (pattern.trim_start().starts_with("let ") || pattern.trim_start().starts_with("let("))
+                    && !pattern.contains('=')
+            })
+            .count()
+    };
     for (binding, count) in [
-        ("let failed_window =", 2),
-        ("let cohort_window =", 2),
-        ("let balance =", 1),
-        ("let allocator_balance =", 1),
-        ("let table_frames_returned_delta =", 1),
-        ("let leaf_frames_returned_delta =", 1),
-        ("OracleWindow::open()", 2),
+        ("failed_window", 2),
+        ("cohort_window", 2),
+        ("balance", 1),
+        ("allocator_balance", 1),
+        ("failed_roots_retired", 1),
+        ("failed_tables_returned", 1),
+        ("failed_leaves_returned", 1),
+        ("table_frames_returned_delta", 1),
+        ("leaf_frames_returned_delta", 1),
     ] {
-        if cohort.matches(binding).count() != count {
+        if bindings(binding) != count {
             return Err(format!("exec cohort binds {binding} other than {count} times"));
         }
+    }
+    if cohort.matches("OracleWindow::open()").count() != 2 {
+        return Err("exec cohort opens other than 2 tally windows".to_owned());
     }
     for global in ["frame_allocator_used_frames", "memory_stats", "free_list_len_for_gate", ".used_delta", ".heap_delta"] {
         if cohort.contains(global) {
@@ -9310,6 +9337,10 @@ fn exec_cohort_judges_its_own_frames() {
         vec![(PROVIDER, COHORT_OPEN, ""), (PROVIDER, COHORT_QUIESCE, &cohort_open_after_forks)],
         // The global count read again beside the tally.
         vec![(PROVIDER, "    let allocator_balance = cohort_window.kept() as i64;\n", "    let allocator_balance = cohort_window.kept() as i64;\n    let allocator_balance = allocator_balance + frame_allocator_used_frames() as i64;\n")],
+        // Review round 1: a typed shadow of either balance hides a leak.
+        vec![(PROVIDER, "    let allocator_balance = cohort_window.kept() as i64;\n", "    let allocator_balance = cohort_window.kept() as i64;\n    let allocator_balance: i64 = allocator_balance.min(0);\n")],
+        vec![(PROVIDER, "    let balance = failed_window.kept() as i64;\n", "    let balance = failed_window.kept() as i64;\n    let (balance, _): (i64, ()) = (balance.min(0), ());\n")],
+        vec![(PROVIDER, "    let balance = failed_window.kept() as i64;\n", "    let balance = failed_window.kept() as i64;\n    let mut balance = balance;\n    balance = balance.min(0);\n")],
         // A commented copy of the close ahead of the live one.
         vec![(PROVIDER, COHORT_CLOSE, "    /* let cohort_window = cohort_window.close(); */\n    let cohort_window = cohort_window.close();\n    cohort_window.print(\"EXEC_COHORT\");\n")],
     ] {
