@@ -17,7 +17,9 @@
 //! - `handle_irq`'s first statement is the rewind, and the rewind's windows
 //!   include both routines', start through commit.
 //! - The drain SGI is enabled, dispatched to the owner's drain, and kept
-//!   masked in split-EOI mode.
+//!   masked in split-EOI mode. That drain calls `KMEM.drain_interrupt` with
+//!   no attribute or condition, so each ARM64 image serves the kernel's own
+//!   caches, not only the `boot_tests` fixture's.
 //! - x86-64: `Kmem::alloc`, `free`, `drain` and `refill`, the `Magazine`
 //!   layout, and the x86 statements of `KernelSmall::take`, `give` and
 //!   `drain` are as at origin/main eae00a31a.
@@ -619,6 +621,110 @@ fn inline_mailbox_service_runs_with_irqs_and_fiqs_masked() {
     }
     if served == 0 {
         problems.push(format!("{MAGAZINE} never calls serve_mailbox"));
+    }
+    report(problems);
+}
+
+/// The statements at the top level of a function body `{ ... }`, each with
+/// its attributes, whitespace collapsed, split at `;` outside any brace,
+/// parenthesis, bracket or string. A statement that ends in a block with no
+/// `;` (an `if`, a `match`) runs into the next one.
+fn top_level_statements(body: &str) -> Vec<String> {
+    let inner = body.trim().strip_prefix('{').and_then(|b| b.strip_suffix('}')).unwrap_or(body);
+    let bytes = inner.as_bytes();
+    let mut statements = Vec::new();
+    let (mut depth, mut start, mut in_string, mut i) = (0i32, 0usize, false, 0usize);
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_string {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                in_string = false;
+            }
+        } else {
+            match c {
+                b'"' => in_string = true,
+                b'{' | b'(' | b'[' => depth += 1,
+                b'}' | b')' | b']' => depth -= 1,
+                b';' if depth == 0 => {
+                    statements.push(norm(&inner[start..i]));
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    let rest = norm(&inner[start..]);
+    if !rest.is_empty() {
+        statements.push(rest);
+    }
+    statements
+}
+
+/// Review of #3537 (Critical): the drain SGI's handler serves the kernel's
+/// own caches in every image. `kmem::drain_interrupt` is compiled for each
+/// ARM64 image (its only attribute is the architecture), and among its
+/// top-level statements is a bare `KMEM.drain_interrupt(cpu, &mut KernelEnv)`,
+/// with no attribute and no condition: before it only the CPU's name and the
+/// profile count. The `boot_tests` fixture call after it does not stand in for
+/// it, because the kernel oracle's acknowledgement comes from the fixture's
+/// mailbox: with the `KMEM` call removed, that oracle and the host tests
+/// (which call `Kmem::drain_interrupt` directly) still pass. And
+/// `dispatch_irq_action`'s SGI arm sends `SGI_SLAB_DRAIN` to that wrapper,
+/// outside any attribute.
+#[test]
+fn the_drain_sgi_serves_the_kernels_own_caches_in_every_image() {
+    let kmem = strip_comments(&repo_text(KMEM));
+    let exception = strip_comments(&repo_text(EXCEPTION));
+    let mut problems = Vec::new();
+    match one_function(&kmem, KMEM, "drain_interrupt", "named_cpu") {
+        Ok((sig, body)) => {
+            let at = sig.as_ptr() as usize - kmem.as_ptr() as usize;
+            let item_start = kmem[..at].rfind(['}', ';']).map_or(0, |end| end + 1);
+            let preamble = norm(&kmem[item_start..at]);
+            if preamble != "#[cfg(target_arch = \"aarch64\")] pub" {
+                problems.push(format!("kmem::drain_interrupt is not compiled into each ARM64 image: `{preamble} fn`"));
+            }
+            let call = "KMEM.drain_interrupt(cpu, &mut KernelEnv)";
+            let before_allowed = [
+                "let Some(cpu) = named_cpu() else { return }",
+                "#[cfg(feature = \"profile\")] crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_SERVE)",
+            ];
+            let statements = top_level_statements(body);
+            match statements.iter().position(|statement| statement == call) {
+                Some(index) => {
+                    for statement in &statements[..index] {
+                        if !before_allowed.contains(&statement.as_str()) {
+                            problems.push(format!(
+                                "kmem::drain_interrupt runs `{statement}` before `{call}`, which can skip it"
+                            ));
+                        }
+                    }
+                }
+                None => problems.push(format!(
+                    "kmem::drain_interrupt has no unconditional top-level `{call}`: {statements:?}"
+                )),
+            }
+        }
+        Err(problem) => problems.push(problem),
+    }
+    match one_function(&exception, EXCEPTION, "dispatch_irq_action", "irq_id") {
+        Ok((_, body)) => {
+            let body = norm(body);
+            for needle in [
+                "handle_uart_interrupt(); } 0..=15 => { if irq_id == constants::SGI_WAKE {",
+                "} else if irq_id == constants::SGI_SLAB_DRAIN { crate::memory::kmem::drain_interrupt(); }",
+            ] {
+                if !body.contains(needle) {
+                    problems.push(format!("dispatch_irq_action's SGI arm does not hold `{needle}`"));
+                }
+            }
+        }
+        Err(problem) => problems.push(problem),
     }
     report(problems);
 }
