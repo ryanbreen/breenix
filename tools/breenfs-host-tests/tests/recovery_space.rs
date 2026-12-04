@@ -685,3 +685,31 @@ fn single_root_allowance_bounds_worst_case_split_data() {
     // splits a different run, only 1,377 unit losses leave the floor.
     assert_eq!(ledger.available_single_root(5_600, contract), 1_377);
 }
+
+#[test]
+fn writable_selection_reads_space_once_per_node() {
+    use std::sync::atomic::AtomicU64;
+    struct Counts<'a>(&'a RecordingDevice, AtomicU64);
+    impl BlockDevice for Counts<'_> {
+        fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.read_block(block, buf)
+        }
+        fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
+            self.0.write_block(block, buf)
+        }
+        fn block_size(&self) -> usize { self.0.block_size() }
+        fn num_blocks(&self) -> u64 { self.0.num_blocks() }
+        fn flush(&self) -> Result<(), BlockError> { self.0.flush() }
+    }
+
+    let disk = fixture("wide-space");
+    let selected = recover::recover(&disk, false).unwrap();
+    let nodes = file(&disk, &selected, 1).reservation_paths(18).unwrap().space_nodes;
+    let counted = Counts(&disk, AtomicU64::new(0));
+    assert_eq!(recover::recover(&counted, false).unwrap(), selected);
+    let reads = counted.1.load(Ordering::Relaxed);
+    let sectors_per_node = format::NODE_SIZE as u64 / SECTOR_SIZE as u64;
+    let bound = (nodes + 1) * sectors_per_node + 8 * BLOCK_SIZE as u64 / SECTOR_SIZE as u64;
+    assert!(reads <= bound, "{reads} sector reads, bounded by {bound} for {nodes} SPACE nodes");
+}
