@@ -2886,11 +2886,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.next_service().map(|ino| self.metadata_reservation_paths(&[ino], false, true)).transpose()
     }
     /// One bounded step of an orphan found at mount (DEV-251(1)): the
-    /// orphan is checked as `reclaim_orphans` checks it, then loses one trim
-    /// batch of extents. With extents still left, the batch records a TRIM
-    /// to size 0 and later publications run it as a trim. The step that
-    /// finds no more extents removes the inode's remaining items and the
-    /// ORPHAN record, as main's reclaim does.
+    /// orphan is checked as `reclaim_orphans` checks it, then loses at most
+    /// TRIM_BATCH extent items or, once those are gone, TRIM_BATCH xattr
+    /// buckets (DEV-226). The step that finds neither removes the inode's
+    /// remaining items and the ORPHAN record, as main's reclaim does. A step
+    /// records no TRIM item, so its cut keeps F7 and has the shape the
+    /// recovery evaluator's own orphan step leaves (#3542 review; checked by
+    /// recovery_space.rs `bounded_orphan_service_cuts_check_and_bound_xattr_removal`).
     fn recovered_orphan_step(&mut self, ino: u64) -> Result<(), Error> {
         self.whole(|files| {
             files.require_writable()?;
@@ -2903,24 +2905,57 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             if inode.nlink != 0 || inode_kind(inode.mode)? == 2 {
                 return Err(Error::EIO);
             }
-            let (nblocks, more) = files.trim_batch(ino, 0)?;
-            if more {
+            let (nblocks, _, removed) = files.extent_batch(ino, 0)?;
+            if removed != 0 {
                 inode.nblocks = nblocks;
                 return files.put_inode(ino, inode);
             }
+            if files.xattr_batch(ino)? != 0 {
+                return Ok(());
+            }
+            files.set_trim(ino, None)?;
             files.delete_inode(ino)?;
             files.delete(ino, k)?;
             files.orphans.remove(&ino);
             Ok(())
         })
     }
-    /// One trim batch: at most TRIM_BATCH of `ino`'s EXTENT items at or past
-    /// `size` rounded up to a block change, in key order. The item that
-    /// crosses that offset keeps its head, under its key and reference; the
-    /// others go. The TRIM item then records `size` if extents remain past
-    /// the batch, and goes once a batch reaches the last one. Returns the nblocks after the batch
-    /// and whether extents remain.
+    /// Remove at most TRIM_BATCH of `ino`'s XATTR buckets, in key order.
+    /// Returns how many went.
+    fn xattr_batch(&mut self, ino: u64) -> Result<usize, Error> {
+        let mut batch = Vec::new();
+        batch.try_reserve_exact(TRIM_BATCH).map_err(|_| Error::ENOMEM)?;
+        self.visit(ino, self.inode_key(ino, format::XATTR, 0),
+            self.inode_key(ino, format::XATTR, u64::MAX), &mut |k, _| {
+                preemption_point();
+                batch.push(k);
+                Ok(batch.len() < TRIM_BATCH)
+            })?;
+        for &k in &batch {
+            preemption_point();
+            self.delete(ino, k)?;
+        }
+        Ok(batch.len())
+    }
+    /// One trim batch: `extent_batch` at `size`. The TRIM item then records
+    /// `size` if extents remain past the batch, and goes once a batch
+    /// reaches the last one. Returns the nblocks after the batch and whether
+    /// extents remain.
     fn trim_batch(&mut self, ino: u64, size: u64) -> Result<(u64, bool), Error> {
+        // Room for the index entry the TRIM item may add, before any change.
+        if !self.trims.contains_key(&ino) {
+            self.trims.reserve_inserts(1).map_err(|_| Error::ENOMEM)?;
+        }
+        let (nblocks, more, _) = self.extent_batch(ino, size)?;
+        self.set_trim(ino, more.then_some(size))?;
+        Ok((nblocks, more))
+    }
+    /// At most TRIM_BATCH of `ino`'s EXTENT items at or past `size` rounded
+    /// up to a block change, in key order. The item that crosses that offset
+    /// keeps its head, under its key and reference; the others go. Returns
+    /// the nblocks after the batch, whether extents remain past it, and how
+    /// many items it changed.
+    fn extent_batch(&mut self, ino: u64, size: u64) -> Result<(u64, bool, usize), Error> {
         let block = BLOCK_SIZE as u64;
         let start = size.div_ceil(block) * block;
         // A data REF covers at most 256 blocks (design 2.4), so an item that
@@ -2928,10 +2963,6 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let lower = start.saturating_sub(255 * block);
         let mut batch = Vec::new();
         batch.try_reserve_exact(TRIM_BATCH + 1).map_err(|_| Error::ENOMEM)?;
-        // Room for the index entry the TRIM item may add, before any change.
-        if !self.trims.contains_key(&ino) {
-            self.trims.reserve_inserts(1).map_err(|_| Error::ENOMEM)?;
-        }
         self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
             self.inode_key(ino, format::EXTENT, u64::MAX), &mut |k, bytes| {
                 preemption_point();
@@ -2943,6 +2974,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             })?;
         let more = batch.len() > TRIM_BATCH;
         batch.truncate(TRIM_BATCH);
+        let changed = batch.len();
         let mut nblocks = self.stored_inode(ino)?.nblocks;
         for (k, e) in batch {
             preemption_point();
@@ -2961,8 +2993,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             };
             nblocks = nblocks.checked_sub(u64::from(e.num_blocks) - kept).ok_or(Error::EIO)?;
         }
-        self.set_trim(ino, more.then_some(size))?;
-        Ok((nblocks, more))
+        Ok((nblocks, more, changed))
     }
     /// Record `end` in `ino`'s TRIM item; without an `end`, remove the item.
     fn set_trim(&mut self, ino: u64, end: Option<u64>) -> Result<(), Error> {
