@@ -404,3 +404,44 @@ fn a_freeze_completes_only_on_acknowledgement_and_a_late_one_after_cancel_is_dro
     assert_eq!(kmem.depot_rounds(c), n - 2);
     kmem.freeze_end(turn);
 }
+
+/// Review of #3537 (Major): a masked wait poll makes one service step of its
+/// own mailbox and then reads the clock, so requests that keep arriving
+/// while it serves cannot hold a requester or a freeze controller past its
+/// deadline. Here three classes are pending on the polling CPU and the clock
+/// is already at the deadline: the poll moves one class's magazine to the
+/// depot and ends the wait.
+#[test]
+fn a_masked_poll_serves_one_step_and_then_reads_the_clock() {
+    let (me, other) = (0, 1);
+    let classes = [class(64), class(128), class(256)];
+    let mask = classes.iter().fold(0u32, |mask, &c| mask | 1 << c);
+    let moved = |kmem: &Kmem<SimPages>| classes.iter().filter(|&&c| kmem.depot_rounds(c) > 0).count();
+
+    // A requester's poll.
+    let kmem = world(2);
+    for &c in &classes {
+        populate(kmem, me, c, ROUNDS[0]);
+    }
+    let silent = class(512);
+    populate(kmem, other, silent, ROUNDS[0]);
+    let _pending = kmem.begin_remote_drain(Some(other), mask, &mut Env::on(other, false));
+    let mut env = Env::on(me, true);
+    let wait = kmem.begin_remote_drain(Some(me), 1 << silent, &mut env);
+    env.now += DRAIN_WAIT_NS;
+    assert_eq!(kmem.step_remote_drain(&wait, &mut env), Some(WaitEnd::TimedOut));
+    assert_eq!(moved(kmem), 1, "one requester poll at its deadline served {} classes before it read the clock", moved(kmem));
+
+    // A freeze controller's poll: a release freeze has the controller's own
+    // CPU move its three classes, one per step.
+    let kmem = world(2);
+    for &c in &classes {
+        populate(kmem, me, c, ROUNDS[0]);
+    }
+    let mut env = Env::on(me, true);
+    let turn = kmem.freeze_begin(FreezeKind::Release, &mut env).expect("the freeze turn");
+    env.now += DRAIN_WAIT_NS;
+    assert_eq!(kmem.freeze_step(&turn, &mut env), Some(WaitEnd::TimedOut));
+    assert_eq!(moved(kmem), 1, "one freeze poll at its deadline served {} classes before it read the clock", moved(kmem));
+    kmem.freeze_end(turn);
+}
