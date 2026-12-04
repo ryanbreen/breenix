@@ -163,13 +163,22 @@ fn ready_work_lock_masked(source: &str) -> Result<(), String> {
             "the guard `{guard}` is used after the masked section ends"
         ));
     }
-    // Borrowed or read through only: a move (`return held`, `Some(held)`)
-    // could carry the guard out of the masked call in another name.
+    // A `move` closure written after the binding can capture the guard by
+    // value even through `&guard`, then run after the masked call returns.
+    if !word_offsets(&check[binding..span.1], "move").is_empty() {
+        return Err(format!(
+            "a move closure inside the masked call can carry the guard `{guard}` out of it"
+        ));
+    }
+    // Borrowed, read through, or dropped in place only: a move (`return
+    // held`, `Some(held)`) could carry the guard out of the masked call in
+    // another name. `drop(held)` releases it before the mask is restored.
     let bytes = check.as_bytes();
-    if let Some(&at) = uses
-        .iter()
-        .find(|&&at| bytes[at - 1] != b'&' && bytes.get(at + guard.len()) != Some(&b'.'))
-    {
+    if let Some(&at) = uses.iter().find(|&&at| {
+        bytes[at - 1] != b'&'
+            && bytes.get(at + guard.len()) != Some(&b'.')
+            && !check[..at].ends_with("drop(")
+    }) {
         return Err(format!(
             "the guard `{guard}` is moved at byte {at}, so it can outlive the mask"
         ));
