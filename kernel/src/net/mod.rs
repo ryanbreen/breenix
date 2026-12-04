@@ -1151,6 +1151,44 @@ pub fn rx_pending_while_processing() -> bool {
     RX_PENDING_WHILE_PROCESSING.load(Ordering::Acquire)
 }
 
+/// Boot tests: the device receive drain, held by a fixture that injects TCP
+/// segments itself and must not see a peer's reply to what it sends meanwhile.
+/// Frames that arrive while it is held stay in the device's ring, as they do
+/// while another context drains. Dropping the hold raises NetRx, so the
+/// ordinary handler receives them and owns what follows a drain: the PCI
+/// device's callback rearm and race check, and its budget's re-raise.
+#[cfg(feature = "boot_tests")]
+pub(crate) struct RxDrainHold(());
+
+#[cfg(feature = "boot_tests")]
+impl Drop for RxDrainHold {
+    fn drop(&mut self) {
+        use core::sync::atomic::Ordering;
+        #[cfg(target_arch = "aarch64")]
+        RX_PROCESSING.store(false, Ordering::Release);
+        #[cfg(target_arch = "x86_64")]
+        X86_RX_DRAINING.store(false, Ordering::SeqCst);
+        crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
+    }
+}
+
+/// Take the device receive drain, waiting while another context holds it.
+#[cfg(feature = "boot_tests")]
+pub(crate) fn hold_rx_drain_for_test() -> RxDrainHold {
+    use core::sync::atomic::Ordering;
+    #[cfg(target_arch = "aarch64")]
+    let drain = &RX_PROCESSING;
+    #[cfg(target_arch = "x86_64")]
+    let drain = &X86_RX_DRAINING;
+    while drain
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    RxDrainHold(())
+}
+
 /// Process incoming packets up to `budget` frames.
 #[cfg(target_arch = "aarch64")]
 pub fn process_rx_budgeted(budget: u32) -> PollOutcome {

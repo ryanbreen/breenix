@@ -3339,9 +3339,15 @@ fn loopback_wake_loss_counters_are_zero() -> TestResult {
 /// next expected sequence number removes it, an ACK whose checksum does not
 /// hold changes nothing, and the final ACK makes it the one accept returns.
 ///
-/// The synthetic peer is 192.0.2.1 (TEST-NET-1, RFC 5737), so the SYN+ACKs
-/// the children send leave through the interface to an address nobody
-/// answers, and no reply races the fixture.
+/// The synthetic peer is 192.0.2.1 (TEST-NET-1, RFC 5737). The SYN+ACKs the
+/// children send leave through the interface, and a network can answer them:
+/// QEMU's user network sends a reset for a connection it does not have
+/// (RFC 9293 3.10.7.1, <SEQ=SEG.ACK><CTL=RST>), at the child's RCV.NXT, which
+/// removes the child. DEV-242(3d): under TCG that reset reached the child before
+/// the fixture's next step in 25 of 25 boots. The fixture holds the device
+/// receive drain from its first segment to its cleanup, so only the segments it
+/// injects reach TCP; a reply waits in the device's ring until the fixture's
+/// connections are gone, and then meets no connection.
 fn tcp_accept_waits_for_final_ack() -> TestResult {
     use crate::net::{ipv4, tcp};
     use crate::process::process::ProcessId;
@@ -3396,6 +3402,7 @@ fn tcp_accept_waits_for_final_ack() -> TestResult {
         })
     };
 
+    let rx_hold = crate::net::hold_rx_drain_for_test();
     let result = (|| {
         inject(CLIENT_ISN, 0, tcp::TcpFlags::syn(), false);
         if tcp::tcp_get_state(&child_id) != Some(tcp::TcpState::SynReceived) {
@@ -3433,6 +3440,9 @@ fn tcp_accept_waits_for_final_ack() -> TestResult {
     tcp::tcp_unlisten(listener);
     tcp::drain_deferred_tx();
     crate::net::drain_loopback_queue();
+    // Replies that arrived meanwhile are received now, with no connection or
+    // listener left for them.
+    core::mem::drop(rx_hold);
     result
 }
 
