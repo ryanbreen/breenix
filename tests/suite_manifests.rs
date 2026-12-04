@@ -1826,7 +1826,7 @@ fn metal_definition_errors(root: &Path, main: &Value, metal: &Value, boot: &Valu
                         if marker.split('|').any(|part| part.is_empty() || part.len() > 128) {
                             errors.push(format!("{id}: invalid serial marker"));
                         }
-                        if stage.get("match").is_some() && stage["match"] != "line" {
+                        if stage.get("match").is_some() && stage["match"] != "line" && stage["match"] != "prefix" {
                             errors.push(format!("{id}: unknown marker match rule"));
                         }
                     }

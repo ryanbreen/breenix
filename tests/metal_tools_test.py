@@ -1279,6 +1279,8 @@ class MilestoneScoreTest(StateTest):
         captures.append((lines[:7] + [lines[8], lines[7]] + lines[9:], 3, 7, True))
         # After logout only getty's own prompt line counts, not a line that contains its text.
         captures.append((lines[:10] + ['status: waiting for Breenix login: '], 3, 7, True))
+        # A key echoed onto the prompt's line keeps the prompt at the line's start.
+        captures.append((lines[:10] + ['Breenix login: x'], 3, 8, False))
         for capture, usb_reached, login_reached, short in captures:
             with self.subTest(capture=capture):
                 (directory / 'serial.txt').write_text('\n'.join(capture))

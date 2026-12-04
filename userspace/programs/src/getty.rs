@@ -14,15 +14,17 @@ use std::os::unix::io::FromRawFd;
 
 const O_NOCTTY: u32 = 0o400;
 const PROMPT: &[u8] = b"Breenix login: ";
-/// The first prompt starts on a blank screen in the terminal's initial state:
-/// ECMA-48 RIS (reset to initial state) drops whatever the last session left
-/// set (a concealing or reverse pen, the alternate screen, a scroll region,
-/// a hidden cursor), then CUP (cursor to row 1, column 1) and ED 2 (erase the
-/// whole display) erase the terminal's earlier output (boot or service
-/// messages, the last session's output) from the login screen. One write keeps
-/// the reset, the clear and the prompt together; the service log copy gets the
-/// prompt alone.
-const FIRST_PROMPT: &[u8] = b"\x1bc\x1b[H\x1b[2JBreenix login: ";
+/// The first prompt starts on a blank screen in the terminal's initial state.
+/// ECMA-48 CAN ends a control string or sequence the last session left
+/// unfinished (an OSC title, a DCS, a CSI without its final byte), which would
+/// otherwise swallow what follows. RIS (reset to initial state) drops what the
+/// last session left set (a concealing or reverse pen, the alternate screen,
+/// a scroll region, a hidden cursor). CUP (cursor to row 1, column 1) and ED 2
+/// (erase the whole display) erase the terminal's earlier output (boot or
+/// service messages, the last session's output) from the login screen. One
+/// write keeps the reset, the clear and the prompt together; the service log
+/// copy gets the prompt alone.
+const FIRST_PROMPT: &[u8] = b"\x18\x1bc\x1b[H\x1b[2JBreenix login: ";
 /// An empty name reprompts on a new line of the same screen.
 const REPROMPT: &[u8] = b"\nBreenix login: ";
 

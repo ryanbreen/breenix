@@ -27,8 +27,10 @@ static PANIC: AtomicBool = AtomicBool::new(false);
 
 /// Called before a panic or a fatal kernel fault reports, so the report reaches
 /// the screen: by `output_accounting::panicking()` at the start of both panic
-/// handlers, and by each x86 kernel-fatal exception before its first record
-/// (`tests/console_fatal_mark_structure.rs`), the invalid-opcode halt among them.
+/// handlers, and before the first record of the six x86 kernel-fatal exception
+/// paths `tests/console_fatal_mark_structure.rs` lists, the invalid-opcode halt
+/// among them. A kernel GPF shares its first records with user GPFs, so it is not
+/// marked there; its panic handler's record draws.
 pub fn panic_began() {
     PANIC.store(true, Ordering::Release);
 }

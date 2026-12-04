@@ -80,6 +80,17 @@ mod grid_tests {
         assert!(g.row(0).iter().all(|cell| *cell == super::grid::Cell { glyph: cell.glyph, ..BLANK }),
             "the prompt inherited the last session's pen");
         assert_eq!(g.cursor(), (0, "Breenix login: ".len()));
+        // A session cut off inside a control string or sequence: an unfinished OSC
+        // title, an unfinished DCS, a CSI waiting for its final byte.
+        for unfinished in [&b"\x1b]0;unfinished title"[..], b"\x1bPq unfinished", b"\x1b[38;5"] {
+            let mut g = grid(64, 6);
+            g.write(b"old session\r\n");
+            g.write(unfinished);
+            g.write(&getty_first_prompt());
+            assert_eq!(text(&g, 0), "Breenix login:",
+                "the prompt was swallowed after {:?}", String::from_utf8_lossy(unfinished));
+            assert!((1..6).all(|row| text(&g, row).is_empty()));
+        }
     }
 
     #[test]

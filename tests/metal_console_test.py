@@ -106,13 +106,14 @@ class ConsoleTest(unittest.TestCase):
             driver.challenge_console(text)
         self.assertFalse(driver.console_done)
         # Another writer's line that merely contains the prompt is not getty's prompt, which
-        # starts its own line on the cleared screen and is alone on it.
-        for text in ['status: waiting for Breenix login: ', 'Breenix login: root']:
+        # starts its own line on the cleared screen.
+        for text in ['status: waiting for Breenix login: ', 'x Breenix login: ']:
             driver.challenge_console(text)
             driver.challenge_console(text, complete=True)
         self.assertFalse(driver.console_done)
+        # A key typed at the machine and echoed in the same read still follows getty's prompt.
         with self.assertRaises(boot.Finish) as result:
-            driver.challenge_console('Breenix login: ')
+            driver.challenge_console('Breenix login: x')
         self.assertEqual(result.exception.status, 0)
         self.assertTrue(driver.console_done)
         self.assertEqual([call.args[0] for call in driver.console_send.call_args_list],
@@ -239,15 +240,15 @@ class ConsoleTest(unittest.TestCase):
         # Logout is init's whole session-ended line, then getty's prompt on the reacquired console.
         login = next(group for group in groups if ('fbcon row: metal-login-ok 42', 'contains') in group)
         self.assertEqual(login[-2:], [('[init] console session ended; restarting getty', 'line'),
-                                      ('Breenix login: ', 'line')])
-        self.assertEqual(boot.final_marker(definition, 'console', catalog, 'ramdisk'), ('Breenix login: ', 'line'))
+                                      ('Breenix login: ', 'prefix')])
+        self.assertEqual(boot.final_marker(definition, 'console', catalog, 'ramdisk'), ('Breenix login: ', 'prefix'))
 
     def test_unterminated_prompt_after_logout_completes_the_measured_stages(self):
         driver = self.driver()
         driver.args.disk = None
         driver.final_seen = False
-        driver.final_marker = ('Breenix login: ', 'line')
-        driver.required_stages = [[('Breenix login: ', 'line')]]
+        driver.final_marker = ('Breenix login: ', 'prefix')
+        driver.required_stages = [[('Breenix login: ', 'prefix')]]
         driver.console_step = 10
         with self.assertRaises(boot.Finish) as result:
             driver.challenge_console('Breenix login: ')
