@@ -1707,6 +1707,28 @@ impl<W: Wait> BufferCache<W> {
         });
     }
 
+    /// Give back the clean copies of `count` blocks from `start` by the
+    /// shrinker's rule: an entry in use (pinned, or with a waiter), in flight
+    /// or dirty stays. `POSIX_FADV_DONTNEED` over an ext2 file reaches here,
+    /// because ext2's file data lives in this cache (`RAM_SHARE`), so a later
+    /// read of the range goes to the device. Returns the entries dropped. It
+    /// holds the state lock for the whole range, so callers pass bounded runs.
+    pub fn release_clean_range(&self, device: &dyn BlockDevice, start: u64, count: u64) -> usize {
+        let identity = device.identity();
+        self.with(|state| {
+            let mut released = 0;
+            for block in start..start.saturating_add(count) {
+                let key = (identity, block);
+                let clean = matches!(state.buffers.get(&key), Some(Entry { status: BufferState::Clean { .. }, .. }));
+                if clean && state.reclaimable(key).1.is_some() {
+                    state.remove(key);
+                    released += 1;
+                }
+            }
+            released
+        })
+    }
+
     pub fn counters(&self) -> Counters {
         self.with(|state| state.counters)
     }
