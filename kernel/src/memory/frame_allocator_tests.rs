@@ -129,7 +129,22 @@ fn allocate_past_live_candidates(frames: &[PhysFrame; 3]) -> Option<Option<Frame
     })
 }
 
+/// ARM64's verdict from the gate's run on the boot CPU before the secondary
+/// CPUs start (`run_aarch64_frame_custody_gate`, DEV-244(3)). The gate
+/// compares the global free count across each step, which only the gate's
+/// own claims and returns may move: x86 runs it from `memory::init` for the
+/// same reason. Run later, as a boot-test thread beside the other CPUs, their
+/// frames moved that count between two reads (1 of 50 service-gate boots on
+/// main before #3536, 2 of 50 at #3539's head).
+#[cfg(target_arch = "aarch64")]
+static BOOT_CPU_VERDICT: spin::Once<TestResult> = spin::Once::new();
+
 pub fn frame_custody_refusal_gate_test() -> TestResult {
+    // The registered SerialBoot test reports the boot-CPU run.
+    #[cfg(target_arch = "aarch64")]
+    if let Some(verdict) = BOOT_CPU_VERDICT.get() {
+        return *verdict;
+    }
     let start = counters();
     if start != [0; 5] {
         return TestResult::Fail("A-D: unexpected refusal preceded injection gate");
@@ -282,6 +297,22 @@ pub fn frame_custody_healthy_counters_test() -> TestResult {
         return TestResult::Fail("late guard read found an unexpected production refusal");
     }
     TestResult::Pass
+}
+
+/// Run the gate on the boot CPU once its page cache is published and before
+/// any secondary CPU or the scheduler starts, with interrupts masked, so the
+/// global free count moves only with the gate's own frames. The registered
+/// `frame_custody_refusal_gate` test reports this verdict.
+#[cfg(target_arch = "aarch64")]
+pub fn run_aarch64_frame_custody_gate() {
+    let verdict = crate::arch_without_interrupts(frame_custody_refusal_gate_test);
+    BOOT_CPU_VERDICT.call_once(|| verdict);
+    let values = counters();
+    crate::serial_println!(
+        "[FRAME_CUSTODY_COUNTERS:aarch64:boot_cpu:pass={}:double={}:stale={}:never={}:untracked={}:duplicate={}]",
+        u8::from(verdict.is_pass()),
+        values[0], values[1], values[2], values[3], values[4]
+    );
 }
 
 #[cfg(target_arch = "x86_64")]

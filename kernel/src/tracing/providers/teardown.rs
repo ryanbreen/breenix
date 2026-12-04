@@ -4451,7 +4451,13 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
             )
         }
     };
-    let allocator_used_before = frame_allocator_used_frames();
+    // DEV-244(3): the residual counts the frames this thread claims in the
+    // window (`frame_tally`), not the global used count, which other test
+    // threads' kernel stacks and slab pages move.
+    let window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let table_frames_recorded_before = PT_TABLE_FRAMES_RECORDED.aggregate();
     let table_frames_returned_before = PT_TABLE_FRAMES_RETURNED.aggregate();
     let roots_retired_before = PT_ROOTS_RETIRED.aggregate();
@@ -4667,8 +4673,11 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
     }
     core::sync::atomic::fence(Ordering::Acquire);
 
-    let allocator_used_after = frame_allocator_used_frames();
-    let user_stack_residual = allocator_used_after as i64 - allocator_used_before as i64;
+    let window = window.close();
+    window.print("CREATING_DISPATCH");
+    // Frames the window claimed and kept: the probe's user stack, page
+    // tables and kernel stack each come back, leaving 0.
+    let user_stack_residual = window.kept() as i64;
     let table_frames_recorded_delta = PT_TABLE_FRAMES_RECORDED
         .aggregate()
         .saturating_sub(table_frames_recorded_before);
@@ -4755,6 +4764,26 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
     }
     if user_stack_residual != EXPECTED_USER_STACK_RESIDUAL && first_failure.is_none() {
         first_failure = Some("creating-dispatch user-stack residual changed");
+    }
+    if window.reading.overflowed && first_failure.is_none() {
+        first_failure = Some("creating-dispatch frame tally overflowed");
+    }
+    // An extra return of a frame the window did not claim. Other threads'
+    // kernel stacks, which this thread's reclaim passes free, are exempt.
+    if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {
+        first_failure = Some("creating-dispatch returned a frame it did not claim");
+    }
+    // Anti-vacuity: the tally saw, outside kernel stacks, at least the table
+    // and leaf frames (the user stack's among them) the custody counters
+    // returned, and the probe's one kernel stack come back.
+    let tally_kernel_stacks = window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS];
+    if (window.reading.taken.iter().sum::<u64>() - tally_kernel_stacks
+        < table_frames_returned_delta + leaf_frames_returned_delta
+        || window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS]
+            != crate::memory::kernel_stack::KERNEL_STACK_PAGES)
+        && first_failure.is_none()
+    {
+        first_failure = Some("creating-dispatch frame tally missed the probe's frames");
     }
 
     crate::serial_println!(
@@ -4888,7 +4917,13 @@ pub fn clone_admission_oracle_test() -> crate::test_framework::registry::TestRes
             return TestResult::Fail("reclaim queues not quiescent at clone admission oracle start")
         }
     };
-    let allocator_used_before = frame_allocator_used_frames();
+    // DEV-244(3): the balance counts the frames this thread claims in the
+    // window (`frame_tally`), not the global used count, which other test
+    // threads' kernel stacks and slab pages move.
+    let window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let admitted_before = clone_admission_admitted();
     let refused_before = clone_admission_refused();
     let creating_before = creating_refused_count();
@@ -5037,10 +5072,20 @@ pub fn clone_admission_oracle_test() -> crate::test_framework::registry::TestRes
     let admitted = clone_admission_admitted().saturating_sub(admitted_before);
     let refused = clone_admission_refused().saturating_sub(refused_before);
     let creating_refused = creating_refused_count().saturating_sub(creating_before);
-    let allocator_used_after = frame_allocator_used_frames();
-    let balance = allocator_used_after as i64 - allocator_used_before as i64;
+    let window = window.close();
+    window.print("CLONE_ADMISSION");
+    // Frames the window claimed and kept.
+    let balance = window.kept() as i64;
     core::mem::drop(reclaim_owner);
 
+    if window.reading.overflowed && first_failure.is_none() {
+        first_failure = Some("clone admission frame tally overflowed");
+    }
+    // An extra return of a frame the window did not claim. Other threads'
+    // kernel stacks, which this thread's reclaim passes free, are exempt.
+    if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {
+        first_failure = Some("clone admission returned a frame it did not claim");
+    }
     if admitted != 1 && first_failure.is_none() {
         first_failure = Some("clone admitted counter delta was not exact");
     }
