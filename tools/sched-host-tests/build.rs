@@ -89,6 +89,7 @@ fn queue_operations(kernel: &Path, out: &Path) {
         "fn apply_wake(",
         "fn place_held(",
         "pub(super) fn apply_isr_wakeups(",
+        "fn reclaim_stalled(",
         "fn steal_from(",
     ] {
         code.push_str(item(&rq, signature, "\n}"));
@@ -106,10 +107,15 @@ fn queue_operations(kernel: &Path, out: &Path) {
         "fn request_resched_arm64(",
         "fn publish_wake(",
         "fn kick_wake_inbox(",
+        "fn wake_inbox_advertised(",
+        "fn retain_cpu_affine_test_thread(",
     ] {
         code.push_str(item(&scheduler, signature, "\n}"));
         code.push('\n');
     }
+    // The boot-test CPU pin the boot oracles place their probes with.
+    code.push_str(item(&scheduler, "static BOOT_TEST_CPU_AFFINITY:", "\n"));
+    code.push('\n');
     code.push_str("impl Held {\n");
     for signature in [
         "    fn take(",
@@ -140,12 +146,19 @@ fn queue_operations(kernel: &Path, out: &Path) {
         code.push('\n');
     }
     code.push_str("}\n");
+    // The boot_tests build is the one whose CPU pin the boot oracles rely on,
+    // so its arms are compiled in.
     fs::write(
         out.join("queue_operations.rs"),
         code.replace("#[cfg(target_arch = \"aarch64\")]", "")
             .replace("#[cfg(target_arch = \"x86_64\")]", "#[cfg(any())]")
+            .replace("#[cfg(all(target_arch = \"aarch64\", feature = \"boot_tests\"))]", "")
+            .replace("#[cfg(feature = \"boot_tests\")]", "")
             .replace("super::post_resched_arm64", "post_resched_arm64")
-            .replace("super::request_resched_arm64", "request_resched_arm64"),
+            .replace("super::request_resched_arm64", "request_resched_arm64")
+            .replace("super::retain_cpu_affine_test_thread", "retain_cpu_affine_test_thread")
+            .replace("super::wake_inbox_advertised", "wake_inbox_advertised")
+            .replace("super::ENQUEUE_OFFLINE_RECLAIMED", "ENQUEUE_OFFLINE_RECLAIMED"),
     )
     .unwrap();
 }

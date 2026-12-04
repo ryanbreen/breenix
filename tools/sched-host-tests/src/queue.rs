@@ -41,6 +41,8 @@ static ENQUEUE_ALREADY_QUEUED_OK: AtomicU64 = AtomicU64::new(0);
 static ENQUEUE_TIMER_WAKE: AtomicU64 = AtomicU64::new(0);
 static WAKE_SITE_TIMER: AtomicU64 = AtomicU64::new(0);
 static PINNED_HOLD_PEN_MIGRATED: AtomicU64 = AtomicU64::new(0);
+static ENQUEUE_STALLED_RECLAIMED: AtomicU64 = AtomicU64::new(0);
+static ENQUEUE_OFFLINE_RECLAIMED: AtomicU64 = AtomicU64::new(0);
 const READY_SITE_TIMER: u8 = 0;
 const TRACE_SCHED_DIAG_WAKE_TIMER_CURRENT: u16 = 0;
 const TRACE_SCHED_DIAG_WAKE_TIMER_ALREADY_QUEUED: u16 = 1;
@@ -56,6 +58,8 @@ thread_local! {
     static DISPATCHES_OWED_ON_A: Cell<usize> = const { Cell::new(0) };
     static NOW_NS: Cell<u64> = const { Cell::new(0) };
     static ACQUISITIONS: Cell<usize> = const { Cell::new(0) };
+    /// Bit `n`: CPU `n` has stopped entering the scheduler.
+    static STALLED: Cell<u64> = const { Cell::new(0) };
 }
 pub(super) use super::{PINNED_HOLDS_OUTSTANDING, SAVING_CPU};
 
@@ -160,8 +164,12 @@ fn online() -> usize {
     MAX_CPUS
 }
 
-fn accepts_wakeups(_: usize) -> bool {
-    true
+fn accepts_wakeups(cpu: usize) -> bool {
+    STALLED.get() & 1 << cpu == 0
+}
+
+fn dispatching(cpu: usize) -> bool {
+    accepts_wakeups(cpu)
 }
 
 fn least_loaded(prefer: usize) -> usize {
@@ -371,6 +379,10 @@ fn fixture(run: impl FnOnce()) {
     }
     QUEUED_CPUS.store(0, Ordering::Release);
     SAVING_CPU.set(None);
+    STALLED.set(0);
+    for pin in &BOOT_TEST_CPU_AFFINITY {
+        pin.store(0, Ordering::Release);
+    }
     set_owner(TID, 0);
     set_owner(OTHER_TID, 0);
     LIVE.store(sched.as_mut(), Ordering::Release);
@@ -561,6 +573,38 @@ fn idle_and_steal_skip_stack_custody_then_see_the_runnable_thread() {
             steal_from(&mut local, 0, &mut waiting, false, &mut |_| false),
             Some(TID)
         );
+    });
+}
+
+/// `census_widen_oracle` queues a probe on a CPU that has stopped entering the
+/// scheduler and pins it there with the boot-test CPU pin, so the strand census
+/// can be shown that Ready thread. A peer's stalled-queue reclaim has to leave
+/// the pinned probe where it is, as `steal_from` and the whole-scheduler
+/// reclaim do; the same reclaim takes it once the pin is released.
+#[test]
+fn stalled_reclaim_leaves_a_boot_test_pinned_thread_on_its_stopped_cpu() {
+    fixture(|| {
+        let mut stopped = try_remote(0).unwrap();
+        stopped.enqueue(TID, false);
+        drop(stopped);
+        BOOT_TEST_CPU_AFFINITY[0].store(TID, Ordering::Release);
+        STALLED.set(1 << 0);
+
+        CPU.set(1);
+        let mut peer = try_remote(1).unwrap();
+        reclaim_stalled(&mut peer);
+        assert!(!peer.queue().contains(&TID), "peer reclaimed the pinned probe");
+        drop(peer);
+        CPU.set(0);
+        let mut stopped = try_remote(0).unwrap();
+        assert_eq!(stopped.queue().front(), Some(&TID));
+        drop(stopped);
+
+        BOOT_TEST_CPU_AFFINITY[0].store(0, Ordering::Release);
+        CPU.set(1);
+        let mut peer = try_remote(1).unwrap();
+        reclaim_stalled(&mut peer);
+        assert_eq!(peer.queue().front(), Some(&TID));
     });
 }
 
