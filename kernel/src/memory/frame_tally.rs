@@ -13,8 +13,8 @@
 //! Excluded sites are the heap's own layers (slab pages, spans, vmap blocks
 //! and the emergency reserve, which `kmem::heap_frames` accounts for) and the
 //! kernel VA windows' table and extent-node pages, which a window keeps for
-//! the next map (`kva::table_stamp`). Frames from every other site count: a
-//! page-table frame, a leaf, a kernel stack.
+//! the next map (`kva::table_stamp`): 4 source files. Frames from the
+//! other sites count: a page-table frame, a leaf, a kernel stack.
 //!
 //! One tally at a time; `arm` refuses while another is armed.
 
@@ -203,7 +203,8 @@ impl OracleWindow {
 }
 
 impl ClosedWindow {
-    /// The operation kept no frame it claimed, and the tally saw every claim.
+    /// The operation kept 0 of the frames it claimed, and the set did not
+    /// overflow (an overflowed set misses claims).
     pub fn kept_nothing(&self) -> bool {
         self.reading.live() == 0 && !self.reading.overflowed
     }

@@ -8395,7 +8395,7 @@ fn validate_pr1c_retirement_oracles(sources: &[(String, String)]) -> Result<(), 
         || !sentinels.contains("expected += sentinel.table_frames as u64;")
         || gate.contains("let expected_tables = 9")
         // The global used count moves with heap growth and other threads, so
-        // it is printed, never the verdict (DEV-242(3a)).
+        // it is printed, not the verdict (DEV-242(3a)).
         || gate.contains("if allocator_used_after != allocator_used_before")
     {
         return Err(());
@@ -8405,8 +8405,8 @@ fn validate_pr1c_retirement_oracles(sources: &[(String, String)]) -> Result<(), 
 
 /// DEV-242(3a): the frame-count oracles (F4, the 64-cycle retire oracle,
 /// exec_detach and init_designation) judge the frames their own thread claims
-/// in the window, through `frame_tally`, and the tally sees every claim and
-/// return path of the frame allocator. Heap growth since #3302 and other test
+/// in the window, through `frame_tally`, and the tally sees the 4 claim and
+/// 2 return paths of the frame allocator. Heap growth since #3302 and other test
 /// threads' frames move the global used count those oracles compared before.
 fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), String> {
     let find = |path: &str| {
@@ -8429,7 +8429,7 @@ fn validate_frame_tally_oracles(sources: &[(String, String)]) -> Result<(), Stri
         }
     }
 
-    // Every claim path tells the tally; every return path tells it before the
+    // The 4 claim paths tell the tally; the 2 return paths tell it before the
     // frame can reach a free list and be claimed again.
     for (function, call) in [
         ("allocate_claimed", "tally_claim(found, site, owner);"),

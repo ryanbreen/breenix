@@ -3050,9 +3050,9 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             teardown::PT_ROOTS_RETIRED.aggregate() - roots_retired_before,
             teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate() - live_refusals_before,
         );
-        // The tally saw the frames the custody counters returned (anti-vacuity),
-        // the window kept none of the frames it claimed, and it returned none it
-        // did not claim.
+        // The tally saw at least the frames the custody counters returned
+        // (anti-vacuity), the window kept 0 of the frames it claimed, and it
+        // returned 0 frames it did not claim.
         if !window.kept_nothing()
             || window.reading.foreign != 0
             || window.reading.taken.iter().sum::<u64>() < custody_frames

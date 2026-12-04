@@ -80,7 +80,7 @@ impl<const N: usize> TallySet<N> {
         (pfn.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize % N
     }
 
-    /// Empty the set and zero the counts. The caller keeps inserts and
+    /// Empty the set and reset the counts to 0. The caller keeps inserts and
     /// removes out while it runs.
     pub fn clear(&self) {
         for slot in &self.slots {
@@ -114,8 +114,8 @@ impl<const N: usize> TallySet<N> {
         self.overflowed.store(true, Ordering::SeqCst);
     }
 
-    /// Take a returned frame out of the set: its class, or `None` when the
-    /// tally did not claim it.
+    /// Take a returned frame out of the set and give its class; a frame the
+    /// tally did not claim gives no class.
     pub fn remove(&self, pfn: u64) -> Option<usize> {
         let mut index = Self::home(pfn);
         for _ in 0..N {
