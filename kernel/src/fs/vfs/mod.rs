@@ -28,6 +28,7 @@ pub mod exec;
 pub mod file;
 pub mod mount_table;
 pub mod names;
+pub mod open_retries;
 pub mod path_cache;
 #[cfg(not(test))]
 pub mod mount;

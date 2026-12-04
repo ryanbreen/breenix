@@ -473,8 +473,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         Err(errno) => return SyscallResult::Err(errno),
     };
     // Bound namespace contention so the syscall returns to signal delivery.
-    const ATTEMPTS: u32 = 16;
-    for attempt in 1..=ATTEMPTS {
+    let mut retries = crate::fs::vfs::open_retries::OpenRetries::new();
+    loop {
         // The mount table this attempt's walk and flags_at must both see.
         let topology = crate::fs::vfs::path_cache::topology();
         let resolve = if want_creat && want_excl {
@@ -494,7 +494,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         // target with another mount's flags; resolve again before acting.
         // The last attempt acts as main did, without this check, so mount
         // churn alone cannot end the open in EAGAIN (DEV-234(2)).
-        if attempt < ATTEMPTS && crate::fs::vfs::path_cache::topology() != topology {
+        if retries.retry_topology(crate::fs::vfs::path_cache::topology() != topology) {
             continue;
         }
 
@@ -569,7 +569,10 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
             let entry = match sys_open_create(&resolved, flags, mode, &cred, mount_flags) {
                 Ok(entry) => entry,
-                Err(Errno(EEXIST)) if !want_excl => continue,
+                Err(Errno(EEXIST)) if !want_excl && retries.retry_race() => continue,
+                Err(Errno(EEXIST)) if !want_excl => {
+                    return SyscallResult::Err(super::errno::EAGAIN as u64);
+                }
                 Err(error) => return SyscallResult::Err(error.into()),
             };
             return sys_open_install(reserved, entry);
@@ -631,7 +634,6 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         }
         return sys_open_install(reserved, entry);
     }
-    SyscallResult::Err(super::errno::EAGAIN as u64)
 }
 
 /// A modifying open holds its descriptor slot before entering the filesystem.
