@@ -1012,6 +1012,24 @@ mod owner {
             unsafe { (rounds(pairs[class].loaded), rounds(pairs[class].previous)) }
         }
 
+        /// Owner `cpu`'s loaded magazine of `class`: its rounds, bottom first,
+        /// copied into `out` as far as it reaches, and the counts of the
+        /// loaded and previous magazines. For a test fixture whose owner is
+        /// quiescent while it is read.
+        pub fn peek_owner(&self, cpu: usize, class: usize, out: &mut [usize]) -> (usize, usize) {
+            let Some(caches) = self.slot(cpu) else { return (0, 0) };
+            let pairs = caches.lock.lock();
+            let pair = pairs[class];
+            // SAFETY: the magazines are the CPU's, under its lock.
+            unsafe {
+                let held = rounds(pair.loaded);
+                for (index, slot) in out.iter_mut().enumerate().take(held) {
+                    *slot = round(pair.loaded, index).read() as usize;
+                }
+                (held, rounds(pair.previous))
+            }
+        }
+
         /// Rounds in class `class`'s depot.
         pub fn depot_rounds(&self, class: usize) -> usize {
             self.depots[class].rounds.load(Ordering::SeqCst)

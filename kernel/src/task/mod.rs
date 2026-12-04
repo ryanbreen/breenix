@@ -56,6 +56,10 @@ pub mod reclaim_busy_oracle;
 /// preempt-count window, through the production IRQ path. Boot-tests only.
 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
 pub mod preempt_window_oracle;
+/// Plan section 24.7(2): the slab magazine hit's interleaving test through
+/// the production IRQ path, on a private fixture cache. Boot-tests only.
+#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+pub mod slab_window_oracle;
 #[cfg(feature = "boot_tests")]
 pub mod ret_zero_pc_oracle;
 #[cfg(feature = "boot_tests")]

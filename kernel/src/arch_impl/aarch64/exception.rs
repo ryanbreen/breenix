@@ -2583,6 +2583,10 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
                 // timer here should make PPI 27 deliverable again.
                 crate::arch_impl::aarch64::timer_interrupt::rearm_timer();
             }
+            #[cfg(feature = "boot_tests")]
+            if irq_id == constants::SGI_TEST_ACTION {
+                crate::memory::slab_fixture::test_sgi();
+            }
         }
 
         // PPIs (16-31) - Private peripheral interrupts (excluding timer)
