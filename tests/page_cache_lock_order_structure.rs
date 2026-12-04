@@ -146,6 +146,81 @@ fn released(body: &str, from: usize, to: usize, name: &str) -> bool {
     false
 }
 
+/// Whether the lock taken at `at` is certainly released before `io`: it is
+/// bound by `let` inside a block that closes before `io`, and the rest of
+/// that block uses the binding only through `.`, so the guard cannot be
+/// moved out of the block. Anything else (an unscoped lock, a block that
+/// yields or moves its guard, a lock not bound by `let`) counts as held.
+fn released_before(body: &str, at: usize, io: usize) -> bool {
+    let bytes = body.as_bytes();
+    let mut depth = 0usize;
+    let Some(open) = (0..at).rev().find(|&index| match bytes[index] {
+        b'}' => {
+            depth += 1;
+            false
+        }
+        b'{' if depth == 0 => true,
+        b'{' => {
+            depth -= 1;
+            false
+        }
+        _ => false,
+    }) else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let Some(close) = (at..io).find(|&index| match bytes[index] {
+        b'{' => {
+            depth += 1;
+            false
+        }
+        b'}' if depth == 0 => true,
+        b'}' => {
+            depth -= 1;
+            false
+        }
+        _ => false,
+    }) else {
+        return false;
+    };
+    let statement = body[open + 1..at].rsplit([';', '{', '}']).next().unwrap_or("").trim_start();
+    let Some(binding) = statement.strip_prefix("let ") else { return false };
+    let name: String =
+        binding.trim_start_matches("mut ").chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    if name.is_empty() {
+        return false;
+    }
+    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let uses = body[at..close].match_indices(name.as_str()).map(|(offset, _)| at + offset);
+    for use_at in uses {
+        let end = use_at + name.len();
+        if ident(bytes[use_at - 1]) || ident(bytes[end]) {
+            continue;
+        }
+        if !body[end..close].trim_start().starts_with('.') {
+            return false;
+        }
+    }
+    true
+}
+
+/// The I/O-ordering rule's own fixtures: a peek scoped to a block may come
+/// before the I/O lock; a lock still bound, or a block that hands its guard
+/// out, may not.
+#[test]
+fn a_lock_before_io_counts_as_released_only_when_its_block_drops_it() {
+    let check = |source: &str| {
+        let body = code(source);
+        released_before(&body, body.find(".lock()").unwrap(), body.find("io_exclusive()").unwrap())
+    };
+    assert!(check("fn f() { let peek = { let live = a.lock(); live.queue.peek() }; let _io = m.io_exclusive(); }"));
+    assert!(!check("fn f() { let live = a.lock(); let _io = m.io_exclusive(); }"));
+    assert!(!check("fn f() { let held = { let live = a.lock(); live }; let _io = m.io_exclusive(); }"));
+    assert!(!check("fn f() { let held = { let live = a.lock(); keep(live) }; let _io = m.io_exclusive(); }"));
+    assert!(!check("fn f() { let held = { a.lock() }; let _io = m.io_exclusive(); }"));
+    assert!(!check("fn f() { { let live = a.lock(); let _io = m.io_exclusive(); } }"));
+}
+
 /// For each call of `needle` in `body`, assert that the guards bound before
 /// it are released and that it lies outside `with_lru(` closures.
 fn assert_called_unlocked(function: &str, body: &str, needle: &str) {
@@ -216,8 +291,11 @@ fn io_is_the_outermost_lock_and_is_never_taken_under_process_manager() {
             );
             let io = body.find("io_shared()").or(body.find("io_exclusive()")).unwrap();
             for first_lock in [".lock()", "lock_interruptible()", "admit_data(", "admit(", "mutation_lock(", "passes("] {
-                if let Some(at) = body.find(first_lock) {
-                    assert!(io < at, "{relative} {name} takes a lock ({first_lock}) before the I/O lock");
+                for (at, _) in body.match_indices(first_lock).filter(|(at, _)| *at < io) {
+                    assert!(
+                        released_before(body, at, io),
+                        "{relative} {name} takes a lock ({first_lock}) before the I/O lock and may hold it there"
+                    );
                 }
             }
             callers.push(format!("{relative} {name}"));
@@ -227,6 +305,7 @@ fn io_is_the_outermost_lock_and_is_never_taken_under_process_manager() {
     assert_eq!(
         callers,
         [
+            "kernel/src/fs/breenfs/overlay.rs write_deferred_birth",
             "kernel/src/fs/breenfs/vfs.rs resize",
             "kernel/src/fs/breenfs/vfs.rs write",
             "kernel/src/memory/file_map.rs read_cached",
