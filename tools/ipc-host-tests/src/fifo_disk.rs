@@ -241,12 +241,12 @@ fn failed_directory_publication_restores_name_and_releases_inode() {
             let (mut fs, bytes) = fixture();
             let bitmap = bytes.lock().unwrap()[4 * 4096..5 * 4096].to_vec();
             let free = fs.block_groups[0].bg_free_inodes_count;
-            fs.device = Box::new(FailingDisk {
+            fs.device = HostDevice::bare(Box::new(FailingDisk {
                 bytes: bytes.clone(),
                 sector,
                 landed,
                 armed: Mutex::new(true),
-            });
+            }));
             assert!(fs.create_node(2, "fifo", 0o010600, 0, 0, 0).is_err());
             let parent = fs.read_inode(2).unwrap();
             assert!(find_entry(&fs.read_directory(&parent).unwrap(), "fifo").is_none());
