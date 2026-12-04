@@ -1215,8 +1215,8 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         }
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         ProcEntryType::Waits => {
-            // Kernel addresses and every process's waits: root only, as
-            // for the tracing framework.
+            // Kernel addresses and other processes' wait rows: root only,
+            // as for the tracing framework.
             require(Operation::Trace)?;
             // Diagnostic kernel: also on serial, so the census survives a
             // reader that cannot return it.
