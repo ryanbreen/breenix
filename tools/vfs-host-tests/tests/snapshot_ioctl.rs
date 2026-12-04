@@ -73,13 +73,15 @@ fn suite_geometry_keeps_main_exact_admission_for_snapshot_and_clone() {
     }
 }
 
+// A pinned last-link unlink at U = R (7 units at one-leaf geometry,
+// DEV-251(2)) would leave less than R and returns ENOSPC intact.
 #[test]
 fn single_root_unlink_cannot_spend_the_recovery_runway() {
     let path = std::env::temp_dir().join(format!("breenfs-unlink-edge-{}.img", std::process::id()));
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
         "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
     let output = std::process::Command::new("python3")
-        .arg(fixture).arg(&path).arg("unlink-edge").output().unwrap();
+        .arg(fixture).arg(&path).arg("unlink-edge-7").output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let image = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
@@ -98,12 +100,13 @@ fn single_root_unlink_cannot_spend_the_recovery_runway() {
 // DEV-241(3), ledger line 835: deleting the last additional ROOT is a
 // transition into the single-root contract. With four COW units, main's
 // exact delete installs (4,080 blocks, 0 units), a cut that writable
-// recovery under the contract rejects. With enough units it stays exact.
+// recovery under the contract rejects. The successor's R is 690 units
+// (FS and SPACE at level 1, DEV-251(2)): refused at 690, exact at 700.
 #[test]
 fn last_snapshot_delete_keeps_the_single_root_floor() {
-    for (units, expected) in [(4, Err(Errno(ENOSPC))), (512, Ok(0))] {
+    for (units, expected) in [(4, Err(Errno(ENOSPC))), (690, Err(Errno(ENOSPC))), (700, Ok(0))] {
         let path = std::env::temp_dir()
-            .join(format!("breenfs-snapshot-exit-{}-{units}.img", std::process::id()));
+            .join(format!("breenfs-snapshot-ioctl-exit-{}-{units}.img", std::process::id()));
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
             "/../breenfs-host-tests/tests/fixtures/snapshot_exit.py");
         let output = std::process::Command::new("python3")

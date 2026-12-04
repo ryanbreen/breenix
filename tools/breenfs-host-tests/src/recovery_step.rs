@@ -552,7 +552,7 @@ fn recovery_fixture(kind: &str) -> Arc<RecordingDevice> {
     let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(std::format!("breenfs-{kind}-{}-{sequence}.img", std::process::id()));
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/recovery_space.py");
+        "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
     let output = std::process::Command::new("python3")
         .arg(fixture).arg(&path).arg(kind).output().unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -742,7 +742,7 @@ fn single_root_snapshot_delete_prices_the_installed_successor() {
         let path = std::env::temp_dir()
             .join(std::format!("breenfs-snapshot-exit-{}-{units}.img", std::process::id()));
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/snapshot_exit.py");
+            "/../breenfs-host-tests/tests/fixtures/snapshot_exit.py");
         let output = std::process::Command::new("python3")
             .arg(fixture).arg(&path).arg(units.to_string()).output().unwrap();
         assert!(output.status.success(), "{output:?}");
