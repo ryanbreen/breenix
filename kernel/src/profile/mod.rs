@@ -726,12 +726,14 @@ pub fn tally(kind: usize) {
     tally_add(kind, 1);
 }
 
-/// Count `amount` units of `kind` on this CPU. A migration between reading the
-/// CPU and the add lands the count on the CPU left; the syscall it belongs to is
-/// then not clean (`SyscallScope`), and is not tallied.
+/// Count `amount` units of `kind` on this CPU. The CPU read and the add run
+/// with local IRQs masked: a migration between them would land the count on
+/// the CPU left, inside a clean call another thread is measuring there.
 #[inline(always)]
 pub fn tally_add(kind: usize, amount: u64) {
-    TALLY[tally_cpu()][kind.min(TALLIES - 1)].fetch_add(amount, Ordering::Relaxed);
+    crate::arch_without_interrupts(|| {
+        TALLY[tally_cpu()][kind.min(TALLIES - 1)].fetch_add(amount, Ordering::Relaxed);
+    });
 }
 
 /// Record newfstatat's stage mark `index` (`STAT_MARKS`) on this CPU.
