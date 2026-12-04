@@ -41,6 +41,7 @@ static PROCFS: ProcFs = ProcFs {
 };
 
 fn lookup_pid_path(_: &str) -> Option<ProcEntry> { None }
+fn lookup_pid_relative(_: &str) -> Option<ProcEntry> { None }
 fn lookup_trace_teardown_path(_: &str) -> Option<ProcEntry> { None }
 fn read_entry(_: ProcEntryType) -> Result<Vec<u8>, i32> { Ok(vec![42]) }
 
