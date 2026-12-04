@@ -43,11 +43,12 @@ case "$BREENIX_GATE_TMP" in
 esac
 # Creation/fork/slot/refusal/classifier/balance fields are oracle-driven and exact.
 # frames_mapped_delta and frames_released_delta are nonzero because a kernel stack is one buddy block of
-# KERNEL_STACK_PAGES frames mapped into the stack window (E1-10); the oracle asserts in-kernel that they
-# are exactly KERNEL_STACK_PAGES per allocated and per returned slot, so frame_balance follows slot_balance.
+# KERNEL_STACK_PAGES frames mapped into the stack window (E1-10). They are global, printed only: the oracle
+# asserts in-kernel that its own cohort's slots mapped and released exactly KERNEL_STACK_PAGES each
+# (DEV-248(3), [KSTACK_OWNER_FRAMES:...]), because an allocation on another CPU splits the global pair.
 # claim-lint:ok: kernel/src/memory/kernel_stack.rs allocate_kernel_stack adds to KSTACK_LIVE_SLOT_CHECKS on each allocation, before it can return.
 # live_checks is nonzero because every allocation evaluates the guard; pub_pooled and pub_sched_owned are nonzero boot-wide totals whose exact values depend on process creation, while the oracle asserts they are equal and both publication residuals are zero.
-# sched_publications is a nonzero boot-wide driver for sched_pm_held_production=0. frame_used_delta varies with heap growth, while the oracle asserts it is strictly less than one 128-frame kernel stack.
+# sched_publications is a nonzero boot-wide driver for sched_pm_held_production=0. frame_used_delta is the global count, which heap growth moves, printed only; frame_used_bounded=1 is the frame tally's verdict that the stress window kept no frame it claimed (DEV-242(3a), DEV-248(3)).
 KSTACK_OWNER_ORACLE_PATTERN='^\[KSTACK_OWNER_ORACLE:aarch64:creation_rows=1000:creation_owned=1000:one_owner=1000:two_owner=0:zero_owner=0:fork_rows=1:fork_owned=1:slot_returns_exact_one=1:slot_alloc_delta=[1-9][0-9]*:slot_free_delta=[1-9][0-9]*:slot_balance=-?[0-9]+:cohort_enrolled=1000:cohort_returned=1000:cohort_double_return=0:foreign_alloc_delta=[0-9]+:foreign_returned=[0-9]+:frames_mapped_delta=[1-9][0-9]*:frames_released_delta=[1-9][0-9]*:frame_balance=-?[0-9]+:frame_used_delta=[0-9]+:frame_used_bounded=1:live_checks=[1-9][0-9]*:live_refusals_production=0:live_refusals_injected=1:drop_refused_live=0:pte_overwrite_refusals=0:pub_pooled=[1-9][0-9]*:pub_sched_owned=[1-9][0-9]*:pub_row_residual=0:pub_unowned=0:classifier_sched_owned=1:classifier_row_residual=1:classifier_unowned=1:classifier_not_pooled=1:sched_publications=[1-9][0-9]*:sched_pm_held_production=0:sched_pm_held_injected=1:reconciliation_diff=-?[0-9]+:reconciliation_skew_bound=[0-9]+:balance=0\]$'
 # driven=2 proves both waiter-owned wake seams ran; stage1/2 return, wake, and
 # park fields expose D1/D2. stage3_elapsed_ok=1 proves the interval the oracle

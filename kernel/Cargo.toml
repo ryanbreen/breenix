@@ -33,6 +33,9 @@ testing = []
 # syscall/fault/idle/block accounting for the bench rig's profile mode. Diagnostic
 # builds only; the production kernel is built without it.
 profile = []
+# ARM64 slab hit unit costs (kernel/src/memory/slab_calibrate.rs, plan section 24.9):
+# one [SLAB_CAL] line before the boot's last line. Measurement builds only.
+slab_calibrate = []
 gt710_clock_probe = [] # K1 C1 measurement-only startup and fixed benchmarks
 gt710_core_probe = [] # Native evidence in suite boots, retaining production init
 boot_tests = []  # Parallel boot test framework

@@ -1752,7 +1752,10 @@ fn init_gicv3_redistributor(cpu_id: usize) {
     // CPU0 regression this fix was part of addressing.
     let sgi_enable_mask = (1u32 << super::constants::SGI_RESCHEDULE)
         | (1u32 << super::constants::SGI_TIMER_REARM)
-        | (1u32 << super::constants::SGI_WAKE);
+        | (1u32 << super::constants::SGI_WAKE)
+        | (1u32 << super::constants::SGI_SLAB_DRAIN);
+    #[cfg(feature = "boot_tests")]
+    let sgi_enable_mask = sgi_enable_mask | (1u32 << super::constants::SGI_TEST_ACTION);
     gicr_write_at_rd_base(rd_base, GICR_SGI_OFFSET + GICR_ISENABLER0, sgi_enable_mask);
     unsafe {
         core::arch::asm!("dsb sy", options(nomem, nostack));

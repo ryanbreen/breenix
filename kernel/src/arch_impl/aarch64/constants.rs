@@ -87,6 +87,16 @@ pub const SGI_WAKE: u32 = 2;
 /// The receiving CPU re-arms its virtual timer in the SGI handler.
 pub const SGI_TIMER_REARM: u32 = 1;
 
+/// Ask a CPU to move its own slab magazines to the depots
+/// (`memory::kmem::drain_interrupt`, plan section 24.3(4)). Its handler runs
+/// with interrupts masked, also in split-EOI mode.
+pub const SGI_SLAB_DRAIN: u32 = 3;
+
+/// Boot-tests only: runs the slab fixture's armed one-shot action
+/// (`memory/slab_fixture.rs`) for `task/slab_window_oracle.rs`.
+#[cfg(feature = "boot_tests")]
+pub const SGI_TEST_ACTION: u32 = 15;
+
 // ============================================================================
 // GIC Constants
 // ============================================================================

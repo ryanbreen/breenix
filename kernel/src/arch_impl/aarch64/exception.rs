@@ -2582,6 +2582,12 @@ fn dispatch_irq_action(irq_id: u32, frame: *const Aarch64ExceptionFrame) {
                 // proves the CPU CAN receive interrupts, so re-arming the
                 // timer here should make PPI 27 deliverable again.
                 crate::arch_impl::aarch64::timer_interrupt::rearm_timer();
+            } else if irq_id == constants::SGI_SLAB_DRAIN {
+                crate::memory::kmem::drain_interrupt();
+            }
+            #[cfg(feature = "boot_tests")]
+            if irq_id == constants::SGI_TEST_ACTION {
+                crate::memory::slab_fixture::test_sgi();
             }
         }
 
@@ -2748,9 +2754,12 @@ pub extern "C" fn handle_irq(frame: *mut Aarch64ExceptionFrame) {
         }
 
         // Nesting requires the early priority drop performed only in split mode.
+        // The slab drain edits this CPU's magazines, which an interrupt's
+        // hit would also edit, so its handler stays masked (plan 24.3(4)).
         let reopen_nested_irq_window = gic::effective_split_eoi()
             && interrupted_context_had_irqs_unmasked(frame)
-            && !gic::is_spi_level_triggered(irq_id);
+            && !gic::is_spi_level_triggered(irq_id)
+            && irq_id != super::constants::SGI_SLAB_DRAIN;
         if reopen_nested_irq_window {
             // This interrupt stays active until `deactivate_irq`, so when it is
             // the timer's it holds the next tick off with interrupts enabled.

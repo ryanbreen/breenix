@@ -13,6 +13,10 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use super::magazine::{ClassLive, CpuCaches, Kmem};
+#[cfg(target_arch = "aarch64")]
+use super::magazine::owner::{FreezeKind, FreezeTurn, RemoteEnv, WaitEnd};
+#[cfg(target_arch = "aarch64")]
+use crate::arch_impl::aarch64::slab_window::{self, FastRoot};
 use super::slab_cache::{class_of, Backing, Short, Slab, SlabCache, SpinLock, CLASSES, CLASS_COUNT, PAGE};
 
 #[path = "kmem_core.rs"]
@@ -147,7 +151,24 @@ impl Drop for SlabPageOp {
 /// in progress (`Kmem::class_live`), so the release is not complete. The
 /// named caches, descriptors and magazines are not in the stamp: their
 /// pages count page for page.
+///
+/// On ARM64 the classes are read while each owner is frozen
+/// (`with_freeze`), since another CPU's magazines are edited without its lock.
 pub(super) fn stamp_slab_classes(epoch: u64) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    return with_freeze(&KMEM, FreezeKind::Stamp, |turn| {
+        let mut classes = [ClassLive::ZERO; CLASS_COUNT];
+        for (class, stamp) in classes.iter_mut().enumerate() {
+            match KMEM.frozen_class_live(turn, class) {
+                Some(live) => *stamp = live,
+                None => return false,
+            }
+        }
+        *SLAB_STAMP.lock() = SlabStamp { epoch, classes };
+        true
+    })
+    .unwrap_or(false);
+    #[cfg(target_arch = "x86_64")]
     crate::arch_without_interrupts(|| {
         let mut classes = [ClassLive::ZERO; CLASS_COUNT];
         for (class, stamp) in classes.iter_mut().enumerate() {
@@ -321,9 +342,18 @@ fn miss(short: Short) -> Miss {
     }
 }
 
-/// The slab layer as the allocator's front reaches it. Each operation masks
-/// this CPU's interrupts and reads the CPU's identity inside the masked
-/// region, so it neither migrates nor reenters its own lock (6.3).
+/// The slab layer as the allocator's front reaches it.
+///
+/// On x86-64 each operation masks this CPU's interrupts and reads the CPU's
+/// identity inside the masked region, so it neither migrates nor reenters its
+/// own lock (6.3).
+///
+/// On ARM64 a hit runs in a restartable window with interrupts enabled
+/// (`arch_impl/aarch64/slab_window.rs`, plan section 24): the window resolves
+/// the CPU itself and an interrupt before its commit restarts it. A miss
+/// takes the owner's slow path with interrupts masked. A CPU's magazines are
+/// edited only by that CPU; other CPUs ask it to drain them
+/// (`drain_others`, `drain_interrupt`).
 pub(super) struct KernelSmall;
 
 impl Small for KernelSmall {
@@ -335,7 +365,21 @@ impl Small for KernelSmall {
     #[inline]
     fn take(&self, layout: Layout, wait: bool) -> Result<NonNull<u8>, Miss> {
         let class = class_of(layout.size(), layout.align()).ok_or(Miss::Exhausted)?;
-        crate::arch_without_interrupts(|| KMEM.alloc(class, named_cpu(), wait)).map_err(miss)
+        #[cfg(target_arch = "aarch64")]
+        {
+            if let Some(object) = slab_window::pop(class, &SLAB_ROOT) {
+                #[cfg(feature = "profile")]
+                crate::profile::slab_count(crate::profile::WORK_SLAB_TAKE_HIT);
+                return Ok(object);
+            }
+            #[cfg(feature = "profile")]
+            crate::profile::slab_count(crate::profile::WORK_SLAB_TAKE_SLOW);
+            crate::arch_without_interrupts(|| KMEM.owner_alloc(class, named_cpu(), wait)).map_err(miss)
+        }
+        #[cfg(target_arch = "x86_64")]
+        {
+            crate::arch_without_interrupts(|| KMEM.alloc(class, named_cpu(), wait)).map_err(miss)
+        }
     }
 
     #[inline]
@@ -348,6 +392,19 @@ impl Small for KernelSmall {
                 layout.align()
             );
         };
+        #[cfg(target_arch = "aarch64")]
+        {
+            KMEM.check(ptr, class);
+            if slab_window::push(class, ptr, &SLAB_ROOT) {
+                #[cfg(feature = "profile")]
+                crate::profile::slab_count(crate::profile::WORK_SLAB_GIVE_HIT);
+                return;
+            }
+            #[cfg(feature = "profile")]
+            crate::profile::slab_count(crate::profile::WORK_SLAB_GIVE_SLOW);
+            crate::arch_without_interrupts(|| KMEM.owner_free(ptr, class, named_cpu()));
+        }
+        #[cfg(target_arch = "x86_64")]
         crate::arch_without_interrupts(|| KMEM.free(ptr, class, named_cpu()));
     }
 
@@ -359,13 +416,39 @@ impl Small for KernelSmall {
     fn drain_own(&self, wait: bool) {
         crate::arch_without_interrupts(|| {
             if let Some(cpu) = named_cpu() {
+                #[cfg(target_arch = "aarch64")]
+                KMEM.owner_drain_local(cpu, wait);
+                #[cfg(target_arch = "x86_64")]
                 KMEM.drain(cpu, wait);
             }
         });
     }
 
+    #[cfg(target_arch = "x86_64")]
     fn drain(&self, cpu: usize) -> bool {
         crate::arch_without_interrupts(|| KMEM.drain(cpu, false))
+    }
+
+    /// Only the owner drains its magazines: this CPU's here, another CPU's
+    /// through `drain_others`.
+    #[cfg(target_arch = "aarch64")]
+    fn drain(&self, cpu: usize) -> bool {
+        crate::arch_without_interrupts(|| named_cpu() == Some(cpu) && KMEM.owner_drain_local(cpu, false))
+    }
+
+    /// Ask each CPU holding magazines of the classes `wanted` needs (each
+    /// class when `wanted` is absent) to drain them, and wait at most
+    /// `DRAIN_WAIT_NS` for the acknowledgements. This CPU is asked too: the
+    /// thread may have migrated since `drain_own`, and naming its CPU here,
+    /// with interrupts enabled, could leave out the CPU it migrated to.
+    #[cfg(target_arch = "aarch64")]
+    fn drain_others(&self, wanted: Option<Layout>) {
+        let class = wanted.and_then(|layout| class_of(layout.size(), layout.align()));
+        let _end = KMEM.drain_others(class, &mut KernelEnv);
+        #[cfg(feature = "profile")]
+        if _end == WaitEnd::TimedOut {
+            crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_TIMEOUT);
+        }
     }
 
     fn cpus(&self) -> usize {
@@ -375,11 +458,108 @@ impl Small for KernelSmall {
     fn release_freed(&self, target: usize) -> usize {
         crate::arch_without_interrupts(|| {
             if let Some(cpu) = named_cpu() {
+                #[cfg(target_arch = "aarch64")]
+                KMEM.owner_drain_local(cpu, false);
+                #[cfg(target_arch = "x86_64")]
                 KMEM.drain(cpu, false);
             }
             KMEM.shrink(target) + super::slab::release_empty()
         })
     }
+}
+
+/// The ARM64 hit windows' root over `KMEM`, installed with its slot table.
+#[cfg(target_arch = "aarch64")]
+static SLAB_ROOT: FastRoot = FastRoot::new();
+
+/// Point `root` at `kmem`'s slot table, once the table is installed.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn install_root<B: Backing>(root: &FastRoot, kmem: &Kmem<B>) {
+    let probe = CpuCaches::new();
+    root.install(kmem.slots_address(), kmem.slot_count() as u64, probe.pairs_offset(), probe.frozen_offset());
+}
+
+/// A requester's or a freeze controller's CPU, as the owner protocol sees it.
+#[cfg(target_arch = "aarch64")]
+pub(super) struct KernelEnv;
+
+#[cfg(target_arch = "aarch64")]
+impl RemoteEnv for KernelEnv {
+    fn kick(&mut self, cpu: usize) {
+        #[cfg(feature = "profile")]
+        crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_ASK);
+        crate::arch_impl::aarch64::gic::send_sgi(crate::arch_impl::aarch64::constants::SGI_SLAB_DRAIN as u8, cpu as u8);
+    }
+
+    fn now_ns(&mut self) -> u64 {
+        crate::arch_ticks_to_nanos(crate::arch_read_timestamp())
+    }
+
+    /// DAIF.I or DAIF.F: either one holds this CPU's drain interrupt off,
+    /// since VMware delivers the GIC's interrupts as FIQs.
+    fn masked(&self) -> bool {
+        let daif: u64;
+        // SAFETY: reads a status register.
+        unsafe { core::arch::asm!("mrs {}, daif", out(reg) daif, options(nomem, nostack, preserves_flags)) };
+        super::magazine::owner::daif_holds_drain_off(daif)
+    }
+
+    /// `arch_without_interrupts` sets DAIF.I and DAIF.F, so no hit, slow
+    /// path or drain interrupt on this CPU runs inside `f`, and the CPU
+    /// named inside cannot change under it.
+    fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R {
+        crate::arch_without_interrupts(|| f(named_cpu()))
+    }
+
+    fn relax(&mut self) {
+        core::hint::spin_loop();
+    }
+}
+
+/// `SGI_SLAB_DRAIN`'s handler, in hard IRQ context after `handle_irq`'s
+/// rewind: one service step of this CPU's mailbox (`Kmem::drain_interrupt`),
+/// raising the interrupt again if more is due. A `boot_tests` kernel serves
+/// the slab fixture's mailbox the same way, so its oracle reaches this path.
+#[cfg(target_arch = "aarch64")]
+pub fn drain_interrupt() {
+    let Some(cpu) = named_cpu() else { return };
+    #[cfg(feature = "profile")]
+    crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_SERVE);
+    KMEM.drain_interrupt(cpu, &mut KernelEnv);
+    #[cfg(feature = "boot_tests")]
+    super::slab_fixture::drain_interrupt(cpu);
+}
+
+/// Freeze turns a reading or release tries before it is called incomplete.
+#[cfg(target_arch = "aarch64")]
+const FREEZE_TRIES: usize = 50;
+
+/// Run `read` while each owner of `kmem` is frozen with `kind`, with this
+/// CPU's interrupts masked for `read`. The wait for acknowledgements runs
+/// with this CPU's interrupt state as the caller left it. Absent when no
+/// turn completed within `FREEZE_TRIES`.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn with_freeze<B: Backing, R>(kmem: &Kmem<B>, kind: FreezeKind, read: impl FnOnce(&FreezeTurn) -> R) -> Option<R> {
+    let mut env = KernelEnv;
+    for _ in 0..FREEZE_TRIES {
+        let Some(turn) = kmem.freeze_begin(kind, &mut env) else {
+            env.relax();
+            continue;
+        };
+        let end = loop {
+            if let Some(end) = kmem.freeze_step(&turn, &mut env) {
+                break end;
+            }
+            env.relax();
+        };
+        if end == WaitEnd::Complete {
+            let result = crate::arch_without_interrupts(|| read(&turn));
+            kmem.freeze_end(turn);
+            return Some(result);
+        }
+        kmem.freeze_end(turn);
+    }
+    None
 }
 
 /// Install the per-CPU slot table for the `cpus` CPUs the firmware
@@ -403,7 +583,10 @@ pub fn init_cpu_slots(cpus: usize) {
         }
         core::slice::from_raw_parts(table, count)
     };
-    KMEM.install_slots(slots);
+    if KMEM.install_slots(slots) {
+        #[cfg(target_arch = "aarch64")]
+        install_root(&SLAB_ROOT, &KMEM);
+    }
     super::large::init_cpu_arenas(count);
     super::frame_allocator::init_cpu_page_caches(count);
 }
@@ -473,7 +656,19 @@ fn slab_scan(target: usize, _ctx: ReclaimCtx) -> usize {
 /// release could give back, which would offset a leak between two readings
 /// (the review of #3421). The named caches go first, because their slabs'
 /// descriptors return to the descriptor cache `release_cached` empties.
+///
+/// On ARM64 each owner moves its own magazines to the depots under a
+/// `Release` freeze, which holds through the shrinker and the completeness
+/// check, so no owner refills a magazine between them.
 pub fn release_slab_caches() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    return with_freeze(&KMEM, FreezeKind::Release, |_| {
+        super::slab::release_empty();
+        KMEM.shrink(usize::MAX);
+        KMEM.reclaimable() == 0 && super::slab::reclaimable() == 0
+    })
+    .unwrap_or(false);
+    #[cfg(target_arch = "x86_64")]
     crate::arch_without_interrupts(|| {
         super::slab::release_empty();
         let (_, complete) = KMEM.release_cached();
@@ -493,7 +688,13 @@ pub(super) fn init_slab_layer() {
 /// One class's counts. Reading the CPUs' magazines takes their locks with
 /// `try_lock`, so this CPU's interrupts are masked for the read: an
 /// interrupt that allocates must not find this CPU's own lock held.
+///
+/// On ARM64 only this CPU's magazines are read: another owner edits its own
+/// without its lock, so their rounds count as live here.
 fn class_stats(class: usize) -> super::magazine::ClassStats {
+    #[cfg(target_arch = "aarch64")]
+    return crate::arch_without_interrupts(|| KMEM.class_stats_owner(class, named_cpu()));
+    #[cfg(target_arch = "x86_64")]
     crate::arch_without_interrupts(|| KMEM.class_stats(class))
 }
 

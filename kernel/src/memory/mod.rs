@@ -40,6 +40,12 @@ pub mod kva_window;
 pub mod large;
 mod large_check;
 pub mod magazine;
+/// The slab window oracle's private cache. Boot-tests only.
+#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+pub mod slab_fixture;
+/// The slab hit's unit costs, for plan section 24.9. Measurement builds only.
+#[cfg(all(feature = "slab_calibrate", target_arch = "aarch64"))]
+pub mod slab_calibrate;
 pub mod kernel_stack;
 pub(crate) mod kstack_core;
 pub mod layout;
