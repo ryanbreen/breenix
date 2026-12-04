@@ -2,37 +2,59 @@
 
 ## DEV-250 checkpoint
 
-DEV-250 supersedes the low-stock policy below. The requested ordinary hold
-is `H = max(G/4, R)`, where `R` is the existing `F_U` price. Ordinary
-admission and availability start with main's block formula and apply the
-unit guard at H. Releases and cleanup protect R. At a cut below R, writable
-recovery needs a certified non-decreasing schedule that reaches R.
+DEV-250 supersedes DEV-245/246 where they conflict. On a one-ROOT volume
+admission uses two thresholds. `R` is recovery's first COW edit plus one
+bounded cleanup step, the `F_U` price below. `H = max(G/4, R)`.
 
-This revision changes only recovery's FREE index handling. The two-threshold
-admission and handoff changes remain open at the timing stop. The sections
-below describe the draft's current behavior and the earlier evidence.
+- Ordinary allocation, CreateRoot and `f_bavail` use main's block formula
+  with one units guard, `U - grant units >= H`. Metadata grants carry no
+  per-block unit charge.
+- Releases and the cleanup service may spend down to R. Below R a release
+  returns ENOSPC with its name, links and contents unchanged.
+- A release or service step that a publication delays waits for it and
+  retries through main's pressure path.
+- A cut is writable when `U >= R`. Below R, writers get recovery-space EIO
+  unless a certified non-decreasing schedule reaches R.
+- This head removes the low-stock mode, the `4(K-F_U)/3` margin and the
+  per-operation release arithmetic.
 
-DEV-39(2) detail. A recovery trial borrows the FREE index and uses its existing
-undo journal because it can return the old placement on refusal without
-rebuilding either ordering of the installed index.
+DEV-39(2) details recorded at this head:
 
-The release host evaluator took 4.505 s on the sparse 8 GiB fixture with
-100,000 orphan extents, 1,017,751 FREE runs and 8,192 starting COW units.
-It issued 12,261 receipts and counted 6,242,117 node fetches. The meter
-charged a peak of 301,641,616 bytes and the host process reached 92,110,848
-bytes of resident memory. Evaluation alone exceeded the 2 s gate. The
-same host probe took 107.201 s to recover and open a writable core Files
-view, including 106.805 s in recovery. It reached generation 12,263 with
-the orphan removed. Replay publishes each receipt separately, with
-24,522 flush calls across those publications. The host timing excludes
-the outer VFS mount and no in-kernel heap measurement was taken.
+- The release path tries main's estimate grant first. When R refuses it
+  and the open generation retains no grants, a settled private trial admits
+  the release if the post-image FREE stock covers R at its own geometry.
+  With retained grants, the refusal goes to the pressure path, which
+  publishes them first. Reason: a trial that ran with retained grants left
+  their metadata debt unfunded, and the 900-row grant oracle caught it.
+- Recovery steps start at 4,096 extents and halve to 1 against the
+  remaining budget. The step stays stateless, so a restart certifies the
+  same handoff. Reason: the 16-item slice needed more than 100 receipts
+  for an 1,800-extent orphan.
+- The wide-orphan and 2,560-unit fixtures sit below R at whole-tree SPACE
+  pricing. Their tests assert RecoverySpace with the production price and
+  check the work and restart bounds with no route price. Reason: DEV-250(2e)
+  refuses those cuts.
+- The evaluator samples the kernel heap at each meter charge and prints
+  `heap_peak_bytes` and `meter_peak_bytes` on the serial console
+  (DEV-250(4)). Host builds report 0.
 
-The fragmented FREE host check measured 5,919,840 charged bytes before
-the journal fix against its 4 MiB cap. After the fix it passed, replayed
-the handoff, and removed the orphan. The crash-cut and promotion
-checks also passed. The timed probe predates extraction of the
-discard helper. Its 12,261 attempts produced 12,261 receipts without
-using the speculative discard path.
+### DEV-250(3) timing stop
+
+The host release probe used an 8 GiB fixture with about 1.01 million FREE
+runs and a crash-left orphan of 100,000 extents. The evaluator is
+read-only. Writable recovery ran on an APFS clone of the fixture.
+
+| Tail COW units (R) | Evaluation | Receipts / attempts | Writable recovery | Writable open, total |
+| --- | ---: | ---: | ---: | ---: |
+| 8,192 (R = 8,859) | 0.306 s, RecoverySpace | 0 | not run (below R) | not run |
+| 9,000 (R = 8,845) | 29.58 s | 1,107 / 12,035 | 37.83 s | 38.16 s |
+| 12,000 (R = 8,793) | 0.478 s | 26 / 26 | 1.62 s | 1.93 s |
+
+Just above R, each step's halving search runs up to 13 whole-tree trial
+edits before one fits, which takes the worst case past 2 s. Logs are under
+`~/Library/Caches/fastr-rollout/2026-12-03/d10pr3/d10single/two-thresholds/`.
+The earlier 4.505 s evaluation and 107.201 s writable open were measured on
+the pre-DEV-250 code at `b235e0623`.
 
 ## DEV-240 scope
 
@@ -58,71 +80,41 @@ ordinary writes, and restart.
 ### Floor, hold and availability
 
 The floor is counter arithmetic on the live geometry. No tree is read
-(`reserve::single_root_floor`). One cleanup step edits at most 16 extent
-or xattr items of one inode, or finalizes its INODE, INLINE and TRIM items
-and the ORPHAN record, so it copies at most 20 FS leaf paths. SPACE is
-priced at main's whole-tree bound `2n+h`, because one settlement can copy
-each SPACE leaf in turn (ledger line 832). Then
+(`reserve::single_root_floor`). One cleanup step edits a bounded batch of
+extent or xattr items of one inode, or finalizes its INODE, INLINE and TRIM
+items and the ORPHAN record, and the floor prices 20 FS leaf paths for it.
+SPACE is priced at main's whole-tree bound `2n+h`, because one settlement
+can copy each SPACE leaf in turn (ledger line 832). Then
 
 ```text
-F_U = 20*(h_fs+1) + (2*n_space + h_space) + 1     (one unit for the first edit)
-F_B = 4*F_U
-K   = max(floor(G/4), F_U)
-A   = min(A_main, max(0, min(4*(U - K), U - F_U) - s))
+R   = F_U = 20*(h_fs+1) + (2*n_space + h_space) + 1
+F_B = 4*R
+H   = max(floor(G/4), R)
+A   = min(A_main, max(0, 4*(U - H) - s))           (ordinary, f_bavail)
+A_r = min(b - charged - F_B, max(0, 4*(U - R) - s)) (releases, service)
 ```
 
 Here `U` is the live FREE units and `s` the ledger's unspent grant blocks.
-A COW node or a four-block run-end allocation consumes one unit. A single
-data block can cost one unit. DEV-245(1) therefore bounds ordinary grants
-by both `4*(U-K)` and `U-F_U` while placement is unknown. At their
-intersection `s+x = 4*(K-F_U)/3`; a larger grant is safe only when live
-stock leaves more than the hold. This replaces treating a fixed data
-margin as available regardless of the remaining FREE placement. Blocks
-the open transaction already took are absent from `U`. A scratch fork
-uses installed `U` and charges its whole outstanding grant as unspent.
+With U far above H, `A = A_main` and admission and commit cadence equal
+main's.
 
-`f_bavail` uses `A` for an unspecified request. Foreground allocation
-also applies the gross block and hold bounds, but charges the recovery
-floor for the request's actual mix of metadata and data. A metadata node
-costs one unit per four blocks. Each data block may cost one unit;
-the dirty maps of the open and frozen generations supply the upper bound on
-data blocks still owed by earlier grants.
-
-Low-stock checkpoints
-skip optional access-time edits to keep COW capacity available for releases.
-A release at or above the floor retains main's exemption from `G`. It is bounded by
-`b - charged - F_B` and `4*(U - F_U) - s`. Commit-time TRIM and DEAD
-reap use this gate on a single-root volume. An unedited fence preserves
-the ROOT record and can mature PENDING without allocating a replacement
-for an identical record.
-
-| Volume | Geometry | `F_U` | `K` | `f_bavail` (main) |
+| Volume | Geometry | `R` | `H` | `f_bavail` (main) |
 | --- | --- | ---: | ---: | ---: |
-| 8 GiB rig seed | FS level 1; SPACE level 1, 79 nodes; `G = 10,485` | 200 | 2,621 | 485,826 (1,933,621) |
-| 64 MiB suite scratch | FS level 0, one SPACE leaf, one FREE run of 16,352 blocks; `G = 4,096` | 23 | 1,024 | 4,065 (12,256) |
+| 8 GiB rig seed | FS level 1; SPACE level 1, 79 nodes; `G = 10,485`; U = 486,026 | 200 | 2,621 | 1,933,620 (1,933,621) |
+| 64 MiB suite scratch | FS level 0, one SPACE leaf, one FREE run of 16,352 blocks; `G = 4,096` | 23 | 1,024 | 12,256 (12,256) |
 
 Figures use the FREE and tree census in
 `~/Library/Caches/fastr-rollout/2026-12-03/d10/bench-geometry.txt` and the
-formula above. Ordinary admission reads stored FREE and geometry counters
-and computes the bounds at the existing reservation lock.
+formula above. They are arithmetic, not mounted measurements.
 
-### Low stock (DEV-246)
-
-When the installed cut has `0 < U < F_U`, ordinary allocation returns
-ENOSPC and `f_bavail = 0`. Recovery settles outstanding mandatory
-cleanup before handing off a writable mount. Foreground releases price a
-private post-image. The immediate cut must still fund one COW unit.
-Newly released committed ranges enter PENDING, and their coalesced stock
-is credited only when the device's reader bound permits their future
-promotion under the existing reuse rule. The operation must cover both
-starting counters. A pinned last-link unlink refuses before changing the
-name, links, or contents. The installed FREE counter determines when the
-volume leaves low stock. No on-disk state or reuse generation changes.
+Checkpoints of a cut below H skip optional access-time edits. Below H an
+unedited fence keeps the ROOT record and can mature PENDING without
+allocating a replacement for an identical record.
 
 ### Writable recovery and RS1
 
 `recover_detailed` counts ROOT items in the selected cut. With exactly one,
-it runs the slice-2 evaluator with no route price before any device
+it runs the slice-2 evaluator, priced at R, before any device
 write, including slot repair. A space refusal returns EIO at the
 `recovery-space` stage. Other evaluation failures report
 `recovery-evaluate` (RS2 in the full checker), separate from RS1. Evaluation
@@ -174,6 +166,27 @@ main `6607658ae` with only the check applied. Logs are in
 | Single-root orphan on a sparse SPACE tree with 2,838 nodes | `6ca70725e`: evaluator returns `Limit` before any write | Certifies cleanup and the same handoff on cold restart from both published cuts |
 | ARM64 production point-edit lookup (`tests/arm64_breenfs_point_lookup_test.py`) | Integer-log trap branches in the unmetered `search_in` specializations | Metering has no trap branch; metered stores retain the same charge for valid nodes |
 
+DEV-250 checks, committed first at `a7756ca32` and run against the
+production code at `f3b6e1ff6` (`run2-check-red.log` in the
+`two-thresholds` notes):
+
+| Check (`recovery_step.rs`, `recovery_space.rs`) | Before DEV-250 | Head |
+| --- | --- | --- |
+| One-ROOT `f_bavail` is main's less at most H | red: far below main's | min(main, 4(U - H) - s) |
+| Allowance at U = H + 480 and at U = H | red: 1,377 blocks | 1,504 blocks; 0 at U = H |
+| Closed small-file unlink at U = R + 4 | green control | succeeds |
+| Pinned unlink at U = R | red: admitted | ENOSPC, name, links and contents kept |
+| Below R with no restoring schedule | red: writable | EIO before any write |
+| Recovery restores R before handoff (14 units, R = 23) | red: handoff below R | handoff at or above R |
+| Release during a publication | green control | waits and succeeds |
+| Service step between R and H | green control | reaps |
+| 1,800-extent orphan receipts | red: more than 4 | at most 8 |
+
+In the earlier table, the Head column of the pinned-unlink and
+fragmented-hold rows records the DEV-245/246 head. At this head the pinned
+unlink at R refuses as shown in the DEV-250 table, and the fragmented hold
+(U = H = 1,024) still gives `f_bavail = 0`.
+
 The wide-tree host check measured 78.5 ms in evaluation and 2.78 s in
 recording-device replay, excluding the cold-restart assertions.
 
@@ -200,18 +213,17 @@ writable replay or VFS setup. A separate 1,024-extent cut evaluated in
 
 ### Production changes against main (D10-1R)
 
-| Entry point | Main | D10-1R |
+| Entry point | Main | D10-1R (DEV-250) |
 | --- | --- | --- |
-| Unlink, rmdir, truncate-shrink, remove-xattr on a single-ROOT mount | admitted against `b - charged` | above the floor grants preserve `F`; below it a release is admitted from its private settled post-image |
-| Create, write, other ordinary allocation on a single-ROOT mount | admitted against `b - G - charged` | bounded by the hold and the split-run floor; ENOSPC below `F_U` |
-| `statfs` on a single-ROOT mount | `f_bavail = b - G - charged` | `f_bavail = A` |
-| `statfs` after filling the 64 MiB scratch to ENOSPC (guest case `enospc/bavail-excludes-reserve`) | `f_bavail = f_bfree - 4096` (131 at `f_bfree = 4,227`) | `f_bavail = 120` at `f_bfree = 4,227` (ledger line 842); the case bounds `f_bavail <= f_bfree - 4096` (DEV-243(1)) |
+| Create, write, CreateRoot and `f_bavail` on one ROOT | `b - G - charged` | min(main, 4(U - H) - s); no per-block unit charge on metadata grants |
+| Unlink, rmdir, truncate-shrink and remove-xattr on one ROOT | admitted against `b - charged` | main's estimate against R; when R refuses and no grants are retained, a settled private trial admits it if the post-image covers R; otherwise main's pressure path publishes and retries; below R, ENOSPC with the name, links and contents kept |
+| Commit-time TRIM and DEAD reap | block-only release grant | admitted against R; below H an unedited fence keeps the ROOT record |
 | `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
-| Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | geometry-scaled iteration and restart, writable low stock after mandatory cleanup, and EIO at `recovery-space` for `U = 0` |
-| Recovery evaluator and replay FREE accounting | no bounded recovery evaluator | carry one FREE index between steps and reverse only the edited ranges on a rejected trial |
+| Writable mount or recovery of a single-ROOT cut | main's orphan loop | writable at U >= R after a certified schedule priced at R; steps of 4,096 extents halving to 1; EIO at `recovery-space` below R with no non-decreasing schedule to R |
 | `breenfs-check --full` on such a cut | no recovery-space finding | RS1 for recovery-space and RS2 for other evaluator failures, exit 4 |
-| Commit-time TRIM and DEAD reap | block-only release grant | single-root worker uses unit-aware release admission |
-| Snapshot or clone creation, and volumes with more than one ROOT | exact | unchanged |
+| Recovery evaluator | no bounded recovery evaluator | carries one FREE index between steps, journals edited ranges, and prints its kernel heap and meter peaks |
+| `statfs` after filling the 64 MiB scratch to ENOSPC (guest case `enospc/bavail-excludes-reserve`) | `f_bavail = f_bfree - 4096` | the case bounds `f_bavail <= f_bfree - 4096` (DEV-243(1)); not re-measured at this head |
+| Volumes with more than one ROOT | exact | unchanged |
 
 ### Design details (DEV-39(2))
 
@@ -221,8 +233,7 @@ writable replay or VFS setup. A separate 1,024-extent cut evaluated in
 - The mount keeps the installed generation's FREE units next to its
   superblock, updated at each install, because the D8 scratch fork has no
   FREE index to read.
-- A low-stock release waits and revalidates through ordinary publication admission when the view is scratch-backed or has uncaptured dirty data, because neither view can price a settled post-image.
-- Foreground allocation passes the data portion of a grant to the unit bound, because a four-block tree node cannot incur the split cost of four separate data blocks.
+- A release that needs a settled trial waits and revalidates through ordinary publication admission when the view has a log or uncaptured dirty data, because neither view can price a settled post-image.
 - A single-root refusal records the operation's own limit (`A`, or the
   release limit) as the ledger observation's last field, where main records
   `A_main`.
@@ -233,9 +244,8 @@ writable replay or VFS setup. A separate 1,024-extent cut evaluated in
   publication backstop asks one block past the release limit, which now
   leaves `F`. The orphan-recovery check expects the evaluator's certified
   handoff generation instead of main's single cleanup commit.
-- Root creation gets its own `Operation::CreateRoot`, admitted as
-  `Allocate` on main's gate, so the first snapshot or clone does not take the
-  single-root hold.
+- Root creation keeps its own `Operation::CreateRoot`. Under DEV-250(4)
+  it takes the H guard like ordinary allocation.
 - The writable refusal for the zero-unit cut is a green control on main,
   which already returns EIO there without a write. The legacy checks moved
   from the two-ROOT "low" TRIM fixture to a single-ROOT orphan fixture,
@@ -259,10 +269,9 @@ writable replay or VFS setup. A separate 1,024-extent cut evaluated in
 
 ### Open review decisions for D10-1R
 
-- **Advertised availability (DEV-245(1)).** The figures above still use the worst-case all-data bound, even on a pristine volume. Decide whether to report that bound or report the block-and-hold allowance and constrain outstanding data placement separately. `Transaction::reserve_extent` currently uses `FreeIndex::choose` without a unit floor. A larger advertised allowance needs a placement and progress rule for volumes with many short runs.
-- **Worker cleanup (DEV-246(1a)).** At `U < F_U`, the single-root service grant allows 0 COW units, even for a TRIM or DEAD step with a stock-neutral settled successor. A foreground shrink checks its first batch only. The worker needs settled admission for each continuation, and a ruling is needed if progress requires carrying a funded prefix across PENDING publication and promotion.
-- **Mount evaluation (DEV-246(2)).** The combined fragmented, many-extent probe exceeds 2 s. Each candidate trial clones both FREE indexes. The coordinator needs to settle a new bound on candidate preparation that retains the read-only evaluation and restart checks.
-- **Small-file release (DEV-246(1a)).** A low-stock volume can contain only closed files whose individual releases cannot cover their COW cost. The per-operation stock test refuses each one. Decide whether to fund a bounded batch of closed releases as one settled post-image, with the pinned last-link refusal and the reuse fence still enforced.
+DEV-250 settles the DEV-245(1) and DEV-246 decisions recorded here earlier.
+Issue #3544 tracks the open findings, including the DEV-250(3) timing stop:
+evaluation just above R exceeds 2 s on the fragmented 8 GiB fixture.
 
 ## Original contract and multi-root design record
 
