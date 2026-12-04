@@ -1,5 +1,75 @@
 # D10 · BreenFS recovery space contract
 
+## DEV-257: the cleanup service's floor R0
+
+DEV-257 settles the orphan at exactly U = R with option (a) and a named
+floor. A one-ROOT volume now has three thresholds, each with one owner,
+defined together in `reserve.rs`:
+
+| Threshold | Owner | Stops at | Code |
+| --- | --- | --- | --- |
+| H = max(G/4, R) | ordinary allocation, root creation, `f_bavail` | H | `Ledger::single_root_hold` |
+| R, first COW edit plus one bounded cleanup step | releases (unlink, rmdir, truncate, remove-xattr, overwrite rename, last-snapshot delete) | R | `single_root_floor` |
+| R0, recovery's first COW edit | the cleanup service (trim, orphan and reap steps), under the per-step rule | R0 | `single_root_service_floor` |
+
+R0 <= R <= H: R0 prices fewer paths and items than R's step, and H is
+max(G/4, R). The writer's service grants
+(`FrozenGeneration::reserve_service`, for trims, orphan steps and reaps)
+and the settled service step (`settled_service`) now use R0 where they
+used R. Release admission and the writable-mount rule are unchanged: a
+cut is writable at U >= R, and below R the evaluator must certify a
+non-decreasing schedule that reaches R.
+
+| Heights (FS, SPACE) | R units | R0 units | R0 blocks |
+| --- | ---: | ---: | ---: |
+| (0, 0) | 7 | 7 | 28 |
+| (0, 1) | 157 | 61 | 244 |
+| (1, 1) | 690 | 100 | 400 |
+| (2, 1) | 971 | 139 | 556 |
+| (1, 2) | 1,332 | 190 | 760 |
+| (2, 2) | 2,105 | 265 | 1,060 |
+
+At one-leaf geometry (0, 0) R0 equals R, because the 20-path step and the
+one-path edit copy the same single nodes.
+
+Check first: `snapshot_ioctl.rs`
+`mounted_worker_reclaims_the_orphan_at_r_without_crossing_r0`, committed
+at 0604d5a69. The test mounts the line-889 fixture (1,800-extent orphan,
+U = R = 971) and runs the mounted worker until inode 16 is gone. After
+each pass it checks two things:
+
+- the installed cut holds at least its own R0;
+- that durable cut, which is what a crash between steps leaves, mounts
+  writable.
+
+Eight identical cuts in a row fail the test as a stalled service. On the
+old admission it fails at pass 8 at 971 units with 1,800 of 1,800 extents left.
+With R0 the worker reclaims the orphan in 113 passes. The first four cuts
+are below R (946, 921, 941 and 961 units; the lowest is 921, against
+R0 = 139), and each of them mounts writable through the evaluator.
+The stock then climbs as PENDING is promoted, to 3,279 units at the last
+cut, whose heights are (0, 1).
+
+DEV-39(2) details at this head:
+
+- **R0's arithmetic.** R0 is R's counter arithmetic for one FS leaf path
+  that releases no item (`edit_floor(h_fs, h_space, 1, 0)`; R is
+  `edit_floor(h_fs, h_space, 20, 16)`). Reason: the ruling defines R0 as
+  recovery's first COW edit, and pricing that edit with the same bound
+  R uses for the step keeps R0 <= R without a second model of a COW edit.
+- **One floor field.** `SingleRoot::floor` carries the floor that binds
+  the admission: R for ordinary and release admission, R0 for a service
+  grant. No new `Operation` variant was added. Reason: a service grant
+  already goes through the release limit (`release_single_root`) with
+  main's release exemption; only the floor differs.
+- **The fence.** An unchanged publication still fences when the service
+  cannot take its step. That now happens at R0 rather than at R.
+- **The replaced worker check.** The worker check at R (`4fc6cab5a`)
+  asserted that each cut kept R and that the orphan stayed at U = R. That
+  was the behaviour DEV-257 rejects. The new check uses the same fixture
+  and keeps the writable remount. It drops the old R + 100 case, because
+  a start at U = R now takes a step on its first pass.
+
 ## Review answer at 8cec8b771 (#3542, one Critical, four Majors)
 
 Each finding has its check committed first, red on the code before its
@@ -63,7 +133,7 @@ DEV-39(2) details at this head:
   DIR_ENTRY offset. `rename-edge-N` adds 6,000 FREE blocks in three-block
   runs to `unlink-edge-N`.
 
-### Open: the orphan at exactly R (needs a ruling)
+### The orphan at exactly R (settled by DEV-257, option (a); see above)
 
 At U = R no service step can keep R: an orphan step spends COW units and
 releases its extents to PENDING, not FREE. DEV-222(2) and DEV-227(1b)
@@ -287,11 +357,16 @@ C_space = 6*(N_fs + 1) + 3*16 + 3             (allocation and release records,
                                               item heads, the ROOT update)
 N_space = 2*copies(h_space, C_space) + 1      (each copy may split, a new root)
 R   = F_U = N_fs + N_space + 1                (and the first edit's node)
+R0  = the same with 1 path and 0 items        (recovery's first COW edit, DEV-257)
 F_B = 4*R
 H   = max(floor(G/4), R)
-A   = min(A_main, max(0, 4*(U - H) - s))           (ordinary, f_bavail)
-A_r = min(b - charged - F_B, max(0, 4*(U - R) - s)) (releases, service)
+A   = min(A_main, max(0, 4*(U - H) - s))             (ordinary, f_bavail)
+A_r = min(b - charged - F_B, max(0, 4*(U - R) - s))   (releases)
+A_s = min(b - charged - 4*R0, max(0, 4*(U - R0) - s)) (cleanup service)
 ```
+
+DEV-257 replaced the service's R with R0 in `A_s` and in the settled
+service step; see "DEV-257: the cleanup service's floor R0" at the top.
 
 Here `U` is the live FREE units and `s` the ledger's unspent grant blocks.
 With U far above H, `A = A_main` and admission and commit cadence equal
