@@ -83,11 +83,14 @@ if [[ -f "${DEPS_DIR}/Cargo.toml" ]]; then
     CARGO_BIN="${SYSROOT}/bin/cargo"
     [[ -x "$CARGO_BIN" ]] || CARGO_BIN="$(command -v cargo || true)"
     DEPS_TARGET="${DEPS_DIR}/target"
-    # The suites run on the host, so the crates are built for the host whatever
-    # CARGO_BUILD_TARGET says, and their search directory is taken from the
-    # artifact paths Cargo reports rather than assumed.
-    if [[ -n "$CARGO_BIN" ]] && DEPS_EXTERNS="$(
-        env -u CARGO_BUILD_TARGET RUSTC="${SYSROOT}/bin/rustc" "$CARGO_BIN" build --release --locked --quiet \
+    # The suites run on the host, so the crates are built for the host triple
+    # named explicitly (overriding CARGO_BUILD_TARGET and any build.target in a
+    # Cargo config the caller's directory picks up), and their search directory
+    # is taken from the artifact paths Cargo reports rather than assumed.
+    HOST_TRIPLE="$("${SYSROOT}/bin/rustc" -vV | sed -n 's/^host: //p')"
+    if [[ -n "$CARGO_BIN" && -n "$HOST_TRIPLE" ]] && DEPS_EXTERNS="$(
+        RUSTC="${SYSROOT}/bin/rustc" "$CARGO_BIN" build --release --locked --quiet \
+            --target "${HOST_TRIPLE}" \
             --manifest-path "${DEPS_DIR}/Cargo.toml" --target-dir "${DEPS_TARGET}" \
             --message-format=json | python3 "${DEPS_DIR}/externs.py"
     )"; then
