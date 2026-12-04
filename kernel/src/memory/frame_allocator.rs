@@ -652,38 +652,51 @@ pub(crate) fn allocated_site(pfn: u64) -> Option<&'static Location<'static>> {
     unsafe { FRAME_SITES[index].load(Ordering::Acquire).as_ref() }
 }
 
+/// A frame's census file and owner class (`FrameOwner`'s number, 0 when the
+/// census cannot name one), for a frame tally.
+#[cfg(feature = "boot_tests")]
+fn tally_describe(site: u16, owner: u8) -> (Option<&'static str>, usize) {
+    let file = site_file(site);
+    let class = FrameOwner::from_tag(owner).or_else(|| file.map(|file| FrameOwner::of_site(file, false)));
+    (file, class.map_or(0, |owner| owner as usize))
+}
+
+/// Whether a boot-oracle frame tally is armed, so block paths walk their
+/// frames for it only then.
+#[inline]
+fn tally_armed() -> bool {
+    #[cfg(feature = "boot_tests")]
+    return super::frame_tally::armed();
+    #[cfg(not(feature = "boot_tests"))]
+    return false;
+}
+
 /// Tell an armed boot-oracle frame tally (`frame_tally`) about a claim.
 #[inline]
 fn tally_claim(pfn: u64, site: u16, owner: u8) {
     #[cfg(feature = "boot_tests")]
-    super::frame_tally::note_claim(pfn, || {
-        let file = site_file(site);
-        let class = FrameOwner::from_tag(owner).or_else(|| file.map(|file| FrameOwner::of_site(file, false)));
-        (file, class.map_or(0, |owner| owner as usize))
-    });
+    super::frame_tally::note_claim(pfn, || tally_describe(site, owner));
     #[cfg(not(feature = "boot_tests"))]
     let _ = (pfn, site, owner);
 }
 
-/// A returning frame's site, read before its return only while a tally is
-/// armed; 0 otherwise.
+/// A returning frame's site and owner tag, read before its return only while
+/// a tally is armed; (0, 0) otherwise.
 #[inline]
-fn tally_site(meta: &FrameMetaMap, pfn: u64) -> u16 {
-    #[cfg(feature = "boot_tests")]
-    if super::frame_tally::armed() {
-        return meta.entry(pfn).map_or(0, |entry| entry.site());
+fn tally_site(meta: &FrameMetaMap, pfn: u64) -> (u16, u8) {
+    if tally_armed() {
+        return meta.entry(pfn).map_or((0, 0), |entry| (entry.site(), entry.owner()));
     }
-    let _ = (meta, pfn);
-    0
+    (0, 0)
 }
 
 /// Tell an armed frame tally about a returned frame.
 #[inline]
-fn tally_return(pfn: u64, site: u16) {
+fn tally_return(pfn: u64, (site, owner): (u16, u8)) {
     #[cfg(feature = "boot_tests")]
-    super::frame_tally::note_return(pfn, || site_file(site));
+    super::frame_tally::note_return(pfn, || tally_describe(site, owner));
     #[cfg(not(feature = "boot_tests"))]
-    let _ = (pfn, site);
+    let _ = (pfn, site, owner);
 }
 
 /// A user-facing frame request: the testing build's simulated exhaustion
@@ -861,8 +874,10 @@ pub fn alloc_pages(order: u8, limit: Want, ctx: Ctx) -> Result<BlockLease, Alloc
         })?;
         match meta.claim_block(pfn, order, site, 0, class as u8) {
             Ok(lease) => {
-                for frame in pfn..pfn + (1 << order) {
-                    tally_claim(frame, site, 0);
+                if tally_armed() {
+                    for frame in pfn..pfn + (1 << order) {
+                        tally_claim(frame, site, 0);
+                    }
                 }
                 return Ok(lease);
             }
@@ -886,8 +901,10 @@ pub fn return_block(lease: BlockLease) -> ReturnOutcome {
     match meta.return_block(lease) {
         Ok((pfn, order)) => {
             let site = tally_site(meta, pfn);
-            for frame in pfn..pfn + (1 << order) {
-                tally_return(frame, site);
+            if tally_armed() {
+                for frame in pfn..pfn + (1 << order) {
+                    tally_return(frame, site);
+                }
             }
             let zone = meta.entry(pfn).map_or(DMA32, |entry| entry.zone() as usize);
             KernelZones.with(zone, true, |z| z.free(meta, pfn, order));

@@ -36,7 +36,10 @@ fn a_frame_the_set_never_held_is_not_removed() {
     assert_eq!(set.remove(7), None);
     set.note_foreign(5);
     let reading = set.reading();
-    assert_eq!((reading.live(), reading.foreign[5], reading.net()), (0, 1, -1));
+    assert_eq!(
+        (reading.live(), reading.foreign[5], reading.net()),
+        (0, 1, -1)
+    );
 }
 
 #[test]

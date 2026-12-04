@@ -3054,7 +3054,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
         // (anti-vacuity), the window kept 0 of the frames it claimed, and it
         // returned 0 frames it did not claim.
         if !window.kept_nothing()
-            || window.reading.foreign != 0
+            || window.reading.foreign.iter().sum::<u64>() != 0
             || window.reading.taken.iter().sum::<u64>() < custody_frames
         {
             return TestResult::Fail("F4: failed exec kept a frame it claimed");

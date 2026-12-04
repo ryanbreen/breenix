@@ -10,23 +10,24 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// Owner classes a slot can carry (3 bits).
-pub const CLASSES: usize = 8;
+/// Classes a slot can carry (4 bits): `FrameOwner`'s 7 owners, 0 for a site
+/// the census does not name, and the tally's own classes above them.
+pub const CLASSES: usize = 16;
 
 const EMPTY: u64 = 0;
 /// A slot whose frame came back. Lookups probe past it; inserts reuse it.
 const GONE: u64 = u64::MAX;
 
 fn encode(pfn: u64, class: usize) -> u64 {
-    ((pfn + 1) << 3) | (class as u64 & 7)
+    ((pfn + 1) << 4) | (class as u64 & 15)
 }
 
 fn pfn_of(slot: u64) -> u64 {
-    (slot >> 3) - 1
+    (slot >> 4) - 1
 }
 
 fn class_of(slot: u64) -> usize {
-    (slot & 7) as usize
+    (slot & 15) as usize
 }
 
 /// What a tally holds at one reading.
@@ -36,8 +37,9 @@ pub struct Reading {
     pub taken: [u64; CLASSES],
     /// Of those, frames returned, by class.
     pub returned: [u64; CLASSES],
-    /// Frames the owner returned that were not claimed under the tally.
-    pub foreign: u64,
+    /// Frames the owner returned that were not claimed under the tally, by
+    /// the class of the code that allocated them.
+    pub foreign: [u64; CLASSES],
     /// An insert found no free slot; the reading undercounts and fails.
     pub overflowed: bool,
 }
@@ -50,10 +52,15 @@ impl Reading {
         taken.saturating_sub(returned)
     }
 
+    /// Claimed under the tally in `class` and not returned.
+    pub fn kept(&self, class: usize) -> u64 {
+        self.taken[class].saturating_sub(self.returned[class])
+    }
+
     /// The frame balance the global used-frame count gave the old oracles,
     /// restricted to this tally: claimed and kept, less foreign returns.
     pub fn net(&self) -> i64 {
-        self.live() as i64 - self.foreign as i64
+        self.live() as i64 - self.foreign.iter().sum::<u64>() as i64
     }
 }
 
@@ -61,7 +68,7 @@ pub struct TallySet<const N: usize> {
     slots: [AtomicU64; N],
     taken: [AtomicU64; CLASSES],
     returned: [AtomicU64; CLASSES],
-    foreign: AtomicU64,
+    foreign: [AtomicU64; CLASSES],
     overflowed: AtomicBool,
 }
 
@@ -71,7 +78,7 @@ impl<const N: usize> TallySet<N> {
             slots: [const { AtomicU64::new(EMPTY) }; N],
             taken: [const { AtomicU64::new(0) }; CLASSES],
             returned: [const { AtomicU64::new(0) }; CLASSES],
-            foreign: AtomicU64::new(0),
+            foreign: [const { AtomicU64::new(0) }; CLASSES],
             overflowed: AtomicBool::new(false),
         }
     }
@@ -86,10 +93,9 @@ impl<const N: usize> TallySet<N> {
         for slot in &self.slots {
             slot.store(EMPTY, Ordering::Relaxed);
         }
-        for count in self.taken.iter().chain(&self.returned) {
+        for count in self.taken.iter().chain(&self.returned).chain(&self.foreign) {
             count.store(0, Ordering::Relaxed);
         }
-        self.foreign.store(0, Ordering::Relaxed);
         self.overflowed.store(false, Ordering::SeqCst);
     }
 
@@ -141,8 +147,8 @@ impl<const N: usize> TallySet<N> {
     }
 
     /// Count a frame the owner returned that the set does not hold.
-    pub fn note_foreign(&self) {
-        self.foreign.fetch_add(1, Ordering::SeqCst);
+    pub fn note_foreign(&self, class: usize) {
+        self.foreign[class % CLASSES].fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn reading(&self) -> Reading {
@@ -150,8 +156,8 @@ impl<const N: usize> TallySet<N> {
         for class in 0..CLASSES {
             reading.taken[class] = self.taken[class].load(Ordering::SeqCst);
             reading.returned[class] = self.returned[class].load(Ordering::SeqCst);
+            reading.foreign[class] = self.foreign[class].load(Ordering::SeqCst);
         }
-        reading.foreign = self.foreign.load(Ordering::SeqCst);
         reading.overflowed = self.overflowed.load(Ordering::SeqCst);
         reading
     }

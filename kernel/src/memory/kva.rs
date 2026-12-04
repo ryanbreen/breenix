@@ -150,12 +150,12 @@ pub(super) fn table_stamp() -> Option<(u64, u64)> {
     (ended == TABLE_GROWTH_BEGIN.load(Ordering::SeqCst)).then_some((ended, pages))
 }
 
-/// The windows' table pages and extent-node pages now. Neither is a heap
-/// frame (`kmem::heap_frames`), and a window keeps its tables across unmaps
-/// and its node pages for the boot, so a boot oracle's frame reading names
-/// their growth separately.
-pub(crate) fn structure_pages() -> (usize, usize) {
-    (TABLE_PAGES.load(Ordering::Relaxed), NODE_PAGES.load(Ordering::Relaxed))
+/// The windows' extent-node pages, which `add_node_page` adds for the rest
+/// of the boot. With `table_stamp`'s table pages, a boot oracle's frame tally
+/// bounds the window structure an operation may keep (`frame_tally`).
+#[cfg(feature = "boot_tests")]
+pub(super) fn node_pages() -> usize {
+    NODE_PAGES.load(Ordering::Relaxed)
 }
 
 struct Windows {

@@ -2375,6 +2375,14 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
     {
         return TestResult::Fail("retire leak oracle: the cohort kept a frame it claimed");
     }
+    // An extra return of a frame the cohort did not claim. Other threads'
+    // kernel stacks, which this thread's deferred reclamation frees, are
+    // the one class exempt.
+    if window.foreign_beyond_stacks() != 0 {
+        return TestResult::Fail(
+            "retire leak oracle: the cohort returned a frame it did not claim",
+        );
+    }
     if leaf_mappings_recorded_delta != expected_leaves
         || leaf_mappings_released_delta != expected_leaves
         || leaf_frames_returned_delta != expected_leaves
@@ -2469,17 +2477,31 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
     if refusal_counters_after != refusal_counters_before {
         return TestResult::Fail("retire cohort triggered an unexpected frame refusal");
     }
+    // Since 403f55016 an ARM64 exit hands its leaves to the bounded
+    // retirement pipeline instead of walking them under PM, as x86 exits
+    // already did, so both arches now require 0 leaf walks under PM and a
+    // nonzero FD-close workload (DEV-242(3a)).
+    #[cfg(target_arch = "aarch64")]
+    crate::serial_println!(
+        "[PT_RETIRE_UNDER_PM:aarch64:masked_walked={}:fd_closes={}]",
+        TEARDOWN_MASKED_FRAMES_WALKED
+            .aggregate()
+            .saturating_sub(masked_frames_walked_before),
+        FD_CLOSES_UNDER_PM
+            .aggregate()
+            .saturating_sub(fd_closes_under_pm_before)
+    );
     #[cfg(target_arch = "aarch64")]
     if TEARDOWN_MASKED_FRAMES_WALKED
         .aggregate()
         .saturating_sub(masked_frames_walked_before)
-        == 0
+        != 0
         || FD_CLOSES_UNDER_PM
             .aggregate()
             .saturating_sub(fd_closes_under_pm_before)
             == 0
     {
-        return TestResult::Fail("retained pre-P7 under-PM baseline unexpectedly disappeared");
+        return TestResult::Fail("ARM64 deferred exits walked leaves or lost the FD workload");
     }
     #[cfg(target_arch = "x86_64")]
     if TEARDOWN_MASKED_FRAMES_WALKED
@@ -4169,10 +4191,13 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
     window.print("EXEC_DETACH");
     // Frames the window claimed and kept, and the frames of the kernel stacks
     // it claimed that it gave back.
-    let stack_residual = window.reading.live() as i64;
+    let stack_residual = window.kept() as i64;
     let kstack_frames_released = window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS];
     if window.reading.overflowed && first_failure.is_none() {
         first_failure = Some("exec detach frame tally overflowed");
+    }
+    if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {
+        first_failure = Some("exec detach returned a frame it did not claim");
     }
     let table_frames_recorded_delta = PT_TABLE_FRAMES_RECORDED
         .aggregate()
@@ -5294,7 +5319,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
 
     let construct_window = construct_window.close();
     construct_window.print("INIT_CONSTRUCT");
-    let construct_residual = construct_window.reading.live() as i64;
+    let construct_residual = construct_window.kept() as i64;
     let designation_window = match crate::memory::frame_tally::OracleWindow::open() {
         Ok(window) => window,
         Err(reason) => return TestResult::Fail(reason),
@@ -5714,11 +5739,17 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     let reserved_collisions = init_reserved_pid_collisions_total();
     let designation_window = designation_window.close();
     designation_window.print("INIT_DESIGNATION");
-    let designation_balance = designation_window.reading.live() as i64;
+    let designation_balance = designation_window.kept() as i64;
     if (construct_window.reading.overflowed || designation_window.reading.overflowed)
         && first_failure.is_none()
     {
         first_failure = Some("init designation frame tally overflowed");
+    }
+    if (construct_window.foreign_beyond_stacks() != 0
+        || designation_window.foreign_beyond_stacks() != 0)
+        && first_failure.is_none()
+    {
+        first_failure = Some("init designation returned a frame it did not claim");
     }
     core::mem::drop(reclaim_owner);
 
