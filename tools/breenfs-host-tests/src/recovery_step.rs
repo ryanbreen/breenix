@@ -608,6 +608,58 @@ fn single_root_low_stock_allows_productive_release_only() {
     fs.shutdown("unlink-edge", u64::MAX).unwrap();
 }
 
+#[test]
+fn single_root_productive_unlink_waits_for_publication() {
+    use super::super::preempt::context::{self, Event};
+    use std::{cell::RefCell, rc::Rc, sync::mpsc, thread, time::Duration};
+
+    let disk = recovery_fixture("unlink-edge");
+    let fs = mount_fixture(disk.clone());
+    assert_eq!(installed_stock(&disk), (14, 23));
+    let (frozen, await_freeze) = mpsc::channel();
+    let (resume, await_resume) = mpsc::channel();
+    let worker_fs = fs.clone();
+    let publisher = thread::spawn(move || {
+        let mut frozen = Some(frozen);
+        context::observer(Some(Box::new(move |event| {
+            if matches!(event, Event::Phase { op: "commit", phase: "apply-touches", begin: true }) {
+                if let Some(frozen) = frozen.take() {
+                    frozen.send(()).unwrap();
+                    await_resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+            }
+        })));
+        let result = measurement::as_worker(&worker_fs, || {
+            worker_fs.commit_generation_up_to(0, u64::MAX, true)
+        });
+        context::observer(None);
+        result
+    });
+    await_freeze.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(fs.inner.state.lock().pending.is_some());
+
+    let resume = Rc::new(RefCell::new(Some(resume)));
+    let on_wait = resume.clone();
+    context::observer(Some(Box::new(move |event| {
+        if matches!(event, Event::CommitWait { .. }) {
+            if let Some(sender) = on_wait.borrow_mut().take() {
+                sender.send(()).unwrap();
+            }
+        }
+    })));
+    let result = fs.unlink_file(2, b"fill", &|_, _| Ok(()));
+    context::observer(None);
+    let before_wait = resume.borrow_mut().take();
+    let waited = before_wait.is_none();
+    if let Some(sender) = before_wait {
+        sender.send(()).unwrap();
+    }
+    assert_eq!(publisher.join().unwrap(), Ok(true));
+    assert_eq!(result, Some(Ok(())));
+    assert!(waited);
+    assert_eq!(fs.lookup(2, b"fill"), Err(Errno(ENOENT)));
+}
+
 // DEV-241(3), ledger line 835: deleting the last additional ROOT is a
 // transition into the single-root contract. With four COW units, main's
 // exact delete installs (4,080 blocks, 0 units), a cut that writable
