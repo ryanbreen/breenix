@@ -121,6 +121,7 @@ main `6607658ae` with only the check applied. Logs are in
 | Fragmented hold (8,192 blocks, 1,024 units) | red at e7f95fa51 (ledger line 818) | `f_bavail = 0`, create and write ENOSPC |
 | ARM64 boot stack, single-root recovery path (`tests/arm64_breenfs_boot_stack_test.py`) | red at 72c1339f7: 107,168 of 65,536 bytes; main has no `evaluate` symbol | 56,400 of 65,536 bytes |
 | Single-root orphan on a sparse SPACE tree with more than 2,563 nodes | `6ca70725e`: evaluator returns `Limit` before any write | Certifies cleanup and certifies the same handoff on cold restart from every published cut |
+| ARM64 production point-edit lookup (`tests/arm64_breenfs_point_lookup_test.py`) | Integer-log trap branches in the unmetered `search_in` specializations | Metering has no trap branch; metered stores retain the same charge for valid nodes |
 
 ### Production changes against main (D10-1R)
 
@@ -138,6 +139,7 @@ main `6607658ae` with only the check applied. Logs are in
 ### Design details (DEV-39(2))
 
 - The restart bound uses the cut's exact PENDING item count for the second PENDING scan because the other typed item ranges are disjoint.
+- Point-edit lookup bounds its metering input below by one because an integer-log trap otherwise survives optimization on the normal unmetered edit path.
 - The unspent part of the ledger charge is priced at one unit per four
   blocks, as COW nodes and run-end data allocation take, and `A` is the
   exact inverse of that test, so it loses no block to rounding. Data that

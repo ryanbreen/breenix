@@ -810,7 +810,8 @@ pub fn search_in<S: NodeStore, R>(
     let tree = node.header.tree;
     let mut upper = None;
     while node.header.level > 0 {
-        store.item_work(u64::from(node.len().ilog2()) + 2)?;
+        // A total cost calculation lets unmetered stores eliminate it entirely.
+        store.item_work(u64::from(node.len().max(1).ilog2()) + 2)?;
         let i = node.route(key);
         if key < node.key(0) {
             return Ok(found(tree, None));
