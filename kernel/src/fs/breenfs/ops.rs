@@ -1912,6 +1912,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         super::reserve::single_root_floor(u64::from(self.root.root.level), space_height)
     }
 
+    /// D10-1R service floor R0 at the live FS and SPACE geometry (DEV-257(1)).
+    pub fn single_root_service_floor(&self) -> Result<super::reserve::Stock, super::space::Error> {
+        let (space_height, _) = self.txn.space_geometry();
+        super::reserve::single_root_service_floor(u64::from(self.root.root.level), space_height)
+    }
+
     fn add_entry(
         &mut self,
         dir: u64,

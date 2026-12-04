@@ -96,11 +96,18 @@ impl Stock {
 
 /// The D10-1R recovery space contract of a volume holding exactly one ROOT
 /// (DEV-240(2)). Its floor is recovery's own need; there is no deletion route.
+///
+/// Three thresholds, each with one owner (DEV-257(1)): ordinary allocation
+/// stops at the hold H (`Ledger::single_root_hold`), releases at R
+/// (`single_root_floor`), and the cleanup service at R0
+/// (`single_root_service_floor`), with R0 <= R <= H.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SingleRoot {
     /// FREE of the open transaction, after its own private allocations.
     pub live: Stock,
-    /// Recovery's first COW edit plus one bounded cleanup step.
+    /// The floor this admission keeps: R, recovery's first COW edit plus one
+    /// bounded cleanup step, for ordinary and release admission; R0 for a
+    /// cleanup-service step.
     pub floor: Stock,
 }
 
@@ -141,12 +148,28 @@ fn level_copies(height: u64, paths: u64) -> Result<u64, Error> {
 /// most, each copied SPACE node can split once, and the root can grow.
 /// Counter arithmetic, without reading a tree.
 pub fn single_root_floor(fs_height: u64, space_height: u64) -> Result<Stock, Error> {
-    let fs_nodes = level_copies(fs_height, 2 * CLEANUP_PATHS)?
+    edit_floor(fs_height, space_height, CLEANUP_PATHS, CLEANUP_ITEMS)
+}
+
+/// The D10-1R service floor R0 (DEV-257(1)): recovery's first COW edit at
+/// the volume's tree heights, priced as R prices the step, for one FS leaf
+/// path that releases no item. Its owner is the cleanup service (TRIM,
+/// reap and orphan steps), which may spend below R down to R0 but not
+/// below it, under the per-step rule; ordinary allocation stops at H and
+/// releases at R. With fewer paths and items than R's step, R0 is at most R.
+pub fn single_root_service_floor(fs_height: u64, space_height: u64) -> Result<Stock, Error> {
+    edit_floor(fs_height, space_height, 1, 0)
+}
+
+/// Counter arithmetic shared by R and R0: an edit of `paths` FS leaf paths
+/// that releases `items` items, plus the first edit's node.
+fn edit_floor(fs_height: u64, space_height: u64, paths: u64, items: u64) -> Result<Stock, Error> {
+    let fs_nodes = level_copies(fs_height, 2 * paths)?
         .checked_add(fs_height + 2)
         .ok_or(Error::ENOSPC)?;
     let space_changes = fs_nodes.checked_add(1)
         .and_then(|nodes| nodes.checked_mul(6))
-        .and_then(|changes| changes.checked_add(3 * CLEANUP_ITEMS + 3))
+        .and_then(|changes| changes.checked_add(3 * items + 3))
         .ok_or(Error::ENOSPC)?;
     let space_nodes = level_copies(space_height, space_changes)?
         .checked_mul(2)
@@ -383,8 +406,10 @@ impl Ledger {
 
     /// The largest release or cleanup-service grant on a volume holding one
     /// ROOT. A release keeps main's exemption from the global reserve and
-    /// may draw below the hold, down to R in both blocks and node units,
-    /// which funds a released victim's first cleanup step (DEV-250(2b, 2c)).
+    /// may draw below the hold, down to the contract's floor in both blocks
+    /// and node units: R for a release, which funds a released victim's
+    /// first cleanup step (DEV-250(2b)), and R0 for a cleanup-service step
+    /// (DEV-257(1)).
     pub fn release_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
         let blocks = free_blocks.saturating_sub(self.charged()).saturating_sub(contract.floor.blocks);
         let units = contract.live.units.saturating_sub(contract.floor.units).saturating_mul(4);

@@ -3566,6 +3566,8 @@ struct Preparation<W: Wait + 'static> {
 /// The step a preparation stopped at, and why.
 type PreparationError = (&'static str, Errno);
 impl<W: Wait + 'static> FrozenGeneration<W> {
+    /// A cleanup-service grant (trim, orphan step or reap). On a volume
+    /// holding one ROOT, `floor` is the service floor R0 (DEV-257(1)).
     fn reserve_service(&mut self, blocks: u64, operation: Operation, live: (u64, u64),
         floor: Result<Stock, super::space::Error>) -> Option<Grant> {
         if self.single_root {
@@ -6307,7 +6309,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // the ledger grants the batch's blocks; a refused grant leaves the
         // trim pending for a later generation (DEV-97(3)). On a one-ROOT
         // volume an orphan found at mount takes the same slot, one batch per
-        // generation, admitted against R (DEV-251(1)).
+        // generation (DEV-251(1)). Trims, orphan steps and reaps are the
+        // cleanup service, admitted against R0 (DEV-257(1)).
         let mut trim = None;
         let mut trimmed = None;
         let reaped = (|| -> Result<u64, ops::Error> {
@@ -6321,7 +6324,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
                         .map_err(|_| ops::Error::ENOSPC)?;
                     trim = frozen.reserve_service(blocks, Operation::Truncate,
-                        files.free_capacity(), files.single_root_floor());
+                        files.free_capacity(), files.single_root_service_floor());
                     if trim.is_none() && frozen.single_root {
                         trim = settled_service(frozen, files, bound)?;
                     }
@@ -6331,7 +6334,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             // Below the hold, or while the only work is a mount-time orphan
             // the service could not take, a fence that only advances the
             // reuse generation does not spend a COW unit replacing an
-            // identical ROOT record. A cut at R stays at R (DEV-222(2)).
+            // identical ROOT record. A cut the service cannot step from keeps
+            // its stock (DEV-222(2), DEV-257(1)).
             let unchanged = (frozen.below_hold || files.next_recovered_orphan().is_some())
                 && frozen.unchanged && touched.is_empty() && trim.is_none() && !files.reclaims_orphans();
             let fs_height = u64::from(files.root_pointer().level);
@@ -6354,7 +6358,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let blocks = txn.reap_reservation_blocks()?;
                     let (height, _) = txn.space_geometry();
                     reap = frozen.reserve_service(blocks, Operation::DeleteSnapshot,
-                        txn.free_capacity(), super::reserve::single_root_floor(fs_height, height));
+                        txn.free_capacity(), super::reserve::single_root_service_floor(fs_height, height));
                 }
                 if reap.is_some() {
                     for _ in 0..super::txn::REAP_PER_COMMIT {
@@ -9474,15 +9478,16 @@ fn metadata_estimate(paths: &super::txn::ReservationPaths, edits: u64) -> Option
 /// up to 256 contiguous inserts, rather than one path per item (review M7).
 /// DEV-227(1a): a cleanup-service step the gross estimate refuses on a
 /// volume holding one ROOT is settled on a private copy of the preparation
-/// and admitted when that post-image still covers R at its own geometry.
-/// The grant is the blocks the copy allocated, through main's release gate.
-/// At or below R no step can keep R, and no copy is made.
+/// and admitted when that post-image still covers the service floor R0 at
+/// its own geometry (DEV-257(1)). The grant is the blocks the copy
+/// allocated, through main's release gate. At or below R0 no step can keep
+/// R0, and no copy is made.
 fn settled_service<W: Wait + 'static>(
     frozen: &mut FrozenGeneration<W>,
     files: &FilesView<W>,
     bound: u64,
 ) -> Result<Option<Grant>, ops::Error> {
-    let Ok(floor) = files.single_root_floor() else { return Ok(None) };
+    let Ok(floor) = files.single_root_service_floor() else { return Ok(None) };
     if files.free_capacity().1 <= floor.units {
         return Ok(None);
     }
@@ -9490,7 +9495,7 @@ fn settled_service<W: Wait + 'static>(
     let mut batch = None;
     trial.prepare_commit_trimming(bound, Some(&mut batch))?;
     let (blocks, units) = trial.free_capacity();
-    let Ok(after) = trial.single_root_floor() else { return Ok(None) };
+    let Ok(after) = trial.single_root_service_floor() else { return Ok(None) };
     if batch.is_none() || !(Stock { blocks, units }).covers(after) {
         return Ok(None);
     }
