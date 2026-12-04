@@ -74,6 +74,40 @@ pub mod acquisition_test {
         BEFORE.with(|before| before.borrow_mut().take().is_some())
     }
 
+    std::thread_local! {
+        static AFTER_VIEW: RefCell<Option<(u64, Box<dyn FnMut()>)>> = const { RefCell::new(None) };
+    }
+
+    /// `namespace_view` has copied the table and released it.
+    pub(super) fn viewed() {
+        let due = AFTER_VIEW.with(|after| {
+            let mut after = after.borrow_mut();
+            match after.as_mut() {
+                Some((0, _)) | None => None,
+                Some((remaining, _)) => {
+                    *remaining -= 1;
+                    after.take()
+                }
+            }
+        });
+        // The change takes the table itself, so it runs outside the borrow.
+        if let Some((remaining, mut change)) = due {
+            change();
+            AFTER_VIEW.with(|after| *after.borrow_mut() = Some((remaining, change)));
+        }
+    }
+
+    /// Run `change` just after each of this thread's next `n` view copies,
+    /// before the walk asks the view anything.
+    pub fn after_views(n: u64, change: Box<dyn FnMut()>) {
+        AFTER_VIEW.with(|after| *after.borrow_mut() = Some((n, change)));
+    }
+
+    /// Withdraw the request; how many of its copies were left (not run).
+    pub fn views_left() -> u64 {
+        AFTER_VIEW.with(|after| after.borrow_mut().take().map_or(0, |(left, _)| left))
+    }
+
     /// Run `body` and return its result with the acquisitions it made.
     pub fn count<R>(body: impl FnOnce() -> R) -> (R, u64) {
         let before = ACQUISITIONS.with(Cell::get);
@@ -401,6 +435,8 @@ pub fn namespace_view() -> NamespaceView {
     };
     view.complete = table.iter().all(|entry| view.copy(entry));
     drop(table);
+    #[cfg(test)]
+    acquisition_test::viewed();
     view
 }
 
