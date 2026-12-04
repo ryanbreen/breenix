@@ -16,8 +16,10 @@ EDGE = KIND in ("hold-edge", "hold-slack") or WIDE
 DEAD_COUNT = int(KIND.removeprefix("dead-")) if KIND.startswith("dead-") else 0
 VICTIM_EXTENTS = 0 if DEAD_COUNT or EDGE or UNLINK_EDGE else (1 if WIDE_ORPHAN else (40 if TRIM else 1800))
 # "orphan-low" is the single-ROOT 1,800-extent orphan with no COW unit.
-UNITS = 14 if UNLINK_EDGE else (0 if LOW or KIND == "orphan-low" else (1280 if KIND == "hold-slack" else 1024))
 FREE_COUNT = 10240 if WIDE_ORPHAN else (8192 if EDGE else 4096)
+UNITS = FREE_COUNT // 4 if WIDE_ORPHAN else (
+    14 if UNLINK_EDGE else (0 if LOW or KIND == "orphan-low" else (1280 if KIND == "hold-slack" else 1024))
+)
 PENDING_START = TOTAL - 260 if LOW else TOTAL - 4
 UUID = bytes(range(16))
 GENERATION = 2
@@ -85,11 +87,12 @@ def node_total(leaves):
     return total
 
 def space_groups(records):
+    if WIDE_ORPHAN:
+        records = sorted(records)
+        return [records[i:i + 3] for i in range(0, len(records), 3)]
     leaves = chunks(records)
-    if WIDE or WIDE_ORPHAN:
-        # Underfull but valid nodes separate the topology from the item count.
-        width = 3 if WIDE_ORPHAN else 8
-        return [leaf[i:i + width] for leaf in leaves for i in range(0, len(leaf), width)]
+    if WIDE:
+        return [leaf[i:i + 8] for leaf in leaves for i in range(0, len(leaf), 8)]
     return leaves
 
 def write_tree(tree, leaves, addresses):
@@ -108,6 +111,16 @@ def reference(kind, length):
 
 def records(node_count):
     used = 20 + 4 * node_count
+    if WIDE_ORPHAN:
+        free_start = PENDING_START - FREE_COUNT
+        # Use live refs to make the tree wide, leaving one FREE run so the
+        # cleanup stays within the trial workspace before restart is priced.
+        individual_end = used + 5600
+        assert individual_end < free_start
+        runs = [(addr, 1) for addr in range(used, individual_end)]
+        runs += [(addr, min(256, free_start - addr))
+                 for addr in range(individual_end, free_start, 256)]
+        return runs, [(free_start, FREE_COUNT)]
     runs = []
     free = []
     remaining = FREE_COUNT - UNITS * 4

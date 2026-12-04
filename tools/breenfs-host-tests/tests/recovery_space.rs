@@ -14,6 +14,7 @@ use std::{
     fs,
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
 };
 
 fn fixture(kind: &str) -> RecordingDevice {
@@ -587,12 +588,17 @@ fn wide_space_orphan_recovers_and_restarts_at_each_cut() {
     let initial = file(&disk, &installed, 1);
     assert!(initial.has_orphans());
     assert_eq!(extent_count(&disk, &installed, 1, 16), 1);
-    assert!(initial.reservation_paths(18).unwrap().space_nodes > 2_563);
+    let space_nodes = initial.reservation_paths(18).unwrap().space_nodes;
+    assert!(space_nodes > 2_563);
 
+    let started = Instant::now();
     let certificate = recovery_service::evaluate(&disk, &installed, &recovery_service::single_root_price)
         .expect("a sparse SPACE tree must not exhaust the restart work budget");
+    let evaluation = started.elapsed();
     assert!(disk.events().is_empty());
     let mut cuts = 0;
+    let mut restart_time = Duration::ZERO;
+    let replay_started = Instant::now();
     recovery_service::replay(
         &disk,
         &mut installed,
@@ -600,13 +606,17 @@ fn wide_space_orphan_recovers_and_restarts_at_each_cut() {
         || u64::MAX,
         &recovery_service::single_root_price,
         |cut, _| {
+            let started = Instant::now();
             cuts += 1;
             let selected = recover::recover(&disk, false).unwrap();
             assert_eq!(&selected, cut);
             let restart = recovery_service::evaluate(&disk, &selected, &recovery_service::single_root_price).unwrap();
             assert_eq!(restart.handoff(), certificate.handoff());
+            restart_time += started.elapsed();
         },
     ).unwrap();
+    let replay = replay_started.elapsed().saturating_sub(restart_time);
+    eprintln!("{space_nodes} SPACE nodes, {cuts} cuts: host evaluation {evaluation:?}, replay {replay:?}");
     assert!(cuts > 1);
     assert!(!file(&disk, &installed, 1).has_orphans());
     assert_eq!(extent_count(&disk, &installed, 1, 16), 0);
