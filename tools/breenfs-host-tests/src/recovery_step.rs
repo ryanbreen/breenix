@@ -41,7 +41,6 @@ fn reap(before: PricedCut, after: PricedCut) -> SettledStep {
         after,
         peak: REAP,
         kind: StepKind::Ordinary,
-        deletion_in_progress: None,
     }
 }
 
@@ -96,7 +95,7 @@ fn publish_reap(
     };
     let grant = ledger.reserve_settled(
         installed.generation,
-        step.before.free.blocks,
+        step.before.free,
         blocks,
         Operation::DeleteSnapshot,
         step,
@@ -144,7 +143,7 @@ fn reserve_result(
     step: SettledStep,
 ) -> Result<(), Error> {
     let grant =
-        ledger.reserve_settled(step.before.generation, step.before.free.blocks, step.peak.blocks, operation, step)?;
+        ledger.reserve_settled(step.before.generation, step.before.free, step.peak.blocks, operation, step)?;
     ledger.release(grant);
     Ok(())
 }
@@ -267,7 +266,6 @@ fn below_floor_only_funded_nondecreasing_steps_rebuild() {
                 units: peak,
             },
             kind: StepKind::Rebuild,
-            deletion_in_progress: None,
         };
         assert_eq!(
             reserve_result(&mut ledger, Operation::DeleteSnapshot, step),
@@ -358,7 +356,6 @@ fn deletion_suffix_has_priority_and_only_installed_promotion_funds_retry() {
     let after_drop = protected.after;
     let fence = SettledStep {
         kind: StepKind::Rebuild,
-        deletion_in_progress: Some(2),
         peak: Stock {
             blocks: 0,
             units: 0,
@@ -368,13 +365,14 @@ fn deletion_suffix_has_priority_and_only_installed_promotion_funds_retry() {
     let retry = reap(after_drop, cut(236, FLOOR));
     let promotion = SettledStep {
         kind: StepKind::DeletionRoute(2),
-        deletion_in_progress: Some(2),
         ..reap(after_drop, cut(636, FLOOR))
     };
     let installed = promotion.after;
     let retried = reap(installed, cut(477, FLOOR));
+    ledger.begin_deletion(2).unwrap();
     let decisions = [protected, fence, retry, promotion, retried]
         .map(|step| reserve_result(&mut ledger, operation, step));
+    ledger.end_deletion(2);
     assert_eq!(
         decisions,
         [
@@ -394,14 +392,14 @@ fn settled_candidates_cannot_share_an_installed_cut() {
     let before = cut(640, FLOOR);
     let step = reap(before, cut(481, FLOOR));
     let first = ledger.reserve_settled(
-        before.generation, before.free.blocks, REAP.blocks, Operation::Allocate, step,
+        before.generation, before.free, REAP.blocks, Operation::Allocate, step,
     ).unwrap();
     let second = ledger.reserve_settled(
-        before.generation, before.free.blocks, REAP.blocks, Operation::Allocate, step,
+        before.generation, before.free, REAP.blocks, Operation::Allocate, step,
     );
     assert_eq!(second.err(), Some(Error::ENOSPC));
     ledger.release(first);
-    let stale = ledger.reserve_settled(before.generation + 1, before.free.blocks,
+    let stale = ledger.reserve_settled(before.generation + 1, before.free,
         REAP.blocks, Operation::Allocate, step);
     assert_eq!(stale.err(), Some(Error::ENOSPC), "a fence keeps stock but changes the cut");
 }
@@ -410,17 +408,17 @@ fn settled_candidates_cannot_share_an_installed_cut() {
 fn protected_route_excludes_a_second_route_but_allows_funded_ordinary_work() {
     let mut ledger = Ledger::new(0);
     let before = cut(640, FLOOR);
-    let ordinary = SettledStep {
-        deletion_in_progress: Some(2),
-        ..reap(before, cut(481, FLOOR))
-    };
+    let ordinary = reap(before, cut(481, FLOOR));
     let other = SettledStep {
         kind: StepKind::DeletionRoute(3),
         ..ordinary
     };
+    ledger.begin_deletion(2).unwrap();
+    assert_eq!(ledger.begin_deletion(3), Err(Error::ENOSPC));
     let decisions = [other, ordinary]
         .map(|step| reserve_result(&mut ledger, Operation::DeleteSnapshot, step));
     assert_eq!(decisions, [Err(Error::ENOSPC), Ok(())]);
+    ledger.end_deletion(2);
 }
 
 #[test]
@@ -437,7 +435,6 @@ fn settled_grant_requires_blocks_even_when_units_fit() {
         after: start,
         peak: Stock { blocks: 1001, units: 1 },
         kind: StepKind::Ordinary,
-        deletion_in_progress: None,
     };
     assert_eq!(step.check(), Err(Error::ENOSPC));
     let after = PricedCut {
@@ -451,4 +448,328 @@ fn settled_grant_requires_blocks_even_when_units_fit() {
         ..step
     };
     assert_eq!(reserve_result(&mut ledger, Operation::Allocate, step), Err(Error::ENOSPC));
+}
+
+fn edge_mount(kind: &str, mount: usize) -> (Arc<RecordingDevice>, Arc<BreenFs<NoWait>>) {
+    let path = std::env::temp_dir().join(std::format!(
+        "breenfs-recovery-edge-{}-{mount}.img", std::process::id()
+    ));
+    let generated = std::process::Command::new("python3")
+        .args([concat!(env!("CARGO_MANIFEST_DIR"), "/../breenfs-host-tests/tests/fixtures/recovery_space.py")])
+        .arg(&path).arg(kind).output().unwrap();
+    assert!(generated.status.success(), "{generated:?}");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let disk = Arc::new(RecordingDevice::new(bytes).unwrap());
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), mount, 1).unwrap();
+    fs.init_service().unwrap();
+    (disk, fs)
+}
+
+#[test]
+fn fragmented_hold_limits_create_and_write_before_visibility() {
+    let (disk, fs) = edge_mount("hold-edge", 7303);
+    let selected = recover::recover(disk.as_ref(), false).unwrap();
+    assert_eq!(Files::new(DeviceStore(disk.as_ref()), &selected, 1, false)
+        .unwrap().free_capacity(), (8192, 1024));
+    let inode = fs.open(fs.lookup(2, b"next").unwrap()).unwrap();
+    let available = fs.statfs().unwrap().available_blocks;
+    let create = fs.create(2, b"extra", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) });
+    let write = super::staging_tree::write(&fs, &inode, 0, b"x");
+    assert_eq!((available, create, write),
+               (0, Err(Errno(ENOSPC)), Err(Errno(ENOSPC))));
+    assert_eq!(fs.lookup(2, b"extra"), Err(Errno(ENOENT)));
+    assert_eq!(fs.getattr(inode.ino).unwrap().size, 0);
+}
+
+#[test]
+fn a_zero_block_settled_grant_excludes_a_competing_candidate() {
+    let mut ledger = Ledger::new(0);
+    let before = cut(640, FLOOR);
+    let fence = SettledStep { peak: Stock { blocks: 0, units: 0 }, ..reap(before, before) };
+    let grant = ledger.reserve_settled(1, before.free, 0, Operation::Allocate, fence).unwrap();
+    assert_eq!(
+        ledger.reserve_settled(1, before.free, 0, Operation::Allocate, fence).err(),
+        Some(Error::ENOSPC)
+    );
+    ledger.release(grant);
+    assert!(reserve_result(&mut ledger, Operation::Allocate, fence).is_ok());
+}
+
+#[test]
+fn an_ordinary_grant_invalidates_a_gross_free_receipt() {
+    let mut ledger = Ledger::new(0);
+    let before = cut(640, FLOOR);
+    let step = reap(before, cut(481, FLOOR));
+    let grant = ledger.reserve(before.free.blocks, 4, Operation::Allocate).unwrap();
+    assert_eq!(
+        ledger.reserve_settled(1, before.free, REAP.blocks, Operation::Allocate, step).err(),
+        Some(Error::ENOSPC)
+    );
+    ledger.release(grant);
+    assert!(reserve_result(&mut ledger, Operation::Allocate, step).is_ok());
+}
+
+#[test]
+fn charged_units_must_match_even_when_charged_blocks_match() {
+    let mut ledger = Ledger::new(0);
+    let gross = cut(640, FLOOR);
+    let grant = ledger.reserve(gross.free.blocks, 4, Operation::Allocate).unwrap();
+    let uncharged = ledger.uncharged(gross.free);
+    assert_eq!(uncharged, Stock { blocks: gross.free.blocks - 4, units: gross.free.units - 4 });
+    let before = PricedCut {
+        free: Stock { blocks: uncharged.blocks, units: gross.free.units },
+        ..gross
+    };
+    let mut step = reap(before, cut(481, FLOOR));
+    assert_eq!(ledger.reserve_settled(1, gross.free, REAP.blocks, Operation::Allocate, step).err(),
+               Some(Error::ENOSPC));
+    step.before.free = uncharged;
+    let candidate = ledger.reserve_settled(1, gross.free, REAP.blocks, Operation::Allocate, step).unwrap();
+    ledger.release(candidate);
+    ledger.release(grant);
+}
+
+fn low_stock_request(name: &[u8], flags: u32) -> SnapshotRequest {
+    let mut req = SnapshotRequest { flags, name_len: name.len() as u32, name: [0; 256] };
+    req.name[..name.len()].copy_from_slice(name);
+    req
+}
+fn low_stock_control(fs: &dyn FileSystem, node: &VNode, op: u64, name: &[u8], flags: u32) -> Result<u64, Errno> {
+    fs.ioctl(node, op, &low_stock_request(name, flags) as *const _ as u64)
+}
+fn low_stock_status(fs: &dyn FileSystem, node: &VNode) -> SnapshotStatus {
+    let mut status = SnapshotStatus::default();
+    assert_eq!(fs.ioctl(node, SNAPSHOT_STATUS, &mut status as *mut _ as u64), Ok(0));
+    status
+}
+fn mount_fixture(disk: Arc<RecordingDevice>) -> Arc<BreenFs<NoWait>> {
+    BreenFs::mount_writable(disk, Arc::new(BufferCache::new(NoWait)), 149, 1).unwrap()
+}
+
+fn recovery_fixture(kind: &str) -> Arc<RecordingDevice> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(std::format!("breenfs-{kind}-{}-{sequence}.img", std::process::id()));
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
+    let output = std::process::Command::new("python3")
+        .arg(fixture).arg(&path).arg(kind).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    Arc::new(RecordingDevice::new(image).unwrap())
+}
+
+fn installed_stock(recorder: &Arc<RecordingDevice>) -> (u64, u64) {
+    let sb = recover::recover(recorder.as_ref(), false).unwrap();
+    let files = Files::new(DeviceStore(recorder.as_ref()), &sb, 1, false).unwrap();
+    (files.free_capacity().1, files.single_root_floor().unwrap().units)
+}
+
+// DEV-250(2a): with stock far above the hold, a one-ROOT volume reports
+// main's availability less at most the hold's blocks, and an ordinary
+// metadata grant up to that figure is admitted.
+#[test]
+fn single_root_statfs_is_main_less_at_most_the_hold() {
+    let disk = Arc::new(RecordingDevice::new(test_image::image()).unwrap());
+    let fs = mount_fixture(disk.clone());
+    let (units, floor) = installed_stock(&disk);
+    let available = fs.statfs().unwrap().available_blocks;
+    let mut state = fs.inner.state.lock();
+    let main = state.reservations.available(state.durable.free_blocks);
+    let hold = (state.durable.global_reserve / 4).max(floor);
+    assert!(units > 2 * hold, "the image must start far above the hold: {units} units, hold {hold}");
+    assert!(available <= main && main - available <= 4 * hold,
+        "f_bavail {available} against main's {main}, hold {hold}");
+    let estimate = Estimate { fs_levels: available / 8, ..Estimate::default() };
+    let grant = state.reserve_namespace(estimate, Operation::Allocate).unwrap();
+    state.reservations.release(grant);
+}
+
+// DEV-250(2e): three units, below R, with only a stock-lowering reap
+// available. No non-decreasing schedule reaches R, so writers get the
+// recovery-space EIO before any write and readers keep the cut.
+#[test]
+fn single_root_below_floor_without_a_schedule_refuses_writable() {
+    let recorder = recovery_fixture("dead-edge");
+    let (initial, floor) = installed_stock(&recorder);
+    assert_eq!(initial, 3);
+    assert!(initial < floor);
+    assert_eq!(recover::recover(recorder.as_ref(), true).err(), Some(super::super::commit::Error::EIO));
+    assert!(recorder.events().is_empty());
+    assert!(BreenFs::mount_writable(recorder.clone(), Arc::new(BufferCache::new(NoWait)), 151, 1).is_err());
+    assert!(recorder.events().is_empty());
+}
+
+// DEV-250(2b): a release may spend down to R (7 units at this one-leaf
+// geometry, DEV-251(2)). A closed one-block unlink at R + 4 units is admitted from its settled post-image, which keeps R, even
+// though its whole-path estimate exceeds 4(U - R) blocks.
+#[test]
+fn single_root_closed_unlink_spends_down_to_the_floor() {
+    let recorder = recovery_fixture("unlink-edge-11");
+    let fs = mount_fixture(recorder.clone());
+    assert_eq!(installed_stock(&recorder), (11, 7));
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    assert_eq!(fs.lookup(2, b"next"), Err(Errno(ENOENT)));
+    fs.sync().unwrap();
+    let (units, floor) = installed_stock(&recorder);
+    assert!(units >= floor, "the release left {units} units against floor {floor}");
+    fs.shutdown("unlink-edge-11", u64::MAX).unwrap();
+}
+
+// DEV-250(2b), DEV-222(3): at U = R any release would leave less than R. A
+// pinned last-link unlink returns ENOSPC with its name, link and data intact,
+// and ordinary allocation is refused at the hold.
+#[test]
+fn single_root_pinned_unlink_at_the_floor_is_refused_intact() {
+    let recorder = recovery_fixture("unlink-edge-7");
+    let fs = mount_fixture(recorder.clone());
+    assert_eq!(installed_stock(&recorder), (7, 7));
+    assert_eq!(fs.statfs().unwrap().available_blocks, 0);
+    let ino = fs.lookup(2, b"next").unwrap();
+    let pin = fs.open(ino).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Err(Errno(ENOSPC))));
+    assert_eq!(fs.lookup(2, b"next").unwrap(), pin.ino);
+    assert_eq!(fs.getattr(pin.ino).unwrap().nlink, 1);
+    let mut content = [0; 32];
+    assert_eq!(fs.read(&pin, 0, &mut content).unwrap(), content.len());
+    assert_eq!(content, [b'A'; 32]);
+    assert_eq!(fs.create(2, b"no-space", NewNode::Regular {
+        attrs: InodeAttrs::new(0o644, 0, 0),
+    }), Err(Errno(ENOSPC)));
+    fs.sync().unwrap();
+    assert_eq!(installed_stock(&recorder), (7, 7));
+    drop(pin);
+    fs.shutdown("unlink-edge-7", u64::MAX).unwrap();
+}
+
+// DEV-250(2e): a cut below R mounts writable only through a certified
+// non-decreasing schedule that reaches R. Here, at 4 units against R = 7, a
+// fence matures the fixture's PENDING range and its promotion restores the
+// floor.
+#[test]
+fn single_root_recovery_restores_the_floor_before_handoff() {
+    let recorder = recovery_fixture("promote-edge-4");
+    let before = recover::recover(recorder.as_ref(), false).unwrap();
+    let selected = Files::new(DeviceStore(recorder.as_ref()), &before, 1, false).unwrap();
+    assert_eq!((selected.free_capacity().1, selected.single_root_floor().unwrap().units), (4, 7));
+    drop(selected);
+    let fs = mount_fixture(recorder.clone());
+    let (units, floor) = installed_stock(&recorder);
+    assert!(units >= floor, "handoff at {units} units against floor {floor}");
+    fs.shutdown("promote-edge-4", u64::MAX).unwrap();
+}
+
+// DEV-250(2c): the cleanup service runs under R, not H, so it reaps
+// between the two thresholds.
+#[test]
+fn single_root_service_reaps_between_floor_and_hold() {
+    let recorder = recovery_fixture("dead-edge-200");
+    let fs = mount_fixture(recorder.clone());
+    let dir = fs.open(2).unwrap();
+    let (initial, floor) = installed_stock(&recorder);
+    let hold = 4096 / 4;
+    assert!(floor < initial && initial < hold, "{floor} < {initial} < {hold}");
+    assert_eq!(low_stock_status(fs.as_ref(), &dir).dead_remaining, 1);
+    measurement::service_at(&fs, COMMIT_INTERVAL_NS).unwrap();
+    assert_eq!(low_stock_status(fs.as_ref(), &dir).dead_remaining, 0);
+    assert!(installed_stock(&recorder).0 >= floor);
+}
+
+#[test]
+fn single_root_release_waits_for_publication() {
+    use super::super::preempt::context::{self, Event};
+    use std::{cell::RefCell, rc::Rc, sync::mpsc, thread, time::Duration};
+
+    let disk = recovery_fixture("unlink-edge-11");
+    let fs = mount_fixture(disk.clone());
+    assert_eq!(installed_stock(&disk), (11, 7));
+    let (frozen, await_freeze) = mpsc::channel();
+    let (resume, await_resume) = mpsc::channel();
+    let worker_fs = fs.clone();
+    let publisher = thread::spawn(move || {
+        let mut frozen = Some(frozen);
+        context::observer(Some(Box::new(move |event| {
+            if matches!(event, Event::Phase { op: "commit", phase: "apply-touches", begin: true }) {
+                if let Some(frozen) = frozen.take() {
+                    frozen.send(()).unwrap();
+                    await_resume.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+            }
+        })));
+        let result = measurement::as_worker(&worker_fs, || {
+            worker_fs.commit_generation_up_to(0, u64::MAX, true)
+        });
+        context::observer(None);
+        result
+    });
+    await_freeze.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(fs.inner.state.lock().pending.is_some());
+
+    let resume = Rc::new(RefCell::new(Some(resume)));
+    let on_wait = resume.clone();
+    context::observer(Some(Box::new(move |event| {
+        if matches!(event, Event::CommitWait { .. }) {
+            if let Some(sender) = on_wait.borrow_mut().take() {
+                sender.send(()).unwrap();
+            }
+        }
+    })));
+    let result = fs.unlink_file(2, b"next", &|_, _| Ok(()));
+    context::observer(None);
+    let before_wait = resume.borrow_mut().take();
+    let waited = before_wait.is_none();
+    if let Some(sender) = before_wait {
+        sender.send(()).unwrap();
+    }
+    assert_eq!(publisher.join().unwrap(), Ok(true));
+    assert_eq!(result, Some(Ok(())));
+    assert!(waited);
+    assert_eq!(fs.lookup(2, b"next"), Err(Errno(ENOENT)));
+}
+
+// DEV-241(3), ledger line 835: deleting the last additional ROOT is a
+// transition into the single-root contract. With four COW units, main's
+// exact delete installs (4,080 blocks, 0 units), a cut that writable
+// recovery under the contract rejects. The successor's FS and SPACE trees
+// are level 1, so its step-bound R is 690 units (DEV-251(2)): a delete
+// starting at R would leave less and is refused intact, and one starting at
+// 700 or 1,024 units installs a successor that still holds R.
+#[test]
+fn single_root_snapshot_delete_prices_the_installed_successor() {
+    for (units, expected) in [(4, Err(Errno(ENOSPC))), (690, Err(Errno(ENOSPC))), (700, Ok(0)), (1024, Ok(0))] {
+        let path = std::env::temp_dir()
+            .join(std::format!("breenfs-snapshot-exit-{}-{units}.img", std::process::id()));
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+            "/../breenfs-host-tests/tests/fixtures/snapshot_exit.py");
+        let output = std::process::Command::new("python3")
+            .arg(fixture).arg(&path).arg(units.to_string()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let image = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+        let before = recover::recover(recorder.as_ref(), false).unwrap();
+        let fs = mount_fixture(recorder.clone());
+        let dir = fs.open(2).unwrap();
+        assert_eq!(low_stock_status(fs.as_ref(), &dir).roots, 2);
+        assert_eq!(low_stock_control(fs.as_ref(), &dir, SNAPSHOT_DELETE, b"kept", 0), expected, "{units} units");
+        let after = recover::recover(recorder.as_ref(), false).unwrap();
+        if expected.is_err() {
+            assert_eq!(low_stock_status(fs.as_ref(), &dir).roots, 2);
+            assert_eq!((after.generation, after.space_root), (before.generation, before.space_root));
+            let store = DeviceStore(recorder.as_ref());
+            assert!(recover::space_items(&store, &after).unwrap().iter().any(|(key, bytes)|
+                key.item_type == format::ROOT && Root::decode(bytes).unwrap().name == b"kept"));
+        } else {
+            assert_eq!(low_stock_status(fs.as_ref(), &dir).roots, 1);
+            assert!(after.generation > before.generation);
+            let (units, floor) = installed_stock(&recorder);
+            assert!(units >= floor, "installed {units} units against floor {floor}");
+            // The single-root successor opens writable under the contract.
+            let cold = Arc::new(RecordingDevice::new(recorder.durable_image()).unwrap());
+            mount_fixture(cold).shutdown("snapshot-exit", u64::MAX).unwrap();
+        }
+        fs.shutdown("snapshot-exit", u64::MAX).unwrap();
+    }
 }

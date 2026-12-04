@@ -327,3 +327,81 @@ pub(crate) fn snapshot(waits: &mut [BlockedWait; WAIT_ROWS]) -> Snapshot {
         updating,
     }
 }
+
+/// Text return addresses one wait row's stack scan keeps (`render_waits`).
+#[cfg(feature = "profile")]
+const SCAN_RETURNS: usize = 24;
+/// Bytes of a parked thread's kernel stack the scan reads above its saved SP.
+#[cfg(feature = "profile")]
+const SCAN_BYTES: u64 = 64 * 1024;
+
+/// The profiling kernel's wait census (`/proc/breenix/waits`): the
+/// published wait rows (up to `WAIT_ROWS`, the rest counted as omitted),
+/// and for each thread not running its state and the
+/// kernel-text words found on its kernel stack above the saved SP, deepest
+/// first. A word in text is a return-address candidate; the deepest ones
+/// are the live frames, later ones can be stale. Diagnostic kernel only.
+#[cfg(feature = "profile")]
+pub(crate) fn render_waits() -> Result<alloc::string::String, core::fmt::Error> {
+    use alloc::string::String;
+    use core::fmt::Write;
+    extern "C" {
+        static __kernel_text_start: u8;
+        static __kernel_text_end: u8;
+    }
+    let text = (
+        core::ptr::addr_of!(__kernel_text_start) as u64,
+        core::ptr::addr_of!(__kernel_text_end) as u64,
+    );
+    let mut waits = [BlockedWait::default(); WAIT_ROWS];
+    let sample = snapshot(&mut waits);
+    let mut out = String::new();
+    writeln!(
+        out,
+        "waits rows={} omitted={} updating={} text={:#x}-{:#x} current={:?}",
+        sample.count, sample.omitted, sample.updating, text.0, text.1, sample.current
+    )?;
+    for wait in waits.iter().take(sample.count) {
+        let mut returns = [0u64; SCAN_RETURNS];
+        let found = super::scheduler::with_thread_mut(wait.tid, |thread| {
+            let state = thread.state;
+            if state == super::thread::ThreadState::Running {
+                return (state, 0, 0, 0);
+            }
+            let sp = thread.context.sp;
+            let Some(top) = thread.kernel_stack_top.map(|top| top.as_u64()) else {
+                return (state, sp, 0, 0);
+            };
+            let end = top.min(sp.saturating_add(SCAN_BYTES));
+            let mut count = 0;
+            let mut addr = (sp + 7) & !7;
+            while addr + 8 <= end && count < SCAN_RETURNS {
+                // In the parked thread's own stack between its saved SP and top.
+                let word = unsafe { core::ptr::read_volatile(addr as *const u64) };
+                if word >= text.0 && word < text.1 && word & 3 == 0 {
+                    returns[count] = word;
+                    count += 1;
+                }
+                addr += 8;
+            }
+            (state, sp, top, count)
+        });
+        let name = core::str::from_utf8(wait.name()).unwrap_or("?");
+        write!(
+            out,
+            "wait tid={} pid={} site={:#x} queue={:#x} proc={}",
+            wait.tid, wait.pid, wait.site, wait.queue, name
+        )?;
+        match found {
+            Some((state, sp, top, count)) => {
+                write!(out, " state={:?} sp={:#x} top={:#x} returns=", state, sp, top)?;
+                for (i, word) in returns.iter().take(count).enumerate() {
+                    write!(out, "{}{:#x}", if i == 0 { "" } else { "," }, word)?;
+                }
+                writeln!(out)?;
+            }
+            None => writeln!(out, " state=gone")?,
+        }
+    }
+    Ok(out)
+}

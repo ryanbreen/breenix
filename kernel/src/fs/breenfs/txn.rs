@@ -175,6 +175,31 @@ impl SpaceState {
     pub(super) fn recovery_space_nodes(&self) -> u64 {
         self.space_nodes
     }
+    pub(super) fn recovery_seed(&self) -> Result<Self, Error> {
+        Ok(Self {
+            dead: self.dead.try_clone()?,
+            space_nodes: self.space_nodes,
+            data_goal: self.data_goal,
+            ..Self::default()
+        })
+    }
+
+    /// Only FREE moves into the trial. The installed DEAD state is still
+    /// available for a retry, and PENDING is tracked by the service.
+    fn borrow_recovery_free(&mut self, installed: &mut Self) {
+        self.free = core::mem::take(&mut installed.free);
+        self.free.journal();
+    }
+
+    pub(super) fn restore_recovery_free(&mut self, trial: &mut Self) -> Result<(), Error> {
+        trial.free.rollback()?;
+        self.free = core::mem::take(&mut trial.free);
+        Ok(())
+    }
+
+    pub(super) fn accept_recovery_free(&mut self) {
+        self.free.commit_journal();
+    }
     pub fn free(&self) -> &space::FreeIndex {
         &self.free
     }
@@ -239,6 +264,8 @@ impl<S> View<'_, S> {
     }
 }
 impl<S: NodeStore> NodeStore for View<'_, S> {
+    const METER_POINT_LOOKUPS: bool = S::METER_POINT_LOOKUPS;
+
     fn read_node(&self, ptr: BlockPtr) -> Result<Arc<Node>, btree::Error> {
         if let Some(node) = self.private(ptr.addr) {
             self.base.fetch_work()?;
@@ -252,6 +279,10 @@ impl<S: NodeStore> NodeStore for View<'_, S> {
         }
         let node = self.base.read_node(ptr)?;
         if let Some(reads) = self.reads.borrow_mut().as_mut() {
+            // Recovery retains these decodings for the lifetime of its
+            // candidate. Charge them here, rather than charging a streaming
+            // read whose decoding dies when its path unwinds.
+            self.base.memory_work(64 * 1024)?;
             // A cache: a refused entry is only read again later.
             let _ = reads.put(ptr.addr, (ptr, node.clone()));
         }
@@ -603,6 +634,24 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         copy.frozen = self.frozen.clone();
         Ok(copy)
     }
+    /// Isolate an exact admission trial from the materialized open view.
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn admission_copy(&self, base: S) -> Result<Self, Error> {
+        self.publishable()?;
+        let mut copy = self.copy_unfrozen(base, false)?;
+        copy.frozen = self.frozen.clone();
+        copy.nodes = self.nodes.try_clone().map_err(no_memory)?;
+        copy.counts = self.counts.try_clone().map_err(no_memory)?;
+        copy.allocated = self.allocated.try_clone().map_err(no_memory)?;
+        copy.data_allocations = self.data_allocations.try_clone().map_err(no_memory)?;
+        Ok(copy)
+    }
+
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn admission_allocated(&self) -> u64 {
+        self.allocated_blocks
+    }
+
     /// The foreground scratch fork never reads the physical allocator.
     /// Move that allocator into the attempt and keep only its sparse journal.
     pub fn journaled_restart(&mut self, base: S) -> Result<Self, Error> {
@@ -710,8 +759,17 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub fn space_node_count(&self) -> u64 {
         self.space_nodes
     }
+    /// The live SPACE root's level and node count.
+    pub fn space_geometry(&self) -> (u64, u64) {
+        (u64::from(self.space_root.level), self.space_nodes)
+    }
     pub(super) fn free_capacity(&self) -> (u64, u64) {
         self.state.free.capacity()
+    }
+    /// The live FREE stock where this transaction holds a FREE index. A
+    /// scratch fork (`fork`) holds no index and returns no stock.
+    pub(super) fn live_free(&self) -> Option<(u64, u64)> {
+        self.scratch.is_none().then(|| self.state.free.capacity())
     }
 
     /// Certify one create or non-last unlink when the installed FS and SPACE trees
@@ -1433,6 +1491,14 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         Ok(())
     }
 
+    pub(super) fn borrow_recovery_free(&mut self, installed: &mut SpaceState) {
+        self.state.borrow_recovery_free(installed);
+    }
+
+    pub(super) fn restore_recovery_free(&mut self, installed: &mut SpaceState) -> Result<(), Error> {
+        installed.restore_recovery_free(&mut self.state)
+    }
+
     pub(super) fn recovery_shrink(
         &mut self, root: &mut BlockPtr, key: Key, value: Option<&[u8]>,
     ) -> Result<(), Error> {
@@ -1472,6 +1538,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         self.recovery.as_ref().ok_or(Error::Invalid)
     }
 
+    pub(super) fn recovery_index_bytes(&self) -> Option<usize> {
+        self.state.recovery_index_bytes()
+    }
+
     /// The service owns an exact installed pending-run index. It carries the
     /// FREE and DEAD indices forward but needs no duplicate quarantine history.
     pub(super) fn take_recovery_space(&mut self) -> Result<SpaceState, Error> {
@@ -1480,12 +1550,14 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         Ok(state)
     }
 
-    pub(super) fn recovery_placement(&self, free: &space::FreeIndex) -> Result<u64, Error> {
+    pub(super) fn recovery_placement(&self) -> Result<u64, Error> {
         self.settled()?;
         let mut hash = 0u64;
+        // The allocator removes each address from the installed FREE index
+        // as it is selected. Recovery credits promotions after the final
+        // allocation, so no address in this set could use those credits.
         for &addr in &self.allocated {
             self.base.get().item_work(1)?;
-            if !free.contains_run(addr, 4) { return Err(Error::Invalid); }
             hash = hash.rotate_left(7) ^ addr;
         }
         Ok(hash)
@@ -1788,36 +1860,32 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
     }
     fn edit_work(&mut self, tree: u8) -> Result<(), btree::Error> {
         self.item_work(1)?;
-        let result = (|| {
-            if let Some(work) = &mut self.txn.recovery {
-                if tree == 2 {
-                    if work.space_edits == work.edit_limit { return Err(space::Error::ENOSPC.into()); }
-                    work.space_edits += 1;
-                }
+        if let Some(work) = self.txn.recovery.as_mut().filter(|_| tree == 2) {
+            if work.space_edits == work.edit_limit {
+                return self.bridge(Err(space::Error::ENOSPC.into()));
             }
-            Ok(())
-        })();
-        self.bridge(result)
+            work.space_edits += 1;
+        }
+        Ok(())
     }
     fn item_changed(&mut self, key: Key, old: Option<&[u8]>, new: Option<&[u8]>) -> Result<(), btree::Error> {
         if self.tree != 2 { return Ok(()); }
-        let result = (|| {
-            if let Some(work) = &mut self.txn.recovery {
-                let delta = i64::from(new.is_some()) - i64::from(old.is_some());
-                match key.item_type {
-                    format::REF => { work.ref_edits += 1; work.ref_delta += delta; }
-                    format::DEAD => { work.dead_edits += 1; work.dead_delta += delta; }
-                    format::PENDING => {
-                        work.pending_delta += delta;
+        if let Some(work) = &mut self.txn.recovery {
+            let delta = i64::from(new.is_some()) - i64::from(old.is_some());
+            match key.item_type {
+                format::REF => { work.ref_edits += 1; work.ref_delta += delta; }
+                format::DEAD => { work.dead_edits += 1; work.dead_delta += delta; }
+                format::PENDING => {
+                    work.pending_delta += delta;
+                    let result = (|| {
                         let pending = new.map(format::Pending::decode).transpose()?;
-                        work.pending.put(key.offset, pending).map_err(no_memory)?;
-                    }
-                    _ => {}
+                        work.pending.put(key.offset, pending).map_err(no_memory)
+                    })();
+                    if let Err(error) = result { return self.bridge(Err(error)); }
                 }
+                _ => {}
             }
-            Ok(())
-        })();
-        self.bridge(result)?;
+        }
         if key.item_type != format::FREE { return Ok(()); }
         let length = |payload: Option<&[u8]>| {
             payload.map_or(Ok(0), |bytes| {

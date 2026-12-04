@@ -1,0 +1,62 @@
+//! RS1 and RS2 (DEV-225(4a), DEV-246(4)): a full check also asks the writer's bounded
+//! recovery service whether a cut with one ROOT can be opened writable. This
+//! pass, unlike the format checks, deliberately runs the writer's evaluator:
+//! the finding is that evaluator's verdict on the selected generation.
+
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+
+use breenfs::block::{BlockDevice, BlockError};
+use breenfs::commit::DeviceStore;
+use breenfs::format::BLOCK_SIZE;
+use breenfs::ops::Files;
+use breenfs::{recover, recovery_service as service};
+
+/// A read-only image. Writes are refused, so the check cannot repair a slot.
+struct Image(File, u64);
+
+impl BlockDevice for Image {
+    fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        let len = buf.len().min(BLOCK_SIZE);
+        self.0
+            .read_exact_at(&mut buf[..len], block * BLOCK_SIZE as u64)
+            .map_err(|_| BlockError::IoError)
+    }
+    fn write_block(&self, _: u64, _: &[u8]) -> Result<(), BlockError> {
+        Err(BlockError::IoError)
+    }
+    fn block_size(&self) -> usize {
+        BLOCK_SIZE
+    }
+    fn num_blocks(&self) -> u64 {
+        self.1
+    }
+    fn flush(&self) -> Result<(), BlockError> {
+        Err(BlockError::IoError)
+    }
+}
+
+/// The writable recovery finding for the selected single-root cut.
+pub fn finding(path: &Path) -> Option<(&'static str, String)> {
+    let file = File::open(path).ok()?;
+    let blocks = file.metadata().ok()?.len() / BLOCK_SIZE as u64;
+    let image = Image(file, blocks);
+    let selected = recover::recover(&image, false).ok()?;
+    let root = service::single_root(&image, &selected).ok()??;
+    let error = match service::evaluate(&image, &selected, &service::single_root_price) {
+        Ok(_) => return None,
+        Err(error @ service::Error::RecoverySpace) => error,
+        Err(error) => return Some(("RS2", format!(
+            "recovery-evaluate generation {}: cannot certify writable recovery ({error:?})",
+            selected.generation
+        ))),
+    };
+    let units = Files::new(DeviceStore(&image), &selected, root, false)
+        .map(|files| files.free_capacity().1)
+        .map_or_else(|_| "?".to_string(), |units| units.to_string());
+    Some(("RS1", format!(
+        "recovery-space generation {}: B={} U={units}: no certified writable cleanup schedule ({error:?})",
+        selected.generation, selected.free_blocks
+    )))
+}

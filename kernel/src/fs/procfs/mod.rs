@@ -135,6 +135,9 @@ pub enum ProcEntryType {
     /// /proc/breenix/frames - allocated physical frames by allocation site
     Frames,
     Kmem,
+    /// /proc/breenix/waits - the profiling kernel's wait census
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    Waits,
     WindowPipeline,
     WindowPipelineFull,
     InputLedger,
@@ -260,6 +263,8 @@ impl ProcEntryType {
             ProcEntryType::PageCache => "pagecache",
             ProcEntryType::Frames => "frames",
             ProcEntryType::Kmem => "kmem",
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            ProcEntryType::Waits => "waits",
             ProcEntryType::WindowPipeline => "window-pipeline",
             ProcEntryType::WindowPipelineFull => "window-pipeline-full",
             ProcEntryType::InputLedger => "input-ledger",
@@ -356,6 +361,8 @@ impl ProcEntryType {
             ProcEntryType::PageCache => "/proc/breenix/pagecache",
             ProcEntryType::Frames => "/proc/breenix/frames",
             ProcEntryType::Kmem => "/proc/breenix/kmem",
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            ProcEntryType::Waits => "/proc/breenix/waits",
             ProcEntryType::WindowPipeline => "/proc/breenix/window-pipeline",
             ProcEntryType::WindowPipelineFull => "/proc/breenix/window-pipeline-full",
             ProcEntryType::InputLedger => "/proc/breenix/input-ledger",
@@ -452,6 +459,8 @@ impl ProcEntryType {
             ProcEntryType::MappingCache => 225,
             ProcEntryType::Frames => 203,
             ProcEntryType::Kmem => 226,
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            ProcEntryType::Waits => 228,
             ProcEntryType::PageCache => 227,
             ProcEntryType::WindowPipeline => 220,
             ProcEntryType::WindowPipelineFull => 221,
@@ -620,6 +629,8 @@ pub fn init() {
         Ext2,
         Frames,
         Kmem,
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        Waits,
         PageCache,
         Filesystems,
         FsMutationCosts,
@@ -767,7 +778,7 @@ pub fn list_entries() -> Result<Vec<String>, i32> {
     {
         let procfs = PROCFS.lock();
         for e in procfs.entries.iter().filter(|e| {
-            if matches!(e.entry_type, ProcEntryType::Kmem | ProcEntryType::PageCache) {
+            if breenix_counter_file(&e.entry_type) {
                 return false;
             }
             !matches!(
@@ -928,6 +939,15 @@ pub fn list_xhci_entries() -> Result<Vec<String>, i32> {
     list_names(entries, copy_text)
 }
 
+/// The /proc/breenix counter files listed only in that directory.
+fn breenix_counter_file(entry: &ProcEntryType) -> bool {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    if matches!(entry, ProcEntryType::Waits) {
+        return true;
+    }
+    matches!(entry, ProcEntryType::Kmem | ProcEntryType::PageCache)
+}
+
 /// Whether `entry` lives inside a screen console directory rather than in
 /// /proc itself.
 fn is_console_file(entry: &ProcEntryType) -> bool {
@@ -949,7 +969,7 @@ pub fn list_breenix_entries() -> Result<Vec<String>, i32> {
         .entries
         .iter()
         .filter(|e| {
-            if matches!(e.entry_type, ProcEntryType::Kmem | ProcEntryType::PageCache) {
+            if breenix_counter_file(&e.entry_type) {
                 return true;
             }
             matches!(e.entry_type, ProcEntryType::BreenixTesting|ProcEntryType::DisplayCrc|ProcEntryType::ScreenProof|ProcEntryType::ScreenCheckpoints|ProcEntryType::ShowcasePace|ProcEntryType::StageControl|ProcEntryType::BootRibbon|ProcEntryType::BootSerial|ProcEntryType::BootSerialTimed|ProcEntryType::StageComposites|ProcEntryType::CompositorStatus|ProcEntryType::Composites|ProcEntryType::WindowPipeline|ProcEntryType::WindowPipelineFull|ProcEntryType::InputLedger|ProcEntryType::InputReplay)
@@ -1192,6 +1212,19 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             writeln!(report, "dirty_background_frames {}", background).map_err(oom)?;
             writeln!(report, "throttle_waits {}", waits).map_err(oom)?;
             Ok(report.finish().into_bytes())
+        }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        ProcEntryType::Waits => {
+            // Kernel addresses and other processes' wait rows: root only,
+            // as for the tracing framework.
+            require(Operation::Trace)?;
+            // Diagnostic kernel: also on serial, so the census survives a
+            // reader that cannot return it.
+            let report = crate::task::lockup::render_waits().map_err(oom)?;
+            for line in report.lines() {
+                crate::serial_println!("[waits] {}", line);
+            }
+            Ok(report.into_bytes())
         }
         ProcEntryType::Kmem => {
             // 3 frame-pool lines and the allocator's lines, each at most 96 bytes.

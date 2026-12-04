@@ -19,6 +19,17 @@ BOOT_PATH = (
     "BreenFs$LT$W$GT$::mount_with::",
     "kernel::fs::breenfs::recover::recover_detailed::",
 )
+# D10-1R: a writable mount of a one-ROOT volume certifies its cleanup
+# schedule inside recover_detailed, on the same stack. This is the deepest
+# direct-call chain into it (a promotion trial). The generic commit, space
+# and allocator chain below FrozenCommit::prepare gets the reserve.
+SINGLE_ROOT_PATH = BOOT_PATH + (
+    "kernel::fs::breenfs::recovery_service::evaluate::",
+    "kernel::fs::breenfs::recovery_service::promotion::",
+    "kernel::fs::breenfs::recovery_service::retry::",
+    "kernel::fs::breenfs::recovery_service::prepare::",
+    "kernel::fs::breenfs::commit::FrozenCommit::prepare::",
+)
 # The publication worker's path is walked through the call graph, not listed:
 # a fixed list missed the frames that later commits put between its entries.
 PUBLICATION_ROOT = "BreenFs$LT$W$GT$::commit_due::"
@@ -129,6 +140,9 @@ def check(kernel, objdump, path):
         boot_size = address("__boot_stack_top") - address("__boot_stack_bottom")
         # boot.S reserves 272 bytes before saving the first register pair on IRQ.
         budget("early BreenFS recovery", boot_size, BOOT_PATH, 272)
+        # The IRQ reserve plus 16 KiB for the calls below FrozenCommit::prepare
+        # (about 15 KB deepest in a static call-graph walk on 2026-12-04).
+        budget("early BreenFS single-root recovery", boot_size, SINGLE_ROOT_PATH, 272 + 16384)
     if path in ("both", "publication"):
         # ARM64 kernel_stack.rs gives the worker 128 KiB. Leave a page for
         # the allocator below the space copy, the thread entry and its trap

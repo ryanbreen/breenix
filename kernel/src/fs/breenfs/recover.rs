@@ -1,10 +1,11 @@
 //! Eight-slot recovery and abandoned publication cleanup (design 2.5).
 use super::preempt::preemption_point;
 use super::{
+    recovery_service as service,
     btree::{self, NodeStore},
     commit::{self, DeviceStore, Error},
     format::{
-        self, BlockPtr, InternalEntry, Key, LeafItemHeader, NodeHeader, Root, Superblock,
+        self, BlockPtr, Key, NodeHeader, Root, Superblock,
         BLOCK_SIZE, NODE_SIZE,
     },
 };
@@ -42,6 +43,59 @@ pub fn recover(device: &dyn BlockDevice, writable: bool) -> Result<Superblock, E
     recover_detailed(device, writable, None).map_err(|failure| failure.error)
 }
 
+/// `recover` with the caller's cap on a below-R evaluation (DEV-251(1)).
+/// The kernel's own mounts use `EVALUATION_CAP_NS` on the monotonic clock.
+pub fn recover_within(device: &dyn BlockDevice, writable: bool, expired: &dyn Fn() -> bool)
+    -> Result<Superblock, Error> {
+    recover_capped(device, writable, None, Some(expired)).map_err(|failure| failure.error)
+}
+
+/// The cap on a below-R schedule evaluation at writable mount (DEV-251(1)).
+pub const EVALUATION_CAP_NS: u64 = 2_000_000_000;
+
+/// The kernel's cap, measured from this call. A build without the kernel
+/// clock (the host tools) has no cap.
+fn kernel_cap() -> impl Fn() -> bool {
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    {
+        let now = || {
+            let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+            seconds.saturating_mul(1_000_000_000).saturating_add(nanos)
+        };
+        let started = now();
+        move || now().saturating_sub(started) >= EVALUATION_CAP_NS
+    }
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    {
+        || false
+    }
+}
+
+/// What the selection walk counted in the chosen cut's SPACE tree.
+#[derive(Default)]
+struct Census {
+    roots: usize,
+    /// The level of the last ROOT's FS tree, or 0 when it is read-only.
+    fs_height: u64,
+    free_blocks: u64,
+    free_units: u64,
+    /// A ROOT or FREE record the counts could not decode.
+    unread: bool,
+}
+
+impl Census {
+    /// DEV-251(1): a single-ROOT cut whose FREE stock holds R mounts
+    /// writable without evaluating a schedule. A count that disagrees with
+    /// the superblock leaves the decision to the evaluator, which refuses it.
+    fn holds_floor(&self, sb: &Superblock) -> bool {
+        if self.unread || self.free_blocks != sb.free_blocks {
+            return false;
+        }
+        super::reserve::single_root_floor(self.fs_height, u64::from(sb.space_root.level))
+            .is_ok_and(|floor| self.free_blocks >= floor.blocks.max(4) && self.free_units >= floor.units.max(1))
+    }
+}
+
 /// The device's readers, for a writable recovery that commits while other
 /// mounts of the device may be reading (E2 design 7.1, review M4 on #3310).
 pub(crate) struct Readers<'a> {
@@ -58,6 +112,17 @@ pub(crate) fn recover_detailed(
     device: &dyn BlockDevice,
     writable: bool,
     readers: Option<Readers<'_>>,
+) -> Result<Superblock, Failure> {
+    recover_capped(device, writable, readers, None)
+}
+
+/// Recovery with an optional caller cap for a below-R evaluation; without
+/// one, the kernel's own `EVALUATION_CAP_NS` starts when evaluation does.
+fn recover_capped(
+    device: &dyn BlockDevice,
+    writable: bool,
+    readers: Option<Readers<'_>>,
+    expired: Option<&dyn Fn() -> bool>,
 ) -> Result<Superblock, Failure> {
     let total = commit::partition_blocks(device)
         .map_err(|e| Failure::new(e, "geometry", None, "supported-sector-size-and-length"))?;
@@ -92,9 +157,32 @@ pub(crate) fn recover_detailed(
     slots.sort_by(|a, b| b.1.generation.cmp(&a.1.generation));
     let mut chosen = None;
     let mut rejected = invalid.first().map(|&(block, _)| block);
+    let mut census = Census::default();
     for (block, sb) in &slots {
-        match space_items(&DeviceStore(device), sb) {
-            Ok(_) => {
+        let mut counted = Census::default();
+        match scan_space(&DeviceStore(device), sb, |key, value| {
+            // Selection itself stays as on main: a record the counts cannot
+            // read only leaves the writable decision to the evaluator.
+            if key.item_type == format::ROOT {
+                counted.roots += 1;
+                match Root::decode(value) {
+                    Ok(root) if root.flags & 1 == 0 => counted.fs_height = u64::from(root.root.level),
+                    Ok(_) => counted.fs_height = 0,
+                    Err(_) => counted.unread = true,
+                }
+            } else if key.item_type == format::FREE && key.object == super::space::FREE_OBJECT {
+                match format::Free::decode(value) {
+                    Ok(free) => {
+                        counted.free_blocks = counted.free_blocks.saturating_add(free.length);
+                        counted.free_units = counted.free_units.saturating_add(free.length / 4);
+                    }
+                    Err(_) => counted.unread = true,
+                }
+            }
+            Ok(())
+        }) {
+            Ok(()) => {
+                census = counted;
                 chosen = Some((*block, sb.clone()));
                 break;
             }
@@ -107,6 +195,23 @@ pub(crate) fn recover_detailed(
         if chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
             return Err(Failure::new(Error::ReadOnly, "writable-features", chosen_block, "writable-features"));
         }
+        // D10-1R (DEV-240(2), DEV-251(1)): a cut with one ROOT is writable
+        // when its FREE stock holds R, with no schedule evaluated; its
+        // orphan and TRIM work is the writer's bounded service. Below R it
+        // is writable only when the bounded service certifies, within the
+        // cap, a non-decreasing schedule that restores R. Decide before any
+        // write, including slot repair (DEV-225(4a)).
+        let single_root = census.roots == 1;
+        let certificate = if single_root && !census.holds_floor(&chosen) {
+            let cap = kernel_cap();
+            let certificate = service::evaluate_within(device, &chosen, &service::single_root_price,
+                expired.unwrap_or(&cap))
+                .map_err(|error| service_failure(error, "recovery-evaluate", chosen.space_root.addr))?;
+            report_evaluation(&chosen, &certificate);
+            Some(certificate)
+        } else {
+            None
+        };
         let mut changed = false;
         let write = |block, bytes: &[u8]| commit::write(device, block, bytes)
             .map_err(|e| Failure::new(e, "superblock-repair", block, "writable-slot"));
@@ -151,50 +256,106 @@ pub(crate) fn recover_detailed(
                     ring, chosen.slot, chosen.generation);
             }
         }
-        // Resume committed orphan work before exposing a writable mount.
-        let space = chosen.space_root.addr;
-        let items = space_items(&DeviceStore(device), &chosen)
-            .map_err(|e| Failure::new(e, "orphan-roots", space, "readable-roots"))?;
-        let mut roots = Vec::new();
-        roots.try_reserve_exact(items.iter().filter(|(k, _)| k.item_type == format::ROOT).count())
-            .map_err(|e| Failure::new(no_memory(e), "orphan-roots", space, "valid-root-item"))?;
-        for (k, v) in items.into_iter().filter(|(k, _)| k.item_type == format::ROOT) {
-            let root = Root::decode(&v)
-                .map_err(|e| Failure::new(e.into(), "orphan-roots", space, "valid-root-item"))?;
-            roots.push((k.offset, root));
+        if let Some(certificate) = certificate {
+            let bound = || readers.as_ref().map_or(u64::MAX, |readers| {
+                readers.reuse_bound.load(core::sync::atomic::Ordering::Acquire)
+            });
+            let space = chosen.space_root.addr;
+            service::replay(device, &mut chosen, &certificate, bound, &service::single_root_price, |sb, _| {
+                if let Some(readers) = &readers {
+                    (readers.published)(sb);
+                }
+            })
+            .map_err(|error| service_failure(error, "recovery-commit", space))?;
+            return Ok(chosen);
         }
-        for (id, root) in roots {
-            if root.flags & 1 != 0 { continue; }
-            // Descendants outside the ORPHAN range are verified on demand.
-            // Do not turn mount recovery into a whole-filesystem scrub.
-            let orphan_failure = |error, stage, expected| Failure::new(error, stage, root.root.addr, expected);
-            // A pending trim (TRIM item) is consistent as it stands: reads
-            // stop at the recorded size and growth finishes the trim first.
-            // The mounted writer's publications continue it, parking a
-            // refused batch, so recovery reclaims orphans only (review M6).
-            if !btree::range_limit(
-                &DeviceStore(device), root.root,
-                super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, 0),
-                super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, u64::MAX),
-                1,
-            ).map_err(|error| orphan_failure(error.into(), "orphan-scan", "readable-orphan-range"))?.is_empty()
-            {
-                let mut files = super::ops::Files::new(DeviceStore(device), &chosen, id, true)
-                    .map_err(|error| orphan_failure(orphan_error(error), "orphan-open", "valid-files-view"))?;
-                if let Some(readers) = &readers {
-                    files.set_reuse_bound(readers.reuse_bound.clone());
-                }
-                let mut committer = commit::Committer::new(chosen);
-                chosen = files
-                    .fsync_reclaiming(device, &mut committer)
-                    .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?;
-                if let Some(readers) = &readers {
-                    (readers.published)(&chosen);
-                }
+        if single_root {
+            return Ok(chosen);
+        }
+        chosen = reclaim_orphans(device, chosen, &readers)?;
+    }
+    Ok(chosen)
+}
+
+/// Resume committed orphan work before exposing a writable mount. Out of
+/// line: the root mount recovers on the boot stack (64 KiB), and this
+/// files view and committer must not sit under the recovery service.
+#[inline(never)]
+fn reclaim_orphans(
+    device: &dyn BlockDevice,
+    mut chosen: Superblock,
+    readers: &Option<Readers<'_>>,
+) -> Result<Superblock, Failure> {
+    let space = chosen.space_root.addr;
+    let items = space_items(&DeviceStore(device), &chosen)
+        .map_err(|e| Failure::new(e, "orphan-roots", space, "readable-roots"))?;
+    let mut roots = Vec::new();
+    roots.try_reserve_exact(items.iter().filter(|(k, _)| k.item_type == format::ROOT).count())
+        .map_err(|e| Failure::new(no_memory(e), "orphan-roots", space, "valid-root-item"))?;
+    for (k, v) in items.into_iter().filter(|(k, _)| k.item_type == format::ROOT) {
+        let root = Root::decode(&v)
+            .map_err(|e| Failure::new(e.into(), "orphan-roots", space, "valid-root-item"))?;
+        roots.push((k.offset, root));
+    }
+    for (id, root) in roots {
+        if root.flags & 1 != 0 { continue; }
+        // Descendants outside the ORPHAN range are verified on demand.
+        // Do not turn mount recovery into a whole-filesystem scrub.
+        let orphan_failure = |error, stage, expected| Failure::new(error, stage, root.root.addr, expected);
+        // A pending trim (TRIM item) is consistent as it stands: reads
+        // stop at the recorded size and growth finishes the trim first.
+        // The mounted writer's publications continue it, parking a
+        // refused batch, so recovery reclaims orphans only (review M6).
+        if !btree::range_limit(
+            &DeviceStore(device), root.root,
+            super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, 0),
+            super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, u64::MAX),
+            1,
+        ).map_err(|error| orphan_failure(error.into(), "orphan-scan", "readable-orphan-range"))?.is_empty()
+        {
+            let mut files = super::ops::Files::new(DeviceStore(device), &chosen, id, true)
+                .map_err(|error| orphan_failure(orphan_error(error), "orphan-open", "valid-files-view"))?;
+            if let Some(readers) = readers {
+                files.set_reuse_bound(readers.reuse_bound.clone());
+            }
+            let mut committer = commit::Committer::new(chosen);
+            chosen = files
+                .fsync_reclaiming(device, &mut committer)
+                .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?;
+            if let Some(readers) = readers {
+                (readers.published)(&chosen);
             }
         }
     }
     Ok(chosen)
+}
+
+/// The evaluation's work and in-kernel heap high-water mark on the serial
+/// console (DEV-250(4)). Out of line, off the boot stack's recovery frame.
+#[inline(never)]
+fn report_evaluation(chosen: &Superblock, certificate: &service::Certificate) {
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    {
+        let work = certificate.work();
+        crate::serial_println!(
+            "\n[breenfs] recovery-evaluation generation={} receipts={} heap_peak_bytes={} meter_peak_bytes={}",
+            chosen.generation, certificate.receipts().len(), work.heap_peak_bytes, work.peak_bytes);
+    }
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    let _ = (chosen, certificate);
+}
+
+/// Distinguish a space refusal from a failed scan or replay.
+fn service_failure(error: service::Error, stage: &'static str, block: u64) -> Failure {
+    let (error, stage, expected) = match error {
+        service::Error::RecoverySpace => (Error::EIO, "recovery-space", "certified-cleanup"),
+        service::Error::Deadline => (Error::EIO, "recovery-space", "certified-within-cap"),
+        service::Error::Memory => (no_memory(()), stage, "certified-cleanup"),
+        service::Error::Tree(error) => (tree_error(error), stage, "readable-cleanup"),
+        service::Error::Commit(error) => (error, stage, "durable-cleanup"),
+        service::Error::Pinned(_) | service::Error::Stale | service::Error::Invalid | service::Error::Limit => (Error::EIO, stage, "certified-cleanup"),
+    };
+    Failure::new(error, stage, block, expected)
 }
 
 fn orphan_error(error: super::ops::Error) -> Error {
@@ -249,56 +410,62 @@ pub(crate) fn space_items<S: NodeStore>(
     store: &S,
     sb: &Superblock,
 ) -> Result<Vec<(Key, Vec<u8>)>, Error> {
+    let mut out = Vec::new();
+    scan_space(store, sb, |key, value| {
+        out.try_reserve(1).map_err(no_memory)?;
+        out.push((key, format::copied(value).map_err(Error::from)?));
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Verify the SPACE topology and decode each leaf once. Bounds follow the
+/// descent, as in point lookup, and the checked ROOT pointers retain their
+/// independent FS identity and generation checks.
+fn scan_space<S: NodeStore>(
+    store: &S,
+    sb: &Superblock,
+    mut visit: impl FnMut(Key, &[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut todo = Vec::new();
     todo.try_reserve(1).map_err(no_memory)?;
-    todo.push((sb.space_root, sb.generation));
+    todo.push((sb.space_root, sb.generation, None, None));
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    while let Some((ptr, limit)) = todo.pop() {
+    while let Some((ptr, limit, lower, upper)) = todo.pop() {
         preemption_point();
         if !seen.insert(ptr.addr) {
             return Err(Error::InvalidGeneration);
         }
-        let (h, bytes) = node(store, sb, ptr, 2, limit)?;
-        let room = if h.level > 0 { todo.try_reserve(usize::from(h.nitems)) }
-            else { out.try_reserve(usize::from(h.nitems)) };
-        room.map_err(no_memory)?;
-        for i in 0..usize::from(h.nitems) {
+        let (header, bytes) = node(store, sb, ptr, 2, limit)?;
+        let decoded = btree::decode_verified_node::<false>(&bytes, ptr).map_err(tree_error)?;
+        btree::check_bounds(&decoded, lower.is_none(), lower, upper).map_err(tree_error)?;
+        todo.try_reserve(decoded.children.len()).map_err(no_memory)?;
+        for (i, entry) in decoded.children.iter().enumerate() {
+            todo.push((
+                BlockPtr {
+                    addr: entry.child_addr,
+                    generation: entry.child_generation,
+                    csum: entry.child_csum,
+                    level: header.level - 1,
+                },
+                header.generation,
+                Some(entry.key),
+                decoded.children.get(i + 1).map(|next| next.key).or(upper),
+            ));
+        }
+        for (key, value) in &decoded.items {
             preemption_point();
-            if h.level > 0 {
-                let at = 48 + i * 37;
-                let e = InternalEntry::decode(&bytes[at..at + 37])
-                    .map_err(|_| Error::InvalidGeneration)?;
-                todo.push((
-                    BlockPtr {
-                        addr: e.child_addr,
-                        generation: e.child_generation,
-                        csum: e.child_csum,
-                        level: h.level - 1,
-                    },
-                    h.generation,
-                ));
-            } else {
-                let at = 48 + i * 21;
-                let item = LeafItemHeader::decode(&bytes[at..at + 21])
-                    .map_err(|_| Error::InvalidGeneration)?;
-                // Point lookup validates payload layout, key order and SPACE
-                // ancestor bounds through the existing B-tree reader.
-                let value = btree::search(store, sb.space_root, item.key)
-                    .map_err(tree_error)?
-                    .ok_or(Error::InvalidGeneration)?;
-                if item.key.item_type == format::ROOT {
-                    let r = Root::decode(&value).map_err(|error| match error {
-                        format::Error::NoMemory => Error::from(error),
-                        _ => Error::InvalidGeneration,
-                    })?;
-                    node(store, sb, r.root, 1, sb.generation)?;
-                }
-                out.push((item.key, value));
+            if key.item_type == format::ROOT {
+                let root = Root::decode(value).map_err(|error| match error {
+                    format::Error::NoMemory => Error::from(error),
+                    _ => Error::InvalidGeneration,
+                })?;
+                node(store, sb, root.root, 1, sb.generation)?;
             }
+            visit(*key, value)?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The heap refused memory recovery needs, before its next write (E1-15).
