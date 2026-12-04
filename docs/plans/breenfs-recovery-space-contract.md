@@ -19,6 +19,8 @@ and requires linear pricing in the number of named roots.
 DEV-236 replaces the exact route pricing and work-based root limit described
 below. DEV-237 approves the slice 3 stock calculation in
 [Maximum-geometry stock](#dev-236-maximum-geometry-stock).
+DEV-238 defines when deletion completes and the removed root's hold returns.
+[Deletion completion](#dev-238-deletion-completion)
 
 **Answers to ledger line 764**
 
@@ -583,33 +585,34 @@ Price a witness for each durable named root that can be deleted after
 its mount claims are released. This includes mounted snapshots, clones,
 attached staging roots, and the named active root. Exclude the permanent
 default ROOT (ID 1). Main's selection and mount checks still govern
-execution, so a busy root returns EBUSY. Under
-DEV-226(3), the witness prices the fixed DEV-225(4b) route in real
-FREE geometry. It includes ROOT removal, the tree-root REF drop,
-SPACE settlement, one reap of the dropped tree root if it went DEAD,
-and the first productive promotion. Include the T−2 fence needed for
-the releases that promotion uses. Its length is independent of
-snapshot divergence. When the dropped root is still referenced, the
-route can use PENDING it actually produces or already has funded. A
-REF decrement by itself gives no free-space credit.
+execution, so a busy root returns EBUSY. DEV-236 and DEV-237 set
+the constant route price at the volume's maximum geometry. The route
+includes ROOT removal, the tree-root REF drop, SPACE settlement and
+the bounded reap of the dropped parent if it went DEAD. The length
+is independent of snapshot divergence. A REF decrement by itself gives
+no free-space credit.
 
-Recheck or replace any affected witness before a mutation invalidates it.
-Price the post-create hold from the settled candidate including the
-new ROOT and its sharing and cleanup obligations. Snapshot or clone
+Price the post-create hold from the settled candidate's ROOT count,
+including the new ROOT, and account for sharing and cleanup obligations.
+Snapshot or clone
 creation returns ENOSPC only when the scaled hold cannot be funded.
 Return EAGAIN before visibility if adding the root would exceed
 the pricing budget below or the ordered retry runs out of work before
 it can decide whether the hold fits. Keep route pricing,
 prior cleanup and any hold-restoration obligation in one prefix budget
-so a generation or grant is charged once. The fixed route ends at the
-first productive promotion with the remaining roots' routes funded.
-Descendant DEAD work uses the per-step stock check.
+so a generation or grant is charged once. The route ends when ROOT/REF
+removal is durable, no dropped DEAD parent remains, and the installed
+cut funds the remaining roots' floor. The completed route
+returns the removed ROOT's hold. Descendant DEAD work and PENDING
+promotion use the ordinary per-step stock check.
 
 DEV-39(2) admission detail. Snapshot and clone creation use a
 retryable EAGAIN for the pricing limit or when work ends with funding
 undecided, because neither result establishes a space shortage.
 
-The grant and the installed debit are distinct:
+The grant and the installed debit are distinct. The calculations below
+record the earlier exact-price examples. The production route uses the
+[DEV-236 stock bound](#dev-236-maximum-geometry-stock).
 
 1. Main's snapshot-delete branch calls
    `reserve_metadata(&[2], 1, false, false, DeleteSnapshot)`. The
@@ -720,14 +723,14 @@ Require the certified worker to continue through that cut.
 
 ##### Per-step stock invariant
 
-Price each protected deletion route from the **settled successor**.
+Apply the constant charge to the durable named ROOT count in the
+**settled successor**.
 Use its SPACE root level and reachable node count, the actual FREE
-runs, and the witness dependencies. Price each successive route
-transaction from its own settled input, including any change of
-level or node count inside the route. The 79-node rig census prices
-only the pristine example. Use `F_B,F_U` for the recursive block and
-unit floor defined below. Charge route checks to the same admission
-or recovery work meters.
+runs, and the witness dependencies. Check each route transaction
+against its step share and the retained stock for the rest of the
+route and the remaining roots. Use `F_B,F_U` for the recursive block
+and unit floor. Charge route checks to the same admission or
+recovery work meters.
 Only one route spends the hold at a time. The gross delete grant
 contributes a peak block demand. Meter actual debits through SPACE
 closure and credit only releases installed as FREE. Reuse a price
@@ -771,17 +774,14 @@ fixture. It gives no disk-image reachability estimate.
 
 Only the DEV-225(4b) route may spend stock below the floor.
 Where a durable named root exists, deferral retains its price and
-funding. A certified route's
-placement trace funds ROOT removal, the REF drop and SPACE settlement,
-the dropped-root reap if needed, the slot-only T−2 advance if needed,
-and a promotion with an actual installed gain. The age advance needs
-no node stock. The promotion allocates from starting FREE and takes
-credit at install. A funded route can execute this prefix without an
-intervening ordinary grant or descendant reap once the root can be
-deleted. The first productive
-promotion returns actual FREE blocks or units with the other count
-nondecreasing. A promotion that cannot produce that gain supplies no
-witness.
+funding. A certified route's placement trace funds ROOT removal, the REF
+drop, SPACE settlement and the reap of the dropped parent if needed.
+Once the root can be deleted, the route can execute without an intervening
+ordinary grant or descendant reap. DEV-238 returns the removed root's hold
+once the removal is durable, the dropped parent is gone and the installed
+cut funds the remaining roots' floor. A net FREE gain is unnecessary.
+Uniquely owned space returns through ordinary PENDING promotion after
+the required fences and under the per-step floor.
 Wait for any blocking device pin to drain outside mount exclusion.
 Mounting, attaching, detaching or releasing a view can change which
 route may run. The claim change alone leaves the floor unchanged.
@@ -790,8 +790,8 @@ reap from 554 units must defer at 554 with the root either attached
 or detached. Its successor would have 395 units.
 
 Certify the finite route and its restart suffixes before entering
-it, including the promotion's starting stock and the stock at return
-to ordinary service. Once a route crosses the floor, its certified
+it, including the stock at return to ordinary service. Once a route
+crosses the floor, its certified
 suffix has priority over competing grants and unrelated service.
 Each publishable cut must allow the evaluator to reconstruct a
 funded suffix from the durable ROOT, REF, DEAD and PENDING state
@@ -1444,9 +1444,10 @@ and debt counters.
   `442*4 = 1,768` blocks. A leaf can name at most
   `floor((16,384-48)/(21+24)) = 363` extents. The route therefore budgets
   `ceil(441/16) = 28` reap steps, with retirement of the parent in the
-  last step. Adding the ROOT/REF settlement and the first productive
-  promotion gives 30 allocation-bearing steps. A T−2 fence is slot-only.
-  Descendant DEAD work is governed by the ordinary per-step floor.
+  last step. The approved 30-step stock envelope includes the
+  ROOT/REF settlement and retains the original promotion share.
+  DEV-238 moves promotion to ordinary service. Descendant DEAD work
+  and PENDING promotion are governed by the ordinary per-step floor.
 - Use the hard preparation limit through settlement at level 7, charging
   COW, rebalances, splits, retired allocations and generated SPACE
   edits. The bounded service charges 96 KiB per node allocation against a
@@ -1494,15 +1495,14 @@ route and other roots. Log a share overrun with the ROOT, generation, work
 kind, share and actual peak. Defer that step before publication, preserving
 its queued work. The arithmetic funds the specified number of accepted
 steps. Completion still requires evidence that a full 16-edge slice fits the
-meters at maximum geometry, that a bounded promotion can return net stock,
-that the existing gross delete grant fits at the floor, and that partial
-DEAD progress survives a crash. The saved SPACE-growth replay is
-the input for the check-first case. Assert the 4 KiB write
+meters at maximum geometry, that the existing gross delete grant fits at
+the floor, and that partial DEAD progress survives a crash. The saved
+SPACE-growth replay is the input for the check-first case. Assert the 4 KiB write
 publishes at level 2, then require deletion to complete with at most 16
 outgoing references per step and a clean full-checker result apart from
 the fixture's occupancy warnings.
 
-#### DEV-39(2) deletion completion decision
+#### DEV-238 deletion completion
 
 A shared-root deletion can have no productive promotion. A valid 8 GiB
 v1 fixture has a default root and a snapshot sharing one FS leaf, one
@@ -1522,14 +1522,40 @@ FREE counters. The full checker accepted the start and end cuts
 with exit status 0. Evidence is in `d10pr3/shared-root-promotion.log` and the
 companion full-checker logs.
 
-The current terminal condition requires an installed FREE gain before
-returning to ordinary service. The constant reserve can pay for this
-route's preparation but cannot produce that gain. The phase boundary
-needs a ruling. The proposed terminal condition for this case is durable
-ROOT/REF removal with no dropped DEAD parent and stock sufficient for
-the remaining roots' floor. The removed root's hold would become
-available at that cut, and the SPACE PENDING run would stay under
-the existing reuse rules.
+DEV-238 sets the completion boundary at durable ROOT/REF removal when
+no dropped DEAD parent remains and installed stock funds the remaining
+roots' floor. Return the removed ROOT's hold at that cut, regardless of
+the change in installed FREE. The shared root in this fixture returns its
+hold while the live root keeps the same FS leaf. The SPACE PENDING run
+and any uniquely owned space re-enter FREE through ordinary promotion
+under the per-step floor and reuse rules. In the line-819 case the first
+441-reference reap takes 28 service steps of at most 16 references each.
+
+#### Standard acceptance volume
+
+The ARM64 filesystem suite's snapshot and clone cases select an empty v1
+scratch volume with 16,384 blocks of 4 KiB. They require the first named
+root to be admitted. The standard formatter produced 16,352 FREE blocks
+and a 4,096-block global reserve. The DEV-236 formula gives
+`S = min(1024, 336) = 336` units and `R = 30*S = 10,080` units.
+The first root requires `K = R+S = 10,416` units, or 41,664 blocks.
+Dividing the raw volume by four gives an upper bound of 4,096 units.
+Its volume cap is `0`, so the first snapshot or clone hits the cap before
+candidate debits. Reducing the route by the former promotion share
+would still require 10,080 units including the cleanup margin.
+
+The existing VFS reproduction of `delete-returns-space` passed on
+the main-equivalent path, returning 1,028 blocks against a 1,024-block
+requirement. Applying just the stock cap temporarily at
+`snapshot_request` made the same check fail at `SNAPSHOT_CREATE`
+with EAGAIN. The probe was removed after the check. The logs are in
+`d10pr3/dev238-standard-scratch-{stock,main-vfs,cap-vfs}.log`.
+A volume-specific price that admits snapshots on this geometry needs
+a new bound for the maximum route and cleanup step. The standard
+acceptance case continues to require the 64 MiB volume.
+[Scratch formatter](../../scripts/breenfs-suite-fixtures.sh)
+[Snapshot and clone cases](../../userspace/programs/src/filesystem_snapshots.rs)
+[Existing VFS reproduction](../../tools/vfs-host-tests/tests/snapshot_case_setup.rs)
 
 #### DEV-236 create and unlink forecast
 
