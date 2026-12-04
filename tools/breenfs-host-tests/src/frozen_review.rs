@@ -1618,7 +1618,10 @@ fn m7_the_space_that_admits_a_shrink_finishes_its_trim() {
     let (_, fs) = mount(fragmented_image(), true, 2_415_156_207);
     let node = open(&fs, b"frag");
     let old_size = node.size.load(Ordering::Acquire);
-    let held = hold_all_but(&fs, granted + HEADROOM);
+    // One ROOT: a release spends down to the recovery floor R, so the space
+    // that admits the shrink is counted above R (DEV-251(2)).
+    let floor = fs.inner.state.lock().files.files.single_root_floor().unwrap().blocks;
+    let held = hold_all_but(&fs, granted + HEADROOM + floor);
     assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
     for _ in 0..FRAGMENTS {
         if fs.getattr(node.ino).unwrap().blocks == BLOCK_SECTORS { break; }
@@ -1626,7 +1629,7 @@ fn m7_the_space_that_admits_a_shrink_finishes_its_trim() {
     }
     let blocks = fs.getattr(node.ino).unwrap().blocks;
     fs.inner.state.lock().reservations.release(held);
-    assert_eq!(blocks, BLOCK_SECTORS, "the trim stalled with {granted} + {HEADROOM} blocks available");
+    assert_eq!(blocks, BLOCK_SECTORS, "the trim stalled with {granted} + {HEADROOM} blocks above the floor of {floor}");
     assert_eq!(fs.resize(&node, old_size, false, &|_| Ok(())), Ok(()));
     let bytes = read_at(&fs, &node, 0, old_size as usize);
     assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back");

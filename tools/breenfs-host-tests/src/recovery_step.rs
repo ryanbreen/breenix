@@ -602,20 +602,20 @@ fn single_root_below_floor_without_a_schedule_refuses_writable() {
     assert!(recorder.events().is_empty());
 }
 
-// DEV-250(2b): a release may spend down to R. A closed one-block unlink at
-// R + 4 units is admitted from its settled post-image, which keeps R, even
+// DEV-250(2b): a release may spend down to R (7 units at this one-leaf
+// geometry, DEV-251(2)). A closed one-block unlink at R + 4 units is admitted from its settled post-image, which keeps R, even
 // though its whole-path estimate exceeds 4(U - R) blocks.
 #[test]
 fn single_root_closed_unlink_spends_down_to_the_floor() {
-    let recorder = recovery_fixture("unlink-edge-27");
+    let recorder = recovery_fixture("unlink-edge-11");
     let fs = mount_fixture(recorder.clone());
-    assert_eq!(installed_stock(&recorder), (27, 23));
+    assert_eq!(installed_stock(&recorder), (11, 7));
     assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
     assert_eq!(fs.lookup(2, b"next"), Err(Errno(ENOENT)));
     fs.sync().unwrap();
     let (units, floor) = installed_stock(&recorder);
     assert!(units >= floor, "the release left {units} units against floor {floor}");
-    fs.shutdown("unlink-edge-27", u64::MAX).unwrap();
+    fs.shutdown("unlink-edge-11", u64::MAX).unwrap();
 }
 
 // DEV-250(2b), DEV-222(3): at U = R any release would leave less than R. A
@@ -623,9 +623,9 @@ fn single_root_closed_unlink_spends_down_to_the_floor() {
 // and ordinary allocation is refused at the hold.
 #[test]
 fn single_root_pinned_unlink_at_the_floor_is_refused_intact() {
-    let recorder = recovery_fixture("unlink-edge-23");
+    let recorder = recovery_fixture("unlink-edge-7");
     let fs = mount_fixture(recorder.clone());
-    assert_eq!(installed_stock(&recorder), (23, 23));
+    assert_eq!(installed_stock(&recorder), (7, 7));
     assert_eq!(fs.statfs().unwrap().available_blocks, 0);
     let ino = fs.lookup(2, b"next").unwrap();
     let pin = fs.open(ino).unwrap();
@@ -639,25 +639,26 @@ fn single_root_pinned_unlink_at_the_floor_is_refused_intact() {
         attrs: InodeAttrs::new(0o644, 0, 0),
     }), Err(Errno(ENOSPC)));
     fs.sync().unwrap();
-    assert_eq!(installed_stock(&recorder), (23, 23));
+    assert_eq!(installed_stock(&recorder), (7, 7));
     drop(pin);
-    fs.shutdown("unlink-edge-23", u64::MAX).unwrap();
+    fs.shutdown("unlink-edge-7", u64::MAX).unwrap();
 }
 
 // DEV-250(2e): a cut below R mounts writable only through a certified
-// non-decreasing schedule that reaches R. Here a fence matures the
-// fixture's PENDING range and its promotion restores the floor.
+// non-decreasing schedule that reaches R. Here, at 4 units against R = 7, a
+// fence matures the fixture's PENDING range and its promotion restores the
+// floor.
 #[test]
 fn single_root_recovery_restores_the_floor_before_handoff() {
-    let recorder = recovery_fixture("unlink-edge");
+    let recorder = recovery_fixture("promote-edge-4");
     let before = recover::recover(recorder.as_ref(), false).unwrap();
     let selected = Files::new(DeviceStore(recorder.as_ref()), &before, 1, false).unwrap();
-    assert_eq!((selected.free_capacity().1, selected.single_root_floor().unwrap().units), (14, 23));
+    assert_eq!((selected.free_capacity().1, selected.single_root_floor().unwrap().units), (4, 7));
     drop(selected);
     let fs = mount_fixture(recorder.clone());
     let (units, floor) = installed_stock(&recorder);
     assert!(units >= floor, "handoff at {units} units against floor {floor}");
-    fs.shutdown("unlink-edge", u64::MAX).unwrap();
+    fs.shutdown("promote-edge-4", u64::MAX).unwrap();
 }
 
 // DEV-250(2c): the cleanup service runs under R, not H, so it reaps
@@ -681,9 +682,9 @@ fn single_root_release_waits_for_publication() {
     use super::super::preempt::context::{self, Event};
     use std::{cell::RefCell, rc::Rc, sync::mpsc, thread, time::Duration};
 
-    let disk = recovery_fixture("unlink-edge-27");
+    let disk = recovery_fixture("unlink-edge-11");
     let fs = mount_fixture(disk.clone());
-    assert_eq!(installed_stock(&disk), (27, 23));
+    assert_eq!(installed_stock(&disk), (11, 7));
     let (frozen, await_freeze) = mpsc::channel();
     let (resume, await_resume) = mpsc::channel();
     let worker_fs = fs.clone();
@@ -731,10 +732,13 @@ fn single_root_release_waits_for_publication() {
 // DEV-241(3), ledger line 835: deleting the last additional ROOT is a
 // transition into the single-root contract. With four COW units, main's
 // exact delete installs (4,080 blocks, 0 units), a cut that writable
-// recovery under the contract rejects. With enough units it stays exact.
+// recovery under the contract rejects. The successor's FS and SPACE trees
+// are level 1, so its step-bound R is 690 units (DEV-251(2)): a delete
+// starting at R would leave less and is refused intact, and one starting at
+// 700 or 1,024 units installs a successor that still holds R.
 #[test]
 fn single_root_snapshot_delete_prices_the_installed_successor() {
-    for (units, expected) in [(4, Err(Errno(ENOSPC))), (70, Ok(0)), (512, Ok(0))] {
+    for (units, expected) in [(4, Err(Errno(ENOSPC))), (690, Err(Errno(ENOSPC))), (700, Ok(0)), (1024, Ok(0))] {
         let path = std::env::temp_dir()
             .join(std::format!("breenfs-snapshot-exit-{}-{units}.img", std::process::id()));
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"),

@@ -7,13 +7,17 @@ import sys
 BLOCK = 4096
 NODE = 4 * BLOCK
 KIND = sys.argv[2]
-# "unlink-edge-N" and "dead-edge-N" start with N COW units (DEV-250 boundaries).
+# "unlink-edge-N", "dead-edge-N" and "low-N" start with N COW units (DEV-250
+# boundaries; "low-N" is the eligible-PENDING cut and "orphan-N" the
+# 1,800-extent orphan, each with N units, DEV-251). "promote-edge-N" is
+# "unlink-edge" with N units that keeps its eligible PENDING range.
 EDGE_UNITS = None
-for base in ("unlink-edge-", "dead-edge-"):
-    if KIND.startswith(base):
+for base in ("unlink-edge-", "promote-edge-", "dead-edge-", "low-", "orphan-"):
+    if KIND.startswith(base) and KIND.removeprefix(base).isdigit():
         EDGE_UNITS = int(KIND.removeprefix(base))
         KIND = base[:-1]
-UNLINK_EDGE = KIND in ("unlink-edge", "invalid-stock")
+PROMOTE_EDGE = KIND == "promote-edge"
+UNLINK_EDGE = KIND in ("unlink-edge", "invalid-stock", "promote-edge")
 GROWTH_ORPHAN = KIND == "wide-growth-orphan"
 FRAGMENTED = KIND.startswith("fragmented-8g")
 # "fragmented-8g-E" or "fragmented-8g-E-uN": E orphan extents, N tail COW units.
@@ -227,7 +231,7 @@ while True:
     addresses = list(range(20, 20 + 4 * node_count, 4))
     space_records = [((addr, 0x80, size), reference(3, size)) for addr, size in data_runs]
     space_records += [((FREE, 0x81, addr), pack("<Q", size)) for addr, size in free_runs]
-    if LOW or (UNLINK_EDGE and EDGE_UNITS is None):
+    if LOW or (UNLINK_EDGE and (EDGE_UNITS is None or PROMOTE_EDGE)):
         space_records.append(((FREE + 16, 0x82, PENDING_START),
                               pack("<2Q", TOTAL - 4 - PENDING_START, 1 if LOW else 2)))
     first_dead = fs_count + int(TRIM)
