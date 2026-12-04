@@ -128,6 +128,8 @@ impl RemoteEnv for Env {
     fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R {
         f(self.cpu)
     }
+
+    fn relax(&mut self) {}
 }
 
 fn class(size: usize) -> usize {

@@ -441,11 +441,12 @@ impl Small for KernelSmall {
     /// `DRAIN_WAIT_NS` for their acknowledgements.
     #[cfg(target_arch = "aarch64")]
     fn drain_others(&self, wanted: Option<Layout>) {
-        let classes = match wanted.and_then(|layout| class_of(layout.size(), layout.align())) {
-            Some(class) => 1u32 << class,
-            None => u32::MAX >> (32 - CLASS_COUNT),
-        };
-        remote_drain(classes);
+        let class = wanted.and_then(|layout| class_of(layout.size(), layout.align()));
+        let _end = KMEM.drain_others(named_cpu(), class, &mut KernelEnv);
+        #[cfg(feature = "profile")]
+        if _end == WaitEnd::TimedOut {
+            crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_TIMEOUT);
+        }
     }
 
     fn cpus(&self) -> usize {
@@ -507,38 +508,21 @@ impl RemoteEnv for KernelEnv {
     fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R {
         crate::arch_without_interrupts(|| f(named_cpu()))
     }
-}
 
-/// Ask the other owners holding `classes` to drain them and wait for their
-/// acknowledgements, holding no lock, for at most `DRAIN_WAIT_NS`. Returns
-/// whether each asked owner acknowledged.
-#[cfg(target_arch = "aarch64")]
-fn remote_drain(classes: u32) -> bool {
-    let mut env = KernelEnv;
-    let wait = KMEM.begin_remote_drain(named_cpu(), classes, &mut env);
-    loop {
-        if let Some(end) = KMEM.step_remote_drain(&wait, &mut env) {
-            #[cfg(feature = "profile")]
-            if end == WaitEnd::TimedOut {
-                crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_TIMEOUT);
-            }
-            return end == WaitEnd::Complete;
-        }
+    fn relax(&mut self) {
         core::hint::spin_loop();
     }
 }
 
 /// `SGI_SLAB_DRAIN`'s handler, in hard IRQ context after `handle_irq`'s
-/// rewind: serve this CPU's mailbox one step (one class's magazines to its
-/// depot, or a freeze), and take the interrupt again if more is due.
+/// rewind: one service step of this CPU's mailbox (`Kmem::drain_interrupt`),
+/// raising the interrupt again if more is due.
 #[cfg(target_arch = "aarch64")]
 pub fn drain_interrupt() {
     let Some(cpu) = named_cpu() else { return };
     #[cfg(feature = "profile")]
     crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_SERVE);
-    if KMEM.serve_mailbox(cpu) {
-        crate::arch_impl::aarch64::gic::send_sgi(crate::arch_impl::aarch64::constants::SGI_SLAB_DRAIN as u8, cpu as u8);
-    }
+    KMEM.drain_interrupt(cpu, &mut KernelEnv);
 }
 
 /// Freeze turns a reading or release tries before it is called incomplete.
@@ -554,14 +538,14 @@ pub(super) fn with_freeze<B: Backing, R>(kmem: &Kmem<B>, kind: FreezeKind, read:
     let mut env = KernelEnv;
     for _ in 0..FREEZE_TRIES {
         let Some(turn) = kmem.freeze_begin(kind, &mut env) else {
-            core::hint::spin_loop();
+            env.relax();
             continue;
         };
         let end = loop {
             if let Some(end) = kmem.freeze_step(&turn, &mut env) {
                 break end;
             }
-            core::hint::spin_loop();
+            env.relax();
         };
         if end == WaitEnd::Complete {
             let result = crate::arch_without_interrupts(|| read(&turn));

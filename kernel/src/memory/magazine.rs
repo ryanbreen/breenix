@@ -1042,6 +1042,8 @@ pub mod owner {
         /// this CPU runs while `f` edits the CPU's own magazines: no hit, no
         /// slow path and no drain interrupt.
         fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R;
+        /// Between two polls of a wait.
+        fn relax(&mut self);
     }
 
     /// A diagnostic freeze's kind (plan section 24.3(5)).
@@ -1287,6 +1289,30 @@ pub mod owner {
             moved
         }
 
+        /// 7.2 step 2 where owners drain only themselves: ask the other
+        /// owners holding `class` (each class when absent) to drain it, and
+        /// wait for their acknowledgements, holding no lock, for at most
+        /// `DRAIN_WAIT_NS`. The caller retries its allocation once after it.
+        pub fn drain_others(&self, requester: Option<usize>, class: Option<usize>, env: &mut impl RemoteEnv) -> WaitEnd {
+            let classes = class.map_or(u32::MAX >> (32 - CLASS_COUNT), |class| 1 << class);
+            let wait = self.begin_remote_drain(requester, classes, env);
+            loop {
+                if let Some(end) = self.step_remote_drain(&wait, env) {
+                    return end;
+                }
+                env.relax();
+            }
+        }
+
+        /// The drain interrupt on owner `cpu`, in hard IRQ context after
+        /// the rewind: one service step (one class's magazines to its depot,
+        /// or a freeze), and the interrupt again if more is due.
+        pub fn drain_interrupt(&self, cpu: usize, env: &mut impl RemoteEnv) {
+            if self.serve_mailbox(cpu) {
+                env.kick(cpu);
+            }
+        }
+
         /// Ask each other registered CPU with a magazine of a class in
         /// `classes` to drain those classes, and send it the drain interrupt.
         pub fn begin_remote_drain(&self, requester: Option<usize>, classes: u32, env: &mut impl RemoteEnv) -> RemoteWait {
@@ -1449,6 +1475,11 @@ pub mod owner {
                 }
                 (held, rounds(pair.previous))
             }
+        }
+
+        /// The last request generation owner `cpu` acknowledged.
+        pub fn acknowledged(&self, cpu: usize) -> u64 {
+            self.slot(cpu).map_or(0, |caches| caches.owner.ack.load(Ordering::Acquire))
         }
 
         /// Rounds in class `class`'s depot.
