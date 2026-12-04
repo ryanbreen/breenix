@@ -14,19 +14,75 @@ pub fn free_list_len_for_gate() -> usize {
     memory_stats().free_frames
 }
 
-/// Whether `frame` is free on a list: in a page cache, or in a free block of
-/// its zone.
-fn listed_free(frame: PhysFrame) -> bool {
-    let (Some(meta), pfn) = (frame_meta(), pfn(frame)) else {
-        return false;
-    };
-    let Some(entry) = meta.entry(pfn) else {
-        return false;
-    };
-    if entry.flags() & PCP_CACHED != 0 {
+/// The free frames as the gate counts them (DEV-244(3)).
+///
+/// x86 runs the gate from `memory::init`, before the scheduler and the other
+/// CPUs start, so the global free count moves only with the gate's own
+/// claims and returns. ARM64 runs it as a boot-test thread with the other
+/// CPUs live, and their frame traffic (slab pages, kernel stacks) moves the
+/// global count between two reads. There the count is the gate's own: a
+/// frame tally (`frame_tally`) armed for the gate's thread, read as the
+/// frames it gave back (its own claims returned, and frames it returned that
+/// it did not claim) less the frames it claimed. A return the allocator
+/// accepts adds 1 and a refused return adds 0, as on the free lists.
+struct GateFrames {
+    #[cfg(target_arch = "aarch64")]
+    tally: crate::memory::frame_tally::FrameTally,
+}
+
+impl GateFrames {
+    fn arm() -> Result<GateFrames, &'static str> {
+        Ok(GateFrames {
+            #[cfg(target_arch = "aarch64")]
+            tally: crate::memory::frame_tally::FrameTally::arm()?,
+        })
+    }
+
+    fn free(&self) -> i64 {
+        #[cfg(target_arch = "aarch64")]
+        {
+            let reading = self.tally.reading();
+            let gave: u64 = reading.returned.iter().sum::<u64>() + reading.foreign.iter().sum::<u64>();
+            let took: u64 = reading.taken.iter().sum();
+            gave as i64 - took as i64
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            free_list_len_for_gate() as i64
+        }
+    }
+
+    /// An overflowed tally missed claims, so its counts cannot judge a step.
+    fn exact(&self) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        return !self.tally.reading().overflowed;
+        #[cfg(not(target_arch = "aarch64"))]
         return true;
     }
-    KernelZones.with(entry.zone() as usize, true, |z| z.buddy.holds(meta, pfn)).unwrap_or(false)
+}
+
+/// How many free lists hold `frame`: its page-cache flag, plus a free block
+/// of its zone that covers it. A frame correctly returned is on exactly one.
+fn lists_holding(frame: PhysFrame) -> u8 {
+    let (Some(meta), pfn) = (frame_meta(), pfn(frame)) else {
+        return 0;
+    };
+    let Some(entry) = meta.entry(pfn) else {
+        return 0;
+    };
+    let cached = entry.flags() & PCP_CACHED != 0;
+    let in_block =
+        KernelZones.with(entry.zone() as usize, true, |z| z.buddy.holds(meta, pfn)).unwrap_or(false);
+    u8::from(cached) + u8::from(in_block)
+}
+
+/// Whether `frame`, returned at `generation`, is free on exactly one list,
+/// or was claimed again since (its generation moved on): another CPU may
+/// take a frame from the shared buddy as soon as it is listed, and a claim
+/// takes only a listed frame.
+fn listed_once(frame: PhysFrame, generation: u32) -> bool {
+    lists_holding(frame) == 1
+        || frame_state(frame).is_some_and(|(_, current)| current != generation)
 }
 
 /// Move each published page cache's frames to the buddy, then take `frame` out of
@@ -134,17 +190,21 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
     if start != [0; 5] {
         return TestResult::Fail("A-D: unexpected refusal preceded injection gate");
     }
+    let gate = match GateFrames::arm() {
+        Ok(gate) => gate,
+        Err(reason) => return TestResult::Fail(reason),
+    };
 
     // A: one committed return followed by one refused double return.
     let lease = match allocate_frame_leased() {
         Some(lease) => lease,
         None => return TestResult::Fail("A: lease allocation failed"),
     };
-    let free_before = free_list_len_for_gate();
+    let free_before = gate.free();
     if return_lease(lease) != ReturnOutcome::Returned
         || return_lease(lease) != ReturnOutcome::RefusedDoubleRelease
-        || free_list_len_for_gate() != free_before + 1
-        || !listed_free(lease.frame)
+        || gate.free() != free_before + 1
+        || !listed_once(lease.frame, lease.generation)
         || !healthy_round_trip()
     {
         return TestResult::Fail("A: double return or recovery was not exact");
@@ -170,22 +230,23 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
         Some(frame) => frame,
         None => return TestResult::Fail("C: above-RAM frame fixture unavailable"),
     };
-    let free_before = free_list_len_for_gate();
+    let free_before = gate.free();
     let before_untracked = counters();
     deallocate_frame(untracked);
     let after_untracked = counters();
-    if after_untracked[3] != before_untracked[3] + 1 || free_list_len_for_gate() != free_before {
+    if after_untracked[3] != before_untracked[3] + 1 || gate.free() != free_before {
         return TestResult::Fail("C: untracked frame return was not isolated");
     }
     let never_frame = match reserve_never_allocated_frame() {
         Some(frame) => frame,
         None => return TestResult::Fail("C: no never-allocated frame available"),
     };
-    let free_before = free_list_len_for_gate();
+    let free_before = gate.free();
     let before_never = counters();
     deallocate_frame(never_frame);
     if counters()[2] != before_never[2] + 1
-        || free_list_len_for_gate() != free_before
+        || gate.free() != free_before
+        || lists_holding(never_frame) != 0
         || !healthy_round_trip()
     {
         return TestResult::Fail("C: refusal taxonomy or recovery was not exact");
@@ -240,12 +301,19 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
 
     // E: a block lease returns whole, or splits into frames that return one
     // at a time, with no refusal.
-    let free_before = free_list_len_for_gate();
+    let free_before = gate.free();
     let whole = match alloc_pages(2, Want::Any, Ctx::Normal) {
         Ok(lease) => lease,
         Err(_) => return TestResult::Fail("E: block allocation failed"),
     };
-    if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before {
+    let block: [(PhysFrame, u32); 4] = core::array::from_fn(|index| {
+        let frame = frame_at(whole.pfn() + index as u64);
+        (frame, frame_state(frame).map_or(0, |(_, generation)| generation))
+    });
+    if return_block(whole) != ReturnOutcome::Returned
+        || gate.free() != free_before
+        || !block.iter().all(|&(frame, generation)| listed_once(frame, generation))
+    {
         return TestResult::Fail("E: block return was not exact");
     }
     let split = match alloc_pages(2, Want::Any, Ctx::Normal) {
@@ -261,8 +329,16 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
         index += 1;
     });
     let returned = frames.into_iter().flatten().filter(|&lease| return_lease(lease) == ReturnOutcome::Returned).count();
-    if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {
+    if outcome != ReturnOutcome::Returned
+        || index != 4
+        || returned != 4
+        || gate.free() != free_before
+        || !frames.into_iter().flatten().all(|lease| listed_once(lease.frame, lease.generation))
+    {
         return TestResult::Fail("E: split block frames did not return one at a time");
+    }
+    if !gate.exact() {
+        return TestResult::Fail("A-E: the gate's frame tally overflowed");
     }
 
     let end = counters();

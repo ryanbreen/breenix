@@ -7078,15 +7078,18 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
     }
     let memory_init = function_body(source(sources, "kernel/src/memory/mod.rs"), "init");
 
-    const DOUBLE_RETURN_ASSERTION: &str = "if return_lease(lease) != ReturnOutcome::Returned\n        || return_lease(lease) != ReturnOutcome::RefusedDoubleRelease\n        || free_list_len_for_gate() != free_before + 1\n        || !listed_free(lease.frame)\n        || !healthy_round_trip()\n    {";
+    // DEV-244(3): the gate's free count is its own on ARM64 (`GateFrames`),
+    // and a returned frame must be on exactly one list.
+    const DOUBLE_RETURN_ASSERTION: &str = "if return_lease(lease) != ReturnOutcome::Returned\n        || return_lease(lease) != ReturnOutcome::RefusedDoubleRelease\n        || gate.free() != free_before + 1\n        || !listed_once(lease.frame, lease.generation)\n        || !healthy_round_trip()\n    {";
     const STALE_FIXTURE_ASSERTION: &str =
         "if current.generation == stale.generation {";
     const STALE_RETURN_ASSERTION: &str = "if return_lease(stale) != ReturnOutcome::RefusedStale {";
     const GATE_PRECONDITION_ASSERTION: &str = "if start != [0; 5] {";
     const UNTRACKED_ASSERTION: &str =
-        "if after_untracked[3] != before_untracked[3] + 1 || free_list_len_for_gate() != free_before {";
+        "if after_untracked[3] != before_untracked[3] + 1 || gate.free() != free_before {";
     const NEVER_ALLOCATED_ASSERTION: &str = "if counters()[2] != before_never[2] + 1
-        || free_list_len_for_gate() != free_before
+        || gate.free() != free_before
+        || lists_holding(never_frame) != 0
         || !healthy_round_trip()
     {";
     const DUPLICATE_CLEANUP: &str = "let still_listed = frames.iter().any(|&frame| frame_entry(frame).is_some_and(|entry| entry.flags() & PCP_CACHED != 0));\n    let live_after =";
@@ -9370,7 +9373,7 @@ fn frame_metadata_ratchets_reject_broken_variants() {
             "ReturnOutcome::RefusedStale => {}"),
         (FIXTURE, "let generation = frame_meta()?.claim(pfn(stale.frame), 0, 0).ok()?;",
             "let generation = stale.generation + 1;"),
-        (FIXTURE, "        || !listed_free(lease.frame)\n", ""),
+        (FIXTURE, "        || !listed_once(lease.frame, lease.generation)\n", ""),
         (FIXTURE, "deallocate_frame(untracked);",
             "let _ = return_lease(FrameLease { frame: untracked, generation: 0 });"),
         (FIXTURE, "if start != [0; 5] {", "if start != [0; 5] && start[0] == u64::MAX {"),
