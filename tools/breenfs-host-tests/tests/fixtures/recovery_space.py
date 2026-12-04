@@ -1,4 +1,5 @@
 """Encode the D10 v1 pressure cut, or a linked TRIM on a detached root."""
+import mmap
 from pathlib import Path
 from struct import pack, pack_into
 import sys
@@ -6,27 +7,35 @@ import sys
 BLOCK = 4096
 NODE = 4 * BLOCK
 KIND = sys.argv[2]
-UNLINK_EDGE = KIND == "unlink-edge"
-TOTAL = 16384 if UNLINK_EDGE else 32768
+UNLINK_EDGE = KIND in ("unlink-edge", "invalid-stock")
+GROWTH_ORPHAN = KIND == "wide-growth-orphan"
+FRAGMENTED = KIND == "fragmented-8g"
+DEAD_EDGE = KIND == "dead-edge"
+TOTAL = 2_097_152 if FRAGMENTED else (65536 if GROWTH_ORPHAN else (16384 if UNLINK_EDGE or DEAD_EDGE else 32768))
 LOW = KIND == "low"
 TRIM = KIND in ("trim", "low")
 WIDE = KIND == "wide-space"
-WIDE_ORPHAN = KIND == "wide-orphan"
+WIDE_ORPHAN = KIND == "wide-orphan" or GROWTH_ORPHAN
 EDGE = KIND in ("hold-edge", "hold-slack") or WIDE
-DEAD_COUNT = int(KIND.removeprefix("dead-")) if KIND.startswith("dead-") else 0
-VICTIM_EXTENTS = 0 if DEAD_COUNT or EDGE or UNLINK_EDGE else (1 if WIDE_ORPHAN else (40 if TRIM else 1800))
+DEAD_COUNT = 1 if DEAD_EDGE else (int(KIND.removeprefix("dead-")) if KIND.startswith("dead-") else 0)
+VICTIM_EXTENTS = 0 if DEAD_COUNT or EDGE or UNLINK_EDGE else (1 if WIDE_ORPHAN or FRAGMENTED else (40 if TRIM else 1800))
 # "orphan-low" is the single-ROOT 1,800-extent orphan with no COW unit.
-FREE_COUNT = 10240 if WIDE_ORPHAN else (8192 if EDGE else 4096)
+FREE_COUNT = 64 if DEAD_EDGE else (128 if UNLINK_EDGE else (10240 if WIDE_ORPHAN else (8192 if EDGE else 4096)))
 UNITS = FREE_COUNT // 4 if WIDE_ORPHAN else (
-    14 if UNLINK_EDGE else (0 if LOW or KIND == "orphan-low" else (1280 if KIND == "hold-slack" else 1024))
+    3 if DEAD_EDGE else (14 if UNLINK_EDGE else (0 if LOW or KIND == "orphan-low" else (1280 if KIND == "hold-slack" else 1024)))
 )
-PENDING_START = TOTAL - 260 if LOW else TOTAL - 4
+PENDING_START = 512 if UNLINK_EDGE else (TOTAL - 260 if LOW else TOTAL - 4)
 UUID = bytes(range(16))
 GENERATION = 2
 ORPHAN = 0xFFFFFFFFFFFFFF00
 ROOT = 0xFFFFFFFFFFFFFF10
 FREE = 0xFFFFFFFFFFFFFF20
-image = bytearray(TOTAL * BLOCK)
+if FRAGMENTED:
+    with open(sys.argv[1], "w+b") as sparse:
+        sparse.truncate(TOTAL * BLOCK)
+        image = mmap.mmap(sparse.fileno(), 0)
+else:
+    image = bytearray(TOTAL * BLOCK)
 
 def crc_entry(byte):
     for _ in range(8):
@@ -89,7 +98,8 @@ def node_total(leaves):
 def space_groups(records):
     if WIDE_ORPHAN:
         records = sorted(records)
-        return [records[i:i + 3] for i in range(0, len(records), 3)]
+        width = 2 if GROWTH_ORPHAN else 3
+        return [records[i:i + width] for i in range(0, len(records), width)]
     leaves = chunks(records)
     if WIDE:
         return [leaf[i:i + 8] for leaf in leaves for i in range(0, len(leaf), 8)]
@@ -111,6 +121,13 @@ def reference(kind, length):
 
 def records(node_count):
     used = 20 + 4 * node_count
+    if FRAGMENTED:
+        # Every remaining pair of blocks has one allocated block and one
+        # isolated FREE block. The last run is the only source of COW units.
+        tail = PENDING_START - 32768
+        runs = [(addr, 1) for addr in range(used, tail, 2)]
+        free = [(addr + 1, 1) for addr, _ in runs]
+        return runs, free + [(tail, 32768)]
     if WIDE_ORPHAN:
         free_start = PENDING_START - FREE_COUNT
         # Use live refs to make the tree wide, leaving one FREE run so the
@@ -137,7 +154,7 @@ def records(node_count):
         used += length
     return runs, free
 
-data_block = b"A" * BLOCK
+data_block = bytes(BLOCK) if FRAGMENTED else b"A" * BLOCK
 data_crc = crc(data_block)
 node_count = VICTIM_EXTENTS + DEAD_COUNT + 20
 while True:
@@ -166,6 +183,13 @@ while True:
                        if key in ((2, 0x10, 1850141795194614755), (2, 0x11, 2))
                        else value) for key, value in fs_records]
         fs_records.append(((ORPHAN, 0x41, 16), pack("<Q", BLOCK)))
+    elif UNLINK_EDGE:
+        address, _ = named_runs.pop(0)
+        fs_records = [(key, inode(0o100644, 1, size=BLOCK, blocks=1) if key == (17, 1, 0)
+                       else inode(0o100644, 1, size=(blocks - 1) * BLOCK, blocks=blocks - 1)
+                       if key == (18, 1, 0) else value)
+                      for key, value in fs_records if key != (16, 1, 0)]
+        fs_records.append(((17, 0x20, 0), pack("<QIIII", address, 1, 0, 1, 0)))
     elif DEAD_COUNT or EDGE:
         fs_records = [(key, value) for key, value in fs_records if key != (16, 1, 0)]
     else:
@@ -180,14 +204,15 @@ while True:
     prefix = sorted(entry for entry in fs_records if entry[0][0] <= 16)
     suffix = [entry for entry in fs_records if entry[0][0] > 16]
     fs_leaves = [prefix] + [[item] for item in orphan_records] + chunks(suffix)
-    if DEAD_COUNT or EDGE:
+    if DEAD_COUNT or EDGE or UNLINK_EDGE:
         fs_leaves = chunks(fs_records)
     fs_count = node_total(len(fs_leaves))
     addresses = list(range(20, 20 + 4 * node_count, 4))
     space_records = [((addr, 0x80, size), reference(3, size)) for addr, size in data_runs]
     space_records += [((FREE, 0x81, addr), pack("<Q", size)) for addr, size in free_runs]
-    if LOW:
-        space_records.append(((FREE + 16, 0x82, PENDING_START), pack("<2Q", 256, 1)))
+    if LOW or UNLINK_EDGE:
+        space_records.append(((FREE + 16, 0x82, PENDING_START),
+                              pack("<2Q", TOTAL - 4 - PENDING_START, 1 if LOW else 2)))
     first_dead = fs_count + int(TRIM)
     after_dead = first_dead + DEAD_COUNT
     space_records += [((addr, 0x80, 4), reference(1 if i < first_dead else 2, 4))
@@ -215,12 +240,16 @@ for address in addresses[first_dead:after_dead]:
     write_node(address, 1, 0, [((2, 1, 0), inode(0o40755, 2, parent=2, cookie=2))])
 space_leaves = space_groups(space_records)
 space_root = write_tree(2, space_leaves, addresses[after_dead:])
-for address, length in data_runs:
-    image[address * BLOCK:(address + length) * BLOCK] = data_block * length
+if not FRAGMENTED:
+    for address, length in data_runs:
+        image[address * BLOCK:(address + length) * BLOCK] = data_block * length
 
 free_blocks = sum(length for _, length in free_runs)
 node_units = sum(length // 4 for _, length in free_runs)
-assert (free_blocks, node_units) == (FREE_COUNT, UNITS)
+if FRAGMENTED:
+    assert free_blocks > 1_000_000 and node_units == 8192
+else:
+    assert (free_blocks, node_units) == (FREE_COUNT, UNITS)
 for ring, start in enumerate((16, TOTAL - 4)):
     if LOW and ring == 1:
         continue
@@ -229,8 +258,11 @@ for ring, start in enumerate((16, TOTAL - 4)):
     pack_into("<8sII16sQBB2xII4x4Q", raw, 0, b"BREENFSS", 0, 1, UUID,
               GENERATION, ring, slot, BLOCK, NODE, TOTAL, 0, int(TRIM), 1)
     raw[88:112] = encode_ptr(space_root)
-    pack_into("<QQQ", raw, 112, free_blocks, 4096, 3 if TRIM else 2)
+    pack_into("<QQQ", raw, 112, free_blocks + int(KIND == "invalid-stock"), 4096, 3 if TRIM else 2)
     pack_into("<I", raw, 8, crc(raw[12:]))
     image[(start + slot) * BLOCK:(start + slot + 1) * BLOCK] = raw
-Path(sys.argv[1]).write_bytes(image)
+if FRAGMENTED:
+    image.close()
+else:
+    Path(sys.argv[1]).write_bytes(image)
 print(f"generation={GENERATION} FREE={free_blocks} units={node_units} DEAD={DEAD_COUNT}")

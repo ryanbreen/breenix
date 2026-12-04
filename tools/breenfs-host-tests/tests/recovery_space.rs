@@ -645,3 +645,43 @@ fn unmetered_point_edit_keeps_its_production_change_count() {
     assert_eq!(btree::search(&txn.view(), pointer, key).unwrap().as_deref(), Some(changed.as_slice()));
     assert!(!txn.poisoned());
 }
+
+#[test]
+fn single_root_recovery_budget_follows_wider_geometry() {
+    let disk = fixture("wide-growth-orphan");
+    let installed = recover::recover(&disk, false).unwrap();
+    let files = file(&disk, &installed, 1);
+    assert!(files.has_orphans());
+    assert!(files.reservation_paths(18).unwrap().space_nodes > 4_889);
+    let certificate = recovery_service::evaluate(&disk, &installed, &recovery_service::single_root_price)
+        .expect("the larger geometry funds and admits the orphan cleanup");
+    assert!(certificate.handoff().generation > installed.generation);
+    assert!(disk.events().is_empty());
+}
+
+#[test]
+fn full_check_distinguishes_invalid_stock_from_recovery_space() {
+    let disk = fixture("invalid-stock");
+    assert!(recover::recover(&disk, false).is_ok());
+    assert_eq!(recover::recover(&disk, true), Err(breenfs_host_tests::commit::Error::EIO));
+    assert!(disk.events().is_empty());
+    let output = checker(&disk, "invalid-stock");
+    let findings = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(4), "{findings}");
+    assert!(findings.lines().any(|line| line.starts_with("error RS2 recovery-evaluate ")
+        && line.contains("Invalid")), "{findings}");
+    assert!(!findings.contains("RS1 recovery-space"), "{findings}");
+}
+
+#[test]
+fn single_root_allowance_bounds_worst_case_split_data() {
+    use breenfs_host_tests::reserve::{Ledger, SingleRoot};
+    let ledger = Ledger::new(4096);
+    let contract = SingleRoot {
+        live: Stock { blocks: 5_600, units: 1_400 },
+        floor: Stock { blocks: 92, units: 23 },
+    };
+    // The block and hold charges allow 1,504 blocks. If each data block
+    // splits a different run, only 1,377 unit losses leave the floor.
+    assert_eq!(ledger.available_single_root(5_600, contract), 1_377);
+}
