@@ -501,8 +501,9 @@ const PER_CPU_ALLOWLIST: &[&str] = &[
 ];
 
 /// Unpinned per-CPU reads that only pick a counter shard, by file, type and
-/// method, and why a stale CPU there is harmless. Only these methods' reads are
-/// exempt; any other unpinned read in the file still counts.
+/// method, and why a stale CPU there is harmless. Only a `let cpu = <accessor>;`
+/// read inside these methods is exempt; any other unpinned read in the file,
+/// these methods included, still counts.
 const SHARD_INDEX_READS: &[(&str, &str, &str, &str)] = &[(
     "fs/vfs/path_cache.rs",
     "Counter",
@@ -520,15 +521,19 @@ fn method_bodies(code: &str, ty: &str, name: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The unpinned reads of the file at `rel` outside its `SHARD_INDEX_READS`
-/// methods.
+/// The unpinned reads of the file at `rel`, less the shard-index reads
+/// (`let cpu = <accessor>;`) inside its `SHARD_INDEX_READS` methods. Any other
+/// read in those methods still counts.
 fn census_reads(rel: &str, code: &str) -> Vec<usize> {
     let exempt: Vec<_> = SHARD_INDEX_READS
         .iter()
         .filter(|(file, ..)| *file == rel)
         .flat_map(|(_, ty, name, _)| method_bodies(code, ty, name))
         .collect();
-    unpinned_reads(code).into_iter().filter(|&at| !exempt.iter().any(|&(o, c)| o < at && at < c)).collect()
+    unpinned_reads(code)
+        .into_iter()
+        .filter(|&at| !(exempt.iter().any(|&(o, c)| o < at && at < c) && is_shard_index_read(code, at)))
+        .collect()
 }
 
 fn per_cpu_census() -> BTreeSet<String> {
@@ -544,42 +549,185 @@ fn per_cpu_census() -> BTreeSet<String> {
         .collect()
 }
 
+/// Why the shard-index exemption `ty::name` in `code` (the file `file`, comments
+/// and literals blanked) no longer holds; empty while it does.
+fn shard_index_violations(file: &str, code: &str, ty: &str, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bodies = method_bodies(code, ty, name);
+    if bodies.is_empty() {
+        return vec![format!("{file}: no {ty}::{name}")];
+    }
+    let reads: usize = bodies
+        .iter()
+        .map(|&(o, c)| unpinned_reads(code).into_iter().filter(|&at| o < at && at < c).count())
+        .sum();
+    if reads == 0 {
+        out.push(format!("{file}: {ty}::{name} has no unpinned per-CPU read (remove the exemption)"));
+    }
+    // Exactly one CPU-id read across the method's cfg variants, pinned or
+    // not, and it is a shard-index read (`let cpu = <path>::<accessor>;`).
+    let accessors: Vec<usize> = bodies.iter().flat_map(|&(o, c)| per_cpu_accessors_in(code, o, c)).collect();
+    if accessors.len() != 1 || !accessors.iter().all(|&at| is_shard_index_read(code, at)) {
+        out.push(format!(
+            "{file}: {ty}::{name} has {} CPU-id reads; it may have one, as `let cpu = <accessor>;`",
+            accessors.len()
+        ));
+    }
+    for &(o, c) in &bodies {
+        let body = &code[o..c];
+        let words = body.split(|ch: char| !is_ident(ch)).filter(|word| *word == "cpu").count();
+        if !(body.matches(".fetch_add(").count() == 1
+            && body.matches("COUNTERS[cpu]").count() == 1
+            && words == body.matches("let cpu").count() + 1)
+        {
+            out.push(format!("{file}: {ty}::{name} uses its CPU for more than one shard add:\n{body}"));
+        }
+        // Straight-line: the statements are `let cpu` bindings and the one add
+        // (no block, so no condition or early return skips the add), and `cpu`
+        // appears once outside them, as that add's shard index.
+        let inner = &body[1..body.len() - 1];
+        let straight = !inner.contains('{')
+            && inner.split(';').map(strip_attributes).filter(|s| !s.is_empty()).all(|stmt| {
+                stmt.starts_with("let cpu ") || (stmt.starts_with("COUNTERS[cpu]") && stmt.contains(".fetch_add("))
+            });
+        if !straight {
+            out.push(format!("{file}: {ty}::{name} is not `let cpu` statements and one shard add:\n{body}"));
+        }
+    }
+    // No reader looks at one shard: the array's other uses are
+    // whole-array iterations.
+    let indexed = code.matches("COUNTERS[").count();
+    if indexed != bodies.len() {
+        out.push(format!("{file}: COUNTERS is indexed outside {ty}::{name}"));
+    }
+    let named = code
+        .match_indices("COUNTERS")
+        .filter(|&(at, _)| !code[..at].ends_with(is_ident) && !code[at + 8..].starts_with(is_ident))
+        .count();
+    // The static, each increment variant's add, and total's iteration.
+    if named != 1 + bodies.len() + 1 {
+        out.push(format!("{file}: COUNTERS is named {named} times; only its static, {ty}::{name} and {ty}::total may"));
+    }
+    let total = method_bodies(code, ty, "total");
+    let whole = total.len() == 1 && {
+        let body = &code[total[0].0..total[0].1];
+        body.matches("COUNTERS.iter()").count() == 1
+            && iterator_chain(body, "COUNTERS.iter()").is_some_and(|chain| {
+                chain.last().is_some_and(|m| m == "fold" || m == "sum")
+                    && chain.iter().all(|m| WHOLE_ARRAY_ADAPTERS.contains(&m.as_str()))
+            })
+    };
+    if !whole {
+        out.push(format!("{file}: {ty}::total must sum every shard (COUNTERS.iter() then only map, fold or sum)"));
+    }
+    out
+}
+
+/// The iterator methods `total`'s chain after `COUNTERS.iter()` may use. Each
+/// visits the shards it is given, so the chain cannot use `take`, `skip`,
+/// `step_by`, `nth`, `first`, `last` or `filter` to drop a shard.
+const WHOLE_ARRAY_ADAPTERS: &[&str] = &["map", "fold", "sum"];
+
+/// The method names chained onto `head` in `body` (`head.a(..).b(..)` gives
+/// `[a, b]`); no chain when `body` does not contain `head`.
+fn iterator_chain(body: &str, head: &str) -> Option<Vec<String>> {
+    let mut at = body.find(head)? + head.len();
+    let mut chain = Vec::new();
+    loop {
+        let rest = body[at..].trim_start();
+        let Some(rest) = rest.strip_prefix('.') else { break };
+        let len = rest.find(|c: char| !is_ident(c)).unwrap_or(rest.len());
+        chain.push(rest[..len].to_string());
+        let after = rest[len..].trim_start();
+        if len == 0 || !after.starts_with('(') {
+            break;
+        }
+        at = matching(body, body.len() - after.len()) + 1;
+    }
+    Some(chain)
+}
+
+/// `stmt` trimmed, with its leading `#[..]` attributes removed.
+fn strip_attributes(stmt: &str) -> &str {
+    let mut stmt = stmt.trim();
+    while stmt.starts_with("#[") {
+        stmt = stmt[matching(stmt, 1) + 1..].trim_start();
+    }
+    stmt
+}
+
+/// Offsets in `code[from..to]` of `PER_CPU_READS` accessors, masked or not.
+fn per_cpu_accessors_in(code: &str, from: usize, to: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    for accessor in PER_CPU_READS {
+        for (off, _) in code[from..to].match_indices(accessor) {
+            let at = from + off;
+            if !code[..at].ends_with(is_ident) && !code[..at].trim_end().ends_with("fn") {
+                out.push(at);
+            }
+        }
+    }
+    out
+}
+
+/// Whether the per-CPU read at `at` is the whole initializer of a
+/// `let cpu = <path>::<accessor>;` statement, so its value goes only to the
+/// `cpu` binding.
+fn is_shard_index_read(code: &str, at: usize) -> bool {
+    let start = code[..at].rfind([';', '{', '}']).map_or(0, |n| n + 1);
+    let Some(end) = code[at..].find(';').map(|n| at + n) else { return false };
+    let Some(init) = strip_attributes(&code[start..end]).strip_prefix("let cpu =") else { return false };
+    let init = init.trim();
+    PER_CPU_READS.iter().any(|accessor| {
+        init.strip_suffix(accessor)
+            .is_some_and(|path| path.is_empty() || (path.ends_with("::") && path.chars().all(|c| is_ident(c) || c == ':')))
+    })
+}
+
 /// Each shard-index exemption still has its unpinned read, and the method
 /// still only adds to the CPU's shard.
 #[test]
 fn shard_index_reads_are_exact_and_still_shard_only() {
     for (file, ty, name, _) in SHARD_INDEX_READS {
         let code = code_only(&source(&format!("kernel/src/{file}")));
-        let bodies = method_bodies(&code, ty, name);
-        assert!(!bodies.is_empty(), "{file}: no {ty}::{name}");
-        let reads: usize = bodies
-            .iter()
-            .map(|&(o, c)| unpinned_reads(&code).into_iter().filter(|&at| o < at && at < c).count())
-            .sum();
-        assert!(reads > 0, "{file}: {ty}::{name} has no unpinned per-CPU read (remove the exemption)");
-        for &(o, c) in &bodies {
-            let body = &code[o..c];
-            let words = body
-                .split(|ch: char| !is_ident(ch))
-                .filter(|word| *word == "cpu")
-                .count();
-            assert!(
-                body.matches(".fetch_add(").count() == 1
-                    && body.matches("COUNTERS[cpu]").count() == 1
-                    && words == body.matches("let cpu").count() + 1,
-                "{file}: {ty}::{name} uses its CPU for more than one shard add:\n{body}"
-            );
-        }
-        // No reader looks at one shard: the array's other uses are
-        // whole-array iterations.
-        let indexed = code.matches("COUNTERS[").count();
-        assert_eq!(indexed, bodies.len(), "{file}: COUNTERS is indexed outside {ty}::{name}");
-        let total = method_bodies(&code, ty, "total");
-        assert!(
-            total.len() == 1 && code[total[0].0..total[0].1].contains("COUNTERS.iter()"),
-            "{file}: {ty}::total must sum every shard"
-        );
+        let violations = shard_index_violations(file, &code, ty, name);
+        assert!(violations.is_empty(), "{}", violations.join("\n"));
     }
+}
+
+/// `kernel/src/fs/vfs/path_cache.rs` with `from` replaced by `to` once, comments
+/// and literals blanked.
+fn path_cache_with(from: &str, to: &str) -> String {
+    let src = source("kernel/src/fs/vfs/path_cache.rs");
+    assert_eq!(src.matches(from).count(), 1, "the mutation anchor {from:?} is not unique in path_cache.rs");
+    code_only(&src.replacen(from, to, 1))
+}
+
+/// #3531 review: a second, unpinned CPU read in `Counter::increment` that
+/// returns before the add on CPUs other than 0. Both reads sat inside the
+/// exempt method, so the census and the shard check accepted it.
+#[test]
+fn shard_index_check_rejects_a_second_cpu_read_in_increment() {
+    let code = path_cache_with(
+        "        COUNTERS[cpu].0[self as usize].fetch_add(1, Ordering::Relaxed);",
+        "        if crate::task::scheduler::current_cpu() != 0 {\n            return;\n        }\n        \
+         COUNTERS[cpu].0[self as usize].fetch_add(1, Ordering::Relaxed);",
+    );
+    let violations = shard_index_violations("fs/vfs/path_cache.rs", &code, "Counter", "increment");
+    assert!(!violations.is_empty(), "the shard check accepts a second CPU read that drops increments");
+    assert!(
+        !census_reads("fs/vfs/path_cache.rs", &code).is_empty(),
+        "the per-CPU census exempts a second CPU read in Counter::increment"
+    );
+}
+
+/// #3531 review: `Counter::total` summing only the first shard. The check
+/// asked only for `COUNTERS.iter()` in the body.
+#[test]
+fn shard_index_check_rejects_a_total_that_drops_shards() {
+    let code = path_cache_with("COUNTERS.iter().fold(", "COUNTERS.iter().take(1).fold(");
+    let violations = shard_index_violations("fs/vfs/path_cache.rs", &code, "Counter", "increment");
+    assert!(!violations.is_empty(), "the shard check accepts a total that reads one shard");
 }
 
 #[test]
