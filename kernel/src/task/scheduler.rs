@@ -6817,6 +6817,13 @@ impl Scheduler {
         })
     }
 
+    /// Whether a CPU's timer heap still holds the entry (`wake_time`, `tid`),
+    /// for the stale-entry boot oracle's precondition.
+    #[cfg(feature = "boot_tests")]
+    pub(crate) fn timer_heap_holds_for_gate(&self, wake_time: u64, tid: u64) -> bool {
+        self.timer_heap.heaps.iter().any(|heap| heap.holds(Reverse((wake_time, tid))))
+    }
+
     /// Add a deadline of a thread blocking on `cpu` to that CPU's heap, in
     /// the room admission reserved for it (#3369): a full heap first drops
     /// the entries `timer_entry_live` rejects.
