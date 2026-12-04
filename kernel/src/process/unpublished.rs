@@ -94,12 +94,17 @@ impl Drop for UnpublishedProcess {
 /// live address space back untouched, and the same table must release exactly
 /// what its construction took.
 ///
-/// Returns the used-frame counts at three points -- before constructing the
-/// table, after constructing it, after commit, and after releasing the
-/// committed table through the unpublished path -- so the caller states the
-/// exactness it requires rather than trusting a boolean.
+/// Returns the caller's frame tally (`window`) read at four points -- before
+/// constructing the table, after constructing it, after commit, and after
+/// releasing the committed table through the unpublished path -- so the
+/// caller states the exactness it requires rather than trusting a boolean.
+/// The tally counts the frames this thread claims, so heap growth and other
+/// threads' frames, which move the global used count, are not in it
+/// (DEV-242(3a)).
 #[cfg(feature = "boot_tests")]
-pub(crate) fn commit_preserves_live_table_for_gate() -> Option<[usize; 4]> {
+pub(crate) fn commit_preserves_live_table_for_gate(
+    window: &crate::memory::frame_tally::OracleWindow,
+) -> Option<[crate::memory::frame_tally::Reading; 4]> {
     use crate::memory::process_memory::ProcessPageTable;
     use crate::process::ProcessId;
     use alloc::boxed::Box;
@@ -110,9 +115,9 @@ pub(crate) fn commit_preserves_live_table_for_gate() -> Option<[usize; 4]> {
     // The address space's own allocation comes before the first count, so
     // the counts see only the table (E2.8).
     let slot = crate::memory::address_space::reserve().ok()?;
-    let used_before = used_frames();
+    let before = window.reading();
     let page_table = ProcessPageTable::new().ok()?;
-    let used_constructed = used_frames();
+    let constructed = window.reading();
 
     let pid = ProcessId::new(GATE_PID);
     let mut process = Process::new(pid, String::from("unpublished_commit_gate"), zero_addr());
@@ -124,22 +129,14 @@ pub(crate) fn commit_preserves_live_table_for_gate() -> Option<[usize; 4]> {
 
     let guard = UnpublishedProcess::new(process, GATE_PID);
     let mut process = guard.commit();
-    let used_committed = used_frames();
+    let committed = window.reading();
 
     let space = process.address_space.take()?;
     let page_table = space.tables().table.take();
     drop(UnpublishedPageTable::from_box(page_table?, GATE_PID));
-    let used_released = used_frames();
+    let released = window.reading();
 
-    Some([used_before, used_constructed, used_committed, used_released])
-}
-
-#[cfg(feature = "boot_tests")]
-fn used_frames() -> usize {
-    let stats = crate::memory::frame_allocator::memory_stats();
-    stats
-        .managed_frames
-        .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate())
+    Some([before, constructed, committed, released])
 }
 
 #[cfg(all(feature = "boot_tests", target_arch = "x86_64"))]
