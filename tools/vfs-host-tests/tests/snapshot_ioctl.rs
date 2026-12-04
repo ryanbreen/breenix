@@ -240,6 +240,7 @@ fn each_cut_of_a_dense_orphan_at_r_mounts_writable() {
     let fs = mount(Arc::new(Device(recorder.clone())));
     let (mut pass, mut last, mut same) = (0, start, 0);
     let mut generation = generation_on(&Device(recorder.clone()));
+    let (mut below_r, mut lowest) = (0, u64::MAX);
     loop {
         pass += 1;
         assert!(pass <= 300, "the dense orphan is not reclaimed after 300 worker passes: {last:?}");
@@ -257,8 +258,14 @@ fn each_cut_of_a_dense_orphan_at_r_mounts_writable() {
             Ok(remounted) => remounted.shutdown("dense-orphan", u64::MAX).unwrap(),
             Err(error) => panic!("pass {pass}: {cut:?} does not mount writable: {error:?}"),
         }
+        if cut.units < r {
+            below_r += 1;
+        }
+        lowest = lowest.min(cut.units);
         if !cut.inode {
             assert_eq!(cut.extents, 0);
+            println!("dense orphan: {pass} passes, {below_r} cuts below R = {r}, lowest {lowest} units \
+                against R0 = {}, last {} units", cut.r0, cut.units);
             break;
         }
         last = cut;
