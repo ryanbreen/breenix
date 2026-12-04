@@ -58,7 +58,7 @@ fn open_and_access_use_the_trait() {
     use syn::visit::{self, Visit};
 
     #[derive(Default)]
-    struct Boundary { backend: Vec<String>, calls: Vec<String> }
+    struct Boundary { backend: Vec<String>, calls: Vec<String>, functions: Vec<String> }
     impl<'ast> Visit<'ast> for Boundary {
         fn visit_ident(&mut self, ident: &'ast syn::Ident) {
             if matches!(ident.to_string().as_str(), "ext2" | "ext2_errno" | "Ext2Fs"
@@ -71,6 +71,13 @@ fn open_and_access_use_the_trait() {
         fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
             self.calls.push(expr.method.to_string());
             visit::visit_expr_method_call(self, expr);
+        }
+        fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+            // Called or selected functions (`resolve(..)` may hold either),
+            // as their written path: `FileSystem::resize`, `resolve_at`.
+            let segments: Vec<String> = expr.path.segments.iter().map(|s| s.ident.to_string()).collect();
+            self.functions.push(segments.join("::"));
+            visit::visit_expr_path(self, expr);
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel/src");
@@ -87,9 +94,31 @@ fn open_and_access_use_the_trait() {
         }
     }
     assert!(boundary.backend.is_empty(), "backend names: {}", boundary.backend.join(", "));
-    for operation in ["lookup", "getattr", "create_open", "resize"] {
-        assert!(boundary.calls.iter().any(|name| name == operation), "open/access must use {operation}");
+    for operation in ["getattr", "create_open", "resize"] {
+        // A trait method called as `fs.op(..)` or as `FileSystem::op(fs, ..)` (#3346).
+        let trait_path = format!("FileSystem::{operation}");
+        assert!(boundary.calls.iter().any(|name| name == operation)
+            || boundary.functions.iter().any(|path| path == &trait_path || path.ends_with(&format!("::{trait_path}"))),
+            "open/access must use {operation}");
     }
+    // Names are resolved by the shared VFS resolver (#3445 removed the open
+    // path's own pre-create lookup: create_open rechecks the absent name under
+    // mutation exclusion). Both resolver entry points must be used, and a
+    // resolver miss must reach the backend through the trait's lookup.
+    for resolver in ["resolve_at", "resolve_attrs_at"] {
+        assert!(boundary.functions.iter().any(|path| path == resolver || path.ends_with(&format!("::{resolver}"))),
+            "open/access must resolve names through metadata::{resolver}");
+    }
+    let path_cache = syn::parse_file(&fs::read_to_string(root.join("fs/vfs/path_cache.rs")).unwrap()).unwrap();
+    let uncached = path_cache.items.iter().find_map(|item| match item {
+        syn::Item::Fn(f) if f.sig.ident == "uncached" => Some(f),
+        _ => None,
+    }).expect("path_cache must keep its uncached backend lookup");
+    let mut miss = Boundary::default();
+    miss.visit_item_fn(uncached);
+    assert!(miss.backend.is_empty(), "path_cache miss names the backend: {}", miss.backend.join(", "));
+    assert!(miss.calls.iter().any(|name| name == "lookup_open"),
+        "a path_cache miss must look the name up through FileSystem::lookup_open");
     // The create-open primitive must prepare the VNode before publication,
     // rather than compose create followed by a fallible open of the new name.
     let adapter = syn::parse_file(&fs::read_to_string(root.join("fs/ext2/adapter.rs")).unwrap()).unwrap();
@@ -300,6 +329,8 @@ fn no_ext2_error_strings_above_ext2() {
         ("gpu/mod.rs", "submit_stream", "native crossing allocation"),
         ("drivers/virtio/block_mmio.rs", "test_invalid_sector", "Sector out of range"),
         ("gpu/gk208/gr/channel.rs", "issue_words", "GR control stream not consumed; backing retained"),
+        // The census's own text-allocation failure, kept apart from registry errors (#3354).
+        ("gpu/gk208/resource.rs", "try_ownership_census", "native ownership census allocation"),
     ];
 
     fn error_value(expr: &syn::Expr) -> bool {
