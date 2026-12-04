@@ -5370,7 +5370,9 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     fn commit_net(reading: &crate::memory::frame_tally::Reading) -> i64 {
         use crate::memory::frame_tally::{KERNEL_STACKS, KVA_STRUCTURE};
         let structure = reading.kept(KVA_STRUCTURE);
-        let unreturned = reading.structure_released.saturating_sub(reading.returned[KVA_STRUCTURE]);
+        let unreturned = reading
+            .structure_released
+            .saturating_sub(reading.returned[KVA_STRUCTURE]);
         let foreign = reading.foreign.iter().sum::<u64>() - reading.foreign[KERNEL_STACKS];
         (reading.live() - structure + unreturned) as i64 - foreign as i64
     }
@@ -5393,7 +5395,8 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         first_failure = Some("unpublished-construction commit leg frame tally overflowed");
     }
     if commit_window.foreign_beyond_stacks() != 0 && first_failure.is_none() {
-        first_failure = Some("unpublished-construction commit leg returned a frame it did not claim");
+        first_failure =
+            Some("unpublished-construction commit leg returned a frame it did not claim");
     }
     if commit_table_taken == 0 && first_failure.is_none() {
         first_failure = Some("unpublished-construction commit leg took no table frame");
