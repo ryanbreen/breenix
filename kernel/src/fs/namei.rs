@@ -396,8 +396,9 @@ pub(crate) fn cached_stat_from(
     // table's crossings. A table change after it fails the closing topology
     // comparison, so the components are checked against one table.
     let view = mounts::namespace_view();
-    let fs = view.filesystem(view.mount).ok()?;
-    let mut parent = path_cache::cached_anchor(fs.as_ref(), view.mount, view.root)?;
+    let (root_mount, root_ino) = view.root();
+    let fs = view.filesystem(root_mount).ok()?;
+    let mut parent = path_cache::cached_anchor(fs.as_ref(), root_mount, root_ino)?;
     let mut parent_attrs = path_cache::cached_attrs(&parent)?;
     let mut names = path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()).peekable();
     let trailing_slash = path.ends_with(b"/");
@@ -405,13 +406,13 @@ pub(crate) fn cached_stat_from(
         if name.len() > NAME_MAX || matches!(name, b"." | b"..")
             || parent_attrs.kind != NodeKind::Directory || parent_attrs.nlink == 0
             || !cred.may(parent_attrs.attrs, 1)
-            || view.virtual_cover((view.mount, parent.ino), name).is_some()
+            || view.virtual_cover((root_mount, parent.ino), name).is_some()
         {
             return None;
         }
         let terminal = names.peek().is_none();
         let (node, attrs) = path_cache::cached_step(&parent, name, terminal)?;
-        if attrs.kind == NodeKind::Directory && view.enter((view.mount, attrs.ino)).is_some() {
+        if attrs.kind == NodeKind::Directory && view.enter((root_mount, attrs.ino)).is_some() {
             return None;
         }
         if terminal {
@@ -420,7 +421,7 @@ pub(crate) fn cached_stat_from(
             {
                 return None;
             }
-            return (path_cache::topology() == view.topology).then_some((parent.mount, attrs));
+            return (!view.stale()).then_some((parent.mount, attrs));
         }
         parent = node?;
         parent_attrs = attrs;
@@ -505,7 +506,7 @@ pub(crate) fn unlink_from(
 }
 
 /// A walk whose view went stale starts again on a new view at most this many
-/// times, then fails with EAGAIN, as sys_open_from bounds its own retries.
+/// times, then finishes on the live table (`NamespaceView::live`).
 const MAX_VIEW_RESTARTS: u32 = 16;
 
 /// The full walk. Its mount-table questions are answered from one view of
@@ -515,6 +516,11 @@ const MAX_VIEW_RESTARTS: u32 = 16;
 /// since its view; if it has, the walk starts again on a new view. So each
 /// answer, live reads included, is the one the table still gives when the
 /// walk ends, and the mount it selects is the one the syscall acts on.
+///
+/// Under mount churn that outlasts the restarts, the walk finishes on the
+/// live view: each question reads the table when it is asked, as main's
+/// walk did, so the answer and the errors are those main's walk gives
+/// (DEV-234(2)).
 fn walk_with_unlink(
     path: &[u8],
     mode: Mode,
@@ -537,7 +543,7 @@ fn walk_with_unlink(
             return result;
         }
     }
-    Err(crate::syscall::errno::EAGAIN as u64)
+    walk_in(&mounts::NamespaceView::live(), &mut false, path, mode, start.as_ref(), cred, unlink)
 }
 
 /// One walk on one view; `edited` records that the unlink callback answered,
@@ -741,7 +747,8 @@ fn walk_in(
                         return Err(ENAMETOOLONG as u64);
                     }
                     // Edit only on the table as it still is: a stale view
-                    // returns here and walk_with_unlink starts again.
+                    // returns here and walk_with_unlink starts again, on a
+                    // new view or on the live one, whose `stale` is false.
                     if view.stale() {
                         return Err(crate::syscall::errno::EAGAIN as u64);
                     }
