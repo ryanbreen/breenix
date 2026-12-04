@@ -633,6 +633,7 @@ fn validate_tcp_accept_takes_only_established_children(source: &str) -> Result<(
             }
         }
     }
+    validate_parent_readers_require_acceptable(source)?;
     let accept = function_body(source, "accept").ok_or_else(|| "missing accept".to_string())?;
     if !compact_code(accept).contains("conn.parent==Some(id)&&conn.acceptable()") {
         return Err("tcp_accept no longer requires a finished handshake".to_string());
@@ -641,6 +642,76 @@ fn validate_tcp_accept_takes_only_established_children(source: &str) -> Result<(
         .ok_or_else(|| "missing TcpConnection::acceptable".to_string())?;
     if !compact_code(acceptable).contains("TcpState::SynReceived") {
         return Err("acceptable() no longer excludes SYN_RECEIVED children".to_string());
+    }
+    Ok(())
+}
+
+/// Functions that read a connection's `.parent` without handing a child to
+/// accept, each read in full (follow-up review of #3531).
+const PARENT_READERS_THAT_HAND_OUT_NO_CHILD: &[(&str, &str)] = &[
+    ("establish", "stamps accept_order on a listener's child as its handshake finishes"),
+    ("expired", "lets a closed listener's child leave the table"),
+    ("handle_syn_for_listener", "counts a listener's children against its backlog"),
+    ("tcp_unlisten", "resets and orphans the children of a listener that stops"),
+    ("parent", "tcp/lookup_probe.rs, cfg(test): the listener of one named connection"),
+];
+
+/// Follow-up review of #3531: a second selection helper without
+/// `acceptable()` lets an entry that still calls `accept` fall back to a
+/// SYN_RECEIVED child. `TcpConnection::parent` is private to tcp.rs and its
+/// tcp/ submodules, so a child is selected by its parent only there. Each
+/// function in `source` that reads `.parent` (other than assigning it) is
+/// either listed above or calls `.acceptable()`, and in such a function
+/// each `.parent == Some(..)` is followed by `&& <conn>.acceptable()`.
+fn validate_parent_readers_require_acceptable(source: &str) -> Result<(), String> {
+    for span in function_spans(source) {
+        if PARENT_READERS_THAT_HAND_OUT_NO_CHILD.iter().any(|(name, _)| *name == span.name) {
+            continue;
+        }
+        let body = &source[span.open..=span.close];
+        let compact = compact_code(body);
+        let reads_parent = compact.match_indices(".parent").any(|(at, _)| {
+            let rest = &compact[at + ".parent".len()..];
+            let ident = rest.bytes().next().is_some_and(identifier_byte);
+            !ident && !(rest.starts_with('=') && !rest.starts_with("=="))
+        });
+        if !reads_parent {
+            continue;
+        }
+        if !compact.contains(".acceptable()") {
+            return Err(format!(
+                "{} selects a connection by its parent without requiring acceptable()",
+                span.name
+            ));
+        }
+        for (at, _) in compact.match_indices(".parent==Some(") {
+            let open = at + ".parent==Some".len();
+            let mut depth = 0usize;
+            let close = compact[open..].char_indices().find_map(|(offset, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(open + offset);
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            });
+            let rest = close.map(|close| &compact[close + 1..]).unwrap_or("");
+            let conjunct = rest.strip_prefix("&&").map(|rest| {
+                let receiver = rest.bytes().take_while(|byte| identifier_byte(*byte)).count();
+                receiver > 0 && rest[receiver..].starts_with(".acceptable()")
+            });
+            if conjunct != Some(true) {
+                return Err(format!(
+                    "{} matches a child's parent without `&& <conn>.acceptable()`",
+                    span.name
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -1726,6 +1797,44 @@ fn waiter_list_validator_rejects_pre_wake_drain() {
 fn tcp_accept_takes_only_established_children() {
     validate_tcp_accept_takes_only_established_children(&repo_text("kernel/src/net/tcp.rs"))
         .expect("accept returns a child only once its handshake has finished");
+    // The tcp/ submodules can read the private `parent` field too.
+    let tcp_dir = repo_root().join("kernel/src/net/tcp");
+    for entry in fs::read_dir(&tcp_dir).expect("read kernel/src/net/tcp") {
+        let path = entry.expect("tcp/ entry").path();
+        if path.extension().is_some_and(|extension| extension == "rs") {
+            let text = fs::read_to_string(&path).expect("read a tcp/ submodule");
+            validate_parent_readers_require_acceptable(&text)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        }
+    }
+}
+
+#[test]
+fn tcp_accept_validator_rejects_a_second_helper_without_the_filter() {
+    // Follow-up review of #3531: the entry still calls `accept`, then falls
+    // back to a second helper with the same selection minus `acceptable()`,
+    // which hands out a SYN_RECEIVED child when no established one is queued.
+    let source = repo_text("kernel/src/net/tcp.rs");
+    let helper = function_spans(&source)
+        .into_iter()
+        .find(|span| span.name == "accept")
+        .expect("accept in fixture");
+    let accept_text = &source[..=helper.close];
+    let accept_start = accept_text.rfind("fn accept(").expect("accept's declaration");
+    let pending = source[accept_start..=helper.close]
+        .replacen("fn accept(", "fn accept_pending(", 1)
+        .replacen("conn.parent == Some(id) && conn.acceptable()", "conn.parent == Some(id)", 1);
+    assert!(!pending.contains("acceptable"), "the fallback keeps no handshake filter");
+    let entry = "    accept(id, true)\n}";
+    assert_eq!(source.matches(entry).count(), 1, "tcp_accept_socket's tail in fixture");
+    let mutated = source
+        .replacen(entry, "    accept(id, true).or_else(|| accept_pending(id, true))\n}", 1)
+        .replacen(&source[accept_start..=helper.close],
+            &format!("{}\n\n{pending}", &source[accept_start..=helper.close]), 1);
+    assert_ne!(mutated, source, "fixture mutation must apply");
+    let error = validate_tcp_accept_takes_only_established_children(&mutated)
+        .expect_err("a filterless fallback helper passed");
+    assert!(error.contains("accept_pending"), "unexpected message: {error}");
 }
 
 #[test]
