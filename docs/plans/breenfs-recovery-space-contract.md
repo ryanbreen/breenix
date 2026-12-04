@@ -75,6 +75,16 @@ Several service steps in one publication, each under its own R0 grant, would
 remove that cost. That changes DEV-251(1)'s one-step-per-publication rule,
 so it is left for a coordinator ruling and not done here.
 
+**DEV-261(3) rule (replaces the cost above):** on a one-ROOT volume the
+first unfunded publication after the close prices the deletion of the
+orphans unlinked while open on a private copy of the preparation
+(`deferred_orphans_fit`, settled because the per-orphan estimate does not
+grow with a file's extents), and only a deletion whose settled price
+would take U below R, or whose blocks the release gate refuses, goes to
+the bounded service, while the rest are reclaimed in that one
+commit as on main before #3571 (`snapshot_ioctl.rs`
+`files_unlinked_while_open_on_a_volume_with_room_go_in_one_commit`).
+
 DEV-39(2) details:
 
 - **A flag, not a second index.** `service` is a third bool beside `work`
