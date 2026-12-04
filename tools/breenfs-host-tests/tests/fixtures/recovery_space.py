@@ -7,6 +7,12 @@ import sys
 BLOCK = 4096
 NODE = 4 * BLOCK
 KIND = sys.argv[2]
+# "unlink-edge-N" and "dead-edge-N" start with N COW units (DEV-250 boundaries).
+EDGE_UNITS = None
+for base in ("unlink-edge-", "dead-edge-"):
+    if KIND.startswith(base):
+        EDGE_UNITS = int(KIND.removeprefix(base))
+        KIND = base[:-1]
 UNLINK_EDGE = KIND in ("unlink-edge", "invalid-stock")
 GROWTH_ORPHAN = KIND == "wide-growth-orphan"
 FRAGMENTED = KIND.startswith("fragmented-8g")
@@ -28,6 +34,9 @@ FREE_COUNT = (24576 if FREE_ORPHAN else 64 if DEAD_EDGE else 128 if UNLINK_EDGE
 UNITS = FREE_COUNT // 4 if WIDE_ORPHAN else (
     3 if DEAD_EDGE else (14 if UNLINK_EDGE else (0 if LOW or KIND == "orphan-low" else (1280 if KIND == "hold-slack" else 1024)))
 )
+if EDGE_UNITS is not None:
+    UNITS = EDGE_UNITS
+    FREE_COUNT = max(FREE_COUNT, 4 * UNITS + 64)
 PENDING_START = 512 if UNLINK_EDGE else (TOTAL - 260 if LOW else TOTAL - 4)
 UUID = bytes(range(16))
 GENERATION = 2

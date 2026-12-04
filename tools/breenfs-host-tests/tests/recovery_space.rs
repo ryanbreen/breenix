@@ -695,16 +695,40 @@ fn full_check_distinguishes_invalid_stock_from_recovery_space() {
 }
 
 #[test]
-fn single_root_allowance_bounds_worst_case_split_data() {
+fn single_root_allowance_is_main_less_the_hold() {
     use breenfs_host_tests::reserve::{Ledger, SingleRoot};
     let ledger = Ledger::new(4096);
     let contract = SingleRoot {
         live: Stock { blocks: 5_600, units: 1_400 },
         floor: Stock { blocks: 92, units: 23 },
     };
-    // The block and hold charges allow 1,504 blocks. If each data block
-    // splits a different run, only 1,377 unit losses leave the floor.
-    assert_eq!(ledger.available_single_root(5_600, contract), 1_377);
+    // DEV-250(2a): main's 5,600 - 4,096 = 1,504 blocks, and the unit guard
+    // 4 * (1,400 - H) with H = max(4,096 / 4, 23) = 1,024 also allows 1,504.
+    // No per-block unit charge: data placement is not priced ahead.
+    assert_eq!(ledger.available_single_root(5_600, contract), 1_504);
+    // At U = H the guard binds and nothing ordinary is available.
+    let at_hold = SingleRoot { live: Stock { blocks: 5_600, units: 1_024 }, ..contract };
+    assert_eq!(ledger.available_single_root(5_600, at_hold), 0);
+}
+
+// DEV-250(3): far above R, recovery reclaims a large orphan in a few
+// publications, as main reclaims it in one transaction, instead of one
+// receipt per 16 extents.
+#[test]
+fn single_root_large_orphan_uses_few_publications_above_the_floor() {
+    let disk = fixture("orphan");
+    let mut installed = recover::recover(&disk, false).unwrap();
+    assert_eq!(file(&disk, &installed, 1).free_capacity(), (4096, 1024));
+    assert_eq!(extent_count(&disk, &installed, 1, 16), 1800);
+    let certificate = recovery_service::evaluate(&disk, &installed, &recovery_service::single_root_price)
+        .unwrap();
+    assert!(certificate.receipts().len() <= 4, "{} receipts", certificate.receipts().len());
+    recovery_service::replay(&disk, &mut installed, &certificate, || u64::MAX,
+        &recovery_service::single_root_price, |cut, receipt| check_cut(&disk, cut, receipt)).unwrap();
+    assert_eq!(&installed, certificate.handoff());
+    let completed = file(&disk, &installed, 1);
+    assert!(!completed.has_orphans());
+    assert!(completed.free_capacity().1 >= completed.single_root_floor().unwrap().units);
 }
 
 #[test]

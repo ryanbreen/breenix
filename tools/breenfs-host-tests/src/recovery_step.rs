@@ -567,41 +567,66 @@ fn installed_stock(recorder: &Arc<RecordingDevice>) -> (u64, u64) {
     (files.free_capacity().1, files.single_root_floor().unwrap().units)
 }
 
+// DEV-250(2a): with stock far above the hold, a one-ROOT volume reports
+// main's availability less at most the hold's blocks, and an ordinary
+// metadata grant up to that figure is admitted.
 #[test]
-fn single_root_metadata_reservation_uses_node_units() {
+fn single_root_statfs_is_main_less_at_most_the_hold() {
     let disk = Arc::new(RecordingDevice::new(test_image::image()).unwrap());
-    let fs = mount_fixture(disk);
-    let allowance = fs.statfs().unwrap().available_blocks;
+    let fs = mount_fixture(disk.clone());
+    let (units, floor) = installed_stock(&disk);
+    let available = fs.statfs().unwrap().available_blocks;
     let mut state = fs.inner.state.lock();
-    let estimate = Estimate { fs_levels: 1_100, ..Estimate::default() };
-    let blocks = estimate.blocks().unwrap();
-    assert!(blocks > allowance);
-    assert!(blocks <= state.reservations.available(state.durable.free_blocks));
+    let main = state.reservations.available(state.durable.free_blocks);
+    let hold = (state.durable.global_reserve / 4).max(floor);
+    assert!(units > 2 * hold, "the image must start far above the hold: {units} units, hold {hold}");
+    assert!(available <= main && main - available <= 4 * hold,
+        "f_bavail {available} against main's {main}, hold {hold}");
+    let estimate = Estimate { fs_levels: available / 8, ..Estimate::default() };
     let grant = state.reserve_namespace(estimate, Operation::Allocate).unwrap();
-    assert!(grant.blocks() >= blocks);
     state.reservations.release(grant);
 }
 
+// DEV-250(2e): three units, below R, with only a stock-lowering reap
+// available. No non-decreasing schedule reaches R, so writers get the
+// recovery-space EIO before any write and readers keep the cut.
 #[test]
-fn single_root_worker_cannot_reap_away_last_units() {
+fn single_root_below_floor_without_a_schedule_refuses_writable() {
     let recorder = recovery_fixture("dead-edge");
-    let fs = mount_fixture(recorder.clone());
-    let dir = fs.open(2).unwrap();
-    let (initial, _) = installed_stock(&recorder);
+    let (initial, floor) = installed_stock(&recorder);
     assert_eq!(initial, 3);
-    assert_eq!(low_stock_status(fs.as_ref(), &dir).dead_remaining, 1);
-    measurement::service_at(&fs, COMMIT_INTERVAL_NS).unwrap();
-    assert_eq!(low_stock_status(fs.as_ref(), &dir).dead_remaining, 1);
-    assert!(installed_stock(&recorder).0 >= initial);
+    assert!(initial < floor);
+    assert_eq!(recover::recover(recorder.as_ref(), true).err(), Some(super::super::commit::Error::EIO));
+    assert!(recorder.events().is_empty());
+    assert!(BreenFs::mount_writable(recorder.clone(), Arc::new(BufferCache::new(NoWait)), 151, 1).is_err());
+    assert!(recorder.events().is_empty());
 }
 
+// DEV-250(2b): a release may spend down to R. A closed one-block unlink at
+// R + 4 units is admitted from its settled post-image, which keeps R, even
+// though its whole-path estimate exceeds 4(U - R) blocks.
 #[test]
-fn single_root_low_stock_allows_productive_release_only() {
-    let recorder = recovery_fixture("unlink-edge");
+fn single_root_closed_unlink_spends_down_to_the_floor() {
+    let recorder = recovery_fixture("unlink-edge-27");
     let fs = mount_fixture(recorder.clone());
-    assert_eq!(installed_stock(&recorder), (14, 23));
-    let stats = fs.statfs().unwrap();
-    assert_eq!(stats.available_blocks, 0);
+    assert_eq!(installed_stock(&recorder), (27, 23));
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    assert_eq!(fs.lookup(2, b"next"), Err(Errno(ENOENT)));
+    fs.sync().unwrap();
+    let (units, floor) = installed_stock(&recorder);
+    assert!(units >= floor, "the release left {units} units against floor {floor}");
+    fs.shutdown("unlink-edge-27", u64::MAX).unwrap();
+}
+
+// DEV-250(2b), DEV-222(3): at U = R any release would leave less than R. A
+// pinned last-link unlink returns ENOSPC with its name, link and data intact,
+// and ordinary allocation is refused at the hold.
+#[test]
+fn single_root_pinned_unlink_at_the_floor_is_refused_intact() {
+    let recorder = recovery_fixture("unlink-edge-23");
+    let fs = mount_fixture(recorder.clone());
+    assert_eq!(installed_stock(&recorder), (23, 23));
+    assert_eq!(fs.statfs().unwrap().available_blocks, 0);
     let ino = fs.lookup(2, b"next").unwrap();
     let pin = fs.open(ino).unwrap();
     assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Err(Errno(ENOSPC))));
@@ -613,26 +638,52 @@ fn single_root_low_stock_allows_productive_release_only() {
     assert_eq!(fs.create(2, b"no-space", NewNode::Regular {
         attrs: InodeAttrs::new(0o644, 0, 0),
     }), Err(Errno(ENOSPC)));
-    assert_eq!(fs.unlink_file(2, b"fill", &|_, _| Ok(())), Some(Ok(())));
-    assert_eq!(fs.lookup(2, b"fill"), Err(Errno(ENOENT)));
-    for _ in 0..3 {
-        fs.sync().unwrap();
-    }
-    let (units, floor) = installed_stock(&recorder);
-    assert!(units >= floor && units > 14, "only {units} units against floor {floor}");
-    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    fs.sync().unwrap();
+    assert_eq!(installed_stock(&recorder), (23, 23));
     drop(pin);
+    fs.shutdown("unlink-edge-23", u64::MAX).unwrap();
+}
+
+// DEV-250(2e): a cut below R mounts writable only through a certified
+// non-decreasing schedule that reaches R. Here a fence matures the
+// fixture's PENDING range and its promotion restores the floor.
+#[test]
+fn single_root_recovery_restores_the_floor_before_handoff() {
+    let recorder = recovery_fixture("unlink-edge");
+    let before = recover::recover(recorder.as_ref(), false).unwrap();
+    let selected = Files::new(DeviceStore(recorder.as_ref()), &before, 1, false).unwrap();
+    assert_eq!((selected.free_capacity().1, selected.single_root_floor().unwrap().units), (14, 23));
+    drop(selected);
+    let fs = mount_fixture(recorder.clone());
+    let (units, floor) = installed_stock(&recorder);
+    assert!(units >= floor, "handoff at {units} units against floor {floor}");
     fs.shutdown("unlink-edge", u64::MAX).unwrap();
 }
 
+// DEV-250(2c): the cleanup service runs under R, not H, so it reaps
+// between the two thresholds.
 #[test]
-fn single_root_productive_unlink_waits_for_publication() {
+fn single_root_service_reaps_between_floor_and_hold() {
+    let recorder = recovery_fixture("dead-edge-200");
+    let fs = mount_fixture(recorder.clone());
+    let dir = fs.open(2).unwrap();
+    let (initial, floor) = installed_stock(&recorder);
+    let hold = 4096 / 4;
+    assert!(floor < initial && initial < hold, "{floor} < {initial} < {hold}");
+    assert_eq!(low_stock_status(fs.as_ref(), &dir).dead_remaining, 1);
+    measurement::service_at(&fs, COMMIT_INTERVAL_NS).unwrap();
+    assert_eq!(low_stock_status(fs.as_ref(), &dir).dead_remaining, 0);
+    assert!(installed_stock(&recorder).0 >= floor);
+}
+
+#[test]
+fn single_root_release_waits_for_publication() {
     use super::super::preempt::context::{self, Event};
     use std::{cell::RefCell, rc::Rc, sync::mpsc, thread, time::Duration};
 
-    let disk = recovery_fixture("unlink-edge");
+    let disk = recovery_fixture("unlink-edge-27");
     let fs = mount_fixture(disk.clone());
-    assert_eq!(installed_stock(&disk), (14, 23));
+    assert_eq!(installed_stock(&disk), (27, 23));
     let (frozen, await_freeze) = mpsc::channel();
     let (resume, await_resume) = mpsc::channel();
     let worker_fs = fs.clone();
@@ -664,7 +715,7 @@ fn single_root_productive_unlink_waits_for_publication() {
             }
         }
     })));
-    let result = fs.unlink_file(2, b"fill", &|_, _| Ok(()));
+    let result = fs.unlink_file(2, b"next", &|_, _| Ok(()));
     context::observer(None);
     let before_wait = resume.borrow_mut().take();
     let waited = before_wait.is_none();
@@ -674,7 +725,7 @@ fn single_root_productive_unlink_waits_for_publication() {
     assert_eq!(publisher.join().unwrap(), Ok(true));
     assert_eq!(result, Some(Ok(())));
     assert!(waited);
-    assert_eq!(fs.lookup(2, b"fill"), Err(Errno(ENOENT)));
+    assert_eq!(fs.lookup(2, b"next"), Err(Errno(ENOENT)));
 }
 
 // DEV-241(3), ledger line 835: deleting the last additional ROOT is a

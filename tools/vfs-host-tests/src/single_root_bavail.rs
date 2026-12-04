@@ -28,7 +28,7 @@ impl BlockDevice for Image {
     }
 }
 
-/// The ordinary block, hold and split-run bounds for the newest valid
+/// The ordinary block bound and unit hold for the newest valid
 /// generation of `image`, with `outstanding` blocks granted (`s`).
 pub fn single_root_available(image: Vec<u8>, outstanding: u64) -> u64 {
     let device = Image(image);
@@ -36,8 +36,8 @@ pub fn single_root_available(image: Vec<u8>, outstanding: u64) -> u64 {
     let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
     let (_, units) = files.free_capacity();
     let floor = files.single_root_floor().unwrap();
+    // DEV-250(2a): main's formula and one unit guard at H = max(G/4, R).
     let hold = (sb.global_reserve / 4).max(floor.units);
-    let unit_blocks = units.saturating_sub(hold).saturating_mul(4)
-        .min(units.saturating_sub(floor.units)).saturating_sub(outstanding);
+    let unit_blocks = units.saturating_sub(hold).saturating_mul(4).saturating_sub(outstanding);
     sb.free_blocks.saturating_sub(sb.global_reserve).saturating_sub(outstanding).min(unit_blocks)
 }
