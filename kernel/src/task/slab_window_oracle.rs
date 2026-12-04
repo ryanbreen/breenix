@@ -30,7 +30,10 @@
 //!   production request (`Kmem::drain_others`), whose kick raises
 //!   `SGI_SLAB_DRAIN` on A; T injects that interrupt, and A's production
 //!   handler (`kmem::drain_interrupt`) moves A's magazines into the depot
-//!   and acknowledges in hard IRQ context. No switch is involved.
+//!   and acknowledges in hard IRQ context. No switch is involved. The drain
+//!   counts only when it acknowledged in the injected IRQ entry
+//!   (`task/slab_drain_entry.rs`): if another pending interrupt took that
+//!   entry and the drain SGI ran later, the boundary is injected again.
 //!
 //! Before the commit, the partner's operation comes first and T's runs from
 //! the window's start on the CPU it resumes on; after the commit T's comes
@@ -44,6 +47,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::memory::slab_fixture::{self, Action, Windows, PEEK};
+use crate::task::slab_drain_entry::{drain_entry, DrainEntry};
 use crate::test_framework::registry::TestResult;
 
 const CPU_A: usize = 1;
@@ -369,6 +373,8 @@ static W_RAN: AtomicBool = AtomicBool::new(false);
 static T_ASK: AtomicBool = AtomicBool::new(false);
 /// R's wait: 0 not asked, 1 acknowledged, 2 deadline passed.
 static R_END: AtomicU64 = AtomicU64::new(0);
+/// CPU A's IRQ entry count just before T injects (Drain).
+static T_ENTRY_BEFORE: AtomicU64 = AtomicU64::new(0);
 
 const T_OK: u64 = 0;
 const T_NOT_ON_A: u64 = 1;
@@ -619,6 +625,9 @@ fn subject(boundary: Boundary) {
         }
     }
     injection.spsr = SPSR_EL1H_UNMASKED | nzcv;
+    // A is masked from here to the vector, so the injected interrupt is A's
+    // next IRQ entry (Drain counts the drain only from that entry).
+    T_ENTRY_BEFORE.store(slab_fixture::irq_entries(CPU_A), Ordering::SeqCst);
     T_TID.store(tid, Ordering::SeqCst);
     INJECTED.store(true, Ordering::SeqCst);
     // SAFETY: the trampoline enters the vector with the state built above
@@ -796,13 +805,19 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let t_slow = T_SLOW.load(Ordering::SeqCst);
     let t_cpu = T_CPU.load(Ordering::SeqCst);
     let (ran, handler, ran_on, hardirq) = slab_fixture::record();
-    let (drain_acks, drain_on, drain_hardirq) = slab_fixture::drain_record();
+    let drain = slab_fixture::drain_record();
+    let drain_at = drain_entry(drain.acks, T_ENTRY_BEFORE.load(Ordering::SeqCst), drain.entry);
     let partner_result = if partner == Partner::Irq { handler } else { W_RESULT.load(Ordering::SeqCst) };
     let (start, _) = boundary.window();
     let switched_at = T_SWITCHED_AT.load(Ordering::SeqCst);
     let switch_lo = if boundary.precommit() { start } else { boundary.elr() };
     let switched = (switch_lo..=boundary.elr()).contains(&switched_at);
-    let deferred = partner.switches() && !switched;
+    // A drain that ran in a later entry than the injected one (the injected
+    // entry served another pending interrupt) did not interrupt T at the
+    // boundary: its order against T's window is not the case's, so the
+    // boundary is injected again.
+    let drain_late = partner == Partner::Drain && drain_at == DrainEntry::Later;
+    let deferred = (partner.switches() && !switched) || drain_late;
     // Before the commit the partner goes first; after it, or when deferred,
     // T does.
     let partner_first = boundary.precommit() && !deferred;
@@ -870,8 +885,13 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             if R_END.load(Ordering::SeqCst) == 0 {
                 return Err("R did not ask CPU A to drain");
             }
-            if drain_acks != 1 || drain_on != CPU_A as u64 || !drain_hardirq {
+            if drain_at == DrainEntry::Wrong || drain.on != CPU_A as u64 || !drain.hardirq {
                 return Err("the drain SGI's production handler did not acknowledge R's request once on CPU A in hard IRQ context");
+            }
+            if drain_late {
+                // Deferred: the drain ran after T's window went on, in an
+                // order the case does not set.
+                return Ok(());
             }
         }
         let expected_cpu = if t_on_b { CPU_B } else { CPU_A };
@@ -898,7 +918,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
 
     if verdict.is_err() || deferred {
         crate::serial_println!(
-            "[SLAB_WINDOW:op={}:partner={}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:r_end={}:acks={}:verdict={}]",
+            "[SLAB_WINDOW:op={}:partner={}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:r_end={}:acks={}:ack_entry={}:verdict={}]",
             if boundary.op == Op::Pop { "pop" } else { "push" },
             partner.name(),
             boundary.k,
@@ -910,7 +930,9 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             depot,
             switched as u8,
             R_END.load(Ordering::SeqCst),
-            drain_acks,
+            drain.acks,
+            // The acknowledging entry's offset from the injected one (1).
+            drain.entry.wrapping_sub(T_ENTRY_BEFORE.load(Ordering::SeqCst)) as i64,
             if verdict.is_err() { "FAIL" } else { "deferred" },
         );
     }
@@ -963,7 +985,9 @@ fn injection_cases(windows: Windows) -> Result<(), &'static str> {
                 }
             }
             if !done {
-                first.get_or_insert("the injected interrupt never switched T at one boundary: the case did not exercise it");
+                first.get_or_insert(
+                    "the injected interrupt never switched T, or never served the drain, at one boundary: the case did not exercise it",
+                );
             }
         }
         crate::serial_println!(

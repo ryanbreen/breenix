@@ -112,15 +112,26 @@ pub fn requested(cpu: usize) -> u64 {
 static ACKS: AtomicU32 = AtomicU32::new(0);
 static ACKED_ON: AtomicU64 = AtomicU64::new(u64::MAX);
 static ACKED_IN_HARDIRQ: AtomicBool = AtomicBool::new(false);
+static ACKED_AT_ENTRY: AtomicU64 = AtomicU64::new(0);
+
+/// CPU `cpu`'s IRQ entry count: `handle_irq` counts each entry
+/// (`count_irq`, into `IRQ_TOTAL`'s row for the CPU) before it acknowledges
+/// or dispatches, so a handler reading its own CPU's count reads its own
+/// entry's number.
+pub fn irq_entries(cpu: usize) -> u64 {
+    crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(cpu)
+}
 
 /// The fixture's part of the drain interrupt on CPU `cpu`, after the
-/// kernel's: one service step, recorded when it acknowledges a request.
+/// kernel's: one service step, recorded when it acknowledges a request,
+/// with the IRQ entry that acknowledged it.
 pub fn drain_interrupt(cpu: usize) {
     let before = FIXTURE.acknowledged(cpu);
     FIXTURE.drain_interrupt(cpu, &mut KernelEnv);
     if FIXTURE.acknowledged(cpu) != before {
         ACKED_ON.store(cpu as u64, Ordering::SeqCst);
         ACKED_IN_HARDIRQ.store(crate::per_cpu_aarch64::in_hardirq(), Ordering::SeqCst);
+        ACKED_AT_ENTRY.store(irq_entries(cpu), Ordering::SeqCst);
         ACKS.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -130,13 +141,30 @@ pub fn clear_drain_record() {
     ACKS.store(0, Ordering::SeqCst);
     ACKED_ON.store(u64::MAX, Ordering::SeqCst);
     ACKED_IN_HARDIRQ.store(false, Ordering::SeqCst);
+    ACKED_AT_ENTRY.store(0, Ordering::SeqCst);
 }
 
-/// The drain interrupt's record since the last clear: how many requests it
-/// acknowledged, the CPU of the last, and whether that ran in hard IRQ
-/// context.
-pub fn drain_record() -> (u32, u64, bool) {
-    (ACKS.load(Ordering::SeqCst), ACKED_ON.load(Ordering::SeqCst), ACKED_IN_HARDIRQ.load(Ordering::SeqCst))
+/// The drain interrupt's record since the last clear.
+#[derive(Clone, Copy)]
+pub struct DrainRecord {
+    /// Requests it acknowledged.
+    pub acks: u32,
+    /// The CPU of the last acknowledgement.
+    pub on: u64,
+    /// Whether the last ran in hard IRQ context.
+    pub hardirq: bool,
+    /// The last one's IRQ entry on its CPU (`irq_entries`).
+    pub entry: u64,
+}
+
+/// The drain interrupt's record since the last clear.
+pub fn drain_record() -> DrainRecord {
+    DrainRecord {
+        acks: ACKS.load(Ordering::SeqCst),
+        on: ACKED_ON.load(Ordering::SeqCst),
+        hardirq: ACKED_IN_HARDIRQ.load(Ordering::SeqCst),
+        entry: ACKED_AT_ENTRY.load(Ordering::SeqCst),
+    }
 }
 
 /// Return the depots' rounds and the empty slabs to the page layer.
