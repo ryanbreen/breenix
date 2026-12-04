@@ -154,11 +154,14 @@ struct OrphanCut {
 }
 
 fn orphan_cut(image: Vec<u8>) -> OrphanCut {
+    cut_on(&Device(Arc::new(RecordingDevice::new(image).unwrap())))
+}
+
+fn cut_on(device: &dyn crate::block::BlockDevice) -> OrphanCut {
     use crate::breenfs::{btree, ops::key, reserve};
-    let device = Device(Arc::new(RecordingDevice::new(image).unwrap()));
-    let sb = recover::recover(&device, false).unwrap();
-    let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
-    let store = DeviceStore(&device);
+    let sb = recover::recover(device, false).unwrap();
+    let files = Files::new(DeviceStore(device), &sb, 1, false).unwrap();
+    let store = DeviceStore(device);
     let extents = btree::range(&store, files.root_pointer(),
         key(16, format::EXTENT, 0), key(16, format::EXTENT, u64::MAX)).unwrap().len();
     let inode = btree::search(&store, files.root_pointer(), key(16, format::INODE, 0)).unwrap().is_some();
@@ -212,6 +215,88 @@ fn mounted_worker_reclaims_the_orphan_at_r_without_crossing_r0() {
     }
     fs.shutdown("orphan-floor", u64::MAX).unwrap();
     mount(cold(&recorder)).shutdown("orphan-floor", u64::MAX).unwrap();
+}
+
+/// The installed generation of a durable image.
+fn generation_on(device: &dyn crate::block::BlockDevice) -> u64 {
+    recover::recover(device, false).unwrap().generation
+}
+
+// DEV-259, #3542 review Critical: a dense crash-left orphan at U = R. On the
+// fragmented 8 GiB fixture (FS and SPACE at level 2, R = 2,105) the orphan's
+// 726 one-block extents fill two FS leaves, and each of its data blocks sits
+// between two one-block FREE runs, so a cleanup step copies about as many
+// nodes as it frees. The mounted worker reclaims it from U = R, each cut it
+// installs holds R0, and each durable cut, which is what a crash between
+// steps leaves, mounts writable. The test reads each generation the worker
+// installs: a pass that installed two would leave one unchecked.
+#[test]
+fn each_cut_of_a_dense_orphan_at_r_mounts_writable() {
+    use crate::breenfs::reserve;
+    let r = reserve::single_root_floor(2, 2).unwrap().units;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("fragmented-8g-726-u{r}"))).unwrap());
+    let start = cut_on(&Device(recorder.clone()));
+    assert_eq!((start.units, start.r, start.extents, start.inode), (r, r, 726, true));
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let (mut pass, mut last, mut same) = (0, start, 0);
+    let mut generation = generation_on(&Device(recorder.clone()));
+    loop {
+        pass += 1;
+        assert!(pass <= 300, "the dense orphan is not reclaimed after 300 worker passes: {last:?}");
+        measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS).unwrap();
+        // A crash after this pass leaves exactly its durable image.
+        let crashed = Arc::new(Disk { bytes: Mutex::new(recorder.durable_image()), writable: true });
+        let installed = generation_on(crashed.as_ref());
+        assert!(installed <= generation + 1, "pass {pass} installed generations {}..={installed}", generation + 1);
+        generation = installed;
+        let cut = cut_on(crashed.as_ref());
+        assert!(cut.units >= cut.r0, "pass {pass} installed {cut:?}, below R0");
+        same = if cut == last { same + 1 } else { 0 };
+        assert!(same < 8, "the worker made no progress for 8 passes at pass {pass}: {cut:?}");
+        match BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1) {
+            Ok(remounted) => remounted.shutdown("dense-orphan", u64::MAX).unwrap(),
+            Err(error) => panic!("pass {pass}: {cut:?} does not mount writable: {error:?}"),
+        }
+        if !cut.inode {
+            assert_eq!(cut.extents, 0);
+            break;
+        }
+        last = cut;
+    }
+    fs.shutdown("dense-orphan", u64::MAX).unwrap();
+}
+
+// DEV-259(4), #3542 review Minor: R0 is pinned, in value and in effect. Its
+// units at heights (0, 0), (1, 1), (2, 1) and (2, 2) are 7, 100, 139 and
+// 265. One unit above R0 on the 1,800-extent orphan (heights (2, 1)), the
+// volume mounts writable, and no cleanup step fits above R0: each cut the
+// worker installs keeps R0 and mounts writable. A service that ignored R0
+// would take a step there and install a cut below it.
+#[test]
+fn cleanup_service_keeps_r0_one_unit_above_it() {
+    use crate::breenfs::reserve::{single_root_service_floor, Stock};
+    let pinned = [(0, 0, 7), (1, 1, 100), (2, 1, 139), (2, 2, 265)];
+    for (fs_height, space_height, units) in pinned {
+        assert_eq!(single_root_service_floor(fs_height, space_height).unwrap(), Stock { blocks: 4 * units, units },
+            "R0 at heights ({fs_height}, {space_height})");
+    }
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image("orphan-140")).unwrap());
+    let start = orphan_cut(recorder.durable_image());
+    assert_eq!((start.units, start.r0, start.extents), (140, 139, 1800));
+    let fs = BreenFs::mount_writable(Arc::new(Device(recorder.clone())), Arc::new(BufferCache::new(NoWait)), 149, 1)
+        .unwrap_or_else(|error| panic!("{start:?} does not mount writable: {error:?}"));
+    for pass in 1..=4 {
+        measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS).unwrap();
+        let image = recorder.durable_image();
+        let cut = orphan_cut(image.clone());
+        assert!(cut.units >= cut.r0, "pass {pass} installed {cut:?}, below R0");
+        let crashed = Arc::new(Disk { bytes: Mutex::new(image), writable: true });
+        match BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1) {
+            Ok(remounted) => remounted.shutdown("r0-edge", u64::MAX).unwrap(),
+            Err(error) => panic!("pass {pass}: {cut:?} does not mount writable: {error:?}"),
+        }
+    }
+    fs.shutdown("r0-edge", u64::MAX).unwrap();
 }
 
 // DEV-241(3), ledger line 835: deleting the last additional ROOT is a
