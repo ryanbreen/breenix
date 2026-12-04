@@ -2060,7 +2060,7 @@ For an n-component absolute pathname in the root mount that names a file or an a
   - each crossing in the table, in table order: each cover key with what `enter` returns for it, and each virtual cover's parent key and final name.
   The copy is in fixed stack arrays (16 covers, 8 virtual covers, 16-byte names), so the walk makes no new heap allocation. A table that does not fit leaves the view incomplete, and the questions it cannot answer go to the live table.
 - **The walk asks the view** for the namespace root, the virtual covers, the covers and the root mount's filesystem. Main's other reads stay live: a non-root mount's filesystem after a crossing, `covered_parent` for `..` out of a daemon mount, the working directory's ancestry, and any question an incomplete view cannot answer.
-- **Closing check.** A walk starts again on a new view when the topology has moved since the view was taken (section 25.7 replaced the first version, which checked only walks that had read the live table). The walk reads the topology with `path_cache::topology()`, a lock-free load. It checks before the unlink callback can edit, and before it returns any other result, error results included. After 16 restarts the walk fails with EAGAIN, as `sys_open_from` does when its own 16 attempts run out.
+- **Closing check.** A walk starts again on a new view when the topology has moved since the view was taken (section 25.7 replaced the first version, which checked only walks that had read the live table). The walk reads the topology with `path_cache::topology()`, a lock-free load. It checks before the unlink callback can edit, and before it returns any other result, error results included. After 16 restarts the walk fails with EAGAIN, as `sys_open_from` does when its own 16 attempts run out. (Section 25.8 replaces this outcome: the walk finishes on the live table.)
 - **The cache-only stat** (`cached_stat_from`) uses the same view in place of section 22's `RootView`. It asks the same questions about the root mount.
 
 ### 25.3 Contracts
@@ -2155,12 +2155,28 @@ The review of 8935b4c7f found two gaps in section 25.3's contract.
   - `sys_open_from` reads the topology before it resolves and again after `flags_at`. If an edit landed in between, it resolves again before it creates or truncates anything, so the target and its mount flags come from one table.
   - What remains is the window between that last load and the filesystem's own edit. Main has the same window from its crossing to the edit. Closing it would mean holding the mount table across filesystem I/O, a lock-order change that this PR does not make.
 - **Major: running out of restarts.** After 16 restarts, the last attempt's answer stood even when its view was stale, and the unlink callback ran on it.
-  - Fix: a walk out of restarts fails with EAGAIN without calling the callback. This is the same bound and errno `sys_open_from` already uses for its own namespace contention.
+  - Fix: a walk out of restarts fails with EAGAIN without calling the callback. This is the same bound and errno `sys_open_from` already uses for its own namespace contention. (DEV-234(2) replaced this outcome; see section 25.8.)
 - **Deviation (DEV-39(2)):** section 25.2's live-read marks are removed. With the check unconditional, the marks no longer change any outcome of a walk, so they were dead state. The check is one lock-free load per walk, as in the marked case.
 - **Checks** in `tools/vfs-host-tests/tests/name_cache.rs`, through a `cfg(test)` hook that runs a table change just after a view copy:
   - `a_mount_after_the_view_moves_the_create_and_the_unlink`: red at 8935b4c7f, where the create's walk selected the covered directory, (1, 16) against (2, 2).
   - `a_walk_out_of_restarts_neither_answers_nor_edits`: red at 8935b4c7f, which returned ENOENT for the retired mount.
   - `sys_open_from`'s topology check has no host check, because the syscall layer is not compiled into a host crate.
+
+### 25.8 Out of restarts: main's live walk (DEV-234(2), December 3)
+
+DEV-234(2) replaces section 25.7's EAGAIN. After 16 restarts, `walk_with_unlink` returned EAGAIN from open and unlink, and main's walk (0f5d81827) has no EAGAIN return.
+
+- **The fallback.** A walk whose 17th view is also stale finishes on `NamespaceView::live()`. That view copies no entry. Each question reads the table when the walk asks it: the namespace root (`find_mount("/")` and `root_inode`, as `Mount::root()` reads them), each virtual cover, each cover and each filesystem. That is one acquisition per question, as in the walk before #3524. Its `stale()` is false, so the walk returns its own answer, and the unlink callback edits the mount that walk selected. The answer and the errors are those main's walk gives for the table it reads.
+- **Cost.** The fallback runs only after 17 copied views have each gone stale, which takes a mount-table edit after each copy. With a stable table, a walk still takes the table once (`open_walks_read_the_mount_table_once` is unchanged and passes).
+- **The view's fields.** `mount`, `root` and `topology` become private. `root()` and `stale()` answer for both kinds of view, so no caller reads a live view's placeholder fields. `cached_stat_from` reads them through `root()` and `stale()`, with the same results.
+- **The residual window** between the walk's last read and the filesystem's own edit is main's, as section 25.7 records and DEV-234(3) accepts. The live walk reads each crossing when it reaches it, as main does.
+- **Deviation (DEV-39(2)): `sys_open_from`'s last attempt.** #3524's topology check in `sys_open_from` retries inside the same 16-attempt bound, which ends in EAGAIN. Under churn that outlasts the bound, an open that main completes would still have returned EAGAIN after the walk's fix. The 16th attempt now skips that check and acts on its walk and `flags_at`, as main's attempt did. Attempts 1 to 15 keep the check. This applies DEV-234(2)'s outcome to the syscall's own retry; the syscall layer is not compiled into a host crate, so it has no host check.
+- **Check** (`tools/vfs-host-tests/tests/name_cache.rs`): `a_walk_out_of_restarts_finishes_on_the_live_table` replaces `a_walk_out_of_restarts_neither_answers_nor_edits`, which asserted the EAGAIN. A `cfg(test)` hook runs a table edit after each of 64 view copies, so each of the 17 copied views goes stale and the table holds still once the walk stops copying.
+  - Open of `/m/leaf` while each copy is followed by an unmount of `/m` and a new mount over it: the answer is the leaf of the mount over `/m` when the walk ends.
+  - Unlink of `/m/leaf` while each copy is followed by a mount and unmount elsewhere: the callback runs once, in the mount over `/m`; the leaf above the cover is removed and the leaf below it is kept.
+  - Red at 055159992: the open returned `Err(11)` (EAGAIN).
+- **vfs-host-tests build.** At 055159992 the crate did not compile: #3525's `recovery_step` check, compiled into it with `vfs.rs`, names `crate::test_image`, which only `breenfs-host-tests` declared (E0432). The crate now declares the same module and takes `breenfs-mkfs` as an artifact, as `breenfs-host-tests` does.
+- **vfs-host-tests in a clean worktree (DEV-234(4)).** At 91dd45af1 the full crate ran 625 passed, 0 failed and 4 ignored (the opt-in BreenFS battery cases, whose run conditions name BreenFS node reads, lookup and readdir, which this change does not touch). `root_cost::testdata_root_cost_is_linear_and_unmount_releases_pages` passed. The worktree held no image file over 100 MB. That is consistent with #3524's attribution of its root_cost failure to a stray 352 MB image; this run did not reproduce that worktree's failure.
 
 ## Appendix: artifacts
 
