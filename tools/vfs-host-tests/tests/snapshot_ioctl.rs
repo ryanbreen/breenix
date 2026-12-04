@@ -37,6 +37,37 @@ fn write(fs: &dyn FileSystem, node: &VNode, bytes: &[u8]) {
 }
 
 #[test]
+fn suite_geometry_admits_snapshot_and_clone_with_whole_unit_availability() {
+    let remainders = [
+        (b"frozen".as_slice(), SNAPSHOT_READ_ONLY, b"original snapshot bytes\n".as_slice()),
+        (b"clone".as_slice(), 0, b"live bytes before clone\n".as_slice()),
+    ].map(|(name, flags, contents)| {
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let dir = fs.open(2).unwrap();
+        let file = fs.create(2, b"data", NewNode::Regular {
+            attrs: InodeAttrs::new(0o644, 0, 0),
+        }).unwrap();
+        write(fs.as_ref(), &fs.open(file).unwrap(), contents);
+        control(fs.as_ref(), &dir, SNAPSHOT_CREATE, name, flags).unwrap();
+
+        let stats = fs.statfs().unwrap();
+        assert_eq!((stats.blocks, stats.block_size), (16_384, 4_096));
+        let selected = named(cold(&recorder), name, flags == 0).unwrap();
+        let mut bytes = vec![0; contents.len()];
+        let file = selected.open(file).unwrap();
+        assert_eq!(selected.read(&file, 0, &mut bytes).unwrap(), contents.len());
+        assert_eq!(&bytes, contents);
+        assert_eq!(status(selected.as_ref(), &selected.open(2).unwrap()).flags, flags);
+        assert!(stats.available_blocks > 0);
+        selected.shutdown("suite-geometry", u64::MAX).unwrap();
+        fs.shutdown("suite-geometry", u64::MAX).unwrap();
+        stats.available_blocks % 4
+    });
+    assert_eq!(remainders, [0, 0], "snapshot and clone availability must be in whole node units");
+}
+
+#[test]
 fn create_and_clone_are_fsync_class_and_delete_refuses_live_roots() {
     let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
     let device = Arc::new(Device(recorder.clone()));
