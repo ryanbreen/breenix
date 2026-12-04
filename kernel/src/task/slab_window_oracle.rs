@@ -42,6 +42,14 @@
 //! interrupt (the switch decision may give a reschedule up) is deferred and
 //! the boundary injected again; one with no switched injection in
 //! `ATTEMPTS` tries fails.
+//!
+//! Reentry. T's saved ELR inside the window says T was switched in its own
+//! window only while that window has not returned: `kthread_entry` frees
+//! T's closure box through the same push window once the closure returns,
+//! and a switch there leaves the ELR at the
+//! window's start after T's own push committed. The reentry check commits
+//! T's push first and injects into a later push window; W must find the
+//! order T's first.
 
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -373,6 +381,16 @@ static T_SLOW: AtomicBool = AtomicBool::new(false);
 static T_CPU: AtomicU64 = AtomicU64::new(u64::MAX);
 static W_RESULT: AtomicU64 = AtomicU64::new(0);
 static W_RAN: AtomicBool = AtomicBool::new(false);
+/// Set by T once its injected window has returned.
+static T_RETURNED: AtomicBool = AtomicBool::new(false);
+/// `T_RETURNED` when U or W read T's saved ELR.
+static T_RETURNED_AT_READ: AtomicBool = AtomicBool::new(false);
+/// The reentry check: T's own push commits uninterrupted, then T, returned,
+/// runs the push window again on `EXTRA` with the injected interrupt.
+static REENTRY: AtomicBool = AtomicBool::new(false);
+static EXTRA: AtomicU64 = AtomicU64::new(0);
+/// The CPU that read T's saved ELR (failure line only).
+static READ_CPU: AtomicU64 = AtomicU64::new(u64::MAX);
 /// T is masked on A and waits for R's kick (Drain).
 static T_ASK: AtomicBool = AtomicBool::new(false);
 /// R's wait: 0 not asked, 1 acknowledged, 2 deadline passed.
@@ -473,6 +491,28 @@ fn seeds(index: usize) -> [u64; SEED] {
     core::array::from_fn(|i| SEEDS[index][i].load(Ordering::SeqCst))
 }
 
+/// Names an object for the failure line: a seed, the pushed object, or a
+/// result code.
+fn object_name(object: u64, a_seeds: &[u64; SEED], b_seeds: &[u64; SEED], pushed: u64) -> &'static str {
+    const A_NAMES: [&str; SEED] = ["a0", "a1", "a2"];
+    const B_NAMES: [&str; SEED] = ["b0", "b1", "b2"];
+    match object {
+        0 => "none",
+        1 => "one",
+        _ if object == pushed => "pushed",
+        _ if object == EXTRA.load(Ordering::SeqCst) => "extra",
+        _ => {
+            if let Some(i) = a_seeds.iter().position(|&seed| seed == object) {
+                A_NAMES[i]
+            } else if let Some(i) = b_seeds.iter().position(|&seed| seed == object) {
+                B_NAMES[i]
+            } else {
+                "other"
+            }
+        }
+    }
+}
+
 fn give_back(object: u64) {
     if let Some(object) = NonNull::new(object as *mut u8) {
         slab_fixture::shared_put(object);
@@ -551,6 +591,16 @@ fn subject(boundary: Boundary) {
     let Some(tid) = crate::task::scheduler::current_thread_id() else {
         return finish(T_NOT_ON_A);
     };
+    let reentry = REENTRY.load(Ordering::SeqCst);
+    if reentry {
+        // T's own push, through the same window with no injection,
+        // commits first; the window entered below is a later one, as the
+        // free of T's closure box after T returns is.
+        if let Some(object) = NonNull::new(PUSHED.load(Ordering::SeqCst) as *mut u8) {
+            slab_fixture::give(object);
+        }
+        T_RETURNED.store(true, Ordering::SeqCst);
+    }
     // SAFETY: the injected interrupt's return restores SPSR's unmasked state.
     unsafe { core::arch::asm!("msr daifset, #3", options(nomem, nostack, preserves_flags)) };
     crate::arch_impl::aarch64::irq_mask_account::opened();
@@ -613,7 +663,7 @@ fn subject(boundary: Boundary) {
         vector: vector.unwrap_or(VECTOR_CURR_EL_SPX_IRQ),
     };
     let mut nzcv = 0u64;
-    let object = PUSHED.load(Ordering::SeqCst);
+    let object = if reentry { EXTRA.load(Ordering::SeqCst) } else { PUSHED.load(Ordering::SeqCst) };
     injection.x[0] = slab_fixture::CLASS as u64;
     match boundary.op {
         Op::Pop => {
@@ -637,6 +687,7 @@ fn subject(boundary: Boundary) {
     // SAFETY: the trampoline enters the vector with the state built above
     // and returns once the window reaches its return.
     unsafe { slab_window_oracle_inject(&mut injection) };
+    T_RETURNED.store(true, Ordering::SeqCst);
 
     // The hit's caller: a miss goes to the slow path.
     let mut result = injection.result;
@@ -659,6 +710,8 @@ fn subject(boundary: Boundary) {
 }
 
 fn read_switched_elr() {
+    T_RETURNED_AT_READ.store(T_RETURNED.load(Ordering::SeqCst), Ordering::SeqCst);
+    READ_CPU.store(crate::task::scheduler::current_cpu() as u64, Ordering::SeqCst);
     let elr = crate::task::scheduler::with_thread_mut(T_TID.load(Ordering::SeqCst), |thread| thread.context.elr_el1);
     T_SWITCHED_AT.store(elr.unwrap_or(u64::MAX), Ordering::SeqCst);
 }
@@ -770,11 +823,17 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         let object = slab_fixture::shared_take().ok_or("the fixture's slabs gave no object to push")?;
         PUSHED.store(object.as_ptr() as u64, Ordering::SeqCst);
     }
+    EXTRA.store(0, Ordering::SeqCst);
+    if REENTRY.load(Ordering::SeqCst) {
+        let object = slab_fixture::shared_take().ok_or("the fixture's slabs gave no second object to push")?;
+        EXTRA.store(object.as_ptr() as u64, Ordering::SeqCst);
+    }
     let mut out = [0usize; PEEK];
     let depot_before = slab_fixture::contents(CPU_A, &mut out).depot;
-    for flag in [&PARTNER_READY, &V_HOLDING, &U_READ, &INJECTED, &T_DONE, &T_SLOW, &W_RAN, &T_ASK] {
+    for flag in [&PARTNER_READY, &V_HOLDING, &U_READ, &INJECTED, &T_DONE, &T_SLOW, &W_RAN, &T_ASK, &T_RETURNED, &T_RETURNED_AT_READ] {
         flag.store(false, Ordering::SeqCst);
     }
+    READ_CPU.store(u64::MAX, Ordering::SeqCst);
     R_END.store(0, Ordering::SeqCst);
     slab_fixture::clear_drain_record();
     T_TID.store(0, Ordering::SeqCst);
@@ -821,7 +880,9 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let (start, _) = boundary.window();
     let switched_at = T_SWITCHED_AT.load(Ordering::SeqCst);
     let switch_lo = if boundary.precommit() { start } else { boundary.elr() };
-    let switched = (switch_lo..=boundary.elr()).contains(&switched_at);
+    let in_window = (switch_lo..=boundary.elr()).contains(&switched_at);
+    let returned_at_read = T_RETURNED_AT_READ.load(Ordering::SeqCst);
+    let switched = in_window;
     // A drain that ran in a later entry than the injected one (the injected
     // entry served another pending interrupt) did not interrupt T at the
     // boundary: its order against T's window is not the case's, so the
@@ -874,6 +935,11 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         t_op(&mut a, &mut expect_t, &mut expect_depot, &mut expect_slow);
         partner_op(&mut a, &mut expect_partner, &mut expect_depot);
     }
+    let reentry = REENTRY.load(Ordering::SeqCst);
+    if reentry {
+        // T's later push, restarted after the partner's pop.
+        a.put(EXTRA.load(Ordering::SeqCst));
+    }
     let (a_ok, a_loaded, depot) = a.matches(CPU_A);
     let (b_ok, b_loaded, _) = if migrate { b.matches(CPU_B) } else { (true, 0, 0) };
 
@@ -890,6 +956,9 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         }
         if partner == Partner::Preempt && !W_RAN.load(Ordering::SeqCst) {
             return Err("W did not run on CPU A while T was suspended");
+        }
+        if reentry && switched {
+            return Err("reentry: a window T entered after its own returned was read as T suspended in its own");
         }
         if partner == Partner::Drain {
             if R_END.load(Ordering::SeqCst) == 0 {
@@ -928,9 +997,10 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
 
     if verdict.is_err() || deferred {
         crate::serial_println!(
-            "[SLAB_WINDOW:op={}:partner={}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:r_end={}:acks={}:ack_entry={}:verdict={}]",
+            "[SLAB_WINDOW:op={}:partner={}{}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:elr_off={}:returned_at_read={}:read_cpu={}:t_got={}:partner_got={}:partner_want={}:r_end={}:acks={}:ack_entry={}:verdict={}]",
             if boundary.op == Op::Pop { "pop" } else { "push" },
             partner.name(),
+            if reentry { ":reentry" } else { "" },
             boundary.k,
             attempt,
             t_cpu,
@@ -939,6 +1009,14 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             b_loaded,
             depot,
             switched as u8,
+            // T's saved ELR read by U or W, as an offset from the window's
+            // start (u64::MAX when T could not be found).
+            switched_at.wrapping_sub(start) as i64,
+            returned_at_read as u8,
+            READ_CPU.load(Ordering::SeqCst) as i64,
+            object_name(t_result, &a_seeds, &b_seeds, pushed),
+            object_name(partner_result, &a_seeds, &b_seeds, pushed),
+            object_name(expect_partner, &a_seeds, &b_seeds, pushed),
             R_END.load(Ordering::SeqCst),
             drain.acks,
             // The acknowledging entry's offset from the injected one (1).
@@ -951,6 +1029,11 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     }
     if partner_result != 0 {
         give_back(partner_result);
+    }
+    if reentry {
+        // Exercised only when W read T's ELR inside the later window, the
+        // state the check sets up; otherwise inject again.
+        return verdict.map(|()| if in_window && returned_at_read { Outcome::Exercised } else { Outcome::Deferred });
     }
     verdict.map(|()| if deferred { Outcome::Deferred } else { Outcome::Exercised })
 }
@@ -1009,10 +1092,49 @@ fn injection_cases(windows: Windows) -> Result<(), &'static str> {
             deferrals,
         );
     }
+    if let Err(failure) = reentry_check(windows) {
+        first.get_or_insert(failure);
+    }
     match first {
         Some(failure) => Err(failure),
         None => Ok(()),
     }
+}
+
+/// The reentry check. `kthread_entry` frees T's closure box through the
+/// same push window once the closure returns, so T can be switched out inside
+/// the window after its own push committed, and the rewind leaves its saved
+/// ELR at the window's start. W reading that ELR must not take it for T
+/// suspended in its own window. Here T's own push commits first and the
+/// injected interrupt lands in a later push window at a boundary before the
+/// commit: W must find T's window returned and the order T's first.
+fn reentry_check(windows: Windows) -> Result<(), &'static str> {
+    const REENTRY_K: usize = PUSH_WINDOW / 2;
+    let boundary = Boundary { op: Op::Push, partner: Partner::Preempt, k: REENTRY_K, windows };
+    REENTRY.store(true, Ordering::SeqCst);
+    let mut outcome = Err("reentry: W never read T's ELR inside the later window: the check did not reach its state");
+    let mut deferrals = 0;
+    for attempt in 1..=ATTEMPTS {
+        match run_one(boundary, attempt) {
+            Ok(Outcome::Exercised) => {
+                outcome = Ok(());
+                break;
+            }
+            Ok(Outcome::Deferred) => deferrals += 1,
+            Err(failure) => {
+                outcome = Err(failure);
+                break;
+            }
+        }
+    }
+    REENTRY.store(false, Ordering::SeqCst);
+    crate::serial_println!(
+        "[SLAB_WINDOW:reentry:k={}:exercised={}:deferrals={}]",
+        REENTRY_K,
+        outcome.is_ok() as u8,
+        deferrals,
+    );
+    outcome
 }
 
 /// The registry entry.
