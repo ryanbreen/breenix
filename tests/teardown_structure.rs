@@ -8764,6 +8764,24 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
     if clone.matches("OracleWindow::open()").count() != 1 || clone.contains("frame_allocator_used_frames()") {
         return Err("clone_admission_oracle reads the global used count again".to_owned());
     }
+    // The pinned spans are plain code: no block comment can hold a copy of
+    // them, and no macro other than serial_println! can reorder them.
+    let plain = |body: &str| {
+        !body.contains("/*")
+            && body.match_indices("!(").all(|(at, _)| {
+                let ident: String = body[..at]
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                ident.is_empty() || ident == "nltnirp_laires"
+            })
+            && !body.contains("![")
+            && !body.contains("!{")
+    };
+    if !plain(&creating) || !plain(&clone) {
+        return Err("a custody oracle's pinned span is inside a comment or macro".to_owned());
+    }
 
     // tally_class has its 3 arms (the heap's 3 files are left out), and a
     // return the allocator accepts reaches a free list with no condition
@@ -8788,7 +8806,7 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
     // drop the returns of one owner class the tally has already counted.
     for path in ["kernel/src/memory/page_cache_cpu.rs", "kernel/src/memory/buddy.rs", "kernel/src/memory/zone.rs"] {
         let code = collapsed(find(path)?);
-        if code.contains(".owner()") || code.contains(".site()") {
+        if code.contains("owner") || code.contains("site") {
             return Err(format!("{path} reads a frame's owner or site"));
         }
     }
@@ -8814,8 +8832,9 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
     let gate = collapsed(function_body(fixture, "frame_custody_refusal_gate_test"));
     if !gate.contains("{ #[cfg(target_arch = \"aarch64\")] if let Some(verdict) = BOOT_CPU_VERDICT.get() { return *verdict; } let start = counters();")
         || gate.matches("free_list_len_for_gate()").count() != 9
-        || !gate.contains("if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before {")
-        || !gate.contains("if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {")
+        || gate.matches("free_list_len_for_gate").count() != 9
+        || !gate.contains("if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before { return TestResult::Fail(\"E: block return was not exact\"); }")
+        || !gate.contains("if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before { return TestResult::Fail(\"E: split block frames did not return one at a time\"); }")
     {
         return Err("the frame-custody gate no longer reports the boot-CPU run of its global-count steps".to_owned());
     }
@@ -8870,6 +8889,17 @@ fn custody_oracles_judge_their_own_frames() {
         // Follow-up review: E accepts an extra free-frame credit.
         vec![(FIXTURE, "if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before {", "if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() < free_before {")],
         vec![(FIXTURE, "returned != 4 || free_list_len_for_gate() != free_before {", "returned != 4 || free_list_len_for_gate() < free_before {")],
+        // Round 3: the clone span inside a reordering macro invocation.
+        vec![
+            (PROVIDER, "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]", "    close_first!(let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]"),
+            (PROVIDER, "    window.print(\"CLONE_ADMISSION\");\n", "    window.print(\"CLONE_ADMISSION\"););\n"),
+        ],
+        // Round 3: a copy of the creating span in a block comment.
+        vec![(PROVIDER, "    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n", "    /* let window = window.close(); */\n    let window = window.close();\n    window.print(\"CREATING_DISPATCH\");\n")],
+        // Round 3: E's free count read through an alias.
+        vec![(FIXTURE, "    let mut frames = [None; 4];\n", "    let read_free = free_list_len_for_gate;\n    let mut frames = [None; 4];\n")],
+        // Round 3: an owner read in associated-function form.
+        vec![("kernel/src/memory/page_cache_cpu.rs", "    let Some(meta) = map.entry(pfn) else { return };\n    let (zone, class)", "    let Some(meta) = map.entry(pfn) else { return };\n    if super::frame_meta::FrameMeta::owner(meta) == 1 { return; }\n    let (zone, class)")],
         // Follow-up review: the page-cache free drops one owner's returns.
         vec![("kernel/src/memory/page_cache_cpu.rs", "    let Some(meta) = map.entry(pfn) else { return };\n    let (zone, class)", "    let Some(meta) = map.entry(pfn) else { return };\n    if meta.owner() == 1 { return; }\n    let (zone, class)")],
     ] {
