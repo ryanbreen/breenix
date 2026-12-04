@@ -1,0 +1,175 @@
+//! The set behind a boot oracle's frame tally (`frame_tally.rs`): the frames
+//! one operation claimed and has not returned, by frame number, with counts by
+//! owner class. Lock-free, so the allocator's claim and return paths may use
+//! it with interrupts masked and zone or cache locks held. No allocation.
+//!
+//! One thread inserts (the tally's owner); any thread removes. A frame number
+//! is in the set at most once, because the allocator claims a frame only while
+//! it is free and the claim's insert happens before the claimant can hand the
+//! frame to anyone who could return it.
+
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Owner classes a slot can carry (3 bits).
+pub const CLASSES: usize = 8;
+
+const EMPTY: u64 = 0;
+/// A slot whose frame came back. Lookups probe past it; inserts reuse it.
+const GONE: u64 = u64::MAX;
+
+fn encode(pfn: u64, class: usize) -> u64 {
+    ((pfn + 1) << 3) | (class as u64 & 7)
+}
+
+fn pfn_of(slot: u64) -> u64 {
+    (slot >> 3) - 1
+}
+
+fn class_of(slot: u64) -> usize {
+    (slot & 7) as usize
+}
+
+/// What a tally holds at one reading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    /// Frames claimed under the tally, by class.
+    pub taken: [u64; CLASSES],
+    /// Of those, frames returned, by class.
+    pub returned: [u64; CLASSES],
+    /// Frames the owner returned that were not claimed under the tally.
+    pub foreign: u64,
+    /// An insert found no free slot; the reading undercounts and fails.
+    pub overflowed: bool,
+}
+
+impl Reading {
+    /// Claimed under the tally and not returned.
+    pub fn live(&self) -> u64 {
+        let taken: u64 = self.taken.iter().sum();
+        let returned: u64 = self.returned.iter().sum();
+        taken.saturating_sub(returned)
+    }
+
+    /// The frame balance the global used-frame count gave the old oracles,
+    /// restricted to this tally: claimed and kept, less foreign returns.
+    pub fn net(&self) -> i64 {
+        self.live() as i64 - self.foreign as i64
+    }
+}
+
+pub struct TallySet<const N: usize> {
+    slots: [AtomicU64; N],
+    taken: [AtomicU64; CLASSES],
+    returned: [AtomicU64; CLASSES],
+    foreign: AtomicU64,
+    overflowed: AtomicBool,
+}
+
+impl<const N: usize> TallySet<N> {
+    pub const fn new() -> Self {
+        Self {
+            slots: [const { AtomicU64::new(EMPTY) }; N],
+            taken: [const { AtomicU64::new(0) }; CLASSES],
+            returned: [const { AtomicU64::new(0) }; CLASSES],
+            foreign: AtomicU64::new(0),
+            overflowed: AtomicBool::new(false),
+        }
+    }
+
+    fn home(pfn: u64) -> usize {
+        (pfn.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize % N
+    }
+
+    /// Empty the set and zero the counts. The caller keeps inserts and
+    /// removes out while it runs.
+    pub fn clear(&self) {
+        for slot in &self.slots {
+            slot.store(EMPTY, Ordering::Relaxed);
+        }
+        for count in self.taken.iter().chain(&self.returned) {
+            count.store(0, Ordering::Relaxed);
+        }
+        self.foreign.store(0, Ordering::Relaxed);
+        self.overflowed.store(false, Ordering::SeqCst);
+    }
+
+    /// Record a claimed frame. Only the owner thread calls this.
+    pub fn insert(&self, pfn: u64, class: usize) {
+        let class = class % CLASSES;
+        let value = encode(pfn, class);
+        let mut index = Self::home(pfn);
+        for _ in 0..N {
+            let slot = &self.slots[index];
+            let current = slot.load(Ordering::Acquire);
+            if (current == EMPTY || current == GONE)
+                && slot
+                    .compare_exchange(current, value, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                self.taken[class].fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+            index = (index + 1) % N;
+        }
+        self.overflowed.store(true, Ordering::SeqCst);
+    }
+
+    /// Take a returned frame out of the set: its class, or `None` when the
+    /// tally did not claim it.
+    pub fn remove(&self, pfn: u64) -> Option<usize> {
+        let mut index = Self::home(pfn);
+        for _ in 0..N {
+            let slot = &self.slots[index];
+            let current = slot.load(Ordering::Acquire);
+            if current == EMPTY {
+                return None;
+            }
+            if current != GONE && pfn_of(current) == pfn {
+                if slot
+                    .compare_exchange(current, GONE, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    let class = class_of(current);
+                    self.returned[class].fetch_add(1, Ordering::SeqCst);
+                    return Some(class);
+                }
+                return None;
+            }
+            index = (index + 1) % N;
+        }
+        None
+    }
+
+    /// Count a frame the owner returned that the set does not hold.
+    pub fn note_foreign(&self) {
+        self.foreign.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn reading(&self) -> Reading {
+        let mut reading = Reading::default();
+        for class in 0..CLASSES {
+            reading.taken[class] = self.taken[class].load(Ordering::SeqCst);
+            reading.returned[class] = self.returned[class].load(Ordering::SeqCst);
+        }
+        reading.foreign = self.foreign.load(Ordering::SeqCst);
+        reading.overflowed = self.overflowed.load(Ordering::SeqCst);
+        reading
+    }
+
+    /// Up to `out.len()` frames still in the set, as (pfn, class), for a
+    /// failing oracle to name. Returns how many were written.
+    pub fn live_frames(&self, out: &mut [(u64, usize)]) -> usize {
+        let mut written = 0;
+        for slot in &self.slots {
+            if written == out.len() {
+                break;
+            }
+            let current = slot.load(Ordering::Acquire);
+            if current != EMPTY && current != GONE {
+                out[written] = (pfn_of(current), class_of(current));
+                written += 1;
+            }
+        }
+        written
+    }
+}

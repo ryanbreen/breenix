@@ -2997,6 +2997,13 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
         let live_refusals_before = teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate();
         let custody_refusals_before = teardown::LEAF_CUSTODY_REFUSED.aggregate();
         let unregistered_before = teardown::LEAF_DECREF_UNREGISTERED.aggregate();
+        // DEV-242(3a): the verdict counts the frames this thread claims in the
+        // window (`frame_tally`), not the global used count, which heap
+        // growth (#3302) and the VA windows' tables also move.
+        let window = match crate::memory::frame_tally::OracleWindow::open() {
+            Ok(window) => window,
+            Err(reason) => return TestResult::Fail(reason),
+        };
 
         let page_table = match ProcessPageTable::new() {
             Ok(page_table) => page_table,
@@ -3021,6 +3028,8 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             }
         }
         drop(unpublished);
+        let window = window.close();
+        window.print("F4");
 
         let used_after = {
             let stats = crate::memory::frame_allocator::memory_stats();
@@ -3028,6 +3037,8 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
                 crate::memory::frame_allocator::free_list_len_for_gate(),
             )
         };
+        let custody_frames = (teardown::PT_TABLE_FRAMES_RETURNED.aggregate() - tables_returned_before)
+            + (teardown::LEAF_FRAMES_RETURNED.aggregate() - leaf_returned_before);
         crate::serial_println!(
             "[EXEC_FAILED_RELEASE_ORACLE:aarch64:used_before={}:used_after={}:leaf_recorded={}:leaf_released={}:leaf_returned={}:tables_returned={}:roots_retired={}:live_refused={}]",
             used_before,
@@ -3039,8 +3050,16 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             teardown::PT_ROOTS_RETIRED.aggregate() - roots_retired_before,
             teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate() - live_refusals_before,
         );
-        if used_after != used_before
-            || teardown::LEAF_MAPPINGS_RECORDED.aggregate() != leaf_recorded_before + 1
+        // The tally saw the frames the custody counters returned (anti-vacuity),
+        // the window kept none of the frames it claimed, and it returned none it
+        // did not claim.
+        if !window.kept_nothing()
+            || window.reading.foreign != 0
+            || window.reading.taken.iter().sum::<u64>() < custody_frames
+        {
+            return TestResult::Fail("F4: failed exec kept a frame it claimed");
+        }
+        if teardown::LEAF_MAPPINGS_RECORDED.aggregate() != leaf_recorded_before + 1
             || teardown::LEAF_MAPPINGS_RELEASED.aggregate() != leaf_released_before + 1
             || teardown::LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1
             || teardown::PT_TABLE_FRAMES_RETURNED.aggregate() != tables_returned_before + 4

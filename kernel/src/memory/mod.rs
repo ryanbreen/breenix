@@ -16,6 +16,10 @@ pub mod fork_copy;
 pub mod frame_allocator;
 pub mod frame_meta;
 pub mod frame_metadata;
+#[cfg(feature = "boot_tests")]
+pub mod frame_tally;
+#[cfg(feature = "boot_tests")]
+mod frame_tally_core;
 pub mod heap;
 pub(crate) mod checkpoint;
 mod heap_index;

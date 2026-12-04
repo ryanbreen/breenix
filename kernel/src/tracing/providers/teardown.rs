@@ -2140,6 +2140,13 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
     #[cfg(target_arch = "aarch64")]
     let expected_pending_old_tables = 0u64;
     let allocator_used_before = frame_allocator_used_frames();
+    // DEV-242(3a): the leak verdict counts the frames this thread claims in
+    // the window (`frame_tally`); the global used count above, which heap
+    // growth (#3302) and other test threads move, is printed only.
+    let window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let roots_retired_before = PT_ROOTS_RETIRED.aggregate();
     let table_frames_returned_before = PT_TABLE_FRAMES_RETURNED.aggregate();
     let table_frames_lost_before = PT_RETIRE_FRAMES_LOST.aggregate();
@@ -2303,6 +2310,8 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
     let exit_repeat_requests_delta = EXIT_REPEAT_REQUESTS
         .aggregate()
         .saturating_sub(exit_repeat_requests_before);
+    let window = window.close();
+    window.print("PT_RETIRE");
     let allocator_used_after = frame_allocator_used_frames();
     let roots_retired_delta = PT_ROOTS_RETIRED
         .aggregate()
@@ -2358,8 +2367,13 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
         allocator_used_before,
         allocator_used_after
     );
-    if allocator_used_after != allocator_used_before {
-        return TestResult::Fail("retire leak oracle did not return frame accounting to baseline");
+    // The cohort kept no frame it claimed, and the tally saw at least the
+    // table and leaf frames the custody counters returned (anti-vacuity).
+    if !window.kept_nothing()
+        || window.reading.taken.iter().sum::<u64>()
+            < table_frames_returned_delta + leaf_frames_returned_delta
+    {
+        return TestResult::Fail("retire leak oracle: the cohort kept a frame it claimed");
     }
     if leaf_mappings_recorded_delta != expected_leaves
         || leaf_mappings_released_delta != expected_leaves
@@ -3655,8 +3669,14 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
             return TestResult::Fail("reclaim queues not quiescent at exec detach oracle start")
         }
     };
-    let kstack_pool_before = crate::memory::kernel_stack::kernel_stack_pool_counters();
-    let allocator_used_before = frame_allocator_used_frames();
+    // DEV-242(3a): the residuals below count the frames this thread claims
+    // in the window (`frame_tally`), not the global used count and kernel-stack
+    // pool counters, which heap growth (#3302) and other test threads' stacks
+    // move.
+    let window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let table_frames_recorded_before = PT_TABLE_FRAMES_RECORDED.aggregate();
     let table_frames_returned_before = PT_TABLE_FRAMES_RETURNED.aggregate();
     let roots_retired_before = PT_ROOTS_RETIRED.aggregate();
@@ -4145,15 +4165,15 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
     }
     core::sync::atomic::fence(Ordering::Acquire);
 
-    let allocator_used_after = frame_allocator_used_frames();
-    let kstack_pool_after = crate::memory::kernel_stack::kernel_stack_pool_counters();
-    let stack_residual = allocator_used_after as i64 - allocator_used_before as i64;
-    let Some(kstack_frames_released) = kstack_pool_after
-        .frames_released
-        .checked_sub(kstack_pool_before.frames_released)
-    else {
-        return TestResult::Fail("exec detach kernel-stack release counter regressed");
-    };
+    let window = window.close();
+    window.print("EXEC_DETACH");
+    // Frames the window claimed and kept, and the frames of the kernel stacks
+    // it claimed that it gave back.
+    let stack_residual = window.reading.live() as i64;
+    let kstack_frames_released = window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS];
+    if window.reading.overflowed && first_failure.is_none() {
+        first_failure = Some("exec detach frame tally overflowed");
+    }
     let table_frames_recorded_delta = PT_TABLE_FRAMES_RECORDED
         .aggregate()
         .saturating_sub(table_frames_recorded_before);
@@ -5120,7 +5140,13 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
             )
         }
     };
-    let construct_used_before = frame_allocator_used_frames();
+    // DEV-242(3a): both residuals count the frames this thread claims in their
+    // window (`frame_tally`), not the global used count, which heap growth
+    // (#3302) and other test threads move.
+    let construct_window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let construct_undecided_before = PT_ROOT_DROPPED_UNDECIDED.aggregate();
     let construct_leaf_recorded_before = LEAF_MAPPINGS_RECORDED.aggregate();
     let construct_leaf_released_before = LEAF_MAPPINGS_RELEASED.aggregate();
@@ -5266,9 +5292,13 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     // #813: PM scope ended; release removed rows before further observations.
     retired_rows.clear();
 
-    let construct_used_after = frame_allocator_used_frames();
-    let designation_used_before = construct_used_after;
-    let construct_residual = construct_used_after as i64 - construct_used_before as i64;
+    let construct_window = construct_window.close();
+    construct_window.print("INIT_CONSTRUCT");
+    let construct_residual = construct_window.reading.live() as i64;
+    let designation_window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let construct_undecided = PT_ROOT_DROPPED_UNDECIDED
         .aggregate()
         .saturating_sub(construct_undecided_before);
@@ -5682,8 +5712,14 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     let ordinary_allocated =
         init_ordinary_pid_allocations().saturating_sub(ordinary_allocations_before);
     let reserved_collisions = init_reserved_pid_collisions_total();
-    let designation_used_after = frame_allocator_used_frames();
-    let designation_balance = designation_used_after as i64 - designation_used_before as i64;
+    let designation_window = designation_window.close();
+    designation_window.print("INIT_DESIGNATION");
+    let designation_balance = designation_window.reading.live() as i64;
+    if (construct_window.reading.overflowed || designation_window.reading.overflowed)
+        && first_failure.is_none()
+    {
+        first_failure = Some("init designation frame tally overflowed");
+    }
     core::mem::drop(reclaim_owner);
 
     if accepted_delta != 1 && first_failure.is_none() {
