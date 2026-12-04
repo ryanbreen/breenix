@@ -3136,8 +3136,6 @@ use core::panic::PanicInfo;
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     kernel::output_accounting::panicking();
-    // A panic's records draw even on a console a login session holds.
-    kernel::console::panic_began();
     kernel::serial_writer::drain_terminal_emergency();
     let mut recent = [0u8; 4096];
     let recent_len = kernel::log_buffer::copy_tail(&mut recent);
