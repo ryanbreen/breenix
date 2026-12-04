@@ -153,7 +153,18 @@ const WORK_CAL_CLOCK: usize = WORK_CAL_PREEMPT + 3;
 const WORK_CAL_MOUNT_COVER: usize = WORK_CAL_PREEMPT + 4;
 const WORK_CAL_MOUNT_ENTER: usize = WORK_CAL_PREEMPT + 5;
 const WORK_CAL_MOUNT_ROOT: usize = WORK_CAL_PREEMPT + 6;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 7;
+/// ARM64 slab magazine work (plan section 24.9): hits taken and given in the
+/// unmasked windows, misses that took the owner's masked slow path, drain
+/// interrupts sent and served, and requester waits that reached their
+/// deadline.
+pub const WORK_SLAB_TAKE_HIT: usize = WORK_CAL_PREEMPT + 7;
+pub const WORK_SLAB_TAKE_SLOW: usize = WORK_CAL_PREEMPT + 8;
+pub const WORK_SLAB_GIVE_HIT: usize = WORK_CAL_PREEMPT + 9;
+pub const WORK_SLAB_GIVE_SLOW: usize = WORK_CAL_PREEMPT + 10;
+pub const WORK_SLAB_DRAIN_ASK: usize = WORK_CAL_PREEMPT + 11;
+pub const WORK_SLAB_DRAIN_SERVE: usize = WORK_CAL_PREEMPT + 12;
+pub const WORK_SLAB_DRAIN_TIMEOUT: usize = WORK_CAL_PREEMPT + 13;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 14;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -254,6 +265,13 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "cal.mount-cover",
     "cal.mount-enter",
     "cal.mount-root",
+    "slab.take-hit",
+    "slab.take-slow",
+    "slab.give-hit",
+    "slab.give-slow",
+    "slab.drain-ask",
+    "slab.drain-serve",
+    "slab.drain-timeout",
 ];
 const _: () = {
     let mut slot = 0;

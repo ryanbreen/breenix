@@ -9,9 +9,10 @@
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
-use super::kmem::{named_cpu, KernelPages};
+use super::kmem::{install_root, named_cpu, KernelPages};
 use super::magazine::{CpuCaches, Kmem};
 use crate::arch_impl::aarch64::constants::MAX_CPUS;
+use crate::arch_impl::aarch64::slab_window::{self, FastRoot};
 
 /// The fixture's class: 64-byte objects.
 pub const CLASS: usize = 3;
@@ -22,6 +23,8 @@ static FIXTURE: Kmem<KernelPages> = Kmem::new(KernelPages);
 static SLOTS: [AtomicPtr<CpuCaches>; MAX_CPUS] = [const { AtomicPtr::new(core::ptr::null_mut()) }; MAX_CPUS];
 static CACHES: [CpuCaches; MAX_CPUS] = [const { CpuCaches::new() }; MAX_CPUS];
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+/// The windows' root over the fixture's slot table.
+static ROOT: FastRoot = FastRoot::new();
 
 /// Install the slot table and register a block for each of the `MAX_CPUS` slots, once.
 pub fn install() -> bool {
@@ -31,54 +34,60 @@ pub fn install() -> bool {
     if !FIXTURE.install_slots(&SLOTS) {
         return false;
     }
+    install_root(&ROOT, &FIXTURE);
     (0..MAX_CPUS).all(|cpu| FIXTURE.register(cpu, &CACHES[cpu]))
 }
 
 /// One object from the class's slabs, outside any magazine.
 pub fn shared_take() -> Option<NonNull<u8>> {
-    crate::arch_without_interrupts(|| FIXTURE.alloc(CLASS, None, true)).ok()
+    crate::arch_without_interrupts(|| FIXTURE.owner_alloc(CLASS, None, true)).ok()
 }
 
 /// Return an object to the class's slabs, outside any magazine.
 pub fn shared_put(object: NonNull<u8>) {
-    crate::arch_without_interrupts(|| FIXTURE.free(object, CLASS, None));
+    FIXTURE.check(object, CLASS);
+    crate::arch_without_interrupts(|| FIXTURE.owner_free(object, CLASS, None));
 }
 
 /// The hit and its slow path on this CPU, as `KernelSmall::take` runs them.
 pub fn take(wait: bool) -> Option<NonNull<u8>> {
-    crate::arch_without_interrupts(|| FIXTURE.alloc(CLASS, named_cpu(), wait)).ok()
+    if let Some(object) = slab_window::pop(CLASS, &ROOT) {
+        return Some(object);
+    }
+    take_slow(wait)
 }
 
-/// `take` with `cut` called at the hit's cut point: inside the hit, before
-/// it commits, with the interrupt state the hit runs under.
+/// `take` with `cut` called at the hit's cut point: before its window's
+/// commit, with the interrupt state the hit runs under, which is the
+/// caller's: the window does not mask interrupts.
 pub fn take_with_cut(cut: impl FnOnce()) -> Option<NonNull<u8>> {
-    crate::arch_without_interrupts(|| {
-        cut();
-        FIXTURE.alloc(CLASS, named_cpu(), true)
-    })
-    .ok()
+    cut();
+    take(true)
 }
 
 /// The slow path alone, as the hit's caller runs it after a miss.
 pub fn take_slow(wait: bool) -> Option<NonNull<u8>> {
-    take(wait)
+    crate::arch_without_interrupts(|| FIXTURE.owner_alloc(CLASS, named_cpu(), wait)).ok()
 }
 
 /// Free on this CPU, as `KernelSmall::give` runs it.
 pub fn give(object: NonNull<u8>) {
-    crate::arch_without_interrupts(|| FIXTURE.free(object, CLASS, named_cpu()));
+    FIXTURE.check(object, CLASS);
+    if !slab_window::push(CLASS, object, &ROOT) {
+        give_slow(object);
+    }
 }
 
 /// The slow path alone, as the push's caller runs it after a miss.
 pub fn give_slow(object: NonNull<u8>) {
-    give(object)
+    crate::arch_without_interrupts(|| FIXTURE.owner_free(object, CLASS, named_cpu()));
 }
 
 /// Move this CPU's fixture magazines into the depots.
 pub fn drain_local() {
     crate::arch_without_interrupts(|| {
         if let Some(cpu) = named_cpu() {
-            FIXTURE.drain(cpu, true);
+            FIXTURE.owner_drain_local(cpu, true);
         }
     });
 }
@@ -113,9 +122,9 @@ pub struct Windows {
     pub root: u64,
 }
 
-/// Absent where the hit runs under the interrupt mask.
+/// The hits' windows and the fixture's root.
 pub fn windows() -> Option<Windows> {
-    None
+    Some(Windows { pop: slab_window::pop_window(), push: slab_window::push_window(), root: ROOT.as_u64() })
 }
 
 /// The test SGI's one-shot actions.

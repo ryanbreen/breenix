@@ -540,6 +540,16 @@ pub trait Small {
     /// with `try_lock`. Returns false when that lock was busy, or a busy
     /// depot left a magazine with the CPU.
     fn drain(&self, cpu: usize) -> bool;
+    /// 7.2 step 2 for each CPU: by default `drain` of each one. A layer
+    /// whose CPUs drain only their own magazines asks the others instead,
+    /// for the classes `wanted` needs (each class when absent), and waits a
+    /// bounded time.
+    fn drain_others(&self, wanted: Option<Layout>) {
+        let _ = wanted;
+        for other in 0..self.cpus() {
+            self.drain(other);
+        }
+    }
     /// The CPUs the per-CPU slot table describes.
     fn cpus(&self) -> usize;
     /// 7.2 step 3 again, after the other shrinkers ran: what they freed on
@@ -621,9 +631,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
             };
         }
         self.small.drain_own(true);
-        for other in 0..self.small.cpus() {
-            self.small.drain(other);
-        }
+        self.small.drain_others(Some(layout));
         self.shrinkers.drain_cpus();
         if ctx.may_shrink() {
             self.reclaim(layout, cpu);
@@ -676,9 +684,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
     /// per-CPU frames; then, in `Normal`, the shrinkers.
     fn relieve<C: Cpu>(&self, layout: Layout, ctx: Ctx, cpu: &C) {
         self.small.drain_own(true);
-        for other in 0..self.small.cpus() {
-            self.small.drain(other);
-        }
+        self.small.drain_others(None);
         self.shrinkers.drain_cpus();
         if ctx.may_shrink() {
             self.reclaim(layout, cpu);
@@ -702,9 +708,7 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
             return 0;
         }
         self.small.drain_own(false);
-        for other in 0..self.small.cpus() {
-            self.small.drain(other);
-        }
+        self.small.drain_others(None);
         let drained = self.shrinkers.drain_cpus();
         drained + self.reclaim_pages(frames.saturating_sub(drained) + RECLAIM_BATCH_FRAMES, cpu)
     }

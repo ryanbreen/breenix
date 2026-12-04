@@ -34,7 +34,8 @@ mod magazine;
 #[path = "../../../kernel/src/memory/slab_cache.rs"]
 mod slab_cache;
 
-use magazine::{CpuCaches, FreezeKind, Kmem, RemoteEnv, WaitEnd, DRAIN_WAIT_NS, ROUNDS};
+use magazine::owner::{FreezeKind, RemoteEnv, WaitEnd, DRAIN_WAIT_NS};
+use magazine::{CpuCaches, Kmem, ROUNDS};
 use slab_cache::{class_of, Backing, Short, Slab, CLASSES};
 
 const PAGE: usize = 4096;
@@ -162,7 +163,7 @@ fn exhaust(kmem: &Kmem<SimPages>, class: usize) -> Vec<NonNull<u8>> {
 /// after each poll that did not end it.
 fn run_wait(
     kmem: &Kmem<SimPages>,
-    wait: &magazine::RemoteWait,
+    wait: &magazine::owner::RemoteWait,
     env: &mut Env,
     step: u64,
     mut deliver: impl FnMut(&mut Env),
@@ -274,6 +275,9 @@ fn a_withheld_owner_strands_one_magazine_and_the_single_retry_fails() {
         newer = Some(kmem.begin_remote_drain(Some(acknowledging), 1 << c, &mut newer_env));
     });
     let newer = newer.expect("the newer request was published inside the service");
+    // The acknowledging owner still has its emptied magazine attached, so
+    // the first request asked it too.
+    while kmem.serve_mailbox(acknowledging) {}
     assert_eq!(kmem.step_remote_drain(&first, &mut first_env), Some(WaitEnd::Complete));
     assert_eq!(
         kmem.step_remote_drain(&newer, &mut newer_env),
