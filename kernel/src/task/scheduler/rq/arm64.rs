@@ -27,18 +27,24 @@ impl Dispatch {
         self.0.cpu
     }
 
+    /// Whether this CPU's run queue holds a thread it can run. The idle
+    /// loop also calls this after WFI with interrupts enabled; an interrupt's
+    /// return path takes this CPU's run-queue lock, so the try-lock here is
+    /// held with interrupts masked, as each run-queue holder's is.
     pub(crate) fn has_ready_work() -> bool {
-        let cpu = scheduler::current_cpu_id_raw();
-        if scheduler::QUEUED_CPUS.load(Ordering::Acquire) & (1 << cpu) == 0 {
-            return false;
-        }
-        let Some(held) = try_remote(cpu) else {
-            return true;
-        };
-        let queue = unsafe { &*core::ptr::addr_of!((*held.sched).per_cpu_queues[cpu]) };
-        queue.iter().copied().any(|tid| {
-            !crate::arch_impl::aarch64::switch_save::is_saving(tid)
-                && stack_home(&held, tid).is_none_or(|home| home == cpu)
+        crate::arch_without_interrupts(|| {
+            let cpu = scheduler::current_cpu_id_raw();
+            if scheduler::QUEUED_CPUS.load(Ordering::Acquire) & (1 << cpu) == 0 {
+                return false;
+            }
+            let Some(held) = try_remote(cpu) else {
+                return true;
+            };
+            let queue = unsafe { &*core::ptr::addr_of!((*held.sched).per_cpu_queues[cpu]) };
+            queue.iter().copied().any(|tid| {
+                !crate::arch_impl::aarch64::switch_save::is_saving(tid)
+                    && stack_home(&held, tid).is_none_or(|home| home == cpu)
+            })
         })
     }
 

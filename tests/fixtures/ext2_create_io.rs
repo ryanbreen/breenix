@@ -76,7 +76,7 @@ fn fixture(groups: u32) -> (Ext2Fs, Arc<Mutex<State>>) {
     let mut fs = Ext2Fs::host_new(Box::new(Disk(state.clone())), superblock, descriptors);
     // Count transfers at the filesystem's device seam. The separate host
     // mount wrapper's own buffering is outside these counters.
-    fs.device = Box::new(disk);
+    fs.device = HostDevice::bare(Box::new(disk));
     (fs, state)
 }
 #[test]
