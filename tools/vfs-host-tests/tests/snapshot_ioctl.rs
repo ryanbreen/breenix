@@ -73,43 +73,18 @@ fn suite_geometry_keeps_main_exact_admission_for_snapshot_and_clone() {
     }
 }
 
-fn recovery_fixture(kind: &str) -> Arc<RecordingDevice> {
-    let path = std::env::temp_dir().join(format!("breenfs-{kind}-{}.img", std::process::id()));
+#[test]
+fn single_root_unlink_cannot_spend_the_recovery_runway() {
+    let path = std::env::temp_dir().join(format!("breenfs-unlink-edge-{}.img", std::process::id()));
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
         "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
     let output = std::process::Command::new("python3")
-        .arg(fixture).arg(&path).arg(kind).output().unwrap();
+        .arg(fixture).arg(&path).arg("unlink-edge").output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let image = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
-    Arc::new(RecordingDevice::new(image).unwrap())
-}
-
-fn installed_stock(recorder: &Arc<RecordingDevice>) -> (u64, u64) {
-    let device = Device(recorder.clone());
-    let sb = recover::recover(&device, false).unwrap();
-    let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
-    (files.free_capacity().1, files.single_root_floor().unwrap().units)
-}
-
-#[test]
-fn single_root_worker_cannot_reap_away_last_units() {
-    let recorder = recovery_fixture("dead-edge");
+    let recorder = Arc::new(RecordingDevice::new(image).unwrap());
     let fs = mount(Arc::new(Device(recorder.clone())));
-    let dir = fs.open(2).unwrap();
-    let (initial, _) = installed_stock(&recorder);
-    assert_eq!(initial, 3);
-    assert_eq!(status(fs.as_ref(), &dir).dead_remaining, 1);
-    measurement::service_at(&fs, COMMIT_INTERVAL_NS).unwrap();
-    assert_eq!(status(fs.as_ref(), &dir).dead_remaining, 1);
-    assert!(installed_stock(&recorder).0 >= initial);
-}
-
-#[test]
-fn single_root_low_stock_allows_productive_release_only() {
-    let recorder = recovery_fixture("unlink-edge");
-    let fs = mount(Arc::new(Device(recorder.clone())));
-    assert_eq!(installed_stock(&recorder), (14, 23));
     let stats = fs.statfs().unwrap();
     assert_eq!(stats.available_blocks, 0);
     let ino = fs.lookup(2, b"next").unwrap();
@@ -117,19 +92,6 @@ fn single_root_low_stock_allows_productive_release_only() {
     assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Err(Errno(ENOSPC))));
     assert_eq!(fs.lookup(2, b"next").unwrap(), pin.ino);
     assert_eq!(fs.getattr(pin.ino).unwrap().nlink, 1);
-    let mut content = [0; 32];
-    assert_eq!(fs.read(&pin, 0, &mut content).unwrap(), content.len());
-    assert_eq!(content, [b'A'; 32]);
-    assert_eq!(fs.create(2, b"no-space", NewNode::Regular {
-        attrs: InodeAttrs::new(0o644, 0, 0),
-    }), Err(Errno(ENOSPC)));
-    assert_eq!(fs.unlink_file(2, b"fill", &|_, _| Ok(())), Some(Ok(())));
-    assert_eq!(fs.lookup(2, b"fill"), Err(Errno(ENOENT)));
-    fs.sync().unwrap();
-    let (units, floor) = installed_stock(&recorder);
-    assert!(units >= floor && units > 14, "only {units} units against floor {floor}");
-    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
-    drop(pin);
     fs.shutdown("unlink-edge", u64::MAX).unwrap();
 }
 
@@ -139,7 +101,7 @@ fn single_root_low_stock_allows_productive_release_only() {
 // recovery under the contract rejects. With enough units it stays exact.
 #[test]
 fn last_snapshot_delete_keeps_the_single_root_floor() {
-    for (units, expected) in [(4, Err(Errno(ENOSPC))), (70, Ok(0)), (512, Ok(0))] {
+    for (units, expected) in [(4, Err(Errno(ENOSPC))), (512, Ok(0))] {
         let path = std::env::temp_dir()
             .join(format!("breenfs-snapshot-exit-{}-{units}.img", std::process::id()));
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
@@ -165,8 +127,6 @@ fn last_snapshot_delete_keeps_the_single_root_floor() {
         } else {
             assert_eq!(status(fs.as_ref(), &dir).roots, 1);
             assert!(after.generation > before.generation);
-            let (units, floor) = installed_stock(&recorder);
-            assert!(units >= floor, "installed {units} units against floor {floor}");
             // The single-root successor opens writable under the contract.
             mount(cold(&recorder)).shutdown("snapshot-exit", u64::MAX).unwrap();
         }

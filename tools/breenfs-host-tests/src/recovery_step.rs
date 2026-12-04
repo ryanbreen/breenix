@@ -529,3 +529,123 @@ fn charged_units_must_match_even_when_charged_blocks_match() {
     ledger.release(candidate);
     ledger.release(grant);
 }
+
+fn low_stock_request(name: &[u8], flags: u32) -> SnapshotRequest {
+    let mut req = SnapshotRequest { flags, name_len: name.len() as u32, name: [0; 256] };
+    req.name[..name.len()].copy_from_slice(name);
+    req
+}
+fn low_stock_control(fs: &dyn FileSystem, node: &VNode, op: u64, name: &[u8], flags: u32) -> Result<u64, Errno> {
+    fs.ioctl(node, op, &low_stock_request(name, flags) as *const _ as u64)
+}
+fn low_stock_status(fs: &dyn FileSystem, node: &VNode) -> SnapshotStatus {
+    let mut status = SnapshotStatus::default();
+    assert_eq!(fs.ioctl(node, SNAPSHOT_STATUS, &mut status as *mut _ as u64), Ok(0));
+    status
+}
+fn mount_fixture(disk: Arc<RecordingDevice>) -> Arc<BreenFs<NoWait>> {
+    BreenFs::mount_writable(disk, Arc::new(BufferCache::new(NoWait)), 149, 1).unwrap()
+}
+
+fn recovery_fixture(kind: &str) -> Arc<RecordingDevice> {
+    let path = std::env::temp_dir().join(std::format!("breenfs-{kind}-{}.img", std::process::id()));
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/recovery_space.py");
+    let output = std::process::Command::new("python3")
+        .arg(fixture).arg(&path).arg(kind).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    Arc::new(RecordingDevice::new(image).unwrap())
+}
+
+fn installed_stock(recorder: &Arc<RecordingDevice>) -> (u64, u64) {
+    let sb = recover::recover(recorder.as_ref(), false).unwrap();
+    let files = Files::new(DeviceStore(recorder.as_ref()), &sb, 1, false).unwrap();
+    (files.free_capacity().1, files.single_root_floor().unwrap().units)
+}
+
+#[test]
+fn single_root_worker_cannot_reap_away_last_units() {
+    let recorder = recovery_fixture("dead-edge");
+    let fs = mount_fixture(recorder.clone());
+    let dir = fs.open(2).unwrap();
+    let (initial, _) = installed_stock(&recorder);
+    assert_eq!(initial, 3);
+    assert_eq!(low_stock_status(fs.as_ref(), &dir).dead_remaining, 1);
+    measurement::service_at(&fs, COMMIT_INTERVAL_NS).unwrap();
+    assert_eq!(low_stock_status(fs.as_ref(), &dir).dead_remaining, 1);
+    assert!(installed_stock(&recorder).0 >= initial);
+}
+
+#[test]
+fn single_root_low_stock_allows_productive_release_only() {
+    let recorder = recovery_fixture("unlink-edge");
+    let fs = mount_fixture(recorder.clone());
+    assert_eq!(installed_stock(&recorder), (14, 23));
+    let stats = fs.statfs().unwrap();
+    assert_eq!(stats.available_blocks, 0);
+    let ino = fs.lookup(2, b"next").unwrap();
+    let pin = fs.open(ino).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Err(Errno(ENOSPC))));
+    assert_eq!(fs.lookup(2, b"next").unwrap(), pin.ino);
+    assert_eq!(fs.getattr(pin.ino).unwrap().nlink, 1);
+    let mut content = [0; 32];
+    assert_eq!(fs.read(&pin, 0, &mut content).unwrap(), content.len());
+    assert_eq!(content, [b'A'; 32]);
+    assert_eq!(fs.create(2, b"no-space", NewNode::Regular {
+        attrs: InodeAttrs::new(0o644, 0, 0),
+    }), Err(Errno(ENOSPC)));
+    assert_eq!(fs.unlink_file(2, b"fill", &|_, _| Ok(())), Some(Ok(())));
+    assert_eq!(fs.lookup(2, b"fill"), Err(Errno(ENOENT)));
+    for _ in 0..3 {
+        fs.sync().unwrap();
+    }
+    let (units, floor) = installed_stock(&recorder);
+    assert!(units >= floor && units > 14, "only {units} units against floor {floor}");
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    drop(pin);
+    fs.shutdown("unlink-edge", u64::MAX).unwrap();
+}
+
+// DEV-241(3), ledger line 835: deleting the last additional ROOT is a
+// transition into the single-root contract. With four COW units, main's
+// exact delete installs (4,080 blocks, 0 units), a cut that writable
+// recovery under the contract rejects. With enough units it stays exact.
+#[test]
+fn single_root_snapshot_delete_prices_the_installed_successor() {
+    for (units, expected) in [(4, Err(Errno(ENOSPC))), (70, Ok(0)), (512, Ok(0))] {
+        let path = std::env::temp_dir()
+            .join(std::format!("breenfs-snapshot-exit-{}-{units}.img", std::process::id()));
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/snapshot_exit.py");
+        let output = std::process::Command::new("python3")
+            .arg(fixture).arg(&path).arg(units.to_string()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let image = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+        let before = recover::recover(recorder.as_ref(), false).unwrap();
+        let fs = mount_fixture(recorder.clone());
+        let dir = fs.open(2).unwrap();
+        assert_eq!(low_stock_status(fs.as_ref(), &dir).roots, 2);
+        assert_eq!(low_stock_control(fs.as_ref(), &dir, SNAPSHOT_DELETE, b"kept", 0), expected, "{units} units");
+        let after = recover::recover(recorder.as_ref(), false).unwrap();
+        if expected.is_err() {
+            assert_eq!(low_stock_status(fs.as_ref(), &dir).roots, 2);
+            assert_eq!((after.generation, after.space_root), (before.generation, before.space_root));
+            let store = DeviceStore(recorder.as_ref());
+            assert!(recover::space_items(&store, &after).unwrap().iter().any(|(key, bytes)|
+                key.item_type == format::ROOT && Root::decode(bytes).unwrap().name == b"kept"));
+        } else {
+            assert_eq!(low_stock_status(fs.as_ref(), &dir).roots, 1);
+            assert!(after.generation > before.generation);
+            let (units, floor) = installed_stock(&recorder);
+            assert!(units >= floor, "installed {units} units against floor {floor}");
+            // The single-root successor opens writable under the contract.
+            let cold = Arc::new(RecordingDevice::new(recorder.durable_image()).unwrap());
+            mount_fixture(cold).shutdown("snapshot-exit", u64::MAX).unwrap();
+        }
+        fs.shutdown("snapshot-exit", u64::MAX).unwrap();
+    }
+}

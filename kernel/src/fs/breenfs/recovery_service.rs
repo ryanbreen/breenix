@@ -18,10 +18,6 @@ use core::cell::Cell;
 const ROOT_OBJECT: u64 = 0xffff_ffff_ffff_ff10;
 const PENDING_OBJECT: u64 = 0xffff_ffff_ffff_ff30;
 const SLICE: usize = 16;
-const MAX_STEPS: u64 = 16_384;
-const MAX_ITEMS: u64 = 4_194_304;
-const MAX_FETCHES: u64 = 524_288;
-const MAX_BYTES: usize = 32 * 1024 * 1024;
 // A streaming walk retains one decoded path and a single decoding's raw
 // bytes and occupancy buffer. Trial caches are charged separately.
 const WALK_SCRATCH: usize = 512 * 1024;
@@ -29,6 +25,7 @@ const WALK_SCRATCH: usize = 512 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     RecoverySpace,
+    UnfundedCleanup,
     Limit,
     Pinned(u64),
     Stale,
@@ -84,20 +81,55 @@ pub struct Work {
 // Retained buffers and transient scratch are charged separately. Each
 // candidate starts a fresh scratch account, including an allowance for the
 // bounded B-tree stack, range input, map chunk directories and encode stack.
-#[derive(Default)]
+struct Limits {
+    attempts: u64,
+    items: u64,
+    fetches: u64,
+    bytes: usize,
+}
+impl Limits {
+    fn for_volume(blocks: u64) -> Self {
+        // Each productive step advances the cleanup by at least one item.
+        // A node can hold at most 778 items, and needs four blocks.
+        // Charge each item for the trial fan-out, as well as its own step.
+        // A settlement can walk the entire tree, so charge work and
+        // transient allocations against the volume size per attempt.
+        let attempts = blocks.saturating_mul(4096);
+        let fetches = attempts.saturating_mul(blocks).saturating_mul(32);
+        Self {
+            attempts,
+            fetches,
+            items: fetches.saturating_mul(778),
+            bytes: usize::try_from(blocks).unwrap_or(usize::MAX)
+                .saturating_mul(128 * 1024),
+        }
+    }
+}
+
 struct Meter {
+    limits: Limits,
     work: Cell<Work>,
     retained: Cell<usize>,
     scratch: Cell<usize>,
     limited: Cell<bool>,
 }
 impl Meter {
+    fn new(blocks: u64) -> Self {
+        Self {
+            limits: Limits::for_volume(blocks),
+            work: Cell::default(),
+            retained: Cell::default(),
+            scratch: Cell::default(),
+            limited: Cell::default(),
+        }
+    }
+
     fn count(&self, attempts: u64, items: u64, fetches: u64) -> Result<(), Error> {
         let mut work = self.work.get();
         work.attempts = work.attempts.checked_add(attempts).ok_or(Error::Limit)?;
         work.items = work.items.checked_add(items).ok_or(Error::Limit)?;
         work.fetches = work.fetches.checked_add(fetches).ok_or(Error::Limit)?;
-        if work.attempts > MAX_STEPS || work.items > MAX_ITEMS || work.fetches > MAX_FETCHES {
+        if work.attempts > self.limits.attempts || work.items > self.limits.items || work.fetches > self.limits.fetches {
             self.limited.set(true);
             return Err(Error::Limit);
         }
@@ -113,7 +145,7 @@ impl Meter {
             .checked_add(self.retained.get())
             .and_then(|n| n.checked_add(extra))
             .ok_or(Error::Limit)?;
-        if peak > MAX_BYTES {
+        if peak > self.limits.bytes {
             self.limited.set(true);
             return Err(Error::Limit);
         }
@@ -146,6 +178,8 @@ struct Store<'a> {
     meter: &'a Meter,
 }
 impl NodeStore for Store<'_> {
+    const METER_POINT_LOOKUPS: bool = true;
+
     fn get(&self, addr: u64) -> Result<Vec<u8>, btree::Error> {
         self.fetch_work()?;
         if let Some(bytes) = self.overlay.get(&addr) {
@@ -807,7 +841,7 @@ fn promotion(
 /// and the extra root fetch when opening the reconstructed transaction.
 /// The skipped roots of the original scan need three probes each at restart:
 /// the SPACE lookup and two empty marker ranges, each at most eight nodes.
-fn restart_fits(now: Work, total: Work, nodes: u64, pending_items: usize, skipped_roots: usize) -> bool {
+fn restart_fits(limits: &Limits, now: Work, total: Work, nodes: u64, pending_items: usize, skipped_roots: usize) -> bool {
     let skipped_fetches = 24 * skipped_roots as u64;
     let Some(items) = nodes.checked_mul(778 + 4 * 20)
         .and_then(|items| items.checked_add(pending_items as u64))
@@ -824,12 +858,12 @@ fn restart_fits(now: Work, total: Work, nodes: u64, pending_items: usize, skippe
         .items
         .checked_sub(now.items)
         .and_then(|n| n.checked_add(items))
-        .is_some_and(|n| n <= MAX_ITEMS)
+        .is_some_and(|n| n <= limits.items)
         && total
             .fetches
             .checked_sub(now.fetches)
             .and_then(|n| n.checked_add(fetches))
-            .is_some_and(|n| n <= MAX_FETCHES)
+            .is_some_and(|n| n <= limits.fetches)
 }
 
 /// D10-1R (DEV-240(2)): the price of a cut with one ROOT. With no other root
@@ -870,7 +904,7 @@ pub fn evaluate(
     if selected.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
         return Err(Error::Invalid);
     }
-    let meter = Meter::default();
+    let meter = Meter::new(selected.total_blocks);
     let mut overlay = Overlay::new();
     let mut census = census(
         Store {
@@ -880,6 +914,7 @@ pub fn evaluate(
         },
         selected,
     )?;
+    let initial_units = census.state.free().capacity().1;
     let ledger = Ledger::new(selected.global_reserve);
     let mut current = selected.clone();
     let mut receipts = Vec::new();
@@ -966,7 +1001,11 @@ pub fn evaluate(
                 }
             }
         }
-        let receipt = candidate.as_ref().ok_or(Error::RecoverySpace)?.receipt;
+        let receipt = candidate.as_ref().ok_or(if initial_units == 0 {
+            Error::RecoverySpace
+        } else {
+            Error::UnfundedCleanup
+        })?.receipt;
         meter.bytes(
             &meter.retained,
             2 * (core::mem::size_of::<Receipt>() + core::mem::size_of::<(Work, u64, usize, usize)>()),
@@ -981,7 +1020,7 @@ pub fn evaluate(
     if !restart_cuts
         .into_iter()
         .rev()
-        .all(|(cut, nodes, pending_items, skipped_roots)| restart_fits(cut, work, nodes, pending_items, skipped_roots))
+        .all(|(cut, nodes, pending_items, skipped_roots)| restart_fits(&meter.limits, cut, work, nodes, pending_items, skipped_roots))
     {
         return Err(Error::Limit);
     }
@@ -1008,7 +1047,7 @@ pub fn replay(
     if installed != &certificate.start {
         return Err(Error::Stale);
     }
-    let meter = Meter::default();
+    let meter = Meter::new(installed.total_blocks);
     let overlay = Overlay::new();
     let store = Store {
         disk: device,

@@ -6,9 +6,9 @@
 root. Price the first recovery COW edit and one bounded ORPHAN or TRIM
 cleanup step at the volume's geometry, and use that floor for the recovery
 hold and `f_bavail`. The merged slice-2 service evaluates and replays the
-cleanup. An uncertified single-root legacy cut receives RS1 from the full
-checker and writable EIO before any disk write. The selected generation
-remains available read-only. The D8 `RECOVERY_SPACE_CONTRACT` precondition
+cleanup. A legacy cut with zero COW units receives RS1 from the full checker
+and writable EIO before any disk write. The selected generation remains
+available read-only. A positive cut can mount writable below the floor. The D8 `RECOVERY_SPACE_CONTRACT` precondition
 is satisfied only on a volume using this single-root contract. D8's other
 activation preconditions still apply, and the compile-time constant stays
 false until D8 activation also gates deferral per volume.
@@ -34,50 +34,59 @@ each SPACE leaf in turn (ledger line 832). Then
 F_U = 20*(h_fs+1) + (2*n_space + h_space) + 1     (one unit for the first edit)
 F_B = 4*F_U
 K   = max(floor(G/4), F_U)
-A   = min(A_main, max(0, 4*(U - K) - s))
+A   = min(A_main, max(0, min(4*(U - K), U - F_U) - s))
 ```
 
 Here `U` is the live FREE units and `s` the ledger's unspent grant blocks.
-A grant of `x` blocks fits when `ceil((s + x)/4) <= U - K`, one unit per
-four blocks. Blocks the open transaction already took are gone from `U`
-and are not counted again in `s`. While the open view is a scratch fork,
-which has no FREE index, `U` is the installed generation's FREE units and
-the whole charge is unspent.
-Ordinary allocation and `f_bavail` use `A`. A release (unlink, rmdir,
-truncate-shrink, remove-xattr) keeps main's exemption from `G`, but stops
-at `F` in both blocks and units: `blocks <= b - charged - F_B` and
-`blocks <= 4*(U - F_U) - s`. Worker trim and reap batches keep main's
-gate, because `F` exists to fund them.
+A COW node or a four-block run-end allocation consumes one unit. A single
+data block can cost one unit. DEV-245(1) therefore bounds ordinary grants
+by both `4*(U-K)` and `U-F_U` while placement is unknown. At their
+intersection `s+x = 4*(K-F_U)/3`; a larger grant is safe only when live
+stock leaves more than the hold. This replaces treating a fixed data
+margin as available regardless of the remaining FREE placement. Blocks
+the open transaction already took are absent from `U`. A scratch fork
+uses installed `U` and charges its whole outstanding grant as unspent.
+
+Ordinary allocation and `f_bavail` use `A`. A release at or above the
+floor retains main's exemption from `G`. It is bounded by
+`b - charged - F_B` and `4*(U - F_U) - s`. Commit-time TRIM and DEAD
+reap use this gate on a single-root volume. An unedited fence preserves
+the ROOT record and can mature PENDING without allocating a replacement
+for an identical record.
 
 | Volume | Geometry | `F_U` | `K` | `f_bavail` (main) |
 | --- | --- | ---: | ---: | ---: |
-| 8 GiB rig, pristine | FS level 1; SPACE level 1, 79 nodes; `G = 10,485` | 200 | 2,621 | 1,933,620 (1,933,621) |
-| 64 MiB suite scratch | FS level 0, one SPACE leaf, one FREE run of 16,352 blocks; `G = 4,096` | 23 | 1,024 | 12,256 (12,256) |
+| 8 GiB rig seed | FS level 1; SPACE level 1, 79 nodes; `G = 10,485` | 200 | 2,621 | 485,826 (1,933,621) |
+| 64 MiB suite scratch | FS level 0, one SPACE leaf, one FREE run of 16,352 blocks; `G = 4,096` | 23 | 1,024 | 4,065 (12,256) |
 
-The rig figure follows from the bench census in
-`~/Library/Caches/fastr-rollout/2026-12-03/d10/bench-geometry.txt`. The
-one-block difference is DEV-225(4e)'s approved remainder. The 64 MiB row
-is the formula at the stated geometry. On that volume `K` stays `G/4`
-while `F_U <= 1,024`, which holds with FS and SPACE at level 2 up to 480
-SPACE nodes. With no grant outstanding, `f_bavail` then equals main's
-whenever FREE units cover a quarter of FREE blocks.
+Figures use the FREE and tree census in
+`~/Library/Caches/fastr-rollout/2026-12-03/d10/bench-geometry.txt` and the
+formula above. Ordinary admission reads stored FREE and geometry counters
+and computes the bounds at the existing reservation lock.
 
-Foreground cost: each admission on a single-ROOT mount reads the open
-transaction's two FREE counters and its SPACE level and node count. It
-evaluates the floor (two multiplications, one minimum and a few
-additions), and then makes two or three comparisons under the ledger lock
-that main already takes. No item action, node fetch, allocation or I/O is
-added. That is within DEV-225(4c)'s 12 ns guard. The pair therefore
-checks DEV-237's accepted forecast: disk.create 6.178x, disk.sequential-write
-1.610x and disk.unlink 6.421x on the headline basis.
+### Low stock (DEV-246)
+
+When the installed cut has `0 < U < F_U`, ordinary allocation returns
+ENOSPC and `f_bavail` is zero. Recovery settles outstanding mandatory
+cleanup before handing off a writable mount. Foreground releases price a
+private post-image. The immediate cut must still fund one COW unit.
+Newly released committed ranges enter PENDING, and their coalesced stock
+is credited only when the device's reader bound permits their future
+promotion under the existing reuse rule. The operation must cover both
+starting counters. A pinned last-link unlink refuses before changing the
+name, links, or contents. The installed FREE counter determines when the
+volume leaves low stock. No on-disk state or reuse generation changes.
 
 ### Writable recovery and RS1
 
 `recover_detailed` counts ROOT items in the selected cut. With exactly one,
 it runs the slice-2 evaluator with no route price before any device
-write, including slot repair. A refusal (`RecoverySpace` or the fixed work
-limits) returns EIO at the `recovery-space` stage, and read-only selection
-is unchanged. Otherwise slot repair runs, and the certificate replays
+write, including slot repair. A space refusal returns EIO at the
+`recovery-space` stage. Other evaluation failures report
+`recovery-evaluate` (RS2 in the full checker), separate from RS1. Evaluation
+and restart work limits scale with the partition's block count. Selection
+verifies each SPACE node once, checking parent bounds and the FS ROOT
+pointers on the same walk. Otherwise slot repair runs, and the certificate replays
 through the same publication, publishing each cut to concurrent readers
 and stopping at a reader's pin. A cut with more than one ROOT keeps main's
 orphan loop. `breenfs-check --full` adds
@@ -97,8 +106,8 @@ returns `RecoverySpace` for the successor with a floor of only one
 four-block node.
 
 DEV-241 approves the transition rule. Deleting the last additional ROOT
-is admitted through the single-root release gate: the deletion's
-worst-case grant must leave `F` in blocks and units at the current
+is admitted from the settled single-root post-image: the private
+deletion must leave `F` in blocks and units at the post-delete
 geometry. Otherwise `SNAPSHOT_DELETE` returns ENOSPC before visibility
 with the ROOT and its references intact. A funded deletion runs main's exact
 path unchanged. The durable PENDING bootstrap alternative is not
@@ -124,35 +133,41 @@ main `6607658ae` with only the check applied. Logs are in
 | ARM64 production point-edit lookup (`tests/arm64_breenfs_point_lookup_test.py`) | Integer-log trap branches in the unmetered `search_in` specializations | Metering has no trap branch; metered stores retain the same charge for valid nodes |
 
 The wide-tree host check measured 78.5 ms in evaluation and 2.78 s in
-recording-device replay, excluding the cold-restart assertions. Evaluator
-and writable-mount timings on the performance rig remain open in #3544.
+recording-device replay, excluding the cold-restart assertions.
+
+DEV-246 host release timings:
+
+| 8 GiB image | Production evaluator | Writable mount in host adapter |
+| --- | ---: | ---: |
+| ARM64 rig seed | 2.83 ms | 8.85 ms |
+| Fragmented with 8,192 COW units, 1,050,518 FREE blocks and one orphan | 248 ms | 1.30 s |
+
+The fragmented certificate made two cleanup receipts, counted 2,130,925
+item actions and 9,513 node fetches, and charged 524,465,872 peak bytes.
+The byte meter accounts for scratch and retained allocations, including
+conservative charges for FREE ranges. The evaluator measurement excludes
+slot selection and uses the host release build without the host test
+assertions. Mounted timings include selection, evaluation and replay.
 
 ### Production changes against main (D10-1R)
 
 | Entry point | Main | D10-1R |
 | --- | --- | --- |
-| Unlink, rmdir, truncate-shrink, remove-xattr on a single-ROOT mount | admitted against `b - charged` | ENOSPC before visibility when the grant would leave less than `F` in blocks or units |
-| Create, write, other ordinary allocation on a single-ROOT mount | admitted against `b - G - charged` | also bounded by `4*(u - K)`; ENOSPC on fragmented FREE with positive main availability |
+| Unlink, rmdir, truncate-shrink, remove-xattr on a single-ROOT mount | admitted against `b - charged` | above the floor grants preserve `F`; below it a release is admitted from its private settled post-image |
+| Create, write, other ordinary allocation on a single-ROOT mount | admitted against `b - G - charged` | bounded by the hold and the split-run floor; ENOSPC below `F_U` |
 | `statfs` on a single-ROOT mount | `f_bavail = b - G - charged` | `f_bavail = A` |
 | `statfs` after filling the 64 MiB scratch to ENOSPC (guest case `enospc/bavail-excludes-reserve`) | `f_bavail = f_bfree - 4096` (131 at `f_bfree = 4,227`) | `f_bavail = 120` at `f_bfree = 4,227` (ledger line 842); the case bounds `f_bavail <= f_bfree - 4096` (DEV-243(1)) |
 | `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
-| Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | EIO at `recovery-space` before any write when the evaluator refuses, including a cut with no cleanup owed but no free COW unit, or a cut whose scan and restart suffix exceed the fixed work limits even with ample FREE; bounded completion where main's single transaction failed |
-| `breenfs-check --full` on such a cut | no recovery-space finding | RS1, exit 4 |
+| Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | geometry-scaled iteration and restart, writable low stock after mandatory cleanup, and EIO at `recovery-space` for zero COW stock |
+| `breenfs-check --full` on such a cut | no recovery-space finding | RS1 for recovery-space and RS2 for other evaluator failures, exit 4 |
+| Commit-time TRIM and DEAD reap | block-only release grant | single-root worker uses unit-aware release admission |
 | Snapshot or clone creation, and volumes with more than one ROOT | exact | unchanged |
 
 ### Design details (DEV-39(2))
 
 - The restart bound uses the cut's exact PENDING item count for the second PENDING scan because the other typed item ranges are disjoint.
 - The wide-tree orphan check uses live REF keys to create the wide topology because fragmented FREE can independently exhaust the trial workspace before the restart bound is evaluated.
-- Point-edit lookup bounds its metering input below by one because an integer-log trap otherwise survives optimization on the normal unmetered edit path.
-- The unspent part of the ledger charge is priced at one unit per four
-  blocks, as COW nodes and run-end data allocation take, and `A` is the
-  exact inverse of that test, so it loses no block to rounding. Data that
-  splits more runs can take up to three quarters of a unit more per block.
-  The hold's margin `K - F_U` absorbs that for up to `4(K - F_U)/3`
-  unspent blocks: 1,334 on the 64 MiB volume and 3,228 on the rig. Pricing
-  one unit per block instead refused D8's frozen-generation admission cases
-  that pass on main.
+- Point lookups meter only stores that opt in at compile time, because the production stat and edit specializations must omit the extra work and integer-log branch.
 - The mount keeps the installed generation's FREE units next to its
   superblock, updated at each install, because the D8 scratch fork has no
   FREE index to read.
@@ -160,9 +175,8 @@ and writable-mount timings on the performance rig remain open in #3544.
   release limit) as the ledger observation's last field, where main records
   `A_main`.
 - Existing host checks that asserted main's one-ROOT `f_bavail = b - G - s`
-  now compare with `min(A_main, 4*(U - K) - s)`, where `U` and `F_U` are read
-  from the image's own FREE index. That allowance comes out 1 to 3 blocks
-  lower when FREE runs end in a partial unit (DEV-225(4e)). The D8
+  now compare with the block, hold and split-run bounds, where `U` and
+  `F_U` are read from the image's own FREE index. The D8
   pressure-attribution oracle compares a refusal with that limit. The
   publication backstop asks one block past the release limit, which now
   leaves `F`. The orphan-recovery check expects the evaluator's certified

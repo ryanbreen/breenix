@@ -1,4 +1,4 @@
-//! RS1 (DEV-225(4a), DEV-240(2)): a full check also asks the writer's bounded
+//! RS1 and RS2 (DEV-225(4a), DEV-246(4)): a full check also asks the writer's bounded
 //! recovery service whether a cut with one ROOT can be opened writable. This
 //! pass, unlike the format checks, deliberately runs the writer's evaluator:
 //! the finding is that evaluator's verdict on the selected generation.
@@ -37,10 +37,8 @@ impl BlockDevice for Image {
     }
 }
 
-/// The RS1 finding for the selected cut, if its writable schedule cannot be
-/// certified. Cuts with more than one ROOT keep main's recovery and are not
-/// evaluated. Read failures here are left to the format checks.
-pub fn finding(path: &Path) -> Option<String> {
+/// The writable recovery finding for the selected single-root cut.
+pub fn finding(path: &Path) -> Option<(&'static str, String)> {
     let file = File::open(path).ok()?;
     let blocks = file.metadata().ok()?.len() / BLOCK_SIZE as u64;
     let image = Image(file, blocks);
@@ -48,14 +46,17 @@ pub fn finding(path: &Path) -> Option<String> {
     let root = service::single_root(&image, &selected).ok()??;
     let error = match service::evaluate(&image, &selected, &service::single_root_price) {
         Ok(_) => return None,
-        Err(error @ (service::Error::RecoverySpace | service::Error::Limit)) => error,
-        Err(_) => return None,
+        Err(error @ service::Error::RecoverySpace) => error,
+        Err(error) => return Some(("RS2", format!(
+            "recovery-evaluate generation {}: cannot certify writable recovery ({error:?})",
+            selected.generation
+        ))),
     };
     let units = Files::new(DeviceStore(&image), &selected, root, false)
         .map(|files| files.free_capacity().1)
         .map_or_else(|_| "?".to_string(), |units| units.to_string());
-    Some(format!(
+    Some(("RS1", format!(
         "recovery-space generation {}: B={} U={units}: no certified writable cleanup schedule ({error:?})",
         selected.generation, selected.free_blocks
-    ))
+    )))
 }

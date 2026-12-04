@@ -5,7 +5,7 @@ use super::{
     btree::{self, NodeStore},
     commit::{self, DeviceStore, Error},
     format::{
-        self, BlockPtr, InternalEntry, Key, LeafItemHeader, NodeHeader, Root, Superblock,
+        self, BlockPtr, Key, NodeHeader, Root, Superblock,
         BLOCK_SIZE, NODE_SIZE,
     },
 };
@@ -95,9 +95,13 @@ pub(crate) fn recover_detailed(
     let mut rejected = invalid.first().map(|&(block, _)| block);
     let mut single_root = false;
     for (block, sb) in &slots {
-        match space_items(&DeviceStore(device), sb) {
-            Ok(items) => {
-                single_root = items.iter().filter(|(k, _)| k.item_type == format::ROOT).count() == 1;
+        let mut root_count = 0;
+        match scan_space(&DeviceStore(device), sb, |key, _| {
+            root_count += usize::from(key.item_type == format::ROOT);
+            Ok(())
+        }) {
+            Ok(()) => {
+                single_root = root_count == 1;
                 chosen = Some((*block, sb.clone()));
                 break;
             }
@@ -115,7 +119,7 @@ pub(crate) fn recover_detailed(
         // Decide before any write, including slot repair (DEV-225(4a)).
         let certificate = if single_root {
             Some(service::evaluate(device, &chosen, &service::single_root_price)
-                .map_err(|error| service_failure(error, "recovery-space", chosen.space_root.addr))?)
+                .map_err(|error| service_failure(error, "recovery-evaluate", chosen.space_root.addr))?)
         } else {
             None
         };
@@ -234,15 +238,14 @@ fn reclaim_orphans(
     Ok(chosen)
 }
 
-/// A refused certificate (space or the fixed work limits) is the
-/// recovery-space stage; other failures keep their read and memory meanings.
+/// Distinguish a space refusal from a failed scan or replay.
 fn service_failure(error: service::Error, stage: &'static str, block: u64) -> Failure {
     let (error, stage, expected) = match error {
-        service::Error::RecoverySpace | service::Error::Limit => (Error::EIO, "recovery-space", "certified-cleanup"),
+        service::Error::RecoverySpace => (Error::EIO, "recovery-space", "certified-cleanup"),
         service::Error::Memory => (no_memory(()), stage, "certified-cleanup"),
         service::Error::Tree(error) => (tree_error(error), stage, "readable-cleanup"),
         service::Error::Commit(error) => (error, stage, "durable-cleanup"),
-        service::Error::Pinned(_) | service::Error::Stale | service::Error::Invalid => (Error::EIO, stage, "certified-cleanup"),
+        service::Error::Pinned(_) | service::Error::Stale | service::Error::Invalid | service::Error::Limit | service::Error::UnfundedCleanup => (Error::EIO, stage, "certified-cleanup"),
     };
     Failure::new(error, stage, block, expected)
 }
@@ -299,56 +302,62 @@ pub(crate) fn space_items<S: NodeStore>(
     store: &S,
     sb: &Superblock,
 ) -> Result<Vec<(Key, Vec<u8>)>, Error> {
+    let mut out = Vec::new();
+    scan_space(store, sb, |key, value| {
+        out.try_reserve(1).map_err(no_memory)?;
+        out.push((key, format::copied(value).map_err(Error::from)?));
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Verify the SPACE topology and decode each leaf once. Bounds follow the
+/// descent, as in point lookup, and the checked ROOT pointers retain their
+/// independent FS identity and generation checks.
+fn scan_space<S: NodeStore>(
+    store: &S,
+    sb: &Superblock,
+    mut visit: impl FnMut(Key, &[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
     let mut todo = Vec::new();
     todo.try_reserve(1).map_err(no_memory)?;
-    todo.push((sb.space_root, sb.generation));
+    todo.push((sb.space_root, sb.generation, None, None));
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    while let Some((ptr, limit)) = todo.pop() {
+    while let Some((ptr, limit, lower, upper)) = todo.pop() {
         preemption_point();
         if !seen.insert(ptr.addr) {
             return Err(Error::InvalidGeneration);
         }
-        let (h, bytes) = node(store, sb, ptr, 2, limit)?;
-        let room = if h.level > 0 { todo.try_reserve(usize::from(h.nitems)) }
-            else { out.try_reserve(usize::from(h.nitems)) };
-        room.map_err(no_memory)?;
-        for i in 0..usize::from(h.nitems) {
+        let (header, bytes) = node(store, sb, ptr, 2, limit)?;
+        let decoded = btree::decode_verified_node::<false>(&bytes, ptr).map_err(tree_error)?;
+        btree::check_bounds(&decoded, lower.is_none(), lower, upper).map_err(tree_error)?;
+        todo.try_reserve(decoded.children.len()).map_err(no_memory)?;
+        for (i, entry) in decoded.children.iter().enumerate() {
+            todo.push((
+                BlockPtr {
+                    addr: entry.child_addr,
+                    generation: entry.child_generation,
+                    csum: entry.child_csum,
+                    level: header.level - 1,
+                },
+                header.generation,
+                Some(entry.key),
+                decoded.children.get(i + 1).map(|next| next.key).or(upper),
+            ));
+        }
+        for (key, value) in &decoded.items {
             preemption_point();
-            if h.level > 0 {
-                let at = 48 + i * 37;
-                let e = InternalEntry::decode(&bytes[at..at + 37])
-                    .map_err(|_| Error::InvalidGeneration)?;
-                todo.push((
-                    BlockPtr {
-                        addr: e.child_addr,
-                        generation: e.child_generation,
-                        csum: e.child_csum,
-                        level: h.level - 1,
-                    },
-                    h.generation,
-                ));
-            } else {
-                let at = 48 + i * 21;
-                let item = LeafItemHeader::decode(&bytes[at..at + 21])
-                    .map_err(|_| Error::InvalidGeneration)?;
-                // Point lookup validates payload layout, key order and SPACE
-                // ancestor bounds through the existing B-tree reader.
-                let value = btree::search(store, sb.space_root, item.key)
-                    .map_err(tree_error)?
-                    .ok_or(Error::InvalidGeneration)?;
-                if item.key.item_type == format::ROOT {
-                    let r = Root::decode(&value).map_err(|error| match error {
-                        format::Error::NoMemory => Error::from(error),
-                        _ => Error::InvalidGeneration,
-                    })?;
-                    node(store, sb, r.root, 1, sb.generation)?;
-                }
-                out.push((item.key, value));
+            if key.item_type == format::ROOT {
+                let root = Root::decode(value).map_err(|error| match error {
+                    format::Error::NoMemory => Error::from(error),
+                    _ => Error::InvalidGeneration,
+                })?;
+                node(store, sb, root.root, 1, sb.generation)?;
             }
+            visit(*key, value)?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The heap refused memory recovery needs, before its next write (E1-15).

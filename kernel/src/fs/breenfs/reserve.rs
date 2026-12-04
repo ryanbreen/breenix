@@ -325,25 +325,25 @@ impl Ledger {
         }
     }
 
-    /// Blocks a further grant may take while `hold` units stay free:
-    /// `max(0, 4 * (U - hold) - s)`, where `U` is the live FREE units and `s`
-    /// the unspent charge. A grant of `x` fits exactly when
-    /// `ceil((s + x) / 4) <= U - hold`: one unit per four blocks, as COW
-    /// nodes and run-end data allocation take (DEV-225(4e)). Blocks the open
-    /// transaction already took are gone from `live`. Data that splits more
-    /// runs than that can take up to 3/4 of a unit more per block. The
-    /// hold's margin over the floor, `K - F`, absorbs that.
-    fn unit_blocks_left(&self, free_blocks: u64, contract: SingleRoot, hold: u64) -> u64 {
+    /// COW work consumes one unit per four blocks. Ordinary allocation
+    /// can also use split data runs, with a worst case of one unit per
+    /// block. Charge against both bounds while the placement is unknown.
+    fn unit_blocks_left(&self, free_blocks: u64, contract: SingleRoot, hold: u64, data: bool) -> u64 {
         let spent = free_blocks.saturating_sub(contract.live.blocks);
         let unspent = self.charged().saturating_sub(spent);
-        contract.live.units.saturating_sub(hold).saturating_mul(4).saturating_sub(unspent)
+        let units = contract.live.units;
+        let mut blocks = units.saturating_sub(hold).saturating_mul(4);
+        if data {
+            blocks = blocks.min(units.saturating_sub(contract.floor.units));
+        }
+        blocks.saturating_sub(unspent)
     }
 
-    /// D10-1R ordinary availability (DEV-225(4e), DEV-240(2)):
-    /// `min(A_main, max(0, 4 * (U - K) - s))` with `K = max(G / 4, F)` in units.
+    /// Ordinary availability preserves both the allocation hold and the
+    /// recovery floor at the worst possible placement of unspent grants.
     pub fn available_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
         let hold = (self.global_reserve / 4).max(contract.floor.units);
-        self.available(free_blocks).min(self.unit_blocks_left(free_blocks, contract, hold))
+        self.available(free_blocks).min(self.unit_blocks_left(free_blocks, contract, hold, true))
     }
 
     /// The largest release grant on a volume holding one ROOT. A release
@@ -352,7 +352,7 @@ impl Ledger {
     /// victim's first cleanup step (DEV-225(4f)).
     pub fn release_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
         let blocks = free_blocks.saturating_sub(self.charged()).saturating_sub(contract.floor.blocks);
-        blocks.min(self.unit_blocks_left(free_blocks, contract, contract.floor.units))
+        blocks.min(self.unit_blocks_left(free_blocks, contract, contract.floor.units, false))
     }
 
     /// Admission on a volume holding one ROOT: ordinary allocation stops at

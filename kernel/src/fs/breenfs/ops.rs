@@ -1270,6 +1270,24 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let txn = self.txn.restart_copy(store)?;
         Ok(Self::from_state(state, txn))
     }
+    #[inline(never)]
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn admission_copy(&self, store: S) -> Result<Self, Error> {
+        let state = self.copy_state(true)?;
+        let txn = self.txn.admission_copy(store)?;
+        Ok(Self::from_state(state, txn))
+    }
+
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn admission_allocated(&self) -> u64 {
+        self.txn.admission_allocated()
+    }
+
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn release_stock(&self, bound: u64) -> Result<(u64, u64), Error> {
+        Ok(self.txn.release_stock(bound)?)
+    }
+
     pub fn restart_journaled(&mut self, store: S) -> Result<Self, Error> {
         let state = space::index_memory(|| self.copy_state(true))?;
         let txn = self.txn.journaled_restart(store)?;
@@ -2807,6 +2825,26 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             files.trim_batch(ino, size).map(|(nblocks, _)| nblocks)
         })
     }
+    /// Plan the first trim and any mapped tail COW without reading file
+    /// data. The tail frame is filled and zeroed by the real cache edit;
+    /// its checksum value does not change the layout of the REF record.
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn preview_shrink(&mut self, ino: u64, mut inode: Inode, mapped_tail: bool)
+        -> Result<(), Error> {
+        inode.nblocks = self.trim(ino, inode.size)?;
+        self.put_inode(ino, inode)?;
+        if mapped_tail {
+            let block = BLOCK_SIZE as u64;
+            let offset = inode.size / block * block;
+            let removed = self.remove_range(ino, offset, offset + block)?;
+            self.replace_extent(ino, offset, &format::zeroed(BLOCK_SIZE)?)?;
+            inode.nblocks = inode.nblocks.checked_sub(removed)
+                .and_then(|left| left.checked_add(1)).ok_or(Error::EIO)?;
+            self.put_inode(ino, inode)?;
+        }
+        Ok(())
+    }
+
     /// The next batch of `ino`'s pending trim, with the inode's nblocks
     /// (DEV-97(3)). Returns whether the trim is still pending after it.
     pub fn trim_step(&mut self, ino: u64) -> Result<bool, Error> {
@@ -3062,6 +3100,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn prepare_commit(&mut self, reuse_bound: u64) -> Result<&mut Transaction<'a, S>, Error> {
         self.prepare_commit_trimming(reuse_bound, Some(&mut None))
     }
+    /// Checkpoint an unedited view without copying identical ROOT records.
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn prepare_fence(&mut self, reuse_bound: u64) -> Result<&mut Transaction<'a, S>, Error> {
+        self.txn.promote_pending(reuse_bound)?;
+        self.txn.settle()?;
+        Ok(&mut self.txn)
+    }
+
     /// `prepare_commit`, running the trim batch only when given `trimmed`,
     /// which then names the file the batch trimmed. The mount runs one when
     /// its ledger grants the batch's blocks.

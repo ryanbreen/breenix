@@ -2646,6 +2646,9 @@ impl<W: Wait> MountState<W> {
     }
     fn reserve_blocks(&mut self, blocks: u64, operation: Operation) -> Result<Grant, AdmissionError> {
         match self.single_root(operation) {
+            Some(contract) if operation == Operation::Allocate && self.durable_units < contract.floor.units => {
+                return Err(AdmissionError::Other(Errno(ENOSPC)));
+            }
             Some(contract) => self.reservations.reserve_single_root(self.durable.free_blocks, contract, blocks, operation),
             None => self.reservations.reserve(self.durable.free_blocks, blocks, operation),
         }
@@ -2671,6 +2674,68 @@ impl<W: Wait> MountState<W> {
         let floor = self.files.single_root_floor().unwrap_or(Stock { blocks: u64::MAX, units: u64::MAX });
         Some(SingleRoot { live: Stock { blocks, units }, floor })
     }
+    fn low_stock(&self) -> Option<Stock> {
+        let contract = self.single_root(Operation::Unlink)?;
+        (self.durable_units < contract.floor.units).then_some(Stock {
+            blocks: self.durable.free_blocks,
+            units: self.durable_units,
+        })
+    }
+
+    /// Settle the same edits against a private copy before changing
+    /// namespace, metadata or page-cache state.
+    #[inline(never)]
+    fn trial_release(
+        &mut self,
+        operation: Operation,
+        bound: u64,
+        edit: impl FnOnce(&mut FilesView<W>) -> Result<(), ops::Error>,
+    ) -> Result<FilesView<W>, Errno> {
+        if self.files.log.is_some() || self.dirty_bytes != 0 {
+            return Err(Errno(ENOSPC));
+        }
+        let last_root = self.roots.len() == 2 && operation == Operation::DeleteSnapshot;
+        let before = self.low_stock();
+        let trial = self.files.admission_copy(self.files.store().sibling());
+        let mut trial = self.observed(trial)?;
+        let result = (|| {
+            edit(&mut trial)?;
+            trial.prepare_commit_trimming(bound, None)?;
+            let (blocks, units) = trial.free_capacity();
+            let stock = Stock { blocks, units };
+            let permitted = if last_root {
+                stock.covers(trial.single_root_floor().map_err(|_| ops::Error::ENOSPC)?)
+            } else {
+                let Some(before) = before else { return Err(ops::Error::EIO); };
+                let (released_blocks, released_units) = trial.release_stock(bound)?;
+                units > 0 && released_blocks >= before.blocks && released_units >= before.units
+            };
+            if !permitted { return Err(ops::Error::ENOSPC); }
+            Ok(())
+        })();
+        self.observed(result)?;
+        Ok(trial)
+    }
+
+    /// The live transaction takes ownership of the exact metadata image.
+    fn settle_release(
+        &mut self,
+        operation: Operation,
+        bound: u64,
+        edit: impl FnOnce(&mut FilesView<W>) -> Result<(), ops::Error>,
+    ) -> Result<(), Errno> {
+        self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+        let trial = self.trial_release(operation, bound, edit)?;
+        let blocks = trial.admission_allocated().saturating_sub(self.files.admission_allocated());
+        let grant = self.reservations.reserve(self.durable.free_blocks, blocks, operation)
+            .map_err(|_| Errno(ENOSPC))?;
+        self.grants.push(grant);
+        self.metadata_reserved = self.metadata_reserved.saturating_add(blocks);
+        self.metadata_edits = self.metadata_edits.wrapping_add(1);
+        self.files.files = trial;
+        Ok(())
+    }
+
     /// Called with mutation admission held, before publishing dirty pages or
     /// inode changes. Clean mapped blocks also need fresh COW allocations.
     fn reserve_data(
@@ -2681,12 +2746,12 @@ impl<W: Wait> MountState<W> {
         operation: Operation,
         empty_file: bool,
     ) -> Result<DataGrant, AdmissionError> {
-        self.reserve_data_and(ino, offset, length, operation, empty_file, 0)
+        self.reserve_data_and(ino, offset, length, operation, empty_file, 0, false)
     }
     /// A shrink's reservation: its tail page's, and its first trim batch's
     /// at the price later batches pay, so the space that admits the shrink
     /// admits its continuations (review M7).
-    fn reserve_shrink(&mut self, ino: u64, floor: u64, mapped_tail: bool) -> Result<DataGrant, AdmissionError> {
+    fn reserve_shrink(&mut self, ino: u64, floor: u64, mapped_tail: bool, checked: bool) -> Result<DataGrant, AdmissionError> {
         // The file's own paths only: the orphan object's path is not read
         // under the mount lock, where a cold node would wait for I/O
         // (lock_order). Its uncopied nodes are priced at the most a path has,
@@ -2696,7 +2761,7 @@ impl<W: Wait> MountState<W> {
         let mut paths = self.observed(result)?;
         paths.uncopied_fs_nodes = paths.uncopied_fs_nodes.checked_add(paths.fs_height + 1).ok_or(Errno(ENOSPC))?;
         let batch = trim_batch_estimate(&paths).ok_or(Errno(ENOSPC))?.blocks().map_err(|_| Errno(ENOSPC))?;
-        self.reserve_data_and(ino, floor, usize::from(mapped_tail), Operation::Truncate, false, batch)
+        self.reserve_data_and(ino, floor, usize::from(mapped_tail), Operation::Truncate, false, batch, checked)
     }
     /// `reserve_data`, with `extra` blocks for edits planned outside the
     /// file's data paths.
@@ -2708,6 +2773,7 @@ impl<W: Wait> MountState<W> {
         operation: Operation,
         empty_file: bool,
         extra: u64,
+        checked: bool,
     ) -> Result<DataGrant, AdmissionError> {
         self.nodes.get(&ino).ok_or(Errno(EIO))?;
         // The open generation's pages only: a page copied from a frozen
@@ -2781,8 +2847,12 @@ impl<W: Wait> MountState<W> {
         // durable.free_blocks includes the allocations covered by both the
         // publishing generation and the open generation. Do not debit them
         // a second time before asking the ledger for a grant.
-        self.reserve_blocks(blocks, operation)
-            .map(|grant| DataGrant { grant, metadata, first_write_space: self.first_write_space, funded_debt,
+        let grant = if checked {
+            self.reservations.reserve(self.durable.free_blocks, blocks, operation).map_err(AdmissionError::Denied)
+        } else {
+            self.reserve_blocks(blocks, operation)
+        };
+        grant.map(|grant| DataGrant { grant, metadata, first_write_space: self.first_write_space, funded_debt,
                 replay_space: None, drain_growth: pages.saturating_mul(511) })
     }
     /// The open generation's dirty entry for `ino` and room to record it as
@@ -3446,6 +3516,8 @@ struct FrozenGeneration<W: Wait + 'static> {
     // N may reap deleted snapshots: the preparation reaps if its ledger
     // grants the work.
     reap: bool,
+    single_root: bool,
+    unchanged: bool,
     free_blocks: u64,
 }
 /// What one successful preparation of frozen N built.
@@ -3480,6 +3552,17 @@ struct Preparation<W: Wait + 'static> {
 /// The step a preparation stopped at, and why.
 type PreparationError = (&'static str, Errno);
 impl<W: Wait + 'static> FrozenGeneration<W> {
+    fn reserve_service(&mut self, blocks: u64, operation: Operation, live: (u64, u64),
+        floor: Result<Stock, super::space::Error>) -> Option<Grant> {
+        if self.single_root {
+            let floor = floor.ok()?;
+            let contract = SingleRoot { live: Stock { blocks: live.0, units: live.1 }, floor };
+            self.ledger.reserve_single_root(self.free_blocks, contract, blocks, operation).ok()
+        } else {
+            self.ledger.reserve(self.free_blocks, blocks, operation).ok()
+        }
+    }
+
     /// Apply each inode's deferred times from N's slot (601(2)). The slot
     /// stays whole, so a restarted preparation applies the same times.
     fn apply_touches(&self, files: &mut FilesView<W>) -> Result<Vec<u64>, PreparationError> {
@@ -4724,22 +4807,36 @@ impl<W: Wait + 'static> BreenFs<W> {
             let pin = if !directory && inode.nlink == 1 {
                 self.retain_namespace_victim(state, victim, inode)?
             } else { None };
-            let grant = state.reserve_metadata(
-                &[dir, victim], 5, false, !directory,
-                if directory { Operation::Rmdir } else { Operation::Unlink },
-            )?;
+            let operation = if directory { Operation::Rmdir } else { Operation::Unlink };
+            let grant = if state.low_stock().is_some() {
+                if !directory && inode.nlink == 1 && state.nodes.get(&victim)
+                    .is_some_and(|entry| entry.vnode_count(state.overlay.as_deref()) != 0) {
+                    return Err(Errno(ENOSPC).into());
+                }
+                let bound = self.inner.mounted_root.device.reuse_bound();
+                state.settle_release(operation, bound, |files| {
+                    if directory { files.rmdir(dir, name, now()) } else { files.unlink(dir, name, now()) }
+                })?;
+                None
+            } else {
+                Some(state.reserve_metadata(&[dir, victim], 5, false, !directory, operation)?)
+            };
             Ok((grant, victim, pin))
         })?;
         let _edit = self.inner.costs.span(cost, CostPhase::Edit);
         if !directory {
             state.path_cache.invalidate_name(dir, name, false);
         }
-        let result = if directory {
-            state.files.rmdir(dir, name, now())
+        if let Some(grant) = grant {
+            let result = if directory {
+                state.files.rmdir(dir, name, now())
+            } else {
+                state.files.unlink(dir, name, now())
+            };
+            state.finish_metadata(&[dir, victim], grant, result)?;
         } else {
-            state.files.unlink(dir, name, now())
-        };
-        state.finish_metadata(&[dir, victim], grant, result)?;
+            state.edited(&[dir, victim], Ok(()))?;
+        }
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
         drop(state);
@@ -6182,12 +6279,23 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if frozen.grants.try_reserve(1 + usize::from(frozen.reap)).is_ok() {
                     let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
                         .map_err(|_| ops::Error::ENOSPC)?;
-                    trim = frozen.ledger.reserve(frozen.free_blocks, blocks, Operation::Truncate).ok();
+                    trim = frozen.reserve_service(blocks, Operation::Truncate,
+                        files.free_capacity(), files.single_root_floor());
                 }
             }
             // Releases a pinned reader can still reach stay PENDING (design 7.1).
             let batch = trim.is_some().then_some(&mut trimmed);
-            let txn = files.prepare_commit_trimming(self.inner.mounted_root.device.reuse_bound(), batch)?;
+            let bound = self.inner.mounted_root.device.reuse_bound();
+            // A fence that only advances the reuse generation does not need
+            // to spend a COW unit replacing an identical ROOT record.
+            let unchanged = frozen.single_root && frozen.unchanged && touched.is_empty()
+                && trim.is_none() && !files.has_orphans();
+            let fs_height = u64::from(files.root_pointer().level);
+            let txn = if unchanged {
+                files.prepare_fence(bound)?
+            } else {
+                files.prepare_commit_trimming(bound, batch)?
+            };
             // Install refreshes the trimmed file's cached inode, whose
             // nblocks the batch changed.
             if let Some(ino) = trimmed {
@@ -6200,7 +6308,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // and must not discard already acknowledged dirty writes.
                 if frozen.grants.try_reserve(1).is_ok() {
                     let blocks = txn.reap_reservation_blocks()?;
-                    reap = frozen.ledger.reserve(frozen.free_blocks, blocks, Operation::DeleteSnapshot).ok();
+                    let (height, nodes) = txn.space_geometry();
+                    reap = frozen.reserve_service(blocks, Operation::DeleteSnapshot,
+                        txn.free_capacity(), super::reserve::single_root_floor(fs_height, height, nodes));
                 }
                 if reap.is_some() {
                     for _ in 0..super::txn::REAP_PER_COMMIT {
@@ -6507,6 +6617,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state.metadata_reserved = 0;
         state.first_write_space = 0;
         state.replay_space = 0;
+        let unchanged = state.fresh && dirty_blocks == 0;
         state.fresh = true;
         state.policy = CommitPolicy::new(now_ns);
         // SeqCst: touch() pairs this store with its slot record (x11c M4).
@@ -6528,6 +6639,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             grants: core::mem::take(&mut state.grants),
             ledger: state.reservations.clone(),
             reap,
+            single_root: state.roots.len() == 1,
+            unchanged,
             free_blocks: state.durable.free_blocks,
         }))
     }
@@ -7057,9 +7170,15 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.check_root_unmounted(id)?;
             state.protect_edit()?;
             state.marked.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-            let grant = state.reserve_metadata(&[2], 1, false, false, Operation::DeleteSnapshot)?;
-            let result = state.files.delete_root(name);
-            state.finish_metadata(&[], grant, result)?;
+            if state.roots.len() == 2 {
+                state.settle_release(Operation::DeleteSnapshot,
+                    self.inner.mounted_root.device.reuse_bound(), |files| files.delete_root(name))?;
+                state.edited(&[], Ok(()))?;
+            } else {
+                let grant = state.reserve_metadata(&[2], 1, false, false, Operation::DeleteSnapshot)?;
+                let result = state.files.delete_root(name);
+                state.finish_metadata(&[], grant, result)?;
+            }
             state.roots.remove(&id);
             state.skip_reap = true;
             let generation = state.open_generation();
@@ -7275,6 +7394,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             blocks: sb.total_blocks,
             free_blocks: sb.free_blocks,
             available_blocks: match state.single_root(Operation::Allocate) {
+                Some(contract) if state.durable_units < contract.floor.units => 0,
                 Some(contract) => state.reservations.available_single_root(sb.free_blocks, contract),
                 None => state.reservations.available(sb.free_blocks),
             },
@@ -8271,7 +8391,13 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     (changed, state.files.prepare_inode(node.ino, changed).map_err(errno)?)
                 };
                 let grant = if size < inode.size {
-                    state.reserve_shrink(node.ino, floor, mapped_tail)?
+                    let checked = state.low_stock().is_some();
+                    if checked {
+                        state.trial_release(Operation::Truncate,
+                            self.inner.mounted_root.device.reuse_bound(),
+                            |files| files.preview_shrink(node.ino, changed, mapped_tail))?;
+                    }
+                    state.reserve_shrink(node.ino, floor, mapped_tail, checked)?
                 } else {
                     state.reserve_data(node.ino, floor, usize::from(mapped_tail), Operation::Allocate, false)?
                 };
@@ -8568,12 +8694,22 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                         return Err(Errno(ENODATA).into());
                     }
                     state.root_change(ino, &self.inner.root_frozen)?;
-                    let grant = state.reserve_metadata(&[ino], 2, false, false, Operation::RemoveXattr)?;
-                    Ok(grant)
+                    if state.low_stock().is_some() {
+                        state.settle_release(Operation::RemoveXattr,
+                            self.inner.mounted_root.device.reuse_bound(),
+                            |files| files.xattr(ino, name, None, now()))?;
+                        return Ok(None);
+                    }
+                    Ok(Some(state.reserve_metadata(&[ino], 2, false, false, Operation::RemoveXattr)?))
                 })?;
                 let _edit = self.inner.costs.span(CostOp::Xattr, CostPhase::Edit);
-                let result = state.files.xattr(ino, name, None, now());
-                state.finish_metadata(&[ino], grant, result).map(|_| 0)
+                if let Some(grant) = grant {
+                    let result = state.files.xattr(ino, name, None, now());
+                    state.finish_metadata(&[ino], grant, result)?;
+                } else {
+                    state.edited(&[ino], Ok(()))?;
+                }
+                Ok(0)
             }
         }
     }
