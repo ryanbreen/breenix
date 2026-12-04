@@ -333,8 +333,9 @@ fn validate_gate_is_park_contract(fn_body: &str) -> Result<(), String> {
 }
 
 /// B1/C3 at the park contract (since E2.7, #3321): the x86 syscall handler
-/// enables interrupts after kill custody opens and before it dispatches, so
-/// an x86 syscall is not IF=0 and can park (review B1); a syscall's baseline
+/// enables interrupts after kill custody opens and before it dispatches, with
+/// no masking call between that enable and the dispatch, so an x86 syscall is
+/// not IF=0 and can park (review B1); a syscall's baseline
 /// records IRQs unmasked, so a masked context inside a syscall is not
 /// admitted on either architecture; and a masked context is refused when its
 /// baseline does not mask IRQs, so an IRQ-masked caller is (C3).
@@ -342,19 +343,36 @@ fn validate_irq_rule(enter_syscall: &str, x86_handler: &str, classify: &str) -> 
     let mask = code_mask(x86_handler);
     let custody = code_offsets(x86_handler, &mask, "KillCustody::enter_syscall").into_iter().next();
     let dispatch = code_offsets(x86_handler, &mask, "let result = match").into_iter().next();
-    let enable_between = match (custody, dispatch) {
+    let last_enable = match (custody, dispatch) {
         (Some(custody), Some(dispatch)) => code_offsets(x86_handler, &mask, "interrupts::enable()")
             .into_iter()
-            .any(|offset| custody < offset && offset < dispatch),
-        _ => false,
+            .filter(|offset| custody < *offset && *offset < dispatch)
+            .last(),
+        _ => None,
     };
-    if !enable_between {
+    let Some(enable) = last_enable else {
         return Err(
             "the x86 syscall handler no longer enables interrupts between kill custody and the \
              dispatch: every x86 syscall runs with IF=0 (syscall/entry.asm's cli) again, so the \
              park path is unreachable from x86 syscalls (#728 review round-2 B1, E2.7)"
                 .to_string(),
         );
+    };
+    // Review of #3531: a mask after the enable (a disable call, a masking
+    // closure around the dispatch, inline asm such as `cli`) puts the
+    // dispatch back at IF=0. Substrings, so `arch_disable_interrupts`,
+    // `disable_irq` and `mask_irqs` count too.
+    let dispatch = dispatch.unwrap_or(enable);
+    let between = &x86_handler[enable + "interrupts::enable()".len()..dispatch];
+    let between_mask = &mask[enable + "interrupts::enable()".len()..dispatch];
+    for masking in ["disable", "without_interrupts", "mask_irq", "lock_irq", "block_irq", "asm!"] {
+        if !code_offsets(between, between_mask, masking).is_empty() {
+            return Err(format!(
+                "the x86 syscall handler masks interrupts again ({masking}) between the enable and \
+                 the dispatch: the syscall runs with IF=0, so the park path is unreachable from x86 \
+                 syscalls (#728 review round-2 B1, E2.7; review of #3531)"
+            ));
+        }
     }
     let mask = code_mask(enter_syscall);
     let stores = code_offsets(enter_syscall, &mask, "baseline_irqs_masked.store(");
@@ -806,6 +824,37 @@ fn negative_x86_syscall_without_interrupt_enable_is_rejected() {
     let err = validate_irq_rule(function_body(&park, "enter_syscall"), &late, function_body(&core, "classify"))
         .unwrap_err();
     assert!(err.contains("B1"), "unexpected message: {err}");
+}
+
+#[test]
+fn negative_x86_syscall_remasked_before_dispatch_is_rejected() {
+    // Review of #3531: a mask between the enable and the dispatch puts the
+    // syscall back at IF=0, the same B1 regression as a missing enable.
+    let park = repo_text("kernel/src/task/park.rs");
+    let core = repo_text("kernel/src/task/park_core.rs");
+    let handler = repo_text("kernel/src/syscall/handler.rs");
+    let real = function_body(&handler, "rust_syscall_handler");
+    let anchor = "x86_64::instructions::interrupts::enable();";
+    let dispatch = "let result = match";
+    assert_eq!(real.matches(anchor).count(), 1, "the enable anchor in rust_syscall_handler");
+    assert_eq!(real.matches(dispatch).count(), 1, "the dispatch anchor in rust_syscall_handler");
+    let mut mutations: Vec<String> = [
+        "x86_64::instructions::interrupts::disable();",
+        "crate::arch_disable_interrupts();",
+        "unsafe { core::arch::asm!(\"cli\") };",
+    ]
+    .iter()
+    .map(|mask| real.replacen(anchor, &format!("{anchor}\n    {mask}"), 1))
+    .collect();
+    // The dispatch run inside a masking closure.
+    let wrapped = real.replacen(dispatch,
+        &format!("x86_64::instructions::interrupts::without_interrupts(|| {{\n    {dispatch}"), 1);
+    mutations.push(format!("{}\n    }})\n}}", wrapped.trim_end().trim_end_matches('}')));
+    for mutated in &mutations {
+        let err = validate_irq_rule(function_body(&park, "enter_syscall"), mutated, function_body(&core, "classify"))
+            .expect_err("a mask between the enable and the dispatch passed");
+        assert!(err.contains("B1"), "unexpected message: {err}");
+    }
 }
 
 #[test]
