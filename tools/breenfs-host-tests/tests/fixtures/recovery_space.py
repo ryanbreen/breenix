@@ -14,15 +14,17 @@ KIND = sys.argv[2]
 # "orphan-N-xK" gives that orphan K one-record XATTR buckets.
 # "rename-edge-N" is "unlink-edge-N" with RENAME_FRAGMENTS more FREE blocks
 # in three-block runs: blocks for main's grant but no COW unit.
+# "linked-N" is "orphan-N" with the 1,800-extent file still linked as "next".
 ORPHAN_XATTRS = 0
 if KIND.startswith("orphan-") and "-x" in KIND:
     KIND, xattr_count = KIND.rsplit("-x", 1)
     ORPHAN_XATTRS = int(xattr_count)
 EDGE_UNITS = None
-for base in ("unlink-edge-", "promote-edge-", "rename-edge-", "dead-edge-", "low-", "orphan-"):
+for base in ("unlink-edge-", "promote-edge-", "rename-edge-", "dead-edge-", "low-", "orphan-", "linked-"):
     if KIND.startswith(base) and KIND.removeprefix(base).isdigit():
         EDGE_UNITS = int(KIND.removeprefix(base))
         KIND = base[:-1]
+LINKED = KIND == "linked"
 PROMOTE_EDGE = KIND == "promote-edge"
 RENAME_FRAGMENTS = 6000 if KIND == "rename-edge" else 0
 UNLINK_EDGE = KIND in ("unlink-edge", "invalid-stock", "promote-edge", "rename-edge")
@@ -254,6 +256,11 @@ while True:
         fs_records.append(((17, 0x20, 0), pack("<QIIII", address, 1, 0, 1, 0)))
     elif DEAD_COUNT or EDGE:
         fs_records = [(key, value) for key, value in fs_records if key != (16, 1, 0)]
+    elif LINKED:
+        fs_records = [(key, inode(0o100644, 1, size=VICTIM_EXTENTS * BLOCK, blocks=VICTIM_EXTENTS)
+                       if key == (16, 1, 0) else pack("<QBB4s", 16, 1, 4, b"next")
+                       if key in ((2, 0x10, 1850141795194614755), (2, 0x11, 2)) else value)
+                      for key, value in fs_records if key != (17, 1, 0)]
     else:
         fs_records.append(((ORPHAN, 0x40, 16), b""))
     offset = 0

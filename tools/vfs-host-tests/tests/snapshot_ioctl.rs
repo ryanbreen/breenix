@@ -273,6 +273,50 @@ fn each_cut_of_a_dense_orphan_at_r_mounts_writable() {
     fs.shutdown("dense-orphan", u64::MAX).unwrap();
 }
 
+// #3571 review Critical: a file unlinked at U = R + 30 while it is open. Its
+// release prices only the unlink, since an open file's deletion waits for
+// its last close, and the close takes no grant (`set_inode_open`). On a volume
+// holding one ROOT its 1,800 one-block extents are cleanup work: the commit
+// after the close and each later worker pass install a cut that holds R0
+// and mounts writable, and the file goes in the end.
+#[test]
+fn file_unlinked_while_open_near_r_is_reclaimed_above_r0() {
+    let r = orphan_cut(recovery_space_image("linked-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 30))).unwrap());
+    let start = orphan_cut(recorder.durable_image());
+    assert_eq!((start.units, start.r, start.extents, start.inode), (r + 30, r, 1800, true));
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let open = fs.open(16).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    drop(open);
+    // The sync applies the close and publishes; the worker does the rest.
+    let synced = fs.sync();
+    let (mut pass, mut last, mut same) = (0, start, 0);
+    loop {
+        let image = recorder.durable_image();
+        let cut = orphan_cut(image.clone());
+        assert_eq!(synced, Ok(()), "the sync after the close failed at {cut:?}");
+        assert!(cut.units >= cut.r0, "pass {pass} installed {cut:?}, below R0");
+        same = if cut == last { same + 1 } else { 0 };
+        assert!(same < 8, "the worker made no progress for 8 passes at pass {pass}: {cut:?}");
+        let crashed = Arc::new(Disk { bytes: Mutex::new(image), writable: true });
+        match BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1) {
+            Ok(remounted) => remounted.shutdown("unlinked-open", u64::MAX).unwrap(),
+            Err(error) => panic!("pass {pass}: {cut:?} does not mount writable: {error:?}"),
+        }
+        if !cut.inode {
+            assert_eq!(cut.extents, 0);
+            break;
+        }
+        last = cut;
+        pass += 1;
+        assert!(pass <= 300, "the file is not reclaimed after 300 worker passes: {last:?}");
+        measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS)
+            .unwrap_or_else(|error| panic!("pass {pass}: the worker failed with {error:?} after {last:?}"));
+    }
+    fs.shutdown("unlinked-open", u64::MAX).unwrap();
+}
+
 // DEV-259(4), #3542 review Minor: R0 is pinned, in value and in effect. Its
 // units at heights (0, 0), (1, 1), (2, 1) and (2, 2) are 7, 100, 139 and
 // 265. One unit above R0 on the 1,800-extent orphan (heights (2, 1)), the
