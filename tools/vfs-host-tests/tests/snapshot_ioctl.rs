@@ -142,39 +142,76 @@ fn single_root_overwrite_rename_draws_below_the_hold() {
     }
 }
 
-fn orphan_cut(image: Vec<u8>) -> (u64, u64, usize) {
+/// The orphan fixture's installed stock, its floors at the cut's own tree
+/// heights, and what is left of inode 16.
+#[derive(Debug, PartialEq)]
+struct OrphanCut {
+    units: u64,
+    r: u64,
+    r0: u64,
+    extents: usize,
+    inode: bool,
+}
+
+fn orphan_cut(image: Vec<u8>) -> OrphanCut {
+    use crate::breenfs::{btree, ops::key, reserve};
     let device = Device(Arc::new(RecordingDevice::new(image).unwrap()));
     let sb = recover::recover(&device, false).unwrap();
     let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
-    let extents = crate::breenfs::btree::range(&DeviceStore(&device), files.root_pointer(),
-        crate::breenfs::ops::key(16, format::EXTENT, 0), crate::breenfs::ops::key(16, format::EXTENT, u64::MAX))
-        .unwrap().len();
-    (files.free_capacity().1, files.single_root_floor().unwrap().units, extents)
+    let store = DeviceStore(&device);
+    let extents = btree::range(&store, files.root_pointer(),
+        key(16, format::EXTENT, 0), key(16, format::EXTENT, u64::MAX)).unwrap().len();
+    let inode = btree::search(&store, files.root_pointer(), key(16, format::INODE, 0)).unwrap().is_some();
+    let heights = (u64::from(files.root_pointer().level), u64::from(sb.space_root.level));
+    OrphanCut {
+        units: files.free_capacity().1,
+        r: files.single_root_floor().unwrap().units,
+        r0: reserve::single_root_service_floor(heights.0, heights.1).unwrap().units,
+        extents,
+        inode,
+    }
 }
 
-// #3542 review: the production worker on a one-ROOT cut whose crash-left
-// orphan is the cleanup service's work (DEV-251(1)). Each of the 4 cuts
-// it installs must keep R (DEV-222(2)), and the image must mount writable after a clean
-// shutdown. A service step is admitted on its settled post-image against
-// R (DEV-227(1a)), so 100 units above R the orphan loses extents.
+// DEV-257, ledger line 889: the crash-left 1,800-extent orphan at exactly
+// U = R (971 units here). R funds recovery's first COW edit plus one
+// cleanup step, so the cleanup service may spend below R down to R0,
+// recovery's first COW edit, never lower. The mounted worker reclaims the
+// whole orphan from U = R, no cut it installs holds fewer than R0 units,
+// and every cut a crash between steps can leave mounts writable.
 #[test]
-fn mounted_worker_keeps_r_and_services_the_orphan_above_it() {
-    let r = orphan_cut(recovery_space_image("orphan-2048")).1;
-    for (above, reclaims) in [(0, false), (100, true)] {
-        let units = r + above;
-        let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("orphan-{units}"))).unwrap());
-        assert_eq!(orphan_cut(recorder.durable_image()), (units, r, 1800));
-        let fs = mount(Arc::new(Device(recorder.clone())));
-        for pass in 1..=4 {
-            measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS).unwrap();
-            let (left, _, _) = orphan_cut(recorder.durable_image());
-            assert!(left >= r, "pass {pass} at R + {above} installed {left} units, below R = {r}");
+fn mounted_worker_reclaims_the_orphan_at_r_without_crossing_r0() {
+    let r = orphan_cut(recovery_space_image("orphan-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("orphan-{r}"))).unwrap());
+    let start = orphan_cut(recorder.durable_image());
+    assert_eq!((start.units, start.r, start.extents, start.inode), (r, r, 1800, true));
+    assert!(start.r0 < r, "R0 = {} is not below R = {r}", start.r0);
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let (mut pass, mut last, mut same) = (0, start, 0);
+    loop {
+        pass += 1;
+        assert!(pass <= 300, "the orphan is not reclaimed after 300 worker passes: {last:?}");
+        measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS).unwrap();
+        let image = recorder.durable_image();
+        let cut = orphan_cut(image.clone());
+        assert!(cut.units >= cut.r0, "pass {pass} installed {cut:?}, below R0");
+        // Every pass takes a step or promotes stock; eight identical cuts
+        // in a row are a stalled service.
+        same = if cut == last { same + 1 } else { 0 };
+        assert!(same < 8, "the worker made no progress for 8 passes at pass {pass}: {cut:?}");
+        // A crash after this step leaves exactly this cut.
+        let crashed = Arc::new(Device(Arc::new(RecordingDevice::new(image).unwrap())));
+        match BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1) {
+            Ok(remounted) => remounted.shutdown("orphan-floor", u64::MAX).unwrap(),
+            Err(error) => panic!("pass {pass}: {cut:?} does not mount writable: {error:?}"),
         }
-        let extents = orphan_cut(recorder.durable_image()).2;
-        assert_eq!(extents < 1800, reclaims, "R + {above}: {extents} extents left");
-        fs.shutdown("orphan-floor", u64::MAX).unwrap();
-        mount(cold(&recorder)).shutdown("orphan-floor", u64::MAX).unwrap();
+        if !cut.inode {
+            assert_eq!(cut.extents, 0);
+            break;
+        }
+        last = cut;
     }
+    fs.shutdown("orphan-floor", u64::MAX).unwrap();
+    mount(cold(&recorder)).shutdown("orphan-floor", u64::MAX).unwrap();
 }
 
 // DEV-241(3), ledger line 835: deleting the last additional ROOT is a
