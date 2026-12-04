@@ -4366,6 +4366,13 @@ const OPAQUE_THREAD_STATE_STORES: &[(&str, &str, usize)] = &[
     // GPU ABI Counters.state is the u64 LIVE/WARMING/QUARANTINED/RESET
     // context-state output, not thread state (#1909, S27).
     ("kernel/src/gpu/mod.rs", "fn op_counters", 1),
+    // BreenFS allocator state (`SpaceState`: dead nodes, FREE index,
+    // quarantine, data goal), not thread state. Recovery installs a prepared
+    // candidate's state into its census (#3529), and a continuing transaction
+    // takes over its predecessor's (#3498). Both receivers are a parameter or a
+    // local, which the self-rooted field resolver cannot type.
+    ("kernel/src/fs/breenfs/recovery_service.rs", "fn install", 1),
+    ("kernel/src/fs/breenfs/txn.rs", "impl<'a, S: NodeStore> Transaction<'a, S>::fn continue_with", 1),
     // A TCP socket's own state machine (`TcpSockState`), returned to Bound or
     // Unbound by `connect(AF_UNSPEC)`; no thread is involved. The socket's guard
     // receiver is opaque to the local struct-field resolver.
@@ -4480,6 +4487,11 @@ const RETURN_LEASE_PRODUCTION_CALLS: &[(&str, &str, usize)] = &[
     // the table frames prepare_user_range took before a later refusal.
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::#[cfg(target_arch=x86_64)] fn new", 1),
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn prepare_user_range", 1),
+    // #3445: a pathname-cache page is one directly mapped frame taken with
+    // allocate_frame_leased and held only by its (non-Clone) Page. Its Drop
+    // drops the value in place, then returns the frame by that lease, once,
+    // through the choke point; no mapping or other owner outlives it.
+    ("kernel/src/fs/vfs/path_cache_page.rs", "impl<T> Drop for Page<T>::fn drop", 1),
 ];
 #[rustfmt::skip]
 const RETURN_LEASE_BOOT_FIXTURE_CALLS: &[(&str, &str, usize)] = &[

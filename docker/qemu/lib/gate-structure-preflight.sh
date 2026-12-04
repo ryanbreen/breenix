@@ -24,10 +24,12 @@
 # kernel that was never asked to emit the gate's boot_tests-only markers.
 # `scripts/run-structure-tests.sh` sidesteps this by construction, not by
 # convention: it compiles one `tests/<stem>.rs` file directly with
-# `rustc --test` (that script's own header), which reads no `Cargo.toml`,
-# runs no build script, and writes its output binary under `$TMPDIR` --
+# `rustc --test` (that script's own header), which reads no root `Cargo.toml`,
+# runs no root build script, and writes its output binary under `$TMPDIR` --
 # nothing under this repository's `target/` is read or written by that path,
-# so there is no kernel artifact for it to touch, let alone swap. This
+# so there is no kernel artifact for it to touch, let alone swap. (The only
+# Cargo it runs builds the suites' syn/quote/proc-macro2/serde_json rlibs from
+# the standalone tools/structure-deps workspace into tools/structure-deps/target.) This
 # preflight is the caller of that script, so it inherits the same property;
 # each of the four callers below places it before its own kernel build step
 # regardless, so the two never interleave in the first place.
