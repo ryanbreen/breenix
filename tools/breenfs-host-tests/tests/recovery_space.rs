@@ -323,11 +323,13 @@ fn single_root_writable_recovery_reclaims_1800_extents() {
     let before = recover::recover(&disk, false).unwrap();
     assert_eq!(file(&disk, &before, 1).free_capacity(), (4096, 1024));
     assert_eq!(extent_count(&disk, &before, 1, 16), 1800);
+    // Recovery may reuse the old generation's blocks, so read them first.
+    let preserved = file(&disk, &before, 1).inode(18).unwrap();
     let after = recover::recover(&disk, true).expect("bounded writable recovery");
     let completed = file(&disk, &after, 1);
     assert!(!completed.has_orphans());
     assert_eq!(extent_count(&disk, &after, 1, 16), 0);
-    assert_eq!(completed.inode(18).unwrap(), file(&disk, &before, 1).inode(18).unwrap());
+    assert_eq!(completed.inode(18).unwrap(), preserved);
     check_contents(&disk, &completed, 18);
     full_check(&disk, "writable-orphan");
 }
@@ -543,9 +545,11 @@ fn dead_backlog_handoff_prices_one_reap() {
     }
 }
 
+// DEV-240(2) applies legacy classification to cuts holding one ROOT. The
+// "low" TRIM fixture holds a second, detached ROOT and keeps main's path.
 #[test]
 fn legacy_zero_units_full_check_reports_recovery_space() {
-    let disk = fixture("low");
+    let disk = fixture("orphan-low");
     let output = checker(&disk, "legacy-rs1");
     let findings = String::from_utf8(output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(4), "{findings}");
@@ -555,9 +559,10 @@ fn legacy_zero_units_full_check_reports_recovery_space() {
 
 #[test]
 fn legacy_zero_units_refuses_writable_before_repair() {
-    let disk = fixture("low");
+    let disk = fixture("orphan-low");
     let selected = recover::recover(&disk, false).unwrap();
-    check_contents(&disk, &file(&disk, &selected, 2), 16);
+    assert_eq!(file(&disk, &selected, 1).free_capacity(), (4096, 0));
+    check_contents(&disk, &file(&disk, &selected, 1), 18);
     let result = recover::recover(&disk, true);
     let writes = disk.events().len();
     assert_eq!(writes, 0, "writable recovery wrote or flushed before refusing");
