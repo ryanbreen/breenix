@@ -1,5 +1,65 @@
 # D10 · BreenFS recovery space contract
 
+## DEV-240 scope
+
+**D10-1R** applies when the volume has exactly one durable ROOT, the live
+root. Price the first recovery COW edit and one bounded ORPHAN or TRIM
+cleanup step at the volume's geometry, and use that floor for the recovery
+hold and `f_bavail`. The merged slice-2 service evaluates and replays the
+cleanup. An uncertified single-root legacy cut receives RS1 from the full
+checker and writable EIO before any disk write. The selected generation
+remains available read-only. The D8 `RECOVERY_SPACE_CONTRACT` precondition
+is satisfied only on a volume using this single-root contract. D8's other
+activation preconditions still apply.
+
+Creating the first snapshot or clone drains deferred state and uses main's
+exact admission. A volume with an additional ROOT also uses main's exact
+path, including in the 64 MiB acceptance cases. The DEV-236 to
+DEV-239 bounds and counterexamples below are the starting point for
+**D10-M**, the separate design for bounded SPACE settlement, closure during
+ordinary writes, and restart.
+
+### Last snapshot deletion and the single-root floor
+
+One 64 MiB v1 image has two ROOTs sharing the live FS tree, 4,096 FREE
+blocks in runs holding just four COW units, and no PENDING, DEAD, ORPHAN
+or TRIM. On main `6607658ae`, the production `SNAPSHOT_DELETE` ioctl
+returns success and installs generation 3 with one ROOT and FREE stock
+`(4,080 blocks, 0 COW units)`. Both images pass the independent full checker with
+exit 0. A cold writable reopen on main succeeds without a write. Slice 2
+returns `RecoverySpace` for the successor with a floor of only one
+four-block node. That is already less than the required first edit plus
+cleanup step.
+
+The remaining releases are PENDING metadata. A slot-only fence can age
+them, but the merged promotion service needs starting FREE for its SPACE
+edits and credits PENDING only after those edits settle. The predecessor
+has no cleanup or promotion to run ahead of deletion. Draining deferred
+state therefore supplies no stock. Recovering the post-image by borrowing
+from PENDING needs a new promotion rule for allocation and restart.
+V1 stores no indication that the selected one-ROOT generation came
+from a multi-root admission, so a mount-local exception would be lost at
+restart.
+
+Proposed transition rule. Keep main's exact mutation preparation and
+publication for funded cuts. Before making deletion of the last additional
+ROOT visible, certify its settled single-root successor with the merged
+service. Return ENOSPC if the successor cannot be funded, retaining the
+snapshot and its references. This requires an explicit exception to
+DEV-240's exact-admission rule for that delete. With that rule unchanged,
+the alternative is a bounded SPACE bootstrap from eligible PENDING that
+can certify the successor, which belongs in the D10-M design.
+
+Check-first evidence is in
+`~/Library/Caches/fastr-rollout/2026-12-03/d10pr3/d10single/`.
+The pinned unlink when `f_bavail = 0` and the 1,800-extent orphan are red
+on main. The standard-size snapshot and clone compatibility check is
+green on main, including exact statfs availability after a cold writable
+reopen. The last-snapshot ioctl and lower-bound replay are a separate host
+reproduction. This plan change activates no production path.
+
+## Original contract and multi-root design record
+
 DEV-225(4) approves the D10 design under DEV-223(2). The contract uses
 BreenFS v1 layout, keys and reference counts. DEV-220 introduced one
 recovery service, DEV-222 gave recovery precedence at the space boundary,
