@@ -1272,10 +1272,16 @@ impl SharedLedger {
     fn release_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
         self.0.lock().release_single_root(free_blocks, contract)
     }
-    fn reserve_single_root(&mut self, free_blocks: u64, contract: SingleRoot, blocks: u64, operation: Operation, data: (u64, u64))
+    fn single_root_hold(&self, contract: SingleRoot) -> u64 {
+        self.0.lock().single_root_hold(contract)
+    }
+    fn charged(&self) -> u64 {
+        self.0.lock().charged()
+    }
+    fn reserve_single_root(&mut self, free_blocks: u64, contract: SingleRoot, blocks: u64, operation: Operation)
         -> Result<Grant, DeniedGrant> {
         let mut ledger = self.0.lock();
-        ledger.reserve_single_root(free_blocks, contract, blocks, operation, data)
+        ledger.reserve_single_root(free_blocks, contract, blocks, operation)
             .map_err(|_| DeniedGrant { charged: ledger.charged(), request: blocks })
     }
     fn settle(&mut self, grant: &mut Grant, blocks: u64) -> Result<(), super::space::Error> {
@@ -2646,30 +2652,20 @@ impl<W: Wait> MountState<W> {
         // scratch generation's grants through replay.
         Ok(Some((growth.level_after(edits).max(paths.fs_height), 4 * (2 * nodes + 1))))
     }
-    fn reserve_blocks(&mut self, blocks: u64, operation: Operation, new_data: u64) -> Result<Grant, AdmissionError> {
+    fn reserve_blocks(&mut self, blocks: u64, operation: Operation) -> Result<Grant, AdmissionError> {
         match self.single_root(operation) {
-            Some(contract) if operation == Operation::Allocate && self.durable_units < contract.floor.units => {
-                return Err(AdmissionError::Other(Errno(ENOSPC)));
-            }
-            Some(contract) => {
-                // Dirty pages in both generations bound the data allocations
-                // still owed by the grants. Namespace and service edits only
-                // allocate four-block tree nodes.
-                let frozen = self.pending.as_ref().map_or(0, |pages| pages.bytes);
-                let held_data = self.dirty_bytes.saturating_add(frozen) / BLOCK_SIZE as u64;
-                self.reservations.reserve_single_root(self.durable.free_blocks, contract, blocks, operation, (held_data, new_data))
-            }
+            Some(contract) => self.reservations.reserve_single_root(self.durable.free_blocks, contract, blocks, operation),
             None => self.reservations.reserve(self.durable.free_blocks, blocks, operation),
         }
         .map_err(AdmissionError::Denied)
     }
-    /// The D10-1R contract for `operation` (DEV-240(2)): admission on a
-    /// volume holding one ROOT, and the deletion that would leave it with one
-    /// (DEV-241). Root creation and other volumes keep main's exact gate.
-    /// Counter arithmetic only.
+    /// The D10-1R contract for `operation` (DEV-240(2), DEV-250): admission
+    /// on a volume holding one ROOT, root creation included, and the deletion
+    /// that would leave it with one (DEV-241). Other volumes keep main's
+    /// exact gate. Counter arithmetic only.
     fn single_root(&self, operation: Operation) -> Option<SingleRoot> {
         let contract = match self.roots.len() {
-            1 => operation != Operation::CreateRoot,
+            1 => true,
             2 => operation == Operation::DeleteSnapshot,
             _ => false,
         };
@@ -2683,46 +2679,42 @@ impl<W: Wait> MountState<W> {
         let floor = self.files.single_root_floor().unwrap_or(Stock { blocks: u64::MAX, units: u64::MAX });
         Some(SingleRoot { live: Stock { blocks, units }, floor })
     }
-    fn low_stock(&self) -> Option<Stock> {
-        let contract = self.single_root(Operation::Unlink)?;
-        (self.durable_units < contract.floor.units).then_some(Stock {
-            blocks: self.durable.free_blocks,
-            units: self.durable_units,
+    /// The installed cut of a one-ROOT volume holds fewer units than H.
+    fn below_hold(&self) -> bool {
+        self.single_root(Operation::Allocate).is_some_and(|contract| {
+            self.durable_units < self.reservations.single_root_hold(contract)
         })
     }
 
     /// Settle the same edits against a private copy before changing
-    /// namespace, metadata or page-cache state.
+    /// namespace, metadata or page-cache state. The release is admitted
+    /// only when the settled post-image of the open generation still covers
+    /// R at its own geometry (DEV-250(2b), DEV-241).
     #[inline(never)]
     fn trial_release(
         &mut self,
-        operation: Operation,
         bound: u64,
         edit: impl FnOnce(&mut FilesView<W>) -> Result<(), ops::Error>,
     ) -> Result<FilesView<W>, AdmissionError> {
         if self.files.log.is_some() || self.dirty_bytes != 0 {
             return Err(AdmissionError::ReleaseViewBusy);
         }
-        let last_root = self.roots.len() == 2 && operation == Operation::DeleteSnapshot;
-        let before = self.low_stock();
         let trial = self.files.admission_copy(self.files.store().sibling());
         let mut trial = self.observed(trial)?;
         let result = (|| {
             edit(&mut trial)?;
             trial.prepare_commit_trimming(bound, None)?;
             let (blocks, units) = trial.free_capacity();
-            let stock = Stock { blocks, units };
-            let permitted = if last_root {
-                stock.covers(trial.single_root_floor().map_err(|_| ops::Error::ENOSPC)?)
-            } else {
-                let Some(before) = before else { return Err(ops::Error::EIO); };
-                let (released_blocks, released_units) = trial.release_stock(bound)?;
-                units > 0 && released_blocks >= before.blocks && released_units >= before.units
-            };
-            if !permitted { return Err(ops::Error::ENOSPC); }
-            Ok(())
+            let floor = trial.single_root_floor().map_err(|_| ops::Error::ENOSPC)?;
+            Ok((Stock { blocks, units }).covers(floor))
         })();
-        self.observed(result)?;
+        if !self.observed(result)? {
+            // A refusal, like main's: the pressure path waits for any
+            // publication that can promote PENDING, then revalidates
+            // (DEV-250(2d)). The trial edited a private copy, so the
+            // namespace, metadata and page cache are as they were.
+            return Err(AdmissionError::Denied(DeniedGrant { charged: self.reservations.charged(), request: 0 }));
+        }
         Ok(trial)
     }
 
@@ -2734,7 +2726,7 @@ impl<W: Wait> MountState<W> {
         edit: impl FnOnce(&mut FilesView<W>) -> Result<(), ops::Error>,
     ) -> Result<(), AdmissionError> {
         self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-        let trial = self.trial_release(operation, bound, edit)?;
+        let trial = self.trial_release(bound, edit)?;
         let blocks = trial.admission_allocated().saturating_sub(self.files.admission_allocated());
         let grant = self.reservations.reserve(self.durable.free_blocks, blocks, operation)
             .map_err(|_| Errno(ENOSPC))?;
@@ -2743,6 +2735,18 @@ impl<W: Wait> MountState<W> {
         self.metadata_edits = self.metadata_edits.wrapping_add(1);
         self.files.files = trial;
         Ok(())
+    }
+
+    /// A release whose estimate the R floor refuses on a one-ROOT volume is
+    /// settled privately instead (DEV-250(2b)). Far above R the estimate is
+    /// granted and the release runs main's path. While the open generation
+    /// retains grants, the refusal stands instead: the pressure path
+    /// publishes them, as on main, and the release retries against a
+    /// settled ledger (DEV-250(2d)).
+    fn release_settles(&self, operation: Operation, result: &Result<impl Sized, AdmissionError>) -> bool {
+        matches!(result, Err(AdmissionError::Denied(_)))
+            && self.grants.is_empty()
+            && self.single_root(operation).is_some()
     }
 
     /// Called with mutation admission held, before publishing dirty pages or
@@ -2818,7 +2822,7 @@ impl<W: Wait> MountState<W> {
             let blocks = (1 + metadata + 4 + (first_write_space - self.first_write_space))
                 .checked_add(unpaid).and_then(|blocks| blocks.checked_add(extra)).ok_or(Errno(ENOSPC))?;
             self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-            let grant = self.reserve_blocks(blocks, operation, 1)?;
+            let grant = self.reserve_blocks(blocks, operation)?;
             return Ok(DataGrant { grant, metadata: metadata + 4, first_write_space, funded_debt,
                 replay_space: replay.map(|(_, space)| space), drain_growth: 1 });
         }
@@ -2859,7 +2863,7 @@ impl<W: Wait> MountState<W> {
         let grant = if checked {
             self.reservations.reserve(self.durable.free_blocks, blocks, operation).map_err(AdmissionError::Denied)
         } else {
-            self.reserve_blocks(blocks, operation, new_pages)
+            self.reserve_blocks(blocks, operation)
         };
         grant.map(|grant| DataGrant { grant, metadata, first_write_space: self.first_write_space, funded_debt,
                 replay_space: None, drain_growth: pages.saturating_mul(511) })
@@ -2927,7 +2931,7 @@ impl<W: Wait> MountState<W> {
                 let blocks = blocks.checked_add(current.saturating_sub(self.metadata_reserved))
                     .ok_or(Errno(ENOSPC))?;
                 self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-                let grant = self.reserve_blocks(blocks, Operation::Allocate, 0)?;
+                let grant = self.reserve_blocks(blocks, Operation::Allocate)?;
                 return Ok(MetadataGrant { grant, replay_space: Some(space) });
             }
             return self.reserve_metadata(&[dir], 5, true, false, Operation::Allocate).map(Into::into);
@@ -2999,7 +3003,7 @@ impl<W: Wait> MountState<W> {
         let standalone = estimate.blocks().map_err(|_| Errno(ENOSPC))?;
         let blocks = standalone.max(combined.saturating_sub(self.metadata_reserved));
         self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-        self.reserve_blocks(blocks, operation, estimate.data_blocks)
+        self.reserve_blocks(blocks, operation)
     }
     fn finish_metadata<T>(&mut self, objects: &[u64], reservation: impl Into<MetadataGrant>, result: Result<T, ops::Error>) -> Result<T, Errno> {
         let MetadataGrant { mut grant, replay_space } = reservation.into();
@@ -3526,7 +3530,7 @@ struct FrozenGeneration<W: Wait + 'static> {
     // grants the work.
     reap: bool,
     single_root: bool,
-    low_stock: bool,
+    below_hold: bool,
     unchanged: bool,
     free_blocks: u64,
 }
@@ -3567,7 +3571,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
         if self.single_root {
             let floor = floor.ok()?;
             let contract = SingleRoot { live: Stock { blocks: live.0, units: live.1 }, floor };
-            self.ledger.reserve_single_root(self.free_blocks, contract, blocks, operation, (0, 0)).ok()
+            self.ledger.reserve_single_root(self.free_blocks, contract, blocks, operation).ok()
         } else {
             self.ledger.reserve(self.free_blocks, blocks, operation).ok()
         }
@@ -3582,7 +3586,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
             preemption_point();
             #[cfg(test)] publication_phases::visit(0);
             let mut stamps = stamps.for_publication(self.commit.generation());
-            if self.low_stock {
+            if self.below_hold {
                 // Atime is optional here. It cannot spend the COW unit
                 // that lets a depleted writable mount release user data.
                 stamps.access = 0;
@@ -4823,18 +4827,15 @@ impl<W: Wait + 'static> BreenFs<W> {
                 self.retain_namespace_victim(state, victim, inode)?
             } else { None };
             let operation = if directory { Operation::Rmdir } else { Operation::Unlink };
-            let grant = if state.low_stock().is_some() {
-                if !directory && inode.nlink == 1 && state.nodes.get(&victim)
-                    .is_some_and(|entry| entry.vnode_count(state.overlay.as_deref()) != 0) {
-                    return Err(Errno(ENOSPC).into());
-                }
+            let estimated = state.reserve_metadata(&[dir, victim], 5, false, !directory, operation);
+            let grant = if state.release_settles(operation, &estimated) {
                 let bound = self.inner.mounted_root.device.reuse_bound();
                 state.settle_release(operation, bound, |files| {
                     if directory { files.rmdir(dir, name, now()) } else { files.unlink(dir, name, now()) }
                 })?;
                 None
             } else {
-                Some(state.reserve_metadata(&[dir, victim], 5, false, !directory, operation)?)
+                Some(estimated?)
             };
             Ok((grant, victim, pin))
         })?;
@@ -6321,9 +6322,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             // Releases a pinned reader can still reach stay PENDING (design 7.1).
             let batch = trim.is_some().then_some(&mut trimmed);
             let bound = self.inner.mounted_root.device.reuse_bound();
-            // A fence that only advances the reuse generation does not need
-            // to spend a COW unit replacing an identical ROOT record.
-            let unchanged = frozen.single_root && frozen.unchanged && touched.is_empty()
+            // Below the hold, a fence that only advances the reuse generation
+            // does not spend a COW unit replacing an identical ROOT record.
+            let unchanged = frozen.below_hold && frozen.unchanged && touched.is_empty()
                 && trim.is_none() && !files.has_orphans();
             let fs_height = u64::from(files.root_pointer().level);
             let txn = if unchanged {
@@ -6675,7 +6676,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             ledger: state.reservations.clone(),
             reap,
             single_root: state.roots.len() == 1,
-            low_stock: state.low_stock().is_some(),
+            below_hold: state.below_hold(),
             unchanged,
             free_blocks: state.durable.free_blocks,
         }))
@@ -7436,7 +7437,6 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             blocks: sb.total_blocks,
             free_blocks: sb.free_blocks,
             available_blocks: match state.single_root(Operation::Allocate) {
-                Some(contract) if state.durable_units < contract.floor.units => 0,
                 Some(contract) => state.reservations.available_single_root(sb.free_blocks, contract),
                 None => state.reservations.available(sb.free_blocks),
             },
@@ -8433,13 +8433,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     (changed, state.files.prepare_inode(node.ino, changed).map_err(errno)?)
                 };
                 let grant = if size < inode.size {
-                    let checked = state.low_stock().is_some();
-                    if checked {
-                        state.trial_release(Operation::Truncate,
-                            self.inner.mounted_root.device.reuse_bound(),
+                    let estimated = state.reserve_shrink(node.ino, floor, mapped_tail, false);
+                    if state.release_settles(Operation::Truncate, &estimated) {
+                        // The settled first batch covers R; later batches
+                        // are the cleanup service's, under the same floor.
+                        state.trial_release(self.inner.mounted_root.device.reuse_bound(),
                             |files| files.preview_shrink(node.ino, changed, mapped_tail))?;
+                        state.reserve_shrink(node.ino, floor, mapped_tail, true)?
+                    } else {
+                        estimated?
                     }
-                    state.reserve_shrink(node.ino, floor, mapped_tail, checked)?
                 } else {
                     state.reserve_data(node.ino, floor, usize::from(mapped_tail), Operation::Allocate, false)?
                 };
@@ -8736,13 +8739,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                         return Err(Errno(ENODATA).into());
                     }
                     state.root_change(ino, &self.inner.root_frozen)?;
-                    if state.low_stock().is_some() {
+                    let estimated = state.reserve_metadata(&[ino], 2, false, false, Operation::RemoveXattr);
+                    if state.release_settles(Operation::RemoveXattr, &estimated) {
                         state.settle_release(Operation::RemoveXattr,
                             self.inner.mounted_root.device.reuse_bound(),
                             |files| files.xattr(ino, name, None, now()))?;
                         return Ok(None);
                     }
-                    Ok(Some(state.reserve_metadata(&[ino], 2, false, false, Operation::RemoveXattr)?))
+                    Ok(Some(estimated?))
                 })?;
                 let _edit = self.inner.costs.span(CostOp::Xattr, CostPhase::Edit);
                 if let Some(grant) = grant {

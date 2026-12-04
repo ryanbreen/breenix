@@ -114,12 +114,15 @@ pub(crate) fn recover_detailed(
         if chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
             return Err(Failure::new(Error::ReadOnly, "writable-features", chosen_block, "writable-features"));
         }
-        // D10-1R (DEV-240(2), DEV-241): a cut with one ROOT is writable only
-        // when the bounded service certifies its cleanup schedule and handoff.
-        // Decide before any write, including slot repair (DEV-225(4a)).
+        // D10-1R (DEV-240(2), DEV-250(2e)): a cut with one ROOT is writable
+        // at R, or when the bounded service certifies a non-decreasing
+        // schedule that restores R. Decide before any write, including slot
+        // repair (DEV-225(4a)).
         let certificate = if single_root {
-            Some(service::evaluate(device, &chosen, &service::single_root_price)
-                .map_err(|error| service_failure(error, "recovery-evaluate", chosen.space_root.addr))?)
+            let certificate = service::evaluate(device, &chosen, &service::single_root_price)
+                .map_err(|error| service_failure(error, "recovery-evaluate", chosen.space_root.addr))?;
+            report_evaluation(&chosen, &certificate);
+            Some(certificate)
         } else {
             None
         };
@@ -238,6 +241,21 @@ fn reclaim_orphans(
     Ok(chosen)
 }
 
+/// The evaluation's work and in-kernel heap high-water mark on the serial
+/// console (DEV-250(4)). Out of line, off the boot stack's recovery frame.
+#[inline(never)]
+fn report_evaluation(chosen: &Superblock, certificate: &service::Certificate) {
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    {
+        let work = certificate.work();
+        crate::serial_println!(
+            "\n[breenfs] recovery-evaluation generation={} receipts={} heap_peak_bytes={} meter_peak_bytes={}",
+            chosen.generation, certificate.receipts().len(), work.heap_peak_bytes, work.peak_bytes);
+    }
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    let _ = (chosen, certificate);
+}
+
 /// Distinguish a space refusal from a failed scan or replay.
 fn service_failure(error: service::Error, stage: &'static str, block: u64) -> Failure {
     let (error, stage, expected) = match error {
@@ -245,7 +263,7 @@ fn service_failure(error: service::Error, stage: &'static str, block: u64) -> Fa
         service::Error::Memory => (no_memory(()), stage, "certified-cleanup"),
         service::Error::Tree(error) => (tree_error(error), stage, "readable-cleanup"),
         service::Error::Commit(error) => (error, stage, "durable-cleanup"),
-        service::Error::Pinned(_) | service::Error::Stale | service::Error::Invalid | service::Error::Limit | service::Error::UnfundedCleanup => (Error::EIO, stage, "certified-cleanup"),
+        service::Error::Pinned(_) | service::Error::Stale | service::Error::Invalid | service::Error::Limit => (Error::EIO, stage, "certified-cleanup"),
     };
     Failure::new(error, stage, block, expected)
 }

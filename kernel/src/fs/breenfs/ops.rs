@@ -1283,11 +1283,6 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.txn.admission_allocated()
     }
 
-    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
-    pub(super) fn release_stock(&self, bound: u64) -> Result<(u64, u64), Error> {
-        Ok(self.txn.release_stock(bound)?)
-    }
-
     pub fn restart_journaled(&mut self, store: S) -> Result<Self, Error> {
         let state = space::index_memory(|| self.copy_state(true))?;
         let txn = self.txn.journaled_restart(store)?;

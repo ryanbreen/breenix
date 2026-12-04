@@ -16,7 +16,10 @@ for base in ("unlink-edge-", "dead-edge-"):
 UNLINK_EDGE = KIND in ("unlink-edge", "invalid-stock")
 GROWTH_ORPHAN = KIND == "wide-growth-orphan"
 FRAGMENTED = KIND.startswith("fragmented-8g")
-FRAGMENTED_ORPHAN = int(KIND.removeprefix("fragmented-8g-")) if KIND.startswith("fragmented-8g-") else 1
+# "fragmented-8g-E" or "fragmented-8g-E-uN": E orphan extents, N tail COW units.
+FRAGMENTED_SPEC = KIND.removeprefix("fragmented-8g-").split("-u") if KIND.startswith("fragmented-8g-") else ["1"]
+FRAGMENTED_ORPHAN = int(FRAGMENTED_SPEC[0])
+TAIL_UNITS = int(FRAGMENTED_SPEC[1]) if len(FRAGMENTED_SPEC) > 1 else 8192
 FREE_ORPHAN = KIND == "wide-free-orphan"
 DEAD_EDGE = KIND == "dead-edge"
 TOTAL = 2_097_152 if FRAGMENTED else (65536 if GROWTH_ORPHAN else (16384 if UNLINK_EDGE or DEAD_EDGE else 32768))
@@ -137,10 +140,10 @@ def records(node_count):
     if FRAGMENTED:
         # Pair one allocated block with one isolated FREE block through
         # the fragmented portion. The tail supplies 8192 COW units.
-        tail = PENDING_START - 32768
+        tail = PENDING_START - 4 * TAIL_UNITS
         runs = [(addr, 1) for addr in range(used, tail, 2)]
         free = [(addr + 1, 1) for addr, _ in runs]
-        return runs, free + [(tail, 32768)]
+        return runs, free + [(tail, 4 * TAIL_UNITS)]
     if WIDE_ORPHAN:
         free_start = PENDING_START - FREE_COUNT
         # Use live refs to make the tree wide, leaving one FREE run so the
@@ -224,7 +227,7 @@ while True:
     addresses = list(range(20, 20 + 4 * node_count, 4))
     space_records = [((addr, 0x80, size), reference(3, size)) for addr, size in data_runs]
     space_records += [((FREE, 0x81, addr), pack("<Q", size)) for addr, size in free_runs]
-    if LOW or UNLINK_EDGE:
+    if LOW or (UNLINK_EDGE and EDGE_UNITS is None):
         space_records.append(((FREE + 16, 0x82, PENDING_START),
                               pack("<2Q", TOTAL - 4 - PENDING_START, 1 if LOW else 2)))
     first_dead = fs_count + int(TRIM)
@@ -261,7 +264,7 @@ if not FRAGMENTED:
 free_blocks = sum(length for _, length in free_runs)
 node_units = sum(length // 4 for _, length in free_runs)
 if FRAGMENTED:
-    assert free_blocks > 1_000_000 and node_units == 8192
+    assert free_blocks > 1_000_000 and node_units == TAIL_UNITS
 else:
     assert (free_blocks, node_units) == (FREE_COUNT, UNITS)
 for ring, start in enumerate((16, TOTAL - 4)):

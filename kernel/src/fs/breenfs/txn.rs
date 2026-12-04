@@ -647,23 +647,6 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         Ok(copy)
     }
 
-    /// Credit newly quarantined ranges only to the settled operation that
-    /// released them. Their placement is evaluated after coalescing, while
-    /// their actual reuse still waits for the ordinary generation fence.
-    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
-    pub(super) fn release_stock(&self, bound: u64) -> Result<(u64, u64), Error> {
-        if bound < self.generation {
-            return Ok(self.free_capacity());
-        }
-        let mut free = self.state.free.try_clone()?;
-        for (start, length, released) in self.state.quarantine.runs() {
-            if released == self.generation {
-                free.insert(start, length)?;
-            }
-        }
-        Ok(free.capacity())
-    }
-
     #[cfg(any(test, target_os = "none", target_os = "breenix"))]
     pub(super) fn admission_allocated(&self) -> u64 {
         self.allocated_blocks

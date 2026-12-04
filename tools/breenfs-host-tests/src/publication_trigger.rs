@@ -114,7 +114,7 @@ fn populated_replay_publishes_reservations_in_background() {
         .map_or(free - state.reservations.outstanding(), |contract| state.reservations.release_single_root(free, contract)) + 1;
     assert!(blocks <= state.durable.free_blocks);
     let (mut state, grant) = fs.reserve_with_pressure(CostOp::Unlink, state,
-        || Ok(fs.inner.state.lock()), |s| s.reserve_blocks(blocks, Operation::Unlink, 0)).unwrap();
+        || Ok(fs.inner.state.lock()), |s| s.reserve_blocks(blocks, Operation::Unlink)).unwrap();
     state.reservations.release(grant);
     drop(state);
     assert_eq!(attribution(), 1, "backstop publication must retain exact attribution");

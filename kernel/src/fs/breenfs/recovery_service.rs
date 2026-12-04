@@ -18,6 +18,11 @@ use core::cell::Cell;
 const ROOT_OBJECT: u64 = 0xffff_ffff_ffff_ff10;
 const PENDING_OBJECT: u64 = 0xffff_ffff_ffff_ff30;
 const SLICE: usize = 16;
+// The largest cleanup step. Each step first tries this many items and halves
+// until the cut funds it, so a step depends only on its cut and a restart
+// certifies the same handoff. Far above R one step reclaims 4,096 items, close
+// to main's single-transaction reclaim (DEV-250(3)).
+const MAX_STEP: usize = 4096;
 // A streaming walk retains one decoded path and a single decoding's raw
 // bytes and occupancy buffer. Trial caches are charged separately.
 const WALK_SCRATCH: usize = 512 * 1024;
@@ -25,7 +30,6 @@ const WALK_SCRATCH: usize = 512 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     RecoverySpace,
-    UnfundedCleanup,
     Limit,
     Pinned(u64),
     Stale,
@@ -76,6 +80,22 @@ pub struct Work {
     pub items: u64,
     pub fetches: u64,
     pub peak_bytes: usize,
+    /// The kernel heap's highest growth over its holding at the start of
+    /// evaluation, sampled at each charge (DEV-250(4)). Host builds have no
+    /// kernel heap to sample and report 0.
+    pub heap_peak_bytes: usize,
+}
+
+/// Bytes the kernel heap's layers hold now. A host build has no kernel heap.
+fn heap_held() -> usize {
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    {
+        crate::memory::kmem::heap_frames().0.saturating_mul(4096)
+    }
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    {
+        0
+    }
 }
 
 // Retained buffers and transient scratch are charged separately. Each
@@ -112,6 +132,7 @@ struct Meter {
     retained: Cell<usize>,
     scratch: Cell<usize>,
     limited: Cell<bool>,
+    heap_base: usize,
 }
 impl Meter {
     fn new(blocks: u64) -> Self {
@@ -121,7 +142,14 @@ impl Meter {
             retained: Cell::default(),
             scratch: Cell::default(),
             limited: Cell::default(),
+            heap_base: heap_held(),
         }
+    }
+
+    fn sample_heap(&self) {
+        let mut work = self.work.get();
+        work.heap_peak_bytes = work.heap_peak_bytes.max(heap_held().saturating_sub(self.heap_base));
+        self.work.set(work);
     }
 
     fn count(&self, attempts: u64, items: u64, fetches: u64) -> Result<(), Error> {
@@ -138,6 +166,8 @@ impl Meter {
     }
 
     fn bytes(&self, cell: &Cell<usize>, extra: usize) -> Result<(), Error> {
+        // Charges precede their allocations: this sees the previous one.
+        self.sample_heap();
         let next = cell.get().checked_add(extra).ok_or(Error::Limit)?;
         let peak = self
             .scratch
@@ -255,6 +285,9 @@ pub struct Geometry {
     pub space_root: BlockPtr,
     pub space_nodes: u64,
     pub named_roots: usize,
+    /// The highest writable FS root level at the step's starting cut.
+    /// Cleanup only removes FS items, so no successor is taller.
+    pub fs_height: u64,
 }
 
 /// Durable route appraisal is supplied by the caller. Slice 2 consumes a
@@ -371,6 +404,15 @@ fn root(store: &impl NodeStore, space: BlockPtr, id: u64) -> Result<Root, Error>
     Ok(Root::decode(&bytes)?)
 }
 
+/// The highest level among the cut's writable FS roots.
+fn fs_height(store: &impl NodeStore, sb: &Superblock, census: &Census) -> Result<u64, Error> {
+    let mut height = 0;
+    for &id in &census.roots {
+        height = height.max(u64::from(root(store, sb.space_root, id)?.root.level));
+    }
+    Ok(height)
+}
+
 fn mandatory(
     store: &impl NodeStore,
     sb: &Superblock,
@@ -422,6 +464,7 @@ fn mandatory(
 
 fn edit_inode(
     txn: &mut Transaction<'_, Store<'_>>,
+    meter: &Meter,
     sb: &Superblock,
     action: Action,
 ) -> Result<usize, Error> {
@@ -452,6 +495,8 @@ fn edit_inode(
     };
     let lower = stop.saturating_sub(255 * block);
     let mut batch = Vec::new();
+    let entry = core::mem::size_of::<(format::Key, Option<Extent>)>();
+    meter.bytes(&meter.scratch, limit.saturating_add(1).saturating_mul(entry))?;
     batch
         .try_reserve_exact(limit + 1)
         .map_err(|_| Error::Memory)?;
@@ -567,11 +612,13 @@ fn prepare_trial(
     ledger: &Ledger,
     txn: &mut Transaction<'_, Store<'_>>,
 ) -> Result<Candidate, Error> {
+    let fs_height = fs_height(&txn.view(), sb, census)?;
     let geometry = |generation, space_root, space_nodes| Geometry {
         generation,
         space_root,
         space_nodes,
         named_roots: census.named_roots,
+        fs_height,
     };
     let before = PricedCut {
         generation: sb.generation,
@@ -586,7 +633,7 @@ fn prepare_trial(
     let mut promotion_bound = 0;
     match action {
         Action::Orphan { .. } | Action::Trim { .. } => {
-            item_edits = edit_inode(txn, sb, action)?
+            item_edits = edit_inode(txn, store.meter, sb, action)?
         }
         Action::Reap => {
             txn.reap_step()?.ok_or(Error::Invalid)?;
@@ -894,14 +941,16 @@ fn restart_fits(limits: &Limits, now: Work, total: Work, nodes: u64, pending_ite
             .is_some_and(|n| n <= limits.fetches)
 }
 
-/// D10-1R (DEV-240(2)): the price of a cut with one ROOT. With no other root
-/// there is no deletion route for cleanup to keep funded, so each step needs
-/// only its own peak and the handoff keeps the evaluator's one-node terminal.
-pub fn single_root_price(_: Geometry) -> Result<Stock, Error> {
-    Ok(Stock {
-        blocks: 0,
-        units: 0,
-    })
+/// D10-1R (DEV-250(2e)): the price of a cut with one ROOT is R, recovery's
+/// first COW edit plus one bounded cleanup step at the cut's geometry. A step
+/// from at least R must keep R; below R only a non-decreasing step is
+/// admitted, and the handoff needs R.
+pub fn single_root_price(geometry: Geometry) -> Result<Stock, Error> {
+    Ok(super::reserve::single_root_floor(
+        geometry.fs_height,
+        u64::from(geometry.space_root.level),
+        geometry.space_nodes,
+    )?)
 }
 
 /// The ROOT ID when `sb` holds exactly one ROOT item. The walk reads the
@@ -942,7 +991,6 @@ pub fn evaluate(
         },
         selected,
     )?;
-    let initial_units = census.state.free().capacity().1;
     let ledger = Ledger::new(selected.global_reserve);
     let mut current = selected.clone();
     let mut receipts = Vec::new();
@@ -962,6 +1010,7 @@ pub fn evaluate(
             space_root: current.space_root,
             space_nodes: census.state.recovery_space_nodes(),
             named_roots: census.named_roots,
+            fs_height: fs_height(&reader, &current, &census)?,
         })?;
         let terminal = Stock {
             blocks: floor.blocks.max(4),
@@ -983,7 +1032,8 @@ pub fn evaluate(
         }
         if candidate.is_none() {
             if let Some(action) = must {
-                for limit in [16, 8, 4, 2, 1] {
+                let mut limit = MAX_STEP;
+                while limit != 0 {
                     let action = match action {
                         Action::Orphan { root, inode, .. } => Action::Orphan { root, inode, limit },
                         Action::Trim {
@@ -1000,6 +1050,7 @@ pub fn evaluate(
                     if candidate.is_some() {
                         break;
                     }
+                    limit /= 2;
                 }
             }
         }
@@ -1029,11 +1080,15 @@ pub fn evaluate(
                 }
             }
         }
-        let receipt = candidate.as_ref().ok_or(if initial_units == 0 {
-            Error::RecoverySpace
-        } else {
-            Error::UnfundedCleanup
-        })?.receipt;
+        let Some(receipt) = candidate.as_ref().map(|candidate| candidate.receipt) else {
+            // DEV-250(2e): a cut holding R is writable even when no further
+            // step keeps R. The mounted writer reclaims what remains, as on
+            // main. Below R no restoring schedule exists: recovery space.
+            if free.covers(terminal) {
+                break None;
+            }
+            return Err(Error::RecoverySpace);
+        };
         meter.bytes(
             &meter.retained,
             2 * (core::mem::size_of::<Receipt>() + core::mem::size_of::<(Work, u64, usize, usize)>()),
@@ -1044,6 +1099,7 @@ pub fn evaluate(
         current = advance_overlay(&mut census, &mut candidate, &mut overlay, &meter)?;
         restart_cuts.push((meter.work.get(), census.state.recovery_space_nodes(), census.pending.len(), root_cursor));
     };
+    meter.sample_heap();
     let work = meter.work.get();
     if !restart_cuts
         .into_iter()

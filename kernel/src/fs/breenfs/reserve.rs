@@ -66,8 +66,8 @@ impl Estimate {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     Allocate,
-    /// Snapshot, writable clone or empty ROOT creation: the ordinary gate
-    /// of main, unchanged on any volume (DEV-240(2)).
+    /// Snapshot, writable clone or empty ROOT creation: main's ordinary
+    /// gate, plus the hold on a volume holding one ROOT (DEV-250(4)).
     CreateRoot,
     Unlink,
     Rmdir,
@@ -330,57 +330,44 @@ impl Ledger {
         self.charged().saturating_sub(spent)
     }
 
-    /// Report availability for an unspecified allocation, whose entire
-    /// request and outstanding grants may need split data placement.
+    /// The ordinary hold H = max(G/4, R) in COW units (DEV-250(2)).
+    pub fn single_root_hold(&self, contract: SingleRoot) -> u64 {
+        (self.global_reserve / 4).max(contract.floor.units)
+    }
+
+    /// Ordinary availability on a volume holding one ROOT, and f_bavail:
+    /// main's block formula plus one unit guard. Granted blocks count four
+    /// to a unit, so an ordinary grant leaves `U - units >= H` (DEV-250(2a)).
+    /// Far above H this is main's figure less at most H's blocks.
     pub fn available_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
-        let hold = (self.global_reserve / 4).max(contract.floor.units);
-        let units = contract.live.units;
-        let limit = units.saturating_sub(hold).saturating_mul(4)
-            .min(units.saturating_sub(contract.floor.units));
-        self.available(free_blocks).min(limit.saturating_sub(self.unspent_blocks(free_blocks, contract)))
+        let hold = self.single_root_hold(contract);
+        let guard = contract.live.units.saturating_sub(hold).saturating_mul(4)
+            .saturating_sub(self.unspent_blocks(free_blocks, contract));
+        self.available(free_blocks).min(guard)
     }
 
-    /// Four-block node allocations take exactly one COW unit. Each data
-    /// block may take a whole unit, even if the allocator splits a run.
-    fn ordinary_single_root(&self, free_blocks: u64, contract: SingleRoot, held_data: u64, new_data: u64) -> u64 {
-        let unspent = self.unspent_blocks(free_blocks, contract);
-        let held_data = held_data.min(unspent);
-        let held_units = held_data + (unspent - held_data).div_ceil(4);
-        let available_units = contract.live.units.saturating_sub(contract.floor.units)
-            .saturating_sub(held_units);
-        let Some(node_units) = available_units.checked_sub(new_data) else { return 0; };
-        let floor_limit = node_units.saturating_mul(4).saturating_add(new_data);
-        let hold = (self.global_reserve / 4).max(contract.floor.units);
-        let hold_limit = contract.live.units.saturating_sub(hold).saturating_mul(4)
-            .saturating_sub(unspent);
-        self.available(free_blocks).min(hold_limit).min(floor_limit)
-    }
-
-    /// The largest release grant on a volume holding one ROOT. A release
-    /// keeps main's exemption from the global reserve but stops at the
-    /// recovery floor in both blocks and node units, which funds a released
-    /// victim's first cleanup step (DEV-225(4f)).
+    /// The largest release or cleanup-service grant on a volume holding one
+    /// ROOT. A release keeps main's exemption from the global reserve and
+    /// may draw below the hold, down to R in both blocks and node units,
+    /// which funds a released victim's first cleanup step (DEV-250(2b, 2c)).
     pub fn release_single_root(&self, free_blocks: u64, contract: SingleRoot) -> u64 {
         let blocks = free_blocks.saturating_sub(self.charged()).saturating_sub(contract.floor.blocks);
         let units = contract.live.units.saturating_sub(contract.floor.units).saturating_mul(4);
         blocks.min(units.saturating_sub(self.unspent_blocks(free_blocks, contract)))
     }
 
-    /// Admission on a volume holding one ROOT: ordinary allocation stops at
-    /// the hold and a release at the recovery floor. A refusal records the
-    /// operation's own limit last.
+    /// Admission on a volume holding one ROOT: ordinary allocation, root
+    /// creation included, stops at the hold and a release at the recovery
+    /// floor. A refusal records the operation's own limit last.
     pub fn reserve_single_root(
         &mut self,
         free_blocks: u64,
         contract: SingleRoot,
         blocks: u64,
         operation: Operation,
-        (held_data, new_data): (u64, u64),
     ) -> Result<Grant, Error> {
         let limit = match operation {
-            Operation::Allocate | Operation::CreateRoot => {
-                self.ordinary_single_root(free_blocks, contract, held_data, new_data)
-            }
+            Operation::Allocate | Operation::CreateRoot => self.available_single_root(free_blocks, contract),
             Operation::Unlink
             | Operation::Rmdir
             | Operation::Truncate

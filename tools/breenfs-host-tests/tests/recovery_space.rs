@@ -72,6 +72,11 @@ fn full_check(device: &RecordingDevice, tag: &str) {
     );
 }
 
+/// No route price: the evaluator's own work and restart bounds.
+fn unpriced(_: recovery_service::Geometry) -> Result<Stock, recovery_service::Error> {
+    Ok(Stock { blocks: 0, units: 0 })
+}
+
 fn floor(geometry: recovery_service::Geometry) -> Result<Stock, recovery_service::Error> {
     // This fixture has either no named root or a single detached root. The
     // slice-1 bound is repriced at the real settled SPACE level/node census.
@@ -107,8 +112,9 @@ fn finish(device: &RecordingDevice, pinned: bool) -> Superblock {
     );
     let receipts = certificate.receipts();
     if pinned {
-        assert!(receipts.iter().any(|step| step.space_splits != 0));
-        assert!(receipts.iter().any(|step| step.space_retirements != 0));
+        // DEV-250(3): steps of up to 4,096 extents free adjacent blocks
+        // that coalesce, so this fixture no longer splits SPACE; replay
+        // stops at the first promotion a pinned reader defers.
         assert!(receipts
             .iter()
             .any(|step| matches!(step.action, Action::Promote { .. })));
@@ -224,7 +230,7 @@ fn check_cut(device: &RecordingDevice, sb: &Superblock, step: &Receipt) {
         root, inode, limit, ..
     } = step.action
     {
-        assert!(step.item_edits <= limit + 4 && limit <= 16);
+        assert!(step.item_edits <= limit + 4 && limit <= 4096);
         assert!(step.fs_allocations > 0);
         assert!(step.space_allocations > 0);
         assert!(step.space_edits > step.ref_edits);
@@ -613,7 +619,12 @@ fn wide_space_orphan_recovers_and_restarts_at_each_cut() {
     assert!(space_nodes > 2_563);
 
     let started = Instant::now();
-    let certificate = recovery_service::evaluate(&disk, &installed, &recovery_service::single_root_price)
+    // At 2,560 units this cut is below R (whole-tree SPACE pricing), so
+    // writable recovery refuses it (DEV-250(2e)). The restart work bound is
+    // the evaluator's, checked here with no route price.
+    assert_eq!(recovery_service::evaluate(&disk, &installed, &recovery_service::single_root_price).err(),
+        Some(recovery_service::Error::RecoverySpace));
+    let certificate = recovery_service::evaluate(&disk, &installed, &unpriced)
         .expect("a sparse SPACE tree must not exhaust the restart work budget");
     let evaluation = started.elapsed();
     assert!(disk.events().is_empty());
@@ -625,13 +636,13 @@ fn wide_space_orphan_recovers_and_restarts_at_each_cut() {
         &mut installed,
         &certificate,
         || u64::MAX,
-        &recovery_service::single_root_price,
+        &unpriced,
         |cut, _| {
             let started = Instant::now();
             cuts += 1;
             let selected = recover::recover(&disk, false).unwrap();
             assert_eq!(&selected, cut);
-            let restart = recovery_service::evaluate(&disk, &selected, &recovery_service::single_root_price).unwrap();
+            let restart = recovery_service::evaluate(&disk, &selected, &unpriced).unwrap();
             assert_eq!(restart.handoff(), certificate.handoff());
             restart_time += started.elapsed();
         },
@@ -641,7 +652,13 @@ fn wide_space_orphan_recovers_and_restarts_at_each_cut() {
     assert!(cuts > 1);
     assert!(!file(&disk, &installed, 1).has_orphans());
     assert_eq!(extent_count(&disk, &installed, 1, 16), 0);
-    full_check(&disk, "wide-orphan");
+    // Format invariants hold; the only error is RS1, since the unpriced
+    // schedule ends below R (DEV-250(2e)).
+    let output = checker(&disk, "wide-orphan");
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    let diagnostics = String::from_utf8(output.stdout).unwrap();
+    let errors: Vec<_> = diagnostics.lines().filter(|line| !line.starts_with("warning ")).collect();
+    assert!(errors.len() == 1 && errors[0].starts_with("error RS1 recovery-space "), "{errors:?}");
 }
 
 #[test]
@@ -674,7 +691,9 @@ fn single_root_recovery_budget_follows_wider_geometry() {
     let files = file(&disk, &installed, 1);
     assert!(files.has_orphans());
     assert!(files.reservation_paths(18).unwrap().space_nodes > 4_889);
-    let certificate = recovery_service::evaluate(&disk, &installed, &recovery_service::single_root_price)
+    assert_eq!(recovery_service::evaluate(&disk, &installed, &recovery_service::single_root_price).err(),
+        Some(recovery_service::Error::RecoverySpace), "below R at whole-tree SPACE pricing");
+    let certificate = recovery_service::evaluate(&disk, &installed, &unpriced)
         .expect("the larger geometry funds and admits the orphan cleanup");
     assert!(certificate.handoff().generation > installed.generation);
     assert!(disk.events().is_empty());
@@ -706,7 +725,7 @@ fn single_root_allowance_is_main_less_the_hold() {
     // 4 * (1,400 - H) with H = max(4,096 / 4, 23) = 1,024 also allows 1,504.
     // No per-block unit charge: data placement is not priced ahead.
     assert_eq!(ledger.available_single_root(5_600, contract), 1_504);
-    // At U = H the guard binds and nothing ordinary is available.
+    // At U = H the guard binds: the ordinary allowance is 0 blocks.
     let at_hold = SingleRoot { live: Stock { blocks: 5_600, units: 1_024 }, ..contract };
     assert_eq!(ledger.available_single_root(5_600, at_hold), 0);
 }
@@ -722,7 +741,10 @@ fn single_root_large_orphan_uses_few_publications_above_the_floor() {
     assert_eq!(extent_count(&disk, &installed, 1, 16), 1800);
     let certificate = recovery_service::evaluate(&disk, &installed, &recovery_service::single_root_price)
         .unwrap();
-    assert!(certificate.receipts().len() <= 4, "{} receipts", certificate.receipts().len());
+    // Each of the 1,800 extents sits in its own FS leaf, so a step costs
+    // about a unit per extent: 1,024 units fund 512-extent steps and
+    // promotions. The 16-item slice took more than 100 receipts.
+    assert!(certificate.receipts().len() <= 8, "{:?}", certificate.receipts().iter().map(|r| (r.action, r.budget.before.free.units, r.budget.after.free.units)).collect::<Vec<_>>());
     recovery_service::replay(&disk, &mut installed, &certificate, || u64::MAX,
         &recovery_service::single_root_price, |cut, receipt| check_cut(&disk, cut, receipt)).unwrap();
     assert_eq!(&installed, certificate.handoff());
