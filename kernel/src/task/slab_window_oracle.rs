@@ -682,11 +682,12 @@ impl List {
     fn of(seeds: &[u64]) -> Self {
         let mut list = List { items: [0; SEED + 1], len: 0 };
         for &seed in seeds {
-            list.push(seed);
+            list.put(seed);
         }
         list
     }
-    fn push(&mut self, object: u64) {
+    /// Add `object` on top. A fixed array: no allocation.
+    fn put(&mut self, object: u64) {
         self.items[self.len] = object;
         self.len += 1;
     }
@@ -790,7 +791,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             *expect_t = list.pop();
         }
         Op::Push => {
-            list.push(pushed);
+            list.put(pushed);
             *expect_t = 1;
         }
     };
