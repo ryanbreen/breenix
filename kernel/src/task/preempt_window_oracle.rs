@@ -24,8 +24,11 @@
 //! - U is also the first thread to run on A after T leaves it, so before it
 //!   takes depth 1 it reads the ELR the switch saved for T. A migrating case
 //!   passes only if that ELR lies between the boundary's window start and the
-//!   boundary: T was switched out by the injected interrupt, not by a later
-//!   one after the window had already run on A. The switch decision may give
+//!   boundary and T had not yet returned to the landing when U read it
+//!   (`preempt_window_witness`): T was switched out by the injected
+//!   interrupt, not by a later one after the window had already run on A,
+//!   such as one in a `preempt_count()` T calls after the landing, which is
+//!   rewound to the same window start (#3568). The switch decision may give
 //!   up a pending reschedule when A's dispatch lock is busy, so an injection
 //!   that was not switched, and whose values held, is reported as deferred
 //!   and the boundary is injected again with new threads. A boundary with no
@@ -51,6 +54,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::arch_impl::aarch64::percpu::{percpu_base, preempt_read_window, preempt_update_window};
+use crate::task::preempt_window_witness::{switched_back, Read};
 use crate::test_framework::registry::TestResult;
 
 const CPU_A: usize = 1;
@@ -195,6 +199,10 @@ static V_TIMED_OUT: AtomicBool = AtomicBool::new(false);
 static T_TID: AtomicU64 = AtomicU64::new(0);
 /// The ELR the switch saved for T when it left A, as U read it on arrival.
 static T_SWITCHED_AT: AtomicU64 = AtomicU64::new(0);
+/// Set by T once the injected window returned to the landing.
+static T_RETURNED: AtomicBool = AtomicBool::new(false);
+/// `T_RETURNED` as U read it, after the ELR.
+static T_RETURNED_AT_READ: AtomicBool = AtomicBool::new(false);
 
 // T's record for one injection.
 static T_FAILED: AtomicU64 = AtomicU64::new(0);
@@ -412,6 +420,8 @@ fn subject(boundary: Boundary) {
     // SAFETY: the trampoline enters the IRQ vector with the state `prepare`
     // built and returns once the subject reaches the landing.
     unsafe { preempt_window_oracle_inject(&mut injection) };
+    // First, before anything that can run a preempt-count window again.
+    T_RETURNED.store(true, Ordering::SeqCst);
 
     T_RESULT.store(injection.result as u32 as u64, Ordering::SeqCst);
     T_CPU.store(crate::task::scheduler::current_cpu() as u64, Ordering::SeqCst);
@@ -440,6 +450,9 @@ fn holder_a() {
             thread.context.elr_el1
         });
     T_SWITCHED_AT.store(switched_at.unwrap_or(u64::MAX), Ordering::SeqCst);
+    // Read after the ELR: a T that had returned may have been switched out
+    // again in a later window (`preempt_window_witness`).
+    T_RETURNED_AT_READ.store(T_RETURNED.load(Ordering::SeqCst), Ordering::SeqCst);
     crate::per_cpu_aarch64::preempt_disable();
     U_HOLDING.store(true, Ordering::SeqCst);
     let held = spin_until(now_ns() + WAIT_NS, || T_DONE.load(Ordering::SeqCst));
@@ -489,7 +502,17 @@ const ATTEMPTS: u32 = 5;
 fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     use crate::task::kthread::{kthread_join, kthread_run_on_cpu};
 
-    for flag in [&U_READY, &U_HOLDING, &V_HOLDING, &INJECTED, &T_DONE, &U_TIMED_OUT, &V_TIMED_OUT] {
+    for flag in [
+        &U_READY,
+        &U_HOLDING,
+        &V_HOLDING,
+        &INJECTED,
+        &T_DONE,
+        &U_TIMED_OUT,
+        &V_TIMED_OUT,
+        &T_RETURNED,
+        &T_RETURNED_AT_READ,
+    ] {
         flag.store(false, Ordering::SeqCst);
     }
     U_SAW.store(u32::MAX, Ordering::SeqCst);
@@ -529,16 +552,16 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let result = T_RESULT.load(Ordering::SeqCst);
     let u_saw = U_SAW.load(Ordering::SeqCst);
     let underflowed = crate::per_cpu_aarch64::preempt_underflow_count() != underflows;
-    let switched_at = T_SWITCHED_AT.load(Ordering::SeqCst);
-    let (switch_lo, switch_hi) = switch_elr_range(boundary.stage);
-    let switched_at_injection = (switch_lo..=switch_hi).contains(&switched_at);
-    // Instructions between the saved ELR and the boundary (a rewind shows as
-    // the boundary's k), or -1 when the saved ELR is not the injection's.
-    let switched_back: i64 = if switched_at_injection {
-        ((switch_hi - switched_at) / 4) as i64
-    } else {
-        -1
+    let read = Read {
+        elr: T_SWITCHED_AT.load(Ordering::SeqCst),
+        returned: T_RETURNED_AT_READ.load(Ordering::SeqCst),
     };
+    let (switch_lo, switch_hi) = switch_elr_range(boundary.stage);
+    // Instructions between the saved ELR and the boundary (a rewind shows as
+    // the boundary's k), when the save is the injection's switch.
+    let distance = switched_back(read, switch_lo, switch_hi);
+    let switched_at_injection = distance.is_some();
+    let switched_back: i64 = distance.map_or(-1, |instructions| instructions as i64);
     let (stage, k) = stage_text(boundary.stage);
     let deferred = partners && !switched_at_injection;
 
@@ -590,7 +613,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     })();
 
     crate::serial_println!(
-        "[PREEMPT_WINDOW:case={}:at={}:{}:attempt={}:cpu={}:count={}:result={}:u_saw={}:switched_back={}:verdict={}]",
+        "[PREEMPT_WINDOW:case={}:at={}:{}:attempt={}:cpu={}:count={}:result={}:u_saw={}:switched_back={}:returned_at_read={}:verdict={}]",
         boundary.case.name(),
         stage,
         k,
@@ -600,6 +623,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         result as u32,
         u_saw,
         switched_back,
+        read.returned as u8,
         match (verdict, deferred) {
             (Err(_), _) => "FAIL",
             (Ok(()), true) => "deferred",
