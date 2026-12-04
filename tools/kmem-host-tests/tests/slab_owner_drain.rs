@@ -238,10 +238,12 @@ impl RemoteEnv for Machine {
 /// `Kmem`: the same owner calls on the requester's CPU, `machine.cpu`.
 /// Before each of the front's calls the requester moves to the next CPU on
 /// `route`, if any is left, as a thread that migrates between them would.
+/// `takes` records each allocation attempt's `wait` argument, in order.
 struct OwnerSmall {
     kmem: &'static Kmem<SimPages>,
     machine: RefCell<Machine>,
     route: RefCell<VecDeque<usize>>,
+    takes: RefCell<Vec<bool>>,
 }
 
 impl OwnerSmall {
@@ -250,6 +252,7 @@ impl OwnerSmall {
             kmem,
             machine: RefCell::new(Machine::new(kmem, route[0], answers)),
             route: RefCell::new(route.iter().copied().collect()),
+            takes: RefCell::new(Vec::new()),
         }
     }
 
@@ -274,6 +277,7 @@ impl Small for OwnerSmall {
 
     fn take(&self, layout: Layout, wait: bool) -> Result<NonNull<u8>, Miss> {
         let class = layout_class(layout).ok_or(Miss::Exhausted)?;
+        self.takes.borrow_mut().push(wait);
         let cpu = self.step();
         self.kmem.owner_alloc(class, Some(cpu), wait).map_err(|short| match short {
             Short::Busy => Miss::Busy,
@@ -455,6 +459,12 @@ fn a_spill_with_an_empty_spare_leaves_one_populated_magazine_with_the_owner() {
 ///   no frame, and B keeps exactly one magazine, 127 × S bytes. The delayed
 ///   interrupt then moves it to the depot once, and a later request gets a
 ///   round.
+///
+/// On both branches the front makes exactly two attempts (plan 24.7(3),
+/// "exactly one retry"): the first, which may not wait, and the one retry
+/// after the drains, which may. A second retry after a failed one would
+/// otherwise go unseen, since neither attempt advances the fake clock and B's
+/// rounds stay with it either way (review of #3537).
 #[test]
 fn the_fronts_one_retry_after_an_owner_answers_or_withholds_a_full_magazine() {
     for answers in [true, false] {
@@ -469,6 +479,12 @@ fn the_fronts_one_retry_after_an_owner_answers_or_withholds_a_full_magazine() {
 
         let result = front_allocate(&small, c);
         let now = small.machine.borrow().now;
+        assert_eq!(
+            *small.takes.borrow(),
+            vec![false, true],
+            "the front's attempts (each one's `wait`) are not the first attempt and exactly one retry, with B {}",
+            if answers { "answering" } else { "withholding" }
+        );
         if answers {
             assert!(result.is_ok(), "the front's one retry failed after the owner drained");
             assert!(now < START + DRAIN_WAIT_NS, "the wait reached its deadline although the owner answered");
