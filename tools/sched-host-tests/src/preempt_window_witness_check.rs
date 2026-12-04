@@ -29,8 +29,14 @@ const R1_READ_1: u64 = READ_START + 4;
 /// The windows `percpu::rewind_preempt_window` passes, in its order.
 fn windows() -> [Window; 2] {
     [
-        Window { start: UPDATE_START, commit: UPDATE_COMMIT },
-        Window { start: READ_START, commit: READ_COMMIT },
+        Window {
+            start: UPDATE_START,
+            commit: UPDATE_COMMIT,
+        },
+        Window {
+            start: READ_START,
+            commit: READ_COMMIT,
+        },
     ]
 }
 
