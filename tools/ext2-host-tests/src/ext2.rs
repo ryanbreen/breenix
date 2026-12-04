@@ -109,7 +109,12 @@ pub struct ShrinkTicket(u32, reclaim::Reclaim);
 /// `Ext2Fs::device`. The kernel's is an `Arc<MountDevice>` (fs/ext2/mod.rs),
 /// and `Ext2Fs::host_new` mounts through `MountDevice` and the system cache
 /// the same way (`Mount`). Checks that build a mount on a bare disk, or swap
-/// one in to inject faults, get `Bare`: that disk, with no cache in front.
+/// one in to inject faults, get `Bare`: a device the shim cannot see into,
+/// so it has no `MountDevice` to forward to. A `Bare` can wrap a cached
+/// mount (the live-health check's `Reads` does); `release_clean_data`
+/// through it returns Ok(0) and leaves that mount's cache as it was, so a
+/// check of the advice mounts with `Mount` and puts its probe below the
+/// `MountDevice`.
 pub enum HostDevice {
     Mount(Box<mount_device::MountDevice>),
     Bare(Box<dyn crate::block::BlockDevice>),
@@ -134,9 +139,9 @@ impl HostDevice {
     /// The kernel's `MountDevice::release_clean_data`, which
     /// `Ext2Adapter::advise_dontneed` calls on `fs.device`. That method is
     /// `pub(super)`, visible to the kernel's adapter in fs/ext2 but not to
-    /// this harness's adapter module, so the call goes through here. A bare
-    /// disk has no cache in front, so this returns Ok(0), the value an
-    /// uncached `MountDevice` returns.
+    /// this harness's adapter module, so the call goes through here. `Bare`
+    /// returns Ok(0), the value an uncached `MountDevice` returns, whether or
+    /// not a cached mount sits inside it.
     pub fn release_clean_data(
         &self,
         inode: &Ext2Inode,

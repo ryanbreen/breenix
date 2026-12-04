@@ -1245,8 +1245,23 @@ fn live_check_reads_metadata_and_propagates_device_errors() {
 /// is served from the cache, and after the advice the file's data is read
 /// from the device again. ext2-host-tests checks `release_clean_data` on its
 /// own; this checks that the adapter's call reaches it on a mounted file.
+///
+/// It counts device reads through the process-wide system cache, whose bound
+/// is 4 MiB (`bound_for_memory`'s floor). Beside the rest of this crate,
+/// another check's `Fixture::device_image` (2 MiB of sectors) between the
+/// cached re-read and the advice evicts this file's inode, and the last read
+/// counts 65 sectors instead of 64. So it runs where no other check uses the
+/// cache (crate::in_own_process).
 #[test]
 fn dontneed_on_an_ext2_file_sends_its_next_read_to_the_device() {
+    crate::in_own_process(
+        module_path!(),
+        "dontneed_on_an_ext2_file_sends_its_next_read_to_the_device",
+        dontneed_sends_the_next_read_to_the_device,
+    );
+}
+
+fn dontneed_sends_the_next_read_to_the_device() {
     use crate::block::{BlockDevice, BlockError};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
