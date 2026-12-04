@@ -142,6 +142,41 @@ fn single_root_overwrite_rename_draws_below_the_hold() {
     }
 }
 
+fn orphan_cut(image: Vec<u8>) -> (u64, u64, usize) {
+    let device = Device(Arc::new(RecordingDevice::new(image).unwrap()));
+    let sb = recover::recover(&device, false).unwrap();
+    let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
+    let extents = crate::breenfs::btree::range(&DeviceStore(&device), files.root_pointer(),
+        crate::breenfs::ops::key(16, format::EXTENT, 0), crate::breenfs::ops::key(16, format::EXTENT, u64::MAX))
+        .unwrap().len();
+    (files.free_capacity().1, files.single_root_floor().unwrap().units, extents)
+}
+
+// #3542 review: the production worker on a one-ROOT cut whose crash-left
+// orphan is the cleanup service's work (DEV-251(1)). Each of the 4 cuts
+// it installs must keep R (DEV-222(2)), and the image must mount writable after a clean
+// shutdown. A service step is admitted on its settled post-image against
+// R (DEV-227(1a)), so 100 units above R the orphan loses extents.
+#[test]
+fn mounted_worker_keeps_r_and_services_the_orphan_above_it() {
+    let r = orphan_cut(recovery_space_image("orphan-2048")).1;
+    for (above, reclaims) in [(0, false), (100, true)] {
+        let units = r + above;
+        let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("orphan-{units}"))).unwrap());
+        assert_eq!(orphan_cut(recorder.durable_image()), (units, r, 1800));
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        for pass in 1..=4 {
+            measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS).unwrap();
+            let (left, _, _) = orphan_cut(recorder.durable_image());
+            assert!(left >= r, "pass {pass} at R + {above} installed {left} units, below R = {r}");
+        }
+        let extents = orphan_cut(recorder.durable_image()).2;
+        assert_eq!(extents < 1800, reclaims, "R + {above}: {extents} extents left");
+        fs.shutdown("orphan-floor", u64::MAX).unwrap();
+        mount(cold(&recorder)).shutdown("orphan-floor", u64::MAX).unwrap();
+    }
+}
+
 // DEV-241(3), ledger line 835: deleting the last additional ROOT is a
 // transition into the single-root contract. With four COW units, main's
 // exact delete installs (4,080 blocks, 0 units), a cut that writable
