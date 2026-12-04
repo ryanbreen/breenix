@@ -232,6 +232,7 @@ fn live_directory(attrs: NodeAttrs) -> Result<NodeAttrs, u64> {
 }
 
 fn walk_node(
+    view: &mounts::NamespaceView,
     frame: Option<&Frame<'_>>,
     mount: Mount,
     ino: u64,
@@ -245,7 +246,7 @@ fn walk_node(
         };
         return Ok((node, attrs));
     }
-    let fs = mounts::filesystem(mount.0)?;
+    let fs = view.filesystem(mount.0)?;
     Ok(path_cache::open_anchor(fs.as_ref(), mount.0, ino, cache)?)
 }
 
@@ -392,10 +393,11 @@ pub(crate) fn cached_stat_from(
         }
     }
     // One mount-table read: the root, its filesystem, the topology and the
-    // root mount's crossings. A table change after it fails the closing
-    // topology comparison, so the components are checked against one table.
-    let root = mounts::root_view()?;
-    let mut parent = path_cache::cached_anchor(root.fs.as_ref(), root.mount, root.root)?;
+    // table's crossings. A table change after it fails the closing topology
+    // comparison, so the components are checked against one table.
+    let view = mounts::namespace_view();
+    let fs = view.filesystem(view.mount).ok()?;
+    let mut parent = path_cache::cached_anchor(fs.as_ref(), view.mount, view.root)?;
     let mut parent_attrs = path_cache::cached_attrs(&parent)?;
     let mut names = path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()).peekable();
     let trailing_slash = path.ends_with(b"/");
@@ -403,13 +405,13 @@ pub(crate) fn cached_stat_from(
         if name.len() > NAME_MAX || matches!(name, b"." | b"..")
             || parent_attrs.kind != NodeKind::Directory || parent_attrs.nlink == 0
             || !cred.may(parent_attrs.attrs, 1)
-            || root.virtual_cover(parent.ino, name)
+            || view.virtual_cover((view.mount, parent.ino), name).is_some()
         {
             return None;
         }
         let terminal = names.peek().is_none();
         let (node, attrs) = path_cache::cached_step(&parent, name, terminal)?;
-        if attrs.kind == NodeKind::Directory && root.covered(attrs.ino) {
+        if attrs.kind == NodeKind::Directory && view.enter((view.mount, attrs.ino)).is_some() {
             return None;
         }
         if terminal {
@@ -418,7 +420,7 @@ pub(crate) fn cached_stat_from(
             {
                 return None;
             }
-            return (path_cache::topology() == root.topology).then_some((parent.mount, attrs));
+            return (path_cache::topology() == view.topology).then_some((parent.mount, attrs));
         }
         parent = node?;
         parent_attrs = attrs;
@@ -502,6 +504,17 @@ pub(crate) fn unlink_from(
     walk_with_unlink(path, Mode::Entry, start, cred, Some(unlink))
 }
 
+/// A walk whose view went stale starts again on a new view at most this many
+/// times, then fails with EAGAIN, as sys_open_from bounds its own retries.
+const MAX_VIEW_RESTARTS: u32 = 16;
+
+/// The full walk. Its mount-table questions are answered from one view of
+/// the table (`mount::namespace_view`), and the questions the view does not
+/// hold from the live table. Before the unlink callback may edit, and before
+/// any answer is returned, the walk checks that the table has not changed
+/// since its view; if it has, the walk starts again on a new view. So each
+/// answer, live reads included, is the one the table still gives when the
+/// walk ends, and the mount it selects is the one the syscall acts on.
 fn walk_with_unlink(
     path: &[u8],
     mode: Mode,
@@ -515,6 +528,29 @@ fn walk_with_unlink(
     if path.len() >= PATH_MAX {
         return Err(ENAMETOOLONG as u64);
     }
+    for _ in 0..=MAX_VIEW_RESTARTS {
+        let view = mounts::namespace_view();
+        let mut edited = false;
+        let result = walk_in(&view, &mut edited, path, mode, start.as_ref(), cred, unlink);
+        // An unlink callback that answered checked the view just before it.
+        if edited || !view.stale() {
+            return result;
+        }
+    }
+    Err(crate::syscall::errno::EAGAIN as u64)
+}
+
+/// One walk on one view; `edited` records that the unlink callback answered,
+/// after which the walk may not start again.
+fn walk_in(
+    view: &mounts::NamespaceView,
+    edited: &mut bool,
+    path: &[u8],
+    mode: Mode,
+    start: Option<&WorkingDir>,
+    cred: &super::permissions::Credentials,
+    unlink: Option<&TerminalUnlink<'_>>,
+) -> Result<Option<Resolved<Vec<u8>>>, u64> {
     let absolute = path.starts_with(b"/");
     let (cwd, root) = if ROOT_CHANGED.load(Ordering::Acquire) {
         try_current_dirs()?
@@ -523,13 +559,14 @@ fn walk_with_unlink(
     } else {
         (try_current_working_dir()?, WorkingDir::Root)
     };
+    let start = start.unwrap_or(&cwd);
     // The directory `/` names, which `..` does not leave.
     let open_cache = mode.open_cache();
     let root = frames_with_cache(&root, open_cache)?;
     let mut stack = if absolute {
         copy_frames(&root)?
     } else {
-        frames_with_cache(&start.unwrap_or(cwd), open_cache)?
+        frames_with_cache(start, open_cache)?
     };
     let mut trailing_slash = path.ends_with(b"/");
     let follow_final = match mode {
@@ -577,16 +614,16 @@ fn walk_with_unlink(
         // the whole root filesystem lock here makes even /proc/net/pnp wait
         // behind unrelated file writes. Other callers still check the real
         // directory's search permissions below.
-        let current = top(&stack);
+        let current = top(&stack, view);
         let virtual_cover = match current {
-            Node::Fs(mount, dir) => mounts::virtual_cover((mount.0, dir), &name),
+            Node::Fs(mount, dir) => view.virtual_cover((mount.0, dir), &name),
             _ => None,
         };
         let entering_virtual_mount = virtual_cover.is_some();
         let searched_inode = if entering_virtual_mount && cred.euid == 0 {
             None
         } else if let Node::Fs(mount, dir) = current {
-            let (node, inode) = walk_node(stack.last(), mount, dir, previous_attrs, parent_cache)?;
+            let (node, inode) = walk_node(view, stack.last(), mount, dir, previous_attrs, parent_cache)?;
             let inode = live_directory(inode)?;
             if !cred.may(inode.attrs, 1) {
                 return Err(crate::syscall::errno::EACCES as u64);
@@ -610,13 +647,13 @@ fn walk_with_unlink(
             b".." => {
                 last = Last::DotDot;
                 if !is_root(&stack, &root) {
-                    let parent = match top(&stack) {
-                        Node::User(mount, ufs_abi::payload::ROOT) => Some(mounts::covered_parent(mount as usize).map(|(id, ino)| (Mount(id), ino)).ok_or(ENOENT as u64)?),
+                    let parent = match top(&stack, view) {
+                        Node::User(mount, ufs_abi::payload::ROOT) => Some(view.covered_parent(mount as usize).map(|(id, ino)| (Mount(id), ino)).ok_or(ENOENT as u64)?),
                         _ => None,
                     };
                     stack.pop();
                     if let Some((mount, ino)) = parent {
-                        if top(&stack) != Node::Fs(mount, ino) { return Err(ENOENT as u64); }
+                        if top(&stack, view) != Node::Fs(mount, ino) { return Err(ENOENT as u64); }
                     }
                 }
                 continue;
@@ -703,7 +740,13 @@ fn walk_with_unlink(
                     if length >= PATH_MAX {
                         return Err(ENAMETOOLONG as u64);
                     }
+                    // Edit only on the table as it still is: a stale view
+                    // returns here and walk_with_unlink starts again.
+                    if view.stale() {
+                        return Err(crate::syscall::errno::EAGAIN as u64);
+                    }
                     if let Some(result) = unlink(&parent_node, &name) {
+                        *edited = true;
                         result?;
                         return Ok(None);
                     }
@@ -750,7 +793,7 @@ fn walk_with_unlink(
                 };
                 let ino = inode.ino;
                 if inode.kind == NodeKind::Directory {
-                    if let Some(entered) = mounts::enter((mount.0, ino)) {
+                    if let Some(entered) = view.enter((mount.0, ino)) {
                         stack.try_reserve(1).map_err(|_| 12u64)?;
                         stack.push(Frame { name, node: entered_node(entered), pin: None });
                         continue;
@@ -807,12 +850,12 @@ fn walk_with_unlink(
     if trailing_slash && !top_is_dir && !virtual_absent {
         return Err(ENOTDIR as u64);
     }
-    let (target, pin, entry_dir) = match top(&stack) {
+    let (target, pin, entry_dir) = match top(&stack, view) {
         Node::Fs(mount, ino) => {
             let (inode, pin) = match terminal_attrs {
                 Some((_, attrs)) => (attrs, None),
                 None => {
-                    let (node, inode) = walk_node(stack.last(), mount, ino, component_attrs, open_cache)?;
+                    let (node, inode) = walk_node(view, stack.last(), mount, ino, component_attrs, open_cache)?;
                     if mode.uses_terminal_attrs() || matches!(mode, Mode::OpenDirectory { .. }) {
                         terminal_attrs = Some((node.mount, inode));
                     }
@@ -822,14 +865,14 @@ fn walk_with_unlink(
             };
             // The final name's directory is the frame below it, on the same
             // filesystem unless the name is a filesystem root.
-            let below = stack.len().checked_sub(2).map_or_else(namespace_root, |i| stack[i].node);
+            let below = stack.len().checked_sub(2).map_or_else(|| namespace_root(view), |i| stack[i].node);
             let entry_dir = match (mode, last, below) {
                 (Mode::Rename | Mode::Entry, Last::Name, Node::Fs(dir_mount, dir))
                     if dir_mount == mount =>
                 {
                     Some(match terminal_parent.or_else(|| stack.len().checked_sub(2).and_then(|i| stack[i].pin.clone())) {
                         Some(parent) => parent,
-                        None => mounts::filesystem(mount.0)?.open(dir)?,
+                        None => view.filesystem(mount.0)?.open(dir)?,
                     })
                 }
                 _ => None,

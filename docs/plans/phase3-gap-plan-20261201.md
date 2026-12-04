@@ -2023,6 +2023,145 @@ Commit the structure and behavior checks separately before the implementation, w
 
 DEV-229(4)–(5) resolves the review hold. The ARM64 build follows §24.2–24.4 and the check-first cases in §24.7. Record fit-to-code details in this section under DEV-39(2). Changes to data structures, subsystem interfaces, lock order or phase boundaries go back to the coordinator.
 
+## 25. S1 fix 4: one mount-table read per pathname walk (lane P, December 3)
+
+DEV-228(4). Written before the code. The base is the hl-main4 headline (ledger line 779, origin/main 1f4be1f7f, ten pooled samples per row):
+
+| Row | Breenix | Linux | Ratio |
+|---|---:|---:|---:|
+| disk.create | 0.2695 s (26.95 µs per file) | 0.0419 s | 6.427 |
+| disk.unlink | 0.1784 s (17.84 µs per file) | 0.0278 s | 6.412 |
+| disk.walk | 2.235 ms | 1.246 ms | 1.793 |
+| disk.stat | 17.07 ms | 5.59 ms | 3.053 |
+| compile.bmake | 4.832 s | 3.292 s | 1.468 |
+| compile.bcc | 14.19 s | 7.02 s | 2.022 |
+
+### 25.1 What a walk asks the mount table today
+
+`namei::walk_with_unlink` is the full walk. openat (plain, O_CREAT, O_CREAT|O_EXCL and O_DIRECTORY), unlinkat, mkdirat, renameat, linkat, symlinkat, faccessat, execve's lookup and chdir resolve through it. So does newfstatat when the cache-only stat has no answer. On each component it takes the global `MOUNT_TABLE` lock and scans the table for:
+
+- the namespace root, twice, whenever the directory stack is empty (`namespace_walk::top` calls `Mount::root()`, which is `find_mount("/")`, and then `root_inode`): the first component of an absolute pathname;
+- the virtual cover of the name in the current filesystem directory (`mount::virtual_cover`);
+- the current mount's filesystem (`mount::filesystem` in `walk_node`), when the top frame holds no pin: the first component, and the first after each crossing;
+- the cover of each directory it finds (`mount::enter`).
+
+For an n-component absolute pathname in the root mount that names a file or an absent name, that is 5 for the first component, 2 for each later directory and 1 for the final name: 2n + 2. A directory as the final name adds its `enter`: 2n + 3. `sys_open_from` then asks `mount::flags_at` once.
+
+- The rig's bbench files sit at `/etc/breenix/test-ssh/home/bbench/data/<run>/<sample>/<shard>/artifact-<n>.o`, 10 components (sshtest's home is `/etc/breenix/test-ssh/home`, `scripts/create_ext2_disk.sh`). A create's openat is 22 + 1 = 23 acquisitions. Ledger line 787 counted 23.0 mount-table locks per file in disk.create's timed window, which holds the openat, write and close.
+- disk.walk's setup creates files 13 components deep (`target/release/<area>/pkg-<n>/`), 2 × 13 + 2 + 1 = 29 per openat. Section 20 counted 28.79 per clean openat in that window.
+- A relative pathname from a working directory other than `/` first rebuilds the directory's frames (`namespace_walk::ancestry`). That costs the mount's root inode, one bind-cover question per ancestor, and the namespace root. The compile rows' relative opens pay this. The bmake profile at section 22's head counted 5,935 acquisitions over 343 clean openat calls, 17.3 per call.
+
+### 25.2 The change
+
+- **One view per walk.** `mount::namespace_view()` takes the table once. Under that acquisition it copies:
+  - the namespace root's id and root inode, as `Mount::root()` and `root_inode` give them (`usize::MAX` and 0 when no entry is `/`);
+  - the root mount's filesystem as `mount::filesystem` returns it: an `Arc`, or its ENOENT or EOPNOTSUPP;
+  - the path cache's topology generation;
+  - each crossing in the table, in table order: each cover key with what `enter` returns for it, and each virtual cover's parent key and final name.
+  The copy is in fixed stack arrays (16 covers, 8 virtual covers, 16-byte names), so the walk makes no new heap allocation. A table that does not fit leaves the view incomplete, and the questions it cannot answer go to the live table.
+- **The walk asks the view** for the namespace root, the virtual covers, the covers and the root mount's filesystem. Main's other reads stay live: a non-root mount's filesystem after a crossing, `covered_parent` for `..` out of a daemon mount, the working directory's ancestry, and any question an incomplete view cannot answer.
+- **Closing check.** A walk starts again on a new view when the topology has moved since the view was taken (section 25.7 replaced the first version, which checked only walks that had read the live table). The walk reads the topology with `path_cache::topology()`, a lock-free load. It checks before the unlink callback can edit, and before it returns any other result, error results included. After 16 restarts the walk fails with EAGAIN, as `sys_open_from` does when its own 16 attempts run out.
+- **The cache-only stat** (`cached_stat_from`) uses the same view in place of section 22's `RootView`. It asks the same questions about the root mount.
+
+### 25.3 Contracts
+
+- **A racing mount or unmount gives the old answer or the new one, not a mix.** The five table edits that add, remove or rebind an entry (`register`, `register_with`, `mount`, `bind_home_if_unmounted`, `unmount`) advance the topology while they hold the table (section 22).
+  - A walk answers only when the topology at its closing load equals the view's. No edit landed between the copy and that load, so the copied table and the walk's live reads describe the table as it still is when the walk returns.
+  - An edit after the copy advanced the topology before releasing the table, so the closing load sees it, and the walk starts again on the new table and gives the new answer.
+  - Main checks each question against the table as it is at that moment, so it can mix. `a_walk_answers_from_one_table_across_a_racing_mount` shows main returning ENOENT for an unmount that lands between its crossing into a mount and its request for that mount's filesystem.
+- **No freed mount.** The view holds the root filesystem by `Arc` and otherwise copies mount ids and inode numbers. Mount ids are not reused: `MountTable::allocate_id` counts up, and `insert` raises `next_id` past any id it inserts.
+- **Crossing a mount point switches filesystems as main does.** For a key, the view's cover answer is the first copied entry with that cover, in table order. That is what `MountTable::enter` finds and `mount::entered` returns. The virtual-cover answer is the first virtual entry with that parent key and final name, as in `mount::virtual_cover`. The walk asks in the same places and order, so it crosses at the same components.
+- **Results and errors are byte-identical.** On an unchanged table each question returns what main's live read returns. The targets, the physical pathnames, the errors (ENOENT or EOPNOTSUPP for a missing or non-filesystem root) and the path-cache calls, in their order and with their counters, are as on main. A restart happens only after a topology change.
+- **Side effects.** The one side effect inside a walk is the unlink callback. The walk checks the view before calling it and does not start again after it has returned an answer. A callback that declines has not edited: `unlink_file` declines for directories that may cover mounts and for backends that need the regular lookup (`vfs/mod.rs:452-457`).
+
+### 25.4 Work-count oracle (check first, 6e05ff466)
+
+`tools/vfs-host-tests/tests/name_cache.rs`:
+
+- `open_walks_read_the_mount_table_once`: the rig's path shape (10 components in the root mount, `/dev` and `/proc` virtual mounts, a cover elsewhere). On main the table is taken 22 times for a plain open, 22 for an O_CREAT open of an absent name, 22 for O_CREAT|O_EXCL, 21 for an O_DIRECTORY open of the 9-component parent and 22 for an unlink. The check asks for 1 each.
+- `a_walk_answers_from_one_table_across_a_racing_mount`: an unmount, and then a mount, of `/m` published just before each of the walk's acquisitions in turn (a `cfg(test)` hook in `mount.rs`). Only the answer of the table before or after the change is accepted. Main fails at acquisition 6 with ENOENT.
+- `open_walks_cross_nested_mounts_as_before`: a cover inside a non-root mount, `..` back out of it, an absent name in the inner mount and a virtual mount under a non-root mount. A guard; it passes on main.
+
+### 25.5 Forecast
+
+Section 20's guest-timed unit costs: the namespace root 14.0 ns, a virtual-cover probe 7.7 ns, a cover probe 7.2 ns. A filesystem lookup is a scan and an `Arc` clone, taken here as 7.7 ns. For the rig's 10-component create walk that is 14.0 + 7.7 + 7.7 + 7.2 + 8 × 14.9 + 7.7 = 163.5 ns. The view adds one scan and its copy. Section 22 put the root-only copy at about 0.03 µs; this copy holds the crossings of each mount, so take 0.04 µs. The net saving is about 0.12 µs per create or unlink walk, and about 0.14 µs per directory open of 10 to 12 components.
+
+| Row | Base ratio | Breenix per op | Saving per op | Predicted ratio |
+|---|---:|---:|---:|---:|
+| disk.create | 6.427 | 26.95 µs per file | 0.12 µs (0.45%) | 6.40 |
+| disk.unlink | 6.412 | 17.84 µs per file | 0.12 µs (0.67%) | 6.37 |
+| disk.walk | 1.793 | 2.235 ms per walk | about 111 directory opens × 0.14 µs = 16 µs (0.7%) | 1.78 |
+| disk.stat | 3.053 | 1.71 µs per stat | about 0: a larger copy (about 0.01 µs) against the 4% of stats that miss and take the full walk | 3.05 |
+| compile.bmake | 1.468 | 4.83 s | 384 openat × about 0.15 µs ≈ 0.06 ms (0.001%) | 1.468 |
+| compile.bcc, bld, bobj | 2.022, 1.490, 1.513 | | the same order as bmake | unchanged |
+
+- **These moves are below what five samples resolve.** In #3520's pair, disk.create's before-half spread was 15% and disk.unlink's 7%. The evidence that carries this change is the count: 22 acquisitions to 1 per walk, and 23 to 2 per create openat (the walk and `flags_at`). A miss under DEV-123(4) is the expected result here, and it does not make the PR a draft.
+- **Not reached:** rows whose timed path walks no pathname (the memory, network, ssh, process.getpid and fork-exec rows, disk.fsync's sync loop and sequential's reads and writes on one open file).
+- **What is left of openat's mount-table work:** `flags_at` asks by the resolved pathname after the walk, a different question from the walk's, and stays. The working directory's ancestry stays live (section 25.2). Both are candidates if a later profile shows them.
+
+### 25.6 Predicted against measured (lane P, December 3)
+
+The all-rows pair ran from frozen detached trees: `s1fix4-before-20261203` at main 368a0c72c (12:50 to 12:53 PM ET) and `s1fix4-after-20261203` at 2db0c5949 (12:53 to 1:00 PM ET). Each half had its own Linux run. The halves started at 1-minute loads of 7.92 and 6.29, and no restic process was running. Between the after half's Linux and Breenix guests the load reached 17.56, and the rig held the Breenix guest until 12:57 PM ET (load 8.46). Both halves are recorded in Vigil. The kernel is byte-identical at the PR head: the later merge of main (3d4073bdb) adds only a design document and a Python test.
+
+| Row | Ratio before | Predicted (25.5) | Ratio after | Predicted drop (log) | Measured drop (log) | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| disk.create | 6.177 | 6.40 (from 6.427) | 6.595 | 0.0042 | -0.0655 | MISS (rose) |
+| disk.unlink | 6.214 | 6.37 (from 6.412) | 6.273 | 0.0066 | -0.0094 | MISS (rose) |
+| disk.walk | 1.733 | 1.78 (from 1.793) | 1.880 | 0.0073 | -0.0814 | MISS (rose) |
+| disk.stat | 3.206 | 3.05 (unchanged) | 3.017 | 0 | 0.0608 | not predicted to move; fell |
+| compile.bmake | 1.478 | 1.468 (unchanged) | 1.451 | 0 | 0.0184 | not predicted to move; fell |
+| compile.bcc | 1.938 | 2.022 (unchanged) | 2.116 | 0 | -0.0879 | not predicted to move; rose |
+| compile.bld | 1.486 | 1.490 (unchanged) | 1.489 | 0 | -0.0020 | unchanged |
+| compile.bobj | 1.490 | 1.513 (unchanged) | 1.496 | 0 | -0.0040 | unchanged |
+
+The geometric mean over 35 rows is 1.308 before and 1.305 after. As section 25.5 expected, the three forecast moves (0.45% to 0.7%) are far below these rows' within-half spreads: disk.create 13% and 11%, disk.unlink 6% and 3%, disk.walk 20% and 36%.
+
+**Work count.** Each frozen tree took one profiled sample, after one warm-up, of small-files, walk and bcc. The runs are `s1fix4-workcount-before-20261203` and `s1fix4-workcount-bcc-before-20261203` at main, and `s1fix4-miss-20261203` and `s1fix4-miss-bcc-20261203` at the head. Each table cell is per tallied clean openat call (`open.*`):
+
+| Case | Calls (main, head) | Mount-table acquisitions | Heap allocations | `sync` locks | IRQ-mask openings | preempt_disable |
+|---|---|---:|---:|---:|---:|---:|
+| small-files (create, stat, unlink) | 9,137, 9,065 | 22.84 to 2.09 | 71.28 to 71.09 | 28.37 to 28.24 | 158.7 to 155.8 | 26.58 to 26.28 |
+| walk | 9,709, 9,686 | 28.78 to 2.13 | 66.48 to 66.62 | 33.61 to 33.72 | 147.4 to 147.5 | 31.19 to 31.32 |
+| bcc | 355, 347 | 16.05 to 3.19 | 28.33 to 27.30 | 24.72 to 24.84 | 69.6 to 65.4 | 20.40 to 20.28 |
+
+- The mount-table count falls as section 25.4 counted on the host (22 to 1 per walk, plus `flags_at`). Relative opens keep the live ancestry reads (section 25.2), so bcc keeps about 3 per call.
+- The other counts move by at most 6% per call, in both directions across the three cases, with the call mix. The diff adds no heap allocation and no `sync` lock: the view takes the spin `MOUNT_TABLE` once and copies into stack arrays.
+- The cached stat (`nfs.*`, small-files) takes the table 1.04 times per call, against 1.93 on main.
+
+**Where the missed rows' time goes now** (profile at the head):
+
+- **small-files** (disk.create, disk.unlink): 0.517 s window on 4 CPUs, 66% idle. openat takes 0.183 CPU-s and unlinkat 0.173, the BreenFS worker threads 0.263. openat's mean call is 23.4 µs (25.8 µs on main) and unlinkat's 19.0 µs (21.0 µs). The top kernel functions are `breenix_kmem_memcpy` 13.9%, heap dealloc 5.2%, BreenFS `OrderedMap::get` 4.0%, `schedule_from_kernel` 3.8%, the small-object allocator 3.7%, `span_allocate` 3.4% and B-tree `search` 3.2%. `walk_with_unlink` itself has 1.0%, and no mount-table function appears.
+- **walk** (disk.walk): unlinkat takes 0.348 CPU-s and openat 0.124. openat's mean is 12.8 µs (13.5 µs on main) and unlinkat's 34.8 µs (39.1 µs). The top functions are `breenix_kmem_memcpy` 12.7%, `OrderedMap::range` 5.2%, heap dealloc 4.8%, the small-object allocator 4.7%, B-tree `search` 4.2% and `MountState::sweep_caches` 2.9%.
+- The remaining openat and unlinkat cost is BreenFS edits, copies and heap traffic. The mount table no longer shows up in it.
+
+**Rows over DEV-82(2).**
+
+- **No added work: disk.create (+7.1% Breenix, Linux +0.3%) and disk.walk (+10.7% Breenix, Linux +2.0%).** Their within-half spreads, 13% and 11% for create and 20% and 36% for walk, are more than three times the 3% bar. DEV-187(5) therefore decides them by the work count above, which shows fewer mount-table acquisitions and no new work.
+- **No added work: compile.rustc-vv** (ratio +4.6%, Breenix +4.5%, spreads 1285% and 2605%). The change reaches it only through pathname walks, and the count shows their work fell.
+- **compile.bcc** (ratio 1.938 to 2.116; Breenix +26.2%, Linux +15.6%) has one sample per half, so it has no within-half spread.
+  - Across the 20 halves recorded in Vigil from 7:57 PM ET on December 2 up to this pair, its ratio ranged from 1.856 to 2.053. The after half's 2.116 is above that range.
+  - The bcc profiles, one sample each, ran back to back at 1-minute loads of 4.47 and 7.76 (7:57 to 7:59 PM ET). Main's took 19.58 s and the head's 15.98 s: single bcc samples move by about 20% in either direction with the host.
+  - openat is 452 calls and 37.1 ms of main's 19.6 s, and 434 calls and 29.0 ms of the head's 16.0 s. bcc's time is user code (10.0 CPU-s at the head) and mmap and munmap (4.9 CPU-s).
+  - The change can move bcc by at most its openat time, which is under 0.2% of the build. The count shows that time fell. The +26% Breenix move happened in the half where the host load reached 17, and the paired Linux build slowed 15.6% in that half.
+- **Moved with Linux:** compile.bld (+7.5% Breenix, Linux +7.3%), compile.bmake (+29.9%, +32.3%), compile.bobj (+4.2%, +3.8%), compile.hello-object (+4.7%, +4.4%), process.fork-exec (+48.0%, +58.2%) and network.scp-download (+3.0%, +2.9%). Each paired ratio is flat or fell.
+- **Not reached (DEV-114(1)):** network.tcp-host-to-guest (+7.0%, ranges disjoint, ratio 1.385 to 1.560) and network.tcp-guest-to-host (ratio +3.2%, Breenix +1.4%). disk.sequential-read's ratio rose 5.9% on a Breenix move of +2.4%, which is under the bar.
+
+### 25.7 Review answer: the mount the syscall acts on (December 3)
+
+The review of 8935b4c7f found two gaps in section 25.3's contract.
+
+- **Critical: a mount published after the copy and before the crossing.** A walk that asked only the view gave the old table's answer, and the syscall then acted on it after the new mount was published. An O_CREAT|O_EXCL open of `/m/new` selected the directory below a new mount over `/m`, where main's live crossing selects the new mount (EROFS for a read-only one). An unlink edited the leaf below the cover.
+  - Fix: the closing check no longer depends on a live read. So a walk answers, or lets the unlink callback edit, only when the table has not changed since its view.
+  - `sys_open_from` reads the topology before it resolves and again after `flags_at`. If an edit landed in between, it resolves again before it creates or truncates anything, so the target and its mount flags come from one table.
+  - What remains is the window between that last load and the filesystem's own edit. Main has the same window from its crossing to the edit. Closing it would mean holding the mount table across filesystem I/O, a lock-order change that this PR does not make.
+- **Major: running out of restarts.** After 16 restarts, the last attempt's answer stood even when its view was stale, and the unlink callback ran on it.
+  - Fix: a walk out of restarts fails with EAGAIN without calling the callback. This is the same bound and errno `sys_open_from` already uses for its own namespace contention.
+- **Deviation (DEV-39(2)):** section 25.2's live-read marks are removed. With the check unconditional, the marks no longer change any outcome of a walk, so they were dead state. The check is one lock-free load per walk, as in the marked case.
+- **Checks** in `tools/vfs-host-tests/tests/name_cache.rs`, through a `cfg(test)` hook that runs a table change just after a view copy:
+  - `a_mount_after_the_view_moves_the_create_and_the_unlink`: red at 8935b4c7f, where the create's walk selected the covered directory, (1, 16) against (2, 2).
+  - `a_walk_out_of_restarts_neither_answers_nor_edits`: red at 8935b4c7f, which returned ENOENT for the retired mount.
+  - `sys_open_from`'s topology check has no host check, because the syscall layer is not compiled into a host crate.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
