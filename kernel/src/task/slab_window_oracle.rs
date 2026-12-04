@@ -882,7 +882,10 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let switch_lo = if boundary.precommit() { start } else { boundary.elr() };
     let in_window = (switch_lo..=boundary.elr()).contains(&switched_at);
     let returned_at_read = T_RETURNED_AT_READ.load(Ordering::SeqCst);
-    let switched = in_window;
+    // An ELR in the window is T's own suspension only while T's injected
+    // window has not returned: after it, the window holding T is a later
+    // one (the closure box's free), whose ELR does not order T's push.
+    let switched = in_window && !returned_at_read;
     // A drain that ran in a later entry than the injected one (the injected
     // entry served another pending interrupt) did not interrupt T at the
     // boundary: its order against T's window is not the case's, so the
