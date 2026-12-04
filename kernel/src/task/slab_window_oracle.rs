@@ -388,6 +388,10 @@ static T_RETURNED_AT_READ: AtomicBool = AtomicBool::new(false);
 /// The reentry check: T's own push commits uninterrupted, then T, returned,
 /// runs the push window again on `EXTRA` with the injected interrupt.
 static REENTRY: AtomicBool = AtomicBool::new(false);
+/// How long W waits for T's injection; the give-up check sets 0.
+static W_WAIT_NS: AtomicU64 = AtomicU64::new(2 * WAIT_NS);
+/// W stopped waiting before T injected.
+static W_GAVE_UP: AtomicBool = AtomicBool::new(false);
 static EXTRA: AtomicU64 = AtomicU64::new(0);
 /// The CPU that read T's saved ELR (failure line only).
 static READ_CPU: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -743,9 +747,10 @@ fn holder_b() {
 /// ELR and take one object on A.
 fn worker_a() {
     PARTNER_READY.store(true, Ordering::SeqCst);
-    let deadline = now_ns() + 2 * WAIT_NS;
+    let deadline = now_ns() + W_WAIT_NS.load(Ordering::SeqCst);
     while !INJECTED.load(Ordering::SeqCst) {
         if T_DONE.load(Ordering::SeqCst) || now_ns() >= deadline {
+            W_GAVE_UP.store(true, Ordering::SeqCst);
             return;
         }
         crate::task::scheduler::yield_current();
@@ -830,7 +835,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     }
     let mut out = [0usize; PEEK];
     let depot_before = slab_fixture::contents(CPU_A, &mut out).depot;
-    for flag in [&PARTNER_READY, &V_HOLDING, &U_READ, &INJECTED, &T_DONE, &T_SLOW, &W_RAN, &T_ASK, &T_RETURNED, &T_RETURNED_AT_READ] {
+    for flag in [&PARTNER_READY, &V_HOLDING, &U_READ, &INJECTED, &T_DONE, &T_SLOW, &W_RAN, &T_ASK, &T_RETURNED, &T_RETURNED_AT_READ, &W_GAVE_UP] {
         flag.store(false, Ordering::SeqCst);
     }
     READ_CPU.store(u64::MAX, Ordering::SeqCst);
@@ -1104,6 +1109,9 @@ fn injection_cases(windows: Windows) -> Result<(), &'static str> {
     if let Err(failure) = reentry_check(windows) {
         first.get_or_insert(failure);
     }
+    if let Err(failure) = give_up_check(windows) {
+        first.get_or_insert(failure);
+    }
     match first {
         Some(failure) => Err(failure),
         None => Ok(()),
@@ -1144,6 +1152,34 @@ fn reentry_check(windows: Windows) -> Result<(), &'static str> {
         deferrals,
     );
     outcome
+}
+
+/// The give-up check. W waits for T's injection for `W_WAIT_NS`; when it
+/// stops waiting first (other boot tests can hold CPU A that long), T's
+/// injection finds no W, and the case did not reach its boundary. With a
+/// wait of 0, W stops before T injects: the attempt must be a deferral, not
+/// a failure.
+fn give_up_check(windows: Windows) -> Result<(), &'static str> {
+    let boundary = Boundary { op: Op::Pop, partner: Partner::Preempt, k: 0, windows };
+    W_WAIT_NS.store(0, Ordering::SeqCst);
+    let outcome = run_one(boundary, 1);
+    W_WAIT_NS.store(2 * WAIT_NS, Ordering::SeqCst);
+    let gave_up = W_GAVE_UP.load(Ordering::SeqCst);
+    crate::serial_println!(
+        "[SLAB_WINDOW:give_up:w_gave_up={}:outcome={}]",
+        gave_up as u8,
+        match outcome {
+            Ok(Outcome::Deferred) => "deferred",
+            Ok(Outcome::Exercised) => "exercised",
+            Err(_) => "FAIL",
+        },
+    );
+    match outcome {
+        Ok(Outcome::Deferred) if gave_up => Ok(()),
+        Ok(Outcome::Deferred) => Err("give-up: W did not stop waiting with a wait of 0: the check did not reach its state"),
+        Ok(Outcome::Exercised) => Err("give-up: a case whose W stopped waiting counted as exercised"),
+        Err(failure) => Err(failure),
+    }
 }
 
 /// The registry entry.
