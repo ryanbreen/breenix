@@ -963,6 +963,12 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         if reentry && switched {
             return Err("reentry: a window T entered after its own returned was read as T suspended in its own");
         }
+        if reentry && !in_window {
+            // The injected interrupt did not switch T out in the later
+            // window, so W's pop may follow both of T's pushes: the attempt
+            // did not reach the check's state and is injected again.
+            return Ok(());
+        }
         if partner == Partner::Drain {
             if R_END.load(Ordering::SeqCst) == 0 {
                 return Err("R did not ask CPU A to drain");
