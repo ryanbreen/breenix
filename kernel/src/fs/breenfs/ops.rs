@@ -40,12 +40,16 @@ pub(crate) struct TrimMark {
 pub(super) type Inodes = Arc<OrderedSet<u64>>;
 /// An unlinked inode awaiting reclaim. `work`: preparation reclaims it (it is
 /// closed, or its ORPHAN item is not yet validated). `unvalidated`: found at
-/// mount and not yet checked. One map holds the three former sets, so opening
-/// or closing an orphan flips a flag without allocating (DEV-88(1)).
+/// mount and not yet checked. `service`: no release priced its deletion,
+/// because it was found at mount or was open when its last link went, so on
+/// a volume holding one ROOT the bounded service reclaims it (#3571 review).
+/// One map holds the three former sets, so opening or closing an orphan flips
+/// a flag without allocating (DEV-88(1)).
 #[derive(Clone, Copy, Debug, Default)]
 struct Orphan {
     work: bool,
     unvalidated: bool,
+    service: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -832,7 +836,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             key(ORPHAN_OBJECT, format::ORPHAN, 0),
             key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?
         {
-            orphans.put(key.offset, Orphan { work: true, unvalidated: true }).map_err(|_| Error::ENOMEM)?;
+            orphans.put(key.offset, Orphan { work: true, unvalidated: true, service: true }).map_err(|_| Error::ENOMEM)?;
         }
         let mut trims = OrderedMap::new();
         read_trims(&store, &root, 0, &mut trims)?;
@@ -891,7 +895,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for (record, _) in orphans {
                 if record.offset >= STAGING_TREE { return Err(Error::EIO); }
                 let ino = record.offset | tag;
-                self.orphans.put(ino, Orphan { work: true, unvalidated: true }).map_err(|_| Error::ENOMEM)?;
+                self.orphans.put(ino, Orphan { work: true, unvalidated: true, service: true }).map_err(|_| Error::ENOMEM)?;
             }
             read_trims(&self.txn.view(), root, tag, &mut self.trims)
         })();
@@ -1093,11 +1097,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             Follow::Orphan { ino } => {
                 self.orphan_count = self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
                 // planning reserved this entry (staged_whole).
+                // An open file's release prices only its unlink: its
+                // deletion after the last close is the service's.
                 let open = self.open_inodes.contains(&ino);
                 match self.orphans.get_mut(&ino) {
-                    Some(orphan) => orphan.work |= !open,
+                    Some(orphan) => {
+                        orphan.work |= !open;
+                        orphan.service |= open;
+                    }
                     None => {
-                        self.orphans.put(ino, Orphan { work: !open, unvalidated: false })
+                        self.orphans.put(ino, Orphan { work: !open, unvalidated: false, service: open })
                             .map_err(|_| Error::ENOMEM)?;
                     }
                 }
@@ -2317,13 +2326,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // without work, is one item between points.
         let mut cursor = 0;
         let bounded = self.bounded_recovery();
-        while let Some((&ino, &Orphan { work, unvalidated })) = self.orphans.range(cursor..).next() {
+        while let Some((&ino, &Orphan { work, service, .. })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
             if !work { continue; }
-            // A one-ROOT mount leaves the orphans it found to the bounded
-            // service, one step per publication (DEV-251(1)).
-            if bounded && unvalidated { continue; }
+            // A one-ROOT mount leaves the orphans no release priced (found at
+            // mount, or unlinked while open) to the bounded service, one step
+            // per publication (DEV-251(1), #3571 review).
+            if bounded && service { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino));
             let value = btree::search(&self.txn.view(), self.tree(ino).root, k)?.ok_or(Error::EIO)?;
@@ -2336,7 +2346,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             }
             if self.open_inodes.contains(&ino) {
                 if let Some(orphan) = self.orphans.get_mut(&ino) {
-                    *orphan = Orphan { work: false, unvalidated: false };
+                    *orphan = Orphan { work: false, unvalidated: false, service: true };
                 }
                 continue;
             }
@@ -2873,16 +2883,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn pending_trim(&self, ino: u64) -> Option<u64> { self.trims.get(&ino).copied() }
     /// The file the next publication's trim batch belongs to.
     pub fn next_trim(&self) -> Option<u64> { self.trims.first_key_value().map(|(&ino, _)| ino) }
-    /// A writable view of a volume holding one ROOT reclaims the orphans it
-    /// found at mount through the bounded service (DEV-251(1)).
+    /// A writable view of a volume holding one ROOT reclaims the orphans no
+    /// release priced through the bounded service: those it found at mount
+    /// (DEV-251(1)) and those unlinked while open (#3571 review).
     fn bounded_recovery(&self) -> bool { self.writable && self.roots.len() == 1 }
-    /// The first orphan found at mount that the bounded service still owes.
+    /// The first closed orphan the bounded service still owes.
     pub fn next_recovered_orphan(&self) -> Option<u64> {
         if !self.bounded_recovery() { return None; }
-        self.orphans.iter().find(|(_, orphan)| orphan.work && orphan.unvalidated).map(|(&ino, _)| ino)
+        self.orphans.iter().find(|(_, orphan)| orphan.work && orphan.service).map(|(&ino, _)| ino)
     }
     /// The file of the next publication's service step: a pending trim
-    /// first, then an orphan found at mount.
+    /// first, then an orphan the service owns.
     pub fn next_service(&self) -> Option<u64> { self.next_trim().or_else(|| self.next_recovered_orphan()) }
     /// Whether the cleanup service owes a step.
     pub fn has_service_work(&self) -> bool { self.next_service().is_some() }
@@ -2890,14 +2901,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// publication: one with work that the bounded service does not own.
     pub fn reclaims_orphans(&self) -> bool {
         let bounded = self.bounded_recovery();
-        self.orphans.iter().any(|(_, orphan)| orphan.work && !(bounded && orphan.unvalidated))
+        self.orphans.iter().any(|(_, orphan)| orphan.work && !(bounded && orphan.service))
     }
     /// The COW paths of the next publication's service step: its file's
     /// items and its TRIM item under the orphan object.
     pub fn next_trim_paths(&self) -> Result<Option<txn::ReservationPaths>, Error> {
         self.next_service().map(|ino| self.metadata_reservation_paths(&[ino], false, true)).transpose()
     }
-    /// One bounded step of an orphan found at mount (DEV-251(1)): the
+    /// One bounded step of an orphan the service owns (DEV-251(1)): the
     /// orphan is checked as `reclaim_orphans` checks it, then loses at most
     /// TRIM_BATCH extent items or, once those are gone, TRIM_BATCH xattr
     /// buckets (DEV-226). A step that finds at most TRIM_BATCH extent and

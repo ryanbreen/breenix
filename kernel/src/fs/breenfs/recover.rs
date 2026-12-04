@@ -87,8 +87,10 @@ impl Census {
     /// DEV-251(1), DEV-259(3a): a single-ROOT cut whose FREE stock holds R0,
     /// the cleanup service's floor, mounts writable without evaluating a
     /// schedule. Below R only recovery's first COW edit and the cleanup
-    /// service allocate, and the service installs only cuts that hold R0,
-    /// so a cut it leaves passes this same test. A count that disagrees
+    /// service allocate: releases stop at R, and an orphan no release
+    /// priced (found at mount, or unlinked while open) is the service's
+    /// (#3571 review). The service installs only cuts that hold R0, so a
+    /// cut it leaves passes this same test. A count that disagrees
     /// with the superblock leaves the decision to the evaluator, which
     /// refuses it.
     fn holds_service_floor(&self, sb: &Superblock) -> bool {
