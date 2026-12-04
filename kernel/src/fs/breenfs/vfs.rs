@@ -7208,7 +7208,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 .map(|(&id, _)| id).ok_or(Errno(ENOENT))?;
             if state.roots.len() == 2 && (!state.fresh || state.pending.is_some() || state.replaying()) {
                 drop(state);
-                self.sync()?;
+                self.publish_open_generation()?;
                 continue;
             }
             let selecting = self.inner.mounted_root.device.select(id)?;
@@ -7231,6 +7231,20 @@ impl<W: Wait + 'static> BreenFs<W> {
             break;
         }
         self.sync_after_change()
+    }
+    /// Publish the open generation, and the deferred generation it needs,
+    /// without writing back dirty mappings. The last-snapshot delete waits
+    /// for this before its settled trial: main's delete only published the
+    /// generation, and a mapping's writeback can need an ordinary grant the
+    /// deletion does not (#3542 review).
+    fn publish_open_generation(&self) -> Result<(), Errno> {
+        let target = self.inner.overlay.get()
+            .and_then(|readers| readers.live.lock().required_generation(None));
+        self.sync_generation(None, false)?;
+        if let Some(target) = target {
+            self.wait_for_deferred_generation(target, CostOp::Fsync)?;
+        }
+        Ok(())
     }
     /// The sync after a snapshot change. The change is made, so a refused
     /// retention or publication waits for memory and syncs again: ENOMEM
