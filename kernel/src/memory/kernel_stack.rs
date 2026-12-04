@@ -21,7 +21,7 @@ use crate::memory::kva_extent::Allocation;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "boot_tests")]
-use core::sync::atomic::AtomicU8;
+use core::sync::atomic::{AtomicU8, AtomicUsize};
 #[cfg(target_arch = "x86_64")]
 use x86_64::VirtAddr;
 
@@ -195,6 +195,38 @@ fn cohort_note_return(index: usize) {
     }
     #[cfg(target_arch = "x86_64")]
     quiesce_note_owned_or_returned(index);
+}
+
+/// A `fn()` the next stack allocation runs between counting its frames and
+/// counting its slot, once (DEV-248(3)). It holds 0 while disarmed.
+#[cfg(feature = "boot_tests")]
+static COUNTER_WINDOW_PROBE: AtomicUsize = AtomicUsize::new(0);
+
+/// Arm `probe` to run inside the next stack allocation's counter window: after
+/// `KSTACK_FRAMES_MAPPED` has counted that stack and before
+/// `KSTACK_SLOTS_ALLOCATED` has. Whichever allocation reaches the window first
+/// takes it, on any CPU.
+#[cfg(feature = "boot_tests")]
+pub fn arm_counter_window_probe(probe: fn()) {
+    COUNTER_WINDOW_PROBE.store(probe as usize, Ordering::Release);
+}
+
+/// Disarm the probe. True when no allocation took it.
+#[cfg(feature = "boot_tests")]
+pub fn disarm_counter_window_probe() -> bool {
+    COUNTER_WINDOW_PROBE.swap(0, Ordering::AcqRel) != 0
+}
+
+#[cfg(feature = "boot_tests")]
+#[inline]
+fn run_counter_window_probe() {
+    let raw = COUNTER_WINDOW_PROBE.swap(0, Ordering::AcqRel);
+    if raw != 0 {
+        // SAFETY: `arm_counter_window_probe` is the one writer of a value
+        // other than 0, and it writes a `fn()`.
+        let probe = unsafe { core::mem::transmute::<usize, fn()>(raw) };
+        probe();
+    }
 }
 
 /// Identity-scoped slot accounting for the ownership oracle.
@@ -707,6 +739,10 @@ pub fn allocate_kernel_stack() -> Result<KernelStack, &'static str> {
         return Err("kernel-stack allocator selected a live slot");
     }
     KSTACK_FRAMES_MAPPED.fetch_add(KERNEL_STACK_PAGES, Ordering::Relaxed);
+    // Boot tests only: the ownership oracle reads its counters here, after this
+    // stack's frames are counted and before its slot is (DEV-248(3)).
+    #[cfg(feature = "boot_tests")]
+    run_counter_window_probe();
 
     // ROOT FIX (launcher-spawn EC=0x0/EC=0xe crash,
     // docs/planning/aarch64-launcher-spawn-crash/ROOT_CAUSE.md): scrub the
