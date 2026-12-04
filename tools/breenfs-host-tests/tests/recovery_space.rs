@@ -318,6 +318,21 @@ fn check_contents(device: &RecordingDevice, files: &Files<'_, DeviceStore<'_>>, 
 }
 
 #[test]
+fn single_root_writable_recovery_reclaims_1800_extents() {
+    let disk = fixture("orphan");
+    let before = recover::recover(&disk, false).unwrap();
+    assert_eq!(file(&disk, &before, 1).free_capacity(), (4096, 1024));
+    assert_eq!(extent_count(&disk, &before, 1, 16), 1800);
+    let after = recover::recover(&disk, true).expect("bounded writable recovery");
+    let completed = file(&disk, &after, 1);
+    assert!(!completed.has_orphans());
+    assert_eq!(extent_count(&disk, &after, 1, 16), 0);
+    assert_eq!(completed.inode(18).unwrap(), file(&disk, &before, 1).inode(18).unwrap());
+    check_contents(&disk, &completed, 18);
+    full_check(&disk, "writable-orphan");
+}
+
+#[test]
 fn large_orphan_completes_from_1024_units() {
     let disk = fixture("orphan");
     let before = recover::recover(&disk, false).unwrap();

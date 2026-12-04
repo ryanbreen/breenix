@@ -5,15 +5,16 @@ import sys
 
 BLOCK = 4096
 NODE = 4 * BLOCK
-TOTAL = 32768
 KIND = sys.argv[2]
+UNLINK_EDGE = KIND == "unlink-edge"
+TOTAL = 16384 if UNLINK_EDGE else 32768
 LOW = KIND == "low"
 TRIM = KIND in ("trim", "low")
 WIDE = KIND == "wide-space"
 EDGE = KIND in ("hold-edge", "hold-slack") or WIDE
 DEAD_COUNT = int(KIND.removeprefix("dead-")) if KIND.startswith("dead-") else 0
-VICTIM_EXTENTS = 0 if DEAD_COUNT or EDGE else (40 if TRIM else 1800)
-UNITS = 0 if LOW else (1280 if KIND == "hold-slack" else 1024)
+VICTIM_EXTENTS = 0 if DEAD_COUNT or EDGE or UNLINK_EDGE else (40 if TRIM else 1800)
+UNITS = 14 if UNLINK_EDGE else (0 if LOW else (1280 if KIND == "hold-slack" else 1024))
 FREE_COUNT = 8192 if EDGE else 4096
 PENDING_START = TOTAL - 260 if LOW else TOTAL - 4
 UUID = bytes(range(16))

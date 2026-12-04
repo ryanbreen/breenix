@@ -37,11 +37,11 @@ fn write(fs: &dyn FileSystem, node: &VNode, bytes: &[u8]) {
 }
 
 #[test]
-fn suite_geometry_admits_snapshot_and_clone_with_whole_unit_availability() {
-    let remainders = [
+fn suite_geometry_keeps_main_exact_admission_for_snapshot_and_clone() {
+    for (name, flags, contents) in [
         (b"frozen".as_slice(), SNAPSHOT_READ_ONLY, b"original snapshot bytes\n".as_slice()),
         (b"clone".as_slice(), 0, b"live bytes before clone\n".as_slice()),
-    ].map(|(name, flags, contents)| {
+    ] {
         let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
         let fs = mount(Arc::new(Device(recorder.clone())));
         let dir = fs.open(2).unwrap();
@@ -53,18 +53,46 @@ fn suite_geometry_admits_snapshot_and_clone_with_whole_unit_availability() {
 
         let stats = fs.statfs().unwrap();
         assert_eq!((stats.blocks, stats.block_size), (16_384, 4_096));
+        assert_eq!(stats.available_blocks, stats.free_blocks - 4096);
+        // With a second ROOT installed, foreground writes retain the same
+        // exact block admission after a cold writable mount too.
+        let writable = mount(cold(&recorder));
+        write(writable.as_ref(), &writable.open(file).unwrap(), b"later");
+        writable.sync().unwrap();
+        let stats = writable.statfs().unwrap();
+        assert_eq!(stats.available_blocks, stats.free_blocks - 4096);
+        writable.shutdown("suite-geometry", u64::MAX).unwrap();
         let selected = named(cold(&recorder), name, flags == 0).unwrap();
         let mut bytes = vec![0; contents.len()];
         let file = selected.open(file).unwrap();
         assert_eq!(selected.read(&file, 0, &mut bytes).unwrap(), contents.len());
         assert_eq!(&bytes, contents);
         assert_eq!(status(selected.as_ref(), &selected.open(2).unwrap()).flags, flags);
-        assert!(stats.available_blocks > 0);
         selected.shutdown("suite-geometry", u64::MAX).unwrap();
         fs.shutdown("suite-geometry", u64::MAX).unwrap();
-        stats.available_blocks % 4
-    });
-    assert_eq!(remainders, [0, 0], "snapshot and clone availability must be in whole node units");
+    }
+}
+
+#[test]
+fn single_root_unlink_cannot_spend_the_recovery_runway() {
+    let path = std::env::temp_dir().join(format!("breenfs-unlink-edge-{}.img", std::process::id()));
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
+    let output = std::process::Command::new("python3")
+        .arg(fixture).arg(&path).arg("unlink-edge").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let stats = fs.statfs().unwrap();
+    assert_eq!(stats.available_blocks, 0);
+    let ino = fs.lookup(2, b"next").unwrap();
+    let pin = fs.open(ino).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Err(Errno(ENOSPC))));
+    assert_eq!(fs.lookup(2, b"next").unwrap(), pin.ino);
+    assert_eq!(fs.getattr(pin.ino).unwrap().nlink, 1);
+    fs.shutdown("unlink-edge", u64::MAX).unwrap();
 }
 
 #[test]
