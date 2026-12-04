@@ -157,6 +157,13 @@ conservative charges for FREE ranges. The evaluator measurement excludes
 slot selection and uses the host release build without the host test
 assertions. Mounted timings include selection, evaluation and replay.
 
+The follow-up host release probe combined the fragmented 8 GiB geometry
+with a 100,000-extent orphan. The cut started with 1,050,518 FREE blocks
+and 8,192 COW units. Evaluation took 112.75 s and issued 12,261 receipts
+with 6,242,117 node fetches. This exceeds DEV-246(2)'s 2 s threshold before
+writable replay or VFS setup. A separate 1,024-extent cut evaluated in
+451 ms and completed writable recovery in 1.41 s.
+
 ### Production changes against main (D10-1R)
 
 | Entry point | Main | D10-1R |
@@ -214,6 +221,13 @@ assertions. Mounted timings include selection, evaluation and replay.
   value (`f_bavail <= f_bfree - 4096`) instead of main's equality, and
   `enospc_profile::bavail_reports_ungranted_headroom_after_write_refusal`
   asserts the exact allowance from the image's FREE index (DEV-243(1)).
+
+### Open review decisions for D10-1R
+
+- **Advertised availability (DEV-245(1)).** The figures above still use the worst-case all-data bound, even on a pristine volume. Decide whether to report that bound or report the block-and-hold allowance and constrain outstanding data placement separately. `Transaction::reserve_extent` currently uses `FreeIndex::choose` without a unit floor. A larger advertised allowance needs a placement and progress rule for volumes with many short runs.
+- **Worker cleanup (DEV-246(1a)).** At `U < F_U`, the single-root service grant allows 0 COW units, even for a TRIM or DEAD step with a stock-neutral settled successor. A foreground shrink checks its first batch only. The worker needs settled admission for each continuation, and a ruling is needed if progress requires carrying a funded prefix across PENDING publication and promotion.
+- **Mount evaluation (DEV-246(2)).** The combined fragmented, many-extent probe exceeds 2 s. Each candidate trial clones both FREE indexes. The coordinator needs to settle a new bound on candidate preparation that retains the read-only evaluation and restart checks.
+- **Small-file release (DEV-246(1a)).** A low-stock volume can contain only closed files whose individual releases cannot cover their COW cost. The per-operation stock test refuses each one. Decide whether to fund a bounded batch of closed releases as one settled post-image, with the pinned last-link refusal and the reuse fence still enforced.
 
 ## Original contract and multi-root design record
 
