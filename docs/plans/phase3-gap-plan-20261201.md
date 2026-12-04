@@ -2040,6 +2040,52 @@ DEV-230(3) starts the build. This forecast is written before any kernel change, 
 - **Costs the change adds.** Keeping the spare empty on ARM64 (§24.3(3)) turns some of main's local loaded/previous swaps into depot exchanges under the class lock. `handle_irq` compares each EL1 frame against four windows instead of two. A reclaim that finds other CPUs' magazines populated now sends drain IPIs and waits up to the bound in §24.3(4). The calibration and the attribution capture price the first two. The third runs only when an allocation has failed once.
 - **Other rows.** A row whose syscalls allocate kernel heap objects of a page or less reaches the change. A row this table does not name gets the DEV-82(2) reading (DEV-114(1) if the code shows it does not reach the slab layer). The x86-metal rows do not change: x86-64 keeps its magazines, masking and reclaim (DEV-229(5)).
 
+### 24.10 Calibration, revised forecast and fit-to-code details (lane P, December 3)
+
+**Calibration.** `kernel/src/memory/slab_calibrate.rs` (feature `slab_calibrate`) runs once on the boot CPU, in an ARM64 kernel built without `testing`, `boot_tests` or `profile`, so no IRQ-mask opening keeps a tally (line 786's lesson). Each figure is the fastest of eight rounds of 256 calls, on QEMU with HVF, 4 vCPUs. One boot at main's code (`5da6706f5`, before the change) and one at the change (`ad7c50a57`) gave these figures, in picoseconds per call:
+
+| Figure | Main | Change |
+|---|---:|---:|
+| Empty call (the loop's own cost) | 813 | 813 |
+| One `arch_without_interrupts` opening around an empty closure | 4,069 | 4,069 |
+| One uncontended acquire and release of the slab `SpinLock` | 5,696 | 5,696 |
+| One `KernelSmall::take` and `give` of 64 bytes, both hits | 13,346 | 5,859 |
+
+The hit pair falls 7,487 ps, which is **3.74 ns per removed opening** (a pair is two openings). The components explain it: each opening loses a mask stretch (4,069 - 813 = 3.26 ns) and a lock pass (5,696 - 813 = 4.88 ns), 8.14 ns together, and the restartable call, its CPU resolution and the `check` before a give cost back about 4.4 ns. The measured 3.74 ns replaces §24.9's provisional 1.5 ns. It lies above that section's 0.5-3.0 ns range because the range left out the lock pass.
+
+**Revised forecast.** The opening counts are §24.9's; only the unit changes. The pair's before half re-measures each base, so the predicted after ratio is the before ratio less the fraction below.
+
+| Row | Openings removed per sample | Saving at 3.74 ns | Fraction of line 786's time | Forecast ratio from line 786 |
+|---|---|---:|---:|---:|
+| `disk.walk` | about 22,900 | 85.6 µs | 4.1% | **1.628** |
+| `disk.create` | about 3.10-3.13 million | 11.6-11.7 ms | 4.1-4.2% | **6.413** |
+| `disk.fsync` | at most 3,228-3,560 per window, timed share unknown | at most 13.3 µs per window | at most 0.8% | at most 2.941; no drop predicted |
+| `disk.stat` | about 35,000 | 131 µs | 0.84% | **2.724** |
+| `disk.unlink` | about 2.12-2.25 million | 7.9-8.4 ms | 4.6-4.8% | **6.007** |
+| `disk.sequential-write` | about 180,000-183,000 | 0.68 ms | 0.12% | 1.668 (flat) |
+
+The spreads in §24.9's first bullet still exceed most of these drops. Each named row is a MISS if its log drop is less than half the predicted one, and a MISS is profiled. Keeping the spare empty adds depot exchanges, and the drain adds IPIs only on a failing allocation; the calibration does not price either.
+
+**The masked-stretch bound (DEV-230(2)).** A requester waits at most `DRAIN_WAIT_NS` = 200 µs, a production constant (`memory/magazine.rs`, `owner`), for the acknowledgements of one fan-out, holding no lock; masked or not, it is the same single deadline, and a masked requester also serves its own mailbox inline. No production masked-stretch budget exists to charge the wait against, so the plan's "time left in that stretch" (§24.3(4)) is this constant. The owner's drain action is one class per interrupt: under the depot lock, with interrupts masked, it links the loaded magazine (and the empty spare) into that class's depot, constant work with no copying of rounds. The bytes that can stay with an owner that does not acknowledge in time are those of §24.3(4): at most one magazine per class, `127 × S` for a class of `S` bytes and 1,794,256 B per CPU over the 25 classes.
+
+**Fit-to-code details (DEV-39(2)), one sentence of reason each.**
+
+1. *Mailbox.* Each owner has one request generation and a class mask, not a generation per class; an owner acknowledges the generation it saw once each requested class is moved or found empty, which keeps the mailbox a fixed size with no allocation and still leaves a newer request pending after an earlier acknowledgement.
+2. *Window root.* The two windows read their layout (the per-CPU array, the slot table, the pair and frozen-word offsets) from an immutable root (`FastRoot`), so the kernel cache and the oracle's fixture run the same instructions.
+3. *CPU resolution.* The window resolves its CPU from `TPIDR_EL1` by a range check, a 64-byte alignment test and a `cpu_id × stride` comparison, which avoids a division and validates the base before any per-CPU load.
+4. *`class_stats` on ARM64* reads this CPU's magazines only, as main's reader already omitted a CPU whose lock was busy; remote owners are read only under a freeze.
+5. *A frozen owner* serves the freeze first and leaves drain requests pending until it thaws, so a freeze reading sees magazines that did not move under it.
+6. *Freeze turns* use the same `DRAIN_WAIT_NS` deadline, and the kernel callers (`stamp_slab_classes`, `release_slab_caches`) retry a turn up to 50 times before reporting it incomplete.
+7. *The drain protocol oracle (§24.7(3))* runs in `tools/kmem-host-tests/tests/slab_owner_drain.rs` on the production `Kmem` code with a fake clock, rather than in the kernel fixture, because its fixed mailbox, deadline and retry steps need a deterministic clock and delivery order that a kernel boot cannot hold.
+8. *The freeze's late-acknowledgement and cancellation cases* are in the same host test, for the same reason.
+9. *The host bound case* serves the acknowledging owner (CPU 2) before the newer request: its emptied magazine stays attached, so the first request asked it too.
+10. *Same-CPU restart* is checked with a runnable W on A (the Preempt partner), which stands in for "preemption braked": T is switched out at the boundary and resumes on A.
+11. *The nested split-EOI case* is not built in this PR, because it needs a rig with that mode set for the test; the structure test checks that the drain SGI's handler stays masked in that mode, and the boundary cases cover one IRQ frame each.
+12. *The test SGI* is SGI 15, enabled only in `boot_tests` kernels, so production images have no test action.
+13. *Restarts are not counted.* The rewind runs as `handle_irq`'s first statement, where a counter would add work to each IRQ; the profile kernel counts hits, slow paths, drain kicks, serves and timeouts instead.
+14. *The oracle's partner W* reads T's saved ELR and acts with preemption disabled; without that, T could run between the read and the action and invert the order the case checks (7 of 7 FAILs in one instrumented boot at `ad7c50a57` had this shape; fixed in `76cfd606e`).
+15. *An idle-loop defect on main surfaced in the oracle boots.* `Dispatch::has_ready_work` held a run-queue try-lock with interrupts enabled after WFI, and an interrupt then panicked in `rq::local` ("took its run-queue lock while holding a scheduler lock"); it now masks (`35fe386a4`, check `9c9f2a17b` red before it).
+
 ## 25. S1 fix 4: one mount-table read per pathname walk (lane P, December 3)
 
 DEV-228(4). Written before the code. The base is the hl-main4 headline (ledger line 779, origin/main 1f4be1f7f, ten pooled samples per row):
