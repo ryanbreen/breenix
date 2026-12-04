@@ -51,6 +51,9 @@ pub mod percpu_stack_oracle;
 /// preempt-count window, through the production IRQ path. Boot-tests only.
 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
 pub mod preempt_window_oracle;
+/// Which saved switch the oracle above counts as its injection's (#3568).
+#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+pub mod preempt_window_witness;
 /// Ruling S26's busy-machine reclamation leg. Boot-tests only: it pins a
 /// CPU-bound thread to each online CPU its caller does not hold and lets only
 /// the reclaim daemon drain.
