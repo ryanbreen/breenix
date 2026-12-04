@@ -9179,6 +9179,242 @@ fn custody_oracles_judge_their_own_frames() {
     }
 }
 
+/// DEV-248(4): the x86 exec cohort (`exec_supersede_cohort_test`) judges
+/// both of its frame verdicts, the failed execs' and the cohort's, by a frame
+/// tally of its own thread (#3536's `OracleWindow`), not the global
+/// frames-in-use count, which heap growth (#3302) and other CPUs' frames move.
+/// Each window keeps 0 frames outside the KVA-structure pages it holds with
+/// no release noted (heap frames are kmem's own accounting and outside a
+/// tally), returns no frame it did not claim (kernel stacks exempt), does not
+/// overflow, and saw the frames the operation takes.
+fn validate_exec_cohort_tally(sources: &[(String, String)]) -> Result<(), String> {
+    let provider = sources
+        .iter()
+        .find(|(candidate, _)| candidate == "kernel/src/tracing/providers/teardown.rs")
+        .map(|(_, text)| text.as_str())
+        .ok_or("missing teardown.rs")?;
+    // Whitespace collapsed and whole-line comments dropped, string literals
+    // kept (the failure messages are pinned).
+    let collapsed = |text: &str| {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let cohort = collapsed(function_body(provider, "exec_supersede_cohort_test"));
+    let at = |needle: &str| cohort.find(needle).ok_or(format!("exec cohort lost {needle}"));
+
+    // The failed-exec window opens before the two execs, with the custody
+    // reads it is judged against, and closes as soon as they return. The
+    // corrupt image stops the argv exec in `prepare_exec_image`.
+    const FAILED_OPEN: &str = "let failed_window = match crate::memory::frame_tally::OracleWindow::open() { Ok(window) => window, Err(reason) => return TestResult::Fail(reason), }; let failed_roots_before = PT_ROOTS_RETIRED.aggregate(); let failed_tables_before = PT_TABLE_FRAMES_RETURNED.aggregate(); let failed_leaves_before = LEAF_FRAMES_RETURNED.aggregate();";
+    const FAILED_CLOSE: &str = "(plain, plain_kept, with_argv, argv_kept, name_kept) }; let failed_window = failed_window.close(); failed_window.print(\"EXEC_FAILED_PROD\"); let balance = failed_window.kept() as i64; let failed_roots_retired = PT_ROOTS_RETIRED .aggregate() .saturating_sub(failed_roots_before); let failed_tables_returned = PT_TABLE_FRAMES_RETURNED .aggregate() .saturating_sub(failed_tables_before); let failed_leaves_returned = LEAF_FRAMES_RETURNED .aggregate() .saturating_sub(failed_leaves_before);";
+    let failed_open = at(FAILED_OPEN)?;
+    let failed_close = at(FAILED_CLOSE)?;
+    let plain_exec = at("manager.exec_process(parent_pid, &corrupt, Some(\"corrupt_exec\"), &mut closes);")?;
+    let argv_exec = at("crate::process::manager::ProcessManager::prepare_exec_image( parent_pid, &corrupt,")?;
+    let argv_commit = at("manager.exec_process_with_argv(parent_pid, &mut room);")?;
+    if !(failed_open < plain_exec && plain_exec < argv_exec && argv_exec < argv_commit && argv_commit < failed_close) {
+        return Err("the failed-exec tally window no longer spans both execs".to_owned());
+    }
+    for required in [
+        "if failed_window.reading.overflowed { return TestResult::Fail(\"a failed x86 exec's frame tally overflowed\"); }",
+        "if balance != 0 { return TestResult::Fail(\"a failed x86 exec did not return its half-built address space\"); }",
+        "if failed_window.foreign_beyond_stacks() != 0 { return TestResult::Fail(\"a failed x86 exec returned a frame it did not claim\"); }",
+        "let failed_tally_kernel_stacks = failed_window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS]; if failed_roots_retired != 2 || failed_leaves_returned != 2 || failed_window.reading.taken.iter().sum::<u64>() - failed_tally_kernel_stacks < failed_tables_returned + failed_leaves_returned { return TestResult::Fail( \"a failed x86 exec's frame tally missed its half-built address space\", ); }",
+    ] {
+        at(required)?;
+    }
+
+    // The cohort window opens before the first fork and closes after the
+    // whole quiesce loop; its balance is the window's kept frames.
+    const COHORT_OPEN: &str = "let pid_counts_guard = reset_boot_test_pid_counts(); let cohort_window = match crate::memory::frame_tally::OracleWindow::open() { Ok(window) => window, Err(reason) => return TestResult::Fail(reason), }; let roots_retired_before = PT_ROOTS_RETIRED.aggregate();";
+    const COHORT_QUIESCE_THEN_CLOSE: &str = "let quiesce_deadline = retirement_oracle_quiesce_deadline(); loop { crate::task::scheduler::nudge_retirement_grace_for_test(); let boundary_deadline = retirement_oracle_clock_now().saturating_add(retirement_oracle_clock_delta(1)); while retirement_oracle_clock_now() < boundary_deadline { core::hint::spin_loop(); } crate::task::process_task::boot_reclaim_deferred_process_resources(); if boot_test_pid_counts_complete(&child_pids) { break; } if retirement_oracle_clock_now() >= quiesce_deadline { break; } core::hint::spin_loop(); } core::sync::atomic::fence(Ordering::Acquire); let cohort_window = cohort_window.close(); cohort_window.print(\"EXEC_COHORT\");";
+    let cohort_open = at(COHORT_OPEN)?;
+    let cohort_close = at(COHORT_QUIESCE_THEN_CLOSE)?;
+    let forks = at("for child_index in 0..EXEC_COHORT_CHILDREN {")?;
+    if !(failed_close < cohort_open && cohort_open < forks && forks < cohort_close) {
+        return Err("the cohort tally window no longer spans the cohort".to_owned());
+    }
+    for required in [
+        "let allocator_balance = cohort_window.kept() as i64;",
+        "if cohort_window.reading.overflowed { return TestResult::Fail(\"exec cohort frame tally overflowed\"); }",
+        "if allocator_balance != 0 { return TestResult::Fail(\"exec cohort did not return frame accounting to baseline\"); }",
+        "if cohort_window.foreign_beyond_stacks() != 0 { return TestResult::Fail(\"exec cohort returned a frame it did not claim\"); }",
+        "let cohort_tally_kernel_stacks = cohort_window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS]; if cohort_window.reading.taken.iter().sum::<u64>() - cohort_tally_kernel_stacks < table_frames_returned_delta + leaf_frames_returned_delta { return TestResult::Fail( \"exec cohort frame tally missed the cohort's table and leaf frames\", ); }",
+    ] {
+        at(required)?;
+    }
+
+    // One binding each: no later shadow replaces what a verdict or a pinned
+    // marker reads, and no global count is read at all. A binding is the name
+    // as a whole identifier on the pattern side of a `let`, `if let` or
+    // `while let`: plain, typed, `mut`, tuple or struct pattern, with or
+    // without outer attributes on the statement.
+    let bindings = |name: &str| {
+        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        // Outer attributes (`#[...]`, bracket-matched) off the front.
+        fn strip_attributes(mut segment: &str) -> &str {
+            loop {
+                segment = segment.trim_start();
+                if !segment.starts_with("#[") {
+                    break segment;
+                }
+                let mut depth = 0usize;
+                let mut close = None;
+                for (index, c) in segment.char_indices() {
+                    match c {
+                        '[' => depth += 1,
+                        ']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = Some(index);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                match close {
+                    Some(index) => segment = &segment[index + 1..],
+                    None => break segment,
+                }
+            }
+        }
+        let binds_here = |segment: &str| {
+            let segment = strip_attributes(segment);
+            ["let ", "let(", "if let ", "while let ", "else if let "]
+                .iter()
+                .any(|head| segment.starts_with(head))
+                && !segment.contains('=')
+        };
+        cohort
+            .match_indices(name)
+            .filter(|&(at, _)| {
+                let before = cohort[..at].chars().next_back().map_or(false, is_ident);
+                let after = cohort[at + name.len()..].chars().next().map_or(false, is_ident);
+                if before || after {
+                    return false;
+                }
+                // From the nearest statement or block boundary back; a `{`
+                // with no `=` or `;` after it may open a struct pattern, so
+                // the walk continues past it.
+                let mut end = at;
+                loop {
+                    let boundary = cohort[..end].rfind([';', '{', '}']);
+                    let start = boundary.map_or(0, |index| index + 1);
+                    let segment = &cohort[start..at];
+                    if binds_here(segment) {
+                        return true;
+                    }
+                    match boundary {
+                        Some(index) if cohort[index..].starts_with('{') && !segment.contains('=') => end = index,
+                        _ => return false,
+                    }
+                }
+            })
+            .count()
+    };
+    for (binding, count) in [
+        ("failed_window", 2),
+        ("cohort_window", 2),
+        ("balance", 1),
+        ("allocator_balance", 1),
+        ("failed_roots_retired", 1),
+        ("failed_tables_returned", 1),
+        ("failed_leaves_returned", 1),
+        ("table_frames_returned_delta", 1),
+        ("leaf_frames_returned_delta", 1),
+    ] {
+        if bindings(binding) != count {
+            return Err(format!("exec cohort binds {binding} other than {count} times"));
+        }
+    }
+    if cohort.matches("OracleWindow::open()").count() != 2 {
+        return Err("exec cohort opens other than 2 tally windows".to_owned());
+    }
+    for global in ["frame_allocator_used_frames", "memory_stats", "free_list_len_for_gate", ".used_delta", ".heap_delta"] {
+        if cohort.contains(global) {
+            return Err(format!("exec cohort reads the global count again: {global}"));
+        }
+    }
+
+    // The two spans are plain code: no block comment, and no macro that
+    // could reorder them.
+    let plain = |span: &str| !span.contains("/*") && !span.contains("!(") && !span.contains("![") && !span.contains("!{") && !span.contains("! ");
+    let failed_span = &cohort[failed_open..failed_close + FAILED_CLOSE.len()];
+    let cohort_span = &cohort[cohort_open..cohort_close + COHORT_QUIESCE_THEN_CLOSE.len()];
+    if !plain(failed_span) || !plain(cohort_span) {
+        return Err("an exec cohort tally span is inside a comment or macro".to_owned());
+    }
+    Ok(())
+}
+
+#[test]
+fn exec_cohort_judges_its_own_frames() {
+    let sources = rust_sources_below("kernel/src");
+    validate_exec_cohort_tally(sources).unwrap_or_else(|reason| panic!("{reason}"));
+
+    const PROVIDER: &str = "kernel/src/tracing/providers/teardown.rs";
+    const FAILED_CLOSE: &str = "    let failed_window = failed_window.close();\n    failed_window.print(\"EXEC_FAILED_PROD\");\n";
+    const COHORT_OPEN: &str = "    let cohort_window = match crate::memory::frame_tally::OracleWindow::open() {\n        Ok(window) => window,\n        Err(reason) => return TestResult::Fail(reason),\n    };\n";
+    const COHORT_CLOSE: &str = "    let cohort_window = cohort_window.close();\n    cohort_window.print(\"EXEC_COHORT\");\n";
+    const COHORT_QUIESCE: &str = "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    loop {\n        crate::task::scheduler::nudge_retirement_grace_for_test();\n        let boundary_deadline =\n            retirement_oracle_clock_now().saturating_add(retirement_oracle_clock_delta(1));\n        while retirement_oracle_clock_now() < boundary_deadline {\n            core::hint::spin_loop();\n        }\n        crate::task::process_task::boot_reclaim_deferred_process_resources();\n        if boot_test_pid_counts_complete(&child_pids) {";
+    let cohort_close_before_quiesce = format!("{COHORT_CLOSE}{COHORT_QUIESCE}");
+    let failed_close_before_execs = format!("{FAILED_CLOSE}    let mut closes = crate::ipc::fd::DeferredFdCloses::default();\n    let (plain, plain_kept,");
+    let cohort_open_after_forks = format!("{COHORT_OPEN}{COHORT_QUIESCE}");
+    const FAILED_DELTAS_END: &str = "        .saturating_sub(failed_leaves_before);\n";
+    let failed_destructured_shadow = format!("{FAILED_DELTAS_END}    let (balance, _): (i64, ()) = (balance.min(0), ());\n");
+    let failed_mut_shadow = format!("{FAILED_DELTAS_END}    let mut balance = balance;\n    balance = balance.min(0);\n");
+    let failed_struct_shadow = format!("{FAILED_DELTAS_END}    struct Shadow {{ balance: i64 }}\n    let Shadow {{ balance }} = Shadow {{ balance: balance.min(0) }};\n");
+    // Each weakening below, one or two replacements, turns the validator red.
+    for steps in [
+        vec![(PROVIDER, "let balance = failed_window.kept() as i64;", "let balance = 0i64;")],
+        vec![(PROVIDER, "        return TestResult::Fail(\"a failed x86 exec's frame tally overflowed\");", "        let _ = 0;")],
+        vec![(PROVIDER, "if failed_window.foreign_beyond_stacks() != 0 {", "if failed_window.foreign_beyond_stacks() > 1 {")],
+        vec![(PROVIDER, "if failed_roots_retired != 2", "if failed_roots_retired > 2")],
+        vec![(PROVIDER, "failed_window.reading.taken.iter().sum::<u64>() - failed_tally_kernel_stacks", "failed_window.reading.taken.iter().sum::<u64>()")],
+        // The failed-exec window closed before the execs run: an empty window.
+        vec![
+            (PROVIDER, FAILED_CLOSE, ""),
+            (PROVIDER, "    let mut closes = crate::ipc::fd::DeferredFdCloses::default();\n    let (plain, plain_kept,", &failed_close_before_execs),
+        ],
+        vec![(PROVIDER, "let allocator_balance = cohort_window.kept() as i64;", "let allocator_balance = cohort_window.used_delta - cohort_window.heap_delta;")],
+        vec![(PROVIDER, "        return TestResult::Fail(\"exec cohort frame tally overflowed\");", "        let _ = 0;")],
+        vec![(PROVIDER, "        return TestResult::Fail(\"exec cohort returned a frame it did not claim\");", "        let _ = 0;")],
+        vec![(PROVIDER, "cohort_window.reading.taken.iter().sum::<u64>() - cohort_tally_kernel_stacks", "cohort_window.reading.taken.iter().sum::<u64>()")],
+        // The cohort window closed before the quiesce loop retires the roots.
+        vec![(PROVIDER, COHORT_CLOSE, ""), (PROVIDER, COHORT_QUIESCE, &cohort_close_before_quiesce)],
+        // The cohort window opened after the forks.
+        vec![(PROVIDER, COHORT_OPEN, ""), (PROVIDER, COHORT_QUIESCE, &cohort_open_after_forks)],
+        // The global count read again beside the tally.
+        vec![(PROVIDER, "    let allocator_balance = cohort_window.kept() as i64;\n", "    let allocator_balance = cohort_window.kept() as i64;\n    let allocator_balance = allocator_balance + frame_allocator_used_frames() as i64;\n")],
+        // Review round 1: a typed shadow of either balance hides a leak.
+        vec![(PROVIDER, "    let allocator_balance = cohort_window.kept() as i64;\n", "    let allocator_balance = cohort_window.kept() as i64;\n    let allocator_balance: i64 = allocator_balance.min(0);\n")],
+        // Placed after the pinned failed-exec span, so only the binding count
+        // can reject them.
+        vec![(PROVIDER, FAILED_DELTAS_END, &failed_destructured_shadow)],
+        vec![(PROVIDER, FAILED_DELTAS_END, &failed_mut_shadow)],
+        // Review round 2: an attributed shadow and a struct-pattern shadow.
+        vec![(PROVIDER, "    let allocator_balance = cohort_window.kept() as i64;\n", "    let allocator_balance = cohort_window.kept() as i64;\n    #[cfg(target_arch = \"x86_64\")]\n    let allocator_balance = allocator_balance.min(0);\n")],
+        vec![(PROVIDER, FAILED_DELTAS_END, &failed_struct_shadow)],
+        // A commented copy of the close ahead of the live one.
+        vec![(PROVIDER, COHORT_CLOSE, "    /* let cohort_window = cohort_window.close(); */\n    let cohort_window = cohort_window.close();\n    cohort_window.print(\"EXEC_COHORT\");\n")],
+    ] {
+        let mut mutated: Vec<(String, String)> = sources.to_vec();
+        for &(path, needle, replacement) in &steps {
+            let original = source(&mutated, path).to_owned();
+            assert!(original.contains(needle), "mutation needle missing in {path}: {needle}");
+            mutated = with_replaced_source(&mutated, path, original.replacen(needle, replacement, 1));
+        }
+        assert!(
+            validate_exec_cohort_tally(&mutated).is_err(),
+            "validator stayed green with {steps:?}"
+        );
+    }
+}
+
 fn validate_process_page_table_runtime_oracle(sources: &[(String, String)]) -> Result<(), ()> {
     let process_memory = source(sources, "kernel/src/memory/process_memory.rs");
     let gate = function_body(process_memory, "page_table_custody_disposition_gate_test");
