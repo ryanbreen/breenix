@@ -95,6 +95,45 @@ fn single_root_unlink_cannot_spend_the_recovery_runway() {
     fs.shutdown("unlink-edge", u64::MAX).unwrap();
 }
 
+// DEV-241(3), ledger line 835: deleting the last additional ROOT is a
+// transition into the single-root contract. With four COW units, main's
+// exact delete installs (4,080 blocks, 0 units), a cut that writable
+// recovery under the contract rejects. With enough units it stays exact.
+#[test]
+fn last_snapshot_delete_keeps_the_single_root_floor() {
+    for (units, expected) in [(4, Err(Errno(ENOSPC))), (512, Ok(0))] {
+        let path = std::env::temp_dir()
+            .join(format!("breenfs-snapshot-exit-{}-{units}.img", std::process::id()));
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+            "/../breenfs-host-tests/tests/fixtures/snapshot_exit.py");
+        let output = std::process::Command::new("python3")
+            .arg(fixture).arg(&path).arg(units.to_string()).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let image = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+        let before = recover::recover(&Device(recorder.clone()), false).unwrap();
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let dir = fs.open(2).unwrap();
+        assert_eq!(status(fs.as_ref(), &dir).roots, 2);
+        assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_DELETE, b"kept", 0), expected, "{units} units");
+        let after = recover::recover(&Device(recorder.clone()), false).unwrap();
+        if expected.is_err() {
+            assert_eq!(status(fs.as_ref(), &dir).roots, 2);
+            assert_eq!((after.generation, after.space_root), (before.generation, before.space_root));
+            let kept = named(cold(&recorder), b"kept", false).unwrap();
+            assert_eq!(status(kept.as_ref(), &kept.open(2).unwrap()).roots, 2);
+            kept.shutdown("snapshot-exit", u64::MAX).unwrap();
+        } else {
+            assert_eq!(status(fs.as_ref(), &dir).roots, 1);
+            assert!(after.generation > before.generation);
+            // The single-root successor opens writable under the contract.
+            mount(cold(&recorder)).shutdown("snapshot-exit", u64::MAX).unwrap();
+        }
+        fs.shutdown("snapshot-exit", u64::MAX).unwrap();
+    }
+}
+
 #[test]
 fn create_and_clone_are_fsync_class_and_delete_refuses_live_roots() {
     let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
