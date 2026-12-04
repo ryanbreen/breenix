@@ -46,13 +46,16 @@ mod window {
     pub static ROOT: AtomicBool = AtomicBool::new(true);
     pub struct Caller { pub tgid: u64 }
     impl Caller {
-        pub fn current() -> Result<Self, i64> { Ok(Self { tgid: 7 }) }
+        pub fn current() -> Result<Self, i32> { Ok(Self { tgid: 7 }) }
         pub fn is_root(&self) -> bool { ROOT.load(Ordering::SeqCst) }
     }
 }
+// The arm reports allocation failure through procfs's own text helpers.
+#[allow(dead_code)]
+#[path="ROOT/kernel/src/fs/procfs/text.rs"] mod text;
+use text::oom;
 enum ProcEntryType { StageControl }
-fn text(s: String) -> Result<Vec<u8>, i64> { Ok(s.into_bytes()) }
-fn read() -> Result<Vec<u8>, i64> {
+fn read() -> Result<Vec<u8>, i32> {
     match ProcEntryType::StageControl { PRODUCTION_ARM }
 }
 #[test]
