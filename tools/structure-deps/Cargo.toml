@@ -1,0 +1,27 @@
+[package]
+name = "structure-deps"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The crates a few tests/*_structure.rs suites use beyond std: syn, quote and
+# proc-macro2 to parse kernel source, serde_json to read JSON fixtures. They
+# are the root Cargo.toml's dev-dependencies, at the same versions and
+# features. scripts/run-structure-tests.sh compiles each suite with plain
+# `rustc --test` (no root build script, no root target/), so it builds these
+# rlibs here, in tools/structure-deps/target, and passes them with --extern.
+# Cargo.lock is committed and the build is --locked so every host links the
+# same versions.
+
+[workspace]
+
+[lib]
+path = "lib.rs"
+doctest = false
+test = false
+
+[dependencies]
+serde_json = "1.0"
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = "1"
+quote = "1"
