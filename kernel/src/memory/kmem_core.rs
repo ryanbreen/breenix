@@ -541,7 +541,7 @@ pub trait Small {
     /// depot left a magazine with the CPU.
     fn drain(&self, cpu: usize) -> bool;
     /// 7.2 step 2 for each CPU: by default `drain` of each one. A layer
-    /// whose CPUs drain only their own magazines asks the others instead,
+    /// whose CPUs drain only their own magazines asks each CPU instead,
     /// for the classes `wanted` needs (each class when absent), and waits a
     /// bounded time.
     fn drain_others(&self, wanted: Option<Layout>) {

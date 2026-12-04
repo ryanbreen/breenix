@@ -101,7 +101,7 @@ pub fn drain_local() {
 /// the `SGI_SLAB_DRAIN` kick and the bounded wait. Returns whether each asked
 /// owner acknowledged before the deadline.
 pub fn drain_others() -> bool {
-    FIXTURE.drain_others(named_cpu(), Some(CLASS), &mut KernelEnv) == WaitEnd::Complete
+    FIXTURE.drain_others(Some(CLASS), &mut KernelEnv) == WaitEnd::Complete
 }
 
 /// The latest drain request generation published to CPU `cpu`'s owner.

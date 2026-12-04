@@ -938,9 +938,12 @@ impl<B: Backing> Kmem<B> {
 ///   loaded one; the second slot holds only an empty spare. A free that finds
 ///   the loaded magazine full publishes it to the depot and installs the
 ///   spare, a depot empty or a new magazine.
-/// - Another CPU asks it to drain (`begin_remote_drain`): it ORs the classes
+/// - A requester asks it to drain (`begin_remote_drain`): it ORs the classes
 ///   into the owner's mailbox, bumps the owner's request generation and sends
-///   the drain interrupt. The owner, in hard IRQ context or in its own wait
+///   the drain interrupt. It asks each owner holding the classes, its own CPU
+///   included, since a requester that runs with interrupts enabled can
+///   migrate between draining its CPU and asking. The owner, in hard IRQ
+///   context or in its own wait
 ///   loop when its interrupts are masked (`serve_mailbox`), moves one class's
 ///   magazines to that class's depot per step, under the depot lock taken
 ///   with `try_lock`, and acknowledges the generation it read with a release
@@ -1289,13 +1292,13 @@ pub mod owner {
             moved
         }
 
-        /// 7.2 step 2 where owners drain only themselves: ask the other
-        /// owners holding `class` (each class when absent) to drain it, and
-        /// wait for their acknowledgements, holding no lock, for at most
+        /// 7.2 step 2 where owners drain only themselves: ask each owner
+        /// holding `class` (each class when absent) to drain it, and wait for
+        /// the acknowledgements, holding no lock, for at most
         /// `DRAIN_WAIT_NS`. The caller retries its allocation once after it.
-        pub fn drain_others(&self, requester: Option<usize>, class: Option<usize>, env: &mut impl RemoteEnv) -> WaitEnd {
+        pub fn drain_others(&self, class: Option<usize>, env: &mut impl RemoteEnv) -> WaitEnd {
             let classes = class.map_or(u32::MAX >> (32 - CLASS_COUNT), |class| 1 << class);
-            let wait = self.begin_remote_drain(requester, classes, env);
+            let wait = self.begin_remote_drain(classes, env);
             loop {
                 if let Some(end) = self.step_remote_drain(&wait, env) {
                     return end;
@@ -1313,14 +1316,15 @@ pub mod owner {
             }
         }
 
-        /// Ask each other registered CPU with a magazine of a class in
-        /// `classes` to drain those classes, and send it the drain interrupt.
-        pub fn begin_remote_drain(&self, requester: Option<usize>, classes: u32, env: &mut impl RemoteEnv) -> RemoteWait {
+        /// Ask each registered CPU with a magazine of a class in `classes`
+        /// to drain those classes, and send it the drain interrupt. The
+        /// requester's own CPU is asked too: no CPU is left out by an
+        /// identity the requester read before it migrated (review of #3537).
+        /// Its own request is served by its drain interrupt, or by its wait
+        /// polls while it may not take that interrupt.
+        pub fn begin_remote_drain(&self, classes: u32, env: &mut impl RemoteEnv) -> RemoteWait {
             let mut wait = RemoteWait { deadline: env.now_ns().saturating_add(DRAIN_WAIT_NS), tickets: [0; TICKET_CPUS] };
             for cpu in 0..self.slot_count().min(TICKET_CPUS) {
-                if Some(cpu) == requester {
-                    continue;
-                }
                 let Some(caches) = self.slot(cpu) else { continue };
                 let owner = &caches.owner;
                 let wanted = owner.attached.load(Ordering::Acquire) & u64::from(classes);

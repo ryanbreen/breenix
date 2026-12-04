@@ -436,13 +436,15 @@ impl Small for KernelSmall {
         crate::arch_without_interrupts(|| named_cpu() == Some(cpu) && KMEM.owner_drain_local(cpu, false))
     }
 
-    /// Ask the other CPUs holding magazines of the classes `wanted` needs
-    /// (each class when `wanted` is absent) to drain them, and wait at most
-    /// `DRAIN_WAIT_NS` for their acknowledgements.
+    /// Ask each CPU holding magazines of the classes `wanted` needs (each
+    /// class when `wanted` is absent) to drain them, and wait at most
+    /// `DRAIN_WAIT_NS` for the acknowledgements. This CPU is asked too: the
+    /// thread may have migrated since `drain_own`, and naming its CPU here,
+    /// with interrupts enabled, could leave out the CPU it migrated to.
     #[cfg(target_arch = "aarch64")]
     fn drain_others(&self, wanted: Option<Layout>) {
         let class = wanted.and_then(|layout| class_of(layout.size(), layout.align()));
-        let _end = KMEM.drain_others(named_cpu(), class, &mut KernelEnv);
+        let _end = KMEM.drain_others(class, &mut KernelEnv);
         #[cfg(feature = "profile")]
         if _end == WaitEnd::TimedOut {
             crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_TIMEOUT);

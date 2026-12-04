@@ -303,9 +303,9 @@ impl Small for OwnerSmall {
 
     fn drain_others(&self, wanted: Option<Layout>) {
         let class = wanted.and_then(layout_class);
-        let cpu = self.step();
+        self.step();
         let mut machine = self.machine.borrow_mut();
-        self.kmem.drain_others(Some(cpu), class, &mut *machine);
+        self.kmem.drain_others(class, &mut *machine);
     }
 
     fn cpus(&self) -> usize {
@@ -532,11 +532,11 @@ fn a_request_published_during_service_stays_pending() {
     let (first_cpu, owner, newer_cpu) = (0, 1, 2);
     populate(kmem, owner, c, ROUNDS[0]);
     let mut first_env = Env::on(first_cpu, false);
-    let first = kmem.begin_remote_drain(Some(first_cpu), 1 << c, &mut first_env);
+    let first = kmem.begin_remote_drain(1 << c, &mut first_env);
     let mut newer_env = Env::on(newer_cpu, false);
     let mut newer = None;
     let more = kmem.serve_mailbox_observed(owner, || {
-        newer = Some(kmem.begin_remote_drain(Some(newer_cpu), 1 << c, &mut newer_env));
+        newer = Some(kmem.begin_remote_drain(1 << c, &mut newer_env));
     });
     let newer = newer.expect("the newer request was published inside the service");
     assert!(more, "the service did not raise its interrupt again for the newer request");
@@ -568,8 +568,8 @@ fn two_masked_owners_draining_each_other_both_complete() {
         populate(kmem, b, cb, n);
         let mut env_a = Env::on(a, masked);
         let mut env_b = Env::on(b, masked);
-        let wait_a = kmem.begin_remote_drain(Some(a), 1 << cb, &mut env_a);
-        let wait_b = kmem.begin_remote_drain(Some(b), 1 << ca, &mut env_b);
+        let wait_a = kmem.begin_remote_drain(1 << cb, &mut env_a);
+        let wait_b = kmem.begin_remote_drain(1 << ca, &mut env_b);
         assert_eq!(kmem.cpu_rounds(b, cb), (n, 0), "A edited B's live magazine");
         assert_eq!(kmem.cpu_rounds(a, ca), (n, 0), "B edited A's live magazine");
         assert_eq!(env_a.kicks, vec![b]);
@@ -684,9 +684,9 @@ fn a_masked_poll_serves_one_step_and_then_reads_the_clock() {
     }
     let silent = class(512);
     populate(kmem, other, silent, ROUNDS[0]);
-    let _pending = kmem.begin_remote_drain(Some(other), mask, &mut Env::on(other, false));
+    let _pending = kmem.begin_remote_drain(mask, &mut Env::on(other, false));
     let mut env = Env::on(me, true);
-    let wait = kmem.begin_remote_drain(Some(me), 1 << silent, &mut env);
+    let wait = kmem.begin_remote_drain(1 << silent, &mut env);
     env.now += DRAIN_WAIT_NS;
     assert_eq!(kmem.step_remote_drain(&wait, &mut env), Some(WaitEnd::TimedOut));
     assert_eq!(moved(kmem), 1, "one requester poll at its deadline served {} classes before it read the clock", moved(kmem));
