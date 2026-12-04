@@ -751,11 +751,27 @@ fn validate_hardirq_surface(
     Ok(())
 }
 
+/// The lock validator's diagnostic hook for an IRQ-unmasking restore under a
+/// held IrqSpinLock (#3320, 97bdefdc5). It takes a lock class, saves and
+/// restores no interrupt state, and is not the deleted primitive pair.
+const VALIDATOR_IRQ_RESTORE_HOOK: &[(&str, &str)] = &[
+    ("kernel/src/sync/mod.rs", "check::irq_restore(class);"),
+    ("kernel/src/sync/mod.rs", "pub(super) fn irq_restore(class: &Class) {"),
+    ("kernel/src/sync/mod.rs", "VALIDATOR.irq_restore(held, class);"),
+    ("kernel/src/sync/validator.rs", "pub fn irq_restore(&self, held: Held<'_>, class: &Class) {"),
+];
+
 fn validate_deleted_irq_primitives(sources: &[(String, String)]) -> Result<(), String> {
     for (path, source) in sources {
         let mask = code_mask(source);
         for name in ["irq_save", "irq_restore"] {
             for offset in identifier_offsets(source, &mask, name) {
+                let line_start = source[..offset].rfind('\n').map_or(0, |at| at + 1);
+                let line_end = source[offset..].find('\n').map_or(source.len(), |at| offset + at);
+                let line = source[line_start..line_end].trim();
+                if VALIDATOR_IRQ_RESTORE_HOOK.contains(&(path.as_str(), line)) {
+                    continue;
+                }
                 if code_sequence_end(source, &mask, offset + name.len(), "(").is_some() {
                     return Err(format!("{path}: resurrected {name}(...)"));
                 }
@@ -1048,6 +1064,18 @@ fn hardirq_surface_validator_rejects_net_table_reference() {
 #[test]
 fn the_no_op_irq_primitives_stay_deleted() {
     assert_eq!(validate_deleted_irq_primitives(&kernel_sources()), Ok(()));
+}
+
+#[test]
+fn irq_primitive_validator_rejects_a_restore_primitive_beside_the_validator_hook() {
+    let hook = "pub(super) fn irq_restore(class: &Class) {\n}\n";
+    let path = "kernel/src/sync/mod.rs".to_string();
+    assert_eq!(validate_deleted_irq_primitives(&[(path.clone(), hook.to_string())]), Ok(()));
+    let resurrected = format!("{hook}pub(super) fn irq_restore(saved: u64) {{}}\n");
+    assert_eq!(
+        validate_deleted_irq_primitives(&[(path, resurrected)]),
+        Err("kernel/src/sync/mod.rs: resurrected irq_restore(...)".to_string())
+    );
 }
 
 #[test]

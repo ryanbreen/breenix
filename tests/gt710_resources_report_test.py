@@ -138,6 +138,10 @@ def boot(suite='gpu'):
                 build=dict(commit=SHA, profile='production', features=[]))
 
 
+CONSOLE_CASES = sum(len(c['cases']) for c in json.loads(
+    (ROOT / 'docs/suites/console.json').read_text())['categories'])
+
+
 def transcript(suite='gpu', all_pass=False):
     names = NAMES if suite == 'gpu' else [c['id'] + '/' + t['id'] for c in
         json.loads((ROOT / 'docs/suites/console.json').read_text())['categories'] for t in c['cases']]
@@ -334,14 +338,15 @@ class ResourcesReport(unittest.TestCase):
             with self.subTest(build=key), self.assertRaises(ValueError):
                 API['resources_suite'](transcript(), changed)
 
-    def test_console_requires_88_passes_and_handoff_bound(self):
+    def test_console_requires_every_case_passing_and_handoff_bound(self):
         self.assertEqual(API['resources_console'](transcript('console'), boot('console'), events()), 330000)
         for ev in [events(330.001), events(0), events(-1), events()+[events()[0]],
                    events()+[dict(event='console-gap')], events(float('nan'))]:
             with self.subTest(events=ev), self.assertRaises(ValueError):
                 API['resources_console'](transcript('console'), boot('console'), ev)
         for text in [transcript('console').replace('PASS ms=1', 'FAIL ms=1 msg=bad', 1),
-                     transcript('console').replace('passed=88', 'passed=87'),
+                     transcript('console').replace(f'passed={CONSOLE_CASES} failed=0',
+                                                   f'passed={CONSOLE_CASES - 1} failed=0'),
                      transcript('console')+'KERNEL PANIC: broken\n']:
             with self.assertRaises(ValueError): API['resources_console'](text, boot('console'), events())
 

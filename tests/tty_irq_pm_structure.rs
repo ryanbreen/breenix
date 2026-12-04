@@ -862,11 +862,16 @@ fn deliberately_broken_copies_redden_the_rules() {
     // ordering the repair exists to avoid.
     // The anchor is the code itself (ruling S28): 9a44a096's guarded stdin wait removed the
     // comments the earlier anchor quoted, but kept the drop-then-adopt ordering.
-    let early = replace_once(
-        &handlers,
-        "            drop(manager_guard);\n            crate::tty::driver::adopt_foreground_pgrp_from_reader(reader_pid);",
-        "            crate::tty::driver::adopt_foreground_pgrp_from_reader(reader_pid);\n            drop(manager_guard);",
-    );
+    // #3346 (1f807cbd2) stages the read buffer between the two, so the call is
+    // moved out of its place and back in ahead of the stdin arm's own drop.
+    let adoption = "            crate::tty::driver::adopt_foreground_pgrp_from_reader(reader_pid);\n";
+    let moved = replace_once(&handlers, adoption, "");
+    let stdin_arm = moved.find("FdKind::StdIo(0) =>").expect("leg F: sys_read has a stdin arm");
+    let arm_drop = stdin_arm
+        + moved[stdin_arm..]
+            .find("            drop(manager_guard);")
+            .expect("leg F: the stdin arm drops its guard");
+    let early = format!("{}{adoption}{}", &moved[..arm_drop], &moved[arm_drop..]);
     assert_ne!(early, handlers, "leg F's mutation must apply");
     let error = validate_reader_takes_the_adoption(&early)
         .expect_err("leg F: taking the adoption under the guard must redden rule 4");

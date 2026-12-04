@@ -2093,6 +2093,37 @@ fn blocked_syscall_dispatch_validator_rejects_late_no_cr3_refusal() {
     assert!(validate_blocked_syscall_dispatch_resolves_cr3(&mutant).is_err());
 }
 
+/// #3345: preparing a descriptor-table copy is the fallible step and takes no
+/// descriptor references; only publishing a prepared entry adds one. Clone may
+/// therefore prepare before its allocations and still acquire references only
+/// at publication.
+fn validate_prepared_fd_copy_takes_no_references(fd: &str) -> Result<(), String> {
+    let bodies = module_function_bodies(fd);
+    for name in ["prepare_copy", "prepare_copy_where", "prepare_path"] {
+        let found = bodies.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        if found.is_empty() {
+            return Err(format!("fd.rs has no {name}"));
+        }
+        for body in found {
+            let mask = code_mask(body);
+            for taking in ["add_reference", "snapshot", "publish", "share", "copy_with_path"] {
+                if !call_offsets(body, &mask, taking).is_empty() {
+                    return Err(format!("fd.rs {name} takes descriptor references ({taking})"));
+                }
+            }
+        }
+    }
+    let publishes = bodies.get("publish").map(Vec::as_slice).unwrap_or(&[]);
+    let entry_publish = publishes
+        .iter()
+        .find(|body| compact_code(body).starts_with("{letentry=self.snapshot();"))
+        .ok_or("fd.rs has no PreparedDescriptor::publish")?;
+    if call_offsets(entry_publish, &code_mask(entry_publish), "add_reference").len() != 1 {
+        return Err("PreparedDescriptor::publish must add exactly one descriptor reference".to_string());
+    }
+    Ok(())
+}
+
 fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
     let sources = rust_sources_below("kernel/src");
     let mut ready_writes = Vec::new();
@@ -2187,17 +2218,36 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
         .into_iter().filter(|offset| clone_body[..*offset].trim_end().ends_with("cwd.")).collect::<Vec<_>>();
     let cwd_shares = call_offsets(clone_body, &clone_mask, "share")
         .into_iter().filter(|offset| clone_body[..*offset].trim_end().ends_with("cwd.")).collect::<Vec<_>>();
-    let fd_table_clones = call_offsets(clone_body, &clone_mask, "clone")
-        .into_iter().filter(|offset| clone_body[..*offset].trim_end().ends_with("parent_fds."))
+    // #3345: a private descriptor table is prepared from the parent's (fallible,
+    // no references taken) and published later; CLONE_FILES shares the table.
+    // A direct `parent_fds.clone()` would take references outside that shape.
+    let parent_fds_calls = |name: &str| {
+        call_offsets(clone_body, &clone_mask, name)
+            .into_iter().filter(|offset| clone_body[..*offset].trim_end().ends_with("parent_fds."))
+            .collect::<Vec<_>>()
+    };
+    let fd_prepares = parent_fds_calls("prepare_copy");
+    let fd_shares = parent_fds_calls("share");
+    let fd_table_clones = parent_fds_calls("clone");
+    let fd_publishes = call_offsets(clone_body, &clone_mask, "publish")
+        .into_iter().filter(|offset| clone_body[..*offset].trim_end().ends_with("table."))
         .collect::<Vec<_>>();
-    if cwd_copies.len() != 1 || cwd_shares.len() != 1 || fd_table_clones.len() != 1 {
+    if cwd_copies.len() != 1
+        || cwd_shares.len() != 1
+        || fd_prepares.len() != 1
+        || fd_publishes.len() != 1
+        || fd_shares.len() != 1
+        || !fd_table_clones.is_empty()
+    {
         return Err(format!(
-            "sys_clone must share/copy cwd and copy fd_table exactly once, found cwd-copy={} cwd-share={} fd_table={}",
+            "sys_clone must share/copy cwd and prepare/publish or share fd_table exactly once, found cwd-copy={} cwd-share={} fd-prepare={} fd-publish={} fd-share={} fd-clone={}",
             cwd_copies.len(), cwd_shares.len(),
-            fd_table_clones.len()
+            fd_prepares.len(), fd_publishes.len(), fd_shares.len(), fd_table_clones.len()
         ));
     }
-    let parent_state_binding = identifier_offsets(clone_body, &clone_mask, "parent_cr3")
+    // #3375 (E2.8) dropped `parent_cr3` from the tuple: the clone shares the
+    // parent's address space object, so `parent_tg_id` now opens the binding.
+    let parent_state_binding = identifier_offsets(clone_body, &clone_mask, "parent_tg_id")
         .first()
         .copied()
         .ok_or_else(|| "sys_clone has no parent-state copy block".to_string())?;
@@ -2207,15 +2257,18 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
     if ![cwd_copies[0], cwd_shares[0]].iter()
         .all(|offset| (parent_state_binding..parent_state_end).contains(offset))
         || !compact_code(parent_state_block).contains(
-            "ifflags&CLONE_FS!=0{process.cwd.share()}else{process.cwd.copy()}"
+            "ifflags&CLONE_FS!=0{process.cwd.share()}else{matchprocess.cwd.try_copy(){Ok(cwd)=>cwd,Err(_)=>returnSyscallResult::Err(super::errno::ENOMEMasu64),}}"
         )
     {
         return Err("sys_clone cwd read escaped the parent-state copy block".to_string());
     }
     // #813: acquiring descriptor references is delayed until fallible setup is
     // finished. It remains in the SAME admission-to-publication PM transaction,
-    // checked below, and derives the table from the admitted parent.
-    let fd_clone = fd_table_clones[0];
+    // checked below, and derives the table from the admitted parent. Since
+    // #3345 the fallible part (`prepare_copy`, which takes no references, see
+    // `validate_prepared_fd_copy_takes_no_references`) may come earlier; the
+    // references are taken by the one statement that publishes the prepared
+    // copy or shares the table.
     let fd_start = clone_body.find("let parent_fds =")
         .ok_or("sys_clone has no admitted parent descriptor snapshot")?;
     let branch_start = clone_body[fd_start..].find("if flags & CLONE_FILES != 0 {")
@@ -2226,14 +2279,29 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
     let copy_arm = braced_block(clone_body, &clone_mask, copy_start)
         .ok_or("missing independent descriptor copy branch")?;
     let fd_end = copy_start + copy_arm.len();
-    let fd_copy_arm = &clone_body[fd_start..fd_end];
-    let fd_copy = compact_code(fd_copy_arm);
-    if !fd_copy.contains("letparent_fds=&manager.get_process(parent_pid).expect(")
-        || !fd_copy.contains(".fd_table;")
-        || !fd_copy.contains("child_process.fd_table=ifflags&CLONE_FILES!=0{parent_fds.share()}else{parent_fds.clone()}")
+    let fd_prepare_arm = &clone_body[fd_start..fd_end];
+    let fd_prepare = compact_code(fd_prepare_arm);
+    let fd_acquire = clone_body.find("child_process.fd_table = match private_fds {")
+        .ok_or("sys_clone must share/copy the admitted parent's fd table according to CLONE_FILES")?;
+    let fd_acquire_block = braced_block(clone_body, &clone_mask, fd_acquire)
+        .ok_or("unbalanced descriptor publication")?;
+    let fd_acquire_end = fd_acquire + fd_acquire_block.len();
+    if !fd_prepare.contains("letparent_fds=&manager.get_process(parent_pid).expect(")
+        || !fd_prepare.contains(".fd_table;")
+        || !fd_prepare.contains(
+            "letprivate_fds=ifflags&CLONE_FILES!=0{None}else{matchparent_fds.prepare_copy(false){Ok(copy)=>Some(copy),Err(error)=>returnSyscallResult::Err(errorasu64),}"
+        )
+        || !(fd_start..fd_end).contains(&fd_prepares[0])
+        || compact_code(fd_acquire_block)
+            != "child_process.fd_table=matchprivate_fds{Some(table)=>table.publish(),None=>parent_fds.share(),}"
+        || !(fd_acquire..fd_acquire_end).contains(&fd_publishes[0])
+        || !(fd_acquire..fd_acquire_end).contains(&fd_shares[0])
+        || !(admission < fd_start && fd_end <= fd_acquire)
     {
         return Err("sys_clone must share/copy the admitted parent's fd table according to CLONE_FILES".to_string());
     }
+    validate_prepared_fd_copy_takes_no_references(&repo_text("kernel/src/ipc/fd.rs"))?;
+    let fd_clone = fd_acquire;
     let stack_allocations = call_offsets(clone_body, &clone_mask, "alloc_kernel_stack");
     if stack_allocations.len() != 1
         || !(admission < stack_allocations[0]
@@ -2405,16 +2473,40 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
     }
 
     let set_ready_calls = call_offsets(clone_body, &clone_mask, "set_ready");
-    let runnable_thread_writes = assigned_value_offsets(
-        clone_body,
-        &clone_mask,
-        "crate::task::thread::ThreadState::Ready",
-    );
+    // #3371 (E1-13) copies the scheduler's thread before the row insert and
+    // marks that copy Ready (ae8f286b2). The copy is reachable by no CPU until
+    // `spawn_admitted` hands it over after the guard drop, so its Ready write is
+    // no publication; it is pinned separately below. The row's own thread
+    // write stays the publication step.
+    let (scheduler_copy_ready, runnable_thread_writes): (Vec<usize>, Vec<usize>) =
+        assigned_value_offsets(
+            clone_body,
+            &clone_mask,
+            "crate::task::thread::ThreadState::Ready",
+        )
+        .into_iter()
+        .partition(|offset| compact_code(&clone_body[..*offset]).ends_with("scheduler_thread.state="));
     let publication_manager_guard_drops = manager_guard_drops
         .into_iter()
         .filter(|drop| !init_refusal_range.contains(drop))
         .collect::<Vec<_>>();
-    let spawn_calls = call_offsets(clone_body, &clone_mask, "spawn");
+    let spawn_calls = call_offsets(clone_body, &clone_mask, "spawn_admitted");
+    let scheduler_thread_uses = identifier_offsets(clone_body, &clone_mask, "scheduler_thread");
+    let scheduler_copy_bindings = binding_offsets(clone_body, &clone_mask, "scheduler_thread");
+    if scheduler_copy_ready.len() != 1
+        || scheduler_copy_bindings.len() != 1
+        || spawn_calls.len() != 1
+        || scheduler_thread_uses.len() != 3
+        || !compact_code(&clone_body[spawn_calls[0]..])
+            .starts_with("spawn_admitted(scheduler_thread,admission);")
+        || !(scheduler_copy_bindings[0] < scheduler_copy_ready[0]
+            && scheduler_copy_ready[0] < spawn_calls[0])
+    {
+        return Err(
+            "sys_clone scheduler copy must be bound once, made Ready once and handed only to spawn_admitted"
+                .to_string(),
+        );
+    }
     let publication_steps = [
         ("attach_main_thread_unpublished", attach_calls.as_slice()),
         ("insert_process", insert_calls.as_slice()),
@@ -2424,7 +2516,7 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
             "drop(manager_guard)",
             publication_manager_guard_drops.as_slice(),
         ),
-        ("spawn", spawn_calls.as_slice()),
+        ("spawn_admitted", spawn_calls.as_slice()),
     ];
     let mut publication_sequence = Vec::new();
     for (name, offsets) in publication_steps {
@@ -3643,10 +3735,18 @@ fn clone_publication_lifecycle_is_closed() {
     );
     assert!(validate_clone_publication_lifecycle(&nonterminal_refusal).is_err());
 
-    let fd_start = clone.find("let parent_fds =").expect("descriptor snapshot");
+    // The statement that takes the descriptor references (#3345: the prepared
+    // private copy is published, or the table shared).
+    let fd_start = clone
+        .find("child_process.fd_table = match private_fds {")
+        .expect("descriptor publication");
     let fd_end = clone[fd_start..].find("\n    };")
         .map(|offset| fd_start + offset + "\n    };".len()).expect("descriptor assignment ends");
     let fd_arm = &clone[fd_start..fd_end];
+    let binding_start = clone.find("let parent_fds =").expect("descriptor snapshot");
+    let binding_end = clone[binding_start..].find(".fd_table;")
+        .map(|offset| binding_start + offset + ".fd_table;".len()).expect("descriptor binding ends");
+    let parent_binding = &clone[binding_start..binding_end];
     let without_fd_copy = clone.replacen(fd_arm, "", 1);
     let early_copy = without_fd_copy.replacen(
         "let kernel_stack =",
@@ -3675,8 +3775,8 @@ fn clone_publication_lifecycle_is_closed() {
         "fd acquisition outside PM escaped"
     );
     let foreign_parent = clone.replacen(
-        fd_arm,
-        &fd_arm.replace("get_process(parent_pid)", "get_process(child_pid)"),
+        parent_binding,
+        &parent_binding.replace("get_process(parent_pid)", "get_process(child_pid)"),
         1,
     );
     assert_eq!(
@@ -3693,6 +3793,37 @@ fn clone_publication_lifecycle_is_closed() {
         validate_clone_publication_lifecycle(&fallible_after_copy),
         Err("sys_clone has a fallible exit after copying descriptor references".to_string()),
         "fallible exit after fd acquisition escaped"
+    );
+    let direct_copy = clone.replacen(fd_arm, &fd_arm.replace("table.publish()", "parent_fds.clone()"), 1);
+    assert!(
+        validate_clone_publication_lifecycle(&direct_copy)
+            .is_err_and(|error| error.contains("fd-clone=1")),
+        "a direct reference-taking table copy escaped"
+    );
+
+    let copy_ready = "scheduler_thread.state = crate::task::thread::ThreadState::Ready;";
+    let late_copy_ready = clone.replacen(copy_ready, "", 1).replacen(
+        "crate::task::scheduler::spawn_admitted(scheduler_thread, admission);",
+        &format!("crate::task::scheduler::spawn_admitted(scheduler_thread, admission);\n    {copy_ready}"),
+        1,
+    );
+    assert_eq!(
+        validate_clone_publication_lifecycle(&late_copy_ready),
+        Err("sys_clone scheduler copy must be bound once, made Ready once and handed only to spawn_admitted".to_string()),
+        "a scheduler copy written after its spawn escaped"
+    );
+
+    let fd = repo_text("kernel/src/ipc/fd.rs");
+    assert_eq!(validate_prepared_fd_copy_takes_no_references(&fd), Ok(()));
+    let prepare = fd
+        .find("prepared.push((index, entry.prepare_copy()?));")
+        .expect("prepare_copy_where pushes prepared entries");
+    let mut referencing_prepare = fd.clone();
+    referencing_prepare.insert_str(prepare, "add_reference(&entry.kind); ");
+    assert_eq!(
+        validate_prepared_fd_copy_takes_no_references(&referencing_prepare),
+        Err("fd.rs prepare_copy_where takes descriptor references (add_reference)".to_string()),
+        "a preparation that takes references escaped"
     );
 }
 

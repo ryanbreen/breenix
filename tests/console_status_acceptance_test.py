@@ -8,6 +8,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/metal/console-status-acceptance.py'
+# The DONE record of a completed console suite, from the manifest's case count.
+CASES = sum(len(c['cases']) for c in json.loads((ROOT / 'docs/suites/console.json').read_text())['categories'])
+DONE = f'SUITE console DONE passed={CASES} failed=0 skipped=0 total={CASES}\n'
 
 
 class ConsoleStatusAcceptance(unittest.TestCase):
@@ -39,7 +42,7 @@ class ConsoleStatusAcceptance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             before = b'previous output\n'
-            done = b'SUITE console DONE passed=88 failed=0 skipped=0 total=88\n'
+            done = DONE.encode()
             (path / 'serial.txt').write_bytes(before + done + b'SUITE breengel START cases=401\n')
             events = [dict(event='handoff', t=1000),
                       dict(event='final-marker', t=1700)]  # Aggregate completion is later.
@@ -57,7 +60,7 @@ class ConsoleStatusAcceptance(unittest.TestCase):
 
     def test_failed_companion_is_reported_even_when_capture_validation_fails(self):
         sha = 'a' * 40
-        serial = ('SUITE console DONE passed=88 failed=0 skipped=0 total=88\n'
+        serial = (DONE + ''
                   'SUITE console MEMORY reclaimed=PASS free_before=1000 free_after=1000 allowance=48\n'
                   'SUITE breengel CASE panel/kernel-screens FAIL ms=3354 sha256=' + 'c' * 64 +
                   " msg=kernel screen differs at (1046, 1430)\n"
@@ -86,7 +89,7 @@ class ConsoleStatusAcceptance(unittest.TestCase):
         boot = dict(id='20261104T023723Z-metal', toolsCommit=sha,
                     build=dict(commit=sha, profile='production', features=[]),
                     suite=None, suites=['console', 'breengel'], mode='suite')
-        capture = dict(boot=boot, serial='SUITE console DONE passed=88 failed=0 skipped=0 total=88\n'
+        capture = dict(boot=boot, serial=DONE + ''
                        'SUITE console MEMORY reclaimed=PASS free_before=1000 free_after=1000 allowance=48\n',
                        events=[], exit_status=1)
         with tempfile.TemporaryDirectory() as tmp:

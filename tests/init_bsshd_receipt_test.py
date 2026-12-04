@@ -17,10 +17,14 @@ class BsshdReceipt(unittest.TestCase):
     def test_cutover_finds_readiness_after_getty_prompt(self):
         init = (ROOT / 'userspace/programs/src/init_services.rs').read_text()
         getty = (ROOT / 'userspace/programs/src/getty.rs').read_text()
-        prompt = getty.split('let prompt = ', 1)[1].split(';', 1)[0]
+        # The first prompt as getty writes it: the screen clear, then the unterminated prompt.
+        prompt = getty.split('const FIRST_PROMPT: &[u8] = ', 1)[1].split(';', 1)[0]
         forward = item(item(init, 'fn drain_logs('), '|line| {')
         desktop_filter = item(init, 'fn desktop_log_receipt(')
-        harness = desktop_filter + f'''
+        # On the host /dev/console-serial cannot be opened, so the receipt takes
+        # to_serial's console path; either way it reaches serial after the prompt.
+        serial_sink = item(init, 'fn to_serial(')
+        harness = desktop_filter + serial_sink + f'''
 use std::io::Write;
 
 struct Entry {{ def: Definition }}

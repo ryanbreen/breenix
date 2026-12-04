@@ -286,11 +286,286 @@ fn a_killed_fault_arms_its_interrupt_after_remasking() {
 
 /// x86 writes the signal frame's xstate bytes with interrupts enabled: the
 /// image is taken under `export_signal`'s mask and copied out after it.
+/// Since #3383 the delivery hands its user-stack copy to `export_signal` as
+/// the writer, so the rule is checked where the writer runs: `export_signal`
+/// masks interrupts only around the export and calls the writer after that
+/// section, the writer the delivery passes does not mask interrupts, and the
+/// delivery.rs functions on the path to the export call contain no masking
+/// call (`xstate_delivery_check`).
 #[test]
 fn x86_xstate_is_written_outside_the_masked_export() {
-    let code = rust_code(&repo_text("kernel/src/signal/delivery.rs"));
-    let export = delimited(&code, "fpu::export_signal(", b'(', b')');
-    assert!(!export.contains(".write("), "the xstate image is written to the user stack inside `export_signal`");
+    let fpu = rust_code(&repo_text("kernel/src/arch_impl/x86_64/fpu.rs"));
+    let export = body(&fpu, "pub fn export_signal<");
+    let masked = delimited(export, "arch_without_interrupts(", b'(', b')');
+    assert!(!masked.contains("write("), "the xstate image is written to the user stack inside `export_signal`");
+    let after = &export[export.find(masked).expect("the masked section is in the body") + masked.len()..];
+    assert!(after.contains("write("), "`export_signal` does not call its writer after the masked section");
+    assert_eq!(export.matches("without_interrupts").count(), 1, "`export_signal` masks interrupts outside its one section");
+    for mask in ["disable_interrupts", "interrupts::disable"] {
+        assert!(!export.contains(mask), "`export_signal` masks interrupts (`{mask}`) outside its one section");
+    }
+    if let Err(error) = xstate_delivery_check(&repo_text("kernel/src/signal/delivery.rs")) {
+        panic!("{error}");
+    }
+}
+
+/// Each `fn NAME` in blanked code with the byte span of its braced body.
+fn function_spans(code: &str) -> Vec<(String, usize, usize)> {
+    let bytes = code.as_bytes();
+    let ident = |b: u8| b == b'_' || b.is_ascii_alphanumeric();
+    let mut spans = Vec::new();
+    for (at, _) in code.match_indices("fn ") {
+        if at > 0 && ident(bytes[at - 1]) {
+            continue;
+        }
+        let name_start = at + 3;
+        let name_end = name_start + code[name_start..].bytes().take_while(|b| ident(*b)).count();
+        if name_end == name_start {
+            continue;
+        }
+        let Some(open) = code[name_end..].find(|c| c == '{' || c == ';').map(|o| name_end + o) else { continue };
+        if bytes[open] != b'{' {
+            continue;
+        }
+        let mut depth = 0usize;
+        for (offset, &b) in bytes[open..].iter().enumerate() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    spans.push((code[name_start..name_end].to_string(), open, open + offset));
+                    break;
+                }
+            }
+        }
+    }
+    spans
+}
+
+/// The delivery half of `x86_xstate_is_written_outside_the_masked_export`,
+/// over `signal/delivery.rs` source text. `export_signal` restores the
+/// interrupt state it found before calling its writer, so the writer runs
+/// unmasked only when its caller is unmasked: the function holding the
+/// export call, and each delivery.rs function that reaches it through
+/// delivery.rs calls, contains no masking call (review of #3531).
+fn xstate_delivery_check(source: &str) -> Result<(), String> {
+    const MASKS: &[&str] = &["without_interrupts", "disable_interrupts", "interrupts::disable", "mask_irq", "asm!"];
+    let code = rust_code(source);
+    let call = delimited(&code, "fpu::export_signal(", b'(', b')');
+    if !call.contains(".write(") {
+        return Err("the delivery no longer writes the xstate image through `export_signal`'s writer".into());
+    }
+    for mask in MASKS {
+        if call.contains(mask) {
+            return Err(format!("the xstate writer masks interrupts (`{mask}`)"));
+        }
+    }
+    let at = code.find("fpu::export_signal(").expect("the export call");
+    let spans = function_spans(&code);
+    let enclosing = (0..spans.len())
+        .filter(|&i| spans[i].1 < at && at < spans[i].2)
+        .min_by_key(|&i| spans[i].2 - spans[i].1)
+        .ok_or("the export call is in no function")?;
+    // The enclosing function, then each function calling one already found.
+    let mut chain = vec![enclosing];
+    let mut next = 0;
+    while next < chain.len() {
+        let callee = format!("{}(", spans[chain[next]].0);
+        next += 1;
+        for (i, (_, open, close)) in spans.iter().enumerate() {
+            let body = &code[*open..=*close];
+            let calls = body.match_indices(&callee).any(|(offset, _)| {
+                offset == 0 || !(body.as_bytes()[offset - 1] == b'_' || body.as_bytes()[offset - 1].is_ascii_alphanumeric())
+            });
+            if calls && !chain.contains(&i) {
+                chain.push(i);
+            }
+        }
+    }
+    // Follow-up review of #3531: names delivery.rs gives a masking function
+    // mask too. An import's local name (alias, group or plain) of a masking
+    // function, a `<local>::disable`/`<local>::without_interrupts` through an
+    // imported `interrupts` module, and, to a fixed point, a delivery.rs
+    // function whose body masks.
+    let mut names: Vec<String> = Vec::new();
+    for (path, local) in use_imports(&code) {
+        let last = path.last().map(String::as_str).unwrap_or("");
+        let parent = path.len().checked_sub(2).map(|i| path[i].as_str()).unwrap_or("");
+        let masking_fn = MASKS.iter().any(|mask| last.contains(mask.trim_end_matches('!')))
+            || (last == "disable" && parent == "interrupts");
+        if masking_fn && local != "_" {
+            names.push(local.clone());
+        }
+        if last == "interrupts" && local != "_" {
+            names.push(format!("{local}::disable"));
+            names.push(format!("{local}::without_interrupts"));
+        }
+        if last == "*" && parent == "interrupts" {
+            names.push("disable".into());
+        }
+    }
+    let masks_in = |body: &str, names: &[String]| -> Option<String> {
+        MASKS.iter().find(|mask| body.contains(*mask)).map(|mask| mask.to_string())
+            .or_else(|| names.iter().find(|name| has_word(body, name)).cloned())
+    };
+    loop {
+        let before = names.len();
+        for (name, open, close) in &spans {
+            if !names.contains(name) && masks_in(&code[*open..=*close], &names).is_some() {
+                names.push(name.clone());
+            }
+        }
+        if names.len() == before {
+            break;
+        }
+    }
+    for &i in &chain {
+        let (name, open, close) = &spans[i];
+        if let Some(mask) = masks_in(&code[*open..=*close], &names) {
+            return Err(format!("`{name}`, on the xstate export's delivery path, masks interrupts (`{mask}`)"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `name` (a path such as `irq::disable` allowed) occurs in `code`
+/// with no identifier character on either side.
+fn has_word(code: &str, name: &str) -> bool {
+    let bytes = code.as_bytes();
+    let ident = |b: u8| b == b'_' || b.is_ascii_alphanumeric();
+    code.match_indices(name).any(|(at, _)| {
+        (at == 0 || !ident(bytes[at - 1])) && bytes.get(at + name.len()).map_or(true, |b| !ident(*b))
+    })
+}
+
+/// Each name a `use` declaration in blanked code brings into scope, as
+/// (full path, local name): `use a::{b as c, d::*}` gives
+/// (`a::b`, `c`) and (`a::d::*`, `*`).
+fn use_imports(code: &str) -> Vec<(Vec<String>, String)> {
+    fn tokens(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '_' || c.is_ascii_alphanumeric() {
+                let start = i;
+                while i < chars.len() && (chars[i] == '_' || chars[i].is_ascii_alphanumeric()) {
+                    i += 1;
+                }
+                out.push(chars[start..i].iter().collect());
+                continue;
+            }
+            if c == ':' && chars.get(i + 1) == Some(&':') {
+                out.push("::".into());
+                i += 2;
+                continue;
+            }
+            if "{},*".contains(c) {
+                out.push(c.to_string());
+            }
+            i += 1;
+        }
+        out
+    }
+    fn tree(tokens: &[String], pos: &mut usize, prefix: &[String], out: &mut Vec<(Vec<String>, String)>) {
+        let mut path = prefix.to_vec();
+        while *pos < tokens.len() {
+            match tokens[*pos].as_str() {
+                "{" => {
+                    *pos += 1;
+                    while *pos < tokens.len() && tokens[*pos] != "}" {
+                        tree(tokens, pos, &path, out);
+                        if tokens.get(*pos).map(String::as_str) == Some(",") {
+                            *pos += 1;
+                        }
+                    }
+                    *pos += 1;
+                    return;
+                }
+                "*" => {
+                    path.push("*".into());
+                    *pos += 1;
+                    out.push((path, "*".into()));
+                    return;
+                }
+                "::" => *pos += 1,
+                "," | "}" => break,
+                segment => {
+                    path.push(segment.to_string());
+                    *pos += 1;
+                    if tokens.get(*pos).map(String::as_str) == Some("as") {
+                        let local = tokens.get(*pos + 1).cloned().unwrap_or_default();
+                        *pos += 2;
+                        out.push((path, local));
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some(local) = path.last().cloned() {
+            if path.len() > prefix.len() {
+                out.push((path, local));
+            }
+        }
+    }
+    let bytes = code.as_bytes();
+    let mut out = Vec::new();
+    for (at, _) in code.match_indices("use ") {
+        if at > 0 && (bytes[at - 1] == b'_' || bytes[at - 1].is_ascii_alphanumeric()) {
+            continue;
+        }
+        let Some(end) = code[at..].find(';') else { continue };
+        let toks = tokens(&code[at + 4..at + end]);
+        let mut pos = 0;
+        tree(&toks, &mut pos, &[], &mut out);
+    }
+    out
+}
+
+/// Review of #3531: a mask around the whole `export_signal` call leaves its
+/// writer running masked, since `export_signal` restores the state it found.
+#[test]
+fn x86_xstate_delivery_masked_around_the_export_is_rejected() {
+    let source = repo_text("kernel/src/signal/delivery.rs");
+    let call = "fpu::export_signal(thread_id, |image| target.write(fp_addr, image))";
+    assert_eq!(source.matches(call).count(), 1, "the export call in delivery.rs");
+    let wrapped = source.replacen(call, &format!("crate::arch_without_interrupts(|| {call})"), 1);
+    let error = xstate_delivery_check(&wrapped).expect_err("a mask around the export call passed");
+    assert!(error.contains("`install_user_handler_x86_64`"), "unexpected message: {error}");
+    // The same mask one call up, around the planned-frame install.
+    let install = "install_user_handler_x86_64(\n        &mut PlanTarget { plan },";
+    assert_eq!(source.matches(install).count(), 1, "the planned-frame install in delivery.rs");
+    let caller = source.replacen(install, &format!("unsafe {{ crate::arch_disable_interrupts() }};\n    {install}"), 1);
+    let error = xstate_delivery_check(&caller).expect_err("a mask in a delivery caller passed");
+    assert!(error.contains("`install_planned_frame`"), "unexpected message: {error}");
+}
+
+/// Follow-up review of #3531: the same wrap through a name delivery.rs gives
+/// a masking function (an import alias, a group import, a module alias, a
+/// local wrapper function).
+#[test]
+fn x86_xstate_delivery_masked_through_an_alias_is_rejected() {
+    let source = repo_text("kernel/src/signal/delivery.rs");
+    let call = "fpu::export_signal(thread_id, |image| target.write(fp_addr, image))";
+    let anchor = "use crate::memory::anon_map::PrepareWriteError;\n";
+    assert_eq!(source.matches(call).count(), 1, "the export call in delivery.rs");
+    assert_eq!(source.matches(anchor).count(), 1, "the import anchor in delivery.rs");
+    for (import, callee) in [
+        ("use crate::arch_without_interrupts as with_irqs_off;", "with_irqs_off"),
+        ("use crate::{arch_without_interrupts as with_irqs_off, memory};", "with_irqs_off"),
+        ("use x86_64::instructions::{interrupts as irq, port};", "irq::without_interrupts"),
+        ("use x86_64::instructions::interrupts::without_interrupts;", "without_interrupts"),
+        ("fn with_irqs_off<R>(f: impl FnOnce() -> R) -> R { crate::arch_without_interrupts(f) }", "with_irqs_off"),
+    ] {
+        let mutated = source
+            .replacen(anchor, &format!("{anchor}{import}\n"), 1)
+            .replacen(call, &format!("{callee}(|| {call})"), 1);
+        let error = xstate_delivery_check(&mutated)
+            .expect_err(&format!("a mask through `{import}` passed"));
+        assert!(error.contains("`install_user_handler_x86_64`"), "`{import}`: unexpected message: {error}");
+    }
 }
 
 /// The x86 continuation's own return to Ring 3 resumes user time, as the
