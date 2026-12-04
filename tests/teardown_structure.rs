@@ -8760,10 +8760,10 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
         return Err("clone_admission_oracle reads the global used count again".to_owned());
     }
 
-    // The tally counts every class but the heap's 3 files, and a return the
-    // allocator accepts reaches a free list with no condition between the
-    // tally's note and the list: the tally's returned count stands for a
-    // published frame.
+    // tally_class has its 3 arms (the heap's 3 files are left out), and a
+    // return the allocator accepts reaches a free list with no condition
+    // between the tally's note and the list, so the tally's returned count
+    // stands for a published frame.
     if !collapsed(function_body(tally, "tally_class")).ends_with(
         "{ match file { Some(file) if HEAP_FILES.contains(&file) => None, Some(KVA_FILE) => Some(KVA_STRUCTURE), _ => Some(class), } }",
     ) {

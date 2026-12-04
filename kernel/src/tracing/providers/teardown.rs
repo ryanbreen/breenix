@@ -4773,9 +4773,11 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
     if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {
         first_failure = Some("creating-dispatch returned a frame it did not claim");
     }
-    // Anti-vacuity: the tally saw the table and leaf frames the custody
-    // counters returned, and the probe's one kernel stack come back.
-    if (window.reading.taken.iter().sum::<u64>()
+    // Anti-vacuity: the tally saw, outside kernel stacks, at least the table
+    // and leaf frames (the user stack's among them) the custody counters
+    // returned, and the probe's one kernel stack come back.
+    let tally_kernel_stacks = window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS];
+    if (window.reading.taken.iter().sum::<u64>() - tally_kernel_stacks
         < table_frames_returned_delta + leaf_frames_returned_delta
         || window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS]
             != crate::memory::kernel_stack::KERNEL_STACK_PAGES)
