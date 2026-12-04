@@ -6824,6 +6824,16 @@ impl Scheduler {
         self.timer_heap.heaps.iter().any(|heap| heap.holds(Reverse((wake_time, tid))))
     }
 
+    /// Room for `extra` more entries in the current CPU's timer heap, so the
+    /// stale-entry boot oracle's own pushes do not compact it (a compaction
+    /// drops dead entries with no pop record). False when the room could not
+    /// be allocated.
+    #[cfg(feature = "boot_tests")]
+    pub(crate) fn reserve_timer_room_for_gate(&mut self, extra: usize) -> bool {
+        let cpu = Self::current_cpu_id().min(MAX_CPUS - 1);
+        self.timer_heap.heaps[cpu].reserve_more(extra).is_ok()
+    }
+
     /// Add a deadline of a thread blocking on `cpu` to that CPU's heap, in
     /// the room admission reserved for it (#3369): a full heap first drops
     /// the entries `timer_entry_live` rejects.

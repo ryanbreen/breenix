@@ -7694,6 +7694,8 @@ fn test_workqueue_operational() -> TestResult {
 /// earliest; 2 of 50 service-sequence boots at cd5b55bca failed the stale
 /// count that way. In one hold the precondition is checked instead: A's entry
 /// is still in a heap once B is armed, or B's record has already counted it.
+/// The hold first reserves room in this CPU's heap, so B's own push cannot
+/// compact A's entry away uncounted.
 fn test_stale_timer_entry_cannot_end_later_wait() -> TestResult {
     use crate::task::thread::{ThreadState, TimerPop};
 
@@ -7704,7 +7706,15 @@ fn test_stale_timer_entry_cannot_end_later_wait() -> TestResult {
     let deadline_a = monotonic_now_ns().saturating_add(20_000_000);
     let deadline_b = deadline_a.saturating_add(100_000_000);
 
+    // A full heap compacts on push and drops dead entries with no pop record,
+    // so B's own push could drop A's entry on a correct kernel. Room for A's
+    // and B's pushes, and 64 more for other threads' pushes onto this CPU's
+    // heap during B, is reserved first, in the same hold.
+    const TIMER_ROOM: usize = 2 + 64;
     let armed = crate::task::scheduler::with_scheduler(|sched| {
+        if !sched.reserve_timer_room_for_gate(TIMER_ROOM) {
+            return Err("no room for the stale-timer oracle's timer heap entries");
+        }
         if !sched.block_current_for_io_with_timeout(Some(deadline_a)) {
             return Err("wait A did not complete before its deadline");
         }
@@ -7720,14 +7730,17 @@ fn test_stale_timer_entry_cannot_end_later_wait() -> TestResult {
             .get_thread(tid)
             .and_then(|thread| thread.timer_pop)
             .is_some_and(|record| record.deadline_ns == deadline_b && record.stale_entries != 0);
-        Ok(counted || sched.timer_heap_holds_for_gate(deadline_a, tid))
+        Ok((sched.timer_heap_holds_for_gate(deadline_a, tid), counted))
     })
     .unwrap_or(Err("no scheduler"));
     // B is armed from here on, so the thread waits it out before any verdict.
-    let a_entry_present_at_b = match armed {
-        Ok(present) => present,
+    // A's entry is either still held (it meets its deadline or a later
+    // disposal during B) or B's own publication already counted it.
+    let (a_held_at_b, a_counted_at_b) = match armed {
+        Ok(state) => state,
         Err(reason) => return TestResult::Fail(reason),
     };
+    let a_entry_present_at_b = a_held_at_b || a_counted_at_b;
     crate::task::scheduler::yield_current();
 
     loop {
@@ -7749,8 +7762,9 @@ fn test_stale_timer_entry_cannot_end_later_wait() -> TestResult {
     })
     .flatten();
     crate::serial_println!(
-        "[STALE_TIMER_ENTRY_ORACLE:a_entry_present_at_b={}:woke_before_b_ns={}:own_entry_set={}:stale_entries={}]",
-        u8::from(a_entry_present_at_b),
+        "[STALE_TIMER_ENTRY_ORACLE:a_held_at_b={}:a_counted_at_b={}:woke_before_b_ns={}:own_entry_set={}:stale_entries={}]",
+        u8::from(a_held_at_b),
+        u8::from(a_counted_at_b),
         deadline_b.saturating_sub(woke_at),
         u8::from(record.is_some_and(|record| {
             record.deadline_ns == deadline_b && record.own_entry == TimerPop::WakeTimeSet
@@ -7759,7 +7773,7 @@ fn test_stale_timer_entry_cannot_end_later_wait() -> TestResult {
     );
 
     if !a_entry_present_at_b {
-        return TestResult::Fail("wait A's entry left the timer heap before wait B was armed");
+        return TestResult::Fail("wait A's entry was neither held nor counted once wait B was armed");
     }
     if woke_at < deadline_b {
         return TestResult::Fail("wait A's expired entry ended wait B before its deadline");

@@ -5386,6 +5386,14 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         ),
         None => (0, i64::MIN, i64::MIN),
     };
+    // The gates pin INIT_DESIGNATION_ORACLE's fields, so the leg's readings
+    // are a line of their own.
+    crate::serial_println!(
+        "[INIT_COMMIT_LEG:table_taken={}:commit_moved={}:release_residual={}]",
+        commit_table_taken,
+        commit_moved,
+        commit_release_residual
+    );
     let construct_commit_balance = if commit_moved == i64::MIN {
         i64::MIN
     } else {
@@ -5869,7 +5877,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     // guard owns every error exit in the process builders (issue 588).
     // claim-lint:ok: docs/planning/green-program/process/588-UNPUBLISHED-CONSTRUCTION-2026-09-07.md
     crate::serial_println!(
-        "[INIT_DESIGNATION_ORACLE:{}:construct_failed={}:construct_undecided={}:construct_residual={}:construct_roots_retired={}:construct_leaf_balance={}:construct_commit_balance={}:commit_table_taken={}:commit_moved={}:commit_release_residual={}:refused={}:accepted={}:published={}:retired={}:held_error_removals={}:reparented={}:reparent_skipped={}:ordinary_allocated={}:reserved_collisions={}:designation_balance={}]",
+        "[INIT_DESIGNATION_ORACLE:{}:construct_failed={}:construct_undecided={}:construct_residual={}:construct_roots_retired={}:construct_leaf_balance={}:construct_commit_balance={}:refused={}:accepted={}:published={}:retired={}:held_error_removals={}:reparented={}:reparent_skipped={}:ordinary_allocated={}:reserved_collisions={}:designation_balance={}]",
         arch,
         construct_failed,
         construct_undecided,
@@ -5877,9 +5885,6 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         construct_roots_retired,
         construct_leaf_recorded as i64 - construct_leaf_returned as i64,
         construct_commit_balance,
-        commit_table_taken,
-        commit_moved,
-        commit_release_residual,
         refused,
         accepted,
         published,
