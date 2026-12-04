@@ -685,11 +685,9 @@ while [ "$i" -le "$COUNT" ]; do
     # at each existing break site rather than re-derived by re-grepping the
     # same patterns afterward -- see the loop's own comment on why.
     POLL_BREAK_REASON=""
-    # Three scheduling tests remain deferred on x86 until #567 is fixed:
-    # loopback_recv_wake_when_idle, loopback_recv_wake_under_load, and
-    # loopback_pump_does_not_busy_spin. tcp_accept_waits_for_final_ack left the
-    # boot registry (DEV-242) and runs as a host check in tests/tcp_receive.rs.
-    #
+    # Four scheduling tests remain deferred on x86 until #567 is fixed:
+    # loopback_recv_wake_when_idle, loopback_recv_wake_under_load,
+    # loopback_pump_does_not_busy_spin, and tcp_accept_waits_for_final_ack.
     # Review finding B1: the boot-window loopback wake-loss counter gate is a
     # bonus, not the proof for #545. It samples before any user process exists,
     # so three of its four counters are structurally zero and it cannot go red
@@ -1109,10 +1107,9 @@ while [ "$i" -le "$COUNT" ]; do
         "$OUTPUT_DIR"/serial_*.txt | awk '{ total += $1 } END { print total + 0 }')" -eq 1
     test "$(grep -h -c '\[TEST:process:init_group_refusal_oracle:PASS\]' \
         "$OUTPUT_DIR"/serial_*.txt | awk '{ total += $1 } END { print total + 0 }')" -eq 1
-    # Three scheduling tests remain deferred on x86 until #567 is fixed:
-    # loopback_recv_wake_when_idle, loopback_recv_wake_under_load, and
-    # loopback_pump_does_not_busy_spin. tcp_accept_waits_for_final_ack left the
-    # boot registry (DEV-242) and runs as a host check in tests/tcp_receive.rs.
+    # Four scheduling tests remain deferred on x86 until #567 is fixed:
+    # loopback_recv_wake_when_idle, loopback_recv_wake_under_load,
+    # loopback_pump_does_not_busy_spin, and tcp_accept_waits_for_final_ack.
     test "$(grep -h -c '\[TEST:userspace:loopback_recv_wake:PASS\]' \
         "$OUTPUT_DIR"/serial_*.txt | awk '{ total += $1 } END { print total + 0 }')" -eq 1
     test "$(grep -h -c 'Refusing to map' \

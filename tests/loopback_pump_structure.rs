@@ -995,6 +995,7 @@ fn validate_loopback_regression_tests_are_arch_neutral(source: &str) -> Result<(
         "loopback_recv_wake_under_load",
         "loopback_pump_does_not_busy_spin",
         "loopback_wake_loss_counters_are_zero",
+        "tcp_accept_waits_for_final_ack",
     ] {
         let definition =
             test_def_block(source, name).ok_or_else(|| format!("missing TestDef for {name}"))?;
@@ -1205,7 +1206,7 @@ fn validate_x86_direct_loopback_gates(main: &str, registry: &str) -> Result<(), 
 
     let wrapper_docs = &registry[declaration.saturating_sub(1200)..declaration];
     for rationale in [
-        "Three `Arch::Any`",
+        "Four `Arch::Any`",
         "loopback_recv_wake_when_idle",
         "INSTRUCTION_FETCH",
         "0x0",
@@ -2106,44 +2107,6 @@ fn loopback_regression_tests_are_arch_neutral() {
         "kernel/src/test_framework/registry.rs",
     ))
     .expect("all loopback regression TestDefs remain Arch::Any");
-}
-
-/// DEV-242(3d) moved the accept-handshake case from the boot registry, where
-/// the emulated network answered its SYN+ACKs, to the host suite, which runs
-/// without a network device. It must stay there as a test.
-fn validate_accept_handshake_case_is_a_host_test(source: &str) -> Result<(), String> {
-    let compact = compact_code(source);
-    if !compact.contains("#[test]fnaccept_waits_for_the_final_ack(){") {
-        return Err("tests/tcp_receive.rs lost the accept handshake host test".to_string());
-    }
-    for step in [
-        "\"a SYN makes a child in SYN_RECEIVED\"",
-        "\"accept takes no unfinished handshake\"",
-        "\"a reset at RCV.NXT removes the half-open child\"",
-        "\"a second SYN makes a child\"",
-        "\"an ACK with a bad checksum changes nothing\"",
-        "\"the final ACK establishes the child\"",
-        "\"accept returns the established child\"",
-    ] {
-        if !source.contains(step) {
-            return Err(format!("accept handshake host test lost step {step}"));
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn accept_handshake_case_is_a_host_test() {
-    validate_accept_handshake_case_is_a_host_test(&repo_text("tests/tcp_receive.rs"))
-        .expect("the accept handshake case runs in tests/tcp_receive.rs");
-}
-
-#[test]
-fn accept_handshake_validator_rejects_a_dropped_step() {
-    let source = repo_text("tests/tcp_receive.rs");
-    let mutated = source.replacen("\"an ACK with a bad checksum changes nothing\"", "\"\"", 1);
-    assert_ne!(mutated, source, "fixture mutation must apply");
-    assert!(validate_accept_handshake_case_is_a_host_test(&mutated).is_err());
 }
 
 #[test]

@@ -3334,22 +3334,130 @@ fn loopback_wake_loss_counters_are_zero() -> TestResult {
     TestResult::Pass
 }
 
+/// A listener's child stays out of accept's reach until the final ACK of its
+/// handshake: a SYN alone leaves nothing to accept, a reset at the child's
+/// next expected sequence number removes it, an ACK whose checksum does not
+/// hold changes nothing, and the final ACK makes it the one accept returns.
+///
+/// The synthetic peer is 192.0.2.1 (TEST-NET-1, RFC 5737). The SYN+ACKs the
+/// children send leave through the interface, and a network can answer them:
+/// QEMU's user network sends a reset for a connection it does not have
+/// (RFC 9293 3.10.7.1, <SEQ=SEG.ACK><CTL=RST>), at the child's RCV.NXT, which
+/// removes the child. DEV-242(3d): under TCG that reset reached the child before
+/// the fixture's next step in 25 of 25 boots. The fixture holds the device
+/// receive drain from its first segment to its cleanup, so only the segments it
+/// injects reach TCP; a reply waits in the device's ring until the fixture's
+/// connections are gone, and then meets no connection.
+fn tcp_accept_waits_for_final_ack() -> TestResult {
+    use crate::net::{ipv4, tcp};
+    use crate::process::process::ProcessId;
+
+    const LISTEN_PORT: u16 = 54_530;
+    const CLIENT_PORT: u16 = 54_531;
+    const CLIENT_ISN: u32 = 0x5453_0000;
+
+    let Ok(listener) = tcp::tcp_listen(
+        [0; 4],
+        LISTEN_PORT,
+        4,
+        ProcessId::new(0),
+        false,
+        crate::net::ipv4::DEFAULT_TTL,
+        tcp::DEFAULT_RCVBUF * 2,
+        None,
+    ) else {
+        return TestResult::Fail("tcp_listen failed in the accept handshake fixture");
+    };
+    let server_ip = crate::net::config().ip_addr;
+    let client_ip = [192, 0, 2, 1];
+    let child_id = tcp::ConnectionId {
+        local_ip: server_ip,
+        local_port: LISTEN_PORT,
+        remote_ip: client_ip,
+        remote_port: CLIENT_PORT,
+    };
+    let inject = |seq: u32, ack: u32, flags: tcp::TcpFlags, corrupt: bool| {
+        let mut segment = tcp::build_tcp_packet_with_checksum(
+            client_ip,
+            server_ip,
+            CLIENT_PORT,
+            LISTEN_PORT,
+            seq,
+            ack,
+            flags,
+            65_535,
+            &[],
+        );
+        if corrupt {
+            segment[16] ^= 0xff;
+        }
+        let packet = ipv4::Ipv4Packet::build(client_ip, server_ip, ipv4::PROTOCOL_TCP, &segment);
+        if let Some(ip) = ipv4::Ipv4Packet::parse(&packet) {
+            tcp::handle_tcp(&ip, ip.payload);
+        }
+    };
+    let syn_ack_seq = || {
+        tcp::with_tcp_connections(|connections| {
+            connections.get(&child_id).map(|connection| connection.send_next)
+        })
+    };
+
+    let rx_hold = crate::net::hold_rx_drain_for_test();
+    let result = (|| {
+        inject(CLIENT_ISN, 0, tcp::TcpFlags::syn(), false);
+        if tcp::tcp_get_state(&child_id) != Some(tcp::TcpState::SynReceived) {
+            return TestResult::Fail("a SYN did not make a child in SYN_RECEIVED");
+        }
+        if tcp::tcp_pending_accept_depth(listener) != 0 || tcp::tcp_accept(listener).is_some() {
+            return TestResult::Fail("accept took a child whose handshake had not finished");
+        }
+
+        inject(CLIENT_ISN.wrapping_add(1), 0, tcp::TcpFlags::rst(), false);
+        if tcp::tcp_get_state(&child_id).is_some() {
+            return TestResult::Fail("a reset left the half-open child in the table");
+        }
+
+        inject(CLIENT_ISN, 0, tcp::TcpFlags::syn(), false);
+        let Some(server_ack) = syn_ack_seq() else {
+            return TestResult::Fail("a second SYN did not make a child");
+        };
+        inject(CLIENT_ISN.wrapping_add(1), server_ack, tcp::TcpFlags::ack(), true);
+        if tcp::tcp_get_state(&child_id) != Some(tcp::TcpState::SynReceived) {
+            return TestResult::Fail("an ACK with a bad checksum changed the child");
+        }
+
+        inject(CLIENT_ISN.wrapping_add(1), server_ack, tcp::TcpFlags::ack(), false);
+        if tcp::tcp_get_state(&child_id) != Some(tcp::TcpState::Established) {
+            return TestResult::Fail("the final ACK did not establish the child");
+        }
+        if tcp::tcp_accept(listener) != Some(child_id) {
+            return TestResult::Fail("accept did not return the established child");
+        }
+        TestResult::Pass
+    })();
+
+    let _ = tcp::tcp_close_connection(&child_id, true, false);
+    tcp::tcp_unlisten(listener);
+    tcp::drain_deferred_tx();
+    crate::net::drain_loopback_queue();
+    // Replies that arrived meanwhile are received now, with no connection or
+    // listener left for them.
+    core::mem::drop(rx_hold);
+    result
+}
+
 /// Runs the sole loopback gate that x86 can execute safely in this boot window.
 ///
-/// Three `Arch::Any` registry tests remain excluded from the direct x86 path until
+/// Four `Arch::Any` registry tests remain excluded from the direct x86 path until
 /// #567 fixes corrupted kthread/boot-thread resume contexts:
 /// - `loopback_recv_wake_when_idle` passes, then the boot page-faults on an
 ///   `INSTRUCTION_FETCH` at RIP `0x0`.
 /// - `loopback_recv_wake_under_load` page-faults on a write to `0x100002590aa`.
 /// - `loopback_pump_does_not_busy_spin` page-faults while fetching an instruction
 ///   from a data address.
-///
-/// A fourth, `tcp_accept_waits_for_final_ack`, replaced
-/// `tcp_final_ack_survives_accept_publish_race`, which resumed at poison-filled
-/// RIP `0x4444446053e6`. It left the boot registry in DEV-242(3d): its children's
-/// SYN+ACKs drew resets from the emulated network while it ran. It is now the host
-/// check `accept_waits_for_the_final_ack` in `tests/tcp_receive.rs`, which runs the
-/// same TCP code on the host.
+/// - `tcp_accept_waits_for_final_ack` replaced
+///   `tcp_final_ack_survives_accept_publish_race`, which resumed at
+///   poison-filled RIP `0x4444446053e6`; it stays out until it has run here.
 ///
 /// Any test that schedules in this window currently poisons the x86 boot, so this
 /// path runs only `loopback_wake_loss_counters_are_zero`, which does no scheduling.
@@ -10194,6 +10302,7 @@ static FILESYSTEM_TESTS: &[TestDef] = &[
 /// - loopback_recv_wake_when_idle: Verify blocked TCP recv wakes with only idle runnable
 /// - loopback_recv_wake_under_load: Verify the pump delivers while idle never runs
 /// - loopback_pump_does_not_busy_spin: Verify an empty pump blocks instead of polling
+/// - tcp_accept_waits_for_final_ack: Accept takes a child only after its final ACK
 /// - net_lock_guard_masks_interrupt_source: Prove per-arch network exclusion
 static NETWORK_TESTS: &[TestDef] = &[
     TestDef {
@@ -10257,6 +10366,13 @@ static NETWORK_TESTS: &[TestDef] = &[
         func: loopback_pump_does_not_busy_spin,
         arch: Arch::Any,
         timeout_ms: 15000,
+        stage: TestStage::EarlyBoot,
+    },
+    TestDef {
+        name: "tcp_accept_waits_for_final_ack",
+        func: tcp_accept_waits_for_final_ack,
+        arch: Arch::Any,
+        timeout_ms: 5000,
         stage: TestStage::EarlyBoot,
     },
     TestDef {
