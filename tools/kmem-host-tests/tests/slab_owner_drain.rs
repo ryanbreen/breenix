@@ -117,17 +117,21 @@ const START: u64 = 1_000;
 /// The largest magazine: `ROUNDS`'s last index.
 const MAX: usize = ROUNDS.len() - 1;
 
-/// One requester's CPU: a fake clock, the kicks it sent, and its mask.
+/// One requester's CPU: a fake clock, the kicks it sent, and its mask. Each
+/// masked section (`quiet`, where a poll serves its own mailbox) advances
+/// the clock by `serve_ns`, so a test can tell a clock read after the
+/// service from one before it.
 struct Env {
     now: u64,
     kicks: Vec<usize>,
     masked: bool,
     cpu: Option<usize>,
+    serve_ns: u64,
 }
 
 impl Env {
     fn on(cpu: usize, masked: bool) -> Self {
-        Self { now: START, kicks: Vec::new(), masked, cpu: Some(cpu) }
+        Self { now: START, kicks: Vec::new(), masked, cpu: Some(cpu), serve_ns: 0 }
     }
 }
 
@@ -145,7 +149,9 @@ impl RemoteEnv for Env {
     }
 
     fn quiet<R>(&mut self, f: impl FnOnce(Option<usize>) -> R) -> R {
-        f(self.cpu)
+        let result = f(self.cpu);
+        self.now += self.serve_ns;
+        result
     }
 
     fn relax(&mut self) {}
@@ -683,9 +689,13 @@ fn a_freeze_completes_only_on_acknowledgement_and_a_late_one_after_cancel_is_dro
 /// Review of #3537 (Major): a masked wait poll makes one service step of its
 /// own mailbox and then reads the clock, so requests that keep arriving
 /// while it serves cannot hold a requester or a freeze controller past its
-/// deadline. Here three classes are pending on the polling CPU and the clock
-/// is already at the deadline: the poll moves one class's magazine to the
-/// depot and ends the wait.
+/// deadline. Here three classes are pending on the polling CPU, the clock
+/// reads 1 ns before the deadline when the poll starts, and the poll's
+/// service step takes 2 ns (`Env::serve_ns`): the poll moves one class's
+/// magazine to the depot and, reading the clock after that step, ends the
+/// wait. A poll that read the clock before its service would see time left
+/// and admit another poll and another service step (review of #3537,
+/// fix-only round).
 #[test]
 fn a_masked_poll_serves_one_step_and_then_reads_the_clock() {
     let (me, other) = (0, 1);
@@ -703,8 +713,14 @@ fn a_masked_poll_serves_one_step_and_then_reads_the_clock() {
     let _pending = kmem.begin_remote_drain(mask, &mut Env::on(other, false));
     let mut env = Env::on(me, true);
     let wait = kmem.begin_remote_drain(1 << silent, &mut env);
-    env.now += DRAIN_WAIT_NS;
-    assert_eq!(kmem.step_remote_drain(&wait, &mut env), Some(WaitEnd::TimedOut));
+    env.now = START + DRAIN_WAIT_NS - 1;
+    env.serve_ns = 2;
+    assert_eq!(
+        kmem.step_remote_drain(&wait, &mut env),
+        Some(WaitEnd::TimedOut),
+        "a requester poll whose service step crossed the deadline did not end the wait: it read the clock before serving"
+    );
+    assert_eq!(env.now, START + DRAIN_WAIT_NS + 1, "the requester poll did not serve exactly one masked step");
     assert_eq!(moved(kmem), 1, "one requester poll at its deadline served {} classes before it read the clock", moved(kmem));
 
     // A freeze controller's poll: a release freeze has the controller's own
@@ -715,9 +731,15 @@ fn a_masked_poll_serves_one_step_and_then_reads_the_clock() {
     }
     let mut env = Env::on(me, true);
     let turn = kmem.freeze_begin(FreezeKind::Release, &mut env).expect("the freeze turn");
-    env.now += DRAIN_WAIT_NS;
-    assert_eq!(kmem.freeze_step(&turn, &mut env), Some(WaitEnd::TimedOut));
-    assert_eq!(moved(kmem), 1, "one freeze poll at its deadline served {} classes before it read the clock", moved(kmem));
+    env.now = START + DRAIN_WAIT_NS - 1;
+    env.serve_ns = 2;
+    assert_eq!(
+        kmem.freeze_step(&turn, &mut env),
+        Some(WaitEnd::TimedOut),
+        "a freeze poll whose service step crossed the deadline did not end the wait: it read the clock before serving"
+    );
+    assert_eq!(env.now, START + DRAIN_WAIT_NS + 1, "the freeze poll did not serve exactly one masked step");
+    assert_eq!(moved(kmem), 1,"one freeze poll at its deadline served {} classes before it read the clock", moved(kmem));
     kmem.freeze_end(turn);
 }
 
