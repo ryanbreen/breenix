@@ -40,16 +40,19 @@ pub(crate) struct TrimMark {
 pub(super) type Inodes = Arc<OrderedSet<u64>>;
 /// An unlinked inode awaiting reclaim. `work`: preparation reclaims it (it is
 /// closed, or its ORPHAN item is not yet validated). `unvalidated`: found at
-/// mount and not yet checked. `service`: no release priced its deletion,
-/// because it was found at mount or was open when its last link went, so on
-/// a volume holding one ROOT the bounded service reclaims it (#3571 review).
-/// One map holds the three former sets, so opening or closing an orphan flips
-/// a flag without allocating (DEV-88(1)).
+/// mount and not yet checked. `service`: on a volume holding one ROOT the
+/// bounded service reclaims it, because it was found at mount or its
+/// deletion did not fit above R (#3571 review). `deferred`: its file was open
+/// when its last link went, so no release priced its deletion; on a volume
+/// holding one ROOT the first publication after its close prices it
+/// (DEV-261(3)). One map holds the three former sets, so opening or closing
+/// an orphan flips a flag without allocating (DEV-88(1)).
 #[derive(Clone, Copy, Debug, Default)]
 struct Orphan {
     work: bool,
     unvalidated: bool,
     service: bool,
+    deferred: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -836,7 +839,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             key(ORPHAN_OBJECT, format::ORPHAN, 0),
             key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?
         {
-            orphans.put(key.offset, Orphan { work: true, unvalidated: true, service: true }).map_err(|_| Error::ENOMEM)?;
+            orphans.put(key.offset, Orphan { work: true, unvalidated: true, service: true, deferred: false })
+                .map_err(|_| Error::ENOMEM)?;
         }
         let mut trims = OrderedMap::new();
         read_trims(&store, &root, 0, &mut trims)?;
@@ -895,7 +899,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for (record, _) in orphans {
                 if record.offset >= STAGING_TREE { return Err(Error::EIO); }
                 let ino = record.offset | tag;
-                self.orphans.put(ino, Orphan { work: true, unvalidated: true, service: true }).map_err(|_| Error::ENOMEM)?;
+                self.orphans.put(ino, Orphan { work: true, unvalidated: true, service: true, deferred: false })
+                    .map_err(|_| Error::ENOMEM)?;
             }
             read_trims(&self.txn.view(), root, tag, &mut self.trims)
         })();
@@ -1098,15 +1103,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 self.orphan_count = self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
                 // planning reserved this entry (staged_whole).
                 // An open file's release prices only its unlink: its
-                // deletion after the last close is the service's.
+                // deletion after the last close is priced then (DEV-261(3)).
                 let open = self.open_inodes.contains(&ino);
                 match self.orphans.get_mut(&ino) {
                     Some(orphan) => {
                         orphan.work |= !open;
-                        orphan.service |= open;
+                        orphan.deferred |= open;
                     }
                     None => {
-                        self.orphans.put(ino, Orphan { work: !open, unvalidated: false, service: open })
+                        self.orphans.put(ino, Orphan { work: !open, unvalidated: false, service: false, deferred: open })
                             .map_err(|_| Error::ENOMEM)?;
                     }
                 }
@@ -2326,14 +2331,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // without work, is one item between points.
         let mut cursor = 0;
         let bounded = self.bounded_recovery();
-        while let Some((&ino, &Orphan { work, service, .. })) = self.orphans.range(cursor..).next() {
+        while let Some((&ino, &Orphan { work, service, deferred, .. })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
             if !work { continue; }
-            // A one-ROOT mount leaves the orphans no release priced (found at
-            // mount, or unlinked while open) to the bounded service, one step
-            // per publication (DEV-251(1), #3571 review).
-            if bounded && service { continue; }
+            // A one-ROOT mount leaves the orphans the bounded service owns to
+            // it, one step per publication (DEV-251(1), #3571 review), and an
+            // orphan unlinked while open until its deletion is priced
+            // (DEV-261(3)).
+            if bounded && (service || deferred) { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino));
             let value = btree::search(&self.txn.view(), self.tree(ino).root, k)?.ok_or(Error::EIO)?;
@@ -2346,7 +2352,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             }
             if self.open_inodes.contains(&ino) {
                 if let Some(orphan) = self.orphans.get_mut(&ino) {
-                    *orphan = Orphan { work: false, unvalidated: false, service: true };
+                    *orphan = Orphan { work: false, unvalidated: false, service: false, deferred: true };
                 }
                 continue;
             }
@@ -2883,10 +2889,28 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn pending_trim(&self, ino: u64) -> Option<u64> { self.trims.get(&ino).copied() }
     /// The file the next publication's trim batch belongs to.
     pub fn next_trim(&self) -> Option<u64> { self.trims.first_key_value().map(|(&ino, _)| ino) }
-    /// A writable view of a volume holding one ROOT reclaims the orphans no
-    /// release priced through the bounded service: those it found at mount
-    /// (DEV-251(1)) and those unlinked while open (#3571 review).
+    /// A writable view of a volume holding one ROOT reclaims through the
+    /// bounded service the orphans it found at mount (DEV-251(1)) and those
+    /// unlinked while open whose deletion did not fit above R (#3571 review,
+    /// DEV-261(3)).
     fn bounded_recovery(&self) -> bool { self.writable && self.roots.len() == 1 }
+    /// Whether a closed orphan unlinked while open waits for its deletion to
+    /// be priced, on a volume holding one ROOT (DEV-261(3)).
+    pub fn prices_deferred_orphans(&self) -> bool {
+        self.bounded_recovery() && self.orphans.iter().any(|(_, orphan)| orphan.work && orphan.deferred)
+    }
+    /// Price the deletions of the closed orphans unlinked while open: with
+    /// `one_commit` this publication's `reclaim_orphans` deletes them, as it
+    /// deletes a closed file's orphan; otherwise the bounded service owns
+    /// them (DEV-261(3)). It flips flags in place and makes no heap request.
+    pub fn price_deferred_orphans(&mut self, one_commit: bool) {
+        for orphan in self.orphans.values_mut() {
+            if orphan.work && orphan.deferred {
+                orphan.deferred = false;
+                orphan.service = !one_commit;
+            }
+        }
+    }
     /// The first closed orphan the bounded service still owes.
     pub fn next_recovered_orphan(&self) -> Option<u64> {
         if !self.bounded_recovery() { return None; }
@@ -2901,7 +2925,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// publication: one with work that the bounded service does not own.
     pub fn reclaims_orphans(&self) -> bool {
         let bounded = self.bounded_recovery();
-        self.orphans.iter().any(|(_, orphan)| orphan.work && !(bounded && orphan.service))
+        self.orphans.iter().any(|(_, orphan)| orphan.work && !(bounded && (orphan.service || orphan.deferred)))
     }
     /// The COW paths of the next publication's service step: its file's
     /// items and its TRIM item under the orphan object.

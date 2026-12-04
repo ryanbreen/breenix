@@ -3548,6 +3548,9 @@ struct PreparedGeneration<W: Wait + 'static> {
     // whether a trim is still pending after it.
     trim: Option<Grant>,
     trims_remaining: bool,
+    // The ledger's grant for deleting, in this generation, the orphans
+    // unlinked while open that fit above R (DEV-261(3)).
+    reclaim: Option<Grant>,
     // Inodes whose notifications preparation consumed, and a trimmed file:
     // refreshed or pruned after install.
     touched: Vec<u64>,
@@ -3559,6 +3562,7 @@ struct Preparation<W: Wait + 'static> {
     dead_remaining: u64,
     reap: Option<Grant>,
     trim: Option<Grant>,
+    reclaim: Option<Grant>,
     touched: Vec<u64>,
     trimmed: Option<u64>,
     replay: Option<FilesView<W>>,
@@ -6015,17 +6019,18 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Foreground callers keep running on N+1 and read frozen N's pages.
         preemption_point();
         let PreparedGeneration {
-            mut next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, touched,
-            trimmed: trimmed_inode,
+            mut next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, reclaim,
+            touched, trimmed: trimmed_inode,
         } = match self.prepare_frozen(&mut frozen, prepared_slot) {
                 Ok(prepared) => prepared,
                 // DEV-88(3): only the preparation's copy is lost.
                 Err((_, Errno(ENOMEM))) if !protected => return self.park(frozen),
                 Err((branch, error)) => return self.abandon(frozen, branch, error),
             };
-        // prepare_frozen reserved this room before it took either grant.
+        // prepare_frozen reserved this room before it took any of the grants.
         let trimmed = trim.is_some();
         if let Some(grant) = trim { frozen.grants.push(grant); }
+        if let Some(grant) = reclaim { frozen.grants.push(grant); }
         let reap = match reap {
             Some(grant) => {
                 frozen.grants.push(grant);
@@ -6269,10 +6274,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         let result = self.prepare_attempt(frozen, &mut files, slot);
         match result {
-            Ok(Preparation { prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed, replay }) => {
+            Ok(Preparation { prepared, durable_pending, dead_remaining, reap, trim, reclaim, touched, trimmed, replay }) => {
                 Ok(PreparedGeneration {
                     trims_remaining: files.has_service_work(),
-                    next: files, replay, prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed,
+                    next: files, replay, prepared, durable_pending, dead_remaining, reap, trim, reclaim, touched,
+                    trimmed,
                 })
             }
             Err(error) => {
@@ -6313,14 +6319,24 @@ impl<W: Wait + 'static> BreenFs<W> {
         // cleanup service, admitted against R0 (DEV-257(1)).
         let mut trim = None;
         let mut trimmed = None;
+        // DEV-261(3): on a one-ROOT volume, the orphans unlinked while open
+        // and closed since are deleted in this generation when that fits
+        // above R, as a closed file's unlink is; otherwise the bounded
+        // service owns them. A funded publication leaves them, as it leaves
+        // the service's steps, to the next unfunded one.
+        let mut reclaim = None;
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
             #[cfg(test)] let _phase = publication_phases::Phase::new("prepare_reap");
             // Releases a pinned reader can still reach stay PENDING (design 7.1).
             let bound = self.inner.mounted_root.device.reuse_bound();
+            if frozen.credits.is_none() && files.prices_deferred_orphans() && frozen.grants.try_reserve(1).is_ok() {
+                reclaim = deferred_orphans_fit(frozen, files, bound)?;
+                files.price_deferred_orphans(reclaim.is_some());
+            }
             let trim_paths = if frozen.credits.is_none() { files.next_trim_paths()? } else { None };
             if let Some(paths) = trim_paths {
-                if frozen.grants.try_reserve(1 + usize::from(frozen.reap)).is_ok() {
+                if frozen.grants.try_reserve(1 + usize::from(frozen.reap) + usize::from(reclaim.is_some())).is_ok() {
                     let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
                         .map_err(|_| ops::Error::ENOSPC)?;
                     trim = frozen.reserve_service(blocks, Operation::Truncate,
@@ -6354,7 +6370,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             if frozen.reap {
                 // Reaping is optional: admission refusal changes no trees
                 // and must not discard already acknowledged dirty writes.
-                if frozen.grants.try_reserve(1).is_ok() {
+                if frozen.grants.try_reserve(1 + usize::from(trim.is_some()) + usize::from(reclaim.is_some())).is_ok() {
                     let blocks = txn.reap_reservation_blocks()?;
                     let (height, _) = txn.space_geometry();
                     reap = frozen.reserve_service(blocks, Operation::DeleteSnapshot,
@@ -6405,7 +6421,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             } else { None };
             Ok(Preparation {
                 prepared, durable_pending, dead_remaining, reap: reap.take(), trim: trim.take(),
-                touched, trimmed, replay: replay_copy,
+                reclaim: reclaim.take(), touched, trimmed, replay: replay_copy,
             })
         });
         match rest {
@@ -6413,6 +6429,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             Err(error) => {
                 if let Some(grant) = reap { frozen.ledger.release(grant); }
                 if let Some(grant) = trim { frozen.ledger.release(grant); }
+                if let Some(grant) = reclaim { frozen.ledger.release(grant); }
                 Err(error)
             }
         }
@@ -9501,6 +9518,39 @@ fn settled_service<W: Wait + 'static>(
     }
     let spent = trial.admission_allocated().saturating_sub(files.admission_allocated());
     Ok(frozen.ledger.reserve(frozen.free_blocks, spent, Operation::Truncate).ok())
+}
+/// DEV-261(3): the deletions of the orphans unlinked while open and closed
+/// since, settled on a private copy of the preparation as `trial_release`
+/// settles a release. They go in this generation when the copy's post-image
+/// still covers R at its own geometry and main's release gate grants the
+/// blocks the copy allocated; otherwise the bounded service owns
+/// them. The price is the settled one, not the per-orphan estimate, which
+/// does not grow with a file's extents. At or below R no deletion can keep
+/// R, and no copy is made.
+fn deferred_orphans_fit<W: Wait + 'static>(
+    frozen: &mut FrozenGeneration<W>,
+    files: &FilesView<W>,
+    bound: u64,
+) -> Result<Option<Grant>, ops::Error> {
+    let Ok(floor) = files.single_root_floor() else { return Ok(None) };
+    let live = files.free_capacity();
+    if live.1 <= floor.units {
+        return Ok(None);
+    }
+    let mut trial = files.admission_copy(files.store().sibling())?;
+    trial.price_deferred_orphans(true);
+    match trial.prepare_commit_trimming(bound, None) {
+        Ok(_) => {}
+        Err(ops::Error::ENOSPC) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let (blocks, units) = trial.free_capacity();
+    let Ok(after) = trial.single_root_floor() else { return Ok(None) };
+    if !(Stock { blocks, units }).covers(after) {
+        return Ok(None);
+    }
+    let spent = trial.admission_allocated().saturating_sub(files.admission_allocated());
+    Ok(frozen.reserve_service(spent, Operation::Unlink, live, Ok(floor)))
 }
 fn trim_batch_estimate(paths: &super::txn::ReservationPaths) -> Option<Estimate> {
     let mut estimate = metadata_estimate(paths, 3)?;
