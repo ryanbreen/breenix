@@ -481,6 +481,54 @@ fn root_creation_must_fund_the_successor_hold_before_publication() {
                "ROOT and its reference must stay private when stock cannot fund the hold");
 }
 
+// DEV-238 and ledger line 824. Deleting the shared root returns its hold
+// in the same installed cut, even though FREE decreases.
+#[test]
+fn shared_root_removal_returns_its_hold_without_free_gain() {
+    use std::{fs::File, os::unix::fs::FileExt};
+
+    struct Disk(File);
+    impl BlockDevice for Disk {
+        fn block_size(&self) -> usize { format::BLOCK_SIZE }
+        fn num_blocks(&self) -> u64 {
+            self.0.metadata().unwrap().len() / format::BLOCK_SIZE as u64
+        }
+        fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+            self.0.read_exact_at(bytes, block * format::BLOCK_SIZE as u64)
+                .map_err(|_| BlockError::IoError)
+        }
+        fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+            self.0.write_all_at(bytes, block * format::BLOCK_SIZE as u64)
+                .map_err(|_| BlockError::IoError)
+        }
+        fn flush(&self) -> Result<(), BlockError> {
+            self.0.sync_data().map_err(|_| BlockError::IoError)
+        }
+    }
+
+    let path = std::env::temp_dir().join(std::format!("breenfs-shared-leaf-{}.img", std::process::id()));
+    let generated = std::process::Command::new("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../breenfs-host-tests/tests/fixtures/shared_space_growth.py"))
+        .arg(&path).arg("--shared-leaf").output().unwrap();
+    assert!(generated.status.success(), "{generated:?}");
+    let file = File::options().read(true).write(true).open(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let disk = Arc::new(Disk(file));
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), 7304, 1).unwrap();
+    fs.init_service().unwrap();
+    let before = fs.statfs().unwrap();
+    assert_eq!(before.free_blocks, 2_097_120);
+    fs.snapshot_request(&super::staging_tree::request(b"dense", 0), false).unwrap();
+    let selected = recover::recover(disk.as_ref(), false).unwrap();
+    let after = fs.statfs().unwrap();
+    assert_eq!(selected.generation, 3);
+    assert_eq!(after.free_blocks, before.free_blocks - 4);
+    let store = DeviceStore(disk.as_ref());
+    assert!(space::dead_nodes(&store, selected.space_root).unwrap().is_empty());
+    assert_eq!(space::reference(&store, selected.space_root, 20, 4).unwrap().unwrap().refcount, 1);
+    assert_eq!((before.available_blocks, after.available_blocks), (2_055_456, 2_086_631));
+}
+
 #[test]
 fn fragmented_hold_limits_create_and_write_before_visibility() {
     let (disk, fs) = edge_mount("hold-edge", 7303);

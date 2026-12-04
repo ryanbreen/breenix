@@ -68,6 +68,41 @@ def write_tree(tree, leaves, addresses):
     return children[0][1]
 
 
+def write_image(space, free_blocks):
+    with open(sys.argv[1], "wb") as f:
+        f.truncate(TOTAL*BLOCK)
+        for addr, data in nodes.items():
+            f.seek(addr*BLOCK)
+            f.write(data)
+        for ring, start in enumerate([16,TOTAL-4]):
+            raw = bytearray(BLOCK)
+            pack_into("<8sII16sQBB2xII4x4Q",raw,0,b"BREENFSS",0,1,UUID,GENERATION,ring,2,BLOCK,NODE,TOTAL,0,0,1)
+            raw[88:112] = encode_ptr(space)
+            pack_into("<QQQ",raw,112,free_blocks,10485,3)
+            pack_into("<I",raw,8,crc(raw[12:]))
+            f.seek((start+2)*BLOCK)
+            f.write(raw)
+
+
+if "--shared-leaf" in sys.argv[2:]:
+    # Ledger line 824: a SPACE leaf is the only allocation released.
+    fs = write_node(20, 1, 0, [((2, 1, 0), inode(0o40755, 2, parent=2, cookie=2))])
+    free_blocks = TOTAL - 4 - 28
+
+    def root(flags, name):
+        return encode_ptr(fs) + pack("<QQQ", 16, flags, 1) + bytes(16) + bytes([len(name)]) + name
+
+    space = write_node(24, 2, 0, [
+        ((20, 0x80, 4), pack("<IB3xQ", 2, 1, 1)),
+        ((24, 0x80, 4), pack("<IB3xQ", 1, 2, 1)),
+        ((ROOT, 0x90, 1), root(0, b"root")),
+        ((ROOT, 0x90, 2), root(1, b"dense")),
+        ((FREE, 0x81, 28), pack("<Q", free_blocks)),
+    ])
+    write_image(space, free_blocks)
+    sys.exit(0)
+
+
 # The default ROOT and the snapshot share the full internal FS root. Child
 # REF keys are spread across the full fan-out of the level-one SPACE tree.
 children = []
@@ -131,17 +166,5 @@ space_ptr = write_tree(2,leaves,range(space_start,space_start+4*capacity,4))
 assert len(leaves) == 441 and space_ptr[3] == 1, (len(leaves), space_ptr)
 assert (gap,1) in revised
 print(f"write offset={first_payload*BLOCK} logical={first_payload} physical={gap}")
-with open(sys.argv[1], "wb") as f:
-    f.truncate(TOTAL*BLOCK)
-    for addr, data in nodes.items():
-        f.seek(addr*BLOCK)
-        f.write(data)
-    for ring, start in enumerate([16,TOTAL-4]):
-        raw = bytearray(BLOCK)
-        pack_into("<8sII16sQBB2xII4x4Q",raw,0,b"BREENFSS",0,1,UUID,GENERATION,ring,2,BLOCK,NODE,TOTAL,0,0,1)
-        raw[88:112] = encode_ptr(space_ptr)
-        pack_into("<QQQ",raw,112,free_blocks,10485,3)
-        pack_into("<I",raw,8,crc(raw[12:]))
-        f.seek((start+2)*BLOCK)
-        f.write(raw)
+write_image(space_ptr, free_blocks)
 print(f"FREE={free_blocks} SPACE nodes={capacity} SPACE level={space_ptr[3]}")
