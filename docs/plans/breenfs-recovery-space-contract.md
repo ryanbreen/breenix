@@ -6,7 +6,7 @@
 root. Price the first recovery COW edit and one bounded ORPHAN or TRIM
 cleanup step at the volume's geometry, and use that floor for the recovery
 hold and `f_bavail`. The merged slice-2 service evaluates and replays the
-cleanup. A legacy cut with zero COW units receives RS1 from the full checker
+cleanup. A legacy cut with `U = 0` receives RS1 from the full checker
 and writable EIO before any disk write. The selected generation remains
 available read-only. A positive cut can mount writable below the floor. The D8 `RECOVERY_SPACE_CONTRACT` precondition
 is satisfied only on a volume using this single-root contract. D8's other
@@ -47,8 +47,9 @@ margin as available regardless of the remaining FREE placement. Blocks
 the open transaction already took are absent from `U`. A scratch fork
 uses installed `U` and charges its whole outstanding grant as unspent.
 
-Ordinary allocation and `f_bavail` use `A`. A release at or above the
-floor retains main's exemption from `G`. It is bounded by
+Ordinary allocation and `f_bavail` use `A`. Low-stock checkpoints
+skip optional access-time edits to keep COW capacity available for releases.
+A release at or above the floor retains main's exemption from `G`. It is bounded by
 `b - charged - F_B` and `4*(U - F_U) - s`. Commit-time TRIM and DEAD
 reap use this gate on a single-root volume. An unedited fence preserves
 the ROOT record and can mature PENDING without allocating a replacement
@@ -67,7 +68,7 @@ and computes the bounds at the existing reservation lock.
 ### Low stock (DEV-246)
 
 When the installed cut has `0 < U < F_U`, ordinary allocation returns
-ENOSPC and `f_bavail` is zero. Recovery settles outstanding mandatory
+ENOSPC and `f_bavail = 0`. Recovery settles outstanding mandatory
 cleanup before handing off a writable mount. Foreground releases price a
 private post-image. The immediate cut must still fund one COW unit.
 Newly released committed ranges enter PENDING, and their coalesced stock
@@ -158,7 +159,7 @@ assertions. Mounted timings include selection, evaluation and replay.
 | `statfs` on a single-ROOT mount | `f_bavail = b - G - charged` | `f_bavail = A` |
 | `statfs` after filling the 64 MiB scratch to ENOSPC (guest case `enospc/bavail-excludes-reserve`) | `f_bavail = f_bfree - 4096` (131 at `f_bfree = 4,227`) | `f_bavail = 120` at `f_bfree = 4,227` (ledger line 842); the case bounds `f_bavail <= f_bfree - 4096` (DEV-243(1)) |
 | `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
-| Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | geometry-scaled iteration and restart, writable low stock after mandatory cleanup, and EIO at `recovery-space` for zero COW stock |
+| Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | geometry-scaled iteration and restart, writable low stock after mandatory cleanup, and EIO at `recovery-space` for `U = 0` |
 | `breenfs-check --full` on such a cut | no recovery-space finding | RS1 for recovery-space and RS2 for other evaluator failures, exit 4 |
 | Commit-time TRIM and DEAD reap | block-only release grant | single-root worker uses unit-aware release admission |
 | Snapshot or clone creation, and volumes with more than one ROOT | exact | unchanged |

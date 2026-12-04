@@ -122,8 +122,8 @@ def reference(kind, length):
 def records(node_count):
     used = 20 + 4 * node_count
     if FRAGMENTED:
-        # Every remaining pair of blocks has one allocated block and one
-        # isolated FREE block. The last run is the only source of COW units.
+        # Pair one allocated block with one isolated FREE block through
+        # the fragmented portion. The tail supplies 8192 COW units.
         tail = PENDING_START - 32768
         runs = [(addr, 1) for addr in range(used, tail, 2)]
         free = [(addr + 1, 1) for addr, _ in runs]

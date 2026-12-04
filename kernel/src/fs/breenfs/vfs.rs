@@ -3517,6 +3517,7 @@ struct FrozenGeneration<W: Wait + 'static> {
     // grants the work.
     reap: bool,
     single_root: bool,
+    low_stock: bool,
     unchanged: bool,
     free_blocks: u64,
 }
@@ -3571,7 +3572,12 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
         for (&ino, stamps) in &self.touches {
             preemption_point();
             #[cfg(test)] publication_phases::visit(0);
-            let stamps = stamps.for_publication(self.commit.generation());
+            let mut stamps = stamps.for_publication(self.commit.generation());
+            if self.low_stock {
+                // Atime is optional here. It cannot spend the COW unit
+                // that lets a depleted writable mount release user data.
+                stamps.access = 0;
+            }
             if !stamps.is_empty() {
                 apply_inode_touches(files, ino, Stamps::default(), stamps)
                     .map_err(|error| ("apply-touches", errno(error)))?;
@@ -6640,6 +6646,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             ledger: state.reservations.clone(),
             reap,
             single_root: state.roots.len() == 1,
+            low_stock: state.low_stock().is_some(),
             unchanged,
             free_blocks: state.durable.free_blocks,
         }))
@@ -7161,11 +7168,16 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Under the state lock the delete marks its root and hands the mark
         // to the generation that carries the removal; it syncs with no lock
         // held, and the install clears the mark (7.3a, review M7).
-        {
+        loop {
             let (_exact, mut state) = self.exact_mutation_lock(CostOp::Unlink, || self.foreground_lock())?;
             state.writable()?;
             let id = state.roots.iter().find(|(_, (root, _))| root == name)
                 .map(|(&id, _)| id).ok_or(Errno(ENOENT))?;
+            if state.roots.len() == 2 && (!state.fresh || state.pending.is_some() || state.replaying()) {
+                drop(state);
+                self.sync()?;
+                continue;
+            }
             let selecting = self.inner.mounted_root.device.select(id)?;
             self.check_root_unmounted(id)?;
             state.protect_edit()?;
@@ -7183,6 +7195,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.skip_reap = true;
             let generation = state.open_generation();
             state.marked.push((generation, selecting));
+            break;
         }
         self.sync_after_change()
     }
