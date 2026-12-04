@@ -1784,14 +1784,22 @@ class Driver:
             self.console_send('exit', paced=True)
         elif step == 9 and '[init] console session ended; restarting getty' in text:
             self.console_step = 10
-        elif step == 10 and '[getty] console acquired' in text:
+        elif step == 10 and marker_matches(('Breenix login: ', 'prefix'), text):
+            # Getty writes its prompt only after it has reacquired the console, on a
+            # cleared screen and with no marker of its own there. The reset and clear in
+            # front of it start a line, so the prompt starts its line (a key typed at the
+            # machine may be echoed after it): another writer's line that merely contains
+            # the prompt's text is not it.
             self.console_step = 11
-        elif step == 11 and 'login: ' in text:
-            self.console_step = 12
             self.console_done = True
             self.event('console-logout-returned-to-getty')
-            # Prompts do not end in a newline. Re-evaluate completion against the
-            # measured reacquisition marker after this new prompt has arrived.
+            # The prompt does not end in a newline, so on_line has not measured it:
+            # it is the final measured stage, after the session-ended line.
+            for stages in self.required_stages:
+                if stages and marker_matches(stages[0], text):
+                    stages.pop(0)
+            if self.final_marker and marker_matches(self.final_marker, text):
+                self.final_seen = True
             if (self.final_seen and not any(self.required_stages) and self.fatal_at is None
                     and self.disk_evidence_seen()):
                 self.completion_reported = True
@@ -3372,11 +3380,14 @@ def progress_key(progress):
 
 
 def marker_matches(spec, line):
-    """Pipe-separated literal alternatives; line matching requires the entire serial line."""
+    """Pipe-separated literal alternatives; line matching requires the entire serial line, prefix
+    matching its start (a prompt that echoed input may follow on the same line)."""
     marker, match = spec if isinstance(spec, tuple) else (spec, 'contains')
     alternatives = marker.split('|')
     if match == 'line':
         return line in alternatives
+    if match == 'prefix':
+        return any(line.startswith(value) for value in alternatives)
     if match != 'contains':
         raise ValueError('unsupported marker match: ' + match)
     return any(value in line for value in alternatives)

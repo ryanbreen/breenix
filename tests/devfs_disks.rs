@@ -19,7 +19,7 @@ mod disks;
 
 fn existing_devices() -> Vec<DeviceType> {
     use DeviceType::*;
-    let mut devices = vec![Null, InputEvents, Uinput, Ufs, Kmsg, ScreenEvidence,
+    let mut devices = vec![Null, InputEvents, Uinput, Ufs, Kmsg, ScreenEvidence, ConsoleSerial,
         Zero, Console, Tty, Rtc, Ptmx, Tty0];
     devices.extend((1..=6).map(Vt));
     devices.extend((0..=6).map(Vcs));

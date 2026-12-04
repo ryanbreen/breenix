@@ -2,7 +2,7 @@
 use super::{grid, vt, with_grid, REPLY_QUEUED, RUNNING, SESSION};
 #[cfg(any(target_arch = "x86_64", test))]
 use core::fmt::{self, Write};
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// A log line formatted into fixed storage; longer lines are cut short.
 #[cfg(any(target_arch = "x86_64", test))]
@@ -21,10 +21,34 @@ impl Write for Line {
     }
 }
 
+/// A panic or a fatal kernel fault has begun: its records draw even on a
+/// console a session holds.
+static PANIC: AtomicBool = AtomicBool::new(false);
+
+/// Called before a panic or a fatal kernel fault reports, so the report reaches
+/// the screen: by `output_accounting::panicking()` at the start of both panic
+/// handlers, and before the first record of the six x86 kernel-fatal exception
+/// paths `tests/console_fatal_mark_structure.rs` lists, the invalid-opcode halt
+/// among them. A kernel GPF shares its first records with user GPFs, so it is not
+/// marked there; its panic handler's record draws.
+pub fn panic_began() {
+    PANIC.store(true, Ordering::Release);
+}
+
+/// Whether a kernel record of `level` is drawn on tty1. Records at INFO and
+/// above are drawn while tty1 belongs to init's session or to no session.
+/// While getty or a login session holds it, the screen is the user's: kernel
+/// records, warnings and errors included, stay off it until a panic begins
+/// (ruling DEV-235). Serial and the kernel log keep each record.
+fn drawn(level: log::Level) -> bool {
+    level <= log::Level::Info
+        && (!SESSION.load(Ordering::Acquire) || (PANIC.load(Ordering::Acquire) && level <= log::Level::Error))
+}
+
 /// Put a kernel log record on the console, as its own line.
 #[cfg(any(target_arch = "x86_64", test))]
 pub fn log_record(level: log::Level, args: &fmt::Arguments) {
-    if level > log::Level::Info || (SESSION.load(Ordering::Acquire) && level > log::Level::Warn) {
+    if !drawn(level) {
         return;
     }
     let mut line = Line {
@@ -50,15 +74,12 @@ pub fn log_bytes(bytes: &[u8]) {
     log_bytes_at(log::Level::Info, bytes);
 }
 
-/// A serial record with a known severity, retained even during a quiet session
-/// when it is a warning or error. Untyped serial output is INFO; diagnostics
+/// A serial record with a known severity, drawn by the same rule as
+/// `log_record`. Untyped serial output is INFO; diagnostics
 /// (`diag_println!`) are DEBUG and stay on serial.
 #[cfg(target_arch = "aarch64")]
 pub fn log_bytes_at(level: log::Level, bytes: &[u8]) {
-    if bytes.is_empty()
-        || level > log::Level::Info
-        || (SESSION.load(Ordering::Acquire) && level > log::Level::Warn)
-    {
+    if bytes.is_empty() || !drawn(level) {
         return;
     }
     with_grid(|console| {

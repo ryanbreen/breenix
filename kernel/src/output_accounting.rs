@@ -45,9 +45,11 @@ pub fn count(len: usize, attributed: bool) {
     crate::tracing::providers::output::count_unattributed(len);
 }
 
-/// A panic has begun on some CPU.
+/// A panic has begun on some CPU. Both panic handlers call this first, so it
+/// also lets the panic's records draw on a console a login session holds.
 pub fn panicking() {
     PANICKING.store(true, Ordering::Relaxed);
+    crate::console::panic_began();
 }
 
 /// Count posted `log_notice` lines toward the thread that posts them.

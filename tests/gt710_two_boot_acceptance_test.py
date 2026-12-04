@@ -36,10 +36,10 @@ def pair(path, producer_sha=SHA):
     manifest = json.loads((ROOT / 'docs/suites/console.json').read_text())
     names = [c['id'] + '/' + case['id'] for c in manifest['categories'] for case in c['cases']]
     serial = ('GT710_CORE_STARTUP_BULK ' + anchor + 'GT710_BULK ' + anchor
-              + 'SUITE console START cases=88\n'
+              + f'SUITE console START cases={len(names)}\n'
               + 'SUITE console MEMORY before free=1000 heap_free_kb=500 user_pages=100\n'
               + ''.join(f'SUITE console CASE {name} PASS ms=1\n' for name in names)
-              + 'SUITE console DONE passed=88 failed=0 skipped=0 total=88\n'
+              + f'SUITE console DONE passed={len(names)} failed=0 skipped=0 total={len(names)}\n'
               + 'SUITE console MEMORY after free=1000 heap_free_kb=500 user_pages=100\n'
               + 'SUITE console MEMORY reclaimed=PASS free_before=1000 free_after=1000 allowance=48\n'
               + 'SUITE console ELAPSED ms=210\nSUITE_SEQUENCE READY console\n')

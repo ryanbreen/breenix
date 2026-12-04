@@ -109,6 +109,7 @@ impl DeviceType {
             DeviceType::Ufs => "ufs",
             DeviceType::Kmsg => "kmsg",
             DeviceType::ScreenEvidence => "screen-evidence",
+            DeviceType::ConsoleSerial => "console-serial",
             DeviceType::Zero => "zero",
             DeviceType::Console => "console",
             DeviceType::Tty => "tty",
@@ -144,7 +145,7 @@ impl DeviceType {
             DeviceType::Disk(_) => return disks::attrs(),
             DeviceType::Null | DeviceType::Zero | DeviceType::Tty | DeviceType::Ptmx => (0o666, 0),
             DeviceType::Console | DeviceType::Vcs(_) | DeviceType::Vcsa(_) => (0o600, 0),
-            DeviceType::Kmsg | DeviceType::ScreenEvidence => (0o200, 0),
+            DeviceType::Kmsg | DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => (0o200, 0),
             DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => (0o600, 0),
             DeviceType::Tty0 | DeviceType::Vt(_) => return vt_attrs(self.terminal().unwrap_or(0)),
             DeviceType::Rtc => (0o444, 0),
@@ -154,7 +155,7 @@ impl DeviceType {
 
     /// Check if this device is readable
     pub fn is_readable(&self) -> bool {
-        !matches!(self, DeviceType::Kmsg | DeviceType::ScreenEvidence)
+        !matches!(self, DeviceType::Kmsg | DeviceType::ScreenEvidence | DeviceType::ConsoleSerial)
     }
 
     /// Check if this device is writable
@@ -232,6 +233,7 @@ pub fn init() {
         .devices
         .push(DeviceNode::new(DeviceType::Console, 5, 1)); // /dev/console
     devfs.devices.push(DeviceNode::new(DeviceType::ScreenEvidence, 240, 0));
+    devfs.devices.push(DeviceNode::new(DeviceType::ConsoleSerial, 240, 2));
     devfs.devices.push(DeviceNode::new(DeviceType::Tty, 5, 0)); // /dev/tty
     devfs.devices.push(DeviceNode::new(DeviceType::Ptmx, 5, 2)); // /dev/ptmx
 
@@ -339,7 +341,7 @@ pub fn is_initialized() -> bool {
 pub fn device_read(device_type: DeviceType, buf: &mut [u8]) -> Result<usize, i32> {
     match device_type {
         DeviceType::Disk(_) => Err(-crate::syscall::errno::ENXIO),
-        DeviceType::Kmsg | DeviceType::ScreenEvidence => Err(-13), // Audit sink is write-only.
+        DeviceType::Kmsg | DeviceType::ScreenEvidence | DeviceType::ConsoleSerial => Err(-13), // Write-only sinks.
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(-22),
         DeviceType::Rtc => Err(-22), // RTC data is read through RTC_RD_TIME.
         DeviceType::Ptmx => Err(-6), // Opening /dev/ptmx gives a master, never this device.
@@ -378,6 +380,7 @@ pub fn device_write(device_type: DeviceType, buf: &[u8]) -> Result<usize, i32> {
         DeviceType::InputEvents | DeviceType::Uinput | DeviceType::Ufs => Err(22),
         DeviceType::Kmsg => audit_write(buf),
         DeviceType::ScreenEvidence => screen_evidence_write(buf),
+        DeviceType::ConsoleSerial => console_serial_write(buf),
         DeviceType::Rtc => Err(13), // EACCES: no clock writes through this device.
         DeviceType::Ptmx => Err(6), // ENXIO: opening /dev/ptmx gives a master.
         DeviceType::Null | DeviceType::Zero => {
@@ -408,6 +411,35 @@ pub fn audit_write(buf: &[u8]) -> Result<usize, i32> {
     let message = text.strip_suffix('\n').unwrap_or(text);
     if message.bytes().any(|b| b.is_ascii_control()) { return Err(22); }
     log::info!(target: "audit", "{}", message);
+    Ok(buf.len())
+}
+
+/// `/dev/console-serial`: the bytes go to the console's serial line as tty1's
+/// output does (each LF sent as CR LF, as the console's ONLCR sends it, through
+/// the same per-producer line assembly), and not to the screen or the kernel
+/// log. Diagnostics and harness receipts that serial readers need, and a person
+/// at the console does not, are written here (ruling DEV-235).
+pub fn console_serial_write(buf: &[u8]) -> Result<usize, i32> {
+    let mut unit = [0u8; 128];
+    let mut used = 0;
+    let flush = |unit: &[u8]| {
+        crate::serial_writer::terminal(unit, |line| {
+            crate::serial::write_bytes_atomic(crate::serial::Writer::Tty, line)
+        })
+    };
+    for &byte in buf {
+        if used + 2 > unit.len() {
+            flush(&unit[..used]);
+            used = 0;
+        }
+        if byte == b'\n' {
+            unit[used] = b'\r';
+            used += 1;
+        }
+        unit[used] = byte;
+        used += 1;
+    }
+    flush(&unit[..used]);
     Ok(buf.len())
 }
 

@@ -44,6 +44,55 @@ mod grid_tests {
             .to_string()
     }
 
+    /// getty's first prompt as the bytes it writes (`FIRST_PROMPT` in getty.rs).
+    fn getty_first_prompt() -> Vec<u8> {
+        let source = include_str!("../../../userspace/programs/src/getty.rs");
+        let literal = source.split("const FIRST_PROMPT: &[u8] = b\"").nth(1).expect("FIRST_PROMPT")
+            .split("\";").next().expect("FIRST_PROMPT literal");
+        let mut bytes = Vec::new();
+        let mut chars = literal.chars();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                bytes.push(c as u8);
+                continue;
+            }
+            match chars.next().expect("escape") {
+                'x' => {
+                    let hex: String = chars.by_ref().take(2).collect();
+                    bytes.push(u8::from_str_radix(&hex, 16).expect("hex escape"));
+                }
+                'n' => bytes.push(b'\n'),
+                other => bytes.push(other as u8),
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn getty_first_prompt_is_visible_after_any_terminal_state_a_session_leaves() {
+        let mut g = grid(64, 6);
+        // A session that exits without restoring its terminal: concealed reverse
+        // text on the alternate screen, a scroll region, no autowrap, no cursor.
+        g.write(b"old session\r\n\x1b[?1049h\x1b[8;7;1m\x1b[2;3r\x1b[?7l\x1b[?25l\x1b[5;9Hleft");
+        g.write(&getty_first_prompt());
+        assert_eq!(text(&g, 0), "Breenix login:");
+        assert!((1..6).all(|row| text(&g, row).is_empty()), "the cleared screen kept earlier text");
+        assert!(g.row(0).iter().all(|cell| *cell == super::grid::Cell { glyph: cell.glyph, ..BLANK }),
+            "the prompt inherited the last session's pen");
+        assert_eq!(g.cursor(), (0, "Breenix login: ".len()));
+        // A session cut off inside a control string or sequence: an unfinished OSC
+        // title, an unfinished DCS, a CSI waiting for its final byte.
+        for unfinished in [&b"\x1b]0;unfinished title"[..], b"\x1bPq unfinished", b"\x1b[38;5"] {
+            let mut g = grid(64, 6);
+            g.write(b"old session\r\n");
+            g.write(unfinished);
+            g.write(&getty_first_prompt());
+            assert_eq!(text(&g, 0), "Breenix login:",
+                "the prompt was swallowed after {:?}", String::from_utf8_lossy(unfinished));
+            assert!((1..6).all(|row| text(&g, row).is_empty()));
+        }
+    }
+
     #[test]
     fn kernel_records_escape_application_modes_and_control_injection() {
         let mut g = grid(64, 6);
