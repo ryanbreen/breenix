@@ -57,6 +57,17 @@ mod queue;
 mod wake_inbox;
 
 #[cfg(test)]
+#[path = "../../../kernel/src/arch_impl/aarch64/preempt_window.rs"]
+mod preempt_window;
+
+#[cfg(test)]
+#[path = "../../../kernel/src/task/preempt_window_witness.rs"]
+mod preempt_window_witness;
+
+#[cfg(test)]
+mod preempt_window_witness_check;
+
+#[cfg(test)]
 use queue::current_cpu_id_raw;
 
 #[cfg(test)]
@@ -82,6 +93,12 @@ thread_local! {
 
 #[cfg(test)]
 fn send_deferred_sgis(_: usize) {}
+
+/// The fixture has no interrupts to mask (`Dispatch::has_ready_work`).
+#[cfg(test)]
+fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
 
 #[cfg(test)]
 fn note_pinned_hold(_: u64, _: usize) {
