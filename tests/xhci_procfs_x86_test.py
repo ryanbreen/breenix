@@ -20,8 +20,16 @@ class XhciProcfsX86(unittest.TestCase):
         source = (ROOT / "kernel/src/fs/procfs/mod.rs").read_text()
         attrs = r'(?:^[ \t]*#\[[^\n]+\]\n)*'
         module = re.search(attrs + r'^mod xhci;', source, re.M).group()
-        reader = source.index("\npub fn read_entry(")
-        reader = source[reader:source.index("\n}\n", reader)]
+        # The routes must come from the reader x86 compiles. A reader split by
+        # architecture would let this harness take another target's arms.
+        readers = [m.start() for m in re.finditer(r'^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?fn read_entry\(',
+                                                   source, re.M)]
+        self.assertEqual(len(readers), 1, "procfs must define read_entry once, for every architecture")
+        preceding = source[:readers[0]].splitlines()
+        while preceding and preceding[-1].lstrip().startswith(("#[", "//")):
+            line = preceding.pop()
+            self.assertNotIn("cfg", line, "read_entry must not be conditionally compiled")
+        reader = source[readers[0]:source.index("\n}\n", readers[0])]
         arms = re.findall(
             attrs + r'^[ \t]*ProcEntryType::Xhci(?:Trace|Counters|Pointers) => [^\n]+',
             reader, re.M,
