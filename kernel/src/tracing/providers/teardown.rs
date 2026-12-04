@@ -4451,7 +4451,13 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
             )
         }
     };
-    let allocator_used_before = frame_allocator_used_frames();
+    // DEV-244(3): the residual counts the frames this thread claims in the
+    // window (`frame_tally`), not the global used count, which other test
+    // threads' kernel stacks and slab pages move.
+    let window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let table_frames_recorded_before = PT_TABLE_FRAMES_RECORDED.aggregate();
     let table_frames_returned_before = PT_TABLE_FRAMES_RETURNED.aggregate();
     let roots_retired_before = PT_ROOTS_RETIRED.aggregate();
@@ -4667,8 +4673,11 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
     }
     core::sync::atomic::fence(Ordering::Acquire);
 
-    let allocator_used_after = frame_allocator_used_frames();
-    let user_stack_residual = allocator_used_after as i64 - allocator_used_before as i64;
+    let window = window.close();
+    window.print("CREATING_DISPATCH");
+    // Frames the window claimed and kept: the probe's user stack, page
+    // tables and kernel stack each come back, leaving 0.
+    let user_stack_residual = window.kept() as i64;
     let table_frames_recorded_delta = PT_TABLE_FRAMES_RECORDED
         .aggregate()
         .saturating_sub(table_frames_recorded_before);
@@ -4755,6 +4764,26 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
     }
     if user_stack_residual != EXPECTED_USER_STACK_RESIDUAL && first_failure.is_none() {
         first_failure = Some("creating-dispatch user-stack residual changed");
+    }
+    if window.reading.overflowed && first_failure.is_none() {
+        first_failure = Some("creating-dispatch frame tally overflowed");
+    }
+    // An extra return of a frame the window did not claim. Other threads'
+    // kernel stacks, which this thread's reclaim passes free, are exempt.
+    if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {
+        first_failure = Some("creating-dispatch returned a frame it did not claim");
+    }
+    // Anti-vacuity: the tally saw, outside kernel stacks, at least the table
+    // and leaf frames (the user stack's among them) the custody counters
+    // returned, and the probe's one kernel stack come back.
+    let tally_kernel_stacks = window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS];
+    if (window.reading.taken.iter().sum::<u64>() - tally_kernel_stacks
+        < table_frames_returned_delta + leaf_frames_returned_delta
+        || window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS]
+            != crate::memory::kernel_stack::KERNEL_STACK_PAGES)
+        && first_failure.is_none()
+    {
+        first_failure = Some("creating-dispatch frame tally missed the probe's frames");
     }
 
     crate::serial_println!(
@@ -4888,7 +4917,13 @@ pub fn clone_admission_oracle_test() -> crate::test_framework::registry::TestRes
             return TestResult::Fail("reclaim queues not quiescent at clone admission oracle start")
         }
     };
-    let allocator_used_before = frame_allocator_used_frames();
+    // DEV-244(3): the balance counts the frames this thread claims in the
+    // window (`frame_tally`), not the global used count, which other test
+    // threads' kernel stacks and slab pages move.
+    let window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let admitted_before = clone_admission_admitted();
     let refused_before = clone_admission_refused();
     let creating_before = creating_refused_count();
@@ -5037,10 +5072,20 @@ pub fn clone_admission_oracle_test() -> crate::test_framework::registry::TestRes
     let admitted = clone_admission_admitted().saturating_sub(admitted_before);
     let refused = clone_admission_refused().saturating_sub(refused_before);
     let creating_refused = creating_refused_count().saturating_sub(creating_before);
-    let allocator_used_after = frame_allocator_used_frames();
-    let balance = allocator_used_after as i64 - allocator_used_before as i64;
+    let window = window.close();
+    window.print("CLONE_ADMISSION");
+    // Frames the window claimed and kept.
+    let balance = window.kept() as i64;
     core::mem::drop(reclaim_owner);
 
+    if window.reading.overflowed && first_failure.is_none() {
+        first_failure = Some("clone admission frame tally overflowed");
+    }
+    // An extra return of a frame the window did not claim. Other threads'
+    // kernel stacks, which this thread's reclaim passes free, are exempt.
+    if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {
+        first_failure = Some("clone admission returned a frame it did not claim");
+    }
     if admitted != 1 && first_failure.is_none() {
         first_failure = Some("clone admitted counter delta was not exact");
     }
@@ -5320,10 +5365,6 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     let construct_window = construct_window.close();
     construct_window.print("INIT_CONSTRUCT");
     let construct_residual = construct_window.kept() as i64;
-    let designation_window = match crate::memory::frame_tally::OracleWindow::open() {
-        Ok(window) => window,
-        Err(reason) => return TestResult::Fail(reason),
-    };
     let construct_undecided = PT_ROOT_DROPPED_UNDECIDED
         .aggregate()
         .saturating_sub(construct_undecided_before);
@@ -5355,14 +5396,71 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
 
     // The publication leg of the same boundary: commit hands a live address
     // space back untouched, and that same table then releases exactly what its
-    // construction took.
-    let construct_commit_balance =
-        match crate::process::unpublished::commit_preserves_live_table_for_gate() {
-            Some([before, constructed, committed, released]) => {
-                (committed as i64 - constructed as i64) + (released as i64 - before as i64)
-            }
-            None => i64::MIN,
-        };
+    // construction took. DEV-242(3a): the leg reads its own window's frame
+    // tally at each step. It compared the global used count until 4 of 50
+    // service-sequence boots at cd5b55bca saw it move by 2 or 64 frames while
+    // the tally around the leg kept none: heap growth (#3302) and other
+    // threads' frames move that count.
+    let commit_window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
+    let commit_steps =
+        crate::process::unpublished::commit_preserves_live_table_for_gate(&commit_window);
+    let commit_window = commit_window.close();
+    commit_window.print("INIT_COMMIT");
+    // The frames a reading holds that the leg may not keep, less the frames
+    // it returned that it did not claim: `ClosedWindow::kept`'s count, net of
+    // foreign returns other than kernel stacks.
+    fn commit_net(reading: &crate::memory::frame_tally::Reading) -> i64 {
+        use crate::memory::frame_tally::{KERNEL_STACKS, KVA_STRUCTURE};
+        let structure = reading.kept(KVA_STRUCTURE);
+        let unreturned = reading
+            .structure_released
+            .saturating_sub(reading.returned[KVA_STRUCTURE]);
+        let foreign = reading.foreign.iter().sum::<u64>() - reading.foreign[KERNEL_STACKS];
+        (reading.live() - structure + unreturned) as i64 - foreign as i64
+    }
+    // Frames the construction took (at least the root), the movement across
+    // commit, and the movement across construction and release together.
+    let (commit_table_taken, commit_moved, commit_release_residual) = match commit_steps {
+        Some([before, constructed, committed, released]) => (
+            constructed.taken.iter().sum::<u64>() - before.taken.iter().sum::<u64>(),
+            commit_net(&committed) - commit_net(&constructed),
+            commit_net(&released) - commit_net(&before),
+        ),
+        None => (0, i64::MIN, i64::MIN),
+    };
+    // The gates pin INIT_DESIGNATION_ORACLE's fields, so the leg's readings
+    // are a line of their own.
+    crate::serial_println!(
+        "[INIT_COMMIT_LEG:table_taken={}:commit_moved={}:release_residual={}]",
+        commit_table_taken,
+        commit_moved,
+        commit_release_residual
+    );
+    let construct_commit_balance = if commit_moved == i64::MIN {
+        i64::MIN
+    } else {
+        commit_moved.abs() + commit_release_residual.abs()
+    };
+    if commit_window.reading.overflowed && first_failure.is_none() {
+        first_failure = Some("unpublished-construction commit leg frame tally overflowed");
+    }
+    if commit_window.foreign_beyond_stacks() != 0 && first_failure.is_none() {
+        first_failure =
+            Some("unpublished-construction commit leg returned a frame it did not claim");
+    }
+    if commit_table_taken == 0 && first_failure.is_none() {
+        first_failure = Some("unpublished-construction commit leg took no table frame");
+    }
+    if commit_window.kept() != 0 && first_failure.is_none() {
+        first_failure = Some("unpublished-construction commit leg kept a frame it claimed");
+    }
+    let designation_window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
 
     // A3: a ticket for an ordinary PID cannot designate init.
     {
@@ -5903,7 +6001,14 @@ pub fn init_group_refusal_oracle_test() -> crate::test_framework::registry::Test
             )
         }
     };
-    let allocator_used_before = frame_allocator_used_frames();
+    // DEV-242(3a): the frame verdict counts the frames this thread claims in
+    // the window (`frame_tally`). It compared the global used count until 3
+    // of 50 service-sequence boots at cd5b55bca saw it move by 32 or 64
+    // frames: heap growth (#3302) and other threads' frames move that count.
+    let window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let refusal_counter_before = init_group_refusals_total();
     let reserved = crate::process::ProcessId::new(crate::process::RESERVED_INIT_PID);
     let mut first_failure: Option<&'static str> = None;
@@ -6042,8 +6147,15 @@ pub fn init_group_refusal_oracle_test() -> crate::test_framework::registry::Test
     let refusal_counter_after = init_group_refusals_total();
     let refusal_counter_delta = refusal_counter_after as i64 - refusal_counter_before as i64;
     let rows_delta = rows_after as i64 - rows_before as i64;
-    let allocator_used_after = frame_allocator_used_frames();
-    let balance = allocator_used_after as i64 - allocator_used_before as i64;
+    let window = window.close();
+    window.print("INIT_GROUP_REFUSAL");
+    let balance = window.kept() as i64;
+    if window.reading.overflowed && first_failure.is_none() {
+        first_failure = Some("init group refusal frame tally overflowed");
+    }
+    if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {
+        first_failure = Some("init group refusal returned a frame it did not claim");
+    }
     core::mem::drop(reclaim_owner);
 
     if none_probes != 3 && first_failure.is_none() {
