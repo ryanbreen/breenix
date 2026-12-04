@@ -119,6 +119,7 @@ main `6607658ae` with only the check applied. Logs are in
 | Same cut, writable recovery | green control: EIO, no write | EIO before any write |
 | 64 MiB snapshot and clone keep main's exact admission | green control (`snapshot-exact-main.log`) | unchanged |
 | Fragmented hold (8,192 blocks, 1,024 units) | red at e7f95fa51 (ledger line 818) | `f_bavail = 0`, create and write ENOSPC |
+| ARM64 boot stack, single-root recovery path (`tests/arm64_breenfs_boot_stack_test.py`) | red at 72c1339f7: 107,168 of 65,536 bytes; main has no `evaluate` symbol | 56,400 of 65,536 bytes |
 
 ### Production changes against main (D10-1R)
 
@@ -127,6 +128,7 @@ main `6607658ae` with only the check applied. Logs are in
 | Unlink, rmdir, truncate-shrink, remove-xattr on a single-ROOT mount | admitted against `b - charged` | ENOSPC before visibility when the grant would leave less than `F` in blocks or units |
 | Create, write, other ordinary allocation on a single-ROOT mount | admitted against `b - G - charged` | also bounded by `4*(u - K)`; ENOSPC on fragmented FREE with positive main availability |
 | `statfs` on a single-ROOT mount | `f_bavail = b - G - charged` | `f_bavail = A` |
+| `statfs` after filling the 64 MiB scratch to ENOSPC (guest case `enospc/bavail-excludes-reserve`) | `f_bavail = f_bfree - 4096` (131 at `f_bfree = 4,227`) | `f_bavail = 120` at `f_bfree = 4,227` (ledger line 842); the case bounds `f_bavail <= f_bfree - 4096` (DEV-243(1)) |
 | `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
 | Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | EIO at `recovery-space` before any write when the evaluator refuses, including a cut with no cleanup owed but no free COW unit; bounded completion where main's single transaction failed |
 | `breenfs-check --full` on such a cut | no recovery-space finding | RS1, exit 4 |
@@ -165,6 +167,20 @@ main `6607658ae` with only the check applied. Logs are in
   since DEV-240 keeps two-ROOT cuts on main's path.
 - The three DEV-236 to DEV-238 multi-root checks left the branch as D10-M
   oracles. Copies are in the rollout cache under `d10single/d10m-oracles/`.
+- The ARM64 root mount runs on the 64 KiB boot stack. With the evaluator
+  under `recover_detailed` below `mount_with`'s 30,176-byte frame, the
+  after half of the first matched pair stalled in the root mount after the
+  BreenFS CRC-32C boot line. `mount_with` now recovers first and builds
+  the mount in an out-of-line `mount_recovered`. The evaluator's candidate
+  producers write through one caller slot (frame 20,928 to 7,600 bytes).
+  Main's orphan reclamation moved verbatim into an out-of-line
+  `reclaim_orphans`. The boot stack check covers the evaluator's deepest
+  direct-call chain to `FrozenCommit::prepare`, plus a 16 KiB reserve
+  for the generic calls below it.
+- The guest case `enospc/bavail-excludes-reserve` bounds the full-volume
+  value (`f_bavail <= f_bfree - 4096`) instead of main's equality, and
+  `enospc_profile::bavail_reports_ungranted_headroom_after_write_refusal`
+  asserts the exact allowance from the image's FREE index (DEV-243(1)).
 
 ## Original contract and multi-root design record
 
