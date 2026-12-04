@@ -11,29 +11,28 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
-BOOT_PATH = (
-    "kernel_main_linked",
-    "kernel::fs::vfs::boot::mount_root::",
-    "kernel::fs::vfs::format::probe_mount::",
-    "kernel::fs::breenfs::boot::mount::",
-    "BreenFs$LT$W$GT$::mount_with::",
+# The three budgets walk the direct-call graph from its root to its leaf, not a
+# fixed list: a list missed the frames later commits put between its entries,
+# and failed outright once LLVM inlined a listed function.
+#
+# Boot: kernel_main_linked runs recovery on the boot stack. recover_capped
+# holds the recovery body; recover_detailed is its one-line wrapper and the
+# leaf when recover_capped is inlined into it.
+BOOT_ROOT = "kernel_main_linked"
+BOOT_LEAF = (
+    "kernel::fs::breenfs::recover::recover_capped::",
     "kernel::fs::breenfs::recover::recover_detailed::",
 )
 # D10-1R: a writable mount of a one-ROOT volume certifies its cleanup
-# schedule inside recover_detailed, on the same stack. This is the deepest
-# direct-call chain into it (a promotion trial). The generic commit, space
-# and allocator chain below FrozenCommit::prepare gets the reserve.
-SINGLE_ROOT_PATH = BOOT_PATH + (
-    "kernel::fs::breenfs::recovery_service::evaluate::",
-    "kernel::fs::breenfs::recovery_service::promotion::",
-    "kernel::fs::breenfs::recovery_service::retry::",
-    "kernel::fs::breenfs::recovery_service::prepare::",
+# schedule inside recovery, on the same stack. The leaf is FrozenCommit::prepare,
+# or recovery_service::prepare when LLVM inlines it there. The generic commit,
+# space and allocator chain below FrozenCommit::prepare gets the reserve.
+SINGLE_ROOT_LEAF = (
     "kernel::fs::breenfs::commit::FrozenCommit::prepare::",
+    "kernel::fs::breenfs::recovery_service::prepare::",
 )
-# The publication worker's path is walked through the call graph, not listed:
-# a fixed list missed the frames that later commits put between its entries.
 PUBLICATION_ROOT = "BreenFs$LT$W$GT$::commit_due::"
-PUBLICATION_LEAF = "kernel::fs::breenfs::txn::SpaceState::try_clone::"
+PUBLICATION_LEAF = ("kernel::fs::breenfs::txn::SpaceState::try_clone::",)
 
 
 def frame_size(disassembly, required=True):
@@ -51,12 +50,8 @@ def frame_size(disassembly, required=True):
     return size
 
 
-def heaviest_chain(disassembly, root, leaf):
-    """The direct-call chain from `root` to `leaf` whose prologue frames sum highest.
-
-    Returns (total, [(frame, function), ...]). Only `bl` edges are followed: an
-    indirect call on the path would hide its callee's frame from the sum.
-    """
+def call_graph(disassembly):
+    """Each function's first 64 lines (its prologue) and its direct `bl` callees."""
     prologues, calls = {}, {}
     current = None
     for line in disassembly.splitlines():
@@ -68,14 +63,37 @@ def heaviest_chain(disassembly, root, leaf):
                 prologues[current].append(line)
             if match := re.search(r"\bbl\s+0x[0-9a-f]+ <(.+?)(?:\+0x[0-9a-f]+)?>$", line):
                 calls[current].add(match[1])
+    return prologues, calls
 
-    def named(name):
-        found = [function for function in prologues if re.search(re.escape(name) + r"h[0-9a-f]+$", function)]
-        if len(found) != 1:
-            raise ValueError(f"expected one function for {name}, got {len(found)}")
-        return found[0]
 
-    root, leaf = named(root), named(leaf)
+def function_named(prologues, name):
+    """The one function called `name`: an exact symbol, or a Rust path with its hash and any LTO suffix."""
+    if "::" not in name:
+        found = [function for function in prologues if function == name]
+    else:
+        pattern = re.escape(name) + r"h[0-9a-f]+(?: \(\.llvm\.\d+\))?$"
+        found = [function for function in prologues if re.search(pattern, function)]
+    if len(found) > 1:
+        raise ValueError(f"expected one function for {name}, got {len(found)}")
+    return found[0] if found else None
+
+
+def heaviest_chain(graph, root, leaves):
+    """The direct-call chain from `root` to a leaf whose prologue frames sum highest.
+
+    `leaves` lists the leaf and the callers it may be inlined into, deepest
+    first; the first one present out of line is the leaf. Returns
+    (total, [(frame, function), ...]). Only `bl` edges are followed: an
+    indirect call on the path would hide its callee's frame from the sum.
+    """
+    prologues, calls = graph
+    named_root = function_named(prologues, root)
+    if named_root is None:
+        raise ValueError(f"expected one function for {root}, got 0")
+    leaf = next((found for name in leaves if (found := function_named(prologues, name))), None)
+    if leaf is None:
+        raise ValueError(f"none of {list(leaves)} is out of line")
+    root = named_root
     frames, best, open_calls = {}, {}, set()
 
     def frame(function):
@@ -113,48 +131,34 @@ def check(kernel, objdump, path):
 
     symbols = dump("--syms", "--demangle").splitlines()
 
-    def address(name, function=False):
-        addresses = [
-            int(line.split()[0], 16)
-            for line in symbols
-            if (not function or re.search(r"\sF\s", line))
-            and (line.endswith(name) if "::" not in name else re.search(re.escape(name) + r"h[0-9a-f]+(?: |$)", line))
-        ]
+    def address(name):
+        addresses = [int(line.split()[0], 16) for line in symbols if line.endswith(name)]
         if len(addresses) != 1:
             raise ValueError(f"expected one symbol for {name}, got {len(addresses)}")
         return addresses[0]
 
-    def budget(name, stack_size, functions, reserve):
-        frames = []
-        for symbol in functions:
-            entry = address(symbol, function=True)
-            frames.append(frame_size(dump("--disassemble", f"--start-address={entry}",
-                                          f"--stop-address={entry + 64}")))
-        total = sum(frames) + reserve
-        report = f"{name}: {total} bytes of {stack_size} available (frames: {frames})"
-        if total > stack_size:
-            raise SystemExit(report)
+    graph = call_graph(dump("--disassemble", "--demangle", "--no-show-raw-insn"))
+
+    def budget(name, stack_size, root, leaves, reserve):
+        total, chain = heaviest_chain(graph, root, leaves)
+        report = (f"{name}: {total + reserve} bytes of {stack_size} available "
+                  f"(frames: {[size for size, _ in chain]})")
+        if total + reserve > stack_size:
+            raise SystemExit(report + "\n" + "\n".join(f"  {size:6} {name}" for size, name in chain))
         print(report)
 
     if path in ("both", "boot"):
         boot_size = address("__boot_stack_top") - address("__boot_stack_bottom")
         # boot.S reserves 272 bytes before saving the first register pair on IRQ.
-        budget("early BreenFS recovery", boot_size, BOOT_PATH, 272)
+        budget("early BreenFS recovery", boot_size, BOOT_ROOT, BOOT_LEAF, 272)
         # The IRQ reserve plus 16 KiB for the calls below FrozenCommit::prepare
         # (about 15 KB deepest in a static call-graph walk on 2026-12-04).
-        budget("early BreenFS single-root recovery", boot_size, SINGLE_ROOT_PATH, 272 + 16384)
+        budget("early BreenFS single-root recovery", boot_size, BOOT_ROOT, SINGLE_ROOT_LEAF, 272 + 16384)
     if path in ("both", "publication"):
         # ARM64 kernel_stack.rs gives the worker 128 KiB. Leave a page for
         # the allocator below the space copy, the thread entry and its trap
         # frame. The saved worker fault crossed into the 4 KiB guard.
-        total, chain = heaviest_chain(dump("--disassemble", "--demangle", "--no-show-raw-insn"),
-                                      PUBLICATION_ROOT, PUBLICATION_LEAF)
-        stack_size, reserve = 128 * 1024, 4096
-        report = (f"BreenFS publication freeze: {total + reserve} bytes of {stack_size} available "
-                  f"(frames: {[size for size, _ in chain]})")
-        if total + reserve > stack_size:
-            raise SystemExit(report + "\n" + "\n".join(f"  {size:6} {name}" for size, name in chain))
-        print(report)
+        budget("BreenFS publication freeze", 128 * 1024, PUBLICATION_ROOT, PUBLICATION_LEAF, 4096)
 
 
 if __name__ == "__main__":
