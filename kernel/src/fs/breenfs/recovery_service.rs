@@ -985,7 +985,7 @@ pub fn evaluate(
 /// price R, without writing even a companion slot (DEV-251(1)). A cut that
 /// already holds R hands off with no receipt; the mounted writer's cleanup
 /// service runs the remaining orphan and TRIM work in bounded steps, each
-/// checked against R. Below R, `expired` is polled before every trial, and
+/// checked against R. Below R, `expired` is polled before each trial, and
 /// a cap reached before the handoff is `Deadline`. The optional DEAD tail
 /// remains in the handoff census and goes through the same single-node
 /// limit when serviced.

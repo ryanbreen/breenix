@@ -124,16 +124,16 @@ fn level_copies(height: u64, paths: u64) -> Result<u64, Error> {
 
 /// The D10-1R floor R (DEV-251(2)): recovery's first COW edit plus one
 /// bounded cleanup step, from the step's own bound at the volume's tree
-/// heights. It is a constant for each pair of heights and never prices the
+/// heights. It is a constant for each pair of heights and does not price the
 /// SPACE tree's size, so a step that adds SPACE nodes at the same heights
 /// does not raise it.
 ///
-/// FS: the step's 20 paths each copy a node and a merge neighbour at every
+/// FS: the step's 20 paths each copy a node and a merge neighbour at each
 /// level below the root, and its one insertion (the TRIM item) can split
 /// each level and add a root. SPACE: each copied FS node and the first
 /// edit's node add two records (allocation and release), each released item
 /// one head, and the ROOT update one more, three item changes apiece, as
-/// main's estimator counts them. Every change reaches its own SPACE leaf at
+/// main's estimator counts them. Each change reaches its own SPACE leaf at
 /// most, each copied SPACE node can split once, and the root can grow.
 /// Counter arithmetic, without reading a tree.
 pub fn single_root_floor(fs_height: u64, space_height: u64) -> Result<Stock, Error> {

@@ -66,7 +66,7 @@ fn below_r_evaluation_stops_at_its_cap() {
 
 // DEV-251(1): a one-ROOT cut whose FREE stock holds R mounts writable from
 // the selection walk's count alone. The evaluator, the only caller of the
-// cap, never runs, even with the 1,800-extent orphan still on disk.
+// cap, does not run (the test counts its polls), even with the 1,800-extent orphan still on disk.
 #[test]
 fn writable_mount_at_r_evaluates_no_schedule() {
     let disk = fixture("orphan-2048");
