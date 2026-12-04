@@ -1175,12 +1175,15 @@ fn start_gettys() -> Verdict<VtChild> {
     vt_ioctl(console.0, 0x540e, 1)?;
     vt_ioctl(console.0, 0x5422, 0)?;
     drop(console);
+    // Each terminal starts with a row that getty's cleared login screen must not show.
     for number in 1..=6 {
         let fd = VtFd::open(number)?;
-        io::write(fd.0, b"\x1bc").map_err(|e| e.to_string())?;
+        io::write(fd.0, format!("\x1bc{BEFORE_GETTY}\r\n").as_bytes()).map_err(|e| e.to_string())?;
     }
     VtChild::spawn("/sbin/init", &["init", "console"])
 }
+
+const BEFORE_GETTY: &str = "console suite: written before getty";
 
 fn vt_text(number: usize) -> Verdict<String> {
     let bytes = std::fs::read(format!("/dev/vcsa{number}")).map_err(|e| e.to_string())?;
@@ -1219,6 +1222,17 @@ fn screen_ends(number: usize) -> String {
     }).unwrap_or_else(|error| format!("unreadable: {error}"))
 }
 
+// Getty's respawn clears the screen after a refusal, so a failed login's
+// verdict also names login's last authentication record for the terminal.
+fn auth_result(number: usize) -> String {
+    let tty = format!(" tty=tty{number} ");
+    std::fs::read_to_string("/var/log/auth.log").map(|log| {
+        log.lines().rev().find(|line| line.contains(" login[") && line.contains(&tty))
+            .and_then(|line| line.split_whitespace().find(|word| word.starts_with("result=")))
+            .unwrap_or("no login record").to_string()
+    }).unwrap_or_else(|error| format!("auth log unreadable: {error}"))
+}
+
 fn login_vt(number: usize, password: &str) -> Verdict<String> {
     login_vt_as(number, LOGIN_NAME, password)
 }
@@ -1232,7 +1246,8 @@ fn login_vt_as(number: usize, name: &str, password: &str) -> Verdict<String> {
     let password_at = breenix_suite::suite::case_ms_left();
     type_line(password)?;
     let text = wait_vt(number, &format!("VTLOGIN tty{number} ")).map_err(|e| {
-        format!("{e}; login began with {began}ms, password with {password_at}ms left; screen ends: {}", screen_ends(number))
+        format!("{e}; login began with {began}ms, password with {password_at}ms left; login {}; screen ends: {}",
+            auth_result(number), screen_ends(number))
     })?;
     require(!text.contains(password), "password appeared on the screen")?;
     Ok(text.lines().find(|line| line.starts_with("VTLOGIN ")).ok_or("missing login proof")?.trim().into())
@@ -1242,7 +1257,10 @@ fn getty_prompt_each_vt() -> CaseResult {
     measured(|| {
         let _init = start_gettys()?;
         for number in 1..=6 {
-            wait_vt(number, "Breenix login: ")?;
+            let text = wait_vt(number, "Breenix login: ")?;
+            // The prompt is drawn on a cleared screen, without getty's log marker.
+            require(!text.contains(BEFORE_GETTY), &format!("tty{number}'s login screen kept earlier output"))?;
+            require(!text.contains("[getty]"), &format!("tty{number}'s login screen shows getty's log marker"))?;
             activate(number)?;
             let check = screen_check()?;
             identical(&check)?;

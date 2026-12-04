@@ -6,11 +6,15 @@
 //! recorded in the authentication log (`docs/users/design.md`, section 3); then
 //! the terminal is revoked from the descriptions still open on it (vhangup), so
 //! a process left from the last session cannot read the next login's input.
+//! The first prompt is drawn on a cleared screen; getty's acquisition marker
+//! goes to its service log, not to the terminal.
 use libbreenix::{io, process, signal, termios, types::Fd};
 use std::io::Write;
 use std::os::unix::io::FromRawFd;
 
 const O_NOCTTY: u32 = 0o400;
+/// CUP (cursor to row 1, column 1) and ED 2 (erase the whole display).
+const CLEAR_SCREEN: &[u8] = b"\x1b[H\x1b[2J";
 
 fn check<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, String> {
     result.map_err(|e| e.to_string())
@@ -55,16 +59,23 @@ fn run(log: &mut Option<std::fs::File>) -> Result<(), String> {
     t.c_cc[4] = 4; t.c_cc[10] = 26;
     check(termios::tcsetattr(Fd::STDIN, termios::TCSAFLUSH, &t))?;
     if console { check(termios::console_input_proof(Fd::STDIN, 0))?; }
-    let acquired = b"[getty] console acquired\n";
-    if let Some(log) = log { check(log.write_all(acquired))?; }
-    check(std::io::stdout().write_all(acquired))?;
+    // The acquisition marker is for the service log only; the terminal gets
+    // the login prompt.
+    if let Some(log) = log { check(log.write_all(b"[getty] console acquired\n"))?; }
     // An empty name refreshes the prompt on this same terminal session.
     // Exiting would make the respawn revoke and flush a name typed behind it.
     let mut name = Vec::new();
+    let mut first = true;
     loop {
-        let prompt = b"\nBreenix login: ";
+        let prompt: &[u8] = if first { b"Breenix login: " } else { b"\nBreenix login: " };
         if let Some(log) = log { check(log.write_all(prompt))?; }
-        check(std::io::stdout().write_all(prompt))?;
+        // The first prompt starts on a blank screen (ECMA-48 CUP to the home
+        // position, then ED 2), which erases the terminal's earlier output (boot
+        // or service messages, the last session's output) from the login screen.
+        // One write keeps the clear and the prompt together.
+        let screen = if first { [CLEAR_SCREEN, prompt].concat() } else { prompt.to_vec() };
+        first = false;
+        check(std::io::stdout().write_all(&screen))?;
         check(std::io::stdout().flush())?;
         // Unbuffered: no bytes belonging to login are retained by getty.
         loop {

@@ -1541,7 +1541,7 @@ operator resolves that difference. No restore step writes storage.
 The `metal-console` effort follows storage with `fb-console`, `xhci`, `usb-keyboard` and `console-login`.
 Their stage lists cover RAM-disk, install and disk-root shapes, subject to each milestone's `bootModes`.
 Only automated stages are measured (operator ruling S16, 2026-10-21). `usb-keyboard` measures attach,
-detach and re-attach; `console-login` measures the seven stages driven over SOL. Every remaining marker
+detach and re-attach; `console-login` measures the eight stages driven over SOL. Every remaining marker
 and its order are unchanged. Normal keyboard usage is outside the test count and matrix; any problem
 found during that usage is a bug report. <!-- claim-lint:ok: docs/metal/boot-path.json retains the automated markers and order; tests/metal_tools_test.py exercises missing and reordered console output. -->
 Automated console boots use `--mode console --input sol`. Staging selects `/sbin/init console`,
@@ -1571,7 +1571,9 @@ The SOL challenge logs in as the console account. It requires a wrong password r
 authentication, the whole answer line `metal-login-ok 42`, the root-only `/proc/fbcon/check` (through
 `sudo cat /proc/fbcon/check` and the same password when the account is `uw`) showing the screen matches its shadow
 with that answer on a row,
-logout, checked controlling-terminal reacquisition and a new login prompt. Its run records `input: sol` and
+logout (init's `[init] console session ended; restarting getty` line) and a new login prompt, which getty writes only
+after it has reacquired the console as its controlling terminal. Getty draws its first prompt on a cleared screen
+(CUP then ED 2) and keeps its `[getty] console acquired` marker in its service log, off the screen. Its run records `input: sol` and
 `evidenceEligible: true`.
 
 The recovery form `--mode console --input sol --disk install` remains available.

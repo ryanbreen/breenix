@@ -1784,14 +1784,19 @@ class Driver:
             self.console_send('exit', paced=True)
         elif step == 9 and '[init] console session ended; restarting getty' in text:
             self.console_step = 10
-        elif step == 10 and '[getty] console acquired' in text:
+        elif step == 10 and 'Breenix login: ' in text:
+            # Getty writes its prompt only after it has reacquired the console, on a
+            # cleared screen and with no marker of its own there.
             self.console_step = 11
-        elif step == 11 and 'login: ' in text:
-            self.console_step = 12
             self.console_done = True
             self.event('console-logout-returned-to-getty')
-            # Prompts do not end in a newline. Re-evaluate completion against the
-            # measured reacquisition marker after this new prompt has arrived.
+            # The prompt does not end in a newline, so on_line has not measured it:
+            # it is the final measured stage, after the session-ended line.
+            for stages in self.required_stages:
+                if stages and marker_matches(stages[0], text):
+                    stages.pop(0)
+            if self.final_marker and marker_matches(self.final_marker, text):
+                self.final_seen = True
             if (self.final_seen and not any(self.required_stages) and self.fatal_at is None
                     and self.disk_evidence_seen()):
                 self.completion_reported = True
