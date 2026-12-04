@@ -11,15 +11,71 @@ use breenfs_host_tests::{
 };
 use std::{
     fs,
+    path::PathBuf,
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
 };
 
+/// Scratch directories alive in this process. The lock also serializes
+/// creating and removing the per-run directory that holds them.
+static LIVE_SCRATCH: Mutex<usize> = Mutex::new(0);
+static NEXT_SCRATCH: AtomicUsize = AtomicUsize::new(0);
+
+/// One fixture's private directory, `<tmp>/breenfs-recovery-space-<pid>/<n>-<name>`.
+/// The tests of this binary run on parallel threads of one process, so the
+/// process id alone does not separate them: two tests that both built the
+/// "trim" image once shared one path, and one test's cleanup removed the
+/// other's image (NotFound). The counter gives each use its own directory.
+/// `create_dir` refuses a directory that already exists, so a shared path
+/// fails here instead of racing. Drop removes the directory, and the per-run
+/// directory with the last one, also when the test panics.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn run_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("breenfs-recovery-space-{}", std::process::id()))
+    }
+
+    fn new(name: &str) -> Self {
+        let mut live = LIVE_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let run = Self::run_dir();
+        fs::create_dir_all(&run).unwrap();
+        let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
+        let dir = run.join(format!("{n}-{name}"));
+        if let Err(error) = fs::create_dir(&dir) {
+            panic!("fixture path {} is already in use: {error}", dir.display());
+        }
+        *live += 1;
+        Self(dir)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let mut live = LIVE_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = fs::remove_dir_all(&self.0);
+        *live -= 1;
+        if *live == 0 {
+            let _ = fs::remove_dir(Self::run_dir());
+        }
+        if let Err(error) = removed {
+            if !std::thread::panicking() {
+                panic!("removing {}: {error}", self.0.display());
+            }
+        }
+    }
+}
+
 fn fixture(kind: &str) -> RecordingDevice {
-    let path = std::env::temp_dir().join(format!(
-        "breenfs-recovery-space-{}-{kind}.img",
-        std::process::id(),
-    ));
+    let scratch = Scratch::new(kind);
+    let path = scratch.file("fixture.img");
     let generator = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/recovery_space.py"
@@ -32,22 +88,19 @@ fn fixture(kind: &str) -> RecordingDevice {
         .unwrap();
     assert!(generated.status.success(), "{generated:?}");
     let image = fs::read(&path).unwrap();
-    fs::remove_file(path).unwrap();
     RecordingDevice::new(image).unwrap()
 }
 
 fn full_check(device: &RecordingDevice, tag: &str) {
-    let path = std::env::temp_dir().join(format!(
-        "breenfs-recovery-full-{}-{tag}.img",
-        std::process::id(),
-    ));
+    let scratch = Scratch::new(&format!("full-{tag}"));
+    let path = scratch.file("check.img");
     fs::write(&path, device.durable_image()).unwrap();
     let output = Command::new(env!("CARGO_BIN_FILE_BREENFS_breenfs-check"))
         .arg("--full")
         .arg(&path)
         .output()
         .unwrap();
-    fs::remove_file(path).unwrap();
+    drop(scratch);
     // The approved shrinking editor leaves underfull nodes. Exit 1 is
     // warnings-only; verify the actual warning, and reject any invariant error.
     assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
@@ -474,4 +527,22 @@ fn dead_backlog_handoff_prices_one_reap() {
         check_contents(&disk, &file(&disk, &selected, 1), 18);
         eprintln!("{count} DEAD entries at handoff: {:?}", certificate.work());
     }
+}
+
+#[test]
+fn concurrent_fixtures_of_one_kind_get_private_paths() {
+    // Two live fixtures of one kind, as when two tests build "trim" at once.
+    let first = Scratch::new("trim");
+    let second = Scratch::new("trim");
+    assert_ne!(first.0, second.0);
+    let (a, b) = (first.file("fixture.img"), second.file("fixture.img"));
+    fs::write(&a, b"first").unwrap();
+    fs::write(&b, b"second").unwrap();
+    assert_eq!(fs::read(&a).unwrap(), b"first");
+    // One fixture's cleanup leaves the other's image in place.
+    drop(second);
+    assert!(!b.exists());
+    assert_eq!(fs::read(&a).unwrap(), b"first");
+    drop(first);
+    assert!(!a.exists());
 }
