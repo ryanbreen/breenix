@@ -962,6 +962,12 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         if partner == Partner::Irq && (ran != 1 || ran_on != CPU_A as u64 || !hardirq) {
             return Err("the test SGI's action did not run once on CPU A in hard IRQ context");
         }
+        if partner == Partner::Preempt && W_GAVE_UP.load(Ordering::SeqCst) {
+            // W stopped waiting before T injected, so the injection found no
+            // W: the case did not reach its boundary and is injected again
+            // (W did not read T's ELR, so `deferred` holds).
+            return Ok(());
+        }
         if partner == Partner::Preempt && !W_RAN.load(Ordering::SeqCst) {
             return Err("W did not run on CPU A while T was suspended");
         }
