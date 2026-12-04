@@ -501,7 +501,7 @@ impl RemoteEnv for KernelEnv {
         let daif: u64;
         // SAFETY: reads a status register.
         unsafe { core::arch::asm!("mrs {}, daif", out(reg) daif, options(nomem, nostack, preserves_flags)) };
-        daif & ((1 << 7) | (1 << 6)) != 0
+        super::magazine::owner::daif_holds_drain_off(daif)
     }
 
     /// `arch_without_interrupts` sets DAIF.I and DAIF.F, so no hit, slow

@@ -567,13 +567,25 @@ fn inline_mailbox_service_runs_with_irqs_and_fiqs_masked() {
     let kmem = strip_comments(&repo_text(KMEM));
     let magazine = strip_comments(&repo_text(MAGAZINE));
     let mut problems = Vec::new();
+    // The predicate is `owner::daif_holds_drain_off`, whose four cases (I
+    // alone, F alone, both, neither) the host test
+    // `tools/kmem-host-tests/tests/slab_owner_drain.rs` checks; here the
+    // kernel's env must decide with it and nothing else.
     match one_function(&kmem, KMEM, "masked", "daif") {
         Ok((_, body)) => {
             let body = norm(body);
-            if !(body.contains("1 << 7") && body.contains("1 << 6")) {
-                problems.push(format!("KernelEnv::masked does not read both DAIF.I and DAIF.F: {body}"));
+            let decision = body.trim_end_matches('}').trim_end().rsplit(';').next().unwrap_or("").trim().to_string();
+            if decision != "super::magazine::owner::daif_holds_drain_off(daif)" {
+                problems.push(format!(
+                    "KernelEnv::masked does not return `owner::daif_holds_drain_off(daif)` on the DAIF it read: `{decision}`"
+                ));
             }
         }
+        Err(problem) => problems.push(problem),
+    }
+    match one_function(&magazine, MAGAZINE, "daif_holds_drain_off", "daif") {
+        Ok((sig, _)) if norm(sig).starts_with("fn daif_holds_drain_off(daif: u64) -> bool") => {}
+        Ok((sig, _)) => problems.push(format!("owner::daif_holds_drain_off is not a pure function of DAIF: `{}`", norm(sig))),
         Err(problem) => problems.push(problem),
     }
     match one_function(&kmem, KMEM, "quiet", "named_cpu") {

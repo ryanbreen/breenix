@@ -48,7 +48,7 @@ mod magazine;
 mod slab_cache;
 
 use kmem_core::{AllocError, Cpu, Ctx, Front, Large, Miss, Pool, Reclaim, Registry, Small, Stats};
-use magazine::owner::{FreezeKind, RemoteEnv, WaitEnd, DRAIN_WAIT_NS};
+use magazine::owner::{daif_holds_drain_off, FreezeKind, RemoteEnv, WaitEnd, DRAIN_WAIT_NS};
 use magazine::{CpuCaches, Kmem, ROUNDS};
 use slab_cache::{class_of, Backing, Short, Slab, CLASSES};
 
@@ -703,4 +703,29 @@ fn a_masked_poll_serves_one_step_and_then_reads_the_clock() {
     assert_eq!(kmem.freeze_step(&turn, &mut env), Some(WaitEnd::TimedOut));
     assert_eq!(moved(kmem), 1, "one freeze poll at its deadline served {} classes before it read the clock", moved(kmem));
     kmem.freeze_end(turn);
+}
+
+/// Review of #3537 (Critical): the kernel's `KernelEnv::masked` decides with
+/// `daif_holds_drain_off`, which must treat DAIF.I alone and DAIF.F alone as
+/// holding the drain interrupt off. VMware delivers the GIC's interrupts as
+/// FIQs and QEMU and Parallels as IRQs, so a predicate that waits for both
+/// bits lets a waiter with only the delivering bit set skip its inline
+/// service while its drain interrupt is held off.
+#[test]
+fn either_daif_interrupt_bit_alone_holds_the_drain_interrupt_off() {
+    const I: u64 = 1 << 7;
+    const F: u64 = 1 << 6;
+    // D and A (bits 9 and 8) do not mask an interrupt.
+    const D_A: u64 = (1 << 9) | (1 << 8);
+    for (daif, held, what) in [
+        (I, true, "DAIF.I alone (IRQ delivery: QEMU, Parallels)"),
+        (F, true, "DAIF.F alone (FIQ delivery: VMware)"),
+        (I | F, true, "DAIF.I and DAIF.F"),
+        (0, false, "neither bit"),
+        (I | D_A, true, "DAIF.I with D and A"),
+        (F | D_A, true, "DAIF.F with D and A"),
+        (D_A, false, "D and A only"),
+    ] {
+        assert_eq!(daif_holds_drain_off(daif), held, "{what}: daif {daif:#x}");
+    }
 }

@@ -1029,6 +1029,14 @@ pub mod owner {
         TimedOut,
     }
 
+    /// Whether a CPU whose DAIF reads `daif` may not take its drain
+    /// interrupt: DAIF.I (bit 7) or DAIF.F (bit 6) is set. Either one holds
+    /// the kick off, since VMware delivers the GIC's interrupts as FIQs and
+    /// QEMU and Parallels as IRQs (review of #3537).
+    pub fn daif_holds_drain_off(daif: u64) -> bool {
+        daif & ((1 << 7) | (1 << 6)) != 0
+    }
+
     /// What a requester's wait needs from its CPU.
     pub trait RemoteEnv {
         /// Send CPU `cpu` the drain interrupt.
