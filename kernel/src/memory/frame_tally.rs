@@ -217,6 +217,12 @@ impl OracleWindow {
         Ok(OracleWindow { tally, used, heap })
     }
 
+    /// The tally's reading so far, the window still armed: an oracle leg
+    /// with several steps reads it after each one.
+    pub fn reading(&self) -> Reading {
+        self.tally.reading()
+    }
+
     /// Read the tally and disarm it. The stack window's flush (in
     /// `used_frames`) runs first, so x86 stacks the window freed are back.
     pub fn close(self) -> ClosedWindow {
