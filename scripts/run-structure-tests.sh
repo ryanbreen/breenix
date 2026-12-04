@@ -72,8 +72,9 @@ fi
 # crates from tools/structure-deps (its own workspace, committed Cargo.lock,
 # its own target directory tools/structure-deps/target, not the root target/)
 # with the toolchain that compiles the suite, and pass them with --extern. A
-# std-only suite does not reference them, so rustc does not load them. A tree without tools/structure-deps (a fixture) or a host whose
-# build fails compiles std-only, so a suite that needs the crates fails to
+# std-only suite does not reference them, so rustc does not load them. A tree
+# without tools/structure-deps (a fixture) or a host whose build fails compiles
+# std-only, so a suite that needs the crates fails to
 # compile and stays red.
 EXTERN_ARGS=()
 DEPS_DIR="${REPO_ROOT}/tools/structure-deps"
@@ -82,12 +83,16 @@ if [[ -f "${DEPS_DIR}/Cargo.toml" ]]; then
     CARGO_BIN="${SYSROOT}/bin/cargo"
     [[ -x "$CARGO_BIN" ]] || CARGO_BIN="$(command -v cargo || true)"
     DEPS_TARGET="${DEPS_DIR}/target"
+    # The suites run on the host, so the crates are built for the host whatever
+    # CARGO_BUILD_TARGET says, and their search directory is taken from the
+    # artifact paths Cargo reports rather than assumed.
     if [[ -n "$CARGO_BIN" ]] && DEPS_EXTERNS="$(
-        RUSTC="${SYSROOT}/bin/rustc" "$CARGO_BIN" build --release --locked --quiet \
+        env -u CARGO_BUILD_TARGET RUSTC="${SYSROOT}/bin/rustc" "$CARGO_BIN" build --release --locked --quiet \
             --manifest-path "${DEPS_DIR}/Cargo.toml" --target-dir "${DEPS_TARGET}" \
             --message-format=json | python3 "${DEPS_DIR}/externs.py"
     )"; then
-        EXTERN_ARGS+=(-L "dependency=${DEPS_TARGET}/release/deps")
+        first_extern="$(head -n 1 <<<"$DEPS_EXTERNS")"
+        EXTERN_ARGS+=(-L "dependency=$(dirname "${first_extern#*=}")")
         while IFS= read -r extern_arg; do
             EXTERN_ARGS+=(--extern "$extern_arg")
         done <<<"$DEPS_EXTERNS"
