@@ -9,7 +9,9 @@ NODE = 4 * BLOCK
 KIND = sys.argv[2]
 UNLINK_EDGE = KIND in ("unlink-edge", "invalid-stock")
 GROWTH_ORPHAN = KIND == "wide-growth-orphan"
-FRAGMENTED = KIND == "fragmented-8g"
+FRAGMENTED = KIND.startswith("fragmented-8g")
+FRAGMENTED_ORPHAN = int(KIND.removeprefix("fragmented-8g-")) if KIND.startswith("fragmented-8g-") else 1
+FREE_ORPHAN = KIND == "wide-free-orphan"
 DEAD_EDGE = KIND == "dead-edge"
 TOTAL = 2_097_152 if FRAGMENTED else (65536 if GROWTH_ORPHAN else (16384 if UNLINK_EDGE or DEAD_EDGE else 32768))
 LOW = KIND == "low"
@@ -18,9 +20,11 @@ WIDE = KIND == "wide-space"
 WIDE_ORPHAN = KIND == "wide-orphan" or GROWTH_ORPHAN
 EDGE = KIND in ("hold-edge", "hold-slack") or WIDE
 DEAD_COUNT = 1 if DEAD_EDGE else (int(KIND.removeprefix("dead-")) if KIND.startswith("dead-") else 0)
-VICTIM_EXTENTS = 0 if DEAD_COUNT or EDGE or UNLINK_EDGE else (1 if WIDE_ORPHAN or FRAGMENTED else (40 if TRIM else 1800))
+VICTIM_EXTENTS = (FRAGMENTED_ORPHAN if FRAGMENTED else 1 if WIDE_ORPHAN or FREE_ORPHAN
+                  else 0 if DEAD_COUNT or EDGE or UNLINK_EDGE else 40 if TRIM else 1800)
 # "orphan-low" is the single-ROOT 1,800-extent orphan with no COW unit.
-FREE_COUNT = 64 if DEAD_EDGE else (128 if UNLINK_EDGE else (10240 if WIDE_ORPHAN else (8192 if EDGE else 4096)))
+FREE_COUNT = (24576 if FREE_ORPHAN else 64 if DEAD_EDGE else 128 if UNLINK_EDGE
+              else 10240 if WIDE_ORPHAN else 8192 if EDGE else 4096)
 UNITS = FREE_COUNT // 4 if WIDE_ORPHAN else (
     3 if DEAD_EDGE else (14 if UNLINK_EDGE else (0 if LOW or KIND == "orphan-low" else (1280 if KIND == "hold-slack" else 1024)))
 )
@@ -156,7 +160,7 @@ def records(node_count):
 
 data_block = bytes(BLOCK) if FRAGMENTED else b"A" * BLOCK
 data_crc = crc(data_block)
-node_count = VICTIM_EXTENTS + DEAD_COUNT + 20
+node_count = (node_total((VICTIM_EXTENTS + 362) // 363 or 1) if FRAGMENTED else VICTIM_EXTENTS) + DEAD_COUNT + 20
 while True:
     data_runs, free_runs = records(node_count)
     assert all(length == 1 for _, length in data_runs[:VICTIM_EXTENTS])
@@ -203,7 +207,8 @@ while True:
                       for i, (address, _) in enumerate(orphan_runs)]
     prefix = sorted(entry for entry in fs_records if entry[0][0] <= 16)
     suffix = [entry for entry in fs_records if entry[0][0] > 16]
-    fs_leaves = [prefix] + [[item] for item in orphan_records] + chunks(suffix)
+    orphan_leaves = chunks(orphan_records) if FRAGMENTED_ORPHAN > 1 else [[item] for item in orphan_records]
+    fs_leaves = [prefix] + orphan_leaves + chunks(suffix)
     if DEAD_COUNT or EDGE or UNLINK_EDGE:
         fs_leaves = chunks(fs_records)
     fs_count = node_total(len(fs_leaves))
@@ -265,4 +270,5 @@ if FRAGMENTED:
     image.close()
 else:
     Path(sys.argv[1]).write_bytes(image)
-print(f"generation={GENERATION} FREE={free_blocks} units={node_units} DEAD={DEAD_COUNT}")
+print(f"generation={GENERATION} FREE={free_blocks} units={node_units} DEAD={DEAD_COUNT} "
+      f"orphan_extents={VICTIM_EXTENTS} free_runs={len(free_runs)}")

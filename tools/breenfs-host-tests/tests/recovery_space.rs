@@ -582,6 +582,27 @@ fn streaming_space_census_counts_fetches_without_retaining_each_buffer() {
 }
 
 #[test]
+fn recovery_reuses_fragmented_free_index_for_each_step() {
+    let disk = fixture("wide-free-orphan");
+    let mut installed = recover::recover(&disk, false).unwrap();
+    let original = file(&disk, &installed, 1);
+    let free = original.free_capacity();
+    assert_eq!(free, (24_576, 1_024));
+    assert_eq!(extent_count(&disk, &installed, 1, 16), 1);
+    drop(original);
+    let certificate = recovery_service::evaluate(&disk, &installed, &floor).unwrap();
+    assert!(disk.events().is_empty());
+    assert!(certificate.receipts().len() > 1);
+    // The census already retains the FREE index. Trial scratch can hold the
+    // edited paths and encoded nodes without a second copy of the 7,851 runs.
+    assert!(certificate.work().peak_bytes < 4 * 1024 * 1024, "{:?}", certificate.work());
+    recovery_service::replay(&disk, &mut installed, &certificate, || u64::MAX, &floor,
+        |cut, receipt| check_cut(&disk, cut, receipt)).unwrap();
+    assert_eq!(&installed, certificate.handoff());
+    assert_eq!(extent_count(&disk, &installed, 1, 16), 0);
+}
+
+#[test]
 fn wide_space_orphan_recovers_and_restarts_at_each_cut() {
     let disk = fixture("wide-orphan");
     let mut installed = recover::recover(&disk, false).unwrap();
