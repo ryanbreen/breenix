@@ -1,5 +1,147 @@
 # D10 · BreenFS recovery space contract
 
+## DEV-259: the writable mount and the service floor are one predicate
+
+#3542 merged as 5d64203e6 with an open review Critical
+(https://github.com/ryanbreen/breenix/pull/3542#issuecomment-7423167396).
+After DEV-257 the cleanup service installed cuts down to R0, but the
+writable mount accepted a one-ROOT cut only at U >= R, or below R when
+the evaluator certified a non-decreasing climb back to R. The writer's
+service admission (`settled_service`, `reserve_service`) does not test
+that climb.
+
+The Critical holds. From the code: `reserve_service` and
+`settled_service` admit at R0; `Census::holds_floor` and
+`single_root_price` priced R; below R an orphan step is a `Rebuild` step
+that may not lower FREE, and a promotion must raise it. The check shows
+it on the first cut: on the dense orphan at U = R = 2,105 the worker's
+first step installs a cut of 2,090 units, which fails the writable
+mount with EIO.
+
+**Choice: option (a).** Below R, a one-ROOT cut mounts writable when its
+FREE stock holds R0 at its own tree heights. Reason: the code has no
+unfunded allocator below R. Ordinary allocation and root creation stop
+at H (`available_single_root`); releases and overwrite renames stop at R
+(`release_single_root`, and `trial_release`'s post-image must cover R);
+atime touches are dropped below H; the cleanup service keeps R0; and a
+one-ROOT writable mount reclaims itself only the orphans a release priced.
+That last clause was false at 093259a4c and is true from 582222889; see
+"#3571 review Critical" below.
+
+### #3571 review Critical: a file unlinked while open
+
+The review found the allocator option (a) assumed away. A file unlinked
+while open is admitted as a release that prices only its unlink, since its
+deletion waits for the last close, and `set_inode_open` takes no grant when
+it closes. `reclaim_orphans` then deleted the whole file (`delete_inode`) in
+the commit after the close, on a one-ROOT mount too, outside the cleanup
+service and below R or R0.
+
+It holds. Check, committed at 563da7850 before the fix:
+`tools/vfs-host-tests/tests/snapshot_ioctl.rs`
+`file_unlinked_while_open_near_r_is_reclaimed_above_r0`
+opens the 1,800-extent file of the new `linked-N` fixture at U = R + 30
+(R = 971, R0 = 139, heights (2, 1)), unlinks it and closes it. The sync
+after the close must succeed, and each durable cut must hold R0 and mount
+writable until the file is gone. Red at 093259a4c: the sync fails with
+ENOSPC at `OrphanCut { units: 1001, r: 971, r0: 139, extents: 1800,
+inode: true }`. Green from 582222889. In the host run at f5c74557d the
+sync succeeded and the worker reclaimed the file in 112 more passes. Each
+durable cut held R0 at its own tree heights (139 units at the start, 61 at
+the end, after the trees shrank) and remounted writable. The lowest cut held
+943 units and the last 3,279.
+
+Fix, 582222889: the in-core orphan index gains a `service` flag, meaning no
+release priced the orphan's deletion. It is set for orphans found at mount,
+as `unvalidated` was, and for an orphan whose file was open when its last
+link went. On a one-ROOT mount `reclaim_orphans` skips these, and the
+cleanup service reclaims them one bounded step per publication under its R0
+grant (`next_recovered_orphan`, `reclaims_orphans`). Volumes with more than
+one ROOT are unchanged.
+
+An orphan closed at its unlink keeps main's reclaim in the next commit.
+Near R its release settles privately, and `trial_release`'s post-image
+includes that reclaim and must cover R. Far above R the estimate is granted
+and main's path runs (DEV-250(2b)); this PR does not change that path. An
+uncommitted probe on the same fixture unlinked the closed file at seven
+stocks from R + 60 to R + 2,000: it was refused (ENOSPC) up to R + 1,400,
+and at R + 2,000 it was reclaimed with each durable cut holding R0 and
+mounting writable.
+
+Cost: the service takes one step per publication, so a one-ROOT volume now
+reclaims N files unlinked while open in at least N back-to-back
+publications after their close, where main reclaimed them in one commit.
+Several service steps in one publication, each under its own R0 grant, would
+remove that cost. That changes DEV-251(1)'s one-step-per-publication rule,
+so it is left for a coordinator ruling and not done here.
+
+DEV-39(2) details:
+
+- **A flag, not a second index.** `service` is a third bool beside `work`
+  and `unvalidated` in the one orphan map (DEV-88(1)), so a close still
+  flips flags without allocating. Reason: the service already owns orphans
+  found at mount; widening which orphans it owns changes no interface, lock
+  order or on-disk item.
+- **One fixture kind.** `recovery_space.py` gains `linked-N`, the
+  `orphan-N` file still linked as `next`, so the check reuses the
+  1,800-extent geometry the review's example names.
+
+| Where | Before (5d64203e6) | Now |
+| --- | --- | --- |
+| O(1) writable mount (`Census::holds_service_floor`) | U >= R | U >= R0 |
+| Evaluator price and replay handoff (`single_root_price`) | R | R0 |
+| Full checker RS1 (`single_root_price`) | R | R0 |
+| Cleanup service (`reserve_service`, `settled_service`) | R0 | R0 (unchanged) |
+| Releases, overwrite rename | R | R (unchanged) |
+| Ordinary allocation, root creation, `f_bavail` | H | H (unchanged) |
+
+Below R0 the mount still evaluates within the 2 s cap and refuses a cut
+it cannot certify, now against R0.
+
+Checks, committed at c369e0039 before the fix and red at 5d64203e6 (one
+run, 32.0 s):
+
+- `snapshot_ioctl.rs` `each_cut_of_a_dense_orphan_at_r_mounts_writable`:
+  `fragmented-8g-726-u2105` (FS and SPACE at level 2, R = 2,105,
+  R0 = 265). The orphan's 726 one-block extents fill two FS leaves, and
+  each data block sits between two one-block FREE runs. The worker runs to
+  completion. After each pass the test checks that at most one generation
+  was installed, that the durable cut holds R0, and that it remounts
+  writable. Red: "pass 1: OrphanCut { units: 2090, r: 2105, r0: 265,
+  extents: 710, inode: true } does not mount writable: Errno(5)".
+  Green from 04989c4b3. In the host run at 5da8716ee the worker reclaimed
+  the orphan in 46 passes. 5 of the 46 cuts were below R; the lowest held
+  2,079 units against R0 = 265, and the last 2,428. Each of the 46
+  durable cuts remounted writable.
+- `snapshot_ioctl.rs` `cleanup_service_keeps_r0_one_unit_above_it`: pins
+  R0 at 7, 100, 139 and 265 units for heights (0, 0), (1, 1), (2, 1) and
+  (2, 2), then runs four worker passes on the 1,800-extent orphan at
+  U = R0 + 1 = 140. Each cut must hold R0 and remount writable, so a
+  service that ignored R0 would fail it. Red: "OrphanCut { units: 140,
+  r: 971, r0: 139, extents: 1800, inode: true } does not mount writable:
+  Errno(5)".
+
+DEV-39(2) details:
+
+- **The evaluator's price is R0 too.** DEV-259(3a) names the O(1) mount
+  rule. `single_root_price` also moved to R0. Reason: with R there, a cut
+  below R0 whose certified schedule reaches R0 but not R would be refused,
+  although the R0 cut it climbs to mounts writable, and RS1 would flag
+  cuts the writer itself installs.
+- **A capped-evaluation fixture moved.** `recovery_bounds.rs`
+  `below_r_evaluation_stops_at_its_cap` used `orphan-512` as its below-R
+  cut. 512 units is above R0 = 139 at heights (2, 1), so it now mounts
+  writable. The capped case uses `orphan-100` and is renamed
+  `below_r0_evaluation_stops_at_its_cap`. `orphan-512` joins the
+  no-evaluation check, renamed `writable_mount_at_r0_evaluates_no_schedule`.
+- **The crash remount runs on a plain disk.** The dense check remounts
+  each durable cut through `read_conformance::Disk`, not a second
+  `RecordingDevice`, so a pass holds one extra copy of the 8 GiB image
+  rather than three. The worker itself still runs on the recorder.
+- **726 orphan extents.** Two full FS leaves are enough to be dense, and
+  they keep the check to about ten minutes on the Mac, because each pass
+  copies the 8 GiB image.
+
 ## DEV-257: the cleanup service's floor R0
 
 DEV-257 settles the orphan at exactly U = R with option (a) and a named
@@ -16,9 +158,10 @@ R0 <= R <= H: R0 prices fewer paths and items than R's step, and H is
 max(G/4, R). The writer's service grants
 (`FrozenGeneration::reserve_service`, for trims, orphan steps and reaps)
 and the settled service step (`settled_service`) now use R0 where they
-used R. Release admission and the writable-mount rule are unchanged: a
-cut is writable at U >= R, and below R the evaluator must certify a
-non-decreasing schedule that reaches R.
+used R. Release admission is unchanged. At DEV-257 the writable-mount
+rule was also unchanged (writable at U >= R, and below R only with a
+certified non-decreasing schedule that reaches R); DEV-259 above moves
+it to R0.
 
 | Heights (FS, SPACE) | R units | R0 units | R0 blocks |
 | --- | ---: | ---: | ---: |
@@ -387,6 +530,9 @@ unedited fence keeps the ROOT record and can mature PENDING without
 allocating a replacement for an identical record.
 
 ### Writable recovery and RS1
+
+DEV-259 replaced R with R0 in this rule and in the evaluator's price; see
+the DEV-259 section at the top. The text below is the DEV-251 rule.
 
 `recover_detailed` counts ROOT items in the selected cut. With exactly one
 and FREE stock that holds R, it mounts writable without evaluation, and

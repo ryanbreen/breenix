@@ -43,14 +43,14 @@ pub fn recover(device: &dyn BlockDevice, writable: bool) -> Result<Superblock, E
     recover_detailed(device, writable, None).map_err(|failure| failure.error)
 }
 
-/// `recover` with the caller's cap on a below-R evaluation (DEV-251(1)).
+/// `recover` with the caller's cap on a below-R0 evaluation (DEV-251(1), DEV-259).
 /// The kernel's own mounts use `EVALUATION_CAP_NS` on the monotonic clock.
 pub fn recover_within(device: &dyn BlockDevice, writable: bool, expired: &dyn Fn() -> bool)
     -> Result<Superblock, Error> {
     recover_capped(device, writable, None, Some(expired)).map_err(|failure| failure.error)
 }
 
-/// The cap on a below-R schedule evaluation at writable mount (DEV-251(1)).
+/// The cap on a below-R0 schedule evaluation at writable mount (DEV-251(1), DEV-259).
 pub const EVALUATION_CAP_NS: u64 = 2_000_000_000;
 
 /// The kernel's cap, measured from this call. A build without the kernel
@@ -84,14 +84,20 @@ struct Census {
 }
 
 impl Census {
-    /// DEV-251(1): a single-ROOT cut whose FREE stock holds R mounts
-    /// writable without evaluating a schedule. A count that disagrees with
-    /// the superblock leaves the decision to the evaluator, which refuses it.
-    fn holds_floor(&self, sb: &Superblock) -> bool {
+    /// DEV-251(1), DEV-259(3a): a single-ROOT cut whose FREE stock holds R0,
+    /// the cleanup service's floor, mounts writable without evaluating a
+    /// schedule. Below R only recovery's first COW edit and the cleanup
+    /// service allocate: releases stop at R, and an orphan no release
+    /// priced (found at mount, or unlinked while open) is the service's
+    /// (#3571 review). The service installs only cuts that hold R0, so a
+    /// cut it leaves passes this same test. A count that disagrees
+    /// with the superblock leaves the decision to the evaluator, which
+    /// refuses it.
+    fn holds_service_floor(&self, sb: &Superblock) -> bool {
         if self.unread || self.free_blocks != sb.free_blocks {
             return false;
         }
-        super::reserve::single_root_floor(self.fs_height, u64::from(sb.space_root.level))
+        super::reserve::single_root_service_floor(self.fs_height, u64::from(sb.space_root.level))
             .is_ok_and(|floor| self.free_blocks >= floor.blocks.max(4) && self.free_units >= floor.units.max(1))
     }
 }
@@ -195,14 +201,15 @@ fn recover_capped(
         if chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
             return Err(Failure::new(Error::ReadOnly, "writable-features", chosen_block, "writable-features"));
         }
-        // D10-1R (DEV-240(2), DEV-251(1)): a cut with one ROOT is writable
-        // when its FREE stock holds R, with no schedule evaluated; its
-        // orphan and TRIM work is the writer's bounded service. Below R it
-        // is writable only when the bounded service certifies, within the
-        // cap, a non-decreasing schedule that restores R. Decide before any
+        // D10-1R (DEV-240(2), DEV-251(1), DEV-259(3a)): a cut with one ROOT
+        // is writable when its FREE stock holds R0, the floor the cleanup
+        // service keeps, with no schedule evaluated; its orphan and TRIM
+        // work is the writer's bounded service. Below R0 it is writable only
+        // when the bounded service certifies, within the cap, a
+        // non-decreasing schedule that restores R0. Decide before any
         // write, including slot repair (DEV-225(4a)).
         let single_root = census.roots == 1;
-        let certificate = if single_root && !census.holds_floor(&chosen) {
+        let certificate = if single_root && !census.holds_service_floor(&chosen) {
             let cap = kernel_cap();
             let certificate = service::evaluate_within(device, &chosen, &service::single_root_price,
                 expired.unwrap_or(&cap))
