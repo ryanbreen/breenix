@@ -535,21 +535,60 @@ own commit first and establish red before implementing the fix.
    1,800-extent orphan and a shared trim with a crossing
    extent, then recover at exact marker funding with old paths
    retained. Assert the new FREE/hold and exact `nblocks`.
-3. **Writer admission, VFS and activation.** At the admitted root
-   cap, force a SPACE split by a fixed ordinary write, fill a
-   bounded batch and close it before the next atom. Use the
-   same 64 MiB fixture size. Check that the write stays funded,
-   no route scans enter its admission, and deletion still
-   completes when the general stock above liabilities is `(0,0)`.
-   The corresponding main path has no arena or constant
-   closure receipt; require red through measured work and
-   persisted state, not feature-bit rejection. Compare
-   create, write, unlink and fsync on matched ARM64 before/after
-   inputs when the coordinator authorizes the pair. Do the
-   targeted deterministic checks once at final code heads
-   under DEV-30. Hardware and release work follow their own
-   authorization.
+3. **Writer admission, VFS and activation.** Land the following
+   two 64 MiB host checks before enabling the new paths.
+
+   - **Write and split.** Start the v1 check with a generation-2
+     cut, an empty regular file `fill` (inode 18), and ROOTs 1–52
+     sharing the level-0 FS node at block 20. Put the two node REFs,
+     52 ROOT records and FREE starting at block 28 in the SPACE
+     leaf at block 24, with 16,328 bytes occupied. Use `root` for
+     ROOT 1 and `snap-NN-` padded with `x` to 231 bytes for IDs
+     2–20 and 230 bytes for IDs 21–52. Write one 4 KiB page of `0x5a`
+     at offset 0 to ROOT 1's file and publish. Require 0 gross
+     general blocks allocated for SPACE, including private
+     allocations retired in the same attempt. Keep FS-node and
+     data allocations separate. On main,
+     [`Transaction::settled_space_blocks`](../../kernel/src/fs/breenfs/txn.rs#L1002)
+     measures 12 general blocks. The publication advances to
+     generation 3 and raises SPACE from level 0 to level 1.
+     Reopening selects the written page, and 51 of 51 snapshots
+     still contain an empty file.
+
+     On the arena format drive the same write through VFS at the
+     root cap. Pack its data REF destination leaf so the new REF
+     overflows it after the FREE claim, and assert an actual split.
+     Require a SPACE debit of 0 general blocks and the same live
+     and snapshot bytes on reopen. Exercise the ordinary batch
+     boundary by setting the remaining credit one primitive below the next
+     fixed write's charge. Check that the first batch closes
+     before that write becomes visible and that the write fits
+     a fresh batch without a route scan.
+
+   - **Delete through VFS.** Use the line-832 scratch feedback
+     image with ROOT 2 (`dense`) and installed stock
+     `(B,U)=(7928,1982)` for the v1 control. Queue the same ROOT
+     removal as VFS and prepare without automatic reaping. Main
+     returns `ENOSPC` in
+     [`Files::prepare_commit_trimming`](../../kernel/src/fs/breenfs/ops.rs#L3057).
+     Reopening still selects generation 2 and ROOT 2. After
+     conversion, remove that root through the mounted VFS and
+     require a durable cut in which ROOT 2 is absent, ROOT 1
+     remains readable, and the protected removal and any reap
+     spend `(0,0)` from general stock. Check the gross debit before
+     any promotion credit.
+
+   DEV-39(2) test-shape deviation. The write check uses the
+   measured SPACE debit because exact v1 admission can fund a
+   split without route pricing, and the deletion baseline uses
+   installed FREE because v1 has no persistent marker liabilities.
+   Keep the split and batch checks on the production writer, and
+   the durable deletion check on the mounted VFS. Compare create,
+   write, unlink and fsync on matched ARM64 before/after inputs
+   when the coordinator authorizes the pair. Run the targeted
+   deterministic checks once at final code heads under DEV-30.
+   Hardware and release work follow their own authorization.
 
 The evidence for this design is the saved host work in ledger line
-832 and the named BreenFS paths. No new boot, hardware measurement,
-or effort-suite result supports the forecasts.
+832, the named BreenFS paths, and the two PR 3 host controls on
+`54b3595b8`. The forecasts await the matched ARM64 measurements.
