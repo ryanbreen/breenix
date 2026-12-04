@@ -1,5 +1,120 @@
 # D10 · BreenFS recovery space contract
 
+## DEV-251 checkpoint
+
+DEV-251 changes how a one-ROOT volume mounts and how R is priced. The
+rest of DEV-250 stands: two thresholds, main's admission and `f_bavail`
+with U far above H, releases down to R, the service under R, and
+wait-and-retry across a publication.
+
+- **Mount at U >= R (DEV-251(1)).** Selection already walks the chosen
+  cut's SPACE tree to count ROOTs. The same walk now sums FREE blocks and
+  units and reads the live ROOT's FS level. When the FREE blocks match the
+  superblock and the stock covers R, a writable mount evaluates no
+  schedule and runs no orphan reclaim (`recover.rs`, `Census::holds_floor`).
+- **Bounded service.** Each orphan found at mount is the writer's service
+  work: one step per publication, in the slot a pending trim uses, and
+  admitted by `reserve_service` against R, as trims are (DEV-227). A step
+  validates the orphan as `reclaim_orphans` does and trims at most 16
+  extents (`TRIM_BATCH`). While extents remain it records a TRIM to size
+  0, and the inode and ORPHAN record go in the step that finds its extents gone
+  (`ops.rs`, `recovered_orphan_step`). Volumes with more than one ROOT keep
+  main's reclaim at mount.
+- **Below R.** The evaluator certifies a non-decreasing schedule as before,
+  but hands off at the first cut that holds R, leaving remaining work to
+  the service. Before each trial it polls a cap, `EVALUATION_CAP_NS` =
+  2 s on the kernel's monotonic clock. A cap reached first returns
+  `Deadline`, which a writer sees as EIO at the `recovery-space` stage
+  before any write. Read-only recovery is unchanged.
+- **R from the step bound (DEV-251(2)).** `single_root_floor(h_fs,
+  h_space)` is a constant of the two tree heights. The size of the SPACE
+  tree no longer enters it. See the formula under *Floor, hold and
+  availability*.
+
+| Heights (FS, SPACE) | R units | R blocks |
+| --- | ---: | ---: |
+| (0, 0) | 7 | 28 |
+| (0, 1) | 157 | 628 |
+| (1, 1) | 690 | 2,760 |
+| (2, 1) | 971 | 3,884 |
+| (1, 2) | 1,332 | 5,328 |
+| (2, 2) | 2,105 | 8,420 |
+
+| Volume | Heights | G (blocks) | R | H = max(G/4, R) |
+| --- | --- | ---: | ---: | ---: |
+| 64 MiB suite scratch, as formatted | (0, 0) | 4,096 | 7 | 1,024 |
+| 64 MiB with a level-1 FS and SPACE | (1, 1) | 4,096 | 690 | 1,024 |
+| 8 GiB rig seed | (1, 1) | 10,485 | 690 | 2,621 |
+| 8 GiB at level 2 | (2, 2) | 10,485 | 2,105 | 2,621 |
+
+G is mkfs's `clamp(total/200, 4096, 262144)`. In these four rows R stays
+below G/4, so H, ordinary admission and `f_bavail` stay as DEV-250
+recorded them. DEV-251(2) asks for an R larger than the plan's F_U to be
+stated: the 8 GiB rig seed's R is 690 units against the old F_U of 200.
+The 64 MiB scratch falls from 23 to 7, and the fragmented fixture from
+8,845 to 2,105.
+
+DEV-251(1) timing, host release probe (`examples/recovery_probe.rs`). The
+fragmented 8 GiB fixture has a 100,000-extent orphan, FS and SPACE at
+level 2, and a fixture G of 4,096. Its R is 2,105 units, so H = 2,105.
+
+| Tail COW units | Path | Result |
+| --- | --- | --- |
+| 9,000 (U >= R) | writable `recover(true)` | 58.0 ms and 56.3 ms (two runs) |
+| 9,000 (U >= R) | `recover(true)` plus the first writable files view | 341.8 ms and 371.4 ms |
+| 2,000 (U < R) | writable `recover_within` with the 2 s cap | EIO in 303 ms after 14 cap polls; the evaluator refused (RecoverySpace) before the cap |
+| 2,000 (U < R) | read-only recovery | selects the cut |
+
+The orphan is still on disk after the U >= R mount. On the 1,800-extent
+fixture the writer reclaims it at no more than 16 extents per publication,
+113 or 114 publications (`recovery_space.rs`). The forced-cap
+path is the deterministic check `recovery_bounds.rs`.
+
+DEV-39(2) details recorded at this head:
+
+- R counts distinct node copies, not change paths. A level of height `k`
+  below the root holds at most `441^k` nodes, and one transaction copies a
+  node once, so each level is capped at that width. Reason: the per-path
+  count gave R = 198 at one-leaf geometry, which refused the 64 MiB
+  cleanup that the tree's own size makes trivial.
+- The census declines the O(1) path when a FREE or ROOT record does not
+  decode or the summed FREE blocks differ from the superblock. The
+  evaluator then decides. Reason: the evaluator already classifies such
+  cuts (RS2), and the census must not admit what it could not read.
+- A FREE run shorter than four blocks adds blocks but no COW unit, as in
+  the FREE index.
+- Tests of the old behaviour are restated, not weakened:
+  - Whole-schedule evaluation at mount and the orphan reclaimed at mount
+    became "mounts at R, the service reclaims in bounded steps".
+  - The 64 MiB fixtures moved from R = 23 to R = 7: `unlink-edge-11`
+    (R + 4), `unlink-edge-7` (at R), and `promote-edge-4`, which keeps the
+    eligible PENDING range below R.
+  - The snapshot delete is checked on either side of its successor's
+    R(1,1) = 690: refused at 4 and 690 units, exact at 700 and 1,024.
+  - m7 counts the space that admits a shrink above R.
+  - The fragmented drain fixture keeps 450 alternate eight-block holes, so
+    its cut holds R and the full check's RS1 stays clean.
+- `recovery_step::single_root_service_reaps_between_floor_and_hold`
+  keeps its fixture of 200 units, which lies between R = 7 and H = 1,024.
+
+DEV-251 checks, committed first at `021e307c3` and run against the
+previous production code (`check-red.log` and `check-red-behaviour.log`
+in `~/Library/Caches/fastr-rollout/2026-12-04/d10pr3/`):
+
+| Check | Before DEV-251 | Head |
+| --- | --- | --- |
+| `recovery_bounds.rs`: R by heights; forced cap gives `Deadline` and writable EIO with no write; a cut at R mounts with no cap poll | red: does not compile (no `recover_within`, `evaluate_within`, `Deadline` or two-height floor) | pass |
+| 1,800-extent orphan mounts at R; the writer reclaims it at 16 or fewer extents per publication | red | 113 or 114 publications |
+| Wide SPACE orphan mounts at R; one service step reclaims it | red | pass |
+| Below-R promotion defers to a pinned reader; its crash cuts recertify | red (low-8 at the old R) | pass |
+| Namespace recovery leaves its orphan to the first publication | red: reclaimed at mount | pass |
+| 64 MiB release and recovery boundaries at R = 7 (five `recovery_step` cases) | red: old R = 23 | pass |
+| m7 shrink above R; fragmented drain holding R | green restatements | pass |
+
+The DEV-250(3) timing stop below measured the previous evaluator, which
+simulated the whole schedule from a cut above R. This head no longer runs
+that path at U >= R.
+
 ## DEV-250 checkpoint
 
 DEV-250 supersedes DEV-245/246 where they conflict. On a one-ROOT volume
@@ -79,15 +194,20 @@ ordinary writes, and restart.
 
 ### Floor, hold and availability
 
-The floor is counter arithmetic on the live geometry. No tree is read
+The floor is counter arithmetic on the two tree heights. No tree is read
 (`reserve::single_root_floor`). One cleanup step edits a bounded batch of
-extent or xattr items of one inode, or finalizes its INODE, INLINE and TRIM
-items and the ORPHAN record, and the floor prices 20 FS leaf paths for it.
-SPACE is priced at main's whole-tree bound `2n+h`, because one settlement
-can copy each SPACE leaf in turn (ledger line 832). Then
+16 extent or xattr items of one inode, or finalizes its INODE, INLINE and
+TRIM items and the ORPHAN record: 20 FS leaf paths. Under DEV-251(2) the
+SPACE tree's node count no longer enters R. With `W = 441`, the internal
+fanout, and `copies(h, p) = 1 + sum over k = 1..h of min(p, W^k)`:
 
 ```text
-R   = F_U = 20*(h_fs+1) + (2*n_space + h_space) + 1
+N_fs    = copies(h_fs, 40) + h_fs + 2        (20 paths and a merge neighbour each,
+                                              one split per level, a new root)
+C_space = 6*(N_fs + 1) + 3*16 + 3             (allocation and release records,
+                                              item heads, the ROOT update)
+N_space = 2*copies(h_space, C_space) + 1      (each copy may split, a new root)
+R   = F_U = N_fs + N_space + 1                (and the first edit's node)
 F_B = 4*R
 H   = max(floor(G/4), R)
 A   = min(A_main, max(0, 4*(U - H) - s))           (ordinary, f_bavail)
@@ -100,12 +220,13 @@ main's.
 
 | Volume | Geometry | `R` | `H` | `f_bavail` (main) |
 | --- | --- | ---: | ---: | ---: |
-| 8 GiB rig seed | FS level 1; SPACE level 1, 79 nodes; `G = 10,485`; U = 486,026 | 200 | 2,621 | 1,933,620 (1,933,621) |
-| 64 MiB suite scratch | FS level 0, one SPACE leaf, one FREE run of 16,352 blocks; `G = 4,096` | 23 | 1,024 | 12,256 (12,256) |
+| 8 GiB rig seed | FS level 1; SPACE level 1, 79 nodes; `G = 10,485`; U = 486,026 | 690 | 2,621 | 1,933,620 (1,933,621) |
+| 64 MiB suite scratch | FS level 0, one SPACE leaf, one FREE run of 16,352 blocks; `G = 4,096` | 7 | 1,024 | 12,256 (12,256) |
 
 Figures use the FREE and tree census in
 `~/Library/Caches/fastr-rollout/2026-12-03/d10/bench-geometry.txt` and the
-formula above. They are arithmetic, not mounted measurements.
+formula above. They are arithmetic, not mounted measurements. DEV-250
+priced R at 200 and 23 on these rows. H is unchanged, so `f_bavail` is too.
 
 Checkpoints of a cut below H skip optional access-time edits. Below H an
 unedited fence keeps the ROOT record and can mature PENDING without
@@ -113,9 +234,11 @@ allocating a replacement for an identical record.
 
 ### Writable recovery and RS1
 
-`recover_detailed` counts ROOT items in the selected cut. With exactly one,
-it runs the slice-2 evaluator, priced at R, before any device
-write, including slot repair. A space refusal returns EIO at the
+`recover_detailed` counts ROOT items in the selected cut. With exactly one
+and FREE stock that holds R, it mounts writable without evaluation, and
+its orphans go to the writer's bounded service (DEV-251(1)). With exactly
+one below R, it runs the slice-2 evaluator, priced at R and capped at
+2 s, before any device write, including slot repair. A space refusal returns EIO at the
 `recovery-space` stage. Other evaluation failures report
 `recovery-evaluate` (RS2 in the full checker), separate from RS1. Evaluation
 and restart work limits scale with the partition's block count. Selection
@@ -218,8 +341,9 @@ writable replay or VFS setup. A separate 1,024-extent cut evaluated in
 | Create, write, CreateRoot and `f_bavail` on one ROOT | `b - G - charged` | min(main, 4(U - H) - s); no per-block unit charge on metadata grants |
 | Unlink, rmdir, truncate-shrink and remove-xattr on one ROOT | admitted against `b - charged` | main's estimate against R; when R refuses and no grants are retained, a settled private trial admits it if the post-image covers R; otherwise main's pressure path publishes and retries; below R, ENOSPC with the name, links and contents kept |
 | Commit-time TRIM and DEAD reap | block-only release grant | admitted against R; below H an unedited fence keeps the ROOT record |
+| Orphans found at a single-ROOT writable mount | reclaimed whole at mount | one bounded service step per publication, at most 16 extents, admitted against R in the trim slot (DEV-251(1)) |
 | `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
-| Writable mount or recovery of a single-ROOT cut | main's orphan loop | writable at U >= R after a certified schedule priced at R; steps of 4,096 extents halving to 1; EIO at `recovery-space` below R with no non-decreasing schedule to R |
+| Writable mount or recovery of a single-ROOT cut | main's orphan loop | at U >= R, writable from the selection walk's FREE count with no evaluation; below R, writable only after a certified non-decreasing schedule reaches R within 2 s (steps of 4,096 extents halving to 1), otherwise EIO at `recovery-space` before any write |
 | `breenfs-check --full` on such a cut | no recovery-space finding | RS1 for recovery-space and RS2 for other evaluator failures, exit 4 |
 | Recovery evaluator | no bounded recovery evaluator | carries one FREE index between steps, journals edited ranges, and prints its kernel heap and meter peaks |
 | `statfs` after filling the 64 MiB scratch to ENOSPC (guest case `enospc/bavail-excludes-reserve`) | `f_bavail = f_bfree - 4096` | the case bounds `f_bavail <= f_bfree - 4096` (DEV-243(1)); not re-measured at this head |
@@ -270,8 +394,9 @@ writable replay or VFS setup. A separate 1,024-extent cut evaluated in
 ### Open review decisions for D10-1R
 
 DEV-250 settles the DEV-245(1) and DEV-246 decisions recorded here earlier.
-Issue #3544 tracks the open findings, including the DEV-250(3) timing stop:
-evaluation just above R exceeds 2 s on the fragmented 8 GiB fixture.
+Issue #3544 tracks the open findings. DEV-251(1) replaced the
+DEV-250(3) timing stop: at U >= R the mount runs no evaluation, and below
+R the evaluation is capped at 2 s.
 
 ## Original contract and multi-root design record
 
