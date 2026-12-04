@@ -1504,3 +1504,20 @@ fn a_walk_out_of_restarts_finishes_on_the_live_table() {
     assert_eq!(root.assert_entry(m, b"leaf").map(|attrs| attrs.ino), Some(below), "the leaf below the cover is kept");
     drop(over);
 }
+
+// sys_open_from's retries (DEV-234(2)). Main retried only a lost create race
+// (EEXIST without O_EXCL), up to 16 attempts, before EAGAIN. Topology retries
+// must not spend that bound: after 15 of them, one lost race still gets the
+// attempt main gives it to open the file the other create made.
+#[test]
+fn topology_retries_leave_main_its_create_race_attempts() {
+    use crate::vfs::open_retries::OpenRetries;
+    let mut retries = OpenRetries::new();
+    let churned = (0..64).take_while(|_| retries.retry_topology(true)).count();
+    assert_eq!(churned, 15, "the 16th walk acts without the topology check");
+    assert!(retries.retry_race(), "a lost race after mount churn retries, as main did");
+
+    let mut retries = OpenRetries::new();
+    let races = (0..64).take_while(|_| retries.retry_race()).count();
+    assert_eq!(races, 15, "main's 16 attempts, then EAGAIN");
+}
