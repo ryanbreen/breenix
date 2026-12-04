@@ -58,13 +58,13 @@ pub mod preempt_window_oracle;
 pub mod reclaim_busy_oracle;
 #[cfg(feature = "boot_tests")]
 pub mod ret_zero_pc_oracle;
+/// Whether the slab window oracle's drain ran on the interrupt it injected.
+#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+pub mod slab_drain_entry;
 /// Plan section 24.7(2): the slab magazine hit's interleaving test through
 /// the production IRQ path, on a private fixture cache. Boot-tests only.
 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
 pub mod slab_window_oracle;
-/// Whether the slab window oracle's drain ran on the interrupt it injected.
-#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
-pub mod slab_drain_entry;
 #[cfg(feature = "boot_tests")]
 pub mod strand_oracle;
 /// #766's wake-to-dispatch latency leg. Boot-tests only: it makes 8 threads
