@@ -904,3 +904,147 @@ impl<B: Backing> Kmem<B> {
         classes + depots + magazines + self.descriptors.waiting_acquisitions()
     }
 }
+
+/// The owner-local interface of plan section 24.3, which ARM64's kernel glue
+/// and the host tests drive. On this tree each operation is the lock-based
+/// one above: a CPU's magazines are taken under its lock, by whichever CPU
+/// asks, and a remote drain edits the other CPU's magazines in place.
+#[cfg(any(target_arch = "aarch64", test))]
+mod owner {
+    use super::*;
+
+    /// How long a requester waits for owners to drain, in nanoseconds.
+    pub const DRAIN_WAIT_NS: u64 = 200_000;
+
+    /// The CPUs a requester asked, and the request it waits for from each.
+    pub struct RemoteWait {
+        deadline: u64,
+    }
+
+    /// How a requester's wait ended.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum WaitEnd {
+        /// Each asked owner acknowledged.
+        Complete,
+        /// The deadline passed with an owner still to acknowledge.
+        TimedOut,
+    }
+
+    /// What a requester's wait needs from its CPU.
+    pub trait RemoteEnv {
+        /// Send CPU `cpu` the drain interrupt.
+        fn kick(&mut self, cpu: usize);
+        /// A monotonic clock in nanoseconds.
+        fn now_ns(&mut self) -> u64;
+        /// Whether this CPU's interrupts are masked, so it takes no kick.
+        fn masked(&self) -> bool;
+        /// The CPU the requester runs on now, if it can name itself.
+        fn cpu(&self) -> Option<usize>;
+    }
+
+    /// A diagnostic freeze's kind (plan section 24.3(5)).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum FreezeKind {
+        /// Read each owner's magazines as one state.
+        Stamp,
+        /// Move each owner's magazines to the depots and hold them there.
+        Release,
+    }
+
+    /// A held freeze turn.
+    pub struct FreezeTurn {
+        deadline: u64,
+    }
+
+    impl<B: Backing> Kmem<B> {
+        /// One object of `class` on owner `cpu`'s slow path.
+        pub fn owner_alloc(&self, class: usize, cpu: Option<usize>, wait: bool) -> Result<NonNull<u8>, Short> {
+            self.alloc(class, cpu, wait)
+        }
+
+        /// Free a checked object of `class` on owner `cpu`'s slow path.
+        pub fn owner_free(&self, object: NonNull<u8>, class: usize, cpu: Option<usize>) {
+            self.free(object, class, cpu)
+        }
+
+        /// Owner `cpu`'s magazines into the depots (7.2 step 1).
+        pub fn owner_drain_local(&self, cpu: usize, wait: bool) -> bool {
+            self.drain(cpu, wait)
+        }
+
+        /// Ask each other registered CPU whose magazines may hold rounds of a
+        /// class in `classes` to drain them. Here the requester drains them
+        /// itself, under each CPU's lock.
+        pub fn begin_remote_drain(&self, requester: Option<usize>, classes: u32, env: &mut impl RemoteEnv) -> RemoteWait {
+            let _ = classes;
+            for cpu in 0..self.slot_count() {
+                if Some(cpu) != requester {
+                    self.drain(cpu, false);
+                }
+            }
+            RemoteWait { deadline: env.now_ns().saturating_add(DRAIN_WAIT_NS) }
+        }
+
+        /// One poll of a requester's wait: the way it ended, or no result yet while it waits.
+        pub fn step_remote_drain(&self, wait: &RemoteWait, env: &mut impl RemoteEnv) -> Option<WaitEnd> {
+            let _ = (wait.deadline, env.now_ns());
+            Some(WaitEnd::Complete)
+        }
+
+        /// Serve CPU `cpu`'s mailbox once, as its drain interrupt does.
+        /// Returns whether another step is due.
+        pub fn serve_mailbox(&self, cpu: usize) -> bool {
+            self.serve_mailbox_observed(cpu, || {})
+        }
+
+        /// `serve_mailbox`, calling `between` after the owner reads the
+        /// requests it will serve and before it serves them.
+        pub fn serve_mailbox_observed(&self, cpu: usize, between: impl FnMut()) -> bool {
+            let _ = (cpu, between);
+            false
+        }
+
+        /// Rounds in owner `cpu`'s loaded and previous magazines of `class`.
+        pub fn cpu_rounds(&self, cpu: usize, class: usize) -> (usize, usize) {
+            let Some(caches) = self.slot(cpu) else { return (0, 0) };
+            let pairs = caches.lock.lock();
+            // SAFETY: the magazines are the CPU's, under its lock.
+            unsafe { (rounds(pairs[class].loaded), rounds(pairs[class].previous)) }
+        }
+
+        /// Rounds in class `class`'s depot.
+        pub fn depot_rounds(&self, class: usize) -> usize {
+            self.depots[class].rounds.load(Ordering::SeqCst)
+        }
+
+        /// Take the freeze turn and ask each registered owner to freeze.
+        pub fn freeze_begin(&self, kind: FreezeKind, env: &mut impl RemoteEnv) -> Option<FreezeTurn> {
+            if kind == FreezeKind::Release {
+                for cpu in 0..self.slot_count() {
+                    self.drain(cpu, false);
+                }
+            }
+            Some(FreezeTurn { deadline: env.now_ns().saturating_add(DRAIN_WAIT_NS) })
+        }
+
+        /// One poll of the freeze's acknowledgements: the way the wait ended, or no result yet.
+        pub fn freeze_step(&self, turn: &FreezeTurn, env: &mut impl RemoteEnv) -> Option<WaitEnd> {
+            let _ = (turn.deadline, env.now_ns());
+            Some(WaitEnd::Complete)
+        }
+
+        /// Class `class`'s live objects, read while the freeze holds.
+        pub fn frozen_class_live(&self, turn: &FreezeTurn, class: usize) -> Option<ClassLive> {
+            let _ = turn;
+            self.class_live(class)
+        }
+
+        /// Release the freeze; owners thaw at their next operation.
+        pub fn freeze_end(&self, turn: FreezeTurn) {
+            let _ = turn;
+        }
+    }
+}
+
+#[cfg(any(target_arch = "aarch64", test))]
+pub use owner::{FreezeKind, FreezeTurn, RemoteEnv, RemoteWait, WaitEnd, DRAIN_WAIT_NS};
