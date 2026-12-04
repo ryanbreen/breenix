@@ -572,7 +572,7 @@ fn inline_mailbox_service_runs_with_irqs_and_fiqs_masked() {
     // The predicate is `owner::daif_holds_drain_off`, whose four cases (I
     // alone, F alone, both, neither) the host test
     // `tools/kmem-host-tests/tests/slab_owner_drain.rs` checks; here the
-    // kernel's env must decide with it and nothing else.
+    // kernel's env must return that function's answer on the DAIF it read.
     match one_function(&kmem, KMEM, "masked", "daif") {
         Ok((_, body)) => {
             let body = norm(body);
@@ -666,7 +666,7 @@ fn top_level_statements(body: &str) -> Vec<String> {
 }
 
 /// Review of #3537 (Critical): the drain SGI's handler serves the kernel's
-/// own caches in every image. `kmem::drain_interrupt` is compiled for each
+/// own caches in each ARM64 image. `kmem::drain_interrupt` is compiled for each
 /// ARM64 image (its only attribute is the architecture), and among its
 /// top-level statements is a bare `KMEM.drain_interrupt(cpu, &mut KernelEnv)`,
 /// with no attribute and no condition: before it only the CPU's name and the
