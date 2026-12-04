@@ -657,12 +657,17 @@ fn worker_a(partner: Partner) {
         crate::task::scheduler::yield_current();
         core::hint::spin_loop();
     }
+    // The read and the action are one stretch T cannot run inside: a switch
+    // to T between them would let T's window run first while the saved ELR
+    // says W went first.
+    crate::per_cpu_aarch64::preempt_disable();
     read_switched_elr();
     match partner {
         Partner::Drain => slab_fixture::drain_local(),
         _ => W_RESULT.store(slab_fixture::take(true).map_or(0, |o| o.as_ptr() as u64), Ordering::SeqCst),
     }
     W_RAN.store(true, Ordering::SeqCst);
+    crate::per_cpu_aarch64::preempt_enable();
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
