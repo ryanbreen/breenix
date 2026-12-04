@@ -4557,6 +4557,10 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
         LEAF_DECREF_UNREGISTERED.aggregate(),
         LEAF_CUSTODY_REFUSED.aggregate(),
     ];
+    // A kernel stack whose drop finds a CPU still on it is refused for good
+    // (`KernelStack::drop`), so a refusal in the window is a lost stack.
+    let kstack_drops_refused_before =
+        crate::memory::kernel_stack::kernel_stack_pool_counters().drop_refused_live;
 
     let valid = crate::memory::process_memory::valid_executable_fixture();
     let pid = {
@@ -4582,7 +4586,7 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
         }
     };
 
-    let (thread_id, root, thread_box) = {
+    let (thread_id, root, probe_stack_top, thread_box) = {
         let mut manager_guard = crate::process::manager();
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for creating-dispatch attach");
@@ -4609,7 +4613,12 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
         process_thread.blocked_in_syscall = true;
         let scheduler_thread = process_thread.clone();
         process.force_unpublished_for_test();
-        (thread_id, root, Box::new(scheduler_thread))
+        (
+            thread_id,
+            root,
+            kernel_stack_top.as_u64(),
+            Box::new(scheduler_thread),
+        )
     };
 
     PROBE_DISPATCHED.store(false, Ordering::Release);
@@ -4669,12 +4678,33 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
         None
     };
 
-    let mut retirement_blockers = [true; 3];
-    if let Err(reason) =
-        retire_and_remove_owned_row(pid, probe_reference_clear, &mut retirement_blockers)
+    // DEV-244(3) item i: the row owns the probe's kernel stack (the
+    // scheduler runs a clone whose allocation is empty), and the row's drop below frees
+    // it only if no CPU is still on it; a drop that finds one there is
+    // refused for good. The probe raises PROBE_ROOT_RELEASE_DONE before it
+    // switches off its stack, so wait for CPU 1 to leave the stack first.
+    let off_stack_deadline = retirement_oracle_quiesce_deadline();
+    while crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top)
+        && retirement_oracle_clock_now() < off_stack_deadline
     {
-        if first_failure.is_none() {
-            first_failure = Some(reason);
+        core::hint::spin_loop();
+    }
+    let probe_left_stack = !crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top);
+    if !probe_left_stack && first_failure.is_none() {
+        first_failure = Some("creating-dispatch probe did not leave its kernel stack");
+    }
+
+    // A probe still on its stack at the deadline keeps its row, and with it
+    // the stack's owner: dropping the row then would lose the stack for good.
+    // The oracle has already failed.
+    let mut retirement_blockers = [true; 3];
+    if probe_left_stack {
+        if let Err(reason) =
+            retire_and_remove_owned_row(pid, probe_reference_clear, &mut retirement_blockers)
+        {
+            if first_failure.is_none() {
+                first_failure = Some(reason);
+            }
         }
     }
 
@@ -4840,6 +4870,12 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
     }
     if leaf_residual != EXPECTED_LEAF_RESIDUAL && first_failure.is_none() {
         first_failure = Some("creating-dispatch user-stack leaf residual changed");
+    }
+    if crate::memory::kernel_stack::kernel_stack_pool_counters().drop_refused_live
+        != kstack_drops_refused_before
+        && first_failure.is_none()
+    {
+        first_failure = Some("creating-dispatch dropped a kernel stack a CPU was still on");
     }
     if user_stack_residual != EXPECTED_USER_STACK_RESIDUAL && first_failure.is_none() {
         first_failure = Some("creating-dispatch user-stack residual changed");

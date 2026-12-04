@@ -8969,6 +8969,13 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
         "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() { first_failure = Some(\"creating-dispatch returned a frame it did not claim\"); }",
         "let tally_kernel_stacks = window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS]; if (window.reading.taken.iter().sum::<u64>() - tally_kernel_stacks < table_frames_returned_delta + leaf_frames_returned_delta || window.reading.returned[crate::memory::frame_tally::KERNEL_STACKS] != crate::memory::kernel_stack::KERNEL_STACK_PAGES) && first_failure.is_none() { first_failure = Some(\"creating-dispatch frame tally missed the probe's frames\"); }",
         "if user_stack_residual != EXPECTED_USER_STACK_RESIDUAL && first_failure.is_none() { first_failure = Some(\"creating-dispatch user-stack residual changed\"); }",
+        // Item i: the row that owns the probe's kernel stack is dropped only
+        // after the probe has left that stack, and a refused stack drop in
+        // the window fails by name.
+        "let kstack_drops_refused_before = crate::memory::kernel_stack::kernel_stack_pool_counters().drop_refused_live;",
+        "( thread_id, root, kernel_stack_top.as_u64(), Box::new(scheduler_thread), )",
+        "let off_stack_deadline = retirement_oracle_quiesce_deadline(); while crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top) && retirement_oracle_clock_now() < off_stack_deadline { core::hint::spin_loop(); } let probe_left_stack = !crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top); if !probe_left_stack && first_failure.is_none() { first_failure = Some(\"creating-dispatch probe did not leave its kernel stack\"); } let mut retirement_blockers = [true; 3]; if probe_left_stack { if let Err(reason) = retire_and_remove_owned_row(pid, probe_reference_clear, &mut retirement_blockers)",
+        "if crate::memory::kernel_stack::kernel_stack_pool_counters().drop_refused_live != kstack_drops_refused_before && first_failure.is_none() { first_failure = Some(\"creating-dispatch dropped a kernel stack a CPU was still on\"); }",
     ] {
         if !creating.contains(required) {
             return Err(format!("creating_dispatch_refusal lost {required}"));
@@ -9157,6 +9164,12 @@ fn custody_oracles_judge_their_own_frames() {
             (PROVIDER, "    let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]", "    close_first! { let quiesce_deadline = retirement_oracle_quiesce_deadline();\n    while [row_a_pid, row_b_pid]"),
             (PROVIDER, "    window.print(\"CLONE_ADMISSION\");\n", "    window.print(\"CLONE_ADMISSION\"); }\n"),
         ],
+        // Item i: the row dropped without waiting for the probe to leave its stack.
+        vec![(PROVIDER, "    while crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top)\n        && retirement_oracle_clock_now() < off_stack_deadline\n", "    while false\n        && retirement_oracle_clock_now() < off_stack_deadline\n")],
+        // Item i review: the row retired on the timeout path too.
+        vec![(PROVIDER, "    if probe_left_stack {\n        if let Err(reason) =", "    if probe_left_stack || true {\n        if let Err(reason) =")],
+        // Item i: a refused stack drop no longer named.
+        vec![(PROVIDER, "        first_failure = Some(\"creating-dispatch dropped a kernel stack a CPU was still on\");", "        let _ = 0;")],
         // Round 4: the split return judged against a post-return baseline.
         vec![(FIXTURE, "    if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {", "    let free_before = memory_stats().free_frames;\n    if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {")],
         // Round 3: E's free count read through an alias.
