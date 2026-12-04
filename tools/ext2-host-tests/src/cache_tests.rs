@@ -157,6 +157,46 @@ fn data_runs_are_the_blocks_get_block_num_maps() {
     assert_eq!(runs, vec![(200, 4), (205, 1)]);
 }
 
+/// A 1 TiB sparse file (2^28 logical blocks) with one block in each of the
+/// direct, double- and triple-indirect ranges: the walk skips each absent
+/// pointer subtree rather than visiting its holes one by one, so DONTNEED
+/// over it is bounded by the blocks and pointer tables it has (Sol review of
+/// #3539). Red before the skip: 268,435,456 visits, past the bound. An inode
+/// whose size passes the addressable extent ends the walk there.
+#[test]
+fn a_sparse_walk_skips_absent_pointer_subtrees() {
+    let (fs, data, _) = reclaim_checks::directory_fixture();
+    let device = fs.device.as_ref();
+    let mut inode = Ext2Inode::new_regular_file(0o644, 0, 0);
+    inode.i_size = 0;
+    inode.i_dir_acl = 1 << 8; // size high bits: 2^40 bytes
+    inode.i_block[0] = 100;
+    inode.i_block[13] = 41;
+    inode.i_block[14] = 43;
+    put_pointers(&data, 41, &[(5, 42)]);
+    put_pointers(&data, 42, &[(7, 205)]);
+    put_pointers(&data, 43, &[(2, 44)]);
+    put_pointers(&data, 44, &[(3, 45)]);
+    put_pointers(&data, 45, &[(9, 210)]);
+    let (p, single) = (1024u32, 12 + 1024u32);
+    let double_logical = single + 5 * p + 7;
+    let triple_logical = single + p * p + 2 * p * p + 3 * p + 9;
+    for (logical, block) in [(0, 100), (double_logical, 205), (triple_logical, 210)] {
+        assert_eq!(file::get_block_num(device, &inode, &fs.superblock, logical).unwrap(), Some(block));
+    }
+    let started = std::time::Instant::now();
+    let mut runs = Vec::new();
+    file::for_each_data_run(device, &inode, &fs.superblock, 0, 0, |first, count| runs.push((first, count))).unwrap();
+    assert_eq!(runs, vec![(100, 1), (205, 1), (210, 1)]);
+    // A size past the triple-indirect extent: the same blocks, in bounded time.
+    inode.i_dir_acl = u32::MAX;
+    runs.clear();
+    file::for_each_data_run(device, &inode, &fs.superblock, 0, 0, |first, count| runs.push((first, count))).unwrap();
+    assert_eq!(runs, vec![(100, 1), (205, 1), (210, 1)]);
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(2), "the sparse walks took {elapsed:?}");
+}
+
 /// `POSIX_FADV_DONTNEED` on an ext2 file gives back the cache's clean copies
 /// of its data, so the next read of it reaches the device, while an entry in
 /// use stays cached. Without it, a re-read is served from the cache.
