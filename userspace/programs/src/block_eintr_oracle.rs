@@ -27,6 +27,18 @@
 //! must run before the reads end. An attempt that misses either repeats with
 //! a longer hold, up to the last, and a race the last hold misses is a FAIL.
 //!
+//! Every read of a file here first gives back the kernel's cached copies of
+//! it (`POSIX_FADV_DONTNEED`), and stage 2 does so before each pass, so each
+//! read reaches the block device. Since E3-10 (#3392) the block cache, which
+//! holds ext2's file data, is a thirty-second of RAM: 16 MiB on the gate's
+//! 512 MiB machine, where it was 8 MiB. Both files now stay resident after
+//! stage 1, so stage 2's passes were served from memory, never parked, and
+//! the race went unexercised at every hold. Before, the two files together
+//! overran the cache and each pass evicted the blocks the next one needed,
+//! which is the only reason the passes reached the device. A miss for the
+//! not-parked case names the device reads the cache counted during its
+//! passes (`/proc/block/cache`), so a read served from memory shows.
+//!
 //! Both outcomes are printed as a single pinned marker line. The line is
 //! emitted twice because console output interleaves at byte granularity, so a
 //! single copy can shred; the gate accepts one intact copy and treats the
@@ -39,6 +51,7 @@ use libbreenix::error::Error;
 use libbreenix::fs;
 use libbreenix::io;
 use libbreenix::process::{self, ForkResult};
+use libbreenix::raw;
 use libbreenix::signal::{__restore_rt, SA_RESTORER, SA_SIGINFO, SIGCHLD};
 use libbreenix::time;
 use libbreenix::types::{Fd, Pid};
@@ -69,6 +82,39 @@ const CHUNK: usize = 32 * 1024;
 /// In-process bound for each leaked-gate probe. A leaked gate parks forever and
 /// is caught by the harness timeout instead; this catches a pathological read.
 const PROBE_DEADLINE_MS: u64 = 30_000;
+
+/// `posix_fadvise` (kernel/src/syscall/mod.rs) and its DONTNEED advice.
+#[cfg(target_arch = "x86_64")]
+const FADVISE: u64 = 221;
+#[cfg(target_arch = "aarch64")]
+const FADVISE: u64 = 223;
+const POSIX_FADV_DONTNEED: u64 = 4;
+
+/// The block cache's counters.
+const BLOCK_CACHE: &str = "/proc/block/cache";
+
+/// Give back the kernel's cached copies of the whole file behind `fd`, so
+/// its next read goes to the block device.
+fn drop_cached(fd: Fd, stage: &'static str) -> Result<(), Failure> {
+    // SAFETY: posix_fadvise takes four integers and touches no user memory.
+    let ret = unsafe { raw::syscall4(FADVISE, fd.raw(), 0, 0, POSIX_FADV_DONTNEED) } as i64;
+    if ret < 0 {
+        return Err(fail(stage, format!("fadvise:{}", -ret)));
+    }
+    Ok(())
+}
+
+/// The device reads the block cache has counted (`device_reads` in
+/// `/proc/block/cache`), or None when it cannot be read.
+fn device_reads() -> Option<u64> {
+    let fd = fs::open(BLOCK_CACHE, fs::O_RDONLY).ok()?;
+    let mut buf = [0u8; 512];
+    let n = fs::read(fd, &mut buf);
+    let _ = io::close(fd);
+    let text = core::str::from_utf8(&buf[..n.ok()?]).ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("device_reads ")?.split(' ').next()?.parse().ok())
+}
 
 /// The si_pid of the last SIGCHLD handled, or 0.
 static SIGCHLD_PID: AtomicI32 = AtomicI32::new(0);
@@ -127,6 +173,10 @@ fn read_whole(path: &str, stages: &ReadStages) -> Result<(u64, u64), Failure> {
             return Err(fail(stages.fstat, format!("{}", e)));
         }
     };
+    if let Err(failure) = drop_cached(fd, stages.open) {
+        let _ = io::close(fd);
+        return Err(failure);
+    }
 
     let mut buf = vec![0u8; CHUNK];
     let mut total: u64 = 0;
@@ -299,9 +349,19 @@ const SIG_STAGES: RaceStages = RaceStages {
     slow2: "sig_slow2",
 };
 
+/// What one attempt's reads saw: whether the watcher's SIGCHLD was handled
+/// before they ended, and the device reads the block cache counted across
+/// them (None when `/proc/block/cache` could not be read).
+struct HeldReads {
+    handled: bool,
+    device_reads: Option<u64>,
+}
+
 /// Read FILE_A `hold` times with the watcher told when the reads begin and
-/// end. Returns whether the watcher's SIGCHLD was handled before they ended.
-fn held_reads(child: Pid, hold: u32, ctl: Fd) -> Result<bool, Failure> {
+/// end, giving back its cached copies before each pass so each one reaches
+/// the device. The pointer blocks stay cached, so only the data is read
+/// again.
+fn held_reads(child: Pid, hold: u32, ctl: Fd) -> Result<HeldReads, Failure> {
     let stages = &SIG_STAGES.first;
     let fd = fs::open(FILE_A, fs::O_RDONLY).map_err(|e| fail(stages.open, format!("{}", e)))?;
     let result = (|| {
@@ -310,10 +370,15 @@ fn held_reads(child: Pid, hold: u32, ctl: Fd) -> Result<bool, Failure> {
             return Err(fail(SIG_STAGES.small1, format!("{}", size)));
         }
         let mut buf = vec![0xa5u8; CHUNK];
+        drop_cached(fd, stages.open)?;
+        let before = device_reads();
         if io::write(ctl, b"g").is_err() {
             return Err(fail("sig_ctl", "go".to_string()));
         }
-        for _ in 0..hold {
+        for pass in 0..hold {
+            if pass != 0 {
+                drop_cached(fd, stages.open)?;
+            }
             fs::lseek(fd, 0, fs::SEEK_SET).map_err(|e| fail(stages.read, format!("seek:{}", e)))?;
             let mut total: u64 = 0;
             loop {
@@ -327,7 +392,9 @@ fn held_reads(child: Pid, hold: u32, ctl: Fd) -> Result<bool, Failure> {
                 return Err(fail(SIG_STAGES.short1, format!("{}of{}", total, size)));
             }
         }
-        Ok(SIGCHLD_PID.load(Ordering::SeqCst) == child.raw() as i32)
+        let handled = SIGCHLD_PID.load(Ordering::SeqCst) == child.raw() as i32;
+        let device_reads = before.zip(device_reads()).map(|(before, after)| after.saturating_sub(before));
+        Ok(HeldReads { handled, device_reads })
     })();
     let _ = io::close(fd);
     result
@@ -335,7 +402,7 @@ fn held_reads(child: Pid, hold: u32, ctl: Fd) -> Result<bool, Failure> {
 
 enum Attempt {
     Exercised,
-    NotParked,
+    NotParked(Option<u64>),
     HandledAfterReads,
 }
 
@@ -356,7 +423,7 @@ fn parked_attempt(reader: Pid, hold: u32) -> Result<Attempt, Failure> {
     let _ = io::close(ctl_w);
     let _ = io::close(ctl_r);
     let code = wait_child(child, "sig_waitpid")?;
-    let handled_during_reads = reads?;
+    let reads = reads?;
     if code == CHILD_NO_OBSERVATION {
         return Err(fail("sig_observe", format!("hold={}", hold)));
     }
@@ -373,8 +440,8 @@ fn parked_attempt(reader: Pid, hold: u32) -> Result<Attempt, Failure> {
         return Err(fail("sig_handler_never_ran", format!("si_pid={}", sender)));
     }
     Ok(if code == CHILD_NOT_PARKED {
-        Attempt::NotParked
-    } else if !handled_during_reads {
+        Attempt::NotParked(reads.device_reads)
+    } else if !reads.handled {
         Attempt::HandledAfterReads
     } else {
         Attempt::Exercised
@@ -420,21 +487,21 @@ fn run() -> Result<u32, Failure> {
     }
     let reader = process::getpid().map_err(|e| fail("sig_getpid", format!("{}", e)))?;
 
-    let mut missed = "not_parked";
+    let mut missed = String::new();
     for hold in HOLDS {
         match parked_attempt(reader, hold)? {
             Attempt::Exercised => {
                 probe(&SIG_STAGES)?;
                 return Ok(hold);
             }
-            Attempt::NotParked => missed = "not_parked",
-            Attempt::HandledAfterReads => missed = "handled_after_reads",
+            Attempt::NotParked(device_reads) => {
+                let reads = device_reads.map_or("na".to_string(), |n| n.to_string());
+                missed = format!("not_parked:hold={}:dev_reads={}", hold, reads);
+            }
+            Attempt::HandledAfterReads => missed = format!("handled_after_reads:hold={}", hold),
         }
     }
-    Err(fail(
-        "sig_race_not_exercised",
-        format!("{}:hold={}", missed, HOLDS[HOLDS.len() - 1]),
-    ))
+    Err(fail("sig_race_not_exercised", missed))
 }
 
 fn main() {
