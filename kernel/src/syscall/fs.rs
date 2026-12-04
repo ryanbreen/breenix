@@ -4366,7 +4366,9 @@ fn is_pipe(kind: &FdKind) -> bool {
 /// Accept POSIX file access hints (docs/plans/e3-page-cache.md 8.1).
 /// NORMAL, SEQUENTIAL and RANDOM set the description's readahead hint;
 /// WILLNEED queues the range to the readahead worker; DONTNEED drops the
-/// range's clean pages that no mapping covers. NOREUSE has no effect.
+/// range's clean pages that no mapping covers, and the clean copies a
+/// filesystem keeps below the page cache (ext2's file data in the block
+/// cache, `FileSystem::advise_dontneed`). NOREUSE has no effect.
 pub fn sys_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> SyscallResult {
     use super::errno::{EINVAL, ESPIPE};
 
@@ -4395,7 +4397,10 @@ pub fn sys_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> SyscallResult
             3 => {
                 file_map::advise_willneed(node, first, last - first);
             }
-            4 => file_map::advise_dontneed(node, first, last),
+            4 => {
+                file_map::advise_dontneed(node, first, last);
+                file.open.fs.advise_dontneed(node, offset as u64, len as u64);
+            }
             _ => {}
         }
     }

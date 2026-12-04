@@ -43,6 +43,36 @@ impl MountDevice {
         self.inner.as_ref()
     }
 
+    /// `POSIX_FADV_DONTNEED` for ext2: give back the system cache's clean
+    /// copies of `inode`'s data over `[offset, offset + len)` (`len` 0: to
+    /// the end of the file), so the next read of the range reaches the
+    /// device. ext2's file data lives in the block cache, not in a page cache
+    /// the VFS drops. The pointer blocks the walk reads stay cached. Returns
+    /// the device blocks given back; an uncached mount gives back none.
+    pub(super) fn release_clean_data(
+        &self,
+        inode: &super::Ext2Inode,
+        superblock: &super::Ext2Superblock,
+        offset: u64,
+        len: u64,
+    ) -> Result<usize, BlockError> {
+        /// Device blocks released per hold of the cache's state lock.
+        const RELEASE_RUN: u64 = 128;
+        let Some(cache) = self.cache else { return Ok(0) };
+        let per_block = (superblock.block_size() / self.inner.block_size()) as u64;
+        let mut released = 0;
+        super::file::for_each_data_run(self, inode, superblock, offset, len, |first, count| {
+            let mut start = u64::from(first) * per_block;
+            let end = (u64::from(first) + u64::from(count)) * per_block;
+            while start < end {
+                let run = RELEASE_RUN.min(end - start);
+                released += cache.release_clean_range(self.inner.as_ref(), start, run);
+                start += run;
+            }
+        })?;
+        Ok(released)
+    }
+
     pub(super) fn remount_read_only(&self) {
         self.read_only.store(true, Ordering::Release);
     }
