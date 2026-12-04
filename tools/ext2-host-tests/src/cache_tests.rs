@@ -30,9 +30,9 @@ impl BlockDevice for CountingDisk {
 
 fn counted_mount(mut fs: Ext2Fs) -> (Ext2Fs, Arc<Mutex<Vec<Request>>>) {
     let requests = Arc::new(Mutex::new(Vec::new()));
-    fs.device = Box::new(mount_device::MountDevice::new(
-        Box::new(CountingDisk { inner: fs.device, requests: requests.clone() }),
-        Arc::new(core::sync::atomic::AtomicBool::new(false)), true));
+    fs.device = HostDevice::Mount(Box::new(mount_device::MountDevice::new(
+        Box::new(CountingDisk { inner: fs.device.into_inner(), requests: requests.clone() }),
+        Arc::new(core::sync::atomic::AtomicBool::new(false)), true)));
     (fs, requests)
 }
 
@@ -88,7 +88,7 @@ fn remount_read_only_preserves_cached_bytes_and_refuses_backend_writes() {
     let (fs, _, _) = reclaim_checks::directory_fixture();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let disk = mount_device::MountDevice::new(
-        Box::new(CountingDisk { inner: fs.device, requests: requests.clone() }),
+        Box::new(CountingDisk { inner: fs.device.into_inner(), requests: requests.clone() }),
         Arc::new(core::sync::atomic::AtomicBool::new(false)), true);
     let mut before = [0; 512];
     disk.read_block(0, &mut before).unwrap();
@@ -215,7 +215,7 @@ fn released_file_data_is_read_from_the_device_again() {
     }
     let requests = Arc::new(Mutex::new(Vec::new()));
     let disk = mount_device::MountDevice::new(
-        Box::new(CountingDisk { inner: fs.device, requests: requests.clone() }),
+        Box::new(CountingDisk { inner: fs.device.into_inner(), requests: requests.clone() }),
         Arc::new(core::sync::atomic::AtomicBool::new(false)), true);
     let reads = || requests.lock().unwrap().iter().filter(|r| **r == Request::Read).count();
     let first = file::read_file_range(&disk, &inode, &superblock, 0, 20 * 4096).unwrap();

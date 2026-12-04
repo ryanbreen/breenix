@@ -1223,8 +1223,8 @@ fn live_check_reads_metadata_and_propagates_device_errors() {
         let fs = guard.as_mut().unwrap();
         fs.superblock.s_magic = 0xef53;
         fs.superblock.write_to(fs.device.as_ref()).unwrap();
-        let inner = std::mem::replace(&mut fs.device, crate::host_mounts::zeroed_device());
-        fs.device = Box::new(Reads { inner, failed_sector: failed_sector.clone(), seen: seen.clone() });
+        let inner = std::mem::replace(&mut fs.device, crate::storage::HostDevice::bare(crate::host_mounts::zeroed_device()));
+        fs.device = crate::storage::HostDevice::bare(Box::new(Reads { inner: inner.into_inner(), failed_sector: failed_sector.clone(), seen: seen.clone() }));
     }
     let adapter = Ext2Adapter::new(disk.pin());
     adapter.check_live().unwrap();
@@ -1238,6 +1238,83 @@ fn live_check_reads_metadata_and_propagates_device_errors() {
         *failed_sector.lock().unwrap() = None;
         adapter.check_live().unwrap();
     }
+}
+
+/// `POSIX_FADV_DONTNEED` through `Ext2Adapter::advise_dontneed` on a mount
+/// that reads through the system cache, as the kernel's mounts do: a re-read
+/// is served from the cache, and after the advice the file's data is read
+/// from the device again. ext2-host-tests checks `release_clean_data` on its
+/// own; this checks that the adapter's call reaches it on a mounted file.
+///
+/// It counts device reads through the process-wide system cache, whose bound
+/// is 4 MiB (`bound_for_memory`'s floor). Beside the rest of this crate,
+/// another check's `Fixture::device_image` (2 MiB of sectors) between the
+/// cached re-read and the advice evicts this file's inode, and the last read
+/// counts 65 sectors instead of 64. So it runs where no other check uses the
+/// cache (crate::in_own_process).
+#[test]
+fn dontneed_on_an_ext2_file_sends_its_next_read_to_the_device() {
+    crate::in_own_process(
+        module_path!(),
+        "dontneed_on_an_ext2_file_sends_its_next_read_to_the_device",
+        dontneed_sends_the_next_read_to_the_device,
+    );
+}
+
+fn dontneed_sends_the_next_read_to_the_device() {
+    use crate::block::{BlockDevice, BlockError};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    struct Counted {
+        inner: Box<dyn BlockDevice>,
+        reads: Arc<AtomicUsize>,
+    }
+    impl BlockDevice for Counted {
+        fn read_block(&self, sector: u64, out: &mut [u8]) -> Result<(), BlockError> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.inner.read_block(sector, out)
+        }
+        fn write_block(&self, sector: u64, bytes: &[u8]) -> Result<(), BlockError> { self.inner.write_block(sector, bytes) }
+        fn block_size(&self) -> usize { self.inner.block_size() }
+        fn num_blocks(&self) -> u64 { self.inner.num_blocks() }
+        fn flush(&self) -> Result<(), BlockError> { self.inner.flush() }
+    }
+    let reads = Arc::new(AtomicUsize::new(0));
+    let fs = crate::host_mounts::mount_root_device(Box::new(Counted {
+        inner: Fixture::new().device_image(),
+        reads: reads.clone(),
+    }))
+    .unwrap();
+    let root = fs.root().unwrap();
+    let mut opened = None;
+    fs.create_open(root, b"data", NodeKind::Regular, &|_| Ok(attrs(0o644)), &mut |node| {
+        opened = Some(node);
+        Ok(())
+    })
+    .unwrap();
+    let node = opened.unwrap();
+    // Eight 4 KiB blocks, within the inode's 12 direct pointers.
+    let data: Vec<u8> = (0..8 * 4096).map(|i| (i / 4096) as u8 + 1).collect();
+    let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(&node, req, &data).unwrap().bytes, data.len());
+    let mut bytes = vec![0; data.len()];
+    assert_eq!(fs.read(&node, 0, &mut bytes), Ok(data.len()));
+    assert_eq!(bytes, data);
+
+    reads.store(0, Ordering::Relaxed);
+    bytes.fill(0);
+    assert_eq!(fs.read(&node, 0, &mut bytes), Ok(data.len()));
+    assert_eq!(bytes, data);
+    assert_eq!(reads.load(Ordering::Relaxed), 0, "the re-read was not served from the cache");
+
+    fs.advise_dontneed(&node, 0, 0);
+    bytes.fill(0);
+    assert_eq!(fs.read(&node, 0, &mut bytes), Ok(data.len()));
+    assert_eq!(bytes, data);
+    // The 64 sectors of the file's 8 data blocks; the inode stays cached.
+    assert_eq!(reads.load(Ordering::Relaxed), 8 * 8, "the released data was not read from the device");
 }
 
 /// ext2's mapping transfer (ext2::mapped_io::DataFile, which host builds do
