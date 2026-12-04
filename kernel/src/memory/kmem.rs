@@ -369,11 +369,11 @@ impl Small for KernelSmall {
         {
             if let Some(object) = slab_window::pop(class, &SLAB_ROOT) {
                 #[cfg(feature = "profile")]
-                crate::profile::work_count(crate::profile::WORK_SLAB_TAKE_HIT);
+                crate::profile::slab_count(crate::profile::WORK_SLAB_TAKE_HIT);
                 return Ok(object);
             }
             #[cfg(feature = "profile")]
-            crate::profile::work_count(crate::profile::WORK_SLAB_TAKE_SLOW);
+            crate::profile::slab_count(crate::profile::WORK_SLAB_TAKE_SLOW);
             crate::arch_without_interrupts(|| KMEM.owner_alloc(class, named_cpu(), wait)).map_err(miss)
         }
         #[cfg(target_arch = "x86_64")]
@@ -397,11 +397,11 @@ impl Small for KernelSmall {
             KMEM.check(ptr, class);
             if slab_window::push(class, ptr, &SLAB_ROOT) {
                 #[cfg(feature = "profile")]
-                crate::profile::work_count(crate::profile::WORK_SLAB_GIVE_HIT);
+                crate::profile::slab_count(crate::profile::WORK_SLAB_GIVE_HIT);
                 return;
             }
             #[cfg(feature = "profile")]
-            crate::profile::work_count(crate::profile::WORK_SLAB_GIVE_SLOW);
+            crate::profile::slab_count(crate::profile::WORK_SLAB_GIVE_SLOW);
             crate::arch_without_interrupts(|| KMEM.owner_free(ptr, class, named_cpu()));
         }
         #[cfg(target_arch = "x86_64")]
@@ -484,7 +484,7 @@ pub(super) struct KernelEnv;
 impl RemoteEnv for KernelEnv {
     fn kick(&mut self, cpu: usize) {
         #[cfg(feature = "profile")]
-        crate::profile::work_count(crate::profile::WORK_SLAB_DRAIN_ASK);
+        crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_ASK);
         crate::arch_impl::aarch64::gic::send_sgi(crate::arch_impl::aarch64::constants::SGI_SLAB_DRAIN as u8, cpu as u8);
     }
 
@@ -515,7 +515,7 @@ fn remote_drain(classes: u32) -> bool {
         if let Some(end) = KMEM.step_remote_drain(&wait, &mut env) {
             #[cfg(feature = "profile")]
             if end == WaitEnd::TimedOut {
-                crate::profile::work_count(crate::profile::WORK_SLAB_DRAIN_TIMEOUT);
+                crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_TIMEOUT);
             }
             return end == WaitEnd::Complete;
         }
@@ -530,7 +530,7 @@ fn remote_drain(classes: u32) -> bool {
 pub fn drain_interrupt() {
     let Some(cpu) = named_cpu() else { return };
     #[cfg(feature = "profile")]
-    crate::profile::work_count(crate::profile::WORK_SLAB_DRAIN_SERVE);
+    crate::profile::slab_count(crate::profile::WORK_SLAB_DRAIN_SERVE);
     if KMEM.serve_mailbox(cpu) {
         crate::arch_impl::aarch64::gic::send_sgi(crate::arch_impl::aarch64::constants::SGI_SLAB_DRAIN as u8, cpu as u8);
     }

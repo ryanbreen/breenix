@@ -374,6 +374,13 @@ static BLOCK_TIME: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 static WORK_COUNT: [AtomicU64; WORK_SLOTS] = [const { AtomicU64::new(0) }; WORK_SLOTS];
 static WORK_TIME: [AtomicU64; WORK_SLOTS] = [const { AtomicU64::new(0) }; WORK_SLOTS];
+/// The slab counters (`WORK_SLAB_*`), per CPU, added without masking
+/// interrupts (`slab_count`): `work_count` masks for each event, which on
+/// the slab hit would add the masked stretch the hit removed. Folded into
+/// their `WORK_COUNT` slots when a capture is written.
+const SLAB_SLOTS: usize = WORK_SLAB_DRAIN_TIMEOUT - WORK_SLAB_TAKE_HIT + 1;
+static SLAB_WORK: [[AtomicU64; SLAB_SLOTS]; MAX_CPUS] =
+    [const { [const { AtomicU64::new(0) }; SLAB_SLOTS] }; MAX_CPUS];
 /// Each CPU's running tallies (`tally`). They count whether or not a capture
 /// is live; a syscall reads its CPU's before and after.
 static TALLY: [[AtomicU64; TALLIES]; MAX_CPUS] =
@@ -1011,6 +1018,30 @@ impl Lap {
     }
 }
 
+/// Count one slab event (`WORK_SLAB_*`) on this CPU while a capture is
+/// live, without masking interrupts. A migration between reading the CPU
+/// and the add lands the count on the CPU left, where it is still summed.
+#[inline(always)]
+pub fn slab_count(slot: usize) {
+    if GATE.live() == 0 {
+        return;
+    }
+    let index = slot.saturating_sub(WORK_SLAB_TAKE_HIT).min(SLAB_SLOTS - 1);
+    SLAB_WORK[tally_cpu()][index].fetch_add(1, Ordering::Relaxed);
+}
+
+/// `slot`'s count for a capture: `WORK_COUNT`, plus the per-CPU slab
+/// counts for a `WORK_SLAB_*` slot.
+fn work_total(slot: usize) -> u64 {
+    let mut total = WORK_COUNT[slot].load(Ordering::Relaxed);
+    if (WORK_SLAB_TAKE_HIT..=WORK_SLAB_DRAIN_TIMEOUT).contains(&slot) {
+        for cpu in SLAB_WORK.iter() {
+            total += cpu[slot - WORK_SLAB_TAKE_HIT].load(Ordering::Relaxed);
+        }
+    }
+    total
+}
+
 /// Count one event in `slot`, with no time.
 #[inline(always)]
 pub fn work_count(slot: usize) {
@@ -1381,6 +1412,11 @@ fn reset_state() {
             slot.store(0, Ordering::Relaxed);
         }
     }
+    for cpu in SLAB_WORK.iter() {
+        for slot in cpu.iter() {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
     for table in [&LAST_COW_PAGE, &LAST_COW_ROOT] {
         for slot in table.iter() {
             slot.store(0, Ordering::Relaxed);
@@ -1654,7 +1690,7 @@ fn dump_into(window: &mut Window<'_>) {
             let mut name = [0u8; WORK_NAME_BYTES];
             name[..WORK_NAMES[slot].len()].copy_from_slice(WORK_NAMES[slot].as_bytes());
             window.bytes(&name);
-            window.u64(WORK_COUNT[slot].load(Ordering::Relaxed));
+            window.u64(work_total(slot));
             window.u64(WORK_TIME[slot].load(Ordering::Relaxed));
         }
         // SAFETY: each table's initialized elements, viewed as bytes, under
