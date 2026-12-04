@@ -794,6 +794,19 @@ impl FileSystem for Ext2Adapter {
         Ok(bytes.len())
     }
 
+    fn advise_dontneed(&self, node: &VNode, offset: u64, len: u64) {
+        let _ = (|| -> Result<(), Errno> {
+            let guard = read_mount(self.mount).map_err(errno)?;
+            let fs = guard.as_ref().ok_or(Errno(EIO))?;
+            let handle = self.pin_node(fs, node)?;
+            let inode = regular_inode(fs, handle.verify(fs).map_err(errno)?)?;
+            fs.device
+                .release_clean_data(&inode, &fs.superblock, offset, len)
+                .map_err(|_| Errno(EIO))?;
+            Ok(())
+        })();
+    }
+
     fn write(&self, node: &VNode, req: WriteReq, buf: &[u8]) -> Result<WriteResult, WriteError> {
         let ino = ext2::ino32(node.ino)?;
         let mut guard = write_mount(self.mount)

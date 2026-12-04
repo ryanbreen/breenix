@@ -100,3 +100,142 @@ fn remount_read_only_preserves_cached_bytes_and_refuses_backend_writes() {
     assert_eq!(before, after);
     assert_eq!(*requests.lock().unwrap(), vec![Request::Read]);
 }
+
+/// Store `pointers` from entry 0 of pointer block `block` (4 KiB blocks).
+fn put_pointers(data: &Mutex<Vec<u8>>, block: usize, pointers: &[(usize, u32)]) {
+    let mut bytes = data.lock().unwrap();
+    for &(index, pointer) in pointers {
+        let at = block * 4096 + index * 4;
+        bytes[at..at + 4].copy_from_slice(&pointer.to_le_bytes());
+    }
+}
+
+/// A 1041-block file over the direct, single- and double-indirect ranges,
+/// with holes in each, and a run that crosses from the single- to the
+/// double-indirect range.
+fn mapped_file(data: &Mutex<Vec<u8>>) -> Ext2Inode {
+    let mut inode = Ext2Inode::new_regular_file(0o644, 0, 0);
+    inode.i_size = 1041 * 4096;
+    for i in 0..12 { inode.i_block[i] = 100 + i as u32; }
+    inode.i_block[5] = 0;
+    inode.i_block[8] = 300;
+    inode.i_block[12] = 40;
+    inode.i_block[13] = 41;
+    let mut single: Vec<(usize, u32)> = (0..20).map(|k| (k, 120 + k as u32)).collect();
+    single.push((1023, 200));
+    put_pointers(data, 40, &single);
+    put_pointers(data, 41, &[(0, 42)]);
+    put_pointers(data, 42, &[(0, 201), (1, 202), (2, 203), (4, 205)]);
+    inode
+}
+
+/// The walk's runs, laid end to end, are the blocks `get_block_num` maps one
+/// by one over the same range, in file order, and each run is maximal.
+#[test]
+fn data_runs_are_the_blocks_get_block_num_maps() {
+    let (fs, data, _) = reclaim_checks::directory_fixture();
+    let inode = mapped_file(&data);
+    let device = fs.device.as_ref();
+    for (offset, len) in [(0, 0), (3 * 4096 + 10, 1030 * 4096), (1034 * 4096, 0), (2000 * 4096, 0)] {
+        let mut runs = Vec::new();
+        file::for_each_data_run(device, &inode, &fs.superblock, offset, len, |first, count| runs.push((first, count)))
+            .unwrap();
+        let end = if len == 0 { 1041 * 4096 } else { (offset + len).min(1041 * 4096) };
+        let expected: Vec<u32> = (offset / 4096..end.div_ceil(4096).max(offset / 4096))
+            .filter_map(|logical| file::get_block_num(device, &inode, &fs.superblock, logical as u32).unwrap())
+            .collect();
+        let walked: Vec<u32> = runs.iter().flat_map(|&(first, count)| first..first + count).collect();
+        assert_eq!(walked, expected, "range {offset}+{len}");
+        for pair in runs.windows(2) {
+            assert_ne!(pair[0].0 + pair[0].1, pair[1].0, "runs {pair:?} were not joined");
+        }
+    }
+    // The run that crosses into the double-indirect range is one run.
+    let mut runs = Vec::new();
+    file::for_each_data_run(device, &inode, &fs.superblock, 1035 * 4096, 0, |first, count| runs.push((first, count)))
+        .unwrap();
+    assert_eq!(runs, vec![(200, 4), (205, 1)]);
+}
+
+/// A 1 TiB sparse file (2^28 logical blocks) with one block in each of the
+/// direct, double- and triple-indirect ranges: the walk skips each absent
+/// pointer subtree rather than visiting its holes one by one, so DONTNEED
+/// over it is bounded by the blocks and pointer tables it has (Sol review of
+/// #3539). Red before the skip: 268,435,456 visits, past the bound. An inode
+/// whose size passes the addressable extent ends the walk there.
+#[test]
+fn a_sparse_walk_skips_absent_pointer_subtrees() {
+    let (fs, data, _) = reclaim_checks::directory_fixture();
+    let device = fs.device.as_ref();
+    let mut inode = Ext2Inode::new_regular_file(0o644, 0, 0);
+    inode.i_size = 0;
+    inode.i_dir_acl = 1 << 8; // size high bits: 2^40 bytes
+    inode.i_block[0] = 100;
+    inode.i_block[13] = 41;
+    inode.i_block[14] = 43;
+    put_pointers(&data, 41, &[(5, 42)]);
+    put_pointers(&data, 42, &[(7, 205)]);
+    put_pointers(&data, 43, &[(2, 44)]);
+    put_pointers(&data, 44, &[(3, 45)]);
+    put_pointers(&data, 45, &[(9, 210)]);
+    let (p, single) = (1024u32, 12 + 1024u32);
+    let double_logical = single + 5 * p + 7;
+    let triple_logical = single + p * p + 2 * p * p + 3 * p + 9;
+    for (logical, block) in [(0, 100), (double_logical, 205), (triple_logical, 210)] {
+        assert_eq!(file::get_block_num(device, &inode, &fs.superblock, logical).unwrap(), Some(block));
+    }
+    let started = std::time::Instant::now();
+    let mut runs = Vec::new();
+    file::for_each_data_run(device, &inode, &fs.superblock, 0, 0, |first, count| runs.push((first, count))).unwrap();
+    assert_eq!(runs, vec![(100, 1), (205, 1), (210, 1)]);
+    // A size past the triple-indirect extent: the same blocks, in bounded time.
+    inode.i_dir_acl = u32::MAX;
+    runs.clear();
+    file::for_each_data_run(device, &inode, &fs.superblock, 0, 0, |first, count| runs.push((first, count))).unwrap();
+    assert_eq!(runs, vec![(100, 1), (205, 1), (210, 1)]);
+    let elapsed = started.elapsed();
+    assert!(elapsed < std::time::Duration::from_secs(2), "the sparse walks took {elapsed:?}");
+}
+
+/// `POSIX_FADV_DONTNEED` on an ext2 file gives back the cache's clean copies
+/// of its data, so the next read of it reaches the device, while an entry in
+/// use stays cached. Without it, a re-read is served from the cache.
+#[test]
+fn released_file_data_is_read_from_the_device_again() {
+    let (fs, data, _) = reclaim_checks::directory_fixture();
+    let superblock = fs.superblock;
+    let mut inode = Ext2Inode::new_regular_file(0o644, 0, 0);
+    inode.i_size = 20 * 4096;
+    for i in 0..12 { inode.i_block[i] = 100 + i as u32; }
+    inode.i_block[12] = 40;
+    put_pointers(&data, 40, &(0..8).map(|k| (k, 112 + k as u32)).collect::<Vec<_>>());
+    {
+        let mut bytes = data.lock().unwrap();
+        for block in 100..120 { bytes[block * 4096..(block + 1) * 4096].fill(block as u8); }
+    }
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let disk = mount_device::MountDevice::new(
+        Box::new(CountingDisk { inner: fs.device, requests: requests.clone() }),
+        Arc::new(core::sync::atomic::AtomicBool::new(false)), true);
+    let reads = || requests.lock().unwrap().iter().filter(|r| **r == Request::Read).count();
+    let first = file::read_file_range(&disk, &inode, &superblock, 0, 20 * 4096).unwrap();
+    assert!(first.chunks(4096).enumerate().all(|(i, block)| block.iter().all(|&b| b == 100 + i as u8)));
+    requests.lock().unwrap().clear();
+    assert_eq!(file::read_file_range(&disk, &inode, &superblock, 0, 20 * 4096).unwrap(), first);
+    assert_eq!(reads(), 0, "the re-read was not served from the cache");
+
+    // Block 100's first sector is in use: it stays.
+    let pin = crate::block::cache_kernel::system_cache().pin(disk.uncached(), 800).unwrap();
+    assert_eq!(disk.release_clean_data(&inode, &superblock, 4096 * 20, 0).unwrap(), 0, "past the end");
+    assert_eq!(disk.release_clean_data(&inode, &superblock, 0, 0).unwrap(), 20 * 8 - 1);
+    assert_eq!(file::read_file_range(&disk, &inode, &superblock, 0, 20 * 4096).unwrap(), first);
+    assert_eq!(reads(), 20 * 8 - 1, "the released data was not read from the device");
+    drop(pin);
+
+    // The pointer block the walk read stays cached: a partial release and
+    // re-read read only the released range's data.
+    requests.lock().unwrap().clear();
+    assert_eq!(disk.release_clean_data(&inode, &superblock, 12 * 4096, 4096).unwrap(), 8);
+    assert_eq!(file::read_file_range(&disk, &inode, &superblock, 0, 20 * 4096).unwrap(), first);
+    assert_eq!(reads(), 8);
+}
