@@ -8973,7 +8973,7 @@ fn validate_custody_tally_oracles(sources: &[(String, String)]) -> Result<(), St
         // after the probe has left that stack, and a refused stack drop in
         // the window fails by name.
         "let kstack_drops_refused_before = crate::memory::kernel_stack::kernel_stack_pool_counters().drop_refused_live;",
-        "(thread_id, root, kernel_stack_top.as_u64(), Box::new(scheduler_thread))",
+        "( thread_id, root, kernel_stack_top.as_u64(), Box::new(scheduler_thread), )",
         "let off_stack_deadline = retirement_oracle_quiesce_deadline(); while crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top) && retirement_oracle_clock_now() < off_stack_deadline { core::hint::spin_loop(); } if crate::memory::kernel_stack::is_kernel_stack_slot_live(probe_stack_top) && first_failure.is_none() { first_failure = Some(\"creating-dispatch probe did not leave its kernel stack\"); } let mut retirement_blockers = [true; 3]; if let Err(reason) = retire_and_remove_owned_row(pid, probe_reference_clear, &mut retirement_blockers)",
         "if crate::memory::kernel_stack::kernel_stack_pool_counters().drop_refused_live != kstack_drops_refused_before && first_failure.is_none() { first_failure = Some(\"creating-dispatch dropped a kernel stack a CPU was still on\"); }",
     ] {
