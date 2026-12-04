@@ -2099,6 +2099,53 @@ Section 20's guest-timed unit costs: the namespace root 14.0 ns, a virtual-cover
 - **Not reached:** rows whose timed path walks no pathname (the memory, network, ssh, process.getpid and fork-exec rows, disk.fsync's sync loop and sequential's reads and writes on one open file).
 - **What is left of openat's mount-table work:** `flags_at` asks by the resolved pathname after the walk, a different question from the walk's, and stays. The working directory's ancestry stays live (section 25.2). Both are candidates if a later profile shows them.
 
+### 25.6 Predicted against measured (lane P, December 3)
+
+The all-rows pair ran from frozen detached trees: `s1fix4-before-20261203` at main 368a0c72c (12:50 to 12:53 PM ET) and `s1fix4-after-20261203` at 2db0c5949 (12:53 to 1:00 PM ET). Each half had its own Linux run. The halves started at 1-minute loads of 7.92 and 6.29, and no restic process was running. Between the after half's Linux and Breenix guests the load reached 17.56, and the rig held the Breenix guest until 12:57 PM ET (load 8.46). Both halves are recorded in Vigil. The kernel is byte-identical at the PR head: the later merge of main (3d4073bdb) adds only a design document and a Python test.
+
+| Row | Ratio before | Predicted (25.5) | Ratio after | Predicted drop (log) | Measured drop (log) | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| disk.create | 6.177 | 6.40 (from 6.427) | 6.595 | 0.0042 | -0.0655 | MISS (rose) |
+| disk.unlink | 6.214 | 6.37 (from 6.412) | 6.273 | 0.0066 | -0.0094 | MISS (rose) |
+| disk.walk | 1.733 | 1.78 (from 1.793) | 1.880 | 0.0073 | -0.0814 | MISS (rose) |
+| disk.stat | 3.206 | 3.05 (unchanged) | 3.017 | 0 | 0.0608 | not predicted to move; fell |
+| compile.bmake | 1.478 | 1.468 (unchanged) | 1.451 | 0 | 0.0184 | not predicted to move; fell |
+| compile.bcc | 1.938 | 2.022 (unchanged) | 2.116 | 0 | -0.0879 | not predicted to move; rose |
+| compile.bld | 1.486 | 1.490 (unchanged) | 1.489 | 0 | -0.0020 | unchanged |
+| compile.bobj | 1.490 | 1.513 (unchanged) | 1.496 | 0 | -0.0040 | unchanged |
+
+The geometric mean over 35 rows is 1.308 before and 1.305 after. As section 25.5 expected, the three forecast moves (0.45% to 0.7%) are far below these rows' within-half spreads: disk.create 13% and 11%, disk.unlink 6% and 3%, disk.walk 20% and 36%.
+
+**Work count.** Each frozen tree took one profiled sample, after one warm-up, of small-files, walk and bcc. The runs are `s1fix4-workcount-before-20261203` and `s1fix4-workcount-bcc-before-20261203` at main, and `s1fix4-miss-20261203` and `s1fix4-miss-bcc-20261203` at the head. Each table cell is per tallied clean openat call (`open.*`):
+
+| Case | Calls (main, head) | Mount-table acquisitions | Heap allocations | `sync` locks | IRQ-mask openings | preempt_disable |
+|---|---|---:|---:|---:|---:|---:|
+| small-files (create, stat, unlink) | 9,137, 9,065 | 22.84 to 2.09 | 71.28 to 71.09 | 28.37 to 28.24 | 158.7 to 155.8 | 26.58 to 26.28 |
+| walk | 9,709, 9,686 | 28.78 to 2.13 | 66.48 to 66.62 | 33.61 to 33.72 | 147.4 to 147.5 | 31.19 to 31.32 |
+| bcc | 355, 347 | 16.05 to 3.19 | 28.33 to 27.30 | 24.72 to 24.84 | 69.6 to 65.4 | 20.40 to 20.28 |
+
+- The mount-table count falls as section 25.4 counted on the host (22 to 1 per walk, plus `flags_at`). Relative opens keep the live ancestry reads (section 25.2), so bcc keeps about 3 per call.
+- The other counts move by at most 6% per call, in both directions across the three cases, with the call mix. The diff adds no heap allocation and no `sync` lock: the view takes the spin `MOUNT_TABLE` once and copies into stack arrays.
+- The cached stat (`nfs.*`, small-files) takes the table 1.04 times per call, against 1.93 on main.
+
+**Where the missed rows' time goes now** (profile at the head):
+
+- **small-files** (disk.create, disk.unlink): 0.517 s window on 4 CPUs, 66% idle. openat takes 0.183 CPU-s and unlinkat 0.173, the BreenFS worker threads 0.263. openat's mean call is 23.4 µs (25.8 µs on main) and unlinkat's 19.0 µs (21.0 µs). The top kernel functions are `breenix_kmem_memcpy` 13.9%, heap dealloc 5.2%, BreenFS `OrderedMap::get` 4.0%, `schedule_from_kernel` 3.8%, the small-object allocator 3.7%, `span_allocate` 3.4% and B-tree `search` 3.2%. `walk_with_unlink` itself has 1.0%, and no mount-table function appears.
+- **walk** (disk.walk): unlinkat takes 0.348 CPU-s and openat 0.124. openat's mean is 12.8 µs (13.5 µs on main) and unlinkat's 34.8 µs (39.1 µs). The top functions are `breenix_kmem_memcpy` 12.7%, `OrderedMap::range` 5.2%, heap dealloc 4.8%, the small-object allocator 4.7%, B-tree `search` 4.2% and `MountState::sweep_caches` 2.9%.
+- The remaining openat and unlinkat cost is BreenFS edits, copies and heap traffic. The mount table no longer shows up in it.
+
+**Rows over DEV-82(2).**
+
+- **No added work: disk.create (+7.1% Breenix, Linux +0.3%) and disk.walk (+10.7% Breenix, Linux +2.0%).** Their within-half spreads, 13% and 11% for create and 20% and 36% for walk, are more than three times the 3% bar. DEV-187(5) therefore decides them by the work count above, which shows fewer mount-table acquisitions and no new work.
+- **No added work: compile.rustc-vv** (ratio +4.6%, Breenix +4.5%, spreads 1285% and 2605%). The change reaches it only through pathname walks, and the count shows their work fell.
+- **compile.bcc** (ratio 1.938 to 2.116; Breenix +26.2%, Linux +15.6%) has one sample per half, so it has no within-half spread.
+  - Across the 20 halves recorded in Vigil from 7:57 PM ET on December 2 up to this pair, its ratio ranged from 1.856 to 2.053. The after half's 2.116 is above that range.
+  - The bcc profiles, one sample each, ran back to back at 1-minute loads of 4.47 and 7.76 (7:57 to 7:59 PM ET). Main's took 19.58 s and the head's 15.98 s: single bcc samples move by about 20% in either direction with the host.
+  - openat is 452 calls and 37.1 ms of main's 19.6 s, and 434 calls and 29.0 ms of the head's 16.0 s. bcc's time is user code (10.0 CPU-s at the head) and mmap and munmap (4.9 CPU-s).
+  - The change can move bcc by at most its openat time, which is under 0.2% of the build. The count shows that time fell. The +26% Breenix move happened in the half where the host load reached 17, and the paired Linux build slowed 15.6% in that half.
+- **Moved with Linux:** compile.bld (+7.5% Breenix, Linux +7.3%), compile.bmake (+29.9%, +32.3%), compile.bobj (+4.2%, +3.8%), compile.hello-object (+4.7%, +4.4%), process.fork-exec (+48.0%, +58.2%) and network.scp-download (+3.0%, +2.9%). Each paired ratio is flat or fell.
+- **Not reached (DEV-114(1)):** network.tcp-host-to-guest (+7.0%, ranges disjoint, ratio 1.385 to 1.560) and network.tcp-guest-to-host (ratio +3.2%, Breenix +1.4%). disk.sequential-read's ratio rose 5.9% on a Breenix move of +2.4%, which is under the bar.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
