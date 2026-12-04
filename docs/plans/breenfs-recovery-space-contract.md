@@ -10,14 +10,80 @@ cleanup. An uncertified single-root legacy cut receives RS1 from the full
 checker and writable EIO before any disk write. The selected generation
 remains available read-only. The D8 `RECOVERY_SPACE_CONTRACT` precondition
 is satisfied only on a volume using this single-root contract. D8's other
-activation preconditions still apply.
+activation preconditions still apply, and the compile-time constant stays
+false until D8 activation also gates deferral per volume.
 
 Creating the first snapshot or clone drains deferred state and uses main's
 exact admission. A volume with an additional ROOT also uses main's exact
-path, including in the 64 MiB acceptance cases. The DEV-236 to
+path, including in the 64 MiB acceptance cases. DEV-241 makes deleting
+the last additional ROOT the one exception. The DEV-236 to
 DEV-239 bounds and counterexamples below are the starting point for
 **D10-M**, the separate design for bounded SPACE settlement, closure during
 ordinary writes, and restart.
+
+### Floor, hold and availability
+
+The floor is counter arithmetic on the live geometry. No tree is read
+(`reserve::single_root_floor`). One cleanup step edits at most 16 extent
+or xattr items of one inode, or finalizes its INODE, INLINE and TRIM items
+and the ORPHAN record, so it copies at most 20 FS leaf paths. SPACE is
+priced at main's whole-tree bound `2n+h`, because one settlement can copy
+each SPACE leaf in turn (ledger line 832). Then
+
+```text
+F_U = 20*(h_fs+1) + (2*n_space + h_space) + 1     (one unit for the first edit)
+F_B = 4*F_U
+K   = max(floor(G/4), F_U)
+A   = min(A_main, max(0, 4*(U - K) - s))
+```
+
+Here `U` is the live FREE units and `s` the ledger's unspent grant blocks.
+A grant of `x` blocks fits when `ceil((s + x)/4) <= U - K`, one unit per
+four blocks. Blocks the open transaction already took are gone from `U`
+and are not counted again in `s`. While the open view is a scratch fork,
+which has no FREE index, `U` is the installed generation's FREE units and
+the whole charge is unspent.
+Ordinary allocation and `f_bavail` use `A`. A release (unlink, rmdir,
+truncate-shrink, remove-xattr) keeps main's exemption from `G`, but stops
+at `F` in both blocks and units: `blocks <= b - charged - F_B` and
+`blocks <= 4*(U - F_U) - s`. Worker trim and reap batches keep main's
+gate, because `F` exists to fund them.
+
+| Volume | Geometry | `F_U` | `K` | `f_bavail` (main) |
+| --- | --- | ---: | ---: | ---: |
+| 8 GiB rig, pristine | FS level 1; SPACE level 1, 79 nodes; `G = 10,485` | 200 | 2,621 | 1,933,620 (1,933,621) |
+| 64 MiB suite scratch | FS level 0, one SPACE leaf, one FREE run of 16,352 blocks; `G = 4,096` | 23 | 1,024 | 12,256 (12,256) |
+
+The rig figure follows from the bench census in
+`~/Library/Caches/fastr-rollout/2026-12-03/d10/bench-geometry.txt`. The
+one-block difference is DEV-225(4e)'s approved remainder. The 64 MiB row
+is the formula at the stated geometry. On that volume `K` stays `G/4`
+while `F_U <= 1,024`, which holds with FS and SPACE at level 2 up to 480
+SPACE nodes. With no grant outstanding, `f_bavail` then equals main's
+whenever FREE units cover a quarter of FREE blocks.
+
+Foreground cost: each admission on a single-ROOT mount reads the open
+transaction's two FREE counters and its SPACE level and node count. It
+evaluates the floor (two multiplications, one minimum and a few
+additions), and then makes two or three comparisons under the ledger lock
+that main already takes. No item action, node fetch, allocation or I/O is
+added. That is within DEV-225(4c)'s 12 ns guard. The pair therefore
+checks DEV-237's accepted forecast: disk.create 6.178x, disk.sequential-write
+1.610x and disk.unlink 6.421x on the headline basis.
+
+### Writable recovery and RS1
+
+`recover_detailed` counts ROOT items in the selected cut. With exactly one,
+it runs the slice-2 evaluator with no route price before any device
+write, including slot repair. A refusal (`RecoverySpace` or the fixed work
+limits) returns EIO at the `recovery-space` stage, and read-only selection
+is unchanged. Otherwise slot repair runs, and the certificate replays
+through the same publication, publishing each cut to concurrent readers
+and stopping at a reader's pin. A cut with more than one ROOT keeps main's
+orphan loop. `breenfs-check --full` adds
+`error RS1 recovery-space generation G: B=… U=…` and exits 4 when the
+evaluator refuses a single-ROOT cut. That pass runs the writer's
+evaluator on purpose. The format checks stay independent.
 
 ### Last snapshot deletion and the single-root floor
 
@@ -28,35 +94,77 @@ returns success and installs generation 3 with one ROOT and FREE stock
 `(4,080 blocks, 0 COW units)`. Both images pass the independent full checker with
 exit 0. A cold writable reopen on main succeeds without a write. Slice 2
 returns `RecoverySpace` for the successor with a floor of only one
-four-block node. That is already less than the required first edit plus
-cleanup step.
+four-block node.
 
-The remaining releases are PENDING metadata. A slot-only fence can age
-them, but the merged promotion service needs starting FREE for its SPACE
-edits and credits PENDING only after those edits settle. The predecessor
-has no cleanup or promotion to run ahead of deletion. Draining deferred
-state therefore supplies no stock. Recovering the post-image by borrowing
-from PENDING needs a new promotion rule for allocation and restart.
-V1 stores no indication that the selected one-ROOT generation came
-from a multi-root admission, so a mount-local exception would be lost at
-restart.
+DEV-241 approves the transition rule. Deleting the last additional ROOT
+is admitted through the single-root release gate: the deletion's
+worst-case grant must leave `F` in blocks and units at the current
+geometry. Otherwise `SNAPSHOT_DELETE` returns ENOSPC before visibility
+with the ROOT and its references intact. A funded deletion runs main's exact
+path unchanged. The durable PENDING bootstrap alternative is not
+authorized and belongs to D10-M if that design needs it.
 
-Proposed transition rule. Keep main's exact mutation preparation and
-publication for funded cuts. Before making deletion of the last additional
-ROOT visible, certify its settled single-root successor with the merged
-service. Return ENOSPC if the successor cannot be funded, retaining the
-snapshot and its references. This requires an explicit exception to
-DEV-240's exact-admission rule for that delete. With that rule unchanged,
-the alternative is a bounded SPACE bootstrap from eligible PENDING that
-can certify the successor, which belongs in the D10-M design.
+### Checks
 
-Check-first evidence is in
+Each check was committed before the production change and run against
+main `6607658ae` with only the check applied. Logs are in
 `~/Library/Caches/fastr-rollout/2026-12-03/d10pr3/d10single/`.
-The pinned unlink when `f_bavail = 0` and the 1,800-extent orphan are red
-on main. The standard-size snapshot and clone compatibility check is
-green on main, including exact statfs availability after a cold writable
-reopen. The last-snapshot ioctl and lower-bound replay are a separate host
-reproduction. This plan change activates no production path.
+
+| Check | Main | Head |
+| --- | --- | --- |
+| Pinned unlink with `f_bavail = 0` (64 MiB, line 762 shape) | red: unlink succeeds (`unlink-red.log`) | ENOSPC, name and link kept |
+| 1,800-extent orphan, writable recovery from (4,096, 1,024) | red: EIO (`large-red.log`, `legacy-red-main.log`) | completes, full check warnings only |
+| Last snapshot delete at 4 and 512 units (DEV-241(3)) | red at 4 units: `Ok(0)` (`snapshot-exit-red-main.log`) | ENOSPC at 4, exact success at 512 |
+| Single-ROOT zero-unit orphan, `--full` RS1 | red: exit 1, no RS1 (`legacy-red-main.log`) | exit 4 with RS1 |
+| Same cut, writable recovery | green control: EIO, no write | EIO before any write |
+| 64 MiB snapshot and clone keep main's exact admission | green control (`snapshot-exact-main.log`) | unchanged |
+| Fragmented hold (8,192 blocks, 1,024 units) | red at e7f95fa51 (ledger line 818) | `f_bavail = 0`, create and write ENOSPC |
+
+### Production changes against main (D10-1R)
+
+| Entry point | Main | D10-1R |
+| --- | --- | --- |
+| Unlink, rmdir, truncate-shrink, remove-xattr on a single-ROOT mount | admitted against `b - charged` | ENOSPC before visibility when the grant would leave less than `F` in blocks or units |
+| Create, write, other ordinary allocation on a single-ROOT mount | admitted against `b - G - charged` | also bounded by `4*(u - K)`; ENOSPC on fragmented FREE with positive main availability |
+| `statfs` on a single-ROOT mount | `f_bavail = b - G - charged` | `f_bavail = A` |
+| `SNAPSHOT_DELETE` of the last additional ROOT | exact | ENOSPC before visibility when the single-root floor would not survive (DEV-241) |
+| Writable mount or recovery of a single-ROOT cut | main's orphan loop; EIO on its failure, success otherwise | EIO at `recovery-space` before any write when the evaluator refuses, including a cut with no cleanup owed but no free COW unit; bounded completion where main's single transaction failed |
+| `breenfs-check --full` on such a cut | no recovery-space finding | RS1, exit 4 |
+| Snapshot or clone creation, and volumes with more than one ROOT | exact | unchanged |
+
+### Design details (DEV-39(2))
+
+- The unspent part of the ledger charge is priced at one unit per four
+  blocks, as COW nodes and run-end data allocation take, and `A` is the
+  exact inverse of that test, so it loses no block to rounding. Data that
+  splits more runs can take up to three quarters of a unit more per block.
+  The hold's margin `K - F_U` absorbs that for up to `4(K - F_U)/3`
+  unspent blocks: 1,334 on the 64 MiB volume and 3,228 on the rig. Pricing
+  one unit per block instead refused D8's frozen-generation admission cases
+  that pass on main.
+- The mount keeps the installed generation's FREE units next to its
+  superblock, updated at each install, because the D8 scratch fork has no
+  FREE index to read.
+- A single-root refusal records the operation's own limit (`A`, or the
+  release limit) as the ledger observation's last field, where main records
+  `A_main`.
+- Existing host checks that asserted main's one-ROOT `f_bavail = b - G - s`
+  now compare with `min(A_main, 4*(U - K) - s)`, where `U` and `F_U` are read
+  from the image's own FREE index. That allowance comes out 1 to 3 blocks
+  lower when FREE runs end in a partial unit (DEV-225(4e)). The D8
+  pressure-attribution oracle compares a refusal with that limit. The
+  publication backstop asks one block past the release limit, which now
+  leaves `F`. The orphan-recovery check expects the evaluator's certified
+  handoff generation instead of main's single cleanup commit.
+- Root creation gets its own `Operation::CreateRoot`, admitted as
+  `Allocate` on main's gate, so the first snapshot or clone does not take the
+  single-root hold.
+- The writable refusal for the zero-unit cut is a green control on main,
+  which already returns EIO there without a write. The legacy checks moved
+  from the two-ROOT "low" TRIM fixture to a single-ROOT orphan fixture,
+  since DEV-240 keeps two-ROOT cuts on main's path.
+- The three DEV-236 to DEV-238 multi-root checks left the branch as D10-M
+  oracles. Copies are in the rollout cache under `d10single/d10m-oracles/`.
 
 ## Original contract and multi-root design record
 
