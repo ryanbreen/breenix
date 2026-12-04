@@ -548,7 +548,9 @@ fn mount_fixture(disk: Arc<RecordingDevice>) -> Arc<BreenFs<NoWait>> {
 }
 
 fn recovery_fixture(kind: &str) -> Arc<RecordingDevice> {
-    let path = std::env::temp_dir().join(std::format!("breenfs-{kind}-{}.img", std::process::id()));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(std::format!("breenfs-{kind}-{}-{sequence}.img", std::process::id()));
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/recovery_space.py");
     let output = std::process::Command::new("python3")
@@ -563,6 +565,21 @@ fn installed_stock(recorder: &Arc<RecordingDevice>) -> (u64, u64) {
     let sb = recover::recover(recorder.as_ref(), false).unwrap();
     let files = Files::new(DeviceStore(recorder.as_ref()), &sb, 1, false).unwrap();
     (files.free_capacity().1, files.single_root_floor().unwrap().units)
+}
+
+#[test]
+fn single_root_metadata_reservation_uses_node_units() {
+    let disk = Arc::new(RecordingDevice::new(test_image::image()).unwrap());
+    let fs = mount_fixture(disk);
+    let allowance = fs.statfs().unwrap().available_blocks;
+    let mut state = fs.inner.state.lock();
+    let estimate = Estimate { fs_levels: 1_100, ..Estimate::default() };
+    let blocks = estimate.blocks().unwrap();
+    assert!(blocks > allowance);
+    assert!(blocks <= state.reservations.available(state.durable.free_blocks));
+    let grant = state.reserve_namespace(estimate, Operation::Allocate).unwrap();
+    assert!(grant.blocks() >= blocks);
+    state.reservations.release(grant);
 }
 
 #[test]
