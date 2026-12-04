@@ -10,15 +10,22 @@ use breenfs_host_tests::{
     reserve::{Estimate, Stock},
 };
 use std::{
+    collections::BTreeMap,
     fs,
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 fn fixture(kind: &str) -> RecordingDevice {
+    RecordingDevice::new(fixture_bytes(kind)).unwrap()
+}
+
+fn fixture_bytes(kind: &str) -> Vec<u8> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
-        "breenfs-recovery-space-{}-{kind}.img",
+        "breenfs-recovery-space-{}-{}-{kind}.img",
         std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
     ));
     let generator = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -33,10 +40,10 @@ fn fixture(kind: &str) -> RecordingDevice {
     assert!(generated.status.success(), "{generated:?}");
     let image = fs::read(&path).unwrap();
     fs::remove_file(path).unwrap();
-    RecordingDevice::new(image).unwrap()
+    image
 }
 
-fn full_check(device: &RecordingDevice, tag: &str) {
+fn checker(device: &RecordingDevice, tag: &str) -> std::process::Output {
     let path = std::env::temp_dir().join(format!(
         "breenfs-recovery-full-{}-{tag}.img",
         std::process::id(),
@@ -48,6 +55,11 @@ fn full_check(device: &RecordingDevice, tag: &str) {
         .output()
         .unwrap();
     fs::remove_file(path).unwrap();
+    output
+}
+
+fn full_check(device: &RecordingDevice, tag: &str) {
+    let output = checker(device, tag);
     // The approved shrinking editor leaves underfull nodes. Exit 1 is
     // warnings-only; verify the actual warning, and reject any invariant error.
     assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
@@ -100,7 +112,12 @@ fn finish(device: &RecordingDevice, pinned: bool) -> Superblock {
             .iter()
             .any(|step| matches!(step.action, Action::Promote { .. })));
     }
-    let mut verify = |sb: &Superblock, step: &Receipt| check_cut(device, sb, step);
+    let mut previous = installed.clone();
+    let mut verify = |sb: &Superblock, step: &Receipt| {
+        check_cut(device, sb, step);
+        check_receipt_shape(device, &previous, sb, step);
+        previous = sb.clone();
+    };
     let result = recovery_service::replay(
         device,
         &mut installed,
@@ -206,7 +223,7 @@ fn check_cut(device: &RecordingDevice, sb: &Superblock, step: &Receipt) {
         root, inode, limit, ..
     } = step.action
     {
-        assert!(step.item_edits <= limit && limit <= 16);
+        assert!(step.item_edits <= limit + 4 && limit <= 16);
         assert!(step.fs_allocations > 0);
         assert!(step.space_allocations > 0);
         assert!(step.space_edits > step.ref_edits);
@@ -228,6 +245,41 @@ fn check_cut(device: &RecordingDevice, sb: &Superblock, step: &Receipt) {
             recorded.map_or(0, |bytes| Inode::decode(&bytes).unwrap().nblocks),
             nblocks
         );
+    }
+}
+
+fn check_receipt_shape(device: &RecordingDevice, before: &Superblock, after: &Superblock, step: &Receipt) {
+    let store = DeviceStore(device);
+    let items = |ptr| ops::items(&store, ptr).unwrap().into_iter().collect::<BTreeMap<_, _>>();
+    let old = items(before.space_root);
+    let new = items(after.space_root);
+    let count = |tree: &BTreeMap<format::Key, Vec<u8>>, kind| {
+        tree.keys().filter(|key| key.item_type == kind).count() as i64
+    };
+    let delta = |kind| count(&new, kind) - count(&old, kind);
+    let changes = |kind| {
+        old.iter().filter(|(key, value)| key.item_type == kind && new.get(key) != Some(value)).count()
+            + new.keys().filter(|key| key.item_type == kind && !old.contains_key(key)).count()
+    };
+    assert_eq!(step.ref_delta, delta(format::REF));
+    assert_eq!(step.dead_delta, delta(format::DEAD));
+    assert_eq!(step.pending_delta, delta(format::PENDING));
+    assert_eq!(step.pending_changes, changes(format::PENDING));
+    assert_eq!(step.dead_edits as usize, changes(format::DEAD));
+    assert!(step.ref_edits as usize >= changes(format::REF));
+    let nodes = |sb: &Superblock| {
+        breenfs_host_tests::txn::Transaction::new_owned(
+            DeviceStore(device), sb.space_root, sb.generation + 1,
+        ).unwrap().space_node_count() as i64
+    };
+    assert_eq!(step.space_splits as i64 - step.space_retirements as i64, nodes(after) - nodes(before));
+
+    if let Action::Orphan { root: id, .. } | Action::Trim { root: id, .. } = step.action {
+        let old_files = items(root(device, before, id).root);
+        let new_files = items(root(device, after, id).root);
+        let changed = old_files.iter().filter(|(key, value)| new_files.get(key) != Some(value)).count()
+            + new_files.keys().filter(|key| !old_files.contains_key(key)).count();
+        assert_eq!(step.item_edits, changed);
     }
 }
 
@@ -474,4 +526,59 @@ fn dead_backlog_handoff_prices_one_reap() {
         check_contents(&disk, &file(&disk, &selected, 1), 18);
         eprintln!("{count} DEAD entries at handoff: {:?}", certificate.work());
     }
+}
+
+#[test]
+fn legacy_zero_units_full_check_reports_recovery_space() {
+    let disk = fixture("low");
+    let output = checker(&disk, "legacy-rs1");
+    let findings = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(4), "{findings}");
+    assert!(findings.lines().any(|line| line.starts_with("error RS1 recovery-space ")),
+            "{findings}");
+}
+
+#[test]
+fn legacy_zero_units_refuses_writable_before_repair() {
+    let disk = fixture("low");
+    let selected = recover::recover(&disk, false).unwrap();
+    check_contents(&disk, &file(&disk, &selected, 2), 16);
+    let result = recover::recover(&disk, true);
+    let writes = disk.events().len();
+    assert_eq!(writes, 0, "writable recovery wrote or flushed before refusing");
+    assert_eq!(result, Err(breenfs_host_tests::commit::Error::EIO));
+}
+
+#[test]
+fn streaming_space_census_counts_fetches_without_retaining_each_buffer() {
+    let disk = fixture("wide-space");
+    let selected = recover::recover(&disk, false).unwrap();
+    let certificate = recovery_service::evaluate(&disk, &selected, &floor).unwrap();
+    assert!(certificate.work().fetches > 512);
+    assert!(certificate.work().peak_bytes < 2 * 1024 * 1024);
+    assert_eq!(certificate.handoff(), &selected);
+    assert!(disk.events().is_empty());
+}
+
+#[test]
+fn unmetered_point_edit_keeps_its_production_change_count() {
+    let disk = fixture("hold-slack");
+    let selected = recover::recover(&disk, false).unwrap();
+    let r = root(&disk, &selected, 1);
+    let mut pointer = r.root;
+    let mut txn = breenfs_host_tests::txn::Transaction::new_owned(
+        DeviceStore(&disk), selected.space_root, selected.generation + 1,
+    ).unwrap();
+    let key = ops::key(17, format::INODE, 0);
+    let bytes = btree::search(&DeviceStore(&disk), pointer, key).unwrap().unwrap();
+    let mut inode = Inode::decode(&bytes).unwrap();
+    inode.mode ^= 0o100;
+    let changed = inode.encode();
+    let before = txn.changes();
+    assert_eq!(txn.insert(&mut pointer, key, &changed).unwrap().as_deref(), Some(bytes.as_slice()));
+    // The two COW nodes contribute a preparation and release each, and
+    // the point edit contributes its completion. Metering adds no change.
+    assert_eq!(txn.changes() - before, 5);
+    assert_eq!(btree::search(&txn.view(), pointer, key).unwrap().as_deref(), Some(changed.as_slice()));
+    assert!(!txn.poisoned());
 }

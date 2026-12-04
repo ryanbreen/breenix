@@ -452,3 +452,78 @@ fn settled_grant_requires_blocks_even_when_units_fit() {
     };
     assert_eq!(reserve_result(&mut ledger, Operation::Allocate, step), Err(Error::ENOSPC));
 }
+
+fn edge_mount(kind: &str, mount: usize) -> (Arc<RecordingDevice>, Arc<BreenFs<NoWait>>) {
+    let path = std::env::temp_dir().join(std::format!(
+        "breenfs-recovery-edge-{}-{mount}.img", std::process::id()
+    ));
+    let generated = std::process::Command::new("python3")
+        .args([concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/recovery_space.py")])
+        .arg(&path).arg(kind).output().unwrap();
+    assert!(generated.status.success(), "{generated:?}");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let disk = Arc::new(RecordingDevice::new(bytes).unwrap());
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), mount, 1).unwrap();
+    fs.init_service().unwrap();
+    (disk, fs)
+}
+
+#[test]
+fn root_creation_must_fund_the_successor_hold_before_publication() {
+    let attempts = [(SNAPSHOT_READ_ONLY, 7301), (0, 7302)].map(|(flag, mount)| {
+        let (disk, fs) = edge_mount("hold-edge", mount);
+        let before = recover::recover(disk.as_ref(), false).unwrap();
+        let visible = fs.snapshot_next(1).unwrap().id;
+        let request = super::staging_tree::request(b"extra", flag);
+        let result = fs.snapshot_request(&request, true);
+        let after = recover::recover(disk.as_ref(), false).unwrap();
+        (result, fs.snapshot_next(1).unwrap().id == visible, after.space_root == before.space_root)
+    });
+    assert_eq!(attempts, [(Err(Errno(ENOSPC)), true, true); 2],
+               "ROOT and its reference must stay private when stock cannot fund the hold");
+}
+
+#[test]
+fn fragmented_hold_limits_create_and_write_before_visibility() {
+    let (disk, fs) = edge_mount("hold-edge", 7303);
+    let selected = recover::recover(disk.as_ref(), false).unwrap();
+    assert_eq!(Files::new(DeviceStore(disk.as_ref()), &selected, 1, false)
+        .unwrap().free_capacity(), (8192, 1024));
+    let inode = fs.open(fs.lookup(2, b"next").unwrap()).unwrap();
+    let available = fs.statfs().unwrap().available_blocks;
+    let create = fs.create(2, b"extra", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) });
+    let write = super::staging_tree::write(&fs, &inode, 0, b"x");
+    assert_eq!((available, create, write),
+               (0, Err(Errno(ENOSPC)), Err(Errno(ENOSPC))));
+    assert_eq!(fs.lookup(2, b"extra"), Err(Errno(ENOENT)));
+    assert_eq!(fs.getattr(inode.ino).unwrap().size, 0);
+}
+
+#[test]
+fn a_zero_block_settled_grant_excludes_a_competing_candidate() {
+    let mut ledger = Ledger::new(0);
+    let before = cut(640, FLOOR);
+    let fence = SettledStep { peak: Stock { blocks: 0, units: 0 }, ..reap(before, before) };
+    let grant = ledger.reserve_settled(1, before.free.blocks, 0, Operation::Allocate, fence).unwrap();
+    assert_eq!(
+        ledger.reserve_settled(1, before.free.blocks, 0, Operation::Allocate, fence).err(),
+        Some(Error::ENOSPC)
+    );
+    ledger.release(grant);
+    assert!(reserve_result(&mut ledger, Operation::Allocate, fence).is_ok());
+}
+
+#[test]
+fn an_ordinary_grant_invalidates_a_gross_free_receipt() {
+    let mut ledger = Ledger::new(0);
+    let before = cut(640, FLOOR);
+    let step = reap(before, cut(481, FLOOR));
+    let grant = ledger.reserve(before.free.blocks, 4, Operation::Allocate).unwrap();
+    assert_eq!(
+        ledger.reserve_settled(1, before.free.blocks, REAP.blocks, Operation::Allocate, step).err(),
+        Some(Error::ENOSPC)
+    );
+    ledger.release(grant);
+    assert!(reserve_result(&mut ledger, Operation::Allocate, step).is_ok());
+}
