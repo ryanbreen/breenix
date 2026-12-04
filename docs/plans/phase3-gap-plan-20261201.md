@@ -2023,6 +2023,23 @@ Commit the structure and behavior checks separately before the implementation, w
 
 DEV-229(4)–(5) resolves the review hold. The ARM64 build follows §24.2–24.4 and the check-first cases in §24.7. Record fit-to-code details in this section under DEV-39(2). Changes to data structures, subsystem interfaces, lock order or phase boundaries go back to the coordinator.
 
+### 24.9 Build forecast, written before code (lane P, December 3)
+
+DEV-230(3) starts the build. This forecast is written before any kernel change, from §24.6's counts and line 786's after-half medians at `f823e637e`. The pair's before half (origin/main) re-measures each base. The unit cost is the net saving per removed opening: the DAIF save, mask and restore, plus the per-CPU slab `SpinLock` acquire and drop that each hit also loses, minus the restartable helper's own cost. It is provisional here. DEV-229(5) sets a central 1.5 ns. The range, 0.5 to 3.0 ns, runs from a helper that costs nearly what it removes, to line 786's production masked update of about 4.4 ns less a call. The no-profile calibration of §24.6 replaces it before the pair. Section 24.10 records that calibration.
+
+| Row | Base (line 786) | Openings removed per sample, at full warm-hit coverage | Saving at 1.5 ns (range) | Forecast ratio (range) |
+|---|---:|---|---:|---:|
+| `disk.walk` | 2.093 ms, 1.697× | about 22,900: getdents64 about 108 of its 120 openings after S2 (53.9 requests, each a take and a give), over about 212 timed calls | 34 µs, 1.6% (0.5-3.3%) | **1.669** (1.688-1.641) |
+| `disk.create` | 0.2797 s, 6.691× | about 3.1 million per 10,000 files (310-313 per file), before misses and cross-window frees | 4.65 ms, 1.7% (0.6-3.3%) | **6.580** (6.654-6.468) |
+| `disk.fsync` | 1.694 ms, 2.964× | at most 3,228-3,560 per write+fsync window; the share on the timed sync's critical path is unknown | at most 5.3 µs per window, at most 0.3% if the whole saving were timed | at most 2.955; no drop is predicted, because the timed share is unknown |
+| `disk.stat` | 0.01563 s, 2.747× | about 35,000 per 10,000 stats (about 3.5 per stat, 1.72 requests) | 52 µs, 0.34% (0.1-0.7%) | **2.738** (2.744-2.729) |
+| `disk.unlink` | 0.1738 s, 6.303× | about 2.12-2.25 million per 10,000 files | 3.3 ms, 1.9% (0.6-3.8%) | **6.184** (6.263-6.065) |
+| `disk.sequential-write` | 0.5728 s, 1.670× | about 180,000-183,000 per GiB | 0.27 ms, 0.05% | 1.669 (flat) |
+
+- **Each forecast drop is smaller than its row's spread.** Line 786's halves show spreads of 15% (create), 7% (unlink), 24-29% (walk) and about 70% within one half (stat, DEV-187(1)). So the pair is not expected to resolve any of these rows. A row that falls by less than half its predicted log drop is reported as a miss and profiled (DEV-123(4)). The attribution capture's counts of hits taken and given, fallback masks, depot exchanges and drain work settle what the change did on each path.
+- **Costs the change adds.** Keeping the spare empty on ARM64 (§24.3(3)) turns some of main's local loaded/previous swaps into depot exchanges under the class lock. `handle_irq` compares each EL1 frame against four windows instead of two. A reclaim that finds other CPUs' magazines populated now sends drain IPIs and waits up to the bound in §24.3(4). The calibration and the attribution capture price the first two. The third runs only when an allocation has failed once.
+- **Other rows.** A row whose syscalls allocate kernel heap objects of a page or less reaches the change. A row this table does not name gets the DEV-82(2) reading (DEV-114(1) if the code shows it does not reach the slab layer). The x86-metal rows do not change: x86-64 keeps its magazines, masking and reclaim (DEV-229(5)).
+
 ## 25. S1 fix 4: one mount-table read per pathname walk (lane P, December 3)
 
 DEV-228(4). Written before the code. The base is the hl-main4 headline (ledger line 779, origin/main 1f4be1f7f, ten pooled samples per row):
