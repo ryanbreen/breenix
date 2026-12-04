@@ -46,6 +46,13 @@ impl DeadlineHeap {
         self.heap.iter().any(|kept| *kept == entry)
     }
 
+    /// Make room for `extra` more entries than the heap holds now, so that
+    /// many pushes do not compact (the stale-entry boot oracle's room).
+    #[cfg(feature = "boot_tests")]
+    pub(crate) fn reserve_more(&mut self, extra: usize) -> Result<(), TryReserveError> {
+        self.heap.try_reserve(extra)
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.heap.len()

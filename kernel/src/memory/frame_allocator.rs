@@ -1018,6 +1018,8 @@ pub fn deallocate_frame(frame: PhysFrame) {
 mod boot_tests;
 #[cfg(all(feature = "boot_tests", target_arch = "x86_64"))]
 pub use boot_tests::run_x86_frame_custody_gate;
+#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+pub use boot_tests::run_aarch64_frame_custody_gate;
 #[cfg(feature = "boot_tests")]
 pub use boot_tests::{
     frame_custody_healthy_counters_test, frame_custody_refusal_gate_test, free_list_len_for_gate,
