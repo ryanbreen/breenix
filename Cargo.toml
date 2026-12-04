@@ -100,6 +100,9 @@ name = "arm64_kernel_pools_structure"
 name = "arm64_preempt_update_structure"
 
 [[test]]
+name = "arm64_slab_magazine_structure"
+
+[[test]]
 name = "arm64_sp_frame_slot"
 
 [[test]]
