@@ -1154,7 +1154,9 @@ pub fn rx_pending_while_processing() -> bool {
 /// Boot tests: the device receive drain, held by a fixture that injects TCP
 /// segments itself and must not see a peer's reply to what it sends meanwhile.
 /// Frames that arrive while it is held stay in the device's ring, as they do
-/// while another context drains; dropping the hold drains them.
+/// while another context drains. Dropping the hold raises NetRx, so the
+/// ordinary handler receives them and owns what follows a drain: the PCI
+/// device's callback rearm and race check, and its budget's re-raise.
 #[cfg(feature = "boot_tests")]
 pub(crate) struct RxDrainHold(());
 
@@ -1166,7 +1168,7 @@ impl Drop for RxDrainHold {
         RX_PROCESSING.store(false, Ordering::Release);
         #[cfg(target_arch = "x86_64")]
         X86_RX_DRAINING.store(false, Ordering::SeqCst);
-        process_rx();
+        crate::task::softirqd::raise_softirq(SoftirqType::NetRx);
     }
 }
 
