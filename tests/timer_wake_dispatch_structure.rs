@@ -385,3 +385,92 @@ fn partial_release_model_distinguishes_idle_from_a_queued_coordinator() {
     assert!(item_body(&scheduler, "pub fn schedule(&mut self)")
         .contains("current_id != self.cpu_state[Self::current_cpu_id()].idle_thread"));
 }
+
+// DEV-242(3d): the stale-timer-entry oracle
+// (`test_stale_timer_entry_cannot_end_later_wait`, registry.rs) publishes and
+// completes wait A and arms wait B in one scheduler hold. Until B's record is
+// armed, a disposal of A's entry is attributed to A's record, so with the two
+// in separate holds a preemption at the end of the first, or another CPU's
+// `publish_timer_deadline`, could take A's entry before B existed (2 of 50
+// service-sequence boots at cd5b55bca). The precondition, A's entry still
+// held or already counted once B is armed, is checked in that same hold.
+
+const REGISTRY_SOURCE: &str = "kernel/src/test_framework/registry.rs";
+
+fn assert_stale_timer_waits_share_one_hold(body: &str) {
+    let code: String = body
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let at = |needle: &str| {
+        code.find(needle)
+            .unwrap_or_else(|| panic!("the stale-timer oracle no longer calls `{needle}`"))
+    };
+    let a = at("block_current_for_io_with_timeout(Some(deadline_a))");
+    let completed = at("unblock_for_io(tid)");
+    let b = at("block_current_for_timer(deadline_b)");
+    let held = at("timer_heap_holds_for_gate(deadline_a, tid)");
+    let parked = at("yield_current()");
+    assert!(
+        a < completed && completed < b && b < held && held < parked,
+        "the stale-timer oracle must publish A, complete A, arm B and check A's entry, in that \
+         order, before it parks"
+    );
+    assert!(
+        !code[a..held].contains("with_scheduler("),
+        "the stale-timer oracle must arm wait B in the same scheduler hold that completes wait A: \
+         between two holds, A's entry can be disposed of while A's record is still the thread's"
+    );
+    for verdict in [
+        "if !a_entry_present_at_b {",
+        "if woke_at < deadline_b {",
+        "record.own_entry != TimerPop::WakeTimeSet",
+        "if record.stale_entries == 0 {",
+    ] {
+        assert!(code.contains(verdict), "the stale-timer oracle lost `{verdict}`");
+    }
+}
+
+#[test]
+fn the_stale_timer_oracle_arms_both_waits_in_one_hold() {
+    let registry = read(REGISTRY_SOURCE);
+    assert_stale_timer_waits_share_one_hold(&item_body(
+        &registry,
+        "fn test_stale_timer_entry_cannot_end_later_wait()",
+    ));
+    let scheduler = read(SCHEDULER_SOURCE);
+    assert!(item_body(&scheduler, "fn timer_heap_holds_for_gate(")
+        .contains("self.timer_heap.heaps.iter().any(|heap| heap.holds(Reverse((wake_time, tid))))"));
+}
+
+/// The oracle's shape on main before DEV-242(3d): A and B in separate holds.
+const SPLIT_HOLD_BODY: &str = r#"fn test_stale_timer_entry_cannot_end_later_wait() -> TestResult {
+    let completed_early = crate::task::scheduler::with_scheduler(|sched| {
+        if !sched.block_current_for_io_with_timeout(Some(deadline_a)) {
+            return false;
+        }
+        sched.unblock_for_io(tid);
+        true
+    })
+    .unwrap_or(false);
+    crate::task::scheduler::with_scheduler(|sched| {
+        sched.block_current_for_timer(deadline_b);
+        sched.timer_heap_holds_for_gate(deadline_a, tid)
+    });
+    crate::task::scheduler::yield_current();
+    if !a_entry_present_at_b {
+    }
+    if woke_at < deadline_b {
+    }
+    if record.deadline_ns != deadline_b || record.own_entry != TimerPop::WakeTimeSet {
+    }
+    if record.stale_entries == 0 {
+    }
+}"#;
+
+#[test]
+#[should_panic(expected = "must arm wait B in the same scheduler hold")]
+fn the_one_hold_check_rejects_split_holds() {
+    assert_stale_timer_waits_share_one_hold(SPLIT_HOLD_BODY);
+}

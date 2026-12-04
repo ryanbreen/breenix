@@ -8673,6 +8673,186 @@ fn frame_count_oracles_judge_their_own_frames() {
     }
 }
 
+/// DEV-242(3d): the two frame verdicts #3536 left on the global used count.
+/// init_designation's unpublished-construction commit leg read it at four
+/// points through its own helper (`unpublished.rs`), and init_group_refusal
+/// compared it across the whole oracle; 4 and 3 of 50 service-sequence boots
+/// at cd5b55bca failed them with the frame tally around the same code keeping
+/// nothing. Both now read their own window's tally.
+fn validate_commit_leg_and_group_refusal_tallies(
+    sources: &[(String, String)],
+) -> Result<(), String> {
+    let find = |path: &str| {
+        sources
+            .iter()
+            .find(|(candidate, _)| candidate == path)
+            .map(|(_, text)| text.as_str())
+            .ok_or(format!("missing {path}"))
+    };
+    let tally = find("kernel/src/memory/frame_tally.rs")?;
+    let unpublished = find("kernel/src/process/unpublished.rs")?;
+    let provider = find("kernel/src/tracing/providers/teardown.rs")?;
+    let collapsed = |text: &str| {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    // The window reads its armed tally without closing it.
+    if !collapsed(tally).contains("pub fn reading(&self) -> Reading { self.tally.reading() }") {
+        return Err("OracleWindow lost its armed reading".to_owned());
+    }
+
+    // The commit leg reads the caller's window at each of its four steps.
+    let leg = collapsed(function_body(unpublished, "commit_preserves_live_table_for_gate"));
+    for required in [
+        "window: &crate::memory::frame_tally::OracleWindow,",
+        "let before = window.reading(); let page_table = ProcessPageTable::new().ok()?; let constructed = window.reading();",
+        "let mut process = guard.commit(); let committed = window.reading();",
+        "drop(UnpublishedPageTable::from_box(page_table?, GATE_PID)); let released = window.reading();",
+        "Some([before, constructed, committed, released])",
+    ] {
+        if !leg.contains(required) {
+            return Err(format!("the commit leg lost {required}"));
+        }
+    }
+    for global in ["used_frames()", "memory_stats()", "free_list_len_for_gate()"] {
+        if leg.contains(global) || unpublished.contains(&format!("fn {}", global.trim_end_matches("()"))) {
+            return Err(format!("the commit leg reads the global used count again ({global})"));
+        }
+    }
+
+    // init_designation: the leg runs in its own window, after the
+    // construction custody counters are read and before the designation
+    // window opens; commit moves nothing, construction and release balance,
+    // and construction took at least the root.
+    let init = collapsed(function_body(provider, "init_designation_oracle_test"));
+    for required in [
+        "let commit_window = match crate::memory::frame_tally::OracleWindow::open() {",
+        "crate::process::unpublished::commit_preserves_live_table_for_gate(&commit_window);",
+        "let commit_window = commit_window.close();",
+        "(reading.live() - structure + unreturned) as i64 - foreign as i64",
+        "let foreign = reading.foreign.iter().sum::<u64>() - reading.foreign[KERNEL_STACKS];",
+        "constructed.taken.iter().sum::<u64>() - before.taken.iter().sum::<u64>(), commit_net(&committed) - commit_net(&constructed), commit_net(&released) - commit_net(&before),",
+        "commit_moved.abs() + commit_release_residual.abs()",
+        "if commit_window.reading.overflowed && first_failure.is_none() {",
+        "if commit_window.foreign_beyond_stacks() != 0 && first_failure.is_none() {",
+        "if commit_table_taken == 0 && first_failure.is_none() {",
+        "if commit_window.kept() != 0 && first_failure.is_none() {",
+        "if construct_commit_balance != 0 && first_failure.is_none() {",
+    ] {
+        if !init.contains(required) {
+            return Err(format!("init_designation's commit leg lost {required}"));
+        }
+    }
+    let custody = init.find("let construct_roots_retired = PT_ROOTS_RETIRED.aggregate()");
+    let opened = init.find("let commit_window = match crate::memory::frame_tally::OracleWindow::open() {");
+    let closed = init.find("let commit_window = commit_window.close();");
+    let designation = init.find("let designation_window = match crate::memory::frame_tally::OracleWindow::open() {");
+    match (custody, opened, closed, designation) {
+        (Some(custody), Some(opened), Some(closed), Some(designation))
+            if custody < opened && opened < closed && closed < designation => {}
+        _ => return Err("init_designation's commit window is out of order".to_owned()),
+    }
+
+    // init_group_refusal: the whole oracle is one window.
+    let group = collapsed(function_body(provider, "init_group_refusal_oracle_test"));
+    for required in [
+        "let window = match crate::memory::frame_tally::OracleWindow::open() {",
+        "let window = window.close();",
+        "let balance = window.kept() as i64;",
+        "if window.reading.overflowed && first_failure.is_none() {",
+        "if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {",
+        "if balance != 0 && first_failure.is_none() {",
+    ] {
+        if !group.contains(required) {
+            return Err(format!("init_group_refusal lost {required}"));
+        }
+    }
+    let opened = group.find("let window = match crate::memory::frame_tally::OracleWindow::open() {");
+    let rows = group.find("let rows_before = manager.process_count();");
+    let cleared = group.find("retired_rows.clear();");
+    let closed = group.find("let window = window.close();");
+    match (opened, rows, cleared, closed) {
+        (Some(opened), Some(rows), Some(cleared), Some(closed))
+            if opened < rows && rows < cleared && cleared < closed => {}
+        _ => return Err("init_group_refusal's window does not cover the oracle".to_owned()),
+    }
+    if group.contains("frame_allocator_used_frames()") {
+        return Err("init_group_refusal reads the global used count again".to_owned());
+    }
+    Ok(())
+}
+
+#[test]
+fn commit_leg_and_group_refusal_judge_their_own_frames() {
+    let sources = rust_sources_below("kernel/src");
+    validate_commit_leg_and_group_refusal_tallies(sources).unwrap_or_else(|reason| panic!("{reason}"));
+
+    // Each weakening below turns the validator red.
+    for (path, needle, replacement) in [
+        (
+            "kernel/src/process/unpublished.rs",
+            "let committed = window.reading();",
+            "let committed = constructed;",
+        ),
+        (
+            "kernel/src/process/unpublished.rs",
+            "let released = window.reading();",
+            "let released = before;",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "commit_moved.abs() + commit_release_residual.abs()",
+            "commit_moved + commit_release_residual",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "    if commit_window.kept() != 0 && first_failure.is_none() {",
+            "    if commit_window.kept() != 0 && false {",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "    if commit_table_taken == 0 && first_failure.is_none() {",
+            "    if commit_table_taken == 0 && false {",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "(reading.live() - structure + unreturned) as i64 - foreign as i64",
+            "(reading.live() - structure) as i64",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "    let balance = window.kept() as i64;\n    if window.reading.overflowed && first_failure.is_none() {\n        first_failure = Some(\"init group refusal",
+            "    let balance = 0i64;\n    if window.reading.overflowed && first_failure.is_none() {\n        first_failure = Some(\"init group refusal",
+        ),
+        (
+            "kernel/src/tracing/providers/teardown.rs",
+            "    if window.foreign_beyond_stacks() != 0 && first_failure.is_none() {\n        first_failure = Some(\"init group refusal",
+            "    if false {\n        first_failure = Some(\"init group refusal",
+        ),
+    ] {
+        let original = source(sources, path);
+        assert!(original.contains(needle), "mutation needle missing in {path}: {needle}");
+        let mutated = with_replaced_source(sources, path, original.replacen(needle, replacement, 1));
+        assert!(
+            validate_commit_leg_and_group_refusal_tallies(&mutated).is_err(),
+            "validator stayed green with {needle} weakened in {path}"
+        );
+    }
+    // The leg's old shape: its own used-frame helper.
+    let original = source(sources, "kernel/src/process/unpublished.rs");
+    let old_shape = original.replacen(
+        "let before = window.reading();",
+        "let before = window.reading(); let _ = used_frames();",
+        1,
+    );
+    let mutated = with_replaced_source(sources, "kernel/src/process/unpublished.rs", old_shape);
+    assert!(validate_commit_leg_and_group_refusal_tallies(&mutated).is_err());
+}
+
 fn validate_process_page_table_runtime_oracle(sources: &[(String, String)]) -> Result<(), ()> {
     let process_memory = source(sources, "kernel/src/memory/process_memory.rs");
     let gate = function_body(process_memory, "page_table_custody_disposition_gate_test");
