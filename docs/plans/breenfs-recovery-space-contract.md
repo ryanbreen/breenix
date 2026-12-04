@@ -16,6 +16,10 @@ DEV-230(1) adds one maximum cleanup step's debit above that floor
 and requires linear pricing in the number of named roots.
 [Per-step stock invariant](#per-step-stock-invariant)
 
+DEV-236 replaces the exact route pricing and work-based root limit described
+below. The slice 3 calculation and stop decision are in
+[Maximum-geometry stock](#dev-236-maximum-geometry-stock).
+
 **Answers to ledger line 764**
 
 1. **Bound both kinds of cleanup and publish progress.** Use one service for
@@ -1422,6 +1426,135 @@ cold trial therefore needs a different pricing method or certificate
 renewal outside foreground admission. The wiring needs a decision on
 that boundary under DEV-39(2); the test above supplies a reachable
 post-write input to check the decision. <!-- claim-lint:ok: shared-space-growth.log and shared-space-control-deletion.log contain the host replay counts and the no-write deletion control. -->
+
+#### DEV-236 maximum-geometry stock
+
+Hold one constant stock share for each durable named ROOT other than ID 1.
+The hold changes with ROOT count. Under the existing grant exclusion, the
+foreground recovery-space guard uses only that count and the block, unit
+and debt counters.
+
+- A v1 node uses four 4 KiB blocks. The 8 GiB disk can accommodate a SPACE
+  root at level 7, the format maximum. Even requiring two children at the
+  root, the minimum-height construction uses `1 + 2*7 = 15` SPACE nodes.
+  Internal nodes can have one child below the root, and low occupancy is a
+  checker warning. The volume therefore gives no lower maximum height.
+- An internal DEAD parent can name
+  `floor((16,384-48)/37) = 441` children. It and its 441 children need
+  `442*4 = 1,768` blocks. A leaf can name at most
+  `floor((16,384-48)/(21+24)) = 363` extents. The route therefore budgets
+  `ceil(441/16) = 28` reap steps, with retirement of the parent in the
+  last step. Adding the ROOT/REF settlement and the first productive
+  promotion gives 30 allocation-bearing steps. A T−2 fence is slot-only.
+  Descendant DEAD work is governed by the ordinary per-step floor.
+- Use the hard preparation limit through settlement at level 7, charging
+  COW, rebalances, splits, retired allocations and generated SPACE
+  edits. The bounded service charges 96 KiB per node allocation against a
+  32 MiB trial limit with 512 KiB of fixed scratch. With the same limit on
+  the live service, `S = min(floor(G/4), floor((32*1024-512)/96))` caps each
+  accepted step before credit. Other charges can only lower the number of
+  allocations that fit. `S = 336` units and `4S = 1,344` blocks on this disk.
+  For scale, the legacy path multiplier alone prices a reap slice with
+  `2*16+2 = 34` external edits at `34*(7+1) = 272` units. Across 28 slices
+  that estimate is 7,616 units before the ROOT step, promotion or margin.
+  It is a grant comparison and does not certify actual settled debits.
+
+[V1 node and volume format](../fs/breenfs-format.md#22-nodes-and-keys)
+[Checker occupancy](../../tools/breenfs/src/check/walk.rs#L295)
+[Service meter](../../kernel/src/fs/breenfs/recovery_service.rs#L21)
+[Allocation charges](../../kernel/src/fs/breenfs/txn.rs#L849)
+
+The proposed per-root stock envelope is `R = (2+ceil(441/16))*S`, or
+**10,080 units and 40,320 blocks**. Charge the maximum cleanup step as
+`S`, giving `K(N) = max(floor(G/4), N*R+S)` units and
+`H_B(N) = max(G, 4*(N*R+S))` blocks. Use checked arithmetic. The
+stock-only ceiling is `floor((floor(V/4)-S)/R) = 51` named roots for
+`V = 2,097,152` blocks. Actual grants are subject to the tighter ceiling
+imposed by charged FREE, including the candidate's costs and the existing
+gross gate. The recorded pristine stock could cover at most 48 shares before
+any costs of creating roots. Root creation beyond the funded stock returns
+ENOSPC. Ordinary writes use the precomputed floor, including through a SPACE
+split.
+
+| Named roots | K (units) | Block hold | Hold as share of volume | `f_bavail` on the recorded pristine stock |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 2,621 | 10,485 | 0.5000% | 1,933,620 |
+| 1 | 10,416 | 41,664 | 1.9867% | 1,902,440 |
+
+The availability comparison uses the same starting stock in both rows,
+`B=1,944,106`, `U=486,026`, before any root creation debit. The calculation
+is `min(max(0, B-H_B), 4*max(0, U-K))`. The 1% threshold
+allows at most 5,242 whole units. Even with the tighter memory-metered
+share for each step, a single named root crosses the threshold.
+
+Before each protected install, compare the exact starting stock, peak and
+installed receipt with the step's share and the floor for the remaining
+route and other roots. Log a share overrun with the ROOT, generation, work
+kind, share and actual peak. Defer that step before publication, preserving
+its queued work. The arithmetic funds the specified number of accepted
+steps. Completion still requires evidence that a full 16-edge slice fits the
+meters at maximum geometry, that a bounded promotion can return net stock,
+that the existing gross delete grant fits at the floor, and that partial
+DEAD progress survives a crash. Stop at the pre-wiring gate. The saved
+SPACE-growth replay is
+the input for the eventual check-first case. Assert the 4 KiB write
+publishes at level 2, then require deletion to complete with at most 16
+outgoing references per step and a clean full-checker result apart from
+the fixture's occupancy warnings.
+
+#### DEV-236 create and unlink forecast
+
+The old unlink forecast charged `16*0.25 + 4*0.50 = 6 µs` to re-run a
+private victim/settlement check, then 12 ns for the guard. That adds
+6.012 µs per file. Holding named-root stock constant removes the new
+foreground trial. For the warmed, no-pressure path use the existing
+namespace reservation, and check the proposed grant and resulting debt
+against the charged stock before visibility. A last unlink includes its
+cleanup debt in that comparison. Keep the original namespace and ORPHAN
+edits, and have the existing worker use the already funded cleanup when
+it sees the closed victim. The warmed workload writes one extent per
+file. Its cleanup can remove the extent, inode and ORPHAN in one bounded
+packet in the existing publication. This avoids an intermediate INODE
+rewrite, a second ROOT edit and another publication for the same victim.
+Directly replaying slice 2's separate extent and final transactions would
+add those costs. This forecast assumes the common packet uses the existing
+worker's edit pass and adds no preparatory walk or publication.
+
+| Operation | Added work in the warmed forecast | Added time per file |
+| --- | --- | ---: |
+| Create/open | One combined grant/stock/debt comparison against the fixed hold. No extra node read, edit or flush. | 12 ns |
+| First 128-byte write | One grant/stock comparison and one placement comparison for the one data run. | 24 ns |
+| Close | Existing pin release. The writer already charged the file's work. | 0 ns |
+| Closed last unlink | One combined grant/stock/debt comparison. The existing ORPHAN edits supply the cleanup obligation. | 12 ns |
+| Closed victim cleanup | One exact settled-stock check in the worker. Charge the whole check to the unlink row as a conservative timing allowance. | 12 ns |
+| Named-root pricing, private trials and new publications in either row | 0 occurrences in the warmed forecast. | 0 ns |
+
+The checks above use counter arithmetic. The 12 ns per check is the
+existing design proxy, with no measured instruction cost at this head.
+Existing debt includes funded pending work. A stale or unfunded obligation
+must use the existing pressure handoff or refuse before visibility.
+Do not add per-call scans to resolve it. The forecast has 734.6 ns of
+headroom per create iteration and 478.5 ns per unlink against a 3% increase
+over D7. At its 1,753.232 µs fsync price, one extra publication per 100
+files alone adds 17.53 µs per file and would fail that gate. The paired
+work count must verify the common packet and compare actual publications,
+allocations and reads before treating these proxy numbers as observed.
+
+| Row | D7 / sequential reference ratio | Revised predicted ratio | Relative rise |
+| --- | ---: | ---: | ---: |
+| `disk.create` | 6.170× | 6.178× | 0.14% |
+| `disk.sequential-write` | 1.610× | 1.610× at reference precision | — |
+| `disk.unlink` | 6.321× | 6.330× | 0.14% |
+
+The older headline's 6.412× unlink reference gives about 6.421× with the
+same 24 ns allowance. The forecast adds 12 ns per actual sequential data
+placement and uses DEV-228(1)'s 0.565 s / 0.351 s reference. For 1,024
+runs, placement adds 0.0123 ms. These are reference-based forecasts.
+[D7 paired reference](phase3-d7-create-unlink.md#rig-reference)
+[Phase 3 headline](phase3-gap-plan-20261201.md#25-s1-fix-4-one-mount-table-read-per-pathname-walk-lane-p-december-3)
+[Benchmark workload](../../userland/bbench/src/io_work.rs#L69)
+[Existing create and unlink paths](../../kernel/src/fs/breenfs/vfs.rs#L4611)
+[Existing orphan reclaim](../../kernel/src/fs/breenfs/ops.rs#L2284)
 
 For later implementation, run the scoped deterministic checks according
 to DEV-30, with no effort-suite run. The coordinator can authorize a targeted
