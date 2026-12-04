@@ -1310,16 +1310,11 @@ pub mod owner {
 
         /// One poll of a requester's wait: the way it ended, or no result yet
         /// while it waits. A requester that may not take its own drain
-        /// interrupt serves its own mailbox first, with IRQs and FIQs masked
-        /// (`RemoteEnv::quiet`), so two masked requesters drain each other.
+        /// interrupt first serves one step of its own mailbox, with IRQs and
+        /// FIQs masked (`serve_own_step`), so two masked requesters drain
+        /// each other.
         pub fn step_remote_drain(&self, wait: &RemoteWait, env: &mut impl RemoteEnv) -> Option<WaitEnd> {
-            if env.masked() {
-                env.quiet(|cpu| {
-                    if let Some(cpu) = cpu {
-                        while self.serve_mailbox(cpu) {}
-                    }
-                });
-            }
+            self.serve_own_step(env);
             let complete = wait.tickets.iter().enumerate().all(|(cpu, &ticket)| {
                 ticket == 0
                     || self.slot(cpu).is_none_or(|caches| caches.owner.ack.load(Ordering::Acquire) >= ticket)
@@ -1328,6 +1323,21 @@ pub mod owner {
                 return Some(WaitEnd::Complete);
             }
             (env.now_ns() >= wait.deadline).then_some(WaitEnd::TimedOut)
+        }
+
+        /// A wait poll's own service: when this CPU may not take its drain
+        /// interrupt, one step of its mailbox with IRQs and FIQs masked. One
+        /// step, so the poll reads the clock next: requests that keep
+        /// arriving cannot hold the waiter past its deadline, and what is
+        /// left is served by the next poll or the interrupt.
+        fn serve_own_step(&self, env: &mut impl RemoteEnv) {
+            if env.masked() {
+                env.quiet(|cpu| {
+                    if let Some(cpu) = cpu {
+                        self.serve_mailbox(cpu);
+                    }
+                });
+            }
         }
 
         /// Serve CPU `cpu`'s mailbox once, as its drain interrupt does, on
@@ -1484,16 +1494,10 @@ pub mod owner {
 
         /// One poll of the freeze's acknowledgements: the way the wait ended,
         /// or no result yet. A controller that may not take its own drain
-        /// interrupt serves its own mailbox first, as `step_remote_drain`
-        /// does.
+        /// interrupt first serves one step of its own mailbox, as
+        /// `step_remote_drain` does.
         pub fn freeze_step(&self, turn: &FreezeTurn, env: &mut impl RemoteEnv) -> Option<WaitEnd> {
-            if env.masked() {
-                env.quiet(|cpu| {
-                    if let Some(cpu) = cpu {
-                        while self.serve_mailbox(cpu) {}
-                    }
-                });
-            }
+            self.serve_own_step(env);
             let complete = (0..self.slot_count()).all(|cpu| {
                 self.slot(cpu).is_none_or(|caches| caches.owner.freeze_ack.load(Ordering::Acquire) == turn.word)
             });
