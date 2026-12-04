@@ -6313,6 +6313,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
             #[cfg(test)] let _phase = publication_phases::Phase::new("prepare_reap");
+            // Releases a pinned reader can still reach stay PENDING (design 7.1).
+            let bound = self.inner.mounted_root.device.reuse_bound();
             let trim_paths = if frozen.credits.is_none() { files.next_trim_paths()? } else { None };
             if let Some(paths) = trim_paths {
                 if frozen.grants.try_reserve(1 + usize::from(frozen.reap)).is_ok() {
@@ -6320,15 +6322,18 @@ impl<W: Wait + 'static> BreenFs<W> {
                         .map_err(|_| ops::Error::ENOSPC)?;
                     trim = frozen.reserve_service(blocks, Operation::Truncate,
                         files.free_capacity(), files.single_root_floor());
+                    if trim.is_none() && frozen.single_root {
+                        trim = settled_service(frozen, files, bound)?;
+                    }
                 }
             }
-            // Releases a pinned reader can still reach stay PENDING (design 7.1).
             let batch = trim.is_some().then_some(&mut trimmed);
-            let bound = self.inner.mounted_root.device.reuse_bound();
-            // Below the hold, a fence that only advances the reuse generation
-            // does not spend a COW unit replacing an identical ROOT record.
-            let unchanged = frozen.below_hold && frozen.unchanged && touched.is_empty()
-                && trim.is_none() && !files.has_orphans();
+            // Below the hold, or while the only work is a mount-time orphan
+            // the service could not take, a fence that only advances the
+            // reuse generation does not spend a COW unit replacing an
+            // identical ROOT record. A cut at R stays at R (DEV-222(2)).
+            let unchanged = (frozen.below_hold || files.next_recovered_orphan().is_some())
+                && frozen.unchanged && touched.is_empty() && trim.is_none() && !files.reclaims_orphans();
             let fs_height = u64::from(files.root_pointer().level);
             let txn = if unchanged {
                 files.prepare_fence(bound)?
@@ -9467,6 +9472,31 @@ fn metadata_estimate(paths: &super::txn::ReservationPaths, edits: u64) -> Option
 /// within two adjacent leaves), the inode, and the TRIM item in the orphan
 /// object. Each is priced as a full edit path, as reserve_data prices a run's
 /// up to 256 contiguous inserts, rather than one path per item (review M7).
+/// DEV-227(1a): a cleanup-service step the gross estimate refuses on a
+/// volume holding one ROOT is settled on a private copy of the preparation
+/// and admitted when that post-image still covers R at its own geometry.
+/// The grant is the blocks the copy allocated, through main's release gate.
+/// At or below R no step can keep R, and no copy is made.
+fn settled_service<W: Wait + 'static>(
+    frozen: &mut FrozenGeneration<W>,
+    files: &FilesView<W>,
+    bound: u64,
+) -> Result<Option<Grant>, ops::Error> {
+    let Ok(floor) = files.single_root_floor() else { return Ok(None) };
+    if files.free_capacity().1 <= floor.units {
+        return Ok(None);
+    }
+    let mut trial = files.admission_copy(files.store().sibling())?;
+    let mut batch = None;
+    trial.prepare_commit_trimming(bound, Some(&mut batch))?;
+    let (blocks, units) = trial.free_capacity();
+    let Ok(after) = trial.single_root_floor() else { return Ok(None) };
+    if batch.is_none() || !(Stock { blocks, units }).covers(after) {
+        return Ok(None);
+    }
+    let spent = trial.admission_allocated().saturating_sub(files.admission_allocated());
+    Ok(frozen.ledger.reserve(frozen.free_blocks, spent, Operation::Truncate).ok())
+}
 fn trim_batch_estimate(paths: &super::txn::ReservationPaths) -> Option<Estimate> {
     let mut estimate = metadata_estimate(paths, 3)?;
     estimate.space_changes = estimate.space_changes.checked_add(2 * (ops::TRIM_BATCH as u64 + 2))?;

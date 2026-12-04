@@ -2880,6 +2880,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn next_service(&self) -> Option<u64> { self.next_trim().or_else(|| self.next_recovered_orphan()) }
     /// Whether the cleanup service owes a step.
     pub fn has_service_work(&self) -> bool { self.next_service().is_some() }
+    /// Whether `reclaim_orphans` has an orphan to reclaim at this
+    /// publication: one with work that the bounded service does not own.
+    pub fn reclaims_orphans(&self) -> bool {
+        let bounded = self.bounded_recovery();
+        self.orphans.iter().any(|(_, orphan)| orphan.work && !(bounded && orphan.unvalidated))
+    }
     /// The COW paths of the next publication's service step: its file's
     /// items and its TRIM item under the orphan object.
     pub fn next_trim_paths(&self) -> Result<Option<txn::ReservationPaths>, Error> {
