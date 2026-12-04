@@ -182,6 +182,41 @@ fn last_snapshot_delete_keeps_the_single_root_floor() {
     }
 }
 
+// #3542 review: with edits in the open generation, the last-snapshot delete
+// publishes that generation before its settled trial. It must not first
+// write back unrelated dirty mappings, whose ordinary grants the two-ROOT
+// exact gate refuses here (FREE equals the global reserve), when the
+// deletion's own single-root successor is funded.
+#[test]
+fn last_snapshot_delete_does_not_write_back_unrelated_mappings() {
+    let path = std::env::temp_dir()
+        .join(format!("breenfs-snapshot-exit-mapped-{}.img", std::process::id()));
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../breenfs-host-tests/tests/fixtures/snapshot_exit.py");
+    let output = std::process::Command::new("python3")
+        .arg(fixture).arg(&path).arg("1000").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let recorder = Arc::new(RecordingDevice::new(image).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let dir = fs.open(2).unwrap();
+    assert_eq!(fs.statfs().unwrap().available_blocks, 0);
+    let fill = fs.open(fs.lookup(2, b"fill").unwrap()).unwrap();
+    fs.mapping_io(&fill).unwrap().publish(&mut |_| Ok(())).unwrap();
+    fill.map.shared_stores(&[0x72; 4096], false);
+    assert!(fill.map.has_dirty());
+    // A release, admitted at no ordinary headroom, leaves the open
+    // generation with an edit.
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_DELETE, b"kept", 0), Ok(0));
+    assert_eq!(status(fs.as_ref(), &dir).roots, 1);
+    assert!(fill.map.has_dirty(), "the delete wrote back an unrelated mapping");
+    fill.map.shared_stores(&[], false);
+    drop(fill);
+    let _ = fs.shutdown("snapshot-exit-mapped", u64::MAX);
+}
+
 #[test]
 fn create_and_clone_are_fsync_class_and_delete_refuses_live_roots() {
     let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
