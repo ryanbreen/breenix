@@ -371,8 +371,9 @@ fn check_packet_pool(code: &str) {
     assert_eq!(reserve.matches(".try_reserve_exact(").count(), 1, "reserve packet slots exactly once");
     assert!(reserve.find(".try_reserve_exact(") < reserve.find("while "), "reserve slots before DMA runs");
     // Publication leaks the reserved Vec in place (#3428, ef4571f7d): the
-    // slice is exactly the provisioned slots, and nothing reallocates after
-    // DMA backing exists, so a partial pool cannot fail or move at publication.
+    // slice is exactly the provisioned slots, and `finish` makes no
+    // reallocating call after DMA backing exists, so a partial pool cannot
+    // fail or move at publication.
     let finish = fn_bodies(code, "finish")[0];
     assert!(
         finish.contains("slots: self.slots.leak(),"),

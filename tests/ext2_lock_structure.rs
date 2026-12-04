@@ -19,8 +19,8 @@
 //!      decision (`task::park::sleepable_braked`), so this is pinned there.
 //!      Since E2.7 (#3321) x86 syscalls run with interrupts enabled:
 //!      `rust_syscall_handler` enables them after kill custody opens and
-//!      before it dispatches (B1: without that every x86 syscall ran with
-//!      IF=0 and could never park), a syscall's park baseline records IRQs
+//!      before it dispatches (B1: without that, x86 syscalls ran with IF=0
+//!      and could not park), a syscall's park baseline records IRQs
 //!      unmasked on both architectures, and `classify` refuses a masked
 //!      context whose baseline does not mask them.
 //!   3. `Ext2ReadGuard`/`Ext2WriteGuard::drop` release the inner guard
@@ -789,8 +789,8 @@ fn negative_gate_deciding_by_hand_is_rejected() {
 #[test]
 fn negative_x86_syscall_without_interrupt_enable_is_rejected() {
     // The B1 regression at its new home: with no enable before the dispatch,
-    // every x86 syscall runs with IF=0 and an unmasked baseline refuses
-    // each park in it as IrqsMasked.
+    // x86 syscalls run with IF=0 and an unmasked baseline refuses their
+    // parks as IrqsMasked.
     let park = repo_text("kernel/src/task/park.rs");
     let core = repo_text("kernel/src/task/park_core.rs");
     let handler = repo_text("kernel/src/syscall/handler.rs");

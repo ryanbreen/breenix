@@ -358,7 +358,7 @@ fn dup_exec_and_row_drop_keep_cleanup_outside_pm() {
         }
     }
     // Extracted entries go into the caller's closes, in room it reserved
-    // before taking PROCESS_MANAGER (push_reserved never allocates).
+    // before taking PROCESS_MANAGER (push_reserved writes into that room).
     assert!(contains(
         &function(&fd, "close_cloexec"),
         "push_reserved(&mutcloses.entries,"

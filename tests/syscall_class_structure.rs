@@ -570,8 +570,8 @@ fn shard_index_reads_are_exact_and_still_shard_only() {
                 "{file}: {ty}::{name} uses its CPU for more than one shard add:\n{body}"
             );
         }
-        // No reader looks at one shard: every other use of the array is a
-        // whole-array iteration.
+        // No reader looks at one shard: the array's other uses are
+        // whole-array iterations.
         let indexed = code.matches("COUNTERS[").count();
         assert_eq!(indexed, bodies.len(), "{file}: COUNTERS is indexed outside {ty}::{name}");
         let total = method_bodies(&code, ty, "total");

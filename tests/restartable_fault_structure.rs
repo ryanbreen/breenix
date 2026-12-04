@@ -289,7 +289,7 @@ fn a_killed_fault_arms_its_interrupt_after_remasking() {
 /// Since #3383 the delivery hands its user-stack copy to `export_signal` as
 /// the writer, so the rule is checked where the writer runs: `export_signal`
 /// masks interrupts only around the export and calls the writer after that
-/// section, and the writer the delivery passes masks nothing itself.
+/// section, and the writer the delivery passes does not mask interrupts.
 #[test]
 fn x86_xstate_is_written_outside_the_masked_export() {
     let fpu = rust_code(&repo_text("kernel/src/arch_impl/x86_64/fpu.rs"));

@@ -70,9 +70,9 @@ fi
 # A few suites parse kernel source with syn, quote and proc-macro2 or read JSON
 # with serde_json (the root Cargo.toml's dev-dependencies). Build exactly those
 # crates from tools/structure-deps (its own workspace, committed Cargo.lock,
-# its own target directory, never the root target/) with the toolchain that
-# compiles the suite, and pass them with --extern. A std-only suite never
-# loads them. A tree without tools/structure-deps (a fixture) or a host whose
+# its own target directory tools/structure-deps/target, not the root target/)
+# with the toolchain that compiles the suite, and pass them with --extern. A
+# std-only suite does not reference them, so rustc does not load them. A tree without tools/structure-deps (a fixture) or a host whose
 # build fails compiles std-only, so a suite that needs the crates fails to
 # compile and stays red.
 EXTERN_ARGS=()
