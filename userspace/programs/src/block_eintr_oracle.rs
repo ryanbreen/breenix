@@ -27,17 +27,18 @@
 //! must run before the reads end. An attempt that misses either repeats with
 //! a longer hold, up to the last, and a race the last hold misses is a FAIL.
 //!
-//! Every read of a file here first gives back the kernel's cached copies of
-//! it (`POSIX_FADV_DONTNEED`), and stage 2 does so before each pass, so each
+//! Each file read here first gives back the kernel's cached copies of it
+//! (`POSIX_FADV_DONTNEED`), and stage 2 does so before each pass, so each
 //! read reaches the block device. Since E3-10 (#3392) the block cache, which
-//! holds ext2's file data, is a thirty-second of RAM: 16 MiB on the gate's
-//! 512 MiB machine, where it was 8 MiB. Both files now stay resident after
-//! stage 1, so stage 2's passes were served from memory, never parked, and
-//! the race went unexercised at every hold. Before, the two files together
-//! overran the cache and each pass evicted the blocks the next one needed,
-//! which is the only reason the passes reached the device. A miss for the
-//! not-parked case names the device reads the cache counted during its
-//! passes (`/proc/block/cache`), so a read served from memory shows.
+//! holds ext2's file data, is a thirty-second of RAM: about 16 MiB on the
+//! gate's 512 MiB machine, where it was 8 MiB. Both files then stayed
+//! resident after stage 1, so stage 2's passes were served from memory and
+//! did not park, and the race went unexercised at the last hold in 50 of 50
+//! service-sequence boots. Before, the two files together overran the cache
+//! and each pass evicted the blocks the next one needed, which is how the
+//! passes reached the device. A miss for the not-parked case names the
+//! device reads the cache counted during its passes (`/proc/block/cache`),
+//! so a read served from memory shows.
 //!
 //! Both outcomes are printed as a single pinned marker line. The line is
 //! emitted twice because console output interleaves at byte granularity, so a
@@ -105,7 +106,7 @@ fn drop_cached(fd: Fd, stage: &'static str) -> Result<(), Failure> {
 }
 
 /// The device reads the block cache has counted (`device_reads` in
-/// `/proc/block/cache`), or None when it cannot be read.
+/// `/proc/block/cache`), if that file can be read.
 fn device_reads() -> Option<u64> {
     let fd = fs::open(BLOCK_CACHE, fs::O_RDONLY).ok()?;
     let mut buf = [0u8; 512];
@@ -351,7 +352,7 @@ const SIG_STAGES: RaceStages = RaceStages {
 
 /// What one attempt's reads saw: whether the watcher's SIGCHLD was handled
 /// before they ended, and the device reads the block cache counted across
-/// them (None when `/proc/block/cache` could not be read).
+/// them, if `/proc/block/cache` could be read.
 struct HeldReads {
     handled: bool,
     device_reads: Option<u64>,

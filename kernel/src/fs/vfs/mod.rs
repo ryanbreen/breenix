@@ -523,7 +523,7 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// data lives in a cache of its own (ext2's, in the block cache) gives
     /// back that cache's clean copies of `[offset, offset + len)` (`len` 0: to
     /// the end of the file), so a later read of the range reaches the device.
-    /// Advice: it reports nothing and may do nothing. Called with no lock held.
+    /// Advice: it returns no error. Called with no lock held.
     fn advise_dontneed(&self, _node: &VNode, _offset: u64, _len: u64) {}
     /// Fill `pages`, consecutive file pages of `node` that a population
     /// claimed, and report each one Data, Hole or Error; a page left

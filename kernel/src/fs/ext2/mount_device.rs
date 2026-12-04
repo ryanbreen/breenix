@@ -48,7 +48,7 @@ impl MountDevice {
     /// the end of the file), so the next read of the range reaches the
     /// device. ext2's file data lives in the block cache, not in a page cache
     /// the VFS drops. The pointer blocks the walk reads stay cached. Returns
-    /// the device blocks given back; an uncached mount gives back none.
+    /// the device blocks given back, 0 for an uncached mount.
     pub(super) fn release_clean_data(
         &self,
         inode: &super::Ext2Inode,
