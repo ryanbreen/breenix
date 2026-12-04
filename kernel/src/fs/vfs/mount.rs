@@ -323,25 +323,59 @@ const VIEW_NAME: usize = 16;
 /// entry edits here) advance it holding the table. A walk that finds its view
 /// not stale answered from the table as it still is, including any live read
 /// it made, so the syscall acts on the mounts that table selects.
+///
+/// The `live` view (`NamespaceView::live`) copies no entry: it reads each
+/// question, the namespace root included, from the table when it is asked,
+/// as the walk did before views, and its `stale` is false.
 pub struct NamespaceView {
     /// The namespace root's mount and root inode, as `find_mount("/")` and
     /// `root_inode` give them (`usize::MAX` and 0 with no `/` entry).
-    pub mount: usize,
-    pub root: u64,
+    mount: usize,
+    root: u64,
     /// The path cache's topology generation, read under the same acquisition.
-    pub topology: u64,
+    topology: u64,
     fs: Result<Arc<dyn FileSystem>, Errno>,
     covers: [(InodeKey, Entered); VIEW_COVERS],
     cover_count: usize,
     virtuals: [(InodeKey, u8, [u8; VIEW_NAME]); VIEW_VIRTUALS],
     virtual_count: usize,
     complete: bool,
+    live: bool,
 }
 
 impl NamespaceView {
-    /// As `filesystem(id)`; only the namespace root's is held.
+    /// A view with no copied entry, whose `stale` is false: each question
+    /// reads the live table, one acquisition per question, as main's walk
+    /// did. A walk whose copied views keep going stale finishes on it.
+    pub fn live() -> Self {
+        NamespaceView {
+            mount: usize::MAX,
+            root: 0,
+            topology: 0,
+            fs: Err(Errno(crate::syscall::errno::ENOENT)),
+            covers: [((0, 0), Entered::Virtual); VIEW_COVERS],
+            cover_count: 0,
+            virtuals: [((0, 0), 0, [0; VIEW_NAME]); VIEW_VIRTUALS],
+            virtual_count: 0,
+            complete: false,
+            live: true,
+        }
+    }
+
+    /// The namespace root's mount and root inode (`usize::MAX` and 0 with no
+    /// `/` entry): copied, or for the live view read as `Mount::root()` and
+    /// `root_inode` read them.
+    pub fn root(&self) -> (usize, u64) {
+        if self.live {
+            let mount = find_mount("/").unwrap_or(usize::MAX);
+            return (mount, root_inode(mount).unwrap_or(0));
+        }
+        (self.mount, self.root)
+    }
+
+    /// As `filesystem(id)`; only a copied view's namespace root is held.
     pub fn filesystem(&self, id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
-        if id == self.mount {
+        if id == self.mount && !self.live {
             return self.fs.clone();
         }
         filesystem(id)
@@ -374,9 +408,10 @@ impl NamespaceView {
         covered_parent(id)
     }
 
-    /// The table has changed since the copy (a lock-free load).
+    /// The table has changed since the copy (a lock-free load). The live view
+    /// copied no entry, so this is false for it.
     pub fn stale(&self) -> bool {
-        path_cache::topology() != self.topology
+        !self.live && path_cache::topology() != self.topology
     }
 
     fn copy(&mut self, entry: &MountPoint) -> bool {
@@ -421,6 +456,7 @@ pub fn namespace_view() -> NamespaceView {
         virtuals: [((0, 0), 0, [0; VIEW_NAME]); VIEW_VIRTUALS],
         virtual_count: 0,
         complete: true,
+        live: false,
     };
     view.complete = table.iter().all(|entry| view.copy(entry));
     drop(table);
