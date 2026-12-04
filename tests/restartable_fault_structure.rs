@@ -383,14 +383,145 @@ fn xstate_delivery_check(source: &str) -> Result<(), String> {
             }
         }
     }
+    // Follow-up review of #3531: names delivery.rs gives a masking function
+    // mask too. An import's local name (alias, group or plain) of a masking
+    // function, a `<local>::disable`/`<local>::without_interrupts` through an
+    // imported `interrupts` module, and, to a fixed point, a delivery.rs
+    // function whose body masks.
+    let mut names: Vec<String> = Vec::new();
+    for (path, local) in use_imports(&code) {
+        let last = path.last().map(String::as_str).unwrap_or("");
+        let parent = path.len().checked_sub(2).map(|i| path[i].as_str()).unwrap_or("");
+        let masking_fn = MASKS.iter().any(|mask| last.contains(mask.trim_end_matches('!')))
+            || (last == "disable" && parent == "interrupts");
+        if masking_fn && local != "_" {
+            names.push(local.clone());
+        }
+        if last == "interrupts" && local != "_" {
+            names.push(format!("{local}::disable"));
+            names.push(format!("{local}::without_interrupts"));
+        }
+        if last == "*" && parent == "interrupts" {
+            names.push("disable".into());
+        }
+    }
+    let masks_in = |body: &str, names: &[String]| -> Option<String> {
+        MASKS.iter().find(|mask| body.contains(*mask)).map(|mask| mask.to_string())
+            .or_else(|| names.iter().find(|name| has_word(body, name)).cloned())
+    };
+    loop {
+        let before = names.len();
+        for (name, open, close) in &spans {
+            if !names.contains(name) && masks_in(&code[*open..=*close], &names).is_some() {
+                names.push(name.clone());
+            }
+        }
+        if names.len() == before {
+            break;
+        }
+    }
     for &i in &chain {
         let (name, open, close) = &spans[i];
-        let body = &code[*open..=*close];
-        if let Some(mask) = MASKS.iter().find(|mask| body.contains(*mask)) {
+        if let Some(mask) = masks_in(&code[*open..=*close], &names) {
             return Err(format!("`{name}`, on the xstate export's delivery path, masks interrupts (`{mask}`)"));
         }
     }
     Ok(())
+}
+
+/// Whether `name` (a path such as `irq::disable` allowed) occurs in `code`
+/// with no identifier character on either side.
+fn has_word(code: &str, name: &str) -> bool {
+    let bytes = code.as_bytes();
+    let ident = |b: u8| b == b'_' || b.is_ascii_alphanumeric();
+    code.match_indices(name).any(|(at, _)| {
+        (at == 0 || !ident(bytes[at - 1])) && bytes.get(at + name.len()).map_or(true, |b| !ident(*b))
+    })
+}
+
+/// Each name a `use` declaration in blanked code brings into scope, as
+/// (full path, local name): `use a::{b as c, d::*}` gives
+/// (`a::b`, `c`) and (`a::d::*`, `*`).
+fn use_imports(code: &str) -> Vec<(Vec<String>, String)> {
+    fn tokens(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '_' || c.is_ascii_alphanumeric() {
+                let start = i;
+                while i < chars.len() && (chars[i] == '_' || chars[i].is_ascii_alphanumeric()) {
+                    i += 1;
+                }
+                out.push(chars[start..i].iter().collect());
+                continue;
+            }
+            if c == ':' && chars.get(i + 1) == Some(&':') {
+                out.push("::".into());
+                i += 2;
+                continue;
+            }
+            if "{},*".contains(c) {
+                out.push(c.to_string());
+            }
+            i += 1;
+        }
+        out
+    }
+    fn tree(tokens: &[String], pos: &mut usize, prefix: &[String], out: &mut Vec<(Vec<String>, String)>) {
+        let mut path = prefix.to_vec();
+        while *pos < tokens.len() {
+            match tokens[*pos].as_str() {
+                "{" => {
+                    *pos += 1;
+                    while *pos < tokens.len() && tokens[*pos] != "}" {
+                        tree(tokens, pos, &path, out);
+                        if tokens.get(*pos).map(String::as_str) == Some(",") {
+                            *pos += 1;
+                        }
+                    }
+                    *pos += 1;
+                    return;
+                }
+                "*" => {
+                    path.push("*".into());
+                    *pos += 1;
+                    out.push((path, "*".into()));
+                    return;
+                }
+                "::" => *pos += 1,
+                "," | "}" => break,
+                segment => {
+                    path.push(segment.to_string());
+                    *pos += 1;
+                    if tokens.get(*pos).map(String::as_str) == Some("as") {
+                        let local = tokens.get(*pos + 1).cloned().unwrap_or_default();
+                        *pos += 2;
+                        out.push((path, local));
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some(local) = path.last().cloned() {
+            if path.len() > prefix.len() {
+                out.push((path, local));
+            }
+        }
+    }
+    let bytes = code.as_bytes();
+    let mut out = Vec::new();
+    for (at, _) in code.match_indices("use ") {
+        if at > 0 && (bytes[at - 1] == b'_' || bytes[at - 1].is_ascii_alphanumeric()) {
+            continue;
+        }
+        let Some(end) = code[at..].find(';') else { continue };
+        let toks = tokens(&code[at + 4..at + end]);
+        let mut pos = 0;
+        tree(&toks, &mut pos, &[], &mut out);
+    }
+    out
 }
 
 /// Review of #3531: a mask around the whole `export_signal` call leaves its
@@ -406,9 +537,35 @@ fn x86_xstate_delivery_masked_around_the_export_is_rejected() {
     // The same mask one call up, around the planned-frame install.
     let install = "install_user_handler_x86_64(\n        &mut PlanTarget { plan },";
     assert_eq!(source.matches(install).count(), 1, "the planned-frame install in delivery.rs");
-    let caller = source.replacen(install, &format!("crate::arch_disable_interrupts();\n    {install}"), 1);
+    let caller = source.replacen(install, &format!("unsafe {{ crate::arch_disable_interrupts() }};\n    {install}"), 1);
     let error = xstate_delivery_check(&caller).expect_err("a mask in a delivery caller passed");
     assert!(error.contains("`install_planned_frame`"), "unexpected message: {error}");
+}
+
+/// Follow-up review of #3531: the same wrap through a name delivery.rs gives
+/// a masking function (an import alias, a group import, a module alias, a
+/// local wrapper function).
+#[test]
+fn x86_xstate_delivery_masked_through_an_alias_is_rejected() {
+    let source = repo_text("kernel/src/signal/delivery.rs");
+    let call = "fpu::export_signal(thread_id, |image| target.write(fp_addr, image))";
+    let anchor = "use crate::memory::anon_map::PrepareWriteError;\n";
+    assert_eq!(source.matches(call).count(), 1, "the export call in delivery.rs");
+    assert_eq!(source.matches(anchor).count(), 1, "the import anchor in delivery.rs");
+    for (import, callee) in [
+        ("use crate::arch_without_interrupts as with_irqs_off;", "with_irqs_off"),
+        ("use crate::{arch_without_interrupts as with_irqs_off, memory};", "with_irqs_off"),
+        ("use x86_64::instructions::{interrupts as irq, port};", "irq::without_interrupts"),
+        ("use x86_64::instructions::interrupts::without_interrupts;", "without_interrupts"),
+        ("fn with_irqs_off<R>(f: impl FnOnce() -> R) -> R { crate::arch_without_interrupts(f) }", "with_irqs_off"),
+    ] {
+        let mutated = source
+            .replacen(anchor, &format!("{anchor}{import}\n"), 1)
+            .replacen(call, &format!("{callee}(|| {call})"), 1);
+        let error = xstate_delivery_check(&mutated)
+            .expect_err(&format!("a mask through `{import}` passed"));
+        assert!(error.contains("`install_user_handler_x86_64`"), "`{import}`: unexpected message: {error}");
+    }
 }
 
 /// The x86 continuation's own return to Ring 3 resumes user time, as the
