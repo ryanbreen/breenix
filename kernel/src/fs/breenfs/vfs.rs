@@ -9537,7 +9537,7 @@ fn deferred_orphans_fit<W: Wait + 'static>(
     if live.1 <= floor.units {
         return Ok(None);
     }
-    let mut trial = files.admission_copy(files.store().sibling())?;
+    let mut trial = files.pricing_copy(files.store().sibling())?;
     trial.price_deferred_orphans(true);
     match trial.prepare_commit_trimming(bound, None) {
         Ok(_) => {}

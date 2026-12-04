@@ -1291,6 +1291,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let txn = self.txn.admission_copy(store)?;
         Ok(Self::from_state(state, txn))
     }
+    /// `admission_copy` of a preparation that has drained its dirty data:
+    /// the copy keeps the transaction's allocations but not the drained
+    /// blocks' bytes, which only reads and serialization use. For a trial
+    /// that prices a publication and is then dropped (DEV-261(3)).
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn pricing_copy(&self, store: S) -> Result<Self, Error> {
+        let state = self.copy_state_without_data(true)?;
+        let txn = self.txn.admission_copy(store)?;
+        Ok(Self::from_state(state, txn))
+    }
 
     #[cfg(any(test, target_os = "none", target_os = "breenix"))]
     pub(super) fn admission_allocated(&self) -> u64 {
@@ -1318,7 +1328,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// replay. A restartable copy takes them whole; its seed has no staged
     /// operation and no private data.
     fn copy_state(&self, whole: bool) -> Result<CopiedState, Error> {
-        if whole && (self.staged.is_some() || !self.data.is_empty()) {
+        if whole && !self.data.is_empty() {
+            return Err(Error::EIO);
+        }
+        self.copy_state_without_data(whole)
+    }
+    /// `copy_state`, leaving private data buffers out of the copy.
+    fn copy_state_without_data(&self, whole: bool) -> Result<CopiedState, Error> {
+        if whole && self.staged.is_some() {
             return Err(Error::EIO);
         }
         let staging = match &self.staging {
