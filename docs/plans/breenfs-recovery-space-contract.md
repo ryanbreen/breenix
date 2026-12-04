@@ -24,7 +24,67 @@ unfunded allocator below R. Ordinary allocation and root creation stop
 at H (`available_single_root`); releases and overwrite renames stop at R
 (`release_single_root`, and `trial_release`'s post-image must cover R);
 atime touches are dropped below H; the cleanup service keeps R0; and a
-one-ROOT writable mount reclaims no orphan itself.
+one-ROOT writable mount reclaims itself only the orphans a release priced.
+That last clause was false at 093259a4c and is true from 582222889; see
+"#3571 review Critical" below.
+
+### #3571 review Critical: a file unlinked while open
+
+The review found the allocator option (a) assumed away. A file unlinked
+while open is admitted as a release that prices only its unlink, since its
+deletion waits for the last close, and `set_inode_open` takes no grant when
+it closes. `reclaim_orphans` then deleted the whole file (`delete_inode`) in
+the commit after the close, on a one-ROOT mount too, outside the cleanup
+service and below R or R0.
+
+It holds. Check, committed at 563da7850 before the fix:
+`tools/vfs-host-tests/tests/snapshot_ioctl.rs`
+`file_unlinked_while_open_near_r_is_reclaimed_above_r0`
+opens the 1,800-extent file of the new `linked-N` fixture at U = R + 30
+(R = 971, R0 = 139, heights (2, 1)), unlinks it and closes it. The sync
+after the close must succeed, and each durable cut must hold R0 and mount
+writable until the file is gone. Red at 093259a4c: the sync fails with
+ENOSPC at `OrphanCut { units: 1001, r: 971, r0: 139, extents: 1800,
+inode: true }`. Green from 582222889. In the host run at f5c74557d the
+sync succeeded and the worker reclaimed the file in 112 more passes. Each
+durable cut held R0 at its own tree heights (139 units at the start, 61 at
+the end, after the trees shrank) and remounted writable. The lowest cut held
+943 units and the last 3,279.
+
+Fix, 582222889: the in-core orphan index gains a `service` flag, meaning no
+release priced the orphan's deletion. It is set for orphans found at mount,
+as `unvalidated` was, and for an orphan whose file was open when its last
+link went. On a one-ROOT mount `reclaim_orphans` skips these, and the
+cleanup service reclaims them one bounded step per publication under its R0
+grant (`next_recovered_orphan`, `reclaims_orphans`). Volumes with more than
+one ROOT are unchanged.
+
+An orphan closed at its unlink keeps main's reclaim in the next commit.
+Near R its release settles privately, and `trial_release`'s post-image
+includes that reclaim and must cover R. Far above R the estimate is granted
+and main's path runs (DEV-250(2b)); this PR does not change that path. An
+uncommitted probe on the same fixture unlinked the closed file at seven
+stocks from R + 60 to R + 2,000: it was refused (ENOSPC) up to R + 1,400,
+and at R + 2,000 it was reclaimed with each durable cut holding R0 and
+mounting writable.
+
+Cost: the service takes one step per publication, so a one-ROOT volume now
+reclaims N files unlinked while open in at least N back-to-back
+publications after their close, where main reclaimed them in one commit.
+Several service steps in one publication, each under its own R0 grant, would
+remove that cost. That changes DEV-251(1)'s one-step-per-publication rule,
+so it is left for a coordinator ruling and not done here.
+
+DEV-39(2) details:
+
+- **A flag, not a second index.** `service` is a third bool beside `work`
+  and `unvalidated` in the one orphan map (DEV-88(1)), so a close still
+  flips flags without allocating. Reason: the service already owns orphans
+  found at mount; widening which orphans it owns changes no interface, lock
+  order or on-disk item.
+- **One fixture kind.** `recovery_space.py` gains `linked-N`, the
+  `orphan-N` file still linked as `next`, so the check reuses the
+  1,800-extent geometry the review's example names.
 
 | Where | Before (5d64203e6) | Now |
 | --- | --- | --- |
