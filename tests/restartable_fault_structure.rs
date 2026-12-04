@@ -289,7 +289,9 @@ fn a_killed_fault_arms_its_interrupt_after_remasking() {
 /// Since #3383 the delivery hands its user-stack copy to `export_signal` as
 /// the writer, so the rule is checked where the writer runs: `export_signal`
 /// masks interrupts only around the export and calls the writer after that
-/// section, and the writer the delivery passes does not mask interrupts.
+/// section, the writer the delivery passes does not mask interrupts, and the
+/// delivery.rs functions on the path to the export call contain no masking
+/// call (`xstate_delivery_check`).
 #[test]
 fn x86_xstate_is_written_outside_the_masked_export() {
     let fpu = rust_code(&repo_text("kernel/src/arch_impl/x86_64/fpu.rs"));
@@ -302,12 +304,111 @@ fn x86_xstate_is_written_outside_the_masked_export() {
     for mask in ["disable_interrupts", "interrupts::disable"] {
         assert!(!export.contains(mask), "`export_signal` masks interrupts (`{mask}`) outside its one section");
     }
-    let code = rust_code(&repo_text("kernel/src/signal/delivery.rs"));
-    let call = delimited(&code, "fpu::export_signal(", b'(', b')');
-    assert!(call.contains(".write("), "the delivery no longer writes the xstate image through `export_signal`'s writer");
-    for mask in ["without_interrupts", "disable_interrupts", "interrupts::disable"] {
-        assert!(!call.contains(mask), "the xstate writer masks interrupts (`{mask}`)");
+    if let Err(error) = xstate_delivery_check(&repo_text("kernel/src/signal/delivery.rs")) {
+        panic!("{error}");
     }
+}
+
+/// Each `fn NAME` in blanked code with the byte span of its braced body.
+fn function_spans(code: &str) -> Vec<(String, usize, usize)> {
+    let bytes = code.as_bytes();
+    let ident = |b: u8| b == b'_' || b.is_ascii_alphanumeric();
+    let mut spans = Vec::new();
+    for (at, _) in code.match_indices("fn ") {
+        if at > 0 && ident(bytes[at - 1]) {
+            continue;
+        }
+        let name_start = at + 3;
+        let name_end = name_start + code[name_start..].bytes().take_while(|b| ident(*b)).count();
+        if name_end == name_start {
+            continue;
+        }
+        let Some(open) = code[name_end..].find(|c| c == '{' || c == ';').map(|o| name_end + o) else { continue };
+        if bytes[open] != b'{' {
+            continue;
+        }
+        let mut depth = 0usize;
+        for (offset, &b) in bytes[open..].iter().enumerate() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    spans.push((code[name_start..name_end].to_string(), open, open + offset));
+                    break;
+                }
+            }
+        }
+    }
+    spans
+}
+
+/// The delivery half of `x86_xstate_is_written_outside_the_masked_export`,
+/// over `signal/delivery.rs` source text. `export_signal` restores the
+/// interrupt state it found before calling its writer, so the writer runs
+/// unmasked only when its caller is unmasked: the function holding the
+/// export call, and each delivery.rs function that reaches it through
+/// delivery.rs calls, contains no masking call (review of #3531).
+fn xstate_delivery_check(source: &str) -> Result<(), String> {
+    const MASKS: &[&str] = &["without_interrupts", "disable_interrupts", "interrupts::disable", "mask_irq", "asm!"];
+    let code = rust_code(source);
+    let call = delimited(&code, "fpu::export_signal(", b'(', b')');
+    if !call.contains(".write(") {
+        return Err("the delivery no longer writes the xstate image through `export_signal`'s writer".into());
+    }
+    for mask in MASKS {
+        if call.contains(mask) {
+            return Err(format!("the xstate writer masks interrupts (`{mask}`)"));
+        }
+    }
+    let at = code.find("fpu::export_signal(").expect("the export call");
+    let spans = function_spans(&code);
+    let enclosing = (0..spans.len())
+        .filter(|&i| spans[i].1 < at && at < spans[i].2)
+        .min_by_key(|&i| spans[i].2 - spans[i].1)
+        .ok_or("the export call is in no function")?;
+    // The enclosing function, then each function calling one already found.
+    let mut chain = vec![enclosing];
+    let mut next = 0;
+    while next < chain.len() {
+        let callee = format!("{}(", spans[chain[next]].0);
+        next += 1;
+        for (i, (_, open, close)) in spans.iter().enumerate() {
+            let body = &code[*open..=*close];
+            let calls = body.match_indices(&callee).any(|(offset, _)| {
+                offset == 0 || !(body.as_bytes()[offset - 1] == b'_' || body.as_bytes()[offset - 1].is_ascii_alphanumeric())
+            });
+            if calls && !chain.contains(&i) {
+                chain.push(i);
+            }
+        }
+    }
+    for &i in &chain {
+        let (name, open, close) = &spans[i];
+        let body = &code[*open..=*close];
+        if let Some(mask) = MASKS.iter().find(|mask| body.contains(*mask)) {
+            return Err(format!("`{name}`, on the xstate export's delivery path, masks interrupts (`{mask}`)"));
+        }
+    }
+    Ok(())
+}
+
+/// Review of #3531: a mask around the whole `export_signal` call leaves its
+/// writer running masked, since `export_signal` restores the state it found.
+#[test]
+fn x86_xstate_delivery_masked_around_the_export_is_rejected() {
+    let source = repo_text("kernel/src/signal/delivery.rs");
+    let call = "fpu::export_signal(thread_id, |image| target.write(fp_addr, image))";
+    assert_eq!(source.matches(call).count(), 1, "the export call in delivery.rs");
+    let wrapped = source.replacen(call, &format!("crate::arch_without_interrupts(|| {call})"), 1);
+    let error = xstate_delivery_check(&wrapped).expect_err("a mask around the export call passed");
+    assert!(error.contains("`install_user_handler_x86_64`"), "unexpected message: {error}");
+    // The same mask one call up, around the planned-frame install.
+    let install = "install_user_handler_x86_64(\n        &mut PlanTarget { plan },";
+    assert_eq!(source.matches(install).count(), 1, "the planned-frame install in delivery.rs");
+    let caller = source.replacen(install, &format!("crate::arch_disable_interrupts();\n    {install}"), 1);
+    let error = xstate_delivery_check(&caller).expect_err("a mask in a delivery caller passed");
+    assert!(error.contains("`install_planned_frame`"), "unexpected message: {error}");
 }
 
 /// The x86 continuation's own return to Ring 3 resumes user time, as the
