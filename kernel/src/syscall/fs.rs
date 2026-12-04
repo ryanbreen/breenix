@@ -473,7 +473,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         Err(errno) => return SyscallResult::Err(errno),
     };
     // Bound namespace contention so the syscall returns to signal delivery.
-    for _ in 0..16 {
+    let mut retries = crate::fs::vfs::open_retries::OpenRetries::new();
+    loop {
         // The mount table this attempt's walk and flags_at must both see.
         let topology = crate::fs::vfs::path_cache::topology();
         let resolve = if want_creat && want_excl {
@@ -491,7 +492,11 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         let mount_flags = crate::fs::vfs::mount::flags_at(&resolved.path);
         // A mount or unmount since the walk began could pair the walk's
         // target with another mount's flags; resolve again before acting.
-        if crate::fs::vfs::path_cache::topology() != topology {
+        // These retries have their own budget, and once it is spent the
+        // attempt acts as main's did, without this check: mount churn alone
+        // cannot end the open in EAGAIN or spend a create race's attempts
+        // (DEV-234(2)).
+        if retries.retry_topology(crate::fs::vfs::path_cache::topology() != topology) {
             continue;
         }
 
@@ -566,7 +571,10 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
             let entry = match sys_open_create(&resolved, flags, mode, &cred, mount_flags) {
                 Ok(entry) => entry,
-                Err(Errno(EEXIST)) if !want_excl => continue,
+                Err(Errno(EEXIST)) if !want_excl && retries.retry_race() => continue,
+                Err(Errno(EEXIST)) if !want_excl => {
+                    return SyscallResult::Err(super::errno::EAGAIN as u64);
+                }
                 Err(error) => return SyscallResult::Err(error.into()),
             };
             return sys_open_install(reserved, entry);
@@ -628,7 +636,6 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         }
         return sys_open_install(reserved, entry);
     }
-    SyscallResult::Err(super::errno::EAGAIN as u64)
 }
 
 /// A modifying open holds its descriptor slot before entering the filesystem.
