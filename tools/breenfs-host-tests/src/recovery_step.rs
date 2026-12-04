@@ -41,7 +41,6 @@ fn reap(before: PricedCut, after: PricedCut) -> SettledStep {
         after,
         peak: REAP,
         kind: StepKind::Ordinary,
-        deletion_in_progress: None,
     }
 }
 
@@ -96,7 +95,7 @@ fn publish_reap(
     };
     let grant = ledger.reserve_settled(
         installed.generation,
-        step.before.free.blocks,
+        step.before.free,
         blocks,
         Operation::DeleteSnapshot,
         step,
@@ -144,7 +143,7 @@ fn reserve_result(
     step: SettledStep,
 ) -> Result<(), Error> {
     let grant =
-        ledger.reserve_settled(step.before.generation, step.before.free.blocks, step.peak.blocks, operation, step)?;
+        ledger.reserve_settled(step.before.generation, step.before.free, step.peak.blocks, operation, step)?;
     ledger.release(grant);
     Ok(())
 }
@@ -267,7 +266,6 @@ fn below_floor_only_funded_nondecreasing_steps_rebuild() {
                 units: peak,
             },
             kind: StepKind::Rebuild,
-            deletion_in_progress: None,
         };
         assert_eq!(
             reserve_result(&mut ledger, Operation::DeleteSnapshot, step),
@@ -358,7 +356,6 @@ fn deletion_suffix_has_priority_and_only_installed_promotion_funds_retry() {
     let after_drop = protected.after;
     let fence = SettledStep {
         kind: StepKind::Rebuild,
-        deletion_in_progress: Some(2),
         peak: Stock {
             blocks: 0,
             units: 0,
@@ -368,13 +365,14 @@ fn deletion_suffix_has_priority_and_only_installed_promotion_funds_retry() {
     let retry = reap(after_drop, cut(236, FLOOR));
     let promotion = SettledStep {
         kind: StepKind::DeletionRoute(2),
-        deletion_in_progress: Some(2),
         ..reap(after_drop, cut(636, FLOOR))
     };
     let installed = promotion.after;
     let retried = reap(installed, cut(477, FLOOR));
+    ledger.begin_deletion(2).unwrap();
     let decisions = [protected, fence, retry, promotion, retried]
         .map(|step| reserve_result(&mut ledger, operation, step));
+    ledger.end_deletion(2);
     assert_eq!(
         decisions,
         [
@@ -394,14 +392,14 @@ fn settled_candidates_cannot_share_an_installed_cut() {
     let before = cut(640, FLOOR);
     let step = reap(before, cut(481, FLOOR));
     let first = ledger.reserve_settled(
-        before.generation, before.free.blocks, REAP.blocks, Operation::Allocate, step,
+        before.generation, before.free, REAP.blocks, Operation::Allocate, step,
     ).unwrap();
     let second = ledger.reserve_settled(
-        before.generation, before.free.blocks, REAP.blocks, Operation::Allocate, step,
+        before.generation, before.free, REAP.blocks, Operation::Allocate, step,
     );
     assert_eq!(second.err(), Some(Error::ENOSPC));
     ledger.release(first);
-    let stale = ledger.reserve_settled(before.generation + 1, before.free.blocks,
+    let stale = ledger.reserve_settled(before.generation + 1, before.free,
         REAP.blocks, Operation::Allocate, step);
     assert_eq!(stale.err(), Some(Error::ENOSPC), "a fence keeps stock but changes the cut");
 }
@@ -410,17 +408,17 @@ fn settled_candidates_cannot_share_an_installed_cut() {
 fn protected_route_excludes_a_second_route_but_allows_funded_ordinary_work() {
     let mut ledger = Ledger::new(0);
     let before = cut(640, FLOOR);
-    let ordinary = SettledStep {
-        deletion_in_progress: Some(2),
-        ..reap(before, cut(481, FLOOR))
-    };
+    let ordinary = reap(before, cut(481, FLOOR));
     let other = SettledStep {
         kind: StepKind::DeletionRoute(3),
         ..ordinary
     };
+    ledger.begin_deletion(2).unwrap();
+    assert_eq!(ledger.begin_deletion(3), Err(Error::ENOSPC));
     let decisions = [other, ordinary]
         .map(|step| reserve_result(&mut ledger, Operation::DeleteSnapshot, step));
     assert_eq!(decisions, [Err(Error::ENOSPC), Ok(())]);
+    ledger.end_deletion(2);
 }
 
 #[test]
@@ -437,7 +435,6 @@ fn settled_grant_requires_blocks_even_when_units_fit() {
         after: start,
         peak: Stock { blocks: 1001, units: 1 },
         kind: StepKind::Ordinary,
-        deletion_in_progress: None,
     };
     assert_eq!(step.check(), Err(Error::ENOSPC));
     let after = PricedCut {
@@ -458,7 +455,7 @@ fn edge_mount(kind: &str, mount: usize) -> (Arc<RecordingDevice>, Arc<BreenFs<No
         "breenfs-recovery-edge-{}-{mount}.img", std::process::id()
     ));
     let generated = std::process::Command::new("python3")
-        .args([concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/recovery_space.py")])
+        .args([concat!(env!("CARGO_MANIFEST_DIR"), "/../breenfs-host-tests/tests/fixtures/recovery_space.py")])
         .arg(&path).arg(kind).output().unwrap();
     assert!(generated.status.success(), "{generated:?}");
     let bytes = std::fs::read(&path).unwrap();
@@ -505,9 +502,9 @@ fn a_zero_block_settled_grant_excludes_a_competing_candidate() {
     let mut ledger = Ledger::new(0);
     let before = cut(640, FLOOR);
     let fence = SettledStep { peak: Stock { blocks: 0, units: 0 }, ..reap(before, before) };
-    let grant = ledger.reserve_settled(1, before.free.blocks, 0, Operation::Allocate, fence).unwrap();
+    let grant = ledger.reserve_settled(1, before.free, 0, Operation::Allocate, fence).unwrap();
     assert_eq!(
-        ledger.reserve_settled(1, before.free.blocks, 0, Operation::Allocate, fence).err(),
+        ledger.reserve_settled(1, before.free, 0, Operation::Allocate, fence).err(),
         Some(Error::ENOSPC)
     );
     ledger.release(grant);
@@ -521,9 +518,29 @@ fn an_ordinary_grant_invalidates_a_gross_free_receipt() {
     let step = reap(before, cut(481, FLOOR));
     let grant = ledger.reserve(before.free.blocks, 4, Operation::Allocate).unwrap();
     assert_eq!(
-        ledger.reserve_settled(1, before.free.blocks, REAP.blocks, Operation::Allocate, step).err(),
+        ledger.reserve_settled(1, before.free, REAP.blocks, Operation::Allocate, step).err(),
         Some(Error::ENOSPC)
     );
     ledger.release(grant);
     assert!(reserve_result(&mut ledger, Operation::Allocate, step).is_ok());
+}
+
+#[test]
+fn charged_units_must_match_even_when_charged_blocks_match() {
+    let mut ledger = Ledger::new(0);
+    let gross = cut(640, FLOOR);
+    let grant = ledger.reserve(gross.free.blocks, 4, Operation::Allocate).unwrap();
+    let uncharged = ledger.uncharged(gross.free);
+    assert_eq!(uncharged, Stock { blocks: gross.free.blocks - 4, units: gross.free.units - 4 });
+    let before = PricedCut {
+        free: Stock { blocks: uncharged.blocks, units: gross.free.units },
+        ..gross
+    };
+    let mut step = reap(before, cut(481, FLOOR));
+    assert_eq!(ledger.reserve_settled(1, gross.free, REAP.blocks, Operation::Allocate, step).err(),
+               Some(Error::ENOSPC));
+    step.before.free = uncharged;
+    let candidate = ledger.reserve_settled(1, gross.free, REAP.blocks, Operation::Allocate, step).unwrap();
+    ledger.release(candidate);
+    ledger.release(grant);
 }

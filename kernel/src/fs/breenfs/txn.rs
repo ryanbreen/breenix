@@ -252,6 +252,10 @@ impl<S: NodeStore> NodeStore for View<'_, S> {
         }
         let node = self.base.read_node(ptr)?;
         if let Some(reads) = self.reads.borrow_mut().as_mut() {
+            // Recovery retains these decodings for the lifetime of its
+            // candidate. Charge them here, rather than charging a streaming
+            // read whose decoding dies when its path unwinds.
+            self.base.memory_work(64 * 1024)?;
             // A cache: a refused entry is only read again later.
             let _ = reads.put(ptr.addr, (ptr, node.clone()));
         }
@@ -1788,36 +1792,32 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
     }
     fn edit_work(&mut self, tree: u8) -> Result<(), btree::Error> {
         self.item_work(1)?;
-        let result = (|| {
-            if let Some(work) = &mut self.txn.recovery {
-                if tree == 2 {
-                    if work.space_edits == work.edit_limit { return Err(space::Error::ENOSPC.into()); }
-                    work.space_edits += 1;
-                }
+        if let Some(work) = self.txn.recovery.as_mut().filter(|_| tree == 2) {
+            if work.space_edits == work.edit_limit {
+                return self.bridge(Err(space::Error::ENOSPC.into()));
             }
-            Ok(())
-        })();
-        self.bridge(result)
+            work.space_edits += 1;
+        }
+        Ok(())
     }
     fn item_changed(&mut self, key: Key, old: Option<&[u8]>, new: Option<&[u8]>) -> Result<(), btree::Error> {
         if self.tree != 2 { return Ok(()); }
-        let result = (|| {
-            if let Some(work) = &mut self.txn.recovery {
-                let delta = i64::from(new.is_some()) - i64::from(old.is_some());
-                match key.item_type {
-                    format::REF => { work.ref_edits += 1; work.ref_delta += delta; }
-                    format::DEAD => { work.dead_edits += 1; work.dead_delta += delta; }
-                    format::PENDING => {
-                        work.pending_delta += delta;
+        if let Some(work) = &mut self.txn.recovery {
+            let delta = i64::from(new.is_some()) - i64::from(old.is_some());
+            match key.item_type {
+                format::REF => { work.ref_edits += 1; work.ref_delta += delta; }
+                format::DEAD => { work.dead_edits += 1; work.dead_delta += delta; }
+                format::PENDING => {
+                    work.pending_delta += delta;
+                    let result = (|| {
                         let pending = new.map(format::Pending::decode).transpose()?;
-                        work.pending.put(key.offset, pending).map_err(no_memory)?;
-                    }
-                    _ => {}
+                        work.pending.put(key.offset, pending).map_err(no_memory)
+                    })();
+                    if let Err(error) = result { return self.bridge(Err(error)); }
                 }
+                _ => {}
             }
-            Ok(())
-        })();
-        self.bridge(result)?;
+        }
         if key.item_type != format::FREE { return Ok(()); }
         let length = |payload: Option<&[u8]>| {
             payload.map_or(Ok(0), |bytes| {

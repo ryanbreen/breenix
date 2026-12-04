@@ -789,6 +789,7 @@ pub fn search<S: NodeStore>(store: &S, root: BlockPtr, key: Key) -> Result<Optio
         same_tree(&node, &child)?;
         node = child;
     }
+    store.item_work(u64::from(node.len().max(1).ilog2()) + 1)?;
     let Ok(i) = node.items.binary_search_by_key(&key, |e| e.0) else {
         return Ok(None);
     };
@@ -809,6 +810,7 @@ pub fn search_in<S: NodeStore, R>(
     let tree = node.header.tree;
     let mut upper = None;
     while node.header.level > 0 {
+        store.item_work(u64::from(node.len().ilog2()) + 2)?;
         let i = node.route(key);
         if key < node.key(0) {
             return Ok(found(tree, None));

@@ -115,24 +115,26 @@ pub struct SettledStep {
     /// Actual allocation demand funded from starting FREE before credit.
     pub peak: Stock,
     pub kind: StepKind,
-    /// The durable ROOT ID whose deletion suffix owns the held stock.
-    pub deletion_in_progress: Option<u64>,
 }
 
 impl SettledStep {
     /// Check before publishing or exposing the candidate. A refusal leaves
     /// the installed cut and queued work available for the next attempt.
     pub fn check(self) -> Result<(), Error> {
+        self.check_with_route(None)
+    }
+
+    fn check_with_route(self, route: Option<u64>) -> Result<(), Error> {
         if !self.before.free.covers(self.peak) {
             return Err(Error::ENOSPC);
         }
         let allowed = match self.kind {
-            StepKind::DeletionRoute(id) => self.deletion_in_progress.is_none_or(|owner| owner == id),
+            StepKind::DeletionRoute(id) => route == Some(id),
             _ if self.before.free.covers(self.before.deletion_floor) => {
                 self.after.free.covers(self.after.deletion_floor)
             }
             StepKind::Rebuild => {
-                self.deletion_in_progress.is_none()
+                route.is_none()
                     && self.after.free.covers(self.before.free)
                     && self.before.deletion_floor.covers(self.after.deletion_floor)
             }
@@ -166,6 +168,7 @@ pub struct Ledger {
     // longer. Each is still released one at a time (E24 coordinator 601(4)).
     retired: u64,
     settled_candidate: bool,
+    deletion_route: Option<u64>,
 }
 
 impl Ledger {
@@ -176,6 +179,7 @@ impl Ledger {
             outstanding: 0,
             retired: 0,
             settled_candidate: false,
+            deletion_route: None,
         }
     }
 
@@ -253,8 +257,37 @@ impl Ledger {
         Ok(Grant { blocks, settled: false })
     }
 
+    /// Start a certified deletion route. Its successor publications own the
+    /// route until the first productive promotion restores the remaining floor.
+    pub fn begin_deletion(&mut self, root: u64) -> Result<(), Error> {
+        if self.deletion_route.is_some() || self.settled_candidate {
+            return Err(Error::ENOSPC);
+        }
+        self.deletion_route = Some(root);
+        Ok(())
+    }
+
+    /// Finish a route after its terminal cut installs, or cancel before its
+    /// first publication.
+    pub fn end_deletion(&mut self, root: u64) {
+        assert_eq!(self.deletion_route, Some(root));
+        assert!(!self.settled_candidate);
+        self.deletion_route = None;
+    }
+
+    /// Retain the worst possible loss of whole runs for each granted block
+    /// whose physical position is undecided. A one-block allocation can
+    /// consume one unit, so charging only one unit per four blocks is unsafe.
+    pub fn uncharged(&self, free: Stock) -> Stock {
+        let charged = self.charged();
+        Stock {
+            blocks: free.blocks.saturating_sub(charged),
+            units: free.units.saturating_sub(charged),
+        }
+    }
+
     /// Admission of a privately settled candidate through the gross ledger.
-    /// `free_blocks` is the raw ledger input, as in `reserve`. The step's
+    /// `free` is the raw ledger input, as in `reserve`. The step's
     /// starting stock must match the installed cut after competing claims.
     /// The caller supplies the installed generation and current FREE count
     /// under the mount write lock, and holds the grant through install or
@@ -262,19 +295,20 @@ impl Ledger {
     pub fn reserve_settled(
         &mut self,
         installed_generation: u64,
-        free_blocks: u64,
+        free: Stock,
         blocks: u64,
         operation: Operation,
         step: SettledStep,
     ) -> Result<Grant, Error> {
         if self.settled_candidate
             || step.before.generation != installed_generation
-            || free_blocks.checked_sub(self.charged()) != Some(step.before.free.blocks)
+            || self.charged() > free.blocks
+            || self.uncharged(free) != step.before.free
         {
             return Err(Error::ENOSPC);
         }
-        step.check()?;
-        let mut grant = self.reserve(free_blocks, blocks, operation)?;
+        step.check_with_route(self.deletion_route)?;
+        let mut grant = self.reserve(free.blocks, blocks.max(step.peak.blocks), operation)?;
         grant.settled = true;
         self.settled_candidate = true;
         Ok(grant)

@@ -1368,6 +1368,61 @@ The kernel mount, checker verdict and production callers still use their
 existing interfaces. The fixture supplies the recursive floor at each
 settled geometry. Slice 3 owns the durable appraisal and activation.
 
+
+### Slice 3 pre-wiring checks
+
+The streaming census charges a 512 KiB workspace for the decoded path
+and transient read buffers. A cold fetch still counts against the
+fetch meter. Decodings retained in a trial's transaction cache are
+charged 64 KiB each for the lifetime of the trial. The FREE, DEAD and
+PENDING indices have their own charges. A restart bound charges at most
+`1,636N` actions and `5N+1` fetches for a SPACE tree of `N` nodes.
+The per-node item bound is `2*778 + 4*20 = 1,636`. The four typed range scans have
+disjoint records except for PENDING, which is read twice, and the fifth
+scan counts topology. Restart also charges up to 24 fetches and 480
+actions per already-scanned root. With an empty suffix and no earlier
+roots the conservative restart check covers up to 2,563 nodes by
+item actions and 104,857 nodes by fetches. The actual suffix and
+the 32 MiB workspace reduce those limits. Initial handoff with no intermediate checkpoint uses the
+metered work of the actual scan.
+
+DEV-39(2) custody detail. The reservation ledger owns the identity of
+an active deletion route across grants. A settled receipt describes
+the step; the ledger supplies the owner and recomputes the stock net of
+competing claims. A scalar grant without a physical placement can
+cost one usable unit per granted block, so the pre-wiring ledger uses
+that bound. The installed-tree check derives REF, DEAD and PENDING
+deltas, net SPACE topology change and FS item changes from both cuts.
+The PENDING receipt counts changed installed keys.
+
+#### Exact repricing at a SPACE split
+
+A host fixture with one named root sharing the default tree starts at
+SPACE level 1 with 442 nodes and FREE of 1,639,118 blocks and 409,779
+units. One 4 KiB write in a sparse hole installs at SPACE level 2,
+leaving 1,637,313 blocks and 409,328 units. That write COWs the shared
+root; deleting the named root then creates one DEAD parent with 441
+outgoing references. The actual settled reap uses 88,820 item actions
+and 13,345 fetches after the allocator census, and allocates 1,780
+blocks. The v1 checker reports only underfull-node warnings both before
+the write and after the published root deletion. The host reproducer
+and logs are in `~/Library/Caches/fastr-rollout/2026-12-03/d10pr3/`.
+
+Deleting the named root directly from the shared input leaves no
+DEAD parent and stays at SPACE level 1. The ordinary write changes
+both facts with the same root count.
+
+The measured reap exceeds the 41,936 actions available to the
+entire foreground reprice on this volume. It does so at one named
+root, even before adding a delete, fence, promotion, or ordered retry
+to the charge. Pricing only the current shared REF is insufficient
+because the unchanged root count can become an exclusive drop after
+an ordinary write. A positive root-count cap with the existing exact
+cold trial therefore needs a different pricing method or certificate
+renewal outside foreground admission. The wiring needs a decision on
+that boundary under DEV-39(2); the test above supplies a reachable
+post-write input to check the decision. <!-- claim-lint:ok: shared-space-growth.log and shared-space-control-deletion.log contain the host replay counts and the no-write deletion control. -->
+
 For later implementation, run the scoped deterministic checks according
 to DEV-30, with no effort-suite run. The coordinator can authorize a targeted
 ARM64 acceptance or matched pair for the publication and allocator

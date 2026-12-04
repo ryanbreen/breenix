@@ -7,7 +7,7 @@ use super::{
     format::{self, BlockPtr, Extent, Inode, Pending, Root, Superblock, BLOCK_SIZE, NODE_SIZE},
     ops::{key, TrimMark, ORPHAN_OBJECT},
     ordered::OrderedMap,
-    reserve::{PricedCut, SettledStep, StepKind, Stock},
+    reserve::{Ledger, PricedCut, SettledStep, StepKind, Stock},
     space,
     txn::{SpaceState, Transaction},
 };
@@ -22,6 +22,9 @@ const MAX_STEPS: u64 = 16_384;
 const MAX_ITEMS: u64 = 4_194_304;
 const MAX_FETCHES: u64 = 524_288;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
+// A streaming walk retains one decoded path and a single decoding's raw
+// bytes and occupancy buffer. Trial caches are charged separately.
+const WALK_SCRATCH: usize = 512 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -125,7 +128,7 @@ impl Meter {
         self.scratch.set(0);
         self.limited.set(false);
         self.count(1, 0, 0)?;
-        self.bytes(&self.scratch, 512 * 1024)
+        self.bytes(&self.scratch, WALK_SCRATCH)
     }
 
     fn as_tree(&self, result: Result<(), Error>) -> Result<(), btree::Error> {
@@ -145,7 +148,6 @@ struct Store<'a> {
 impl NodeStore for Store<'_> {
     fn get(&self, addr: u64) -> Result<Vec<u8>, btree::Error> {
         self.fetch_work()?;
-        self.memory_work(64 * 1024)?;
         if let Some(bytes) = self.overlay.get(&addr) {
             return format::copied(bytes).map_err(Into::into);
         }
@@ -277,6 +279,7 @@ fn generation(sb: &Superblock) -> Result<u64, Error> {
 }
 
 fn census(store: Store<'_>, sb: &Superblock) -> Result<Census, Error> {
+    store.meter.bytes(&store.meter.scratch, WALK_SCRATCH)?;
     let mut txn = Transaction::new_recovery(store, sb.space_root, generation(sb)?)?;
     let mut roots = Vec::new();
     let mut named_roots = 0;
@@ -448,7 +451,7 @@ fn edit_inode(
         )?;
     }
     let final_batch = batch.len() <= limit;
-    let item_edits = batch.len().min(limit);
+    let mut item_edits = batch.len().min(limit);
     for (k, extent) in batch.into_iter().take(limit) {
         if let Some(mut e) = extent {
             let keep = stop.saturating_sub(k.offset) / block;
@@ -470,16 +473,20 @@ fn edit_inode(
         for k in [key(ino, format::INLINE, 0), trim] {
             if btree::search(&txn.view(), r.root, k)?.is_some() {
                 txn.recovery_shrink(&mut r.root, k, None)?;
+                item_edits += 1;
             }
         }
         txn.recovery_shrink(&mut r.root, inode_key, None)?;
         txn.recovery_shrink(&mut r.root, key(ORPHAN_OBJECT, format::ORPHAN, ino), None)?;
+        item_edits += 2;
     } else {
         if inode.nblocks != old_blocks {
             txn.recovery_shrink(&mut r.root, inode_key, Some(&inode.encode()))?;
+            item_edits += 1;
         }
         if eof.is_some() && final_batch {
             txn.recovery_shrink(&mut r.root, trim, None)?;
+            item_edits += 1;
         }
     }
     txn.update_root(id, r)?;
@@ -501,6 +508,7 @@ fn prepare(
     census: &Census,
     action: Action,
     price: &impl Price,
+    ledger: &Ledger,
 ) -> Result<Candidate, Error> {
     store.meter.trial()?;
     store.memory_work(census.index_bytes)?;
@@ -514,7 +522,7 @@ fn prepare(
     let mut txn = Transaction::new_owned_continuing(store, sb.space_root, generation(sb)?, state)?;
     let before = PricedCut {
         generation: sb.generation,
-        free: stock(txn.free_capacity()),
+        free: ledger.uncharged(stock(txn.free_capacity())),
         deletion_floor: price.floor(geometry(
             sb.generation,
             sb.space_root,
@@ -577,7 +585,7 @@ fn prepare(
     let next = prepared.superblock();
     let after = PricedCut {
         generation: next.generation,
-        free: stock(txn.free_capacity()),
+        free: ledger.uncharged(stock(txn.free_capacity())),
         deletion_floor: price.floor(geometry(
             next.generation,
             next.space_root,
@@ -589,7 +597,7 @@ fn prepare(
         blocks: 4 * units,
         units,
     };
-    if after.free.blocks != next.free_blocks {
+    if txn.free_capacity().0 != next.free_blocks {
         return Err(Error::Invalid);
     }
     if matches!(action, Action::Promote { .. })
@@ -606,7 +614,6 @@ fn prepare(
         } else {
             StepKind::Rebuild
         },
-        deletion_in_progress: None,
     };
     budget.check()?;
     // Price the actual starting ranges, including private nodes retired
@@ -626,7 +633,9 @@ fn prepare(
     pending
         .try_reserve_exact(work.pending.len())
         .map_err(|_| Error::Memory)?;
-    pending.extend(work.pending.iter().map(|(&k, &value)| (k, value)));
+    pending.extend(work.pending.iter().filter_map(|(&key, &value)| {
+        (census.pending.get(&key).copied() != value).then_some((key, value))
+    }));
     let mut released = Vec::new();
     released
         .try_reserve_exact(work.released.len())
@@ -731,7 +740,8 @@ fn retry(
     action: Action,
     price: &impl Price,
 ) -> Result<Option<Candidate>, Error> {
-    match prepare(store, sb, census, action, price) {
+    let ledger = Ledger::new(sb.global_reserve);
+    match prepare(store, sb, census, action, price, &ledger) {
         Ok(candidate) => Ok(Some(candidate)),
         Err(_) if store.meter.limited.get() => Err(Error::Limit),
         Err(Error::RecoverySpace) => Ok(None),
@@ -763,14 +773,21 @@ fn promotion(
     Ok(None)
 }
 
-/// The index is rebuilt at a restart cut by streaming five SPACE walks.
-/// Each node has at most 778 item slots. Per-walk routing and item scans
-/// are charged at the cold-read cost on restart.
-fn restart_fits(now: Work, total: Work, nodes: u64) -> bool {
-    let Some(items) = nodes.checked_mul(5 * (778 + 20)) else {
+/// Restart does one topology walk and four typed range walks. Only
+/// PENDING appears in two scans. Account for four routing probes per node
+/// and the extra root fetch when opening the reconstructed transaction.
+/// The skipped roots of the original scan need three probes each at restart:
+/// the SPACE lookup and two empty marker ranges, each at most eight nodes.
+fn restart_fits(now: Work, total: Work, nodes: u64, skipped_roots: usize) -> bool {
+    let skipped_fetches = 24 * skipped_roots as u64;
+    let Some(items) = nodes.checked_mul(2 * 778 + 4 * 20)
+        .and_then(|items| items.checked_add(20 * skipped_fetches))
+    else {
         return false;
     };
-    let Some(fetches) = nodes.checked_mul(5) else {
+    let Some(fetches) = nodes.checked_mul(5)
+        .and_then(|fetches| fetches.checked_add(1 + skipped_fetches))
+    else {
         return false;
     };
     total
@@ -806,6 +823,7 @@ pub fn evaluate(
         },
         selected,
     )?;
+    let ledger = Ledger::new(selected.global_reserve);
     let mut current = selected.clone();
     let mut receipts = Vec::new();
     let mut restart_cuts = Vec::new();
@@ -881,30 +899,30 @@ pub fn evaluate(
                 }
             }
             if matures {
-                let fence = prepare(reader, &current, &census, Action::Fence, price)?;
+                let fence = prepare(reader, &current, &census, Action::Fence, price, &ledger)?;
                 let checkpoint = fence.prepared.superblock().clone();
                 drop(fence);
                 if promotion(reader, &checkpoint, &census, price)?.is_some() {
-                    candidate = Some(prepare(reader, &current, &census, Action::Fence, price)?);
+                    candidate = Some(prepare(reader, &current, &census, Action::Fence, price, &ledger)?);
                 }
             }
         }
         let candidate = candidate.ok_or(Error::RecoverySpace)?;
         meter.bytes(
             &meter.retained,
-            2 * (core::mem::size_of::<Receipt>() + core::mem::size_of::<(Work, u64)>()),
+            2 * (core::mem::size_of::<Receipt>() + core::mem::size_of::<(Work, u64, usize)>()),
         )?;
         restart_cuts.try_reserve(1).map_err(|_| Error::Memory)?;
         receipts.try_reserve(1).map_err(|_| Error::Memory)?;
         receipts.push(candidate.receipt);
         current = advance_overlay(&mut census, candidate, &mut overlay, &meter)?;
-        restart_cuts.push((meter.work.get(), census.state.recovery_space_nodes()));
+        restart_cuts.push((meter.work.get(), census.state.recovery_space_nodes(), root_cursor));
     };
     let work = meter.work.get();
     if !restart_cuts
         .into_iter()
         .rev()
-        .all(|(cut, nodes)| restart_fits(cut, work, nodes))
+        .all(|(cut, nodes, skipped_roots)| restart_fits(cut, work, nodes, skipped_roots))
     {
         return Err(Error::Limit);
     }
@@ -940,11 +958,12 @@ pub fn replay(
     };
     let mut census = census(store, installed)?;
     let empty = OrderedMap::<u64, Vec<u8>>::new();
+    let ledger = Ledger::new(installed.global_reserve);
     for receipt in &certificate.receipts {
         if receipt.promotion_bound > reader_bound() {
             return Err(Error::Pinned(receipt.promotion_bound));
         }
-        let candidate = prepare(store, installed, &census, receipt.action, price)?;
+        let candidate = prepare(store, installed, &census, receipt.action, price, &ledger)?;
         if candidate.receipt != *receipt {
             return Err(Error::Stale);
         }
