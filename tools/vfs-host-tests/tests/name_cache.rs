@@ -1439,18 +1439,19 @@ fn a_mount_after_the_view_moves_the_create_and_the_unlink() {
     drop(over);
 }
 
-// A walk whose view goes stale on each attempt gives up with EAGAIN, as sys_open_from
-// does for its own bound: it neither returns an answer from a table that
-// changed under it nor lets the unlink callback edit.
+// A walk whose view goes stale on each of its attempts finishes on the live
+// table, as main's walk resolved every pathname (DEV-234(2)): its answer and
+// its edit are the ones main gives for the table, and no EAGAIN, which main
+// never returns from a walk. The churn runs only after a view copy, so the
+// table holds still once the walk stops copying.
 #[test]
-fn a_walk_out_of_restarts_neither_answers_nor_edits() {
+fn a_walk_out_of_restarts_finishes_on_the_live_table() {
     use crate::fs::native_namei::unlink_from;
-    use crate::syscall_errno::EAGAIN;
     use mount::acquisition_test::{after_views, views_left};
     use std::{cell::Cell, rc::Rc};
     let (_registry, root) = fixture();
     let m = root.dir(root.root, b"m");
-    root.file(m, b"leaf");
+    let below = root.file(m, b"leaf");
     let cred = Credentials::kernel();
     let entry = move |id, fs: Arc<BreenFs<NoWait>>, fs_root| {
         mount::MountPoint::new(id, b"/m".to_vec(), "breenfs", MountFlags::default(),
@@ -1458,40 +1459,48 @@ fn a_walk_out_of_restarts_neither_answers_nor_edits() {
     };
 
     // Each copy is followed by an unmount of the /m it copied and a new
-    // mount over /m: each attempt's crossing names a retired mount.
-    let (id, fs, fs_root, _) = unregistered_with_leaf();
+    // mount over /m: each attempt's crossing names a retired mount. Main
+    // opens the leaf of the mount over /m when the walk resolves.
+    let (id, fs, fs_root, attrs) = unregistered_with_leaf();
     mount::register(entry(id, fs, fs_root)).unwrap();
-    let current = Rc::new(Cell::new(id));
+    let current = Rc::new(Cell::new((id, attrs.ino)));
     let replaced = current.clone();
     after_views(64, Box::new(move || {
-        mount::unmount(replaced.get(), true).unwrap();
-        let (id, fs, fs_root, _) = unregistered_with_leaf();
+        mount::unmount(replaced.get().0, true).unwrap();
+        let (id, fs, fs_root, attrs) = unregistered_with_leaf();
         mount::register(entry(id, fs, fs_root)).unwrap();
-        replaced.set(id);
+        replaced.set((id, attrs.ino));
     }));
-    let got = resolve_from(b"/m/leaf", true, None, &cred).map(|r| r.target);
+    let got = resolve_from(b"/m/leaf", true, None, &cred).map(|r| match r.target {
+        Target::Inode { mount, ino, .. } => Some((mount.0, ino)),
+        _ => None,
+    });
     assert!(views_left() < 64, "the table changed after a view");
-    mount::unmount(current.get(), true).unwrap();
-    assert!(matches!(got, Err(errno) if errno == EAGAIN as u64), "exhausted walk: {got:?}");
+    let over = Registered(current.get().0);
+    assert_eq!(got, Ok(Some(current.get())), "exhausted open answers as main: the leaf above the cover");
+    drop(over);
 
     // Each copy is followed by a mount and unmount elsewhere, while /m
-    // stays: no attempt may call the unlink callback on a stale view.
+    // stays. Main's unlink edits the leaf in the mount over /m, once.
     let (id, fs, fs_root, _) = unregistered_with_leaf();
     mount::register(entry(id, fs.clone(), fs_root)).unwrap();
-    let _over = Registered(id);
+    let over = Registered(id);
     after_views(64, Box::new(|| {
         let elsewhere = mount::mount("/elsewhere", "procfs");
         mount::unmount(elsewhere, true).unwrap();
     }));
-    let calls = Cell::new(0);
+    let edits = Cell::new(Vec::new());
     let unlinked = unlink_from(b"/m/leaf", None, &cred, &|parent, name| {
-        calls.set(calls.get() + 1);
+        let mut seen = edits.take();
+        seen.push(parent.mount);
+        edits.set(seen);
         parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
     })
     .map(|resolved| resolved.is_none());
     assert!(views_left() < 64, "the table changed after a view");
-    assert!(matches!(unlinked, Err(errno) if errno == EAGAIN as u64), "exhausted unlink: {unlinked:?}");
-    assert_eq!(calls.get(), 0, "the callback never ran on a stale view");
+    assert_eq!((unlinked, edits.take()), (Ok(true), vec![id]), "exhausted unlink edits as main, once, in the new mount");
     let above = fs.lookup_open(&fs.open(fs_root).unwrap(), b"leaf").map(|node| node.ino);
-    assert!(above.is_ok(), "the leaf above the cover is kept");
+    assert_eq!(above, Err(Errno(ENOENT)), "the leaf above the cover is removed");
+    assert_eq!(root.assert_entry(m, b"leaf").map(|attrs| attrs.ino), Some(below), "the leaf below the cover is kept");
+    drop(over);
 }
