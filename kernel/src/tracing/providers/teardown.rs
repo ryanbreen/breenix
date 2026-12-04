@@ -2948,7 +2948,16 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     // never-published address space on failure and must not strip a live
     // process of the address space it is still running on.
     let corrupt = crate::memory::process_memory::x86_corrupt_executable_fixture();
-    let used_before = frame_allocator_used_frames();
+    // DEV-248(4): the failed execs' frame verdict counts the frames this
+    // thread claims in the window (`frame_tally`), not the global used count,
+    // which heap growth (#3302) and other CPUs' frames move.
+    let failed_window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
+    let failed_roots_before = PT_ROOTS_RETIRED.aggregate();
+    let failed_tables_before = PT_TABLE_FRAMES_RETURNED.aggregate();
+    let failed_leaves_before = LEAF_FRAMES_RETURNED.aggregate();
     let undecided_before = PT_ROOT_DROPPED_UNDECIDED.aggregate();
     let mid_retire_before = PT_ROOT_DROPPED_MID_RETIRE.aggregate();
     let lost_before = PT_RETIRE_FRAMES_LOST.aggregate();
@@ -3004,8 +3013,18 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
             .unwrap_or(false);
         (plain, plain_kept, with_argv, argv_kept, name_kept)
     };
-    let used_after = frame_allocator_used_frames();
-    let balance = used_after as i64 - used_before as i64;
+    let failed_window = failed_window.close();
+    failed_window.print("EXEC_FAILED_PROD");
+    let balance = failed_window.kept() as i64;
+    let failed_roots_retired = PT_ROOTS_RETIRED
+        .aggregate()
+        .saturating_sub(failed_roots_before);
+    let failed_tables_returned = PT_TABLE_FRAMES_RETURNED
+        .aggregate()
+        .saturating_sub(failed_tables_before);
+    let failed_leaves_returned = LEAF_FRAMES_RETURNED
+        .aggregate()
+        .saturating_sub(failed_leaves_before);
     let plain_err = matches!(plain, Err("Segment data out of bounds"));
     let argv_err = matches!(with_argv, Err("Segment data out of bounds"));
     let undecided_delta = PT_ROOT_DROPPED_UNDECIDED
@@ -3053,6 +3072,12 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
         untracked_delta,
         root_slot_refused_delta,
     );
+    crate::serial_println!(
+        "[EXEC_FAILED_RELEASE_CUSTODY:x86:roots={}:tables={}:leaves={}]",
+        failed_roots_retired,
+        failed_tables_returned,
+        failed_leaves_returned,
+    );
     if !plain_err {
         return TestResult::Fail("exec_process did not fail on a corrupt executable");
     }
@@ -3072,8 +3097,33 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     if !name_kept {
         return TestResult::Fail("a failed exec mutated the process identity");
     }
+    if failed_window.reading.overflowed {
+        return TestResult::Fail("a failed x86 exec's frame tally overflowed");
+    }
     if balance != 0 {
         return TestResult::Fail("a failed x86 exec did not return its half-built address space");
+    }
+    // A return of a frame the failed execs did not claim. Other threads'
+    // kernel stacks are the one class exempt (as in #3536's post-scheduler
+    // oracles): on x86, `OracleWindow::close` flushes the stack window with
+    // the tally armed, and that returns the stacks any thread freed before.
+    if failed_window.foreign_beyond_stacks() != 0 {
+        return TestResult::Fail("a failed x86 exec returned a frame it did not claim");
+    }
+    // Anti-vacuity: each failed exec built an unpublished root and mapped the
+    // corrupt image's first leaf before the loader refused it (F4/x86 pins
+    // the same loader on the same fixture at one root and one leaf), and the
+    // tally's non-stack claims are at least the table and leaf frames returned.
+    let failed_tally_kernel_stacks =
+        failed_window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS];
+    if failed_roots_retired != 2
+        || failed_leaves_returned != 2
+        || failed_window.reading.taken.iter().sum::<u64>() - failed_tally_kernel_stacks
+            < failed_tables_returned + failed_leaves_returned
+    {
+        return TestResult::Fail(
+            "a failed x86 exec's frame tally missed its half-built address space",
+        );
     }
     if undecided_delta != 0
         || mid_retire_delta != 0
@@ -3088,7 +3138,13 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     }
 
     let pid_counts_guard = reset_boot_test_pid_counts();
-    let allocator_used_before = frame_allocator_used_frames();
+    // DEV-248(4): the cohort's frame verdict counts the frames this thread
+    // claims in the window (`frame_tally`), not the global used count, which
+    // heap growth (#3302) and other CPUs' frames move.
+    let cohort_window = match crate::memory::frame_tally::OracleWindow::open() {
+        Ok(window) => window,
+        Err(reason) => return TestResult::Fail(reason),
+    };
     let roots_retired_before = PT_ROOTS_RETIRED.aggregate();
     let table_frames_returned_before = PT_TABLE_FRAMES_RETURNED.aggregate();
     let table_frames_lost_before = PT_RETIRE_FRAMES_LOST.aggregate();
@@ -3285,8 +3341,9 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     }
 
     core::sync::atomic::fence(Ordering::Acquire);
+    let cohort_window = cohort_window.close();
+    cohort_window.print("EXEC_COHORT");
 
-    let allocator_used_after = frame_allocator_used_frames();
     let roots_retired_delta = PT_ROOTS_RETIRED
         .aggregate()
         .saturating_sub(roots_retired_before);
@@ -3331,7 +3388,7 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
         cohort_roots = cohort_roots.saturating_add(counts.roots_retired);
         cohort_lost = cohort_lost.saturating_add(counts.table_frames_lost);
     }
-    let allocator_balance = allocator_used_after as i64 - allocator_used_before as i64;
+    let allocator_balance = cohort_window.kept() as i64;
 
     crate::serial_println!(
         "[PT_EXEC_COHORT:x86:children={}:superseded={}:roots={}:returned={}:recorded={}:lost={}:leaf_recorded={}:leaf_released={}:leaf_returned={}:custody_refused={}:decref_unregistered={}:undecided={}:mid_retire={}:no_arch={}:balance={}]",
@@ -3409,8 +3466,30 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     if refusal_counters_after != refusal_counters_before {
         return TestResult::Fail("exec cohort triggered an unexpected frame refusal");
     }
-    if allocator_used_after != allocator_used_before {
+    if cohort_window.reading.overflowed {
+        return TestResult::Fail("exec cohort frame tally overflowed");
+    }
+    if allocator_balance != 0 {
         return TestResult::Fail("exec cohort did not return frame accounting to baseline");
+    }
+    // A return of a frame the cohort did not claim. Other threads' kernel
+    // stacks, which this thread's reclaim passes and the window's closing
+    // stack flush return, are the one class exempt (as in #3536's retire
+    // cohort).
+    if cohort_window.foreign_beyond_stacks() != 0 {
+        return TestResult::Fail("exec cohort returned a frame it did not claim");
+    }
+    // Anti-vacuity: the tally's non-stack claims are at least the table and leaf
+    // frames the custody counters saw come back, which the per-PID and leaf
+    // equalities above pin exactly.
+    let cohort_tally_kernel_stacks =
+        cohort_window.reading.taken[crate::memory::frame_tally::KERNEL_STACKS];
+    if cohort_window.reading.taken.iter().sum::<u64>() - cohort_tally_kernel_stacks
+        < table_frames_returned_delta + leaf_frames_returned_delta
+    {
+        return TestResult::Fail(
+            "exec cohort frame tally missed the cohort's table and leaf frames",
+        );
     }
 
     let parent_reclaim = {
