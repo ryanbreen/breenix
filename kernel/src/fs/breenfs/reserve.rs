@@ -75,6 +75,10 @@ pub enum Operation {
     Truncate,
     RemoveXattr,
     DeleteSnapshot,
+    /// A rename that replaces an existing name: main's ordinary block gate,
+    /// and on a volume holding one ROOT a release's floor R in place of the
+    /// hold (DEV-250(2b)).
+    Rename,
 }
 
 /// Gross FREE blocks and allocatable four-block node units.
@@ -296,7 +300,7 @@ impl Ledger {
         #[cfg(test)]
         super::btree::measurement::mutation(0, 1);
         let available = match operation {
-            Operation::Allocate | Operation::CreateRoot => self.available(free_blocks),
+            Operation::Allocate | Operation::CreateRoot | Operation::Rename => self.available(free_blocks),
             Operation::Unlink
             | Operation::Rmdir
             | Operation::Truncate
@@ -399,6 +403,7 @@ impl Ledger {
     ) -> Result<Grant, Error> {
         let limit = match operation {
             Operation::Allocate | Operation::CreateRoot => self.available_single_root(free_blocks, contract),
+            Operation::Rename => self.available(free_blocks).min(self.release_single_root(free_blocks, contract)),
             Operation::Unlink
             | Operation::Rmdir
             | Operation::Truncate

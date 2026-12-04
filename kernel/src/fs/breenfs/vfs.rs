@@ -8320,15 +8320,31 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 let inode = state.inode(dest.ino)?;
                 self.retain_namespace_victim(state, dest.ino, inode)?
             } else { None };
-            let grant = state.reserve_metadata(&objects, 12, false, dest.is_some(), Operation::Allocate)?;
+            // Replacing a name is a release (DEV-250(2b)): main's block
+            // gate, and on one ROOT the floor R rather than the hold, with
+            // the same settled trial an unlink takes when R refuses it.
+            let operation = if dest.is_some() { Operation::Rename } else { Operation::Allocate };
+            let estimated = state.reserve_metadata(&objects, 12, false, dest.is_some(), operation);
+            let grant = if operation == Operation::Rename && state.release_settles(operation, &estimated) {
+                let bound = self.inner.mounted_root.device.reuse_bound();
+                state.settle_release(operation, bound, |files| files.rename(from_dir, from, to_dir, to, now()))?;
+                None
+            } else {
+                Some(estimated?)
+            };
 
             Ok((grant, objects, dest.map(|dest| dest.ino), pin))
         })?;
         let _edit = self.inner.costs.span(CostOp::Rename, CostPhase::Edit);
         state.path_cache.invalidate_name(from_dir, from, true);
         state.path_cache.invalidate_name(to_dir, to, true);
-        let result = state.files.rename(from_dir, from, to_dir, to, now());
-        state.finish_metadata(&objects, grant, result)?;
+        match grant {
+            Some(grant) => {
+                let result = state.files.rename(from_dir, from, to_dir, to, now());
+                state.finish_metadata(&objects, grant, result)?;
+            }
+            None => state.edited(&objects, Ok(()))?,
+        }
         let orphan = replaced.and_then(|ino| Self::take_orphan_cache_pin(&mut state, ino));
         if let Some(ino) = replaced {
             state.forget_unlinked_cache(ino);
