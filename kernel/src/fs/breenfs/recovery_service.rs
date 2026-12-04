@@ -675,12 +675,16 @@ fn prepare(
     })
 }
 
+/// Install the candidate in `slot`. Out of line, like the producers below,
+/// so evaluate keeps one candidate slot in its frame.
+#[inline(never)]
 fn advance_overlay(
     census: &mut Census,
-    candidate: Candidate,
+    slot: &mut Option<Candidate>,
     overlay: &mut Overlay,
     meter: &Meter,
 ) -> Result<Superblock, Error> {
+    let candidate = slot.take().ok_or(Error::Invalid)?;
     for &(start, length) in &candidate.released {
         while let Some((&addr, _)) = overlay.range(start..start + length).next() {
             overlay.remove(&addr);
@@ -733,28 +737,51 @@ fn install(census: &mut Census, candidate: Candidate, meter: &Meter) -> Superblo
     candidate.prepared.superblock().clone()
 }
 
+/// Candidate producers write through the caller's `slot`. Evaluate runs
+/// on the boot stack under the root mount (64 KiB). Returned by value,
+/// each of its eight producer calls held a separate candidate slot, and
+/// its frame was 20928 bytes; with one slot it is 7600 (ARM64 release).
+#[inline(never)]
 fn retry(
+    slot: &mut Option<Candidate>,
     store: Store<'_>,
     sb: &Superblock,
     census: &Census,
     action: Action,
     price: &impl Price,
-) -> Result<Option<Candidate>, Error> {
+) -> Result<(), Error> {
     let ledger = Ledger::new(sb.global_reserve);
-    match prepare(store, sb, census, action, price, &ledger) {
-        Ok(candidate) => Ok(Some(candidate)),
-        Err(_) if store.meter.limited.get() => Err(Error::Limit),
-        Err(Error::RecoverySpace) => Ok(None),
-        Err(error) => Err(error),
-    }
+    *slot = match prepare(store, sb, census, action, price, &ledger) {
+        Ok(candidate) => Some(candidate),
+        Err(_) if store.meter.limited.get() => return Err(Error::Limit),
+        Err(Error::RecoverySpace) => None,
+        Err(error) => return Err(error),
+    };
+    Ok(())
 }
 
-fn promotion(
+#[inline(never)]
+fn fence(
+    slot: &mut Option<Candidate>,
     store: Store<'_>,
     sb: &Superblock,
     census: &Census,
     price: &impl Price,
-) -> Result<Option<Candidate>, Error> {
+    ledger: &Ledger,
+) -> Result<(), Error> {
+    *slot = Some(prepare(store, sb, census, Action::Fence, price, ledger)?);
+    Ok(())
+}
+
+#[inline(never)]
+fn promotion(
+    slot: &mut Option<Candidate>,
+    store: Store<'_>,
+    sb: &Superblock,
+    census: &Census,
+    price: &impl Price,
+) -> Result<(), Error> {
+    *slot = None;
     let threshold = sb.generation.saturating_sub(1);
     let mut count = 0;
     for pending in census.pending.values() {
@@ -765,12 +792,13 @@ fn promotion(
         }
     }
     while count != 0 {
-        if let Some(candidate) = retry(store, sb, census, Action::Promote { count }, price)? {
-            return Ok(Some(candidate));
+        retry(slot, store, sb, census, Action::Promote { count }, price)?;
+        if slot.is_some() {
+            return Ok(());
         }
         count /= 2;
     }
-    Ok(None)
+    Ok(())
 }
 
 /// Restart does one topology walk and four typed range walks. Only
@@ -855,6 +883,7 @@ pub fn evaluate(
     let mut receipts = Vec::new();
     let mut restart_cuts = Vec::new();
     let mut root_cursor = 0;
+    let mut candidate = None;
     let first_deferred_reap = loop {
         let reader = Store {
             disk: device,
@@ -877,16 +906,15 @@ pub fn evaluate(
             let deferred = if census.state.recovery_dead_count() == 0 {
                 None
             } else {
-                retry(reader, &current, &census, Action::Reap, price)?
-                    .map(|candidate| candidate.receipt)
+                retry(&mut candidate, reader, &current, &census, Action::Reap, price)?;
+                candidate.as_ref().map(|candidate| candidate.receipt)
             };
             break deferred;
         }
-        let mut candidate = None;
         // Keep room to convert eligible releases before approaching the last
         // allocatable run. This is a scheduling choice, not an admission floor.
         if free.units < current.global_reserve / 8 {
-            candidate = promotion(reader, &current, &census, price)?;
+            promotion(&mut candidate, reader, &current, &census, price)?;
         }
         if candidate.is_none() {
             if let Some(action) = must {
@@ -903,18 +931,18 @@ pub fn evaluate(
                         },
                         _ => return Err(Error::Invalid),
                     };
-                    if let Some(next) = retry(reader, &current, &census, action, price)? {
-                        candidate = Some(next);
+                    retry(&mut candidate, reader, &current, &census, action, price)?;
+                    if candidate.is_some() {
                         break;
                     }
                 }
             }
         }
         if candidate.is_none() && census.state.recovery_dead_count() != 0 {
-            candidate = retry(reader, &current, &census, Action::Reap, price)?;
+            retry(&mut candidate, reader, &current, &census, Action::Reap, price)?;
         }
         if candidate.is_none() {
-            candidate = promotion(reader, &current, &census, price)?;
+            promotion(&mut candidate, reader, &current, &census, price)?;
         }
         if candidate.is_none() {
             let mut matures = false;
@@ -926,23 +954,25 @@ pub fn evaluate(
                 }
             }
             if matures {
-                let fence = prepare(reader, &current, &census, Action::Fence, price, &ledger)?;
-                let checkpoint = fence.prepared.superblock().clone();
-                drop(fence);
-                if promotion(reader, &checkpoint, &census, price)?.is_some() {
-                    candidate = Some(prepare(reader, &current, &census, Action::Fence, price, &ledger)?);
+                fence(&mut candidate, reader, &current, &census, price, &ledger)?;
+                let checkpoint = candidate.as_ref().ok_or(Error::Invalid)?.prepared.superblock().clone();
+                candidate = None;
+                promotion(&mut candidate, reader, &checkpoint, &census, price)?;
+                if candidate.is_some() {
+                    candidate = None;
+                    fence(&mut candidate, reader, &current, &census, price, &ledger)?;
                 }
             }
         }
-        let candidate = candidate.ok_or(Error::RecoverySpace)?;
+        let receipt = candidate.as_ref().ok_or(Error::RecoverySpace)?.receipt;
         meter.bytes(
             &meter.retained,
             2 * (core::mem::size_of::<Receipt>() + core::mem::size_of::<(Work, u64, usize)>()),
         )?;
         restart_cuts.try_reserve(1).map_err(|_| Error::Memory)?;
         receipts.try_reserve(1).map_err(|_| Error::Memory)?;
-        receipts.push(candidate.receipt);
-        current = advance_overlay(&mut census, candidate, &mut overlay, &meter)?;
+        receipts.push(receipt);
+        current = advance_overlay(&mut census, &mut candidate, &mut overlay, &meter)?;
         restart_cuts.push((meter.work.get(), census.state.recovery_space_nodes(), root_cursor));
     };
     let work = meter.work.get();

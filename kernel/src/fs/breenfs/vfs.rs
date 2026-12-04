@@ -3904,14 +3904,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         if writable && device.is_read_only() {
             return Err(Errno(EROFS));
         }
-        let report = |details: core::fmt::Arguments<'_>| {
-            #[cfg(any(target_os = "none", target_os = "breenix"))]
-            if boot {
-                crate::fs::vfs::root_mount_receipt(Some(device.as_ref()), details);
-            }
-            #[cfg(not(any(target_os = "none", target_os = "breenix")))]
-            let _ = (boot, details);
-        };
+        let report = |details: core::fmt::Arguments<'_>| Self::mount_receipt(device.as_ref(), boot, details);
         // A failed constructor drops this guard, including failures after
         // recovery. Successful mounts retain it through shutdown/restart until
         // unmount releases the last mount reference (including a pinned VNode).
@@ -3935,6 +3928,37 @@ impl<W: Wait + 'static> BreenFs<W> {
         })?;
         // Recovery can publish orphan reclamation even if root selection fails.
         *mounts.published.lock() = Some(durable.clone());
+        Self::mount_recovered(
+            device, cache, mount, root_id, root_name, writable, boot, with_default, owner, &mounts, publication, durable,
+        )
+    }
+    fn mount_receipt(device: &dyn BlockDevice, boot: bool, details: core::fmt::Arguments<'_>) {
+        #[cfg(any(target_os = "none", target_os = "breenix"))]
+        if boot {
+            crate::fs::vfs::root_mount_receipt(Some(device), details);
+        }
+        #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+        let _ = (device, boot, details);
+    }
+    /// The mount after recovery. Kept out of line: the boot root mount runs
+    /// on the 64 KiB boot stack, and this frame (the mount state built in
+    /// place) must not sit under recovery and its cleanup service.
+    #[inline(never)]
+    fn mount_recovered(
+        device: Arc<dyn BlockDevice>,
+        cache: Cache<W>,
+        mount: usize,
+        root_id: u64,
+        root_name: Option<&[u8]>,
+        writable: bool,
+        boot: bool,
+        with_default: bool,
+        owner: Option<WritableOwner>,
+        mounts: &Arc<DeviceMounts>,
+        publication: MountGuard<'_, ()>,
+        durable: Superblock,
+    ) -> Result<Arc<Self>, Errno> {
+        let report = |details: core::fmt::Arguments<'_>| Self::mount_receipt(device.as_ref(), boot, details);
         let ram = metadata_ram_bytes();
         // D8 activation follows overlay readers and the remaining producers.
         const DEFERRED_ADMISSION: bool = false;

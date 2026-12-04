@@ -176,46 +176,58 @@ pub(crate) fn recover_detailed(
             .map_err(|error| service_failure(error, "recovery-commit", space))?;
             return Ok(chosen);
         }
-        // Resume committed orphan work before exposing a writable mount.
-        let space = chosen.space_root.addr;
-        let items = space_items(&DeviceStore(device), &chosen)
-            .map_err(|e| Failure::new(e, "orphan-roots", space, "readable-roots"))?;
-        let mut roots = Vec::new();
-        roots.try_reserve_exact(items.iter().filter(|(k, _)| k.item_type == format::ROOT).count())
-            .map_err(|e| Failure::new(no_memory(e), "orphan-roots", space, "valid-root-item"))?;
-        for (k, v) in items.into_iter().filter(|(k, _)| k.item_type == format::ROOT) {
-            let root = Root::decode(&v)
-                .map_err(|e| Failure::new(e.into(), "orphan-roots", space, "valid-root-item"))?;
-            roots.push((k.offset, root));
-        }
-        for (id, root) in roots {
-            if root.flags & 1 != 0 { continue; }
-            // Descendants outside the ORPHAN range are verified on demand.
-            // Do not turn mount recovery into a whole-filesystem scrub.
-            let orphan_failure = |error, stage, expected| Failure::new(error, stage, root.root.addr, expected);
-            // A pending trim (TRIM item) is consistent as it stands: reads
-            // stop at the recorded size and growth finishes the trim first.
-            // The mounted writer's publications continue it, parking a
-            // refused batch, so recovery reclaims orphans only (review M6).
-            if !btree::range_limit(
-                &DeviceStore(device), root.root,
-                super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, 0),
-                super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, u64::MAX),
-                1,
-            ).map_err(|error| orphan_failure(error.into(), "orphan-scan", "readable-orphan-range"))?.is_empty()
-            {
-                let mut files = super::ops::Files::new(DeviceStore(device), &chosen, id, true)
-                    .map_err(|error| orphan_failure(orphan_error(error), "orphan-open", "valid-files-view"))?;
-                if let Some(readers) = &readers {
-                    files.set_reuse_bound(readers.reuse_bound.clone());
-                }
-                let mut committer = commit::Committer::new(chosen);
-                chosen = files
-                    .fsync_reclaiming(device, &mut committer)
-                    .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?;
-                if let Some(readers) = &readers {
-                    (readers.published)(&chosen);
-                }
+        chosen = reclaim_orphans(device, chosen, &readers)?;
+    }
+    Ok(chosen)
+}
+
+/// Resume committed orphan work before exposing a writable mount. Out of
+/// line: the root mount recovers on the boot stack (64 KiB), and this
+/// files view and committer must not sit under the recovery service.
+#[inline(never)]
+fn reclaim_orphans(
+    device: &dyn BlockDevice,
+    mut chosen: Superblock,
+    readers: &Option<Readers<'_>>,
+) -> Result<Superblock, Failure> {
+    let space = chosen.space_root.addr;
+    let items = space_items(&DeviceStore(device), &chosen)
+        .map_err(|e| Failure::new(e, "orphan-roots", space, "readable-roots"))?;
+    let mut roots = Vec::new();
+    roots.try_reserve_exact(items.iter().filter(|(k, _)| k.item_type == format::ROOT).count())
+        .map_err(|e| Failure::new(no_memory(e), "orphan-roots", space, "valid-root-item"))?;
+    for (k, v) in items.into_iter().filter(|(k, _)| k.item_type == format::ROOT) {
+        let root = Root::decode(&v)
+            .map_err(|e| Failure::new(e.into(), "orphan-roots", space, "valid-root-item"))?;
+        roots.push((k.offset, root));
+    }
+    for (id, root) in roots {
+        if root.flags & 1 != 0 { continue; }
+        // Descendants outside the ORPHAN range are verified on demand.
+        // Do not turn mount recovery into a whole-filesystem scrub.
+        let orphan_failure = |error, stage, expected| Failure::new(error, stage, root.root.addr, expected);
+        // A pending trim (TRIM item) is consistent as it stands: reads
+        // stop at the recorded size and growth finishes the trim first.
+        // The mounted writer's publications continue it, parking a
+        // refused batch, so recovery reclaims orphans only (review M6).
+        if !btree::range_limit(
+            &DeviceStore(device), root.root,
+            super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, 0),
+            super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, u64::MAX),
+            1,
+        ).map_err(|error| orphan_failure(error.into(), "orphan-scan", "readable-orphan-range"))?.is_empty()
+        {
+            let mut files = super::ops::Files::new(DeviceStore(device), &chosen, id, true)
+                .map_err(|error| orphan_failure(orphan_error(error), "orphan-open", "valid-files-view"))?;
+            if let Some(readers) = readers {
+                files.set_reuse_bound(readers.reuse_bound.clone());
+            }
+            let mut committer = commit::Committer::new(chosen);
+            chosen = files
+                .fsync_reclaiming(device, &mut committer)
+                .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?;
+            if let Some(readers) = readers {
+                (readers.published)(&chosen);
             }
         }
     }
