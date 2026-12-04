@@ -581,6 +581,39 @@ fn streaming_space_census_counts_fetches_without_retaining_each_buffer() {
 }
 
 #[test]
+fn wide_space_orphan_recovers_and_restarts_at_each_cut() {
+    let disk = fixture("wide-orphan");
+    let mut installed = recover::recover(&disk, false).unwrap();
+    let initial = file(&disk, &installed, 1);
+    assert!(initial.has_orphans());
+    assert_eq!(extent_count(&disk, &installed, 1, 16), 1);
+    assert!(initial.reservation_paths(18).unwrap().space_nodes > 2_563);
+
+    let certificate = recovery_service::evaluate(&disk, &installed, &recovery_service::single_root_price)
+        .expect("a sparse SPACE tree must not exhaust the restart work budget");
+    assert!(disk.events().is_empty());
+    let mut cuts = 0;
+    recovery_service::replay(
+        &disk,
+        &mut installed,
+        &certificate,
+        || u64::MAX,
+        &recovery_service::single_root_price,
+        |cut, _| {
+            cuts += 1;
+            let selected = recover::recover(&disk, false).unwrap();
+            assert_eq!(&selected, cut);
+            let restart = recovery_service::evaluate(&disk, &selected, &recovery_service::single_root_price).unwrap();
+            assert_eq!(restart.handoff(), certificate.handoff());
+        },
+    ).unwrap();
+    assert!(cuts > 1);
+    assert!(!file(&disk, &installed, 1).has_orphans());
+    assert_eq!(extent_count(&disk, &installed, 1, 16), 0);
+    full_check(&disk, "wide-orphan");
+}
+
+#[test]
 fn unmetered_point_edit_keeps_its_production_change_count() {
     let disk = fixture("hold-slack");
     let selected = recover::recover(&disk, false).unwrap();

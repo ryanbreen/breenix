@@ -11,12 +11,13 @@ TOTAL = 16384 if UNLINK_EDGE else 32768
 LOW = KIND == "low"
 TRIM = KIND in ("trim", "low")
 WIDE = KIND == "wide-space"
+WIDE_ORPHAN = KIND == "wide-orphan"
 EDGE = KIND in ("hold-edge", "hold-slack") or WIDE
 DEAD_COUNT = int(KIND.removeprefix("dead-")) if KIND.startswith("dead-") else 0
-VICTIM_EXTENTS = 0 if DEAD_COUNT or EDGE or UNLINK_EDGE else (40 if TRIM else 1800)
+VICTIM_EXTENTS = 0 if DEAD_COUNT or EDGE or UNLINK_EDGE else (1 if WIDE_ORPHAN else (40 if TRIM else 1800))
 # "orphan-low" is the single-ROOT 1,800-extent orphan with no COW unit.
 UNITS = 14 if UNLINK_EDGE else (0 if LOW or KIND == "orphan-low" else (1280 if KIND == "hold-slack" else 1024))
-FREE_COUNT = 8192 if EDGE else 4096
+FREE_COUNT = 10240 if WIDE_ORPHAN else (8192 if EDGE else 4096)
 PENDING_START = TOTAL - 260 if LOW else TOTAL - 4
 UUID = bytes(range(16))
 GENERATION = 2
@@ -82,6 +83,14 @@ def node_total(leaves):
         leaves = (leaves + 299) // 300
         total += leaves
     return total
+
+def space_groups(records):
+    leaves = chunks(records)
+    if WIDE or WIDE_ORPHAN:
+        # Underfull but valid nodes separate the topology from the item count.
+        width = 3 if WIDE_ORPHAN else 8
+        return [leaf[i:i + width] for leaf in leaves for i in range(0, len(leaf), width)]
+    return leaves
 
 def write_tree(tree, leaves, addresses):
     addresses = iter(addresses)
@@ -174,10 +183,7 @@ while True:
     space_records.append(((ROOT, 0x90, 1), bytes(65) + b"root"))
     if TRIM:
         space_records.append(((ROOT, 0x90, 2), bytes(65) + b"staged"))
-    space_leaves = chunks(space_records)
-    if WIDE:
-        # Force several hundred reachable leaves without an enormous image.
-        space_leaves = [leaf[i:i + 8] for leaf in space_leaves for i in range(0, len(leaf), 8)]
+    space_leaves = space_groups(space_records)
     expected_nodes = after_dead + node_total(len(space_leaves))
     if expected_nodes == node_count:
         break
@@ -194,9 +200,7 @@ else:
     space_records[-1] = ((ROOT, 0x90, 1), root_record)
 for address in addresses[first_dead:after_dead]:
     write_node(address, 1, 0, [((2, 1, 0), inode(0o40755, 2, parent=2, cookie=2))])
-space_leaves = chunks(space_records)
-if WIDE:
-    space_leaves = [leaf[i:i + 8] for leaf in space_leaves for i in range(0, len(leaf), 8)]
+space_leaves = space_groups(space_records)
 space_root = write_tree(2, space_leaves, addresses[after_dead:])
 for address, length in data_runs:
     image[address * BLOCK:(address + length) * BLOCK] = data_block * length
