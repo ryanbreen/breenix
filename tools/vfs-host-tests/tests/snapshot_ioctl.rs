@@ -448,6 +448,47 @@ fn snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open() {
     fs.shutdown("snapshot-orphan", u64::MAX).unwrap();
 }
 
+// #3572 review Major: one expensive orphan does not send the rest of its
+// batch to the bounded service. At U = R + 600 the 1,800-extent file's
+// one-commit deletion does not fit above R (the PR's probe refused its closed
+// unlink up to R + 1,400), while 4 small temp files of 3 one-page extents do.
+// All 5 are unlinked while open and closed together: the sync's commit
+// reclaims the 4 small files, and only the large one is left to the service.
+#[test]
+fn one_expensive_orphan_leaves_the_small_ones_to_one_commit() {
+    let r = orphan_cut(recovery_space_image("linked-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 600))).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let mut small = Vec::new();
+    for n in 0..4 {
+        let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
+            attrs: InodeAttrs::new(0o600, 0, 0),
+        }).unwrap();
+        let node = fs.open(ino).unwrap();
+        for page in 0..3 {
+            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                &[n as u8 + 1; 4096]).unwrap();
+        }
+        small.push(ino);
+    }
+    fs.sync().unwrap();
+    let held: Vec<_> = [16].iter().chain(&small).map(|&ino| fs.open(ino).unwrap()).collect();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    for n in 0..4 {
+        assert_eq!(fs.unlink_file(2, format!("temp{n}").as_bytes(), &|_, _| Ok(())), Some(Ok(())));
+    }
+    drop(held);
+    fs.sync().unwrap();
+    let image = recorder.durable_image();
+    let cut = orphan_cut(image.clone());
+    let left: Vec<_> = small.iter().map(|&ino| items_by_root(image.clone(), ino).0[0].1).collect();
+    let (_, orphans) = items_by_root(image, 16);
+    println!("EXPENSIVE_ORPHAN large={cut:?} small_items_left={left:?} orphans={orphans}");
+    assert!(cut.inode && cut.units >= cut.r, "the large file's state after the sync: {cut:?}");
+    assert_eq!((left, orphans), (vec![0; 4], 1), "small files' items left and ORPHAN items after the sync");
+    fs.shutdown("expensive-orphan", u64::MAX).unwrap();
+}
+
 // #3572 review Major: a pricing trial the heap cannot hold does not stall
 // publication. While every trial that prices the deletion of files unlinked
 // while open fails with ENOMEM, as its private copy does when the heap is
