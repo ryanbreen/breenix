@@ -116,6 +116,18 @@ pub mod measurement {
     pub(super) fn worker_start_refused() -> bool {
         WORKER_START_REFUSED.with(core::cell::Cell::get)
     }
+    std::thread_local! {
+        static PRICING_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    /// While `refused`, each trial on this thread that prices the deletion
+    /// of orphans unlinked while open fails with ENOMEM, as its private copy
+    /// does when the heap cannot hold it (#3572 review).
+    pub fn refuse_pricing(refused: bool) {
+        PRICING_REFUSED.with(|cell| cell.set(refused));
+    }
+    pub(super) fn pricing_refused() -> bool {
+        PRICING_REFUSED.with(core::cell::Cell::get)
+    }
     /// Run `hook` on this thread as each write part copies its bytes into its
     /// pages, under the part's mount exclusion.
     pub fn on_part_copy(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
@@ -9555,6 +9567,8 @@ fn deferred_orphans_fit<W: Wait + 'static>(
     if live.1 <= floor.units {
         return Ok(None);
     }
+    #[cfg(test)]
+    if measurement::pricing_refused() { return Err(ops::Error::ENOMEM); }
     let mut trial = files.pricing_copy(files.store().sibling())?;
     trial.price_deferred_orphans(true);
     match trial.prepare_commit_trimming(bound, None) {

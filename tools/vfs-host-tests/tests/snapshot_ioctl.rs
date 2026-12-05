@@ -448,6 +448,45 @@ fn snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open() {
     fs.shutdown("snapshot-orphan", u64::MAX).unwrap();
 }
 
+// #3572 review Major: a pricing trial the heap cannot hold does not stall
+// publication. While every trial that prices the deletion of files unlinked
+// while open fails with ENOMEM, as its private copy does when the heap is
+// short, a 20-extent temp file is unlinked while open and closed. The sync
+// returns, and the bounded service, whose steps take no trial, reclaims the
+// file. Before the fix the worker parked the generation and retried the same
+// trial, so the sync never returned.
+#[test]
+fn a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync() {
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        measurement::refuse_pricing(true);
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let ino = fs.create(2, b"temp", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+        let node = fs.open(ino).unwrap();
+        for page in 0..20 {
+            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                &[7; 4096]).unwrap();
+        }
+        fs.sync().unwrap();
+        assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+        drop(node);
+        let synced = fs.sync();
+        let mut passes = 0;
+        while items_by_root(recorder.durable_image(), ino).0[0].1 != 0 && passes < 16 {
+            passes += 1;
+            measurement::service_at(&fs, passes * COMMIT_INTERVAL_NS).unwrap();
+        }
+        let (held, orphans) = items_by_root(recorder.durable_image(), ino);
+        fs.shutdown("pricing-enomem", u64::MAX).unwrap();
+        sent.send((synced, passes, held[0].1, orphans)).unwrap();
+    });
+    let result = received.recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the sync after the close did not return within 120 s while pricing trials failed with ENOMEM");
+    println!("PRICING_ENOMEM (sync, service passes, file items left, ORPHAN items) = {result:?}");
+    assert_eq!((result.0, result.2, result.3), (Ok(()), 0, 0), "{result:?}");
+}
+
 // DEV-259(4), #3542 review Minor: R0 is pinned, in value and in effect. Its
 // units at heights (0, 0), (1, 1), (2, 1) and (2, 2) are 7, 100, 139 and
 // 265. One unit above R0 on the 1,800-extent orphan (heights (2, 1)), the
