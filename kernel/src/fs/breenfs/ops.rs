@@ -1651,6 +1651,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn reserve_open(&mut self) -> Result<(), Error> {
         self.open_set_mut()?.reserve_inserts(1).map_err(|_| Error::ENOMEM)
     }
+    /// Whether the open-inode set holds `ino`.
+    pub fn inode_open(&self, ino: u64) -> bool {
+        self.open_inodes.contains(&ino)
+    }
     /// Update one VNode lifetime without rebuilding the open-inode snapshot.
     /// A refusal is ENOMEM with the set unchanged.
     pub fn set_inode_open(&mut self, ino: u64, open: bool) -> Result<(), Error> {
@@ -1702,6 +1706,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// See `Transaction::set_reuse_bound` (E2 design 7.1).
     pub fn set_reuse_bound(&mut self, bound: Arc<core::sync::atomic::AtomicU64>) {
         self.txn.set_reuse_bound(bound);
+    }
+    /// See `Transaction::place_nodes_together` (DEV-264(3), DEV-271).
+    pub fn place_nodes_together(&mut self) {
+        self.txn.place_nodes_together();
     }
     /// Project a pinned root through the same transaction's read paths. Open
     /// orphans in the writer's inode number space do not belong to this root.

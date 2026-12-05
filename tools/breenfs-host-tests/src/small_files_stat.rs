@@ -24,9 +24,10 @@ const METRICS: [&str; 7] = [
     "path-cache misses",
     "lock acquisitions",
 ];
-// The same replay and counters grafted onto detached origin/main 0c371a51c.
-// The old decoder has no payload accumulation to instrument.
-const MAIN_TOTAL: [u64; 7] = [292, 0, 2_332, 584, 30_504, 422, 93_872];
+// The same replay, with its one-sync-per-shard create schedule, and counters
+// run on detached origin/main 46cd12aa7 and again on 8a37ff223, which gave
+// the same totals. The old decoder has no payload accumulation to instrument.
+const MAIN_TOTAL: [u64; 7] = [296, 0, 2_255, 592, 30_418, 422, 92_731];
 
 #[test]
 fn small_files_stat_work_does_not_exceed_main() {
@@ -90,11 +91,11 @@ fn replay() {
             .unwrap();
             write_at(&fs, &opened.unwrap(), 0, &PAYLOAD);
         }
-        // Give the production worker a fixed clock during creates, leaving
-        // the last shard live when the first stat starts.
-        if (shard_index + 1) % 10 == 0 && shard_index + 1 < SHARDS {
-            let now = ((shard_index + 1) / 10) as u64 * crate::commit_policy::COMMIT_INTERVAL_NS;
-            super::measurement::service_at(&fs, now).unwrap();
+        // A fixed publication schedule: one sync per shard, so how creates
+        // batch under admission pressure cannot move the stat measurement
+        // (DEV-270(2)). The last shard stays live when the first stat starts.
+        if shard_index + 1 < SHARDS {
+            fs.sync().unwrap();
         }
     }
 

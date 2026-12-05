@@ -93,12 +93,13 @@ fn fixture(kind: &str) -> RecordingDevice {
 }
 
 fn fixture_bytes(kind: &str) -> Vec<u8> {
+    generated_bytes("recovery_space.py", kind)
+}
+
+fn generated_bytes(script: &str, kind: &str) -> Vec<u8> {
     let scratch = Scratch::new(kind);
     let path = scratch.file("fixture.img");
-    let generator = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/recovery_space.py"
-    );
+    let generator = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(script);
     let generated = Command::new("python3")
         .arg(generator)
         .arg(&path)
@@ -563,6 +564,68 @@ fn below_r_crash_cuts_reopen_and_recertify() {
         check_contents(&reopened, &files, 16);
         full_check(&reopened, &format!("{cut:?}"));
     }
+}
+
+/// DEV-272: a below-R0 cut that design 2.5's best fit certifies in three
+/// promotions. A crash right after the first leaves a cut still below R0;
+/// reopened cold, it must certify the same remaining steps and mount
+/// writable. Best fit puts the second promotion's SPACE copy in the exact
+/// 4-block range the first left at block 25, so block 47 joins the 7-block
+/// run. origin/main passes this check too.
+#[test]
+fn below_r0_best_fit_reopen_after_first_publication_keeps_the_certified_schedule() {
+    let disk = RecordingDevice::new(generated_bytes("node_goal_restart.py", "best-fit-restart")).unwrap();
+    let start = recover::recover(&disk, false).unwrap();
+    full_check(&disk, "best-fit-restart-start");
+    assert_eq!(file(&disk, &start, 1).free_capacity(), (24, 6));
+    let price = recovery_service::single_root_price;
+    let certificate = recovery_service::evaluate(&disk, &start, &price).unwrap();
+    assert!(disk.events().is_empty());
+    let receipts = certificate.receipts().to_vec();
+    let actions: Vec<_> = receipts.iter().map(|step| step.action).collect();
+    assert_eq!(&actions[..2], [Action::Promote { count: 1 }, Action::Promote { count: 16 }], "{actions:?}");
+    assert!(receipts.len() >= 3, "{actions:?}");
+
+    let mut cuts = Vec::new();
+    let mut installed = start.clone();
+    recovery_service::replay(&disk, &mut installed, &certificate, || u64::MAX, &price, |sb, step| {
+        check_cut(&disk, sb, step);
+        cuts.push(disk.durable_image());
+    })
+    .unwrap();
+    assert_eq!(&installed, certificate.handoff());
+
+    let reopened = RecordingDevice::new(cuts.swap_remove(0)).unwrap();
+    let first = recover::recover(&reopened, false).unwrap();
+    check_cut(&reopened, &first, &receipts[0]);
+    assert_eq!(file(&reopened, &first, 1).free_capacity(), (27, 6));
+    let resumed = recovery_service::evaluate(&reopened, &first, &price);
+    assert_eq!(resumed.as_ref().map(|c| c.receipts()), Ok(&receipts[1..]));
+    assert!(reopened.events().is_empty());
+    let mounted = recover::recover(&reopened, true).unwrap();
+    assert_eq!(&mounted, certificate.handoff());
+    full_check(&reopened, "best-fit-restart");
+}
+
+/// DEV-271: the #3575 review's fragmented one-ROOT cut (60 FREE node units
+/// against an R0 of 61) with its two FREE runs' sizes swapped, (24, 64) and
+/// (229, 179). Design 2.5's best fit spends the 64-block run and origin/main
+/// recovers the cut; a node goal at the SPACE root's end, block 208, spends
+/// block 229, the start of the run the 9-block release must join. The
+/// unswapped cut fails on origin/main too (#3576).
+#[test]
+fn below_r0_recovery_places_nodes_by_best_fit() {
+    let kind = "fragmented-seed-mirror";
+    let disk = RecordingDevice::new(generated_bytes("fragmented_seed.py", kind)).unwrap();
+    let start = recover::recover(&disk, false).unwrap();
+    full_check(&disk, &format!("{kind}-start"));
+    assert_eq!(start.space_root.level, 1);
+    assert_eq!(file(&disk, &start, 1).free_capacity(), (243, 60));
+    let mounted = recover::recover(&disk, true).unwrap();
+    assert!(mounted.generation > start.generation);
+    // The full checker's RS1 test holds the mounted cut to R0 at its own tree
+    // heights: recovery can leave a shorter SPACE tree with a lower R0.
+    full_check(&disk, kind);
 }
 
 #[test]

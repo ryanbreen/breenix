@@ -59,6 +59,11 @@ pub(super) fn refuse_heap<T>(run: impl FnOnce() -> T) -> T {
     let _reset = Reset;
     run()
 }
+/// The test's own measurement bookkeeping (btree::measurement): left out of
+/// the refusal decisions for the code under test, and still charged.
+fn harness() -> bool {
+    super::super::btree::measurement::recording()
+}
 fn heap_refusing() -> bool {
     REFUSE.try_with(Cell::get).unwrap_or(false)
 }
@@ -184,7 +189,7 @@ unsafe impl GlobalAlloc for Counting {
         }
         if let Some(ptr) = crate::checkpoint::allocate(layout) { return ptr; }
         note_size(layout.size());
-        if heap_refusing() || reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
+        if !harness() && (heap_refusing() || reject(layout.size()) || reject_nth() || over_cap(layout.size())) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             charge(layout.size() as isize);
@@ -206,7 +211,7 @@ unsafe impl GlobalAlloc for Counting {
             return ptr;
         }
         note_size(layout.size());
-        if heap_refusing() || reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
+        if !harness() && (heap_refusing() || reject(layout.size()) || reject_nth() || over_cap(layout.size())) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() {
             charge(layout.size() as isize);
@@ -233,7 +238,7 @@ unsafe impl GlobalAlloc for Counting {
             return new;
         }
         note_size(size);
-        if heap_refusing() || reject(size) || reject_nth() || over_cap(size.saturating_sub(layout.size())) { return core::ptr::null_mut(); }
+        if !harness() && (heap_refusing() || reject(size) || reject_nth() || over_cap(size.saturating_sub(layout.size()))) { return core::ptr::null_mut(); }
         let new = unsafe { System.realloc(ptr, layout, size) };
         if !new.is_null() {
             charge(size as isize - layout.size() as isize);

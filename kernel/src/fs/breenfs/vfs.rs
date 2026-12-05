@@ -575,6 +575,9 @@ mod lock_order;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/dirty_limit_checks.rs"]
 mod dirty_limit_checks;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/fsync_growth.rs"]
+mod fsync_growth;
 
 // Extended attributes use ABI errno 61 for an absent attribute.
 const ENODATA: i32 = 61;
@@ -2286,9 +2289,14 @@ impl<W: Wait> MountState<W> {
     }
     // A generation's pages are custody of that generation, not of NodeState:
     // keep the entry only while the open generation holds pages or a touch.
+    // An inode the open-inode set still holds with no VNode left has its
+    // final release queued: `retain_open` takes that event only through this
+    // entry, and only then marks the inode closed, so its orphan becomes
+    // reclaimable (DEV-264(3)). Install's refresh must not prune it first.
     fn prune_node(&mut self, ino: u64) {
         let scratch = self.files.log.is_some().then(|| self.open_generation() - 1);
         if self.nodes.get(&ino).is_some_and(|node| node.vnode_count(self.overlay.as_deref()) == 0
+            && !self.files.inode_open(ino)
             && !node.splitting && !self.dirty.contains_key(&ino)
             && !node.touched.as_ref().is_some_and(|times| {
                 times.pending() || scratch.is_some_and(|generation| times.pending_frozen(generation))
@@ -4168,6 +4176,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             errno(error)
         })?;
         files.set_reuse_bound(mounts.oldest_pin.clone());
+        // Recovery has finished: the exposed writer's publications place a
+        // commit's nodes together (DEV-264(3), DEV-271).
+        files.place_nodes_together();
         let mounted_root = MountedRoot::claim(mounts.clone(), root_id)?;
         mounts.selectable(root_id)?;
         let default_root = if with_default {
