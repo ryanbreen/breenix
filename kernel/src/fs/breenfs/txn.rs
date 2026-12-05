@@ -1898,6 +1898,26 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
         }
         self.txn.nodes.get(&ptr.addr).filter(|node| node.private_ptr() == ptr && Arc::strong_count(node) == 1)
     }
+    // A shared node of count 1 moves without reference increments: `prepare`
+    // takes a new address (a count, an allocation and a head, and a FREE
+    // range that can split in two) and releases the old one (a head), and a
+    // merge can release the copy again (no new entry). Its count is read
+    // now, as planning reads it; the rest must fit the room still reserved.
+    fn prepare_move(&mut self, node: &Node) -> Result<bool, btree::Error> {
+        let txn = &mut *self.txn;
+        let header = node.header;
+        if header.generation >= txn.generation {
+            return Ok(false);
+        }
+        txn.read_count(header.addr, 4).map_err(unchanged)?;
+        Ok(txn.known_count(header.addr, 4) == Some(1)
+            && txn.counts.reserved() >= 1
+            && txn.allocated.reserved() >= 1
+            && txn.heads.reserved() >= 2
+            && txn.nodes.reserved() >= 1
+            && (txn.scratch.is_some()
+                || (txn.state.free.can_supply(4, 1) && txn.state.free.reserved() >= 2)))
+    }
     fn item_work(&self, count: u64) -> Result<(), btree::Error> {
         self.txn.base.get().item_work(count)
     }
