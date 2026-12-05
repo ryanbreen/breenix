@@ -42,8 +42,8 @@ fn the_gate_failure_read_after_v_let_b_go_places_t_nowhere() {
 }
 
 /// U stopped waiting before T injected (its deadline passed while T was
-/// kept off CPU A), so it read nothing: `T_SWITCHED_AT` keeps its reset
-/// value and `T_RETURNED_AT_READ` its false. U's stop ends V's hold, so T,
+/// kept off CPU A), so it did not read T's ELR: `T_SWITCHED_AT` keeps its
+/// reset value and `T_RETURNED_AT_READ` its false. U's stop ends V's hold, so T,
 /// injecting after it, migrates to B and pops b2 there. Review of #3580:
 /// that read must not put T first on A, where the oracle expects a2.
 #[test]
@@ -58,7 +58,7 @@ fn a_migrate_read_u_gave_up_on_places_t_nowhere() {
     };
     assert!(
         !places_t(never_read),
-        "U read nothing and its stop let V release CPU B, but the read gave {:?}",
+        "U did not read T's ELR, and its stop let V release CPU B, but the read gave {:?}",
         order(never_read),
     );
 }

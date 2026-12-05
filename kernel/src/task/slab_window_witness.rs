@@ -18,7 +18,8 @@
 //! time by the end of its read; such a read places T on neither CPU, and
 //! the attempt is injected again. A hold that ends because T recorded its
 //! result does not count: T's window then ran while V still held B, so on
-//! A.
+//! A. U can also stop waiting before T injects; it then does not read T's
+//! ELR, and its stop ends V's hold, so that read places T on neither CPU.
 //!
 //! Dependency-free: a pure function of what the partner read, so the host
 //! test `tools/kmem-host-tests/tests/slab_window_witness.rs` checks it.
@@ -39,9 +40,9 @@ pub struct Read {
     /// read, so T was free to run on B. False for Preempt, which has no
     /// holder.
     pub b_free: bool,
-    /// Migrate: U stopped waiting for T's injection and read nothing. Its
-    /// stop ends V's hold, so T was free to run on B whenever it then
-    /// injected. False for Preempt, whose give-up the oracle handles before
+    /// Migrate: U stopped waiting for T's injection without reading T's
+    /// ELR. Its stop ends V's hold, so T was free to run on B whenever it
+    /// then injected. False for Preempt, whose give-up the oracle handles before
     /// the order.
     pub gave_up: bool,
 }
@@ -60,7 +61,7 @@ pub enum Order {
 
 /// The order `read` sets.
 pub fn order(read: Read) -> Order {
-    if read.b_free {
+    if read.b_free || read.gave_up {
         Order::Unplaced
     } else if !read.returned && (read.lo..=read.hi).contains(&read.elr) {
         Order::PartnerFirst

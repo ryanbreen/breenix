@@ -24,7 +24,8 @@
 //! - Irq: the test SGI's action takes one object on A in hard IRQ context.
 //! - Migrate: `SGI_RESCHEDULE` with T's pin moved to CPU B; T finishes on B.
 //!   U, on A, reads T's saved ELR; V holds B until U has. V's hold is
-//!   bounded: a read that ends after V's hold ran out places T on neither CPU
+//!   bounded: a read that ends after V's hold ran out, or that U gave up on
+//!   before T injected (U's stop ends V's hold), places T on neither CPU
 //!   (`task/slab_window_witness.rs`), and the boundary is injected again.
 //! - Preempt: `SGI_RESCHEDULE` with a runnable W on A, which reads T's saved
 //!   ELR and takes one object on A before T resumes there.
@@ -379,8 +380,8 @@ static V_RELEASED: AtomicBool = AtomicBool::new(false);
 /// `V_RELEASED` once U had read T's saved ELR.
 static V_RELEASED_AT_READ: AtomicBool = AtomicBool::new(false);
 static U_READ: AtomicBool = AtomicBool::new(false);
-/// U stopped waiting before T injected and read nothing (its stop ends V's
-/// hold through `U_READ`).
+/// U stopped waiting before T injected, without reading T's ELR (its stop
+/// ends V's hold through `U_READ`).
 static U_GAVE_UP: AtomicBool = AtomicBool::new(false);
 static INJECTED: AtomicBool = AtomicBool::new(false);
 static T_DONE: AtomicBool = AtomicBool::new(false);
@@ -1002,7 +1003,8 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             return Ok(());
         }
         if order == Order::Unplaced {
-            // V's hold on CPU B ran out before U's read ended, so T may have
+            // V's hold on CPU B ran out before U's read ended, or U gave up
+            // before T injected and its stop ended V's hold, so T may have
             // run its window on B or on A, and the read says neither: the
             // case did not reach its boundary and is injected again
             // (`switched` is false, so `deferred` holds).
@@ -1057,7 +1059,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
 
     if verdict.is_err() || deferred {
         crate::serial_println!(
-            "[SLAB_WINDOW:op={}:partner={}{}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:elr_off={}:returned_at_read={}:b_free={}:read_cpu={}:t_got={}:partner_got={}:partner_want={}:r_end={}:acks={}:ack_entry={}:verdict={}]",
+            "[SLAB_WINDOW:op={}:partner={}{}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:elr_off={}:returned_at_read={}:b_free={}:u_gave_up={}:read_cpu={}:t_got={}:partner_got={}:partner_want={}:r_end={}:acks={}:ack_entry={}:verdict={}]",
             if boundary.op == Op::Pop { "pop" } else { "push" },
             partner.name(),
             if reentry { ":reentry" } else { "" },
@@ -1074,6 +1076,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             switched_at.wrapping_sub(start) as i64,
             returned_at_read as u8,
             b_free as u8,
+            u_gave_up as u8,
             READ_CPU.load(Ordering::SeqCst) as i64,
             object_name(t_result, &a_seeds, &b_seeds, pushed),
             object_name(partner_result, &a_seeds, &b_seeds, pushed),
