@@ -85,6 +85,26 @@ the bounded service, while the rest are reclaimed in that one
 commit as on main before #3571 (`snapshot_ioctl.rs`
 `files_unlinked_while_open_on_a_volume_with_room_go_in_one_commit`).
 
+#3572 review answers (DEV-39(2) details, each in `snapshot_ioctl.rs`):
+
+- **Per orphan, not per batch.** Pricing takes the longest prefix of
+  the closed orphans, fewest blocks first, whose settled deletion fits:
+  the whole batch first, then a binary search, one copy per halving.
+  Reason: one expensive orphan sent its whole batch to the service, and
+  each set taken is settled whole, so R is checked on the set itself
+  (`one_expensive_orphan_leaves_the_small_ones_to_one_commit`).
+- **A trial that runs out of memory does not fit.** Those orphans go to the
+  service, whose steps take no trial. Reason: returning the ENOMEM parked
+  the generation and retried the same trial, so a sync could wait forever
+  (`a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync`).
+- **A second ROOT waits for the cleanup.** On a one-ROOT volume, snapshot
+  creation publishes again while a closed orphan is still owned by the
+  service or not yet priced, and returns ENOSPC once a publication leaves
+  the live tree and the free stock unchanged. Reason: the snapshot kept
+  the closed file, and the two-ROOT volume then reclaimed it whole with no
+  grant, which at R + 600 failed the publication and the mount
+  (`snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open`).
+
 DEV-39(2) details:
 
 - **A flag, not a second index.** `service` is a third bool beside `work`

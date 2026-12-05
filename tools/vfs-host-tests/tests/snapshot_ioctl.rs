@@ -452,7 +452,7 @@ fn snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open() {
 // batch to the bounded service. At U = R + 600 the 1,800-extent file's
 // one-commit deletion does not fit above R (the PR's probe refused its closed
 // unlink up to R + 1,400), while 4 small temp files of 3 one-page extents do.
-// All 5 are unlinked while open and closed together: the sync's commit
+// The 5 are unlinked while open and closed together: the sync's commit
 // reclaims the 4 small files, and only the large one is left to the service.
 #[test]
 fn one_expensive_orphan_leaves_the_small_ones_to_one_commit() {
@@ -490,12 +490,12 @@ fn one_expensive_orphan_leaves_the_small_ones_to_one_commit() {
 }
 
 // #3572 review Major: a pricing trial the heap cannot hold does not stall
-// publication. While every trial that prices the deletion of files unlinked
+// publication. While each trial that prices the deletion of files unlinked
 // while open fails with ENOMEM, as its private copy does when the heap is
 // short, a 20-extent temp file is unlinked while open and closed. The sync
 // returns, and the bounded service, whose steps take no trial, reclaims the
 // file. Before the fix the worker parked the generation and retried the same
-// trial, so the sync never returned.
+// trial, so the sync did not return within the check's 120 s.
 #[test]
 fn a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync() {
     let (sent, received) = std::sync::mpsc::channel();

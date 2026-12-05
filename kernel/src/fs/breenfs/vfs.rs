@@ -9561,8 +9561,8 @@ fn settled_service<W: Wait + 'static>(
 /// fits, so one expensive orphan no longer sends the rest of its batch to
 /// the service. The whole batch is tried first, then a binary search over
 /// the prefix length, at most one copy per halving. Each set taken is
-/// settled whole, so the order decides only which orphans go in one commit,
-/// never whether R holds. A trial the heap cannot hold counts as one that
+/// settled whole, so the order picks which orphans go in one commit, and R
+/// is checked on the settled set. A trial the heap cannot hold counts as one that
 /// does not fit: returning its ENOMEM parked the generation and retried the
 /// same trial.
 fn deferred_orphans_fit<W: Wait + 'static>(
@@ -9579,8 +9579,8 @@ fn deferred_orphans_fit<W: Wait + 'static>(
     if let Ok(floor) = files.single_root_floor() {
         let live = files.free_capacity();
         if live.1 > floor.units {
-            // `fits` orphans are known to fit (none trivially); `refused`
-            // are known not to.
+            // `fits` is the longest prefix known to fit, `refused` the
+            // shortest known not to.
             let (mut fits, mut refused) = (0, order.len() + 1);
             let mut best = None;
             while refused - fits > 1 {
