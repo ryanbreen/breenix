@@ -24,7 +24,7 @@
 //! - Irq: the test SGI's action takes one object on A in hard IRQ context.
 //! - Migrate: `SGI_RESCHEDULE` with T's pin moved to CPU B; T finishes on B.
 //!   U, on A, reads T's saved ELR; V holds B until U has. V's hold is
-//!   bounded: a read that ends after V let B go places T on neither CPU
+//!   bounded: a read that ends after V's hold ran out places T on neither CPU
 //!   (`task/slab_window_witness.rs`), and the boundary is injected again.
 //! - Preempt: `SGI_RESCHEDULE` with a runnable W on A, which reads T's saved
 //!   ELR and takes one object on A before T resumes there.
@@ -373,7 +373,8 @@ static PUSHED: AtomicU64 = AtomicU64::new(0);
 
 static PARTNER_READY: AtomicBool = AtomicBool::new(false);
 static V_HOLDING: AtomicBool = AtomicBool::new(false);
-/// Set by V, before it lets CPU B schedule again, when its hold ends.
+/// Set by V, before it lets CPU B schedule again, when its hold ran out of
+/// time before U read and before T recorded its result.
 static V_RELEASED: AtomicBool = AtomicBool::new(false);
 /// `V_RELEASED` once U had read T's saved ELR.
 static V_RELEASED_AT_READ: AtomicBool = AtomicBool::new(false);
@@ -739,8 +740,9 @@ fn reader_a() {
         crate::test_framework::registry::sleep_current_thread_ms(1);
     }
     read_switched_elr();
-    // After the read: V sets its flag before B can schedule T, so a flag
-    // still clear here means T had not run on B anywhere in the read.
+    // After the read: a timed-out V sets its flag before B can schedule T,
+    // so a flag still clear here means T had not run on B before the read
+    // ended.
     V_RELEASED_AT_READ.store(V_RELEASED.load(Ordering::SeqCst), Ordering::SeqCst);
     U_READ.store(true, Ordering::SeqCst);
 }
@@ -749,8 +751,12 @@ fn reader_a() {
 fn holder_b() {
     crate::per_cpu_aarch64::preempt_disable();
     V_HOLDING.store(true, Ordering::SeqCst);
-    spin_until(now_ns() + WAIT_NS, || U_READ.load(Ordering::SeqCst) || T_DONE.load(Ordering::SeqCst));
-    V_RELEASED.store(true, Ordering::SeqCst);
+    // A hold that ends on U's read or on T's record leaves B to T only
+    // after the read, or after T's window ran off B: only a hold that ran
+    // out of time frees B for T before U reads.
+    if !spin_until(now_ns() + WAIT_NS, || U_READ.load(Ordering::SeqCst) || T_DONE.load(Ordering::SeqCst)) {
+        V_RELEASED.store(true, Ordering::SeqCst);
+    }
     crate::per_cpu_aarch64::preempt_enable();
 }
 
@@ -902,7 +908,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     // An ELR in the window is T's own suspension only while T's injected
     // window has not returned: after it, the window holding T is a later
     // one (the closure box's free), whose ELR does not order T's push. And
-    // only while T could not have run on B: once V let B go, U's read does
+    // only while T could not have run on B: once V's hold ran out, U's read does
     // not say which CPU T's window ran on (`task/slab_window_witness.rs`).
     let order = slab_window_witness::order(Read {
         elr: switched_at,
@@ -990,7 +996,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             return Ok(());
         }
         if order == Order::Unplaced {
-            // V stopped holding CPU B before U's read ended, so T may have
+            // V's hold on CPU B ran out before U's read ended, so T may have
             // run its window on B or on A, and the read says neither: the
             // case did not reach its boundary and is injected again
             // (`switched` is false, so `deferred` holds).

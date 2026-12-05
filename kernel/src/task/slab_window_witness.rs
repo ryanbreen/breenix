@@ -14,9 +14,11 @@
 //! (other boot tests can keep U off CPU A that long), T may run its window
 //! on B before U reads, and then neither the ELR nor T's returned flag says
 //! which CPU the window used (#3579's merge gate: T ran it on B, and the
-//! read gave "T first on A"). U records whether V had let B go by the end
-//! of its read; such a read places T on neither CPU, and the attempt is
-//! injected again.
+//! read gave "T first on A"). U records whether V's hold had run out of
+//! time by the end of its read; such a read places T on neither CPU, and
+//! the attempt is injected again. A hold that ends because T recorded its
+//! result does not count: T's window then ran while V still held B, so on
+//! A.
 //!
 //! Dependency-free: a pure function of what the partner read, so the host
 //! test `tools/kmem-host-tests/tests/slab_window_witness.rs` checks it.
@@ -33,8 +35,9 @@ pub struct Read {
     pub hi: u64,
     /// T had returned from the injected window to the landing.
     pub returned: bool,
-    /// Migrate: V had stopped holding CPU B by the end of U's read, so T was
-    /// free to run on B. False for Preempt, which has no holder.
+    /// Migrate: V's hold on CPU B had run out of time by the end of U's
+    /// read, so T was free to run on B. False for Preempt, which has no
+    /// holder.
     pub b_free: bool,
 }
 
