@@ -578,6 +578,9 @@ mod dirty_limit_checks;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/fsync_growth.rs"]
 mod fsync_growth;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/orphan_growth.rs"]
+mod orphan_growth;
 
 // Extended attributes use ABI errno 61 for an absent attribute.
 const ENODATA: i32 = 61;
@@ -3040,6 +3043,9 @@ impl<W: Wait> MountState<W> {
         let result = self.files.metadata_reservation_paths(objects, new_inode, orphans);
         let paths = self.observed(result)?;
         let estimate = metadata_estimate(&paths, edits).ok_or(Errno(ENOSPC))?;
+        // The objects share one tree (metadata_reservation_paths).
+        let tree = objects.iter().copied().min().unwrap_or(2);
+        let estimate = self.with_orphan_growth(estimate, tree, edits)?;
         self.reserve_namespace(estimate, operation)
     }
     /// One batch of `ino`'s pending trim, priced as the worker prices it
@@ -3048,7 +3054,26 @@ impl<W: Wait> MountState<W> {
         let result = self.files.metadata_reservation_paths(&[ino], false, true);
         let paths = self.observed(result)?;
         let estimate = trim_batch_estimate(&paths).ok_or(Errno(ENOSPC))?;
+        let estimate = self.with_orphan_growth(estimate, ino, 3)?;
         self.reserve_namespace(estimate, Operation::Truncate)
+    }
+    /// Settlement prices the open transaction's queued orphan cleanup at the
+    /// resulting root height (Transaction::metadata_estimate): an edit that
+    /// adds a level to `tree`'s root adds twelve FS nodes per queued orphan
+    /// and three SPACE changes for each. Add them to `estimate` wherever its
+    /// `edits` item edits can grow that root, so finish_metadata does not
+    /// find the debt above the grant (DEV-273(2)). Nothing when none is
+    /// queued.
+    /// claim-lint:ok: tools/breenfs-host-tests/src/orphan_growth.rs checks a link and a create during a publication that add a root level.
+    fn with_orphan_growth(&mut self, estimate: Estimate, tree: u64, edits: u64) -> Result<Estimate, Errno> {
+        let result = self.files.orphan_growth_paths(tree, usize::try_from(edits).map_err(|_| Errno(ENOSPC))?);
+        let nodes = self.observed(result)?;
+        Ok(Estimate {
+            fs_levels: estimate.fs_levels.checked_add(nodes).ok_or(Errno(ENOSPC))?,
+            space_changes: nodes.checked_mul(3).and_then(|changes| changes.checked_add(estimate.space_changes))
+                .ok_or(Errno(ENOSPC))?,
+            ..estimate
+        })
     }
     fn reserve_namespace(&mut self, estimate: Estimate, operation: Operation) -> Result<Grant, AdmissionError> {
         let result = self.files.metadata_estimate();

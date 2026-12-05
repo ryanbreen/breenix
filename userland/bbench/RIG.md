@@ -201,6 +201,10 @@ had median matched dispatch gaps of 5.71 s and 5.55 s when Linux led and
 3.37 s to 7.42 s. Use smaller rounds or fewer cases when a shorter gap matters,
 and compare timestamps for the same case and sample ordinal.
 
+An all-rows paired headline uses a round size of at least 5, so a round's
+samples cover lead-order noise (DEV-273(3)). Round size 1 is for quick checks
+only: with one sample per round, lead order shows in the pair ratios.
+
 For each row and pair, both medians use the same successful sample ordinals.
 The round ratio is Breenix divided by Linux for times and Linux divided by
 Breenix for throughput. The table gives the median, minimum, maximum and count
