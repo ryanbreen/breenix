@@ -273,3 +273,161 @@ fn a_refused_space_scan_reports_out_of_memory() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+/// Review M1: removexattr plans its bucket delete and its inode store
+/// against the tree as it stands before the operation (`Files::prepare`).
+/// The bucket delete can empty and remove the bucket's leaf, so the inode
+/// store's leaf, under a quarter full, then merges with the leaf beyond it,
+/// whose entries no plan sized. The merge must not take a heap request: a
+/// refusal there, after the first change, poisons the transaction.
+///
+/// The tree is driven directly on a decoded store that treats nodes of an
+/// older generation as shared and moves them on change, as a transaction
+/// does. Leaf 0 holds only the inode item and is under a quarter full, as
+/// recovery's shrinking deletes leave a leaf; leaf 1 holds only the xattr
+/// bucket; leaf 2 holds many small items.
+mod planned_merge {
+    use super::sweep_allocation;
+    use super::super::super::btree::{self, EditPool, Node, NodeStore, Planned};
+    use super::super::super::format::{BlockPtr, Key, NodeHeader, INODE, NODE_SIZE, XATTR};
+    use alloc::{sync::Arc, vec, vec::Vec};
+
+    struct Tree {
+        nodes: Vec<Arc<Node>>,
+        next: u64,
+        generation: u64,
+        pool: Option<EditPool>,
+    }
+    impl Tree {
+        fn find(&self, addr: u64) -> Option<usize> {
+            self.nodes.iter().position(|node| node.header.addr == addr)
+        }
+    }
+    impl NodeStore for Tree {
+        fn get(&self, _: u64) -> Result<Vec<u8>, btree::Error> { Err(btree::Error::Store) }
+        fn read_node(&self, ptr: BlockPtr) -> Result<Arc<Node>, btree::Error> {
+            self.find(ptr.addr).map(|i| self.nodes[i].clone()).ok_or(btree::Error::Store)
+        }
+        fn put(&mut self, _: u64, _: Vec<u8>) -> Result<(), btree::Error> { Err(btree::Error::Store) }
+        fn alloc(&mut self) -> Result<u64, btree::Error> {
+            self.next += 4;
+            Ok(self.next)
+        }
+        fn stages_decoded(&self) -> bool { true }
+        // The open generation's nodes are the edit's own; older ones are shared.
+        fn take_decoded(&mut self, ptr: BlockPtr) -> Result<Arc<Node>, btree::Error> {
+            let i = self.find(ptr.addr).ok_or(btree::Error::Store)?;
+            if self.nodes[i].header.generation == self.generation {
+                Ok(self.nodes.swap_remove(i))
+            } else {
+                Ok(self.nodes[i].clone())
+            }
+        }
+        fn put_decoded(&mut self, node: Node) -> Result<(), btree::Error> {
+            self.put_decoded_arc(Arc::new(node))
+        }
+        // Room for every node the edits stage is reserved before they run.
+        fn put_decoded_arc(&mut self, node: Arc<Node>) -> Result<(), btree::Error> {
+            match self.find(node.header.addr) {
+                Some(i) => self.nodes[i] = node,
+                None => self.nodes.push(node),
+            }
+            Ok(())
+        }
+        fn prepare_node(&mut self, node: &mut Node) -> Result<(), btree::Error> {
+            if node.header.generation != self.generation {
+                node.header.addr = self.alloc()?;
+                node.header.generation = self.generation;
+            }
+            Ok(())
+        }
+        fn retire(&mut self, header: NodeHeader) -> Result<(), btree::Error> {
+            if header.generation == self.generation {
+                if let Some(i) = self.find(header.addr) { self.nodes.swap_remove(i); }
+            }
+            Ok(())
+        }
+        fn take_pool(&mut self) -> Option<EditPool> { self.pool.take() }
+        fn return_pool(&mut self, pool: EditPool) { self.pool = Some(pool); }
+        fn plan_node(&mut self, node: &Node, _: bool) -> Result<Planned, btree::Error> {
+            let private = node.header.generation == self.generation;
+            Ok(Planned { owned: private, increments: false, moves: !private })
+        }
+    }
+
+    const INODE_KEY: Key = Key { object: 10, item_type: INODE, offset: 0 };
+    const BUCKET: Key = Key { object: 10, item_type: XATTR, offset: 7 };
+
+    /// The tree described above, published at generation 1, and its root.
+    fn tree() -> (Tree, BlockPtr) {
+        let mut tree = Tree { nodes: Vec::new(), next: 0, generation: 1, pool: None };
+        let mut root = btree::create(&mut tree, 1, [0x4d; 16], 1).unwrap();
+        let fillers = [(Key { object: 9, item_type: XATTR, offset: 1 }, 5000),
+            (Key { object: 9, item_type: XATTR, offset: 2 }, 3000)];
+        let small = |j| Key { object: 11, item_type: INODE, offset: j };
+        let mut items: Vec<(Key, usize)> = fillers.to_vec();
+        items.extend([(INODE_KEY, 160), (BUCKET, 6000)]);
+        items.extend((1..=86).map(|j| (small(j), 100)));
+        for (key, len) in &items {
+            btree::insert(&mut tree, &mut root, *key, &vec![0x5a; *len]).unwrap();
+        }
+        // Recovery's deletes do not rebalance (btree::shrink): leaf 0 keeps
+        // only the inode item and leaf 1 only the bucket.
+        for (key, _) in fillers {
+            btree::shrink(&mut tree, &mut root, key, None).unwrap();
+        }
+        let top = tree.read_node(root).unwrap();
+        let bucket_leaf = tree.read_node(top.child(1)).unwrap();
+        for key in bucket_leaf.items.iter().map(|(key, _)| *key).filter(|key| *key != BUCKET).collect::<Vec<_>>() {
+            btree::shrink(&mut tree, &mut root, key, None).unwrap();
+        }
+        (tree, root)
+    }
+
+    fn leaves(tree: &Tree, root: BlockPtr) -> Vec<Arc<Node>> {
+        let top = tree.read_node(root).unwrap();
+        assert_eq!(top.header.level, 1, "the fixture is a two-level tree");
+        (0..top.children.len()).map(|i| tree.read_node(top.child(i)).unwrap()).collect()
+    }
+
+    /// Run removexattr's two changes, planned first, with the `ordinal`th
+    /// heap request of the changes refused (0 counts without refusing).
+    fn remove_bucket(ordinal: usize) -> (Result<(), btree::Error>, usize, Tree, BlockPtr) {
+        let (mut tree, mut root) = tree();
+        tree.generation = 2;
+        tree.nodes.reserve(64);
+        let inode = [0x1d; 160];
+        let mut pool = EditPool::default();
+        btree::plan(&mut tree, &mut pool, root, BUCKET, None).unwrap();
+        btree::plan(&mut tree, &mut pool, root, INODE_KEY, Some(&inode)).unwrap();
+        tree.pool = Some(pool);
+        let (result, points) = sweep_allocation(ordinal, || -> Result<(), btree::Error> {
+            btree::delete(&mut tree, &mut root, BUCKET)?;
+            btree::insert(&mut tree, &mut root, INODE_KEY, &inode)?;
+            Ok(())
+        });
+        (result, points, tree, root)
+    }
+
+    #[test]
+    fn a_merge_no_plan_sized_takes_no_heap_request() {
+        let (tree, root) = tree();
+        let shape = leaves(&tree, root);
+        let used = |leaf: &Node| leaf.items.iter().map(|(_, value)| 21 + value.len()).sum::<usize>();
+        // btree.rs merges a leaf under a quarter of its capacity (HEADER is 48).
+        assert_eq!(shape.len(), 3, "three leaves");
+        assert!(shape[0].items.len() == 1 && shape[0].items[0].0 == INODE_KEY && used(&shape[0]) < (NODE_SIZE - 48) / 4,
+            "leaf 0 holds only the inode item, under a quarter full");
+        assert!(shape[1].items.len() == 1 && shape[1].items[0].0 == BUCKET, "leaf 1 holds only the bucket");
+        assert!(shape[2].items.len() > 8, "leaf 2 has more entries than leaf 0's plan made room for");
+
+        let (result, points, tree, root) = remove_bucket(0);
+        assert!(result.is_ok(), "the unrefused operation: {result:?}");
+        assert_eq!(btree::search(&tree, root, BUCKET).unwrap(), None);
+        assert_eq!(btree::search(&tree, root, INODE_KEY).unwrap(), Some(vec![0x1d; 160]));
+        for ordinal in 1..=points {
+            let (result, ..) = remove_bucket(ordinal);
+            assert!(result.is_ok(), "heap request {ordinal} of {points} after the plan was refused: {result:?}");
+        }
+    }
+}
