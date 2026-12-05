@@ -822,12 +822,19 @@ pub(crate) fn allocate_frames_ahead(out: &mut [Option<PhysFrame>]) -> usize {
 fn allocate_run(count: usize, limit: Want, site: u16, owner: u8) -> Option<u64> {
     let meta = frame_meta()?;
     let count = count as u64;
-    let (base, zone) = crate::arch_without_interrupts(|| {
-        let cpu = super::kmem::named_cpu();
-        page_cache_cpu::alloc_run_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, limit, count, || {
-            super::heap::reclaim_frames(count as usize)
-        })
-    })
+    let wait = may_wait_for_reclaim(Ctx::Normal);
+    let (base, zone) = page_cache_cpu::retry_while_reclaiming(
+        || {
+            crate::arch_without_interrupts(|| {
+                let cpu = super::kmem::named_cpu();
+                page_cache_cpu::alloc_run_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, limit, count, || {
+                    super::heap::reclaim_frames(count as usize)
+                })
+            })
+        },
+        || if wait { super::file_map::reclaim_for_allocation(count as usize) } else { 0 },
+        RECLAIM_PASSES,
+    )
     .ok()?;
     for index in 0..count {
         if let Err(error) = meta.claim(base + index, site, owner) {
@@ -896,13 +903,22 @@ pub fn alloc_pages(order: u8, limit: Want, ctx: Ctx) -> Result<BlockLease, Alloc
     let site = frame_site(Location::caller());
     let class = site_class(site);
     let ctx = ctx.lowered(frame_ctx() == Ctx::Atomic, false);
+    // The block cache's metadata buffers are these blocks: a waiting pass
+    // runs before one is refused, as before a single frame (DEV-275(3)).
+    let wait = may_wait_for_reclaim(ctx);
     loop {
-        let (pfn, zone) = crate::arch_without_interrupts(|| {
-            let cpu = super::kmem::named_cpu();
-            page_cache_cpu::allocate_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, (limit, order, class, ctx), || {
-                super::heap::reclaim_frames(1 << order)
-            })
-        })
+        let (pfn, zone) = page_cache_cpu::retry_while_reclaiming(
+            || {
+                crate::arch_without_interrupts(|| {
+                    let cpu = super::kmem::named_cpu();
+                    page_cache_cpu::allocate_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, (limit, order, class, ctx), || {
+                        super::heap::reclaim_frames(1 << order)
+                    })
+                })
+            },
+            || if wait { super::file_map::reclaim_for_allocation(1 << order) } else { 0 },
+            RECLAIM_PASSES,
+        )
         .map_err(|error| {
             let bytes = 4096usize << order;
             let layout = core::alloc::Layout::from_size_align(bytes, 4096).unwrap_or(core::alloc::Layout::new::<u8>());

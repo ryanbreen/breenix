@@ -3068,7 +3068,11 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   when interrupts are enabled, and is then tried again, instead of waking the page daemon and parking
   on its progress sequence, because the pass needs no I/O and the writer that allocates holds the mount
   lock the daemon-side commit can need. It spins for the lists' locks, which no holder keeps across an
-  allocation, and takes each cache's lock with `try_lock`, so 15's lock order is unchanged.
+  allocation, and takes each cache's lock with `try_lock`, so 15's lock order is unchanged. Block
+  (`alloc_pages`) and contiguous-run requests take the same passes through
+  `page_cache_cpu::retry_while_reclaiming`, because the block cache's metadata buffers are blocks and a
+  refusal there reached the bbench sequential writer as ENOMEM once #3579 stopped the failed order-5
+  stack attempts that had been trimming the cache.
 - **DEV-275(3), `/proc/meminfo` (16).** `Cached` is the resident page-cache pages, `Buffers` the block
   cache's resident bytes and `MemAvailable` MemFree plus the page cache less its charged dirty frames,
   because the fields read 0 and MemFree while the page cache held hundreds of megabytes.

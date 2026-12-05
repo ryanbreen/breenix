@@ -382,3 +382,21 @@ pub fn allocate_or_reclaim(
     }
     attempt()
 }
+
+/// `attempt`, and after each refusal a waiting reclaim pass (`wait`, E1 7.2
+/// step 4b and E3 plan 12.4) and another attempt, while the pass frees
+/// frames and at most `passes` times (DEV-275(3)). `wait` returns the frames
+/// it freed; a caller that may not wait passes one that returns 0.
+pub fn retry_while_reclaiming<T>(
+    mut attempt: impl FnMut() -> Result<T, AllocError>,
+    mut wait: impl FnMut() -> usize,
+    passes: u32,
+) -> Result<T, AllocError> {
+    let mut left = passes;
+    loop {
+        match attempt() {
+            Err(_) if left > 0 && wait() != 0 => left -= 1,
+            result => return result,
+        }
+    }
+}
