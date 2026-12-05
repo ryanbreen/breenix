@@ -1,7 +1,7 @@
 #!/bin/bash
 # The ARM64 QEMU performance rig (DEV-31): Breenix and stock Linux in one VM shape.
 #
-#   scripts/bench-qemu-arm64.sh run --run ID [--count N] [--cases a,b] [--headed]
+#   scripts/bench-qemu-arm64.sh run --run ID [--count N] [--cases a,b] [--paired [--round-size N]] [--headed]
 #   scripts/bench-qemu-arm64.sh provision-linux
 #   scripts/bench-qemu-arm64.sh build-breenix
 #   scripts/bench-qemu-arm64.sh prune
