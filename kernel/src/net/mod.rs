@@ -18,6 +18,9 @@ pub mod ethernet;
 pub mod icmp;
 pub mod ipv4;
 pub(crate) mod loopback_pump;
+/// The judgment of the boot test `loopback_pump_does_not_busy_spin`.
+#[cfg(any(feature = "boot_tests", feature = "btrt"))]
+pub mod loopback_pump_window;
 pub(crate) mod packet;
 mod rx_claim;
 mod rx_poll;
@@ -492,6 +495,11 @@ pub(crate) fn loopback_queue_has_work() -> bool {
 /// True when the lock-free depth mirrors report no pending packets.
 pub(crate) fn loopback_queue_is_empty() -> bool {
     loopback_queue_depth() == 0
+}
+
+/// Loopback packets queued or being delivered (`LOOPBACK_IN_FLIGHT`).
+pub fn loopback_in_flight() -> usize {
+    LOOPBACK_IN_FLIGHT.load(Ordering::Acquire)
 }
 
 /// Count one loopback packet or deferred segment as queued.

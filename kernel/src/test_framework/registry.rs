@@ -3307,14 +3307,39 @@ fn loopback_recv_wake_under_load() -> TestResult {
     run_loopback_recv_wake_test(54_520, 54_521, true)
 }
 
+/// The pass count across one 200 ms sleep, judged by
+/// `net/loopback_pump_window.rs`.
 fn loopback_pump_does_not_busy_spin() -> TestResult {
-    let before = crate::net::loopback_pump_passes();
+    use crate::net::loopback_pump_window::{judge, Sample, Verdict};
+
+    let raises = crate::net::loopback_softirq_raises();
+    let in_flight = crate::net::loopback_in_flight();
+    let opened = Sample {
+        passes: crate::net::loopback_pump_passes(),
+        raises,
+        in_flight,
+    };
     sleep_current_thread_ms(200);
-    let passes = crate::net::loopback_pump_passes().saturating_sub(before);
-    if passes > 4 {
-        return TestResult::Fail("kloopbackd ran more than four passes without traffic");
+    let passes = crate::net::loopback_pump_passes();
+    let closed = Sample {
+        passes,
+        raises: crate::net::loopback_softirq_raises(),
+        in_flight: crate::net::loopback_in_flight(),
+    };
+    let verdict = judge(opened, closed);
+    crate::serial_println!(
+        "[LOOPBACK_PUMP_WINDOW:window=1:passes={}:raises={}:in_flight_at_open={}:verdict={}]",
+        closed.passes.wrapping_sub(opened.passes),
+        closed.raises.wrapping_sub(opened.raises),
+        opened.in_flight,
+        verdict.as_str(),
+    );
+    match verdict {
+        Verdict::Quiet => TestResult::Pass,
+        Verdict::BusySpin => {
+            TestResult::Fail("kloopbackd ran more than four passes without traffic")
+        }
     }
-    TestResult::Pass
 }
 
 fn loopback_wake_loss_counters_are_zero() -> TestResult {
