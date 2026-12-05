@@ -2498,14 +2498,14 @@ impl<W: Wait> MountState<W> {
             }
         });
         if let Some(failure) = publication {
-            log::error!("[breenfs] failure branch={} errno={} generation={} mount={} substep={:?} block_error={:?}; latched read-only",
-                branch, error.0, self.durable.generation, self.mount, failure.step, failure.block_error);
+            log::error!("[breenfs] failure branch={} errno={} generation={} mount={} substep={:?} block_error={:?} {}; latched read-only",
+                branch, error.0, self.durable.generation, self.mount, failure.step, failure.block_error, LastRefusal);
         } else if let Some(failure) = self.metadata_error {
-            log::error!("[breenfs] failure branch={} errno={} generation={} metadata_cause={} metadata_node={}; latched read-only",
-                branch, error.0, self.durable.generation, failure.cause, failure.addr);
+            log::error!("[breenfs] failure branch={} errno={} generation={} metadata_cause={} metadata_node={} {}; latched read-only",
+                branch, error.0, self.durable.generation, failure.cause, failure.addr, LastRefusal);
         } else {
-            log::error!("[breenfs] failure branch={} errno={} generation={}; latched read-only",
-                branch, error.0, self.durable.generation);
+            log::error!("[breenfs] failure branch={} errno={} generation={} {}; latched read-only",
+                branch, error.0, self.durable.generation, LastRefusal);
         }
         if let Some(committer) = self.committer.as_mut() {
             committer.fail();
@@ -3712,6 +3712,31 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
             files.put_inode(ino, inode).map_err(errno)?;
         }
         Ok(())
+    }
+}
+/// The kernel allocator's last refusal, heap or frame, for the latch line
+/// (DEV-275(2)(b)): its cause, context and request size, so a latch that a
+/// memory refusal reached names which layer refused and why. It is the
+/// allocator's last refusal, not necessarily this edit's. Host adapters
+/// have no kernel allocator and print `kmem_cause=none`.
+struct LastRefusal;
+impl core::fmt::Display for LastRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        #[cfg(all(any(target_os = "none", target_os = "breenix"), not(test)))]
+        {
+            use crate::memory::kmem::{AllocError, Ctx};
+            if let Some((cause, ctx, size)) = crate::memory::kmem::last_failure() {
+                write!(f, "kmem_cause={}", cause.name())?;
+                match cause {
+                    AllocError::NoFrames { zone, order } => write!(f, " kmem_zone={zone} kmem_order={order}")?,
+                    AllocError::NoVa { window } => write!(f, " kmem_window={window}")?,
+                    AllocError::Refused => {}
+                }
+                let ctx = match ctx { Ctx::Normal => "normal", Ctx::NoReclaim => "noreclaim", Ctx::Atomic => "atomic" };
+                return write!(f, " kmem_ctx={ctx} kmem_size={size}");
+            }
+        }
+        write!(f, "kmem_cause=none")
     }
 }
 fn apply_inode_touches<W: Wait + 'static>(
