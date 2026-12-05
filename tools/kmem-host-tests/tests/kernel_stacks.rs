@@ -144,6 +144,10 @@ struct World {
     tlbs: Vec<FakeTlb>,
     next_frame: u64,
     frames_left: u64,
+    /// Whether the buddy has a free block of a stack's order. Without one its
+    /// free frames lie in shorter runs, as when the page cache's frames are
+    /// spread through memory (DEV-275(3)).
+    block_free: bool,
     /// Frames given back after a flush.
     offered: Vec<u64>,
 }
@@ -169,6 +173,7 @@ impl World {
             tlbs: (0..4).map(|_| FakeTlb::default()).collect(),
             next_frame: FRAME_BASE,
             frames_left: ram / PAGE,
+            block_free: true,
             offered: Vec::new(),
         }
     }
@@ -223,6 +228,9 @@ impl Space for World {
     }
     fn back(&mut self, allocation: &Allocation, pages: usize, order: u8) -> Result<(), &'static str> {
         assert_eq!(1 << order, pages, "a stack is one buddy block");
+        if !self.block_free {
+            return Err("no block");
+        }
         if self.frames_left < pages as u64 {
             return Err("no frames");
         }
@@ -311,6 +319,29 @@ fn guard_pages_are_unmapped_and_a_freed_stack_waits_for_the_flush() {
     let after = kstack_core::allocate(&mut world, X86_STACKS).unwrap();
     assert_eq!(after.slot, freed.slot, "the flushed slot is the smallest free extent");
     assert_eq!(world.translate(after.bottom - PAGE), None);
+}
+
+/// A buddy whose free frames lie only in runs shorter than a stack's block
+/// still gives a stack (DEV-275(3)): each of its pages maps to a frame of its
+/// own, below the unmapped guard page, and each frame is offered back after
+/// the flush. Red at 5e6b8cb7a, where a stack had to be one buddy block:
+/// clone failed with 1.16 GB of 2 GB free in bbench run hl-seqmem-20261205-b.
+#[test]
+fn a_stack_is_given_when_no_block_of_its_order_is_free() {
+    let mut world = World::new(512 * MIB);
+    world.block_free = false;
+    let stack = kstack_core::allocate(&mut world, ARM64_STACKS).expect("a stack with no block of its order free");
+    assert_eq!(world.translate(stack.bottom - PAGE), None, "the guard page is mapped");
+    let frames: HashSet<u64> = (stack.bottom..stack.top)
+        .step_by(PAGE as usize)
+        .map(|va| world.translate(va).expect("a stack page is mapped"))
+        .collect();
+    assert_eq!(frames.len(), ARM64_STACKS.pages(), "two of the stack's pages share a frame");
+    world.touch(&stack);
+    kstack_core::release(&mut world, stack);
+    assert!(world.offered.is_empty(), "a frame came back before the flush");
+    assert_eq!(world.flush(), ARM64_STACKS.pages());
+    assert_eq!(world.offered.iter().copied().collect::<HashSet<u64>>(), frames);
 }
 
 /// A word is inside a stack only when its 8 bytes lie between the
