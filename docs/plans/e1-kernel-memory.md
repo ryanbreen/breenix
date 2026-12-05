@@ -3095,12 +3095,17 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
       in the tree before the operation. removexattr's bucket delete can empty and remove the
       bucket's leaf, and the inode store then merged an under-quarter inode leaf with the leaf
       beyond it. The merge grew the planned copy past its room: a heap request after the first
-      change. Deviation (DEV-39(2)): a planned FS-tree change merges only when
-      `Edit::merge_reserved` finds the sibling planned or the store's own unshared node, room in
-      the left node, and a spare for any split. Otherwise the child stays under a quarter full.
+      change. Deviation (DEV-39(2)): in a planned FS-tree change, `Edit::rebalance` takes a
+      merge's heap requests before the merge changes anything: room in the left node and a spare
+      for any split, and for a shared sibling no plan sized, its copy. It moves such a sibling only
+      when `NodeStore::prepare_move` finds its count is 1 and the room the transaction still holds
+      covers the move. A refusal, or too little room, leaves the child under a quarter full.
       Reason: merging is a space policy, not a correctness rule. Recovery's shrinking deletes
       already leave such nodes, and the checker only warns on them. Planning each change against
-      the tree its predecessors leave would change the planner's structure. Check:
+      the tree its predecessors leave would change the planner's structure. The first version of
+      this fix skipped a merge it found unreserved even with memory free. That changed tree shape in ordinary
+      planned unlinks, which merge with unplanned shared siblings, and
+      `snapshot_ioctl::a_pricing_failure_never_fails_the_sync` caught it. Check:
       `planned_merge::a_merge_no_plan_sized_takes_no_heap_request`.
     - M2, a refused touch lost its stamps. `apply_touches` took them before the store. A refusal
       that leaves the mount writable now gives them back (`TouchedTimes::restore`) and queues
