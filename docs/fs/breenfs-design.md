@@ -240,7 +240,10 @@ length, read once when it opens and carried from each settled transaction to the
 disk. An allocation takes a range from the index and settlement removes exactly that range from its FREE item. File
 data aims at the block that continues the file's preceding extent, else the end of the mount's last data
 allocation: the range at the goal, then the nearest fitting range after it, then before it, each within 16 ranges;
-otherwise, and for nodes, the smallest range that fits. FREE is used before PENDING; only when nothing fits does the
+otherwise the smallest range that fits. A node aims at the end of the mount's last node allocation: the range at that
+goal, then the nearest range of at least 64 blocks after it, then before it, each within 16 ranges, then the smallest
+such range, then the smallest range that fits. A node is always the first node of its range, so one commit's copies
+are written together and their space edits stay in the same SPACE leaves (DEV-264(3)). FREE is used before PENDING; only when nothing fits does the
 transaction's eligible PENDING become allocatable. Each count change to one REF in a transaction folds into one
 delayed reference head that settles as a single REF edit, and matching increments and releases edit nothing. A
 generation's releases are written as coalesced PENDING runs, one item per run of adjacent blocks. The mount remembers
