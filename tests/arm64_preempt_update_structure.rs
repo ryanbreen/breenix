@@ -21,6 +21,11 @@
 //! `msr daifset, #3` and `msr daif`, which has no update routine, and whose `handle_irq` takes
 //! `*const` and starts with the profile scope.
 //!
+//! - DEV-278: `current_thread_ptr` reads the current-thread pointer through
+//!   `breenix_current_thread_read`, a window of the same shape that the
+//!   rewind names. It fails on f621be370, whose `current_thread_ptr` loads
+//!   the pointer after a separate `mrs` of `TPIDR_EL1` with no window.
+//!
 //! Host-side only: a text read of the tree.
 //! Run: `scripts/run-structure-tests.sh arm64_preempt_update_structure`.
 
@@ -424,6 +429,61 @@ fn rewind_violations(exception: &str, percpu: &str, boot: &str) -> Vec<String> {
     problems
 }
 
+/// `breenix_current_thread_read`'s window before its commit.
+const THREAD_READ_WINDOW: &[&str] = &["mrs x9, tpidr_el1", "cbz x9, 1f"];
+const THREAD_READ_COMMIT: &str = "ldr x0, [x9, #8]";
+
+/// DEV-278: the current-thread pointer is read through its own rewound
+/// window, as the count is. `current_thread_ptr` reaches the routine and no
+/// DAIF write, the window holds the modeled instructions, and the rewind
+/// names the routine and its commit.
+fn current_thread_read_violations(percpu: &str, constants: &str) -> Vec<String> {
+    let code = strip_comments(percpu);
+    let mut problems = Vec::new();
+    let reads = reached_bodies(&code, &["current_thread_ptr"]);
+    if reads.is_empty() {
+        problems.push(format!("{PERCPU} defines no `fn current_thread_ptr`"));
+    }
+    for (name, body) in &reads {
+        if body.contains("daif") {
+            problems.push(format!("`current_thread_ptr` reaches `{name}`, which writes DAIF"));
+        }
+    }
+    if !reads.iter().any(|(_, body)| body.contains("bl breenix_current_thread_read")) {
+        problems.push("`current_thread_ptr` does not call `breenix_current_thread_read`".to_string());
+    }
+    match routine(&code, "breenix_current_thread_read") {
+        Err(err) => problems.push(err),
+        Ok((window, commit, _)) => {
+            if window != THREAD_READ_WINDOW {
+                problems.push(format!(
+                    "`breenix_current_thread_read`'s window is {window:?}, not {THREAD_READ_WINDOW:?}"
+                ));
+            }
+            if commit != THREAD_READ_COMMIT {
+                problems.push(format!(
+                    "`breenix_current_thread_read` commits with `{commit}`, not `{THREAD_READ_COMMIT}`"
+                ));
+            }
+        }
+    }
+    let windows = reached_bodies(&code, &["rewind_preempt_window"]);
+    for symbol in ["breenix_current_thread_read", "breenix_current_thread_read_commit"] {
+        let named = windows.iter().any(|(_, body)| {
+            body.match_indices(symbol)
+                .any(|(at, _)| !body.as_bytes().get(at + symbol.len()).copied().is_some_and(ident_byte))
+        });
+        if !named {
+            problems.push(format!("the rewind's windows do not name `{symbol}`"));
+        }
+    }
+    let offset = "pub const PERCPU_CURRENT_THREAD_OFFSET: usize = 8;";
+    if !constants.contains(offset) {
+        problems.push(format!("{CONSTANTS} no longer says `{offset}`; the window hard-codes #8"));
+    }
+    problems
+}
+
 fn report(problems: Vec<String>) {
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
@@ -441,6 +501,11 @@ fn windows_hold_exactly_the_modeled_instructions() {
 #[test]
 fn handle_irq_rewinds_before_anything_else() {
     report(rewind_violations(&repo_text(EXCEPTION), &repo_text(PERCPU), &repo_text(BOOT_S)));
+}
+
+#[test]
+fn the_current_thread_read_is_a_rewound_window() {
+    report(current_thread_read_violations(&repo_text(PERCPU), &repo_text(CONSTANTS)));
 }
 
 // The checks above against fixtures, so each can fail.

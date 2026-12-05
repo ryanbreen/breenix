@@ -416,16 +416,35 @@ core::arch::global_asm!(
     "1:  mov w0, wzr",
     "    ret",
     ".size breenix_preempt_read, . - breenix_preempt_read",
+    // The current thread pointer, the same shape as the count's read: a
+    // thread switched out between the `mrs` and the `ldr` and resumed on
+    // another CPU would load the pointer of the CPU it left, the thread
+    // running there now (DEV-278).
+    ".global breenix_current_thread_read",
+    ".global breenix_current_thread_read_commit",
+    ".type breenix_current_thread_read, %function",
+    "breenix_current_thread_read:",
+    "    mrs x9, tpidr_el1",
+    "    cbz x9, 1f",
+    "breenix_current_thread_read_commit:",
+    "    ldr x0, [x9, #8]",
+    "    ret",
+    "1:  mov x0, xzr",
+    "    ret",
+    ".size breenix_current_thread_read, . - breenix_current_thread_read",
     ".popsection",
 );
 
 const _: () = assert!(PERCPU_PREEMPT_COUNT_OFFSET == 32, "the preempt windows address the count at #32");
+const _: () = assert!(PERCPU_CURRENT_THREAD_OFFSET == 8, "the current-thread window addresses the pointer at #8");
 
 extern "C" {
     fn breenix_preempt_update(add: u32, keep: u32) -> u32;
     fn breenix_preempt_update_commit();
     fn breenix_preempt_read() -> u32;
     fn breenix_preempt_read_commit();
+    fn breenix_current_thread_read() -> u64;
+    fn breenix_current_thread_read_commit();
 }
 
 /// Store `(count & keep) + add` into this CPU's preempt count and return the
@@ -491,6 +510,15 @@ pub fn preempt_read_window() -> (u64, u64) {
     (
         breenix_preempt_read as usize as u64,
         breenix_preempt_read_commit as usize as u64,
+    )
+}
+
+/// The current-thread read's window: its first instruction and its commit,
+/// at the addresses this code runs at.
+pub fn current_thread_read_window() -> (u64, u64) {
+    (
+        breenix_current_thread_read as usize as u64,
+        breenix_current_thread_read_commit as usize as u64,
     )
 }
 
