@@ -45,7 +45,9 @@ pub(super) type Inodes = Arc<OrderedSet<u64>>;
 /// deletion did not fit above R (#3571 review). `deferred`: its file was open
 /// when its last link went, so no release priced its deletion; on a volume
 /// holding one ROOT the first publication after its close prices it
-/// (DEV-261(3)). One map holds the three former sets, so opening or closing
+/// (DEV-261(3)). On a volume holding more than one ROOT neither kind is
+/// reclaimed until a publication prices its whole deletion and that fits
+/// (DEV-266(2)). One map holds the three former sets, so opening or closing
 /// an orphan flips a flag without allocating (DEV-88(1)).
 #[derive(Clone, Copy, Debug, Default)]
 struct Orphan {
@@ -2347,7 +2349,6 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // proportional to the unlinked inodes, at commit. Each entry, with or
         // without work, is one item between points.
         let mut cursor = 0;
-        let bounded = self.bounded_recovery();
         while let Some((&ino, &Orphan { work, service, deferred, .. })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
@@ -2355,8 +2356,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             // A one-ROOT mount leaves the orphans the bounded service owns to
             // it, one step per publication (DEV-251(1), #3571 review), and an
             // orphan unlinked while open until its deletion is priced
-            // (DEV-261(3)).
-            if bounded && (service || deferred) { continue; }
+            // (DEV-261(3)). Any other mount has no bounded service: it takes
+            // either kind only once this publication has priced its whole
+            // deletion and that fit, so cleanup cannot fail the commit
+            // (DEV-266(2)).
+            if service || deferred { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino));
             let value = btree::search(&self.txn.view(), self.tree(ino).root, k)?.ok_or(Error::EIO)?;
@@ -2916,8 +2920,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// those unlinked while open whose deletion is not priced yet. A second
     /// ROOT waits for the ones owed when it was requested (#3572 review,
     /// DEV-265(2b)): it would keep the closed files, and a volume holding
-    /// two ROOTs reclaims a whole file with no grant. The list comes from
-    /// the in-core flags alone and reads no item.
+    /// two ROOTs reclaims one only when its whole deletion fits
+    /// (DEV-266(2)). The list comes from the in-core flags alone and reads
+    /// no item.
     pub fn owed_orphans(&self) -> Result<Vec<u64>, Error> {
         let mut owed = Vec::new();
         if !self.bounded_recovery() { return Ok(owed); }
@@ -2947,21 +2952,28 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(items)
     }
-    /// Whether a closed orphan unlinked while open waits for its deletion to
-    /// be priced, on a volume holding one ROOT (DEV-261(3)).
-    pub fn prices_deferred_orphans(&self) -> bool {
-        self.bounded_recovery() && self.orphans.iter().any(|(_, orphan)| orphan.work && orphan.deferred)
+    /// Whether a closed orphan waits for a publication to price its whole
+    /// deletion: on a volume holding one ROOT, one unlinked while open
+    /// (DEV-261(3)); on a volume holding more ROOTs, also one the bounded
+    /// service would own on one ROOT, since that service runs only there
+    /// (DEV-266(2)).
+    fn awaits_pricing(&self, orphan: &Orphan) -> bool {
+        orphan.work && (orphan.deferred || (orphan.service && !self.bounded_recovery()))
     }
-    /// The closed orphans unlinked while open whose deletion waits to be
-    /// priced, as (EXTENT and XATTR items the inode holds, inode), fewest
-    /// first: the order in which pricing takes them into one commit. The
-    /// items are what the deletion removes, as the service's batches count
-    /// them; data blocks leave XATTR items out (#3572 review).
+    /// Whether a writable view holds a closed orphan that waits to be priced.
+    pub fn prices_deferred_orphans(&self) -> bool {
+        self.writable && self.orphans.iter().any(|(_, orphan)| self.awaits_pricing(orphan))
+    }
+    /// The closed orphans whose deletion waits to be priced, as (EXTENT and
+    /// XATTR items the inode holds, inode), fewest first: the order in which
+    /// pricing takes them into one commit. The items are what the deletion
+    /// removes, as the service's batches count them; data blocks leave XATTR
+    /// items out (#3572 review).
     pub fn deferred_orphans_by_items(&self) -> Result<Vec<(u64, u64)>, Error> {
         let mut order = Vec::new();
         for (&ino, orphan) in self.orphans.iter() {
             preemption_point();
-            if !(orphan.work && orphan.deferred) { continue; }
+            if !self.awaits_pricing(orphan) { continue; }
             let items = self.deletion_items(ino)?;
             order.try_reserve(1).map_err(|_| Error::ENOMEM)?;
             order.push((items, ino));
@@ -2969,21 +2981,26 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         order.sort_unstable();
         Ok(order)
     }
-    /// Price the deletions of the closed orphans unlinked while open: this
+    /// Price the deletions of the closed orphans that wait for it: this
     /// publication's `reclaim_orphans` deletes those in `one_commit` (from
-    /// `deferred_orphans_by_items`), as it deletes a closed file's orphan,
-    /// and the bounded service owns the rest (DEV-261(3), #3572 review). It
+    /// `deferred_orphans_by_items`), as it deletes a closed file's orphan.
+    /// On a volume holding one ROOT the bounded service owns the rest
+    /// (DEV-261(3), #3572 review); on any other the rest stay recorded and
+    /// owed, and a later publication prices them again (DEV-266(2)). It
     /// flips flags in place and makes no heap request.
     pub fn price_deferred_orphans(&mut self, one_commit: &[(u64, u64)]) {
-        for orphan in self.orphans.values_mut() {
-            if orphan.work && orphan.deferred {
-                orphan.deferred = false;
-                orphan.service = true;
+        if self.bounded_recovery() {
+            for orphan in self.orphans.values_mut() {
+                if orphan.work && orphan.deferred {
+                    orphan.deferred = false;
+                    orphan.service = true;
+                }
             }
         }
         for &(_, ino) in one_commit {
             if let Some(orphan) = self.orphans.get_mut(&ino) {
                 orphan.service = false;
+                orphan.deferred = false;
             }
         }
     }
@@ -2998,10 +3015,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Whether the cleanup service owes a step.
     pub fn has_service_work(&self) -> bool { self.next_service().is_some() }
     /// Whether `reclaim_orphans` has an orphan to reclaim at this
-    /// publication: one with work that the bounded service does not own.
+    /// publication: one with work whose deletion a release or this
+    /// publication's pricing has covered.
     pub fn reclaims_orphans(&self) -> bool {
-        let bounded = self.bounded_recovery();
-        self.orphans.iter().any(|(_, orphan)| orphan.work && !(bounded && (orphan.service || orphan.deferred)))
+        self.orphans.iter().any(|(_, orphan)| orphan.work && !(orphan.service || orphan.deferred))
     }
     /// The COW paths of the next publication's service step: its file's
     /// items and its TRIM item under the orphan object.
@@ -3294,13 +3311,20 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(committer.commit_files(device, self)?)
     }
     /// `fsync` without a trim batch: mount recovery's orphan commit, which
-    /// leaves pending trims to the mounted writer (review M6).
+    /// leaves pending trims to the mounted writer (review M6). Recovery runs
+    /// it on a volume holding more than one ROOT and reclaims each orphan
+    /// whole, as main does: the pricing that leaves an orphan recorded is
+    /// the mounted writer's publications' (DEV-266(2)).
     pub(super) fn fsync_reclaiming(
         &mut self,
         device: &dyn BlockDevice,
         committer: &mut Committer,
     ) -> Result<Superblock, Error> {
         self.require_writable()?;
+        for orphan in self.orphans.values_mut() {
+            orphan.service = false;
+            orphan.deferred = false;
+        }
         Ok(committer.commit_files_trimming(device, self, false)?)
     }
     pub(super) fn begin_preparation(&self) {

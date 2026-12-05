@@ -6377,8 +6377,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         // DEV-261(3): on a one-ROOT volume, the orphans unlinked while open
         // and closed since are deleted in this generation when that fits
         // above R, as a closed file's unlink is; otherwise the bounded
-        // service owns them. A funded publication leaves them, as it leaves
-        // the service's steps, to the next unfunded one.
+        // service owns them. On a volume holding more ROOTs, a closed orphan
+        // no release priced is deleted only when it fits main's exact gate,
+        // and otherwise stays recorded (DEV-266(2)). A funded publication
+        // leaves them, as it leaves the service's steps, to the next
+        // unfunded one.
         let mut reclaim = None;
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
@@ -7271,7 +7274,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // A second ROOT waits for the closed orphans a one-ROOT
                 // volume still owes outside main's reclaim (#3572 review):
                 // the snapshot would keep the closed files, and the volume
-                // would then reclaim them whole with no grant.
+                // would then reclaim each only when its whole deletion fits
+                // (DEV-266(2)).
                 // DEV-265(2b): it waits only for those owed at the request,
                 // listed after the first sync has applied the closes made
                 // before it, so orphans closed later cannot extend the wait.
@@ -9634,6 +9638,14 @@ fn settled_service<W: Wait + 'static>(
 /// timeout on a cold leaf) ends the search as "does not fit": the orphans
 /// outside the longest prefix whose trial fitted go to the service, and the
 /// generation goes on.
+///
+/// DEV-266(2): a volume holding more than one ROOT has no bounded service
+/// and no R, so its closed orphans, those the service would own on one ROOT
+/// included, are priced here the same way against main's exact release gate
+/// alone. The orphans outside the set that fits are not attempted: they stay
+/// recorded and owed, holding their space, and a later publication prices
+/// them again; once the volume is back to one ROOT, the rules above take
+/// them.
 fn deferred_orphans_fit<W: Wait + 'static>(
     frozen: &mut FrozenGeneration<W>,
     files: &mut FilesView<W>,
@@ -9641,34 +9653,34 @@ fn deferred_orphans_fit<W: Wait + 'static>(
 ) -> Option<Grant> {
     let mut order = Vec::new();
     let mut taken = None;
-    if let Ok(floor) = files.single_root_floor() {
-        let live = files.free_capacity();
-        if live.1 > floor.units {
-            let listed = (|| {
-                #[cfg(test)]
-                if let Some(error) = measurement::pricing_listing() { return Err(error); }
-                files.deferred_orphans_by_items()
-            })();
-            order = listed.unwrap_or_default();
-            // `fits` is the longest prefix known to fit, `refused` the
-            // shortest known not to.
-            let (mut fits, mut refused) = (0, order.len() + 1);
-            let mut best = None;
-            while !order.is_empty() && refused - fits > 1 {
-                let take = if refused == order.len() + 1 { order.len() } else { (fits + refused) / 2 };
-                match settled_deferred(frozen, files, &order[..take], bound, live, floor) {
-                    Ok(Some(spent)) => {
-                        fits = take;
-                        best = Some(spent);
-                    }
-                    Ok(None) => refused = take,
-                    Err(_) => break,
+    let live = files.free_capacity();
+    let floor = files.single_root_floor();
+    let room = !frozen.single_root || floor.is_ok_and(|floor| live.1 > floor.units);
+    if room {
+        let listed = (|| {
+            #[cfg(test)]
+            if let Some(error) = measurement::pricing_listing() { return Err(error); }
+            files.deferred_orphans_by_items()
+        })();
+        order = listed.unwrap_or_default();
+        // `fits` is the longest prefix known to fit, `refused` the
+        // shortest known not to.
+        let (mut fits, mut refused) = (0, order.len() + 1);
+        let mut best = None;
+        while !order.is_empty() && refused - fits > 1 {
+            let take = if refused == order.len() + 1 { order.len() } else { (fits + refused) / 2 };
+            match settled_deferred(frozen, files, &order[..take], bound, live, floor) {
+                Ok(Some(spent)) => {
+                    fits = take;
+                    best = Some(spent);
                 }
+                Ok(None) => refused = take,
+                Err(_) => break,
             }
-            if let Some(spent) = best {
-                // The search left the ledger as it found it.
-                taken = frozen.reserve_service(spent, Operation::Unlink, live, Ok(floor)).map(|grant| (fits, grant));
-            }
+        }
+        if let Some(spent) = best {
+            // The search left the ledger as it found it.
+            taken = frozen.reserve_service(spent, Operation::Unlink, live, floor).map(|grant| (fits, grant));
         }
     }
     let take = taken.as_ref().map_or(0, |(take, _)| *take);
@@ -9676,16 +9688,17 @@ fn deferred_orphans_fit<W: Wait + 'static>(
     taken.map(|(_, grant)| grant)
 }
 /// The blocks a copy of `files` allocates deleting the deferred orphans in
-/// `take`, when the copy still covers R and main's release gate would grant
-/// them; the check returns its grant at once. An empty result is a set
-/// that does not fit; an error is a trial that could not be settled.
+/// `take`, when main's release gate would grant them and, on a volume
+/// holding one ROOT, the copy still covers R; the check returns its grant at
+/// once. An empty result is a set that does not fit, a copy that ran out of
+/// space included; an error is a trial that could not be settled.
 fn settled_deferred<W: Wait + 'static>(
     frozen: &mut FrozenGeneration<W>,
     files: &FilesView<W>,
     take: &[(u64, u64)],
     bound: u64,
     live: (u64, u64),
-    floor: Stock,
+    floor: Result<Stock, super::space::Error>,
 ) -> Result<Option<u64>, ops::Error> {
     let mut trial = (|| {
         #[cfg(test)]
@@ -9698,13 +9711,15 @@ fn settled_deferred<W: Wait + 'static>(
         Err(ops::Error::ENOSPC) => return Ok(None),
         Err(error) => return Err(error),
     }
-    let (blocks, units) = trial.free_capacity();
-    let Ok(after) = trial.single_root_floor() else { return Ok(None) };
-    if !(Stock { blocks, units }).covers(after) {
-        return Ok(None);
+    if frozen.single_root {
+        let (blocks, units) = trial.free_capacity();
+        let Ok(after) = trial.single_root_floor() else { return Ok(None) };
+        if !(Stock { blocks, units }).covers(after) {
+            return Ok(None);
+        }
     }
     let spent = trial.admission_allocated().saturating_sub(files.admission_allocated());
-    let Some(grant) = frozen.reserve_service(spent, Operation::Unlink, live, Ok(floor)) else { return Ok(None) };
+    let Some(grant) = frozen.reserve_service(spent, Operation::Unlink, live, floor) else { return Ok(None) };
     frozen.ledger.release(grant);
     Ok(Some(spent))
 }
