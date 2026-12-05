@@ -719,6 +719,17 @@
   {
    "file": "kernel/src/fs/breenfs/btree.rs",
    "owner": "E1-15",
+   "error": "none reaches the edit: Edit::rebalance treats a refused spare (spares.try_reserve(1) or the spare's try_reserve_exact, before the push) as a reason to leave the merge out",
+   "rollback": "nothing to roll back: a planned merge no plan sized takes its spare, its left-node room and any shared sibling's copy before it changes anything, and a refusal leaves the child under a quarter full",
+   "functions": [
+    "EditPool::add_spare"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2), review M1 of #3581: the push writes into room the try_reserve(1) just before it took. Check: nomem_latch planned_merge::a_merge_no_plan_sized_takes_no_heap_request."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/btree.rs",
+   "owner": "E1-15",
    "error": "ENOMEM: a btree/txn/commit read or copy failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
    "rollback": "Node::try_clone is an unplanned edit's copy of a shared node (preparation and replay, which restart from their seeds); new_leaf builds an empty root's leaf before its address is allocated, so a refusal comes before the operation's first change",
    "functions": [
