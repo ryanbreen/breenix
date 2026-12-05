@@ -3076,6 +3076,24 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   `page_cache_cpu::retry_while_reclaiming`, because the block cache's metadata buffers are blocks and a
   refusal there reached the bbench sequential writer as ENOMEM once #3579 stopped the failed order-5
   stack attempts that had been trimming the cache.
+- **Review of #3582, aging is progress (12.4).** A call that only aged active pages (moved them to
+  `inactive`, or rotated referenced ones with the bit cleared) counts as progress, and the pass's bound on
+  promoted, kept and aged pages together is three times the pages the lists held when it began, replacing
+  the once-over bound above, because a page reaches its verdict in at most three moves and a pass that met
+  a referenced working set on `active` with `inactive` empty freed 0.
+- **Review of #3582, one pass per zone (12.4).** `page_daemon_pass_in` over several zones runs a pass of
+  its own in each, highest first, and `reclaim_for_allocation` covers only the zones the request's `Want`
+  allows, because one budget shared across zones starting at DMA32 could be spent on DMA32's kept pages
+  before a `Want::Any` request's preferred NORMAL zone was reached.
+- **Review of #3582, the waiting step's bound (12.4, E1 7.2 step 4b).** The four waiting callers (a
+  single frame, `alloc_pages`, a contiguous run, the heap) share `frame_allocator::with_waiting_reclaim`,
+  whose passes go on while each frees frames until they have freed what the shrinkers counted at the
+  first refusal, with each pass asking twice the last, instead of at most four passes, because frames a
+  pass frees need not form an order-2 block and 13 refusals of a 16 KiB BreenFS metadata buffer showed in
+  run hl-seqmem-20261205-i. A pass for more than one frame also asks each shrinker in turn for its frames
+  (`Registry::reclaim_each`), not stopping once the frame count is met, because the page cache's scattered
+  frames could meet it ahead of a block-cache entry that returns a whole block; direct reclaim (step 4)
+  keeps its stop at the target.
 - **DEV-275(3), `/proc/meminfo` (16).** `Cached` is the resident page-cache pages, `Buffers` the block
   cache's resident bytes and `MemAvailable` MemFree plus the page cache less its charged dirty frames,
   because the fields read 0 and MemFree while the page cache held hundreds of megabytes.

@@ -383,20 +383,36 @@ pub fn allocate_or_reclaim(
     attempt()
 }
 
-/// `attempt`, and after each refusal a waiting reclaim pass (`wait`, E1 7.2
-/// step 4b and E3 plan 12.4) and another attempt, while the pass frees
-/// frames and at most `passes` times (DEV-275(3)). `wait` returns the frames
-/// it freed; a caller that may not wait passes one that returns 0.
+/// `attempt`, and after each refusal for want of frames a waiting reclaim
+/// pass (`wait`, E1 7.2 step 4b and E3 plan 12.4) and another attempt,
+/// while each pass frees frames and until the passes have freed as many
+/// frames as `reclaimable` counted at the first refusal (DEV-275(3)). Frames
+/// a pass frees need not form the block or run a request needs, so the
+/// passes go on until a pass forms it or reclaim has given back what it
+/// held, rather than for a fixed count. `wait` returns the frames it freed;
+/// a caller that may not wait passes one that returns 0, or a `reclaimable`
+/// that counts 0. Another error is returned at once: reclaim cannot fix it.
+/// claim-lint:ok: tools/kmem-host-tests/tests/buddy_zones.rs a_block_request_waits_through_passes_that_free_no_block.
 pub fn retry_while_reclaiming<T>(
     mut attempt: impl FnMut() -> Result<T, AllocError>,
     mut wait: impl FnMut() -> usize,
-    passes: u32,
+    reclaimable: impl FnOnce() -> usize,
 ) -> Result<T, AllocError> {
-    let mut left = passes;
-    loop {
+    let mut error = match attempt() {
+        Err(error @ AllocError::NoFrames { .. }) => error,
+        result => return result,
+    };
+    let mut left = reclaimable();
+    while left > 0 {
+        let freed = wait();
+        if freed == 0 {
+            break;
+        }
+        left = left.saturating_sub(freed);
         match attempt() {
-            Err(_) if left > 0 && wait() != 0 => left -= 1,
+            Err(next @ AllocError::NoFrames { .. }) => error = next,
             result => return result,
         }
     }
+    Err(error)
 }

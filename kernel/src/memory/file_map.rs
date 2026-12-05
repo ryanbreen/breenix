@@ -1749,13 +1749,14 @@ fn zone_pass(zone: usize, want: usize) -> ReclaimReport {
 
 /// The reclaim an allocation in a context that may wait for the lists'
 /// locks runs once its direct reclaim (the shrinkers, bounded and with
-/// `try_lock` only) came up short: a page-daemon pass for its `frames` and
-/// one batch more (E3 plan 12.4, E1 7.2 step 4b). Returns the frames freed.
-/// So an allocation is refused only once the clean, unmapped cache pages
-/// are gone, not when the tail of the inactive list happens to hold a run
-/// of referenced or busy pages (DEV-275(3)). The pass covers the zones
-/// `limit` lets the request use, the preferred one first, since a `Dma32`
-/// request cannot use NORMAL's frames.
+/// `try_lock` only) came up short: a page-daemon pass for `frames` and one
+/// batch more (E3 plan 12.4, E1 7.2 step 4b), one pass of the frame
+/// allocator's waiting step (`frame_allocator::with_waiting_reclaim`).
+/// Returns the frames freed. So an allocation is refused only once the
+/// clean, unmapped cache pages are gone, not when the tail of the inactive
+/// list happens to hold a run of referenced or busy pages (DEV-275(3)). The
+/// pass covers only the zones `limit` lets the request use (a `Dma32`
+/// request cannot use NORMAL's frames), the preferred one first.
 pub(crate) fn reclaim_for_allocation(frames: usize, limit: super::zone::Want) -> usize {
     let want = frames.saturating_add(RECLAIM_BATCH);
     let zones = match limit {

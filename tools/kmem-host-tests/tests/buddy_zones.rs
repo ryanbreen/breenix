@@ -443,7 +443,7 @@ fn with_each_frame_allocated_the_request_fails_after_reclaim() {
 /// with `DMA32` at its `min` and shrinkers that free 0 frames, an order-2
 /// request is served after a pass frees an aligned block of four into this
 /// CPU's page cache. A pass that frees 0 frames ends the retries, and so
-/// does the passes' bound. The block cache's metadata buffers are such
+/// do passes that have freed what was reclaimable at the first refusal. The block cache's metadata buffers are such
 /// blocks, and at 68129230e a refusal there reached the bbench sequential
 /// writer as ENOMEM with 1.5 GB of clean cache (run hl-seqmem-20261205-d).
 #[test]
@@ -466,16 +466,23 @@ fn a_block_request_retries_after_each_waiting_pass_that_frees_frames() {
     let mut passes = 0;
     let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
         passes += 1;
+        1
+    }, || 0);
+    assert_eq!((found, passes), (refusal, 0), "nothing reclaimable, or a request that may not wait, runs no pass");
+
+    let mut passes = 0;
+    let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
         0
-    }, 4);
+    }, || 4);
     assert_eq!((found, passes), (refusal, 1), "a pass that freed 0 frames ends the retries");
 
     let mut passes = 0;
     let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
         passes += 1;
         1
-    }, 4);
-    assert_eq!((found, passes), (refusal, 4), "the passes' bound ends the retries");
+    }, || 4);
+    assert_eq!((found, passes), (refusal, 4), "passes that freed what was reclaimable end the retries");
 
     let mut passes = 0;
     let (pfn, zone) = page_cache_cpu::retry_while_reclaiming(attempt, || {
@@ -484,7 +491,7 @@ fn a_block_request_retries_after_each_waiting_pass_that_frees_frames() {
             world.give(&caches, Some(0), frame);
         }
         4
-    }, 4)
+    }, || 4)
     .expect("the block request after the pass");
     assert_eq!((zone, passes), (DMA32, 1));
     for frame in pfn..pfn + 4 {
@@ -534,7 +541,7 @@ fn a_block_request_waits_through_passes_that_free_no_block() {
             freed += 1;
         }
         freed
-    }, 4);
+    }, || held);
     let (pfn, zone) = found
         .unwrap_or_else(|error| panic!("refused after {passes} passes with {} of {held} cache frames left: {error:?}", lru.len()));
     assert_eq!((zone, pfn, passes), (DMA32, block, 6), "the block and the passes it took");

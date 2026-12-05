@@ -143,20 +143,15 @@ pub(super) fn allocate(layout: Layout, ctx: kmem::Ctx) -> Result<NonNull<u8>, km
 
 impl KernelHeap {
     /// The front's allocation. When its slow path came up short for want of
-    /// frames, in a context that may wait for reclaim, a waiting page-cache
-    /// pass for the request's pages and one more try (E3 plan 12.4,
+    /// frames, in a context that may wait for reclaim, the frame
+    /// allocator's waiting step for the request's pages (E3 plan 12.4,
     /// DEV-275(3)): the shrinkers' pass is bounded and takes the lists'
     /// lock with `try_lock`, so it can free 0 pages with the cache clean.
     fn allocate_or_reclaim(&self, layout: Layout, ctx: kmem::Ctx) -> Result<NonNull<u8>, kmem::AllocError> {
-        match self.front().allocate(layout, ctx, &kmem::KernelCpu) {
-            Err(kmem::AllocError::NoFrames { .. })
-                if super::frame_allocator::may_wait_for_reclaim(ctx)
-                    && super::file_map::reclaim_for_allocation(layout.size().div_ceil(4096), super::zone::Want::Any) != 0 =>
-            {
-                self.front().allocate(layout, ctx, &kmem::KernelCpu)
-            }
-            result => result,
-        }
+        let pages = layout.size().div_ceil(4096);
+        super::frame_allocator::with_waiting_reclaim(pages, super::zone::Want::Any, ctx, || {
+            self.front().allocate(layout, ctx, &kmem::KernelCpu)
+        })
     }
 }
 
@@ -164,6 +159,12 @@ impl KernelHeap {
 /// (`kmem::Front::reclaim_frames`). Returns the frames given back.
 pub(super) fn reclaim_frames(frames: usize) -> usize {
     ALLOCATOR.front().reclaim_frames(frames, &kmem::KernelCpu)
+}
+
+/// The waiting step's shrinker walk for `frames` frames
+/// (`kmem::Front::reclaim_frames_from_each`). Returns the frames given back.
+pub(super) fn reclaim_frames_from_each(frames: usize) -> usize {
+    ALLOCATOR.front().reclaim_frames_from_each(frames, &kmem::KernelCpu)
 }
 
 unsafe impl GlobalAlloc for KernelHeap {

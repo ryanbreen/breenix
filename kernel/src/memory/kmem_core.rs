@@ -325,6 +325,36 @@ impl Registry {
         }
         freed
     }
+
+    /// Run each shrinker in cost order for `target` frames, without
+    /// stopping once `target` are given back: the waiting step for a block
+    /// or a run (7.2 step 4b), since frames one shrinker frees need not form
+    /// it while another's entry would. Each shrinker's work stays bounded by
+    /// `target` plus its batch. Returns the frames given back.
+    pub fn reclaim_each(&self, target: usize) -> usize {
+        let mut freed = 0;
+        let mut next = self.head.load(Ordering::Acquire);
+        // SAFETY: linked shrinkers are `&'static` and stay linked.
+        while let Some(shrinker) = unsafe { next.as_ref() } {
+            if (shrinker.count)() > 0 {
+                freed += (shrinker.scan)(target, ReclaimCtx { _e1: () });
+            }
+            next = shrinker.next.load(Ordering::Acquire);
+        }
+        freed
+    }
+
+    /// The frames the shrinkers count as theirs to give back.
+    pub fn count(&self) -> usize {
+        let mut count = 0usize;
+        let mut next = self.head.load(Ordering::Acquire);
+        // SAFETY: linked shrinkers are `&'static` and stay linked.
+        while let Some(shrinker) = unsafe { next.as_ref() } {
+            count = count.saturating_add((shrinker.count)());
+            next = shrinker.next.load(Ordering::Acquire);
+        }
+        count
+    }
 }
 
 impl Default for Registry {
@@ -723,6 +753,33 @@ impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
         self.small.drain_others(None);
         let drained = self.shrinkers.drain_cpus();
         drained + self.reclaim_pages(frames.saturating_sub(drained) + RECLAIM_BATCH_FRAMES, cpu)
+    }
+
+    /// The waiting step's shrinker walk (7.2 step 4b) for a block or a run
+    /// of `frames` frames: each shrinker asked for the frames plus the
+    /// batch (`Registry::reclaim_each`), with interrupts masked and as the
+    /// reclaiming CPU. Returns the frames given back: 0 in an interrupt
+    /// handler, inside a shrinker, or while another CPU reclaims.
+    pub fn reclaim_frames_from_each<C: Cpu>(&self, frames: usize, cpu: &C) -> usize {
+        if cpu.in_interrupt() || self.reclaim.held_by(cpu.id()) {
+            return 0;
+        }
+        let target = frames.saturating_add(RECLAIM_BATCH_FRAMES);
+        let freed = cpu.masked(|| {
+            self.reclaim
+                .run(cpu.id(), || self.shrinkers.reclaim_each(target) + self.small.release_freed(target))
+        });
+        match freed {
+            Some(frames) => {
+                add(&self.stats.reclaim_runs, 1);
+                add(&self.stats.reclaim_frames, frames as u64);
+                frames
+            }
+            None => {
+                add(&self.stats.reclaim_busy, 1);
+                0
+            }
+        }
     }
 
     /// Run the shrinkers with interrupts masked, holding no pool lock, for
