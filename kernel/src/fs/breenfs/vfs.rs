@@ -3569,6 +3569,12 @@ impl<W: Wait + 'static> PassOp<W> for FillOp<'_> {
     }
 }
 
+struct FreezeStorage<W: Wait + 'static> {
+    generation: Box<core::mem::MaybeUninit<FrozenGeneration<W>>>,
+    recorded: Arc<AtomicBool>,
+    pages: Arc<FrozenPages>,
+}
+
 struct FrozenGeneration<W: Wait + 'static> {
     credits: Option<Arc<Credits>>,
     deferred_prefix: Option<u64>,
@@ -3577,7 +3583,8 @@ struct FrozenGeneration<W: Wait + 'static> {
     // (DEV-88(3)): a refused preparation is dropped and the next one is
     // copied from this seed.
     seed: FilesView<W>,
-    // The copy this preparation changes, until a refusal drops it.
+    // The copy this preparation changes, until a refusal drops it. On
+    // success it returns here as the next view for install.
     files: Option<FilesView<W>>,
     // Whether N+1 recorded a change to replay (the replay log's flag).
     recorded: Arc<AtomicBool>,
@@ -3597,37 +3604,22 @@ struct FrozenGeneration<W: Wait + 'static> {
     unchanged: bool,
     free_blocks: u64,
 }
-/// What one successful preparation of frozen N built.
-struct PreparedGeneration<W: Wait + 'static> {
-    // N's next view, built on the preparation's copy.
-    next: FilesView<W>,
-    // A copy of `next` for N+1's replay, when N+1 had changes (DEV-88(3)).
-    replay: Option<FilesView<W>>,
-    prepared: Arc<super::commit::PreparedCommit>,
-    durable_pending: PendingSummary,
-    dead_remaining: u64,
-    reap: Option<Grant>,
-    // The ledger's grant for this generation's trim batch (DEV-97(3)), and
-    // whether a trim is still pending after it.
-    trim: Option<Grant>,
-    trims_remaining: bool,
-    // The ledger's grant for deleting, in this generation, the orphans
-    // unlinked while open that fit above R (DEV-261(3)).
-    reclaim: Option<Grant>,
-    // Inodes whose notifications preparation consumed, and a trimmed file:
-    // refreshed or pruned after install.
-    touched: Vec<u64>,
-    trimmed: Option<u64>,
-}
+/// What one successful preparation built alongside the next Files view.
 struct Preparation<W: Wait + 'static> {
     prepared: Arc<super::commit::PreparedCommit>,
     durable_pending: PendingSummary,
     dead_remaining: u64,
     reap: Option<Grant>,
+    // The ledger's grant for this generation's trim batch (DEV-97(3)).
     trim: Option<Grant>,
+    // The ledger's grant for deleting the orphans unlinked while open that
+    // fit above R in this generation (DEV-261(3)).
     reclaim: Option<Grant>,
+    // Inodes whose notifications preparation consumed, and a trimmed file:
+    // refreshed or pruned after install.
     touched: Vec<u64>,
     trimmed: Option<u64>,
+    // A copy of the next view for N+1's replay, when N+1 had changes (DEV-88(3)).
     replay: Option<FilesView<W>>,
 }
 /// The step a preparation stopped at, and why.
@@ -5924,7 +5916,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // or cache traversal, no allocation of file data and no yield. Or
         // RESUME frozen N, whose preparation the heap refused (DEV-88(3)).
         let mut empty_freeze = None;
-        let mut frozen = loop {
+        let frozen = loop {
             let mut guard = {
                 let _wait = self.inner.costs.span(CostOp::Commit, CostPhase::Wait);
                 self.inner.state.lock_interruptible()?
@@ -5969,17 +5961,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             // 583(x10): start after acquisition; stop before releasing this
             // guard. Excludes acquisition and everything after the guard.
             let _excluded = self.inner.costs.span(CostOp::Commit, CostPhase::MountExcluded);
-            if let Some(stale) = guard.stale_views.take() {
-                // The views a completed replay replaced: drop them outside the
-                // exclusion and before this publication starts. The open view
-                // has adopted installed N, so N's cache pages become clean
-                // (docs/plans/e3-page-cache.md 11.2).
-                drop(_excluded);
-                drop(guard);
-                if let Some(installed) = stale.1.as_ref() {
-                    installed.adopt();
-                }
-                drop(stale);
+            if guard.stale_views.is_some() {
+                Self::drop_stale_views(guard, _excluded);
                 continue;
             }
             let state = &mut *guard;
@@ -6081,18 +6064,62 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         drop(empty_freeze);
+        self.finish_publication(frozen, group, prepared_slot, protected)
+    }
+
+    // The views a completed replay replaced have large values of their own.
+    // Drop them outside the exclusion and before this publication starts.
+    #[inline(never)]
+    fn drop_stale_views(mut guard: MountGuard<'_, MountState<W>>, excluded: mutation_cost::Span<'_>) {
+        let stale = guard.stale_views.take().expect("replaced views under mount exclusion");
+        drop(excluded);
+        drop(guard);
+        // The open view has adopted installed N, so N's cache pages become
+        // clean (docs/plans/e3-page-cache.md 11.2).
+        if let Some(installed) = stale.1.as_ref() {
+            installed.adopt();
+        }
+        drop(stale);
+    }
+
+    // The prepared result holds full Files views. Keep its slot out of the
+    // frame that calls freeze and forks the open view (#3567).
+    #[inline(never)]
+    fn finish_publication(
+        &self,
+        mut frozen: Box<FrozenGeneration<W>>,
+        group: WriteGroup,
+        prepared_slot: Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>>,
+        protected: bool,
+    ) -> Result<bool, Errno> {
         // PREPARE frozen N without mount exclusion; its steps may yield (488).
         // Foreground callers keep running on N+1 and read frozen N's pages.
         preemption_point();
-        let PreparedGeneration {
-            mut next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, reclaim,
+        let prepared = match self.prepare_frozen(&mut frozen, prepared_slot) {
+            Ok(prepared) => prepared,
+            // DEV-88(3): only the preparation's copy is lost.
+            Err((_, Errno(ENOMEM))) if !protected => return self.park(frozen),
+            Err((branch, error)) => return self.abandon(frozen, branch, error),
+        };
+        self.write_and_install(frozen, group, prepared, protected)
+    }
+
+    // The install can hold both the successor and retired views. Allocate
+    // those stack slots only once preparation and its trial views are gone.
+    #[inline(never)]
+    fn write_and_install(
+        &self,
+        mut frozen: Box<FrozenGeneration<W>>,
+        group: WriteGroup,
+        preparation: Preparation<W>,
+        protected: bool,
+    ) -> Result<bool, Errno> {
+        let mut next = frozen.files.take().expect("successful preparation has a next view");
+        let trims_remaining = next.has_service_work();
+        let Preparation {
+            replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, reclaim,
             touched, trimmed: trimmed_inode,
-        } = match self.prepare_frozen(&mut frozen, prepared_slot) {
-                Ok(prepared) => prepared,
-                // DEV-88(3): only the preparation's copy is lost.
-                Err((_, Errno(ENOMEM))) if !protected => return self.park(frozen),
-                Err((branch, error)) => return self.abandon(frozen, branch, error),
-            };
+        } = preparation;
         // prepare_frozen reserved this room before it took any of the grants.
         let trimmed = trim.is_some();
         if let Some(grant) = trim { frozen.grants.push(grant); }
@@ -6324,17 +6351,14 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// and N's slot as frozen,
     /// so a refusal drops only the copy, and a later attempt copies the seed
     /// again. The copy the first attempt uses was taken before the freeze.
-    /// Out of line (DEV-269): commit_generation_attempt also calls freeze,
-    /// whose chain down to the space-state copy is about 80 KB of the commit
-    /// worker's 128 KiB stack. Inlined, this preparation's locals joined
-    /// commit_generation_attempt's frame, under that chain, and the worker
-    /// overflowed into its guard page.
+    /// Out of line (DEV-269, #3567): keep the restart and preparation locals
+    /// separate from the write and install frame.
     #[inline(never)]
     fn prepare_frozen(
         &self,
         frozen: &mut FrozenGeneration<W>,
         slot: Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>>,
-    ) -> Result<PreparedGeneration<W>, PreparationError> {
+    ) -> Result<Preparation<W>, PreparationError> {
         let funded = frozen.credits.is_some();
         let mut files = match frozen.files.take() {
             Some(files) => files,
@@ -6346,12 +6370,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         let result = self.prepare_attempt(frozen, &mut files, slot);
         match result {
-            Ok(Preparation { prepared, durable_pending, dead_remaining, reap, trim, reclaim, touched, trimmed, replay }) => {
-                Ok(PreparedGeneration {
-                    trims_remaining: files.has_service_work(),
-                    next: files, replay, prepared, durable_pending, dead_remaining, reap, trim, reclaim, touched,
-                    trimmed,
-                })
+            Ok(prepared) => {
+                frozen.files = Some(files);
+                Ok(prepared)
             }
             Err(error) => {
                 if funded {
@@ -6362,6 +6383,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
     }
 
+    // Keep the trial and replay-copy stack slots separate from the frame
+    // that restarts the preparation view and handles rollback.
+    #[inline(never)]
     fn prepare_attempt(
         &self,
         frozen: &mut FrozenGeneration<W>,
@@ -6694,6 +6718,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// swap or a fixed-size allocation, except the copy of N's space and
     /// Files state that N's preparation edits (DEV-88(3)), which is taken
     /// before anything moves.
+    #[inline(never)]
     fn freeze(
         &self, state: &mut MountState<W>, now_ns: u64, prefix: Option<&overlay::Attempt>,
     ) -> Result<Box<FrozenGeneration<W>>, Errno> {
@@ -6701,12 +6726,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         // leaves each fsync waiter with the committer, whose failure wakes it.
         // Keep N's two Files views in the same allocation through freeze,
         // publication and a possible park, off the worker's kernel stack.
-        let (generation, recorded, mut pages) = checkpoint::persistent(|| {
+        let storage = checkpoint::persistent(|| {
             let generation = Box::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
             let recorded = Arc::try_new(AtomicBool::new(false)).map_err(|_| Errno(ENOMEM))?;
             let pages = Arc::try_new(FrozenPages { nodes: OrderedMap::new(), bytes: 0, generation: 0 })
                 .map_err(|_| Errno(ENOMEM))?;
-            Ok::<_, Errno>((generation, recorded, pages))
+            Ok::<_, Errno>(FreezeStorage { generation, recorded, pages })
         })?;
         // 601(1): N's transaction moves out whole; N+1 gets a scratch fork,
         // and N's preparation a copy of N's unfrozen state (DEV-88(3)).
@@ -6716,12 +6741,27 @@ impl<W: Wait + 'static> BreenFs<W> {
             overlay::BaseSlot::new(&self.inner.mounted_root.device, state.open_generation())
         }).transpose()?;
         let funded = prefix.is_some() || state.deferred.as_ref().is_some_and(|deferred| deferred.credits.is_some());
-        let (scratch, files) = if funded {
+        let views = if funded {
             (checkpoint::persistent(|| state.files.files.fork(store)).map_err(errno)?, None)
         } else {
             let (scratch, files) = state.files.files.fork_restartable(store, preparation).map_err(errno)?;
             (scratch, Some(files))
         };
+        self.finish_freeze(state, now_ns, prefix, storage, reader_base, views)
+    }
+
+    // Transfer the receipts and assemble the frozen view only after the fork
+    // returns. The seed and the heap-slot initializer belong to this frame.
+    #[inline(never)]
+    fn finish_freeze(
+        &self,
+        state: &mut MountState<W>,
+        now_ns: u64,
+        prefix: Option<&overlay::Attempt>,
+        FreezeStorage { generation, recorded, mut pages }: FreezeStorage<W>,
+        reader_base: Option<overlay::BaseSlot>,
+        (scratch, files): (FilesView<W>, Option<FilesView<W>>),
+    ) -> Result<Box<FrozenGeneration<W>>, Errno> {
         // 601(3): the receipt boundary moves here.
         let commit = state.committer.as_mut().ok_or(Errno(EIO))?.freeze().map_err(|_| Errno(EIO))?;
         let seed = core::mem::replace(&mut state.files.files, scratch);
@@ -6734,7 +6774,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let dirty_blocks = frozen.bytes / BLOCK_SIZE as u64;
         state.pending = Some(pages.clone());
         let reap = !core::mem::take(&mut state.skip_reap)
-            && !funded && !state.closed && !state.reap_shutdown && state.dead_remaining != 0;
+            && files.is_some() && !state.closed && !state.reap_shutdown && state.dead_remaining != 0;
         let growing_edits = core::mem::take(&mut state.drain_growth);
         state.files.replay_bounds = state.durable_pending.and_then(PendingSummary::census)
             .filter(|_| !reap && !seed.has_orphans() && !seed.has_trims() && !seed.includes_default_tree()
