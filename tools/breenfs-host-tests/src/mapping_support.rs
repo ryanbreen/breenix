@@ -177,6 +177,16 @@ pub fn own_lru_pool() {
     let pool = NEXT_POOL.fetch_add(1, Ordering::Relaxed);
     LRU_POOL.with(|slot| slot.set(pool));
 }
+/// Put this thread on `count` consecutive pools of its own, standing for
+/// that many zones (DMA32 first), with new cache pages joining the first.
+/// Returns the first pool; `set_lru_pool` moves new pages to another.
+pub fn own_lru_pools(count: usize) -> usize {
+    let pool = NEXT_POOL.fetch_add(count, Ordering::Relaxed);
+    LRU_POOL.with(|slot| slot.set(pool));
+    pool
+}
+/// New cache pages on this thread join `pool` from now on.
+pub fn set_lru_pool(pool: usize) { LRU_POOL.with(|slot| slot.set(pool)); }
 fn page_zone(desc: &Desc) -> usize { desc.pool.load(Ordering::Relaxed) }
 static HOST_LRUS: std::sync::Mutex<alloc::collections::BTreeMap<usize, Arc<Mutex<lru::Lru>>>> =
     std::sync::Mutex::new(alloc::collections::BTreeMap::new());

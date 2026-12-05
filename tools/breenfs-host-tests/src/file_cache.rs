@@ -7,7 +7,8 @@ use super::*;
 use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock, Disk, YieldWait};
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
-    activate_inactive, advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, page_daemon_pass, populate,
+    activate_inactive, advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
+    page_daemon_pass, page_daemon_pass_in, populate, set_lru_pool,
     quarantine_frames, reclaim, PageDaemon, EVICT_BUDGET, FREED_BYTE, RECLAIM_BATCH,
 };
 
@@ -512,6 +513,36 @@ fn a_waiting_pass_frees_the_clean_pages_it_ages_off_the_active_list() {
     let report = page_daemon_pass(RECLAIM_BATCH);
     assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
     assert_eq!(cached(&tools), WORKING - RECLAIM_BATCH, "the working set's pages after the pass: {report:?}");
+}
+
+/// Two zones: DMA32 (the first pool) holds a mapped file's bound pages,
+/// more than a call's budget, and NORMAL (the second) holds a clean file
+/// read once. A waiting pass over both zones, as a `Want::Any` allocation
+/// runs, frees NORMAL's clean pages, the zone that request takes first,
+/// and does not spend itself on DMA32's bound run. Red at 5cddcf8b3, where
+/// each call of the pass started at DMA32 with one budget for both zones,
+/// put the bound pages back until the pass's bound, and freed 0.
+#[test]
+fn a_waiting_pass_over_both_zones_frees_the_preferred_zones_clean_pages() {
+    const BOUND: usize = 8 * RECLAIM_BATCH;
+    const CLEAN: usize = 8 * RECLAIM_BATCH;
+    let dma32 = own_lru_pools(2);
+    let (fs, made) = files(3_406_021, &[b"bound", b"clean"], &[BOUND, CLEAN]);
+    let bound = fs.open(made[0].0).unwrap();
+    let binding = bind_host(bound.clone(), made[0].1.len() as u64, false, false, true);
+    set_lru_pool(dma32 + 1);
+    let clean = fs.open(made[1].0).unwrap();
+    let mut bytes = vec![0; made[1].1.len()];
+    assert_eq!(fs.read(&clean, 0, &mut bytes), Ok(bytes.len()));
+    assert!(bytes == made[1].1, "the clean file's bytes");
+    assert_eq!((cached(&bound), cached(&clean)), (BOUND, CLEAN), "the pages cached before the pass");
+
+    let report = page_daemon_pass_in(dma32..dma32 + 2, RECLAIM_BATCH);
+    assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
+    assert_eq!(report.kept, 0, "the pass put DMA32's bound pages back before reaching NORMAL: {report:?}");
+    assert_eq!(cached(&bound), BOUND, "the bound pages after the pass: {report:?}");
+    assert_eq!(cached(&clean), CLEAN - RECLAIM_BATCH, "the clean file's pages after the pass: {report:?}");
+    drop(binding);
 }
 
 /// Under sustained pressure with 0 reclaimable pages, each pass frees 0.
