@@ -117,15 +117,17 @@ pub mod measurement {
         WORKER_START_REFUSED.with(core::cell::Cell::get)
     }
     std::thread_local! {
-        static PRICING_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        static PRICING_REFUSED: core::cell::Cell<Option<super::ops::Error>> = const { core::cell::Cell::new(None) };
     }
-    /// While `refused`, each trial on this thread that prices the deletion
-    /// of orphans unlinked while open fails with ENOMEM, as its private copy
-    /// does when the heap cannot hold it (#3572 review).
-    pub fn refuse_pricing(refused: bool) {
-        PRICING_REFUSED.with(|cell| cell.set(refused));
+    /// While `Some(error)`, each trial on this thread that prices the
+    /// deletion of orphans unlinked while open fails with `error`, as its
+    /// private copy does when the heap cannot hold it: plain ENOMEM, or a
+    /// transaction map's refused node as a metadata allocation failure
+    /// (#3572 review).
+    pub fn refuse_pricing(refusal: Option<super::ops::Error>) {
+        PRICING_REFUSED.with(|cell| cell.set(refusal));
     }
-    pub(super) fn pricing_refused() -> bool {
+    pub(super) fn pricing_refused() -> Option<super::ops::Error> {
         PRICING_REFUSED.with(core::cell::Cell::get)
     }
     /// Run `hook` on this thread as each write part copies its bytes into its
@@ -9616,7 +9618,7 @@ fn settled_deferred<W: Wait + 'static>(
 ) -> Result<Option<u64>, ops::Error> {
     let copy = (|| {
         #[cfg(test)]
-        if measurement::pricing_refused() { return Err(ops::Error::ENOMEM); }
+        if let Some(error) = measurement::pricing_refused() { return Err(error); }
         files.pricing_copy(files.store().sibling())
     })();
     let mut trial = match copy {
