@@ -837,6 +837,96 @@ fn an_orphan_that_does_not_fit_a_low_space_two_root_volume_stays_recorded() {
     fs.shutdown("two-root-orphan", u64::MAX).unwrap();
 }
 
+// DEV-268(1): orphan cleanup never fails a mount either. Before the fix,
+// writable mount recovery on a volume holding more than one ROOT deleted
+// each recorded orphan whole before exposing the volume, and a deletion that
+// did not fit failed the mount with EIO, now reachable after a clean
+// shutdown. The setup is the one above: a 2,000-extent temp file unlinked
+// while open, a read-only snapshot, a fill to where writes are refused, and
+// the close, with the publication's pricing failing so the orphan stays
+// recorded through a clean shutdown. The remount then finds no room in FREE
+// for the deletion (DEV-268(2): on this host volume a release may spend the
+// global reserve, so no fill reaches that point, as recorded in the plan).
+// The remount succeeds and is writable, and the orphan is still recorded.
+// With the pricing still failing, so no two-ROOT publication can take it, the
+// fill is unlinked and the snapshot deleted: back on one ROOT, the bounded
+// service reclaims the orphan.
+#[test]
+fn a_two_root_remount_leaves_an_orphan_that_does_not_fit_recorded() {
+    use crate::breenfs::{btree, ops};
+    const EXTENTS: u64 = 2000;
+    let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let temp = fs.create(2, b"temp", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(temp).unwrap();
+    for page in 0..EXTENTS {
+        fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+            &[8; 4096]).unwrap();
+    }
+    fs.sync().unwrap();
+    assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+    let dir = fs.open(2).unwrap();
+    assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY), Ok(0));
+    let fill = fs.create(2, b"fill", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let filling = fs.open(fill).unwrap();
+    let chunk = vec![9u8; 256 * 1024];
+    let mut offset = 0;
+    for size in [chunk.len(), 4096] {
+        loop {
+            let mut wrote = false;
+            while let Ok(result) = fs.write(&filling, WriteReq { at: WriteAt::Offset(offset), limit: u64::MAX,
+                clear_setid: false }, &chunk[..size]) {
+                offset += result.bytes as u64;
+                wrote = true;
+            }
+            fs.sync().unwrap();
+            if !wrote { break; }
+        }
+    }
+    drop(filling);
+    drop(node);
+    measurement::refuse_pricing(Some(ops::Error::ENOSPC));
+    let synced = fs.sync();
+    let shutdown = fs.shutdown("two-root-remount", u64::MAX);
+    drop((dir, fs));
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    println!("TWO_ROOT_REMOUNT_SHUTDOWN fill_bytes={offset} sync={synced:?} shutdown={shutdown:?} \
+        items_by_root={held:?} orphans={orphans}");
+    assert_eq!((synced, shutdown.is_ok()), (Ok(()), true), "the sync and clean shutdown");
+    assert!(held.len() == 2 && held[0].1 > 0 && orphans > 0, "no orphan left recorded at shutdown: {held:?}");
+
+    let recorder = Arc::new(RecordingDevice::new(recorder.durable_image()).unwrap());
+    btree::measurement::refuse_allocations(true);
+    let remounted = BreenFs::mount_writable(Arc::new(Device(recorder.clone())),
+        Arc::new(BufferCache::new(NoWait)), 149, 1);
+    btree::measurement::refuse_allocations(false);
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    println!("TWO_ROOT_REMOUNT mount={:?} items_by_root={held:?} orphans={orphans}", remounted.as_ref().err());
+    let fs = remounted.expect("the writable remount");
+    assert!(held.len() == 2 && held[0].1 > 0 && orphans > 0, "the remount dropped the orphan: {held:?}");
+    let later = fs.create(2, b"later", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).map(|_| ());
+    assert_ne!(later, Err(Errno(EROFS)), "the remount is not writable");
+
+    let dir = fs.open(2).unwrap();
+    assert_eq!(fs.unlink_file(2, b"fill", &|_, _| Ok(())), Some(Ok(())));
+    fs.sync().unwrap();
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    assert!(held[0].1 > 0 && orphans > 0, "a two-ROOT publication took the orphan: {held:?}");
+    assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_DELETE, b"frozen", 0), Ok(0));
+    assert_eq!(status(fs.as_ref(), &dir).roots, 1);
+    let mut publications = 0;
+    let (mut held, mut orphans) = items_by_root(recorder.durable_image(), temp);
+    while (held[0].1, orphans) != (0, 0) && publications < 256 {
+        fs.sync().unwrap();
+        publications += 1;
+        (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    }
+    measurement::refuse_pricing(None);
+    println!("TWO_ROOT_REMOUNT_SERVICE publications={publications} items_by_root={held:?} orphans={orphans}");
+    assert_eq!((held[0].1, orphans), (0, 0), "the service did not reclaim the orphan: {held:?}");
+    fs.shutdown("two-root-remount", u64::MAX).unwrap();
+}
+
 // DEV-259(4), #3542 review Minor: R0 is pinned, in value and in effect. Its
 // units at heights (0, 0), (1, 1), (2, 1) and (2, 2) are 7, 100, 139 and
 // 265. One unit above R0 on the 1,800-extent orphan (heights (2, 1)), the
