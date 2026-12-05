@@ -1635,7 +1635,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// record is the caller's.
     fn put_recorded_inode(&mut self, ino: u64, before: Option<Inode>, inode: Inode) -> Result<(), ops::Error> {
         self.make_room(1)?;
-        self.files.put_inode(ino, inode)?;
+        store_inode(&mut self.files, ino, inode)?;
         if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
         Ok(())
     }
@@ -3752,8 +3752,19 @@ fn apply_inode_touches<W: Wait + 'static>(
     // stamps already applied there are normally no-ops.
     let mut changed = touched_inode(&mut inode, older);
     changed |= touched_inode(&mut inode, open);
-    if changed { files.put_inode(ino, inode)?; }
+    // Planned before its first change: a refused allocation is ENOMEM with
+    // the stamps still pending, not a latched mount (DEV-275(2)).
+    if changed { store_inode(files, ino, inode)?; }
     Ok(changed)
+}
+/// Store `inode` as an operation of its own: planned, with what the plan
+/// needs reserved, before the edit's first change (`Files::prepare`), so a
+/// memory refusal leaves the transaction unchanged and healthy
+/// (DEV-275(2)). `Files::put_inode` alone is the step inside a larger
+/// operation, and a refusal inside its tree edit poisons the transaction.
+fn store_inode<W: Wait + 'static>(files: &mut FilesView<W>, ino: u64, inode: Inode) -> Result<(), ops::Error> {
+    let ((), prepared) = files.prepare(|files| files.put_inode(ino, inode))?;
+    files.apply_prepared(prepared)
 }
 /// Apply coarse touch stamps (seconds + 1; 0 means no stamp). True if changed.
 fn touched_inode(inode: &mut Inode, Stamps { access, modify }: Stamps) -> bool {
