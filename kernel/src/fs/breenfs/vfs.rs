@@ -142,7 +142,7 @@ pub mod measurement {
     pub fn fail_pricing_reads(failure: Option<super::ops::Error>) {
         PRICING_READ_FAILURE.with(|cell| cell.set(failure));
     }
-    /// How many such listings, each of which reads every listed orphan's
+    /// How many such listings, each of which reads the listed orphans'
     /// items, this thread has started.
     pub fn pricing_listings() -> usize {
         PRICING_LISTINGS.with(core::cell::Cell::get)
@@ -7281,9 +7281,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // the whole wait makes about one lookup per listed orphan
                 // and per publication, and reads no item. A publication that
                 // leaves the live tree and the free stock as they were made
-                // no progress and none can come (the volume is at its
-                // floor): ENOSPC. Otherwise the request keeps waiting, so a
-                // quiet mount never sees EAGAIN.
+                // no progress, and on a quiet mount the next one would
+                // not either (the volume is at its floor): ENOSPC.
+                // Otherwise the request keeps waiting; it has no EAGAIN
+                // return.
                 if owed.is_none() {
                     let listed = state.files.owed_orphans();
                     owed = Some(state.observed(listed)?);
@@ -9631,7 +9632,8 @@ fn settled_service<W: Wait + 'static>(
 /// R, so no orphan item is read and no copy is made. Any failure of the
 /// listing or of a trial (ENOMEM in any form, a read error, an admission
 /// timeout on a cold leaf) ends the search as "does not fit": the orphans
-/// not already proved to fit go to the service, and the generation goes on.
+/// outside the longest prefix whose trial fitted go to the service, and the
+/// generation goes on.
 fn deferred_orphans_fit<W: Wait + 'static>(
     frozen: &mut FrozenGeneration<W>,
     files: &mut FilesView<W>,
@@ -9675,8 +9677,8 @@ fn deferred_orphans_fit<W: Wait + 'static>(
 }
 /// The blocks a copy of `files` allocates deleting the deferred orphans in
 /// `take`, when the copy still covers R and main's release gate would grant
-/// them; the check returns its grant at once. `Ok(None)` is a set that does
-/// not fit; an error is a trial that could not be settled.
+/// them; the check returns its grant at once. An empty result is a set
+/// that does not fit; an error is a trial that could not be settled.
 fn settled_deferred<W: Wait + 'static>(
     frozen: &mut FrozenGeneration<W>,
     files: &FilesView<W>,

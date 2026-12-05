@@ -505,11 +505,11 @@ fn snapshot_waits_only_for_the_orphans_owed_at_its_request() {
     }).join().unwrap();
 }
 
-// #3572 review Major, DEV-265(2b): a quiet mount never sees EAGAIN. A
-// 100-extent file truncated to zero leaves a pending trim, which the service
+// #3572 review Major, DEV-265(2b): a quiet mount gets its snapshot. A
+// 100-extent file truncated to 0 bytes leaves a pending trim, which the service
 // takes before any orphan, and a 20-extent temp file is unlinked while open
 // and closed, with pricing trials failing with ENOMEM so that its deletion
-// goes to the service. Nothing else runs. The snapshot request waits through
+// goes to the service. No other work runs. The snapshot request waits through
 // the trim batches and the temp file's steps and creates the snapshot with
 // the temp file gone from both ROOTs. Before the fix a trim batch left the
 // orphan cleanup flat and the request returned EAGAIN with no snapshot made.
@@ -702,7 +702,7 @@ fn a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync() {
     }
 }
 
-// DEV-265(2a), #3572 review Major: pricing never hurts a sync. A read that
+// DEV-265(2a), #3572 review Major: pricing cannot fail a sync. A read that
 // fails while pricing the deletion of a file unlinked while open, a device
 // error (EIO) or an AHCI admission timeout on a cold leaf, at the listing
 // of the orphans' items or in a trial, means the set does not fit: the sync
@@ -710,10 +710,10 @@ fn a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync() {
 // 20-extent temp file. Before the fix the error abandoned the frozen
 // generation, so the sync failed and the mount latched read-only.
 // At U = R (the linked fixture at R + 16, where the open file's unlink is the
-// first admitted) no deletion can keep R, so pricing reads nothing: no
+// first admitted) no deletion can keep R, so pricing reads no item: no
 // listing starts, the sync returns Ok with the listing set to fail, and the
 // service takes its first step on the 1,800-extent file in that publication.
-// Before the fix the listing read every orphan's items first.
+// Before the fix the listing read the orphans' items first.
 #[test]
 fn a_pricing_failure_never_fails_the_sync() {
     use crate::{block::read_failure::AhciReadError, breenfs::{btree::{ReadCause, ReadFailure}, ops}};

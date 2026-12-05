@@ -101,31 +101,46 @@ commit as on main before #3571 (`snapshot_ioctl.rs`
 - **A trial that runs out of memory does not fit.** Those orphans go to the
   service, whose steps take no trial. Reason: returning the ENOMEM parked
   the generation and retried the same trial, so a sync could wait forever
-  (`a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync`).
-- **Any heap refusal, by the VFS's own test** (second round). The trial
-  treats an error as a heap refusal when the VFS's errno mapping gives
-  ENOMEM (`heap_refused`), at each of its three sites. Reason: a
-  transaction map's refused node arrives as a metadata allocation failure,
-  which the plain ENOMEM match let through to park the generation (the same
-  check, run once per form).
+  (`a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync`, run
+  once for plain ENOMEM and once for a transaction map's refused node).
+- **Pricing cannot fail a sync** (third round, DEV-265(2a); replaces the
+  second round's `heap_refused` filter). The floor is checked first: at
+  or below R no orphan item is read and no copy is made. Pricing is
+  infallible: any failure of the listing or of a trial, whatever the
+  error (ENOMEM in any form, a read error, an admission timeout on a cold
+  leaf), ends the search, the orphans outside the longest prefix whose
+  trial fitted go to the service, and the generation goes on. Reason: a read error in the listing,
+  which ran before the floor check, abandoned the frozen generation and
+  latched the mount read-only (`a_pricing_failure_never_fails_the_sync`).
+  The search stops at the first failed trial rather than trying a shorter
+  prefix, so a cold device cannot add more trials to the sync that asked.
 - **A second ROOT waits for the cleanup.** On a one-ROOT volume, snapshot
   creation publishes again while a closed orphan is still owned by the
   service or not yet priced. Reason: the snapshot kept the closed file, and
   the two-ROOT volume then reclaimed it whole with no grant, which at
   R + 600 failed the publication and the mount
   (`snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open`).
-- **The wait must shrink the cleanup** (second round). The request waits
-  only while each publication lowers `orphan_cleanup_owed` (per orphan: 1,
-  1 more while unpriced, and its EXTENT and XATTR items), so it waits at
-  most as many publications as its first check found owed. A publication
-  that does not lower it returns ENOSPC when the live tree and the free
-  stock are unchanged, and EAGAIN otherwise; no second ROOT is made while
-  cleanup is owed. Reason: each step changes the live tree, so a writer
-  closing orphans faster than the service clears them held the request
-  for as long as it ran
-  (`snapshot_does_not_wait_on_growing_orphan_cleanup`). A publication that
-  spends its one step on a live file's pending trim also returns EAGAIN;
-  the caller retries.
+- **The wait covers only what was owed at the request** (third round,
+  DEV-265(2b); replaces the second round's shrinking-cleanup rule). After
+  its first sync, which applies the closes made before the request, the
+  request lists the closed orphans owed (`owed_orphans`, in inode order,
+  from in-core flags with no item read) and waits while one of them is
+  still owed (`owes_orphan`, one map lookup). A cursor walks the list from the
+  first that may still be owed. The service also takes orphans lowest
+  inode first, so the whole wait makes about one lookup per listed orphan
+  plus one per publication. The request returns ENOSPC when a
+  publication leaves the live tree and the free stock unchanged, and has
+  no EAGAIN return. Reason: the second round recounted the remaining
+  orphan's items under the mount lock at each publication, and a trim
+  batch on a live file left the count flat, so a quiet mount saw EAGAIN
+  (`snapshot_waits_only_for_the_orphans_owed_at_its_request`,
+  `snapshot_on_a_quiet_mount_waits_through_trims`). DEV-39(2) detail: the
+  ruling suggested a sequence number or a count. A list of inode numbers
+  is exact without a new field in the in-core orphan or in the copied
+  view state, because inode numbers come from a per-tree counter
+  (`next_inode`) and are not reused. An orphan closed after the request
+  can still be in the snapshot, and the two-ROOT volume then reclaims it
+  whole; DEV-265(2b) accepts this.
 
 DEV-39(2) details:
 
