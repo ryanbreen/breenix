@@ -195,8 +195,11 @@ vCPUs stay paused while samples run. Eight samples per case is the default
 round size. Every round covers all selected cases, so the gap between matched
 samples grows with both the round size and the number and duration of the cases.
 The paired log records a host monotonic dispatch timestamp for each sample.
-Use matched sample ordinals in that log to measure the dispatch gap for the
-chosen workload. Use smaller rounds or fewer cases when a shorter gap matters.
+Two DEV-264 sittings of the seven acceptance rows at 21 pairs of 12 samples
+had median matched dispatch gaps of 5.71 s and 5.55 s when Linux led and
+5.57 s and 5.46 s when Breenix led. Individual dispatch gaps ranged from
+3.37 s to 7.42 s. Use smaller rounds or fewer cases when a shorter gap matters,
+and compare timestamps for the same case and sample ordinal.
 
 For each row and pair, both medians use the same successful sample ordinals.
 The round ratio is Breenix divided by Linux for times and Linux divided by
