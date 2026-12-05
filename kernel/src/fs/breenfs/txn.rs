@@ -932,6 +932,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             *next = next.checked_add(length).ok_or(Error::Invalid)?;
             (start, length)
         } else {
+            #[cfg(test)]
+            if btree::measurement::allocations_refused() { return Err(space::Error::ENOSPC.into()); }
             let mut choice = self.state.free.choose(length, goal, false);
             if choice.is_none() && self.recovery.is_none() {
                 self.promote_eligible(u64::MAX)?;

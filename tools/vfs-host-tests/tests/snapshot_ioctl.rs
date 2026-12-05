@@ -98,7 +98,10 @@ fn single_root_unlink_cannot_spend_the_recovery_runway() {
 }
 
 fn recovery_space_image(kind: &str) -> Vec<u8> {
-    let path = std::env::temp_dir().join(format!("breenfs-{kind}-{}.img", std::process::id()));
+    // Checks running at once may build the same kind: each build has its own file.
+    static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nth = BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("breenfs-{kind}-{}-{nth}.img", std::process::id()));
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
         "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
     let output = std::process::Command::new("python3")
@@ -318,6 +321,610 @@ fn file_unlinked_while_open_near_r_is_reclaimed_above_r0() {
             .unwrap_or_else(|error| panic!("pass {pass}: the worker failed with {error:?} after {last:?}"));
     }
     fs.shutdown("unlinked-open", u64::MAX).unwrap();
+}
+
+// DEV-261(3): routing an orphan unlinked while open through the bounded
+// service is for a volume near its floor. On a one-ROOT volume with room,
+// 8 temp files unlinked while open and then closed are reclaimed, 8 of 8, in
+// the next commit and land at the same U as the same files unlinked closed, the
+// one-commit reclaim main had before #3571. Each file has 20 one-page
+// extents, more than one service batch (TRIM_BATCH = 16).
+#[test]
+fn files_unlinked_while_open_on_a_volume_with_room_go_in_one_commit() {
+    use crate::breenfs::{btree, ops::key};
+    // ops::ORPHAN_OBJECT, the object that holds the ORPHAN items.
+    const ORPHAN_OBJECT: u64 = 0xffff_ffff_ffff_ff00;
+    const FILES: usize = 8;
+    const EXTENTS: u64 = 20;
+    let base = {
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        for n in 0..FILES {
+            let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
+                attrs: InodeAttrs::new(0o600, 0, 0),
+            }).unwrap();
+            let node = fs.open(ino).unwrap();
+            // Pages 0, 2, 4, ...: each written page is its own EXTENT item.
+            for page in 0..EXTENTS {
+                fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX,
+                    clear_setid: false }, &[n as u8 + 1; 4096]).unwrap();
+            }
+        }
+        fs.sync().unwrap();
+        fs.shutdown("temp-files", u64::MAX).unwrap();
+        recorder.durable_image()
+    };
+    // (generations the sync installed, U, files whose INODE or EXTENT items
+    // remain, ORPHAN items left).
+    let unlink_all = |open: bool| {
+        let recorder = Arc::new(RecordingDevice::new(base.clone()).unwrap());
+        let device = Device(recorder.clone());
+        let before = generation_on(&device);
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let mut inos = Vec::new();
+        let mut held = Vec::new();
+        for n in 0..FILES {
+            let name = format!("temp{n}");
+            let ino = fs.lookup(2, name.as_bytes()).unwrap();
+            inos.push(ino);
+            if open { held.push(fs.open(ino).unwrap()); }
+            assert_eq!(fs.unlink_file(2, name.as_bytes(), &|_, _| Ok(())), Some(Ok(())));
+        }
+        drop(held);
+        fs.sync().unwrap();
+        let sb = recover::recover(&device, false).unwrap();
+        let files = Files::new(DeviceStore(&device), &sb, 1, false).unwrap();
+        let store = DeviceStore(&device);
+        let root = files.root_pointer();
+        let left = inos.iter().filter(|&&ino| !btree::range(&store, root,
+            key(ino, format::INODE, 0), key(ino, u8::MAX, u64::MAX)).unwrap().is_empty()).count();
+        let orphans = btree::range(&store, root, key(ORPHAN_OBJECT, format::ORPHAN, 0),
+            key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX)).unwrap().len();
+        let result = (sb.generation - before, files.free_capacity().1, left, orphans);
+        fs.shutdown("temp-files", u64::MAX).unwrap();
+        result
+    };
+    let closed = unlink_all(false);
+    let open = unlink_all(true);
+    println!("TEMP_FILES files={FILES} extents={EXTENTS} closed={closed:?} open={open:?}");
+    assert_eq!((closed.0, closed.2, closed.3), (1, 0, 0), "unlinked closed: {closed:?}");
+    assert_eq!(open, closed, "unlinked while open (generations, U, files left, orphans) against closed");
+}
+
+/// The items `ino` holds in each ROOT of a durable image, by ROOT id (the
+/// live ROOT is 1), with the ORPHAN items in the live ROOT.
+fn items_by_root(image: Vec<u8>, ino: u64) -> (Vec<(u64, usize)>, usize) {
+    use crate::breenfs::{btree, ops::key};
+    // ops::ORPHAN_OBJECT, the object that holds the ORPHAN items.
+    const ORPHAN_OBJECT: u64 = 0xffff_ffff_ffff_ff00;
+    let device = Device(Arc::new(RecordingDevice::new(image).unwrap()));
+    let sb = recover::recover(&device, false).unwrap();
+    let store = DeviceStore(&device);
+    let mut held = Vec::new();
+    let mut orphans = 0;
+    for id in 1..16 {
+        let Ok(files) = Files::new(DeviceStore(&device), &sb, id, false) else { continue };
+        let root = files.root_pointer();
+        held.push((id, btree::range(&store, root, key(ino, format::INODE, 0), key(ino, u8::MAX, u64::MAX))
+            .unwrap().len()));
+        if id == 1 {
+            orphans = btree::range(&store, root, key(ORPHAN_OBJECT, format::ORPHAN, 0),
+                key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX)).unwrap().len();
+        }
+    }
+    (held, orphans)
+}
+
+// #3572 review Major: a second ROOT waits for the orphan cleanup the bounded
+// service owes. At U = R + 600 the one-commit deletion of the 1,800-extent
+// file unlinked while open does not fit above R, so it goes to the service,
+// which takes one step per publication, while a snapshot has room. A
+// read-only snapshot requested after the first step must not
+// keep the closed file until the snapshot is deleted, and must not leave the
+// file's deletion to a whole-file reclaim no grant priced, which a volume
+// holding two ROOTs ran. The request succeeds with the file gone from both
+// ROOTs, and the durable image mounts writable.
+#[test]
+fn snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open() {
+    let r = orphan_cut(recovery_space_image("linked-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 600))).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let open = fs.open(16).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    drop(open);
+    fs.sync().unwrap();
+    let first = orphan_cut(recorder.durable_image());
+    assert!(first.inode && first.extents > 0, "the service had nothing left after one publication: {first:?}");
+    let dir = fs.open(2).unwrap();
+    let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
+    let (held, orphans) = items_by_root(recorder.durable_image(), 16);
+    println!("SNAPSHOT_AFTER_ORPHAN created={created:?} held={held:?} orphans={orphans}");
+    assert_eq!(created, Ok(0), "the snapshot request: held {held:?}");
+    assert_eq!((held.len(), held.iter().map(|&(_, n)| n).sum::<usize>(), orphans), (2, 0, 0),
+        "file 16's items by ROOT {held:?}, ORPHAN items {orphans}");
+    let crashed = Arc::new(Disk { bytes: Mutex::new(recorder.durable_image()), writable: true });
+    BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1).unwrap()
+        .shutdown("snapshot-orphan", u64::MAX).unwrap();
+    fs.shutdown("snapshot-orphan", u64::MAX).unwrap();
+}
+
+// #3572 review Major, DEV-265(2b): a snapshot waits only for the orphans owed
+// when it was requested, so orphans closed later cannot extend its wait.
+// Pricing trials fail with ENOMEM, so each orphan unlinked while open goes to
+// the bounded service, one step of at most TRIM_BATCH = 16 items per
+// publication, lowest inode first. A writer keeps a published temp file of
+// 200 one-page extents open; before each of the request's syncs, up to 64
+// times, it unlinks that file and closes it, then creates and opens the next.
+// Each sync publishes 200 more items of cleanup than the service clears. The
+// request waits for temp0, the one orphan its first sync published, about 13
+// steps, and creates the snapshot with temp0 gone from both ROOTs while the
+// writer still runs. Before the fix it returned EAGAIN after its second sync,
+// with no snapshot made; waiting for the queue to empty would run as long as
+// the writer did.
+#[test]
+fn snapshot_waits_only_for_the_orphans_owed_at_its_request() {
+    const WRITER_LIMIT: usize = 64;
+    std::thread::spawn(|| {
+        measurement::refuse_pricing(Some(crate::breenfs::ops::Error::ENOMEM));
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let temp = |fs: &BreenFs<NoWait>, n: usize| {
+            let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
+                attrs: InodeAttrs::new(0o600, 0, 0),
+            }).unwrap();
+            let node = fs.open(ino).unwrap();
+            for page in 0..200 {
+                fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                    &[5; 4096]).unwrap();
+            }
+            node
+        };
+        let mut held = Some(temp(&fs, 0));
+        let first_ino = fs.lookup(2, b"temp0").unwrap();
+        fs.sync().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (writer, count) = (fs.clone(), calls.clone());
+        measurement::on_snapshot_sync(Some(Box::new(move || {
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(node) = held.take() else { return };
+            assert_eq!(writer.unlink_file(2, format!("temp{n}").as_bytes(), &|_, _| Ok(())), Some(Ok(())));
+            drop(node);
+            if n + 1 < WRITER_LIMIT { held = Some(temp(&writer, n + 1)); }
+        })));
+        let dir = fs.open(2).unwrap();
+        let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
+        measurement::on_snapshot_sync(None);
+        let syncs = calls.load(std::sync::atomic::Ordering::Relaxed);
+        let (held, _) = items_by_root(recorder.durable_image(), first_ino);
+        println!("SNAPSHOT_WRITER created={created:?} request_syncs={syncs} temp0_items_by_root={held:?}");
+        assert_eq!(created, Ok(0), "the request while the writer runs, after {syncs} syncs");
+        assert!(syncs < WRITER_LIMIT, "the request waited {syncs} syncs, as long as the writer ran");
+        assert_eq!((held.len(), held.iter().map(|&(_, n)| n).sum::<usize>()), (2, 0), "temp0's items by ROOT {held:?}");
+        fs.sync().unwrap();
+        fs.shutdown("snapshot-writer", u64::MAX).unwrap();
+    }).join().unwrap();
+}
+
+// #3572 review Major, DEV-265(2b): a quiet mount gets its snapshot. A
+// 100-extent file truncated to 0 bytes leaves a pending trim, which the service
+// takes before any orphan, and a 20-extent temp file is unlinked while open
+// and closed, with pricing trials failing with ENOMEM so that its deletion
+// goes to the service. No other work runs. The snapshot request waits through
+// the trim batches and the temp file's steps and creates the snapshot with
+// the temp file gone from both ROOTs. Before the fix a trim batch left the
+// orphan cleanup flat and the request returned EAGAIN with no snapshot made.
+#[test]
+fn snapshot_on_a_quiet_mount_waits_through_trims() {
+    std::thread::spawn(|| {
+        measurement::refuse_pricing(Some(crate::breenfs::ops::Error::ENOMEM));
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let mut nodes = Vec::new();
+        for (name, extents) in [(b"big".as_slice(), 100), (b"temp".as_slice(), 20)] {
+            let ino = fs.create(2, name, NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+            let node = fs.open(ino).unwrap();
+            for page in 0..extents {
+                fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                    &[6; 4096]).unwrap();
+            }
+            nodes.push((ino, node));
+        }
+        fs.sync().unwrap();
+        let (_, big) = nodes.remove(0);
+        let (temp, node) = nodes.remove(0);
+        fs.resize(&big, 0, false, &|_| Ok(())).unwrap();
+        assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+        drop(node);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = calls.clone();
+        measurement::on_snapshot_sync(Some(Box::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })));
+        let dir = fs.open(2).unwrap();
+        let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
+        measurement::on_snapshot_sync(None);
+        let syncs = calls.load(std::sync::atomic::Ordering::Relaxed);
+        let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+        println!("SNAPSHOT_QUIET created={created:?} request_syncs={syncs} temp_items_by_root={held:?} orphans={orphans}");
+        assert_eq!(created, Ok(0), "the request on a quiet mount, after {syncs} syncs");
+        assert_eq!((held.len(), held.iter().map(|&(_, n)| n).sum::<usize>(), orphans), (2, 0, 0),
+            "the temp file's items by ROOT {held:?}, ORPHAN items {orphans}");
+        drop(big);
+        fs.sync().unwrap();
+        fs.shutdown("snapshot-quiet", u64::MAX).unwrap();
+    }).join().unwrap();
+}
+
+// #3572 review Major: one expensive orphan does not send the rest of its
+// batch to the bounded service. At U = R + 600 the 1,800-extent file's
+// one-commit deletion does not fit above R (the PR's probe refused its closed
+// unlink up to R + 1,400), while 4 small temp files of 3 one-page extents do.
+// The 5 are unlinked while open and closed together: the sync's commit
+// reclaims the 4 small files, and only the large one is left to the service.
+#[test]
+fn one_expensive_orphan_leaves_the_small_ones_to_one_commit() {
+    let r = orphan_cut(recovery_space_image("linked-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 600))).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let mut small = Vec::new();
+    for n in 0..4 {
+        let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
+            attrs: InodeAttrs::new(0o600, 0, 0),
+        }).unwrap();
+        let node = fs.open(ino).unwrap();
+        for page in 0..3 {
+            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                &[n as u8 + 1; 4096]).unwrap();
+        }
+        small.push(ino);
+    }
+    fs.sync().unwrap();
+    let held: Vec<_> = [16].iter().chain(&small).map(|&ino| fs.open(ino).unwrap()).collect();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    for n in 0..4 {
+        assert_eq!(fs.unlink_file(2, format!("temp{n}").as_bytes(), &|_, _| Ok(())), Some(Ok(())));
+    }
+    drop(held);
+    fs.sync().unwrap();
+    let image = recorder.durable_image();
+    let cut = orphan_cut(image.clone());
+    let left: Vec<_> = small.iter().map(|&ino| items_by_root(image.clone(), ino).0[0].1).collect();
+    let (_, orphans) = items_by_root(image, 16);
+    println!("EXPENSIVE_ORPHAN large={cut:?} small_items_left={left:?} orphans={orphans}");
+    assert!(cut.inode && cut.units >= cut.r, "the large file's state after the sync: {cut:?}");
+    assert_eq!((left, orphans), (vec![0; 4], 1), "small files' items left and ORPHAN items after the sync");
+    fs.shutdown("expensive-orphan", u64::MAX).unwrap();
+}
+
+// #3572 review Major: candidates are ordered by the items their deletion
+// removes, not by data blocks. At U = R + 600 on the linked fixture, a file
+// with 600 one-bucket XATTR items (4,000-byte values) and no data block, and a
+// 400-page filler that brings U to about R + 267, leave a volume where that
+// file's one-commit deletion does not fit above R while 4 small temp files of
+// 3 one-page extents do. The 5 are unlinked while open and closed together:
+// the sync's commit reclaims the 4 small files, and only the xattr-heavy one
+// is left to the service. Ordered by data blocks, it sorted first, the
+// search's prefixes (3 of 3 tried) held it, and all 5 went to the service.
+#[test]
+fn an_xattr_heavy_orphan_leaves_the_small_ones_to_one_commit() {
+    let r = orphan_cut(recovery_space_image("linked-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 600))).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let heavy = fs.create(2, b"heavy", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let value = [9; 4000];
+    for n in 0..600 {
+        let name = format!("user.k{n}");
+        assert_eq!(fs.xattr(heavy, Xattr::Set { name: name.as_bytes(), value: &value, mode: XattrSet::Create }),
+            Ok(0), "xattr {n}");
+        if n % 64 == 63 { fs.sync().unwrap(); }
+    }
+    let filler = fs.create(2, b"filler", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(filler).unwrap();
+    for page in 0..400 {
+        fs.write(&node, WriteReq { at: WriteAt::Offset(page * 4096), limit: u64::MAX, clear_setid: false }, &[3; 4096])
+            .unwrap();
+    }
+    drop(node);
+    let mut small = Vec::new();
+    for n in 0..4 {
+        let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
+            attrs: InodeAttrs::new(0o600, 0, 0),
+        }).unwrap();
+        let node = fs.open(ino).unwrap();
+        for page in 0..3 {
+            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                &[n as u8 + 1; 4096]).unwrap();
+        }
+        small.push(ino);
+    }
+    fs.sync().unwrap();
+    let before = orphan_cut(recorder.durable_image());
+    let held: Vec<_> = [heavy].iter().chain(&small).map(|&ino| fs.open(ino).unwrap()).collect();
+    assert_eq!(fs.unlink_file(2, b"heavy", &|_, _| Ok(())), Some(Ok(())));
+    for n in 0..4 {
+        assert_eq!(fs.unlink_file(2, format!("temp{n}").as_bytes(), &|_, _| Ok(())), Some(Ok(())));
+    }
+    drop(held);
+    fs.sync().unwrap();
+    let image = recorder.durable_image();
+    let after = orphan_cut(image.clone());
+    let left: Vec<_> = small.iter().map(|&ino| items_by_root(image.clone(), ino).0[0].1).collect();
+    let heavy_left = items_by_root(image, heavy).0[0].1;
+    println!("XATTR_ORPHAN before={before:?} after={after:?} heavy_items_left={heavy_left} small_items_left={left:?}");
+    assert!(heavy_left > 0 && after.units >= after.r, "the xattr-heavy file's state after the sync: {after:?}");
+    assert_eq!(left, vec![0; 4], "small files' items left after the sync");
+    fs.shutdown("xattr-orphan", u64::MAX).unwrap();
+}
+
+// #3572 review Major: a pricing trial the heap cannot hold does not stall
+// publication. While each trial that prices the deletion of files unlinked
+// while open fails as its private copy does when the heap is short, a
+// 20-extent temp file is unlinked while open and closed. The sync returns,
+// and the bounded service, whose steps take no trial, reclaims the file.
+// The heap's refusal comes in two forms: plain ENOMEM, and a transaction
+// map's refused node, a metadata allocation failure that the VFS turns into
+// ENOMEM only after the trial. Before each form's fix the worker parked the
+// generation and retried the same trial, so the sync did not return within
+// the check's 120 s.
+#[test]
+fn a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync() {
+    use crate::breenfs::{btree::{ReadCause, ReadFailure}, ops};
+    for refusal in [ops::Error::ENOMEM, ops::Error::Metadata(ReadFailure { cause: ReadCause::Allocation, addr: 0 })] {
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            measurement::refuse_pricing(Some(refusal));
+            let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+            let fs = mount(Arc::new(Device(recorder.clone())));
+            let ino = fs.create(2, b"temp", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+            let node = fs.open(ino).unwrap();
+            for page in 0..20 {
+                fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                    &[7; 4096]).unwrap();
+            }
+            fs.sync().unwrap();
+            assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+            drop(node);
+            let synced = fs.sync();
+            let mut passes = 0;
+            while items_by_root(recorder.durable_image(), ino).0[0].1 != 0 && passes < 16 {
+                passes += 1;
+                measurement::service_at(&fs, passes * COMMIT_INTERVAL_NS).unwrap();
+            }
+            let (held, orphans) = items_by_root(recorder.durable_image(), ino);
+            fs.shutdown("pricing-enomem", u64::MAX).unwrap();
+            sent.send((synced, passes, held[0].1, orphans)).unwrap();
+        });
+        let result = received.recv_timeout(std::time::Duration::from_secs(120)).unwrap_or_else(|_| {
+            panic!("the sync after the close did not return within 120 s while pricing trials failed with {refusal:?}")
+        });
+        println!("PRICING_REFUSED {refusal:?} (sync, service passes, file items left, ORPHAN items) = {result:?}");
+        assert_eq!((result.0, result.2, result.3), (Ok(()), 0, 0), "{refusal:?}: {result:?}");
+    }
+}
+
+// DEV-265(2a), #3572 review Major: pricing cannot fail a sync. A read that
+// fails while pricing the deletion of a file unlinked while open, a device
+// error (EIO) or an AHCI admission timeout on a cold leaf, at the listing
+// of the orphans' items or in a trial, means the set does not fit: the sync
+// returns Ok, the mount stays writable, and the bounded service reclaims the
+// 20-extent temp file. Before the fix the error abandoned the frozen
+// generation, so the sync failed and the mount latched read-only.
+// At U = R (the linked fixture at R + 16, where the open file's unlink is the
+// first admitted) no deletion can keep R, so pricing reads no item: no
+// listing starts, the sync returns Ok with the listing set to fail, and the
+// service takes its first step on the 1,800-extent file in that publication.
+// Before the fix the listing read the orphans' items first.
+#[test]
+fn a_pricing_failure_never_fails_the_sync() {
+    use crate::{block::read_failure::AhciReadError, breenfs::{btree::{ReadCause, ReadFailure}, ops}};
+    let timeout = ops::Error::Metadata(ReadFailure { cause: ReadCause::Ahci(AhciReadError::AdmissionTimeout), addr: 0 });
+    for (site, failure) in [("listing", ops::Error::EIO), ("listing", timeout), ("trial", ops::Error::EIO),
+        ("trial", timeout)]
+    {
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let ino = fs.create(2, b"temp", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+        let node = fs.open(ino).unwrap();
+        for page in 0..20 {
+            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                &[7; 4096]).unwrap();
+        }
+        fs.sync().unwrap();
+        assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+        drop(node);
+        if site == "listing" { measurement::fail_pricing_reads(Some(failure)); }
+        else { measurement::refuse_pricing(Some(failure)); }
+        let synced = fs.sync();
+        measurement::fail_pricing_reads(None);
+        measurement::refuse_pricing(None);
+        let mut passes = 0;
+        while synced.is_ok() && items_by_root(recorder.durable_image(), ino).0[0].1 != 0 && passes < 16 {
+            passes += 1;
+            if measurement::service_at(&fs, passes * COMMIT_INTERVAL_NS).is_err() { break; }
+        }
+        let (held, orphans) = items_by_root(recorder.durable_image(), ino);
+        let later = fs.create(2, b"later", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).map(|_| ());
+        let _ = fs.shutdown("pricing-read", u64::MAX);
+        println!("PRICING_READ {site} {failure:?}: sync={synced:?} passes={passes} items_left={} orphans={orphans} \
+            later_create={later:?}", held[0].1);
+        assert_eq!((synced, held[0].1, orphans, later), (Ok(()), 0, 0, Ok(())), "{site} {failure:?}");
+    }
+    let r = orphan_cut(recovery_space_image("linked-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 16))).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let open = fs.open(16).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    drop(open);
+    measurement::fail_pricing_reads(Some(ops::Error::EIO));
+    let before = measurement::pricing_listings();
+    let synced = fs.sync();
+    let listed = measurement::pricing_listings() - before;
+    measurement::fail_pricing_reads(None);
+    let cut = orphan_cut(recorder.durable_image());
+    let _ = fs.shutdown("pricing-at-r", u64::MAX);
+    println!("PRICING_AT_R sync={synced:?} listings={listed} cut={cut:?}");
+    assert_eq!((synced, listed), (Ok(()), 0), "the sync and the listings started at U = R");
+    assert!(cut.inode && cut.extents < 1800 && cut.units >= cut.r0, "the service's first step: {cut:?}");
+}
+
+// #3572 review Major, DEV-266(2): whatever the number of ROOTs, orphan
+// cleanup may not fail a commit. A volume holding two ROOTs has no bounded
+// service, and before the fix its publication deleted a closed orphan whole,
+// with no grant, whether or not the deletion fit. A 2,000-extent temp file is
+// unlinked while open, and a read-only snapshot is made while it is open, so
+// the request's owed list cannot hold it. A fill file then takes the volume
+// to where writes are refused, and the temp file is closed. Its deletion is
+// made not to fit by failing its pricing trial with ENOSPC, which DEV-265(2a)
+// makes "does not fit": on this host volume a release may spend the global
+// reserve, which is more than the deletion costs (DEV-39(2), recorded in the
+// plan). The fsync returns Ok, the mount stays writable, and the temp file's
+// items and ORPHAN item are still in the live ROOT. With the trial no longer
+// failing, the next fsync deletes the temp file: it is cleaned once it fits.
+#[test]
+fn an_orphan_that_does_not_fit_a_low_space_two_root_volume_stays_recorded() {
+    use crate::breenfs::ops;
+    const EXTENTS: u64 = 2000;
+    let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let temp = fs.create(2, b"temp", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(temp).unwrap();
+    for page in 0..EXTENTS {
+        fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+            &[8; 4096]).unwrap();
+    }
+    fs.sync().unwrap();
+    assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+    let dir = fs.open(2).unwrap();
+    assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY), Ok(0));
+    // Fill until a write right after a sync is refused.
+    let fill = fs.create(2, b"fill", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let filling = fs.open(fill).unwrap();
+    let chunk = vec![9u8; 256 * 1024];
+    let mut offset = 0;
+    for size in [chunk.len(), 4096] {
+        loop {
+            let mut wrote = false;
+            while let Ok(result) = fs.write(&filling, WriteReq { at: WriteAt::Offset(offset), limit: u64::MAX,
+                clear_setid: false }, &chunk[..size]) {
+                offset += result.bytes as u64;
+                wrote = true;
+            }
+            fs.sync().unwrap();
+            if !wrote { break; }
+        }
+    }
+    drop(filling);
+    let free = {
+        let device = Device(Arc::new(RecordingDevice::new(recorder.durable_image()).unwrap()));
+        recover::recover(&device, false).unwrap().free_blocks
+    };
+    drop(node);
+    measurement::refuse_pricing(Some(ops::Error::ENOSPC));
+    let synced = fs.sync();
+    measurement::refuse_pricing(None);
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    let later = fs.create(2, b"later", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).map(|_| ());
+    println!("TWO_ROOT_ORPHAN fill_bytes={offset} free_blocks={free} sync={synced:?} items_by_root={held:?} \
+        orphans={orphans} later_create={later:?}");
+    assert_eq!(synced, Ok(()), "the fsync after the close");
+    assert_ne!(later, Err(Errno(EROFS)), "the mount latched read-only");
+    assert!(held.len() == 2 && held[0].1 > 0 && orphans > 0,
+        "the temp file is no longer recorded: items by ROOT {held:?}, ORPHAN items {orphans}");
+    let synced = fs.sync();
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    println!("TWO_ROOT_ORPHAN_FITS sync={synced:?} items_by_root={held:?} orphans={orphans}");
+    assert_eq!((synced, held[0].1, orphans), (Ok(()), 0, 0), "the temp file once it fits: items by ROOT {held:?}");
+    fs.shutdown("two-root-orphan", u64::MAX).unwrap();
+}
+
+// DEV-268(1): orphan cleanup may not fail a mount either. Before the fix,
+// writable mount recovery on a volume holding more than one ROOT deleted
+// each recorded orphan whole before exposing the volume, and a deletion that
+// did not fit failed the mount with EIO, now reachable after a clean
+// shutdown. The setup is the one above: a 2,000-extent temp file unlinked
+// while open, a read-only snapshot, a fill to where writes are refused, and
+// the close, with the publication's pricing failing so the orphan stays
+// recorded through a clean shutdown. The remount then finds no room in FREE
+// for the deletion (DEV-268(2): on this host volume a release may spend the
+// global reserve, so no fill reaches that point, as recorded in the plan).
+// The remount succeeds and is writable, and the orphan is still recorded.
+// With the pricing still failing, so no two-ROOT publication can take it, the
+// fill is unlinked and the snapshot deleted: back on one ROOT, the bounded
+// service reclaims the orphan.
+#[test]
+fn a_two_root_remount_leaves_an_orphan_that_does_not_fit_recorded() {
+    use crate::breenfs::{btree, ops};
+    const EXTENTS: u64 = 2000;
+    let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let temp = fs.create(2, b"temp", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(temp).unwrap();
+    for page in 0..EXTENTS {
+        fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+            &[8; 4096]).unwrap();
+    }
+    fs.sync().unwrap();
+    assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+    let dir = fs.open(2).unwrap();
+    assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY), Ok(0));
+    let fill = fs.create(2, b"fill", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let filling = fs.open(fill).unwrap();
+    let chunk = vec![9u8; 256 * 1024];
+    let mut offset = 0;
+    for size in [chunk.len(), 4096] {
+        loop {
+            let mut wrote = false;
+            while let Ok(result) = fs.write(&filling, WriteReq { at: WriteAt::Offset(offset), limit: u64::MAX,
+                clear_setid: false }, &chunk[..size]) {
+                offset += result.bytes as u64;
+                wrote = true;
+            }
+            fs.sync().unwrap();
+            if !wrote { break; }
+        }
+    }
+    drop(filling);
+    drop(node);
+    measurement::refuse_pricing(Some(ops::Error::ENOSPC));
+    let synced = fs.sync();
+    let shutdown = fs.shutdown("two-root-remount", u64::MAX);
+    drop((dir, fs));
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    println!("TWO_ROOT_REMOUNT_SHUTDOWN fill_bytes={offset} sync={synced:?} shutdown={shutdown:?} \
+        items_by_root={held:?} orphans={orphans}");
+    assert_eq!((synced, shutdown.is_ok()), (Ok(()), true), "the sync and clean shutdown");
+    assert!(held.len() == 2 && held[0].1 > 0 && orphans > 0, "no orphan left recorded at shutdown: {held:?}");
+
+    let recorder = Arc::new(RecordingDevice::new(recorder.durable_image()).unwrap());
+    btree::measurement::refuse_allocations(true);
+    let remounted = BreenFs::mount_writable(Arc::new(Device(recorder.clone())),
+        Arc::new(BufferCache::new(NoWait)), 149, 1);
+    btree::measurement::refuse_allocations(false);
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    println!("TWO_ROOT_REMOUNT mount={:?} items_by_root={held:?} orphans={orphans}", remounted.as_ref().err());
+    let fs = remounted.expect("the writable remount");
+    assert!(held.len() == 2 && held[0].1 > 0 && orphans > 0, "the remount dropped the orphan: {held:?}");
+    let later = fs.create(2, b"later", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).map(|_| ());
+    assert_ne!(later, Err(Errno(EROFS)), "the remount is not writable");
+
+    let dir = fs.open(2).unwrap();
+    assert_eq!(fs.unlink_file(2, b"fill", &|_, _| Ok(())), Some(Ok(())));
+    fs.sync().unwrap();
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    assert!(held[0].1 > 0 && orphans > 0, "a two-ROOT publication took the orphan: {held:?}");
+    assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_DELETE, b"frozen", 0), Ok(0));
+    assert_eq!(status(fs.as_ref(), &dir).roots, 1);
+    let mut publications = 0;
+    let (mut held, mut orphans) = items_by_root(recorder.durable_image(), temp);
+    while (held[0].1, orphans) != (0, 0) && publications < 256 {
+        fs.sync().unwrap();
+        publications += 1;
+        (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    }
+    measurement::refuse_pricing(None);
+    println!("TWO_ROOT_REMOUNT_SERVICE publications={publications} items_by_root={held:?} orphans={orphans}");
+    assert_eq!((held[0].1, orphans), (0, 0), "the service did not reclaim the orphan: {held:?}");
+    fs.shutdown("two-root-remount", u64::MAX).unwrap();
 }
 
 // DEV-259(4), #3542 review Minor: R0 is pinned, in value and in effect. Its

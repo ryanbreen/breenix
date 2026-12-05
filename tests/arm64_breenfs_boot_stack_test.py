@@ -33,6 +33,18 @@ SINGLE_ROOT_LEAF = (
 )
 PUBLICATION_ROOT = "BreenFs$LT$W$GT$::commit_due::"
 PUBLICATION_LEAF = ("kernel::fs::breenfs::txn::SpaceState::try_clone::",)
+# #3572 (DEV-269): a commit's preparation, and the trial copies that price
+# the deletion of orphans unlinked while open, run
+# Files::prepare_commit_trimming under commit_generation_attempt; at mount,
+# reclaim_orphans prepares the orphan deletion on its private view before it
+# commits. Neither call ends at the leaves above. The generic deletion,
+# space and allocator chain below it gets the reserve. The name has one
+# instance per node store, and either ends the walk.
+PREPARE_LEAF = ("kernel::fs::breenfs::ops::Files$LT$S$GT$::prepare_commit_trimming::",)
+# The deepest direct-call chain below prepare_commit_trimming, panics left
+# out, was 18,608 bytes (publication) and 14,624 bytes (recovery) in a
+# static walk of 30fde13dc's production kernel.
+PREPARE_RESERVE = 20 * 1024
 
 
 def frame_size(disassembly, required=True):
@@ -66,13 +78,17 @@ def call_graph(disassembly):
     return prologues, calls
 
 
-def function_named(prologues, name):
-    """The one function called `name`: an exact symbol, or a Rust path with its hash and any LTO suffix."""
+def functions_named(prologues, name):
+    """Every function called `name`: an exact symbol, or a Rust path with its hash and any LTO suffix."""
     if "::" not in name:
-        found = [function for function in prologues if function == name]
-    else:
-        pattern = re.escape(name) + r"h[0-9a-f]+(?: \(\.llvm\.\d+\))?$"
-        found = [function for function in prologues if re.search(pattern, function)]
+        return [function for function in prologues if function == name]
+    pattern = re.escape(name) + r"h[0-9a-f]+(?: \(\.llvm\.\d+\))?$"
+    return [function for function in prologues if re.search(pattern, function)]
+
+
+def function_named(prologues, name):
+    """The one function called `name`."""
+    found = functions_named(prologues, name)
     if len(found) > 1:
         raise ValueError(f"expected one function for {name}, got {len(found)}")
     return found[0] if found else None
@@ -82,7 +98,8 @@ def heaviest_chain(graph, root, leaves):
     """The direct-call chain from `root` to a leaf whose prologue frames sum highest.
 
     `leaves` lists the leaf and the callers it may be inlined into, deepest
-    first; the first one present out of line is the leaf. Returns
+    first; the first one present out of line is the leaf, and each of its
+    generic instances ends the walk. Returns
     (total, [(frame, function), ...]). Only `bl` edges are followed: an
     indirect call on the path would hide its callee's frame from the sum.
     """
@@ -90,7 +107,7 @@ def heaviest_chain(graph, root, leaves):
     named_root = function_named(prologues, root)
     if named_root is None:
         raise ValueError(f"expected one function for {root}, got 0")
-    leaf = next((found for name in leaves if (found := function_named(prologues, name))), None)
+    leaf = next((set(found) for name in leaves if (found := functions_named(prologues, name))), None)
     if leaf is None:
         raise ValueError(f"none of {list(leaves)} is out of line")
     root = named_root
@@ -102,7 +119,7 @@ def heaviest_chain(graph, root, leaves):
         return frames[function]
 
     def walk(function):
-        if function == leaf:
+        if function in leaf:
             return frame(function), [(frame(function), function)]
         if function in best:
             return best[function]
@@ -121,7 +138,7 @@ def heaviest_chain(graph, root, leaves):
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
     chain = walk(root)
     if chain is None:
-        raise ValueError(f"no direct-call path from {root} to {leaf}")
+        raise ValueError(f"no direct-call path from {root} to {sorted(leaf)}")
     return chain
 
 
@@ -139,12 +156,14 @@ def check(kernel, objdump, path):
 
     graph = call_graph(dump("--disassemble", "--demangle", "--no-show-raw-insn"))
 
+    over = []
+
     def budget(name, stack_size, root, leaves, reserve):
         total, chain = heaviest_chain(graph, root, leaves)
         report = (f"{name}: {total + reserve} bytes of {stack_size} available "
                   f"(frames: {[size for size, _ in chain]})")
         if total + reserve > stack_size:
-            raise SystemExit(report + "\n" + "\n".join(f"  {size:6} {name}" for size, name in chain))
+            over.append(report + "\n" + "\n".join(f"  {size:6} {name}" for size, name in chain))
         print(report)
 
     if path in ("both", "boot"):
@@ -154,11 +173,16 @@ def check(kernel, objdump, path):
         # The IRQ reserve plus 16 KiB for the calls below FrozenCommit::prepare
         # (about 15 KB deepest in a static call-graph walk on 2026-12-04).
         budget("early BreenFS single-root recovery", boot_size, BOOT_ROOT, SINGLE_ROOT_LEAF, 272 + 16384)
+        budget("early BreenFS orphan preparation", boot_size, BOOT_ROOT, PREPARE_LEAF, 272 + PREPARE_RESERVE)
     if path in ("both", "publication"):
         # ARM64 kernel_stack.rs gives the worker 128 KiB. Leave a page for
         # the allocator below the space copy, the thread entry and its trap
         # frame. The saved worker fault crossed into the 4 KiB guard.
         budget("BreenFS publication freeze", 128 * 1024, PUBLICATION_ROOT, PUBLICATION_LEAF, 4096)
+        budget("BreenFS publication preparation", 128 * 1024, PUBLICATION_ROOT, PREPARE_LEAF,
+               4096 + PREPARE_RESERVE)
+    if over:
+        raise SystemExit("\n".join(over))
 
 
 if __name__ == "__main__":

@@ -198,12 +198,30 @@ impl Committer {
         self.committing(|mount| {
             let mut trimmed = None;
             files.prepare_commit_trimming(u64::MAX, trim.then_some(&mut trimmed)).map_err(|_| Error::EIO)?;
-            let trims = files.trim_mark();
-            let (txn, data) = files.commit_buffers();
-            let prepared = mount.prepare(device, txn, data, trims)?;
-            prepared.write_direct(device, data)?;
-            Ok(prepared.sb)
+            Self::write_prepared(mount, device, files)
         })
+    }
+    /// `commit_files_trimming` for a view whose `prepare_commit_trimming`
+    /// the caller has already run: mount recovery prepares its orphan
+    /// deletion first, so a space refusal comes before any device write
+    /// (DEV-268(1)).
+    pub(crate) fn commit_prepared_files<S: NodeStore>(
+        &mut self,
+        device: &dyn BlockDevice,
+        files: &mut super::ops::Files<'_, S>,
+    ) -> Result<Superblock, Error> {
+        self.committing(|mount| Self::write_prepared(mount, device, files))
+    }
+    fn write_prepared<S: NodeStore>(
+        mount: &FrozenCommit,
+        device: &dyn BlockDevice,
+        files: &mut super::ops::Files<'_, S>,
+    ) -> Result<Superblock, Error> {
+        let trims = files.trim_mark();
+        let (txn, data) = files.commit_buffers();
+        let prepared = mount.prepare(device, txn, data, trims)?;
+        prepared.write_direct(device, data)?;
+        Ok(prepared.sb)
     }
     fn committing(
         &mut self,

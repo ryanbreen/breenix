@@ -116,6 +116,61 @@ pub mod measurement {
     pub(super) fn worker_start_refused() -> bool {
         WORKER_START_REFUSED.with(core::cell::Cell::get)
     }
+    std::thread_local! {
+        static PRICING_REFUSED: core::cell::Cell<Option<super::ops::Error>> = const { core::cell::Cell::new(None) };
+    }
+    /// While `Some(error)`, each trial on this thread that prices the
+    /// deletion of orphans unlinked while open fails with `error`, as its
+    /// private copy does when the heap cannot hold it: plain ENOMEM, or a
+    /// transaction map's refused node as a metadata allocation failure
+    /// (#3572 review).
+    pub fn refuse_pricing(refusal: Option<super::ops::Error>) {
+        PRICING_REFUSED.with(|cell| cell.set(refusal));
+    }
+    pub(super) fn pricing_refused() -> Option<super::ops::Error> {
+        PRICING_REFUSED.with(core::cell::Cell::get)
+    }
+    std::thread_local! {
+        static PRICING_LISTINGS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        static PRICING_READ_FAILURE: core::cell::Cell<Option<super::ops::Error>> =
+            const { core::cell::Cell::new(None) };
+    }
+    /// While `Some(error)`, each listing on this thread of the orphans whose
+    /// deletion waits to be priced fails with `error`, as a read of one of
+    /// their items does on a device error or an admission timeout
+    /// (DEV-265(2a)).
+    pub fn fail_pricing_reads(failure: Option<super::ops::Error>) {
+        PRICING_READ_FAILURE.with(|cell| cell.set(failure));
+    }
+    /// How many such listings, each of which reads the listed orphans'
+    /// items, this thread has started.
+    pub fn pricing_listings() -> usize {
+        PRICING_LISTINGS.with(core::cell::Cell::get)
+    }
+    pub(super) fn pricing_listing() -> Option<super::ops::Error> {
+        PRICING_LISTINGS.with(|cell| cell.set(cell.get() + 1));
+        PRICING_READ_FAILURE.with(core::cell::Cell::get)
+    }
+    std::thread_local! {
+        static SNAPSHOT_SYNC: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
+            const { core::cell::RefCell::new(None) };
+    }
+    /// Run `hook` on this thread each time a snapshot creation is about to
+    /// sync, with no mount lock held: what it changes, that sync publishes
+    /// (#3572 review).
+    pub fn on_snapshot_sync(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
+        SNAPSHOT_SYNC.with(|slot| *slot.borrow_mut() = hook);
+    }
+    pub(super) fn snapshot_syncing() {
+        let hook = SNAPSHOT_SYNC.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook();
+            SNAPSHOT_SYNC.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.is_none() { *slot = Some(hook); }
+            });
+        }
+    }
     /// Run `hook` on this thread as each write part copies its bytes into its
     /// pages, under the part's mount exclusion.
     pub fn on_part_copy(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
@@ -3548,6 +3603,9 @@ struct PreparedGeneration<W: Wait + 'static> {
     // whether a trim is still pending after it.
     trim: Option<Grant>,
     trims_remaining: bool,
+    // The ledger's grant for deleting, in this generation, the orphans
+    // unlinked while open that fit above R (DEV-261(3)).
+    reclaim: Option<Grant>,
     // Inodes whose notifications preparation consumed, and a trimmed file:
     // refreshed or pruned after install.
     touched: Vec<u64>,
@@ -3559,6 +3617,7 @@ struct Preparation<W: Wait + 'static> {
     dead_remaining: u64,
     reap: Option<Grant>,
     trim: Option<Grant>,
+    reclaim: Option<Grant>,
     touched: Vec<u64>,
     trimmed: Option<u64>,
     replay: Option<FilesView<W>>,
@@ -6015,17 +6074,18 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Foreground callers keep running on N+1 and read frozen N's pages.
         preemption_point();
         let PreparedGeneration {
-            mut next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, touched,
-            trimmed: trimmed_inode,
+            mut next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, reclaim,
+            touched, trimmed: trimmed_inode,
         } = match self.prepare_frozen(&mut frozen, prepared_slot) {
                 Ok(prepared) => prepared,
                 // DEV-88(3): only the preparation's copy is lost.
                 Err((_, Errno(ENOMEM))) if !protected => return self.park(frozen),
                 Err((branch, error)) => return self.abandon(frozen, branch, error),
             };
-        // prepare_frozen reserved this room before it took either grant.
+        // prepare_frozen reserved this room before it took any of the grants.
         let trimmed = trim.is_some();
         if let Some(grant) = trim { frozen.grants.push(grant); }
+        if let Some(grant) = reclaim { frozen.grants.push(grant); }
         let reap = match reap {
             Some(grant) => {
                 frozen.grants.push(grant);
@@ -6253,6 +6313,12 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// and N's slot as frozen,
     /// so a refusal drops only the copy, and a later attempt copies the seed
     /// again. The copy the first attempt uses was taken before the freeze.
+    /// Out of line (DEV-269): commit_generation_attempt also calls freeze,
+    /// whose chain down to the space-state copy is about 80 KB of the commit
+    /// worker's 128 KiB stack. Inlined, this preparation's locals joined
+    /// commit_generation_attempt's frame, under that chain, and the worker
+    /// overflowed into its guard page.
+    #[inline(never)]
     fn prepare_frozen(
         &self,
         frozen: &mut FrozenGeneration<W>,
@@ -6269,10 +6335,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         let result = self.prepare_attempt(frozen, &mut files, slot);
         match result {
-            Ok(Preparation { prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed, replay }) => {
+            Ok(Preparation { prepared, durable_pending, dead_remaining, reap, trim, reclaim, touched, trimmed, replay }) => {
                 Ok(PreparedGeneration {
                     trims_remaining: files.has_service_work(),
-                    next: files, replay, prepared, durable_pending, dead_remaining, reap, trim, touched, trimmed,
+                    next: files, replay, prepared, durable_pending, dead_remaining, reap, trim, reclaim, touched,
+                    trimmed,
                 })
             }
             Err(error) => {
@@ -6313,14 +6380,26 @@ impl<W: Wait + 'static> BreenFs<W> {
         // cleanup service, admitted against R0 (DEV-257(1)).
         let mut trim = None;
         let mut trimmed = None;
+        // DEV-261(3): on a one-ROOT volume, the orphans unlinked while open
+        // and closed since are deleted in this generation when that fits
+        // above R, as a closed file's unlink is; otherwise the bounded
+        // service owns them. On a volume holding more ROOTs, a closed orphan
+        // no release priced is deleted only when it fits main's exact gate,
+        // and otherwise stays recorded (DEV-266(2)). A funded publication
+        // leaves them, as it leaves the service's steps, to the next
+        // unfunded one.
+        let mut reclaim = None;
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
             #[cfg(test)] let _phase = publication_phases::Phase::new("prepare_reap");
             // Releases a pinned reader can still reach stay PENDING (design 7.1).
             let bound = self.inner.mounted_root.device.reuse_bound();
+            if frozen.credits.is_none() && files.prices_deferred_orphans() && frozen.grants.try_reserve(1).is_ok() {
+                reclaim = deferred_orphans_fit(frozen, files, bound);
+            }
             let trim_paths = if frozen.credits.is_none() { files.next_trim_paths()? } else { None };
             if let Some(paths) = trim_paths {
-                if frozen.grants.try_reserve(1 + usize::from(frozen.reap)).is_ok() {
+                if frozen.grants.try_reserve(1 + usize::from(frozen.reap) + usize::from(reclaim.is_some())).is_ok() {
                     let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
                         .map_err(|_| ops::Error::ENOSPC)?;
                     trim = frozen.reserve_service(blocks, Operation::Truncate,
@@ -6354,7 +6433,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             if frozen.reap {
                 // Reaping is optional: admission refusal changes no trees
                 // and must not discard already acknowledged dirty writes.
-                if frozen.grants.try_reserve(1).is_ok() {
+                if frozen.grants.try_reserve(1 + usize::from(trim.is_some()) + usize::from(reclaim.is_some())).is_ok() {
                     let blocks = txn.reap_reservation_blocks()?;
                     let (height, _) = txn.space_geometry();
                     reap = frozen.reserve_service(blocks, Operation::DeleteSnapshot,
@@ -6405,7 +6484,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             } else { None };
             Ok(Preparation {
                 prepared, durable_pending, dead_remaining, reap: reap.take(), trim: trim.take(),
-                touched, trimmed, replay: replay_copy,
+                reclaim: reclaim.take(), touched, trimmed, replay: replay_copy,
             })
         });
         match rest {
@@ -6413,6 +6492,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             Err(error) => {
                 if let Some(grant) = reap { frozen.ledger.release(grant); }
                 if let Some(grant) = trim { frozen.ledger.release(grant); }
+                if let Some(grant) = reclaim { frozen.ledger.release(grant); }
                 Err(error)
             }
         }
@@ -7178,7 +7258,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Mutation permission precedes any fsync-class work on a read mount.
         self.foreground_lock()?.writable()?;
         if create {
+            // The closed orphans owed at the request, in inode order, the
+            // first of them that may still be owed, and the live tree and
+            // free stock the last publication left while some were.
+            let mut owed: Option<Vec<u64>> = None;
+            let mut next = 0;
+            let mut last_volume = None;
             loop {
+                #[cfg(test)] measurement::snapshot_syncing();
                 self.sync()?;
                 let (_exact, mut state) = self.exact_mutation_lock(CostOp::Create, || self.foreground_lock())?;
                 state.writable()?;
@@ -7187,6 +7274,37 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // would let subsequent writes change the snapshot's contents.
                 // Snapshot the materialized view, not a scratch one (x11c M2).
                 if !state.fresh || state.pending.is_some() || state.replaying() {
+                    drop(state);
+                    continue;
+                }
+                // A second ROOT waits for the closed orphans a one-ROOT
+                // volume still owes outside main's reclaim (#3572 review):
+                // the snapshot would keep the closed files, and the volume
+                // would then reclaim each only when its whole deletion fits
+                // (DEV-266(2)).
+                // DEV-265(2b): it waits only for those owed at the request,
+                // listed after the first sync has applied the closes made
+                // before it, so orphans closed later cannot extend the wait.
+                // The list is read from in-core flags once; each later check
+                // looks up from the first that may still be owed, in inode
+                // order, which is the order the service takes them in, so
+                // the whole wait makes about one lookup per listed orphan
+                // and per publication, and reads no item. A publication that
+                // leaves the live tree and the free stock as they were made
+                // no progress, and on a quiet mount the next one would
+                // not either (the volume is at its floor): ENOSPC.
+                // Otherwise the request keeps waiting; it has no EAGAIN
+                // return.
+                if owed.is_none() {
+                    let listed = state.files.owed_orphans();
+                    owed = Some(state.observed(listed)?);
+                }
+                let list = owed.as_deref().unwrap_or_default();
+                while next < list.len() && !state.files.owes_orphan(list[next]) { next += 1; }
+                if next < list.len() {
+                    let volume = (state.files.root_pointer(), state.files.free_capacity());
+                    if last_volume == Some(volume) { return Err(Errno(ENOSPC)); }
+                    last_volume = Some(volume);
                     drop(state);
                     continue;
                 }
@@ -9501,6 +9619,115 @@ fn settled_service<W: Wait + 'static>(
     }
     let spent = trial.admission_allocated().saturating_sub(files.admission_allocated());
     Ok(frozen.ledger.reserve(frozen.free_blocks, spent, Operation::Truncate).ok())
+}
+/// DEV-261(3): the deletions of the orphans unlinked while open and closed
+/// since, settled on private copies of the preparation as `trial_release`
+/// settles a release, and priced into `files`. A set of them goes in this
+/// generation when a copy that deletes exactly that set still covers R at
+/// its own geometry and main's release gate grants the blocks the copy
+/// allocated; the bounded service owns the rest. The price is the settled
+/// one, not the per-orphan estimate, which does not grow with a file's
+/// extents.
+///
+/// #3572 review: the set is the longest prefix, fewest EXTENT and XATTR
+/// items first (the items the deletion removes), that fits, so one
+/// expensive orphan no longer sends the rest of its batch to the service.
+/// The whole batch is tried first, then a binary search over the prefix
+/// length, at most one copy per halving. Each set taken is settled whole, so
+/// the order picks which orphans go in one commit, and R is checked on the
+/// settled set.
+///
+/// DEV-265(2a): pricing is optional work and cannot fail the commit that
+/// asked for it. The floor comes first: at or below R no deletion can keep
+/// R, so no orphan item is read and no copy is made. Any failure of the
+/// listing or of a trial (ENOMEM in any form, a read error, an admission
+/// timeout on a cold leaf) ends the search as "does not fit": the orphans
+/// outside the longest prefix whose trial fitted go to the service, and the
+/// generation goes on.
+///
+/// DEV-266(2): a volume holding more than one ROOT has no bounded service
+/// and no R, so its closed orphans, those the service would own on one ROOT
+/// included, are priced here the same way against main's exact release gate
+/// alone. The orphans outside the set that fits are not attempted: they stay
+/// recorded and owed, holding their space, and a later publication prices
+/// them again; once the volume is back to one ROOT, the rules above take
+/// them.
+fn deferred_orphans_fit<W: Wait + 'static>(
+    frozen: &mut FrozenGeneration<W>,
+    files: &mut FilesView<W>,
+    bound: u64,
+) -> Option<Grant> {
+    let mut order = Vec::new();
+    let mut taken = None;
+    let live = files.free_capacity();
+    let floor = files.single_root_floor();
+    let room = !frozen.single_root || floor.is_ok_and(|floor| live.1 > floor.units);
+    if room {
+        let listed = (|| {
+            #[cfg(test)]
+            if let Some(error) = measurement::pricing_listing() { return Err(error); }
+            files.deferred_orphans_by_items()
+        })();
+        order = listed.unwrap_or_default();
+        // `fits` is the longest prefix known to fit, `refused` the
+        // shortest known not to.
+        let (mut fits, mut refused) = (0, order.len() + 1);
+        let mut best = None;
+        while !order.is_empty() && refused - fits > 1 {
+            let take = if refused == order.len() + 1 { order.len() } else { (fits + refused) / 2 };
+            match settled_deferred(frozen, files, &order[..take], bound, live, floor) {
+                Ok(Some(spent)) => {
+                    fits = take;
+                    best = Some(spent);
+                }
+                Ok(None) => refused = take,
+                Err(_) => break,
+            }
+        }
+        if let Some(spent) = best {
+            // The search left the ledger as it found it.
+            taken = frozen.reserve_service(spent, Operation::Unlink, live, floor).map(|grant| (fits, grant));
+        }
+    }
+    let take = taken.as_ref().map_or(0, |(take, _)| *take);
+    files.price_deferred_orphans(&order[..take]);
+    taken.map(|(_, grant)| grant)
+}
+/// The blocks a copy of `files` allocates deleting the deferred orphans in
+/// `take`, when main's release gate would grant them and, on a volume
+/// holding one ROOT, the copy still covers R; the check returns its grant at
+/// once. An empty result is a set that does not fit, a copy that ran out of
+/// space included; an error is a trial that could not be settled.
+fn settled_deferred<W: Wait + 'static>(
+    frozen: &mut FrozenGeneration<W>,
+    files: &FilesView<W>,
+    take: &[(u64, u64)],
+    bound: u64,
+    live: (u64, u64),
+    floor: Result<Stock, super::space::Error>,
+) -> Result<Option<u64>, ops::Error> {
+    let mut trial = (|| {
+        #[cfg(test)]
+        if let Some(error) = measurement::pricing_refused() { return Err(error); }
+        files.pricing_copy(files.store().sibling())
+    })()?;
+    trial.price_deferred_orphans(take);
+    match trial.prepare_commit_trimming(bound, None) {
+        Ok(_) => {}
+        Err(ops::Error::ENOSPC) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    if frozen.single_root {
+        let (blocks, units) = trial.free_capacity();
+        let Ok(after) = trial.single_root_floor() else { return Ok(None) };
+        if !(Stock { blocks, units }).covers(after) {
+            return Ok(None);
+        }
+    }
+    let spent = trial.admission_allocated().saturating_sub(files.admission_allocated());
+    let Some(grant) = frozen.reserve_service(spent, Operation::Unlink, live, floor) else { return Ok(None) };
+    frozen.ledger.release(grant);
+    Ok(Some(spent))
 }
 fn trim_batch_estimate(paths: &super::txn::ReservationPaths) -> Option<Estimate> {
     let mut estimate = metadata_estimate(paths, 3)?;
