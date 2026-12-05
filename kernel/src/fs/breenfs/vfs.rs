@@ -7845,9 +7845,20 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                         drop(fs);
                         drop(braked);
                         if result.is_err() && !failed && !refused {
+                            // DEV-278: an exit while the mount is not
+                            // stopping leaves its fsync waiters parked, so
+                            // the reason is written out.
+                            if !signal.stop.load(Ordering::Acquire) {
+                                log::error!("[breenfs] commit worker exits: pass errno={} failed=0",
+                                    result.err().map_or(0, |error| error.0));
+                            }
                             break;
                         }
-                        if signal.worker.wait(observed, Some(deadline)).is_err() {
+                        if let Err(error) = signal.worker.wait(observed, Some(deadline)) {
+                            if !signal.stop.load(Ordering::Acquire) {
+                                log::error!("[breenfs] commit worker exits: wait errno={} failed={} must_unwind={}",
+                                    error.0, u8::from(failed), u8::from(crate::task::thread::current_wait_must_unwind()));
+                            }
                             break;
                         }
                     }
