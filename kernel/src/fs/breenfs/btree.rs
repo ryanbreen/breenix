@@ -94,6 +94,14 @@ pub mod measurement {
         MUTATIONS.with(|cell| { let mut n = cell.get(); n[index] += amount; cell.set(n); });
     }
     pub fn take_mutations() -> [u64; 8] { MUTATIONS.with(|cell| cell.replace([0; 8])) }
+    std::thread_local! {
+        static ALLOCATIONS_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    /// While set, each block allocation a transaction on this thread makes
+    /// finds no room in FREE, as on a full volume: space ENOSPC
+    /// (DEV-268(2)).
+    pub fn refuse_allocations(refused: bool) { ALLOCATIONS_REFUSED.with(|cell| cell.set(refused)); }
+    pub(crate) fn allocations_refused() -> bool { ALLOCATIONS_REFUSED.with(core::cell::Cell::get) }
     // Materialized result payloads, decoder invocations and decoded item visits,
     // separately for FS and SPACE. Reset immediately before production fsync.
     pub fn orphan_visit() { ORPHANS.with(|n| n.set(n.get()+1)); }

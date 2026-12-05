@@ -284,7 +284,9 @@ fn recover_capped(
     Ok(chosen)
 }
 
-/// Resume committed orphan work before exposing a writable mount. Out of
+/// Resume committed orphan work before exposing a writable mount, deleting a
+/// ROOT's orphans whole only when that fits; otherwise they stay recorded
+/// for the mounted writer, and the mount is exposed (DEV-268(1)). Out of
 /// line: the root mount recovers on the boot stack (64 KiB), and this
 /// files view and committer must not sit under the recovery service.
 #[inline(never)]
@@ -325,10 +327,14 @@ fn reclaim_orphans(
             if let Some(readers) = readers {
                 files.set_reuse_bound(readers.reuse_bound.clone());
             }
-            let mut committer = commit::Committer::new(chosen);
-            chosen = files
+            let mut committer = commit::Committer::new(chosen.clone());
+            // DEV-268(1): a deletion that does not fit is not attempted. The
+            // orphans stay recorded and owed, and the mount is exposed.
+            let Some(reclaimed) = files
                 .fsync_reclaiming(device, &mut committer)
-                .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?;
+                .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?
+            else { continue };
+            chosen = reclaimed;
             if let Some(readers) = readers {
                 (readers.published)(&chosen);
             }

@@ -75,6 +75,89 @@ Several service steps in one publication, each under its own R0 grant, would
 remove that cost. That changes DEV-251(1)'s one-step-per-publication rule,
 so it is left for a coordinator ruling and not done here.
 
+**DEV-261(3) rule (replaces the cost above):** on a one-ROOT volume the
+first unfunded publication after the close prices the deletion of the
+orphans unlinked while open on a private copy of the preparation
+(`deferred_orphans_fit`, settled because the per-orphan estimate does not
+grow with a file's extents), and only a deletion whose settled price
+would take U below R, or whose blocks the release gate refuses, goes to
+the bounded service, while the rest are reclaimed in that one
+commit as on main before #3571 (`snapshot_ioctl.rs`
+`files_unlinked_while_open_on_a_volume_with_room_go_in_one_commit`).
+
+#3572 review answers (DEV-39(2) details, each in `snapshot_ioctl.rs`):
+
+- **Per orphan, not per batch.** Pricing takes the longest prefix of
+  the closed orphans, fewest EXTENT and XATTR items first, whose settled
+  deletion fits: the whole batch first, then a binary search, one copy per
+  halving. Reason: one expensive orphan sent its whole batch to the
+  service, and each set taken is settled whole, so R is checked on the set
+  itself (`one_expensive_orphan_leaves_the_small_ones_to_one_commit`).
+- **Ordered by items, not data blocks** (second round). The key is the
+  EXTENT and XATTR items the inode holds, the measure the service's
+  batches count. Reason: data blocks leave XATTR items out, so a file of
+  600 XATTR items and no data block sorted first and sat in each prefix
+  tried (`an_xattr_heavy_orphan_leaves_the_small_ones_to_one_commit`).
+- **A trial that runs out of memory does not fit.** Those orphans go to the
+  service, whose steps take no trial. Reason: returning the ENOMEM parked
+  the generation and retried the same trial, so a sync could wait forever
+  (`a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync`, run
+  once for plain ENOMEM and once for a transaction map's refused node).
+- **Pricing cannot fail a sync** (third round, DEV-265(2a); replaces the
+  second round's `heap_refused` filter). The floor is checked first: at
+  or below R no orphan item is read and no copy is made. Pricing is
+  infallible: any failure of the listing or of a trial, whatever the
+  error (ENOMEM in any form, a read error, an admission timeout on a cold
+  leaf), ends the search, the orphans outside the longest prefix whose
+  trial fitted go to the service, and the generation goes on. Reason: a read error in the listing,
+  which ran before the floor check, abandoned the frozen generation and
+  latched the mount read-only (`a_pricing_failure_never_fails_the_sync`).
+  The search stops at the first failed trial rather than trying a shorter
+  prefix, so a cold device cannot add more trials to the sync that asked.
+- **A second ROOT waits for the cleanup.** On a one-ROOT volume, snapshot
+  creation publishes again while a closed orphan is still owned by the
+  service or not yet priced. Reason: the snapshot kept the closed file, and
+  the two-ROOT volume then reclaimed it whole with no grant, which at
+  R + 600 failed the publication and the mount
+  (`snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open`).
+- **The wait covers only what was owed at the request** (third round,
+  DEV-265(2b); replaces the second round's shrinking-cleanup rule). After
+  its first sync, which applies the closes made before the request, the
+  request lists the closed orphans owed (`owed_orphans`, in inode order,
+  from in-core flags with no item read) and waits while one of them is
+  still owed (`owes_orphan`, one map lookup). A cursor walks the list from the
+  first that may still be owed. The service also takes orphans lowest
+  inode first, so the whole wait makes about one lookup per listed orphan
+  plus one per publication. The request returns ENOSPC when a
+  publication leaves the live tree and the free stock unchanged, and has
+  no EAGAIN return. Reason: the second round recounted the remaining
+  orphan's items under the mount lock at each publication, and a trim
+  batch on a live file left the count flat, so a quiet mount saw EAGAIN
+  (`snapshot_waits_only_for_the_orphans_owed_at_its_request`,
+  `snapshot_on_a_quiet_mount_waits_through_trims`). DEV-39(2) detail: the
+  ruling suggested a sequence number or a count. A list of inode numbers
+  is exact without a new field in the in-core orphan or in the copied
+  view state, because inode numbers come from a per-tree counter
+  (`next_inode`) and are not reused. An orphan closed after the request
+  can still be in the snapshot; DEV-266(1) rules where the cutoff sits
+  Minor, and the fourth round below governs how the two-ROOT volume then
+  reclaims it.
+- **Cleanup cannot fail a commit at any number of ROOTs** (fourth round,
+  DEV-266(2)). `reclaim_orphans` skips an orphan flagged `service` or
+  `deferred` whatever the number of ROOTs, not only on one ROOT. On a volume holding
+  more ROOTs, `deferred_orphans_fit` prices the closed ones of either kind
+  (`awaits_pricing`) with the same settled trial, against main's exact
+  release gate and with no R check, since such a volume has no R. The
+  set that fits is deleted under its grant. The rest are not attempted:
+  they stay recorded and owed, holding their space, and the next unfunded
+  publication prices them again; back on one ROOT, the one-ROOT rules take
+  them. Reason: the two-ROOT publication deleted such an orphan whole with
+  no grant, so a deletion that ran out of space abandoned the generation
+  (`an_orphan_that_does_not_fit_a_low_space_two_root_volume_stays_recorded`).
+  Cost: while an orphan does not fit, each unfunded publication on that
+  volume lists the waiting orphans' items and runs up to one trial per
+  halving, as the one-ROOT search does once.
+
 DEV-39(2) details:
 
 - **A flag, not a second index.** `service` is a third bool beside `work`
@@ -85,6 +168,73 @@ DEV-39(2) details:
 - **One fixture kind.** `recovery_space.py` gains `linked-N`, the
   `orphan-N` file still linked as `next`, so the check reuses the
   1,800-extent geometry the review's example names.
+- **The two-ROOT check fails the trial instead of running out of space**
+  (fourth round). DEV-266(2)'s check asks for a low-space mount where a
+  large orphan's deletion does not fit. The check fills the model volume
+  to where writes are refused, then makes the deletion not fit by failing
+  its pricing trial with ENOSPC, which DEV-265(2a) makes "does not fit".
+  Reason: on a volume holding more ROOTs a release may spend the global
+  reserve that writes may not. In the probes for this check the old code
+  deleted the orphan with room to spare, even with the global reserve cut
+  from 4,096 to 64 blocks: a 2,000-extent orphan shared with the snapshot
+  cost 52 blocks of 300 free, and 4,000 rewritten extents cost 176 of 500
+  (free blocks before and after the fsync). Neither probe came near a
+  deletion that overruns main's gate after a fill.
+- **Mount recovery deletes an orphan whole only when that fits** (fifth
+  round, DEV-268(1); replaces the fourth round's "mount recovery still
+  reclaims whole", whose phase-boundary change DEV-268 approved). On a
+  volume holding more than one ROOT, `fsync_reclaiming` still clears
+  `service` and `deferred`, then prepares the ROOT's orphan deletion on
+  recovery's private files view before committing it
+  (`Committer::commit_prepared_files`, split out of
+  `commit_files_trimming` with its steps unchanged). A space refusal
+  (ENOSPC) in that preparation writes no block: the orphans stay recorded,
+  and the mount is exposed, writable only at U >= R0 as before. The mounted
+  writer's view finds them flagged `service`, so its priced publications
+  take them when they fit (fourth round above) and the bounded service
+  takes them once one ROOT is left. Reason: `commit_files_trimming` turned
+  that refusal into EIO, which failed the mount, reachable after a clean
+  shutdown once the fourth round leaves such an orphan recorded
+  (`a_two_root_remount_leaves_an_orphan_that_does_not_fit_recorded`).
+  DEV-39(2) details:
+  - Per ROOT, not per orphan. Recovery tries the ROOT's whole set in one
+    commit, as main does, and on a refusal leaves the whole set to the
+    mounted writer, whose pricing takes the longest prefix that fits.
+    Reason: a per-orphan search at mount would add trials to the boot
+    path, and that pricing already exists in the mounted writer.
+  - Only ENOSPC means "does not fit". A preparation failure of another
+    kind (a read error, a refused heap request) still fails the mount with
+    EIO, as before. Reason: DEV-268(1) covers a deletion that does not
+    fit, and those failures are not about space.
+  - The check finds no room in FREE through a test-only hook in
+    `txn::reserve_extent` (`btree::measurement::refuse_allocations`), set
+    only around the remount. Reason: as for the fourth round's check, a
+    release may spend the global reserve, so no host fill reaches a
+    deletion that overruns the space. A variant that drives a real
+    refusal through the snapshot's ROOT-create reservation (the review's
+    Minor) was not added, for the same reason: no cheap fill reaches it.
+- **The commit worker's stack** (DEV-269, after the boot gate failed at
+  30fde13dc). The smoke boot's commit worker (tid 3, `breenfs-commit`)
+  wrote its 4 KiB guard page just after init started; the saved x30 is in
+  `SpaceState::try_clone`. Cause, from the production ARM64 kernel's
+  disassembly: on origin/main (46cd12aa7) `prepare_frozen` is out of line
+  (21,376 bytes), and at 30fde13dc LLVM inlined it into
+  `commit_generation_attempt`, whose frame grew from 39,904 to 51,008
+  bytes. That frame sits under `freeze`'s direct-call chain to
+  `try_clone` (79,200 bytes of frames), so the publication budget of
+  `tests/arm64_breenfs_boot_stack_test.py` read 135,136 of 131,072
+  bytes. #3569's guard covers this chain, but this branch had not run it.
+  Fix: `prepare_frozen` keeps the attribute that holds it out of line,
+  with its code unchanged; the stack stays 128 KiB. The guard then reads
+  124,064 of 131,072 bytes (7,008 bytes of margin; origin/main, 7,040).
+  DEV-39(2) detail: the guard also walks to
+  `Files::prepare_commit_trimming`, where this PR's pricing trial and
+  recovery's prepare-then-commit end at neither earlier leaf, with a 20 KiB
+  reserve for the chain below it, and a leaf name now ends the walk at each
+  of its generic instances. Reason: the ruling asked for the call edges
+  this PR added to be covered; at the fix they read 99,184 of 131,072
+  (publication) and 54,864 of 65,536 (boot stack), green at 30fde13dc as
+  well.
 
 | Where | Before (5d64203e6) | Now |
 | --- | --- | --- |

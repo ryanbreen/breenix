@@ -40,16 +40,21 @@ pub(crate) struct TrimMark {
 pub(super) type Inodes = Arc<OrderedSet<u64>>;
 /// An unlinked inode awaiting reclaim. `work`: preparation reclaims it (it is
 /// closed, or its ORPHAN item is not yet validated). `unvalidated`: found at
-/// mount and not yet checked. `service`: no release priced its deletion,
-/// because it was found at mount or was open when its last link went, so on
-/// a volume holding one ROOT the bounded service reclaims it (#3571 review).
-/// One map holds the three former sets, so opening or closing an orphan flips
-/// a flag without allocating (DEV-88(1)).
+/// mount and not yet checked. `service`: on a volume holding one ROOT the
+/// bounded service reclaims it, because it was found at mount or its
+/// deletion did not fit above R (#3571 review). `deferred`: its file was open
+/// when its last link went, so no release priced its deletion; on a volume
+/// holding one ROOT the first publication after its close prices it
+/// (DEV-261(3)). On a volume holding more than one ROOT neither kind is
+/// reclaimed until a publication prices its whole deletion and that fits
+/// (DEV-266(2)). One map holds the three former sets, so opening or closing
+/// an orphan flips a flag without allocating (DEV-88(1)).
 #[derive(Clone, Copy, Debug, Default)]
 struct Orphan {
     work: bool,
     unvalidated: bool,
     service: bool,
+    deferred: bool,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -836,7 +841,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             key(ORPHAN_OBJECT, format::ORPHAN, 0),
             key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?
         {
-            orphans.put(key.offset, Orphan { work: true, unvalidated: true, service: true }).map_err(|_| Error::ENOMEM)?;
+            orphans.put(key.offset, Orphan { work: true, unvalidated: true, service: true, deferred: false })
+                .map_err(|_| Error::ENOMEM)?;
         }
         let mut trims = OrderedMap::new();
         read_trims(&store, &root, 0, &mut trims)?;
@@ -895,7 +901,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for (record, _) in orphans {
                 if record.offset >= STAGING_TREE { return Err(Error::EIO); }
                 let ino = record.offset | tag;
-                self.orphans.put(ino, Orphan { work: true, unvalidated: true, service: true }).map_err(|_| Error::ENOMEM)?;
+                self.orphans.put(ino, Orphan { work: true, unvalidated: true, service: true, deferred: false })
+                    .map_err(|_| Error::ENOMEM)?;
             }
             read_trims(&self.txn.view(), root, tag, &mut self.trims)
         })();
@@ -1098,15 +1105,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 self.orphan_count = self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
                 // planning reserved this entry (staged_whole).
                 // An open file's release prices only its unlink: its
-                // deletion after the last close is the service's.
+                // deletion after the last close is priced then (DEV-261(3)).
                 let open = self.open_inodes.contains(&ino);
                 match self.orphans.get_mut(&ino) {
                     Some(orphan) => {
                         orphan.work |= !open;
-                        orphan.service |= open;
+                        orphan.deferred |= open;
                     }
                     None => {
-                        self.orphans.put(ino, Orphan { work: !open, unvalidated: false, service: open })
+                        self.orphans.put(ino, Orphan { work: !open, unvalidated: false, service: false, deferred: open })
                             .map_err(|_| Error::ENOMEM)?;
                     }
                 }
@@ -1286,6 +1293,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let txn = self.txn.admission_copy(store)?;
         Ok(Self::from_state(state, txn))
     }
+    /// `admission_copy` of a preparation that has drained its dirty data:
+    /// the copy keeps the transaction's allocations but not the drained
+    /// blocks' bytes, which only reads and serialization use. For a trial
+    /// that prices a publication and is then dropped (DEV-261(3)).
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn pricing_copy(&self, store: S) -> Result<Self, Error> {
+        let state = self.copy_state_without_data(true)?;
+        let txn = self.txn.admission_copy(store)?;
+        Ok(Self::from_state(state, txn))
+    }
 
     #[cfg(any(test, target_os = "none", target_os = "breenix"))]
     pub(super) fn admission_allocated(&self) -> u64 {
@@ -1313,7 +1330,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// replay. A restartable copy takes them whole; its seed has no staged
     /// operation and no private data.
     fn copy_state(&self, whole: bool) -> Result<CopiedState, Error> {
-        if whole && (self.staged.is_some() || !self.data.is_empty()) {
+        if whole && !self.data.is_empty() {
+            return Err(Error::EIO);
+        }
+        self.copy_state_without_data(whole)
+    }
+    /// `copy_state`, leaving private data buffers out of the copy.
+    fn copy_state_without_data(&self, whole: bool) -> Result<CopiedState, Error> {
+        if whole && self.staged.is_some() {
             return Err(Error::EIO);
         }
         let staging = match &self.staging {
@@ -2329,15 +2353,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // proportional to the unlinked inodes, at commit. Each entry, with or
         // without work, is one item between points.
         let mut cursor = 0;
-        let bounded = self.bounded_recovery();
-        while let Some((&ino, &Orphan { work, service, .. })) = self.orphans.range(cursor..).next() {
+        while let Some((&ino, &Orphan { work, service, deferred, .. })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
             if !work { continue; }
-            // A one-ROOT mount leaves the orphans no release priced (found at
-            // mount, or unlinked while open) to the bounded service, one step
-            // per publication (DEV-251(1), #3571 review).
-            if bounded && service { continue; }
+            // A one-ROOT mount leaves the orphans the bounded service owns to
+            // it, one step per publication (DEV-251(1), #3571 review), and an
+            // orphan unlinked while open until its deletion is priced
+            // (DEV-261(3)). Any other mount has no bounded service: it takes
+            // either kind only once this publication has priced its whole
+            // deletion and that fit, so cleanup cannot fail the commit
+            // (DEV-266(2)).
+            if service || deferred { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino));
             let value = btree::search(&self.txn.view(), self.tree(ino).root, k)?.ok_or(Error::EIO)?;
@@ -2350,7 +2377,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             }
             if self.open_inodes.contains(&ino) {
                 if let Some(orphan) = self.orphans.get_mut(&ino) {
-                    *orphan = Orphan { work: false, unvalidated: false, service: true };
+                    *orphan = Orphan { work: false, unvalidated: false, service: false, deferred: true };
                 }
                 continue;
             }
@@ -2887,10 +2914,100 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn pending_trim(&self, ino: u64) -> Option<u64> { self.trims.get(&ino).copied() }
     /// The file the next publication's trim batch belongs to.
     pub fn next_trim(&self) -> Option<u64> { self.trims.first_key_value().map(|(&ino, _)| ino) }
-    /// A writable view of a volume holding one ROOT reclaims the orphans no
-    /// release priced through the bounded service: those it found at mount
-    /// (DEV-251(1)) and those unlinked while open (#3571 review).
+    /// A writable view of a volume holding one ROOT reclaims through the
+    /// bounded service the orphans it found at mount (DEV-251(1)) and those
+    /// unlinked while open whose deletion did not fit above R (#3571 review,
+    /// DEV-261(3)).
     fn bounded_recovery(&self) -> bool { self.writable && self.roots.len() == 1 }
+    /// The closed orphans a volume holding one ROOT still owes outside
+    /// main's reclaim, in inode order: those the bounded service owns and
+    /// those unlinked while open whose deletion is not priced yet. A second
+    /// ROOT waits for the ones owed when it was requested (#3572 review,
+    /// DEV-265(2b)): it would keep the closed files, and a volume holding
+    /// two ROOTs reclaims one only when its whole deletion fits
+    /// (DEV-266(2)). The list comes from the in-core flags alone and reads
+    /// no item.
+    pub fn owed_orphans(&self) -> Result<Vec<u64>, Error> {
+        let mut owed = Vec::new();
+        if !self.bounded_recovery() { return Ok(owed); }
+        for (&ino, orphan) in self.orphans.iter() {
+            preemption_point();
+            if !(orphan.work && (orphan.service || orphan.deferred)) { continue; }
+            owed.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            owed.push(ino);
+        }
+        Ok(owed)
+    }
+    /// Whether `ino` is still one of `owed_orphans`: one map lookup.
+    pub fn owes_orphan(&self, ino: u64) -> bool {
+        self.bounded_recovery()
+            && self.orphans.get(&ino).is_some_and(|orphan| orphan.work && (orphan.service || orphan.deferred))
+    }
+    /// The EXTENT and XATTR items `ino` holds: what its deletion removes, as
+    /// the service's batches count them.
+    fn deletion_items(&self, ino: u64) -> Result<u64, Error> {
+        let mut items = 0u64;
+        for kind in [format::EXTENT, format::XATTR] {
+            self.visit(ino, self.inode_key(ino, kind, 0), self.inode_key(ino, kind, u64::MAX), &mut |_, _| {
+                preemption_point();
+                items += 1;
+                Ok(true)
+            })?;
+        }
+        Ok(items)
+    }
+    /// Whether a closed orphan waits for a publication to price its whole
+    /// deletion: on a volume holding one ROOT, one unlinked while open
+    /// (DEV-261(3)); on a volume holding more ROOTs, also one the bounded
+    /// service would own on one ROOT, since that service runs only there
+    /// (DEV-266(2)).
+    fn awaits_pricing(&self, orphan: &Orphan) -> bool {
+        orphan.work && (orphan.deferred || (orphan.service && !self.bounded_recovery()))
+    }
+    /// Whether a writable view holds a closed orphan that waits to be priced.
+    pub fn prices_deferred_orphans(&self) -> bool {
+        self.writable && self.orphans.iter().any(|(_, orphan)| self.awaits_pricing(orphan))
+    }
+    /// The closed orphans whose deletion waits to be priced, as (EXTENT and
+    /// XATTR items the inode holds, inode), fewest first: the order in which
+    /// pricing takes them into one commit. The items are what the deletion
+    /// removes, as the service's batches count them; data blocks leave XATTR
+    /// items out (#3572 review).
+    pub fn deferred_orphans_by_items(&self) -> Result<Vec<(u64, u64)>, Error> {
+        let mut order = Vec::new();
+        for (&ino, orphan) in self.orphans.iter() {
+            preemption_point();
+            if !self.awaits_pricing(orphan) { continue; }
+            let items = self.deletion_items(ino)?;
+            order.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            order.push((items, ino));
+        }
+        order.sort_unstable();
+        Ok(order)
+    }
+    /// Price the deletions of the closed orphans that wait for it: this
+    /// publication's `reclaim_orphans` deletes those in `one_commit` (from
+    /// `deferred_orphans_by_items`), as it deletes a closed file's orphan.
+    /// On a volume holding one ROOT the bounded service owns the rest
+    /// (DEV-261(3), #3572 review); on any other the rest stay recorded and
+    /// owed, and a later publication prices them again (DEV-266(2)). It
+    /// flips flags in place and makes no heap request.
+    pub fn price_deferred_orphans(&mut self, one_commit: &[(u64, u64)]) {
+        if self.bounded_recovery() {
+            for orphan in self.orphans.values_mut() {
+                if orphan.work && orphan.deferred {
+                    orphan.deferred = false;
+                    orphan.service = true;
+                }
+            }
+        }
+        for &(_, ino) in one_commit {
+            if let Some(orphan) = self.orphans.get_mut(&ino) {
+                orphan.service = false;
+                orphan.deferred = false;
+            }
+        }
+    }
     /// The first closed orphan the bounded service still owes.
     pub fn next_recovered_orphan(&self) -> Option<u64> {
         if !self.bounded_recovery() { return None; }
@@ -2902,10 +3019,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Whether the cleanup service owes a step.
     pub fn has_service_work(&self) -> bool { self.next_service().is_some() }
     /// Whether `reclaim_orphans` has an orphan to reclaim at this
-    /// publication: one with work that the bounded service does not own.
+    /// publication: one with work whose deletion a release or this
+    /// publication's pricing has covered.
     pub fn reclaims_orphans(&self) -> bool {
-        let bounded = self.bounded_recovery();
-        self.orphans.iter().any(|(_, orphan)| orphan.work && !(bounded && orphan.service))
+        self.orphans.iter().any(|(_, orphan)| orphan.work && !(orphan.service || orphan.deferred))
     }
     /// The COW paths of the next publication's service step: its file's
     /// items and its TRIM item under the orphan object.
@@ -3198,14 +3315,31 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(committer.commit_files(device, self)?)
     }
     /// `fsync` without a trim batch: mount recovery's orphan commit, which
-    /// leaves pending trims to the mounted writer (review M6).
+    /// leaves pending trims to the mounted writer (review M6). Recovery runs
+    /// it on a volume holding more than one ROOT, where the recorded
+    /// orphans are deleted whole only when that fits (DEV-268(1)): the
+    /// deletion is prepared on this private view first, and a space refusal
+    /// there comes before any device write and gives an empty result. The
+    /// orphans then stay recorded; the mounted writer's view finds them, and
+    /// its priced publications, or the bounded service once one ROOT is left,
+    /// reclaim them (DEV-266(2)). Any other preparation failure is EIO, as
+    /// before.
     pub(super) fn fsync_reclaiming(
         &mut self,
         device: &dyn BlockDevice,
         committer: &mut Committer,
-    ) -> Result<Superblock, Error> {
+    ) -> Result<Option<Superblock>, Error> {
         self.require_writable()?;
-        Ok(committer.commit_files_trimming(device, self, false)?)
+        for orphan in self.orphans.values_mut() {
+            orphan.service = false;
+            orphan.deferred = false;
+        }
+        match self.prepare_commit_trimming(u64::MAX, None) {
+            Ok(_) => {}
+            Err(Error::ENOSPC) => return Ok(None),
+            Err(_) => return Err(Error::EIO),
+        }
+        Ok(Some(committer.commit_prepared_files(device, self)?))
     }
     pub(super) fn begin_preparation(&self) {
         self.txn.begin_preparation();

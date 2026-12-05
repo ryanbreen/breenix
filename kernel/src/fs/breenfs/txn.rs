@@ -941,6 +941,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             *next = next.checked_add(length).ok_or(Error::Invalid)?;
             (start, length)
         } else {
+            #[cfg(test)]
+            if btree::measurement::allocations_refused() { return Err(space::Error::ENOSPC.into()); }
             // A node follows the mount's last node, so one commit's copies go
             // out in one write and their space edits stay in the same SPACE
             // leaves, instead of each copy taking the smallest hole anywhere
