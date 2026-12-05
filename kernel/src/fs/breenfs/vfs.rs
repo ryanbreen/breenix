@@ -9556,7 +9556,9 @@ fn settled_service<W: Wait + 'static>(
 /// blocks the copy allocated; otherwise the bounded service owns
 /// them. The price is the settled one, not the per-orphan estimate, which
 /// does not grow with a file's extents. At or below R no deletion can keep
-/// R, and no copy is made.
+/// R, and no copy is made. A trial the heap cannot hold leaves the deletions
+/// to the service, whose steps take no trial: returning its ENOMEM parked
+/// the generation and retried the same trial (#3572 review).
 fn deferred_orphans_fit<W: Wait + 'static>(
     frozen: &mut FrozenGeneration<W>,
     files: &FilesView<W>,
@@ -9567,13 +9569,20 @@ fn deferred_orphans_fit<W: Wait + 'static>(
     if live.1 <= floor.units {
         return Ok(None);
     }
-    #[cfg(test)]
-    if measurement::pricing_refused() { return Err(ops::Error::ENOMEM); }
-    let mut trial = files.pricing_copy(files.store().sibling())?;
+    let copy = (|| {
+        #[cfg(test)]
+        if measurement::pricing_refused() { return Err(ops::Error::ENOMEM); }
+        files.pricing_copy(files.store().sibling())
+    })();
+    let mut trial = match copy {
+        Ok(trial) => trial,
+        Err(ops::Error::ENOMEM) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     trial.price_deferred_orphans(true);
     match trial.prepare_commit_trimming(bound, None) {
         Ok(_) => {}
-        Err(ops::Error::ENOSPC) => return Ok(None),
+        Err(ops::Error::ENOSPC | ops::Error::ENOMEM) => return Ok(None),
         Err(error) => return Err(error),
     }
     let (blocks, units) = trial.free_capacity();
