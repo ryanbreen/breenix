@@ -7,7 +7,7 @@ use super::*;
 use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock, Disk, YieldWait};
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
-    advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, page_daemon_pass, populate,
+    activate_inactive, advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, page_daemon_pass, populate,
     quarantine_frames, reclaim, PageDaemon, EVICT_BUDGET, FREED_BYTE, RECLAIM_BATCH,
 };
 
@@ -488,6 +488,30 @@ fn a_waiting_pass_frees_the_clean_pages_behind_a_run_it_must_keep() {
     assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
     assert_eq!(cached(&pending), PENDING, "the uncommitted write's pages after the pass: {report:?}");
     assert_eq!(cached(&stream), STREAM - RECLAIM_BATCH, "the stream's pages after the pass: {report:?}");
+}
+
+/// A working set read again after earlier scans promoted it: the active
+/// list holds more than one call's budget of referenced, clean pages, and
+/// the inactive list is empty. A waiting pass ages the working set, which
+/// clears each page's reference, and then frees from it. Red at ddc908c0a,
+/// where a call that only aged pages counted as no progress, so the pass
+/// freed 0 and an allocation waiting on it was refused with the cache clean.
+#[test]
+fn a_waiting_pass_frees_the_clean_pages_it_ages_off_the_active_list() {
+    const WORKING: usize = 8 * RECLAIM_BATCH;
+    own_lru_pool();
+    let (fs, made) = files(3_406_020, &[b"tools"], &[WORKING]);
+    let tools = fs.open(made[0].0).unwrap();
+    let mut bytes = vec![0; made[0].1.len()];
+    assert_eq!(fs.read(&tools, 0, &mut bytes), Ok(bytes.len()));
+    activate_inactive();
+    assert_eq!(fs.read(&tools, 0, &mut bytes), Ok(bytes.len()));
+    assert!(bytes == made[0].1, "the working set's bytes");
+    assert_eq!(cached(&tools), WORKING, "the pages cached before the pass");
+
+    let report = page_daemon_pass(RECLAIM_BATCH);
+    assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
+    assert_eq!(cached(&tools), WORKING - RECLAIM_BATCH, "the working set's pages after the pass: {report:?}");
 }
 
 /// Under sustained pressure with 0 reclaimable pages, each pass frees 0.

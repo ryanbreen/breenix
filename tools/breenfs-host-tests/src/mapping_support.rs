@@ -187,6 +187,21 @@ std::thread_local! {
 /// While `busy` is set, this thread's `try_lock` of its pool's lists fails,
 /// as if another CPU held them.
 pub fn hold_lru_lock(busy: bool) { LRU_BUSY.with(|slot| slot.set(busy)); }
+/// Move the pages on this thread's inactive list to its active list, as
+/// earlier scans that promoted a working set leave it: a fixed list state
+/// for a reclaim pass to meet.
+pub fn activate_inactive() {
+    let zone = lru_zones().start;
+    with_lru(zone, true, |lists| {
+        let mut batch = [0u64; 64];
+        while lists.inactive_len() > 0 {
+            let count = lists.scan_inactive(&mut DescLinks, batch.len(), &mut batch);
+            for &pfn in &batch[..count] {
+                lists.putback(&mut DescLinks, pfn, true).unwrap();
+            }
+        }
+    });
+}
 std::thread_local! {
     static LRU_WAITS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
