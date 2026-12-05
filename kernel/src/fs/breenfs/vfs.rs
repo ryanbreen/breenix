@@ -7195,6 +7195,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Mutation permission precedes any fsync-class work on a read mount.
         self.foreground_lock()?.writable()?;
         if create {
+            // The cut of the last publication that left orphan cleanup owed.
+            let mut owed_at = None;
             loop {
                 self.sync()?;
                 let (_exact, mut state) = self.exact_mutation_lock(CostOp::Create, || self.foreground_lock())?;
@@ -7204,6 +7206,22 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // would let subsequent writes change the snapshot's contents.
                 // Snapshot the materialized view, not a scratch one (x11c M2).
                 if !state.fresh || state.pending.is_some() || state.replaying() {
+                    drop(state);
+                    continue;
+                }
+                // A second ROOT waits for the closed orphans a one-ROOT
+                // volume still owes outside main's reclaim (#3572 review):
+                // the snapshot would keep the closed files, and the volume
+                // would then reclaim them whole with no grant. Each
+                // publication takes a service step or promotes stock; one
+                // that leaves the live tree and the free stock as they were
+                // could not step, so the volume is at its floor.
+                if state.files.owes_orphan_cleanup() {
+                    let cut = (state.files.root_pointer(), state.files.free_capacity());
+                    if owed_at == Some(cut) {
+                        return Err(Errno(ENOSPC));
+                    }
+                    owed_at = Some(cut);
                     drop(state);
                     continue;
                 }

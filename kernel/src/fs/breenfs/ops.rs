@@ -2911,6 +2911,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// unlinked while open whose deletion did not fit above R (#3571 review,
     /// DEV-261(3)).
     fn bounded_recovery(&self) -> bool { self.writable && self.roots.len() == 1 }
+    /// Whether a volume holding one ROOT still owes the deletion of a closed
+    /// orphan outside main's reclaim: one the bounded service owns, or one
+    /// unlinked while open whose deletion is not priced yet. A second ROOT
+    /// waits for these (#3572 review): it would keep the closed file, and
+    /// a volume holding two ROOTs reclaims the whole file with no grant.
+    pub fn owes_orphan_cleanup(&self) -> bool {
+        self.bounded_recovery()
+            && self.orphans.iter().any(|(_, orphan)| orphan.work && (orphan.service || orphan.deferred))
+    }
     /// Whether a closed orphan unlinked while open waits for its deletion to
     /// be priced, on a volume holding one ROOT (DEV-261(3)).
     pub fn prices_deferred_orphans(&self) -> bool {
