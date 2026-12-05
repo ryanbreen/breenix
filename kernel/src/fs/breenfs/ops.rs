@@ -1707,6 +1707,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn set_reuse_bound(&mut self, bound: Arc<core::sync::atomic::AtomicU64>) {
         self.txn.set_reuse_bound(bound);
     }
+    /// See `Transaction::place_nodes_together` (DEV-264(3), DEV-271).
+    pub fn place_nodes_together(&mut self) {
+        self.txn.place_nodes_together();
+    }
     /// Project a pinned root through the same transaction's read paths. Open
     /// orphans in the writer's inode number space do not belong to this root.
     pub fn with_read_root<T>(

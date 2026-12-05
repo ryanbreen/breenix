@@ -99,7 +99,8 @@ impl DeadNodes {
 /// one, so no transaction walks FREE or PENDING on disk: the DEAD index, the
 /// space-tree node count, the FREE index, the quarantine this mount wrote,
 /// the end of the last data allocation (the goal for a file with no extent)
-/// and the end of the last node allocation (the goal for the next node).
+/// and, once the mount is exposed, the end of the last node allocation (the
+/// goal for the next node).
 #[derive(Default)]
 pub struct SpaceState {
     dead: DeadNodes,
@@ -107,7 +108,10 @@ pub struct SpaceState {
     free: space::FreeIndex,
     quarantine: space::Quarantine,
     data_goal: u64,
-    node_goal: u64,
+    // Unset, each node takes design 2.5's best fit. Recovery's transactions
+    // leave it unset, so their placement is a function of durable state
+    // alone, the same on a cold reopen (DEV-271). The mounted writer sets it.
+    node_goal: Option<u64>,
     // The device's oldest pinned generation (E2 design 7.1), kept current by
     // the mount's pin table: allocation-time promotion runs inside tree
     // edits, which take no bound argument. Unset outside a mount.
@@ -119,7 +123,7 @@ pub struct SpaceState {
 struct SpaceUndo {
     dead_added: Vec<u64>,
     data_goal: u64,
-    node_goal: u64,
+    node_goal: Option<u64>,
     space_nodes: u64,
     generation: u64,
 }
@@ -181,16 +185,13 @@ impl SpaceState {
     pub(super) fn recovery_space_nodes(&self) -> u64 {
         self.space_nodes
     }
-    /// The caller passes a node goal read from the trial's cut rather than
-    /// the cursor the previous trial left in memory, so recovery placement is a
-    /// function of the durable cut: a reopened intermediate cut prices the
-    /// same suffix that was certified (#3575 review).
-    pub(super) fn recovery_seed(&self, node_goal: u64) -> Result<Self, Error> {
+    /// A trial's nodes take the best fit (no node goal), so the trial places
+    /// them from the durable cut alone (DEV-271).
+    pub(super) fn recovery_seed(&self) -> Result<Self, Error> {
         Ok(Self {
             dead: self.dead.try_clone()?,
             space_nodes: self.space_nodes,
             data_goal: self.data_goal,
-            node_goal,
             ..Self::default()
         })
     }
@@ -521,7 +522,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             free,
             quarantine,
             data_goal: 0,
-            node_goal: 0,
+            node_goal: None,
             reuse_bound: None,
             journal: None,
         };
@@ -563,7 +564,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     free,
                     quarantine,
                     data_goal: 0,
-                    node_goal: 0,
+                    node_goal: None,
                     reuse_bound: None,
                     journal: None,
                 }
@@ -947,12 +948,13 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         } else {
             #[cfg(test)]
             if btree::measurement::allocations_refused() { return Err(space::Error::ENOSPC.into()); }
-            // A node follows the mount's last node, so one commit's copies go
-            // out in one write and their space edits stay in the same SPACE
-            // leaves, instead of each copy taking the smallest hole anywhere
-            // on the volume (DEV-264(3)).
-            let node_goal = (kind != Kind::Data && length == space::NODE_BLOCKS)
-                .then_some(self.state.node_goal);
+            // On the exposed mount a node follows the mount's last node, so
+            // one commit's copies go out in one write and their space edits
+            // stay in the same SPACE leaves, instead of each copy taking the
+            // smallest hole anywhere on the volume (DEV-264(3)). Recovery
+            // has no node goal and keeps the best fit (DEV-271).
+            let node_goal = self.state.node_goal
+                .filter(|_| kind != Kind::Data && length == space::NODE_BLOCKS);
             let choose = |free: &space::FreeIndex, short: bool| match node_goal {
                 Some(node_goal) => free.choose_node(node_goal),
                 None => free.choose(length, goal, short),
@@ -967,7 +969,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             if kind == Kind::Data {
                 self.state.data_goal = start.checked_add(chosen).ok_or(Error::Invalid)?;
             } else if node_goal.is_some() {
-                self.state.node_goal = start.checked_add(chosen).ok_or(Error::Invalid)?;
+                self.state.node_goal = Some(start.checked_add(chosen).ok_or(Error::Invalid)?);
             }
             (start, chosen)
         };
@@ -1501,6 +1503,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// device's oldest pinned generation (E2 design 7.1).
     pub fn set_reuse_bound(&mut self, bound: alloc::sync::Arc<core::sync::atomic::AtomicU64>) {
         self.state.reuse_bound = Some(bound);
+    }
+    /// Place nodes after the mount's last node from here on (DEV-264(3)).
+    /// Only the mounted, exposed writer calls this; recovery's transactions
+    /// keep design 2.5's best fit (DEV-271).
+    pub fn place_nodes_together(&mut self) {
+        self.state.node_goal.get_or_insert(0);
     }
     /// Enable bounded, FREE-only recovery preparation on a fresh transaction.
     pub fn begin_recovery(&mut self, max_units: u64) -> Result<(), Error> {

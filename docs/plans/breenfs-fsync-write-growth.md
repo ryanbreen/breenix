@@ -81,9 +81,10 @@ anywhere; and, when no range of 64 blocks is left, the old best fit. Each of
 these choices is the first node of a range. A FREE range of L blocks counts floor(L/4) node
 units, so taking 4 blocks from its start uses exactly one unit and splits no
 range, and the reservation arithmetic (`can_supply`) is unchanged. `SpaceState` carries
-`node_goal` beside `data_goal`, through the journal, rollback, clone and
-recovery seed. The code is `FreeIndex::choose_node` (space.rs) and
-`Transaction::reserve_extent` (txn.rs).
+`node_goal` beside `data_goal`, through the journal, rollback and clone. A
+transaction starts with it unset, and only the mounted writer sets it (section
+"Recovery keeps best fit" below). The code is `FreeIndex::choose_node`
+(space.rs), `Transaction::reserve_extent` and `place_nodes_together` (txn.rs).
 
 **Host evidence.** The same rig-image replay with the fix:
 
@@ -149,32 +150,82 @@ ranges, so a data run that would have fit one of them starts after the nodes or
 in another range. No data structure, interface, on-disk format, lock
 order or phase boundary changes: the FREE index, its by-start and by-length maps
 and the node-unit count are as they were, and the placement is one more
-`u64` goal in the mount's space state.
+optional `u64` goal in the mount's space state.
 
-### Recovery's node goal comes from the cut (review round 3)
+### Recovery's node goal (review rounds 3 and 4)
 
-The round-3 review found a Major. Below-R0 recovery carried the node cursor from
-one trial to the next in memory, while a cold reopen starts the cursor at 0. So
-the suffix certified from an intermediate cut could differ from the one a reopen
-of that cut evaluates. In the review's layout, the reopen spends the second
-promotion's SPACE copy on the 7-block run whose coalescing paid for it, and the
-writable mount fails with EIO. The check
-`below_r0_reopen_after_first_publication_keeps_the_certified_schedule`
+Round 3 found that below-R0 recovery carried the node cursor from one trial to
+the next in memory, while a cold reopen starts it at 0, so a reopened
+intermediate cut could price a different suffix than the one certified. The
+check `below_r0_reopen_after_first_publication_keeps_the_certified_schedule`
 (`tools/breenfs-host-tests/tests/recovery_space.rs`, fixture
-`tests/fixtures/node_goal_restart.py`) builds that cut: one ROOT, leaf/leaf, 6
-node units against R0's 7, and a certificate of three promotions. It reopens
-the cut after the first publication. On 44ae4b27b (this branch before the fix)
-the reopened evaluation returns `Err(RecoverySpace)`.
+`tests/fixtures/node_goal_restart.py`) is that cut: one ROOT, leaf/leaf, 6 node
+units against R0's 7, three promotions. 18008cdde seeded each trial's goal from
+the end of the cut's SPACE root.
 
-The fix seeds each recovery trial's node goal from the trial's own cut: the end
-of the cut's SPACE root (`space_root.addr + 4`). A just-installed cut and the
-same cut reopened therefore start from the same goal. Deviation (DEV-39(2)):
-the review proposed placement as a function of the durable cut, and the simplest
-such function, a goal of 0 like a cold census, was tried first. With it the
-fixture's starting cut stops certifying at all (the full checker reports RS1),
-because its only schedule continues the first copy's range. The SPACE root's end
-is also a function of the cut, and it keeps that locality. The writer's
-non-recovery cursor and the on-disk format are unchanged.
+Round 4 found that the seed can make a cut fail its first writable mount: in
+the reviewer's fragmented image the SPACE copies land at the start of the
+67-block FREE run that the 9-block release at block 220 must join, the first
+promotion loses a node unit, and the full checker reports RS1. Ruling DEV-271
+answers both rounds: below-R0 certification, the recovery seed, mount-time
+orphan handling and trial cuts place nodes by design 2.5's best fit with no
+goal, as origin/main does, and contiguous placement applies only to
+ordinary publications on a mounted, exposed volume.
+
+**The change.** `node_goal` is an `Option<u64>`. A new transaction, including
+`new_recovery`, a recovery trial's `recovery_seed`, and the `Files` view that
+mount-time orphan reclaim opens (`recover::reclaim_orphans`), starts with it
+unset and takes the best fit. The mount sets it with `Files::place_nodes_together` right
+after recovery returns and the writer's view opens (`vfs.rs`), and continuation
+carries it from one commit to the next. 18008cdde's SPACE-root seed is reverted.
+
+**Deviation note (DEV-39(2)).** Recovery is excluded from the placement change,
+because recovery's certification depends on placement being a function of the
+durable free index alone. The writer's own cleanup publications after the mount
+is exposed (pending trims, and orphans a one-ROOT recovery leaves to the writer)
+place nodes together: they are ordinary publications under the per-step
+admission rule, which parks a refused batch, and no certificate prices them.
+
+**Checks.** The fixture `tests/fixtures/fragmented_seed.py` builds the
+reviewer's image as described: one ROOT, a leaf FS tree, a height-one SPACE
+tree rooted at block 204, FREE runs (24, 176) and (229, 67) for 60 node units
+against an R0 of 61, the 9-block generation-1 release at block 220, 15 isolated
+generation-1 releases at 298 to 326, and a generation-2 release from block 2250.
+Its kind `fragmented-seed-mirror` swaps the two FREE runs' sizes, (24, 64) and
+(229, 179). Evidence, each from `recover(device, true)` or the full checker:
+
+| Fixture | origin/main 8a37ff223 | 18008cdde (seed) | This fix |
+| --- | --- | --- | --- |
+| reviewer's image (`fragmented-seed`) | EIO | RS1 | RS1 |
+| mirror (`fragmented-seed-mirror`) | writable, generation 3 | RS1 | writable |
+| `node_goal_restart.py` (round 3) | EIO | certifies, reopen keeps it | RS1 at the start cut |
+
+The origin/main column comes from a probe in a detached origin/main worktree
+that ran `recover(device, true)` on each image; it is not committed.
+
+### Open: DEV-271(3) cannot hold as ruled (needs a coordinator ruling)
+
+DEV-271(3) asks for the reviewer's image to recover writable and for the
+round-3 cold-reopen check to stay green, with recovery placing nodes exactly as
+main. Both images fail on origin/main itself, so those two requirements cannot
+hold together. The reviewer's "pre-fix" baseline was 44ae4b27b, which already
+placed recovery's nodes by goal from 0, not main's best fit. Best fit takes the
+smallest range that fits, which in both images is the run the release must
+join. So `below_r0_recovery_keeps_the_free_run_its_promotion_joins` and
+`below_r0_reopen_after_first_publication_keeps_the_certified_schedule` fail at
+this head. They are left failing, not weakened, and the PR is a draft.
+
+The two ways forward are the coordinator's call, because each one either changes
+recovery's certification or drops a check the ruling names:
+
+- (a) Accept parity with main: these two cuts are unrecoverable on main and stay
+  so. Replace the two checks with the mirror check (a volume main recovers and
+  the seed refused, which is the regression the Major names) and a cold-reopen
+  fixture that best fit certifies in more than one step.
+- (b) Recover more than main: certification tries a second placement (for
+  example the review's "try the other FREE range when the preferred placement
+  makes the promotion inadmissible"), still a function of durable state. That
+  changes how recovery's evaluator searches schedules.
 
 ### What the placement change did to other host tests
 

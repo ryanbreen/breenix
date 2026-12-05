@@ -4176,6 +4176,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             errno(error)
         })?;
         files.set_reuse_bound(mounts.oldest_pin.clone());
+        // Recovery has finished: the exposed writer's publications place a
+        // commit's nodes together (DEV-264(3), DEV-271).
+        files.place_nodes_together();
         let mounted_root = MountedRoot::claim(mounts.clone(), root_id)?;
         mounts.selectable(root_id)?;
         let default_root = if with_default {

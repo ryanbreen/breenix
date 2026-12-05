@@ -242,8 +242,9 @@ data aims at the block that continues the file's preceding extent, else the end 
 allocation: the range at the goal, then the nearest fitting range after it, then before it, each within 16 ranges;
 otherwise the smallest range that fits. A node aims at the end of the mount's last node allocation: the range at that
 goal, then the nearest range of at least 64 blocks after it, then before it, each within 16 ranges, then the smallest
-such range, then the smallest range that fits. Below-R0 recovery seeds each trial's node goal from its cut instead,
-the end of that cut's SPACE root, so a cut reopened after a crash places nodes exactly as its certificate priced them.
+such range, then the smallest range that fits. That goal applies only to the mounted, exposed writer's
+publications. Recovery (below-R0 certification and its trials, and mount-time orphan reclaim) places each node in
+the smallest range that fits, so its placement depends only on the durable free index (DEV-271).
 A node is always the first node of its range, so one commit's copies are written together and their space edits stay in the same SPACE leaves (DEV-264(3)). FREE is used before PENDING; only when nothing fits does the
 transaction's eligible PENDING become allocatable. Each count change to one REF in a transaction folds into one
 delayed reference head that settles as a single REF edit, and matching increments and releases edit nothing. A
