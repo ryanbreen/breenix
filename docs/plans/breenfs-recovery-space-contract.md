@@ -139,8 +139,24 @@ commit as on main before #3571 (`snapshot_ioctl.rs`
   is exact without a new field in the in-core orphan or in the copied
   view state, because inode numbers come from a per-tree counter
   (`next_inode`) and are not reused. An orphan closed after the request
-  can still be in the snapshot, and the two-ROOT volume then reclaims it
-  whole; DEV-265(2b) accepts this.
+  can still be in the snapshot; DEV-266(1) rules where the cutoff sits
+  Minor, and the fourth round below governs how the two-ROOT volume then
+  reclaims it.
+- **Cleanup cannot fail a commit at any number of ROOTs** (fourth round,
+  DEV-266(2)). `reclaim_orphans` skips an orphan flagged `service` or
+  `deferred` whatever the number of ROOTs, not only on one ROOT. On a volume holding
+  more ROOTs, `deferred_orphans_fit` prices the closed ones of either kind
+  (`awaits_pricing`) with the same settled trial, against main's exact
+  release gate and with no R check, since such a volume has no R. The
+  set that fits is deleted under its grant. The rest are not attempted:
+  they stay recorded and owed, holding their space, and the next unfunded
+  publication prices them again; back on one ROOT, the one-ROOT rules take
+  them. Reason: the two-ROOT publication deleted such an orphan whole with
+  no grant, so a deletion that ran out of space abandoned the generation
+  (`an_orphan_that_does_not_fit_a_low_space_two_root_volume_stays_recorded`).
+  Cost: while an orphan does not fit, each unfunded publication on that
+  volume lists the waiting orphans' items and runs up to one trial per
+  halving, as the one-ROOT search does once.
 
 DEV-39(2) details:
 
@@ -152,6 +168,25 @@ DEV-39(2) details:
 - **One fixture kind.** `recovery_space.py` gains `linked-N`, the
   `orphan-N` file still linked as `next`, so the check reuses the
   1,800-extent geometry the review's example names.
+- **The two-ROOT check fails the trial instead of running out of space**
+  (fourth round). DEV-266(2)'s check asks for a low-space mount where a
+  large orphan's deletion does not fit. The check fills the model volume
+  to where writes are refused, then makes the deletion not fit by failing
+  its pricing trial with ENOSPC, which DEV-265(2a) makes "does not fit".
+  Reason: on a volume holding more ROOTs a release may spend the global
+  reserve that writes may not. In the probes for this check the old code
+  deleted the orphan with room to spare, even with the global reserve cut
+  from 4,096 to 64 blocks: a 2,000-extent orphan shared with the snapshot
+  cost 52 blocks of 300 free, and 4,000 rewritten extents cost 176 of 500
+  (free blocks before and after the fsync). Neither probe came near a
+  deletion that overruns main's gate after a fill.
+- **Mount recovery still reclaims whole** (fourth round). On a volume
+  holding more than one ROOT, `fsync_reclaiming` clears `service` and
+  `deferred` before recovery's orphan commit, so recovery deletes each
+  orphan whole before the mount is exposed, as main does. Reason: moving
+  that cleanup into the mounted writer's priced publications would change
+  a phase boundary, which DEV-39(2) leaves to the coordinator; the round
+  changes publications only.
 
 | Where | Before (5d64203e6) | Now |
 | --- | --- | --- |
