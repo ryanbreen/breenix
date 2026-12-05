@@ -493,6 +493,57 @@ fn a_block_request_retries_after_each_waiting_pass_that_frees_frames() {
     world.check(&caches);
 }
 
+/// A block request against a fragmented cache (DEV-275(3), review of
+/// #3582): with `DMA32` at its `min` and shrinkers that free 0 frames, the
+/// page cache's frames in LRU order are first 40 single frames whose
+/// buddies stay in use, five passes' worth at eight frames a pass, and then
+/// an aligned block of four. The order-2 request is served once the passes
+/// reach the block. Red at ddc2e9629, where the retries ended after four
+/// passes that had freed only single frames, with 12 of the cache's 44
+/// frames left.
+#[test]
+fn a_block_request_waits_through_passes_that_free_no_block() {
+    const PASS: usize = 8;
+    const SINGLES: usize = 5 * PASS;
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let taken = take_all(&world, DMA32);
+    let quads: Vec<u64> =
+        taken.iter().copied().filter(|&pfn| pfn % 4 == 0 && (1..4).all(|i| taken.contains(&(pfn + i)))).collect();
+    // The zone's `min` free frames are single frames too, one from each of
+    // the last blocks of four, so no free order-2 block exists to begin with.
+    let min = world.zones.zone(DMA32).marks().min as usize;
+    assert!(quads.len() > SINGLES + 1 + min, "aligned blocks of four taken: {}", quads.len());
+    for &quad in &quads[quads.len() - min..] {
+        world.give(&caches, None, quad + 1);
+    }
+    let block = quads[SINGLES];
+    let mut lru: std::collections::VecDeque<u64> =
+        quads[..SINGLES].iter().map(|&quad| quad + 1).chain(block..block + 4).collect();
+    let held = lru.len();
+    let request = (Want::Dma32, 2, Mobility::Movable, Ctx::Normal);
+    let attempt = || allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || 0);
+
+    let mut passes = 0;
+    let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
+        let mut freed = 0;
+        while freed < PASS {
+            let Some(frame) = lru.pop_front() else { break };
+            world.give(&caches, Some(0), frame);
+            freed += 1;
+        }
+        freed
+    }, 4);
+    let (pfn, zone) = found
+        .unwrap_or_else(|error| panic!("refused after {passes} passes with {} of {held} cache frames left: {error:?}", lru.len()));
+    assert_eq!((zone, pfn, passes), (DMA32, block, 6), "the block and the passes it took");
+    for frame in pfn..pfn + 4 {
+        world.claim(frame);
+    }
+    world.check(&caches);
+}
+
 /// The slow path (7.2): with `DMA32` at its `min`, a shrinker that frees a
 /// pair of buddy frames leaves them in this CPU's page cache, below its
 /// `high`. The retry after reclaim still finds them, for a one-frame DMA
