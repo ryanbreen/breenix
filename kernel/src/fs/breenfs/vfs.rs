@@ -6313,6 +6313,12 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// and N's slot as frozen,
     /// so a refusal drops only the copy, and a later attempt copies the seed
     /// again. The copy the first attempt uses was taken before the freeze.
+    /// Out of line (DEV-269): commit_generation_attempt also calls freeze,
+    /// whose chain down to the space-state copy is about 80 KB of the commit
+    /// worker's 128 KiB stack. Inlined, this preparation's locals joined
+    /// commit_generation_attempt's frame, under that chain, and the worker
+    /// overflowed into its guard page.
+    #[inline(never)]
     fn prepare_frozen(
         &self,
         frozen: &mut FrozenGeneration<W>,
