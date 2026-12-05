@@ -128,7 +128,7 @@ fn sample(fs: &BreenFs<YieldWait>, disk: &CountingDisk, data: u64, reports: u64,
     Sample { requests: after.0 - before.0, blocks: after.1 - before.1, levels }
 }
 
-/// The end of every bbench sample: the receipt's write, fsync, rename and
+/// The end of a bbench sample: the receipt's write, fsync, rename and
 /// directory fsync, then the commit worker's passes.
 fn finish_sample(fs: &BreenFs<YieldWait>, reports: u64, name: &str, n: usize) {
     let partial = alloc::format!("{name}.partial");
@@ -147,9 +147,9 @@ fn finish_sample(fs: &BreenFs<YieldWait>, reports: u64, name: &str, n: usize) {
 }
 
 /// bbench's `small-files N` sample (io_work.rs `small_files`, `make_paths`):
-/// shard directories of 100 files, each file written with 128 bytes, all
-/// stat'ed, all unlinked, then the sample directory removed and the receipt
-/// written like any other sample.
+/// shard directories of 100 files, each file written with 128 bytes, then
+/// stat'ed, then unlinked, then the sample directory removed and the receipt
+/// written as for the fsync sample.
 fn small_files_sample(fs: &BreenFs<YieldWait>, data: u64, reports: u64, n: usize, files: usize) {
     let name = alloc::format!("run-small-files-{n}");
     let dir = fs.create(data, name.as_bytes(), directory()).unwrap();

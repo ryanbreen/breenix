@@ -59,8 +59,8 @@ pub(super) fn refuse_heap<T>(run: impl FnOnce() -> T) -> T {
     let _reset = Reset;
     run()
 }
-/// The test's own measurement bookkeeping (btree::measurement): never counted
-/// as, refused as or capped as an allocation of the code under test.
+/// The test's own measurement bookkeeping (btree::measurement): left out of
+/// the refusal decisions for the code under test, and still charged.
 fn harness() -> bool {
     super::super::btree::measurement::recording()
 }

@@ -512,7 +512,7 @@ impl FreeIndex {
     /// range starting at the goal; else the nearest range of at least
     /// NODE_CLUSTER blocks within GOAL_PROBE ranges after the goal, then
     /// before it; else the smallest such range; else the smallest range that
-    /// fits. Every choice is a range's first node, so it uses exactly one node
+    /// fits. Each choice is a range's first node, so it uses exactly one node
     /// unit and leaves no new hole, and successive nodes fill one range, so a
     /// commit's copies are written together (DEV-264(3)).
     pub fn choose_node(&self, goal: u64) -> Option<(u64, u64)> {

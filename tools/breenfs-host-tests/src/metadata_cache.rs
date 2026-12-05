@@ -474,7 +474,7 @@ fn metadata_cache_rejects_a_reclaimed_pointer() {
     // Nodes follow the mount's last node (design 2.5), so the released
     // address is taken again once the node cursor has used the free space
     // after it and returns to the range the releases rebuilt behind it, and
-    // never before G+2 (reuse rule). Each sync writes at least one node.
+    // no earlier than G+2 (reuse rule). Each sync writes at least one node.
     let mut syncs = 0;
     let (state, bytes, header) = loop {
         chmod(&fs, inodes[0], [0o660, 0o640][syncs % 2]);
