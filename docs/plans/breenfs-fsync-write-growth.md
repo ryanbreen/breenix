@@ -171,18 +171,22 @@ acceptance boot, which ran out of space; moved aside, not deleted).
   2,046 after 2,043 syncs, when the node cursor returns to the range the
   releases rebuilt. Reason: the cache property it checks does not depend on when
   an address comes back, and the reuse rule is now checked directly.
-- `small_files_stat_work_does_not_exceed_main` (left failing; needs a ruling).
-  It compares the replay's stat work with totals measured on main 0c371a51c.
-  With the fix the stat phase takes 294 node decodes and 588 decoded-node cache
-  misses against main's 292 and 584. At b4aa5def1 (e0fa81f40's code with the
-  new check) it takes 292 and 584. The stat
-  path does no new work. The replay's create phase takes one more
-  reservation-pressure publication (137 of 147 generations, against 136 of 146),
-  because the fixture runs at its admission limit and the new placement leaves
-  different free-range shapes (it ends with 21,164 free blocks against 20,988).
-  That moves a batch boundary, two FS leaves split at different items, and two
-  more leaves miss in the stat phase. Changing main's measured totals or the
-  bound is not a detail this PR can decide.
+- `small_files_stat_work_does_not_exceed_main` (test shape, DEV-270(2)). It
+  compared the replay's stat work with totals measured on main 0c371a51c,
+  where the create phase published whenever admission pressure or a
+  ten-shard worker pass came due. With the fix the stat phase took 294 node
+  decodes and 588 decoded-node cache misses against main's 292 and 584 (292
+  and 584 at b4aa5def1). The stat path did no new work: the create phase took
+  one more reservation-pressure publication (137 of 147 generations, against
+  136 of 146), because the new placement leaves different free-range shapes
+  (it ends with 21,164 free blocks against 20,988), which moved a batch
+  boundary so two FS leaves split at different items. Under DEV-270(2) the
+  create phase now syncs once after each shard but the last, which stays
+  live when the stats start, so the FS tree's packing no longer depends on
+  when creates batch. That replay on detached origin/main 46cd12aa7 and at
+  this branch's head gives the same totals,
+  `[296, 0, 2255, 592, 30418, 422, 92731]`; those main figures are the new
+  frozen totals, and the bound stays at no more than main.
 
 ### Still open
 
@@ -194,12 +198,7 @@ show, such as host write latency or guest CPU work per commit. The next step is
 reading the commit path for work that grows with the volume's history, then one
 instrumented sitting to settle what the reading leaves open.
 
-For a ruling: `small_files_stat_work_does_not_exceed_main`, above. Recommended:
-make the replay's create phase publish on a fixed schedule (a sync after each
-shard), so the FS tree's packing no longer depends on when admission pressure
-publishes, then measure that replay again on main for the frozen totals, keeping
-the bound at no more than main. The alternatives are to accept the fix's
-figures as the new bound, or to hold the placement change.
+DEV-270(3) moves that latency item to its own lane; it does not hold this PR.
 
 Why the section 1 leak showed in the DEV-263 sittings and not in the d49482910
 sitting on main is a timing question (which of the commit worker's refresh and
