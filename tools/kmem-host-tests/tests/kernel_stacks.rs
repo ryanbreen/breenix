@@ -222,7 +222,9 @@ impl Space for World {
         self.window.reserve(len, PAGE).map_err(|_| "no VA")
     }
     fn back(&mut self, allocation: &Allocation, pages: usize, order: u8) -> Result<(), &'static str> {
-        assert_eq!(1 << order, pages, "a stack is one buddy block");
+        // Blocks of 2^order frames laid end to end; this buddy hands out
+        // consecutive frames, so the blocks are consecutive too.
+        assert_eq!(pages % (1 << order), 0, "a stack is whole blocks");
         if self.frames_left < pages as u64 {
             return Err("no frames");
         }
@@ -291,7 +293,8 @@ fn guard_pages_are_unmapped_and_a_freed_stack_waits_for_the_flush() {
         assert_eq!(world.translate(stack.bottom - PAGE), None, "stack {index}'s guard page is mapped");
         let frames: Vec<u64> = (stack.bottom..stack.top).step_by(PAGE as usize).map(|va| world.translate(va).unwrap()).collect();
         assert_eq!(frames.len(), X86_STACKS.pages());
-        assert!(frames.windows(2).all(|pair| pair[1] == pair[0] + PAGE), "stack {index} is not one block");
+        // DEV-274(2): a stack's frames need not be contiguous, only distinct.
+        assert_eq!(frames.iter().collect::<HashSet<_>>().len(), frames.len(), "stack {index} maps one frame twice");
         assert_eq!(stack.top, X86_STACKS.slot_top(base, stack.slot));
     }
     for stack in &stacks {

@@ -2329,6 +2329,13 @@ E1-10 implementation decisions (DEV-39(2)):
   the window's flush path is the one E1-9's decisions leave to E12. There is no page-at-a-time fallback: after the
   slow path's drains and shrinkers, a zone with no block of that order fails the stack, as any `alloc_pages` caller
   fails; 5.5's grouping keeps unmovable blocks together.
+  - Deviation (DEV-274(2), pre-approved there under DEV-39(2)): a stack's frames are now order-0
+    (`kstack_core::BACKING_ORDER`), from the per-CPU page caches, mapped end to end in the stack window. The window
+    gives the contiguous VA and a stack is reached only through 4 KiB leaves, so it does not need contiguous frames.
+    The order-5 block failed `clone` 84 times in the all-rows sitting hl-enospclatch-20261205-a with about 1.1 GB of
+    2 GB free, because the buddy has no compaction and churn leaves no free 128 KiB run
+    (`tools/kmem-host-tests/tests/kernel_stack_churn.rs`). The per-frame leases and the flush's per-frame return are
+    unchanged.
 - Each stack has a slot, `(extent start - window base) / stride`, with the stride the stack plus its guard page.
   The boot-test cohort tables and the ARM64 dispatch diagnostics key on it. Live stacks' slots differ because their
   one-stride extents do not overlap. Each reservation is carved from the start of a free extent and each is one

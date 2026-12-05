@@ -3,10 +3,17 @@
 //! supplies the stack window, the buddy's frames and the flush through
 //! `Space`.
 //!
-//! A stack is a buddy block of frames mapped into the stack window, with the
-//! unmapped guard page the window puts below each of its allocations. The
+//! A stack is order-0 frames mapped contiguously into the stack window, with
+//! the unmapped guard page the window puts below each of its allocations. The
 //! window is sized from RAM at boot (E1-5), so how many stacks there can be is
 //! a matter of memory: there is no pool or slot table to run out of.
+//!
+//! A stack needs contiguous VA, which the window gives, and not contiguous
+//! frames: it is reached only through its window mapping, with 4 KiB leaves.
+//! So its frames are asked for one at a time (`BACKING_ORDER`). A stack that
+//! needed one 128 KiB buddy block failed once no such block was free, which a
+//! buddy without compaction reaches under process churn while most of RAM is
+//! free (DEV-274(2); `tools/kmem-host-tests/tests/kernel_stack_churn.rs`).
 //!
 //! Each stack has a slot number, its offset in the window divided by the
 //! stride (the stack and its guard), which the boot-test cohort tables and
@@ -24,10 +31,15 @@ pub const PAGE: u64 = 4096;
 /// The unmapped bytes below each stack: the stack window's guard (E1-5).
 pub const GUARD_BYTES: u64 = PAGE;
 
+/// The buddy order of the blocks a stack's frames come in: single frames,
+/// which the per-CPU page caches serve, so a stack needs no physically
+/// contiguous run.
+pub const BACKING_ORDER: u8 = 0;
+
 /// The shape of one build's kernel stacks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
-    /// The mapped bytes: a power of two of pages, one buddy block.
+    /// The mapped bytes: a power of two of pages.
     pub stack_bytes: u64,
 }
 
@@ -40,11 +52,6 @@ impl Geometry {
     /// Pages each stack maps.
     pub const fn pages(self) -> usize {
         (self.stack_bytes / PAGE) as usize
-    }
-
-    /// The buddy order of a stack's block.
-    pub const fn order(self) -> u8 {
-        self.pages().trailing_zeros() as u8
     }
 
     /// The window bytes each stack takes: the stack and its guard.
@@ -90,9 +97,10 @@ pub trait Space {
     fn base(&self) -> u64;
     /// VA for `len` mapped bytes, with the window's guard page below them.
     fn reserve_va(&mut self, len: u64) -> Result<Allocation, Self::Error>;
-    /// Map `allocation`'s `pages` pages, the page at offset `o` to frame
-    /// `o / PAGE` of one new buddy block of order `order`, which the window
-    /// then owns; or leave the range unmapped, holding no frame.
+    /// Map `allocation`'s `pages` pages from `pages >> order` new buddy
+    /// blocks of order `order` laid end to end: the page at offset `o` to
+    /// frame `o / PAGE` of that sequence. The window then owns the frames.
+    /// Or leave the range unmapped, holding no frame.
     fn back(&mut self, allocation: &Allocation, pages: usize, order: u8) -> Result<(), Self::Error>;
     /// Unmap `allocation`. Its frames and VA come back only after the flush
     /// that covers them.
@@ -122,7 +130,7 @@ pub fn allocate<S: Space>(space: &mut S, geometry: Geometry) -> Result<Stack, St
         space.release(allocation);
         return Err(StackError::OffGrid);
     }
-    if let Err(error) = space.back(&allocation, geometry.pages(), geometry.order()) {
+    if let Err(error) = space.back(&allocation, geometry.pages(), BACKING_ORDER) {
         space.release(allocation);
         return Err(StackError::Space(error));
     }
