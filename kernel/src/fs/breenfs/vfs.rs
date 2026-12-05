@@ -9557,8 +9557,8 @@ fn settled_service<W: Wait + 'static>(
 /// one, not the per-orphan estimate, which does not grow with a file's
 /// extents. At or below R no deletion can keep R, and no copy is made.
 ///
-/// #3572 review: the set is the longest prefix, fewest blocks first, that
-/// fits, so one expensive orphan no longer sends the rest of its batch to
+/// #3572 review: the set is the longest prefix, fewest EXTENT and XATTR
+/// items first (the items the deletion removes), that fits, so one expensive orphan no longer sends the rest of its batch to
 /// the service. The whole batch is tried first, then a binary search over
 /// the prefix length, at most one copy per halving. Each set taken is
 /// settled whole, so the order picks which orphans go in one commit, and R
@@ -9570,7 +9570,7 @@ fn deferred_orphans_fit<W: Wait + 'static>(
     files: &mut FilesView<W>,
     bound: u64,
 ) -> Result<Option<Grant>, ops::Error> {
-    let order = match files.deferred_orphans_by_blocks() {
+    let order = match files.deferred_orphans_by_items() {
         Ok(order) => order,
         Err(ops::Error::ENOMEM) => Vec::new(),
         Err(error) => return Err(error),

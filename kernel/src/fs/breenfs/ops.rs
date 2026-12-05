@@ -2926,25 +2926,32 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.bounded_recovery() && self.orphans.iter().any(|(_, orphan)| orphan.work && orphan.deferred)
     }
     /// The closed orphans unlinked while open whose deletion waits to be
-    /// priced, as (blocks the inode holds, inode), fewest blocks first: the
-    /// order in which pricing takes them into one commit (#3572 review).
-    pub fn deferred_orphans_by_blocks(&self) -> Result<Vec<(u64, u64)>, Error> {
+    /// priced, as (EXTENT and XATTR items the inode holds, inode), fewest
+    /// first: the order in which pricing takes them into one commit. The
+    /// items are what the deletion removes, as the service's batches count
+    /// them; data blocks leave XATTR items out (#3572 review).
+    pub fn deferred_orphans_by_items(&self) -> Result<Vec<(u64, u64)>, Error> {
         let mut order = Vec::new();
         for (&ino, orphan) in self.orphans.iter() {
             preemption_point();
             if !(orphan.work && orphan.deferred) { continue; }
-            let inode = self.stored_inode(ino).map_err(|error| {
-                if error == Error::ENOENT { Error::EIO } else { error }
-            })?;
+            let mut items = 0u64;
+            for kind in [format::EXTENT, format::XATTR] {
+                self.visit(ino, self.inode_key(ino, kind, 0), self.inode_key(ino, kind, u64::MAX), &mut |_, _| {
+                    preemption_point();
+                    items += 1;
+                    Ok(true)
+                })?;
+            }
             order.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-            order.push((inode.nblocks, ino));
+            order.push((items, ino));
         }
         order.sort_unstable();
         Ok(order)
     }
     /// Price the deletions of the closed orphans unlinked while open: this
     /// publication's `reclaim_orphans` deletes those in `one_commit` (from
-    /// `deferred_orphans_by_blocks`), as it deletes a closed file's orphan,
+    /// `deferred_orphans_by_items`), as it deletes a closed file's orphan,
     /// and the bounded service owns the rest (DEV-261(3), #3572 review). It
     /// flips flags in place and makes no heap request.
     pub fn price_deferred_orphans(&mut self, one_commit: &[(u64, u64)]) {
