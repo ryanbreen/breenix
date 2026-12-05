@@ -55,7 +55,7 @@ PIN = json.loads(BENCH.joinpath("linux-arm64.json").read_text())
 SYSTEMS = ("linux", "breenix")
 RUNS = 5
 ROUND_SIZE = 8
-PAIRED_ROUNDS_NOTE = "Paired rounds alternate Linux then Breenix."
+PAIRED_ROUNDS_NOTE = "Paired rounds alternate which guest leads."
 MIB = 1024 * 1024
 GIB = 1024 * MIB
 
@@ -228,7 +228,8 @@ def wait_for_bench_host(system):
     host_slots = runpy.run_path(str(BENCH.parents[1] / "scripts/host-slots.py"))
     max_load = host_slots["quiet_threshold"]()
     eastern = ZoneInfo("America/New_York")
-    podcasts_paused = Path.home() / "Library/Caches/fastr-rollout/2026-11-30/podcasts-paused"
+    marker_path = os.environ.get("BREENIX_BENCH_OVERNIGHT_MARKER")
+    overnight_marker = Path(marker_path).expanduser() if marker_path else None
     while True:
         load = float(run_command(["sysctl", "-n", "vm.loadavg"], capture_output=True,
                                  text=True).stdout.split()[1])
@@ -237,14 +238,15 @@ def wait_for_bench_host(system):
             backup.check_returncode()
         now = datetime.now(eastern)
         in_backup_window = now.hour == 2 and now.minute < 20
-        podcasts_block = (now.hour >= 23 or now.hour < 6) and not podcasts_paused.exists()
-        if load <= max_load and backup.returncode == 1 and not in_backup_window and not podcasts_block:
+        overnight_block = (overnight_marker is not None and (now.hour >= 23 or now.hour < 6)
+                           and not overnight_marker.exists())
+        if load <= max_load and backup.returncode == 1 and not in_backup_window and not overnight_block:
             print(f"{system}: start {now.isoformat(timespec='seconds')}, "
                   f"1-minute load {load:.2f}, no restic", flush=True)
             return
         print(f"{system}: waiting at {now.isoformat(timespec='seconds')}, "
               f"1-minute load {load:.2f}, restic running: {backup.returncode == 0}, "
-              f"podcasts gate closed: {podcasts_block}", flush=True)
+              f"overnight gate closed: {overnight_block}", flush=True)
         time.sleep(30)
 
 
@@ -854,7 +856,8 @@ class Rig:
     def sample(self, case, number, system):
         guest = self.guests[system]
         name = f"{self.args.run}-{case}-{number}"
-        print(f"{system} {name}", flush=True)
+        timing = f" dispatch_ns={time.monotonic_ns()}" if getattr(self.args, "paired", False) else ""
+        print(f"{system} {name}{timing}", flush=True)
         if not guest.alive():
             self.restart(system)
         if not guest.alive():
@@ -1039,7 +1042,8 @@ class Rig:
         for pair in range(1, count + 1):
             first = (pair - 1) * size + 1
             end = pair * size
-            for system in SYSTEMS:
+            order = SYSTEMS if pair % 2 else SYSTEMS[::-1]
+            for system in order:
                 guest = self.guests[system]
                 guest.set_running(True)
                 started = time.monotonic()
@@ -1111,7 +1115,7 @@ class Rig:
         provenance = {
             "system": system, "commit": commit, "vmShape": vm_shape(profiles[0]),
             "launchProfiles": profiles,
-            "samples": ("Linux then Breenix per round; only the measured guest is runnable"
+            "samples": ("Linux leads odd pairs and Breenix leads even pairs; only the measured guest is runnable"
                         if paired else "Linux then Breenix per sample of each case; both VMs "
                         "stay up and one runs a sample at a time"),
             "fixture": f"{FIXTURE_BYTES // MIB} MiB file written in the guest for the "
@@ -1195,8 +1199,10 @@ def ratio_table(linux_path, breenix_path):
             if pairing["linuxSeries"] != linux["id"]:
                 raise ValueError(f"paired sitting requires Linux series {pairing['linuxSeries']}")
             paired = pairing["rows"]
-    if paired is None and any(PAIRED_ROUNDS_NOTE in (series.get("note") or "")
-                              for series in (linux, breenix)):
+    if paired is None and any(marker in (series.get("note") or "")
+                              for series in (linux, breenix)
+                              for marker in (PAIRED_ROUNDS_NOTE,
+                                             "Paired rounds alternate Linux then Breenix.")):
         raise ValueError(f"paired sitting requires paired provenance in {sidecar}")
 
     def cell(row):

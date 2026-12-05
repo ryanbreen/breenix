@@ -131,8 +131,8 @@ commit. Before starting each guest, the rig waits for the one-minute load
 average from `sysctl -n vm.loadavg` to be at or below half the host CPU count,
 using the threshold from the rig checkout's [host-slots.py](../../scripts/host-slots.py).
 It also waits for `pgrep -x restic` to find no process and for the time in New
-York to be outside 02:00–02:20. Between 23:00 and 06:00 ET it requires the
-`~/Library/Caches/fastr-rollout/2026-11-30/podcasts-paused` marker. Hold the
+York to be outside 02:00–02:20. If `BREENIX_BENCH_OVERNIGHT_MARKER` is set to
+a path, the rig waits for that file between 23:00 and 06:00 ET. Hold the
 `breenix-bench-sitting` deploy lock for the whole sitting, including guest boots.
 
 The launcher takes the Mac's boot slot and the host-wide ARM64 QEMU lock. It
@@ -182,8 +182,8 @@ scripts/bench-qemu-arm64.sh ratios "$series-linux.series.json" "$series-breenix.
 
 `--count` is the number of Linux/Breenix round pairs in paired mode (default
 five). Each guest takes up to `--round-size` samples of each selected case
-before handing off to the other guest. Linux goes first in each pair. The
-single `bcc` sample stays in the first pair. The rig saves globally numbered
+before handing off to the other guest. Linux leads odd pairs and Breenix
+leads even pairs. The single `bcc` sample stays in the first pair. The rig saves globally numbered
 receipts so the matching sample ordinals and round boundaries can be recovered.
 It aborts a paired sitting if a guest needs a restart, leaving the receipts
 and logs for diagnosis.
@@ -192,11 +192,11 @@ DEV-263 measured 9.64 s for Linux to answer SSH and 10.46 s for its setup.
 Breenix took 2.05 s and 0.65 s respectively. QMP pauses and resumes the two
 guests across rounds so each boot and setup happens once. The other guest's
 vCPUs stay paused while samples run. Eight samples per case is the default
-round size. In the two-case pilot, that took roughly 1.2–1.3 s on Linux and
-0.5–0.7 s on Breenix, giving each round a median from several observations
-while keeping the handoff well inside the cost of rebooting either guest.
-For slow compile or disk cases, use a smaller round size or select fewer
-cases to keep the two halves close in time.
+round size. Every round covers all selected cases, so the gap between matched
+samples grows with both the round size and the number and duration of the cases.
+The paired log records a host monotonic dispatch timestamp for each sample.
+Use matched sample ordinals in that log to measure the dispatch gap for the
+chosen workload. Use smaller rounds or fewer cases when a shorter gap matters.
 
 For each row and pair, both medians use the same successful sample ordinals.
 The round ratio is Breenix divided by Linux for times and Linux divided by
@@ -204,20 +204,17 @@ Breenix for throughput. The table gives the median, minimum, maximum and count
 of these ratios. A round with no matched successes contributes no ratio.
 The median gives equal weight to the measured rounds.
 
-Both schema-v1 series still contain each guest's pooled sample statistics.
-Vigil and `breenix-pair-geomean.py` compute pooled ratios from those guest
-medians. Keep paired sittings local for analysis with the rig's `ratios`
-command while the shared series format has no paired-ratio field. The command
-requires the Breenix `.provenance.json` beside a paired series. The sidecar's
-`provenance.paired.rows` records the summaries and individual round ratios.
-Paired runs lead with the sampling note so it survives the schema-v1 note
-length limit and `ratios` can detect a missing sidecar.
+Both schema-v1 series retain each guest's pooled sample statistics. The Breenix
+series puts the paired median and matched Linux series ID at the start of each
+measured row's `reason` because the existing Vigil schema preserves that field.
+`breenix-pair-geomean.py` uses this annotation for paired headlines. Vigil
+retains it on import and JSON export. Vigil's built-in charts still calculate
+ratios from the pooled timing fields.
 
-DEV-263(3) remains open. In the seven-row sittings at 9 pairs by 8 samples,
-`malloc-4t`, `driver-touch` and `fsync` moved by +14.07%, -5.70% and -5.31%.
-The 21-by-12 follow-up covered four rows and still saw +8.63% for `malloc-4t`
-and +8.28% for `fsync`. Keep the DEV-263(4) headline at 1.277 pending two
-qualifying sittings and a paired-ratio handoff to both consumers.
+Keep the Breenix `.provenance.json` beside a paired series for the rig's
+`ratios` command. The sidecar's `provenance.paired.rows` records the summaries
+and individual round ratios. Paired runs lead with the sampling note so it
+survives the schema-v1 note length limit and `ratios` can detect a missing sidecar.
 
 ## Profiling a row
 

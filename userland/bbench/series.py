@@ -225,6 +225,15 @@ def write_series(directory, series_id, at, metadata, groups, deferred=None, prov
         "rows": list(series_rows(groups, metadata["system"], metadata["target"], deferred,
                                  cache)),
     }
+    pairing = (provenance or {}).get("paired")
+    if pairing is not None:
+        for row in series["rows"]:
+            if row["state"] != "measured":
+                continue
+            median_ratio = pairing["rows"].get(row["id"], {}).get("median")
+            ratio_text = str(median_ratio) if median_ratio is not None else "unavailable"
+            annotation = f"Paired median vs {pairing['linuxSeries']}: {ratio_text}"
+            row["reason"] = f"{annotation}; {row['reason']}" if row["reason"] else annotation
     sidecar_name = f"{series_id}.provenance.json"
     # The distinct errors of each row's failed attempts, in full, measured rows included.
     failed = {row.id: failures(groups.get(row.case, [])) for row in ROWS}
