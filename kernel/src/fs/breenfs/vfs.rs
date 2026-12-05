@@ -578,6 +578,9 @@ mod dirty_limit_checks;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/fsync_growth.rs"]
 mod fsync_growth;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/orphan_growth.rs"]
+mod orphan_growth;
 
 // Extended attributes use ABI errno 61 for an absent attribute.
 const ENODATA: i32 = 61;
