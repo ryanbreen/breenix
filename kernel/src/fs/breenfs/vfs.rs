@@ -7249,9 +7249,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Mutation permission precedes any fsync-class work on a read mount.
         self.foreground_lock()?.writable()?;
         if create {
-            // The orphan cleanup owed after the last publication that left
-            // some, with the live tree and the free stock it left.
-            let mut owed_at = None;
+            // The closed orphans owed at the request, in inode order, the
+            // first of them that may still be owed, and the live tree and
+            // free stock the last publication left while some were.
+            let mut owed: Option<Vec<u64>> = None;
+            let mut next = 0;
+            let mut last_volume = None;
             loop {
                 #[cfg(test)] measurement::snapshot_syncing();
                 self.sync()?;
@@ -7268,24 +7271,29 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // A second ROOT waits for the closed orphans a one-ROOT
                 // volume still owes outside main's reclaim (#3572 review):
                 // the snapshot would keep the closed files, and the volume
-                // would then reclaim them whole with no grant. The request
-                // waits only while each publication lowers the cleanup owed,
-                // so it waits at most as many publications as the first
-                // check found owed. A publication that does not lower it
-                // either left the live tree and the free stock as they were
-                // (the volume is at its floor: ENOSPC), or spent its step
-                // elsewhere or met orphans closed faster than the service
-                // clears them (EAGAIN); either way the request returns
-                // rather than wait on a writer.
-                let owed = state.files.orphan_cleanup_owed();
-                if let Some(owed) = state.observed(owed)? {
+                // would then reclaim them whole with no grant.
+                // DEV-265(2b): it waits only for those owed at the request,
+                // listed after the first sync has applied the closes made
+                // before it, so orphans closed later cannot extend the wait.
+                // The list is read from in-core flags once; each later check
+                // looks up from the first that may still be owed, in inode
+                // order, which is the order the service takes them in, so
+                // the whole wait makes about one lookup per listed orphan
+                // and per publication, and reads no item. A publication that
+                // leaves the live tree and the free stock as they were made
+                // no progress and none can come (the volume is at its
+                // floor): ENOSPC. Otherwise the request keeps waiting, so a
+                // quiet mount never sees EAGAIN.
+                if owed.is_none() {
+                    let listed = state.files.owed_orphans();
+                    owed = Some(state.observed(listed)?);
+                }
+                let list = owed.as_deref().unwrap_or_default();
+                while next < list.len() && !state.files.owes_orphan(list[next]) { next += 1; }
+                if next < list.len() {
                     let volume = (state.files.root_pointer(), state.files.free_capacity());
-                    if let Some((last, last_volume)) = owed_at {
-                        if owed >= last {
-                            return Err(Errno(if volume == last_volume { ENOSPC } else { EAGAIN }));
-                        }
-                    }
-                    owed_at = Some((owed, volume));
+                    if last_volume == Some(volume) { return Err(Errno(ENOSPC)); }
+                    last_volume = Some(volume);
                     drop(state);
                     continue;
                 }

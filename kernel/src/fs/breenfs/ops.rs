@@ -2911,27 +2911,28 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// unlinked while open whose deletion did not fit above R (#3571 review,
     /// DEV-261(3)).
     fn bounded_recovery(&self) -> bool { self.writable && self.roots.len() == 1 }
-    /// The cleanup a volume holding one ROOT still owes, outside main's
-    /// reclaim, its closed orphans: those the bounded service owns and those
-    /// unlinked while open whose deletion is not priced yet. A second ROOT
-    /// waits for it (#3572 review): it would keep the closed files, and a
-    /// volume holding two ROOTs reclaims a whole file with no grant. The
-    /// value is the sum, over those orphans, of 1, 1 more if not priced
-    /// yet, and the EXTENT and XATTR items the inode holds, or no value when
-    /// no such orphan is left. Each service step on an orphan (at least one item, or the
-    /// inode with its last items) and each pricing lowers the sum by at
-    /// least one; only an orphan's close raises it.
-    pub fn orphan_cleanup_owed(&self) -> Result<Option<u64>, Error> {
-        if !self.bounded_recovery() { return Ok(None); }
-        let mut owed = None;
+    /// The closed orphans a volume holding one ROOT still owes outside
+    /// main's reclaim, in inode order: those the bounded service owns and
+    /// those unlinked while open whose deletion is not priced yet. A second
+    /// ROOT waits for the ones owed when it was requested (#3572 review,
+    /// DEV-265(2b)): it would keep the closed files, and a volume holding
+    /// two ROOTs reclaims a whole file with no grant. The list comes from
+    /// the in-core flags alone and reads no item.
+    pub fn owed_orphans(&self) -> Result<Vec<u64>, Error> {
+        let mut owed = Vec::new();
+        if !self.bounded_recovery() { return Ok(owed); }
         for (&ino, orphan) in self.orphans.iter() {
             preemption_point();
             if !(orphan.work && (orphan.service || orphan.deferred)) { continue; }
-            let cost = 1 + u64::from(orphan.deferred) + self.deletion_items(ino)?;
-            let sum = owed.get_or_insert(0u64);
-            *sum = sum.checked_add(cost).ok_or(Error::EIO)?;
+            owed.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            owed.push(ino);
         }
         Ok(owed)
+    }
+    /// Whether `ino` is still one of `owed_orphans`: one map lookup.
+    pub fn owes_orphan(&self, ino: u64) -> bool {
+        self.bounded_recovery()
+            && self.orphans.get(&ino).is_some_and(|orphan| orphan.work && (orphan.service || orphan.deferred))
     }
     /// The EXTENT and XATTR items `ino` holds: what its deletion removes, as
     /// the service's batches count them.
