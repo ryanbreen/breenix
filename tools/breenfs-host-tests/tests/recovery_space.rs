@@ -634,8 +634,8 @@ fn fragmented_cut_mounts_writable(kind: &str) {
     assert_eq!(file(&disk, &start, 1).free_capacity(), (243, 60));
     let mounted = recover::recover(&disk, true).unwrap();
     assert!(mounted.generation > start.generation);
-    // R0 is 61 units on a leaf FS tree and a height-one SPACE tree.
-    assert!(file(&disk, &mounted, 1).free_capacity().1 >= 61);
+    // The full checker's RS1 test holds the mounted cut to R0 at its own tree
+    // heights: recovery can leave a shorter SPACE tree with a lower R0.
     full_check(&disk, kind);
 }
 
