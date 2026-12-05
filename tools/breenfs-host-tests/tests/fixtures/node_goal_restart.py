@@ -10,7 +10,15 @@ Layout (block addresses; every one-block data run belongs to file 18):
   95-16379       PENDING, released at generation 2, sorted last
 The first promotion takes only the 7-block run. The second takes block 47
 and the 15 single blocks: it gains a node unit only when block 47 joins the
-7-block run, so its SPACE copy must not land at block 48.
+7-block run, so its SPACE copy must not land at block 48. Design 2.5's best
+fit takes the smallest fitting range, which is that run, so origin/main does
+not recover this cut either.
+
+"best-fit-restart" shrinks the first FREE run to 21-28 (8 blocks) and grows
+the second to 30-45 (16 blocks), with data at block 29. Best fit puts the
+first promotion's SPACE copy at block 21 and the second's in the exact
+4-block range left at 25, so block 47 joins the 7-block run and best fit
+certifies the cut in three promotions.
 """
 from pathlib import Path
 from struct import pack, pack_into
@@ -71,10 +79,11 @@ def write_node(address, tree, entries):
 
 
 FS_NODE, SPACE_NODE = 86, 90
-free_runs = [(21, 12), (34, 12)]
+BEST_FIT = sys.argv[2:] == ["best-fit-restart"]
+free_runs = [(21, 8), (30, 16)] if BEST_FIT else [(21, 12), (34, 12)]
 singles = list(range(56, 86, 2))
 pending_runs = [(47, 1, 2), (48, 7, 1)] + [(start, 1, 2) for start in singles] + [(95, TOTAL - 4 - 95, 2)]
-data_runs = [20, 33, 46, 55] + [start + 1 for start in singles] + [94]
+data_runs = [20, 29 if BEST_FIT else 33, 46, 55] + [start + 1 for start in singles] + [94]
 assert len(singles) == 15
 
 data_block = b"A" * BLOCK
