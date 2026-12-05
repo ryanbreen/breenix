@@ -23,7 +23,10 @@
 //! return after the commit, is injected with each partner:
 //! - Irq: the test SGI's action takes one object on A in hard IRQ context.
 //! - Migrate: `SGI_RESCHEDULE` with T's pin moved to CPU B; T finishes on B.
-//!   U, on A, reads T's saved ELR; V holds B until U has.
+//!   U, on A, reads T's saved ELR; V holds B until U has. V's hold is
+//!   bounded: a read that ends after V's hold ran out, or that U gave up on
+//!   before T injected (U's stop ends V's hold), places T on neither CPU
+//!   (`task/slab_window_witness.rs`), and the boundary is injected again.
 //! - Preempt: `SGI_RESCHEDULE` with a runnable W on A, which reads T's saved
 //!   ELR and takes one object on A before T resumes there.
 //! - Drain (pop only): a requester R on CPU B asks A to drain through the
@@ -56,6 +59,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::memory::slab_fixture::{self, Action, Windows, PEEK};
 use crate::task::slab_drain_entry::{drain_entry, DrainEntry};
+use crate::task::slab_window_witness::{self, Order, Read};
 use crate::test_framework::registry::TestResult;
 
 const CPU_A: usize = 1;
@@ -370,7 +374,15 @@ static PUSHED: AtomicU64 = AtomicU64::new(0);
 
 static PARTNER_READY: AtomicBool = AtomicBool::new(false);
 static V_HOLDING: AtomicBool = AtomicBool::new(false);
+/// Set by V, before it lets CPU B schedule again, when its hold ran out of
+/// time before U read and before T recorded its result.
+static V_RELEASED: AtomicBool = AtomicBool::new(false);
+/// `V_RELEASED` once U had read T's saved ELR.
+static V_RELEASED_AT_READ: AtomicBool = AtomicBool::new(false);
 static U_READ: AtomicBool = AtomicBool::new(false);
+/// U stopped waiting before T injected, without reading T's ELR (its stop
+/// ends V's hold through `U_READ`).
+static U_GAVE_UP: AtomicBool = AtomicBool::new(false);
 static INJECTED: AtomicBool = AtomicBool::new(false);
 static T_DONE: AtomicBool = AtomicBool::new(false);
 static T_TID: AtomicU64 = AtomicU64::new(0);
@@ -726,12 +738,17 @@ fn reader_a() {
     let deadline = now_ns() + 2 * WAIT_NS;
     while !INJECTED.load(Ordering::SeqCst) {
         if T_DONE.load(Ordering::SeqCst) || now_ns() >= deadline {
+            U_GAVE_UP.store(true, Ordering::SeqCst);
             U_READ.store(true, Ordering::SeqCst);
             return;
         }
         crate::test_framework::registry::sleep_current_thread_ms(1);
     }
     read_switched_elr();
+    // After the read: a timed-out V sets its flag before B can schedule T,
+    // so a flag still clear here means T had not run on B before the read
+    // ended.
+    V_RELEASED_AT_READ.store(V_RELEASED.load(Ordering::SeqCst), Ordering::SeqCst);
     U_READ.store(true, Ordering::SeqCst);
 }
 
@@ -739,7 +756,12 @@ fn reader_a() {
 fn holder_b() {
     crate::per_cpu_aarch64::preempt_disable();
     V_HOLDING.store(true, Ordering::SeqCst);
-    spin_until(now_ns() + WAIT_NS, || U_READ.load(Ordering::SeqCst) || T_DONE.load(Ordering::SeqCst));
+    // A hold that ends on U's read or on T's record leaves B to T only
+    // after the read, or after T's window ran off B: only a hold that ran
+    // out of time frees B for T before U reads.
+    if !spin_until(now_ns() + WAIT_NS, || U_READ.load(Ordering::SeqCst) || T_DONE.load(Ordering::SeqCst)) {
+        V_RELEASED.store(true, Ordering::SeqCst);
+    }
     crate::per_cpu_aarch64::preempt_enable();
 }
 
@@ -835,7 +857,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     }
     let mut out = [0usize; PEEK];
     let depot_before = slab_fixture::contents(CPU_A, &mut out).depot;
-    for flag in [&PARTNER_READY, &V_HOLDING, &U_READ, &INJECTED, &T_DONE, &T_SLOW, &W_RAN, &T_ASK, &T_RETURNED, &T_RETURNED_AT_READ, &W_GAVE_UP] {
+    for flag in [&PARTNER_READY, &V_HOLDING, &V_RELEASED, &V_RELEASED_AT_READ, &U_READ, &U_GAVE_UP, &INJECTED, &T_DONE, &T_SLOW, &W_RAN, &T_ASK, &T_RETURNED, &T_RETURNED_AT_READ, &W_GAVE_UP] {
         flag.store(false, Ordering::SeqCst);
     }
     READ_CPU.store(u64::MAX, Ordering::SeqCst);
@@ -887,10 +909,22 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let switch_lo = if boundary.precommit() { start } else { boundary.elr() };
     let in_window = (switch_lo..=boundary.elr()).contains(&switched_at);
     let returned_at_read = T_RETURNED_AT_READ.load(Ordering::SeqCst);
+    let b_free = migrate && V_RELEASED_AT_READ.load(Ordering::SeqCst);
+    let u_gave_up = migrate && U_GAVE_UP.load(Ordering::SeqCst);
     // An ELR in the window is T's own suspension only while T's injected
     // window has not returned: after it, the window holding T is a later
-    // one (the closure box's free), whose ELR does not order T's push.
-    let switched = in_window && !returned_at_read;
+    // one (the closure box's free), whose ELR does not order T's push. And
+    // only while T could not have run on B: once V's hold ran out, U's read does
+    // not say which CPU T's window ran on (`task/slab_window_witness.rs`).
+    let order = slab_window_witness::order(Read {
+        elr: switched_at,
+        lo: switch_lo,
+        hi: boundary.elr(),
+        returned: returned_at_read,
+        b_free,
+        gave_up: u_gave_up,
+    });
+    let switched = order == Order::PartnerFirst;
     // A drain that ran in a later entry than the injected one (the injected
     // entry served another pending interrupt) did not interrupt T at the
     // boundary: its order against T's window is not the case's, so the
@@ -968,6 +1002,14 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             // (W did not read T's ELR, so `deferred` holds).
             return Ok(());
         }
+        if order == Order::Unplaced {
+            // V's hold on CPU B ran out before U's read ended, or U gave up
+            // before T injected and its stop ended V's hold, so T may have
+            // run its window on B or on A, and the read says neither: the
+            // case did not reach its boundary and is injected again
+            // (`switched` is false, so `deferred` holds).
+            return Ok(());
+        }
         if partner == Partner::Preempt && !W_RAN.load(Ordering::SeqCst) {
             return Err("W did not run on CPU A while T was suspended");
         }
@@ -1017,7 +1059,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
 
     if verdict.is_err() || deferred {
         crate::serial_println!(
-            "[SLAB_WINDOW:op={}:partner={}{}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:elr_off={}:returned_at_read={}:read_cpu={}:t_got={}:partner_got={}:partner_want={}:r_end={}:acks={}:ack_entry={}:verdict={}]",
+            "[SLAB_WINDOW:op={}:partner={}{}:k={}:attempt={}:cpu={}:slow={}:a_loaded={}:b_loaded={}:depot={}:switched={}:elr_off={}:returned_at_read={}:b_free={}:u_gave_up={}:read_cpu={}:t_got={}:partner_got={}:partner_want={}:r_end={}:acks={}:ack_entry={}:verdict={}]",
             if boundary.op == Op::Pop { "pop" } else { "push" },
             partner.name(),
             if reentry { ":reentry" } else { "" },
@@ -1033,6 +1075,8 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             // start (u64::MAX when T could not be found).
             switched_at.wrapping_sub(start) as i64,
             returned_at_read as u8,
+            b_free as u8,
+            u_gave_up as u8,
             READ_CPU.load(Ordering::SeqCst) as i64,
             object_name(t_result, &a_seeds, &b_seeds, pushed),
             object_name(partner_result, &a_seeds, &b_seeds, pushed),
