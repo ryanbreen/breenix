@@ -489,6 +489,66 @@ fn one_expensive_orphan_leaves_the_small_ones_to_one_commit() {
     fs.shutdown("expensive-orphan", u64::MAX).unwrap();
 }
 
+// #3572 review Major: candidates are ordered by the items their deletion
+// removes, not by data blocks. At U = R + 600 on the linked fixture, a file
+// with 600 one-bucket XATTR items (4,000-byte values) and no data block, and a
+// 400-page filler that brings U to about R + 267, leave a volume where that
+// file's one-commit deletion does not fit above R while 4 small temp files of
+// 3 one-page extents do. The 5 are unlinked while open and closed together:
+// the sync's commit reclaims the 4 small files, and only the xattr-heavy one
+// is left to the service. Ordered by data blocks, it sorted first, every
+// prefix the search tried held it, and all 5 went to the service.
+#[test]
+fn an_xattr_heavy_orphan_leaves_the_small_ones_to_one_commit() {
+    let r = orphan_cut(recovery_space_image("linked-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 600))).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let heavy = fs.create(2, b"heavy", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let value = [9; 4000];
+    for n in 0..600 {
+        let name = format!("user.k{n}");
+        assert_eq!(fs.xattr(heavy, Xattr::Set { name: name.as_bytes(), value: &value, mode: XattrSet::Create }),
+            Ok(0), "xattr {n}");
+        if n % 64 == 63 { fs.sync().unwrap(); }
+    }
+    let filler = fs.create(2, b"filler", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(filler).unwrap();
+    for page in 0..400 {
+        fs.write(&node, WriteReq { at: WriteAt::Offset(page * 4096), limit: u64::MAX, clear_setid: false }, &[3; 4096])
+            .unwrap();
+    }
+    drop(node);
+    let mut small = Vec::new();
+    for n in 0..4 {
+        let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
+            attrs: InodeAttrs::new(0o600, 0, 0),
+        }).unwrap();
+        let node = fs.open(ino).unwrap();
+        for page in 0..3 {
+            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                &[n as u8 + 1; 4096]).unwrap();
+        }
+        small.push(ino);
+    }
+    fs.sync().unwrap();
+    let before = orphan_cut(recorder.durable_image());
+    let held: Vec<_> = [heavy].iter().chain(&small).map(|&ino| fs.open(ino).unwrap()).collect();
+    assert_eq!(fs.unlink_file(2, b"heavy", &|_, _| Ok(())), Some(Ok(())));
+    for n in 0..4 {
+        assert_eq!(fs.unlink_file(2, format!("temp{n}").as_bytes(), &|_, _| Ok(())), Some(Ok(())));
+    }
+    drop(held);
+    fs.sync().unwrap();
+    let image = recorder.durable_image();
+    let after = orphan_cut(image.clone());
+    let left: Vec<_> = small.iter().map(|&ino| items_by_root(image.clone(), ino).0[0].1).collect();
+    let heavy_left = items_by_root(image, heavy).0[0].1;
+    println!("XATTR_ORPHAN before={before:?} after={after:?} heavy_items_left={heavy_left} small_items_left={left:?}");
+    assert!(heavy_left > 0 && after.units >= after.r, "the xattr-heavy file's state after the sync: {after:?}");
+    assert_eq!(left, vec![0; 4], "small files' items left after the sync");
+    fs.shutdown("xattr-orphan", u64::MAX).unwrap();
+}
+
 // #3572 review Major: a pricing trial the heap cannot hold does not stall
 // publication. While each trial that prices the deletion of files unlinked
 // while open fails with ENOMEM, as its private copy does when the heap is
