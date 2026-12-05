@@ -20,9 +20,9 @@ use crate::memory::kva::{self, WindowId};
 use crate::memory::kva_extent::Allocation;
 #[cfg(all(feature = "boot_tests", target_arch = "x86_64"))]
 use core::sync::atomic::AtomicBool;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "boot_tests")]
-use core::sync::atomic::{AtomicU8, AtomicUsize};
+use core::sync::atomic::AtomicU8;
 #[cfg(target_arch = "x86_64")]
 use x86_64::VirtAddr;
 
@@ -367,6 +367,35 @@ pub struct KernelStackPoolCounters {
     pub publications_scheduler_owned: u64,
     pub publications_row_residual: u64,
     pub publications_unowned: u64,
+}
+
+/// The bytes the kernel stacks hold now: stacks given less stacks returned,
+/// each `KERNEL_STACK_SIZE`. A stack whose drop was refused as live is still
+/// held, and counts. `/proc/meminfo`'s `KernelStack` line.
+pub fn kernel_stack_bytes() -> u64 {
+    let counters = kernel_stack_pool_counters();
+    counters.slots_allocated.saturating_sub(counters.slots_freed) * KERNEL_STACK_SIZE
+}
+
+/// Distinct refusal reasons reported so far, each by its string's address;
+/// 0 marks an empty entry. `allocate_kernel_stack` has seven reasons.
+const REFUSAL_REASONS: usize = 8;
+static REFUSAL_REPORTED: [AtomicUsize; REFUSAL_REASONS] = [const { AtomicUsize::new(0) }; REFUSAL_REASONS];
+
+/// True the first time `reason` is asked about, false after, so a caller
+/// logs each distinct refusal reason once. Lock-free. Two copies of one
+/// literal at different addresses count as two reasons, which only logs it
+/// twice.
+pub(crate) fn first_refusal_for(reason: &'static str) -> bool {
+    let key = reason.as_ptr() as usize;
+    for entry in REFUSAL_REPORTED.iter() {
+        match entry.compare_exchange(0, key, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(seen) if seen == key => return false,
+            Err(_) => {}
+        }
+    }
+    false
 }
 
 pub fn kernel_stack_pool_counters() -> KernelStackPoolCounters {
