@@ -471,13 +471,30 @@ fn metadata_cache_rejects_a_reclaimed_pointer() {
         disk.reads.load(Ordering::Relaxed) - reads
     };
 
-    chmod(&fs, inodes[0], 0o660);
-    fs.sync().unwrap();
-    let state = fs.foreground_lock().unwrap();
-    assert_eq!(state.durable.generation, released + 2);
-    let bytes = DeviceStore(disk.as_ref()).get(ptr.addr).unwrap();
-    let header = NodeHeader::decode(&bytes).unwrap();
-    assert_eq!((header.addr, header.generation), (ptr.addr, released + 2));
+    // Nodes follow the mount's last node (design 2.5), so the released
+    // address is taken again once the node cursor has used the free space
+    // after it and returns to the range the releases rebuilt behind it, and
+    // never before G+2 (reuse rule). Each sync writes at least one node.
+    let mut syncs = 0;
+    let (state, bytes, header) = loop {
+        chmod(&fs, inodes[0], [0o660, 0o640][syncs % 2]);
+        fs.sync().unwrap();
+        syncs += 1;
+        let state = fs.foreground_lock().unwrap();
+        let bytes = DeviceStore(disk.as_ref()).get(ptr.addr).unwrap();
+        if let Ok(header) = NodeHeader::decode(&bytes) {
+            if header.generation != ptr.generation {
+                break (state, bytes, header);
+            }
+        }
+        drop(state);
+        assert!(syncs < 16384 / 4, "address {} was not reclaimed in {syncs} syncs", ptr.addr);
+    };
+    println!("RECLAIMED address {} at generation {} after {syncs} syncs (released at {released})",
+        ptr.addr, header.generation);
+    assert_eq!(header.addr, ptr.addr);
+    assert!(header.generation >= released + 2,
+        "address {} reused at generation {}, before {} (G+2)", ptr.addr, header.generation, released + 2);
     let new_ptr = BlockPtr {
         addr: header.addr,
         generation: header.generation,
