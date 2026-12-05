@@ -51,6 +51,40 @@ class AlternatingSchedule(unittest.TestCase):
         order = rig.schedule(["fsync"], 1, ("linux", "breenix"), skip={})
         self.assertEqual(order, [("fsync", 1, "linux"), ("fsync", 1, "breenix")])
 
+    def test_paired_rounds_run_one_guest_at_a_time_with_matching_sample_numbers(self):
+        bench = rig.Rig.__new__(rig.Rig)
+        bench.args = SimpleNamespace(count=2, round_size=2)
+        bench.tcp_counters = bench.facts = mock.Mock()
+        events = []
+        active = set()
+
+        def set_running(system, running):
+            if running:
+                self.assertFalse(active)
+                active.add(system)
+            else:
+                active.remove(system)
+            events.append((system, running))
+
+        def sample(case, number, system):
+            self.assertEqual(active, {system})
+            events.append((case, number, system))
+
+        bench.guests = {system: SimpleNamespace(set_running=lambda running, system=system:
+                                                set_running(system, running))
+                        for system in rig.SYSTEMS}
+        bench.sample = sample
+        bench.run_paired(["getpid", "bcc"])
+        self.assertEqual(events, [
+            ("linux", True), ("getpid", 1, "linux"), ("getpid", 2, "linux"),
+            ("bcc", 1, "linux"), ("linux", False),
+            ("breenix", True), ("getpid", 1, "breenix"), ("getpid", 2, "breenix"),
+            ("bcc", 1, "breenix"), ("breenix", False),
+            ("linux", True), ("getpid", 3, "linux"), ("getpid", 4, "linux"), ("linux", False),
+            ("breenix", True), ("getpid", 3, "breenix"), ("getpid", 4, "breenix"),
+            ("breenix", False),
+        ])
+
 
 class MemoryShape(unittest.TestCase):
     """Both guests get the repository's standard memory for the work the rig runs: the
