@@ -38,12 +38,16 @@ type Fs = BreenFs<YieldWait>;
 /// A formatted image: `data` holds `old` (two pages), the empty directory
 /// `empty` and 64 more files, so the edits copy interior nodes as well.
 fn image() -> Vec<u8> {
+    formatted().0
+}
+/// `image` and the superblock its publication wrote.
+fn formatted() -> (Vec<u8>, Superblock) {
     const TOTAL: u64 = 16384;
     let disk = Disk(HostMutex::new(vec![0; TOTAL as usize * BLOCK_SIZE]));
     let sb = Superblock { fs_uuid: [0x75; 16], generation: 1, slot: 1, total_blocks: TOTAL, global_reserve: 64,
         next_root_id: 2, dirhash_key: [0x27; 16], ..Superblock::default() };
     let at = Time { seconds: 0, nanos: 0 };
-    {
+    let published = {
         let mut view = Files::format(DeviceStore(&disk), &sb).unwrap();
         let data = view.mkdir(ROOT_DIR, b"data", 0o755, at).unwrap();
         let old = view.create(data, b"old", 0o644, at).unwrap();
@@ -52,9 +56,9 @@ fn image() -> Vec<u8> {
         for i in 0..64 {
             view.create(data, alloc::format!("file-{i:03}").as_bytes(), 0o644, at).unwrap();
         }
-        view.fsync(&disk, &mut Committer::format(sb)).unwrap();
-    }
-    disk.0.into_inner().unwrap()
+        view.fsync(&disk, &mut Committer::format(sb)).unwrap()
+    };
+    (disk.0.into_inner().unwrap(), published)
 }
 
 fn regular() -> NewNode<'static> {
@@ -213,3 +217,52 @@ fn a_refused_xattr_set_never_latches() { sweep(Edit::SetXattr); }
 fn a_refused_xattr_remove_never_latches() { sweep(Edit::RemoveXattr); }
 #[test]
 fn a_refused_publication_never_latches() { sweep(Edit::Publish); }
+
+/// Review M3: mount recovery's SPACE scan (`recover.rs` `scan_space`, which
+/// `space_items` runs) answers each refused allocation with a memory error,
+/// the policy its E1-15 inventory row states, and never aborts. A refusal inside an infallible container aborts the
+/// process, so the sweep runs in a child.
+#[test]
+fn a_refused_space_scan_reports_out_of_memory() {
+    const CHILD: &str = "BREENFS_NOMEM_SPACE_SCAN";
+    const DONE: &str = "space scan sweep allocations=";
+    if std::env::var_os(CHILD).is_some() {
+        let (bytes, sb) = formatted();
+        let disk = Disk(HostMutex::new(bytes));
+        let scan = |ordinal| sweep_allocation(ordinal, || {
+            super::super::recover::space_items(&DeviceStore(&disk), &sb).map(|items| items.len())
+        });
+        let (items, total) = scan(0);
+        let items = items.ok().expect("the unrefused scan");
+        assert!(items > 0 && total > 0, "the scan read {items} items with {total} allocations");
+        use super::super::{btree::{ReadCause, ReadFailure}, commit::Error as ScanError};
+        for ordinal in 1..=total {
+            let (result, _) = scan(ordinal);
+            // A node read reports its refusal as a read failure caused by
+            // allocation. Neither form rejects the slot, as InvalidGeneration
+            // would.
+            assert!(
+                matches!(result, Ok(n) if n == items)
+                    || matches!(result, Err(ScanError::BlockRead(BlockError::OutOfMemory)))
+                    || matches!(result, Err(ScanError::NodeRead(ReadFailure { cause: ReadCause::Allocation, .. }))),
+                "allocation {ordinal} of {total}: the scan returned {result:?}",
+            );
+        }
+        println!("{DONE}{total}");
+        return;
+    }
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = alloc::format!("{module}::a_refused_space_scan_reports_out_of_memory");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(DONE),
+        "the refused SPACE scan did not finish: {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
