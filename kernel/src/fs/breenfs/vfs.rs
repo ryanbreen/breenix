@@ -6386,7 +6386,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             // Releases a pinned reader can still reach stay PENDING (design 7.1).
             let bound = self.inner.mounted_root.device.reuse_bound();
             if frozen.credits.is_none() && files.prices_deferred_orphans() && frozen.grants.try_reserve(1).is_ok() {
-                reclaim = deferred_orphans_fit(frozen, files, bound)?;
+                reclaim = deferred_orphans_fit(frozen, files, bound);
             }
             let trim_paths = if frozen.credits.is_none() { files.next_trim_paths()? } else { None };
             if let Some(paths) = trim_paths {
@@ -9608,7 +9608,7 @@ fn settled_service<W: Wait + 'static>(
 /// its own geometry and main's release gate grants the blocks the copy
 /// allocated; the bounded service owns the rest. The price is the settled
 /// one, not the per-orphan estimate, which does not grow with a file's
-/// extents. At or below R no deletion can keep R, and no copy is made.
+/// extents.
 ///
 /// #3572 review: the set is the longest prefix, fewest EXTENT and XATTR
 /// items first (the items the deletion removes), that fits, so one
@@ -9616,40 +9616,43 @@ fn settled_service<W: Wait + 'static>(
 /// The whole batch is tried first, then a binary search over the prefix
 /// length, at most one copy per halving. Each set taken is settled whole, so
 /// the order picks which orphans go in one commit, and R is checked on the
-/// settled set. A trial the heap cannot hold, in any form the VFS reports
-/// as ENOMEM (`heap_refused`), counts as one that does not fit: returning
-/// it parked the generation and retried the same trial.
+/// settled set.
+///
+/// DEV-265(2a): pricing is optional work and cannot fail the commit that
+/// asked for it. The floor comes first: at or below R no deletion can keep
+/// R, so no orphan item is read and no copy is made. Any failure of the
+/// listing or of a trial (ENOMEM in any form, a read error, an admission
+/// timeout on a cold leaf) ends the search as "does not fit": the orphans
+/// not already proved to fit go to the service, and the generation goes on.
 fn deferred_orphans_fit<W: Wait + 'static>(
     frozen: &mut FrozenGeneration<W>,
     files: &mut FilesView<W>,
     bound: u64,
-) -> Result<Option<Grant>, ops::Error> {
-    let listed = (|| {
-        #[cfg(test)]
-        if let Some(error) = measurement::pricing_listing() { return Err(error); }
-        files.deferred_orphans_by_items()
-    })();
-    let order = match listed {
-        Ok(order) => order,
-        Err(error) if heap_refused(error) => Vec::new(),
-        Err(error) => return Err(error),
-    };
+) -> Option<Grant> {
+    let mut order = Vec::new();
     let mut taken = None;
     if let Ok(floor) = files.single_root_floor() {
         let live = files.free_capacity();
         if live.1 > floor.units {
+            let listed = (|| {
+                #[cfg(test)]
+                if let Some(error) = measurement::pricing_listing() { return Err(error); }
+                files.deferred_orphans_by_items()
+            })();
+            order = listed.unwrap_or_default();
             // `fits` is the longest prefix known to fit, `refused` the
             // shortest known not to.
             let (mut fits, mut refused) = (0, order.len() + 1);
             let mut best = None;
-            while refused - fits > 1 {
+            while !order.is_empty() && refused - fits > 1 {
                 let take = if refused == order.len() + 1 { order.len() } else { (fits + refused) / 2 };
-                match settled_deferred(frozen, files, &order[..take], bound, live, floor)? {
-                    Some(spent) => {
+                match settled_deferred(frozen, files, &order[..take], bound, live, floor) {
+                    Ok(Some(spent)) => {
                         fits = take;
                         best = Some(spent);
                     }
-                    None => refused = take,
+                    Ok(None) => refused = take,
+                    Err(_) => break,
                 }
             }
             if let Some(spent) = best {
@@ -9660,11 +9663,12 @@ fn deferred_orphans_fit<W: Wait + 'static>(
     }
     let take = taken.as_ref().map_or(0, |(take, _)| *take);
     files.price_deferred_orphans(&order[..take]);
-    Ok(taken.map(|(_, grant)| grant))
+    taken.map(|(_, grant)| grant)
 }
 /// The blocks a copy of `files` allocates deleting the deferred orphans in
 /// `take`, when the copy still covers R and main's release gate would grant
-/// them; the check returns its grant at once.
+/// them; the check returns its grant at once. `Ok(None)` is a set that does
+/// not fit; an error is a trial that could not be settled.
 fn settled_deferred<W: Wait + 'static>(
     frozen: &mut FrozenGeneration<W>,
     files: &FilesView<W>,
@@ -9673,20 +9677,15 @@ fn settled_deferred<W: Wait + 'static>(
     live: (u64, u64),
     floor: Stock,
 ) -> Result<Option<u64>, ops::Error> {
-    let copy = (|| {
+    let mut trial = (|| {
         #[cfg(test)]
         if let Some(error) = measurement::pricing_refused() { return Err(error); }
         files.pricing_copy(files.store().sibling())
-    })();
-    let mut trial = match copy {
-        Ok(trial) => trial,
-        Err(error) if heap_refused(error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
+    })()?;
     trial.price_deferred_orphans(take);
     match trial.prepare_commit_trimming(bound, None) {
         Ok(_) => {}
-        Err(error) if error == ops::Error::ENOSPC || heap_refused(error) => return Ok(None),
+        Err(ops::Error::ENOSPC) => return Ok(None),
         Err(error) => return Err(error),
     }
     let (blocks, units) = trial.free_capacity();
@@ -9698,14 +9697,6 @@ fn settled_deferred<W: Wait + 'static>(
     let Some(grant) = frozen.reserve_service(spent, Operation::Unlink, live, Ok(floor)) else { return Ok(None) };
     frozen.ledger.release(grant);
     Ok(Some(spent))
-}
-/// Whether a pricing trial failed because the heap refused memory: plain
-/// ENOMEM, or a refused node or read waiter reported as a metadata or data
-/// read failure. The test is the VFS's own, so a refusal the trial lets
-/// through cannot come back as the ENOMEM that parks the generation
-/// (#3572 review).
-fn heap_refused(error: ops::Error) -> bool {
-    errno(error) == Errno(ENOMEM)
 }
 fn trim_batch_estimate(paths: &super::txn::ReservationPaths) -> Option<Estimate> {
     let mut estimate = metadata_estimate(paths, 3)?;
