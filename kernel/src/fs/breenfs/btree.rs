@@ -44,7 +44,12 @@ pub mod measurement {
         };
         static HEIGHT: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
         static TREE_EDITS: core::cell::Cell<[u64; 2]> = const { core::cell::Cell::new([0; 2]) };
+        static RECORDING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
+    /// Whether this thread is inside measurement bookkeeping that allocates.
+    /// Heap checks that count or refuse the filesystem's allocations skip
+    /// these: they are the harness's, not the code under test.
+    pub fn recording() -> bool { RECORDING.try_with(core::cell::Cell::get).unwrap_or(false) }
     /// Completed item edits (insert, replace or delete) per tree type, FS then
     /// SPACE, including edits of a private reservation copy of either tree.
     pub fn take_tree_edits() -> [u64; 2] { TREE_EDITS.with(|n| n.replace([0; 2])) }
@@ -126,7 +131,9 @@ pub mod measurement {
         });
     }
     pub(super) fn node(addr: u64, level: u8) {
+        RECORDING.with(|recording| recording.set(true));
         NODES.with(|nodes| { nodes.borrow_mut().insert(addr); });
+        RECORDING.with(|recording| recording.set(false));
         HEIGHT.with(|height| height.set(height.get().max(level + 1)));
     }
     pub fn take_geometry() -> (usize, u8) {
