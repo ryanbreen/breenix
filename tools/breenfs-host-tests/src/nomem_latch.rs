@@ -172,6 +172,13 @@ fn case(edit: Edit, ordinal: usize) -> usize {
     if let Some(applied) = applied {
         assert_eq!(applied, result.is_ok(), "the effect and the result disagree: {context:?}");
     }
+    // Review M2: a refused touch keeps its stamp pending, so the next lookup,
+    // unrefused, applies it.
+    if matches!(edit, Edit::Touch) && result.is_err() {
+        assert_eq!(fs.getattr(old.ino).map(drop), Ok(()), "{context:?}");
+        assert_eq!(stored(&fs, old.ino).atime.seconds, (STAMP - 1) as i64,
+            "a refused touch lost its stamp: {context:?}");
+    }
     // The mount stays usable: a later edit and a publication succeed.
     fs.create(data, b"after", regular()).unwrap();
     let generation = fs.inner.state.lock().durable.generation + 1;
