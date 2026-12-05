@@ -3058,6 +3058,37 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
   - M8, RLIMIT_FSIZE before the trim: `write_part` compares the write's start with the limit
     before `finish_trim`, and finishes the trim only up to the limit. Check:
     `m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim`.
+- DEV-275(2), the R-run's `edited-partial` latch (DEV-39(2) details):
+  - Cause: setattr, xattr, the deferred touches a lookup applies (`apply_inode_touches`) and the
+    adapter's inode stores (`put_recorded_inode`) edited the tree without a plan (`Files::whole`,
+    `Files::put_inode`). A refused allocation inside the B-tree insert, such as
+    `Node::try_clone`'s copy of a shared node, became the transaction's failure, and
+    `MountState::edited` latched the mount. The DEV-79(3) bullet above named rename, create,
+    unlink and snapshot create and delete, and these four entry points were outside it.
+  - Fix: the ruling's first design, taking the allocations before the first change. setattr and
+    xattr run in `staged_whole`, and the inode stores go through `vfs.rs` `store_inode`
+    (`Files::prepare`, then `apply_prepared`). The Normal-context retry was not chosen, because a
+    planned edit returns ENOMEM before its first change whatever context refused it.
+  - A touch refused this way stays pending and the next lookup applies it. The check's Touch case
+    compares the stamp only when the edit succeeds, because the getattr that reads it back can
+    itself return ENOMEM after the touch applied.
+  - The three latch lines end with the allocator's last refusal (`vfs.rs` `LastRefusal`:
+    `kmem_cause` with its zone and order or its window, `kmem_ctx`, `kmem_size`), or the token
+    `kmem_cause=none`. Deviation: it is the allocator's last refusal, not necessarily the edit's,
+    because a fallible refusal records only the shared last-failure fields and naming the edit's
+    own refusal would change the allocation interface. `alloc_pages` refusals record there too
+    (`Stats::note_last`), without counting a failed heap request. claim-lint:ok:
+    kernel/src/fs/breenfs/vfs.rs LastRefusal writes the literal token.
+  - Not established: why the guest refused with about 1 GB free. Serial line 23647 excludes a
+    virtio waiter refusal (no `virtio_reason`) and the transaction and space sites that report
+    address 0. Candidates in the code are the block cache's order-2 node snapshot (`finish`), for
+    which the buddy allocator has no compaction, and the cache index insert in `begin`. The new
+    latch field names the layer at the next refusal.
+  - Check: `tools/breenfs-host-tests/src/nomem_latch.rs` refuses each allocation fifteen edits
+    reach, on a fresh mount per ordinal. It was red on 9b3a8ebd8 in 5 of 15 sweeps (touch, chmod,
+    utimes, xattr set and remove, each EIO with the mount latched).
+  - The OOM inventory gains eight E1-15 rows for the 11 BreenFS sites the scan reported unowned,
+    each a push or extend into room a `try_reserve` took for it.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 

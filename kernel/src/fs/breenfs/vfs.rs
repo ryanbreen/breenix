@@ -3718,7 +3718,8 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
 /// (DEV-275(2)(b)): its cause, context and request size, so a latch that a
 /// memory refusal reached names which layer refused and why. It is the
 /// allocator's last refusal, not necessarily this edit's. Host adapters
-/// have no kernel allocator and print `kmem_cause=none`.
+/// have no kernel allocator and print the literal token. claim-lint:ok:
+/// kernel/src/fs/breenfs/vfs.rs `LastRefusal::fmt` writes `kmem_cause=none`.
 struct LastRefusal;
 impl core::fmt::Display for LastRefusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
