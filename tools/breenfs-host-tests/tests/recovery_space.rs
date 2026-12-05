@@ -566,47 +566,6 @@ fn below_r_crash_cuts_reopen_and_recertify() {
     }
 }
 
-/// #3575 review: below R0, recovery's placement is a function of the durable
-/// cut. The certified schedule is three promotions. A crash right after the
-/// first leaves a cut still below R0; reopened cold, it must certify the
-/// same remaining two steps and mount writable. The second promotion gains
-/// its node unit only when block 47 joins the 7-block run the first one
-/// freed, so its SPACE copy must not take that run's first node.
-#[test]
-fn below_r0_reopen_after_first_publication_keeps_the_certified_schedule() {
-    let disk = RecordingDevice::new(generated_bytes("node_goal_restart.py", "node-goal-restart")).unwrap();
-    let start = recover::recover(&disk, false).unwrap();
-    full_check(&disk, "node-goal-start");
-    assert_eq!(file(&disk, &start, 1).free_capacity(), (24, 6));
-    let price = recovery_service::single_root_price;
-    let certificate = recovery_service::evaluate(&disk, &start, &price).unwrap();
-    assert!(disk.events().is_empty());
-    let receipts = certificate.receipts().to_vec();
-    let actions: Vec<_> = receipts.iter().map(|step| step.action).collect();
-    assert_eq!(&actions[..2], [Action::Promote { count: 1 }, Action::Promote { count: 16 }], "{actions:?}");
-    assert!(receipts.len() >= 3, "{actions:?}");
-
-    let mut cuts = Vec::new();
-    let mut installed = start.clone();
-    recovery_service::replay(&disk, &mut installed, &certificate, || u64::MAX, &price, |sb, step| {
-        check_cut(&disk, sb, step);
-        cuts.push(disk.durable_image());
-    })
-    .unwrap();
-    assert_eq!(&installed, certificate.handoff());
-
-    let reopened = RecordingDevice::new(cuts.swap_remove(0)).unwrap();
-    let first = recover::recover(&reopened, false).unwrap();
-    check_cut(&reopened, &first, &receipts[0]);
-    assert_eq!(file(&reopened, &first, 1).free_capacity(), (27, 6));
-    let resumed = recovery_service::evaluate(&reopened, &first, &price);
-    assert_eq!(resumed.as_ref().map(|c| c.receipts()), Ok(&receipts[1..]));
-    assert!(reopened.events().is_empty());
-    let mounted = recover::recover(&reopened, true).unwrap();
-    assert_eq!(&mounted, certificate.handoff());
-    full_check(&reopened, "node-goal-restart");
-}
-
 /// DEV-272: a below-R0 cut that design 2.5's best fit certifies in three
 /// promotions. A crash right after the first leaves a cut still below R0;
 /// reopened cold, it must certify the same remaining steps and mount
@@ -648,26 +607,15 @@ fn below_r0_best_fit_reopen_after_first_publication_keeps_the_certified_schedule
     full_check(&reopened, "best-fit-restart");
 }
 
-/// #3575 review, DEV-271: recovery places nodes from durable state alone.
-/// A one-ROOT cut with 60 FREE node units against an R0 of 61 recovers in
-/// two promotions only if the first keeps its units: the 9-block release at
-/// block 220 joins the intact 67-block run at block 229. A SPACE copy placed
-/// at block 229 breaks that adjacency, and the writable mount fails with EIO.
-#[test]
-fn below_r0_recovery_keeps_the_free_run_its_promotion_joins() {
-    fragmented_cut_mounts_writable("fragmented-seed");
-}
-
-/// DEV-271: the same cut with the two FREE runs' sizes swapped, (24, 64) and
+/// DEV-271: the #3575 review's fragmented one-ROOT cut (60 FREE node units
+/// against an R0 of 61) with its two FREE runs' sizes swapped, (24, 64) and
 /// (229, 179). Design 2.5's best fit spends the 64-block run and origin/main
 /// recovers the cut; a node goal at the SPACE root's end, block 208, spends
-/// block 229, the start of the run the 9-block release must join.
+/// block 229, the start of the run the 9-block release must join. The
+/// unswapped cut fails on origin/main too (#3576).
 #[test]
 fn below_r0_recovery_places_nodes_by_best_fit() {
-    fragmented_cut_mounts_writable("fragmented-seed-mirror");
-}
-
-fn fragmented_cut_mounts_writable(kind: &str) {
+    let kind = "fragmented-seed-mirror";
     let disk = RecordingDevice::new(generated_bytes("fragmented_seed.py", kind)).unwrap();
     let start = recover::recover(&disk, false).unwrap();
     full_check(&disk, &format!("{kind}-start"));

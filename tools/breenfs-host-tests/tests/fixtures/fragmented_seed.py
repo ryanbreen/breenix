@@ -18,7 +18,7 @@ Recovery reaches R0 only if its first promotion, of the first 16 PENDING
 runs, keeps the node units it has: the 9-block release adds three units when
 it joins the intact 67-block run, and two when a SPACE copy has taken that
 run's first node. Design 2.5's best fit takes the 67-block run, so origin/main
-does not recover this cut either.
+does not recover this cut either (#3576).
 
 "fragmented-seed-mirror" swaps the two FREE runs' sizes: (24, 64) and
 (229, 179), with the 15 isolated releases at 409, 411 .. 437 and data at 88-199

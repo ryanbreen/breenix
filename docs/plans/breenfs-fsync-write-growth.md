@@ -160,7 +160,8 @@ intermediate cut could price a different suffix than the one certified. The
 check `below_r0_reopen_after_first_publication_keeps_the_certified_schedule`
 (`tools/breenfs-host-tests/tests/recovery_space.rs`, fixture
 `tests/fixtures/node_goal_restart.py`) is that cut: one ROOT, leaf/leaf, 6 node
-units against R0's 7, three promotions. 18008cdde seeded each trial's goal from
+units against R0's 7, three promotions (removed under DEV-272, below).
+18008cdde seeded each trial's goal from
 the end of the cut's SPACE root.
 
 Round 4 found that the seed can make a cut fail its first writable mount: in
@@ -199,33 +200,40 @@ Its kind `fragmented-seed-mirror` swaps the two FREE runs' sizes, (24, 64) and
 | reviewer's image (`fragmented-seed`) | EIO | RS1 | RS1 |
 | mirror (`fragmented-seed-mirror`) | writable, generation 3 | RS1 | writable |
 | `node_goal_restart.py` (round 3) | EIO | certifies, reopen keeps it | RS1 at the start cut |
+| `best-fit-restart` (DEV-272) | certifies, reopen keeps it | not run | certifies, reopen keeps it |
 
 The origin/main column comes from a probe in a detached origin/main worktree
-that ran `recover(device, true)` on each image; it is not committed.
+that ran `recover(device, true)` on each image; it is not committed. The
+`best-fit-restart` row is the committed test, run with the same test file on
+that worktree.
 
-### Open: DEV-271(3) cannot hold as ruled (needs a coordinator ruling)
+### DEV-272: recovery parity with main is the bar
 
-DEV-271(3) asks for the reviewer's image to recover writable and for the
+DEV-271(3) asked for the reviewer's image to recover writable and for the
 round-3 cold-reopen check to stay green, with recovery placing nodes exactly as
-main. Both images fail on origin/main itself, so those two requirements cannot
-hold together. The reviewer's "pre-fix" baseline was 44ae4b27b, which already
-placed recovery's nodes by goal from 0, not main's best fit. Best fit takes the
-smallest range that fits, which in both images is the run the release must
-join. So `below_r0_recovery_keeps_the_free_run_its_promotion_joins` and
-`below_r0_reopen_after_first_publication_keeps_the_certified_schedule` fail at
-this head. They are left failing, not weakened, and the PR is a draft.
+main. Both images fail on origin/main itself: best fit takes the smallest range
+that fits, which in both is the run the release must join, and the reviewer's
+baseline was 44ae4b27b, which already placed recovery's nodes by goal. Ruling
+DEV-272 takes option (a): #3575's recovery must match main's, recovering the
+volumes main recovers, and need not recover more.
 
-The two ways forward are the coordinator's call, because each one either changes
-recovery's certification or drops a check the ruling names:
-
-- (a) Accept parity with main: these two cuts are unrecoverable on main and stay
-  so. Replace the two checks with the mirror check (a volume main recovers and
-  the seed refused, which is the regression the Major names) and a cold-reopen
-  fixture that best fit certifies in more than one step.
-- (b) Recover more than main: certification tries a second placement (for
-  example the review's "try the other FREE range when the preferred placement
-  makes the promotion inadmissible"), still a function of durable state. That
-  changes how recovery's evaluator searches schedules.
+- The mirror check `below_r0_recovery_places_nodes_by_best_fit` stays: main
+  mounts it writable, 18008cdde's seed refused it, and this head mounts it
+  writable.
+- `below_r0_best_fit_reopen_after_first_publication_keeps_the_certified_schedule`
+  guards the cold-reopen concern at main's bar. Its cut is
+  `node_goal_restart.py`'s kind `best-fit-restart`: FREE runs (21, 8) and
+  (30, 16), so best fit puts the second promotion's SPACE copy in the exact
+  4-block range the first left at block 25, block 47 joins the 7-block run,
+  and best fit certifies three promotions. Reopened after the first
+  publication, the cut certifies the same remaining receipts and mounts
+  writable. The same test file passes at this head and on a detached
+  origin/main 8a37ff223 worktree.
+- `below_r0_recovery_keeps_the_free_run_its_promotion_joins` and
+  `below_r0_reopen_after_first_publication_keeps_the_certified_schedule` are
+  removed. Their cuts (the fixtures' default kinds) are issue #3576, the
+  pre-existing limit, with option (b), a second placement attempt in the
+  recovery evaluator, which needs a DEV-39(2) ruling.
 
 ### What the placement change did to other host tests
 

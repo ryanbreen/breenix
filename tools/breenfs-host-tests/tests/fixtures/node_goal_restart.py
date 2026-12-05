@@ -12,7 +12,7 @@ The first promotion takes only the 7-block run. The second takes block 47
 and the 15 single blocks: it gains a node unit only when block 47 joins the
 7-block run, so its SPACE copy must not land at block 48. Design 2.5's best
 fit takes the smallest fitting range, which is that run, so origin/main does
-not recover this cut either.
+not recover this cut either (#3576).
 
 "best-fit-restart" shrinks the first FREE run to 21-28 (8 blocks) and grows
 the second to 30-45 (16 blocks), with data at block 29. Best fit puts the
