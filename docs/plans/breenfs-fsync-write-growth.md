@@ -151,6 +151,31 @@ order or phase boundary changes: the FREE index, its by-start and by-length maps
 and the node-unit count are as they were, and the placement is one more
 `u64` goal in the mount's space state.
 
+### Recovery's node goal comes from the cut (review round 3)
+
+The round-3 review found a Major. Below-R0 recovery carried the node cursor from
+one trial to the next in memory, while a cold reopen starts the cursor at 0. So
+the suffix certified from an intermediate cut could differ from the one a reopen
+of that cut evaluates. In the review's layout, the reopen spends the second
+promotion's SPACE copy on the 7-block run whose coalescing paid for it, and the
+writable mount fails with EIO. The check
+`below_r0_reopen_after_first_publication_keeps_the_certified_schedule`
+(`tools/breenfs-host-tests/tests/recovery_space.rs`, fixture
+`tests/fixtures/node_goal_restart.py`) builds that cut: one ROOT, leaf/leaf, 6
+node units against R0's 7, and a certificate of three promotions. It reopens
+the cut after the first publication. On 44ae4b27b (this branch before the fix)
+the reopened evaluation returns `Err(RecoverySpace)`.
+
+The fix seeds each recovery trial's node goal from the trial's own cut: the end
+of the cut's SPACE root (`space_root.addr + 4`). A just-installed cut and the
+same cut reopened therefore start from the same goal. Deviation (DEV-39(2)):
+the review proposed placement as a function of the durable cut, and the simplest
+such function, a goal of 0 like a cold census, was tried first. With it the
+fixture's starting cut stops certifying at all (the full checker reports RS1),
+because its only schedule continues the first copy's range. The SPACE root's end
+is also a function of the cut, and it keeps that locality. The writer's
+non-recovery cursor and the on-disk format are unchanged.
+
 ### What the placement change did to other host tests
 
 The full breenfs-host-tests and vfs-host-tests runs at aa765160a failed 3 cases

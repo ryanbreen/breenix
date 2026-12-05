@@ -595,7 +595,10 @@ fn prepare(
     ledger: &Ledger,
 ) -> Result<Candidate, Error> {
     store.meter.trial()?;
-    let state = census.state.recovery_seed()?;
+    // Place this trial's nodes after the cut's SPACE root: the same goal
+    // whether the cut was just installed or reopened after a crash.
+    let goal = sb.space_root.addr.checked_add(space::NODE_BLOCKS).ok_or(Error::Invalid)?;
+    let state = census.state.recovery_seed(goal)?;
     let mut txn = Transaction::new_owned_continuing(store, sb.space_root, generation(sb)?, state)?;
     txn.begin_recovery(sb.global_reserve / 4)?;
     txn.borrow_recovery_free(&mut census.state);

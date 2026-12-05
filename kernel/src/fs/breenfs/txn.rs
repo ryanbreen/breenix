@@ -181,12 +181,16 @@ impl SpaceState {
     pub(super) fn recovery_space_nodes(&self) -> u64 {
         self.space_nodes
     }
-    pub(super) fn recovery_seed(&self) -> Result<Self, Error> {
+    /// The caller passes a node goal read from the trial's cut rather than
+    /// the cursor the previous trial left in memory, so recovery placement is a
+    /// function of the durable cut: a reopened intermediate cut prices the
+    /// same suffix that was certified (#3575 review).
+    pub(super) fn recovery_seed(&self, node_goal: u64) -> Result<Self, Error> {
         Ok(Self {
             dead: self.dead.try_clone()?,
             space_nodes: self.space_nodes,
             data_goal: self.data_goal,
-            node_goal: self.node_goal,
+            node_goal,
             ..Self::default()
         })
     }
