@@ -316,6 +316,34 @@ class Ratios(unittest.TestCase):
         self.assertEqual({r["id"]: r["ratio"] for r in rig.ratios(linux, breenix)},
                          {"a": 2.5, "b": 4.0, "c": None})
 
+    def test_paired_sitting_requires_its_sidecar_to_report_ratios(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            linux = directory / "sitting-linux.series.json"
+            breenix = directory / "sitting-breenix.series.json"
+            row = {"id": "disk.fsync", "title": "fsync", "better": "lower", "unit": "ms",
+                   "state": "measured", "completed": 9, "attempts": 9}
+            for path, median in ((linux, 1.0), (breenix, 3.18)):
+                path.write_text(json.dumps({"id": path.name.removesuffix(".series.json"),
+                                            "rows": [dict(row, median=median, min=median,
+                                                          max=median)]}))
+            self.assertTrue(rig.ratio_table(linux, breenix).endswith("| 3.18 |"))
+
+            data = json.loads(breenix.read_text())
+            data["note"] = "Paired rounds alternate Linux then Breenix."
+            breenix.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "paired.*provenance"):
+                rig.ratio_table(linux, breenix)
+
+            sidecar = directory / "sitting-breenix.provenance.json"
+            sidecar.write_text(json.dumps({"provenance": {"paired": {
+                "linuxSeries": "sitting-linux", "rows": {"disk.fsync": {
+                    "median": 2.77, "min": 2.4, "max": 6.7, "attempts": 3,
+                    "pairs": {"1": 2.4, "2": 2.77, "3": 6.7},
+                }},
+            }}}))
+            self.assertTrue(rig.ratio_table(linux, breenix).endswith("| 2.77 [2.4, 6.7] 3/3 |"))
+
 
 class DownGuest:
     boots = 3
