@@ -1850,6 +1850,7 @@ impl PageDaemon {
 /// claim-lint:ok: kernel/src/memory/file_map.rs page_daemon, PageDaemon::round and pressure_wants.
 fn page_daemon() {
     let mut daemon = PageDaemon::new();
+    let mut reported = Reported { seen: super::frame_allocator::refusals(), lines: 0 };
     loop {
         let ran = daemon.round(
             pressure_wants,
@@ -1868,7 +1869,64 @@ fn page_daemon() {
         if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
         }
+        report_refusals(&mut reported);
     }
+}
+
+/// The refusals the page daemon has reported: the count it last saw, and
+/// the lines it has written.
+struct Reported {
+    seen: u64,
+    lines: u32,
+}
+
+/// Write one line when the allocator refused a request since the daemon's
+/// last round, at most 16 per boot (DEV-275(3)): the refusals so far, the
+/// uptime, the last refusal's cause, context and size, the last waiting
+/// pass, and each zone's free frames (buddy plus the CPUs' caches) and
+/// list lengths. Written only after a refusal, from the daemon's thread,
+/// so no allocation path logs.
+fn report_refusals(reported: &mut Reported) {
+    let now = super::frame_allocator::refusals();
+    if now == reported.seen {
+        return;
+    }
+    reported.seen = now;
+    if reported.lines >= 16 {
+        return;
+    }
+    reported.lines += 1;
+    let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+    let uptime_ms = (seconds as u64).saturating_mul(1000).saturating_add(nanos as u64 / 1_000_000);
+    let (cause, zone, order, ctx, size) = match super::kmem::last_failure() {
+        Some((cause, ctx, size)) => {
+            let (zone, order) = match cause {
+                super::kmem::AllocError::NoFrames { zone, order } => (zone as i64, order as i64),
+                _ => (-1, -1),
+            };
+            let ctx = match ctx {
+                super::kmem::Ctx::Normal => "normal",
+                super::kmem::Ctx::NoReclaim => "noreclaim",
+                super::kmem::Ctx::Atomic => "atomic",
+            };
+            (cause.name(), zone, order, ctx, size)
+        }
+        None => ("none", -1, -1, "none", 0),
+    };
+    let [want, scanned, freed, promoted, kept] = last_allocation_pass();
+    let zones = super::frame_allocator::zone_stats();
+    let lists = lru_lengths();
+    log::warn!(
+        "[kmem] refusals={now} uptime_ms={uptime_ms} kmem_cause={cause} kmem_zone={zone} kmem_order={order} \
+         kmem_ctx={ctx} kmem_size={size} pass_want={want} pass_scanned={scanned} pass_freed={freed} \
+         pass_promoted={promoted} pass_kept={kept} free0={} free1={} lru0={}/{} lru1={}/{}",
+        zones[0].free + zones[0].cached,
+        zones.get(1).map_or(0, |z| z.free + z.cached),
+        lists[0][0],
+        lists[0][1],
+        lists.get(1).map_or(0, |l| l[0]),
+        lists.get(1).map_or(0, |l| l[1]),
+    );
 }
 
 /// The file side of one file VMA. Exec and exit transfer the VMA to its

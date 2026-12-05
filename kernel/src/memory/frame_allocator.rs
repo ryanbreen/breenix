@@ -354,6 +354,25 @@ pub(crate) fn may_wait_for_reclaim(ctx: Ctx) -> bool {
         && crate::arch_interrupts_enabled()
 }
 
+/// Frame and block requests refused after their slow path and waiting
+/// passes (`note_refusal`).
+static FRAME_REFUSALS: AtomicU64 = AtomicU64::new(0);
+
+/// Record a frame or block request refused after its slow path: the
+/// allocator's last refusal (`kmem::last_failure`), counted for `refusals`.
+fn note_refusal(layout: core::alloc::Layout, ctx: Ctx, error: AllocError) -> AllocError {
+    FRAME_REFUSALS.fetch_add(1, Ordering::Relaxed);
+    super::kmem::STATS.note_last(layout, ctx, error)
+}
+
+/// The refusals a caller may wait through reclaim for, so far: frame and
+/// block requests refused after their slow path, and heap requests in
+/// `Normal` that failed. The page daemon reports a change (DEV-275(3)).
+pub(crate) fn refusals() -> u64 {
+    FRAME_REFUSALS.load(Ordering::Relaxed)
+        + super::kmem::STATS.failed[0].load(Ordering::Relaxed) // Normal's slot (kmem_core Ctx::index)
+}
+
 /// Why the slab layer's page request got no frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlabFrameMiss {
@@ -657,7 +676,7 @@ fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx,
             // block's or the heap's is (`kmem::last_failure`); a slab page's
             // attempt without it is the slab layer's to retry.
             Err(error) if reclaim => {
-                return Err(super::kmem::STATS.note_last(core::alloc::Layout::new::<[u8; 4096]>(), ctx, error));
+                return Err(note_refusal(core::alloc::Layout::new::<[u8; 4096]>(), ctx, error));
             }
             Err(error) => return Err(error),
         };
@@ -928,7 +947,7 @@ pub fn alloc_pages(order: u8, limit: Want, ctx: Ctx) -> Result<BlockLease, Alloc
         .map_err(|error| {
             let bytes = 4096usize << order;
             let layout = core::alloc::Layout::from_size_align(bytes, 4096).unwrap_or(core::alloc::Layout::new::<u8>());
-            super::kmem::STATS.note_last(layout, ctx, error)
+            note_refusal(layout, ctx, error)
         })?;
         match meta.claim_block(pfn, order, site, 0, class as u8) {
             Ok(lease) => {
