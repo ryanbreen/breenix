@@ -3062,7 +3062,10 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   after a call that freed 0 pages if that call promoted referenced pages to `active`, bounded by the pages
   the lists held when the pass began, because a pass that stopped there left the clean pages behind a
   run of repeatedly read toolchain pages untouched and the bbench sequential row's write failed with
-  ENOMEM. The shrinker's own call keeps E1's bound of its target plus one batch.
+  ENOMEM. A call that only put back pages reclaim keeps (dirty, a generation's, bound, busy or with
+  another reference) goes on the same way, and those pages count against the same bound, because an
+  uncommitted write's pages at the inactive tail stopped the pass in the same way. The shrinker's own
+  call keeps E1's bound of its target plus one batch.
 - **DEV-275(3), sleeping direct reclaim without the sleep (12.4).** A `Normal` frame or heap request
   whose direct reclaim came up short runs that waiting pass itself (`file_map::reclaim_for_allocation`)
   when interrupts are enabled, and is then tried again, instead of waking the page daemon and parking

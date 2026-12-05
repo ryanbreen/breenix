@@ -1486,6 +1486,11 @@ pub(crate) struct ReclaimReport {
     /// Referenced pages the scans moved to the active list (12.1): progress
     /// for a waiting pass even when the call freed 0 pages.
     pub promoted: usize,
+    /// Isolated pages the call put back because reclaim keeps them (dirty,
+    /// a generation's, bound, busy, or referenced beside the tree): progress
+    /// for a waiting pass, as promotion is, since they leave the inactive
+    /// tail for the active list or the inactive head.
+    pub kept: usize,
 }
 
 /// An isolated page's custody during a scan: its cache, held so it is not
@@ -1629,6 +1634,8 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
             // verdict (`lru_remove` clears the owner under this lock) is
             // gone: listing it again would leave the scan's reference, now
             // its last, to free a frame the lists still link.
+            // The pages whose reference was refused went back at isolation.
+            let mut kept = (0..isolated).filter(|&slot| held[slot].is_some() && !scanned(slot, &held)).count();
             let _ = with_lru(zone, true, |lists| {
                 for (slot, &pfn) in batch[..isolated].iter().enumerate() {
                     if !scanned(slot, &held) {
@@ -1643,10 +1650,12 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
                         }
                         Verdict::Keep { active } => {
                             let _ = lists.putback(&mut DescLinks, pfn, active);
+                            kept += 1;
                         }
                     }
                 }
             });
+            report.kept += kept;
             for (slot, &pfn) in batch[..isolated].iter().enumerate() {
                 if scanned(slot, &held) && matches!(verdicts[slot], Verdict::Evicted | Verdict::Gone) {
                     desc(frame_of(pfn)).clear_links();
@@ -1674,12 +1683,12 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
 /// One page-daemon pass (12.4): reclaim `want` frames, waiting for the
 /// zones' list locks, in calls of at most one batch past what is left,
 /// until `want` are free or a call makes no progress. A call that only
-/// promoted referenced pages to the active list made progress: the clean
-/// pages behind them are the next call's (DEV-275(3)). Promotions are
-/// bounded by the pages the lists held when the pass began, since a
-/// promoted page loses its reference bit and comes back, if aged, as a
-/// candidate; so is the pass.
-/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page and a_waiting_pass_frees_the_clean_pages_behind_a_referenced_run.
+/// promoted referenced pages to the active list, or only put back pages
+/// reclaim keeps (an uncommitted write's), made progress: the clean pages
+/// behind them are the next call's (DEV-275(3)). Promotions and kept pages
+/// together are bounded by the pages the lists held when the pass began;
+/// so is the pass.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page, a_waiting_pass_frees_the_clean_pages_behind_a_referenced_run and a_waiting_pass_frees_the_clean_pages_behind_a_run_it_must_keep.
 #[cfg(test)]
 pub(crate) fn page_daemon_pass(want: usize) -> ReclaimReport {
     page_daemon_pass_in(lru_zones(), want)
@@ -1698,7 +1707,9 @@ pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -
         total.isolated += report.isolated;
         total.freed += report.freed;
         total.promoted += report.promoted;
-        if report.freed == 0 && (report.promoted == 0 || total.promoted >= listed) {
+        total.kept += report.kept;
+        let moved = report.promoted + report.kept;
+        if report.freed == 0 && (moved == 0 || total.promoted + total.kept >= listed) {
             break;
         }
     }
