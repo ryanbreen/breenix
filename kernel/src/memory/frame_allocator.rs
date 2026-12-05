@@ -337,6 +337,23 @@ fn frame_ctx() -> Ctx {
     Ctx::Normal.lowered(cpu.in_interrupt(), super::kmem::RECLAIM.held_by(cpu.id()))
 }
 
+/// The waiting page-cache passes one frame request runs after its direct
+/// reclaim came up short, each only while the one before freed frames.
+const RECLAIM_PASSES: u32 = 4;
+
+/// Whether a request in `ctx` may run a waiting page-cache pass
+/// (`file_map::reclaim_for_allocation`) before it is refused: one that may
+/// run the shrinkers, outside an interrupt handler and a shrinker, with
+/// interrupts enabled, so the pass's work does not hold them off. The pass
+/// spins for the lists' locks, which no holder keeps across an allocation,
+/// and takes each cache's lock with `try_lock` only.
+pub(crate) fn may_wait_for_reclaim(ctx: Ctx) -> bool {
+    let cpu = super::kmem::KernelCpu;
+    use super::kmem_core::Cpu;
+    ctx.lowered(cpu.in_interrupt(), super::kmem::RECLAIM.held_by(cpu.id())).may_shrink()
+        && crate::arch_interrupts_enabled()
+}
+
 /// Why the slab layer's page request got no frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlabFrameMiss {
@@ -612,6 +629,7 @@ fn count_refused_claim(error: ClaimError) {
 /// A frame the metadata refuses is skipped (`count_refused_claim`).
 fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx, reclaim: bool) -> Result<FrameLease, AllocError> {
     let meta = frame_meta().ok_or(AllocError::NO_FRAME)?;
+    let mut passes = 0;
     loop {
         let found = crate::arch_without_interrupts(|| {
             let cpu = super::kmem::named_cpu();
@@ -623,7 +641,20 @@ fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx,
             } else {
                 page_cache_cpu::allocate(meta, &KernelZones, &KernelCaches, cpu, want, class, ctx)
             }
-        })?;
+        });
+        let found = match found {
+            Ok(found) => found,
+            // The shrinkers' bounded pass came up short. A request that may
+            // run them, from a context with interrupts enabled, runs a
+            // waiting page-cache pass before it is refused (E3 plan 12.4,
+            // DEV-275(3)), while each pass frees frames.
+            Err(_) if reclaim && passes < RECLAIM_PASSES && may_wait_for_reclaim(ctx)
+                && super::file_map::reclaim_for_allocation(1) != 0 => {
+                passes += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         match meta.claim(found, site, owner) {
             Ok(generation) => {
                 tally_claim(found, site, owner);
