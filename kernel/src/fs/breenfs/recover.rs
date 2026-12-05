@@ -8,9 +8,10 @@ use super::{
         self, BlockPtr, Key, NodeHeader, Root, Superblock,
         BLOCK_SIZE, NODE_SIZE,
     },
+    ordered::OrderedSet,
 };
 use crate::block::BlockDevice;
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 
 /// Small failure receipt, kept out of the on-disk and syscall error formats.
 pub(crate) struct Failure {
@@ -443,10 +444,11 @@ fn scan_space<S: NodeStore>(
     let mut todo = Vec::new();
     todo.try_reserve(1).map_err(no_memory)?;
     todo.push((sb.space_root, sb.generation, None, None));
-    let mut seen = BTreeSet::new();
+    // A fallible set: a refusal here is OutOfMemory, not a kernel abort.
+    let mut seen = OrderedSet::new();
     while let Some((ptr, limit, lower, upper)) = todo.pop() {
         preemption_point();
-        if !seen.insert(ptr.addr) {
+        if !seen.try_insert(ptr.addr).map_err(no_memory)? {
             return Err(Error::InvalidGeneration);
         }
         let (header, bytes) = node(store, sb, ptr, 2, limit)?;

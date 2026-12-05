@@ -3058,6 +3058,63 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
   - M8, RLIMIT_FSIZE before the trim: `write_part` compares the write's start with the limit
     before `finish_trim`, and finishes the trim only up to the limit. Check:
     `m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim`.
+- DEV-275(2), the R-run's `edited-partial` latch (DEV-39(2) details):
+  - Cause: setattr, xattr, the deferred touches a lookup applies (`apply_inode_touches`) and the
+    adapter's inode stores (`put_recorded_inode`) edited the tree without a plan (`Files::whole`,
+    `Files::put_inode`). A refused allocation inside the B-tree insert, such as
+    `Node::try_clone`'s copy of a shared node, became the transaction's failure, and
+    `MountState::edited` latched the mount. The DEV-79(3) bullet above named rename, create,
+    unlink and snapshot create and delete, and these four entry points were outside it.
+  - Fix: the ruling's first design, taking the allocations before the first change. setattr and
+    xattr run in `staged_whole`, and the inode stores go through `vfs.rs` `store_inode`
+    (`Files::prepare`, then `apply_prepared`). The Normal-context retry was not chosen, because a
+    planned edit returns ENOMEM before its first change whatever context refused it.
+  - A touch refused this way stays pending and the next lookup applies it (review M2 below). The
+    check's Touch case compares the stamp on success, and after a refusal it retries the lookup
+    unrefused and compares then, because the getattr that reads it back can itself return ENOMEM
+    after the touch applied.
+  - The three latch lines end with the allocator's last refusal (`vfs.rs` `LastRefusal`:
+    `kmem_cause` with its zone and order or its window, `kmem_ctx`, `kmem_size`), or the token
+    `kmem_cause=none`. Deviation: it is the allocator's last refusal, not necessarily the edit's,
+    because a fallible refusal records only the shared last-failure fields and naming the edit's
+    own refusal would change the allocation interface. `alloc_pages` refusals record there too
+    (`Stats::note_last`), without counting a failed heap request. claim-lint:ok:
+    kernel/src/fs/breenfs/vfs.rs LastRefusal writes the literal token.
+  - Not established: why the guest refused with about 1 GB free. Serial line 23647 excludes a
+    virtio waiter refusal (no `virtio_reason`) and the transaction and space sites that report
+    address 0. Candidates in the code are the block cache's order-2 node snapshot (`finish`), for
+    which the buddy allocator has no compaction, and the cache index insert in `begin`. The new
+    latch field names the layer at the next refusal.
+  - Check: `tools/breenfs-host-tests/src/nomem_latch.rs` refuses each allocation fifteen edits
+    reach, on a fresh mount per ordinal. It was red on 9b3a8ebd8 in 5 of 15 sweeps (touch, chmod,
+    utimes, xattr set and remove, each EIO with the mount latched).
+  - The OOM inventory gains eight E1-15 rows for the 11 BreenFS sites the scan reported unowned,
+    each a push or extend into room a `try_reserve` took for it.
+  - Review of #3581:
+    - M1, a planned merge that no plan sized. `btree::plan` sizes the neighbours each change has
+      in the tree before the operation. removexattr's bucket delete can empty and remove the
+      bucket's leaf, and the inode store then merged an under-quarter inode leaf with the leaf
+      beyond it. The merge grew the planned copy past its room: a heap request after the first
+      change. Deviation (DEV-39(2)): in a planned FS-tree change, `Edit::rebalance` takes a
+      merge's heap requests before the merge changes anything: room in the left node and a spare
+      for any split, and for a shared sibling no plan sized, its copy. It moves such a sibling only
+      when `NodeStore::prepare_move` finds its count is 1 and the room the transaction still holds
+      covers the move. A refusal, or too little room, leaves the child under a quarter full.
+      Reason: merging is a space policy, not a correctness rule. Recovery's shrinking deletes
+      already leave such nodes, and the checker only warns on them. Planning each change against
+      the tree its predecessors leave would change the planner's structure. The first version of
+      this fix skipped a merge it found unreserved even with memory free. That changed tree shape in ordinary
+      planned unlinks, which merge with unplanned shared siblings, and
+      `snapshot_ioctl::a_pricing_failure_never_fails_the_sync` caught it. Check:
+      `planned_merge::a_merge_no_plan_sized_takes_no_heap_request`.
+    - M2, a refused touch lost its stamps. `apply_touches` took them before the store. A refusal
+      that leaves the mount writable now gives them back (`TouchedTimes::restore`) and queues
+      the inode again. The Touch sweep retries the lookup after each refusal and requires the
+      stamp.
+    - M3, `scan_space`'s visited set was a `BTreeSet` with an infallible insert. It is an
+      `OrderedSet` now, and its inventory row names the set. Check:
+      `a_refused_space_scan_reports_out_of_memory`, which sweeps in a child process because a
+      refusal in an infallible container aborts.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 
