@@ -614,14 +614,29 @@ fn below_r0_reopen_after_first_publication_keeps_the_certified_schedule() {
 /// at block 229 breaks that adjacency, and the writable mount fails with EIO.
 #[test]
 fn below_r0_recovery_keeps_the_free_run_its_promotion_joins() {
-    let disk = RecordingDevice::new(generated_bytes("fragmented_seed.py", "fragmented-seed")).unwrap();
+    fragmented_cut_mounts_writable("fragmented-seed");
+}
+
+/// DEV-271: the same cut with the two FREE runs' sizes swapped, (24, 64) and
+/// (229, 179). Design 2.5's best fit spends the 64-block run and origin/main
+/// recovers the cut; a node goal at the SPACE root's end, block 208, spends
+/// block 229, the start of the run the 9-block release must join.
+#[test]
+fn below_r0_recovery_places_nodes_by_best_fit() {
+    fragmented_cut_mounts_writable("fragmented-seed-mirror");
+}
+
+fn fragmented_cut_mounts_writable(kind: &str) {
+    let disk = RecordingDevice::new(generated_bytes("fragmented_seed.py", kind)).unwrap();
     let start = recover::recover(&disk, false).unwrap();
-    full_check(&disk, "fragmented-seed-start");
+    full_check(&disk, &format!("{kind}-start"));
     assert_eq!(start.space_root.level, 1);
     assert_eq!(file(&disk, &start, 1).free_capacity(), (243, 60));
     let mounted = recover::recover(&disk, true).unwrap();
-    assert_eq!(mounted.generation, 4);
-    full_check(&disk, "fragmented-seed");
+    assert!(mounted.generation > start.generation);
+    // R0 is 61 units on a leaf FS tree and a height-one SPACE tree.
+    assert!(file(&disk, &mounted, 1).free_capacity().1 >= 61);
+    full_check(&disk, kind);
 }
 
 #[test]

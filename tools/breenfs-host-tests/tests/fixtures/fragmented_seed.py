@@ -17,7 +17,14 @@ Layout (block addresses; every data run belongs to file 18):
 Recovery reaches R0 only if its first promotion, of the first 16 PENDING
 runs, keeps the node units it has: the 9-block release adds three units when
 it joins the intact 67-block run, and two when a SPACE copy has taken that
-run's first node.
+run's first node. Design 2.5's best fit takes the 67-block run, so origin/main
+does not recover this cut either.
+
+"fragmented-seed-mirror" swaps the two FREE runs' sizes: (24, 64) and
+(229, 179), with the 15 isolated releases at 409, 411 .. 437 and data at 88-199
+and 408. Best fit spends the 64-block run, and the 9-block release joins the
+intact 179-block run for three units, so main recovers it; a node goal at the
+SPACE root's end (block 208) takes block 229 instead.
 """
 from pathlib import Path
 from struct import pack, pack_into
@@ -31,6 +38,7 @@ UUID = bytes(range(16))
 ROOT = 0xFFFFFFFFFFFFFF10
 FREE = 0xFFFFFFFFFFFFFF20
 PENDING = 0xFFFFFFFFFFFFFF30
+MIRROR = sys.argv[2:] == ["fragmented-seed-mirror"]
 image = bytearray(TOTAL * BLOCK)
 
 
@@ -82,12 +90,20 @@ def write_node(address, tree, level, entries):
 
 
 FS_NODE, SPACE_LEAF_A, SPACE_ROOT, SPACE_LEAF_B = 20, 200, 204, 208
-free_runs = [(24, 176), (229, 67)]
-singles = list(range(298, 327, 2))
+if MIRROR:
+    free_runs = [(24, 64), (229, 179)]
+    singles = list(range(409, 438, 2))
+    data_runs = [(88, 112), (212, 8), (408, 1)]
+else:
+    free_runs = [(24, 176), (229, 67)]
+    singles = list(range(298, 327, 2))
+    data_runs = [(212, 8), (296, 2)]
 assert len(singles) == 15
+assert sum(length // 4 for _, length in free_runs) == 60
 pending_runs = [(220, 9, 1)] + [(start, 1, 1) for start in singles] + [(2250, TOTAL - 4 - 2250, 2)]
-data_runs = [(212, 8), (296, 2)] + [(start + 1, 1) for start in singles[:-1]]
-data_runs += [(start, min(256, 2250 - start)) for start in range(327, 2250, 256)]
+data_runs += [(start + 1, 1) for start in singles[:-1]]
+tail = singles[-1] + 1
+data_runs += [(start, min(256, 2250 - start)) for start in range(tail, 2250, 256)]
 
 data_block = b"A" * BLOCK
 data_crc = crc(data_block)
