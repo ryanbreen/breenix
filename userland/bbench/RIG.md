@@ -202,7 +202,7 @@ For each row and pair, both medians use the same successful sample ordinals.
 The round ratio is Breenix divided by Linux for times and Linux divided by
 Breenix for throughput. The table gives the median, minimum, maximum and count
 of these ratios. A round with no matched successes contributes no ratio.
-Every measured round gets equal weight in the reported median.
+The median gives equal weight to the measured rounds.
 
 Both schema-v1 series still contain each guest's pooled sample statistics.
 Vigil and `breenix-pair-geomean.py` can read them as before and compute ratios
