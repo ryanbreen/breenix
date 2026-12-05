@@ -438,6 +438,61 @@ fn with_each_frame_allocated_the_request_fails_after_reclaim() {
     world.check(&caches);
 }
 
+/// A waiting reclaim pass between attempts (E1 7.2 step 4b, E3 plan 12.4,
+/// DEV-275(3)), for `alloc_pages` and contiguous runs as for single frames:
+/// with `DMA32` at its `min` and shrinkers that free 0 frames, an order-2
+/// request is served after a pass frees an aligned block of four into this
+/// CPU's page cache. A pass that frees 0 frames ends the retries, and so
+/// does the passes' bound. The block cache's metadata buffers are such
+/// blocks, and at 68129230e a refusal there reached the bbench sequential
+/// writer as ENOMEM with 1.5 GB of clean cache (run hl-seqmem-20261205-d).
+#[test]
+fn a_block_request_retries_after_each_waiting_pass_that_frees_frames() {
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let mut taken = Vec::new();
+    while let Some(pfn) = world.zones.zone(DMA32).alloc(&world.map, 0, Mobility::Movable, Ctx::Normal, false) {
+        world.claim(pfn);
+        taken.push(pfn);
+    }
+    let quad = *taken
+        .iter()
+        .find(|&&pfn| pfn % 4 == 0 && (1..4).all(|i| taken.contains(&(pfn + i))))
+        .expect("an aligned block of four taken");
+    let request = (Want::Dma32, 2, Mobility::Movable, Ctx::Normal);
+    let attempt = || allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || 0);
+    let refusal = Err(AllocError::NoFrames { zone: DMA32 as u8, order: 2 });
+
+    let mut passes = 0;
+    let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
+        0
+    }, 4);
+    assert_eq!((found, passes), (refusal, 1), "a pass that freed 0 frames ends the retries");
+
+    let mut passes = 0;
+    let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
+        1
+    }, 4);
+    assert_eq!((found, passes), (refusal, 4), "the passes' bound ends the retries");
+
+    let mut passes = 0;
+    let (pfn, zone) = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
+        for frame in quad..quad + 4 {
+            world.give(&caches, Some(0), frame);
+        }
+        4
+    }, 4)
+    .expect("the block request after the pass");
+    assert_eq!((zone, passes), (DMA32, 1));
+    for frame in pfn..pfn + 4 {
+        world.claim(frame);
+    }
+    world.check(&caches);
+}
+
 /// The slow path (7.2): with `DMA32` at its `min`, a shrinker that frees a
 /// pair of buddy frames leaves them in this CPU's page cache, below its
 /// `high`. The retry after reclaim still finds them, for a one-frame DMA
