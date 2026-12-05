@@ -2019,7 +2019,8 @@ impl<W: Wait> MountState<W> {
         #[cfg(not(test))]
         let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
         preemption_point();
-        let Some(touched) = self.nodes.get(&ino).and_then(|entry| entry.touched.as_ref())
+        // Its own handle, so a refused edit below can give the stamps back.
+        let Some(touched) = self.nodes.get(&ino).and_then(|entry| entry.touched.clone())
         else {
             self.touches.remove(&ino);
             return Ok(());
@@ -2056,10 +2057,22 @@ impl<W: Wait> MountState<W> {
         {
             return Ok(());
         }
-        match self.files.record_touches(ino, older, open) {
+        let result = self.files.record_touches(ino, older, open);
+        let refused = result.is_err();
+        let edited = match result {
             Ok(false) => Ok(()),
             result => self.edited(&[ino], result).map(|_| ()),
+        };
+        // A refusal that left the mount writable is a planned store's ENOMEM
+        // before its first change (DEV-275(2)). Give the stamps back and
+        // queue the inode again, so the next lookup or publication applies
+        // them (review M2). If the queue refuses, the stamps still wait in
+        // the slots, and this inode's next lookup applies them.
+        if refused && !self.failed {
+            touched.restore(self.open_generation(), open, generation - 1, older);
+            let _ = self.touches.try_insert(ino, touched);
         }
+        edited
     }
     /// The older generation's pages the open one reads through: frozen N's
     /// while in flight, installed N's until N+1's replay completes.
