@@ -4,8 +4,7 @@
 //! `Space`.
 //!
 //! A stack is a buddy block of frames mapped into the stack window, with the
-//! unmapped guard page the window puts below each of its allocations; when no
-//! block of its order is free, single frames mapped the same way. The
+//! unmapped guard page the window puts below each of its allocations. The
 //! window is sized from RAM at boot (E1-5), so how many stacks there can be is
 //! a matter of memory: there is no pool or slot table to run out of.
 //!
@@ -95,10 +94,6 @@ pub trait Space {
     /// `o / PAGE` of one new buddy block of order `order`, which the window
     /// then owns; or leave the range unmapped, holding no frame.
     fn back(&mut self, allocation: &Allocation, pages: usize, order: u8) -> Result<(), Self::Error>;
-    /// Map `allocation`'s `pages` pages each to a new frame of its own, which
-    /// the window then owns; or leave the range unmapped, holding no frame.
-    /// For when no buddy block of the stack's order is free.
-    fn back_frames(&mut self, allocation: &Allocation, pages: usize) -> Result<(), Self::Error>;
     /// Unmap `allocation`. Its frames and VA come back only after the flush
     /// that covers them.
     fn release(&mut self, allocation: Allocation);
@@ -127,15 +122,7 @@ pub fn allocate<S: Space>(space: &mut S, geometry: Geometry) -> Result<Stack, St
         space.release(allocation);
         return Err(StackError::OffGrid);
     }
-    // A stack is one buddy block when one is free. Otherwise it is mapped
-    // from single frames: the window maps it page by page and gives its
-    // frames back one by one either way, and with page-cache frames spread
-    // through memory and no compaction (E1 plan 2.2) a free block of a
-    // stack's order need not exist while frames are free (DEV-275(3)).
-    let backed = space
-        .back(&allocation, geometry.pages(), geometry.order())
-        .or_else(|_| space.back_frames(&allocation, geometry.pages()));
-    if let Err(error) = backed {
+    if let Err(error) = space.back(&allocation, geometry.pages(), geometry.order()) {
         space.release(allocation);
         return Err(StackError::Space(error));
     }

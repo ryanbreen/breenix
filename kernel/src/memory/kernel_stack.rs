@@ -577,35 +577,6 @@ impl Space for WindowStacks {
         })
     }
 
-    /// `pages` single frames, each claimed as `allocate_frame` claims one
-    /// (with its waiting reclaim pass, E3 plan 12.4), then mapped page by
-    /// page. A refusal or a mapping short of table pages gives back the
-    /// frames already taken, unmapped.
-    fn back_frames(&mut self, allocation: &Allocation, pages: usize) -> Result<(), &'static str> {
-        use crate::memory::{frame_allocator, PhysAddr, PhysFrame};
-        let give_back = |frames: &[u64]| {
-            for &address in frames {
-                frame_allocator::deallocate_frame(PhysFrame::containing_address(PhysAddr::new(address)));
-            }
-        };
-        let mut frames = [0u64; KERNEL_STACK_PAGES as usize];
-        let frames = frames.get_mut(..pages).ok_or("kernel-stack frame list too short")?;
-        for taken in 0..pages {
-            match frame_allocator::allocate_frame() {
-                Some(frame) => frames[taken] = frame.start_address().as_u64(),
-                None => {
-                    give_back(&frames[..taken]);
-                    return Err("Out of memory for kernel stack");
-                }
-            }
-        }
-        let bytes = pages as u64 * kstack_core::PAGE;
-        kva::map(allocation, bytes, |offset| frames[(offset / kstack_core::PAGE) as usize], Ctx::Normal).map_err(|_| {
-            give_back(frames);
-            "No page tables for a kernel stack"
-        })
-    }
-
     fn release(&mut self, allocation: Allocation) {
         kva::release(WindowId::Stack, allocation, Ctx::Normal);
     }
@@ -805,8 +776,7 @@ pub fn release_batch(stacks: alloc::vec::Vec<KernelStack>) {
 }
 
 /// Allocate a new kernel stack: a buddy block mapped into the stack window,
-/// with an unmapped guard page below it (E1 plan 6.5), or single frames
-/// mapped the same way when no block of its order is free (DEV-275(3)).
+/// with an unmapped guard page below it (E1 plan 6.5).
 pub fn allocate_kernel_stack() -> Result<KernelStack, &'static str> {
     let stack = kstack_core::allocate(&mut WindowStacks, GEOMETRY).map_err(|error| match error {
         StackError::Space(reason) => reason,
