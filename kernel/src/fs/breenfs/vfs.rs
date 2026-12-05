@@ -131,6 +131,27 @@ pub mod measurement {
         PRICING_REFUSED.with(core::cell::Cell::get)
     }
     std::thread_local! {
+        static PRICING_LISTINGS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        static PRICING_READ_FAILURE: core::cell::Cell<Option<super::ops::Error>> =
+            const { core::cell::Cell::new(None) };
+    }
+    /// While `Some(error)`, each listing on this thread of the orphans whose
+    /// deletion waits to be priced fails with `error`, as a read of one of
+    /// their items does on a device error or an admission timeout
+    /// (DEV-265(2a)).
+    pub fn fail_pricing_reads(failure: Option<super::ops::Error>) {
+        PRICING_READ_FAILURE.with(|cell| cell.set(failure));
+    }
+    /// How many such listings, each of which reads every listed orphan's
+    /// items, this thread has started.
+    pub fn pricing_listings() -> usize {
+        PRICING_LISTINGS.with(core::cell::Cell::get)
+    }
+    pub(super) fn pricing_listing() -> Option<super::ops::Error> {
+        PRICING_LISTINGS.with(|cell| cell.set(cell.get() + 1));
+        PRICING_READ_FAILURE.with(core::cell::Cell::get)
+    }
+    std::thread_local! {
         static SNAPSHOT_SYNC: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
             const { core::cell::RefCell::new(None) };
     }
@@ -9603,7 +9624,12 @@ fn deferred_orphans_fit<W: Wait + 'static>(
     files: &mut FilesView<W>,
     bound: u64,
 ) -> Result<Option<Grant>, ops::Error> {
-    let order = match files.deferred_orphans_by_items() {
+    let listed = (|| {
+        #[cfg(test)]
+        if let Some(error) = measurement::pricing_listing() { return Err(error); }
+        files.deferred_orphans_by_items()
+    })();
+    let order = match listed {
         Ok(order) => order,
         Err(error) if heap_refused(error) => Vec::new(),
         Err(error) => return Err(error),

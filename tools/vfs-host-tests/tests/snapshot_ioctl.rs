@@ -649,6 +649,71 @@ fn a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync() {
     }
 }
 
+// DEV-265(2a), #3572 review Major: pricing never hurts a sync. A read that
+// fails while pricing the deletion of a file unlinked while open, a device
+// error (EIO) or an AHCI admission timeout on a cold leaf, at the listing
+// of the orphans' items or in a trial, means the set does not fit: the sync
+// returns Ok, the mount stays writable, and the bounded service reclaims the
+// 20-extent temp file. Before the fix the error abandoned the frozen
+// generation, so the sync failed and the mount latched read-only.
+// At U = R (the linked fixture at R + 16, where the open file's unlink is the
+// first admitted) no deletion can keep R, so pricing reads nothing: no
+// listing starts, the sync returns Ok with the listing set to fail, and the
+// service takes its first step on the 1,800-extent file in that publication.
+// Before the fix the listing read every orphan's items first.
+#[test]
+fn a_pricing_failure_never_fails_the_sync() {
+    use crate::{block::read_failure::AhciReadError, breenfs::{btree::{ReadCause, ReadFailure}, ops}};
+    let timeout = ops::Error::Metadata(ReadFailure { cause: ReadCause::Ahci(AhciReadError::AdmissionTimeout), addr: 0 });
+    for (site, failure) in [("listing", ops::Error::EIO), ("listing", timeout), ("trial", ops::Error::EIO),
+        ("trial", timeout)]
+    {
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let ino = fs.create(2, b"temp", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+        let node = fs.open(ino).unwrap();
+        for page in 0..20 {
+            fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                &[7; 4096]).unwrap();
+        }
+        fs.sync().unwrap();
+        assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+        drop(node);
+        if site == "listing" { measurement::fail_pricing_reads(Some(failure)); }
+        else { measurement::refuse_pricing(Some(failure)); }
+        let synced = fs.sync();
+        measurement::fail_pricing_reads(None);
+        measurement::refuse_pricing(None);
+        let mut passes = 0;
+        while synced.is_ok() && items_by_root(recorder.durable_image(), ino).0[0].1 != 0 && passes < 16 {
+            passes += 1;
+            if measurement::service_at(&fs, passes * COMMIT_INTERVAL_NS).is_err() { break; }
+        }
+        let (held, orphans) = items_by_root(recorder.durable_image(), ino);
+        let later = fs.create(2, b"later", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).map(|_| ());
+        let _ = fs.shutdown("pricing-read", u64::MAX);
+        println!("PRICING_READ {site} {failure:?}: sync={synced:?} passes={passes} items_left={} orphans={orphans} \
+            later_create={later:?}", held[0].1);
+        assert_eq!((synced, held[0].1, orphans, later), (Ok(()), 0, 0, Ok(())), "{site} {failure:?}");
+    }
+    let r = orphan_cut(recovery_space_image("linked-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 16))).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let open = fs.open(16).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    drop(open);
+    measurement::fail_pricing_reads(Some(ops::Error::EIO));
+    let before = measurement::pricing_listings();
+    let synced = fs.sync();
+    let listed = measurement::pricing_listings() - before;
+    measurement::fail_pricing_reads(None);
+    let cut = orphan_cut(recorder.durable_image());
+    let _ = fs.shutdown("pricing-at-r", u64::MAX);
+    println!("PRICING_AT_R sync={synced:?} listings={listed} cut={cut:?}");
+    assert_eq!((synced, listed), (Ok(()), 0), "the sync and the listings started at U = R");
+    assert!(cut.inode && cut.extents < 1800 && cut.units >= cut.r0, "the service's first step: {cut:?}");
+}
+
 // DEV-259(4), #3542 review Minor: R0 is pinned, in value and in effect. Its
 // units at heights (0, 0), (1, 1), (2, 1) and (2, 2) are 7, 100, 139 and
 // 265. One unit above R0 on the 1,800-extent orphan (heights (2, 1)), the
