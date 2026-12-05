@@ -1627,6 +1627,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn reserve_open(&mut self) -> Result<(), Error> {
         self.open_set_mut()?.reserve_inserts(1).map_err(|_| Error::ENOMEM)
     }
+    /// Whether the open-inode set holds `ino`.
+    pub fn inode_open(&self, ino: u64) -> bool {
+        self.open_inodes.contains(&ino)
+    }
     /// Update one VNode lifetime without rebuilding the open-inode snapshot.
     /// A refusal is ENOMEM with the set unchanged.
     pub fn set_inode_open(&mut self, ino: u64, open: bool) -> Result<(), Error> {
