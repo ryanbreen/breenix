@@ -55,6 +55,7 @@ PIN = json.loads(BENCH.joinpath("linux-arm64.json").read_text())
 SYSTEMS = ("linux", "breenix")
 RUNS = 5
 ROUND_SIZE = 8
+PAIRED_ROUNDS_NOTE = "Paired rounds alternate Linux then Breenix."
 MIB = 1024 * 1024
 GIB = 1024 * MIB
 
@@ -1097,9 +1098,11 @@ class Rig:
             note = (f"Production kernel and system image at {short} on a BreenFS root; bbench "
                     f"run as sshtest. Compile rows: the staged hosted fork {FORK[:9]} ({FORK_AHEAD} commits "
                     f"ahead of Linux's {FORK_BASE['channel']}).")
-        sampling = ("Paired rounds alternate Linux then Breenix" if paired
-                    else "Samples alternate Linux then Breenix")
-        note += f" {sampling}. {tcp_summary(system, before, after)}."
+        if paired:
+            note = f"{PAIRED_ROUNDS_NOTE} {note}"
+        else:
+            note += " Samples alternate Linux then Breenix."
+        note += f" {tcp_summary(system, before, after)}."
         if self.notes[system]:
             note += f" {len(self.notes[system])} VM restart(s)."
         # Each boot's launch profile. boot() refuses guests launched with different ones,
@@ -1192,6 +1195,9 @@ def ratio_table(linux_path, breenix_path):
             if pairing["linuxSeries"] != linux["id"]:
                 raise ValueError(f"paired sitting requires Linux series {pairing['linuxSeries']}")
             paired = pairing["rows"]
+    if paired is None and any(PAIRED_ROUNDS_NOTE in (series.get("note") or "")
+                              for series in (linux, breenix)):
+        raise ValueError(f"paired sitting requires paired provenance in {sidecar}")
 
     def cell(row):
         if row is None or row["median"] is None:

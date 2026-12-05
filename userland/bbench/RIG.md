@@ -205,11 +205,19 @@ of these ratios. A round with no matched successes contributes no ratio.
 The median gives equal weight to the measured rounds.
 
 Both schema-v1 series still contain each guest's pooled sample statistics.
-Vigil and `breenix-pair-geomean.py` can read them as before and compute ratios
-from those guest medians. Keep the Breenix `.provenance.json` beside the series
-for the rig's `ratios` command, which reports paired results from that sidecar.
-The sidecar's `provenance.paired.rows` also records individual round ratios
-keyed by pair number for downstream analysis.
+Vigil and `breenix-pair-geomean.py` compute pooled ratios from those guest
+medians. Keep paired sittings local for analysis with the rig's `ratios`
+command while the shared series format has no paired-ratio field. The command
+requires the Breenix `.provenance.json` beside a paired series. The sidecar's
+`provenance.paired.rows` records the summaries and individual round ratios.
+Paired runs lead with the sampling note so it survives the schema-v1 note
+length limit and `ratios` can detect a missing sidecar.
+
+DEV-263(3) remains open. In the seven-row sittings at 9 pairs by 8 samples,
+`malloc-4t`, `driver-touch` and `fsync` moved by +14.07%, -5.70% and -5.31%.
+The 21-by-12 follow-up covered four rows and still saw +8.63% for `malloc-4t`
+and +8.28% for `fsync`. Keep the DEV-263(4) headline at 1.277 pending two
+qualifying sittings and a paired-ratio handoff to both consumers.
 
 ## Profiling a row
 
