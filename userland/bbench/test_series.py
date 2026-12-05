@@ -13,6 +13,30 @@ def receipt(sample, error=None, **metrics):
     return {"sample": sample, "error": error, "wall_ns": 5 * 10**9, "metrics": metrics}
 
 
+class PairedRows(unittest.TestCase):
+    def test_round_medians_use_matching_receipts_and_each_pair_gets_one_vote(self):
+        # Pair ratios are 4, 2, 1. Mixing successes from different ordinals in
+        # the second pair, or dividing the pooled system medians, changes the result.
+        def samples(times):
+            return [receipt(f"run-getpid-{n}", error="guest error" if value is None else None,
+                            getpid_ns=value)
+                    for n, value in enumerate(times, 1)]
+
+        linux = {"getpid": samples([8, 12, 20, 200, 100, 100, None, 50])}
+        breenix = {"getpid": samples([30, 50, 40, None, 100, 100, 10, None])}
+        rows = series.paired_rows(linux, breenix, round_size=2)
+        self.assertEqual(rows["process.getpid"], {
+            "median": 2.0, "min": 1.0, "max": 4.0,
+            "attempts": 4, "pairs": {"1": 4.0, "2": 2.0, "3": 1.0},
+        })
+
+    def test_throughput_uses_linux_over_breenix(self):
+        linux = {"tcp-send": [receipt("run-tcp-send-1", bytes=1000, tcp_ns=100)]}
+        breenix = {"tcp-send": [receipt("run-tcp-send-1", bytes=1000, tcp_ns=400)]}
+        rows = series.paired_rows(linux, breenix, round_size=5)
+        self.assertEqual(rows["network.tcp-guest-to-host"]["median"], 4.0)
+
+
 class AttributionRows(unittest.TestCase):
     def write(self, groups, **kwargs):
         temp = tempfile.TemporaryDirectory()
