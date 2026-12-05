@@ -25,8 +25,8 @@ const METRICS: [&str; 7] = [
     "lock acquisitions",
 ];
 // The same replay, with its one-sync-per-shard create schedule, and counters
-// run on detached origin/main 46cd12aa7. The old decoder has no payload
-// accumulation to instrument.
+// run on detached origin/main 46cd12aa7 and again on 8a37ff223, which gave
+// the same totals. The old decoder has no payload accumulation to instrument.
 const MAIN_TOTAL: [u64; 7] = [296, 0, 2_255, 592, 30_418, 422, 92_731];
 
 #[test]

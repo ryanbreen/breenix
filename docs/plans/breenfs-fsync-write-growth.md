@@ -183,8 +183,9 @@ acceptance boot, which ran out of space; moved aside, not deleted).
   boundary so two FS leaves split at different items. Under DEV-270(2) the
   create phase now syncs once after each shard but the last, which stays
   live when the stats start, so the FS tree's packing no longer depends on
-  when creates batch. That replay on detached origin/main 46cd12aa7 and at
-  this branch's head gives the same totals,
+  when creates batch. That replay on detached origin/main 46cd12aa7, on
+  origin/main 8a37ff223 (after #3572) and at this branch's head gives the
+  same totals,
   `[296, 0, 2255, 592, 30418, 422, 92731]`; those main figures are the new
   frozen totals, and the bound stays at no more than main.
 
