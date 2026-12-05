@@ -18,6 +18,9 @@ pub mod ethernet;
 pub mod icmp;
 pub mod ipv4;
 pub(crate) mod loopback_pump;
+/// The judgment of the boot test `loopback_pump_does_not_busy_spin`.
+#[cfg(any(feature = "boot_tests", feature = "btrt"))]
+pub mod loopback_pump_window;
 pub(crate) mod packet;
 mod rx_claim;
 mod rx_poll;
@@ -322,6 +325,11 @@ static LOOPBACK_RETRY_DEPTH: AtomicUsize = AtomicUsize::new(0);
 /// after the other is not, since a context between the two can queue work and
 /// let go.
 static LOOPBACK_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// Loopback packets or segments ever queued. Counted with
+/// `LOOPBACK_IN_FLIGHT`, under the queue lock and before the depth store
+/// publishes the packet, so it moves before anything can see the packet. The
+/// softirq raise (`LOOPBACK_SOFTIRQ_RAISES`) comes only after the lock drops.
+static LOOPBACK_WORK_QUEUED_TOTAL: AtomicU64 = AtomicU64::new(0);
 /// Single-writer-under-lock atomic mirror of `LOOPBACK_QUEUE.len()`.
 /// Writers publish the new length immediately after each queue mutation.
 static LOOPBACK_QUEUE_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -494,9 +502,24 @@ pub(crate) fn loopback_queue_is_empty() -> bool {
     loopback_queue_depth() == 0
 }
 
+/// Loopback packets queued or being delivered (`LOOPBACK_IN_FLIGHT`).
+pub fn loopback_in_flight() -> usize {
+    LOOPBACK_IN_FLIGHT.load(Ordering::Acquire)
+}
+
+/// Loopback packets or segments ever queued (`LOOPBACK_WORK_QUEUED_TOTAL`).
+pub fn loopback_work_queued_total() -> u64 {
+    LOOPBACK_WORK_QUEUED_TOTAL.load(Ordering::Acquire)
+}
+
 /// Count one loopback packet or deferred segment as queued.
+///
+/// The total moves after the in-flight count, so a reader that sees the
+/// total move and then reads the in-flight count sees this packet counted
+/// there, or already handled.
 pub(crate) fn loopback_work_queued() {
     LOOPBACK_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+    LOOPBACK_WORK_QUEUED_TOTAL.fetch_add(1, Ordering::Release);
 }
 
 /// Uncount one loopback packet or deferred segment once it has been handled.

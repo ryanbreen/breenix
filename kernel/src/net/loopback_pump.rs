@@ -61,7 +61,9 @@ fn loopback_pump_fn() {
         #[cfg(target_arch = "x86_64")]
         crate::task::report_dispatch_strand_census_heartbeat();
 
-        LOOPBACK_PUMP_PASSES.fetch_add(1, Ordering::Relaxed);
+        // Release, paired with `loopback_pump_passes`: a reader that counts
+        // this pass also sees the queued count of the packet that woke it.
+        LOOPBACK_PUMP_PASSES.fetch_add(1, Ordering::Release);
         let more = super::drain_loopback_rounds(
             PUMP_ROUNDS_PER_PASS,
             super::LoopbackDrainSource::Pump,
@@ -86,7 +88,7 @@ fn loopback_pump_fn() {
 }
 
 pub fn loopback_pump_passes() -> u64 {
-    LOOPBACK_PUMP_PASSES.load(Ordering::Relaxed)
+    LOOPBACK_PUMP_PASSES.load(Ordering::Acquire)
 }
 
 pub fn loopback_pump_rearms() -> u64 {
