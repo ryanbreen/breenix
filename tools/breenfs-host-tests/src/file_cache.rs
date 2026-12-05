@@ -428,6 +428,39 @@ fn direct_reclaim_ages_promoted_pages_within_its_budget() {
     assert!(report.scanned <= 2 * RECLAIM_BATCH, "pages looked at: {report:?}");
 }
 
+/// The bbench sequential row after the compile rows (DEV-275(3)): a working
+/// set read again and again (the toolchain those rows run) sits at the
+/// inactive tail with each page referenced, and the clean pages of a file
+/// just written and synced sit behind it. A reclaim pass that may wait (the
+/// page daemon's, and an allocation's that may run one) frees the clean
+/// pages and gives the working set its second chance on the active list.
+/// Red at 9b3a8ebd8, where the pass stopped at its first call that only
+/// promoted referenced pages and freed 0: a write that needed a frame then
+/// failed with ENOMEM with the rest of the cache clean.
+#[test]
+fn a_waiting_pass_frees_the_clean_pages_behind_a_referenced_run() {
+    const WORKING: usize = 8 * RECLAIM_BATCH;
+    const STREAM: usize = 8 * RECLAIM_BATCH;
+    own_lru_pool();
+    let (fs, made) = files(3_406_018, &[b"tools", b"stream"], &[WORKING, 1]);
+    let tools = fs.open(made[0].0).unwrap();
+    let mut bytes = vec![0; made[0].1.len()];
+    for _ in 0..2 {
+        assert_eq!(fs.read(&tools, 0, &mut bytes), Ok(bytes.len()));
+        assert!(bytes == made[0].1, "the working set's bytes");
+    }
+    let stream = fs.open(made[1].0).unwrap();
+    let written: Vec<u8> = (0..STREAM * BLOCK_SIZE).map(|i| (i / BLOCK_SIZE) as u8 ^ 0xa5).collect();
+    write_at(&fs, &stream, 0, &written);
+    fs.fsync(&stream, false).unwrap();
+    assert_eq!((cached(&tools), cached(&stream)), (WORKING, STREAM), "the pages cached before the pass");
+
+    let report = page_daemon_pass(RECLAIM_BATCH);
+    assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
+    assert_eq!(cached(&tools), WORKING, "the working set lost pages to its second chance: {report:?}");
+    assert_eq!(cached(&stream), STREAM - RECLAIM_BATCH, "the stream's pages after the pass: {report:?}");
+}
+
 /// Under sustained pressure with 0 reclaimable pages, each pass frees 0.
 /// The round after such a pass waits its full period: its wait's early
 /// condition is false, so the daemon does not run pass after pass. Red at
