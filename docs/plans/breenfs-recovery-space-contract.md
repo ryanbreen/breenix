@@ -88,22 +88,44 @@ commit as on main before #3571 (`snapshot_ioctl.rs`
 #3572 review answers (DEV-39(2) details, each in `snapshot_ioctl.rs`):
 
 - **Per orphan, not per batch.** Pricing takes the longest prefix of
-  the closed orphans, fewest blocks first, whose settled deletion fits:
-  the whole batch first, then a binary search, one copy per halving.
-  Reason: one expensive orphan sent its whole batch to the service, and
-  each set taken is settled whole, so R is checked on the set itself
-  (`one_expensive_orphan_leaves_the_small_ones_to_one_commit`).
+  the closed orphans, fewest EXTENT and XATTR items first, whose settled
+  deletion fits: the whole batch first, then a binary search, one copy per
+  halving. Reason: one expensive orphan sent its whole batch to the
+  service, and each set taken is settled whole, so R is checked on the set
+  itself (`one_expensive_orphan_leaves_the_small_ones_to_one_commit`).
+- **Ordered by items, not data blocks** (second round). The key is the
+  EXTENT and XATTR items the inode holds, the measure the service's
+  batches count. Reason: data blocks leave XATTR items out, so a file of
+  600 XATTR items and no data block sorted first and sat in each prefix
+  tried (`an_xattr_heavy_orphan_leaves_the_small_ones_to_one_commit`).
 - **A trial that runs out of memory does not fit.** Those orphans go to the
   service, whose steps take no trial. Reason: returning the ENOMEM parked
   the generation and retried the same trial, so a sync could wait forever
   (`a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync`).
+- **Any heap refusal, by the VFS's own test** (second round). The trial
+  treats an error as a heap refusal when the VFS's errno mapping gives
+  ENOMEM (`heap_refused`), at each of its three sites. Reason: a
+  transaction map's refused node arrives as a metadata allocation failure,
+  which the plain ENOMEM match let through to park the generation (the same
+  check, run once per form).
 - **A second ROOT waits for the cleanup.** On a one-ROOT volume, snapshot
   creation publishes again while a closed orphan is still owned by the
-  service or not yet priced, and returns ENOSPC once a publication leaves
-  the live tree and the free stock unchanged. Reason: the snapshot kept
-  the closed file, and the two-ROOT volume then reclaimed it whole with no
-  grant, which at R + 600 failed the publication and the mount
+  service or not yet priced. Reason: the snapshot kept the closed file, and
+  the two-ROOT volume then reclaimed it whole with no grant, which at
+  R + 600 failed the publication and the mount
   (`snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open`).
+- **The wait must shrink the cleanup** (second round). The request waits
+  only while each publication lowers `orphan_cleanup_owed` (per orphan: 1,
+  1 more while unpriced, and its EXTENT and XATTR items), so it waits at
+  most as many publications as its first check found owed. A publication
+  that does not lower it returns ENOSPC when the live tree and the free
+  stock are unchanged, and EAGAIN otherwise; no second ROOT is made while
+  cleanup is owed. Reason: each step changes the live tree, so a writer
+  closing orphans faster than the service clears them held the request
+  for as long as it ran
+  (`snapshot_does_not_wait_on_growing_orphan_cleanup`). A publication that
+  spends its one step on a live file's pending trim also returns EAGAIN;
+  the caller retries.
 
 DEV-39(2) details:
 
