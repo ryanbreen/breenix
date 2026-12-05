@@ -379,6 +379,9 @@ static V_RELEASED: AtomicBool = AtomicBool::new(false);
 /// `V_RELEASED` once U had read T's saved ELR.
 static V_RELEASED_AT_READ: AtomicBool = AtomicBool::new(false);
 static U_READ: AtomicBool = AtomicBool::new(false);
+/// U stopped waiting before T injected and read nothing (its stop ends V's
+/// hold through `U_READ`).
+static U_GAVE_UP: AtomicBool = AtomicBool::new(false);
 static INJECTED: AtomicBool = AtomicBool::new(false);
 static T_DONE: AtomicBool = AtomicBool::new(false);
 static T_TID: AtomicU64 = AtomicU64::new(0);
@@ -734,6 +737,7 @@ fn reader_a() {
     let deadline = now_ns() + 2 * WAIT_NS;
     while !INJECTED.load(Ordering::SeqCst) {
         if T_DONE.load(Ordering::SeqCst) || now_ns() >= deadline {
+            U_GAVE_UP.store(true, Ordering::SeqCst);
             U_READ.store(true, Ordering::SeqCst);
             return;
         }
@@ -852,7 +856,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     }
     let mut out = [0usize; PEEK];
     let depot_before = slab_fixture::contents(CPU_A, &mut out).depot;
-    for flag in [&PARTNER_READY, &V_HOLDING, &V_RELEASED, &V_RELEASED_AT_READ, &U_READ, &INJECTED, &T_DONE, &T_SLOW, &W_RAN, &T_ASK, &T_RETURNED, &T_RETURNED_AT_READ, &W_GAVE_UP] {
+    for flag in [&PARTNER_READY, &V_HOLDING, &V_RELEASED, &V_RELEASED_AT_READ, &U_READ, &U_GAVE_UP, &INJECTED, &T_DONE, &T_SLOW, &W_RAN, &T_ASK, &T_RETURNED, &T_RETURNED_AT_READ, &W_GAVE_UP] {
         flag.store(false, Ordering::SeqCst);
     }
     READ_CPU.store(u64::MAX, Ordering::SeqCst);
@@ -905,6 +909,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let in_window = (switch_lo..=boundary.elr()).contains(&switched_at);
     let returned_at_read = T_RETURNED_AT_READ.load(Ordering::SeqCst);
     let b_free = migrate && V_RELEASED_AT_READ.load(Ordering::SeqCst);
+    let u_gave_up = migrate && U_GAVE_UP.load(Ordering::SeqCst);
     // An ELR in the window is T's own suspension only while T's injected
     // window has not returned: after it, the window holding T is a later
     // one (the closure box's free), whose ELR does not order T's push. And
@@ -916,6 +921,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
         hi: boundary.elr(),
         returned: returned_at_read,
         b_free,
+        gave_up: u_gave_up,
     });
     let switched = order == Order::PartnerFirst;
     // A drain that ran in a later entry than the injected one (the injected

@@ -39,6 +39,11 @@ pub struct Read {
     /// read, so T was free to run on B. False for Preempt, which has no
     /// holder.
     pub b_free: bool,
+    /// Migrate: U stopped waiting for T's injection and read nothing. Its
+    /// stop ends V's hold, so T was free to run on B whenever it then
+    /// injected. False for Preempt, whose give-up the oracle handles before
+    /// the order.
+    pub gave_up: bool,
 }
 
 /// The order a read sets for the case's expectation.

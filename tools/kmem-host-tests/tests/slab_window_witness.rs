@@ -17,6 +17,7 @@ fn read(k: u64, elr: u64, returned: bool, b_free: bool) -> Read {
         hi: START + 4 * k,
         returned,
         b_free,
+        gave_up: false,
     }
 }
 
@@ -37,6 +38,28 @@ fn the_gate_failure_read_after_v_let_b_go_places_t_nowhere() {
         !places_t(recorded),
         "U read after V stopped holding CPU B and T's window returned; T ran it on B, but the read gave {:?}",
         order(recorded),
+    );
+}
+
+/// U stopped waiting before T injected (its deadline passed while T was
+/// kept off CPU A), so it read nothing: `T_SWITCHED_AT` keeps its reset
+/// value and `T_RETURNED_AT_READ` its false. U's stop ends V's hold, so T,
+/// injecting after it, migrates to B and pops b2 there. Review of #3580:
+/// that read must not put T first on A, where the oracle expects a2.
+#[test]
+fn a_migrate_read_u_gave_up_on_places_t_nowhere() {
+    let never_read = Read {
+        elr: u64::MAX,
+        lo: START,
+        hi: START,
+        returned: false,
+        b_free: false,
+        gave_up: true,
+    };
+    assert!(
+        !places_t(never_read),
+        "U read nothing and its stop let V release CPU B, but the read gave {:?}",
+        order(never_read),
     );
 }
 
