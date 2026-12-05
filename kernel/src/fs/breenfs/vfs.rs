@@ -7228,7 +7228,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Mutation permission precedes any fsync-class work on a read mount.
         self.foreground_lock()?.writable()?;
         if create {
-            // The cut of the last publication that left orphan cleanup owed.
+            // The orphan cleanup owed after the last publication that left
+            // some, with the live tree and the free stock it left.
             let mut owed_at = None;
             loop {
                 #[cfg(test)] measurement::snapshot_syncing();
@@ -7246,16 +7247,24 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // A second ROOT waits for the closed orphans a one-ROOT
                 // volume still owes outside main's reclaim (#3572 review):
                 // the snapshot would keep the closed files, and the volume
-                // would then reclaim them whole with no grant. Each
-                // publication takes a service step or promotes stock; one
-                // that leaves the live tree and the free stock as they were
-                // could not step, so the volume is at its floor.
-                if state.files.owes_orphan_cleanup() {
-                    let cut = (state.files.root_pointer(), state.files.free_capacity());
-                    if owed_at == Some(cut) {
-                        return Err(Errno(ENOSPC));
+                // would then reclaim them whole with no grant. The request
+                // waits only while each publication lowers the cleanup owed,
+                // so it waits at most as many publications as the first
+                // check found owed. A publication that does not lower it
+                // either left the live tree and the free stock as they were
+                // (the volume is at its floor: ENOSPC), or spent its step
+                // elsewhere or met orphans closed faster than the service
+                // clears them (EAGAIN); either way the request returns
+                // rather than wait on a writer.
+                let owed = state.files.orphan_cleanup_owed();
+                if let Some(owed) = state.observed(owed)? {
+                    let volume = (state.files.root_pointer(), state.files.free_capacity());
+                    if let Some((last, last_volume)) = owed_at {
+                        if owed >= last {
+                            return Err(Errno(if volume == last_volume { ENOSPC } else { EAGAIN }));
+                        }
                     }
-                    owed_at = Some(cut);
+                    owed_at = Some((owed, volume));
                     drop(state);
                     continue;
                 }
