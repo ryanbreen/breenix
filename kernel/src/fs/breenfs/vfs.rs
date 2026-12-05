@@ -520,6 +520,9 @@ mod lock_order;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/dirty_limit_checks.rs"]
 mod dirty_limit_checks;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/fsync_growth.rs"]
+mod fsync_growth;
 
 // Extended attributes use ABI errno 61 for an absent attribute.
 const ENODATA: i32 = 61;
