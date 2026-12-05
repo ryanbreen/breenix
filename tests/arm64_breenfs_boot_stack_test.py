@@ -11,7 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The three budgets walk the direct-call graph from its root to its leaf, not a
+# The budgets walk the direct-call graph from each root to its leaf, not a
 # fixed list: a list missed the frames later commits put between its entries,
 # and failed outright once LLVM inlined a listed function.
 #
@@ -45,6 +45,13 @@ PREPARE_LEAF = ("kernel::fs::breenfs::ops::Files$LT$S$GT$::prepare_commit_trimmi
 # out, was 18,608 bytes (publication) and 14,624 bytes (recovery) in a
 # static walk of 30fde13dc's production kernel.
 PREPARE_RESERVE = 20 * 1024
+# The multi-ROOT recovery prepares the orphan deletion on its private view,
+# then writes it through commit_prepared_files and write_prepared. Require
+# the write below reclaim_orphans because the single-ROOT service can also
+# call write_direct. Leave a page for the indirect block-device calls.
+ORPHAN_RECOVERY = "kernel::fs::breenfs::recover::reclaim_orphans::"
+ORPHAN_WRITE_LEAF = ("kernel::fs::breenfs::commit::PreparedCommit::write_direct::",)
+PUBLICATION_MIN_FREE = 24 * 1024
 
 
 def frame_size(disassembly, required=True):
@@ -158,11 +165,21 @@ def check(kernel, objdump, path):
 
     over = []
 
-    def budget(name, stack_size, root, leaves, reserve):
+    def budget(name, stack_size, root, leaves, reserve, *, via=None, min_free=0):
+        if via is not None:
+            _, prefix = heaviest_chain(graph, root, (via,))
+            root = via
+        else:
+            prefix = []
         total, chain = heaviest_chain(graph, root, leaves)
-        report = (f"{name}: {total + reserve} bytes of {stack_size} available "
+        total += sum(size for size, _ in prefix[:-1])
+        chain = prefix[:-1] + chain
+        used = total + reserve
+        free = stack_size - used
+        report = (f"{name}: {used} bytes of {stack_size} used, {free} bytes free "
+                  f"(minimum {min_free}; reserve {reserve}) "
                   f"(frames: {[size for size, _ in chain]})")
-        if total + reserve > stack_size:
+        if free < min_free:
             over.append(report + "\n" + "\n".join(f"  {size:6} {name}" for size, name in chain))
         print(report)
 
@@ -174,13 +191,16 @@ def check(kernel, objdump, path):
         # (about 15 KB deepest in a static call-graph walk on 2026-12-04).
         budget("early BreenFS single-root recovery", boot_size, BOOT_ROOT, SINGLE_ROOT_LEAF, 272 + 16384)
         budget("early BreenFS orphan preparation", boot_size, BOOT_ROOT, PREPARE_LEAF, 272 + PREPARE_RESERVE)
+        budget("early BreenFS multi-ROOT orphan write", boot_size, BOOT_ROOT, ORPHAN_WRITE_LEAF,
+               272 + 4096, via=ORPHAN_RECOVERY)
     if path in ("both", "publication"):
         # ARM64 kernel_stack.rs gives the worker 128 KiB. Leave a page for
         # the allocator below the space copy, the thread entry and its trap
         # frame. The saved worker fault crossed into the 4 KiB guard.
-        budget("BreenFS publication freeze", 128 * 1024, PUBLICATION_ROOT, PUBLICATION_LEAF, 4096)
+        budget("BreenFS publication freeze", 128 * 1024, PUBLICATION_ROOT, PUBLICATION_LEAF,
+               4096, min_free=PUBLICATION_MIN_FREE)
         budget("BreenFS publication preparation", 128 * 1024, PUBLICATION_ROOT, PREPARE_LEAF,
-               4096 + PREPARE_RESERVE)
+               4096 + PREPARE_RESERVE, min_free=PUBLICATION_MIN_FREE)
     if over:
         raise SystemExit("\n".join(over))
 
