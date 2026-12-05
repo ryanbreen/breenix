@@ -1724,7 +1724,23 @@ pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -
 /// are gone, not when the tail of the inactive list happens to hold a run
 /// of referenced or busy pages (DEV-275(3)).
 pub(crate) fn reclaim_for_allocation(frames: usize) -> usize {
-    page_daemon_pass_in(lru_zones(), frames.saturating_add(RECLAIM_BATCH)).freed
+    let want = frames.saturating_add(RECLAIM_BATCH);
+    let report = page_daemon_pass_in(lru_zones(), want);
+    for (slot, value) in LAST_ALLOCATION_PASS.iter().zip([want, report.scanned, report.freed, report.promoted, report.kept]) {
+        slot.store(value as u64, Ordering::Relaxed);
+    }
+    report.freed
+}
+
+/// The last `reclaim_for_allocation` pass: its want, then the pages it
+/// scanned, freed, promoted and kept.
+static LAST_ALLOCATION_PASS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// The last waiting pass an allocation ran (`reclaim_for_allocation`): want,
+/// scanned, freed, promoted, kept. For a caller that reports a memory
+/// failure it was handed. Lock-free.
+pub(crate) fn last_allocation_pass() -> [u64; 5] {
+    core::array::from_fn(|slot| LAST_ALLOCATION_PASS[slot].load(Ordering::Relaxed))
 }
 
 /// The page cache's shrinker in E1's registry (12.4): after the slab and

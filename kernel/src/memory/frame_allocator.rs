@@ -653,6 +653,12 @@ fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx,
                 passes += 1;
                 continue;
             }
+            // A refusal after the slow path is the allocator's last one, as a
+            // block's or the heap's is (`kmem::last_failure`); a slab page's
+            // attempt without it is the slab layer's to retry.
+            Err(error) if reclaim => {
+                return Err(super::kmem::STATS.note_last(core::alloc::Layout::new::<[u8; 4096]>(), ctx, error));
+            }
             Err(error) => return Err(error),
         };
         match meta.claim(found, site, owner) {
