@@ -767,6 +767,76 @@ fn a_pricing_failure_never_fails_the_sync() {
     assert!(cut.inode && cut.extents < 1800 && cut.units >= cut.r0, "the service's first step: {cut:?}");
 }
 
+// #3572 review Major, DEV-266(2): whatever the number of ROOTs, orphan
+// cleanup may not fail a commit. A volume holding two ROOTs has no bounded
+// service, and before the fix its publication deleted a closed orphan whole,
+// with no grant, whether or not the deletion fit. A 2,000-extent temp file is
+// unlinked while open, and a read-only snapshot is made while it is open, so
+// the request's owed list cannot hold it. A fill file then takes the volume
+// to where writes are refused, and the temp file is closed. Its deletion is
+// made not to fit by failing its pricing trial with ENOSPC, which DEV-265(2a)
+// makes "does not fit": on this host volume a release may spend the global
+// reserve, which is more than the deletion costs (DEV-39(2), recorded in the
+// plan). The fsync returns Ok, the mount stays writable, and the temp file's
+// items and ORPHAN item are still in the live ROOT. With the trial no longer
+// failing, the next fsync deletes the temp file: it is cleaned once it fits.
+#[test]
+fn an_orphan_that_does_not_fit_a_low_space_two_root_volume_stays_recorded() {
+    use crate::breenfs::ops;
+    const EXTENTS: u64 = 2000;
+    let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let temp = fs.create(2, b"temp", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let node = fs.open(temp).unwrap();
+    for page in 0..EXTENTS {
+        fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+            &[8; 4096]).unwrap();
+    }
+    fs.sync().unwrap();
+    assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+    let dir = fs.open(2).unwrap();
+    assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY), Ok(0));
+    // Fill until a write right after a sync is refused.
+    let fill = fs.create(2, b"fill", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+    let filling = fs.open(fill).unwrap();
+    let chunk = vec![9u8; 256 * 1024];
+    let mut offset = 0;
+    for size in [chunk.len(), 4096] {
+        loop {
+            let mut wrote = false;
+            while let Ok(result) = fs.write(&filling, WriteReq { at: WriteAt::Offset(offset), limit: u64::MAX,
+                clear_setid: false }, &chunk[..size]) {
+                offset += result.bytes as u64;
+                wrote = true;
+            }
+            fs.sync().unwrap();
+            if !wrote { break; }
+        }
+    }
+    drop(filling);
+    let free = {
+        let device = Device(Arc::new(RecordingDevice::new(recorder.durable_image()).unwrap()));
+        recover::recover(&device, false).unwrap().free_blocks
+    };
+    drop(node);
+    measurement::refuse_pricing(Some(ops::Error::ENOSPC));
+    let synced = fs.sync();
+    measurement::refuse_pricing(None);
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    let later = fs.create(2, b"later", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).map(|_| ());
+    println!("TWO_ROOT_ORPHAN fill_bytes={offset} free_blocks={free} sync={synced:?} items_by_root={held:?} \
+        orphans={orphans} later_create={later:?}");
+    assert_eq!(synced, Ok(()), "the fsync after the close");
+    assert_ne!(later, Err(Errno(EROFS)), "the mount latched read-only");
+    assert!(held.len() == 2 && held[0].1 > 0 && orphans > 0,
+        "the temp file is no longer recorded: items by ROOT {held:?}, ORPHAN items {orphans}");
+    let synced = fs.sync();
+    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    println!("TWO_ROOT_ORPHAN_FITS sync={synced:?} items_by_root={held:?} orphans={orphans}");
+    assert_eq!((synced, held[0].1, orphans), (Ok(()), 0, 0), "the temp file once it fits: items by ROOT {held:?}");
+    fs.shutdown("two-root-orphan", u64::MAX).unwrap();
+}
+
 // DEV-259(4), #3542 review Minor: R0 is pinned, in value and in effect. Its
 // units at heights (0, 0), (1, 1), (2, 1) and (2, 2) are 7, 100, 139 and
 // 265. One unit above R0 on the 1,800-extent orphan (heights (2, 1)), the
