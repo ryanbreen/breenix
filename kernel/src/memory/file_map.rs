@@ -1483,6 +1483,9 @@ pub(crate) struct ReclaimReport {
     pub freed: usize,
     /// A zone's lists were busy, and the call stopped (direct reclaim).
     pub busy: bool,
+    /// Referenced pages the scans moved to the active list (12.1): progress
+    /// for a waiting pass even when the call freed 0 pages.
+    pub promoted: usize,
 }
 
 /// An isolated page's custody during a scan: its cache, held so it is not
@@ -1546,7 +1549,11 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
                 if lists.inactive_len() * 2 < lists.active_len() {
                     lists.age_active(&mut DescLinks, budget);
                 }
+                let listed = lists.inactive_len();
                 let count = lists.scan_inactive(&mut DescLinks, budget, &mut batch[..budget]);
+                // The pages the scan looked at and did not isolate went to
+                // the active list.
+                let promoted = listed - lists.inactive_len() - count;
                 for (slot, &pfn) in batch[..count].iter().enumerate() {
                     let frame = frame_of(pfn);
                     let desc = desc(frame);
@@ -1570,13 +1577,14 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
                         }
                     }
                 }
-                count
+                (count, promoted)
             });
-            let Some(isolated) = isolated else {
+            let Some((isolated, promoted)) = isolated else {
                 report.busy = true;
                 RECLAIM_BUSY.fetch_add(1, Ordering::Relaxed);
                 return report;
             };
+            report.promoted += promoted;
             report.scanned += budget;
             report.isolated += isolated;
             RECLAIM_SCANNED.fetch_add(budget as u64, Ordering::Relaxed);
@@ -1665,8 +1673,13 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
 
 /// One page-daemon pass (12.4): reclaim `want` frames, waiting for the
 /// zones' list locks, in calls of at most one batch past what is left,
-/// until `want` are free or a call frees nothing.
-/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page.
+/// until `want` are free or a call makes no progress. A call that only
+/// promoted referenced pages to the active list made progress: the clean
+/// pages behind them are the next call's (DEV-275(3)). Promotions are
+/// bounded by the pages the lists held when the pass began, since a
+/// promoted page loses its reference bit and comes back, if aged, as a
+/// candidate; so is the pass.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page and a_waiting_pass_frees_the_clean_pages_behind_a_referenced_run.
 #[cfg(test)]
 pub(crate) fn page_daemon_pass(want: usize) -> ReclaimReport {
     page_daemon_pass_in(lru_zones(), want)
@@ -1674,17 +1687,33 @@ pub(crate) fn page_daemon_pass(want: usize) -> ReclaimReport {
 
 /// `page_daemon_pass` over the zones in `zones` only.
 pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -> ReclaimReport {
+    let listed: usize = zones
+        .clone()
+        .map(|zone| with_lru(zone, true, |lists| lists.inactive_len() + lists.active_len()).unwrap_or(0))
+        .sum();
     let mut total = ReclaimReport::default();
     while total.freed < want {
         let report = reclaim_zones(zones.clone(), want - total.freed, true);
         total.scanned += report.scanned;
         total.isolated += report.isolated;
         total.freed += report.freed;
-        if report.freed == 0 {
+        total.promoted += report.promoted;
+        if report.freed == 0 && (report.promoted == 0 || total.promoted >= listed) {
             break;
         }
     }
     total
+}
+
+/// The reclaim an allocation in a context that may wait for the lists'
+/// locks runs once its direct reclaim (the shrinkers, bounded and with
+/// `try_lock` only) came up short: a page-daemon pass for its `frames` and
+/// one batch more (E3 plan 12.4, E1 7.2 step 4b). Returns the frames freed.
+/// So an allocation is refused only once the clean, unmapped cache pages
+/// are gone, not when the tail of the inactive list happens to hold a run
+/// of referenced or busy pages (DEV-275(3)).
+pub(crate) fn reclaim_for_allocation(frames: usize) -> usize {
+    page_daemon_pass_in(lru_zones(), frames.saturating_add(RECLAIM_BATCH)).freed
 }
 
 /// The page cache's shrinker in E1's registry (12.4): after the slab and

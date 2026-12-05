@@ -2356,6 +2356,13 @@ E1-10 implementation decisions (DEV-39(2)):
 - The x86 `testing` contract checks that TSS.RSP0 lies in the stack window, in place of PML4 slot 402.
 - `place_kernel_pools`, `KernelPools` and `KERNEL_POOL_ALIGN` go from the boot contract and the kernel, with their
   tests; `with_kernel_pools` becomes `frame_pool_over`, which carves no pool.
+- **DEV-275(3): a page-at-a-time fallback after all.** When no buddy block of a stack's order is free,
+  `kstack_core::allocate` maps the stack from single frames (`Space::back_frames`), each claimed as
+  `allocate_frame` claims one, because 5.5's grouping does not keep order-5 blocks free: page-cache frames are
+  classed unmovable (`frame_allocator::file_class`) and E1 has no compaction (2.2). In bbench run
+  hl-seqmem-20261205-b clone failed for kernel stacks with 1.16 GB of 2 GB free once the cache was spread
+  through memory. The window already maps a stack page by page and gives its frames back one by one after the
+  flush, so the block stays the first choice and the window's release path is unchanged.
 
 ### E1-11 to E1-20: the OOM conversions
 

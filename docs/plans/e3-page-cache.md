@@ -3058,6 +3058,20 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   `tools/vfs-host-tests/tests/mapped_coherence.rs` through `HostBinding::fault`, which runs the
   production frame choice, fill, cluster, entry flags and fault-around window, not through
   `tools/pagetable-host-tests`' `resolve_fault` seam, whose fixture has no file cache.
+- **DEV-275(3), a waiting pass runs through referenced runs (12.4).** `page_daemon_pass_in` goes on
+  after a call that freed 0 pages if that call promoted referenced pages to `active`, bounded by the pages
+  the lists held when the pass began, because a pass that stopped there left the clean pages behind a
+  run of repeatedly read toolchain pages untouched and the bbench sequential row's write failed with
+  ENOMEM. The shrinker's own call keeps E1's bound of its target plus one batch.
+- **DEV-275(3), sleeping direct reclaim without the sleep (12.4).** A `Normal` frame or heap request
+  whose direct reclaim came up short runs that waiting pass itself (`file_map::reclaim_for_allocation`)
+  when interrupts are enabled, and is then tried again, instead of waking the page daemon and parking
+  on its progress sequence, because the pass needs no I/O and the writer that allocates holds the mount
+  lock the daemon-side commit can need. It spins for the lists' locks, which no holder keeps across an
+  allocation, and takes each cache's lock with `try_lock`, so 15's lock order is unchanged.
+- **DEV-275(3), `/proc/meminfo` (16).** `Cached` is the resident page-cache pages, `Buffers` the block
+  cache's resident bytes and `MemAvailable` MemFree plus the page cache less its charged dirty frames,
+  because the fields read 0 and MemFree while the page cache held hundreds of megabytes.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 
