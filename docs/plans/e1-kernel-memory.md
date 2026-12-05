@@ -3069,9 +3069,10 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
     xattr run in `staged_whole`, and the inode stores go through `vfs.rs` `store_inode`
     (`Files::prepare`, then `apply_prepared`). The Normal-context retry was not chosen, because a
     planned edit returns ENOMEM before its first change whatever context refused it.
-  - A touch refused this way stays pending and the next lookup applies it. The check's Touch case
-    compares the stamp only when the edit succeeds, because the getattr that reads it back can
-    itself return ENOMEM after the touch applied.
+  - A touch refused this way stays pending and the next lookup applies it (review M2 below). The
+    check's Touch case compares the stamp on success, and after a refusal it retries the lookup
+    unrefused and compares then, because the getattr that reads it back can itself return ENOMEM
+    after the touch applied.
   - The three latch lines end with the allocator's last refusal (`vfs.rs` `LastRefusal`:
     `kmem_cause` with its zone and order or its window, `kmem_ctx`, `kmem_size`), or the token
     `kmem_cause=none`. Deviation: it is the allocator's last refusal, not necessarily the edit's,
@@ -3089,6 +3090,26 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
     utimes, xattr set and remove, each EIO with the mount latched).
   - The OOM inventory gains eight E1-15 rows for the 11 BreenFS sites the scan reported unowned,
     each a push or extend into room a `try_reserve` took for it.
+  - Review of #3581:
+    - M1, a planned merge that no plan sized. `btree::plan` sizes the neighbours each change has
+      in the tree before the operation. removexattr's bucket delete can empty and remove the
+      bucket's leaf, and the inode store then merged an under-quarter inode leaf with the leaf
+      beyond it. The merge grew the planned copy past its room: a heap request after the first
+      change. Deviation (DEV-39(2)): a planned FS-tree change merges only when
+      `Edit::merge_reserved` finds the sibling planned or the store's own unshared node, room in
+      the left node, and a spare for any split. Otherwise the child stays under a quarter full.
+      Reason: merging is a space policy, not a correctness rule. Recovery's shrinking deletes
+      already leave such nodes, and the checker only warns on them. Planning each change against
+      the tree its predecessors leave would change the planner's structure. Check:
+      `planned_merge::a_merge_no_plan_sized_takes_no_heap_request`.
+    - M2, a refused touch lost its stamps. `apply_touches` took them before the store. A refusal
+      that leaves the mount writable now gives them back (`TouchedTimes::restore`) and queues
+      the inode again. The Touch sweep retries the lookup after each refusal and requires the
+      stamp.
+    - M3, `scan_space`'s visited set was a `BTreeSet` with an infallible insert. It is an
+      `OrderedSet` now, and its inventory row names the set. Check:
+      `a_refused_space_scan_reports_out_of_memory`, which sweeps in a child process because a
+      refusal in an infallible container aborts.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 

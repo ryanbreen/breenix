@@ -227,7 +227,7 @@ fn a_refused_publication_never_latches() { sweep(Edit::Publish); }
 
 /// Review M3: mount recovery's SPACE scan (`recover.rs` `scan_space`, which
 /// `space_items` runs) answers each refused allocation with a memory error,
-/// the policy its E1-15 inventory row states, and never aborts. A refusal inside an infallible container aborts the
+/// the policy its E1-15 inventory row states, rather than aborting. A refusal inside an infallible container aborts the
 /// process, so the sweep runs in a child.
 #[test]
 fn a_refused_space_scan_reports_out_of_memory() {
@@ -326,7 +326,7 @@ mod planned_merge {
         fn put_decoded(&mut self, node: Node) -> Result<(), btree::Error> {
             self.put_decoded_arc(Arc::new(node))
         }
-        // Room for every node the edits stage is reserved before they run.
+        // `remove_bucket` reserves room for the staged nodes before the edits run.
         fn put_decoded_arc(&mut self, node: Arc<Node>) -> Result<(), btree::Error> {
             match self.find(node.header.addr) {
                 Some(i) => self.nodes[i] = node,

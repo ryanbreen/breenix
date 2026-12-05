@@ -306,8 +306,8 @@ pub trait NodeStore {
     /// entries. False if the store holds no such copy.
     fn reserve_owned(&mut self, _: BlockPtr, _: usize) -> Result<bool, Error> { Ok(false) }
     /// The store's own unshared node at `ptr`, which `take_decoded` hands
-    /// over without a copy, or None. A planned merge reads it before taking
-    /// it (`Edit::merge_reserved`).
+    /// over without a copy, if the store holds one. A planned merge reads it
+    /// before taking it (`Edit::merge_reserved`).
     fn unshared(&self, _: BlockPtr) -> Option<&Arc<Node>> { None }
 }
 
