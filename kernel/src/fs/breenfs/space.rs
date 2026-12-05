@@ -31,7 +31,10 @@ pub const PROMOTE_BATCH: usize = 64;
 /// back to the best fit by length.
 const GOAL_PROBE: usize = 16;
 /// Blocks in one FS or SPACE node allocation (design 2.4).
-const NODE_BLOCKS: u64 = 4;
+pub(super) const NODE_BLOCKS: u64 = 4;
+/// A free range of this many blocks takes the node cursor when it leaves
+/// its range: room for sixteen nodes, so one commit's copies share a write.
+const NODE_CLUSTER: u64 = 16 * NODE_BLOCKS;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -504,6 +507,28 @@ impl FreeIndex {
             return Some((s, l));
         }
         None
+    }
+    /// Choose one node near `goal`, the end of the mount's last node: the free
+    /// range starting at the goal; else the nearest range of at least
+    /// NODE_CLUSTER blocks within GOAL_PROBE ranges after the goal, then
+    /// before it; else the smallest such range; else the smallest range that
+    /// fits. Every choice is a range's first node, so it uses exactly one node
+    /// unit and leaves no new hole, and successive nodes fill one range, so a
+    /// commit's copies are written together (DEV-264(3)).
+    pub fn choose_node(&self, goal: u64) -> Option<(u64, u64)> {
+        if self.by_start.get(&goal).is_some_and(|&l| l >= NODE_BLOCKS) {
+            return Some((goal, NODE_BLOCKS));
+        }
+        let cluster = |&(_, &l): &(&u64, &u64)| { preemption_point(); l >= NODE_CLUSTER };
+        let near = self.by_start.range(goal.saturating_add(1)..).take(GOAL_PROBE).find(cluster)
+            .or_else(|| self.by_start.range(..goal).rev().take(GOAL_PROBE).find(cluster));
+        if let Some((&s, _)) = near {
+            return Some((s, NODE_BLOCKS));
+        }
+        if let Some(&(_, s)) = self.by_length.range((NODE_CLUSTER, 0)..).next() {
+            return Some((s, NODE_BLOCKS));
+        }
+        self.choose(NODE_BLOCKS, None, false)
     }
     /// Select a data allocation that leaves the queued edits' blocks and
     /// complete node units intact. Prefer the normal placement, then try

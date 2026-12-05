@@ -97,8 +97,9 @@ impl DeadNodes {
 
 /// Mount-owned space state carried from a settled transaction into the next
 /// one, so no transaction walks FREE or PENDING on disk: the DEAD index, the
-/// space-tree node count, the FREE index, the quarantine this mount wrote and
-/// the end of the last data allocation (the goal for a file with no extent).
+/// space-tree node count, the FREE index, the quarantine this mount wrote,
+/// the end of the last data allocation (the goal for a file with no extent)
+/// and the end of the last node allocation (the goal for the next node).
 #[derive(Default)]
 pub struct SpaceState {
     dead: DeadNodes,
@@ -106,6 +107,7 @@ pub struct SpaceState {
     free: space::FreeIndex,
     quarantine: space::Quarantine,
     data_goal: u64,
+    node_goal: u64,
     // The device's oldest pinned generation (E2 design 7.1), kept current by
     // the mount's pin table: allocation-time promotion runs inside tree
     // edits, which take no bound argument. Unset outside a mount.
@@ -117,6 +119,7 @@ pub struct SpaceState {
 struct SpaceUndo {
     dead_added: Vec<u64>,
     data_goal: u64,
+    node_goal: u64,
     space_nodes: u64,
     generation: u64,
 }
@@ -130,6 +133,7 @@ impl SpaceState {
             free: self.free.try_clone()?,
             quarantine: self.quarantine.try_clone()?,
             data_goal: self.data_goal,
+            node_goal: self.node_goal,
             reuse_bound: self.reuse_bound.clone(),
             journal: None,
         })
@@ -139,6 +143,7 @@ impl SpaceState {
         assert!(self.journal.replace(SpaceUndo {
             dead_added: Vec::new(),
             data_goal: self.data_goal,
+            node_goal: self.node_goal,
             space_nodes: self.space_nodes,
             generation,
         }).is_none());
@@ -152,6 +157,7 @@ impl SpaceState {
             }
             self.quarantine.discard_generation(undo.generation);
             self.data_goal = undo.data_goal;
+            self.node_goal = undo.node_goal;
             self.space_nodes = undo.space_nodes;
         }
         Ok(())
@@ -180,6 +186,7 @@ impl SpaceState {
             dead: self.dead.try_clone()?,
             space_nodes: self.space_nodes,
             data_goal: self.data_goal,
+            node_goal: self.node_goal,
             ..Self::default()
         })
     }
@@ -510,6 +517,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             free,
             quarantine,
             data_goal: 0,
+            node_goal: 0,
             reuse_bound: None,
             journal: None,
         };
@@ -551,6 +559,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     free,
                     quarantine,
                     data_goal: 0,
+                    node_goal: 0,
                     reuse_bound: None,
                     journal: None,
                 }
@@ -932,15 +941,27 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             *next = next.checked_add(length).ok_or(Error::Invalid)?;
             (start, length)
         } else {
-            let mut choice = self.state.free.choose(length, goal, false);
+            // A node follows the mount's last node, so one commit's copies go
+            // out in one write and their space edits stay in the same SPACE
+            // leaves, instead of each copy taking the smallest hole anywhere
+            // on the volume (DEV-264(3)).
+            let node_goal = (kind != Kind::Data && length == space::NODE_BLOCKS)
+                .then_some(self.state.node_goal);
+            let choose = |free: &space::FreeIndex, short: bool| match node_goal {
+                Some(node_goal) => free.choose_node(node_goal),
+                None => free.choose(length, goal, short),
+            };
+            let mut choice = choose(&self.state.free, false);
             if choice.is_none() && self.recovery.is_none() {
                 self.promote_eligible(u64::MAX)?;
-                choice = self.state.free.choose(length, goal, short_data);
+                choice = choose(&self.state.free, short_data);
             }
             let (start, chosen) = choice.ok_or(space::Error::ENOSPC)?;
             self.state.free.remove(start, chosen)?;
             if kind == Kind::Data {
                 self.state.data_goal = start.checked_add(chosen).ok_or(Error::Invalid)?;
+            } else if node_goal.is_some() {
+                self.state.node_goal = start.checked_add(chosen).ok_or(Error::Invalid)?;
             }
             (start, chosen)
         };
