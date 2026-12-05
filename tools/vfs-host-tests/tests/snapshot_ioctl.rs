@@ -98,7 +98,10 @@ fn single_root_unlink_cannot_spend_the_recovery_runway() {
 }
 
 fn recovery_space_image(kind: &str) -> Vec<u8> {
-    let path = std::env::temp_dir().join(format!("breenfs-{kind}-{}.img", std::process::id()));
+    // Checks running at once may build the same kind: each build has its own file.
+    static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nth = BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("breenfs-{kind}-{}-{nth}.img", std::process::id()));
     let fixture = concat!(env!("CARGO_MANIFEST_DIR"),
         "/../breenfs-host-tests/tests/fixtures/recovery_space.py");
     let output = std::process::Command::new("python3")
@@ -386,6 +389,63 @@ fn files_unlinked_while_open_on_a_volume_with_room_go_in_one_commit() {
     println!("TEMP_FILES files={FILES} extents={EXTENTS} closed={closed:?} open={open:?}");
     assert_eq!((closed.0, closed.2, closed.3), (1, 0, 0), "unlinked closed: {closed:?}");
     assert_eq!(open, closed, "unlinked while open (generations, U, files left, orphans) against closed");
+}
+
+/// The items `ino` holds in each ROOT of a durable image, by ROOT id (the
+/// live ROOT is 1), with the ORPHAN items in the live ROOT.
+fn items_by_root(image: Vec<u8>, ino: u64) -> (Vec<(u64, usize)>, usize) {
+    use crate::breenfs::{btree, ops::key};
+    // ops::ORPHAN_OBJECT, the object that holds the ORPHAN items.
+    const ORPHAN_OBJECT: u64 = 0xffff_ffff_ffff_ff00;
+    let device = Device(Arc::new(RecordingDevice::new(image).unwrap()));
+    let sb = recover::recover(&device, false).unwrap();
+    let store = DeviceStore(&device);
+    let mut held = Vec::new();
+    let mut orphans = 0;
+    for id in 1..16 {
+        let Ok(files) = Files::new(DeviceStore(&device), &sb, id, false) else { continue };
+        let root = files.root_pointer();
+        held.push((id, btree::range(&store, root, key(ino, format::INODE, 0), key(ino, u8::MAX, u64::MAX))
+            .unwrap().len()));
+        if id == 1 {
+            orphans = btree::range(&store, root, key(ORPHAN_OBJECT, format::ORPHAN, 0),
+                key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX)).unwrap().len();
+        }
+    }
+    (held, orphans)
+}
+
+// #3572 review Major: a second ROOT waits for the orphan cleanup the bounded
+// service owes. At U = R + 600 the one-commit deletion of the 1,800-extent
+// file unlinked while open does not fit above R, so it goes to the service,
+// which takes one step per publication, while a snapshot has room. A
+// read-only snapshot requested after the first step must not
+// keep the closed file until the snapshot is deleted, and must not leave the
+// file's deletion to a whole-file reclaim no grant priced, which a volume
+// holding two ROOTs ran. The request succeeds with the file gone from both
+// ROOTs, and the durable image mounts writable.
+#[test]
+fn snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open() {
+    let r = orphan_cut(recovery_space_image("linked-2048")).r;
+    let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 600))).unwrap());
+    let fs = mount(Arc::new(Device(recorder.clone())));
+    let open = fs.open(16).unwrap();
+    assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
+    drop(open);
+    fs.sync().unwrap();
+    let first = orphan_cut(recorder.durable_image());
+    assert!(first.inode && first.extents > 0, "the service had nothing left after one publication: {first:?}");
+    let dir = fs.open(2).unwrap();
+    let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
+    let (held, orphans) = items_by_root(recorder.durable_image(), 16);
+    println!("SNAPSHOT_AFTER_ORPHAN created={created:?} held={held:?} orphans={orphans}");
+    assert_eq!(created, Ok(0), "the snapshot request: held {held:?}");
+    assert_eq!((held.len(), held.iter().map(|&(_, n)| n).sum::<usize>(), orphans), (2, 0, 0),
+        "file 16's items by ROOT {held:?}, ORPHAN items {orphans}");
+    let crashed = Arc::new(Disk { bytes: Mutex::new(recorder.durable_image()), writable: true });
+    BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1).unwrap()
+        .shutdown("snapshot-orphan", u64::MAX).unwrap();
+    fs.shutdown("snapshot-orphan", u64::MAX).unwrap();
 }
 
 // DEV-259(4), #3542 review Minor: R0 is pinned, in value and in effect. Its
