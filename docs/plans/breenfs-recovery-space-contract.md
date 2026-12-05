@@ -213,6 +213,28 @@ DEV-39(2) details:
     deletion that overruns the space. A variant that drives a real
     refusal through the snapshot's ROOT-create reservation (the review's
     Minor) was not added, for the same reason: no cheap fill reaches it.
+- **The commit worker's stack** (DEV-269, after the boot gate failed at
+  30fde13dc). The smoke boot's commit worker (tid 3, `breenfs-commit`)
+  wrote its 4 KiB guard page just after init started; the saved x30 is in
+  `SpaceState::try_clone`. Cause, from the production ARM64 kernel's
+  disassembly: on origin/main (46cd12aa7) `prepare_frozen` is out of line
+  (21,376 bytes), and at 30fde13dc LLVM inlined it into
+  `commit_generation_attempt`, whose frame grew from 39,904 to 51,008
+  bytes. That frame sits under `freeze`'s direct-call chain to
+  `try_clone` (79,200 bytes of frames), so the publication budget of
+  `tests/arm64_breenfs_boot_stack_test.py` read 135,136 of 131,072
+  bytes. #3569's guard covers this chain, but this branch had not run it.
+  Fix: `prepare_frozen` keeps the attribute that holds it out of line,
+  with its code unchanged; the stack stays 128 KiB. The guard then reads
+  124,064 of 131,072 bytes (7,008 bytes of margin; origin/main, 7,040).
+  DEV-39(2) detail: the guard also walks to
+  `Files::prepare_commit_trimming`, where this PR's pricing trial and
+  recovery's prepare-then-commit end at neither earlier leaf, with a 20 KiB
+  reserve for the chain below it, and a leaf name now ends the walk at each
+  of its generic instances. Reason: the ruling asked for the call edges
+  this PR added to be covered; at the fix they read 99,184 of 131,072
+  (publication) and 54,864 of 65,536 (boot stack), green at 30fde13dc as
+  well.
 
 | Where | Before (5d64203e6) | Now |
 | --- | --- | --- |
