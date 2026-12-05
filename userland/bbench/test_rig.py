@@ -80,9 +80,9 @@ class AlternatingSchedule(unittest.TestCase):
             ("bcc", 1, "linux"), ("linux", False),
             ("breenix", True), ("getpid", 1, "breenix"), ("getpid", 2, "breenix"),
             ("bcc", 1, "breenix"), ("breenix", False),
-            ("linux", True), ("getpid", 3, "linux"), ("getpid", 4, "linux"), ("linux", False),
             ("breenix", True), ("getpid", 3, "breenix"), ("getpid", 4, "breenix"),
             ("breenix", False),
+            ("linux", True), ("getpid", 3, "linux"), ("getpid", 4, "linux"), ("linux", False),
         ])
 
 
@@ -307,6 +307,60 @@ class RootFilesystem(unittest.TestCase):
 
 
 class Ratios(unittest.TestCase):
+    def test_paired_column_and_series_use_the_matched_median(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            pairing = {"linuxSeries": "sitting-linux", "rows": {"process.getpid": {
+                "median": 2.0, "min": 1.0, "max": 3.0, "attempts": 3,
+                "pairs": {"1": 1.0, "2": 2.0, "3": 3.0},
+            }}}
+            paths = []
+            for system, elapsed in (("linux", 1_000_000), ("breenix", 3_000_000)):
+                paths.append(rig.write_series(
+                    directory, f"sitting-{system}", "2026-12-04T12:00:00Z",
+                    {"system": system, "target": "arm64-qemu", "hardware": "Mac",
+                     "kernelCommit": "12345678", "userlandCommit": "12345678",
+                     "toolchain": "rustc", "session": "sitting"},
+                    {"getpid": [{"metrics": {"getpid_ns": elapsed}, "error": None}]},
+                    provenance={"paired": pairing} if system == "breenix" else None,
+                ))
+            linux, breenix = paths
+            table = rig.ratio_table(linux, breenix)
+            self.assertIn("| Paired ratio [min, max] pairs |\n", table)
+            self.assertTrue(next(line for line in table.splitlines() if "`process.getpid`" in line)
+                            .endswith("| 2 [1, 3] 3/3 |"))
+
+            series = json.loads(breenix.read_text())
+            row = next(row for row in series["rows"] if row["id"] == "process.getpid")
+            self.assertEqual(row["median"], 3.0)
+            self.assertEqual(row["reason"], "Paired median vs sitting-linux: 2.0")
+
+            wrong = json.loads(linux.read_text())
+            wrong["id"] = "other-linux"
+            linux.write_text(json.dumps(wrong))
+            with self.assertRaisesRegex(ValueError, "requires Linux series sitting-linux"):
+                rig.ratio_table(linux, breenix)
+
+    def test_unpaired_table_matches_the_original_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            linux = directory / "sitting-linux.series.json"
+            breenix = directory / "sitting-breenix.series.json"
+            row = {"id": "disk.fsync", "title": "fsync", "better": "lower", "unit": "ms",
+                   "state": "measured", "completed": 2, "attempts": 3}
+            linux.write_text(json.dumps({"id": "sitting-linux", "rows": [
+                dict(row, median=1.0, min=0.5, max=1.5),
+            ]}))
+            breenix.write_text(json.dumps({"id": "sitting-breenix", "rows": [
+                dict(row, median=3.18, min=2.0, max=5.0),
+            ]}))
+            (directory / "sitting-breenix.provenance.json").write_text('{"provenance": {}}')
+            self.assertEqual(rig.ratio_table(linux, breenix).encode(), (
+                "| Row | Unit | Linux | Breenix | Breenix/Linux |\n"
+                "| --- | --- | --- | --- | ---: |\n"
+                "| fsync (`disk.fsync`) | ms | 1 [0.5, 1.5] 2/3 | 3.18 [2, 5] 2/3 | 3.18 |"
+            ).encode())
+
     def test_above_one_always_means_breenix_is_slower(self):
         def row(row_id, better, median):
             return {"id": row_id, "title": row_id, "better": better, "unit": "s",
