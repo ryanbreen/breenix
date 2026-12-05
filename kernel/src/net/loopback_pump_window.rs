@@ -3,16 +3,35 @@
 //! blocking.
 //!
 //! A pass is one turn of kloopbackd's loop (`net/loopback_pump.rs`). The
-//! test counts the passes the pump makes while the test thread sleeps, and a
-//! pump that polls makes passes with nothing to deliver.
+//! test counts the passes the pump makes while the test thread sleeps. A pump
+//! that polls makes passes when no packet is queued.
+//!
+//! Traffic makes passes too. A queued loopback packet wakes the pump from
+//! `enqueue_local_packet`, and again from the scheduler while the packet
+//! waits (`Scheduler::schedule`, and `rq.rs` and `rq/arm64.rs`, wake the pump
+//! whenever `loopback_queue_has_work`), so how many passes a packet costs
+//! depends on how long it waits. A window therefore tells polling from
+//! traffic only when no loopback work existed in it: no packet in flight when
+//! it opened, and no softirq raise during it. An enqueue raises the softirq
+//! (`kick_loopback_delivery`), and so does a drain that leaves work behind
+//! (`rearm_if_work_remains`); those are its 2 callers. Such a window is
+//! judged against the limit. A window with traffic is not judged, and the
+//! test takes another.
 //!
 //! Dependency-free, so the host test
 //! `tools/net-host-tests/tests/loopback_pump_window.rs` can check it.
 
-/// The most passes a window may hold before it reads as polling.
+/// The most passes a window without traffic may hold before it reads as
+/// polling. Wakes queued before the window opened can still be pending
+/// when it does, and each runs one pass that delivers no packet.
 pub const QUIET_PASS_LIMIT: u64 = 4;
 
 /// The counters the test reads when a window opens and when it closes.
+///
+/// At the opening, `raises` is read before `in_flight`: a packet queued
+/// between the two reads is then in flight at the second, and the window is
+/// not quiet. At the closing, `passes` is read before `raises`, so an
+/// enqueue that happened before the last pass counted is in `raises`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sample {
     /// kloopbackd's passes (`loopback_pump_passes`).
@@ -26,10 +45,13 @@ pub struct Sample {
 /// What one window says about the pump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The window held no more passes than the limit.
+    /// No traffic, and no more passes than the limit.
     Quiet,
-    /// The window held more passes than the limit.
+    /// No traffic, and more passes than the limit.
     BusySpin,
+    /// Loopback work existed in the window, so its passes cannot tell
+    /// polling from traffic. The test takes another window.
+    Traffic,
 }
 
 impl Verdict {
@@ -38,12 +60,16 @@ impl Verdict {
         match self {
             Self::Quiet => "quiet",
             Self::BusySpin => "busy_spin",
+            Self::Traffic => "traffic",
         }
     }
 }
 
 /// Judge one window from its opening and closing samples.
 pub fn judge(opened: Sample, closed: Sample) -> Verdict {
+    if opened.in_flight != 0 || closed.raises != opened.raises {
+        return Verdict::Traffic;
+    }
     if closed.passes.wrapping_sub(opened.passes) > QUIET_PASS_LIMIT {
         Verdict::BusySpin
     } else {

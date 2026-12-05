@@ -36,7 +36,7 @@ fn the_gate_window_held_the_previous_tests_close_traffic() {
     );
 }
 
-/// A packet queued during a window that opened with nothing in flight is
+/// A packet queued during a window that opened with no packet in flight is
 /// traffic too: its wakes make passes.
 #[test]
 fn a_packet_queued_during_the_window_is_traffic() {
@@ -49,6 +49,20 @@ fn a_packet_queued_during_the_window_is_traffic() {
     );
 }
 
+/// A window with traffic does not pass the test, however few its passes:
+/// they cannot tell polling from traffic, so the test has to take another.
+/// Both kinds of traffic are checked: a packet in flight at the opening, and
+/// a raise during the window.
+#[test]
+fn a_window_with_traffic_does_not_pass() {
+    for (opened, closed) in [
+        (sample(0, 0, 1), sample(0, 0, 0)),
+        (sample(0, 0, 0), sample(1, 1, 0)),
+    ] {
+        assert_ne!(judge(opened, closed), Verdict::Quiet);
+    }
+}
+
 /// Without traffic, the limit is unchanged: one pass over it is a busy spin.
 #[test]
 fn a_quiet_window_one_pass_over_the_limit_is_a_busy_spin() {
@@ -57,8 +71,8 @@ fn a_quiet_window_one_pass_over_the_limit_is_a_busy_spin() {
     assert_eq!(judge(opened, closed), Verdict::BusySpin);
 }
 
-/// A pump that polls makes passes in every window, including a quiet one,
-/// and a pass counter that wraps inside the window still counts them.
+/// A pump that polls makes passes in a quiet window too, and a pass counter
+/// that wraps inside the window still counts them.
 #[test]
 fn a_polling_pump_in_a_quiet_window_is_a_busy_spin() {
     let opened = sample(u64::MAX - 100, 9, 0);

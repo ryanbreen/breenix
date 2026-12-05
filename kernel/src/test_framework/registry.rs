@@ -3307,39 +3307,55 @@ fn loopback_recv_wake_under_load() -> TestResult {
     run_loopback_recv_wake_test(54_520, 54_521, true)
 }
 
-/// The pass count across one 200 ms sleep, judged by
-/// `net/loopback_pump_window.rs`.
+/// 200 ms windows `loopback_pump_does_not_busy_spin` may take to find one
+/// without loopback traffic.
+const LOOPBACK_PUMP_WINDOWS: u32 = 3;
+
+/// The pass count across 200 ms sleeps, judged by
+/// `net/loopback_pump_window.rs`. Only a window without loopback traffic is
+/// judged against the limit; a window with traffic is taken again, up to
+/// `LOOPBACK_PUMP_WINDOWS`, and running out of windows fails.
 fn loopback_pump_does_not_busy_spin() -> TestResult {
     use crate::net::loopback_pump_window::{judge, Sample, Verdict};
 
-    let raises = crate::net::loopback_softirq_raises();
-    let in_flight = crate::net::loopback_in_flight();
-    let opened = Sample {
-        passes: crate::net::loopback_pump_passes(),
-        raises,
-        in_flight,
-    };
-    sleep_current_thread_ms(200);
-    let passes = crate::net::loopback_pump_passes();
-    let closed = Sample {
-        passes,
-        raises: crate::net::loopback_softirq_raises(),
-        in_flight: crate::net::loopback_in_flight(),
-    };
-    let verdict = judge(opened, closed);
-    crate::serial_println!(
-        "[LOOPBACK_PUMP_WINDOW:window=1:passes={}:raises={}:in_flight_at_open={}:verdict={}]",
-        closed.passes.wrapping_sub(opened.passes),
-        closed.raises.wrapping_sub(opened.raises),
-        opened.in_flight,
-        verdict.as_str(),
-    );
-    match verdict {
-        Verdict::Quiet => TestResult::Pass,
-        Verdict::BusySpin => {
-            TestResult::Fail("kloopbackd ran more than four passes without traffic")
+    for window in 1..=LOOPBACK_PUMP_WINDOWS {
+        // The test before this one, loopback_recv_wake_under_load, closes its
+        // loopback pair with tcp_close, which queues both FINs and does not
+        // drain. Deliver what is queued before the window opens.
+        crate::net::drain_loopback_queue();
+
+        let raises = crate::net::loopback_softirq_raises();
+        let in_flight = crate::net::loopback_in_flight();
+        let opened = Sample {
+            passes: crate::net::loopback_pump_passes(),
+            raises,
+            in_flight,
+        };
+        sleep_current_thread_ms(200);
+        let passes = crate::net::loopback_pump_passes();
+        let closed = Sample {
+            passes,
+            raises: crate::net::loopback_softirq_raises(),
+            in_flight: crate::net::loopback_in_flight(),
+        };
+        let verdict = judge(opened, closed);
+        crate::serial_println!(
+            "[LOOPBACK_PUMP_WINDOW:window={}:passes={}:raises={}:in_flight_at_open={}:verdict={}]",
+            window,
+            closed.passes.wrapping_sub(opened.passes),
+            closed.raises.wrapping_sub(opened.raises),
+            opened.in_flight,
+            verdict.as_str(),
+        );
+        match verdict {
+            Verdict::Quiet => return TestResult::Pass,
+            Verdict::BusySpin => {
+                return TestResult::Fail("kloopbackd ran more than four passes without traffic")
+            }
+            Verdict::Traffic => {}
         }
     }
+    TestResult::Fail("every 200 ms window had loopback traffic, so none could be judged")
 }
 
 fn loopback_wake_loss_counters_are_zero() -> TestResult {
