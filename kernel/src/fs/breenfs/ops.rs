@@ -2917,8 +2917,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// waits for it (#3572 review): it would keep the closed files, and a
     /// volume holding two ROOTs reclaims a whole file with no grant. The
     /// value is the sum, over those orphans, of 1, 1 more if not priced
-    /// yet, and the EXTENT and XATTR items the inode holds; None when it owes
-    /// nothing. Each service step on an orphan (at least one item, or the
+    /// yet, and the EXTENT and XATTR items the inode holds, or no value when
+    /// no such orphan is left. Each service step on an orphan (at least one item, or the
     /// inode with its last items) and each pricing lowers the sum by at
     /// least one; only an orphan's close raises it.
     pub fn orphan_cleanup_owed(&self) -> Result<Option<u64>, Error> {

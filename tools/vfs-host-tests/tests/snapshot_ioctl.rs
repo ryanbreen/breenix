@@ -550,8 +550,8 @@ fn one_expensive_orphan_leaves_the_small_ones_to_one_commit() {
 // file's one-commit deletion does not fit above R while 4 small temp files of
 // 3 one-page extents do. The 5 are unlinked while open and closed together:
 // the sync's commit reclaims the 4 small files, and only the xattr-heavy one
-// is left to the service. Ordered by data blocks, it sorted first, every
-// prefix the search tried held it, and all 5 went to the service.
+// is left to the service. Ordered by data blocks, it sorted first, the
+// search's prefixes (3 of 3 tried) held it, and all 5 went to the service.
 #[test]
 fn an_xattr_heavy_orphan_leaves_the_small_ones_to_one_commit() {
     let r = orphan_cut(recovery_space_image("linked-2048")).r;
