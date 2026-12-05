@@ -719,6 +719,17 @@
   {
    "file": "kernel/src/fs/breenfs/btree.rs",
    "owner": "E1-15",
+   "error": "none reaches the edit: Edit::rebalance treats a refused spare (spares.try_reserve(1) or the spare's try_reserve_exact, before the push) as a reason to leave the merge out",
+   "rollback": "nothing to roll back: a planned merge no plan sized takes its spare, its left-node room and any shared sibling's copy before it changes anything, and a refusal leaves the child under a quarter full",
+   "functions": [
+    "EditPool::add_spare"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2), review M1 of #3581: the push writes into room the try_reserve(1) just before it took. Check: nomem_latch planned_merge::a_merge_no_plan_sized_takes_no_heap_request."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/btree.rs",
+   "owner": "E1-15",
    "error": "ENOMEM: a btree/txn/commit read or copy failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
    "rollback": "Node::try_clone is an unplanned edit's copy of a shared node (preparation and replay, which restart from their seeds); new_leaf builds an empty root's leaf before its address is allocated, so a refusal comes before the operation's first change",
    "functions": [
@@ -5504,6 +5515,97 @@
    ],
    "status": "converted",
    "reason": "census and evaluate take try_reserve(1) before each push; evaluate's come after prepare returns its candidate. edit_inode reserves limit + 1 entries, and its visits stop once the batch holds more than limit. prepare reserves exactly the pending and released counts before extend and extend_from_slice, after frozen.prepare."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ops::Error::ENOMEM from the list's try_reserve, before the push; each push follows its own try_reserve(1)",
+   "rollback": "nothing to roll back: the lists are read-only listings of the orphan set, built before any change",
+   "functions": [
+    "Files::deferred_orphans_by_items",
+    "Files::owed_orphans"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, so the site has no infallible growth; the scan names the method."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ops::Error::ENOMEM from the batch's try_reserve_exact, before the visit",
+   "rollback": "the transaction is unchanged: the visit stops at TRIM_BATCH entries (TRIM_BATCH + 1 for extents), inside the reserved room, and the batch's deletes start only after it",
+   "functions": [
+    "Files::extent_batch",
+    "Files::xattr_batch"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, so the site has no infallible growth; the scan names the method."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/recover.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: Failure with BlockError::OutOfMemory from the slot lists' try_reserve_exact(8), before the slot reads",
+   "rollback": "nothing to roll back: recovery reads the four superblock slots, so at most four invalid slots fill the room for eight, and the device is unchanged",
+   "functions": [
+    "recover_capped"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, so the site has no infallible growth; the scan names the method."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/recover.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: Failure with BlockError::OutOfMemory from try_reserve_exact for the ROOT items counted first",
+   "rollback": "before any orphan is reclaimed: the root list holds exactly the ROOT items counted for its reservation",
+   "functions": [
+    "reclaim_orphans"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, so the site has no infallible growth; the scan names the method."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/recover.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: BlockError::OutOfMemory from the work list's try_reserve, before each push or extend, and from the visited set's OrderedSet::try_insert; a node read's refusal is NodeRead with cause Allocation. Neither rejects the slot as InvalidGeneration would",
+   "rollback": "nothing to roll back: the SPACE scan is read-only",
+   "functions": [
+    "scan_space"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, and the visited set is a fallible OrderedSet (review M3: it was a BTreeSet, whose insert grows infallibly), so the site has no infallible growth; the scan names the method. Check: nomem_latch a_refused_space_scan_reports_out_of_memory."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/recovery_service.rs",
+   "owner": "E1-15",
+   "error": "Memory: recovery_service::Error::Memory from the list's try_reserve or try_reserve_exact, before the push or extend",
+   "rollback": "nothing to roll back: the trials run on an in-memory overlay, so a refusal returns Error::Memory before the device is written, and recover.rs reports it as a memory failure (BlockError::OutOfMemory)",
+   "functions": [
+    "evaluate_within",
+    "prepare_trial"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, so the site has no infallible growth; the scan names the method."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: Errno(ENOMEM) from grants.try_reserve(1), before the trial release",
+   "rollback": "nothing to roll back: the grant is pushed into that room after its reservation succeeds, and the trial view replaces the open one only after",
+   "functions": [
+    "MountState::settle_release"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, so the site has no infallible growth; the scan names the method."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "none at the push: prepare_frozen took room for the trim, reclaim and reap grants (grants.try_reserve) before it took any grant, and a refusal there parks N (DEV-88(3))",
+   "rollback": "the pushes write into that room after the preparation succeeded; nothing allocates there",
+   "functions": [
+    "BreenFs::write_and_install"
+   ],
+   "status": "converted",
+   "reason": "DEV-275(2)(e): each push or extend writes into room a try_reserve took for it just before, so the site has no infallible growth; the scan names the method."
   },
   {
    "file": "kernel/src/fs/vfs/path_cache.rs",

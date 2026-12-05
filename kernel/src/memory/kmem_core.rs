@@ -410,10 +410,22 @@ impl Stats {
 
     fn fail(&self, layout: Layout, ctx: Ctx, error: AllocError) -> AllocError {
         add(&self.failed[ctx.index()], 1);
+        self.note_last(layout, ctx, error)
+    }
+
+    /// Record `error` as the last failure without counting it as a failed
+    /// heap request: a frame allocator refusal, so `last_failure` names it
+    /// too (DEV-275(2)(b)).
+    pub fn note_last(&self, layout: Layout, ctx: Ctx, error: AllocError) -> AllocError {
         self.last_size.store(layout.size() as u64, Ordering::Relaxed);
         self.last_align.store(layout.align() as u64, Ordering::Relaxed);
         self.last_cause.store(error.code() << 8 | ctx.index() as u64, Ordering::Relaxed);
         error
+    }
+
+    /// The last failure's request size, with its cause and context.
+    pub fn last_failure_size(&self) -> u64 {
+        self.last_size.load(Ordering::Relaxed)
     }
 
     /// Count a step `ctx` may not take, outside the heap's own front: a

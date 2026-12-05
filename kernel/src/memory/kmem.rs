@@ -28,6 +28,13 @@ pub(super) static SHRINKERS: Registry = Registry::new();
 pub(super) static RECLAIM: Reclaim = Reclaim::new();
 pub(super) static STATS: Stats = Stats::new();
 
+/// The allocator's last refusal, heap or frame: its cause, context and
+/// request size, for a caller that reports a memory failure it was handed
+/// (the BreenFS latch line, DEV-275(2)(b)). Lock-free.
+pub fn last_failure() -> Option<(AllocError, Ctx, u64)> {
+    STATS.last_failure().map(|(cause, ctx)| (cause, ctx, STATS.last_failure_size()))
+}
+
 /// Page faults that found no frame to back the page (`FaultOutcome::OutOfMemory`).
 static FAULT_OUT_OF_MEMORY: AtomicU64 = AtomicU64::new(0);
 /// CPUs whose magazines are published, and CPUs that stayed on the shared
