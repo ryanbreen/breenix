@@ -203,7 +203,8 @@ impl Committer {
     }
     /// `commit_files_trimming` for a view whose `prepare_commit_trimming`
     /// the caller has already run: mount recovery prepares its orphan
-    /// deletion first, so a space refusal writes nothing (DEV-268(1)).
+    /// deletion first, so a space refusal comes before any device write
+    /// (DEV-268(1)).
     pub(crate) fn commit_prepared_files<S: NodeStore>(
         &mut self,
         device: &dyn BlockDevice,

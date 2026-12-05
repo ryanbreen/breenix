@@ -837,7 +837,7 @@ fn an_orphan_that_does_not_fit_a_low_space_two_root_volume_stays_recorded() {
     fs.shutdown("two-root-orphan", u64::MAX).unwrap();
 }
 
-// DEV-268(1): orphan cleanup never fails a mount either. Before the fix,
+// DEV-268(1): orphan cleanup may not fail a mount either. Before the fix,
 // writable mount recovery on a volume holding more than one ROOT deleted
 // each recorded orphan whole before exposing the volume, and a deletion that
 // did not fit failed the mount with EIO, now reachable after a clean

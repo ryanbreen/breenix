@@ -3315,10 +3315,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// it on a volume holding more than one ROOT, where the recorded
     /// orphans are deleted whole only when that fits (DEV-268(1)): the
     /// deletion is prepared on this private view first, and a space refusal
-    /// there writes nothing and returns `None`. The orphans then stay
-    /// recorded; the mounted writer's view finds them, and its priced
-    /// publications, or the bounded service once one ROOT is left, reclaim
-    /// them (DEV-266(2)). Any other preparation failure is EIO, as before.
+    /// there comes before any device write and gives an empty result. The
+    /// orphans then stay recorded; the mounted writer's view finds them, and
+    /// its priced publications, or the bounded service once one ROOT is left,
+    /// reclaim them (DEV-266(2)). Any other preparation failure is EIO, as
+    /// before.
     pub(super) fn fsync_reclaiming(
         &mut self,
         device: &dyn BlockDevice,
