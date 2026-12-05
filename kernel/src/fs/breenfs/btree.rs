@@ -305,6 +305,10 @@ pub trait NodeStore {
     /// Give the store's own unshared copy of `ptr` room for `room` more
     /// entries. False if the store holds no such copy.
     fn reserve_owned(&mut self, _: BlockPtr, _: usize) -> Result<bool, Error> { Ok(false) }
+    /// The store's own unshared node at `ptr`, which `take_decoded` hands
+    /// over without a copy, or None. A planned merge reads it before taking
+    /// it (`Edit::merge_reserved`).
+    fn unshared(&self, _: BlockPtr) -> Option<&Arc<Node>> { None }
 }
 
 pub struct Node {
@@ -1133,6 +1137,19 @@ impl EditPool {
     pub fn demand(&self) -> Demand {
         self.demand
     }
+    /// Whether an operation's plan is installed: each planned change
+    /// records the room it reserved for each node it can change.
+    fn planned(&self) -> bool {
+        !self.room.is_empty()
+    }
+    /// Whether a spare of `level` with room for `room` entries is held.
+    fn has_spare(&self, level: u8, room: usize) -> bool {
+        self.spares[usize::from(level != 0)].iter().any(|node| if level == 0 {
+            node.items.capacity() >= room
+        } else {
+            node.children.capacity() >= room
+        })
+    }
     fn take_copy(&mut self, ptr: BlockPtr) -> Option<Arc<Node>> {
         let i = self.copies.iter().position(|node| node.header.addr == ptr.addr
             && node.header.generation == ptr.generation && node.header.level == ptr.level)?;
@@ -1390,6 +1407,15 @@ impl<S: NodeStore> Edit<'_, S> {
         }
         let left_i = if i == 0 { 0 } else { i - 1 };
         let sibling_i = if i == 0 { 1 } else { i - 1 };
+        // A planned FS-tree change merges only from what its plan reserved,
+        // and otherwise leaves the child under a quarter full, as
+        // recovery's shrinking deletes leave a node (DEV-275(2), review M1).
+        if parent.header.tree == 1
+            && self.pool.as_ref().is_some_and(EditPool::planned)
+            && !self.merge_reserved(parent.child(sibling_i), &child, i == 0)
+        {
+            return Ok(());
+        }
         let sibling = self.take(
             parent.child(sibling_i),
             false,
@@ -1425,6 +1451,33 @@ impl<S: NodeStore> Edit<'_, S> {
         links.push_front(self.save(left)?);
         parent.children.splice(left_i..left_i + 2, links.iter());
         Ok(())
+    }
+    /// Whether `child` can merge with its sibling at `ptr` with no heap
+    /// request: the sibling is a planned copy or the store's own unshared
+    /// node, the left node of the pair has room for the right one's
+    /// entries, and a merge too large for one node has a spare for its
+    /// split. Plans size the neighbours each change has in the tree before
+    /// the operation; an earlier change of the same operation can remove or
+    /// merge away one of them, so the sibling here can be one no plan sized.
+    fn merge_reserved(&self, ptr: BlockPtr, child: &Node, child_left: bool) -> bool {
+        let Some(sibling) = self.pool.as_ref().and_then(|pool| pool.copy(ptr))
+            .or_else(|| self.store.unshared(ptr)) else { return false; };
+        let (left, right) = if child_left { (child, &**sibling) } else { (&**sibling, child) };
+        let level = child.header.level;
+        let (entries, room) = if level == 0 {
+            (left.items.len() + right.items.len(), left.items.capacity())
+        } else {
+            (left.children.len() + right.children.len(), left.children.capacity())
+        };
+        if room < entries {
+            return false;
+        }
+        let fits = if level == 0 {
+            left.used() + right.used() <= CAPACITY
+        } else {
+            entries <= MAX_INTERNAL && 37 * entries <= CAPACITY
+        };
+        fits || self.pool.as_ref().is_some_and(|pool| pool.has_spare(level, entries))
     }
     fn return_spare(&mut self, mut node: Node) {
         if let Some(pool) = self.pool.as_mut() {
@@ -1750,10 +1803,12 @@ fn cut_node<S: RangeStore>(
 ///
 /// A change can modify each node on its path, split each of them, merge a
 /// child that falls below a quarter full with a neighbour, and add a root.
-/// Earlier changes of the same operation only replace nodes with private
-/// ones, so each shared node a later change reaches is on its path or next
-/// to it in the tree as planned; both neighbours are planned because an
-/// earlier split can move which one is adjacent.
+/// Earlier changes of the same operation replace nodes with private ones,
+/// so each shared node a later change reaches is on its path or next to it
+/// in the tree as planned; both neighbours are planned because an earlier
+/// split can move which one is adjacent. An earlier change can also remove
+/// or merge away a neighbour, so a later merge's partner can be one no plan
+/// sized: such a merge is left out (`Edit::merge_reserved`).
 pub fn plan<S: NodeStore>(
     store: &mut S,
     pool: &mut EditPool,

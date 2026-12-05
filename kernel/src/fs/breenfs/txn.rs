@@ -1890,6 +1890,14 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
     fn reserve_owned(&mut self, ptr: BlockPtr, room: usize) -> Result<bool, btree::Error> {
         self.txn.reserve_owned(ptr, room).map_err(unchanged)
     }
+    // What take_decoded hands over without a copy: a private node of count 1
+    // that only this map holds.
+    fn unshared(&self, ptr: BlockPtr) -> Option<&Arc<Node>> {
+        if self.txn.known_count(ptr.addr, 4) != Some(1) {
+            return None;
+        }
+        self.txn.nodes.get(&ptr.addr).filter(|node| node.private_ptr() == ptr && Arc::strong_count(node) == 1)
+    }
     fn item_work(&self, count: u64) -> Result<(), btree::Error> {
         self.txn.base.get().item_work(count)
     }
