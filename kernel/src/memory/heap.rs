@@ -151,7 +151,7 @@ impl KernelHeap {
         match self.front().allocate(layout, ctx, &kmem::KernelCpu) {
             Err(kmem::AllocError::NoFrames { .. })
                 if super::frame_allocator::may_wait_for_reclaim(ctx)
-                    && super::file_map::reclaim_for_allocation(layout.size().div_ceil(4096)) != 0 =>
+                    && super::file_map::reclaim_for_allocation(layout.size().div_ceil(4096), super::zone::Want::Any) != 0 =>
             {
                 self.front().allocate(layout, ctx, &kmem::KernelCpu)
             }

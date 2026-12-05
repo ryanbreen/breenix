@@ -1704,15 +1704,35 @@ pub(crate) fn page_daemon_pass(want: usize) -> ReclaimReport {
     page_daemon_pass_in(lru_zones(), want)
 }
 
-/// `page_daemon_pass` over the zones in `zones` only.
+/// `page_daemon_pass` over the zones in `zones` only: a pass of its own in
+/// each zone, highest first, until `want` are free. NORMAL is the zone a
+/// `Want::Any` request takes first and DMA32 its fallback (`zone::order`),
+/// and each zone's pass has its own calls and bound, so a long run of pages
+/// reclaim keeps in one zone does not use up the pass before the other.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs a_waiting_pass_over_both_zones_frees_the_preferred_zones_clean_pages.
 pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -> ReclaimReport {
-    let listed: usize = zones
-        .clone()
-        .map(|zone| with_lru(zone, true, |lists| lists.inactive_len() + lists.active_len()).unwrap_or(0))
-        .sum();
+    let mut total = ReclaimReport::default();
+    for zone in zones.rev() {
+        if total.freed >= want {
+            break;
+        }
+        let report = zone_pass(zone, want - total.freed);
+        total.scanned += report.scanned;
+        total.isolated += report.isolated;
+        total.freed += report.freed;
+        total.promoted += report.promoted;
+        total.kept += report.kept;
+        total.aged += report.aged;
+    }
+    total
+}
+
+/// One zone's part of a page-daemon pass, as `page_daemon_pass` describes.
+fn zone_pass(zone: usize, want: usize) -> ReclaimReport {
+    let listed = with_lru(zone, true, |lists| lists.inactive_len() + lists.active_len()).unwrap_or(0);
     let mut total = ReclaimReport::default();
     while total.freed < want {
-        let report = reclaim_zones(zones.clone(), want - total.freed, true);
+        let report = reclaim_zones(zone..zone + 1, want - total.freed, true);
         total.scanned += report.scanned;
         total.isolated += report.isolated;
         total.freed += report.freed;
@@ -1733,10 +1753,16 @@ pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -
 /// one batch more (E3 plan 12.4, E1 7.2 step 4b). Returns the frames freed.
 /// So an allocation is refused only once the clean, unmapped cache pages
 /// are gone, not when the tail of the inactive list happens to hold a run
-/// of referenced or busy pages (DEV-275(3)).
-pub(crate) fn reclaim_for_allocation(frames: usize) -> usize {
+/// of referenced or busy pages (DEV-275(3)). The pass covers the zones
+/// `limit` lets the request use, the preferred one first, since a `Dma32`
+/// request cannot use NORMAL's frames.
+pub(crate) fn reclaim_for_allocation(frames: usize, limit: super::zone::Want) -> usize {
     let want = frames.saturating_add(RECLAIM_BATCH);
-    let report = page_daemon_pass_in(lru_zones(), want);
+    let zones = match limit {
+        super::zone::Want::Dma32 => super::zone::DMA32..super::zone::DMA32 + 1,
+        super::zone::Want::Any => lru_zones(),
+    };
+    let report = page_daemon_pass_in(zones, want);
     for (slot, value) in LAST_ALLOCATION_PASS.iter().zip([want, report.scanned, report.freed, report.promoted, report.kept]) {
         slot.store(value as u64, Ordering::Relaxed);
     }

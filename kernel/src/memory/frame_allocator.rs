@@ -668,7 +668,7 @@ fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx,
             // waiting page-cache pass before it is refused (E3 plan 12.4,
             // DEV-275(3)), while each pass frees frames.
             Err(_) if reclaim && passes < RECLAIM_PASSES && may_wait_for_reclaim(ctx)
-                && super::file_map::reclaim_for_allocation(1) != 0 => {
+                && super::file_map::reclaim_for_allocation(1, want) != 0 => {
                 passes += 1;
                 continue;
             }
@@ -857,7 +857,7 @@ fn allocate_run(count: usize, limit: Want, site: u16, owner: u8) -> Option<u64> 
                 })
             })
         },
-        || if wait { super::file_map::reclaim_for_allocation(count as usize) } else { 0 },
+        || if wait { super::file_map::reclaim_for_allocation(count as usize, limit) } else { 0 },
         RECLAIM_PASSES,
     )
     .ok()?;
@@ -941,7 +941,7 @@ pub fn alloc_pages(order: u8, limit: Want, ctx: Ctx) -> Result<BlockLease, Alloc
                     })
                 })
             },
-            || if wait { super::file_map::reclaim_for_allocation(1 << order) } else { 0 },
+            || if wait { super::file_map::reclaim_for_allocation(1 << order, limit) } else { 0 },
             RECLAIM_PASSES,
         )
         .map_err(|error| {
