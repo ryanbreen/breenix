@@ -180,13 +180,39 @@ DEV-39(2) details:
   cost 52 blocks of 300 free, and 4,000 rewritten extents cost 176 of 500
   (free blocks before and after the fsync). Neither probe came near a
   deletion that overruns main's gate after a fill.
-- **Mount recovery still reclaims whole** (fourth round). On a volume
-  holding more than one ROOT, `fsync_reclaiming` clears `service` and
-  `deferred` before recovery's orphan commit, so recovery deletes each
-  orphan whole before the mount is exposed, as main does. Reason: moving
-  that cleanup into the mounted writer's priced publications would change
-  a phase boundary, which DEV-39(2) leaves to the coordinator; the round
-  changes publications only.
+- **Mount recovery deletes an orphan whole only when that fits** (fifth
+  round, DEV-268(1); replaces the fourth round's "mount recovery still
+  reclaims whole", whose phase-boundary change DEV-268 approved). On a
+  volume holding more than one ROOT, `fsync_reclaiming` still clears
+  `service` and `deferred`, then prepares the ROOT's orphan deletion on
+  recovery's private files view before committing it
+  (`Committer::commit_prepared_files`, split out of
+  `commit_files_trimming` with its steps unchanged). A space refusal
+  (ENOSPC) in that preparation writes no block: the orphans stay recorded,
+  and the mount is exposed, writable only at U >= R0 as before. The mounted
+  writer's view finds them flagged `service`, so its priced publications
+  take them when they fit (fourth round above) and the bounded service
+  takes them once one ROOT is left. Reason: `commit_files_trimming` turned
+  that refusal into EIO, which failed the mount, reachable after a clean
+  shutdown once the fourth round leaves such an orphan recorded
+  (`a_two_root_remount_leaves_an_orphan_that_does_not_fit_recorded`).
+  DEV-39(2) details:
+  - Per ROOT, not per orphan. Recovery tries the ROOT's whole set in one
+    commit, as main does, and on a refusal leaves the whole set to the
+    mounted writer, whose pricing takes the longest prefix that fits.
+    Reason: a per-orphan search at mount would add trials to the boot
+    path, and that pricing already exists in the mounted writer.
+  - Only ENOSPC means "does not fit". A preparation failure of another
+    kind (a read error, a refused heap request) still fails the mount with
+    EIO, as before. Reason: DEV-268(1) covers a deletion that does not
+    fit, and those failures are not about space.
+  - The check finds no room in FREE through a test-only hook in
+    `txn::reserve_extent` (`btree::measurement::refuse_allocations`), set
+    only around the remount. Reason: as for the fourth round's check, a
+    release may spend the global reserve, so no host fill reaches a
+    deletion that overruns the space. A variant that drives a real
+    refusal through the snapshot's ROOT-create reservation (the review's
+    Minor) was not added, for the same reason: no cheap fill reaches it.
 
 | Where | Before (5d64203e6) | Now |
 | --- | --- | --- |
