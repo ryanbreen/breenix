@@ -461,6 +461,35 @@ fn a_waiting_pass_frees_the_clean_pages_behind_a_referenced_run() {
     assert_eq!(cached(&stream), STREAM - RECLAIM_BATCH, "the stream's pages after the pass: {report:?}");
 }
 
+/// The inactive list's tail holds a run of pages reclaim must keep, longer
+/// than one call's budget: a write not yet committed, whose pages are its
+/// generation's. Behind it are the clean pages of a file read once. A
+/// waiting pass sets the kept pages aside and frees the clean ones. Red at
+/// 7bc02bd97, where a call that kept each page it isolated freed 0 and
+/// promoted 0, so the pass stopped there: a sequential write's allocation
+/// then failed with ENOMEM while its own generation's pages sat at the tail
+/// with the rest of the cache clean.
+#[test]
+fn a_waiting_pass_frees_the_clean_pages_behind_a_run_it_must_keep() {
+    const PENDING: usize = 4 * RECLAIM_BATCH;
+    const STREAM: usize = 8 * RECLAIM_BATCH;
+    own_lru_pool();
+    let (fs, made) = files(3_406_019, &[b"pending", b"stream"], &[1, STREAM]);
+    let pending = fs.open(made[0].0).unwrap();
+    let written: Vec<u8> = (0..PENDING * BLOCK_SIZE).map(|i| (i / BLOCK_SIZE) as u8 ^ 0x5a).collect();
+    write_at(&fs, &pending, 0, &written);
+    let stream = fs.open(made[1].0).unwrap();
+    let mut bytes = vec![0; made[1].1.len()];
+    assert_eq!(fs.read(&stream, 0, &mut bytes), Ok(bytes.len()));
+    assert!(bytes == made[1].1, "the stream's bytes");
+    assert_eq!((cached(&pending), cached(&stream)), (PENDING, STREAM), "the pages cached before the pass");
+
+    let report = page_daemon_pass(RECLAIM_BATCH);
+    assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
+    assert_eq!(cached(&pending), PENDING, "the uncommitted write's pages after the pass: {report:?}");
+    assert_eq!(cached(&stream), STREAM - RECLAIM_BATCH, "the stream's pages after the pass: {report:?}");
+}
+
 /// Under sustained pressure with 0 reclaimable pages, each pass frees 0.
 /// The round after such a pass waits its full period: its wait's early
 /// condition is false, so the daemon does not run pass after pass. Red at
