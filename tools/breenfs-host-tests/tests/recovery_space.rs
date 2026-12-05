@@ -607,6 +607,23 @@ fn below_r0_reopen_after_first_publication_keeps_the_certified_schedule() {
     full_check(&reopened, "node-goal-restart");
 }
 
+/// #3575 review, DEV-271: recovery places nodes from durable state alone.
+/// A one-ROOT cut with 60 FREE node units against an R0 of 61 recovers in
+/// two promotions only if the first keeps its units: the 9-block release at
+/// block 220 joins the intact 67-block run at block 229. A SPACE copy placed
+/// at block 229 breaks that adjacency, and the writable mount fails with EIO.
+#[test]
+fn below_r0_recovery_keeps_the_free_run_its_promotion_joins() {
+    let disk = RecordingDevice::new(generated_bytes("fragmented_seed.py", "fragmented-seed")).unwrap();
+    let start = recover::recover(&disk, false).unwrap();
+    full_check(&disk, "fragmented-seed-start");
+    assert_eq!(start.space_root.level, 1);
+    assert_eq!(file(&disk, &start, 1).free_capacity(), (243, 60));
+    let mounted = recover::recover(&disk, true).unwrap();
+    assert_eq!(mounted.generation, 4);
+    full_check(&disk, "fragmented-seed");
+}
+
 #[test]
 fn pending_release_cannot_fund_its_own_promotion() {
     let disk = fixture("low");
