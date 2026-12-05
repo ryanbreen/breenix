@@ -12,11 +12,21 @@
 //! whenever `loopback_queue_has_work`), so how many passes a packet costs
 //! depends on how long it waits. A window therefore tells polling from
 //! traffic only when no loopback work existed in it: no packet in flight when
-//! it opened, and no softirq raise during it. An enqueue raises the softirq
-//! (`kick_loopback_delivery`), and so does a drain that leaves work behind
-//! (`rearm_if_work_remains`); those are its 2 callers. Such a window is
-//! judged against the limit. A window with traffic is not judged, and the
-//! test takes another.
+//! it opened or when it closed, no packet queued during it, and no softirq
+//! raise during it. An enqueue raises the softirq (`kick_loopback_delivery`),
+//! and so does a drain that leaves work behind (`rearm_if_work_remains`);
+//! those are its 2 callers. The raise is not enough on its own: the enqueue
+//! raises only after it drops the queue lock, so on SMP a packet can be
+//! published, make passes and even be delivered by another CPU before its
+//! raise. The queued total moves under the lock, before the packet is
+//! published. Such a window is judged against the limit. A window with
+//! traffic is not judged, and the test takes another.
+//!
+//! A pass the closing read counts is ordered after the queued count of the
+//! packet that caused it: the producer counts it before its release store of
+//! the queue depth, whatever woke the pump read that depth with acquire (or
+//! is the producer), and the pump's release increment of its pass count pairs
+//! with the test's acquire read of it.
 //!
 //! Dependency-free, so the host test
 //! `tools/net-host-tests/tests/loopback_pump_window.rs` can check it.
@@ -72,7 +82,11 @@ impl Verdict {
 
 /// Judge one window from its opening and closing samples.
 pub fn judge(opened: Sample, closed: Sample) -> Verdict {
-    if opened.in_flight != 0 || closed.raises != opened.raises {
+    if opened.in_flight != 0
+        || closed.in_flight != 0
+        || closed.queued != opened.queued
+        || closed.raises != opened.raises
+    {
         return Verdict::Traffic;
     }
     if closed.passes.wrapping_sub(opened.passes) > QUIET_PASS_LIMIT {
