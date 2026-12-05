@@ -1,8 +1,9 @@
 //! Kernel stacks from the buddy (E1 plan 6.5, PR E1-10).
 //!
-//! Each stack is one buddy block of frames mapped into the kernel's stack
-//! window (`kva`, E1-5), with the unmapped guard page the window keeps below
-//! each allocation. The window is sized from RAM at boot, so the number of
+//! Each stack is order-0 frames from the buddy's per-CPU page caches, mapped
+//! contiguously into the kernel's stack window (`kva`, E1-5), with the
+//! unmapped guard page the window keeps below each allocation. Only the VA is
+//! contiguous; a stack needs no physically contiguous run (DEV-274(2)). The window is sized from RAM at boot, so the number of
 //! threads is limited by memory, not by a fixed VA range or physical pool.
 //! A freed stack is unmapped at once; its frames and VA come back after the
 //! flush that covers it (6.5's flush before free): at once on ARM64, and on
@@ -488,7 +489,7 @@ const KERNEL_STACK_SIZE: u64 = 128 * 1024;
 #[cfg(target_arch = "aarch64")]
 const KERNEL_STACK_SIZE: u64 = 128 * 1024;
 
-/// The kernel stacks' shape: one buddy block, a guard page below it.
+/// The kernel stacks' shape: the stack's pages, a guard page below them.
 const GEOMETRY: Geometry = Geometry::new(KERNEL_STACK_SIZE);
 
 /// Frames each kernel stack maps, and returns when it is freed.
@@ -555,30 +556,58 @@ impl Space for WindowStacks {
             .map_err(|_| "No VA in the kernel-stack window")
     }
 
-    /// One block of 2^`order` frames from the buddy, split so the window can
-    /// give each frame back on its own after the flush, then mapped. A
-    /// mapping short of table pages gives the frames back unmapped.
+    /// `pages >> order` blocks of 2^`order` frames from the buddy (single
+    /// frames, `kstack_core::BACKING_ORDER`), each split so the window can
+    /// give each frame back on its own after the flush, then mapped end to
+    /// end. A block that cannot be had, or a mapping short of table pages,
+    /// gives the frames taken so far back unmapped.
     fn back(&mut self, allocation: &Allocation, pages: usize, order: u8) -> Result<(), &'static str> {
         use crate::memory::frame_allocator::{self, ReturnOutcome};
-        let block = frame_allocator::alloc_pages(order, crate::memory::zone::Want::Any, Ctx::Normal)
-            .map_err(|_| "Out of memory for kernel stack")?;
-        let base = block.pfn() * kstack_core::PAGE;
-        if frame_allocator::split_block(block, |_| {}) != ReturnOutcome::Returned {
-            return Err("kernel-stack block could not be split");
+        let block_frames = 1usize << order;
+        let blocks = pages >> order;
+        // One base per block, on this stack: no heap call on the clone path.
+        let mut bases = [0u64; KERNEL_STACK_PAGES as usize];
+        if blocks > bases.len() || blocks << order != pages {
+            return Err("kernel-stack backing does not fit its geometry");
+        }
+        for taken in 0..blocks {
+            let block = match frame_allocator::alloc_pages(order, crate::memory::zone::Want::Any, Ctx::Normal) {
+                Ok(block) => block,
+                Err(_) => {
+                    give_back_frames(&bases[..taken], block_frames);
+                    return Err("Out of memory for kernel stack");
+                }
+            };
+            let base = block.pfn() * kstack_core::PAGE;
+            if frame_allocator::split_block(block, |_| {}) != ReturnOutcome::Returned {
+                give_back_frames(&bases[..taken], block_frames);
+                return Err("kernel-stack block could not be split");
+            }
+            bases[taken] = base;
         }
         let bytes = pages as u64 * kstack_core::PAGE;
-        kva::map(allocation, bytes, |offset| base + offset, Ctx::Normal).map_err(|_| {
-            for offset in (0..bytes).step_by(kstack_core::PAGE as usize) {
-                frame_allocator::deallocate_frame(crate::memory::PhysFrame::containing_address(
-                    crate::memory::PhysAddr::new(base + offset),
-                ));
-            }
-            "No page tables for a kernel stack"
-        })
+        let block_bytes = block_frames as u64 * kstack_core::PAGE;
+        kva::map(allocation, bytes, |offset| bases[(offset / block_bytes) as usize] + offset % block_bytes, Ctx::Normal)
+            .map_err(|_| {
+                give_back_frames(&bases[..blocks], block_frames);
+                "No page tables for a kernel stack"
+            })
     }
 
     fn release(&mut self, allocation: Allocation) {
         kva::release(WindowId::Stack, allocation, Ctx::Normal);
+    }
+}
+
+/// Return the frames of `bases`' blocks, `block_frames` each, which a stack
+/// took and did not map.
+fn give_back_frames(bases: &[u64], block_frames: usize) {
+    for &base in bases {
+        for frame in 0..block_frames as u64 {
+            crate::memory::frame_allocator::deallocate_frame(crate::memory::PhysFrame::containing_address(
+                crate::memory::PhysAddr::new(base + frame * kstack_core::PAGE),
+            ));
+        }
     }
 }
 
@@ -775,7 +804,7 @@ pub fn release_batch(stacks: alloc::vec::Vec<KernelStack>) {
     }
 }
 
-/// Allocate a new kernel stack: a buddy block mapped into the stack window,
+/// Allocate a new kernel stack: order-0 frames mapped into the stack window,
 /// with an unmapped guard page below it (E1 plan 6.5).
 pub fn allocate_kernel_stack() -> Result<KernelStack, &'static str> {
     let stack = kstack_core::allocate(&mut WindowStacks, GEOMETRY).map_err(|error| match error {
