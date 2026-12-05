@@ -387,9 +387,9 @@ pub fn sys_clone_thread(
 
     // Allocate a kernel stack for the child thread
     let kernel_stack = match crate::memory::alloc_kernel_stack(16 * 1024) {
-        Some(stack) => stack,
-        None => {
-            log::error!("clone: failed to allocate kernel stack");
+        Ok(stack) => stack,
+        Err(reason) => {
+            log::error!("clone: failed to allocate kernel stack: {}", reason);
             if shares_undo {
                 crate::ipc::sysv::unshare_undo(child_pid);
             }

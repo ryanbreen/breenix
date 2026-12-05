@@ -1474,8 +1474,9 @@ fn generate_meminfo() -> Result<String, i32> {
     let heap_free_kb = ((stats.managed_frames * 4096).saturating_sub(heap.live_bytes) / 1024) as u64;
     let heap_peak_kb = heap.peak_frames as u64 * 4;
 
-    // Kernel heap is 32 MiB fixed
-    let kernel_stack_kb: u64 = 32 * 1024; // 32 MiB heap as rough kernel memory estimate
+    // The kernel stacks held now (DEV-274(2)): stacks given less stacks
+    // returned. This line read a fixed 32 MiB before.
+    let kernel_stack_kb = crate::memory::kernel_stack::kernel_stack_bytes() / 1024;
 
     let mut output = Text::default();
     write!(output,

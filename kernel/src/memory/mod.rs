@@ -251,9 +251,18 @@ pub fn phys_to_virt(phys: PhysAddr, offset: VirtAddr) -> VirtAddr {
 
 /// Allocate a kernel stack from the stack window (`kernel_stack`).
 /// Note: size parameter is ignored - a build's kernel stacks have one size,
-/// with a 4 KiB guard page below each
-pub fn alloc_kernel_stack(_size: usize) -> Option<kernel_stack::KernelStack> {
-    kernel_stack::allocate_kernel_stack().ok()
+/// with a 4 KiB guard page below each.
+///
+/// A refusal keeps the allocator's reason, and the first refusal for each
+/// distinct reason logs it, so a serial names why stacks ran out
+/// (DEV-274(2)(b)). Its callers create threads outside the process
+/// manager's lock, where logging is allowed.
+pub fn alloc_kernel_stack(_size: usize) -> Result<kernel_stack::KernelStack, &'static str> {
+    kernel_stack::allocate_kernel_stack().inspect_err(|&reason| {
+        if kernel_stack::first_refusal_for(reason) {
+            log::error!("kernel stack refused: {} (first refusal for this reason)", reason);
+        }
+    })
 }
 
 /// Display comprehensive memory debug information
