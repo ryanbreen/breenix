@@ -448,6 +448,60 @@ fn snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open() {
     fs.shutdown("snapshot-orphan", u64::MAX).unwrap();
 }
 
+// #3572 review Major: snapshot creation does not wait on a volume whose orphan
+// cleanup keeps growing. Pricing trials fail with ENOMEM, so each orphan
+// unlinked while open goes to the bounded service, one step of at most
+// TRIM_BATCH = 16 items per publication. A writer keeps a published temp file
+// of 200 one-page extents open; before each of the request's syncs, at most
+// 8 times, it unlinks that file and closes it, then creates and opens the
+// next. Each sync publishes 200 more items of cleanup than the service
+// clears, and the view is fresh at each check. The request returns EAGAIN
+// once a publication leaves more cleanup owed than the one before, after its
+// second sync, with no snapshot made. Once the writer stops, the same request
+// waits out the cleanup and succeeds. Waiting for the queue to empty, it ran
+// as long as the writer did.
+#[test]
+fn snapshot_does_not_wait_on_growing_orphan_cleanup() {
+    const WRITER_LIMIT: usize = 8;
+    std::thread::spawn(|| {
+        measurement::refuse_pricing(Some(crate::breenfs::ops::Error::ENOMEM));
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let temp = |fs: &BreenFs<NoWait>, n: usize| {
+            let ino = fs.create(2, format!("temp{n}").as_bytes(), NewNode::Regular {
+                attrs: InodeAttrs::new(0o600, 0, 0),
+            }).unwrap();
+            let node = fs.open(ino).unwrap();
+            for page in 0..200 {
+                fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                    &[5; 4096]).unwrap();
+            }
+            node
+        };
+        let mut held = Some(temp(&fs, 0));
+        fs.sync().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (writer, count) = (fs.clone(), calls.clone());
+        measurement::on_snapshot_sync(Some(Box::new(move || {
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(node) = held.take() else { return };
+            assert_eq!(writer.unlink_file(2, format!("temp{n}").as_bytes(), &|_, _| Ok(())), Some(Ok(())));
+            drop(node);
+            if n + 1 < WRITER_LIMIT { held = Some(temp(&writer, n + 1)); }
+        })));
+        let dir = fs.open(2).unwrap();
+        let first = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
+        measurement::on_snapshot_sync(None);
+        let syncs = calls.load(std::sync::atomic::Ordering::Relaxed);
+        let retried = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
+        println!("SNAPSHOT_WRITER first={first:?} request_syncs={syncs} retried={retried:?}");
+        assert_eq!((first, syncs), (Err(Errno(EAGAIN)), 2), "the first request's result and its syncs");
+        assert_eq!(retried, Ok(0), "the request once the writer stopped");
+        fs.sync().unwrap();
+        fs.shutdown("snapshot-writer", u64::MAX).unwrap();
+    }).join().unwrap();
+}
+
 // #3572 review Major: one expensive orphan does not send the rest of its
 // batch to the bounded service. At U = R + 600 the 1,800-extent file's
 // one-commit deletion does not fit above R (the PR's probe refused its closed

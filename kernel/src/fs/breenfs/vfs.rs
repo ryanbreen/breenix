@@ -130,6 +130,26 @@ pub mod measurement {
     pub(super) fn pricing_refused() -> Option<super::ops::Error> {
         PRICING_REFUSED.with(core::cell::Cell::get)
     }
+    std::thread_local! {
+        static SNAPSHOT_SYNC: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
+            const { core::cell::RefCell::new(None) };
+    }
+    /// Run `hook` on this thread each time a snapshot creation is about to
+    /// sync, with no mount lock held: what it changes, that sync publishes
+    /// (#3572 review).
+    pub fn on_snapshot_sync(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
+        SNAPSHOT_SYNC.with(|slot| *slot.borrow_mut() = hook);
+    }
+    pub(super) fn snapshot_syncing() {
+        let hook = SNAPSHOT_SYNC.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook();
+            SNAPSHOT_SYNC.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.is_none() { *slot = Some(hook); }
+            });
+        }
+    }
     /// Run `hook` on this thread as each write part copies its bytes into its
     /// pages, under the part's mount exclusion.
     pub fn on_part_copy(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
@@ -7211,6 +7231,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             // The cut of the last publication that left orphan cleanup owed.
             let mut owed_at = None;
             loop {
+                #[cfg(test)] measurement::snapshot_syncing();
                 self.sync()?;
                 let (_exact, mut state) = self.exact_mutation_lock(CostOp::Create, || self.foreground_lock())?;
                 state.writable()?;
