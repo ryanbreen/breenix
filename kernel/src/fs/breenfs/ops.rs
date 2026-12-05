@@ -3312,20 +3312,29 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// `fsync` without a trim batch: mount recovery's orphan commit, which
     /// leaves pending trims to the mounted writer (review M6). Recovery runs
-    /// it on a volume holding more than one ROOT and reclaims each orphan
-    /// whole, as main does: the pricing that leaves an orphan recorded is
-    /// the mounted writer's publications' (DEV-266(2)).
+    /// it on a volume holding more than one ROOT, where the recorded
+    /// orphans are deleted whole only when that fits (DEV-268(1)): the
+    /// deletion is prepared on this private view first, and a space refusal
+    /// there writes nothing and returns `None`. The orphans then stay
+    /// recorded; the mounted writer's view finds them, and its priced
+    /// publications, or the bounded service once one ROOT is left, reclaim
+    /// them (DEV-266(2)). Any other preparation failure is EIO, as before.
     pub(super) fn fsync_reclaiming(
         &mut self,
         device: &dyn BlockDevice,
         committer: &mut Committer,
-    ) -> Result<Superblock, Error> {
+    ) -> Result<Option<Superblock>, Error> {
         self.require_writable()?;
         for orphan in self.orphans.values_mut() {
             orphan.service = false;
             orphan.deferred = false;
         }
-        Ok(committer.commit_files_trimming(device, self, false)?)
+        match self.prepare_commit_trimming(u64::MAX, None) {
+            Ok(_) => {}
+            Err(Error::ENOSPC) => return Ok(None),
+            Err(_) => return Err(Error::EIO),
+        }
+        Ok(Some(committer.commit_prepared_files(device, self)?))
     }
     pub(super) fn begin_preparation(&self) {
         self.txn.begin_preparation();
