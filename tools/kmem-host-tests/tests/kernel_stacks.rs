@@ -245,6 +245,23 @@ impl Space for World {
             Err(error) => panic!("{error:?}"),
         }
     }
+    /// Alternate frames from the next free one, so a stack's frames are not
+    /// adjacent.
+    fn back_frames(&mut self, allocation: &Allocation, pages: usize) -> Result<(), &'static str> {
+        if self.frames_left < pages as u64 {
+            return Err("no frames");
+        }
+        let first = self.next_frame;
+        match kva_map::map_range::<X86, _>(&self.tables, self.root, allocation.start, pages as u64 * PAGE, 3, |o| first + 2 * o, &mut TableSource(&self.tables)) {
+            Ok(_) => {
+                self.next_frame += 2 * pages as u64 * PAGE;
+                self.frames_left -= pages as u64;
+                Ok(())
+            }
+            Err(MapError::NoTables { .. }) => Err("no tables"),
+            Err(error) => panic!("{error:?}"),
+        }
+    }
     fn release(&mut self, allocation: Allocation) {
         self.window.unmap::<X86, _>(&self.tables, self.root, &allocation).unwrap();
     }
