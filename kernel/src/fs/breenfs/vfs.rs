@@ -6344,7 +6344,6 @@ impl<W: Wait + 'static> BreenFs<W> {
             let bound = self.inner.mounted_root.device.reuse_bound();
             if frozen.credits.is_none() && files.prices_deferred_orphans() && frozen.grants.try_reserve(1).is_ok() {
                 reclaim = deferred_orphans_fit(frozen, files, bound)?;
-                files.price_deferred_orphans(reclaim.is_some());
             }
             let trim_paths = if frozen.credits.is_none() { files.next_trim_paths()? } else { None };
             if let Some(paths) = trim_paths {
@@ -9550,25 +9549,71 @@ fn settled_service<W: Wait + 'static>(
     Ok(frozen.ledger.reserve(frozen.free_blocks, spent, Operation::Truncate).ok())
 }
 /// DEV-261(3): the deletions of the orphans unlinked while open and closed
-/// since, settled on a private copy of the preparation as `trial_release`
-/// settles a release. They go in this generation when the copy's post-image
-/// still covers R at its own geometry and main's release gate grants the
-/// blocks the copy allocated; otherwise the bounded service owns
-/// them. The price is the settled one, not the per-orphan estimate, which
-/// does not grow with a file's extents. At or below R no deletion can keep
-/// R, and no copy is made. A trial the heap cannot hold leaves the deletions
-/// to the service, whose steps take no trial: returning its ENOMEM parked
-/// the generation and retried the same trial (#3572 review).
+/// since, settled on private copies of the preparation as `trial_release`
+/// settles a release, and priced into `files`. A set of them goes in this
+/// generation when a copy that deletes exactly that set still covers R at
+/// its own geometry and main's release gate grants the blocks the copy
+/// allocated; the bounded service owns the rest. The price is the settled
+/// one, not the per-orphan estimate, which does not grow with a file's
+/// extents. At or below R no deletion can keep R, and no copy is made.
+///
+/// #3572 review: the set is the longest prefix, fewest blocks first, that
+/// fits, so one expensive orphan no longer sends the rest of its batch to
+/// the service. The whole batch is tried first, then a binary search over
+/// the prefix length, at most one copy per halving. Each set taken is
+/// settled whole, so the order decides only which orphans go in one commit,
+/// never whether R holds. A trial the heap cannot hold counts as one that
+/// does not fit: returning its ENOMEM parked the generation and retried the
+/// same trial.
 fn deferred_orphans_fit<W: Wait + 'static>(
     frozen: &mut FrozenGeneration<W>,
-    files: &FilesView<W>,
+    files: &mut FilesView<W>,
     bound: u64,
 ) -> Result<Option<Grant>, ops::Error> {
-    let Ok(floor) = files.single_root_floor() else { return Ok(None) };
-    let live = files.free_capacity();
-    if live.1 <= floor.units {
-        return Ok(None);
+    let order = match files.deferred_orphans_by_blocks() {
+        Ok(order) => order,
+        Err(ops::Error::ENOMEM) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let mut taken = None;
+    if let Ok(floor) = files.single_root_floor() {
+        let live = files.free_capacity();
+        if live.1 > floor.units {
+            // `fits` orphans are known to fit (none trivially); `refused`
+            // are known not to.
+            let (mut fits, mut refused) = (0, order.len() + 1);
+            let mut best = None;
+            while refused - fits > 1 {
+                let take = if refused == order.len() + 1 { order.len() } else { (fits + refused) / 2 };
+                match settled_deferred(frozen, files, &order[..take], bound, live, floor)? {
+                    Some(spent) => {
+                        fits = take;
+                        best = Some(spent);
+                    }
+                    None => refused = take,
+                }
+            }
+            if let Some(spent) = best {
+                // The search left the ledger as it found it.
+                taken = frozen.reserve_service(spent, Operation::Unlink, live, Ok(floor)).map(|grant| (fits, grant));
+            }
+        }
     }
+    let take = taken.as_ref().map_or(0, |(take, _)| *take);
+    files.price_deferred_orphans(&order[..take]);
+    Ok(taken.map(|(_, grant)| grant))
+}
+/// The blocks a copy of `files` allocates deleting the deferred orphans in
+/// `take`, when the copy still covers R and main's release gate would grant
+/// them; the check returns its grant at once.
+fn settled_deferred<W: Wait + 'static>(
+    frozen: &mut FrozenGeneration<W>,
+    files: &FilesView<W>,
+    take: &[(u64, u64)],
+    bound: u64,
+    live: (u64, u64),
+    floor: Stock,
+) -> Result<Option<u64>, ops::Error> {
     let copy = (|| {
         #[cfg(test)]
         if measurement::pricing_refused() { return Err(ops::Error::ENOMEM); }
@@ -9579,7 +9624,7 @@ fn deferred_orphans_fit<W: Wait + 'static>(
         Err(ops::Error::ENOMEM) => return Ok(None),
         Err(error) => return Err(error),
     };
-    trial.price_deferred_orphans(true);
+    trial.price_deferred_orphans(take);
     match trial.prepare_commit_trimming(bound, None) {
         Ok(_) => {}
         Err(ops::Error::ENOSPC | ops::Error::ENOMEM) => return Ok(None),
@@ -9591,7 +9636,9 @@ fn deferred_orphans_fit<W: Wait + 'static>(
         return Ok(None);
     }
     let spent = trial.admission_allocated().saturating_sub(files.admission_allocated());
-    Ok(frozen.reserve_service(spent, Operation::Unlink, live, Ok(floor)))
+    let Some(grant) = frozen.reserve_service(spent, Operation::Unlink, live, Ok(floor)) else { return Ok(None) };
+    frozen.ledger.release(grant);
+    Ok(Some(spent))
 }
 fn trim_batch_estimate(paths: &super::txn::ReservationPaths) -> Option<Estimate> {
     let mut estimate = metadata_estimate(paths, 3)?;
