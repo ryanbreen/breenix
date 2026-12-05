@@ -515,6 +515,10 @@ mod frozen_generation;
 mod frozen_review;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/nomem_latch.rs"]
+mod nomem_latch;
+
+#[cfg(test)]
 #[path = "d2_edit_cost.rs"]
 mod d2_edit_cost;
 
@@ -1631,7 +1635,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// record is the caller's.
     fn put_recorded_inode(&mut self, ino: u64, before: Option<Inode>, inode: Inode) -> Result<(), ops::Error> {
         self.make_room(1)?;
-        self.files.put_inode(ino, inode)?;
+        store_inode(&mut self.files, ino, inode)?;
         if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
         Ok(())
     }
@@ -2015,7 +2019,8 @@ impl<W: Wait> MountState<W> {
         #[cfg(not(test))]
         let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
         preemption_point();
-        let Some(touched) = self.nodes.get(&ino).and_then(|entry| entry.touched.as_ref())
+        // Its own handle, so a refused edit below can give the stamps back.
+        let Some(touched) = self.nodes.get(&ino).and_then(|entry| entry.touched.clone())
         else {
             self.touches.remove(&ino);
             return Ok(());
@@ -2052,10 +2057,22 @@ impl<W: Wait> MountState<W> {
         {
             return Ok(());
         }
-        match self.files.record_touches(ino, older, open) {
+        let result = self.files.record_touches(ino, older, open);
+        let refused = result.is_err();
+        let edited = match result {
             Ok(false) => Ok(()),
             result => self.edited(&[ino], result).map(|_| ()),
+        };
+        // A refusal that left the mount writable is a planned store's ENOMEM
+        // before its first change (DEV-275(2)). Give the stamps back and
+        // queue the inode again, so the next lookup or publication applies
+        // them (review M2). If the queue refuses, the stamps still wait in
+        // the slots, and this inode's next lookup applies them.
+        if refused && !self.failed {
+            touched.restore(self.open_generation(), open, generation - 1, older);
+            let _ = self.touches.try_insert(ino, touched);
         }
+        edited
     }
     /// The older generation's pages the open one reads through: frozen N's
     /// while in flight, installed N's until N+1's replay completes.
@@ -2494,14 +2511,14 @@ impl<W: Wait> MountState<W> {
             }
         });
         if let Some(failure) = publication {
-            log::error!("[breenfs] failure branch={} errno={} generation={} mount={} substep={:?} block_error={:?}; latched read-only",
-                branch, error.0, self.durable.generation, self.mount, failure.step, failure.block_error);
+            log::error!("[breenfs] failure branch={} errno={} generation={} mount={} substep={:?} block_error={:?} {}; latched read-only",
+                branch, error.0, self.durable.generation, self.mount, failure.step, failure.block_error, LastRefusal);
         } else if let Some(failure) = self.metadata_error {
-            log::error!("[breenfs] failure branch={} errno={} generation={} metadata_cause={} metadata_node={}; latched read-only",
-                branch, error.0, self.durable.generation, failure.cause, failure.addr);
+            log::error!("[breenfs] failure branch={} errno={} generation={} metadata_cause={} metadata_node={} {}; latched read-only",
+                branch, error.0, self.durable.generation, failure.cause, failure.addr, LastRefusal);
         } else {
-            log::error!("[breenfs] failure branch={} errno={} generation={}; latched read-only",
-                branch, error.0, self.durable.generation);
+            log::error!("[breenfs] failure branch={} errno={} generation={} {}; latched read-only",
+                branch, error.0, self.durable.generation, LastRefusal);
         }
         if let Some(committer) = self.committer.as_mut() {
             committer.fail();
@@ -3710,6 +3727,32 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
         Ok(())
     }
 }
+/// The kernel allocator's last refusal, heap or frame, for the latch line
+/// (DEV-275(2)(b)): its cause, context and request size, so a latch that a
+/// memory refusal reached names which layer refused and why. It is the
+/// allocator's last refusal, not necessarily this edit's. Host adapters
+/// have no kernel allocator and print the literal token. claim-lint:ok:
+/// kernel/src/fs/breenfs/vfs.rs `LastRefusal::fmt` writes `kmem_cause=none`.
+struct LastRefusal;
+impl core::fmt::Display for LastRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        #[cfg(all(any(target_os = "none", target_os = "breenix"), not(test)))]
+        {
+            use crate::memory::kmem::{AllocError, Ctx};
+            if let Some((cause, ctx, size)) = crate::memory::kmem::last_failure() {
+                write!(f, "kmem_cause={}", cause.name())?;
+                match cause {
+                    AllocError::NoFrames { zone, order } => write!(f, " kmem_zone={zone} kmem_order={order}")?,
+                    AllocError::NoVa { window } => write!(f, " kmem_window={window}")?,
+                    AllocError::Refused => {}
+                }
+                let ctx = match ctx { Ctx::Normal => "normal", Ctx::NoReclaim => "noreclaim", Ctx::Atomic => "atomic" };
+                return write!(f, " kmem_ctx={ctx} kmem_size={size}");
+            }
+        }
+        write!(f, "kmem_cause=none")
+    }
+}
 fn apply_inode_touches<W: Wait + 'static>(
     files: &mut FilesView<W>, ino: u64, older: Stamps, open: Stamps,
 ) -> Result<bool, ops::Error> {
@@ -3723,8 +3766,19 @@ fn apply_inode_touches<W: Wait + 'static>(
     // stamps already applied there are normally no-ops.
     let mut changed = touched_inode(&mut inode, older);
     changed |= touched_inode(&mut inode, open);
-    if changed { files.put_inode(ino, inode)?; }
+    // Planned before its first change: a refused allocation is ENOMEM with
+    // the stamps still pending, not a latched mount (DEV-275(2)).
+    if changed { store_inode(files, ino, inode)?; }
     Ok(changed)
+}
+/// Store `inode` as an operation of its own: planned, with what the plan
+/// needs reserved, before the edit's first change (`Files::prepare`), so a
+/// memory refusal leaves the transaction unchanged and healthy
+/// (DEV-275(2)). `Files::put_inode` alone is the step inside a larger
+/// operation, and a refusal inside its tree edit poisons the transaction.
+fn store_inode<W: Wait + 'static>(files: &mut FilesView<W>, ino: u64, inode: Inode) -> Result<(), ops::Error> {
+    let ((), prepared) = files.prepare(|files| files.put_inode(ino, inode))?;
+    files.apply_prepared(prepared)
 }
 /// Apply coarse touch stamps (seconds + 1; 0 means no stamp). True if changed.
 fn touched_inode(inode: &mut Inode, Stamps { access, modify }: Stamps) -> bool {

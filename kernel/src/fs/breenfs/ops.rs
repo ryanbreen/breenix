@@ -3227,8 +3227,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             .sum();
         self.put_inode(ino, inode)
     }
+    /// Planned before its first change, so a memory refusal is a clean
+    /// ENOMEM and not a poisoned transaction (DEV-275(2)).
     pub fn setattr(&mut self, ino: u64, attrs: &SetAttr, at: Time) -> Result<(), Error> {
-        self.whole(|files| files.setattr_edits(ino, attrs, at))
+        self.staged_whole(|files| files.setattr_edits(ino, attrs, at))
     }
     fn setattr_edits(&mut self, ino: u64, attrs: &SetAttr, at: Time) -> Result<(), Error> {
         self.require_writable()?;
@@ -3257,7 +3259,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         value: Option<&[u8]>,
         at: Time,
     ) -> Result<(), Error> {
-        self.whole(|files| files.xattr_edits(ino, name, value, at))
+        // Planned before its first change, as `setattr` is (DEV-275(2)).
+        self.staged_whole(|files| files.xattr_edits(ino, name, value, at))
     }
     fn xattr_edits(
         &mut self,

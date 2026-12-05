@@ -87,6 +87,19 @@ impl TouchedTimes {
         let saved = self.frozen.lock();
         saved.generation == generation && !saved.inherited && !saved.stamps.is_empty()
     }
+    /// Give back the stamps a refused edit took (DEV-275(2), review M2):
+    /// `open` returns to `generation`'s slot unless a later stamp landed there
+    /// meanwhile, and a frozen sample inherited for `frozen` can be inherited
+    /// again. Lock-free for `open`; `inherited` is under the frozen lock.
+    pub fn restore(&self, generation: u64, open: Stamps, frozen: u64, inherited: Stamps) {
+        let slot = (generation & 1) as usize;
+        if open.access != 0 { self.access[slot].fetch_max(open.access, Ordering::SeqCst); }
+        if open.modify != 0 { self.modify[slot].fetch_max(open.modify, Ordering::SeqCst); }
+        if !inherited.is_empty() {
+            let mut saved = self.frozen.lock();
+            if saved.generation == frozen { saved.inherited = false; }
+        }
+    }
     /// Recover a stamp whose notification missed the previous freeze. Once
     /// sampled, any subsequent producer in that slot retries in the open slot.
     pub fn take_unsampled(&self, generation: u64) -> Stamps {
