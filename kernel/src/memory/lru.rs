@@ -225,9 +225,10 @@ impl Lru {
     }
 
     /// Age `active` while `inactive` is below half of it, looking at no more
-    /// than `budget` pages. Returns the pages moved to `inactive`.
+    /// than `budget` pages. Returns the pages it looked at: those moved to
+    /// `inactive`, and the referenced ones rotated to the head of `active`
+    /// with the bit cleared, which the next aging moves.
     pub fn age_active<P: PageLinks>(&mut self, pages: &mut P, budget: usize) -> usize {
-        let mut moved = 0;
         let mut looked = 0;
         while looked < budget && self.inactive.len * 2 < self.active.len && self.active.tail != NIL {
             looked += 1;
@@ -237,10 +238,9 @@ impl Lru {
                 self.active.push_head(pages, page, ON_LRU | ACTIVE);
             } else {
                 self.inactive.push_head(pages, page, ON_LRU);
-                moved += 1;
             }
         }
-        moved
+        looked
     }
 }
 

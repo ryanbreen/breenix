@@ -1491,6 +1491,11 @@ pub(crate) struct ReclaimReport {
     /// for a waiting pass, as promotion is, since they leave the inactive
     /// tail for the active list or the inactive head.
     pub kept: usize,
+    /// Active pages aging looked at (12.1): the unreferenced ones it moved
+    /// to the inactive list, and the referenced ones it rotated with the bit
+    /// cleared, which the next aging moves. Progress for a waiting pass, as
+    /// promotion is.
+    pub aged: usize,
 }
 
 /// An isolated page's custody during a scan: its cache, held so it is not
@@ -1551,9 +1556,11 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
             let mut batch = [0u64; RECLAIM_BATCH];
             let mut held: [Option<Isolated>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
             let isolated = with_lru(zone, wait, |lists| {
-                if lists.inactive_len() * 2 < lists.active_len() {
-                    lists.age_active(&mut DescLinks, budget);
-                }
+                let aged = if lists.inactive_len() * 2 < lists.active_len() {
+                    lists.age_active(&mut DescLinks, budget)
+                } else {
+                    0
+                };
                 let listed = lists.inactive_len();
                 let count = lists.scan_inactive(&mut DescLinks, budget, &mut batch[..budget]);
                 // The pages the scan looked at and did not isolate went to
@@ -1582,14 +1589,15 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
                         }
                     }
                 }
-                (count, promoted)
+                (count, promoted, aged)
             });
-            let Some((isolated, promoted)) = isolated else {
+            let Some((isolated, promoted, aged)) = isolated else {
                 report.busy = true;
                 RECLAIM_BUSY.fetch_add(1, Ordering::Relaxed);
                 return report;
             };
             report.promoted += promoted;
+            report.aged += aged;
             report.scanned += budget;
             report.isolated += isolated;
             RECLAIM_SCANNED.fetch_add(budget as u64, Ordering::Relaxed);
@@ -1683,11 +1691,13 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
 /// One page-daemon pass (12.4): reclaim `want` frames, waiting for the
 /// zones' list locks, in calls of at most one batch past what is left,
 /// until `want` are free or a call makes no progress. A call that only
-/// promoted referenced pages to the active list, or only put back pages
-/// reclaim keeps (an uncommitted write's), made progress: the clean pages
-/// behind them are the next call's (DEV-275(3)). Promotions and kept pages
-/// together are bounded by the pages the lists held when the pass began;
-/// so is the pass.
+/// promoted referenced pages to the active list, only put back pages
+/// reclaim keeps (an uncommitted write's), or only aged active pages made
+/// progress: the clean pages behind them, or the aged pages themselves, are
+/// the next call's (DEV-275(3)). Those moves together are bounded by three
+/// times the pages the lists held when the pass began, since a page reaches
+/// its verdict in at most three of them (a promotion or a rotation, a move
+/// to the inactive list, then its isolation); so is the pass.
 /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page, a_waiting_pass_frees_the_clean_pages_behind_a_referenced_run and a_waiting_pass_frees_the_clean_pages_behind_a_run_it_must_keep.
 #[cfg(test)]
 pub(crate) fn page_daemon_pass(want: usize) -> ReclaimReport {
@@ -1708,8 +1718,9 @@ pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -
         total.freed += report.freed;
         total.promoted += report.promoted;
         total.kept += report.kept;
-        let moved = report.promoted + report.kept;
-        if report.freed == 0 && (moved == 0 || total.promoted + total.kept >= listed) {
+        total.aged += report.aged;
+        let moved = report.promoted + report.kept + report.aged;
+        if report.freed == 0 && (moved == 0 || total.promoted + total.kept + total.aged >= listed.saturating_mul(3)) {
             break;
         }
     }
