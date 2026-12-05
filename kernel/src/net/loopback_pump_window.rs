@@ -28,16 +28,21 @@ pub const QUIET_PASS_LIMIT: u64 = 4;
 
 /// The counters the test reads when a window opens and when it closes.
 ///
-/// At the opening, `raises` is read before `in_flight`: a packet queued
-/// between the two reads is then in flight at the second, and the window is
-/// not quiet. At the closing, `passes` is read before `raises`, so an
-/// enqueue that happened before the last pass counted is in `raises`.
+/// At the opening, `raises` and `queued` are read before `in_flight`: a
+/// packet queued between the reads is then in flight at the last, and the
+/// window is not quiet. At the closing, `passes` is read before `raises`,
+/// `queued` and `in_flight`, so a packet queued before the last pass counted
+/// is in `queued`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sample {
     /// kloopbackd's passes (`loopback_pump_passes`).
     pub passes: u64,
     /// NetRx softirq raises for loopback delivery (`loopback_softirq_raises`).
     pub raises: u64,
+    /// Loopback packets ever queued (`loopback_work_queued_total`). It moves
+    /// under the queue lock, before the packet is published; the enqueue's
+    /// raise comes only after the lock drops.
+    pub queued: u64,
     /// Loopback packets queued or being delivered (`loopback_in_flight`).
     pub in_flight: usize,
 }

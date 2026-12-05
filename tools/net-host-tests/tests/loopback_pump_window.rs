@@ -11,8 +11,49 @@ fn sample(passes: u64, raises: u64, in_flight: usize) -> Sample {
     Sample {
         passes,
         raises,
+        queued: 0,
         in_flight,
     }
+}
+
+/// #3583's review: on SMP a packet can make the window's passes before its
+/// enqueue raises the softirq. `enqueue_local_packet` counts the packet and
+/// publishes the queue depth under the queue lock, then drops the lock and
+/// only then raises (`kick_loopback_delivery`). A producer interrupted or
+/// preempted there leaves the packet queued with the raise count flat. If
+/// another CPU holds the drain guard, each pass kloopbackd makes fails to
+/// take it and returns without raising (`drain_loopback_rounds`), and the
+/// pump's own re-check of the non-empty queue unblocks it for the next pass.
+/// Five such passes leave the raise count where it was. The packet is either
+/// still queued when the window closes or already delivered by the guard
+/// holder; both windows held traffic.
+#[test]
+fn a_packet_queued_before_its_raise_is_traffic() {
+    let opened = Sample {
+        queued: 300,
+        ..sample(50, 70, 0)
+    };
+    for closed_in_flight in [1, 0] {
+        let closed = Sample {
+            queued: 301,
+            ..sample(50 + QUIET_PASS_LIMIT + 1, 70, closed_in_flight)
+        };
+        assert_ne!(
+            judge(opened, closed),
+            Verdict::BusySpin,
+            "a packet queued in the window whose producer had not yet raised the softirq \
+             (in flight at the close: {closed_in_flight}) was judged a busy spin"
+        );
+    }
+}
+
+/// A packet still in flight when the window closes is traffic, whatever the
+/// other counters read.
+#[test]
+fn a_packet_in_flight_at_the_close_is_traffic() {
+    let opened = sample(50, 70, 0);
+    let closed = sample(50 + QUIET_PASS_LIMIT + 1, 70, 1);
+    assert_ne!(judge(opened, closed), Verdict::BusySpin);
 }
 
 /// #3579's merge gate (DEV-279), cortex-a72 serial line 746. The test before
@@ -51,13 +92,21 @@ fn a_packet_queued_during_the_window_is_traffic() {
 
 /// A window with traffic does not pass the test, however few its passes:
 /// they cannot tell polling from traffic, so the test has to take another.
-/// Both kinds of traffic are checked: a packet in flight at the opening, and
-/// a raise during the window.
+/// Each kind of traffic is checked: a packet in flight at the opening or at
+/// the close, a raise during the window, and a packet queued during it.
 #[test]
 fn a_window_with_traffic_does_not_pass() {
     for (opened, closed) in [
         (sample(0, 0, 1), sample(0, 0, 0)),
+        (sample(0, 0, 0), sample(0, 0, 1)),
         (sample(0, 0, 0), sample(1, 1, 0)),
+        (
+            sample(0, 0, 0),
+            Sample {
+                queued: 1,
+                ..sample(1, 0, 0)
+            },
+        ),
     ] {
         assert_ne!(judge(opened, closed), Verdict::Quiet);
     }

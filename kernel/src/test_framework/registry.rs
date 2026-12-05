@@ -3325,26 +3325,33 @@ fn loopback_pump_does_not_busy_spin() -> TestResult {
         crate::net::drain_loopback_queue();
 
         let raises = crate::net::loopback_softirq_raises();
+        let queued = crate::net::loopback_work_queued_total();
         let in_flight = crate::net::loopback_in_flight();
         let opened = Sample {
             passes: crate::net::loopback_pump_passes(),
             raises,
+            queued,
             in_flight,
         };
         sleep_current_thread_ms(200);
         let passes = crate::net::loopback_pump_passes();
+        let raises = crate::net::loopback_softirq_raises();
+        let queued = crate::net::loopback_work_queued_total();
         let closed = Sample {
             passes,
-            raises: crate::net::loopback_softirq_raises(),
+            raises,
+            queued,
             in_flight: crate::net::loopback_in_flight(),
         };
         let verdict = judge(opened, closed);
         crate::serial_println!(
-            "[LOOPBACK_PUMP_WINDOW:window={}:passes={}:raises={}:in_flight_at_open={}:verdict={}]",
+            "[LOOPBACK_PUMP_WINDOW:window={}:passes={}:raises={}:queued={}:in_flight_at_open={}:in_flight_at_close={}:verdict={}]",
             window,
             closed.passes.wrapping_sub(opened.passes),
             closed.raises.wrapping_sub(opened.raises),
+            closed.queued.wrapping_sub(opened.queued),
             opened.in_flight,
+            closed.in_flight,
             verdict.as_str(),
         );
         match verdict {
