@@ -871,6 +871,11 @@ pub fn alloc_pages(order: u8, limit: Want, ctx: Ctx) -> Result<BlockLease, Alloc
             page_cache_cpu::allocate_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, (limit, order, class, ctx), || {
                 super::heap::reclaim_frames(1 << order)
             })
+        })
+        .map_err(|error| {
+            let bytes = 4096usize << order;
+            let layout = core::alloc::Layout::from_size_align(bytes, 4096).unwrap_or(core::alloc::Layout::new::<u8>());
+            super::kmem::STATS.note_last(layout, ctx, error)
         })?;
         match meta.claim_block(pfn, order, site, 0, class as u8) {
             Ok(lease) => {
