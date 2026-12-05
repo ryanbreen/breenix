@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """The ARM64 QEMU performance rig (DEV-31): Breenix and stock Linux in one VM shape.
 
-Both guests boot in the shape below on this Mac, at the same time, and bbench's
-samples alternate between them (Linux, Breenix, Linux, ...) case by case, so host
-drift lands on both. Each run writes one schema-v1 series per system.
+Both guests boot in the same shape on this Mac. The default alternates samples
+while both guests stay up. Paired mode alternates rounds with only one guest
+runnable and summarizes each row across the adjacent Linux/Breenix rounds.
+Each run writes one schema-v1 series per system.
 
   rig.py fetch-linux                  download and verify the pinned image, make the raw disk
   rig.py provision-linux              first boot: account, compiler, rustup toolchain
   rig.py build-breenix                build the Breenix inputs at HEAD and stamp their commit
-  rig.py run --run ID [--count N] [--cases a,b] [--headed]
+  rig.py run --run ID [--count N] [--cases a,b] [--paired [--round-size N]] [--headed]
   rig.py prune                        remove guest disks from completed runs older than one hour
 
 Run it through scripts/bench-qemu-arm64.sh, which holds the host's QEMU slot.
@@ -16,7 +17,7 @@ Linux is a black box here: the rig boots the distribution's own kernel unmodifie
 runs bbench built from this checkout and reads its timings and counters.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -40,7 +41,7 @@ import tomllib
 import urllib.request
 from zoneinfo import ZoneInfo
 
-from series import atomic_write, series_id_problems, write_series
+from series import atomic_write, paired_rows, series_id_problems, write_series
 from tables import collect_receipts
 from workloads import SELFHOST, cargo_build, samples_for, selfhost_build
 import vigil_rules
@@ -53,6 +54,7 @@ SERIES_DIR = Path.home() / "Library/Caches/breenix-devbox/bench-series"
 PIN = json.loads(BENCH.joinpath("linux-arm64.json").read_text())
 SYSTEMS = ("linux", "breenix")
 RUNS = 5
+ROUND_SIZE = 8
 MIB = 1024 * 1024
 GIB = 1024 * MIB
 
@@ -225,6 +227,7 @@ def wait_for_bench_host(system):
     host_slots = runpy.run_path(str(BENCH.parents[1] / "scripts/host-slots.py"))
     max_load = host_slots["quiet_threshold"]()
     eastern = ZoneInfo("America/New_York")
+    podcasts_paused = Path.home() / "Library/Caches/fastr-rollout/2026-11-30/podcasts-paused"
     while True:
         load = float(run_command(["sysctl", "-n", "vm.loadavg"], capture_output=True,
                                  text=True).stdout.split()[1])
@@ -232,12 +235,15 @@ def wait_for_bench_host(system):
         if backup.returncode not in (0, 1):
             backup.check_returncode()
         now = datetime.now(eastern)
-        if load <= max_load and backup.returncode == 1 and not (now.hour == 2 and now.minute < 20):
+        in_backup_window = now.hour == 2 and now.minute < 20
+        podcasts_block = (now.hour >= 23 or now.hour < 6) and not podcasts_paused.exists()
+        if load <= max_load and backup.returncode == 1 and not in_backup_window and not podcasts_block:
             print(f"{system}: start {now.isoformat(timespec='seconds')}, "
                   f"1-minute load {load:.2f}, no restic", flush=True)
             return
         print(f"{system}: waiting at {now.isoformat(timespec='seconds')}, "
-              f"1-minute load {load:.2f}, restic running: {backup.returncode == 0}", flush=True)
+              f"1-minute load {load:.2f}, restic running: {backup.returncode == 0}, "
+              f"podcasts gate closed: {podcasts_block}", flush=True)
         time.sleep(30)
 
 
@@ -340,6 +346,8 @@ class Guest:
         self.kernel = kernel
         self.port = None
         self.process = None
+        self.monitor = None
+        self.paused = False
         self.boots = 0
         # The launch profile of each boot, as the launcher resolved it (launch_profile).
         self.profiles = []
@@ -352,10 +360,11 @@ class Guest:
         boot = (["-bios", EDK2] if self.system == "linux" else ["-kernel", self.kernel])
         disks = ["-device", "virtio-blk-device,drive=disk0",
                  "-drive", f"if=none,id=disk0,format=raw,cache=writeback,file={self.disk}"]
+        monitor = ["-qmp", f"unix:{self.monitor},server=on,wait=off"] if self.monitor else []
         return [
             sys.executable, ROOT / "scripts/qemu-arm64.py", "qemu-system-aarch64", *SHAPE_ARGS,
             *boot, "-display", "cocoa" if self.headed else "none",
-            *disks,
+            *disks, *monitor,
             *self.extra,
             "-device", "virtio-net-device,netdev=net0",
             "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{self.port}-:22",
@@ -383,6 +392,36 @@ class Guest:
             time.sleep(2)
         raise RuntimeError(f"{self.system} did not answer SSH within {wait} s")
 
+    def set_running(self, running):
+        """Stop or resume guest CPUs, waiting for QMP to confirm the run state."""
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(15)
+            sock.connect(os.fspath(self.monitor))
+            with sock.makefile("rwb") as stream:
+                def read():
+                    line = stream.readline()
+                    if not line:
+                        raise RuntimeError(f"{self.system}: QMP disconnected")
+                    return json.loads(line)
+
+                def command(name):
+                    stream.write(json.dumps({"execute": name}).encode() + b"\n")
+                    stream.flush()
+                    while True:
+                        message = read()
+                        if "error" in message:
+                            raise RuntimeError(f"{self.system}: QMP {name}: {message['error']}")
+                        if "return" in message:
+                            return message["return"]
+
+                if "QMP" not in read():
+                    raise RuntimeError(f"{self.system}: invalid QMP greeting")
+                command("qmp_capabilities")
+                command("cont" if running else "stop")
+                if command("query-status")["running"] != running:
+                    raise RuntimeError(f"{self.system}: QMP did not switch run state")
+        self.paused = not running
+
     def alive(self):
         return self.process is not None and self.process.poll() is None
 
@@ -390,11 +429,13 @@ class Guest:
         if not self.alive():
             return
         if self.system == "linux":
-            self.ssh(["sudo", "/sbin/poweroff"], timeout=30, check=False)
             try:
+                if self.paused:
+                    self.set_running(True)
+                self.ssh(["sudo", "/sbin/poweroff"], timeout=30, check=False)
                 self.process.wait(60)
                 return
-            except subprocess.TimeoutExpired:
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
                 pass
         # Only the QEMU this rig started, by the pid it recorded.
         self.process.send_signal(signal.SIGTERM)
@@ -585,10 +626,11 @@ def failure_receipt(sample, words, error):
 
 
 class Rig:
-    def __init__(self, args, commit):
+    def __init__(self, args, commit, monitors=None):
         self.args = args
         # The commit the stamped Breenix inputs were built from; Linux builds it too.
         self.commit = commit
+        self.monitors = monitors
         self.run_dir = CACHE / "runs" / args.run
         self.run_dir.mkdir(parents=True, exist_ok=False)
         self.out = {system: self.run_dir / system for system in SYSTEMS}
@@ -629,8 +671,17 @@ class Rig:
         self.guests["linux"] = Guest("linux", self.run_dir, linux_disk, self.args.headed)
         for system in SYSTEMS:
             wait_for_bench_host(system)
-            self.guests[system].start()
+            guest = self.guests[system]
+            if self.monitors:
+                guest.monitor = Path(self.monitors) / system
+            started = time.monotonic()
+            guest.start()
+            ready = time.monotonic()
             self.setup(system)
+            print(f"{system}: boot to SSH {ready - started:.2f}s, "
+                  f"setup {time.monotonic() - ready:.2f}s", flush=True)
+            if self.monitors:
+                guest.set_running(False)
         profiles = {system: self.guests[system].profiles[-1] for system in SYSTEMS}
         if len(set(profiles.values())) != 1:
             raise RuntimeError(f"the guests launched with different profiles: {profiles}")
@@ -861,6 +912,8 @@ class Rig:
 
     def restart(self, system):
         guest = self.guests[system]
+        if getattr(self.args, "paired", False):
+            raise RuntimeError(f"{system}: paired sitting lost a guest on boot {guest.boots}")
         if guest.boots > 2:
             guest.stop()
             return
@@ -938,12 +991,32 @@ class Rig:
         return parse_tcp_counters(system, text.stdout.decode())
 
     def run(self):
-        commit = self.boot()
-        before = {system: self.tcp_counters(system) for system in SYSTEMS}
         cases = self.args.cases.split(",") if self.args.cases else list(CASES)
         unknown = set(cases) - set(CASES)
         if unknown:
             raise ValueError(f"unknown cases: {', '.join(sorted(unknown))}")
+        if len(cases) != len(set(cases)):
+            raise ValueError("each case may be selected only once")
+        commit = self.boot()
+        paired = getattr(self.args, "paired", False)
+        if paired:
+            before, after, facts = self.run_paired(cases)
+        else:
+            before, after, facts = self.run_interleaved(cases)
+        self.stop_guests()
+        series = [self.write(system, commit, before[system], after[system], facts[system])
+                  for system in SYSTEMS]
+        remove_run_disks(self.run_dir)
+        return series
+
+    def stop_guests(self):
+        # Linux resumes to shut down cleanly. Stop Breenix before that resume.
+        for system in reversed(SYSTEMS):
+            if system in self.guests:
+                self.guests[system].stop()
+
+    def run_interleaved(self, cases):
+        before = {system: self.tcp_counters(system) for system in SYSTEMS}
         order = schedule(cases, self.args.count, SYSTEMS, SKIP)
         # Read the retransmission counters right after the last network sample, before
         # a later row can restart a guest and reset its kernel's counters.
@@ -956,12 +1029,37 @@ class Rig:
                 after = {system: self.tcp_counters(system) for system in SYSTEMS}
         after = after or dict.fromkeys(SYSTEMS)
         facts = {system: self.facts(system) for system in SYSTEMS}
-        for guest in self.guests.values():
-            guest.stop()
-        series = [self.write(system, commit, before[system], after[system], facts[system])
-                  for system in SYSTEMS]
-        remove_run_disks(self.run_dir)
-        return series
+        return before, after, facts
+
+    def run_paired(self, cases):
+        before, after, facts = {}, {}, {}
+        size = self.args.round_size
+        count = self.args.count
+        for pair in range(1, count + 1):
+            first = (pair - 1) * size + 1
+            end = pair * size
+            for system in SYSTEMS:
+                guest = self.guests[system]
+                guest.set_running(True)
+                started = time.monotonic()
+                print(f"Pair {pair}/{count}: {system} round starts", flush=True)
+                if pair == 1:
+                    before[system] = self.tcp_counters(system)
+                for case in cases:
+                    if case not in SKIP[system]:
+                        last = min(end, samples_for(case, count * size))
+                        for number in range(first, last + 1):
+                            self.sample(case, number, system)
+                    if case in NETWORK:
+                        after[system] = self.tcp_counters(system)
+                if pair == count:
+                    if system not in after:
+                        after[system] = self.tcp_counters(system)
+                    facts[system] = self.facts(system)
+                guest.set_running(False)
+                print(f"Pair {pair}/{count}: {system} round ends after "
+                      f"{time.monotonic() - started:.2f}s", flush=True)
+        return before, after, facts
 
     def facts(self, system):
         guest = self.guests[system]
@@ -985,6 +1083,7 @@ class Rig:
         """Write the system's series inside Vigil's limits, with the full provenance in
         its sidecar (series.write_series)."""
         groups = collect_receipts(self.out[system], [self.args.run], "scp-upload")
+        paired = getattr(self.args, "paired", False)
         short = commit[:8]
         if system == "linux":
             kernel = kernel_release(facts.get("kernel") or "") or "unknown"
@@ -998,7 +1097,9 @@ class Rig:
             note = (f"Production kernel and system image at {short} on a BreenFS root; bbench "
                     f"run as sshtest. Compile rows: the staged hosted fork {FORK[:9]} ({FORK_AHEAD} commits "
                     f"ahead of Linux's {FORK_BASE['channel']}).")
-        note += f" Samples alternate Linux then Breenix. {tcp_summary(system, before, after)}."
+        sampling = ("Paired rounds alternate Linux then Breenix" if paired
+                    else "Samples alternate Linux then Breenix")
+        note += f" {sampling}. {tcp_summary(system, before, after)}."
         if self.notes[system]:
             note += f" {len(self.notes[system])} VM restart(s)."
         # Each boot's launch profile. boot() refuses guests launched with different ones,
@@ -1007,8 +1108,9 @@ class Rig:
         provenance = {
             "system": system, "commit": commit, "vmShape": vm_shape(profiles[0]),
             "launchProfiles": profiles,
-            "samples": "Linux then Breenix per sample of each case; both VMs stay up and one "
-                       "runs a sample at a time",
+            "samples": ("Linux then Breenix per round; only the measured guest is runnable"
+                        if paired else "Linux then Breenix per sample of each case; both VMs "
+                        "stay up and one runs a sample at a time"),
             "fixture": f"{FIXTURE_BYTES // MIB} MiB file written in the guest for the "
                        "driver-map rows",
             "tcpCounters": {"atBoot": before, "afterNetworkRows": after},
@@ -1024,6 +1126,14 @@ class Rig:
                                        "staged": BREENIX_TOOLCHAIN,
                                        # The worktree stamp verified at snapshot time.
                                        "stamp": self.build}
+            if paired:
+                linux = collect_receipts(self.out["linux"], [self.args.run], "scp-upload")
+                provenance["paired"] = {
+                    "linuxSeries": f"{self.args.run}-linux",
+                    "roundSize": self.args.round_size,
+                    "roundPairs": self.args.count,
+                    "rows": paired_rows(linux, groups, self.args.round_size),
+                }
         metadata = {
             "system": system, "target": "arm64-qemu", "hardware": hardware(profiles[0]),
             "kernelCommit": kernel, "userlandCommit": short, "toolchain": toolchain,
@@ -1054,14 +1164,16 @@ def parse_tcp_counters(system, text):
             "TCPTimeouts": int(tables.get("TcpExt", {}).get("TCPTimeouts", -1))}
 
 
-def ratios(linux, breenix):
+def ratios(linux, breenix, paired=None):
     """Per-row Breenix/Linux ratio, chosen so that above 1 means Breenix is slower
     (DEV-28(1)). None unless both systems measured the row."""
     reference = {row["id"]: row for row in linux["rows"]}
     for row in breenix["rows"]:
         other = reference.get(row["id"])
         ratio = None
-        if other and row["median"] and other["median"]:
+        if paired is not None:
+            ratio = paired.get(row["id"], {}).get("median")
+        elif other and row["median"] and other["median"]:
             ratio = (row["median"] / other["median"] if row["better"] == "lower"
                      else other["median"] / row["median"])
         yield {"id": row["id"], "title": row["title"], "unit": row["unit"],
@@ -1070,6 +1182,16 @@ def ratios(linux, breenix):
 
 def ratio_table(linux_path, breenix_path):
     linux, breenix = (json.loads(Path(path).read_text()) for path in (linux_path, breenix_path))
+    path = Path(breenix_path)
+    sidecar = path.with_name(path.name.removesuffix(".series.json") + ".provenance.json")
+    paired = None
+    if sidecar.is_file():
+        provenance = json.loads(sidecar.read_text())["provenance"]
+        if "paired" in provenance:
+            pairing = provenance["paired"]
+            if pairing["linuxSeries"] != linux["id"]:
+                raise ValueError(f"paired sitting requires Linux series {pairing['linuxSeries']}")
+            paired = pairing["rows"]
 
     def cell(row):
         if row is None or row["median"] is None:
@@ -1077,9 +1199,15 @@ def ratio_table(linux_path, breenix_path):
         return (f"{row['median']:.4g} [{row['min']:.4g}, {row['max']:.4g}] "
                 f"{row['completed']}/{row['attempts']}")
 
-    lines = ["| Row | Unit | Linux | Breenix | Breenix/Linux |", "| --- | --- | --- | --- | ---: |"]
-    for entry in ratios(linux, breenix):
+    heading = "Paired ratio [min, max] pairs" if paired is not None else "Breenix/Linux"
+    lines = [f"| Row | Unit | Linux | Breenix | {heading} |", "| --- | --- | --- | --- | ---: |"]
+    for entry in ratios(linux, breenix, paired):
         ratio = f"{entry['ratio']:.2f}" if entry["ratio"] is not None else "—"
+        if paired is not None and entry["id"] in paired:
+            row = paired[entry["id"]]
+            if entry["ratio"] is not None:
+                ratio = f"{entry['ratio']:.4g} [{row['min']:.4g}, {row['max']:.4g}]"
+            ratio += f" {len(row['pairs'])}/{row['attempts']}"
         lines.append(f"| {entry['title']} (`{entry['id']}`) | {entry['unit']} | "
                      f"{cell(entry['linux'])} | {cell(entry['breenix'])} | {ratio} |")
     return "\n".join(lines)
@@ -1290,7 +1418,12 @@ def cli(argv):
     table.add_argument("breenix", type=Path)
     run = commands.add_parser("run")
     run.add_argument("--run", required=True, help="run ID (letters, digits, hyphens)")
-    run.add_argument("--count", type=int, default=RUNS, choices=range(1, RUNS + 1))
+    run.add_argument("--count", type=int, default=RUNS,
+                     help="samples per case, or number of round pairs with --paired (default 5)")
+    run.add_argument("--paired", action="store_true",
+                     help="alternate Linux/Breenix rounds, pausing the other guest")
+    run.add_argument("--round-size", type=int,
+                     help=f"samples per case per guest round with --paired (default {ROUND_SIZE})")
     run.add_argument("--cases", help="comma-separated subset of the rig's cases")
     run.add_argument("--headed", action="store_true", help="show each VM in a window")
     run.add_argument("--pr", type=int)
@@ -1310,6 +1443,11 @@ def cli(argv):
     if args.command == "provision-linux":
         provision_linux()
         return 0
+    if args.count < 1 or (not args.paired and args.count > RUNS):
+        parser.error(f"--count must be 1–{RUNS}, or any positive count with --paired")
+    if args.round_size is not None and (not args.paired or args.round_size < 1):
+        parser.error("--round-size must be positive and requires --paired")
+    args.round_size = args.round_size or ROUND_SIZE
     if not args.run.replace("-", "").isalnum():
         parser.error("--run must contain only letters, digits or hyphens")
     problems = run_id_problems(args.run)
@@ -1321,13 +1459,15 @@ def cli(argv):
     # Refuse an unprepared build before reserving the run ID.
     read_build_stamp(BUILD_STAMP, commit)
     check_breenix_key_and_image()
-    rig = Rig(args, commit)
-    try:
-        rig.run()
-    finally:
-        for guest in rig.guests.values():
-            guest.stop()
-        rig.endpoint.shutdown()
+    # QMP sockets have a short path limit and are accessible only in this directory.
+    monitors = TemporaryDirectory(prefix="bbench-", dir="/tmp") if args.paired else nullcontext()
+    with monitors as directory:
+        rig = Rig(args, commit, directory)
+        try:
+            rig.run()
+        finally:
+            rig.stop_guests()
+            rig.endpoint.shutdown()
     return 0
 
 

@@ -6,7 +6,9 @@ full provenance the caller gives, goes to a sidecar beside the series,
 `<id>.provenance.json`, which the series note names.
 """
 
+from collections import defaultdict
 import json
+import math
 from pathlib import Path
 import re
 from statistics import median
@@ -90,6 +92,47 @@ def series_rows(groups, system, target, deferred=None, cache=None):
             "cache": f"{row.cache}; {cache[row.case]}" if row.case in cache else row.cache,
             "reason": reason,
         }
+
+
+def paired_rows(linux, breenix, round_size):
+    """Summarize adjacent rounds, using the same successful sample ordinals on both guests."""
+    results = {}
+    for row in ROWS:
+        direction = better(row)
+        # Time units cancel in the ratio. Keep nanoseconds through the round medians.
+        scale = 1 if direction == "lower" else row.scale
+        reference, measured = (
+            {sample["sample"]: sample for sample in groups.get(row.case, ())}
+            for groups in (linux, breenix)
+        )
+        rounds = defaultdict(list)
+        for name in sorted(reference.keys() | measured.keys()):
+            number = int(name.rsplit("-", 1)[1])
+            rounds[(number - 1) // round_size + 1].append(name)
+
+        pairs = {}
+        for number, names in sorted(rounds.items()):
+            matched = [name for name in names
+                       if name in reference and name in measured
+                       and reference[name]["error"] is None and measured[name]["error"] is None]
+            if not matched:
+                continue
+            left, right = (
+                median(values((samples[name] for name in matched), row.fields, scale))
+                for samples in (reference, measured)
+            )
+            if left > 0 and right > 0 and math.isfinite(left) and math.isfinite(right):
+                pairs[str(number)] = right / left if direction == "lower" else left / right
+
+        if rounds:
+            ratios = list(pairs.values())
+            results[row.id] = {
+                "median": median(ratios) if ratios else None,
+                "min": min(ratios) if ratios else None,
+                "max": max(ratios) if ratios else None,
+                "attempts": len(rounds), "pairs": pairs,
+            }
+    return results
 
 
 def fit(value, limit):

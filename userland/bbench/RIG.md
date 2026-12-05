@@ -131,7 +131,9 @@ commit. Before starting each guest, the rig waits for the one-minute load
 average from `sysctl -n vm.loadavg` to be at or below half the host CPU count,
 using the threshold from the rig checkout's [host-slots.py](../../scripts/host-slots.py).
 It also waits for `pgrep -x restic` to find no process and for the time in New
-York to be outside 02:00–02:20.
+York to be outside 02:00–02:20. Between 23:00 and 06:00 ET it requires the
+`~/Library/Caches/fastr-rollout/2026-11-30/podcasts-paused` marker. Hold the
+`breenix-bench-sitting` deploy lock for the whole sitting, including guest boots.
 
 The launcher takes the Mac's boot slot and the host-wide ARM64 QEMU lock. It
 waits for a quiet host, then runs `rig.py`. The rig boots both guests and keeps
@@ -167,6 +169,47 @@ guest, and its remaining samples are recorded as lost
 (`test_rig.RestartThatFailsSetup`). The Cargo no-op row times a build only after
 its warm-up build succeeded. After a failed warm-up, each sample records the
 warm-up error and runs no build (`test_rig.CargoNoopWarmup`).
+
+## Paired rounds under load
+
+```sh
+~/.claude/tools/deploy-lock.sh run breenix-bench-sitting -- \
+    scripts/bench-qemu-arm64.sh run --run paired-micro \
+    --paired --count 9 --round-size 8 --cases malloc-4t,fork-exec,file-map,fsync,malloc-1t,getpid
+series=~/Library/Caches/breenix-devbox/bench-series/paired-micro
+scripts/bench-qemu-arm64.sh ratios "$series-linux.series.json" "$series-breenix.series.json"
+```
+
+`--count` is the number of Linux/Breenix round pairs in paired mode (default
+five). Each guest takes up to `--round-size` samples of each selected case
+before handing off to the other guest. Linux goes first in each pair. The
+single `bcc` sample stays in the first pair. The rig saves globally numbered
+receipts so the matching sample ordinals and round boundaries can be recovered.
+It aborts a paired sitting if a guest needs a restart, leaving the receipts
+and logs for diagnosis.
+
+DEV-263 measured 9.64 s for Linux to answer SSH and 10.46 s for its setup.
+Breenix took 2.05 s and 0.65 s respectively. QMP pauses and resumes the two
+guests across rounds so each boot and setup happens once. The other guest's
+vCPUs stay paused while samples run. Eight samples per case is the default
+round size. In the two-case pilot, that took roughly 1.2–1.3 s on Linux and
+0.5–0.7 s on Breenix, giving each round a median from several observations
+while keeping the handoff well inside the cost of rebooting either guest.
+For slow compile or disk cases, use a smaller round size or select fewer
+cases to keep the two halves close in time.
+
+For each row and pair, both medians use the same successful sample ordinals.
+The round ratio is Breenix divided by Linux for times and Linux divided by
+Breenix for throughput. The table gives the median, minimum, maximum and count
+of these ratios. A round with no matched successes contributes no ratio.
+Every measured round gets equal weight in the reported median.
+
+Both schema-v1 series still contain each guest's pooled sample statistics.
+Vigil and `breenix-pair-geomean.py` can read them as before and compute ratios
+from those guest medians. Keep the Breenix `.provenance.json` beside the series
+for the rig's `ratios` command, which reports paired results from that sidecar.
+The sidecar's `provenance.paired.rows` also records individual round ratios
+keyed by pair number for downstream analysis.
 
 ## Profiling a row
 
