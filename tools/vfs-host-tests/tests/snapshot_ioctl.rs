@@ -448,21 +448,22 @@ fn snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open() {
     fs.shutdown("snapshot-orphan", u64::MAX).unwrap();
 }
 
-// #3572 review Major: snapshot creation does not wait on a volume whose orphan
-// cleanup keeps growing. Pricing trials fail with ENOMEM, so each orphan
-// unlinked while open goes to the bounded service, one step of at most
-// TRIM_BATCH = 16 items per publication. A writer keeps a published temp file
-// of 200 one-page extents open; before each of the request's syncs, at most
-// 8 times, it unlinks that file and closes it, then creates and opens the
-// next. Each sync publishes 200 more items of cleanup than the service
-// clears, and the view is fresh at each check. The request returns EAGAIN
-// once a publication leaves more cleanup owed than the one before, after its
-// second sync, with no snapshot made. Once the writer stops, the same request
-// waits out the cleanup and succeeds. Waiting for the queue to empty, it ran
-// as long as the writer did.
+// #3572 review Major, DEV-265(2b): a snapshot waits only for the orphans owed
+// when it was requested, so orphans closed later cannot extend its wait.
+// Pricing trials fail with ENOMEM, so each orphan unlinked while open goes to
+// the bounded service, one step of at most TRIM_BATCH = 16 items per
+// publication, lowest inode first. A writer keeps a published temp file of
+// 200 one-page extents open; before each of the request's syncs, up to 64
+// times, it unlinks that file and closes it, then creates and opens the next.
+// Each sync publishes 200 more items of cleanup than the service clears. The
+// request waits for temp0, the one orphan its first sync published, about 13
+// steps, and creates the snapshot with temp0 gone from both ROOTs while the
+// writer still runs. Before the fix it returned EAGAIN after its second sync,
+// with no snapshot made; waiting for the queue to empty would run as long as
+// the writer did.
 #[test]
-fn snapshot_does_not_wait_on_growing_orphan_cleanup() {
-    const WRITER_LIMIT: usize = 8;
+fn snapshot_waits_only_for_the_orphans_owed_at_its_request() {
+    const WRITER_LIMIT: usize = 64;
     std::thread::spawn(|| {
         measurement::refuse_pricing(Some(crate::breenfs::ops::Error::ENOMEM));
         let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
@@ -479,6 +480,7 @@ fn snapshot_does_not_wait_on_growing_orphan_cleanup() {
             node
         };
         let mut held = Some(temp(&fs, 0));
+        let first_ino = fs.lookup(2, b"temp0").unwrap();
         fs.sync().unwrap();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (writer, count) = (fs.clone(), calls.clone());
@@ -490,15 +492,66 @@ fn snapshot_does_not_wait_on_growing_orphan_cleanup() {
             if n + 1 < WRITER_LIMIT { held = Some(temp(&writer, n + 1)); }
         })));
         let dir = fs.open(2).unwrap();
-        let first = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
+        let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
         measurement::on_snapshot_sync(None);
         let syncs = calls.load(std::sync::atomic::Ordering::Relaxed);
-        let retried = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
-        println!("SNAPSHOT_WRITER first={first:?} request_syncs={syncs} retried={retried:?}");
-        assert_eq!((first, syncs), (Err(Errno(EAGAIN)), 2), "the first request's result and its syncs");
-        assert_eq!(retried, Ok(0), "the request once the writer stopped");
+        let (held, _) = items_by_root(recorder.durable_image(), first_ino);
+        println!("SNAPSHOT_WRITER created={created:?} request_syncs={syncs} temp0_items_by_root={held:?}");
+        assert_eq!(created, Ok(0), "the request while the writer runs, after {syncs} syncs");
+        assert!(syncs < WRITER_LIMIT, "the request waited {syncs} syncs, as long as the writer ran");
+        assert_eq!((held.len(), held.iter().map(|&(_, n)| n).sum::<usize>()), (2, 0), "temp0's items by ROOT {held:?}");
         fs.sync().unwrap();
         fs.shutdown("snapshot-writer", u64::MAX).unwrap();
+    }).join().unwrap();
+}
+
+// #3572 review Major, DEV-265(2b): a quiet mount never sees EAGAIN. A
+// 100-extent file truncated to zero leaves a pending trim, which the service
+// takes before any orphan, and a 20-extent temp file is unlinked while open
+// and closed, with pricing trials failing with ENOMEM so that its deletion
+// goes to the service. Nothing else runs. The snapshot request waits through
+// the trim batches and the temp file's steps and creates the snapshot with
+// the temp file gone from both ROOTs. Before the fix a trim batch left the
+// orphan cleanup flat and the request returned EAGAIN with no snapshot made.
+#[test]
+fn snapshot_on_a_quiet_mount_waits_through_trims() {
+    std::thread::spawn(|| {
+        measurement::refuse_pricing(Some(crate::breenfs::ops::Error::ENOMEM));
+        let recorder = Arc::new(RecordingDevice::new(crate::model::image()).unwrap());
+        let fs = mount(Arc::new(Device(recorder.clone())));
+        let mut nodes = Vec::new();
+        for (name, extents) in [(b"big".as_slice(), 100), (b"temp".as_slice(), 20)] {
+            let ino = fs.create(2, name, NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).unwrap();
+            let node = fs.open(ino).unwrap();
+            for page in 0..extents {
+                fs.write(&node, WriteReq { at: WriteAt::Offset(page * 8192), limit: u64::MAX, clear_setid: false },
+                    &[6; 4096]).unwrap();
+            }
+            nodes.push((ino, node));
+        }
+        fs.sync().unwrap();
+        let (_, big) = nodes.remove(0);
+        let (temp, node) = nodes.remove(0);
+        fs.resize(&big, 0, false, &|_| Ok(())).unwrap();
+        assert_eq!(fs.unlink_file(2, b"temp", &|_, _| Ok(())), Some(Ok(())));
+        drop(node);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = calls.clone();
+        measurement::on_snapshot_sync(Some(Box::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })));
+        let dir = fs.open(2).unwrap();
+        let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
+        measurement::on_snapshot_sync(None);
+        let syncs = calls.load(std::sync::atomic::Ordering::Relaxed);
+        let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+        println!("SNAPSHOT_QUIET created={created:?} request_syncs={syncs} temp_items_by_root={held:?} orphans={orphans}");
+        assert_eq!(created, Ok(0), "the request on a quiet mount, after {syncs} syncs");
+        assert_eq!((held.len(), held.iter().map(|&(_, n)| n).sum::<usize>(), orphans), (2, 0, 0),
+            "the temp file's items by ROOT {held:?}, ORPHAN items {orphans}");
+        drop(big);
+        fs.sync().unwrap();
+        fs.shutdown("snapshot-quiet", u64::MAX).unwrap();
     }).join().unwrap();
 }
 
