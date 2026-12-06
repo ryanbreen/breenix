@@ -31,9 +31,11 @@ fn raw_create_and_status_projection_have_separate_address_charges() {
     let reservation = create[start..start + end].replace("mem::PAGE_BYTES", "window::mem::PAGE_BYTES");
     let fixture = format!(r#"
 use std::sync::atomic::{{AtomicU64, Ordering}};
-pub mod memory {{ pub mod vma {{
-    pub struct Vma(pub u64);
-    impl Vma {{ pub fn size(&self) -> u64 {{ self.0 }} }}
+pub mod memory {{ pub mod vma_index {{
+    pub struct VmaIndex(pub Vec<u64>);
+    impl VmaIndex {{
+        pub fn bytes(&self) -> u64 {{ self.0.iter().sum() }}
+    }}
 }} }}
 pub mod gpu {{ pub mod window_targets {{
     pub fn backing_len(w: u32, h: u32) -> u64 {{ u64::from(w)*u64::from(h)*4 }}
@@ -44,10 +46,10 @@ pub mod window {{
     pub mod mem {{
         pub const PAGE_BYTES: u64 = 4096;
         pub struct Mem(pub u64);
-        pub fn unmapped_len(mem: &Mem, _: u64, vmas: &[crate::memory::vma::Vma]) -> u64 {{
-            mem.0.saturating_sub(vmas.iter().map(|v| v.size()).sum())
+        pub fn unmapped_len(mem: &Mem, _: u64, vmas: &crate::memory::vma_index::VmaIndex) -> u64 {{
+            mem.0.saturating_sub(vmas.bytes())
         }}
-        pub fn unmapped_status_len(mem: &Mem, _: &[crate::memory::vma::Vma]) -> u64 {{ mem.0 }}
+        pub fn unmapped_status_len(mem: &Mem, _: &crate::memory::vma_index::VmaIndex) -> u64 {{ mem.0 }}
     }}
     struct Window {{ owner: u64, tree: mem::Mem, tree_addr: u64, tree_readers: mem::Mem }}
     struct Remnant {{ holder: u64, charge: u64 }}
@@ -69,21 +71,21 @@ pub mod window {{
 pub struct Limits {{ gpu_bytes: AtomicU64 }}
 // The address space's halves (E2.8): its mapping metadata and its tables.
 pub struct Mapping {{ image_size: u64, heap_end: u64, heap_start: u64,
-    vmas: Vec<memory::vma::Vma>, group: u64, limits: Limits }}
+    vmas: memory::vma_index::VmaIndex, group: u64, limits: Limits }}
 pub struct Tables {{ stack_top: u64, stack_bottom: u64 }}
 {mapped}
 fn main() {{
     window::create();
     let mut p = Mapping {{ image_size: 0, heap_end: 0, heap_start: 0,
-        vmas: vec![memory::vma::Vma(196608)], group: 7,
+        vmas: memory::vma_index::VmaIndex(vec![196608]), group: 7,
         limits: Limits {{ gpu_bytes: AtomicU64::new(98304) }} }};
     let t = Tables {{ stack_top: 0, stack_bottom: 0 }};
     assert_eq!(mapped_bytes(&p, &t), 294912, "B12 raw CREATE includes trees and GPU backing, not kernel bookkeeping");
-    p.vmas.push(memory::vma::Vma(4096));
+    p.vmas.0.push(4096);
     assert_eq!(mapped_bytes(&p, &t), 299008, "the requested read-only status projection is charged as a VMA");
-    p.vmas.pop();
+    p.vmas.0.pop();
     assert_eq!(mapped_bytes(&p, &t), 294912);
-    window::destroy(); p.vmas.clear(); p.limits.gpu_bytes.store(0, Ordering::Release);
+    window::destroy(); p.vmas.0.clear(); p.limits.gpu_bytes.store(0, Ordering::Release);
     assert_eq!(mapped_bytes(&p, &t), 0);
     struct Args {{ width: u32, height: u32 }}
     let a = Args {{ width: 128, height: 64 }}; let count = 3; let tree_len = 196608;

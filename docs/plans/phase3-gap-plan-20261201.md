@@ -2367,6 +2367,9 @@ paired predictions are bcc 1.33–1.50, bld around 1.30, bobj around 1.40 and
 bmake around 1.26, given the recorded baselines of 1.98, 1.52, 1.52 and 1.50.
 Each row needs separated 95% paired-median bootstrap intervals to count as a move.
 
+The profile and paired sitting used `b1d3991b3`, which has the same kernel
+and rig code as the final revision with the host accounting fixture updates.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:
