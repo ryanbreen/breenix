@@ -3144,8 +3144,13 @@ impl<W: Wait> MountState<W> {
             else { self.reservations.release(grant); }
             // E24 coordinator ledger 558(x2): request background publication
             // before retained reservations force foreground admission to flush.
+            // Count this open generation's grants only (DEV-286(b)): a frozen
+            // generation's grants retire at its install, so while it
+            // publishes they would make every edit ask for the next
+            // publication, and that one would freeze as soon as this install
+            // ends. Admission still counts both generations (601(1)).
             let trigger = self.durable.free_blocks.saturating_sub(self.durable.global_reserve) / 2;
-            if self.reservations.outstanding() > trigger {
+            if self.grants.blocks > trigger {
                 self.signal.requested.store(true, Ordering::Release);
             }
         } else { self.reservations.release(grant); }
