@@ -601,6 +601,24 @@ fn node_buffer<T: Copy>(addr: u64, initial: T) -> Result<Vec<T>, Error> {
 
 #[cfg(test)]
 #[test]
+fn a_plan_grows_only_the_spares_it_needs() {
+    // An earlier operation (a rename at height three) left 42 internal
+    // spares with room for 10 children each. The next plan asks for 28 with
+    // room for 20: growing 28 is enough. Growing the other 14 is a heap
+    // request the plan does not need, which can refuse it (review of #3590).
+    release_idle_nodes();
+    let refused = Error::allocation(0);
+    let mut pool = EditPool::default();
+    pool.want_spares(1, 42, 10, refused).unwrap();
+    pool.clear();
+    measurement::take_pool_allocations();
+    pool.want_spares(1, 28, 20, refused).unwrap();
+    assert_eq!(measurement::take_pool_allocations(), [0, 28], "shells, spares made or grown");
+    assert!(pool.spares[1].iter().filter(|node| node.children.capacity() >= 20).count() >= 28);
+}
+
+#[cfg(test)]
+#[test]
 fn encode_rejects_wrong_leaf_payload_bytes() {
     let mut leaf = new_leaf(1, [0; 16], 1, Key::default(), b"x").unwrap();
     let node = Arc::get_mut(&mut leaf).unwrap();
@@ -1091,6 +1109,12 @@ const KEPT_CHANGES: usize = 6;
 const KEPT_HEIGHT: usize = 3;
 const KEPT_SHELLS: usize = KEPT_CHANGES * (3 * KEPT_HEIGHT + 4);
 const KEPT_SPARES: [usize; 2] = [KEPT_CHANGES * 2, KEPT_CHANGES * (2 * KEPT_HEIGHT + 1)];
+/// Give back the idle shells and spares no plan holds; returns the bytes
+/// given back. Each transaction's pool keeps its own, out of reach, so
+/// this gives back 0 bytes.
+pub fn release_idle_nodes() -> usize {
+    0
+}
 /// What an operation's planned changes ask of the transaction's own state.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Demand {
