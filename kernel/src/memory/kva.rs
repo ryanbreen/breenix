@@ -500,6 +500,12 @@ pub fn flush(id: WindowId) -> usize {
 /// busy. An x86 shootdown waited for with interrupts masked still completes:
 /// its requests are NMIs.
 fn flush_window(id: WindowId, try_only: bool) -> usize {
+    flush_window_counting(id, try_only, |_| true)
+}
+
+/// `flush_window`, returning only the frames given back whose frame number
+/// `counts` accepts.
+fn flush_window_counting(id: WindowId, try_only: bool, counts: impl Fn(u64) -> bool) -> usize {
     let Some(windows) = windows() else { return 0 };
     let mutex = &windows.windows[id as usize];
     crate::arch_without_interrupts(|| {
@@ -520,7 +526,9 @@ fn flush_window(id: WindowId, try_only: bool) -> usize {
         flushed.reclaim::<Fmt, _>(&KernelTables, windows.root, |pa, bytes| {
             for page in (pa..pa + bytes).step_by(kva_window::PAGE as usize) {
                 free_frame(page);
-                frames += 1;
+                if counts(page / kva_window::PAGE) {
+                    frames += 1;
+                }
             }
         });
         window
@@ -535,8 +543,11 @@ fn flush_window(id: WindowId, try_only: bool) -> usize {
 #[cfg(target_arch = "x86_64")]
 static PENDING_SHRINKER: kmem::Shrinker = kmem::Shrinker::new("kva-pending", 20, pending_frames, flush_pending);
 
-#[cfg(target_arch = "x86_64")]
-fn pending_frames() -> usize {
+/// The frames the windows' pending unmaps hold, skipping a window whose lock
+/// is busy. x86 defers each unmap's flush until a window's list passes
+/// `PENDING_FLUSH_BYTES`; ARM64 flushes at release, but a release made under
+/// a busy window lock (`try_release`) leaves its batch pending.
+pub fn pending_frames() -> usize {
     let Some(windows) = windows() else { return 0 };
     crate::arch_without_interrupts(|| {
         windows
@@ -561,6 +572,14 @@ fn flush_pending(target: usize, _ctx: kmem::ReclaimCtx) -> usize {
         frames += flush_window(id, true);
     }
     frames
+}
+
+/// Flush each window's pending unmaps, skipping a window whose lock is busy,
+/// for a waiting reclaim pass (`frame_allocator::with_waiting_reclaim`), on
+/// either architecture. Returns the frames given back whose frame number
+/// `usable` accepts: those in a zone the waiting request can use.
+pub fn flush_pending_for(usable: impl Fn(u64) -> bool) -> usize {
+    WindowId::ALL.into_iter().map(|id| flush_window_counting(id, true, &usable)).sum()
 }
 
 /// What `self_check` did.

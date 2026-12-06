@@ -59,9 +59,10 @@ fn one(file: &syn::File, name: &str) -> Vec<String> {
 
 /// A single frame, a block, a contiguous run and a heap request that ran
 /// short of frames each go through `with_waiting_reclaim`; it hands
-/// `retry_while_reclaiming` a pass that runs `waiting_pass` and a bound
-/// from `reclaimable_frames`; and a pass runs the page cache's waiting pass
-/// and asks each shrinker.
+/// `page_cache_cpu::wait_for_reclaim` the kernel's `ZoneReclaim`, whose
+/// walks run the page cache's and the block cache's waiting walks and whose
+/// unmap flush flushes the kernel windows' pending unmaps. The step itself
+/// runs in `buddy_zones.rs`.
 #[test]
 fn every_waiting_caller_takes_the_one_waiting_step() {
     let frames = source("kernel/src/memory/frame_allocator.rs");
@@ -72,11 +73,12 @@ fn every_waiting_caller_takes_the_one_waiting_step() {
         assert!(!calls.iter().any(|call| call == "reclaim_for_allocation"), "{caller} runs a pass of its own: {calls:?}");
     }
     let step = one(&frames, "with_waiting_reclaim");
-    for needed in ["retry_while_reclaiming", "waiting_pass", "reclaimable_frames"] {
-        assert!(step.iter().any(|call| call == needed), "with_waiting_reclaim does not call {needed}: {step:?}");
+    assert!(step.iter().any(|call| call == "wait_for_reclaim"), "with_waiting_reclaim does not call wait_for_reclaim: {step:?}");
+    for walk in ["walk_pages", "walk_blocks"] {
+        let pass = one(&frames, walk);
+        assert!(pass.iter().any(|call| call == "reclaim_for_allocation"), "{walk} does not walk a list: {pass:?}");
     }
-    let pass = one(&frames, "waiting_pass");
-    assert!(pass.iter().any(|call| call == "reclaim_for_allocation"), "waiting_pass does not walk a list: {pass:?}");
+    assert!(one(&frames, "flush_unmaps").iter().any(|call| call == "flush_pending_for"), "flush_unmaps does not flush the pending unmaps");
 }
 
 /// Each call `block` makes: the function's last path segment, and whether
@@ -87,7 +89,11 @@ fn calls_with_limit(block: &syn::Block) -> Vec<(String, bool)> {
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if let syn::Expr::Path(path) = &*call.func {
                 if let Some(last) = path.path.segments.last() {
-                    let limit = call.args.iter().any(|arg| matches!(arg, syn::Expr::Path(p) if p.path.is_ident("limit")));
+                    let limit = call.args.iter().any(|arg| match arg {
+                        syn::Expr::Path(p) => p.path.is_ident("limit"),
+                        syn::Expr::Field(f) => matches!(&f.member, syn::Member::Named(name) if name == "limit"),
+                        _ => false,
+                    });
                     self.0.push((last.ident.to_string(), limit));
                 }
             }
@@ -108,13 +114,16 @@ fn calls_with_limit(block: &syn::Block) -> Vec<(String, bool)> {
 #[test]
 fn a_waiting_pass_walks_only_the_zones_its_request_can_use() {
     let frames = source("kernel/src/memory/frame_allocator.rs");
-    let found = functions(&frames, "waiting_pass");
-    assert_eq!(found.len(), 1, "functions named waiting_pass");
-    let pass = calls_with_limit(found[0]);
+    let mut pass = Vec::new();
+    for source in ["flush_unmaps", "walk_pages", "walk_blocks"] {
+        let found = functions(&frames, source);
+        assert_eq!(found.len(), 1, "functions named {source}");
+        pass.extend(calls_with_limit(found[0]));
+    }
     for registry in ["reclaim_frames_from_each", "reclaim_each", "reclaim_frames", "reclaim"] {
-        assert!(!pass.iter().any(|(call, _)| call == registry), "waiting_pass runs the registry's {registry}: {pass:?}");
+        assert!(!pass.iter().any(|(call, _)| call == registry), "a waiting pass runs the registry's {registry}: {pass:?}");
     }
     let walks: Vec<_> = pass.iter().filter(|(call, _)| call == "reclaim_for_allocation").collect();
-    assert_eq!(walks.len(), 2, "waiting_pass walks the page cache and the block cache: {pass:?}");
+    assert_eq!(walks.len(), 2, "a waiting pass walks the page cache and the block cache: {pass:?}");
     assert!(walks.iter().all(|(_, limit)| *limit), "a walk is not handed the request's limit: {pass:?}");
 }

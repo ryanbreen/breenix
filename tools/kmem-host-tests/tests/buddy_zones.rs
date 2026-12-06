@@ -551,6 +551,95 @@ fn a_block_request_waits_through_passes_that_free_no_block() {
     world.check(&caches);
 }
 
+/// The waiting step's sources for `a_block_request_waits_for_the_pending_unmaps_that_form_its_block`:
+/// empty page and block caches, and kernel unmaps pending over `pending`.
+struct UnmapsOnly<'a> {
+    world: &'a World,
+    caches: &'a Caches,
+    pending: std::cell::RefCell<Vec<u64>>,
+    walks: std::cell::Cell<usize>,
+}
+
+impl page_cache_cpu::WaitingReclaim for UnmapsOnly<'_> {
+    fn flush_unmaps(&self) -> usize {
+        let pending = std::mem::take(&mut *self.pending.borrow_mut());
+        for &frame in &pending {
+            self.world.give(self.caches, Some(0), frame);
+        }
+        pending.len()
+    }
+    fn walk_pages(&self, _ask: usize) -> usize {
+        self.walks.set(self.walks.get() + 1);
+        0
+    }
+    fn walk_blocks(&self, _ask: usize) -> usize {
+        self.walks.set(self.walks.get() + 1);
+        0
+    }
+    fn listed(&self) -> usize {
+        0
+    }
+    fn pending_unmaps(&self) -> usize {
+        self.pending.borrow().len()
+    }
+}
+
+/// DEV-281 (X), review of #3582: on x86 the frames that would form an
+/// order-2 block can sit in the kernel windows' pending unmaps. With `DMA32`
+/// at its `min` and nothing in the page or block caches, the first attempt's
+/// shrinkers meet their target with 12 scattered slab frames whose buddies
+/// stay in use and stop before the `kva-pending` shrinker; an aligned block
+/// of four is pending unmap. The waiting step flushes the pending unmaps,
+/// counts their frames as progress and serves the request from them, walking
+/// no cache. Red at 0ace85f83, whose waiting step neither counted nor flushed
+/// pending unmaps, so it refused the request with no pass.
+#[test]
+fn a_block_request_waits_for_the_pending_unmaps_that_form_its_block() {
+    const SLAB: usize = 12;
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let taken = take_all(&world, DMA32);
+    let quads: Vec<u64> =
+        taken.iter().copied().filter(|&pfn| pfn % 4 == 0 && (1..4).all(|i| taken.contains(&(pfn + i)))).collect();
+    let min = world.zones.zone(DMA32).marks().min as usize;
+    assert!(quads.len() > SLAB + 1 + min, "aligned blocks of four taken: {}", quads.len());
+    for &quad in &quads[quads.len() - min..] {
+        world.give(&caches, None, quad + 1);
+    }
+    let slab: Vec<u64> = quads[..SLAB].iter().map(|&quad| quad + 1).collect();
+    let block = quads[SLAB];
+    let reclaim = UnmapsOnly {
+        world: &world,
+        caches: &caches,
+        pending: std::cell::RefCell::new((block..block + 4).collect()),
+        walks: std::cell::Cell::new(0),
+    };
+    let request = (Want::Dma32, 2, Mobility::Movable, Ctx::Normal);
+    let mut shrinks = 0;
+    let found = page_cache_cpu::wait_for_reclaim(4, true, &reclaim, |shrink| {
+        allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || {
+            if !shrink {
+                return 0;
+            }
+            shrinks += 1;
+            for &frame in &slab {
+                world.give(&caches, Some(0), frame);
+            }
+            slab.len()
+        })
+    });
+    let (pfn, zone) = found.unwrap_or_else(|error| {
+        panic!("refused with {} frames pending unmap: {error:?}", reclaim.pending.borrow().len())
+    });
+    assert_eq!((zone, pfn, shrinks), (DMA32, block, 1), "the block the flushed unmaps formed");
+    assert!(reclaim.pending.borrow().is_empty(), "the pending unmaps were flushed");
+    assert_eq!(reclaim.walks.get(), 0, "no cache was walked once the flush formed the block");
+    for frame in pfn..pfn + 4 {
+        world.claim(frame);
+    }
+    world.check(&caches);
+}
+
 /// The slow path (7.2): with `DMA32` at its `min`, a shrinker that frees a
 /// pair of buddy frames leaves them in this CPU's page cache, below its
 /// `high`. The retry after reclaim still finds them, for a one-frame DMA
