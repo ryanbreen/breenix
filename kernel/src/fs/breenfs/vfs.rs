@@ -586,6 +586,9 @@ mod fsync_growth;
 #[path = "../../../../tools/breenfs-host-tests/src/orphan_growth.rs"]
 mod orphan_growth;
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/orphan_cleanup_bound.rs"]
+mod orphan_cleanup_bound;
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/write_space_pool.rs"]
 mod write_space_pool;
 

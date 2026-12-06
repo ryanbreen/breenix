@@ -1,0 +1,130 @@
+//! DEV-286(c): the open transaction prices the cleanup of the orphans it
+//! queues (Transaction::metadata_estimate). Twelve FS nodes per orphan per
+//! level are the most one orphan's cleanup can copy, but the cleanup of many
+//! orphans copies each node of an earlier generation at most once: the
+//! deletions allocate nothing but those copies. Bounded only per orphan,
+//! 10,000 queued orphans price about two million blocks and hold all of FREE
+//! until the generation publishes. Design 2.8 bounds SPACE by its topology
+//! (2 × nodes + height); the orphan cleanup's FS nodes take the same bound.
+use super::*;
+use super::super::commit::DeviceStore;
+use alloc::format;
+use alloc::vec;
+use alloc::vec::Vec;
+use std::sync::Mutex as HostMutex;
+
+struct Disk {
+    blocks: u64,
+    bytes: HostMutex<Vec<u8>>,
+}
+impl Disk {
+    fn new(blocks: u64) -> Self {
+        Self { blocks, bytes: HostMutex::new(vec![0; blocks as usize * BLOCK_SIZE]) }
+    }
+}
+impl BlockDevice for Disk {
+    fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+        let at = block as usize * BLOCK_SIZE;
+        bytes.copy_from_slice(&self.bytes.lock().unwrap()[at..at + bytes.len()]);
+        Ok(())
+    }
+    fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        let at = block as usize * BLOCK_SIZE;
+        self.bytes.lock().unwrap()[at..at + bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
+    fn block_size(&self) -> usize { BLOCK_SIZE }
+    fn num_blocks(&self) -> u64 { self.blocks }
+    fn flush(&self) -> Result<(), BlockError> { Ok(()) }
+}
+
+fn at(tick: i64) -> Time { Time { seconds: tick, nanos: 11 } }
+
+fn superblock(tag: u8, total_blocks: u64) -> Superblock {
+    Superblock { fs_uuid: [tag; 16], generation: 1, slot: 1, total_blocks,
+        global_reserve: 4096, next_root_id: 2, ..Superblock::default() }
+}
+
+/// The per-orphan estimate main prices for `orphans` at the mounted root's
+/// level: twelve FS nodes per orphan per level, plus two.
+fn per_orphan_nodes(files: &Files<'_, DeviceStore<'_>>, orphans: u64) -> u64 {
+    orphans * 3 * 4 * (u64::from(files.root_pointer().level) + 2)
+}
+
+/// 10,000 files unlinked in one transaction. Their cleanup is priced at its
+/// topology bound, so the transaction's debt stays below half of FREE (the
+/// level that asks for a background publication, E24 558(x2)), where the
+/// per-orphan estimate holds all of it.
+#[test]
+fn ten_thousand_orphans_do_not_reserve_all_of_free() {
+    const FILES: usize = 10_000;
+    let disk = Disk::new(32_768);
+    let sb = superblock(0x86, disk.blocks);
+    let mut committer = Committer::format(sb.clone());
+    let mut files = Files::format(DeviceStore(&disk), &sb).unwrap();
+    for n in 0..FILES {
+        files.create(2, format!("o{n:05}").as_bytes(), 0o100644, at(1)).unwrap();
+    }
+    let created = files.fsync(&disk, &mut committer).unwrap();
+    let mut files = Files::new(DeviceStore(&disk), &created, 1, true).unwrap();
+    for n in 0..FILES {
+        files.unlink(2, format!("o{n:05}").as_bytes(), at(3)).unwrap();
+    }
+    let free = created.free_blocks - created.global_reserve;
+    let debt = files.metadata_debt().unwrap();
+    let estimate = files.metadata_estimate().unwrap();
+    std::println!("ORPHANS_10K free={free} debt={debt} fs_levels={} per_orphan={} level={}",
+        estimate.fs_levels, per_orphan_nodes(&files, FILES as u64), files.root_pointer().level);
+    assert!(debt < free / 2, "10,000 queued orphans hold {debt} of {free} free blocks");
+    // The bound still publishes: the cleanup runs within it.
+    files.prepare_commit(u64::MAX).unwrap();
+    assert!(files.admission_allocated() <= debt,
+        "the cleanup allocated {} blocks over its {debt}-block debt", files.admission_allocated());
+}
+
+/// The cleanup at its worst case under the bound: every leaf of the tree
+/// holds a queued orphan's items, so the cleanup copies every node of the
+/// earlier generation the unlinks left. Each file carries six 4000-byte
+/// attributes (about a leaf and a half), so no two orphans' attributes share
+/// a leaf with anything the unlinks copied. The publication's whole
+/// preparation (cleanup, SPACE settlement, the ROOT update) allocates no
+/// more than the transaction's debt, which its grants retain.
+#[test]
+fn orphan_cleanup_in_distinct_leaves_fits_its_topology_bound() {
+    const FILES: usize = 200;
+    const ATTRS: usize = 6;
+    let disk = Disk::new(65_536);
+    let sb = superblock(0x87, disk.blocks);
+    let mut committer = Committer::format(sb.clone());
+    let mut files = Files::format(DeviceStore(&disk), &sb).unwrap();
+    let value = vec![0x5a; 4000];
+    let mut inodes = Vec::new();
+    for n in 0..FILES {
+        let ino = files.create(2, format!("x{n:04}").as_bytes(), 0o100644, at(1)).unwrap();
+        for a in 0..ATTRS {
+            files.xattr(ino, format!("user.a{a}").as_bytes(), Some(&value), at(1)).unwrap();
+        }
+        inodes.push(ino);
+    }
+    let created = files.fsync(&disk, &mut committer).unwrap();
+    let mut files = Files::new(DeviceStore(&disk), &created, 1, true).unwrap();
+    for n in 0..FILES {
+        files.unlink(2, format!("x{n:04}").as_bytes(), at(3)).unwrap();
+    }
+    let estimate = files.metadata_estimate().unwrap();
+    let per_orphan = per_orphan_nodes(&files, FILES as u64);
+    let debt = files.metadata_debt().unwrap();
+    let before = files.admission_allocated();
+    std::println!("ORPHANS_WORST debt={debt} allocated={before} fs_levels={} per_orphan={per_orphan} level={}",
+        estimate.fs_levels, files.root_pointer().level);
+    assert!(estimate.fs_levels < per_orphan,
+        "the cleanup is priced per orphan ({} FS nodes), not by the tree", estimate.fs_levels);
+    files.prepare_commit(u64::MAX).unwrap();
+    let spent = files.admission_allocated();
+    std::println!("ORPHANS_WORST cleanup={} blocks spent={spent}", spent - before);
+    assert!(spent <= debt, "the publication allocated {spent} blocks over its {debt}-block debt");
+    // Every orphan's items went: nothing is left to a later publication.
+    for ino in inodes {
+        assert_eq!(files.stored_inode(ino).err(), Some(ops::Error::ENOENT), "orphan {ino} was not reclaimed");
+    }
+}
