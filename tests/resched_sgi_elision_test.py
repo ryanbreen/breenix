@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """Model-check the ARM64 reschedule-SGI elision for lost wakes.
 
-A reschedule request to an idle CPU that is polling for work is posted and
-not sent as an SGI (`deliver_resched_sgi`, `idle_poll_for_work` and
-`end_idle_poll_for_interrupt` in kernel/src/task/scheduler.rs). This test
-compiles those functions as they are, against a memory model in which each
-thread's plain stores wait in a store buffer until a fence, a sequentially
-consistent store or a read-modify-write drains it (the reordering a fence
-pair has to forbid), and runs them under a deterministic scheduler that
-explores every interleaving and store-buffer drain order within a preemption
-bound.
+A reschedule request to an idle CPU whose idle loop is awake is posted and
+not sent as an SGI (`deliver_resched_sgi`, `idle_mark_asleep`,
+`idle_mark_awake`, `note_cpu_left_idle`, `set_cpu_idle` and `is_cpu_idle` in
+kernel/src/task/scheduler.rs). This test compiles those functions as they
+are, against a memory model in which each thread's plain stores wait in a
+store buffer until a fence, a sequentially consistent store or a
+read-modify-write drains it (the reordering a fence pair has to forbid), and
+runs them under a deterministic scheduler that explores every interleaving and
+store-buffer drain order within a preemption bound.
 
-One CPU wakes a thread queued on an idle CPU. The idle CPU runs the idle
-loop's order: poll, check for work with interrupts masked, wait for an
-interrupt, take it and check again. An interrupt may also arrive during the
-poll and switch the CPU to another thread. Every run must end with the woken
-thread run, or with an SGI pending at its CPU. Three seeded defects must each
-be caught, and the idle loop must keep the order this model assumes.
+One CPU wakes a thread queued on an idle, awake CPU. The idle CPU runs the
+idle loop's order: poll, mark itself asleep and check for work with interrupts
+masked, wait for an interrupt, take it and check again. An interrupt may also
+arrive during the poll, and its return may switch the CPU to another thread,
+leaving idle. Every run must end with the woken thread run, or with an SGI
+pending at its CPU. Four seeded defects must each be caught, and the idle loop
+must keep the order this model assumes.
 """
 
 import os
@@ -184,6 +185,17 @@ impl AtomicBool {
             }
         })
     }
+    /// A read-modify-write: drains this thread's buffer, then reads and writes memory.
+    pub fn swap(&self, value: bool, _: Ordering) -> bool {
+        let addr = self.addr();
+        step(|state, t| {
+            drain_all(state, t);
+            state.memory.insert(addr, value as u64).unwrap_or(0) != 0
+        })
+    }
+    fn init(&self, state: &mut State, value: bool) {
+        state.memory.insert(self.addr(), value as u64);
+    }
 }
 
 /// Counters only: not part of the protocol.
@@ -201,6 +213,7 @@ fn model_fence(_: Ordering) {
 mod arch_impl {
     pub mod aarch64 {
         pub mod constants { pub const SGI_RESCHEDULE: u32 = 0; }
+        pub mod timer_interrupt { pub fn note_cpu_idle_change(_: usize, _: bool) {} }
         pub mod gic {
             pub fn send_sgi(sgi: u8, target: u8) {
                 assert_eq!((sgi, target as usize), (0, crate::IDLE));
@@ -215,8 +228,8 @@ mod arch_impl {
     }
 }
 
-/// Read only by the SGI diagnostic counters.
-mod rq { pub fn is_idle(_: usize) -> bool { false } }
+/// The scheduler's idle-state publication (`set_cpu_idle`, extracted below).
+static CPU_IS_IDLE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
 /// Two reads of the clock span the poll window, so the poll checks twice.
 fn arch_read_timestamp() -> u64 {
@@ -242,26 +255,28 @@ fn waker() {
     deliver_resched_sgi(IDLE);
 }
 
-/// An interrupt taken at a poll check: its entry ends the poll, and its
-/// return either runs the queued thread or switches to another one.
+/// An interrupt taken at a poll check. Its return runs a scheduling pass,
+/// which either runs the queued thread or, not seeing it, commits the CPU to
+/// another thread: the CPU leaves idle (`set_cpu_idle`).
 fn interrupt_may_arrive() {
     let take = { let mut guard = lock(); let state = guard.as_mut().unwrap();
         state.irq_left > 0 && decide(state, 2) == 1 };
     if !take { return; }
     step(|state, _| state.irq_left -= 1);
-    end_idle_poll_for_interrupt(IDLE);
     if gate(IDLE) {
         step(|state, _| state.ran = true);
     } else {
+        set_cpu_idle(IDLE, false);
         step(|state, _| state.busy = true);
     }
     std::panic::resume_unwind(Box::new(SwitchedAway));
 }
 
 fn idle_cpu() {
-    // Back from running a thread: poll first (`idle_loop_arm64`).
+    // Back from running a thread, idle and awake: poll first (`idle_loop_arm64`).
     idle_poll_for_work(IDLE, || { interrupt_may_arrive(); gate(IDLE) });
-    // Interrupts masked: check again before waiting.
+    // Interrupts masked: asleep for senders, then check again before waiting.
+    idle_mark_asleep(IDLE);
     if gate(IDLE) {
         step(|state, _| state.ran = true);
         return;
@@ -289,6 +304,9 @@ fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Op
             over: false,
             log: Vec::new(),
         };
+        // The idle CPU has selected its idle thread, whose loop is awake.
+        CPU_IS_IDLE[IDLE].init(&mut state, true);
+        IDLE_AWAKE[IDLE].init(&mut state, true);
         state.running = decide(&mut state, 2);
         *guard = Some(state);
     }
@@ -344,54 +362,66 @@ fn explore(irqs: usize) -> usize {
 }
 
 #[test]
-fn a_wake_of_a_polling_cpu_is_never_lost() {
-    eprintln!("polling: {} schedules", explore(0));
+fn a_wake_of_an_awake_idle_cpu_is_never_lost() {
+    eprintln!("awake idle: {} schedules", explore(0));
 }
 
 #[test]
-fn an_interrupt_that_ends_the_poll_keeps_the_wake() {
-    eprintln!("interrupt: {} schedules", explore(1));
+fn a_cpu_that_leaves_idle_keeps_the_wake() {
+    eprintln!("leaves idle: {} schedules", explore(1));
 }
 """
 
-START = "/// aarch64: per CPU, set while its idle loop polls for work"
+START = "/// aarch64: per CPU, set while its idle loop"
 END_FN = "pub fn resched_sgi_counts()"
+# Functions outside that section the protocol also uses, extracted whole.
+EXTRA_FNS = ["fn post_resched_arm64(cpu: usize) {", "pub fn is_cpu_idle(cpu_id: usize) -> bool {",
+             "fn set_cpu_idle(cpu_id: usize, idle: bool) {"]
 
 MUTANTS = [
-    ("the sender reads the poll flag without a fence",
-     "fn deliver_resched_sgi(target: usize) {\n    post_resched_arm64(target);\n    model_fence(Ordering::SeqCst);\n",
-     "fn deliver_resched_sgi(target: usize) {\n    post_resched_arm64(target);\n",
-     "a_wake_of_a_polling_cpu_is_never_lost"),
-    ("the poll's last check is not fenced after its clear",
-     "    IDLE_POLLING[cpu].store(false, Ordering::Relaxed);\n    model_fence(Ordering::SeqCst);\n    if found {",
-     "    IDLE_POLLING[cpu].store(false, Ordering::Relaxed);\n    if found {",
-     "a_wake_of_a_polling_cpu_is_never_lost"),
-    ("an interrupt leaves the poll flag set",
-     "    if cpu < MAX_CPUS && IDLE_POLLING[cpu].load(Ordering::Relaxed) {",
+    ("the sender reads the idle loop's state without a fence",
+     "    post_resched_arm64(target);\n    model_fence(Ordering::SeqCst);\n",
+     "    post_resched_arm64(target);\n",
+     "a_wake_of_an_awake_idle_cpu_is_never_lost"),
+    ("the idle loop checks the gate without a fence after marking itself asleep",
+     "        IDLE_AWAKE[cpu].store(false, Ordering::Relaxed);\n        model_fence(Ordering::SeqCst);\n",
+     "        IDLE_AWAKE[cpu].store(false, Ordering::Relaxed);\n",
+     "a_wake_of_an_awake_idle_cpu_is_never_lost"),
+    ("the sender elides to any idle CPU, awake or not",
+     "    if awake && idle {",
+     "    if (awake || idle) && idle {",
+     "a_wake_of_an_awake_idle_cpu_is_never_lost"),
+    ("a CPU leaving idle does not answer a posted request",
+     "    if RESCHED_REQUESTED[cpu].load(Ordering::Acquire) {",
      "    if false {",
-     "an_interrupt_that_ends_the_poll_keeps_the_wake"),
+     "a_cpu_that_leaves_idle_keeps_the_wake"),
 ]
 
 
 def extract(source):
     start = source.index(START)
     end = source.index("\n}\n", source.index(END_FN, start)) + 3
-    post = source.index("fn post_resched_arm64(cpu: usize) {")
-    post_end = source.index("\n}\n", post) + 3
-    text = source[start:end] + "\n" + source[post:post_end]
+    text = source[start:end]
+    for head in EXTRA_FNS:
+        at = source.index(head)
+        text += "\n" + source[at:source.index("\n}\n", at) + 3]
     return (text.replace('#[cfg(target_arch = "aarch64")]\n', "")
             .replace("core::sync::atomic::fence(", "model_fence("))
 
 
 def idle_loop_order():
-    """The idle loop polls, rechecks masked, then waits: the order modeled above."""
+    """The idle loop starts awake, polls, marks itself asleep, rechecks masked,
+    waits, and marks itself awake again: the order modeled above."""
     source = SWITCH.read_text()
     start = source.index("pub extern \"C\" fn idle_loop_arm64()")
     body = source[start:source.index("\n}\n", start)]
+    awake = body.find("idle_mark_awake(")
     poll = body.find("idle_poll_for_work(")
+    asleep = body.find("idle_mark_asleep(")
     recheck = body.find("if idle_enter_scheduler_if_needed()")
     wfi = body.find('"wfi"')
-    return 0 <= poll < recheck < wfi
+    woke = body.find("idle_mark_awake(", wfi)
+    return 0 <= awake < poll < asleep < recheck < wfi < woke
 
 
 def build(text, tmp, name):
@@ -406,7 +436,7 @@ def build(text, tmp, name):
 def main():
     failed = False
     if not idle_loop_order():
-        print("FAIL: idle_loop_arm64 no longer polls, rechecks masked and then waits, in that order")
+        print("FAIL: idle_loop_arm64 no longer marks itself awake, polls, marks itself asleep, rechecks masked, waits and wakes, in that order")
         failed = True
     section = extract(SCHEDULER.read_text())
     with tempfile.TemporaryDirectory(prefix="resched-sgi-") as tmp:
