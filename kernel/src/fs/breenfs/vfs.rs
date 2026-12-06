@@ -9617,7 +9617,14 @@ impl<W: Wait + 'static> MappingIo for Mapping<W> {
             if entry.links != 0 {
                 entry.mapped = Some(self.node.clone());
             }
-            self.fs.request_eviction();
+            // The worker's next pass services the new binding. Wake it only
+            // for work already waiting: a store or an unbind wakes it for
+            // the work it makes, and a wake with nothing to do switches the
+            // sleeping worker in beside every mmap (DEV-286 6).
+            self.fs.inner.signal.mappings.store(true, Ordering::Release);
+            if self.node.map.writeback_pending() || self.node.map.eviction_pending() {
+                self.fs.inner.signal.worker.wake();
+            }
         }
         Ok(())
     }
