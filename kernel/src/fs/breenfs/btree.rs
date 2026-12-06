@@ -1199,17 +1199,22 @@ fn idle_set<R>(f: impl FnOnce(&IdleNodes) -> R) -> R {
     f(&IDLE)
 }
 /// Host tests run in parallel threads and count a plan's heap requests per
-/// thread (`measurement`), so each test thread has its own set.
+/// thread (`measurement`), so each test thread has its own set. It is
+/// `ManuallyDrop` so std registers no destructor for it: that registration
+/// grows std's per-thread list on the heap, and the allocation-point sweeps
+/// (frozen_review e1_15b) count and refuse it as the filesystem's. A test
+/// thread's idle nodes are leaked when it exits.
 #[cfg(test)]
 mod idle_host {
     extern crate std;
     std::thread_local! {
-        pub(super) static IDLE: super::IdleNodes = const { super::IdleNodes::new() };
+        pub(super) static IDLE: core::mem::ManuallyDrop<super::IdleNodes> =
+            const { core::mem::ManuallyDrop::new(super::IdleNodes::new()) };
     }
 }
 #[cfg(test)]
 fn idle_set<R>(f: impl FnOnce(&IdleNodes) -> R) -> R {
-    idle_host::IDLE.with(f)
+    idle_host::IDLE.with(|set| f(set))
 }
 fn idle<R>(f: impl FnOnce(&mut Idle) -> R) -> Option<R> {
     idle_set(|set| set.try_with(f))
