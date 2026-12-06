@@ -1,6 +1,6 @@
 //! BreenFS v2 journal records: their encoding, their application to a Files
 //! view, the recovery replay and the region's creation on a v1 volume
-//! (docs/plans/breenfs-v2/design.md sections 2.3, 4 and 5).
+//! (docs/plans/breenfs-v2/design.md sections 2.3, 3.2 and 4).
 //!
 //! Records are logical: each names one Files operation with the arguments
 //! and results (inode numbers, root ids) that make its replay exact. They
@@ -25,6 +25,10 @@ pub fn feature() -> bool {
 /// Recoveries that applied at least one entry, and the entries applied.
 pub static REPLAYS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static REPLAYED_ENTRIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Free blocks of the last replay's base checkpoint and of the checkpoint it
+/// committed, so the replay reserve (design 4) can be measured.
+pub static REPLAY_FREE_BEFORE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+pub static REPLAY_FREE_AFTER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// One record, borrowing its names and bytes.
 #[derive(Clone)]
@@ -337,7 +341,7 @@ pub fn apply_payload<S: NodeStore>(
     Ok(applied)
 }
 
-/// What a recovery replay did (design 5).
+/// What a recovery replay did (design 3.2).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Replayed {
     pub entries: u64,
@@ -397,6 +401,8 @@ pub fn replay(device: &dyn BlockDevice, chosen: Superblock) -> Result<(Superbloc
     let mut committer = Committer::new(chosen.clone());
     committer.set_journal(chosen.journal_start, chosen.journal_blocks, next_seq);
     let sb = files.fsync(device, &mut committer).map_err(|_| commit::Error::EIO)?;
+    REPLAY_FREE_BEFORE.store(chosen.free_blocks, Ordering::Relaxed);
+    REPLAY_FREE_AFTER.store(sb.free_blocks, Ordering::Relaxed);
     Ok((sb, done))
 }
 

@@ -113,6 +113,18 @@ including the 5.5 s incremental build. `full` takes 46.2 s: full-scale rows, 21 
   calibration uses `full`.
 - The rig's second dirty-pool writer (WRITER_MOUNTS=2) is an assumption the rig does not record.
 
+## M0 design and M1 prototype (2026-12-06)
+
+The design is `design.md` in this directory and the iteration log is `iterations.md`. M1
+(fsync on the journal) is in the tree behind `journal_apply::FEATURE`, which no kernel code
+sets; the simulator turns it on with `BREENFS_SIM_JOURNAL=1`. At full scale with the feature
+on: fsync 0.103 ms simulated (0.137-0.320 ms after design 9.1's bias corrections), 1 flush
+and 8 KiB per 4 KiB fsync, flat across 21 aging rounds; crash 6,449 images with 0 failures
+(4,102 replays); ENOSPC 3 of 3 including the journal's `fsync-fill`; faults 7 of 7 including
+`journal-append`. With the feature off the tree measures as main (fsync 0.554 ms, crash
+15,309 images with 0 failures). The simulator's fsync aging is the buffer cache's
+whole-cache scan per commit (design 9.2, `variants/cache-dirty-list.patch`).
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

@@ -40,7 +40,7 @@ pub mod measurement {
 #[derive(Default)]
 pub struct DirtyPages {
     pages: OrderedMap<u64, GenFrame>,
-    // BreenFS v2 (design 4.3): pages changed since the last journal entry.
+    // BreenFS v2 (design 3.2): pages changed since the last journal entry.
     unlogged: OrderedSet<u64>,
 }
 impl DirtyPages {
@@ -51,7 +51,7 @@ impl DirtyPages {
     pub fn has_unlogged(&self) -> bool {
         !self.unlogged.is_empty()
     }
-    /// A journal entry now holds every page's bytes.
+    /// A journal entry now holds the bytes of each of these pages.
     pub fn logged(&mut self) {
         self.unlogged.clear();
     }

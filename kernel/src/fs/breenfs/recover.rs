@@ -257,7 +257,7 @@ fn recover_capped(
         if changed {
             device.flush().map_err(|_| Failure::new(Error::EIO, "superblock-flush", None, "durable-repair"))?;
         }
-        // BreenFS v2 (design 5): the journal's entries apply on top of M and
+        // BreenFS v2 (design 3.2): the journal's entries apply on top of M and
         // are committed as M+1 before anything else writes; a mount with the
         // journal feature gives a v1 volume its region.
         let space = chosen.space_root.addr;

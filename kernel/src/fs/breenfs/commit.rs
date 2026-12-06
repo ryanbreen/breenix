@@ -137,7 +137,7 @@ impl Committer {
         }
     }
     /// The journal region and the sequence number of the first entry that
-    /// will apply on top of the next prepared generation (v2 design 2, 4).
+    /// will apply on top of the next prepared generation (v2 design 2.2, 3.7).
     pub fn set_journal(&mut self, start: u64, blocks: u64, seq: u64) {
         self.journal = Some((start, blocks, seq));
     }
@@ -982,7 +982,7 @@ pub(crate) fn write(device: &dyn BlockDevice, addr: u64, bytes: &[u8]) -> Result
     Ok(())
 }
 /// `write` as whole device requests of up to the device's single-write
-/// limit each (the journal's entries, v2 design 4.3).
+/// limit each (the journal's entries, v2 design 3.2).
 pub fn write_run(device: &dyn BlockDevice, addr: u64, bytes: &[u8]) -> Result<(), Error> {
     let total = partition_blocks(device)?;
     let sector = device.block_size();

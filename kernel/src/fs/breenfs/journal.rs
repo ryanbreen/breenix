@@ -1,6 +1,6 @@
 //! BreenFS v2 journal: entry framing, the record encoding helpers, the
 //! mount's journal state and the recovery scan (docs/plans/breenfs-v2/
-//! design.md sections 2-5).
+//! design.md sections 2, 3 and 6).
 //!
 //! The journal is a preallocated region named by the superblock (incompat
 //! JOURNAL). An entry is one device write of whole blocks: a 72-byte header,
@@ -9,7 +9,7 @@
 //! number that applies to it. Recovery reads entries from the region's
 //! start while each one has the right magic, uuid, base and sequence and a
 //! valid CRC over the whole entry, and stops at the first that does not
-//! (the prefix rule, design 3).
+//! (the prefix rule, design 2.2).
 //!
 //! The ordering rules this module encodes as types (design 3.5):
 //! - `Flushed` is the only witness an fsync may return success on, and only
@@ -27,11 +27,23 @@ pub const HEADER_BYTES: usize = 72;
 /// The region a mount with the journal feature allocates: 8 MiB.
 pub const DEFAULT_REGION_BLOCKS: u64 = 2048;
 /// File data one entry carries inline. An fsync whose unlogged dirty data is
-/// larger takes a checkpoint instead (design 4.3).
+/// larger takes a checkpoint instead (design 3.3).
 pub const INLINE_DATA_MAX: usize = 256 * 1024;
 /// A checkpoint is requested once the region's used and pending blocks
 /// reach this share of it (design 6).
 pub const CHECKPOINT_AT_PERMILLE: u64 = 500;
+
+/// Why an fsync took a checkpoint instead of an entry, counted per reason
+/// for the simulator (design 11).
+pub mod fallback {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    pub const NAMES: [&str; 12] = ["mapped-dirty", "failed", "frozen", "overlay", "tainted", "stale-base",
+        "pending-times", "committer", "records-failed", "too-large", "region-full", "allocation"];
+    pub static COUNTS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    pub fn note(reason: usize) {
+        COUNTS[reason].fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// Record tags (design 2.3). Tag values are part of the on-disk format.
 pub mod tag {
@@ -207,7 +219,7 @@ pub struct JournalState {
     /// A change the journal cannot express was made since `base`: fsync
     /// takes a checkpoint until the next install.
     pub tainted: bool,
-    /// Counters (design 9): entries, bytes, data bytes, fallbacks.
+    /// Counters (design 10): entries, bytes, data bytes, fallbacks.
     pub entries: u64,
     pub entry_bytes: u64,
     pub fallbacks: u64,
