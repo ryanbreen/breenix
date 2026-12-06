@@ -21,10 +21,12 @@ KINDS = 5
 NAME_BYTES = 200
 
 
-def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop, work=None):
-    """A version 2 dump, or version 3 with `work`: (name, count, time) counters."""
+def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop,
+              work=None, futex=None, futex_dropped=0):
+    """A v2 dump, v3 with `work` counters or v4 with `futex` records."""
     out = bytearray(b"BXPROF1\0")
-    out += struct.pack("<II", 2 if work is None else 3, CPUS)
+    version = 4 if futex is not None else 3 if work is not None else 2
+    out += struct.pack("<II", version, CPUS)
     out += struct.pack("<QQQQ", FREQ, 4000, start, stop)
     out += struct.pack("<8I", SLOTS, KINDS, 1 << 16, 32, len(images), len(names), NAME_BYTES, 12)
     out += struct.pack("<QQ", 0, 0)
@@ -38,7 +40,8 @@ def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop
         out += struct.pack("<QQ", *faults.get(kind, (0, 0)))
     for kind in range(3):
         out += struct.pack("<QQQ", *block.get(kind, (0, 0, 0)))
-    if work is not None:
+    if version >= 3:
+        work = work or []
         out += struct.pack("<II", len(work), 24)
         for name, count, time in work:
             out += name.encode().ljust(24, b"\0") + struct.pack("<QQ", count, time)
@@ -50,6 +53,10 @@ def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop
         for sample in samples:
             if sample[0] == cpu:
                 out += struct.pack("<QQIIII", *sample[1:])
+    if futex is not None:
+        out += struct.pack("<QQ", len(futex), futex_dropped)
+        for event in futex:
+            out += struct.pack("<QQQqIIII", *event, 0)
     return bytes(out)
 
 
@@ -105,6 +112,41 @@ def make_elf(path, vaddr, offset, functions):
 
 
 class ReportTest(unittest.TestCase):
+    def test_futex_callers_and_queue_outcomes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            make_elf(directory / "libc.so", 0x200000, 0x1000,
+                     [(0x200000, 0x100, "syscall"), (0x200100, 0x100, "mutex_unlock")])
+            make_elf(directory / "cargo", 0x400000, 0x1000, [(0x400000, 0x100, "park")])
+            images = [live(90, 7, 0x10000, 0x12000, 1, 1, 42),
+                      live(90, 7, 0x20000, 0x22000, 1, 1, 43)]
+            names = [(1, 42, b"/lib/libc.so"), (1, 43, b"/bin/cargo")]
+            # The same caller waits with an already-changed word, queues
+            # then times out, and stays queued through stop. The unlock's
+            # LR is an unrelated address and only the SVC site is used.
+            events = [(80, 0x10004, 0x20008, -11, 7, 128, 2),
+                      (81, 0x10004, 0x20008, -110, 7, 256 | 9, 3),
+                      (82, 0x10004, 0x20008, 0, 7, 0, 1),
+                      (83, 0x10104, 0x20008, 1, 7, 1, 2),
+                      (84, 0x10104, 0, 0, 7, 1, 2),
+                      (85, 0x10104, 0, -14, 7, 1, 2),
+                      (86, 0x10104, 0, 0, 7, 1, 0)]
+            data = make_dump([], images, names, {98: (8, 5, 0, 0)}, {}, {}, [[], []], 70, 90,
+                             futex=events, futex_dropped=1)
+            report = bprof_report.analyse(bprof_report.parse_dump(data),
+                                          elves=bprof_report.index_elves([directory]),
+                                          symbolizer=bprof_report.Symbolizer(None))
+            self.assertEqual(report["futex"], {"kept": 7, "dropped": 1, "callers": [
+                {"image": "/lib/libc.so", "caller": "mutex_unlock", "count": 4,
+                 "ops": {"WAKE": {"contended": 1, "uncontended": 1, "other": 1, "pending": 1}}},
+                {"image": "/bin/cargo", "caller": "park", "count": 3,
+                 "ops": {"WAIT": {"uncontended": 1, "contended": 1},
+                         "WAIT_BITSET": {"contended": 1}}},
+            ]})
+            self.assertEqual(report["elves"].keys(), {"/lib/libc.so", "/bin/cargo"})
+            with self.assertRaises(bprof_report.DumpError):
+                bprof_report.parse_dump(data[:-1])
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.dir = Path(self.temp.name)

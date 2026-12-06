@@ -48,6 +48,7 @@ use crate::arch_impl::aarch64::constants::MAX_CPUS;
 use crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame;
 use crate::syscall::SyscallResult;
 
+pub(crate) mod futex;
 mod gate;
 mod images;
 
@@ -104,7 +105,8 @@ const FLAG_MASKED_RETURN: u32 = 4;
 const DUMP_MAGIC: &[u8; 8] = b"BXPROF1\0";
 /// Version 2: 64-byte image records with a change window (`images`).
 /// Version 3: the named work counters (`WORK_NAMES`) after the block table.
-const DUMP_VERSION: u32 = 3;
+/// Version 4: futex syscall entries and outcomes after the PC samples.
+const DUMP_VERSION: u32 = 4;
 
 /// Named work counters, in dump order: a count and a time in counter ticks
 /// each (`Lap`, `work_count`). The copy-on-write fault's stages
@@ -1406,6 +1408,7 @@ fn refused(refusal: gate::DumpRefusal) -> u64 {
 /// Clear the samples, counters and tables. No capture is live, and the caller
 /// holds the control token, so no writer is inside.
 fn reset_state() {
+    futex::reset();
     for cpu in CPUS.iter() {
         for field in [
             &cpu.dropped, &cpu.idle_samples, &cpu.ticks, &cpu.irq_time, &cpu.idle_time,
@@ -1651,6 +1654,10 @@ impl Window<'_> {
 /// images   `Image` records (64 bytes: `images::Image`)
 /// names    `Name` records (224 bytes)
 /// samples  each CPU's `Sample` records (32 bytes), CPU 0 first
+/// futex    u64 records kept, u64 records dropped, then per record:
+///          u64 entry time, u64 SVC PC, u64 LR call site, i64 result,
+///          u32 pid, u32 raw op, u32 flags (bit 0 queued, bit 1 completed),
+///          u32 reserved
 /// ```
 ///
 /// The caller holds the control token with no capture live, so the samples
@@ -1739,6 +1746,7 @@ fn dump_into(window: &mut Window<'_>) {
         // live and the control token held, no writer touches the ring.
         unsafe { window.raw(ring.cast(), len * core::mem::size_of::<Sample>()) };
     }
+    futex::dump(window);
 }
 
 fn dump_size() -> usize {
