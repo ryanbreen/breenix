@@ -438,6 +438,208 @@ fn with_each_frame_allocated_the_request_fails_after_reclaim() {
     world.check(&caches);
 }
 
+/// A waiting reclaim pass between attempts (E1 7.2 step 4b, E3 plan 12.4,
+/// DEV-275(3)), for `alloc_pages` and contiguous runs as for single frames:
+/// with `DMA32` at its `min` and shrinkers that free 0 frames, an order-2
+/// request is served after a pass frees an aligned block of four into this
+/// CPU's page cache. A pass that frees 0 frames ends the retries, and so
+/// do passes that have freed what was reclaimable at the first refusal. The block cache's metadata buffers are such
+/// blocks, and at 68129230e a refusal there reached the bbench sequential
+/// writer as ENOMEM with 1.5 GB of clean cache (run hl-seqmem-20261205-d).
+#[test]
+fn a_block_request_retries_after_each_waiting_pass_that_frees_frames() {
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let mut taken = Vec::new();
+    while let Some(pfn) = world.zones.zone(DMA32).alloc(&world.map, 0, Mobility::Movable, Ctx::Normal, false) {
+        world.claim(pfn);
+        taken.push(pfn);
+    }
+    let quad = *taken
+        .iter()
+        .find(|&&pfn| pfn % 4 == 0 && (1..4).all(|i| taken.contains(&(pfn + i))))
+        .expect("an aligned block of four taken");
+    let request = (Want::Dma32, 2, Mobility::Movable, Ctx::Normal);
+    let attempt = || allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || 0);
+    let refusal = Err(AllocError::NoFrames { zone: DMA32 as u8, order: 2 });
+
+    let mut passes = 0;
+    let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
+        1
+    }, || 0);
+    assert_eq!((found, passes), (refusal, 0), "nothing reclaimable, or a request that may not wait, runs no pass");
+
+    let mut passes = 0;
+    let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
+        0
+    }, || 4);
+    assert_eq!((found, passes), (refusal, 1), "a pass that freed 0 frames ends the retries");
+
+    let mut passes = 0;
+    let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
+        1
+    }, || 4);
+    assert_eq!((found, passes), (refusal, 4), "passes that freed what was reclaimable end the retries");
+
+    let mut passes = 0;
+    let (pfn, zone) = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
+        for frame in quad..quad + 4 {
+            world.give(&caches, Some(0), frame);
+        }
+        4
+    }, || 4)
+    .expect("the block request after the pass");
+    assert_eq!((zone, passes), (DMA32, 1));
+    for frame in pfn..pfn + 4 {
+        world.claim(frame);
+    }
+    world.check(&caches);
+}
+
+/// A block request against a fragmented cache (DEV-275(3), review of
+/// #3582): with `DMA32` at its `min` and shrinkers that free 0 frames, the
+/// page cache's frames in LRU order are first 40 single frames whose
+/// buddies stay in use, five passes' worth at eight frames a pass, and then
+/// an aligned block of four. The order-2 request is served once the passes
+/// reach the block. Red at ddc2e9629, where the retries ended after four
+/// passes that had freed only single frames, with 12 of the cache's 44
+/// frames left.
+#[test]
+fn a_block_request_waits_through_passes_that_free_no_block() {
+    const PASS: usize = 8;
+    const SINGLES: usize = 5 * PASS;
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let taken = take_all(&world, DMA32);
+    let quads: Vec<u64> =
+        taken.iter().copied().filter(|&pfn| pfn % 4 == 0 && (1..4).all(|i| taken.contains(&(pfn + i)))).collect();
+    // The zone's `min` free frames are single frames too, one from each of
+    // the last blocks of four, so no free order-2 block exists to begin with.
+    let min = world.zones.zone(DMA32).marks().min as usize;
+    assert!(quads.len() > SINGLES + 1 + min, "aligned blocks of four taken: {}", quads.len());
+    for &quad in &quads[quads.len() - min..] {
+        world.give(&caches, None, quad + 1);
+    }
+    let block = quads[SINGLES];
+    let mut lru: std::collections::VecDeque<u64> =
+        quads[..SINGLES].iter().map(|&quad| quad + 1).chain(block..block + 4).collect();
+    let held = lru.len();
+    let request = (Want::Dma32, 2, Mobility::Movable, Ctx::Normal);
+    let attempt = || allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || 0);
+
+    let mut passes = 0;
+    let found = page_cache_cpu::retry_while_reclaiming(attempt, || {
+        passes += 1;
+        let mut freed = 0;
+        while freed < PASS {
+            let Some(frame) = lru.pop_front() else { break };
+            world.give(&caches, Some(0), frame);
+            freed += 1;
+        }
+        freed
+    }, || held);
+    let (pfn, zone) = found
+        .unwrap_or_else(|error| panic!("refused after {passes} passes with {} of {held} cache frames left: {error:?}", lru.len()));
+    assert_eq!((zone, pfn, passes), (DMA32, block, 6), "the block and the passes it took");
+    for frame in pfn..pfn + 4 {
+        world.claim(frame);
+    }
+    world.check(&caches);
+}
+
+/// The waiting step's sources for `a_block_request_waits_for_the_pending_unmaps_that_form_its_block`:
+/// empty page and block caches, and kernel unmaps pending over `pending`.
+struct UnmapsOnly<'a> {
+    world: &'a World,
+    caches: &'a Caches,
+    pending: std::cell::RefCell<Vec<u64>>,
+    walks: std::cell::Cell<usize>,
+}
+
+impl page_cache_cpu::WaitingReclaim for UnmapsOnly<'_> {
+    fn flush_unmaps(&self) -> usize {
+        let pending = std::mem::take(&mut *self.pending.borrow_mut());
+        for &frame in &pending {
+            self.world.give(self.caches, Some(0), frame);
+        }
+        pending.len()
+    }
+    fn walk_pages(&self, _ask: usize) -> usize {
+        self.walks.set(self.walks.get() + 1);
+        0
+    }
+    fn walk_blocks(&self, _ask: usize) -> usize {
+        self.walks.set(self.walks.get() + 1);
+        0
+    }
+    fn listed(&self) -> usize {
+        0
+    }
+    fn pending_unmaps(&self) -> usize {
+        self.pending.borrow().len()
+    }
+}
+
+/// DEV-281 (X), review of #3582: on x86 the frames that would form an
+/// order-2 block can sit in the kernel windows' pending unmaps. With `DMA32`
+/// at its `min` and 0 frames listed in the page and block caches, the first attempt's
+/// shrinkers meet their target with 12 scattered slab frames whose buddies
+/// stay in use and stop before the `kva-pending` shrinker; an aligned block
+/// of four is pending unmap. The waiting step flushes the pending unmaps,
+/// counts their frames as progress and serves the request from them, walking
+/// no cache. Red at 0ace85f83, whose waiting step neither counted nor flushed
+/// pending unmaps, so it refused the request with no pass.
+#[test]
+fn a_block_request_waits_for_the_pending_unmaps_that_form_its_block() {
+    const SLAB: usize = 12;
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let taken = take_all(&world, DMA32);
+    let quads: Vec<u64> =
+        taken.iter().copied().filter(|&pfn| pfn % 4 == 0 && (1..4).all(|i| taken.contains(&(pfn + i)))).collect();
+    let min = world.zones.zone(DMA32).marks().min as usize;
+    assert!(quads.len() > SLAB + 1 + min, "aligned blocks of four taken: {}", quads.len());
+    for &quad in &quads[quads.len() - min..] {
+        world.give(&caches, None, quad + 1);
+    }
+    let slab: Vec<u64> = quads[..SLAB].iter().map(|&quad| quad + 1).collect();
+    let block = quads[SLAB];
+    let reclaim = UnmapsOnly {
+        world: &world,
+        caches: &caches,
+        pending: std::cell::RefCell::new((block..block + 4).collect()),
+        walks: std::cell::Cell::new(0),
+    };
+    let request = (Want::Dma32, 2, Mobility::Movable, Ctx::Normal);
+    let mut shrinks = 0;
+    let found = page_cache_cpu::wait_for_reclaim(4, true, &reclaim, |shrink| {
+        allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || {
+            if !shrink {
+                return 0;
+            }
+            shrinks += 1;
+            for &frame in &slab {
+                world.give(&caches, Some(0), frame);
+            }
+            slab.len()
+        })
+    });
+    let (pfn, zone) = found.unwrap_or_else(|error| {
+        panic!("refused with {} frames pending unmap: {error:?}", reclaim.pending.borrow().len())
+    });
+    assert_eq!((zone, pfn, shrinks), (DMA32, block, 1), "the block the flushed unmaps formed");
+    assert!(reclaim.pending.borrow().is_empty(), "the pending unmaps were flushed");
+    assert_eq!(reclaim.walks.get(), 0, "no cache was walked once the flush formed the block");
+    for frame in pfn..pfn + 4 {
+        world.claim(frame);
+    }
+    world.check(&caches);
+}
+
 /// The slow path (7.2): with `DMA32` at its `min`, a shrinker that frees a
 /// pair of buddy frames leaves them in this CPU's page cache, below its
 /// `high`. The retry after reclaim still finds them, for a one-frame DMA

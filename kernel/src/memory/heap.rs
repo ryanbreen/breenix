@@ -138,7 +138,23 @@ impl KernelHeap {
 
 /// Allocate from the kernel heap through the front, in `ctx`.
 pub(super) fn allocate(layout: Layout, ctx: kmem::Ctx) -> Result<NonNull<u8>, kmem::AllocError> {
-    ALLOCATOR.front().allocate(layout, ctx, &kmem::KernelCpu)
+    ALLOCATOR.allocate_or_reclaim(layout, ctx)
+}
+
+impl KernelHeap {
+    /// The front's allocation. When its slow path came up short for want of
+    /// frames, in a context that may wait for reclaim, the frame
+    /// allocator's waiting step for the request's pages (E3 plan 12.4,
+    /// DEV-275(3)): the shrinkers' pass is bounded and takes the lists'
+    /// lock with `try_lock`, so it can free 0 pages with the cache clean.
+    /// The front runs its own slow path on each attempt: its frames may come
+    /// from any zone, so the registry's blindness to zones is no loss to it.
+    fn allocate_or_reclaim(&self, layout: Layout, ctx: kmem::Ctx) -> Result<NonNull<u8>, kmem::AllocError> {
+        let pages = layout.size().div_ceil(4096);
+        super::frame_allocator::with_waiting_reclaim(pages, super::zone::Want::Any, ctx, |_| {
+            self.front().allocate(layout, ctx, &kmem::KernelCpu)
+        })
+    }
 }
 
 /// The slow path for `frames` frames the frame allocator could not find
@@ -152,8 +168,7 @@ unsafe impl GlobalAlloc for KernelHeap {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         crate::profile::tally(crate::profile::TALLY_ALLOC);
         if let Some(ptr) = super::checkpoint::allocate(layout) { return ptr; }
-        self.front()
-            .allocate(layout, kmem::Ctx::Normal, &kmem::KernelCpu)
+        self.allocate_or_reclaim(layout, kmem::Ctx::Normal)
             .map_or(core::ptr::null_mut(), NonNull::as_ptr)
     }
 

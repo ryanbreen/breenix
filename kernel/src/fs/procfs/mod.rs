@@ -1454,6 +1454,16 @@ fn generate_meminfo() -> Result<String, i32> {
     // named caches' and its descriptors' and magazines'.
     let slab_kb = crate::memory::kmem::slab_pages() as u64 * 4;
 
+    // What the caches hold (DEV-275(3)): Cached is the page cache's resident
+    // pages, Buffers the block cache's resident bytes (metadata since E3).
+    // MemAvailable adds the page cache less its charged dirty frames to
+    // MemFree: an estimate, as mapped pages are not reclaimed yet (E3 12.2).
+    let cached_pages = crate::memory::file_map::cache_counts()[0];
+    let cached_kb = cached_pages * 4;
+    let buffers_kb = crate::block::cache_kernel::resident_bytes() as u64 / 1024;
+    let dirty_frames = crate::fs::breenfs::vfs::dirty_limit_counts()[0];
+    let available_kb = free_kb + cached_pages.saturating_sub(dirty_frames) * 4;
+
     // The heap has no fixed size (E1-9): it grows from the frames the zones
     // manage. KernelHeapFree is those frames' bytes less the bytes the
     // heap's live blocks hold, so it falls by what the heap gives out and
@@ -1491,9 +1501,9 @@ fn generate_meminfo() -> Result<String, i32> {
          KernelHeapPeak: {:>8} kB\n",
         total_kb,
         free_kb,
-        free_kb, // Available ~= free (no page cache pressure)
-        0u64,    // No buffer cache
-        0u64,    // No page cache
+        available_kb,
+        buffers_kb,
+        cached_kb,
         0u64,    // No swap cache
         0u64,    // No active/inactive tracking
         0u64,    // No active/inactive tracking

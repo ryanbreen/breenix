@@ -1929,6 +1929,12 @@ Readings:
 - **memory.driver-mmap**'s +4.1% has within-half spreads of 27% and 45%, 9 and 15 times the bar, so DEV-187(5) decides it the same way. Its work is unchanged and its path makes no more updates.
 - **Disposition.** Both rises are cleared under DEV-187(5) by work count and code reading. The PR is ready, and the merge is left to a coordinator line.
 
+### 23.14 The current-thread read gets the same window (DEV-278, December 5)
+
+- **Deviation from 23.4's scope:** 23.4 made only the count's update and read restartable. The ARM64 current-thread pointer was still read by `percpu_read_u64`: an `mrs` of `TPIDR_EL1` and a separate load, unmasked. A preemptible caller switched out between the two and resumed on another CPU loaded the pointer of the CPU it left. That is a different thread. Reason for the change: in run `hl-seqmem-20261205-h` this ended a BreenFS commit worker's uninterruptible wait with EINTR and no kill pending. The worker's `WakeSignal::wait` reads the pointer in park admission (`context_inputs`, which then refuses the park as `NoThread`) and in `current_wait_must_unwind`. The worker left its loop, and its fsync waiters parked with no one to publish.
+- **Change:** `current_thread_ptr` calls `breenix_current_thread_read` (`mrs x9, tpidr_el1`, `cbz x9, 1f`, commit `ldr x0, [x9, #8]`), and `rewind_preempt_window` lists its window with the other three. The window makes no store, so 23.5's argument applies unchanged. x86 reads the pointer with one `gs`-relative load and has no such window.
+- **Checks:** `tests/arm64_preempt_update_structure.rs` `the_current_thread_read_is_a_rewound_window`, and `task/preempt_window_oracle.rs` case R2. R2 interrupts the read at each boundary before its commit, migrates it to CPU B through the production IRQ path, and requires T's own pointer.
+
 ## 24. Unmasked ARM64 per-CPU slab magazine hits (DEV-228(4), DEV-229(4)–(5), December 3)
 
 DEV-229 adopts restartable push and pop for the loaded magazine on ARM64, with a bounded owner IPI for reclaim. x86-64 keeps its current magazines, masking, reclaim and interrupt entry paths. This note follows the E1 allocator that replaced the heap described in audit §2 R3. It addresses the IRQ exclusion cost identified in §23.9. Source anchors below were read at `origin/main` `d84e19c58`. The performance reference is the measured #3520 after half in ledger line 786.

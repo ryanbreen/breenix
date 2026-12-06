@@ -114,9 +114,32 @@ impl CommitSignal {
         self.worker.wake();
     }
     pub fn wait(&self, observed: u64, deadline: Option<u64>) -> Result<(), Errno> {
+        // The park is cut into slices of STUCK_NS. A slice that ends with
+        // the epoch unchanged and the caller's deadline not reached parks
+        // again, so the caller sees the same wait; the first such slice of
+        // a wait writes one line naming the signal's state (DEV-278: run
+        // hl-seqmem-20261205-f lost its guest to an fsync that did not
+        // return within the rig's timeout, and the serial did not say where
+        // it waited).
         #[cfg(not(test))]
         {
-            self.waiters.wait(observed, deadline)
+            const STUCK_NS: u64 = 20_000_000_000;
+            let mut reported = false;
+            loop {
+                let slice = monotonic_ns().saturating_add(STUCK_NS);
+                let result = self.waiters.wait(observed, Some(deadline.map_or(slice, |limit| limit.min(slice))));
+                let now = monotonic_ns();
+                if result.is_ok() && self.waiters.epoch() == observed && now >= slice
+                    && deadline.is_none_or(|limit| now < limit)
+                {
+                    if !reported {
+                        reported = true;
+                        self.report_stuck(observed, now);
+                    }
+                    continue;
+                }
+                return result;
+            }
         }
         #[cfg(test)]
         {
@@ -131,6 +154,32 @@ impl CommitSignal {
             std::thread::yield_now();
             Ok(())
         }
+    }
+    /// One line for a commit wait that saw no wake for a slice, the first 8
+    /// per boot: the waiting thread, the epoch it waits past, the worker's
+    /// epoch and the request flags, so a stuck fsync or admission says
+    /// whether the worker is idle, running, or was not asked.
+    #[cfg(not(test))]
+    fn report_stuck(&self, observed: u64, now: u64) {
+        static REPORTED: AtomicU64 = AtomicU64::new(0);
+        if REPORTED.fetch_add(1, Ordering::Relaxed) >= 8 {
+            return;
+        }
+        let flag = |flag: &AtomicBool| u8::from(flag.load(Ordering::Acquire));
+        log::warn!(
+            "[breenfs] commit wait stuck tid={} uptime_ms={} observed={observed} waiter_epoch={} worker_epoch={} \
+             requested={} pressure={} mappings={} started={} stop={} released={}",
+            crate::task::scheduler::current_thread_id().unwrap_or(0),
+            now / 1_000_000,
+            self.waiters.epoch(),
+            self.worker.epoch(),
+            flag(&self.requested),
+            flag(&self.pressure),
+            flag(&self.mappings),
+            flag(&self.started),
+            flag(&self.stop),
+            flag(&self.released),
+        );
     }
 }
 

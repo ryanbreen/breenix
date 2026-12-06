@@ -382,3 +382,111 @@ pub fn allocate_or_reclaim(
     }
     attempt()
 }
+
+/// `attempt`, and after each refusal for want of frames a waiting reclaim
+/// pass (`wait`, E1 7.2 step 4b and E3 plan 12.4) and another attempt,
+/// while each pass frees frames and until the passes have freed as many
+/// frames as `reclaimable` counted at the first refusal (DEV-275(3)). Frames
+/// a pass frees need not form the block or run a request needs, so the
+/// passes go on until a pass forms it or reclaim has given back what it
+/// held, rather than for a fixed count. `wait` returns the frames it freed;
+/// a caller that may not wait passes one that returns 0, or a `reclaimable`
+/// that counts 0. Another error is returned at once: reclaim cannot fix it.
+/// claim-lint:ok: tools/kmem-host-tests/tests/buddy_zones.rs a_block_request_waits_through_passes_that_free_no_block.
+pub fn retry_while_reclaiming<T>(
+    mut attempt: impl FnMut() -> Result<T, AllocError>,
+    mut wait: impl FnMut() -> usize,
+    reclaimable: impl FnOnce() -> usize,
+) -> Result<T, AllocError> {
+    let mut error = match attempt() {
+        Err(error @ AllocError::NoFrames { .. }) => error,
+        result => return result,
+    };
+    let mut left = reclaimable();
+    while left > 0 {
+        let freed = wait();
+        if freed == 0 {
+            break;
+        }
+        left = left.saturating_sub(freed);
+        match attempt() {
+            Err(next @ AllocError::NoFrames { .. }) => error = next,
+            result => return result,
+        }
+    }
+    Err(error)
+}
+
+/// What a waiting step (E1 7.2 step 4b, E3 plan 12.4) can reclaim for one
+/// request, each counted in frames freed in a zone the request can use. The
+/// kernel's is `frame_allocator::ZoneReclaim`; host tests give their own.
+pub trait WaitingReclaim {
+    /// Flush the kernel's pending unmaps (`kva::flush_pending_for`).
+    fn flush_unmaps(&self) -> usize;
+    /// The page cache's walk for `ask` frames (`file_map::reclaim_for_allocation`).
+    fn walk_pages(&self, ask: usize) -> usize;
+    /// The block cache's walk for `ask` frames (`cache_kernel::reclaim_for_allocation`).
+    fn walk_blocks(&self, ask: usize) -> usize;
+    /// The frames on the lists the two walks visit.
+    fn listed(&self) -> usize;
+    /// The frames the pending unmaps hold, in any zone: part of the bound.
+    fn pending_unmaps(&self) -> usize;
+}
+
+/// The waiting step of a request for `frames` frames: `attempt`, and after
+/// each refusal for want of frames a waiting pass (`waiting_pass`) and
+/// another attempt, under `retry_while_reclaiming`'s stopping rule, bounded
+/// by `reclaimable`. `attempt` is told whether it may run the shrinkers: only
+/// the first may, since E1's registry is blind to zones. A request that may
+/// not `wait` makes its one attempt.
+pub fn wait_for_reclaim<T>(
+    frames: usize,
+    wait: bool,
+    reclaim: &impl WaitingReclaim,
+    mut attempt: impl FnMut(bool) -> Result<T, AllocError>,
+) -> Result<T, AllocError> {
+    let mut pass = 0u32;
+    let mut first = true;
+    retry_while_reclaiming(
+        || attempt(core::mem::replace(&mut first, false)),
+        || {
+            let freed = waiting_pass(frames, pass, reclaim);
+            pass = pass.saturating_add(1);
+            freed
+        },
+        || if wait { reclaimable(reclaim) } else { 0 },
+    )
+}
+
+/// Waiting pass `pass` of a request for `frames` frames. First the kernel's
+/// pending unmaps are flushed: their frames cost no cache, and on x86 the
+/// first attempt's shrinkers can meet their target with scattered slab
+/// frames and stop before the pending unmaps that hold an aligned block
+/// (DEV-281 (X)). A flush that frees frames in a usable zone is the pass, so
+/// the next attempt sees them before any cache is evicted. Otherwise the
+/// page cache's walk runs, and the block cache's on each pass for more than
+/// one frame (a block cache entry can give back the whole block the page
+/// cache's scattered frames do not form) and for one frame when the page
+/// cache freed 0. Each walk stops once it frees what it was asked or has
+/// walked its lists in full, so a pass that frees 0 flushed the pending
+/// unmaps of each window whose lock was free and walked each list. The ask
+/// doubles with each pass. Returns the
+/// frames freed in a zone the request can use.
+fn waiting_pass(frames: usize, pass: u32, reclaim: &impl WaitingReclaim) -> usize {
+    let unmapped = reclaim.flush_unmaps();
+    if unmapped > 0 {
+        return unmapped;
+    }
+    let ask = frames.max(1).saturating_mul(1usize << pass.min(16));
+    let pages = reclaim.walk_pages(ask);
+    let blocks = if frames > 1 || pages == 0 { reclaim.walk_blocks(ask) } else { 0 };
+    pages + blocks
+}
+
+/// The bound on a waiting step's frees: the frames on the walks' lists and
+/// the frames pending unmap. The pending count includes zones the request
+/// cannot use, which only loosens the bound: a pass still counts only usable
+/// frames, and a flushed batch does not come back.
+fn reclaimable(reclaim: &impl WaitingReclaim) -> usize {
+    reclaim.listed().saturating_add(reclaim.pending_unmaps())
+}

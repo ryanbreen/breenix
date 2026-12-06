@@ -3753,6 +3753,37 @@ impl core::fmt::Display for LastRefusal {
         write!(f, "kmem_cause=none")
     }
 }
+/// The last waiting reclaim pass an allocation ran
+/// (`file_map::last_allocation_pass`) and the page cache's inactive and
+/// active list lengths per zone now, for the ENOMEM line (DEV-275(3)).
+/// Host adapters have no kernel page cache and print the literal token.
+/// claim-lint:ok: kernel/src/fs/breenfs/vfs.rs `LastPass::fmt` writes `pass=none`.
+struct LastPass;
+impl core::fmt::Display for LastPass {
+    #[cfg(all(any(target_os = "none", target_os = "breenix"), not(test)))]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let [want, looked, freed, kept] = crate::memory::file_map::last_allocation_pass();
+        write!(f, "pass_want={want} pass_looked={looked} pass_freed={freed} pass_kept={kept} lru=")?;
+        for (zone, &[inactive, active]) in crate::memory::file_map::lru_lengths().iter().enumerate() {
+            write!(f, "{}{inactive}/{active}", if zone == 0 { "" } else { "," })?;
+        }
+        Ok(())
+    }
+    #[cfg(not(all(any(target_os = "none", target_os = "breenix"), not(test))))]
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "pass=none")
+    }
+}
+/// Report an ENOMEM a write or an fsync hands its caller, the first 16 per
+/// boot: the allocator's last refusal and the last waiting pass, so a
+/// refusal with clean cache names its layer and what reclaim found
+/// (DEV-275(3)). Written only on that failure.
+fn report_nomem(op: &str, ino: u64) {
+    static REPORTED: AtomicU32 = AtomicU32::new(0);
+    if REPORTED.fetch_add(1, Ordering::Relaxed) < 16 {
+        log::warn!("[breenfs] {op} ENOMEM ino={ino} {LastRefusal} {LastPass}");
+    }
+}
 fn apply_inode_touches<W: Wait + 'static>(
     files: &mut FilesView<W>, ino: u64, older: Stamps, open: Stamps,
 ) -> Result<bool, ops::Error> {
@@ -7814,9 +7845,20 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                         drop(fs);
                         drop(braked);
                         if result.is_err() && !failed && !refused {
+                            // DEV-278: an exit while the mount is not
+                            // stopping leaves its fsync waiters parked, so
+                            // the reason is written out.
+                            if !signal.stop.load(Ordering::Acquire) {
+                                log::error!("[breenfs] commit worker exits: pass errno={} failed=0",
+                                    result.err().map_or(0, |error| error.0));
+                            }
                             break;
                         }
-                        if signal.worker.wait(observed, Some(deadline)).is_err() {
+                        if let Err(error) = signal.worker.wait(observed, Some(deadline)) {
+                            if !signal.stop.load(Ordering::Acquire) {
+                                log::error!("[breenfs] commit worker exits: wait errno={} failed={} must_unwind={}",
+                                    error.0, u8::from(failed), u8::from(crate::task::thread::current_wait_must_unwind()));
+                            }
                             break;
                         }
                     }
@@ -8239,10 +8281,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }))
     }
     fn fsync(&self, node: &VNode, _: bool) -> Result<(), Errno> {
-        self.fsync_seen(node, None)
+        let result = self.fsync_seen(node, None);
+        if result == Err(Errno(ENOMEM)) { report_nomem("fsync", node.ino); }
+        result
     }
     fn fsync_description(&self, node: &VNode, _: bool, seen: &AtomicU64) -> Result<(), Errno> {
-        self.fsync_seen(node, Some(seen))
+        let result = self.fsync_seen(node, Some(seen));
+        if result == Err(Errno(ENOMEM)) { report_nomem("fsync", node.ino); }
+        result
     }
     fn request_eviction(&self) {
         self.inner.signal.mappings.store(true, Ordering::Release);
@@ -8626,34 +8672,39 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok(())
     }
     fn write(&self, node: &VNode, req: WriteReq, bytes: &[u8]) -> Result<WriteResult, WriteError> {
-        let _mutation = i7::exception("mutation");
-        let _operation = self.inner.costs.span(CostOp::Write, CostPhase::Operation);
-        self.check_node(node)?;
-        if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
-            return Ok(written);
-        }
-        let _exact = self.begin_exact_file_edit(node.ino, CostOp::Write)?;
-        // From the first part to the last, before the mount lock (E3 plan
-        // 7.3, 15): a read through the cache sees the write whole or not at
-        // all.
-        // claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs a_read_sees_all_of_a_concurrent_two_page_write_or_none.
-        let _io = node.map.io_exclusive();
-        let part = self.write_part_bytes();
-        if bytes.len() <= part {
-            let state = self.admit_data(node.ino, touched_bytes(bytes.len()), Split::No, CostOp::Write)?;
-            return self.write_part(CostOp::Write, state, node, req, bytes);
-        }
-        // N2, 11.5a: admit a larger call part by part so its dirty pages stay
-        // inside the limit, holding the file's mark from the first part to the
-        // last. The crash boundary is the part.
-        let first = self.admit_data(node.ino, touched_bytes(part), Split::Take, CostOp::Write)?;
-        let result = self.write_parts(first, node, req, bytes, part);
-        let mut state = self.mutation_lock(CostOp::Write);
-        if let Some(entry) = state.nodes.get_mut(&node.ino) {
-            entry.splitting = false;
-        }
-        self.inner.signal.wake_waiters();
-        drop(state);
+        // The work runs in a closure so an ENOMEM it returns is reported (`report_nomem`).
+        let result = (|| -> Result<WriteResult, WriteError> {
+            let _mutation = i7::exception("mutation");
+            let _operation = self.inner.costs.span(CostOp::Write, CostPhase::Operation);
+            self.check_node(node)?;
+            if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
+                return Ok(written);
+            }
+            let _exact = self.begin_exact_file_edit(node.ino, CostOp::Write)?;
+            // From the first part to the last, before the mount lock (E3 plan
+            // 7.3, 15): a read through the cache sees the write whole or not at
+            // all.
+            // claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs a_read_sees_all_of_a_concurrent_two_page_write_or_none.
+            let _io = node.map.io_exclusive();
+            let part = self.write_part_bytes();
+            if bytes.len() <= part {
+                let state = self.admit_data(node.ino, touched_bytes(bytes.len()), Split::No, CostOp::Write)?;
+                return self.write_part(CostOp::Write, state, node, req, bytes);
+            }
+            // N2, 11.5a: admit a larger call part by part so its dirty pages stay
+            // inside the limit, holding the file's mark from the first part to the
+            // last. The crash boundary is the part.
+            let first = self.admit_data(node.ino, touched_bytes(part), Split::Take, CostOp::Write)?;
+            let result = self.write_parts(first, node, req, bytes, part);
+            let mut state = self.mutation_lock(CostOp::Write);
+            if let Some(entry) = state.nodes.get_mut(&node.ino) {
+                entry.splitting = false;
+            }
+            self.inner.signal.wake_waiters();
+            drop(state);
+            result
+        })();
+        if matches!(result, Err(WriteError::Filesystem(Errno(ENOMEM)))) { report_nomem("write", node.ino); }
         result
     }
     fn resize(

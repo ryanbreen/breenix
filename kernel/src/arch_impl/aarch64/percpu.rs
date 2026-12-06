@@ -416,16 +416,35 @@ core::arch::global_asm!(
     "1:  mov w0, wzr",
     "    ret",
     ".size breenix_preempt_read, . - breenix_preempt_read",
+    // The current thread pointer, the same shape as the count's read and
+    // rewound the same way: a thread switched out between the `mrs` and the
+    // `ldr` and resumed on another CPU would otherwise load the pointer of
+    // the CPU it left, the thread running there now (DEV-278).
+    ".global breenix_current_thread_read",
+    ".global breenix_current_thread_read_commit",
+    ".type breenix_current_thread_read, %function",
+    "breenix_current_thread_read:",
+    "    mrs x9, tpidr_el1",
+    "    cbz x9, 1f",
+    "breenix_current_thread_read_commit:",
+    "    ldr x0, [x9, #8]",
+    "    ret",
+    "1:  mov x0, xzr",
+    "    ret",
+    ".size breenix_current_thread_read, . - breenix_current_thread_read",
     ".popsection",
 );
 
 const _: () = assert!(PERCPU_PREEMPT_COUNT_OFFSET == 32, "the preempt windows address the count at #32");
+const _: () = assert!(PERCPU_CURRENT_THREAD_OFFSET == 8, "the current-thread window addresses the pointer at #8");
 
 extern "C" {
     fn breenix_preempt_update(add: u32, keep: u32) -> u32;
     fn breenix_preempt_update_commit();
     fn breenix_preempt_read() -> u32;
     fn breenix_preempt_read_commit();
+    fn breenix_current_thread_read() -> u64;
+    fn breenix_current_thread_read_commit();
 }
 
 /// Store `(count & keep) + add` into this CPU's preempt count and return the
@@ -485,12 +504,43 @@ fn preempt_read() -> u32 {
     count
 }
 
+/// The running thread's pointer, read by `breenix_current_thread_read`. Null
+/// before the per-CPU block is set up. A thread switched out inside the
+/// window starts it again on the CPU it resumes on (`rewind_preempt_window`),
+/// so the pointer is that of the CPU the load committed on, which runs this
+/// thread.
+#[inline(always)]
+fn current_thread_read() -> u64 {
+    let thread: u64;
+    // SAFETY: the routine reads this CPU's per-CPU slot and clobbers only the
+    // registers named here.
+    unsafe {
+        core::arch::asm!(
+            "bl breenix_current_thread_read",
+            out("x0") thread,
+            out("x9") _,
+            out("x30") _,
+            options(nostack, preserves_flags),
+        );
+    }
+    thread
+}
+
 /// The read routine's window: its first instruction and its commit, at the
 /// addresses this code runs at.
 pub fn preempt_read_window() -> (u64, u64) {
     (
         breenix_preempt_read as usize as u64,
         breenix_preempt_read_commit as usize as u64,
+    )
+}
+
+/// The current-thread read's window: its first instruction and its commit,
+/// at the addresses this code runs at.
+pub fn current_thread_read_window() -> (u64, u64) {
+    (
+        breenix_current_thread_read as usize as u64,
+        breenix_current_thread_read_commit as usize as u64,
     )
 }
 
@@ -517,6 +567,7 @@ pub fn rewind_preempt_window(frame: *mut super::exception_frame::Aarch64Exceptio
         return;
     }
     let (read_start, read_commit) = preempt_read_window();
+    let (thread_start, thread_commit) = current_thread_read_window();
     let update_start = breenix_preempt_update as usize as u64;
     let update_commit = breenix_preempt_update_commit as usize as u64;
     // The slab magazine hits (plan section 24.4): an interrupt before the
@@ -528,6 +579,7 @@ pub fn rewind_preempt_window(frame: *mut super::exception_frame::Aarch64Exceptio
         &[
             Window { start: update_start, commit: update_commit },
             Window { start: read_start, commit: read_commit },
+            Window { start: thread_start, commit: thread_commit },
             Window { start: pop_start, commit: pop_commit },
             Window { start: push_start, commit: push_commit },
         ],
@@ -553,10 +605,13 @@ impl PerCpuOps for Aarch64PerCpu {
         percpu_read_u64(PERCPU_CPU_ID_OFFSET)
     }
 
-    /// Get the current thread pointer
+    /// Get the current thread pointer. Read through its rewound window, not
+    /// `percpu_read_u64`: a preemptible caller switched out between that
+    /// read's `mrs` and its load would resume elsewhere and load the thread
+    /// running on the CPU it left (DEV-278).
     #[inline]
     fn current_thread_ptr() -> *mut u8 {
-        percpu_read_u64(PERCPU_CURRENT_THREAD_OFFSET) as *mut u8
+        current_thread_read() as *mut u8
     }
 
     /// Set the current thread pointer

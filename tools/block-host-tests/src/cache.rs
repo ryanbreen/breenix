@@ -714,7 +714,7 @@ impl BlockDevice for Nodes {
         NODE
     }
     fn num_blocks(&self) -> u64 {
-        16
+        64
     }
     fn flush(&self) -> Result<(), BlockError> {
         Ok(())
@@ -779,4 +779,55 @@ fn the_shrinker_counts_only_the_frames_it_returns() {
     assert_eq!(cache.shrink(2), 4);
     assert_eq!(before - page_aligned_bytes(), 4 * FRAME, "the shrink returned the frames it reported");
     assert_eq!(cache.status(&Nodes, 1), None, "the node behind the sectors stayed");
+}
+
+/// The waiting step's walk of the cache for an order-2 request (DEV-280,
+/// review of #3582): 20 pinned nodes at the cold end, as readers queued
+/// behind a device admission hold them, and one unpinned node behind them.
+/// The walk passes the pinned nodes without spending itself on them and
+/// gives back the unpinned node's four frames, the block the request needs.
+/// Red at d3d570440, where the waiting step asked the cache's shrinker,
+/// which visits at most its target plus `SHRINK_BATCH` entries: the pinned
+/// nodes ended it with 0 frames, and a BreenFS metadata buffer was refused.
+#[test]
+fn a_waiting_walk_frees_the_node_behind_more_pinned_nodes_than_a_shrink_visits() {
+    use crate::fail_alloc::page_aligned_bytes;
+    const FRAME: isize = 4096;
+    let trace = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::with_capacity(HostWait::new(trace), 64 * NODE);
+    let mut bytes = vec![0; NODE];
+    let mut pins = Vec::new();
+    for node in 1..=20 {
+        cache.read(&Nodes, node, &mut bytes).unwrap();
+        pins.push(cache.pin(&Nodes, node).unwrap());
+    }
+    cache.read(&Nodes, 21, &mut bytes).unwrap();
+    let before = page_aligned_bytes();
+    assert_eq!(cache.reclaim_for_allocation(4, |_| true), 4, "frames the walk gave back");
+    assert_eq!(before - page_aligned_bytes(), 4 * FRAME, "the walk returned the frames it reported");
+    assert_eq!(cache.status(&Nodes, 21), None, "the unpinned node behind the pinned ones stayed");
+    for node in 1..=20 {
+        assert_eq!(cache.status(&Nodes, node), Some(BufferStatus::Clean), "pinned node {node}");
+    }
+    drop(pins);
+}
+
+/// A DMA32 request's waiting walk (DEV-280 (C), review of #3582): node 1
+/// at the cold end lies outside the zones the request can use (its frames
+/// stand for NORMAL's), node 2 inside. The walk gives back node 2's four
+/// frames and keeps node 1, whose frames the device could not use. Red at
+/// d3d570440, where the waiting step's shrink dropped entries whatever their
+/// zone, so a 32-bit xHCI controller's DMA32 request evicted NORMAL's cache
+/// and those frames counted toward continuing the retry.
+#[test]
+fn a_waiting_walk_keeps_the_nodes_outside_its_requests_zones() {
+    let trace = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::with_capacity(HostWait::new(trace), 64 * NODE);
+    let mut bytes = vec![0; NODE];
+    cache.read(&Nodes, 1, &mut bytes).unwrap();
+    let outside = cache.pin(&Nodes, 1).unwrap().as_ptr() as u64 / 4096;
+    cache.read(&Nodes, 2, &mut bytes).unwrap();
+    assert_eq!(cache.reclaim_for_allocation(4, |pfn| pfn != outside), 4, "frames the walk gave back");
+    assert_eq!(cache.status(&Nodes, 1), Some(BufferStatus::Clean), "the walk dropped a node outside the request's zones");
+    assert_eq!(cache.status(&Nodes, 2), None, "the node inside the request's zones stayed");
 }

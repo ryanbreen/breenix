@@ -7,7 +7,8 @@ use super::*;
 use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock, Disk, YieldWait};
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
-    advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, page_daemon_pass, populate,
+    activate_inactive, advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
+    page_daemon_pass, populate, set_lru_pool, walk_for_allocation,
     quarantine_frames, reclaim, PageDaemon, EVICT_BUDGET, FREED_BYTE, RECLAIM_BATCH,
 };
 
@@ -426,6 +427,154 @@ fn direct_reclaim_ages_promoted_pages_within_its_budget() {
     let report = reclaim(RECLAIM_BATCH, false);
     assert!(report.freed > 0, "direct reclaim freed nothing: {report:?}");
     assert!(report.scanned <= 2 * RECLAIM_BATCH, "pages looked at: {report:?}");
+}
+
+/// The bbench sequential row after the compile rows (DEV-275(3)): a working
+/// set read again and again (the toolchain those rows run) sits at the
+/// inactive tail with each page referenced, and the clean pages of a file
+/// just written and synced sit behind it. An allocation's waiting pass
+/// (`walk_for_allocation`) frees the clean pages and gives the working set
+/// its second chance on the active list.
+/// Red at 9b3a8ebd8, where the pass stopped at its first call that only
+/// promoted referenced pages and freed 0: a write that needed a frame then
+/// failed with ENOMEM with the rest of the cache clean.
+#[test]
+fn a_waiting_pass_frees_the_clean_pages_behind_a_referenced_run() {
+    const WORKING: usize = 8 * RECLAIM_BATCH;
+    const STREAM: usize = 8 * RECLAIM_BATCH;
+    let pool = own_lru_pools(1);
+    let (fs, made) = files(3_406_018, &[b"tools", b"stream"], &[WORKING, 1]);
+    let tools = fs.open(made[0].0).unwrap();
+    let mut bytes = vec![0; made[0].1.len()];
+    for _ in 0..2 {
+        assert_eq!(fs.read(&tools, 0, &mut bytes), Ok(bytes.len()));
+        assert!(bytes == made[0].1, "the working set's bytes");
+    }
+    let stream = fs.open(made[1].0).unwrap();
+    let written: Vec<u8> = (0..STREAM * BLOCK_SIZE).map(|i| (i / BLOCK_SIZE) as u8 ^ 0xa5).collect();
+    write_at(&fs, &stream, 0, &written);
+    fs.fsync(&stream, false).unwrap();
+    assert_eq!((cached(&tools), cached(&stream)), (WORKING, STREAM), "the pages cached before the pass");
+
+    let report = walk_for_allocation(pool..pool + 1, RECLAIM_BATCH);
+    assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
+    assert_eq!(cached(&tools), WORKING, "the working set lost pages to its second chance: {report:?}");
+    assert_eq!(cached(&stream), STREAM - RECLAIM_BATCH, "the stream's pages after the pass: {report:?}");
+}
+
+/// The inactive list's tail holds a run of pages reclaim must keep, longer
+/// than one call's budget: a write not yet committed, whose pages are its
+/// generation's. Behind it are the clean pages of a file read once. A
+/// waiting pass sets the kept pages aside and frees the clean ones. Red at
+/// 7bc02bd97, where a call that kept each page it isolated freed 0 and
+/// promoted 0, so the pass stopped there: a sequential write's allocation
+/// then failed with ENOMEM while its own generation's pages sat at the tail
+/// with the rest of the cache clean.
+#[test]
+fn a_waiting_pass_frees_the_clean_pages_behind_a_run_it_must_keep() {
+    const PENDING: usize = 4 * RECLAIM_BATCH;
+    const STREAM: usize = 8 * RECLAIM_BATCH;
+    let pool = own_lru_pools(1);
+    let (fs, made) = files(3_406_019, &[b"pending", b"stream"], &[1, STREAM]);
+    let pending = fs.open(made[0].0).unwrap();
+    let written: Vec<u8> = (0..PENDING * BLOCK_SIZE).map(|i| (i / BLOCK_SIZE) as u8 ^ 0x5a).collect();
+    write_at(&fs, &pending, 0, &written);
+    let stream = fs.open(made[1].0).unwrap();
+    let mut bytes = vec![0; made[1].1.len()];
+    assert_eq!(fs.read(&stream, 0, &mut bytes), Ok(bytes.len()));
+    assert!(bytes == made[1].1, "the stream's bytes");
+    assert_eq!((cached(&pending), cached(&stream)), (PENDING, STREAM), "the pages cached before the pass");
+
+    let report = walk_for_allocation(pool..pool + 1, RECLAIM_BATCH);
+    assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
+    assert_eq!(cached(&pending), PENDING, "the uncommitted write's pages after the pass: {report:?}");
+    assert_eq!(cached(&stream), STREAM - RECLAIM_BATCH, "the stream's pages after the pass: {report:?}");
+}
+
+/// A working set read again after earlier scans promoted it: the active
+/// list holds more than one call's budget of referenced, clean pages, and
+/// the inactive list is empty. A waiting pass walks the active list too,
+/// judging each page whatever its reference bit, and frees from it. Red at ddc908c0a,
+/// where a call that only aged pages counted as no progress, so the pass
+/// freed 0 and an allocation waiting on it was refused with the cache clean.
+#[test]
+fn a_waiting_pass_frees_the_clean_pages_it_ages_off_the_active_list() {
+    const WORKING: usize = 8 * RECLAIM_BATCH;
+    let pool = own_lru_pools(1);
+    let (fs, made) = files(3_406_020, &[b"tools"], &[WORKING]);
+    let tools = fs.open(made[0].0).unwrap();
+    let mut bytes = vec![0; made[0].1.len()];
+    assert_eq!(fs.read(&tools, 0, &mut bytes), Ok(bytes.len()));
+    activate_inactive();
+    assert_eq!(fs.read(&tools, 0, &mut bytes), Ok(bytes.len()));
+    assert!(bytes == made[0].1, "the working set's bytes");
+    assert_eq!(cached(&tools), WORKING, "the pages cached before the pass");
+
+    let report = walk_for_allocation(pool..pool + 1, RECLAIM_BATCH);
+    assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
+    assert_eq!(cached(&tools), WORKING - RECLAIM_BATCH, "the working set's pages after the pass: {report:?}");
+}
+
+/// Two zones: DMA32 (the first pool) holds a mapped file's bound pages,
+/// more than a call's budget, and NORMAL (the second) holds a clean file
+/// read once. A waiting pass over both zones, as a `Want::Any` allocation
+/// runs, frees NORMAL's clean pages, the zone that request takes first,
+/// and does not spend itself on DMA32's bound run. Red at 5cddcf8b3, where
+/// each call of the pass started at DMA32 with one budget for both zones,
+/// put the bound pages back until the pass's bound, and freed 0.
+#[test]
+fn a_waiting_pass_over_both_zones_frees_the_preferred_zones_clean_pages() {
+    const BOUND: usize = 8 * RECLAIM_BATCH;
+    const CLEAN: usize = 8 * RECLAIM_BATCH;
+    let dma32 = own_lru_pools(2);
+    let (fs, made) = files(3_406_021, &[b"bound", b"clean"], &[BOUND, CLEAN]);
+    let bound = fs.open(made[0].0).unwrap();
+    let binding = bind_host(bound.clone(), made[0].1.len() as u64, false, false, true);
+    set_lru_pool(dma32 + 1);
+    let clean = fs.open(made[1].0).unwrap();
+    let mut bytes = vec![0; made[1].1.len()];
+    assert_eq!(fs.read(&clean, 0, &mut bytes), Ok(bytes.len()));
+    assert!(bytes == made[1].1, "the clean file's bytes");
+    assert_eq!((cached(&bound), cached(&clean)), (BOUND, CLEAN), "the pages cached before the pass");
+
+    let report = walk_for_allocation(dma32..dma32 + 2, RECLAIM_BATCH);
+    assert_eq!(report.freed, RECLAIM_BATCH, "pages the pass freed: {report:?}");
+    assert_eq!(report.kept, 0, "the pass put DMA32's bound pages back before reaching NORMAL: {report:?}");
+    assert_eq!(cached(&bound), BOUND, "the bound pages after the pass: {report:?}");
+    assert_eq!(cached(&clean), CLEAN - RECLAIM_BATCH, "the clean file's pages after the pass: {report:?}");
+    drop(binding);
+}
+
+/// The review of #3582's active-list trace (DEV-280 (B)): the inactive
+/// list is empty, and in active scan order 255 unreferenced bound pages
+/// come before one referenced clean page. After the direct scan for nine
+/// frames that an allocation's slow path runs, a waiting pass for one frame
+/// frees the clean page and keeps the 255 bound ones. Red at d3d570440, where
+/// the pass counted each aging and each putback of a bound page as progress,
+/// spent its bound of three moves per listed page circling them, and freed 0
+/// before the clean page got its second turn, so the allocation was refused.
+#[test]
+fn a_waiting_pass_frees_the_clean_page_behind_a_bound_run_on_the_active_list() {
+    const BOUND: usize = 255;
+    let pool = own_lru_pools(1);
+    let (fs, made) = files(3_406_022, &[b"bound", b"clean"], &[BOUND, 1]);
+    let bound = fs.open(made[0].0).unwrap();
+    let binding = bind_host(bound.clone(), made[0].1.len() as u64, false, false, true);
+    let clean = fs.open(made[1].0).unwrap();
+    let mut bytes = vec![0; made[1].1.len()];
+    assert_eq!(fs.read(&clean, 0, &mut bytes), Ok(bytes.len()));
+    activate_inactive();
+    assert_eq!(fs.read(&clean, 0, &mut bytes), Ok(bytes.len()));
+    assert!(bytes == made[1].1, "the clean file's bytes");
+    assert_eq!((cached(&bound), cached(&clean)), (BOUND, 1), "the pages cached before the pass");
+
+    let direct = reclaim(1 + 8, false);
+    assert_eq!(direct.freed, 0, "the direct scan freed a page: {direct:?}");
+    let report = walk_for_allocation(pool..pool + 1, 1 + RECLAIM_BATCH);
+    assert_eq!(report.freed, 1, "pages the pass freed: {report:?}");
+    assert_eq!(cached(&clean), 0, "the clean page after the pass: {report:?}");
+    assert_eq!(cached(&bound), BOUND, "the bound pages after the pass: {report:?}");
+    drop(binding);
 }
 
 /// Under sustained pressure with 0 reclaimable pages, each pass frees 0.

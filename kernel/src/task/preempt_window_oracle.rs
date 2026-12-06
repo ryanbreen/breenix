@@ -45,6 +45,9 @@
 //!   guard mask must refuse the switch: T stays on A with count exactly 1.
 //! - U3: `preempt_enable` from depth 1, interrupted after its commit. T must
 //!   resume on B with count 0, and the routine must return the old value 1.
+//! - R2 (DEV-278): the current-thread read `breenix_current_thread_read`
+//!   from depth 0, interrupted before its commit (`ldr`). It must return T's
+//!   own thread pointer on B; CPU A's pointer, U's, is the wrong thread.
 //!
 //! The update window's interior boundaries exist only where the kernel has
 //! an update routine (`percpu::preempt_update_window`). Where updates mask
@@ -53,7 +56,9 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use crate::arch_impl::aarch64::percpu::{percpu_base, preempt_read_window, preempt_update_window};
+use crate::arch_impl::aarch64::percpu::{
+    current_thread_read_window, percpu_base, preempt_read_window, preempt_update_window,
+};
 use crate::task::preempt_window_witness::{switched_back, Read};
 use crate::test_framework::registry::TestResult;
 
@@ -141,6 +146,7 @@ extern "C" fn subject_preempt_disable() -> u32 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     R1,
+    R2,
     U1,
     U2,
     U3,
@@ -150,6 +156,7 @@ impl Case {
     fn name(self) -> &'static str {
         match self {
             Case::R1 => "R1",
+            Case::R2 => "R2",
             Case::U1 => "U1",
             Case::U2 => "U2",
             Case::U3 => "U3",
@@ -166,6 +173,8 @@ impl Case {
 enum Stage {
     /// Before instruction k of `breenix_preempt_read`.
     Read(u64),
+    /// Before instruction k of `breenix_current_thread_read`.
+    ThreadRead(u64),
     /// Before instruction k of `breenix_preempt_update` (k = 7 and 8 follow
     /// the commit).
     Update(u64),
@@ -183,6 +192,8 @@ struct Boundary {
 
 /// Instructions in `breenix_preempt_read` before its commit.
 const READ_WINDOW_LEN: u64 = 2;
+/// Instructions in `breenix_current_thread_read` before its commit.
+const THREAD_READ_WINDOW_LEN: u64 = 2;
 /// Instructions in `breenix_preempt_update` before its commit.
 const UPDATE_WINDOW_LEN: u64 = 6;
 
@@ -209,6 +220,8 @@ static T_FAILED: AtomicU64 = AtomicU64::new(0);
 static T_CPU: AtomicU64 = AtomicU64::new(0);
 static T_COUNT: AtomicU32 = AtomicU32::new(0);
 static T_RESULT: AtomicU64 = AtomicU64::new(0);
+/// T's own thread pointer, read on A with interrupts masked.
+static T_SELF: AtomicU64 = AtomicU64::new(0);
 
 const T_OK: u64 = 0;
 const T_NOT_ON_A: u64 = 1;
@@ -261,6 +274,7 @@ fn pending_vector() -> Option<u64> {
 fn injected_elr(stage: Stage) -> u64 {
     match stage {
         Stage::Read(k) => preempt_read_window().0 + 4 * k,
+        Stage::ThreadRead(k) => current_thread_read_window().0 + 4 * k,
         Stage::Update(k) => preempt_update_window().unwrap_or((0, 0)).0 + 4 * k,
         Stage::Entry => subject_preempt_disable as usize as u64,
         Stage::Returned => preempt_window_oracle_landing as usize as u64,
@@ -274,6 +288,7 @@ fn switch_elr_range(stage: Stage) -> (u64, u64) {
     let elr = injected_elr(stage);
     match stage {
         Stage::Read(_) => (preempt_read_window().0, elr),
+        Stage::ThreadRead(_) => (current_thread_read_window().0, elr),
         Stage::Update(k) if k <= UPDATE_WINDOW_LEN => {
             (preempt_update_window().unwrap_or((0, 0)).0, elr)
         }
@@ -300,7 +315,7 @@ fn prepare(boundary: Boundary, base: u64, word: u32, injection: &mut Injection) 
     injection.spsr = SPSR_EL1H_UNMASKED;
     injection.elr = injected_elr(boundary.stage);
     match boundary.stage {
-        Stage::Read(k) => {
+        Stage::Read(k) | Stage::ThreadRead(k) => {
             if k >= 1 {
                 injection.x9 = base;
             }
@@ -403,6 +418,9 @@ fn subject(boundary: Boundary) {
     let base = percpu_base();
     // SAFETY: A's word, read on A with interrupts masked.
     let word = unsafe { core::ptr::read_volatile((base + 32) as *const u32) };
+    // SAFETY: A's current-thread pointer, T's own, read on A with interrupts
+    // masked.
+    T_SELF.store(unsafe { core::ptr::read_volatile((base + 8) as *const u64) }, Ordering::SeqCst);
     let mut injection = Injection {
         x0: 0,
         x1: 0,
@@ -423,7 +441,9 @@ fn subject(boundary: Boundary) {
     // First, before anything that can run a preempt-count window again.
     T_RETURNED.store(true, Ordering::SeqCst);
 
-    T_RESULT.store(injection.result as u32 as u64, Ordering::SeqCst);
+    // The whole register for R2's pointer; the count cases compare its low
+    // 32 bits, the routines' and the subject's `w0`.
+    T_RESULT.store(injection.result, Ordering::SeqCst);
     T_CPU.store(crate::task::scheduler::current_cpu() as u64, Ordering::SeqCst);
     T_COUNT.store(crate::per_cpu_aarch64::preempt_count(), Ordering::SeqCst);
     T_DONE.store(true, Ordering::SeqCst);
@@ -475,6 +495,7 @@ fn holder_b() {
 fn stage_text(stage: Stage) -> (&'static str, u64) {
     match stage {
         Stage::Read(k) => ("read", k),
+        Stage::ThreadRead(k) => ("thread_read", k),
         Stage::Update(k) => ("update", k),
         Stage::Entry => ("entry", 0),
         Stage::Returned => ("returned", 0),
@@ -521,6 +542,7 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     T_CPU.store(u64::MAX, Ordering::SeqCst);
     T_COUNT.store(u32::MAX, Ordering::SeqCst);
     T_RESULT.store(u64::MAX, Ordering::SeqCst);
+    T_SELF.store(0, Ordering::SeqCst);
     let underflows = crate::per_cpu_aarch64::preempt_underflow_count();
 
     // V starts last: once it holds B, a coordinator that happens to run on B
@@ -549,7 +571,9 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     let failed = T_FAILED.load(Ordering::SeqCst);
     let cpu = T_CPU.load(Ordering::SeqCst);
     let count = T_COUNT.load(Ordering::SeqCst);
-    let result = T_RESULT.load(Ordering::SeqCst);
+    let result64 = T_RESULT.load(Ordering::SeqCst);
+    let result = result64 as u32;
+    let own_thread = result64 != 0 && result64 == T_SELF.load(Ordering::SeqCst);
     let u_saw = U_SAW.load(Ordering::SeqCst);
     let underflowed = crate::per_cpu_aarch64::preempt_underflow_count() != underflows;
     let read = Read {
@@ -599,6 +623,9 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
             Case::R1 if result != 0 => {
                 Err("R1: the read did not return T's depth 0 (on CPU B, a nonzero result is CPU A's word)")
             }
+            Case::R2 if !own_thread => Err(
+                "R2: the current-thread read did not return T (on CPU B, another pointer is CPU A's current thread)",
+            ),
             Case::U1 if count != 1 => Err("U1: T's count is not 1 after preempt_disable"),
             Case::U2 if count != 1 => {
                 Err("U2: T's count is not exactly 1: the update ran again after its commit")
@@ -613,14 +640,19 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
     })();
 
     crate::serial_println!(
-        "[PREEMPT_WINDOW:case={}:at={}:{}:attempt={}:cpu={}:count={}:result={}:u_saw={}:switched_back={}:returned_at_read={}:verdict={}]",
+        "[PREEMPT_WINDOW:case={}:at={}:{}:attempt={}:cpu={}:count={}:result={}:thread={}:u_saw={}:switched_back={}:returned_at_read={}:verdict={}]",
         boundary.case.name(),
         stage,
         k,
         attempt,
         cpu,
         count,
-        result as u32,
+        result,
+        match (boundary.case, own_thread) {
+            (Case::R2, true) => "own",
+            (Case::R2, false) => "other",
+            _ => "-",
+        },
         u_saw,
         switched_back,
         read.returned as u8,
@@ -637,6 +669,8 @@ fn run_one(boundary: Boundary, attempt: u32) -> Result<Outcome, &'static str> {
 fn boundaries() -> impl Iterator<Item = Boundary> {
     let update = preempt_update_window().is_some();
     let read = (1..=READ_WINDOW_LEN).map(|k| Boundary { case: Case::R1, stage: Stage::Read(k) });
+    let thread_read =
+        (1..=THREAD_READ_WINDOW_LEN).map(|k| Boundary { case: Case::R2, stage: Stage::ThreadRead(k) });
     let u1_entry = core::iter::once(Boundary { case: Case::U1, stage: Stage::Entry });
     let u1_window = (0..=UPDATE_WINDOW_LEN)
         .filter(move |_| update)
@@ -648,7 +682,7 @@ fn boundaries() -> impl Iterator<Item = Boundary> {
                 .map(move |k| Boundary { case, stage: Stage::Update(k) }),
         )
     });
-    read.chain(u1_entry).chain(u1_window).chain(after)
+    read.chain(thread_read).chain(u1_entry).chain(u1_window).chain(after)
 }
 
 /// The registry entry: the boundaries `boundaries()` lists, each injected
@@ -660,6 +694,10 @@ pub fn run() -> TestResult {
     let (read_start, read_commit) = preempt_read_window();
     if read_commit != read_start + 4 * READ_WINDOW_LEN {
         return TestResult::Fail("breenix_preempt_read's window is not the modeled instruction list");
+    }
+    let (thread_start, thread_commit) = current_thread_read_window();
+    if thread_commit != thread_start + 4 * THREAD_READ_WINDOW_LEN {
+        return TestResult::Fail("breenix_current_thread_read's window is not the modeled instruction list");
     }
     if let Some((start, commit)) = preempt_update_window() {
         if commit != start + 4 * UPDATE_WINDOW_LEN {

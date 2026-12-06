@@ -177,6 +177,16 @@ pub fn own_lru_pool() {
     let pool = NEXT_POOL.fetch_add(1, Ordering::Relaxed);
     LRU_POOL.with(|slot| slot.set(pool));
 }
+/// Put this thread on `count` consecutive pools of its own, standing for
+/// that many zones (DMA32 first), with new cache pages joining the first.
+/// Returns the first pool; `set_lru_pool` moves new pages to another.
+pub fn own_lru_pools(count: usize) -> usize {
+    let pool = NEXT_POOL.fetch_add(count, Ordering::Relaxed);
+    LRU_POOL.with(|slot| slot.set(pool));
+    pool
+}
+/// New cache pages on this thread join `pool` from now on.
+pub fn set_lru_pool(pool: usize) { LRU_POOL.with(|slot| slot.set(pool)); }
 fn page_zone(desc: &Desc) -> usize { desc.pool.load(Ordering::Relaxed) }
 static HOST_LRUS: std::sync::Mutex<alloc::collections::BTreeMap<usize, Arc<Mutex<lru::Lru>>>> =
     std::sync::Mutex::new(alloc::collections::BTreeMap::new());
@@ -187,6 +197,21 @@ std::thread_local! {
 /// While `busy` is set, this thread's `try_lock` of its pool's lists fails,
 /// as if another CPU held them.
 pub fn hold_lru_lock(busy: bool) { LRU_BUSY.with(|slot| slot.set(busy)); }
+/// Move the pages on this thread's inactive list to its active list, as
+/// earlier scans that promoted a working set leave it: a fixed list state
+/// for a reclaim pass to meet.
+pub fn activate_inactive() {
+    let zone = lru_zones().start;
+    with_lru(zone, true, |lists| {
+        let mut batch = [0u64; 64];
+        while lists.inactive_len() > 0 {
+            let count = lists.scan_inactive(&mut DescLinks, batch.len(), &mut batch);
+            for &pfn in &batch[..count] {
+                lists.putback(&mut DescLinks, pfn, true).unwrap();
+            }
+        }
+    });
+}
 std::thread_local! {
     static LRU_WAITS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }

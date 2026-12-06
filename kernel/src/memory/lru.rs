@@ -215,6 +215,29 @@ impl Lru {
         Ok(())
     }
 
+    /// Isolate pages from the tail of `active` into `batch`, up to its
+    /// length, whatever their `REFERENCED` bit, which each keeps for its
+    /// `putback`: the last of a waiting walk's lists, judged in full before
+    /// a request is refused (E3 plan 12.4, DEV-280). Returns the count.
+    pub fn isolate_active<P: PageLinks>(&mut self, pages: &mut P, batch: &mut [u64]) -> usize {
+        let mut isolated = 0;
+        while isolated < batch.len() && self.active.tail != NIL {
+            let page = self.active.tail;
+            let links = self.active.unlink(pages, page);
+            pages.set_links(
+                page,
+                Links {
+                    prev: NIL,
+                    next: NIL,
+                    bits: ISOLATED | (links.bits & REFERENCED),
+                },
+            );
+            batch[isolated] = page;
+            isolated += 1;
+        }
+        isolated
+    }
+
     /// An isolated page was evicted: it leaves the LRU for good.
     pub fn evicted<P: PageLinks>(&mut self, pages: &mut P, page: u64) -> Result<(), LruError> {
         if pages.links(page).bits & ISOLATED == 0 {
