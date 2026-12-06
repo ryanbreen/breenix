@@ -111,6 +111,17 @@ static RX_OUTSIDE_WINDOW: AtomicU64 = AtomicU64::new(0);
 static RX_ADMISSION_DROPS: AtomicU64 = AtomicU64::new(0);
 static RX_GAP_SEGMENTS: AtomicU64 = AtomicU64::new(0);
 static RX_ACK_OUTPUT_FAILED: AtomicU64 = AtomicU64::new(0);
+/// Segments carrying data that passed the checksum, as they came off the wire.
+static RX_DATA_SEGMENTS: AtomicU64 = AtomicU64::new(0);
+/// Receive units carrying data that TCP processed: one wire segment each, or
+/// several that receive aggregation joined.
+static RX_UNITS: AtomicU64 = AtomicU64::new(0);
+/// Readable notices delivered to sockets: each one wakes the socket's readers.
+static RX_READER_NOTICES: AtomicU64 = AtomicU64::new(0);
+/// Reads that took data from a connection's receive stream.
+static RX_RECV_READS: AtomicU64 = AtomicU64::new(0);
+/// Pure ACKs sent: segments with no data, SYN, FIN or RST.
+static TX_PURE_ACKS: AtomicU64 = AtomicU64::new(0);
 /// Retransmission timeouts that sent again: a SYN, a SYN+ACK or unacknowledged data.
 /// Zero-window probes and retries of output IP refused are not retransmissions.
 static TX_RETRANSMIT_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
@@ -1411,6 +1422,7 @@ impl TcpConnection {
             RX_ACK_OUTPUT_FAILED.fetch_add(1, Ordering::Relaxed);
             return false;
         }
+        TX_PURE_ACKS.fetch_add(1, Ordering::Relaxed);
         self.record_window(&seg);
         true
     }
@@ -2758,6 +2770,8 @@ pub(crate) fn with_tcp_connections<R>(f: impl FnOnce(&mut ConnTable) -> R) -> R 
 /// `retransmit_timeouts` counts timer expiries; `retransmitted_segments` counts the
 /// segments actually sent again, with the share of fast retransmits, partial-ACK
 /// repairs and resends after a timeout; `fast_recoveries` counts recoveries begun.
+/// The receive-path lines count data segments off the wire, the receive units
+/// TCP processed, readable notices to sockets, reads that took data, and pure ACKs.
 pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
     use core::fmt::Write;
     let counters = [
@@ -2770,6 +2784,11 @@ pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
         ("offload_batches", &TX_OFFLOAD_BATCHES),
         ("offload_segments", &TX_OFFLOAD_SEGMENTS),
         ("rx_admission_drops", &RX_ADMISSION_DROPS),
+        ("rx_data_segments", &RX_DATA_SEGMENTS),
+        ("rx_units", &RX_UNITS),
+        ("rx_reader_notices", &RX_READER_NOTICES),
+        ("recv_reads", &RX_RECV_READS),
+        ("acks_sent", &TX_PURE_ACKS),
     ];
     let mut text = alloc::string::String::new();
     // Each line is a key, ": ", up to 20 decimal digits, and a newline.
@@ -3052,6 +3071,9 @@ impl Notice {
     /// changed. Thread or softirq context, with no TCP lock held: dropping the
     /// reference here may release the socket, whose release takes the TCP lock.
     fn deliver(self) {
+        if self.changed & CHANGED_RX != 0 {
+            RX_READER_NOTICES.fetch_add(1, Ordering::Relaxed);
+        }
         match self.changed {
             CHANGED_RX => self.socket.common.notify_readable(),
             CHANGED_TX => self.socket.common.notify_writable(),
@@ -3319,6 +3341,10 @@ pub fn handle_tcp<'a>(ip: &Ipv4Packet, data: impl Into<TcpInput<'a>>) {
             )
         }
     };
+    if !payload.is_empty() {
+        RX_DATA_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+        RX_UNITS.fetch_add(1, Ordering::Relaxed);
+    }
     let config = super::config();
     let local_ip = super::local_ip_of_inbound(&config, ip.dst_ip);
     let conn_id = ConnectionId {
@@ -4238,6 +4264,7 @@ fn recv_status(conn: &mut TcpConnection, cap: usize, min: usize) -> Result<RecvR
     let queued = conn.rx_buffer.len();
     let ended = conn.peer_fin || conn.recv_shutdown || conn.state == TcpState::Closed;
     if queued > 0 && (queued >= min.min(cap) || ended || conn.receive_held()) {
+        RX_RECV_READS.fetch_add(1, Ordering::Relaxed);
         return Ok(RecvResult::Data(cap.min(queued)));
     }
     if conn.peer_fin || conn.recv_shutdown {
