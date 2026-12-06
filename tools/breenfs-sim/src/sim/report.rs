@@ -147,12 +147,12 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
     let fsyncs = case("fsync", "commit.publications").max(1.0);
     let counters = [
         // "About 79 KiB": within a tenth.
-        ("fsync KiB written per 4 KiB append", json!(79), case("fsync", "device.write_bytes") / fsyncs / 1024.0, |s: f64| (s - 79.0).abs() <= 7.9),
-        ("fsync flushes per call", json!(2), case("fsync", "device.flushes") / fsyncs, |s: f64| s == 2.0),
-        ("sequential-write publications", json!(12), case("sequential", "commit.publications"), |s: f64| s == 12.0),
-        ("sequential-write flushes", json!(24), case("sequential", "device.flushes"), |s: f64| s == 24.0),
-        ("small-files commits per sample (lane J)", json!("21-25"), case("small-files", "commit.publications"), |s: f64| (21.0..=25.0).contains(&s)),
-        ("small-files path-cache invalidations", json!(70735), case("small-files", "path_cache.invalidations"), |s: f64| s == 70735.0),
+        ("fsync KiB written per 4 KiB append", json!(79), case("fsync", "device.write_bytes") / fsyncs / 1024.0, (|s: f64| (s - 79.0).abs() <= 7.9) as fn(f64) -> bool),
+        ("fsync flushes per call", json!(2), case("fsync", "device.flushes") / fsyncs, (|s: f64| s == 2.0) as fn(f64) -> bool),
+        ("sequential-write publications", json!(12), case("sequential", "commit.publications"), (|s: f64| s == 12.0) as fn(f64) -> bool),
+        ("sequential-write flushes", json!(24), case("sequential", "device.flushes"), (|s: f64| s == 24.0) as fn(f64) -> bool),
+        ("small-files commits per sample (lane J)", json!("21-25"), case("small-files", "commit.publications"), (|s: f64| (21.0..=25.0).contains(&s)) as fn(f64) -> bool),
+        ("small-files path-cache invalidations", json!(70735), case("small-files", "path_cache.invalidations"), (|s: f64| s == 70735.0) as fn(f64) -> bool),
     ];
     let counters: Vec<Value> = counters
         .into_iter()

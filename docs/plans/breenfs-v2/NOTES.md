@@ -1,0 +1,134 @@
+# BreenFS v2 notes
+
+Working notes for BreenFS v2 (operator-approved option B, ruling DEV-295): a logical journal, an
+authoritative in-memory namespace and a unified page cache. This file holds the decisions,
+numbers and deviations as the work goes. The plan itself is written separately.
+
+## The simulator (tools/breenfs-sim)
+
+Built first, so each v2 step can be priced and crash-checked on the host before a rig run.
+Usage and structure are in `tools/breenfs-sim/README.md`; the gate result is in
+`tools/breenfs-sim/calibration.json`.
+
+### Calibration against main 42b5f29d0 (gate result: fail)
+
+Fresh, full scale, median of 5 samples, against the rig's fresh values and Linux's paired median
+(hl-buddy-20261206-a):
+
+| Row | Rig | Sim | Error | Sim / Linux |
+|---|---|---|---|---|
+| create | 14.9 us | 15.38 us | +3.2% | 3.73x |
+| stat | 1.56 us | 0.89 us | -42.8% | 1.71x |
+| unlink | 14.4 us | 16.30 us | +13.2% | 6.12x |
+| fsync | 0.745 ms | 0.561 ms | -24.7% | 1.82x |
+| sequential-write | 0.635 s | 0.716 s | +12.8% | 2.12x |
+| sequential-read | 69.9 ms | 50.7 ms | -27.4% | 0.95x |
+| driver-mmap FS part | 1.55 us | 0.42 us | -73.2% | 1.88x (with the rig's 1.70 us outside) |
+
+| Counter | Rig | Sim |
+|---|---|---|
+| fsync KiB written per 4 KiB append | about 79 | 76.0 |
+| fsync flushes per call | 2 | 2 |
+| sequential-write publications | 12 | 12 (through the two-writer assumption) |
+| sequential-write flushes | 24 | 24 |
+| small-files commits per sample | 21-25 (lane J, 3594568e8) | 0 |
+| small-files path-cache invalidations | 70,735 | 70,000 |
+
+The misses and their likely causes are in calibration.json's notes. In short:
+
+- stat and the mmap FS part miss guest-side kernel work the host does not execute (per-lock
+  interrupt and preemption bookkeeping, user-pointer checks, mapping-state setup). No
+  constant models it, and fitting one to the row would break the one-meaning rule.
+- sequential-read runs on the host page-cache stand-in.
+- The commit counter misses because the sim's fresh mount does not build the rig's grant
+  backlog, so #3588's cascade does not fire (0 commits in each of 21 aging rounds). The create and unlink matches may therefore be
+  partly offsetting errors.
+
+Aging over 21 rounds on one mount: no create or unlink growth (-1.7% and -0.6% at round 4).
+fsync grows 29% by round 4, about half of the rig's aged +0.32 ms. The rig's create and unlink
+growth is therefore outside what the sim models, most likely in the grant backlog and commit
+cascade.
+
+Times: `quick` takes 9.3 s after a code-changing one-file edit in kernel/src/fs/breenfs,
+including the 5.5 s incremental build. `full` takes 46.2 s: full-scale rows, 21 aging rounds,
+1,245 crash workloads with 15,309 images, ENOSPC and 6 fault sites.
+
+### Crash, ENOSPC and fault results at this head
+
+- **Crash:** 15,309 images, 0 failures. The negative control (a device that loses its last
+  completed flush) fails 890 of 8,048 images, so the checks can fail.
+- **ENOSPC:** the data fill accepts 49.3 MB of the 64 MiB volume and the file fill 10,108
+  files. Both end in ENOSPC, keep the acknowledged data, take writes again after unlinks,
+  and recover clean.
+- **Faults:** 6 of 6 sites pass. Space-allocation refusal latches the mount (drain-dirty
+  ENOSPC). Inode-copy and dirty-page refusals return ENOMEM and leave the namespace unchanged.
+  Sync-receipt, cold node-read and commit-node refusals complete.
+
+### Spikes
+
+- **D8** (`variants/d8.patch`: `DEFERRED_ADMISSION` and, for the compile-time assertion,
+  `RECOVERY_SPACE_CONTRACT` set true). Reduced-scale A/B against main:
+
+  | Row | Main | D8 | Change |
+  |---|---|---|---|
+  | create | 12.93 us | 27.72 us | +114% (6.7x Linux) |
+  | unlink | 11.71 us | 29.63 us | +153% (11.1x Linux) |
+  | stat | 0.68 us | 17.68 us | +2,500% |
+
+  This is outside D8's model (create 1.75-3.56x, unlink 1.32-3.08x). The cause is the
+  unfinished reader side, not deferral itself. With deferral the mount carries an overlay, and
+  `pathname_cache()` offers no cache while an overlay is set (vfs.rs, the `pathname_cache`
+  method). Path-cache hits fall to 0, and small-files node reads rise from 142,573 to 392,053.
+  D8's own comment says activation follows overlay readers. A fair D8 measurement needs overlay
+  readers that keep the path cache.
+- **Minimal fsync** (one 4 KiB data write, then once it completes one 4 KiB record and one
+  flush, on the same device model): 0.163 ms, 8 KiB written in 2 write calls and 1 flush per
+  fsync. That is 0.53x Linux's 0.308 ms, against 0.561 ms for today's whole-generation commit.
+  The assessment's estimate was 0.23-0.52 ms; the sim is lower because its fitted flush after
+  small writes (about 104 us for 2 calls) is below the profile's 137 us. The second-flush
+  fallback would add a flush between the data and the record, about +0.07 ms on the model and +0.14 ms at the profile's flush cost.
+
+### Deviations from the brief
+
+- "breenfs.md section 4" has no file of that name in the repository; crash images are checked
+  against docs/fs/breenfs-design.md section 3's invariants by `breenfs-check --full` (the
+  section 4 checker) and section 5's acceptance rule.
+- Crash volumes are 64 MiB because breenfs-mkfs refuses fewer than 16,384 blocks.
+- fsync durability is checked per file (POSIX) on top of whole-state prefix consistency,
+  because fsync of a clean, unrelated file issues no commit.
+- Torn writes keep the first half of one write's sectors with old contents after them; garbage
+  tails stay with breenfs-host-tests' crash replay.
+- Allocation failure uses the host allocator's size-keyed refusal at sites the host tests
+  already exercise (cold node read, inode copy, dirty page, commit node), plus space-allocation
+  and sync-receipt refusal, each in a child process because an infallible allocation aborts.
+- The worker runs on a second virtual timeline in one host thread, not a second host thread,
+  so a run is deterministic apart from native timing.
+- Crash mode runs one commit-worker pass when a foreground parks on a commit wait, since no
+  worker thread runs there (a create with a replay backlog otherwise waits forever).
+- The sim mounts with `mount_writable` and does not call `init_service`, as the host tests do;
+  the boot flag affects only receipts.
+- `calibrate-device` was not built; the device constants were fitted by hand to the profile's
+  Block I/O tables and are checked in costs.rs's comment.
+- `quick` runs at reduced scale (2,000 files, 128 MiB), so its rows are for A/B comparison;
+  calibration uses `full`.
+- The rig's second dirty-pool writer (WRITER_MOUNTS=2) is an assumption the rig does not record.
+
+## Findings carried from closed issues
+
+- **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
+  nodes on each operation, because `EditPool::clear` trimmed the pool below what a create (4
+  item changes) or an unlink (5) plans. A plan also grew its spares to the cap rather than to
+  its need: a create planning 28 internal spares grew 42. At 3594568e8, growing spares cost
+  about 1.2 us of create's 2.7 us plan and 2.0-3.0 us of unlink's 3.7-4.9 us plan. v2's
+  in-memory namespace removes the foreground edit pools. A host-test note from the same
+  issue matters here too: a thread-local with a destructor registers it with std on first
+  access, which allocates. The simulator's worker-scope seam is a plain function pointer for
+  that reason.
+- **#3588** (closed, superseded by v2): while generation N publishes, each foreground edit in
+  N+1 asked for another background publication. The trigger compared the outstanding grants of
+  both N and N+1 with half of free space, and N's grants alone usually pass that line. The
+  worker froze N+1 as soon as N installed, so up to 7 metadata-trigger commits cascaded in one
+  bbench round, each replay holding the mount lock against the foreground (153 ms of wait and
+  108 ms of replay in one sample). The fix counted only the open generation's grants. v2's
+  checkpoint scheduler replaces the trigger; it must not count a frozen generation's grants
+  toward the next checkpoint.

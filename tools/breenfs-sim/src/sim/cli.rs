@@ -87,14 +87,14 @@ pub fn main() -> i32 {
             let full: f64 = args.value("--full-secs").and_then(|s| s.parse().ok()).unwrap_or(f64::NAN);
             let out = args.value("--out");
             match (args.rest.as_slice(), out) {
-                ([run], Some(out)) => {
-                    let run: Value = serde_json::from_str(&std::fs::read_to_string(run).map_err(|e| e.to_string())?)
-                        .map_err(|e| e.to_string())?;
+                ([run], Some(out)) => (|| -> Result<(), String> {
+                    let text = std::fs::read_to_string(run).map_err(|e| e.to_string())?;
+                    let run: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
                     let gate = report::calibration(&run, quick, full);
                     std::fs::write(&out, serde_json::to_string_pretty(&gate).unwrap() + "\n").map_err(|e| e.to_string())?;
                     println!("calibration pass: {}", gate["pass"]);
                     Ok(())
-                }
+                })(),
                 _ => Err(USAGE.into()),
             }
         }

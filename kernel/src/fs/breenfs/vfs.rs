@@ -81,8 +81,7 @@ pub mod measurement {
             const { core::cell::RefCell::new(None) };
         static PART_COPY: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
             const { core::cell::RefCell::new(None) };
-        static WORKER_SCOPE: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut(bool)>>> =
-            const { core::cell::RefCell::new(None) };
+        static WORKER_SCOPE: core::cell::Cell<Option<fn(bool)>> = const { core::cell::Cell::new(None) };
         static REFUSED_RECEIPT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         static SYNC_TIMEOUT: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnOnce()>>> =
             const { core::cell::RefCell::new(None) };
@@ -182,18 +181,15 @@ pub mod measurement {
     /// `hook(false)` as it ends (`as_worker`), including the passes a host
     /// foreground caller drives in place of the worker thread
     /// (tools/breenfs-sim puts those on the worker's timeline).
-    pub fn on_worker_scope(hook: Option<alloc::boxed::Box<dyn FnMut(bool)>>) {
-        WORKER_SCOPE.with(|slot| *slot.borrow_mut() = hook);
+    /// A plain function, so the thread-local needs no destructor: a first
+    /// access must not register one with std, which allocates and would add
+    /// an allocation point to the host checks' sweeps (see the idle-set note
+    /// of #3590).
+    pub fn on_worker_scope(hook: Option<fn(bool)>) {
+        WORKER_SCOPE.with(|slot| slot.set(hook));
     }
     fn worker_scope(begin: bool) {
-        let hook = WORKER_SCOPE.with(|slot| slot.borrow_mut().take());
-        if let Some(mut hook) = hook {
-            hook(begin);
-            WORKER_SCOPE.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                if slot.is_none() { *slot = Some(hook); }
-            });
-        }
+        if let Some(hook) = WORKER_SCOPE.with(core::cell::Cell::get) { hook(begin); }
     }
     pub(super) fn part_copied() {
         let hook = PART_COPY.with(|slot| slot.borrow_mut().take());

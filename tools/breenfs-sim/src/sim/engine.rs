@@ -206,7 +206,7 @@ pub fn install() {
     crate::breenfs::commit_signal::host_clock::set(Some(clock));
     context::observer(Some(Box::new(observe)));
     context::skip_hot(true);
-    crate::breenfs::vfs::measurement::on_worker_scope(Some(Box::new(worker_scope)));
+    crate::breenfs::vfs::measurement::on_worker_scope(Some(worker_scope));
     // The dispatch the filesystem's own observe() makes: a thread-local
     // take, the call and the put back, with this engine's handler.
     const N: u32 = 200_000;
