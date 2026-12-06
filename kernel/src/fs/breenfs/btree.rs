@@ -96,6 +96,13 @@ pub mod measurement {
     pub fn take_mutations() -> [u64; 8] { MUTATIONS.with(|cell| cell.replace([0; 8])) }
     std::thread_local! {
         static ALLOCATIONS_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        static POOL_ALLOCATIONS: core::cell::Cell<[u64; 2]> = const { core::cell::Cell::new([0; 2]) };
+    }
+    /// Heap requests a plan's EditPool made on this thread: new empty shells,
+    /// then spare nodes made or grown.
+    pub fn take_pool_allocations() -> [u64; 2] { POOL_ALLOCATIONS.with(|n| n.replace([0; 2])) }
+    pub(super) fn pool_allocation(spare: bool) {
+        POOL_ALLOCATIONS.with(|n| { let mut counts = n.get(); counts[usize::from(spare)] += 1; n.set(counts); });
     }
     /// While set, each block allocation a transaction on this thread makes
     /// finds no room in FREE, as on a full volume: space ENOSPC
@@ -1109,6 +1116,8 @@ impl EditPool {
         let more = self.want_shells.saturating_sub(self.shells.len());
         self.shells.try_reserve(more).map_err(|_| refused)?;
         while self.shells.len() < self.want_shells {
+            #[cfg(test)]
+            measurement::pool_allocation(false);
             self.shells.push(Arc::try_new(Node::empty(NodeHeader::default())).map_err(|_| refused)?);
         }
         Ok(())
@@ -1124,6 +1133,8 @@ impl EditPool {
         for spare in spares.iter_mut() {
             let entries = if kind == 0 { spare.items.capacity() } else { spare.children.capacity() };
             if entries < needed {
+                #[cfg(test)]
+                measurement::pool_allocation(true);
                 let grown = if kind == 0 { spare.items.try_reserve_exact(needed) }
                     else { spare.children.try_reserve_exact(needed) };
                 grown.map_err(|_| refused)?;
@@ -1131,6 +1142,8 @@ impl EditPool {
         }
         spares.try_reserve(wanted.saturating_sub(spares.len())).map_err(|_| refused)?;
         while spares.len() < wanted {
+            #[cfg(test)]
+            measurement::pool_allocation(true);
             let mut spare = Node::empty(NodeHeader::default());
             let room = if kind == 0 { spare.items.try_reserve_exact(needed) }
                 else { spare.children.try_reserve_exact(needed) };

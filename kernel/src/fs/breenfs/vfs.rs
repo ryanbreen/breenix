@@ -523,6 +523,10 @@ mod nomem_latch;
 mod d2_edit_cost;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/edit_pool_reuse.rs"]
+mod edit_pool_reuse;
+
+#[cfg(test)]
 #[path = "d2_publication.rs"]
 mod d2_publication;
 
