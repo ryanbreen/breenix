@@ -274,6 +274,12 @@ sampled where it runs. When a CPU's sample ring fills (65,536 samples, 16 s of
 one busy CPU), the split is marked partial and the dropped share of that CPU's
 busy time is left unattributed.
 
+The futex caller table counts syscall entries by operation and ELF symbol from
+the saved EL0 PC. The two libc syscall wrappers use the saved link register to
+resolve their caller when possible. A contended wait reached the wait queue,
+and a contended wake woke at least one waiter. Futex entries have their own
+131,072-record capacity and drop count, independent of the PC sample rings.
+
 Access (ruling DEV-126, review of #3397): on a `profile` kernel, syscall 520
 checks no credentials, so any process can start a capture and read system-wide
 samples, image paths and kernel PCs. The rig drives it as `sshtest` (uid 2000,

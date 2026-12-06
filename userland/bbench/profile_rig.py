@@ -56,8 +56,9 @@ def userland_elves():
     paths = [rig.BREENIX_RELEASE, rig.ROOT / "userspace/programs/target/kd/aarch64"]
     builds = os.environ.get("BREENIX_RUSTC_PORT_BUILDS")
     if builds:
-        paths += [Path(builds) / "hosted/bin", Path(builds) / "hosted/lib",
-                  Path(builds) / "shared-libc"]
+        # The K5 libc is an ABI reference. The ARM64 image gets the local
+        # KD build above, with different instructions at the same offsets.
+        paths += [Path(builds) / "hosted/bin", Path(builds) / "hosted/lib"]
     stage = os.environ.get("BREENIX_K7_STAGE")
     if stage:
         paths.append(Path(stage) / "aarch64/bin")

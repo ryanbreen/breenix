@@ -746,13 +746,15 @@ fn read_timespec(ptr: u64) -> Result<crate::syscall::time::Timespec, u64> {
 }
 
 /// sys_futex - futex system call.
-pub fn sys_futex(
+pub(crate) fn sys_futex(
     uaddr: u64,
     op: u32,
     val: u32,
     timeout: u64,
     uaddr2: u64,
     val3: u32,
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    attribution: Option<&crate::profile::futex::FutexCall>,
 ) -> SyscallResult {
     let cmd = op & FUTEX_CMD_MASK;
     let private = op & FUTEX_PRIVATE_FLAG != 0;
@@ -762,7 +764,11 @@ pub fn sys_futex(
     }
 
     match cmd {
-        FUTEX_WAIT => futex_wait(uaddr, val, timeout, val3, private),
+        FUTEX_WAIT => futex_wait(
+            uaddr, val, timeout, val3, private,
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            attribution,
+        ),
         FUTEX_WAIT_BITSET => {
             if val3 == 0 {
                 return SyscallResult::Err(super::errno::EINVAL as u64);
@@ -782,7 +788,11 @@ pub fn sys_futex(
                     Err(e) => return SyscallResult::Err(e),
                 }
             };
-            futex_wait_until(uaddr, val, deadline, val3, private)
+            futex_wait_until(
+                uaddr, val, deadline, val3, private,
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                attribution,
+            )
         }
         FUTEX_WAKE => futex_wake(uaddr, val, val3, private, FUTEX_BITSET_MATCH_ANY),
         FUTEX_WAKE_BITSET => {
@@ -964,6 +974,8 @@ fn futex_wait_until(
     deadline: Deadline,
     bitset: u32,
     private: bool,
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    attribution: Option<&crate::profile::futex::FutexCall>,
 ) -> SyscallResult {
     if uaddr == 0 || uaddr % 4 != 0 {
         return SyscallResult::Err(super::errno::EINVAL as u64);
@@ -1016,6 +1028,10 @@ fn futex_wait_until(
             return SyscallResult::Err(super::errno::ESRCH as u64);
         }
         Prepared::Queued => {}
+    }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    if let Some(call) = attribution {
+        call.queued();
     }
 
     // Preemption stays disabled until the signal check below has run (#1230):
@@ -1138,6 +1154,8 @@ fn futex_wait(
     timeout_ptr: u64,
     _val3: u32,
     private: bool,
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    attribution: Option<&crate::profile::futex::FutexCall>,
 ) -> SyscallResult {
     // Arming handshake for the #584 oracle driver. This arm is compiled in only
     // where the oracle seam itself is; a production kernel ignores val3, honours
@@ -1375,6 +1393,10 @@ fn futex_wait(
             SyscallResult::Err(super::errno::ESRCH as u64)
         }
         Prepared::Queued => {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            if let Some(call) = attribution {
+                call.queued();
+            }
             #[cfg(feature = "boot_tests")]
             {
                 if let Some(stage) = oracle_stage {
