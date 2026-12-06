@@ -14,7 +14,7 @@ use super::{
     txn::{self, Transaction},
 };
 use crate::block::BlockDevice;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use alloc::{
     collections::BTreeSet,
     sync::Arc,
@@ -638,6 +638,8 @@ pub struct Files<'a, S: NodeStore + 'a> {
     orphans: OrderedMap<u64, Orphan>,
     // Cleanup newly deferred by this transaction, funded by its namespace grants.
     orphan_count: u64,
+    // The topology bound on that cleanup's FS nodes (DEV-286(c)).
+    orphan_reach: Cell<Option<OrphanReach>>,
     // Pending trims (DEV-97(3)): each file's TRIM item, by inode, with the
     // size its trim batches cut its extents back to.
     trims: OrderedMap<u64, u64>,
@@ -648,6 +650,21 @@ pub struct Files<'a, S: NodeStore + 'a> {
     extent_maps: RefCell<ExtentMaps>,
     // A namespace operation's edits while it computes them (DEV-79(3b)).
     staged: Option<Staged>,
+}
+/// The topology bound on one generation's queued orphan cleanup
+/// (Files::orphan_fs_nodes, DEV-286(c)).
+#[derive(Clone, Copy)]
+struct OrphanReach {
+    generation: u64,
+    /// The mounted root's id, the staging tree's id (0 for none), and
+    /// whether the default tree is included: the trees the count covers.
+    trees: (u64, u64, bool),
+    /// 2 × earlier nodes + height once found, at least `priced`.
+    bound: Option<u64>,
+    /// The budget of the last walk that passed it.
+    walked: u64,
+    /// The most FS nodes an estimate of this generation has priced.
+    priced: u64,
 }
 /// The Files fields a fork or a restartable copy carries over (DEV-88(3)).
 struct CopiedState {
@@ -664,6 +681,7 @@ struct CopiedState {
     open_inodes: Inodes,
     orphans: OrderedMap<u64, Orphan>,
     orphan_count: u64,
+    orphan_reach: Option<OrphanReach>,
     trims: OrderedMap<u64, u64>,
     trim_seen: bool,
 }
@@ -794,6 +812,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             open_inodes: Inodes::default(),
             orphans: OrderedMap::new(),
             orphan_count: 0,
+            orphan_reach: Cell::new(None),
             trims: OrderedMap::new(),
             trim_seen: false,
             extent_maps: RefCell::default(),
@@ -869,6 +888,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             open_inodes: Inodes::default(),
             orphans,
             orphan_count: 0,
+            orphan_reach: Cell::new(None),
             trims,
             trim_seen,
             extent_maps: RefCell::default(),
@@ -1344,11 +1364,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             Some((id, root)) => Some((*id, root.try_clone()?)),
             None => None,
         };
-        let (changed_roots, orphans, orphan_count) = if whole {
+        let (changed_roots, orphans, orphan_count, orphan_reach) = if whole {
             (self.changed_roots.try_clone().map_err(|_| Error::ENOMEM)?,
-                self.orphans.try_clone().map_err(|_| Error::ENOMEM)?, self.orphan_count)
+                self.orphans.try_clone().map_err(|_| Error::ENOMEM)?, self.orphan_count, self.orphan_reach.get())
         } else {
-            (OrderedSet::new(), OrderedMap::new(), 0)
+            (OrderedSet::new(), OrderedMap::new(), 0, None)
         };
         Ok(CopiedState {
             root: self.root.try_clone()?,
@@ -1364,6 +1384,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             open_inodes: self.open_inodes.clone(),
             orphans,
             orphan_count,
+            orphan_reach,
             trims: self.trims.try_clone().map_err(|_| Error::ENOMEM)?,
             trim_seen: self.trim_seen,
         })
@@ -1389,6 +1410,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             open_inodes: state.open_inodes,
             orphans: state.orphans,
             orphan_count: state.orphan_count,
+            orphan_reach: Cell::new(state.orphan_reach),
             trims: state.trims,
             trim_seen: state.trim_seen,
             // Built on first read, as cookies are.
@@ -1430,6 +1452,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.next_root_id = sb.next_root_id;
         self.changed_roots.clear();
         self.orphan_count = 0;
+        self.orphan_reach.set(None);
         self.trim_seen = !self.trims.is_empty();
         Ok(())
     }
@@ -1791,24 +1814,98 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub(super) fn metadata_estimate(&self) -> Result<super::reserve::Estimate, Error> {
         // The deepest of the included trees, and each extra tree's ROOT update.
         let extra = [self.default.as_ref(), self.staging.as_ref().map(|(_, root)| root)];
-        let root = extra.iter().flatten().copied()
-            .fold(&self.root, |deepest, root| if root.root.level > deepest.root.level { root } else { deepest });
-        let mut estimate = self.txn.metadata_estimate(root.root, self.orphan_count)?;
+        let root = self.deepest_root();
+        let fs = self.orphan_fs_nodes(root.root.level)?;
+        let mut estimate = self.txn.metadata_estimate(root.root, self.orphan_count, fs)?;
         for _ in extra.iter().flatten() {
             estimate.space_changes = estimate.space_changes.checked_add(3).ok_or(Error::ENOSPC)?;
         }
         Ok(estimate)
     }
+    fn deepest_root(&self) -> &Root {
+        let extra = [self.default.as_ref(), self.staging.as_ref().map(|(_, root)| root)];
+        extra.into_iter().flatten()
+            .fold(&self.root, |deepest, root| if root.root.level > deepest.root.level { root } else { deepest })
+    }
+    /// The FS nodes the queued orphans' cleanup can copy, with the deepest
+    /// included root at `level` (DEV-286(c)): the per-orphan estimate,
+    /// twelve per orphan per level, capped by the trees' topology.
+    ///
+    /// The cleanup only deletes items, so it copies each node of an earlier
+    /// generation at most once and allocates no other FS node; those nodes
+    /// only leave the trees as the generation goes on. Their count when the
+    /// bound is first found, as 2 × nodes + height (design 2.8's SPACE
+    /// bound), stays a bound for the rest of the generation and is kept,
+    /// never raised by the transaction's own copies or splits, so no edit
+    /// adds to it. The walk counts only up to where the bound would be below
+    /// the per-orphan estimate, reading about one internal node per 441
+    /// nodes counted, and walks again only once that estimate has doubled.
+    /// A bound found later is never below what an earlier estimate priced,
+    /// so the debt never falls under grants already settled against it.
+    fn orphan_fs_nodes(&self, level: u8) -> Result<u64, Error> {
+        let levels = self.orphan_count.checked_mul(3 * 4 * (u64::from(level) + 2)).ok_or(Error::ENOSPC)?;
+        if self.orphan_count == 0 {
+            return Ok(0);
+        }
+        let generation = self.txn.generation();
+        let trees = (self.root_id, self.staging.as_ref().map_or(0, |(id, _)| *id), self.default.is_some());
+        let cached = self.orphan_reach.get().filter(|reach| reach.generation == generation);
+        let mut reach = cached.filter(|reach| reach.trees == trees).unwrap_or(OrphanReach {
+            generation,
+            trees,
+            bound: None,
+            walked: 0,
+            priced: cached.map_or(0, |reach| reach.priced),
+        });
+        let budget = levels.saturating_sub(u64::from(level)) / 2;
+        if reach.bound.is_none() && budget > 0 && budget >= reach.walked.saturating_mul(2) {
+            reach.walked = budget;
+            if let Some(nodes) = self.earlier_tree_nodes(budget)? {
+                let bound = nodes.saturating_mul(2).saturating_add(u64::from(level));
+                reach.bound = Some(bound.max(reach.priced));
+            }
+        }
+        let fs = reach.bound.map_or(levels, |bound| levels.min(bound));
+        reach.priced = reach.priced.max(fs);
+        self.orphan_reach.set(Some(reach));
+        Ok(fs)
+    }
+    /// Nodes of an earlier generation in the trees that can hold orphans, or
+    /// None past `budget`.
+    fn earlier_tree_nodes(&self, mut budget: u64) -> Result<Option<u64>, Error> {
+        let view = self.txn.view();
+        let generation = self.txn.generation();
+        let trees = [Some(&self.root), self.default.as_ref(), self.staging.as_ref().map(|(_, root)| root)];
+        let mut nodes = 0u64;
+        for root in trees.into_iter().flatten() {
+            let Some(count) = btree::earlier_nodes(&view, root.root, generation, budget)? else {
+                return Ok(None);
+            };
+            nodes += count;
+            budget -= count;
+        }
+        Ok(Some(nodes))
+    }
     /// Quarantine of the prepared generation, before opening its successor.
     pub fn pending_summary(&self) -> space::PendingSummary {
         self.txn.pending_summary()
     }
-    /// Additional deferred orphan paths if a growing edit can add a root level.
-    pub fn orphan_growth_paths(&self, dir: u64, growing_items: usize) -> Result<u64, Error> {
+    /// What a growing edit that can add a level to `dir`'s root adds to the
+    /// queued orphans' cleanup estimate: (FS nodes, nodes whose SPACE changes
+    /// it prices). The per-orphan estimate adds twelve of each per orphan;
+    /// a topology bound already found caps the FS nodes (DEV-286(c)).
+    pub fn orphan_growth_paths(&self, dir: u64, growing_items: usize) -> Result<(u64, u64), Error> {
         if self.orphan_count == 0 || !btree::may_grow_root(&self.txn.view(), self.tree(dir).root, growing_items)? {
-            return Ok(0);
+            return Ok((0, 0));
         }
-        self.orphan_count.checked_mul(3 * 4).ok_or(Error::ENOSPC)
+        let per_level = self.orphan_count.checked_mul(3 * 4).ok_or(Error::ENOSPC)?;
+        let level = self.deepest_root().root.level;
+        let before = self.orphan_fs_nodes(level)?;
+        let fs = match self.orphan_reach.get().and_then(|reach| reach.bound) {
+            Some(bound) => per_level.saturating_mul(u64::from(level) + 3).min(bound).saturating_sub(before),
+            None => per_level,
+        };
+        Ok((fs, per_level))
     }
     pub fn inode(&self, ino: u64) -> Result<Inode, Error> {
         let inode = self.stored_inode(ino)?;

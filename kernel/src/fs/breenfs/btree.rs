@@ -883,6 +883,32 @@ pub(super) fn reservation_nodes<S: NodeStore>(
     Ok(count)
 }
 
+/// A tree's nodes from generations before `generation`, or None once they
+/// pass `budget`. A leaf counts by its parent's pointer, so only internal
+/// nodes are read: about one read per 441 nodes counted.
+pub(super) fn earlier_nodes<S: NodeStore>(
+    store: &S,
+    root: BlockPtr,
+    generation: u64,
+    budget: u64,
+) -> Result<Option<u64>, Error> {
+    fn walk<S: NodeStore>(store: &S, ptr: BlockPtr, generation: u64, budget: u64, count: &mut u64)
+        -> Result<bool, Error>
+    {
+        *count += u64::from(ptr.generation != generation);
+        if *count > budget { return Ok(false); }
+        if ptr.level == 0 { return Ok(true); }
+        let node = store.read_node(ptr)?;
+        for i in 0..node.children.len() {
+            preemption_point();
+            if !walk(store, node.child(i), generation, budget, count)? { return Ok(false); }
+        }
+        Ok(true)
+    }
+    let mut count = 0;
+    Ok(walk(store, root, generation, budget, &mut count)?.then_some(count))
+}
+
 /// A growing item can add at most one child to the existing internal root.
 pub(super) fn may_grow_root<S: NodeStore>(store: &S, root: BlockPtr, growing_items: usize) -> Result<bool, Error> {
     Ok(root.level == 0 || store.read_node(root)?.children.len() + growing_items > MAX_INTERNAL)

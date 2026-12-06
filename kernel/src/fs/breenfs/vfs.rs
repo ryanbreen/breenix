@@ -3039,15 +3039,19 @@ impl<W: Wait> MountState<W> {
         // Settlement prices queued orphan cleanup at the resulting root
         // height. Growing a level adds twelve FS nodes per orphan to that
         // estimate and can increase its SPACE charge too.
+        // Its FS nodes and the nodes whose SPACE changes it prices differ
+        // under the cleanup's topology bound (DEV-286(c)).
         let result = self.files.orphan_growth_paths(dir, 3 + usize::from(inline));
-        let fs_nodes = fs_nodes.checked_add(self.observed(result)?).ok_or(Errno(ENOSPC))?;
-        let shared = paths.shared_copy_changes(fs_nodes).ok_or(Errno(ENOSPC))?;
+        let (growth, growth_changes) = self.observed(result)?;
+        let changed_nodes = fs_nodes.checked_add(growth_changes).ok_or(Errno(ENOSPC))?;
+        let fs_nodes = fs_nodes.checked_add(growth).ok_or(Errno(ENOSPC))?;
+        let shared = paths.shared_copy_changes(changed_nodes).ok_or(Errno(ENOSPC))?;
         let estimate = Estimate {
             fs_levels: fs_nodes,
             // Up to two deferred records per FS allocation and the ROOT
             // update, and the references copies of shared nodes take.
             // Include each in the remaining-debt calculation.
-            space_changes: (6 * fs_nodes + 3).checked_add(shared).ok_or(Errno(ENOSPC))?,
+            space_changes: (6 * changed_nodes + 3).checked_add(shared).ok_or(Errno(ENOSPC))?,
             space_height: paths.space_height,
             space_nodes: paths.space_nodes,
             ..Estimate::default()
@@ -3086,17 +3090,18 @@ impl<W: Wait> MountState<W> {
     /// Settlement prices the open transaction's queued orphan cleanup at the
     /// resulting root height (Transaction::metadata_estimate): an edit that
     /// adds a level to `tree`'s root adds twelve FS nodes per queued orphan
-    /// and three SPACE changes for each. Add them to `estimate` wherever its
+    /// (one under the cleanup's topology bound, DEV-286(c)) and three SPACE
+    /// changes for each of the twelve. Add them to `estimate` wherever its
     /// `edits` item edits can grow that root, so finish_metadata does not
     /// find the debt above the grant (DEV-273(2)). Nothing when none is
     /// queued.
     /// claim-lint:ok: tools/breenfs-host-tests/src/orphan_growth.rs checks a link and a create during a publication that add a root level.
     fn with_orphan_growth(&mut self, estimate: Estimate, tree: u64, edits: u64) -> Result<Estimate, Errno> {
         let result = self.files.orphan_growth_paths(tree, usize::try_from(edits).map_err(|_| Errno(ENOSPC))?);
-        let nodes = self.observed(result)?;
+        let (nodes, changed_nodes) = self.observed(result)?;
         Ok(Estimate {
             fs_levels: estimate.fs_levels.checked_add(nodes).ok_or(Errno(ENOSPC))?,
-            space_changes: nodes.checked_mul(3).and_then(|changes| changes.checked_add(estimate.space_changes))
+            space_changes: changed_nodes.checked_mul(3).and_then(|changes| changes.checked_add(estimate.space_changes))
                 .ok_or(Errno(ENOSPC))?,
             ..estimate
         })
