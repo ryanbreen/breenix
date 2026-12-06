@@ -766,6 +766,14 @@ someone else's, and when it must take from another class it takes the largest fr
 re-tags the pageblock when more than half of it is now its own. So unmovable kernel memory stays in few
 pageblocks. That is what leaves contiguous runs available long after boot.
 
+Deviation (DEV-282, Dec 5 2026): the block taken from another class goes whole onto the taker's lists, and
+only a block of half a pageblock counts the pageblock's frames to decide the re-tag. Counting for each
+frame taken read the pageblock's 512 entries per frame, and once the page cache's unmovable frames had
+re-tagged most pageblocks, anonymous faults that took frames from them paid it (run
+hl-allfix-20261205-a: memory.anonymous-touch went from about 15 ms in pairs 1 to 4 to about 170 ms from
+pair 10). A smaller block leaves the pageblock's tag as it is; its frames return to their pageblock's
+class when freed, and a pageblock changes class whole when it is free whole.
+
 ### 5.6 Contiguous runs after boot, and the DMA API
 
 - `allocate_contiguous_frames(count, out)` keeps its per-frame result and gains an address limit:
