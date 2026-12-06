@@ -585,6 +585,9 @@ mod fsync_growth;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/orphan_growth.rs"]
 mod orphan_growth;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/write_space_pool.rs"]
+mod write_space_pool;
 
 // Extended attributes use ABI errno 61 for an absent attribute.
 const ENODATA: i32 = 61;
@@ -2880,7 +2883,10 @@ impl<W: Wait> MountState<W> {
             None => DirtyPages::default().reservation_runs(offset, length),
         };
         let reserved_metadata = open.map_or(0, |node| node.reserved_metadata);
-        let first_write = empty_file && offset == 0 && length == 1 && open.is_none();
+        // A first write that fits in page 0 of an empty file, whatever its
+        // byte count, is one data block and one EXTENT: the pricing below
+        // holds for it as for a single byte (DEV-285).
+        let first_write = empty_file && offset == 0 && (1..=BLOCK_SIZE).contains(&length) && open.is_none();
         let result = self.files.reservation_paths(ino);
         let paths = self.observed(result)?;
         let replay = if first_write { self.replay_cost(&paths)? } else { None };
