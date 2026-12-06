@@ -165,6 +165,23 @@ fn c2_async_request_is_serviced_by_commit_worker() {
     fs.shutdown("c2-async-cleanup", u64::MAX).unwrap();
 }
 #[test]
+fn a_clean_mapping_publish_leaves_the_commit_worker_asleep() {
+    // A new binding gives the commit worker nothing to do: its cache has no
+    // dirty page and no eviction waiting, and the stores and unbinds that
+    // make that work wake the worker themselves. Waking it here switched a
+    // sleeping worker in beside every mmap (DEV-286 6: a reschedule SGI on
+    // each memory.driver-mmap call).
+    let (fs, _disk, node) = fixture();
+    assert!(!node.map.writeback_pending() && !node.map.eviction_pending());
+    let before = fs.inner.signal.worker.epoch();
+    fs.mapping_io(&node).unwrap().publish(&mut |_| Ok(())).unwrap();
+    assert_eq!(fs.inner.signal.worker.epoch(), before, "a clean mapping's publish woke the commit worker");
+    // The binding is still registered for the worker's next pass.
+    assert!(fs.inner.signal.mappings.load(Ordering::Acquire));
+    fs.shutdown("clean-publish", u64::MAX).unwrap();
+}
+
+#[test]
 fn c2_shutdown_publishes_shared_stores_before_stopping() {
     let (fs, disk, node) = fixture();
     let bytes = expected(47);
