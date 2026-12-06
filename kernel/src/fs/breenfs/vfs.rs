@@ -482,6 +482,9 @@ mod outstanding_grants;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/publication_trigger.rs"]
 mod publication_trigger;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/publication_cascade.rs"]
+mod publication_cascade;
 
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/incremental_files_view.rs"]
