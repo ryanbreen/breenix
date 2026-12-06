@@ -585,6 +585,12 @@ mod fsync_growth;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/orphan_growth.rs"]
 mod orphan_growth;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/orphan_cleanup_bound.rs"]
+mod orphan_cleanup_bound;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/write_space_pool.rs"]
+mod write_space_pool;
 
 // Extended attributes use ABI errno 61 for an absent attribute.
 const ENODATA: i32 = 61;
@@ -2707,13 +2713,18 @@ impl<W: Wait> MountState<W> {
             ..Estimate::default()
         };
         let root_update = Self::metadata_blocks(root_update, space)?;
-        let result = self.metadata_debt(space);
+        let result = self.metadata_debt(space, false);
         let debt = self.observed(result)?;
         Ok((debt, debt.saturating_sub(self.metadata_reserved.max(root_update))))
     }
-    fn metadata_debt(&self, space: u64) -> Result<u64, ops::Error> {
-        if space == 0 { return self.files.metadata_debt(); }
-        Self::metadata_blocks(self.files.metadata_estimate()?, space).map_err(|_| ops::Error::ENOSPC)
+    /// The open transaction's debt; `settled` once an edit has happened,
+    /// when it reads no node (Files::settled_metadata_debt).
+    fn metadata_debt(&self, space: u64, settled: bool) -> Result<u64, ops::Error> {
+        if space == 0 {
+            return if settled { self.files.settled_metadata_debt() } else { self.files.metadata_debt() };
+        }
+        let estimate = if settled { self.files.settled_metadata_estimate()? } else { self.files.metadata_estimate()? };
+        Self::metadata_blocks(estimate, space).map_err(|_| ops::Error::ENOSPC)
     }
     fn metadata_blocks(estimate: Estimate, space: u64) -> Result<u64, Errno> {
         let total = estimate.blocks().map_err(|_| Errno(ENOSPC))?;
@@ -2880,7 +2891,10 @@ impl<W: Wait> MountState<W> {
             None => DirtyPages::default().reservation_runs(offset, length),
         };
         let reserved_metadata = open.map_or(0, |node| node.reserved_metadata);
-        let first_write = empty_file && offset == 0 && length == 1 && open.is_none();
+        // A first write that fits in page 0 of an empty file, whatever its
+        // byte count, is one data block and one EXTENT: the pricing below
+        // holds for it as for a single byte (DEV-285).
+        let first_write = empty_file && offset == 0 && (1..=BLOCK_SIZE).contains(&length) && open.is_none();
         let result = self.files.reservation_paths(ino);
         let paths = self.observed(result)?;
         let replay = if first_write { self.replay_cost(&paths)? } else { None };
@@ -3030,15 +3044,19 @@ impl<W: Wait> MountState<W> {
         // Settlement prices queued orphan cleanup at the resulting root
         // height. Growing a level adds twelve FS nodes per orphan to that
         // estimate and can increase its SPACE charge too.
+        // Its FS nodes and the nodes whose SPACE changes it prices differ
+        // under the cleanup's topology bound (DEV-286(c)).
         let result = self.files.orphan_growth_paths(dir, 3 + usize::from(inline));
-        let fs_nodes = fs_nodes.checked_add(self.observed(result)?).ok_or(Errno(ENOSPC))?;
-        let shared = paths.shared_copy_changes(fs_nodes).ok_or(Errno(ENOSPC))?;
+        let (growth, growth_changes) = self.observed(result)?;
+        let changed_nodes = fs_nodes.checked_add(growth_changes).ok_or(Errno(ENOSPC))?;
+        let fs_nodes = fs_nodes.checked_add(growth).ok_or(Errno(ENOSPC))?;
+        let shared = paths.shared_copy_changes(changed_nodes).ok_or(Errno(ENOSPC))?;
         let estimate = Estimate {
             fs_levels: fs_nodes,
             // Up to two deferred records per FS allocation and the ROOT
             // update, and the references copies of shared nodes take.
             // Include each in the remaining-debt calculation.
-            space_changes: (6 * fs_nodes + 3).checked_add(shared).ok_or(Errno(ENOSPC))?,
+            space_changes: (6 * changed_nodes + 3).checked_add(shared).ok_or(Errno(ENOSPC))?,
             space_height: paths.space_height,
             space_nodes: paths.space_nodes,
             ..Estimate::default()
@@ -3077,17 +3095,18 @@ impl<W: Wait> MountState<W> {
     /// Settlement prices the open transaction's queued orphan cleanup at the
     /// resulting root height (Transaction::metadata_estimate): an edit that
     /// adds a level to `tree`'s root adds twelve FS nodes per queued orphan
-    /// and three SPACE changes for each. Add them to `estimate` wherever its
+    /// (one under the cleanup's topology bound, DEV-286(c)) and three SPACE
+    /// changes for each of the twelve. Add them to `estimate` wherever its
     /// `edits` item edits can grow that root, so finish_metadata does not
     /// find the debt above the grant (DEV-273(2)). Nothing when none is
     /// queued.
     /// claim-lint:ok: tools/breenfs-host-tests/src/orphan_growth.rs checks a link and a create during a publication that add a root level.
     fn with_orphan_growth(&mut self, estimate: Estimate, tree: u64, edits: u64) -> Result<Estimate, Errno> {
         let result = self.files.orphan_growth_paths(tree, usize::try_from(edits).map_err(|_| Errno(ENOSPC))?);
-        let nodes = self.observed(result)?;
+        let (nodes, changed_nodes) = self.observed(result)?;
         Ok(Estimate {
             fs_levels: estimate.fs_levels.checked_add(nodes).ok_or(Errno(ENOSPC))?,
-            space_changes: nodes.checked_mul(3).and_then(|changes| changes.checked_add(estimate.space_changes))
+            space_changes: changed_nodes.checked_mul(3).and_then(|changes| changes.checked_add(estimate.space_changes))
                 .ok_or(Errno(ENOSPC))?,
             ..estimate
         })
@@ -3118,7 +3137,7 @@ impl<W: Wait> MountState<W> {
             // those and the work publication still owes, once per transaction;
             // return unused worst-case paths (E24 ledger 509(n)).
             let space = replay_space.unwrap_or(self.replay_space);
-            let debt = self.metadata_debt(space);
+            let debt = self.metadata_debt(space, true);
             let debt = match debt {
                 Ok(debt) => debt,
                 Err(error) => {
