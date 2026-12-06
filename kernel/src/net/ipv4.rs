@@ -201,16 +201,15 @@ pub fn handle_loopback_ipv4(ip: &Ipv4Packet) -> Handled {
 pub(super) fn handle_ipv4_frames(
     ip: &Ipv4Packet,
     frame: &crate::drivers::virtio::net_mmio::RxFrame,
+    batch: &mut super::tcp::RxBatch,
 ) {
     let _ = handle_ipv4_packet(ip, false, || {
-        super::tcp::handle_tcp(
+        batch.add(
             ip,
-            super::tcp::TcpInput::Owned {
-                data: &frame.frames,
-                offset: super::ethernet::ETHERNET_HEADER_SIZE + ip.header.len(),
-                len: ip.total_length as usize - ip.header.len(),
-                replenished: frame.replenished,
-            },
+            &frame.frames,
+            super::ethernet::ETHERNET_HEADER_SIZE + ip.header.len(),
+            ip.total_length as usize - ip.header.len(),
+            frame.replenished,
         );
     });
 }
