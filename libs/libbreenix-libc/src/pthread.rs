@@ -17,7 +17,7 @@ use super::{EBUSY, EINVAL, ENOMEM, EPERM};
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{
     AtomicBool, AtomicPtr, AtomicU32, AtomicUsize,
-    Ordering::{AcqRel, Acquire, Relaxed, Release},
+    Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst},
 };
 use libbreenix::syscall::{nr, raw};
 const ESRCH: i32 = 3;
@@ -2171,13 +2171,37 @@ pub unsafe extern "C" fn pthread_cond_destroy(c: *mut u8) -> i32 {
         0
     }
 }
+/// Whether any thread is between entering a wait and departing it.
+fn cond_has_waiters(c: &Cond, more_than: u32) -> bool {
+    c.waiting.load(SeqCst) & !DRAIN > more_than
+}
+/// Move the sequence and wake up to `count` sleepers. Nothing of the
+/// condition is read after the sequence moves: a woken waiter may destroy and
+/// free it at once (POSIX.1-2024, pthread_cond_destroy), and the futex call
+/// passes only the address.
+/// claim-lint:ok: libs/libbreenix-libc/tests/cond_model.py
+unsafe fn cond_advance(c: &Cond, count: u32) {
+    c.sequence.fetch_add(1, SeqCst);
+    wake(&c.sequence, count);
+}
+/// A signal or broadcast with no thread in a wait changes nothing and makes
+/// no futex call. A waiter counts itself in `waiting` before it reads the
+/// sequence and before it releases the mutex, and the signaller reads
+/// `waiting` before it moves the sequence, both sequentially consistent: if
+/// the signaller reads 0, the waiter's increment follows that read, so the
+/// waiter entered its wait after the signal and was owed nothing. Otherwise
+/// the signaller moves the sequence and wakes, and the waiter either reads the
+/// new value or is queued on the futex before the wake, which compares the
+/// word under the kernel's queue lock.
+/// claim-lint:ok: libs/libbreenix-libc/tests/cond_model.py
 unsafe fn cond_wake(c: *mut u8, count: u32) -> i32 {
     if c.is_null() {
         return EINVAL;
     }
     let c = &*(c as *const Cond);
-    c.sequence.fetch_add(1, Release);
-    wake(&c.sequence, count);
+    if cond_has_waiters(c, 0) {
+        cond_advance(c, count);
+    }
     0
 }
 #[no_mangle]
@@ -2192,11 +2216,14 @@ struct CondCleanup { cond: *const Cond, mutex: *mut u8, seq: u32 }
 /// A waiter cancelled after a signal or broadcast moved the sequence may have
 /// taken that signal's futex wake. POSIX.1-2024 (pthread_cond_wait) forbids a
 /// cancelled waiter consuming a signal while other threads wait, so pass one
-/// wake on (a spurious wakeup for the others is permitted).
+/// wake on (a spurious wakeup for the others is permitted). The cancelled
+/// waiter still counts itself, so the wake is passed only when another thread
+/// waits.
 unsafe extern "C" fn cancel_cond(arg: *mut u8) {
     let state = &*(arg as *const CondCleanup);
-    if (*state.cond).sequence.load(Acquire) != state.seq {
-        cond_wake(state.cond as *mut u8, 1);
+    let cond = &*state.cond;
+    if cond.sequence.load(Acquire) != state.seq && cond_has_waiters(cond, 1) {
+        cond_advance(cond, 1);
     }
     depart(core::ptr::addr_of!((*state.cond).waiting));
     pthread_mutex_lock(state.mutex);
@@ -2220,8 +2247,9 @@ unsafe fn cond_wait(c: *mut u8, m: *mut u8, t: *const i64, clock: Option<i32>) -
         return EINVAL;
     }
     let c = &*(c as *const Cond);
-    c.waiting.fetch_add(1, Acquire);
-    let seq = c.sequence.load(Acquire);
+    // Counted before the sequence is read and the mutex released (`cond_wake`).
+    c.waiting.fetch_add(1, SeqCst);
+    let seq = c.sequence.load(SeqCst);
     let clock = clock.unwrap_or(c.clock);
     let r = pthread_mutex_unlock(m);
     if r != 0 {
