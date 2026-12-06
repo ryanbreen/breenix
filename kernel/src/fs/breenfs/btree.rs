@@ -7,7 +7,7 @@
 use super::preempt::preemption_point;
 use super::format::{self, BlockPtr, InternalEntry, Key, LeafItemHeader, NodeHeader, NODE_SIZE};
 use alloc::{sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const HEADER: usize = 48;
 const CAPACITY: usize = NODE_SIZE - HEADER;
@@ -96,6 +96,13 @@ pub mod measurement {
     pub fn take_mutations() -> [u64; 8] { MUTATIONS.with(|cell| cell.replace([0; 8])) }
     std::thread_local! {
         static ALLOCATIONS_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        static POOL_ALLOCATIONS: core::cell::Cell<[u64; 2]> = const { core::cell::Cell::new([0; 2]) };
+    }
+    /// Heap requests a plan's EditPool made on this thread: new empty shells,
+    /// then spare nodes made or grown.
+    pub fn take_pool_allocations() -> [u64; 2] { POOL_ALLOCATIONS.with(|n| n.replace([0; 2])) }
+    pub(super) fn pool_allocation(spare: bool) {
+        POOL_ALLOCATIONS.with(|n| { let mut counts = n.get(); counts[usize::from(spare)] += 1; n.set(counts); });
     }
     /// While set, each block allocation a transaction on this thread makes
     /// finds no room in FREE, as on a full volume: space ENOSPC
@@ -598,6 +605,24 @@ fn node_buffer<T: Copy>(addr: u64, initial: T) -> Result<Vec<T>, Error> {
     }))?;
     buffer.resize(NODE_SIZE, initial);
     Ok(buffer)
+}
+
+#[cfg(test)]
+#[test]
+fn a_plan_grows_only_the_spares_it_needs() {
+    // An earlier operation (a rename at height three) left 42 internal
+    // spares with room for 10 children each. The next plan asks for 28 with
+    // room for 20: growing 28 is enough. Growing the other 14 is a heap
+    // request the plan does not need, which can refuse it (review of #3590).
+    release_idle_nodes();
+    let refused = Error::allocation(0);
+    let mut pool = EditPool::default();
+    pool.want_spares(1, 42, 10, refused).unwrap();
+    pool.clear();
+    measurement::take_pool_allocations();
+    pool.want_spares(1, 28, 20, refused).unwrap();
+    assert_eq!(measurement::take_pool_allocations(), [0, 28], "shells, spares made or grown");
+    assert!(pool.spares[1].iter().filter(|node| node.children.capacity() >= 20).count() >= 28);
 }
 
 #[cfg(test)]
@@ -1110,9 +1135,164 @@ pub struct EditPool {
     want_shells: usize,
     want_spares: [(usize, usize); 2],
 }
-/// Shells and spares an idle pool keeps for the next operation.
-const KEPT_SHELLS: usize = 16;
-const KEPT_SPARES: [usize; 2] = [2, 5];
+/// Shells and spares the idle set keeps for the next operation. The set holds
+/// no more than plans asked for, so these are caps: what one operation of up
+/// to `KEPT_CHANGES` item changes plans in a tree of height `KEPT_HEIGHT`
+/// (`plan`: per change, 3h + 4 shells, two spare leaves and 2h + 1 spare
+/// internal nodes). Below them, an operation of the same shape as the one
+/// before it takes no new spare, and new shells only for the nodes its
+/// changes wrote. A create plans four changes and an unlink five.
+const KEPT_CHANGES: usize = 6;
+const KEPT_HEIGHT: usize = 3;
+const KEPT_SHELLS: usize = KEPT_CHANGES * (3 * KEPT_HEIGHT + 4);
+const KEPT_SPARES: [usize; 2] = [KEPT_CHANGES * 2, KEPT_CHANGES * (2 * KEPT_HEIGHT + 1)];
+
+/// The idle shells and spares between operations (review of #3590). An
+/// operation's pool hands what it held here when it ends, and the next plan
+/// of any transaction takes from here before the heap. So one set is kept
+/// within the caps above, however many mounts and transactions there are,
+/// and a pool keeps only its empty lists between operations. Reclaim gives
+/// the set back through `release_idle_nodes`, which the kernel registers as
+/// a shrinker.
+///
+/// The flag is only tried, not waited on: a plan that finds it taken
+/// allocates, a pool that finds it taken frees what it held, and a release
+/// that finds it taken gives back 0 bytes. So it takes no place in a lock
+/// order, and a reclaim pass inside an allocation made while it is taken
+/// moves on. It is a flag rather than a kernel lock because this file is
+/// also built into host tools that have no kernel locks.
+struct IdleNodes {
+    taken: AtomicBool,
+    bytes: AtomicUsize,
+    nodes: core::cell::UnsafeCell<Idle>,
+}
+// SAFETY: `nodes` is reached only by the thread that set `taken`.
+unsafe impl Sync for IdleNodes {}
+#[derive(Default)]
+struct Idle {
+    shells: Vec<Arc<Node>>,
+    spares: [Vec<Node>; 2],
+    bytes: usize,
+}
+impl IdleNodes {
+    const fn new() -> Self {
+        Self {
+            taken: AtomicBool::new(false),
+            bytes: AtomicUsize::new(0),
+            nodes: core::cell::UnsafeCell::new(Idle { shells: Vec::new(), spares: [Vec::new(), Vec::new()], bytes: 0 }),
+        }
+    }
+    fn try_with<R>(&self, f: impl FnOnce(&mut Idle) -> R) -> Option<R> {
+        self.taken.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).ok()?;
+        // SAFETY: this thread set `taken`, which no other thread clears.
+        let nodes = unsafe { &mut *self.nodes.get() };
+        let result = f(nodes);
+        self.bytes.store(nodes.bytes, Ordering::Relaxed);
+        self.taken.store(false, Ordering::Release);
+        Some(result)
+    }
+}
+#[cfg(not(test))]
+static IDLE: IdleNodes = IdleNodes::new();
+#[cfg(not(test))]
+fn idle_set<R>(f: impl FnOnce(&IdleNodes) -> R) -> R {
+    f(&IDLE)
+}
+/// Host tests run in parallel threads and count a plan's heap requests per
+/// thread (`measurement`), so each test thread has its own set. It is
+/// `ManuallyDrop` so std registers no destructor for it: that registration
+/// grows std's per-thread list on the heap, and the allocation-point sweeps
+/// (frozen_review e1_15b) count and refuse it as the filesystem's. A test
+/// thread's idle nodes are leaked when it exits.
+#[cfg(test)]
+mod idle_host {
+    extern crate std;
+    std::thread_local! {
+        pub(super) static IDLE: core::mem::ManuallyDrop<super::IdleNodes> =
+            const { core::mem::ManuallyDrop::new(super::IdleNodes::new()) };
+    }
+}
+#[cfg(test)]
+fn idle_set<R>(f: impl FnOnce(&IdleNodes) -> R) -> R {
+    idle_host::IDLE.with(|set| f(set))
+}
+fn idle<R>(f: impl FnOnce(&mut Idle) -> R) -> Option<R> {
+    idle_set(|set| set.try_with(f))
+}
+/// About the heap bytes a spare or shell holds.
+fn spare_bytes(node: &Node) -> usize {
+    core::mem::size_of::<Node>()
+        + node.items.capacity() * core::mem::size_of::<(Key, Value)>()
+        + node.children.capacity() * core::mem::size_of::<InternalEntry>()
+}
+const SHELL_BYTES: usize = core::mem::size_of::<Node>() + 2 * core::mem::size_of::<usize>();
+fn spare_room(kind: usize, node: &Node) -> usize {
+    if kind == 0 { node.items.capacity() } else { node.children.capacity() }
+}
+impl Idle {
+    /// Move up to `count` shells into `into`, which has room for them.
+    fn take_shells(&mut self, into: &mut Vec<Arc<Node>>, count: usize) {
+        let moved = count.min(self.shells.len()).min(into.capacity() - into.len());
+        into.extend(self.shells.drain(self.shells.len() - moved..));
+        self.bytes -= moved * SHELL_BYTES;
+    }
+    /// Move spares of `kind` into `into`, which has room for `wanted`, until
+    /// it holds `wanted`: first those with room for `needed` entries.
+    fn take_spares(&mut self, kind: usize, into: &mut Vec<Node>, wanted: usize, needed: usize) {
+        let wanted = wanted.min(into.capacity());
+        let from = &mut self.spares[kind];
+        let mut i = 0;
+        while into.len() < wanted && i < from.len() {
+            if spare_room(kind, &from[i]) >= needed {
+                let spare = from.swap_remove(i);
+                self.bytes -= spare_bytes(&spare);
+                into.push(spare);
+            } else {
+                i += 1;
+            }
+        }
+        while into.len() < wanted {
+            let Some(spare) = from.pop() else { break };
+            self.bytes -= spare_bytes(&spare);
+            into.push(spare);
+        }
+    }
+    /// Keep what an ended operation's pool held, up to the caps; what is
+    /// left in `shells` and `spares` is the caller's to free.
+    fn put(&mut self, shells: &mut Vec<Arc<Node>>, spares: &mut [Vec<Node>; 2]) {
+        let room = |kept: usize, len: usize, capacity: usize| kept.saturating_sub(len).min(capacity - len);
+        if self.shells.capacity() < KEPT_SHELLS {
+            let _ = self.shells.try_reserve_exact(KEPT_SHELLS - self.shells.len());
+        }
+        let moved = room(KEPT_SHELLS, self.shells.len(), self.shells.capacity()).min(shells.len());
+        self.shells.extend(shells.drain(shells.len() - moved..));
+        self.bytes += moved * SHELL_BYTES;
+        for (kind, kept) in KEPT_SPARES.into_iter().enumerate() {
+            let set = &mut self.spares[kind];
+            if set.capacity() < kept {
+                let _ = set.try_reserve_exact(kept - set.len());
+            }
+            let moved = room(kept, set.len(), set.capacity()).min(spares[kind].len());
+            for spare in spares[kind].drain(spares[kind].len() - moved..) {
+                self.bytes += spare_bytes(&spare);
+                set.push(spare);
+            }
+        }
+    }
+}
+/// Give back the idle shells and spares no plan holds; returns about the
+/// heap bytes given back, or 0 while another thread is
+/// taking from or adding to the set.
+pub fn release_idle_nodes() -> usize {
+    let Some(set) = idle(core::mem::take) else { return 0 };
+    let bytes = set.bytes;
+    drop(set);
+    bytes
+}
+/// About the heap bytes the idle set holds now.
+pub fn idle_node_bytes() -> usize {
+    idle_set(|set| set.bytes.load(Ordering::Relaxed))
+}
 /// What an operation's planned changes ask of the transaction's own state.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Demand {
@@ -1126,8 +1306,9 @@ pub struct Demand {
     pub writes: u64,
 }
 impl EditPool {
-    /// The operation ended: drop its copies and values, and keep a few
-    /// shells and spares for the next one.
+    /// The operation ended: drop its copies and values, and hand its shells
+    /// and spares to the idle set for the next plan. What the set has no
+    /// room for, or the whole lot when the set is taken, is freed.
     pub fn clear(&mut self) {
         self.copies.clear();
         self.values.clear();
@@ -1136,39 +1317,64 @@ impl EditPool {
         self.demand = Demand::default();
         self.want_shells = 0;
         self.want_spares = [(0, 0); 2];
-        self.shells.truncate(KEPT_SHELLS);
-        for (spares, kept) in self.spares.iter_mut().zip(KEPT_SPARES) {
-            spares.truncate(kept);
+        let (shells, spares) = (&mut self.shells, &mut self.spares);
+        idle(|set| set.put(shells, spares));
+        self.shells.clear();
+        for spares in &mut self.spares {
+            spares.clear();
         }
     }
-    /// Hold `count` more shells than the operation's earlier changes asked for.
+    /// Hold `count` more shells than the operation's earlier changes asked
+    /// for, from the idle set first.
     fn want_shells(&mut self, count: usize, refused: Error) -> Result<(), Error> {
         self.want_shells += count;
         let more = self.want_shells.saturating_sub(self.shells.len());
         self.shells.try_reserve(more).map_err(|_| refused)?;
+        if more > 0 {
+            let shells = &mut self.shells;
+            idle(|set| set.take_shells(shells, more));
+        }
         while self.shells.len() < self.want_shells {
+            #[cfg(test)]
+            measurement::pool_allocation(false);
             self.shells.push(Arc::try_new(Node::empty(NodeHeader::default())).map_err(|_| refused)?);
         }
         Ok(())
     }
     /// Hold `count` more spares of `kind` (0 leaf, 1 internal), each with
-    /// room for `room` entries.
+    /// room for `room` entries, from the idle set first. Only as many held
+    /// spares grow as the operation's plans want: a spare beyond them is
+    /// not drawn on, so growing it is a heap request that could refuse the
+    /// plan (review of #3590).
     fn want_spares(&mut self, kind: usize, count: usize, room: usize, refused: Error) -> Result<(), Error> {
         let (wanted, needed) = &mut self.want_spares[kind];
         *wanted += count;
         *needed = (*needed).max(room);
         let (wanted, needed) = (*wanted, *needed);
         let spares = &mut self.spares[kind];
+        if spares.len() < wanted {
+            spares.try_reserve(wanted - spares.len()).map_err(|_| refused)?;
+            idle(|set| set.take_spares(kind, spares, wanted, needed));
+        }
+        let mut ready = spares.iter().filter(|spare| spare_room(kind, spare) >= needed).count();
         for spare in spares.iter_mut() {
-            let entries = if kind == 0 { spare.items.capacity() } else { spare.children.capacity() };
-            if entries < needed {
+            if ready >= wanted {
+                break;
+            }
+            if spare_room(kind, spare) < needed {
+                #[cfg(test)]
+                measurement::pool_allocation(true);
                 let grown = if kind == 0 { spare.items.try_reserve_exact(needed) }
                     else { spare.children.try_reserve_exact(needed) };
                 grown.map_err(|_| refused)?;
+                ready += 1;
             }
         }
+        // Each held spare has the room now, so the rest are new.
         spares.try_reserve(wanted.saturating_sub(spares.len())).map_err(|_| refused)?;
         while spares.len() < wanted {
+            #[cfg(test)]
+            measurement::pool_allocation(true);
             let mut spare = Node::empty(NodeHeader::default());
             let room = if kind == 0 { spare.items.try_reserve_exact(needed) }
                 else { spare.children.try_reserve_exact(needed) };
