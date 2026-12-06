@@ -1749,6 +1749,15 @@ impl<W: Wait> BufferCache<W> {
         })
     }
 
+    /// The waiting step's walk of the cache (E3 plan 12.4, DEV-280) for a
+    /// request that needs `target_frames` frames from blocks `usable`
+    /// accepts by their first pfn. For now the shrink the shrinker registry
+    /// ran for the waiting step, at the target it asked: the frames plus
+    /// E1's batch of 8, which equals `SHRINK_BATCH`.
+    pub fn reclaim_for_allocation(&self, target_frames: usize, _usable: impl Fn(u64) -> bool) -> usize {
+        self.shrink(target_frames.saturating_add(SHRINK_BATCH))
+    }
+
     /// Give back the cache's clean, unpinned entries with no waiter, by the
     /// shrinker's rule but over the whole LRU. A suite's memory reading calls
     /// this first (DEV-139), so the reading counts memory the cache cannot
