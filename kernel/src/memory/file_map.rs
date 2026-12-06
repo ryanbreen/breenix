@@ -1763,11 +1763,17 @@ pub(crate) fn reclaim_for_allocation(frames: usize, limit: super::zone::Want) ->
         super::zone::Want::Dma32 => super::zone::DMA32..super::zone::DMA32 + 1,
         super::zone::Want::Any => lru_zones(),
     };
-    let report = page_daemon_pass_in(zones, want);
+    let report = walk_for_allocation(zones, want);
     for (slot, value) in LAST_ALLOCATION_PASS.iter().zip([want, report.scanned, report.freed, report.promoted, report.kept]) {
         slot.store(value as u64, Ordering::Relaxed);
     }
     report.freed
+}
+
+/// The page cache's part of one waiting pass (`reclaim_for_allocation`)
+/// over `zones`, for `want` frames: for now the page-daemon pass.
+pub(crate) fn walk_for_allocation(zones: core::ops::Range<usize>, want: usize) -> ReclaimReport {
+    page_daemon_pass_in(zones, want)
 }
 
 /// The last `reclaim_for_allocation` pass: its want, then the pages it

@@ -68,6 +68,7 @@ fn main() {
         "pub(crate) fn page_daemon_pass(",
         "pub(crate) fn page_daemon_pass_in(",
         "fn zone_pass(",
+        "pub(crate) fn walk_for_allocation(",
         "pub(crate) struct PageDaemon",
         "impl PageDaemon",
         "pub(crate) fn cache_counts(",

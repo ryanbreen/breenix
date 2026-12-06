@@ -8,7 +8,7 @@ use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
     activate_inactive, advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, own_lru_pools,
-    page_daemon_pass, page_daemon_pass_in, populate, set_lru_pool,
+    page_daemon_pass, page_daemon_pass_in, populate, set_lru_pool, walk_for_allocation,
     quarantine_frames, reclaim, PageDaemon, EVICT_BUDGET, FREED_BYTE, RECLAIM_BATCH,
 };
 
@@ -542,6 +542,38 @@ fn a_waiting_pass_over_both_zones_frees_the_preferred_zones_clean_pages() {
     assert_eq!(report.kept, 0, "the pass put DMA32's bound pages back before reaching NORMAL: {report:?}");
     assert_eq!(cached(&bound), BOUND, "the bound pages after the pass: {report:?}");
     assert_eq!(cached(&clean), CLEAN - RECLAIM_BATCH, "the clean file's pages after the pass: {report:?}");
+    drop(binding);
+}
+
+/// The review of #3582's active-list trace (DEV-280 (B)): the inactive
+/// list is empty, and in active scan order 255 unreferenced bound pages
+/// come before one referenced clean page. After the direct scan for nine
+/// frames that an allocation's slow path runs, a waiting pass for one frame
+/// frees the clean page and keeps every bound one. Red at d3d570440, where
+/// the pass counted each aging and each putback of a bound page as progress,
+/// spent its bound of three moves per listed page circling them, and freed 0
+/// before the clean page got its second turn, so the allocation was refused.
+#[test]
+fn a_waiting_pass_frees_the_clean_page_behind_a_bound_run_on_the_active_list() {
+    const BOUND: usize = 255;
+    let pool = own_lru_pools(1);
+    let (fs, made) = files(3_406_022, &[b"bound", b"clean"], &[BOUND, 1]);
+    let bound = fs.open(made[0].0).unwrap();
+    let binding = bind_host(bound.clone(), made[0].1.len() as u64, false, false, true);
+    let clean = fs.open(made[1].0).unwrap();
+    let mut bytes = vec![0; made[1].1.len()];
+    assert_eq!(fs.read(&clean, 0, &mut bytes), Ok(bytes.len()));
+    activate_inactive();
+    assert_eq!(fs.read(&clean, 0, &mut bytes), Ok(bytes.len()));
+    assert!(bytes == made[1].1, "the clean file's bytes");
+    assert_eq!((cached(&bound), cached(&clean)), (BOUND, 1), "the pages cached before the pass");
+
+    let direct = reclaim(1 + 8, false);
+    assert_eq!(direct.freed, 0, "the direct scan freed a page: {direct:?}");
+    let report = walk_for_allocation(pool..pool + 1, 1 + RECLAIM_BATCH);
+    assert_eq!(report.freed, 1, "pages the pass freed: {report:?}");
+    assert_eq!(cached(&clean), 0, "the clean page after the pass: {report:?}");
+    assert_eq!(cached(&bound), BOUND, "the bound pages after the pass: {report:?}");
     drop(binding);
 }
 
