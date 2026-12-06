@@ -6,9 +6,14 @@
 use super::ct::ct_eq;
 use super::aes::{Aes128, Aes256};
 
+#[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+mod arm;
+
 enum BlockCipher {
     Aes128(Aes128),
     Aes256(Aes256),
+    #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+    ArmAes256(arm::Aes256),
 }
 
 impl BlockCipher {
@@ -16,6 +21,8 @@ impl BlockCipher {
         match self {
             Self::Aes128(cipher) => cipher.encrypt_blocks(blocks),
             Self::Aes256(cipher) => cipher.encrypt_blocks(blocks),
+            #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+            Self::ArmAes256(cipher) => cipher.encrypt_blocks(blocks),
         }
     }
 }
@@ -92,17 +99,16 @@ pub fn ghash(h: &[u8; 16], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
         offset += 16;
     }
 
-    // Final block: 64-bit big-endian bit lengths
-    let aad_bits = (aad.len() as u64) * 8;
-    let ct_bits = (ciphertext.len() as u64) * 8;
-    let mut len_block = [0u8; 16];
-    len_block[..8].copy_from_slice(&aad_bits.to_be_bytes());
-    len_block[8..16].copy_from_slice(&ct_bits.to_be_bytes());
+    xor_block(&mut acc, &length_block(aad.len(), ciphertext.len()));
+    ghash_multiply(&acc, h)
+}
 
-    xor_block(&mut acc, &len_block);
-    acc = ghash_multiply(&acc, h);
-
-    acc
+/// Final GHASH block: 64-bit big-endian bit lengths.
+fn length_block(aad: usize, ciphertext: usize) -> [u8; 16] {
+    let mut block = [0u8; 16];
+    block[..8].copy_from_slice(&((aad as u64) * 8).to_be_bytes());
+    block[8..].copy_from_slice(&((ciphertext as u64) * 8).to_be_bytes());
+    block
 }
 
 /// Increment the rightmost 32 bits of a 16-byte counter block (big-endian).
@@ -116,7 +122,7 @@ fn increment_counter(counter: &mut [u8; 16]) {
     counter[15] = bytes[3];
 }
 
-/// AES-128-GCM authenticated encryption and decryption.
+/// AES-128-GCM and AES-256-GCM authenticated encryption and decryption.
 pub struct AesGcm {
     cipher: BlockCipher,
 }
@@ -131,7 +137,21 @@ impl AesGcm {
 
     /// Create AES-256-GCM with a 32-byte key (NIST SP 800-38D).
     pub fn new256(key: &[u8; 32]) -> Self {
+        #[cfg(all(target_arch = "aarch64", target_os = "breenix", feature = "std"))]
+        if arm::available() {
+            // SAFETY: the kernel reports both AES and PMULL in AT_HWCAP.
+            return unsafe { Self::new256_arm(key) };
+        }
+        Self::new256_software(key)
+    }
+
+    fn new256_software(key: &[u8; 32]) -> Self {
         Self { cipher: BlockCipher::Aes256(Aes256::new(key)) }
+    }
+
+    #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+    unsafe fn new256_arm(key: &[u8; 32]) -> Self {
+        Self { cipher: BlockCipher::ArmAes256(unsafe { arm::Aes256::new(key) }) }
     }
 
     /// H = AES_K(0^128), J0 = IV || 0x00000001, and AES_K(J0) for the tag.
@@ -146,6 +166,12 @@ impl AesGcm {
 
     /// CTR keystream from inc32(J0), four counter blocks per AES pass.
     fn apply_ctr(&self, j0: &[u8; 16], data: &mut [u8]) {
+        #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+        if let BlockCipher::ArmAes256(cipher) = &self.cipher {
+            cipher.apply_ctr(j0, data);
+            return;
+        }
+
         let mut counter = *j0;
         let mut keystream = [[0u8; 16]; 4];
         for chunk in data.chunks_mut(64) {
@@ -161,11 +187,19 @@ impl AesGcm {
         }
     }
 
+    fn ghash(&self, h: &[u8; 16], aad: &[u8], data: &[u8]) -> [u8; 16] {
+        #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+        if let BlockCipher::ArmAes256(cipher) = &self.cipher {
+            return cipher.ghash(h, aad, data);
+        }
+        ghash(h, aad, data)
+    }
+
     /// Encrypt `data` in place and return the authentication tag.
     pub fn encrypt_in_place(&self, iv: &[u8; 12], aad: &[u8], data: &mut [u8]) -> [u8; 16] {
         let (h, j0, encrypted_j0) = self.setup(iv);
         self.apply_ctr(&j0, data);
-        let mut tag = ghash(&h, aad, data);
+        let mut tag = self.ghash(&h, aad, data);
         for (byte, mask) in tag.iter_mut().zip(encrypted_j0) {
             *byte ^= mask;
         }
@@ -176,7 +210,7 @@ impl AesGcm {
     /// ciphertext is left untouched and `false` is returned.
     pub fn decrypt_in_place(&self, iv: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool {
         let (h, j0, encrypted_j0) = self.setup(iv);
-        let mut expected = ghash(&h, aad, data);
+        let mut expected = self.ghash(&h, aad, data);
         for (byte, mask) in expected.iter_mut().zip(encrypted_j0) {
             *byte ^= mask;
         }
@@ -259,6 +293,112 @@ mod tests {
         let mut plain = [1; 16];
         assert!(cipher.decrypt(&[0; 12], &[], &encrypted, &tag, &mut plain));
         assert_eq!(plain, [0; 16]);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn arm_cipher(key: &[u8; 32]) -> Option<AesGcm> {
+        if std::arch::is_aarch64_feature_detected!("aes")
+            && std::arch::is_aarch64_feature_detected!("pmull")
+        {
+            // SAFETY: runtime detection confirmed both instruction sets.
+            Some(unsafe { AesGcm::new256_arm(key) })
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn aes256_gcm_cavp_vectors() {
+        // NIST SP 800-38D companion gcmEncryptExtIV256.rsp, Count = 0
+        // for each (PTlen, AADlen) group, with 96-bit IV and 128-bit tag.
+        for (key, iv, aad, plain, expected, tag) in [
+            (
+                "b52c505a37d78eda5dd34f20c22540ea1b58963cf8e5bf8ffa85f9f2492505b4",
+                "516c33929df5a3284ff463d7",
+                "",
+                "",
+                "",
+                "bdc1ac884d332457a1d2664f168c76f0",
+            ),
+            (
+                "31bdadd96698c204aa9ce1448ea94ae1fb4a9a0b3c9d773b51bb1822666b8f22",
+                "0d18e06c7c725ac9e362e1ce",
+                "",
+                "2db5168e932556f8089a0622981d017d",
+                "fa4362189661d163fcd6a56d8bf0405a",
+                "d636ac1bbedd5cc3ee727dc2ab4a9489",
+            ),
+            (
+                "24501ad384e473963d476edcfe08205237acfd49b5b8f33857f8114e863fec7f",
+                "9ff18563b978ec281b3f2794",
+                "adb5ec720ccf9898500028bf34afccbcaca126ef",
+                "27f348f9cdc0c5bd5e66b1ccb63ad920ff2219d14e8d631b3872265cf117ee8675\
+                 7accb158bd9abb3868fdc0d0b074b5f01b2c",
+                "eb7cb754c824e8d96f7c6d9b76c7d26fb874ffbf1d65c6f64a698d839b0b0614\
+                 5dae82057ad55994cf59ad7f67c0fa5e85fab8",
+                "bc95c532fecc594c36d1550286a7a3f0",
+            ),
+        ] {
+            let key = hex_to_bytes(key).try_into().unwrap();
+            let iv = hex_to_bytes(iv).try_into().unwrap();
+            let aad = hex_to_bytes(aad);
+            let plain = hex_to_bytes(plain);
+            let expected = hex_to_bytes(expected);
+            let tag: [u8; 16] = hex_to_bytes(tag).try_into().unwrap();
+            let check = |cipher: AesGcm| {
+                let mut data = plain.clone();
+                assert_eq!(cipher.encrypt_in_place(&iv, &aad, &mut data), tag);
+                assert_eq!(data, expected);
+                assert!(cipher.decrypt_in_place(&iv, &aad, &mut data, &tag));
+                assert_eq!(data, plain);
+            };
+            check(AesGcm::new256_software(&key));
+            #[cfg(target_arch = "aarch64")]
+            if let Some(cipher) = arm_cipher(&key) {
+                check(cipher);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn aes256_gcm_arm_matches_software() {
+        if arm_cipher(&[0; 32]).is_none() {
+            return;
+        }
+        let mut seed = 0xd3e2_40ac_ea4e_17c5u64;
+        let mut fill = |bytes: &mut [u8]| {
+            for byte in bytes {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                *byte = seed as u8;
+            }
+        };
+        for size in 0..=160 {
+            let mut key = [0; 32];
+            let mut iv = [0; 12];
+            let mut aad = vec![0; 1 + 2 * (size % 40)];
+            let mut plain = vec![0; size];
+            fill(&mut key);
+            fill(&mut iv);
+            fill(&mut aad);
+            fill(&mut plain);
+            let software = AesGcm::new256_software(&key);
+            let arm = arm_cipher(&key).unwrap();
+            let mut expected = plain.clone();
+            let mut data = plain.clone();
+            let mut tag = software.encrypt_in_place(&iv, &aad, &mut expected);
+            assert_eq!(arm.encrypt_in_place(&iv, &aad, &mut data), tag, "size {size}");
+            assert_eq!(data, expected, "size {size}");
+            assert!(arm.decrypt_in_place(&iv, &aad, &mut data, &tag));
+            assert_eq!(data, plain, "size {size}");
+
+            tag[size % 16] ^= 1;
+            data.copy_from_slice(&expected);
+            assert!(!arm.decrypt_in_place(&iv, &aad, &mut data, &tag));
+            assert_eq!(data, expected, "bad tag exposed plaintext at size {size}");
+        }
     }
 
     /// Helper: parse a hex string into a Vec<u8>.

@@ -547,7 +547,10 @@ fn run_sftp_worker(target_first: bool) -> i32 {
     }
     let mut stream = SftpStdio {
         input: std::io::stdin().lock(),
-        output: std::io::stdout().lock(),
+        // SAFETY: this re-executed worker owns fd 1 and uses it only here.
+        // SFTP already writes a complete binary frame at once. A direct file
+        // write avoids splitting the frame at a newline in the payload.
+        output: unsafe { std::fs::File::from_raw_fd(1) },
     };
     match bsshd_sftp::serve(&mut stream, target_first) {
         Ok(()) => 0,
@@ -557,7 +560,7 @@ fn run_sftp_worker(target_first: bool) -> i32 {
 
 struct SftpStdio<'a> {
     input: std::io::StdinLock<'a>,
-    output: std::io::StdoutLock<'a>,
+    output: std::fs::File,
 }
 
 impl std::io::Read for SftpStdio<'_> {
