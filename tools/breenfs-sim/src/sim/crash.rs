@@ -537,6 +537,8 @@ pub fn run(set: &str) -> Value {
         "rename_cases": renames,
         "recovered_past_start": advanced,
         "fsync_bounded": bounded,
+        "journal_replays": crate::breenfs::journal_apply::REPLAYS.load(std::sync::atomic::Ordering::Relaxed),
+        "journal_entries_replayed": crate::breenfs::journal_apply::REPLAYED_ENTRIES.load(std::sync::atomic::Ordering::Relaxed),
         "selftest": selftest,
         "checks": checks,
         "failed": failed,

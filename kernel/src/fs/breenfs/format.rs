@@ -21,6 +21,17 @@ pub const TRIM: u8 = 0x41;
 pub const RO_COMPAT_TRIM: u64 = 1;
 /// The ro_compat bits this writer implements.
 pub const RO_COMPAT_KNOWN: u64 = RO_COMPAT_TRIM;
+/// incompat bit 0: the v1 base format.
+pub const INCOMPAT_BASE: u64 = 1;
+/// incompat bit 1 (BreenFS v2, docs/plans/breenfs-v2/design.md 2): the
+/// volume has a journal region. Its records apply on top of the checkpoint
+/// this superblock names, so a reader that ignored them could lose an
+/// acknowledged fsync: a v1 reader refuses the volume.
+pub const INCOMPAT_JOURNAL: u64 = 2;
+/// The incompat bits this writer implements.
+pub const INCOMPAT_KNOWN: u64 = INCOMPAT_BASE | INCOMPAT_JOURNAL;
+/// REF kind 4: the journal region (one REF, refcount 1, no CRCs).
+pub const REF_KIND_JOURNAL: u8 = 4;
 pub const REF: u8 = 0x80;
 pub const FREE: u8 = 0x81;
 pub const PENDING: u8 = 0x82;
@@ -349,6 +360,12 @@ pub struct Superblock {
     pub last_scrub_errors: u64,
     pub label: [u8; 64],
     pub writer: [u8; 32],
+    /// With INCOMPAT_JOURNAL: the region's first block and length, and the
+    /// sequence number of the first entry that applies on top of this
+    /// generation. Offsets 296, 304 and 312; zero otherwise.
+    pub journal_start: u64,
+    pub journal_blocks: u64,
+    pub journal_seq: u64,
 }
 impl Default for Superblock {
     fn default() -> Self {
@@ -372,6 +389,9 @@ impl Default for Superblock {
             last_scrub_errors: 0,
             label: [0; 64],
             writer: [0; 32],
+            journal_start: 0,
+            journal_blocks: 0,
+            journal_seq: 0,
         }
     }
 }
@@ -405,6 +425,11 @@ impl Superblock {
         put_time(&mut b, 168, self.mkfs_time);
         put(&mut b, 200, &self.label);
         put(&mut b, 264, &self.writer);
+        if self.incompat & INCOMPAT_JOURNAL != 0 {
+            put(&mut b, 296, &self.journal_start.to_le_bytes());
+            put(&mut b, 304, &self.journal_blocks.to_le_bytes());
+            put(&mut b, 312, &self.journal_seq.to_le_bytes());
+        }
         let c = crc32c::checksum(&b[12..]);
         put(&mut b, 8, &c.to_le_bytes());
         b
@@ -419,7 +444,8 @@ impl Superblock {
             || b[52..56] != [0; 4]
             || b[164..168] != [0; 4]
             || b[180..184] != [0; 4]
-            || b[296..BLOCK_SIZE].iter().any(|&x| x != 0)
+            || b[if u64at(b, 80) & INCOMPAT_JOURNAL != 0 { 320 } else { 296 }..BLOCK_SIZE]
+                .iter().any(|&x| x != 0)
         {
             return Err(Error::Invalid);
         }
@@ -446,6 +472,11 @@ impl Superblock {
         s.last_scrub_errors = u64at(b, 192);
         s.label.copy_from_slice(&b[200..264]);
         s.writer.copy_from_slice(&b[264..296]);
+        if s.incompat & INCOMPAT_JOURNAL != 0 {
+            s.journal_start = u64at(b, 296);
+            s.journal_blocks = u64at(b, 304);
+            s.journal_seq = u64at(b, 312);
+        }
         Ok(s)
     }
 }
@@ -458,7 +489,8 @@ pub fn valid_superblock_slot(b: &[u8], partition_blocks: u64, ring: u8, slot: u8
                 && s.ring == ring
                 && s.slot == slot
                 && u64::from(slot) == s.generation % 4
-                && s.incompat == 1
+                && s.incompat & INCOMPAT_BASE != 0
+                && s.incompat & !INCOMPAT_KNOWN == 0
                 && (16384..=1u64 << 48).contains(&s.total_blocks)
                 && s.total_blocks <= partition_blocks
         }

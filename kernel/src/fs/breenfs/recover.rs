@@ -257,6 +257,21 @@ fn recover_capped(
         if changed {
             device.flush().map_err(|_| Failure::new(Error::EIO, "superblock-flush", None, "durable-repair"))?;
         }
+        // BreenFS v2 (design 5): the journal's entries apply on top of M and
+        // are committed as M+1 before anything else writes; a mount with the
+        // journal feature gives a v1 volume its region.
+        let space = chosen.space_root.addr;
+        if chosen.incompat & format::INCOMPAT_JOURNAL != 0 {
+            let (replayed, _) = super::journal_apply::replay(device, chosen)
+                .map_err(|error| Failure::new(error, "journal-replay", space, "replayable-journal"))?;
+            chosen = replayed;
+        } else if super::journal_apply::feature() {
+            chosen = super::journal_apply::add_region(device, chosen, super::journal::DEFAULT_REGION_BLOCKS)
+                .map_err(|error| Failure::new(error, "journal-region", space, "allocatable-region"))?;
+        }
+        if let Some(readers) = &readers {
+            (readers.published)(&chosen);
+        }
         #[cfg(any(target_os = "none", target_os = "breenix"))]
         for (ring, repaired) in ['A', 'B'].into_iter().zip(repaired) {
             if repaired {

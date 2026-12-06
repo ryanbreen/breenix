@@ -44,6 +44,10 @@ pub fn main() -> i32 {
     let command = argv.remove(0);
     let mut args = Args { rest: argv };
     let started = Instant::now();
+    // BREENFS_SIM_JOURNAL=1: mounts use the v2 journal feature (design 2.1).
+    if std::env::var_os("BREENFS_SIM_JOURNAL").is_some_and(|v| v == "1") {
+        crate::breenfs::journal_apply::FEATURE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     engine::install();
     counters::start();
     let result = match command.as_str() {
@@ -223,7 +227,24 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
             let sample = rows::round(&mut world, round, plan.scale);
             let rows_json = report::rows_json(&sample);
             let small = sample.counters.iter().find(|(c, _, _)| c == "small-files").map(|(_, b, a)| a.delta(b));
+            let fsync = sample.counters.iter().find(|(c, _, _)| c == "fsync").map(|(_, b, a)| a.delta(b));
+            let per_fsync = |key: &str| {
+                fsync.as_ref().and_then(|d| d.get(key).copied()).map(|v| v as f64 / plan.scale.fsyncs as f64)
+            };
             aging.push(json!({
+                "fsync_per_call": {
+                    "write_bytes": per_fsync("device.write_bytes"),
+                    "write_calls": per_fsync("device.write_calls"),
+                    "flushes": per_fsync("device.flushes"),
+                    "node_writes": per_fsync("tree.node_writes"),
+                    "node_reads": per_fsync("tree.node_reads"),
+                    "node_cache_misses": per_fsync("tree.node_cache_misses"),
+                    "device_wait_fg_ns": per_fsync("engine.device_wait_fg_ns"),
+                    "device_wait_wk_ns": per_fsync("engine.device_wait_wk_ns"),
+                    "mount_wait_ns": per_fsync("locks.fg_mount_wait_ns"),
+                    "worker_hold_ns": per_fsync("locks.worker_hold_ns"),
+                    "read_calls": per_fsync("device.read_calls"),
+                },
                 "round": round,
                 "rows": rows_json.as_array().unwrap().iter().map(|r| json!([r["row"], r["sim"]])).collect::<Vec<_>>(),
                 "small_files_commits": small.as_ref().and_then(|d| d.get("commit.publications").copied()),

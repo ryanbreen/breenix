@@ -1075,6 +1075,9 @@ struct MountState<W: Wait + 'static> {
     // changed outside the exclusion: refreshed a bounded share per holder.
     refresh: OrderedSet<u64>,
     committer: Option<Committer>,
+    // BreenFS v2 (design 4): the journal region and its head, on a writable
+    // mount of a volume with incompat JOURNAL.
+    journal: Option<super::journal::JournalState>,
     durable: Superblock,
     // FREE COW units of `durable`, for the D10-1R contract while the open
     // view is a scratch fork without a FREE index.
@@ -1454,6 +1457,64 @@ struct OpenFiles<W: Wait + 'static> {
     files: FilesView<W>,
     log: Option<ReplayLog>,
     replay_bounds: Option<ReplayBounds>,
+    // BreenFS v2 (design 4.1): the open generation's changes since the last
+    // journal entry, encoded as journal records. Some only on a mount with
+    // a journal region.
+    journal: Option<JournalRecords>,
+}
+/// Encoded journal records not yet in an entry (design 4.1).
+#[derive(Default)]
+struct JournalRecords {
+    bytes: Vec<u8>,
+    records: u32,
+    // An encoding was refused: the journal cannot describe the open
+    // generation until the next checkpoint installs.
+    failed: bool,
+}
+impl JournalRecords {
+    fn push(&mut self, record: &super::journal_apply::Record<'_>) {
+        if self.failed { return; }
+        let before = self.bytes.len();
+        let mut writer = super::journal::Writer::new(&mut self.bytes);
+        record.encode(&mut writer);
+        if writer.failed {
+            self.bytes.truncate(before);
+            self.failed = true;
+            return;
+        }
+        self.records += 1;
+    }
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.records = 0;
+        self.failed = false;
+    }
+}
+impl Change {
+    /// The journal record of this change (design 4.1). Open-inode state is
+    /// not durable and has none: after a crash every file is closed.
+    fn journal(&self, records: &mut JournalRecords) {
+        use super::journal_apply::Record;
+        let record = match *self {
+            Self::Inode { ino, before, after } => Record::Inode { ino, before, after },
+            Self::Touch { .. } | Self::Open { .. } | Self::Retain(_) => return,
+            Self::Snapshot { ref name, read_only, id } => Record::Snapshot { name, read_only, id },
+            Self::CreateRoot { ref name, at, id } => Record::CreateRoot { name, at, id },
+            Self::RenameRoot { ref from, ref to } => Record::RenameRoot { from, to },
+            Self::DeleteRoot { ref name } => Record::DeleteRoot { name },
+            Self::Setattr { ino, ref attrs, at } => Record::Setattr { ino, attrs: attrs.clone(), at },
+            Self::Create { dir, ref name, inode, ref target, at, ino } => {
+                Record::Create { dir, name, inode, target: target.as_deref(), at, ino }
+            }
+            Self::Link { ino, dir, ref name, at } => Record::Link { ino, dir, name, at },
+            Self::Remove { dir, ref name, directory, at } => Record::Remove { dir, name, directory, at },
+            Self::Rename { from_dir, ref from, to_dir, ref to, at } => Record::Rename { from_dir, from, to_dir, to, at },
+            Self::Trim { ino, size } => Record::Trim { ino, size },
+            Self::TrimStep { ino } => Record::TrimStep { ino },
+            Self::Xattr { ino, ref name, ref value, at } => Record::Xattr { ino, name, value: value.as_deref(), at },
+        };
+        records.push(&record);
+    }
 }
 /// Records per replay page: 15 × 272 bytes is one 4,080-byte heap block.
 const REPLAY_PAGE_RECORDS: usize = 15;
@@ -1639,7 +1700,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// The recorded copy of a name or value, taken before the view changes.
     fn copy(&self, bytes: &[u8]) -> Result<Vec<u8>, ops::Error> {
         let mut copy = Vec::new();
-        if self.log.is_some() {
+        if self.log.is_some() || self.journal.is_some() {
             copy.try_reserve_exact(bytes.len()).map_err(|_| ops::Error::ENOMEM)?;
             copy.extend_from_slice(bytes);
         }
@@ -1651,8 +1712,10 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.log.take()
     }
     fn record(&mut self, change: impl FnOnce() -> Change) {
-        let Some(log) = self.log.as_mut() else { return; };
+        if self.log.is_none() && self.journal.is_none() { return; }
         let change = change();
+        if let Some(journal) = self.journal.as_mut() { change.journal(journal); }
+        let Some(log) = self.log.as_mut() else { return; };
         if let Some(bounds) = self.replay_bounds.as_mut() {
             match &change {
                 Change::Create { target, .. } => {
@@ -1679,7 +1742,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// generation is frozen. A caller that edits pages reads it before that
     /// edit, so a refused copy returns before the edit (E1-15 review C4).
     fn replay_before(&self, ino: u64) -> Result<Option<Inode>, ops::Error> {
-        if self.log.is_some() { self.files.stored_inode(ino).map(Some) } else { Ok(None) }
+        if self.log.is_some() || self.journal.is_some() { self.files.stored_inode(ino).map(Some) } else { Ok(None) }
     }
     /// Store `inode` with the replay record `before` names; the room for the
     /// record is the caller's.
@@ -1739,7 +1802,18 @@ impl<W: Wait + 'static> OpenFiles<W> {
     fn record_touches(&mut self, ino: u64, older: Stamps, open: Stamps) -> Result<bool, ops::Error> {
         self.make_room(1)?;
         let changed = apply_inode_touches(&mut self.files, ino, older, open)?;
-        if changed { self.record(|| Change::Touch { ino, older, open }); }
+        if changed {
+            // The journal keeps the times the touch left (design 4.1).
+            if let Some(journal) = self.journal.as_mut() {
+                match self.files.stored_inode(ino) {
+                    Ok(inode) => journal.push(&super::journal_apply::Record::Times {
+                        ino, atime: inode.atime, mtime: inode.mtime, ctime: inode.ctime,
+                    }),
+                    Err(_) => journal.failed = true,
+                }
+            }
+            self.record(|| Change::Touch { ino, older, open });
+        }
         Ok(changed)
     }
     fn set_inode_open(&mut self, ino: u64, open: bool) -> Result<(), ops::Error> {
@@ -4367,7 +4441,17 @@ impl<W: Wait + 'static> BreenFs<W> {
             catalogue.put(key.offset, (root.name, root.flags)).map_err(|_| Errno(ENOMEM))?;
         }
         let roots = catalogue;
-        let committer = writable.then(|| Committer::new(durable.clone()));
+        let mut committer = writable.then(|| Committer::new(durable.clone()));
+        // BreenFS v2 (design 4): recovery replayed and checkpointed any
+        // entries, so the journal starts empty on top of `durable`. A
+        // staging or default tree keeps the checkpoint path (design 4.4).
+        let journal = committer.as_mut().and_then(|committer| {
+            let (start, blocks, seq) = committer.durable_journal()?;
+            (!with_default && root_name.is_none()).then(|| {
+                committer.set_journal(start, blocks, seq);
+                super::journal::JournalState::new(start, blocks, durable.generation, seq)
+            })
+        });
         let data = Box::try_new(DataBlocks {
             device: device.clone(),
             blocks: durable.total_blocks,
@@ -4392,7 +4476,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             costs: Costs::new(),
             state: MountLock::new(MountState {
                 deferred,
-                files: OpenFiles { files, log: None, replay_bounds: None },
+                files: OpenFiles { files, log: None, replay_bounds: None, journal: journal.as_ref().map(|_| JournalRecords::default()) },
                 path_cache,
                 replay_seed: None,
                 next_files: None,
@@ -4406,6 +4490,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 stale_views: None,
                 refresh: OrderedSet::new(),
                 committer,
+                journal,
                 reservations: SharedLedger(ledger),
                 grants: Grants::default(),
                 metadata_reserved: 0,
@@ -6395,6 +6480,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if let Some(committer) = state.committer.as_mut() {
                     committer.install(&sb);
                 }
+                // N is durable: entries now apply on top of it, from the
+                // region's start (design 4.2).
+                if let Some(journal) = state.journal.as_mut() {
+                    journal.restart(super::journal::Installed::new(sb.generation));
+                }
                 state.write_join = core::mem::take(&mut frozen.write_join);
                 state.memory_wait = None;
                 // Retain the encoding for deferred adoption, but the
@@ -6935,6 +7025,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         reader_base: Option<overlay::BaseSlot>,
         (scratch, files): (FilesView<W>, Option<FilesView<W>>),
     ) -> Result<Box<FrozenGeneration<W>>, Errno> {
+        // BreenFS v2 (design 4.2): N holds every change the journal's pending
+        // records describe, and its superblock names the sequence number of
+        // the first entry after it. Records made from here on are N+1's.
+        if let Some(journal) = state.journal.as_ref() {
+            let (start, blocks, seq) = (journal.start, journal.blocks, journal.next_seq);
+            state.committer.as_mut().ok_or(Errno(EIO))?.set_journal(start, blocks, seq);
+            if let Some(records) = state.files.journal.as_mut() { records.clear(); }
+        }
         // 601(3): the receipt boundary moves here.
         let commit = state.committer.as_mut().ok_or(Errno(EIO))?.freeze().map_err(|_| Errno(EIO))?;
         let seed = core::mem::replace(&mut state.files.files, scratch);
@@ -7023,6 +7121,98 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         self.inner.signal.wake_all();
         Err(if branch == "prepare-reap" { error } else { Errno(EIO) })
+    }
+    /// BreenFS v2 fsync (design 4.3): one journal entry holding every record
+    /// since the last entry and the bytes of every page changed since then,
+    /// written to the region and followed by one flush. None when the
+    /// journal cannot serve this fsync; the caller then takes a checkpoint.
+    fn journal_sync(&self, node: &VNode) -> Option<Result<(), Errno>> {
+        use super::journal::{self, Writer};
+        use super::journal_apply::{page_extent, Record};
+        if node.map.has_dirty() {
+            return None;
+        }
+        let mut guard = match self.mutation_admission_lock(CostOp::Fsync) {
+            Ok(guard) => guard,
+            Err(error) => return Some(Err(error)),
+        };
+        let state = &mut *guard;
+        let journal = state.journal.as_ref()?;
+        let touched = state.nodes.get(&node.ino).and_then(|entry| entry.touched.as_ref())
+            .is_some_and(|times| times.pending());
+        let usable = !state.failed && state.files.log.is_none() && state.overlay.is_none()
+            && !journal.tainted && journal.base == state.durable.generation && !touched
+            && state.committer.as_ref().is_some_and(|c| !c.in_flight() && !c.read_only())
+            && state.files.journal.as_ref().is_some_and(|records| !records.failed);
+        let fallback = |state: &mut MountState<W>| {
+            if let Some(journal) = state.journal.as_mut() { journal.fallbacks += 1; }
+            None
+        };
+        if !usable {
+            return fallback(state);
+        }
+        let MountState { dirty, files, journal, durable, .. } = state;
+        let journal = journal.as_mut().expect("journal checked above");
+        let records = files.journal.as_ref().expect("records checked above");
+        let mut payload = Vec::new();
+        if payload.try_reserve(records.bytes.len() + 256).is_err() {
+            return fallback(state);
+        }
+        payload.extend_from_slice(&records.bytes);
+        let mut count = records.records;
+        let mut data = 0usize;
+        let mut writer = Writer::new(&mut payload);
+        for (&ino, open) in dirty.iter() {
+            if !open.pages.has_unlogged() { continue; }
+            let inode = match files.inode(ino) {
+                Ok(inode) => inode,
+                Err(ops::Error::ENOENT) => continue,
+                Err(_) => { writer.failed = true; break; }
+            };
+            // An unlinked file's bytes do not outlive a crash.
+            if inode.nlink == 0 { continue; }
+            for page in open.pages.unlogged() {
+                let offset = page * BLOCK_SIZE as u64;
+                let len = page_extent(offset, inode.size);
+                let Some(bytes) = open.pages.get(page).filter(|_| len != 0) else { continue };
+                data += len;
+                Record::Data { ino, offset, mtime: inode.mtime, ctime: inode.ctime, bytes: &bytes[..len] }
+                    .encode(&mut writer);
+                count += 1;
+            }
+            if data > journal::INLINE_DATA_MAX { break; }
+        }
+        if writer.failed || data > journal::INLINE_DATA_MAX {
+            return fallback(state);
+        }
+        if count == 0 {
+            // Every change is already in a flushed entry.
+            return Some(Ok(()));
+        }
+        let blocks = journal::entry_blocks(payload.len());
+        if !journal.fits(blocks) {
+            self.inner.signal.requested.store(true, Ordering::Release);
+            self.inner.signal.worker.wake();
+            return fallback(state);
+        }
+        let Some(entry) = journal::encode_entry(durable.fs_uuid, journal.base, journal.next_seq,
+            self.inner.root_id, count, &payload) else { return fallback(state) };
+        let device = self.inner.device.as_ref();
+        let written = super::commit::write_run(device, journal.head_block(), &entry)
+            .and_then(|()| device.flush().map_err(super::commit::Error::BlockRead));
+        if written.is_err() {
+            state.fail("journal-append", Errno(EIO));
+            return Some(Err(Errno(EIO)));
+        }
+        let _flushed = journal.complete_append(blocks, entry.len());
+        if let Some(records) = files.journal.as_mut() { records.clear(); }
+        for open in dirty.values_mut() { open.pages.logged(); }
+        if journal.wants_checkpoint(0) {
+            self.inner.signal.requested.store(true, Ordering::Release);
+            drop(guard);
+            self.inner.signal.worker.wake();
+        }
+        Some(Ok(()))
     }
     fn sync_generation(&self, deadline: Option<u64>, closing: bool) -> Result<(), Errno> {
         let receipt = {
@@ -7330,10 +7520,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         if clean {
             return report(Ok(()));
         }
-        let result = if node.map.has_dirty() {
-            crate::memory::file_map::sync_range(node, 0, u64::MAX)
-        } else {
-            self.sync_generation(None, false)
+        let result = match self.journal_sync(node) {
+            Some(result) => result,
+            None if node.map.has_dirty() => crate::memory::file_map::sync_range(node, 0, u64::MAX),
+            None => self.sync_generation(None, false),
         };
         report(result.and_then(|()| {
             if let Some(target) = deferred_target {

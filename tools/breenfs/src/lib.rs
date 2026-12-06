@@ -33,6 +33,10 @@ pub mod recovery_service;
 pub mod reserve;
 #[path = "../../../kernel/src/fs/breenfs/space.rs"]
 pub mod space;
+#[path = "../../../kernel/src/fs/breenfs/journal.rs"]
+pub mod journal;
+#[path = "../../../kernel/src/fs/breenfs/journal_apply.rs"]
+pub mod journal_apply;
 #[path = "../../../kernel/src/fs/breenfs/txn.rs"]
 pub mod txn;
 
