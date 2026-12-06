@@ -811,3 +811,23 @@ fn a_waiting_walk_frees_the_node_behind_more_pinned_nodes_than_a_shrink_visits()
     }
     drop(pins);
 }
+
+/// A DMA32 request's waiting walk (DEV-280 (C), review of #3582): node 1
+/// at the cold end lies outside the zones the request can use (its frames
+/// stand for NORMAL's), node 2 inside. The walk gives back node 2's four
+/// frames and keeps node 1, whose frames the device could not use. Red at
+/// d3d570440, where the waiting step's shrink dropped entries whatever their
+/// zone, so a 32-bit xHCI controller's DMA32 request evicted NORMAL's cache
+/// and those frames counted toward continuing the retry.
+#[test]
+fn a_waiting_walk_keeps_the_nodes_outside_its_requests_zones() {
+    let trace = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::with_capacity(HostWait::new(trace), 64 * NODE);
+    let mut bytes = vec![0; NODE];
+    cache.read(&Nodes, 1, &mut bytes).unwrap();
+    let outside = cache.pin(&Nodes, 1).unwrap().as_ptr() as u64 / 4096;
+    cache.read(&Nodes, 2, &mut bytes).unwrap();
+    assert_eq!(cache.reclaim_for_allocation(4, |pfn| pfn != outside), 4, "frames the walk gave back");
+    assert_eq!(cache.status(&Nodes, 1), Some(BufferStatus::Clean), "the walk dropped a node outside the request's zones");
+    assert_eq!(cache.status(&Nodes, 2), None, "the node inside the request's zones stayed");
+}
