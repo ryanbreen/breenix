@@ -785,6 +785,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub(super) fn live_free(&self) -> Option<(u64, u64)> {
         self.scratch.is_none().then(|| self.state.free.capacity())
     }
+    /// Whether this is a scratch fork (`fork`): N+1 over frozen N, whose
+    /// changes are replayed onto N's installed trees.
+    pub(super) fn is_scratch(&self) -> bool {
+        self.scratch.is_some()
+    }
 
     /// Certify one create or non-last unlink when the installed FS and SPACE trees
     /// are both private-to-the-root leaves. The SPACE leaf has room for all
@@ -827,16 +832,25 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// its REF, or the REF and its PENDING run); one this transaction
     /// allocated and released again settles in a FREE split and a PENDING run,
     /// so it counts twice.
-    pub(super) fn metadata_estimate(&self, root: BlockPtr, orphan_count: u64) -> Result<Estimate, Error> {
-        let fs_levels = orphan_count.checked_mul(3 * 4 * (u64::from(root.level) + 2))
+    ///
+    /// `orphan_fs` is the FS nodes the cleanup of `orphan_count` orphans can
+    /// copy (Files::orphan_fs_nodes): twelve per orphan per level, or fewer
+    /// under the trees' topology bound (DEV-286(c)). The SPACE changes keep
+    /// the per-orphan count, which the SPACE term caps by its own topology,
+    /// so SPACE is priced as before.
+    pub(super) fn metadata_estimate(&self, root: BlockPtr, orphan_count: u64, orphan_fs: u64)
+        -> Result<Estimate, Error>
+    {
+        let orphan_levels = orphan_count.checked_mul(3 * 4 * (u64::from(root.level) + 2))
             .ok_or(space::Error::ENOSPC)?;
+        let fs_levels = orphan_fs.min(orphan_levels);
         let deferred = (self.heads.len() as u64)
             .checked_add(self.released_new)
             .and_then(|n| n.checked_add(self.root_changes.len() as u64))
             .and_then(|n| n.checked_add(u64::from(self.promotion.is_some())))
             .ok_or(space::Error::ENOSPC)?;
         let changes = deferred.checked_add(1)
-            .and_then(|n| n.checked_add(fs_levels))
+            .and_then(|n| n.checked_add(orphan_levels))
             .and_then(|n| n.checked_mul(3)).ok_or(space::Error::ENOSPC)?;
         Ok(Estimate {
             data_blocks: self.allocated_blocks,
