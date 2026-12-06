@@ -6123,9 +6123,7 @@ pub(crate) fn prefill_for_population(address: u64) -> Result<(), u64> {
     let fill = {
         let mapping = space.read();
         let Some(binding) = mapping
-            .vmas
-            .iter()
-            .find(|vma| vma.start.as_u64() <= address && address < vma.end.as_u64())
+            .vma_at(address)
             .and_then(|vma| vma.backing.as_ref())
         else {
             return Ok(());

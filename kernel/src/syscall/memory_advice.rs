@@ -46,9 +46,7 @@ fn range(addr: u64, length: u64, aligned: bool) -> Result<(u64, u64), u64> {
 fn covered(space_mut: &crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) -> bool {
     let mut cursor = start;
     while cursor < end {
-        if let Some(vma) = space_mut.mapping.vmas
-            .iter()
-            .find(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
+        if let Some(vma) = space_mut.mapping.vma_at(cursor)
         {
             cursor = end.min(vma.end.as_u64());
         } else {
@@ -184,9 +182,7 @@ fn populate_page(
     }
     let table = space_mut.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
-    let vma = space_mut.mapping.vmas
-        .iter()
-        .find(|v| v.contains(page.start_address()));
+    let vma = space_mut.mapping.vma_at(address);
     let private_write = vma.is_some_and(|v| {
         v.flags.contains(MmapFlags::PRIVATE)
             && v.prot.contains(crate::memory::vma::Protection::WRITE)

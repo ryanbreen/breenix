@@ -151,9 +151,7 @@ fn map_range_with_reader(
         } else {
             let requested = memory_common::round_down_to_page(addr);
             if in_range(requested)
-                && !process.mapping.vmas
-                    .iter()
-                    .any(|v| v.start.as_u64() < requested + len && requested < v.end.as_u64())
+                && process.mapping.overlapping_vma(requested, requested + len).is_none()
             {
                 requested
             } else {
@@ -164,9 +162,7 @@ fn map_range_with_reader(
                             .checked_sub(len)
                             .filter(|a| *a >= floor)
                             .ok_or(ENOMEM as u64)?;
-                        if let Some(vma) = process.mapping.vmas
-                            .iter()
-                            .find(|v| v.start.as_u64() < end && start < v.end.as_u64())
+                        if let Some(vma) = process.mapping.overlapping_vma(start, end)
                         {
                             end = vma.start.as_u64();
                         } else {
@@ -260,8 +256,7 @@ pub fn prepare_population(address: u64) -> Result<(), u64> {
     let snapshot = {
         let space = crate::memory::address_space::current().ok_or(ESRCH as u64)?;
         let mapping = space.read();
-        let vma = mapping.vmas.iter().find(|v| v.contains(VirtAddr::new(address)));
-        population_snapshot(vma, address)
+        population_snapshot(mapping.vma_at(address), address)
     };
     if let Some((object, offset, _)) = snapshot {
         match object.ensure_page(offset) {
@@ -396,19 +391,10 @@ pub fn populate_page(
     process: &mut crate::memory::address_space::SpaceMut<'_>,
     address: u64,
 ) -> Option<Result<bool, u64>> {
-    if !process.mapping.vmas
-        .iter()
-        .any(|v| v.shm.is_some() && v.contains(VirtAddr::new(address)))
-    {
-        return None;
-    }
+    let vma = process.mapping.vma_at(address).filter(|vma| vma.shm.is_some())?;
     Some((|| {
         use crate::memory::file_map::{Access, FaultOutcome};
         let table = process.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
-        let vma = process.mapping.vmas
-            .iter()
-            .find(|v| v.contains(VirtAddr::new(address)))
-            .ok_or(ENOMEM as u64)?;
         if vma.prot == Protection::NONE {
             return Err(ENOMEM as u64);
         }

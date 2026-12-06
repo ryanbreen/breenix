@@ -71,6 +71,14 @@ impl Mapping {
         }
     }
 
+    pub(crate) fn vma_at(&self, address: u64) -> Option<&Vma> {
+        self.vmas.find(address)
+    }
+
+    pub(crate) fn overlapping_vma(&self, start: u64, end: u64) -> Option<&Vma> {
+        self.vmas.overlapping(start, end).next()
+    }
+
     /// Publish a VMA after taking any pending placement out of the list.
     pub(crate) fn push_vma(&mut self, vma: Vma) {
         crate::syscall::memory_common::MmapGaps::cover(
