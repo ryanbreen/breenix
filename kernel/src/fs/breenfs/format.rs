@@ -362,7 +362,7 @@ pub struct Superblock {
     pub writer: [u8; 32],
     /// With INCOMPAT_JOURNAL: the region's first block and length, and the
     /// sequence number of the first entry that applies on top of this
-    /// generation. Offsets 296, 304 and 312; zero otherwise.
+    /// generation. Offsets 296, 304 and 312; 0 otherwise.
     pub journal_start: u64,
     pub journal_blocks: u64,
     pub journal_seq: u64,
@@ -668,7 +668,7 @@ impl Ref {
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
         need(b, 16)?;
         if b[5..8] != [0; 3]
-            || !(1..=3).contains(&b[4])
+            || !(1..=REF_KIND_JOURNAL).contains(&b[4])
             || (b.len() - 16) % 4 != 0
             || (b[4] != 3 && b.len() != 16)
             || b.len() > 16 + 256 * 4

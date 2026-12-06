@@ -5,11 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-const USAGE: &str = "usage: breenfs-sim <run|quick|full|crash|diff|fault|calibration> [options]
+const USAGE: &str = "usage: breenfs-sim <run|quick|full|crash|enospc|diff|fault|calibration> [options]
   run   [--scale full|reduced] [--rounds N] [--image PATH] [--json OUT] [--no-crash]
   quick [--json OUT]        every row at reduced scale and a small crash set
   full  [--json OUT]        full-scale rows, 21-round aging, the bounded crash set, ENOSPC
   crash [--set small|full]  the crash cases only
+  enospc [CASE]             the ENOSPC cases (journal cases need BREENFS_SIM_JOURNAL=1)
   fault SITE                one named fault site (child process of `full`)
   diff  A.json B.json
   calibration FULL.json --quick-secs S --full-secs S --out calibration.json";
@@ -77,6 +78,11 @@ pub fn main() -> i32 {
             let result = super::crash::run(&set);
             println!("{result}");
             if result["failed"].as_u64() == Some(0) { Ok(()) } else { Err("crash cases failed".into()) }
+        }
+        "enospc" => {
+            let result = super::crash::enospc(args.rest.first().map(String::as_str));
+            println!("{result}");
+            if result["failed"].as_u64() == Some(0) { Ok(()) } else { Err("ENOSPC cases failed".into()) }
         }
         "fault" => match args.rest.as_slice() {
             [site] => {
@@ -255,7 +261,7 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
         world.unmount();
     }
     let crash_json = plan.crash.map(super::crash::run);
-    let enospc_json = plan.enospc.then(|| json!({"enospc": super::crash::enospc(), "faults": super::crash::faults()}));
+    let enospc_json = plan.enospc.then(|| json!({"enospc": super::crash::enospc(None), "faults": super::crash::faults()}));
     let mut run = json!({
         "image": image.file_name().map(|n| n.to_string_lossy().to_string()),
         "scale": format!("{:?}", plan.scale),

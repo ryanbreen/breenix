@@ -3,7 +3,7 @@
 #
 #   scripts/breenfs-sim.sh quick [--variant NAME] [--json OUT]
 #   scripts/breenfs-sim.sh full  [--json OUT]
-#   scripts/breenfs-sim.sh run|crash|diff ...   (passed to the binary)
+#   scripts/breenfs-sim.sh run|crash|enospc|diff ...   (passed to the binary)
 #
 # quick: an incremental build, then the eight bbench disk rows at reduced scale
 # (3 fresh samples, medians) and the small crash set. full: full-scale rows
@@ -29,7 +29,7 @@ mode="${1:-}"
 shift || true
 case "$mode" in
 quick | full) ;;
-run | crash | diff | fault | calibration)
+run | crash | enospc | diff | fault | calibration)
     exec "$(build "$SIM" "$SIM/target")" "$mode" "$@"
     ;;
 *)

@@ -296,9 +296,13 @@ impl Committer {
     }
     /// Install N under the mount exclusion (601(4)): constant work. The
     /// publication wakes N's receipts after releasing the exclusion.
-    pub fn install(&mut self, sb: &Superblock) {
+    /// N's superblock and the flush after it completed: N is the durable
+    /// generation. The returned witness is the only key to reusing the v2
+    /// journal region (journal.rs `restart`, design 3.5).
+    pub fn install(&mut self, sb: &Superblock) -> Installed {
         self.in_flight = false;
         self.durable = sb.clone();
+        Installed { generation: sb.generation }
     }
     /// N could not be published. N+1 can no longer commit: fail the mount
     /// and N+1's receipts; the publication fails N's after the exclusion.
@@ -312,6 +316,18 @@ impl Committer {
             preemption_point();
             waiter.status.store(2, Ordering::Release);
         }
+    }
+}
+
+/// Witness that checkpoint `generation` is durable and installed. Its
+/// field is private to this module: only `Committer::install` makes one.
+#[must_use = "an install's witness restarts the v2 journal region"]
+pub struct Installed {
+    generation: u64,
+}
+impl Installed {
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 }
 

@@ -4342,9 +4342,48 @@ impl<W: Wait + 'static> BreenFs<W> {
         })?;
         // Recovery can publish orphan reclamation even if root selection fails.
         *mounts.published.lock() = Some(durable.clone());
+        // BreenFS v2 (design 3.1): with no writer to replay the journal, a
+        // read-only mount replays it into memory and mounts that view.
+        if !writable {
+            if let Some((overlay, replayed)) = Self::replay_read_only(&device, &mounts, &durable)? {
+                drop(publication);
+                let overlay_mounts = DeviceMounts::get(overlay.identity())?;
+                let overlay_publication = overlay_mounts.publication.recover();
+                *overlay_mounts.published.lock() = Some(replayed.clone());
+                return Self::mount_recovered(overlay, cache, mount, root_id, root_name, writable, boot, with_default,
+                    owner, &overlay_mounts, overlay_publication, replayed);
+            }
+        }
         Self::mount_recovered(
             device, cache, mount, root_id, root_name, writable, boot, with_default, owner, &mounts, publication, durable,
         )
+    }
+    /// A read-only mount's journal replay (design 3.1, review Minor 7 on
+    /// #3594): the entries that apply on top of `durable` are replayed and
+    /// committed into a `MemoryOverlay`, which the mount then reads. The
+    /// device is not written. `durable` stays pinned on the device for the
+    /// overlay's life, since the overlay reads its blocks through. There is no
+    /// overlay without a journal, with no entry to apply, or while a writer is live
+    /// (its own recovery replayed; readers follow its checkpoints).
+    fn replay_read_only(
+        device: &Arc<dyn BlockDevice>,
+        mounts: &Arc<DeviceMounts>,
+        durable: &Superblock,
+    ) -> Result<Option<(Arc<dyn BlockDevice>, Superblock)>, Errno> {
+        if durable.incompat & format::INCOMPAT_JOURNAL == 0
+            || mounts.writer.lock().as_ref().is_some_and(|writer| writer.strong_count() != 0)
+        {
+            return Ok(None);
+        }
+        let overlay = Arc::try_new(super::journal_apply::MemoryOverlay::new(device.clone()))
+            .map_err(|_| Errno(ENOMEM))?;
+        let (replayed, done) = super::journal_apply::replay(overlay.as_ref(), durable.clone()).map_err(commit_errno)?;
+        if done.entries == 0 {
+            return Ok(None);
+        }
+        let pin = mounts.pin(durable.generation)?;
+        overlay.hold(Box::try_new(pin).map_err(|_| Errno(ENOMEM))?);
+        Ok(Some((overlay, replayed)))
     }
     fn mount_receipt(device: &dyn BlockDevice, boot: bool, details: core::fmt::Arguments<'_>) {
         #[cfg(any(target_os = "none", target_os = "breenix"))]
@@ -6481,13 +6520,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                     state.path_cache.invalidate_attrs(ino);
                 }
                 state.publication_trim = trimmed_inode;
-                if let Some(committer) = state.committer.as_mut() {
-                    committer.install(&sb);
-                }
-                // N is durable: entries now apply on top of it, from the
-                // region's start (design 3.7).
-                if let Some(journal) = state.journal.as_mut() {
-                    journal.restart(super::journal::Installed::new(sb.generation));
+                // N is durable: journal entries now apply on top of it, from
+                // the region's start (design 3.7).
+                if let Some(installed) = state.committer.as_mut().map(|committer| committer.install(&sb)) {
+                    if let Some(journal) = state.journal.as_mut() {
+                        journal.restart(installed);
+                    }
                 }
                 state.write_join = core::mem::take(&mut frozen.write_join);
                 state.memory_wait = None;
@@ -7033,7 +7071,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // records describe, and its superblock names the sequence number of
         // the first entry after it. Records made from here on are N+1's.
         if let Some(journal) = state.journal.as_ref() {
-            let (start, blocks, seq) = (journal.start, journal.blocks, journal.next_seq);
+            let (start, blocks, seq) = (journal.start, journal.blocks, journal.next_seq());
             state.committer.as_mut().ok_or(Errno(EIO))?.set_journal(start, blocks, seq);
             if let Some(records) = state.files.journal.as_mut() { records.clear(); }
         }
@@ -7130,12 +7168,13 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// since the last entry and the bytes of each page changed since then,
     /// written to the region and followed by one flush. An `Option` miss when the
     /// journal cannot serve this fsync; the caller then takes a checkpoint.
-    fn journal_sync(&self, node: &VNode) -> Option<Result<(), Errno>> {
+    /// Success carries the `Flushed` witness the fsync acknowledges with.
+    fn journal_sync(&self, node: &VNode) -> Option<Result<super::journal::Flushed, Errno>> {
         use super::journal::{self, Writer};
         use super::journal_apply::{page_extent, Record};
-        use super::journal::fallback::note;
+        use super::journal::fallback::{self as reason, note};
         if node.map.has_dirty() {
-            if super::journal_apply::feature() { note(0); }
+            if super::journal_apply::feature() { note(reason::MAPPED_DIRTY); }
             return None;
         }
         let mut guard = match self.mutation_admission_lock(CostOp::Fsync) {
@@ -7147,29 +7186,28 @@ impl<W: Wait + 'static> BreenFs<W> {
         let touched = state.nodes.get(&node.ino).and_then(|entry| entry.touched.as_ref())
             .is_some_and(|times| times.pending());
         let unusable = [
-            state.failed,
-            state.files.log.is_some(),
-            state.overlay.is_some(),
-            journal.tainted,
-            journal.base != state.durable.generation,
-            touched,
-            !state.committer.as_ref().is_some_and(|c| !c.in_flight() && !c.read_only()),
-            !state.files.journal.as_ref().is_some_and(|records| !records.refused),
+            (state.failed, reason::FAILED),
+            (state.files.log.is_some(), reason::FROZEN),
+            (state.overlay.is_some(), reason::OVERLAY),
+            (journal.base() != state.durable.generation, reason::STALE_BASE),
+            (touched, reason::PENDING_TIMES),
+            (!state.committer.as_ref().is_some_and(|c| !c.in_flight() && !c.read_only()), reason::COMMITTER),
+            (!state.files.journal.as_ref().is_some_and(|records| !records.refused), reason::RECORDS_FAILED),
         ];
-        let fallback = |state: &mut MountState<W>, reason: usize| {
-            note(reason);
+        let fallback = |state: &mut MountState<W>, why: usize| {
+            note(why);
             if let Some(journal) = state.journal.as_mut() { journal.fallbacks += 1; }
             None
         };
-        if let Some(reason) = unusable.iter().position(|&bad| bad) {
-            return fallback(state, reason + 1);
+        if let Some(&(_, why)) = unusable.iter().find(|(bad, _)| *bad) {
+            return fallback(state, why);
         }
         let MountState { dirty, files, journal, durable, .. } = state;
         let journal = journal.as_mut().expect("journal checked above");
         let records = files.journal.as_ref().expect("records checked above");
         let mut payload = Vec::new();
         if payload.try_reserve(records.bytes.len() + 256).is_err() {
-            return fallback(state, 11);
+            return fallback(state, reason::ALLOCATION);
         }
         payload.extend_from_slice(&records.bytes);
         let mut count = records.records;
@@ -7195,29 +7233,30 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             if data > journal::INLINE_DATA_MAX { break; }
         }
-        if writer.failed || data > journal::INLINE_DATA_MAX {
-            return fallback(state, 9);
+        if writer.failed {
+            return fallback(state, reason::RECORDS_FAILED);
+        }
+        if data > journal::INLINE_DATA_MAX {
+            return fallback(state, reason::TOO_LARGE);
         }
         if count == 0 {
             // Each change is already in a flushed entry.
-            return Some(Ok(()));
+            return Some(Ok(journal.flushed()));
         }
-        let blocks = journal::entry_blocks(payload.len());
-        if !journal.fits(blocks) {
+        if !journal.fits(journal::entry_blocks(payload.len())) {
             self.inner.signal.requested.store(true, Ordering::Release);
             self.inner.signal.worker.wake();
-            return fallback(state, 10);
+            return fallback(state, reason::REGION_FULL);
         }
-        let Some(entry) = journal::encode_entry(durable.fs_uuid, journal.base, journal.next_seq,
-            self.inner.root_id, count, &payload) else { return fallback(state, 11) };
-        let device = self.inner.device.as_ref();
-        let written = super::commit::write_run(device, journal.head_block(), &entry)
-            .and_then(|()| device.flush().map_err(super::commit::Error::BlockRead));
-        if written.is_err() {
-            state.fail("journal-append", Errno(EIO));
-            return Some(Err(Errno(EIO)));
-        }
-        let _flushed = journal.complete_append(blocks, entry.len());
+        let Some(entry) = journal::encode_entry(durable.fs_uuid, journal.base(), journal.next_seq(),
+            self.inner.root_id, count, &payload) else { return fallback(state, reason::ALLOCATION) };
+        let flushed = match journal.append(self.inner.device.as_ref(), &entry) {
+            Ok(flushed) => flushed,
+            Err(_) => {
+                state.fail("journal-append", Errno(EIO));
+                return Some(Err(Errno(EIO)));
+            }
+        };
         if let Some(records) = files.journal.as_mut() { records.clear(); }
         for open in dirty.values_mut() { open.pages.logged(); }
         if journal.wants_checkpoint(0) {
@@ -7225,7 +7264,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             drop(guard);
             self.inner.signal.worker.wake();
         }
-        Some(Ok(()))
+        Some(Ok(flushed))
     }
     fn sync_generation(&self, deadline: Option<u64>, closing: bool) -> Result<(), Errno> {
         let receipt = {
@@ -7534,7 +7573,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             return report(Ok(()));
         }
         let result = match self.journal_sync(node) {
-            Some(result) => result,
+            // The journal path succeeds only on its Flushed witness (design 3.5).
+            Some(result) => result.map(super::journal::Flushed::acknowledge),
             None if node.map.has_dirty() => crate::memory::file_map::sync_range(node, 0, u64::MAX),
             None => self.sync_generation(None, false),
         };

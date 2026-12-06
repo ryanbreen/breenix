@@ -12,14 +12,17 @@
 //! (the prefix rule, design 2.2).
 //!
 //! The ordering rules this module encodes as types (design 3.5):
-//! - `Flushed` is the only witness an fsync may return success on, and only
-//!   `JournalState::complete_append` makes one, after the entry's write and
-//!   the flush that follows it have completed.
-//! - `Installed` is the only key to `JournalState::restart`, which reuses the
-//!   region from its start; only the install of a durable checkpoint makes
-//!   one, so no entry the durable checkpoint still needs is overwritten.
+//! - `Flushed` is the only witness an fsync may return success on. Its
+//!   field is private: `JournalState::append` makes one after the entry's
+//!   write and the flush after it returned, and `JournalState::flushed`
+//!   when the records so far are already in flushed entries.
+//! - `commit::Installed` is the only key to `JournalState::restart`, which
+//!   reuses the region from its start. Only `Committer::install` makes one,
+//!   so no entry the durable checkpoint still needs is overwritten.
+use super::commit;
 use super::crc32c;
 use super::format::{BLOCK_SIZE, Inode, Time};
+use crate::block::BlockDevice;
 use alloc::vec::Vec;
 
 pub const ENTRY_MAGIC: [u8; 8] = *b"BFSJENT1";
@@ -37,9 +40,20 @@ pub const CHECKPOINT_AT_PERMILLE: u64 = 500;
 /// for the simulator (design 11).
 pub mod fallback {
     use core::sync::atomic::{AtomicU64, Ordering};
-    pub const NAMES: [&str; 12] = ["mapped-dirty", "failed", "frozen", "overlay", "tainted", "stale-base",
+    pub const MAPPED_DIRTY: usize = 0;
+    pub const FAILED: usize = 1;
+    pub const FROZEN: usize = 2;
+    pub const OVERLAY: usize = 3;
+    pub const STALE_BASE: usize = 4;
+    pub const PENDING_TIMES: usize = 5;
+    pub const COMMITTER: usize = 6;
+    pub const RECORDS_FAILED: usize = 7;
+    pub const TOO_LARGE: usize = 8;
+    pub const REGION_FULL: usize = 9;
+    pub const ALLOCATION: usize = 10;
+    pub const NAMES: [&str; 11] = ["mapped-dirty", "failed", "frozen", "overlay", "stale-base",
         "pending-times", "committer", "records-failed", "too-large", "region-full", "allocation"];
-    pub static COUNTS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    pub static COUNTS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
     pub fn note(reason: usize) {
         COUNTS[reason].fetch_add(1, Ordering::Relaxed);
     }
@@ -79,7 +93,7 @@ pub struct Header {
 
 impl Header {
     pub fn parse(block: &[u8]) -> Option<Self> {
-        if block.len() < HEADER_BYTES || block[..8] != ENTRY_MAGIC || u32le(block, 12) != 1 {
+        if block.len() < HEADER_BYTES || block[..8] != ENTRY_MAGIC || u32le(block, 12) != 1 || block[60..64] != [0; 4] {
             return None;
         }
         let mut uuid = [0; 16];
@@ -145,12 +159,15 @@ pub enum ScanEnd {
 /// Read the entries that apply on top of checkpoint `base`, from the
 /// region's start and `first_seq`, calling `apply` with each one's header
 /// and payload in order. Returns why the scan stopped and the next sequence
-/// number. `read(block, bytes)` reads whole region-relative blocks.
+/// number. `read(block, bytes)` reads whole region-relative blocks. A
+/// refused entry buffer is `nomem()`, not an end of the prefix: the
+/// entries after it may hold acknowledged fsyncs (review Minor 3 on #3594).
 pub fn scan<E>(
     blocks: u64,
     uuid: [u8; 16],
     base: u64,
     first_seq: u64,
+    nomem: impl Fn() -> E,
     mut read: impl FnMut(u64, &mut [u8]) -> Result<(), E>,
     mut apply: impl FnMut(&Header, &[u8]) -> Result<(), E>,
 ) -> Result<(ScanEnd, u64), E> {
@@ -170,7 +187,7 @@ pub fn scan<E>(
         };
         let len = header.blocks as usize * BLOCK_SIZE;
         if entry.try_reserve_exact(len.saturating_sub(entry.len())).is_err() {
-            return Ok((ScanEnd::Header, seq));
+            return Err(nomem());
         }
         entry.resize(len, 0);
         entry[..BLOCK_SIZE].copy_from_slice(&first);
@@ -186,23 +203,22 @@ pub fn scan<E>(
     }
 }
 
-/// Witness that the records before `seq` are durable: the entry
-/// holding it was written and a flush after it completed.
-#[derive(Clone, Copy, Debug)]
+/// Witness that the records before `through` are durable: each entry
+/// holding them was written and a flush after it completed. Only
+/// `JournalState::append`, after its write and flush return, and
+/// `JournalState::flushed` make one; fsync acknowledges success with it.
+#[derive(Debug)]
+#[must_use = "an fsync acknowledges success with its Flushed witness"]
 pub struct Flushed {
-    pub through: u64,
+    through: u64,
 }
-
-/// Witness that checkpoint `generation` is durable (its superblock and the
-/// flush after it completed) and installed.
-pub struct Installed {
-    generation: u64,
-}
-impl Installed {
-    /// Made only by a checkpoint's install, from the durable superblock.
-    pub fn new(generation: u64) -> Self {
-        Self { generation }
+impl Flushed {
+    /// The first sequence number the witness does not cover.
+    pub fn through(&self) -> u64 {
+        self.through
     }
+    /// fsync's success: consumes the witness.
+    pub fn acknowledge(self) {}
 }
 
 /// The mount's journal: where the next entry goes and what it applies to.
@@ -211,15 +227,12 @@ pub struct JournalState {
     pub start: u64,
     pub blocks: u64,
     /// The durable checkpoint entries apply on top of.
-    pub base: u64,
+    base: u64,
     /// The next entry's sequence number.
-    pub next_seq: u64,
+    next_seq: u64,
     /// Region-relative block of the next entry.
-    pub head: u64,
-    /// A change the journal cannot express was made since `base`: fsync
-    /// takes a checkpoint until the next install.
-    pub tainted: bool,
-    /// Counters (design 10): entries, bytes, data bytes, fallbacks.
+    head: u64,
+    /// Counters (design 10): entries, bytes, fallbacks.
     pub entries: u64,
     pub entry_bytes: u64,
     pub fallbacks: u64,
@@ -227,7 +240,13 @@ pub struct JournalState {
 
 impl JournalState {
     pub fn new(start: u64, blocks: u64, base: u64, next_seq: u64) -> Self {
-        Self { start, blocks, base, next_seq, head: 0, tainted: false, entries: 0, entry_bytes: 0, fallbacks: 0 }
+        Self { start, blocks, base, next_seq, head: 0, entries: 0, entry_bytes: 0, fallbacks: 0 }
+    }
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
     }
     /// Whether an entry of `blocks` blocks fits after the head.
     pub fn fits(&self, blocks: u64) -> bool {
@@ -238,25 +257,34 @@ impl JournalState {
     pub fn wants_checkpoint(&self, pending: usize) -> bool {
         (self.head + entry_blocks(pending)) * 1000 >= self.blocks * CHECKPOINT_AT_PERMILLE
     }
-    /// The device block of the next entry.
-    pub fn head_block(&self) -> u64 {
-        self.start + self.head
-    }
-    /// Record a completed entry write and the flush after it.
-    pub fn complete_append(&mut self, blocks: u64, bytes: usize) -> Flushed {
+    /// Write `entry` (encoded for `next_seq`, `encode_entry`) at the head,
+    /// flush, and only then advance: the witness exists only once the write
+    /// and the flush after it returned. A failure leaves the state as it was.
+    pub fn append(&mut self, device: &dyn BlockDevice, entry: &[u8]) -> Result<Flushed, commit::Error> {
+        let blocks = (entry.len() / BLOCK_SIZE) as u64;
+        if entry.len() % BLOCK_SIZE != 0 || !self.fits(blocks) {
+            return Err(commit::Error::EIO);
+        }
+        commit::write_run(device, self.start + self.head, entry)?;
+        device.flush().map_err(commit::Error::BlockRead)?;
         self.head += blocks;
         self.next_seq += 1;
         self.entries += 1;
-        self.entry_bytes += bytes as u64;
+        self.entry_bytes += entry.len() as u64;
+        Ok(Flushed { through: self.next_seq })
+    }
+    /// The witness for an fsync with no new records to write: `next_seq` advances
+    /// only in `append`, after its flush, and `restart` only after a durable
+    /// install, so the records before `next_seq` are durable.
+    pub fn flushed(&self) -> Flushed {
         Flushed { through: self.next_seq }
     }
     /// Reuse the region from its start for entries on top of the installed
     /// checkpoint. Entries left in the region name an older base and stop
     /// the scan.
-    pub fn restart(&mut self, installed: Installed) {
-        self.base = installed.generation;
+    pub fn restart(&mut self, installed: commit::Installed) {
+        self.base = installed.generation();
         self.head = 0;
-        self.tainted = false;
     }
 }
 

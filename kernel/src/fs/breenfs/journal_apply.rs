@@ -9,6 +9,7 @@
 use super::btree::NodeStore;
 use super::commit::{self, Committer};
 use super::format::{self, Inode, Superblock, Time, BLOCK_SIZE};
+use alloc::vec::Vec;
 use super::journal::{self, tag, Reader, Writer};
 use super::ops::{self, Files, SetAttr};
 use crate::block::BlockDevice;
@@ -25,6 +26,8 @@ pub fn feature() -> bool {
 /// Recoveries that applied at least one entry, and the entries applied.
 pub static REPLAYS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static REPLAYED_ENTRIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Superseded DATA records replays skipped (design 4.1).
+pub static REPLAY_SKIPPED_DATA: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// Free blocks of the last replay's base checkpoint and of the checkpoint it
 /// committed, so the replay reserve (design 4) can be measured.
 pub static REPLAY_FREE_BEFORE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -325,20 +328,125 @@ pub fn merge_inode(current: &mut Inode, before: &Inode, after: &Inode) {
         atime, mtime, ctime, btime);
 }
 
-/// Apply one entry's payload: its records, in order.
+/// The DATA records a replay skips (design 4.1): each one a later DATA
+/// record of the same file page supersedes with no change of that file's
+/// size, and no create of its inode number, between them. The later
+/// record carries the page's bytes at its own time, which cover the
+/// earlier record's (the size did not shrink), and sets mtime and ctime
+/// itself, so applying only the later one leaves the same file. Records
+/// are numbered by their position in the prefix (ordinals).
+pub struct Supersede {
+    ordinals: Vec<u64>,
+    next: usize,
+    at: u64,
+}
+
+impl Supersede {
+    /// Whether the record at the next ordinal is skipped.
+    fn skip(&mut self) -> bool {
+        let at = self.at;
+        self.at += 1;
+        while self.ordinals.get(self.next).is_some_and(|&o| o < at) {
+            self.next += 1;
+        }
+        self.ordinals.get(self.next) == Some(&at)
+    }
+}
+
+fn nomem() -> commit::Error {
+    commit::Error::BlockRead(crate::block::BlockError::OutOfMemory)
+}
+
+fn ops_error(error: ops::Error) -> commit::Error {
+    if error == ops::Error::ENOMEM { nomem() } else { commit::Error::EIO }
+}
+
+/// The first replay pass: read the prefix and find the superseded DATA
+/// records. Allocation refusal is ENOMEM.
+fn supersede(device: &dyn BlockDevice, chosen: &Superblock) -> Result<Supersede, commit::Error> {
+    // (ino, page, ordinal) per DATA record; (ino, ordinal, first page) per
+    // record that ends the runs of the file's pages from `first page` on: a
+    // shrink (an INODE size decrease or a TRIM) from the page it cuts, and a
+    // trim step or a create of the ino number from page 0. Growth ends no
+    // run: it cannot make a later record of a page shorter than an earlier.
+    let mut data: Vec<(u64, u64, u64)> = Vec::new();
+    let mut barriers: Vec<(u64, u64, u64)> = Vec::new();
+    let page_of = |size: u64| size / BLOCK_SIZE as u64;
+    let mut ordinal = 0u64;
+    journal::scan(
+        chosen.journal_blocks,
+        chosen.fs_uuid,
+        chosen.generation,
+        chosen.journal_seq,
+        nomem,
+        |block, bytes| commit::read_into(device, chosen.journal_start + block, bytes),
+        |_, payload| {
+            let mut reader = Reader::new(payload);
+            while !reader.done() {
+                let (record, body) = reader.record().ok_or(commit::Error::EIO)?;
+                let barrier = match Record::decode(record, body).ok_or(commit::Error::EIO)? {
+                    Record::Data { ino, offset, .. } => {
+                        data.try_reserve(1).map_err(|_| nomem())?;
+                        data.push((ino, offset / BLOCK_SIZE as u64, ordinal));
+                        None
+                    }
+                    Record::Inode { ino, before, after } if after.size < before.size => Some((ino, page_of(after.size))),
+                    Record::Trim { ino, size } => Some((ino, page_of(size))),
+                    Record::TrimStep { ino } | Record::Create { ino, .. } => Some((ino, 0)),
+                    _ => None,
+                };
+                if let Some((ino, first)) = barrier {
+                    barriers.try_reserve(1).map_err(|_| nomem())?;
+                    barriers.push((ino, ordinal, first));
+                }
+                ordinal += 1;
+            }
+            Ok(())
+        },
+    )?;
+    data.sort_unstable();
+    barriers.sort_unstable();
+    let mut ordinals = Vec::new();
+    ordinals.try_reserve_exact(data.len()).map_err(|_| nomem())?;
+    for pair in data.windows(2) {
+        let ((ino, page, earlier), (next_ino, next_page, later)) = (pair[0], pair[1]);
+        if (ino, page) != (next_ino, next_page) {
+            continue;
+        }
+        // The barriers of `ino` between the two records, in ordinal order.
+        let from = barriers.partition_point(|&(b, at, _)| (b, at) <= (ino, earlier));
+        let ended = barriers[from..].iter()
+            .take_while(|&&(b, at, _)| (b, at) < (ino, later))
+            .any(|&(_, _, first)| first <= page);
+        if !ended {
+            ordinals.push(earlier);
+        }
+    }
+    ordinals.sort_unstable();
+    Ok(Supersede { ordinals, next: 0, at: 0 })
+}
+
+/// Apply one entry's payload: its records, in order, without the DATA
+/// records `skip` supersedes. Returns the records applied and skipped.
 pub fn apply_payload<S: NodeStore>(
     files: &mut Files<'_, S>,
     device: &dyn BlockDevice,
     payload: &[u8],
-) -> Result<usize, ops::Error> {
+    skip: &mut Supersede,
+) -> Result<(usize, usize), ops::Error> {
     let mut reader = Reader::new(payload);
-    let mut applied = 0;
+    let (mut applied, mut skipped) = (0, 0);
     while !reader.done() {
         let (record, body) = reader.record().ok_or(ops::Error::EIO)?;
-        Record::decode(record, body).ok_or(ops::Error::EIO)?.apply(files, device)?;
+        let record = Record::decode(record, body).ok_or(ops::Error::EIO)?;
+        if skip.skip() {
+            skipped += 1;
+            continue;
+        }
+        record.apply(files, device)?;
         applied += 1;
     }
-    Ok(applied)
+    Ok((applied, skipped))
 }
 
 /// What a recovery replay did (design 3.2).
@@ -346,9 +454,51 @@ pub fn apply_payload<S: NodeStore>(
 pub struct Replayed {
     pub entries: u64,
     pub records: u64,
+    /// Superseded DATA records not applied (design 4.1).
+    pub skipped: u64,
     pub end: Option<journal::ScanEnd>,
+    /// The sequence number after the last entry applied.
+    pub next_seq: u64,
 }
 
+/// Apply the journal of the durable checkpoint `chosen` to a writable view
+/// of it, in memory. There is no view when no entry applies.
+pub fn replay_view<'d>(
+    device: &'d dyn BlockDevice,
+    chosen: &Superblock,
+) -> Result<(Option<Files<'d, commit::DeviceStore<'d>>>, Replayed), commit::Error> {
+    let mut done = Replayed { next_seq: chosen.journal_seq, ..Replayed::default() };
+    if chosen.incompat & format::INCOMPAT_JOURNAL == 0 {
+        return Ok((None, done));
+    }
+    let mut skip = supersede(device, chosen)?;
+    let mut files: Option<Files<'d, commit::DeviceStore<'d>>> = None;
+    let (end, next_seq) = journal::scan(
+        chosen.journal_blocks,
+        chosen.fs_uuid,
+        chosen.generation,
+        chosen.journal_seq,
+        nomem,
+        |block, bytes| commit::read_into(device, chosen.journal_start + block, bytes),
+        |header, payload| {
+            if files.is_none() {
+                files = Some(Files::new(commit::DeviceStore(device), chosen, header.root, true).map_err(ops_error)?);
+            }
+            let view = files.as_mut().ok_or(commit::Error::EIO)?;
+            let (records, skipped) = apply_payload(view, device, payload, &mut skip).map_err(ops_error)?;
+            if (records + skipped) as u64 != u64::from(header.records) {
+                return Err(commit::Error::EIO);
+            }
+            done.entries += 1;
+            done.records += records as u64;
+            done.skipped += skipped as u64;
+            Ok(())
+        },
+    )?;
+    done.end = Some(end);
+    done.next_seq = next_seq;
+    Ok((files, done))
+}
 
 /// Replay the journal of the durable checkpoint `chosen` onto it and, when
 /// any entry applied, commit the result as checkpoint `chosen + 1` (whose
@@ -356,68 +506,111 @@ pub struct Replayed {
 /// checkpoint with an empty journal. Without a journal, or with no entry,
 /// `chosen` is returned unchanged.
 pub fn replay(device: &dyn BlockDevice, chosen: Superblock) -> Result<(Superblock, Replayed), commit::Error> {
-    let mut done = Replayed::default();
-    if chosen.incompat & format::INCOMPAT_JOURNAL == 0 {
-        return Ok((chosen, done));
-    }
-    let mut files: Option<Files<'_, commit::DeviceStore<'_>>> = None;
-    let mut failed = None;
-    let (end, next_seq) = journal::scan(
-        chosen.journal_blocks,
-        chosen.fs_uuid,
-        chosen.generation,
-        chosen.journal_seq,
-        |block, bytes| commit::read_into(device, chosen.journal_start + block, bytes),
-        |header, payload| {
-            if failed.is_some() {
-                return Ok(());
-            }
-            if files.is_none() {
-                match Files::new(commit::DeviceStore(device), &chosen, header.root, true) {
-                    Ok(view) => files = Some(view),
-                    Err(error) => {
-                        failed = Some(error);
-                        return Ok(());
-                    }
-                }
-            }
-            match apply_payload(files.as_mut().expect("replay view"), device, payload) {
-                Ok(records) => {
-                    done.entries += 1;
-                    done.records += records as u64;
-                }
-                Err(error) => failed = Some(error),
-            }
-            Ok(())
-        },
-    )?;
-    done.end = Some(end);
-    if failed.is_some() {
-        return Err(commit::Error::EIO);
-    }
+    let (files, done) = replay_view(device, &chosen)?;
     let Some(mut files) = files else { return Ok((chosen, done)) };
     REPLAYS.fetch_add(1, Ordering::Relaxed);
     REPLAYED_ENTRIES.fetch_add(done.entries, Ordering::Relaxed);
+    REPLAY_SKIPPED_DATA.fetch_add(done.skipped, Ordering::Relaxed);
     let mut committer = Committer::new(chosen.clone());
-    committer.set_journal(chosen.journal_start, chosen.journal_blocks, next_seq);
+    committer.set_journal(chosen.journal_start, chosen.journal_blocks, done.next_seq);
     let sb = files.fsync(device, &mut committer).map_err(|_| commit::Error::EIO)?;
     REPLAY_FREE_BEFORE.store(chosen.free_blocks, Ordering::Relaxed);
     REPLAY_FREE_AFTER.store(sb.free_blocks, Ordering::Relaxed);
     Ok((sb, done))
 }
 
+/// A read-only mount's view of a device after a replay in memory (design
+/// 3.1, review Minor 7 on #3594): writes land in RAM, reads return a written
+/// sector or else the device's. Writes do not reach the device. The overlay has
+/// its own identity, so its cache entries and mount registry are its own;
+/// `hold` keeps what the mount must keep alive with it (a pin of the
+/// replay's base generation on the device's registry, so no writer reuses
+/// a block the overlay still reads through to).
+pub struct MemoryOverlay {
+    inner: alloc::sync::Arc<dyn BlockDevice>,
+    sectors: spin::Mutex<super::ordered::OrderedMap<u64, alloc::boxed::Box<[u8]>>>,
+    hold: spin::Mutex<Option<alloc::boxed::Box<dyn Send + Sync>>>,
+}
+
+impl MemoryOverlay {
+    pub fn new(inner: alloc::sync::Arc<dyn BlockDevice>) -> Self {
+        Self { inner, sectors: spin::Mutex::new(super::ordered::OrderedMap::new()), hold: spin::Mutex::new(None) }
+    }
+    pub fn hold(&self, keep: alloc::boxed::Box<dyn Send + Sync>) {
+        *self.hold.lock() = Some(keep);
+    }
+    /// Sectors held in memory.
+    pub fn sectors(&self) -> usize {
+        self.sectors.lock().len()
+    }
+}
+
+impl BlockDevice for MemoryOverlay {
+    fn read_block(&self, block_num: u64, buf: &mut [u8]) -> Result<(), crate::block::BlockError> {
+        let size = self.inner.block_size();
+        if let Some(sector) = self.sectors.lock().get(&block_num) {
+            buf.get_mut(..size).ok_or(crate::block::BlockError::IoError)?.copy_from_slice(sector);
+            return Ok(());
+        }
+        self.inner.read_block(block_num, buf)
+    }
+    fn read_blocks(&self, start_block: u64, block_count: usize, buf: &mut [u8]) -> Result<(), crate::block::BlockError> {
+        let size = self.inner.block_size();
+        let end = start_block.checked_add(block_count as u64).ok_or(crate::block::BlockError::IoError)?;
+        if buf.len() < block_count.saturating_mul(size) {
+            return Err(crate::block::BlockError::IoError);
+        }
+        let any = self.sectors.lock().range(start_block..end).next().is_some();
+        if !any {
+            return self.inner.read_blocks(start_block, block_count, buf);
+        }
+        for i in 0..block_count {
+            self.read_block(start_block + i as u64, &mut buf[i * size..(i + 1) * size])?;
+        }
+        Ok(())
+    }
+    fn write_block(&self, block_num: u64, buf: &[u8]) -> Result<(), crate::block::BlockError> {
+        let size = self.inner.block_size();
+        let bytes = buf.get(..size).ok_or(crate::block::BlockError::IoError)?;
+        if block_num >= self.inner.num_blocks() {
+            return Err(crate::block::BlockError::OutOfBounds);
+        }
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(size).map_err(|_| crate::block::BlockError::OutOfMemory)?;
+        copy.extend_from_slice(bytes);
+        self.sectors.lock().put(block_num, copy.into_boxed_slice()).map_err(|_| crate::block::BlockError::OutOfMemory)?;
+        Ok(())
+    }
+    fn block_size(&self) -> usize {
+        self.inner.block_size()
+    }
+    fn num_blocks(&self) -> u64 {
+        self.inner.num_blocks()
+    }
+    fn flush(&self) -> Result<(), crate::block::BlockError> {
+        Ok(())
+    }
+}
+
 /// Give a v1 volume its journal region (design 2.1): one JOURNAL extent
 /// allocated like any other, published by one checkpoint whose superblock
-/// sets incompat JOURNAL and names the region.
-pub fn add_region(device: &dyn BlockDevice, chosen: Superblock, blocks: u64) -> Result<Superblock, commit::Error> {
+/// sets incompat JOURNAL and names the region. No superblock is returned when
+/// the free space holds no contiguous run of `blocks` (review Minor 4 on
+/// #3594): the volume stays v1 and mounts without a journal, unwritten.
+pub fn add_region(device: &dyn BlockDevice, chosen: Superblock, blocks: u64) -> Result<Option<Superblock>, commit::Error> {
+    use super::txn::Error as TxnError;
     let store = commit::DeviceStore(device);
     let mut txn = super::txn::Transaction::new(&store, chosen.space_root, chosen.generation + 1)
         .map_err(|_| commit::Error::EIO)?;
-    let start = txn.allocate_journal(blocks).map_err(|_| commit::Error::EIO)?;
+    let start = match txn.allocate_journal(blocks) {
+        Ok(start) => start,
+        Err(TxnError::Invalid | TxnError::Space(super::space::Error::ENOSPC)) => return Ok(None),
+        Err(_) => return Err(commit::Error::EIO),
+    };
     let mut committer = Committer::new(chosen.clone());
     committer.set_journal(start, blocks, 1);
-    let data: alloc::collections::BTreeMap<u64, alloc::vec::Vec<u8>> = alloc::collections::BTreeMap::new();
-    committer.commit(device, &mut txn, &data)
+    let data: alloc::collections::BTreeMap<u64, Vec<u8>> = alloc::collections::BTreeMap::new();
+    committer.commit(device, &mut txn, &data).map(Some)
 }
 
 /// The bytes of one page of a file for a DATA record: the page cut at the

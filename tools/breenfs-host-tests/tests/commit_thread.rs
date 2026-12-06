@@ -155,7 +155,8 @@ mod hold {
                 None,
                 "receipt completed before publication result"
             );
-            committer.install(prepared.superblock());
+            let installed = committer.install(prepared.superblock());
+            assert_eq!(installed.generation(), prepared.superblock().generation);
             frozen.wake(result.map_err(|_| Error::EIO));
             assert_eq!(receipt.result(), Some(Ok(())));
             let events = dev.events();
@@ -232,7 +233,8 @@ fn fsync_waits_for_the_generation_it_joined() {
     let group = WriteGroup::hold(&dev, Arc::new(|| {}));
     let result = prepared.write_cached(&cache, &dev, &group, &mut Vec::new());
     assert_eq!(result, Ok(()));
-    committer.install(prepared.superblock());
+    let installed = committer.install(prepared.superblock());
+    assert_eq!(installed.generation(), prepared.superblock().generation);
     frozen.wake(result.map_err(|_| Error::EIO));
     assert_eq!(first.result(), Some(Ok(())));
     assert_eq!(second.result(), None, "G's flush acknowledged G+1");

@@ -1,10 +1,12 @@
 # BreenFS v2 design
 
-Status: M0 design and the M1 prototype (fsync on the journal), 2026-12-06. Option B of the
-storage and memory assessment (ruling DEV-295): format v1 stays the checkpoint format, a
-journal region carries logical records between checkpoints, and the namespace and metadata
-move into one page cache. The M1 code compiles into the kernel and the simulator behind a
-mount feature (`journal_apply::FEATURE`) that no kernel code sets. Numbers are the
+Status: M0 design and the M1 prototype (fsync on the journal), with the DEV-297(3) review
+fixes (10.3), 2026-12-06. Option B of the storage and memory assessment (ruling DEV-295):
+format v1 stays the checkpoint format, a journal region carries logical records between
+checkpoints, and the namespace and metadata move into one page cache. The M1 code compiles
+into the kernel and the simulator behind a mount feature (`journal_apply::FEATURE`) that is set
+only when the kernel is built with `BREENIX_BREENFS_JOURNAL=1`, a test build for the first rig
+check (`rig-check-1.md`). Numbers are the
 simulator's (`tools/breenfs-sim`), judged with the fsync bias correction of 9.1. Iterations
 are logged in `iterations.md`; carried findings are in `NOTES.md`.
 
@@ -38,14 +40,21 @@ rig). v2 splits durability from publication:
 | Region | One extent of `journal_blocks` blocks, a REF item of kind 4 (`Kind::Journal`, refcount 1, no data CRCs), 1 to 65,536 blocks; M1 uses 2,048 (8 MiB) |
 | Space accounting | The region is allocated like any extent, so `free_blocks` excludes it and the checker counts the superblock's reference |
 
+<!-- claim-lint:ok: host test scrub_passes_the_journal_region in tools/breenfs-host-tests/src/recovery_step.rs (the region adds 0 bad nodes); simulator ENOSPC case no-region, 1 of 1 passing (iteration 14) -->
 A v1 volume gains the region **in place** at its first writable mount by new code
 (`journal_apply::add_region`): one transaction allocates the extent, and one checkpoint
 whose superblock sets the bit publishes it. This settles the assessment's week-1 question
 (in place, not host-side conversion): the allocation is an ordinary v1 transaction, and the
 superblock write is the commit point, so a crash before it leaves a v1 volume with the
-extent unallocated. A v1 reader refuses the volume afterwards (an unknown incompat bit),
-which is the intended effect of an incompat feature. `breenfs-check` accepts the bit, the
-fields and REF kind 4 (`tools/breenfs/src/check/slots.rs`, `walk.rs`).
+extent unallocated. If the free space holds no contiguous run of the region's size (a
+nearly full or fragmented volume), the conversion is skipped before anything is written and
+the volume mounts as v1 without a journal; a later mount tries again (review Minor 4; the
+simulator's `no-region` case). A v1 reader refuses the volume afterwards (an unknown incompat
+bit), which is the intended effect of an incompat feature. `breenfs-check` accepts the bit,
+the fields and REF kind 4 (`tools/breenfs/src/check/slots.rs`, `walk.rs`), and so do the
+kernel's REF decoder and the scrubber, which reads none of the region's blocks (each entry
+carries its own CRC). Before this round both refused kind 4, so a scrub of a journalled
+volume recorded the region as a bad node (host test `scrub_passes_the_journal_region`).
 
 ### 2.2 Entries
 
@@ -59,9 +68,10 @@ An entry is one device write of whole blocks at the region's head:
 | 16..32 | filesystem uuid |
 | 32..40 | `base`: the checkpoint generation the entry applies on top of |
 | 40..48 | `seq`: the entry's sequence number |
-| 48..52 | blocks in the entry |
-| 52..56 | payload bytes |
-| 56..64 | records in the payload |
+| 48..52 | blocks in the entry (u32) |
+| 52..56 | payload bytes (u32) |
+| 56..60 | records in the payload (u32); replay fails with EIO if the payload decodes to a different count |
+| 60..64 | reserved, must read 0 (`Header::parse` refuses an entry otherwise) |
 | 64..72 | id of the root the records apply to |
 | 72.. | payload, then padding to a block boundary |
 
@@ -76,27 +86,37 @@ scan rather than apply.
 
 The payload is a sequence of records, each `tag: u8, length: u32, body`. The vocabulary is
 D2's `Change` log (vfs.rs), which already describes each namespace change of an open
-generation in a form that replays onto another view, plus DATA:
+generation in a form that replays onto another view, plus DATA. Field encodings: integers
+little-endian; a time is seconds (i64) then nanoseconds (u32); a name, target or value is a
+u32 length then its bytes; an optional field is a u8 flag (0 absent, 1 present) then the
+field; an inode is its 128-byte on-disk encoding.
 
-| Tag | Record | Body |
+| Tag | Record | Body, in order |
 |---|---|---|
-| 1 | INODE | ino and the full inode (merged on replay) |
+| 1 | INODE | ino (u64), the inode before and after the change; replay sets the fields that differ |
 | 2 | TOUCH | ino, atime, mtime, ctime |
-| 3 | SNAPSHOT | name, source root, new root id, read-only flag |
-| 4-6 | CREATE_ROOT, RENAME_ROOT, DELETE_ROOT | root names and ids |
-| 7 | SETATTR | ino and the changed attributes |
-| 8 | CREATE | parent, name, the new inode, symlink target |
-| 9 | LINK | ino, parent, name |
-| 10 | REMOVE | parent, name, expected ino, directory flag |
-| 11 | RENAME | source and target parents and names, mode, the victim |
-| 12, 13 | TRIM, TRIM_STEP | a truncation and its stepwise extent release |
-| 14 | XATTR | ino, name, value or removal |
-| 15 | DATA | ino, offset, mtime, ctime, the page's bytes cut at the file size |
+| 3 | SNAPSHOT | name, read-only flag (u8), the id the snapshot received (u64); replay checks the id |
+| 4 | CREATE_ROOT | name, time, the id the root received; replay checks the id |
+| 5 | RENAME_ROOT | old name, new name |
+| 6 | DELETE_ROOT | name |
+| 7 | SETATTR | ino, optional mode, uid, gid (u32 each), optional atime and mtime, the operation's time |
+| 8 | CREATE | parent ino, name, the new inode, optional symlink target, time, the ino it received; replay checks the ino |
+| 9 | LINK | ino, parent ino, name, time |
+| 10 | REMOVE | parent ino, name, directory flag (u8), time |
+| 11 | RENAME | source parent ino, source name, target parent ino, target name, time |
+| 12 | TRIM | ino, new size (u64) |
+| 13 | TRIM_STEP | ino |
+| 14 | XATTR | ino, name, optional value (absent: removal), time |
+| 15 | DATA | ino, byte offset (u64, page-aligned), mtime, ctime, the page's bytes cut at the file size |
 
-Tag values are part of the format. A multi-object operation (a rename across directories,
-an overwriting rename, a link) is one record, so no entry can hold half of one. Encoding and
-decoding are `journal_apply::Record::{encode, decode}`; replay is `Record::apply`, which
-calls the same `Files` methods as `Change::replay`.
+<!-- claim-lint:ok: checked in vfs.rs rename, which returns EINVAL for RenameMode::Exchange before any record; the full crash set with the journal recovers 2,362 of 2,362 rename cases (iteration 19) -->
+Tag values and these layouts are part of the format. A multi-object operation (a rename
+across directories, an overwriting rename, a link) is one record, so no entry can hold half of
+one. RENAME carries no mode: an exchange is refused with EINVAL and a no-replace rename is
+checked before its record exists, so every recorded rename is a plain replacing rename, and
+its victim is whatever the target name holds in the state replay reaches, which is the state
+the original saw. Encoding and decoding are `journal_apply::Record::{encode, decode}`; replay
+is `Record::apply`, which calls the same `Files` methods as `Change::replay`.
 
 ## 3. The crash contract
 
@@ -109,6 +129,18 @@ an entry (M1) or once its writeback completed and its extent record was appended
 later, 3.3). Compared with v1, this keeps fsync durability and the rename promise (3.6), and
 is weaker in one way: data written without fsync can recover without the bytes whose
 writeback had not completed.
+
+<!-- claim-lint:ok: simulator ENOSPC case read-only-replay, 1 of 1 passing with 0 device writes and 0 flushes (iteration 17); full crash set with the journal, 6,449 of 6,449 images (iteration 19) -->
+The promise holds on every mount after the crash, read-only ones included. A writable
+mount replays the journal and commits the result before it is exposed (3.2). A read-only
+mount, when no writable mount of the device is live, replays the same entries into memory:
+the replay commits into a RAM overlay of the device (`journal_apply::MemoryOverlay`) and the
+mount reads that view, so nothing is written to the media. The overlay reads the base
+checkpoint's blocks through to the device, so the mount pins that generation on the device
+while it lives, and a writer that mounts later cannot reuse those blocks. While a writable
+mount is live, a read-only mount follows its published checkpoints as in v1: the writer's
+own recovery replayed the crash's entries, and entries it wrote since are not visible to
+read-only mounts until a checkpoint publishes them (open question 7).
 
 ### 3.2 Why the prefix holds in M1
 
@@ -126,11 +158,24 @@ writeback had not completed.
    checkpoint (`base == durable generation`), and the region is reused only after the next
    checkpoint is installed (3.5), so no entry needed by the durable checkpoint is
    overwritten.
+   <!-- claim-lint:ok: simulator fault site journal-scan, 1 of 1 passing (iteration 14) -->
+5. Only a header or CRC failure ends the prefix. A refused allocation while scanning (an
+   entry's buffer can be as large as the region) fails recovery with ENOMEM, so the mount can
+   be retried. It never ends the log early. Ending early would commit M+1 with a `journal_seq`
+   that strands the remaining entries, acknowledged ones included (review Minor 3; the
+   simulator's `journal-scan` fault site).
+6. Recovery order on a writable mount: choose *M*; decide writability on *M* before any
+   write (D10, DEV-225(4a)); repair slots; replay and commit M+1 (or convert a v1 volume);
+   then price the cleanup service's recovery certificate on the checkpoint just committed,
+   and run it from there. A certificate priced on *M* would be refused as stale once M+1
+   exists (review Minor 2; host test `single_root_recovery_certifies_after_the_journal_replay`,
+   a below-R0 single-ROOT cut with one entry, which failed to mount before).
 
 The simulator's bounded crash suite checks this: 6,449 crash images from 1,245 workloads
 recover to an allowed state and pass `breenfs-check --full`, 4,102 of them through a replay
-of 4,892 entries in total, and 1,816 are checked against the last acknowledged fsync. Its
-negative control (a device that loses its last completed flush) fails 12 of 135 images.
+of 4,892 entries in total (9 superseded DATA records skipped), and 1,816 are checked against
+the last acknowledged fsync. Its negative control (a device that loses its last completed
+flush) fails 12 of 135 images.
 
 ### 3.3 Data ordering
 
@@ -176,14 +221,24 @@ returns. The simulator measures M1 at one flush per fsync (10).
 ### 3.5 Ordering rules as types
 
 Following SquirrelFS's method, the rules whose violation loses data are tokens the type
-checker enforces (journal.rs):
+checker enforces. Each token's field is private to the module that creates it, so code
+elsewhere cannot build one:
 
-- `Flushed { through }` is what an fsync returns success on. Only
-  `JournalState::complete_append` creates one, and it takes the entry's write and the flush
-  after it as completed.
-- `Installed` is the only argument `JournalState::restart` accepts (the region is reused
-  from its start). Only the install of a durable checkpoint creates one, so the region is not
+- `journal::Flushed` is what an fsync's journal path succeeds on: `journal_sync` returns
+  `Result<Flushed, Errno>`, and the fsync turns it into success only by consuming it
+  (`Flushed::acknowledge`). `JournalState::append` creates one, after its own call that
+  writes the entry and its own flush both returned; on a failure it returns the error and
+  leaves the head, the sequence number and the counters as they were. The fsync with no new
+  records to write gets one from `JournalState::flushed`, which is sound because `next_seq`
+  advances only in `append`, after the flush.
+- `commit::Installed` is the only argument `JournalState::restart` accepts (the region is
+  reused from its start). Only `Committer::install`, which runs after the checkpoint's
+  superblock and the flush after it completed, creates one, so the region is not
   overwritten while the durable checkpoint still needs its entries.
+  <!-- claim-lint:ok: full crash set with the journal: 6,449 of 6,449 images recover, replaying 4,892 entries (iteration 19); a change missing from the records would lose state at replay -->
+- The M1 head carried a `tainted` flag that no code set. It is removed: every change of the
+  open generation is either a record or, if its encoding is refused, marks the record buffer
+  `refused`, which sends fsync to a checkpoint until the next install.
 - M2 adds `DataComplete` (created by a data write's completion, carrying the extent and its
   CRCs), the only way to build an extent record, and `WritebackDone(ino)`, which an
   overwriting rename's record requires for its source (3.6).
@@ -222,8 +277,10 @@ cleared at *M*'s freeze). Each *oi* was admitted with a v1 grant `g(oi)` (design
 per level, and the space-tree nodes for its space-item changes. Admission keeps the open
 transaction's outstanding grants within the free space the installed checkpoint leaves.
 
-Claim: replaying any prefix *o1..oj* onto *M* allocates at most `g(o1) + ... + g(oj)`
-blocks, which fits in `free(M)`.
+Claim: replaying any prefix *o1..oj* onto *M* allocates at most `g(o1) + ... + g(oj) + T`
+blocks, where *T* (step 3) counts DATA runs that shrinks restarted while their page stayed
+dirty. The grants fit in `free(M)` less the global reserve, and *T* is paid from that
+reserve.
 
 1. Replay applies the same operations in the same order to the same starting tree, as one
    transaction. The node contents after each operation depend on the keys, not on whether
@@ -233,12 +290,40 @@ blocks, which fits in `free(M)`.
    replay is therefore at most its admitted paths' nodes not yet copied, its splits and its
    space-tree changes: at most `g(oi)`, because replay's set of already-copied nodes is the
    original transaction's for the same prefix.
-3. DATA records allocate data extents for the pages they carry, at most the data blocks the
-   writes reserved; contiguous pages can share an extent, which only lowers the count.
+   <!-- claim-lint:ok: simulator ENOSPC cases rewrite-replay and rewrite-shrink, 2 of 2 passing (iterations 13 and 18); full crash set 6,449 of 6,449 with 17 DATA records skipped (iteration 19) -->
+3. DATA records. An entry logs each dirty page changed since the previous entry, so a page
+   rewritten across *k* entries has *k* DATA records, and each applied record takes a fresh
+   copy-on-write block. Applying all of them would cost *k* blocks against one reserved
+   block (the review of the M1 head measured 1,028 replay blocks for 16 rewrites of a
+   64-page file). Replay therefore applies only the last DATA record of each page's *run*
+   (`journal_apply::supersede`, a first pass over the prefix). A run is the page's records
+   with no shrink of its file between them that reaches the page: an INODE size decrease or
+   a TRIM ends the runs of the page it cuts and every page after it, and a TRIM_STEP or a
+   CREATE of the same ino number ends all of the file's runs. Skipping the earlier records of
+   a run is exact: with no shrink between, the later record's bytes cover the earlier one's
+   (its length is the file size cut at the page, and the size did not fall below the page's
+   earlier end), and it sets mtime and ctime itself. Growth ends no run.
+
+   <!-- claim-lint:ok: simulator ENOSPC cases rewrite-replay (68 blocks), rewrite-shrink and fsync-fill, 3 of 3 passing (iterations 8, 13 and 18) -->
+   The data allocation is then at most *P* + *T*. *P* is the number of distinct pages logged
+   since *M*, and each was charged one block when it first became dirty after *M*'s freeze
+   (`reserve_data_and` charges pages new to the dirty map), so *P* is inside the grants. *T*
+   counts runs restarted by a shrink while the page stayed dirty. A truncate keeps at most
+   one partly cut page, and pages wholly past the new size leave the dirty map and are
+   charged again when rewritten, so INODE and TRIM shrinks add at most one block each.
+   TRIM_STEP and inode-number reuse can add up to the file's logged pages. *T* is not in the
+   writes' grants. It is paid from the global reserve, which ordinary admission never grants
+   (2.8). Whatever the workload, the data allocation is at most one block per DATA record
+   applied, and DATA records are at most the region's blocks (2,048 for 8 MiB), so the
+   region's size caps it. The simulator's `rewrite-replay` case (16 whole rewrites of a
+   checkpointed 64-page file, each fsynced) now replays in 68 blocks: 64 data blocks and one
+   4-block node. `rewrite-shrink` checks exactness across growth and partial truncates.
+   Contiguous pages can share an extent, which only lowers the count.
 4. Frees in the replay transaction enter PENDING and are not reused within it (reuse rule),
    so the bound needs no credit for frees.
 5. Orphan reclaim in the replay commit is funded as today (global reserve and D10's
-   recovery certificates); M1 does not change it.
+   recovery certificates). The recovery certificate is priced on the checkpoint the replay
+   committed, not on *M* (3.2, review Minor 2).
 
 ### 4.2 The bound without pricing walks (M2)
 
@@ -274,10 +359,14 @@ type, so they can be tighter than a walk's worst case only with the height trigg
   victim if any, and the mode; replay re-runs `Files::rename`, which updates both
   directories, the moved directory's parent link and the victim's link count in one
   transaction. Link is one record (inode and new name), and so is remove.
-- **Preconditions re-checked.** Replay applies each record to the state the original saw, so
-  the original's checks (the target exists or not, a directory is not moved under itself,
-  the expected inode) hold. A record whose apply fails ends recovery with EIO rather than
-  applying the rest out of order.
+- **Replay is deterministic, and three records check their result.** Replay applies each
+  record to the state the original saw (the same checkpoint and the same prefix of records),
+  so the `Files` operation makes the same decisions: the target exists or not, a directory is
+  not moved under itself, the same victim is replaced. CREATE, SNAPSHOT and CREATE_ROOT also
+  carry the ino or root id the original received, and replay fails if the replayed operation
+  produces another. REMOVE and RENAME carry no expected ino; they rely on the determinism
+  above. A record whose apply fails ends recovery with EIO rather than applying the rest out
+  of order.
 - **Link counts.** An inode's link count is changed by the record that changes its names, so
   no prefix holds a name whose inode has a lower count than its names. An unlinked inode
   that was still open is an orphan in the replayed checkpoint and is reclaimed by recovery.
@@ -451,7 +540,7 @@ edited.
 
 ### 10.1 Against the M1 targets
 
-Simulator, journal feature on, branch head (iterations 5-9):
+Simulator, journal feature on, branch head (iterations 5-9, and 13-19 for the review fixes):
 
 | Target | Result |
 |---|---|
@@ -459,11 +548,11 @@ Simulator, journal feature on, branch head (iterations 5-9):
 | 1 flush per fsync | 1 (32 flushes for 32 fsyncs); 0 commits in the fsync row |
 | <= 12 KiB written per 4 KiB fsync | 8 KiB in 1 write call (a 2-block entry: 72-byte header, records, 4 KiB of data) |
 | Bounded crash suite passes, with the journal's crash points | 6,449 images, 0 failures; 4,102 replays; negative control fails 12/135 |
-| ENOSPC respects the replay reserve | 3 of 3 cases pass, including `fsync-fill` (4.3); replay used 65 of 4,666 free blocks |
-| Fault sites | 7 of 7, including the new `journal-append` (the entry write fails: fsync returns EIO and the mount latches) |
+| ENOSPC respects the replay reserve | 7 of 7 cases pass, including `fsync-fill` (4.3; replay used 65 of 4,666 free blocks) and `rewrite-replay` (68 blocks against a 64-block grant) |
+| Fault sites | 8 of 8, including `journal-append` (the entry write fails: fsync returns EIO and the mount latches) and `journal-scan` (recovery's entry buffer refused: ENOMEM, then a later mount recovers the fsync) |
 
-Journal off, the same tree measures as main (fsync 0.556 ms), so the feature switch is the
-only behavioural change.
+Journal off, the same tree measures as main (fsync 0.554 ms at the M1 head, 0.560 ms after
+the review fixes, iteration 19), so the feature switch is the only behavioural change.
 
 ### 10.2 What limits the M2 targets
 
@@ -484,6 +573,23 @@ before the 9.3 constants, so the absolute values are not trusted):
   per-lock and syscall-entry cost here (9.3), so stat is the row the constants matter most
   for.
 
+### 10.3 Review fixes (DEV-297(3))
+
+Each fix has a check that failed at b573ec876 and passes at the fix. The simulator cases
+run with `BREENFS_SIM_JOURNAL=1 scripts/breenfs-sim.sh enospc CASE` or `fault SITE`. The
+host tests run in vfs-host-tests (recovery_step.rs).
+
+| Review item | Fix | Check, and its result before the fix |
+|---|---|---|
+| Minor 1, replay reserve | Replay applies only the last DATA record of each page's run (4.1 step 3) | `rewrite-replay`: 1,028 replay blocks against a 64-block grant, now 68. `rewrite-shrink` checks that skipping is exact across growth and partial truncates |
+| Minor 2, stale certificate | The certificate is priced on the checkpoint the replay or conversion committed (3.2 step 6) | `single_root_recovery_certifies_after_the_journal_replay`: the mount failed with `stage=recovery-commit expected=certified-cleanup` |
+| Minor 3, scan ENOMEM | `journal::scan` returns `nomem()` for a refused entry buffer (3.2 step 5) | `journal-scan`: the refused recovery returned Ok and dropped the entry |
+| Minor 4, no contiguous region | `add_region` returns no superblock, and the volume mounts as v1 (2.1) | `no-region`: the mount failed with EIO |
+| Minor 5, tables | 2.2, 2.3 and 5 restated from the encoding. Header bytes 60..64 must read 0, and replay checks the record count | Document change. The full crash set runs the count check on 4,892 replayed entries (iteration 19) |
+| Minor 6, witnesses | `Flushed` and `commit::Installed` have private fields; `append` writes, flushes and only then creates the witness; the empty fsync gets `flushed()`; `tainted` removed (3.5) | Enforced by the compiler; no runtime test |
+| Minor 7, read-only | A read-only mount with no live writer replays into a `MemoryOverlay` (3.1) | `read-only-replay`: the read-only mount missed the fsynced file. It now shows it, the device records 0 writes and 0 flushes, and a writable mount afterwards recovers the same state |
+| Found here | The kernel's REF decoder and the scrubber refused REF kind 4 (2.1) | `scrub_passes_the_journal_region`: the journal fixture did not load, and then the scrubber flagged the region as a bad node |
+
 ## 11. Deviations from the brief
 
 - Small fsyncs carry their data inside the entry (DATA records, up to 256 KiB), so the
@@ -497,8 +603,11 @@ before the 9.3 constants, so the absolute values are not trusted):
   256 KiB inline limit, beyond which it checkpoints).
 - fsync's journal write runs under the mount lock in M1; group commit (several fsyncs
   sharing one entry and one flush) is M2 work.
-- Read-only mounts do not replay the journal in M1; they read the checkpoint, which is a
-  prefix (older) state. A writable mount replays.
+- Read-only mounts replay the journal into memory only when no writable mount of the device
+  is live (3.1); with a live writer they follow its published checkpoints.
+- Writability is still decided on *M* before any write, and the certificate is then priced
+  again on M+1 when a replay or conversion committed. A below-R0 cut with a journal is
+  evaluated twice, which keeps DEV-225(4a)'s refuse-before-writing rule.
 - M1 falls back to a checkpoint for mapped dirty pages, during a checkpoint in flight, for
   pending deferred timestamps, for staging and default-tree mounts, and beyond 256 KiB of
   data; the simulator counts fallbacks per reason (`journal::fallback`), and the bbench rows
@@ -507,21 +616,23 @@ before the 9.3 constants, so the absolute values are not trusted):
   the entry, once at checkpoint); for small fsyncs the entry is the latency path and the
   checkpoint's write is amortized across many operations.
 - M2 was not started; 10.2 reports what limits each of its targets instead.
+- The rig check's journal switch is a build-time one (`BREENIX_BREENFS_JOURNAL=1` sets
+  `cfg(breenfs_journal)` in kernel/build.rs, and boot mounts then set `FEATURE`) rather than
+  a mount option, because the bench volume is the boot root, which no mount option reaches.
+- Supersession resets at a per-page barrier (a shrink, TRIM or CREATE of the same file covering
+  the page) instead of at any later record of the file, so a rewrite that also grows the file
+  still costs one replay block per page.
 
 ## 12. Open questions for design review
 
-1. **The CRC-checked tail (3.4).** Accept the argument for M2's out-of-line data, or take
-   the published second flush (+0.07 to +0.14 ms per fsync)? M1 needs neither.
-2. **Inline data limit.** 256 KiB per entry keeps fsync at one write; a larger limit trades
-   region space and double writes for fewer checkpoint fallbacks. Measure on the compile
-   rows before choosing.
-3. **Sequence-addressed region reuse (6).** Letting fsync continue during a checkpoint
-   needs records addressed by sequence and the superblock naming the first sequence it does
-   not contain. That is a format change to the feature (records' sequence numbers and the
-   reuse rule), better made before M4 freezes the format.
-4. **Read-only replay.** Replay into a memory-only view on a read-only mount (no commit), or
-   keep read-only mounts at the checkpoint?
-5. **Region size.** 8 MiB per volume regardless of size; scale with the volume (bounded) or
-   with memory?
-6. **Height trigger constants (4.2).** The item counts that bound growth to one level need
-   the minimum fill of a split node; confirm from btree.rs before D10 is retired.
+Questions 1 to 6 were decided in DEV-297(5): (1) M2 implements the CRC-checked tail,
+with each record's CRC covering its data blocks' checksums, and crash mode reorders writes
+within a flush epoch; with 0 failures there, fsync keeps one flush. (2) and (5) the 256 KiB inline limit
+and the 8 MiB region stay, revisited at M4 with rig numbers. (3) Sequence-addressed records
+land in M2. (4) Read-only mounts replay into memory (3.1, this round). (6) The tree-height
+constants are confirmed against btree.rs before D10 retires.
+
+7. **Read-only mounts beside a live writer.** Today a read-only mount beside a writer sees
+   the writer's published checkpoints, not its journal-only fsyncs. M2's sequence-addressed
+   records could let such a mount replay the entries after the published checkpoint, at the
+   cost of re-reading the region at each publication.

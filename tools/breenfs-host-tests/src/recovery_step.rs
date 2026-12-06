@@ -661,6 +661,46 @@ fn single_root_recovery_restores_the_floor_before_handoff() {
     fs.shutdown("promote-edge-4", u64::MAX).unwrap();
 }
 
+// BreenFS v2 (review Minor 2 on #3594): the same below-R cut with one
+// journal entry. The replay commits M+1 before the cleanup service runs, so
+// the certificate must be priced on M+1; one priced on M is stale and
+// refused the mount.
+#[test]
+fn single_root_recovery_certifies_after_the_journal_replay() {
+    let recorder = recovery_fixture("promote-edge-4-j");
+    let before = recover::recover(recorder.as_ref(), false).unwrap();
+    let selected = Files::new(DeviceStore(recorder.as_ref()), &before, 1, false).unwrap();
+    assert_eq!((selected.free_capacity().1, selected.single_root_floor().unwrap().units), (4, 7));
+    drop(selected);
+    let fs = mount_fixture(recorder.clone());
+    assert_eq!(fs.getattr(2).unwrap().times.mtime.sec, 1_700_000_000, "the entry's TOUCH was replayed");
+    let (units, floor) = installed_stock(&recorder);
+    assert!(units >= floor, "handoff at {units} units against floor {floor}");
+    fs.shutdown("promote-edge-4-j", u64::MAX).unwrap();
+}
+
+// BreenFS v2: the journal region's REF (kind 4) decodes and is a valid
+// allocation to the scrubber, which skips its blocks (the entries
+// carry their own CRCs). Before, REF decode refused kind 4, so the image did
+// not load, and the scrubber recorded the region as a bad node. The
+// fixture's own nodes are compared with the same cut without a journal.
+#[test]
+fn scrub_passes_the_journal_region() {
+    let scrub = |kind: &str| {
+        let recorder = recovery_fixture(kind);
+        let sb = recover::recover(recorder.as_ref(), false).unwrap();
+        let mut scrub = super::super::scrub::Scrub::new();
+        while scrub.completion().is_none() {
+            scrub.step(&DeviceStore(recorder.as_ref()), sb.space_root, sb.generation, 1 << 20).unwrap();
+        }
+        (sb.incompat & super::super::format::INCOMPAT_JOURNAL != 0, scrub.bad().to_vec())
+    };
+    let (plain, plain_bad) = scrub("promote-edge-4");
+    let (journal, journal_bad) = scrub("promote-edge-4-j");
+    assert!(!plain && journal);
+    assert_eq!(journal_bad, plain_bad, "the journal region added scrub errors");
+}
+
 // DEV-250(2c): the cleanup service runs under R, not H, so it reaps
 // between the two thresholds.
 #[test]
