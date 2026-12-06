@@ -1079,9 +1079,18 @@ pub struct EditPool {
     want_shells: usize,
     want_spares: [(usize, usize); 2],
 }
-/// Shells and spares an idle pool keeps for the next operation.
-const KEPT_SHELLS: usize = 16;
-const KEPT_SPARES: [usize; 2] = [2, 5];
+/// Shells and spares an idle pool keeps for the next operation. A pool holds
+/// no more than its operations' plans asked for, so these are caps: what one
+/// operation of up to `KEPT_CHANGES` item changes plans in a tree of height
+/// `KEPT_HEIGHT` (`plan`: per change, 3h + 4 shells, two spare leaves and
+/// 2h + 1 spare internal nodes). Below them, an operation of the same shape
+/// as the one before it takes no new spare, and new shells only for the
+/// nodes its changes wrote. A create plans four changes and an unlink five,
+/// and the pool goes with its transaction.
+const KEPT_CHANGES: usize = 6;
+const KEPT_HEIGHT: usize = 3;
+const KEPT_SHELLS: usize = KEPT_CHANGES * (3 * KEPT_HEIGHT + 4);
+const KEPT_SPARES: [usize; 2] = [KEPT_CHANGES * 2, KEPT_CHANGES * (2 * KEPT_HEIGHT + 1)];
 /// What an operation's planned changes ask of the transaction's own state.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Demand {
