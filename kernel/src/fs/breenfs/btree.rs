@@ -102,6 +102,14 @@ pub mod measurement {
     /// (DEV-268(2)).
     pub fn refuse_allocations(refused: bool) { ALLOCATIONS_REFUSED.with(|cell| cell.set(refused)); }
     pub(crate) fn allocations_refused() -> bool { ALLOCATIONS_REFUSED.with(core::cell::Cell::get) }
+    std::thread_local! {
+        static EARLIER_WALKS_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    /// While set, each count of a tree's earlier-generation nodes on this
+    /// thread (`earlier_nodes`) fails as a read of a cold internal node does
+    /// when the heap refuses its decode: ENOMEM (#3586 review).
+    pub fn refuse_earlier_walks(refused: bool) { EARLIER_WALKS_REFUSED.with(|cell| cell.set(refused)); }
+    pub(super) fn earlier_walks_refused() -> bool { EARLIER_WALKS_REFUSED.with(core::cell::Cell::get) }
     // Materialized result payloads, decoder invocations and decoded item visits,
     // separately for FS and SPACE. Reset immediately before production fsync.
     pub fn orphan_visit() { ORPHANS.with(|n| n.set(n.get()+1)); }
@@ -904,6 +912,10 @@ pub(super) fn earlier_nodes<S: NodeStore>(
             if !walk(store, node.child(i), generation, budget, count)? { return Ok(false); }
         }
         Ok(true)
+    }
+    #[cfg(test)]
+    if measurement::earlier_walks_refused() {
+        return Err(Error::Read(ReadFailure { cause: ReadCause::Allocation, addr: root.addr }));
     }
     let mut count = 0;
     Ok(walk(store, root, generation, budget, &mut count)?.then_some(count))

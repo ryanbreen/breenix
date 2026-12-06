@@ -128,3 +128,42 @@ fn orphan_cleanup_in_distinct_leaves_fits_its_topology_bound() {
         assert_eq!(files.stored_inode(ino).err(), Some(ops::Error::ENOENT), "orphan {ino} was not reclaimed");
     }
 }
+
+/// #3586 review: an unlink's settlement after its edit must not fail where
+/// its admission did not. Pricing the queued cleanup by the trees' topology
+/// reads their internal nodes; a read the heap refuses after the name went
+/// would report ENOMEM for an unlink that happened, with its grant released.
+/// Each unlink here runs with every such count refused, so its result and its
+/// effect must agree: a refusal leaves the name, a success removes it.
+#[test]
+fn refused_topology_count_never_splits_unlink_from_its_result() {
+    use super::fill_interface::YieldWait;
+    let disk = Arc::new(Disk::new(16_384));
+    let sb = superblock(0x88, disk.blocks);
+    {
+        let mut files = Files::format(DeviceStore(&*disk), &sb).unwrap();
+        for n in 0..64 {
+            files.create(2, format!("u{n:02}").as_bytes(), 0o100644, at(1)).unwrap();
+        }
+        files.fsync(&*disk, &mut Committer::format(sb.clone())).unwrap();
+    }
+    let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(YieldWait)), 0x3586, 1).unwrap();
+    let remove = |name: &[u8]| -> Result<(), Errno> {
+        let expected = fs.lookup(2, name)?;
+        fs.remove(2, name, Remove { directory: false, expected, owner: 0, parent: fs.getattr(2)?.attrs })
+    };
+    for name in [b"u00", b"u01"] {
+        super::super::btree::measurement::refuse_earlier_walks(true);
+        let result = remove(name);
+        super::super::btree::measurement::refuse_earlier_walks(false);
+        let removed = fs.lookup(2, name).is_err();
+        assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{name:?}: {result:?}");
+        assert_eq!(removed, result.is_ok(), "{name:?}: the unlink reported {result:?} but removed={removed}");
+        assert_eq!(fs.failure(), None);
+        if result.is_err() {
+            assert_eq!(remove(name), Ok(()));
+        }
+    }
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true));
+}
