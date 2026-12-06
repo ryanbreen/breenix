@@ -24,6 +24,26 @@ pub fn dirty_limit_counts() -> [u64; 4] {
     let limits = pool.limits();
     [pool.count.charged(), limits.limit, limits.background, pool.throttle_waits()]
 }
+
+/// The B-tree edit pools' idle shells and spares (`btree::release_idle_nodes`,
+/// review of #3590). Dropping them loses no data, so the hook runs before
+/// the slab shrinker, which can then give back the slabs this empties. It
+/// only tries the idle set's flag, and frees at most one operation's worth
+/// of nodes.
+#[cfg(all(any(target_os = "none", target_os = "breenix"), not(test)))]
+static EDIT_POOL_SHRINKER: crate::memory::kmem::Shrinker = crate::memory::kmem::Shrinker::new(
+    "breenfs-edit-pool",
+    5,
+    || super::btree::idle_node_bytes().div_ceil(4096),
+    |_, _| super::btree::release_idle_nodes() / 4096,
+);
+#[cfg(all(any(target_os = "none", target_os = "breenix"), not(test)))]
+fn register_edit_pool_shrinker() {
+    static REGISTERED: AtomicBool = AtomicBool::new(false);
+    if !REGISTERED.swap(true, Ordering::AcqRel) {
+        crate::memory::kmem::register_shrinker(&EDIT_POOL_SHRINKER);
+    }
+}
 use mutation_cost::{Costs, Op as CostOp, Phase as CostPhase};
 use super::{
     abi::*,
@@ -4180,6 +4200,10 @@ impl<W: Wait + 'static> BreenFs<W> {
     ) -> Result<Arc<Self>, Errno> {
         if writable && device.is_read_only() {
             return Err(Errno(EROFS));
+        }
+        #[cfg(all(any(target_os = "none", target_os = "breenix"), not(test)))]
+        if writable {
+            register_edit_pool_shrinker();
         }
         let report = |details: core::fmt::Arguments<'_>| Self::mount_receipt(device.as_ref(), boot, details);
         // A failed constructor drops this guard, including failures after

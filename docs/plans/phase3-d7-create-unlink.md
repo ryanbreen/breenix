@@ -289,6 +289,12 @@ budget when combining candidates.
    and `0.5 × (1.9331 + 0.7787) = 1.3559 µs/unlink`. A host oracle can
    count allocations and verify both refusal and successful edit output.
    See [EditPool::clear and its reserve calls](../../kernel/src/fs/breenfs/btree.rs#L1033).
+   Design detail (DEV-39(2), #3590): the bounded working set is one
+   kernel-wide idle set that each pool hands its shells and spares to when
+   an operation ends, not a set inside each transaction's pool, because a
+   pool inside a frozen or long-idle transaction is out of reclaim's reach
+   and one set per mount adds up. The `breenfs-edit-pool` shrinker
+   (`btree::release_idle_nodes`) is the pressure release.
 3. **Keep D3 third by expected gain per hour and first for fsync.**
    Its approved design budgets 8.625 and 8.955 ms per 10,000 creates
    and unlinks. The resulting predictions are `(25.688 − 0.8625) / 4.164`
