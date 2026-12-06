@@ -1862,10 +1862,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Only an admission walks (`walk`): settlement after an edit takes the
     /// bound already found, or the per-orphan estimate, so a read refused
     /// there cannot fail an edit that has happened (#3586 review).
+    ///
+    /// A scratch fork takes the per-orphan estimate, as main does: its trees
+    /// are frozen N's, but the cleanup runs on N's installed trees once the
+    /// unlinks replay there, and N's preparation can add nodes to those trees
+    /// first, such as the EXTENT leaves its drain inserts (#3586 review).
     fn orphan_fs_nodes(&self, level: u8, walk: bool) -> Result<u64, Error> {
         let levels = self.orphan_count.checked_mul(3 * 4 * (u64::from(level) + 2)).ok_or(Error::ENOSPC)?;
-        if self.orphan_count == 0 {
-            return Ok(0);
+        if self.orphan_count == 0 || self.txn.is_scratch() {
+            return Ok(levels);
         }
         let generation = self.txn.generation();
         let trees = (self.root_id, self.staging.as_ref().map_or(0, |(id, _)| *id), self.default.is_some());

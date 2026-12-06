@@ -785,6 +785,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub(super) fn live_free(&self) -> Option<(u64, u64)> {
         self.scratch.is_none().then(|| self.state.free.capacity())
     }
+    /// Whether this is a scratch fork (`fork`): N+1 over frozen N, whose
+    /// changes are replayed onto N's installed trees.
+    pub(super) fn is_scratch(&self) -> bool {
+        self.scratch.is_some()
+    }
 
     /// Certify one create or non-last unlink when the installed FS and SPACE trees
     /// are both private-to-the-root leaves. The SPACE leaf has room for all
