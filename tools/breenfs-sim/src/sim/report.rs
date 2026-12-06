@@ -118,7 +118,10 @@ pub fn print_table(run: &Value) {
     }
     if let Some(aging) = run["aging"].as_array() {
         for round in aging {
-            println!("aging round {}: {}", round["round"], round["rows"]);
+            println!(
+                "aging round {}: {} (cache commits {}, entries visited {})",
+                round["round"], round["rows"], round["cache_commits"], round["cache_commit_visits"]
+            );
         }
     }
     if !run["crash"].is_null() {

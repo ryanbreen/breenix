@@ -879,6 +879,15 @@ pub mod measurement {
     std::thread_local! { static SHRINK: core::cell::Cell<u64> = const { core::cell::Cell::new(0) }; }
     pub fn shrink_visits() -> u64 { SHRINK.with(|n| n.get()) }
     pub(super) fn shrink_visit() { SHRINK.with(|n| n.set(n.get()+1)); }
+    std::thread_local! {
+        static COMMITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+        static COMMIT_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    }
+    /// Group submissions this thread ran, and the index entries they visited.
+    pub fn commits() -> u64 { COMMITS.with(|n| n.get()) }
+    pub fn commit_visits() -> u64 { COMMIT_VISITS.with(|n| n.get()) }
+    pub(super) fn commit() { COMMITS.with(|n| n.set(n.get()+1)); }
+    pub(super) fn commit_visit() { COMMIT_VISITS.with(|n| n.set(n.get()+1)); }
 }
 
 pub struct BufferCache<W: Wait> {
@@ -1528,6 +1537,7 @@ impl<W: Wait> BufferCache<W> {
         let belongs = |entry: &Entry| {
             matches!(&entry.status, BufferState::Dirty { group: owner, .. } if core::ptr::eq(owner.as_ref(), group))
         };
+        #[cfg(test)] measurement::commit();
         let workspace = self.with(|state| {
             let mut buffers = Vec::new();
             let start = Bound::Included((group.device, 0));
@@ -1535,6 +1545,9 @@ impl<W: Wait> BufferCache<W> {
                 .buffers
                 .range(start)
                 .take_while(|(key, _)| key.0 == group.device)
+                .inspect(|_| {
+                    #[cfg(test)] measurement::commit_visit();
+                })
                 .filter(|(_, entry)| belongs(entry))
                 .count();
             buffers
@@ -1548,6 +1561,7 @@ impl<W: Wait> BufferCache<W> {
                     .map_err(|_| BlockError::OutOfMemory)?;
             }
             for (key, entry) in state.buffers.range_mut(start).take_while(|(key, _)| key.0 == group.device) {
+                #[cfg(test)] measurement::commit_visit();
                 if belongs(entry) {
                     if let BufferState::Dirty { buffer, .. } = &entry.status {
                         buffers.push((*key, buffer.clone()));
