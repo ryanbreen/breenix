@@ -514,6 +514,12 @@ covers the device model: the simulator's flush after small writes is fitted belo
 profile's (about 104 us against 137 us), so 0.287 + 0.033 = 0.320 ms is the worst case. Each
 is below the 0.37 ms target and the 0.55 ms kill line.
 
+Rig check 1 (`rig-check-1.md`) measured the journal's fsync at 0.160 ms (Breenix median over
+24 samples), near the multiplicative figure. The additive assumption was wrong: most of the
+missing guest work went away with the commit. The -24.7% above also compared the simulator
+with the rig's fresh value; against the rig's pooled median of the same boot (0.787 ms) the
+simulator's aged main fsync (0.749 ms) is within 5%.
+
 ### 9.2 The simulator's fsync growth across rounds (DEV-296 b)
 
 The growth is a filesystem cause. With device work flat per fsync (78 KiB, 403 us of device

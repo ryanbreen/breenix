@@ -187,6 +187,15 @@ pub struct Plan {
 }
 
 pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, started: Instant) -> Result<Value, String> {
+    // BREENFS_SIM_FSYNCS=N: fsync calls per round instead of the scale's 32.
+    // The rig's paired rounds run 8 samples of 1,000 calls each before
+    // small-files, and journal-served fsyncs leave that much checkpoint work
+    // to the next case (rig-check-1.md).
+    let fsyncs = match std::env::var("BREENFS_SIM_FSYNCS") {
+        Ok(text) => text.parse().map_err(|_| format!("BREENFS_SIM_FSYNCS={text}: not a count"))?,
+        Err(_) => plan.scale.fsyncs,
+    };
+    let plan = Plan { scale: rows::Scale { fsyncs, ..plan.scale }, ..plan };
     let image = match image {
         Some(path) => path,
         None => default_image()?,

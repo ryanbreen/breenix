@@ -124,8 +124,15 @@ feature on: fsync 0.103 ms simulated (0.137-0.320 ms after design 9.1's bias cor
 flush and 8 KiB per 4 KiB fsync, flat across 21 aging rounds; crash 6,449 images with 0
 failures (4,102 replays); ENOSPC 7 of 7 including `fsync-fill`, `rewrite-replay` and
 `read-only-replay`; faults 8 of 8 including `journal-append` and `journal-scan`. With the
-feature off the tree measures as main (fsync 0.560 ms, crash 15,309 images with 0 failures). The simulator's fsync aging is the buffer cache's
-whole-cache scan per commit (design 9.2, `variants/cache-dirty-list.patch`).
+feature off the tree measures as main (fsync 0.560 ms, crash 15,309 images with 0 failures).
+The simulator's fsync aging is the buffer cache's whole-cache scan per commit (design 9.2,
+`variants/cache-dirty-list.patch`).
+
+Rig check 1 (`rig-check-1.md`, one sitting, 3 pairs): fsync's paired median moved from 1.205 to
+0.272 (Breenix 0.787 -> 0.160 ms); create (4.451 -> 6.673) and sequential-write (1.600 ->
+1.810) show no change by their intervals. Create's samples are bimodal: the fast ones did not
+move and the checkpoint-overlapped ones grew. That cause is open, and the simulator at the
+rig's fsync count does not reproduce it (iteration 21).
 
 ## Findings carried from closed issues
 
