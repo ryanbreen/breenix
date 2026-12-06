@@ -429,7 +429,7 @@ pub trait WaitingReclaim {
     fn walk_blocks(&self, ask: usize) -> usize;
     /// The frames on the lists the two walks visit.
     fn listed(&self) -> usize;
-    /// The frames the pending unmaps hold, in any zone.
+    /// The frames the pending unmaps hold, in any zone: part of the bound.
     fn pending_unmaps(&self) -> usize;
 }
 
@@ -458,21 +458,35 @@ pub fn wait_for_reclaim<T>(
     )
 }
 
-/// Waiting pass `pass` of a request for `frames` frames: the page cache's
-/// walk, and the block cache's on each pass for more than one frame (a block
-/// cache entry can give back the whole block the page cache's scattered
-/// frames do not form) and for one frame when the page cache freed 0. Each
-/// walk stops once it frees what it was asked or has walked its lists in
-/// full, so a pass that frees 0 walked each of them. The ask doubles with
-/// each pass. Returns the frames freed in a zone the request can use.
+/// Waiting pass `pass` of a request for `frames` frames. First the kernel's
+/// pending unmaps are flushed: their frames cost no cache, and on x86 the
+/// first attempt's shrinkers can meet their target with scattered slab
+/// frames and stop before the pending unmaps that hold an aligned block
+/// (DEV-281 (X)). A flush that frees frames in a usable zone is the pass, so
+/// the next attempt sees them before any cache is evicted. Otherwise the
+/// page cache's walk runs, and the block cache's on each pass for more than
+/// one frame (a block cache entry can give back the whole block the page
+/// cache's scattered frames do not form) and for one frame when the page
+/// cache freed 0. Each walk stops once it frees what it was asked or has
+/// walked its lists in full, so a pass that frees 0 flushed the pending
+/// unmaps of each window whose lock was free and walked each list. The ask
+/// doubles with each pass. Returns the
+/// frames freed in a zone the request can use.
 fn waiting_pass(frames: usize, pass: u32, reclaim: &impl WaitingReclaim) -> usize {
+    let unmapped = reclaim.flush_unmaps();
+    if unmapped > 0 {
+        return unmapped;
+    }
     let ask = frames.max(1).saturating_mul(1usize << pass.min(16));
     let pages = reclaim.walk_pages(ask);
     let blocks = if frames > 1 || pages == 0 { reclaim.walk_blocks(ask) } else { 0 };
     pages + blocks
 }
 
-/// The bound on a waiting step's frees: the frames on the walks' lists.
+/// The bound on a waiting step's frees: the frames on the walks' lists and
+/// the frames pending unmap. The pending count includes zones the request
+/// cannot use, which only loosens the bound: a pass still counts only usable
+/// frames, and a flushed batch does not come back.
 fn reclaimable(reclaim: &impl WaitingReclaim) -> usize {
-    reclaim.listed()
+    reclaim.listed().saturating_add(reclaim.pending_unmaps())
 }

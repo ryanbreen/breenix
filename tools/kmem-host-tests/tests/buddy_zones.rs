@@ -586,7 +586,7 @@ impl page_cache_cpu::WaitingReclaim for UnmapsOnly<'_> {
 
 /// DEV-281 (X), review of #3582: on x86 the frames that would form an
 /// order-2 block can sit in the kernel windows' pending unmaps. With `DMA32`
-/// at its `min` and nothing in the page or block caches, the first attempt's
+/// at its `min` and 0 frames listed in the page and block caches, the first attempt's
 /// shrinkers meet their target with 12 scattered slab frames whose buddies
 /// stay in use and stop before the `kva-pending` shrinker; an aligned block
 /// of four is pending unmap. The waiting step flushes the pending unmaps,

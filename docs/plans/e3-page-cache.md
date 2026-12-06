@@ -3079,7 +3079,7 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   zone) goes behind the entries still to be walked and costs one look, so it cannot end the walk. A
   pass that frees 0 has walked each eligible list in full without progress, and the request is
   refused; otherwise the passes go on, asking twice the last, until the frees reach what those lists
-  held at the first refusal (`reclaimable_frames`), which bounds the work. The page cache's walk takes
+  held at the first refusal (`WaitingReclaim::listed`; DEV-281 adds the frames pending unmap), which bounds the work. The page cache's walk takes
   the lists' lock once per batch of `RECLAIM_BATCH` pages and the block cache's walk takes the state
   lock once per `WALK_BATCH` entries, so interrupts are masked for a bounded stretch; neither runs
   inside E1's masked registry walk. Checks: `tools/block-host-tests/src/cache.rs`
@@ -3107,6 +3107,20 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   that frees 0 pages, because the waiting step no longer runs it and the daemon runs again each
   period. The pass's per-zone split and its promoted, kept and aged progress counts served only the
   waiting step and go with it.
+- **DEV-281 (X), a waiting pass flushes the kernel's pending unmaps first (12.4, E1 7.2 step 4b).**
+  Each waiting pass first flushes the kernel windows' pending unmaps (`kva::flush_pending_for`, on both
+  architectures) and counts the frames they give back in a zone the request can use. A flush that frees
+  such frames is the whole pass, so no cache is evicted before the next attempt sees them. The step's
+  bound adds the frames pending unmap (`kva::pending_frames`). The reason: on x86 the first attempt's
+  registry walk can meet its target with scattered slab frames and stop before `kva-pending`, and the
+  aligned block an order-2 request needs can be in that pending batch. ARM64 flushes at release, but
+  a `try_release` under a busy window lock leaves its batch pending, so the same flush covers it. The
+  step's composition and bound (`page_cache_cpu::wait_for_reclaim` over a `WaitingReclaim`) move into a
+  file `tools/kmem-host-tests` compiles. That is a helper's shape, not an interface between
+  subsystems; the move lets a host trace run the step on the real buddy and zones. Check:
+  `tools/kmem-host-tests/tests/buddy_zones.rs`
+  `a_block_request_waits_for_the_pending_unmaps_that_form_its_block`. `waiting_reclaim_callers.rs` now
+  reads `ZoneReclaim`'s methods, which hold the calls `waiting_pass` held.
 - **DEV-275(3), `/proc/meminfo` (16).** `Cached` is the resident page-cache pages, `Buffers` the block
   cache's resident bytes and `MemAvailable` MemFree plus the page cache less its charged dirty frames,
   because the fields read 0 and MemFree while the page cache held hundreds of megabytes.
