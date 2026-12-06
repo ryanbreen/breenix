@@ -682,37 +682,50 @@ fn send_sgi_outside_scheduler_lock(sgi: u32, target: usize) {
         }
     }
     if sgi == SGI_RESCHEDULE && target < MAX_CPUS {
-        deliver_resched_sgi(target);
+        deliver_resched_sgi(target, false);
         return;
     }
     crate::arch_impl::aarch64::gic::send_sgi(sgi as u8, target as u8);
+}
+
+/// aarch64: `send_sgi_outside_scheduler_lock` for a reschedule request about
+/// a thread just queued on `target` under its lock (`deliver_resched_sgi`).
+/// Deferred under the scheduler lock as the third kind of `DEFERRED_SGIS`.
+#[cfg(target_arch = "aarch64")]
+fn send_queued_resched_outside_scheduler_lock(target: usize) {
+    let me = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
+    if target >= MAX_CPUS {
+        return;
+    }
+    if me < MAX_CPUS && SCHEDULER_HELD[me].load(Ordering::Relaxed) != 0 {
+        DEFERRED_SGIS[me].fetch_or(1 << (2 * MAX_CPUS + target), Ordering::Relaxed);
+        return;
+    }
+    deliver_resched_sgi(target, true);
 }
 
 /// aarch64: per CPU, set while its idle loop (`idle_loop_arm64`) is awake:
 /// from its start, or the end of a wait, until it masks interrupts to check the
 /// gate and wait in WFI (`idle_mark_asleep`). An idle CPU (`is_cpu_idle`) with
 /// this set checks the gate again before it next waits, so a reschedule
-/// request to it is posted and not sent (`deliver_resched_sgi`). Only that
-/// loop sets it (`idle_mark_awake`), so an idle context outside the loop, such
-/// as CPU 0's boot context before its first switch, is sent the SGI.
+/// request about a thread queued on it is posted and not sent
+/// (`deliver_resched_sgi`). Only that loop sets it (`idle_mark_awake`), so an
+/// idle context outside the loop, such as CPU 0's boot context before its
+/// first switch, is sent the SGI.
 #[cfg(target_arch = "aarch64")]
 static IDLE_AWAKE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
-/// aarch64: reschedule SGIs that `deliver_resched_sgi` sent, and those of
-/// them sent to an idle CPU that was not awake; the rest went to busy CPUs.
+/// aarch64: reschedule SGIs that `deliver_resched_sgi` sent, and those sent
+/// about a queued thread to an idle CPU that was not awake.
 #[cfg(target_arch = "aarch64")]
 static RESCHED_SGI_SENT: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_arch = "aarch64")]
 static RESCHED_SGI_TO_SLEEPING_IDLE: AtomicU64 = AtomicU64::new(0);
 
-/// aarch64: reschedule requests posted to an awake idle CPU and not sent.
+/// aarch64: reschedule requests about a queued thread posted to an awake idle
+/// CPU and not sent.
 #[cfg(target_arch = "aarch64")]
 static RESCHED_SGI_ELIDED: AtomicU64 = AtomicU64::new(0);
-
-/// aarch64: reschedule SGIs a CPU sent itself on leaving idle with a request
-/// posted (`note_cpu_left_idle`).
-#[cfg(target_arch = "aarch64")]
-static RESCHED_SGI_SELF: AtomicU64 = AtomicU64::new(0);
 
 /// aarch64: idle polls started, those that ended on work rather than on the
 /// window, and those that found work on their first check.
@@ -734,33 +747,37 @@ const IDLE_POLL_NS: u64 = 50_000;
 
 /// aarch64: ask `target` to run a scheduling pass. The request is posted in
 /// `RESCHED_REQUESTED`, which the idle loop's gate and the interrupt return
-/// path read. The SGI is sent unless `target` is idle and awake.
+/// path read. With `queued`, the request is about a thread just queued on
+/// `target` under `target`'s run-queue lock, and the SGI is sent unless
+/// `target` is idle and awake; otherwise it is sent.
 ///
-/// The elision is a store-buffer pair with `idle_mark_asleep`. Here: post,
-/// fence, read `IDLE_AWAKE`. There: clear `IDLE_AWAKE`, fence, read the gate.
-/// Sequentially consistent fences forbid both reads missing the other side's
-/// store, so a sender that reads the CPU awake has its request seen by that
-/// CPU's gate check before it waits.
+/// While `target` stays idle, the elision is a store-buffer pair with
+/// `idle_mark_asleep`. Here: post, fence, read `IDLE_AWAKE`. There: clear
+/// `IDLE_AWAKE`, fence, read the gate. Sequentially consistent fences forbid
+/// both reads missing the other side's store, so a sender that reads the CPU
+/// awake has its request seen by that CPU's gate check before it waits.
 ///
-/// A CPU that leaves idle for another thread reads the requests again after a
-/// fence (`note_cpu_left_idle`), the same pair against `is_cpu_idle`. A wake
-/// queued under the target's run-queue lock needs neither: the selection that
-/// clears `is_cpu_idle` holds that lock, so it sees the queued thread, or the
-/// sender, taking the lock after it, reads the CPU busy and sends.
+/// If `target` leaves idle instead, the selection that clears `is_cpu_idle`
+/// holds `target`'s run-queue lock. Either it took the lock after the thread
+/// was queued and sees it, or the sender, queuing after it, reads the CPU
+/// busy and sends. A request not about a queued thread (a wake inbox entry,
+/// a pass a CPU owes) has no such order, and `queued` is false: it is sent.
 #[cfg(target_arch = "aarch64")]
-fn deliver_resched_sgi(target: usize) {
+fn deliver_resched_sgi(target: usize, queued: bool) {
     post_resched_arm64(target);
-    core::sync::atomic::fence(Ordering::SeqCst);
-    let awake = IDLE_AWAKE[target].load(Ordering::Relaxed);
-    let idle = is_cpu_idle(target);
-    if awake && idle {
-        RESCHED_SGI_ELIDED.fetch_add(1, Ordering::Relaxed);
-        return;
+    if queued {
+        core::sync::atomic::fence(Ordering::SeqCst);
+        let awake = IDLE_AWAKE[target].load(Ordering::Relaxed);
+        let idle = is_cpu_idle(target);
+        if awake && idle {
+            RESCHED_SGI_ELIDED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if idle {
+            RESCHED_SGI_TO_SLEEPING_IDLE.fetch_add(1, Ordering::Relaxed);
+        }
     }
     RESCHED_SGI_SENT.fetch_add(1, Ordering::Relaxed);
-    if idle {
-        RESCHED_SGI_TO_SLEEPING_IDLE.fetch_add(1, Ordering::Relaxed);
-    }
     crate::arch_impl::aarch64::gic::send_sgi(
         crate::arch_impl::aarch64::constants::SGI_RESCHEDULE as u8,
         target as u8,
@@ -789,27 +806,10 @@ pub(crate) fn idle_mark_awake(cpu: usize) {
     }
 }
 
-/// aarch64: `set_cpu_idle` saw `cpu` leave idle for another thread. A sender that read it idle and awake just before may have
-/// posted a request and not sent the SGI, after this CPU's scheduling pass read
-/// its requests. The fence pairs with the sender's; a request posted is
-/// answered with an SGI to this CPU, taken once the new thread runs with
-/// interrupts enabled, as the sender's SGI would have been.
-#[cfg(target_arch = "aarch64")]
-fn note_cpu_left_idle(cpu: usize) {
-    core::sync::atomic::fence(Ordering::SeqCst);
-    if RESCHED_REQUESTED[cpu].load(Ordering::Acquire) {
-        RESCHED_SGI_SELF.fetch_add(1, Ordering::Relaxed);
-        crate::arch_impl::aarch64::gic::send_sgi(
-            crate::arch_impl::aarch64::constants::SGI_RESCHEDULE as u8,
-            cpu as u8,
-        );
-    }
-}
-
 /// aarch64: poll for up to `IDLE_POLL_NS` until `has_work` reports work or
 /// the window passes, and return whether work was seen. Runs on the idle
-/// thread, awake, with interrupts enabled, so a reschedule request is posted
-/// and not sent while it polls.
+/// thread, awake, with interrupts enabled, so a reschedule request about a
+/// thread queued here is posted and not sent while it polls.
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn idle_poll_for_work(cpu: usize, has_work: impl Fn() -> bool) -> bool {
     if cpu >= MAX_CPUS {
@@ -836,12 +836,11 @@ pub(crate) fn idle_poll_for_work(cpu: usize, has_work: impl Fn() -> bool) -> boo
 
 /// aarch64: reschedule SGI and idle-poll counters, by /proc/stat name.
 #[cfg(target_arch = "aarch64")]
-pub fn resched_sgi_counts() -> [(&'static str, u64); 7] {
+pub fn resched_sgi_counts() -> [(&'static str, u64); 6] {
     [
         ("resched_sgi_sent", RESCHED_SGI_SENT.load(Ordering::Relaxed)),
         ("resched_sgi_to_sleeping_idle", RESCHED_SGI_TO_SLEEPING_IDLE.load(Ordering::Relaxed)),
         ("resched_sgi_elided", RESCHED_SGI_ELIDED.load(Ordering::Relaxed)),
-        ("resched_sgi_self", RESCHED_SGI_SELF.load(Ordering::Relaxed)),
         ("idle_polls", IDLE_POLLS.load(Ordering::Relaxed)),
         ("idle_poll_hits", IDLE_POLL_HITS.load(Ordering::Relaxed)),
         ("idle_poll_first_hits", IDLE_POLL_FIRST_HITS.load(Ordering::Relaxed)),
@@ -859,10 +858,10 @@ fn send_deferred_sgis(cpu: usize) {
     while deferred != 0 {
         let bit = deferred.trailing_zeros() as usize;
         deferred &= deferred - 1;
-        if bit < MAX_CPUS {
-            deliver_resched_sgi(bit);
-        } else {
-            crate::arch_impl::aarch64::gic::send_sgi(SGI_WAKE as u8, (bit % MAX_CPUS) as u8);
+        match bit / MAX_CPUS {
+            0 => deliver_resched_sgi(bit, false),
+            1 => crate::arch_impl::aarch64::gic::send_sgi(SGI_WAKE as u8, (bit % MAX_CPUS) as u8),
+            _ => deliver_resched_sgi(bit % MAX_CPUS, true),
         }
     }
 }
@@ -1417,16 +1416,11 @@ pub fn is_cpu_idle(cpu_id: usize) -> bool {
 }
 
 /// Mark a CPU as idle or non-idle (lock-free).
-/// Called from the scheduling decision path. A CPU leaving idle answers a
-/// reschedule request that was posted to it while idle and not sent
-/// (`note_cpu_left_idle`).
+/// Called from the scheduling decision path.
 #[cfg(target_arch = "aarch64")]
 fn set_cpu_idle(cpu_id: usize, idle: bool) {
     if cpu_id < MAX_CPUS && CPU_IS_IDLE[cpu_id].swap(idle, Ordering::Relaxed) != idle {
         crate::arch_impl::aarch64::timer_interrupt::note_cpu_idle_change(cpu_id, idle);
-        if !idle {
-            note_cpu_left_idle(cpu_id);
-        }
     }
 }
 
@@ -10820,6 +10814,18 @@ fn request_resched_arm64(cpu: usize) {
         set_need_resched();
     } else if cpu < online_cpus() {
         send_sgi_outside_scheduler_lock(crate::arch_impl::aarch64::constants::SGI_RESCHEDULE, cpu);
+    }
+}
+
+/// `request_resched_arm64` for a thread just queued on `cpu` under its
+/// run-queue lock (`rq::kick_queued`): an awake idle `cpu` is not sent the SGI.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn request_resched_queued_arm64(cpu: usize) {
+    post_resched_arm64(cpu);
+    if cpu == current_cpu_id_raw() {
+        set_need_resched();
+    } else if cpu < online_cpus() {
+        send_queued_resched_outside_scheduler_lock(cpu);
     }
 }
 
