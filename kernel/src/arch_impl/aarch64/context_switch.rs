@@ -7331,11 +7331,26 @@ pub extern "C" fn idle_loop_arm64() -> ! {
     let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
     // Breadcrumb 50: CPU 0 reached the idle loop after ERET dispatch
     cpu0_breadcrumb(cpu_id, 50);
+    // Poll before waiting when this CPU has just come back from running a
+    // thread; a wake that found no thread to run does not poll again.
+    let mut poll = true;
     loop {
         run_deferred_reclamation();
         // Lines posted on paths that may not log are written out from thread
         // context, so an idle CPU writes them (`log_notice`).
         crate::serial_line::write_notices_from_thread();
+
+        // With interrupts enabled, poll the gate for a while: a reschedule
+        // request posted meanwhile is not sent as an SGI
+        // (`scheduler::deliver_resched_sgi`). The gate below is checked again
+        // after the poll's closing fence, so a request the poll missed is seen
+        // there, before WFI.
+        if poll {
+            crate::task::scheduler::idle_poll_for_work(cpu_id, || {
+                let (need, isr) = idle_gate_state();
+                need || isr
+            });
+        }
 
         unsafe {
             // Match Linux's generic idle rule: after deciding whether sleep is
@@ -7376,6 +7391,7 @@ pub extern "C" fn idle_loop_arm64() -> ! {
         }
 
         if idle_enter_scheduler_if_needed() {
+            poll = true;
             continue;
         }
 
@@ -7392,7 +7408,7 @@ pub extern "C" fn idle_loop_arm64() -> ! {
             );
         }
 
-        let _ = idle_enter_scheduler_if_needed();
+        poll = idle_enter_scheduler_if_needed();
     }
 }
 

@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Model-check the ARM64 reschedule-SGI elision for lost wakes.
+
+A reschedule request to an idle CPU that is polling for work is posted and
+not sent as an SGI (`deliver_resched_sgi`, `idle_poll_for_work` and
+`end_idle_poll_for_interrupt` in kernel/src/task/scheduler.rs). This test
+compiles those functions as they are, against a memory model in which each
+thread's plain stores wait in a store buffer until a fence, a sequentially
+consistent store or a read-modify-write drains it (the reordering a fence
+pair has to forbid), and runs them under a deterministic scheduler that
+explores every interleaving and store-buffer drain order within a preemption
+bound.
+
+One CPU wakes a thread queued on an idle CPU. The idle CPU runs the idle
+loop's order: poll, check for work with interrupts masked, wait for an
+interrupt, take it and check again. An interrupt may also arrive during the
+poll and switch the CPU to another thread. Every run must end with the woken
+thread run, or with an SGI pending at its CPU. Three seeded defects must each
+be caught, and the idle loop must keep the order this model assumes.
+"""
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEDULER = ROOT / "kernel/src/task/scheduler.rs"
+SWITCH = ROOT / "kernel/src/arch_impl/aarch64/context_switch.rs"
+
+HARNESS = r"""
+#![allow(dead_code, unused_imports)]
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::Ordering;
+use std::sync::{Condvar as HostCondvar, Mutex as HostMutex};
+
+const MAX_CPUS: usize = 2;
+const WAKER: usize = 0;
+const IDLE: usize = 1;
+
+// ------------------------------------------------------------ scheduler
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Status { Runnable, Wfi, Finished }
+
+#[derive(Clone, Copy, Debug)]
+enum Choice { Run(usize), Drain(usize) }
+
+struct State {
+    running: usize,
+    status: Vec<Status>,
+    buffers: Vec<VecDeque<(usize, u64)>>,
+    memory: HashMap<usize, u64>,
+    sgi_pending: bool,
+    ran: bool,
+    busy: bool,
+    irq_left: usize,
+    trail: Vec<(usize, usize)>,
+    position: usize,
+    preemptions: usize,
+    over: bool,
+    log: Vec<String>,
+}
+
+struct Sched { state: HostMutex<Option<State>>, turn: HostCondvar }
+static SCHED: Sched = Sched { state: HostMutex::new(None), turn: HostCondvar::new() };
+
+thread_local! {
+    static ME: RefCell<usize> = const { RefCell::new(usize::MAX) };
+    static CLOCK: RefCell<u64> = const { RefCell::new(0) };
+}
+
+struct Abort;
+struct SwitchedAway;
+
+fn me() -> usize { ME.with(|m| *m.borrow()) }
+
+fn lock() -> std::sync::MutexGuard<'static, Option<State>> {
+    SCHED.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn decide(state: &mut State, options: usize) -> usize {
+    if options == 1 { return 0; }
+    if state.position < state.trail.len() {
+        let (choice, recorded) = state.trail[state.position];
+        assert_eq!(recorded, options, "schedule replay diverged");
+        state.position += 1;
+        choice
+    } else {
+        state.trail.push((0, options));
+        state.position += 1;
+        0
+    }
+}
+
+fn drain_one(state: &mut State, t: usize) {
+    if let Some((addr, value)) = state.buffers[t].pop_front() {
+        state.memory.insert(addr, value);
+    }
+}
+
+fn drain_all(state: &mut State, t: usize) {
+    while !state.buffers[t].is_empty() { drain_one(state, t); }
+}
+
+/// Choose the next thread to run, and any buffered stores to drain first.
+fn schedule(state: &mut State, current: usize) {
+    loop {
+        let current_runnable = state.status[current] == Status::Runnable;
+        let mut options = Vec::new();
+        if current_runnable { options.push(Choice::Run(current)); }
+        for t in 0..state.status.len() {
+            if t != current && state.status[t] == Status::Runnable
+                && (!current_runnable || state.preemptions < 2)
+            {
+                options.push(Choice::Run(t));
+            }
+        }
+        for t in 0..state.buffers.len() {
+            if !state.buffers[t].is_empty() { options.push(Choice::Drain(t)); }
+        }
+        if options.is_empty() { state.over = true; return; }
+        let choice = options[decide(state, options.len())];
+        state.log.push(format!("{:?}", choice));
+        match choice {
+            Choice::Run(t) => {
+                if t != current && current_runnable { state.preemptions += 1; }
+                state.running = t;
+                return;
+            }
+            Choice::Drain(t) => drain_one(state, t),
+        }
+    }
+}
+
+fn wait_turn(mut guard: std::sync::MutexGuard<'static, Option<State>>, t: usize)
+    -> std::sync::MutexGuard<'static, Option<State>>
+{
+    SCHED.turn.notify_all();
+    loop {
+        let state = guard.as_ref().unwrap();
+        if state.over {
+            drop(guard);
+            std::panic::resume_unwind(Box::new(Abort));
+        }
+        if state.running == t { return guard; }
+        guard = SCHED.turn.wait(guard).unwrap();
+    }
+}
+
+/// A scheduling point, then `op` on the state as one step.
+fn step<R>(op: impl FnOnce(&mut State, usize) -> R) -> R {
+    let t = me();
+    let mut guard = lock();
+    schedule(guard.as_mut().unwrap(), t);
+    guard = wait_turn(guard, t);
+    op(guard.as_mut().unwrap(), t)
+}
+
+// ------------------------------------------------------------ memory model
+
+pub struct AtomicBool(u8);
+
+impl AtomicBool {
+    pub const fn new(_: bool) -> Self { AtomicBool(0) }
+    fn addr(&self) -> usize { self as *const Self as usize }
+    pub fn load(&self, _: Ordering) -> bool {
+        let addr = self.addr();
+        step(|state, t| {
+            let buffered = state.buffers[t].iter().rev().find(|&&(a, _)| a == addr).map(|&(_, v)| v);
+            buffered.or_else(|| state.memory.get(&addr).copied()).unwrap_or(0) != 0
+        })
+    }
+    pub fn store(&self, value: bool, order: Ordering) {
+        let addr = self.addr();
+        step(|state, t| {
+            if order == Ordering::SeqCst {
+                drain_all(state, t);
+                state.memory.insert(addr, value as u64);
+            } else {
+                state.buffers[t].push_back((addr, value as u64));
+            }
+        })
+    }
+}
+
+/// Counters only: not part of the protocol.
+pub struct AtomicU64(std::sync::atomic::AtomicU64);
+impl AtomicU64 {
+    pub const fn new(v: u64) -> Self { AtomicU64(std::sync::atomic::AtomicU64::new(v)) }
+    pub fn fetch_add(&self, v: u64, o: Ordering) -> u64 { self.0.fetch_add(v, o) }
+    pub fn load(&self, o: Ordering) -> u64 { self.0.load(o) }
+}
+
+fn model_fence(_: Ordering) {
+    step(|state, t| drain_all(state, t));
+}
+
+mod arch_impl {
+    pub mod aarch64 {
+        pub mod constants { pub const SGI_RESCHEDULE: u32 = 0; }
+        pub mod gic {
+            pub fn send_sgi(sgi: u8, target: u8) {
+                assert_eq!((sgi, target as usize), (0, crate::IDLE));
+                crate::step(|state, _| {
+                    state.sgi_pending = true;
+                    if state.status[crate::IDLE] == crate::Status::Wfi {
+                        state.status[crate::IDLE] = crate::Status::Runnable;
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Two reads of the clock span the poll window, so the poll checks twice.
+fn arch_read_timestamp() -> u64 {
+    CLOCK.with(|c| { *c.borrow_mut() += 1; *c.borrow() })
+}
+fn arch_ticks_to_nanos(ticks: u64) -> u64 { ticks * (IDLE_POLL_NS / 2) }
+
+static RESCHED_REQUESTED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+/// The run queue's published summary (`QUEUED_CPUS`).
+static QUEUED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+
+/// The idle loop's gate (`idle_gate_state`): a posted request or queued work.
+fn gate(cpu: usize) -> bool {
+    RESCHED_REQUESTED[cpu].load(Ordering::Acquire) || QUEUED[cpu].load(Ordering::Acquire)
+}
+
+// ------------------------------------------------------------ the two CPUs
+
+fn waker() {
+    // A wake queues the thread under the run-queue lock, whose release
+    // publishes the queue, then sends the deferred reschedule request.
+    QUEUED[IDLE].store(true, Ordering::Release);
+    deliver_resched_sgi(IDLE);
+}
+
+/// An interrupt taken at a poll check: its entry ends the poll, and its
+/// return either runs the queued thread or switches to another one.
+fn interrupt_may_arrive() {
+    let take = { let mut guard = lock(); let state = guard.as_mut().unwrap();
+        state.irq_left > 0 && decide(state, 2) == 1 };
+    if !take { return; }
+    step(|state, _| state.irq_left -= 1);
+    end_idle_poll_for_interrupt(IDLE);
+    if gate(IDLE) {
+        step(|state, _| state.ran = true);
+    } else {
+        step(|state, _| state.busy = true);
+    }
+    std::panic::resume_unwind(Box::new(SwitchedAway));
+}
+
+fn idle_cpu() {
+    // Back from running a thread: poll first (`idle_loop_arm64`).
+    idle_poll_for_work(IDLE, || { interrupt_may_arrive(); gate(IDLE) });
+    // Interrupts masked: check again before waiting.
+    if gate(IDLE) {
+        step(|state, _| state.ran = true);
+        return;
+    }
+    // WFI: sleep until an SGI is pending, then take it and check again.
+    step(|state, t| if !state.sgi_pending { state.status[t] = Status::Wfi; });
+    step(|state, _| { assert!(state.sgi_pending); state.sgi_pending = false; state.ran = true; });
+}
+
+fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Option<String>) {
+    {
+        let mut guard = lock();
+        let mut state = State {
+            running: 0,
+            status: vec![Status::Runnable; 2],
+            buffers: vec![VecDeque::new(), VecDeque::new()],
+            memory: HashMap::new(),
+            sgi_pending: false,
+            ran: false,
+            busy: false,
+            irq_left: irqs,
+            trail,
+            position: 0,
+            preemptions: 0,
+            over: false,
+            log: Vec::new(),
+        };
+        state.running = decide(&mut state, 2);
+        *guard = Some(state);
+    }
+    let roles: [fn(); 2] = [waker, idle_cpu];
+    let handles: Vec<_> = roles.iter().enumerate().map(|(t, &role)| {
+        std::thread::spawn(move || {
+            ME.with(|m| *m.borrow_mut() = t);
+            CLOCK.with(|c| *c.borrow_mut() = 0);
+            let outcome = std::panic::catch_unwind(|| {
+                drop(wait_turn(lock(), t));
+                role();
+            });
+            match outcome {
+                Ok(()) => {}
+                Err(p) if p.is::<SwitchedAway>() => {}
+                Err(p) if p.is::<Abort>() => return,
+                Err(p) => std::panic::resume_unwind(p),
+            }
+            let mut guard = lock();
+            let state = guard.as_mut().unwrap();
+            state.status[t] = Status::Finished;
+            schedule(state, t);
+            SCHED.turn.notify_all();
+        })
+    }).collect();
+    for handle in handles { handle.join().expect("model thread panicked"); }
+    let state = lock().take().unwrap();
+    let failure = (!state.ran && !state.sgi_pending).then(|| format!(
+        "lost wake: the queued thread did not run and no SGI is pending ({}); schedule {:?}",
+        if state.busy { "its CPU switched to another thread" } else { "its CPU waits in WFI" },
+        state.log));
+    let mut trail = state.trail;
+    trail.truncate(state.position);
+    (trail, failure)
+}
+
+fn explore(irqs: usize) -> usize {
+    let mut trail = Vec::new();
+    let mut runs = 0;
+    loop {
+        let (taken, failure) = run_once(irqs, trail);
+        runs += 1;
+        if let Some(failure) = failure { panic!("{}", failure); }
+        trail = taken;
+        loop {
+            match trail.pop() {
+                None => return runs,
+                Some((choice, options)) if choice + 1 < options => { trail.push((choice + 1, options)); break; }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wake_of_a_polling_cpu_is_never_lost() {
+    eprintln!("polling: {} schedules", explore(0));
+}
+
+#[test]
+fn an_interrupt_that_ends_the_poll_keeps_the_wake() {
+    eprintln!("interrupt: {} schedules", explore(1));
+}
+"""
+
+START = "/// aarch64: per CPU, set while its idle loop polls for work"
+END_FN = "pub fn resched_sgi_counts()"
+
+MUTANTS = [
+    ("the sender reads the poll flag without a fence",
+     "fn deliver_resched_sgi(target: usize) {\n    post_resched_arm64(target);\n    model_fence(Ordering::SeqCst);\n",
+     "fn deliver_resched_sgi(target: usize) {\n    post_resched_arm64(target);\n",
+     "a_wake_of_a_polling_cpu_is_never_lost"),
+    ("the poll's last check is not fenced after its clear",
+     "    IDLE_POLLING[cpu].store(false, Ordering::Relaxed);\n    model_fence(Ordering::SeqCst);\n    if found {",
+     "    IDLE_POLLING[cpu].store(false, Ordering::Relaxed);\n    if found {",
+     "a_wake_of_a_polling_cpu_is_never_lost"),
+    ("an interrupt leaves the poll flag set",
+     "    if cpu < MAX_CPUS && IDLE_POLLING[cpu].load(Ordering::Relaxed) {",
+     "    if false {",
+     "an_interrupt_that_ends_the_poll_keeps_the_wake"),
+]
+
+
+def extract(source):
+    start = source.index(START)
+    end = source.index("\n}\n", source.index(END_FN, start)) + 3
+    post = source.index("fn post_resched_arm64(cpu: usize) {")
+    post_end = source.index("\n}\n", post) + 3
+    text = source[start:end] + "\n" + source[post:post_end]
+    return (text.replace('#[cfg(target_arch = "aarch64")]\n', "")
+            .replace("core::sync::atomic::fence(", "model_fence("))
+
+
+def idle_loop_order():
+    """The idle loop polls, rechecks masked, then waits: the order modeled above."""
+    source = SWITCH.read_text()
+    start = source.index("pub extern \"C\" fn idle_loop_arm64()")
+    body = source[start:source.index("\n}\n", start)]
+    poll = body.find("idle_poll_for_work(")
+    recheck = body.find("if idle_enter_scheduler_if_needed()")
+    wfi = body.find('"wfi"')
+    return 0 <= poll < recheck < wfi
+
+
+def build(text, tmp, name):
+    source = Path(tmp) / f"{name}.rs"
+    binary = Path(tmp) / name
+    source.write_text(text)
+    subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2021", "--test", "-O", "-Dwarnings",
+                    str(source), "-o", str(binary)], check=True)
+    return binary
+
+
+def main():
+    failed = False
+    if not idle_loop_order():
+        print("FAIL: idle_loop_arm64 no longer polls, rechecks masked and then waits, in that order")
+        failed = True
+    section = extract(SCHEDULER.read_text())
+    with tempfile.TemporaryDirectory(prefix="resched-sgi-") as tmp:
+        binary = build(HARNESS + section, tmp, "model")
+        if subprocess.run([str(binary), "--test-threads=1", "--nocapture"]).returncode != 0:
+            print("FAIL: a reschedule request was lost")
+            failed = True
+        for index, (label, old, new, test) in enumerate(MUTANTS):
+            if section.count(old) != 1:
+                raise SystemExit(f"mutant '{label}': its anchor is not unique in the source")
+            binary = build(HARNESS + section.replace(old, new), tmp, f"mutant{index}")
+            result = subprocess.run([str(binary), "--test-threads=1", "--exact", test],
+                                    capture_output=True, text=True)
+            caught = result.returncode != 0 and "lost wake" in result.stdout + result.stderr
+            print(f"mutant '{label}': {'caught' if caught else 'NOT CAUGHT'} by {test}")
+            failed |= not caught
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

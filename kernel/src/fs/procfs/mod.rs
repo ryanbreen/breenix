@@ -1756,6 +1756,14 @@ fn generate_stat() -> Result<String, i32> {
             "net_msi_irqs {}\n",
             crate::drivers::virtio::net_pci::msi_interrupt_count()
         ).map_err(oom)?;
+        // Reschedule requests: SGIs sent, requests to a polling idle CPU not
+        // sent, and idle polls started and ended on work.
+        let (sent, elided, polls, hits) = crate::task::scheduler::resched_sgi_counts();
+        write!(
+            out,
+            "resched_sgi_sent {}\nresched_sgi_elided {}\nidle_polls {}\nidle_poll_hits {}\n",
+            sent, elided, polls, hits,
+        ).map_err(oom)?;
         // proc(5): the total, which also counts spurious acknowledges, then
         // each numbered source (the GIC INTID) summed over the online CPUs.
         crate::arch_impl::aarch64::exception::IRQ_SOURCES.write_intr_line(

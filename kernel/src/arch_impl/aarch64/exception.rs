@@ -2723,6 +2723,12 @@ pub extern "C" fn handle_irq(frame: *mut Aarch64ExceptionFrame) {
     super::irq_mask_account::taken_irq();
     crate::tracing::providers::counters::count_irq();
     let have_percpu = crate::per_cpu_aarch64::is_initialized();
+    if have_percpu {
+        // This interrupt's return may switch away from a polling idle loop.
+        crate::task::scheduler::end_idle_poll_for_interrupt(
+            crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize,
+        );
+    }
 
     // An interrupt taken from EL0 is system time until the return to EL0
     // (`check_need_resched_and_switch_arm64`) resumes user time.
