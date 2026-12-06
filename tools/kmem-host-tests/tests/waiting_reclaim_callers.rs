@@ -102,7 +102,7 @@ fn calls_with_limit(block: &syn::Block) -> Vec<(String, bool)> {
 /// DEV-280 (C), review of #3582: a waiting pass walks only the lists of the
 /// zones its request can use. It walks the page cache and the block cache,
 /// handing each walk the request's `limit`, and runs no shrinker from E1's
-/// registry, whose page-cache shrinker scans every zone, so a DMA32 request
+/// registry, whose page-cache shrinker scans both zones, so a DMA32 request
 /// does not evict NORMAL's cache. Red at d3d570440, where `waiting_pass`
 /// asked each shrinker in turn (`reclaim_frames_from_each`).
 #[test]

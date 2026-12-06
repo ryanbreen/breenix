@@ -202,6 +202,11 @@ mod frames {
         pub fn frames(&self) -> usize {
             1 << self.lease.as_ref().map_or(0, |lease| lease.order())
         }
+
+        /// The block's first frame, which names its zone.
+        pub fn pfn(&self) -> u64 {
+            self.lease.as_ref().map_or(0, |lease| lease.pfn())
+        }
     }
 
     #[cfg(any(target_os = "none", target_os = "breenix"))]
@@ -233,6 +238,11 @@ mod frames {
         /// The frames the block stands in for, which its drop returns.
         pub fn frames(&self) -> usize {
             self.layout.size() / FRAME
+        }
+
+        /// The frame number its address stands for.
+        pub fn pfn(&self) -> u64 {
+            self.bytes as u64 / FRAME as u64
         }
     }
 
@@ -309,6 +319,14 @@ impl Storage {
         match self {
             Self::Frames(block) => block.frames(),
             Self::Heap(_) => 0,
+        }
+    }
+
+    /// The first frame of frame-backed storage, which names its zone.
+    fn pfn(&self) -> Option<u64> {
+        match self {
+            Self::Frames(block) => Some(block.pfn()),
+            Self::Heap(_) => None,
         }
     }
 
@@ -737,6 +755,35 @@ impl State {
         freed
     }
 
+    /// One batch of a waiting walk (`BufferCache::reclaim_for_allocation`):
+    /// visit up to `budget` entries from the LRU's cold end, dropping each
+    /// clean, unpinned, frame-backed entry with no waiter whose block
+    /// `usable` accepts until `target_frames` are given back, and moving
+    /// each other entry it visits to the newest end, so the walk's next
+    /// batch meets entries it has not visited. Returns the frames given back
+    /// and the entries visited.
+    fn walk(&mut self, target_frames: usize, budget: usize, usable: &impl Fn(u64) -> bool) -> (usize, usize) {
+        let (mut freed, mut visits) = (0, 0);
+        while freed < target_frames && visits < budget {
+            let Some(key) = self.oldest else {
+                break;
+            };
+            visits += 1;
+            let frames = self.reclaimable(key).1.filter(|_| {
+                matches!(self.buffers.get(&key), Some(Entry { status: BufferState::Clean { buffer, .. }, .. })
+                    if buffer.bytes.pfn().is_some_and(usable))
+            });
+            match frames {
+                Some(frames) => {
+                    freed += frames;
+                    self.remove(key);
+                }
+                None => self.touch(key),
+            }
+        }
+        (freed, visits)
+    }
+
     /// Drop up to `limit` clean, unpinned entries with no waiter, by the
     /// shrinker's rule, walking the LRU from its cold end. Returns how many
     /// it dropped and whether it stopped at `limit` with entries left.
@@ -764,6 +811,9 @@ impl State {
 /// Entries a shrink may visit beyond its target, so a few pinned entries at
 /// the cold end do not end it before it frees anything.
 pub const SHRINK_BATCH: usize = 8;
+/// Entries a waiting walk visits per hold of the state lock, so a walk of
+/// a full cache does not keep interrupts masked for its whole length.
+const WALK_BATCH: usize = 32;
 /// What `BufferCache::release_clean` did: the entries it dropped, and the
 /// entries left in the cache (in use, in flight or dirty) when it finished.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1751,11 +1801,30 @@ impl<W: Wait> BufferCache<W> {
 
     /// The waiting step's walk of the cache (E3 plan 12.4, DEV-280) for a
     /// request that needs `target_frames` frames from blocks `usable`
-    /// accepts by their first pfn. For now the shrink the shrinker registry
-    /// ran for the waiting step, at the target it asked: the frames plus
-    /// E1's batch of 8, which equals `SHRINK_BATCH`.
-    pub fn reclaim_for_allocation(&self, target_frames: usize, _usable: impl Fn(u64) -> bool) -> usize {
-        self.shrink(target_frames.saturating_add(SHRINK_BATCH))
+    /// accepts by their first pfn (the zones the request can use). It visits
+    /// entries from the LRU's cold end, at most as many as the cache held
+    /// when it began, and drops each clean, unpinned, frame-backed entry
+    /// with no waiter in those zones until `target_frames` are given back.
+    /// An entry it passes (pinned, waited on, slab-backed or in another
+    /// zone) moves to the newest end, so it costs the walk one visit and
+    /// cannot hide the entries behind it. So the walk returns 0 only once it
+    /// has visited every entry the cache held. It takes the state lock once
+    /// per `WALK_BATCH` entries, waiting for it: a request that may wait has
+    /// interrupts enabled, so it is not inside this cache, whose holders
+    /// keep the lock with interrupts masked and wait for nothing it holds.
+    /// claim-lint:ok: tools/block-host-tests/src/cache.rs a_waiting_walk_frees_the_node_behind_more_pinned_nodes_than_a_shrink_visits and a_waiting_walk_keeps_the_nodes_outside_its_requests_zones.
+    pub fn reclaim_for_allocation(&self, target_frames: usize, usable: impl Fn(u64) -> bool) -> usize {
+        let mut left = self.with(|state| state.buffers.len());
+        let mut freed = 0;
+        while freed < target_frames && left > 0 {
+            let (given, visits) = self.with(|state| state.walk(target_frames - freed, left.min(WALK_BATCH), &usable));
+            if visits == 0 {
+                break;
+            }
+            freed += given;
+            left -= visits;
+        }
+        freed
     }
 
     /// Give back the cache's clean, unpinned entries with no waiter, by the

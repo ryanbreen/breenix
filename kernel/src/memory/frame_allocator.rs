@@ -338,56 +338,75 @@ fn frame_ctx() -> Ctx {
 }
 
 /// The waiting step (E1 7.2 step 4b, E3 plan 12.4) of a request for
-/// `frames` frames in `limit`'s zones, in `ctx`: `attempt` (one try with
-/// the bounded slow path), and after each refusal for want of frames a
-/// waiting pass (`waiting_pass`) and another try, while each pass frees
-/// frames and until the passes have freed what reclaim counted as its own
-/// at the first refusal (`reclaimable_frames`). A request that may not wait
-/// (`may_wait_for_reclaim`) makes its one attempt. So a single frame, a
-/// block, a run and a heap request are refused only once reclaimable memory
-/// is gone, not after a fixed count of passes whose frames formed no block
-/// (DEV-275(3), review of #3582).
+/// `frames` frames in `limit`'s zones, in `ctx`: `attempt`, and after each
+/// refusal for want of frames a waiting pass (`waiting_pass`) and another
+/// attempt. `attempt` is told whether it may run the shrinkers: only the
+/// first may, since E1's registry is blind to zones and a later attempt
+/// follows a walk of the request's own zones; later ones drain the CPUs'
+/// caches and try again. One stopping rule (DEV-280, review of #3582): the
+/// request is refused once a pass frees 0, which means the pass walked
+/// every eligible list in full (the page cache's lists and the block cache
+/// in the zones the request can use) without freeing a frame there, or once
+/// the passes have freed as many frames as those lists held at the first
+/// refusal (`reclaimable_frames`), which bounds the work. A request that may
+/// not wait (`may_wait_for_reclaim`) makes its one attempt.
 /// claim-lint:ok: tools/kmem-host-tests/tests/buddy_zones.rs a_block_request_waits_through_passes_that_free_no_block and tools/kmem-host-tests/tests/waiting_reclaim_callers.rs.
 pub(crate) fn with_waiting_reclaim<T>(
     frames: usize,
     limit: Want,
     ctx: Ctx,
-    attempt: impl FnMut() -> Result<T, AllocError>,
+    mut attempt: impl FnMut(bool) -> Result<T, AllocError>,
 ) -> Result<T, AllocError> {
     let wait = may_wait_for_reclaim(ctx);
     let mut pass = 0u32;
+    let mut first = true;
     page_cache_cpu::retry_while_reclaiming(
-        attempt,
+        || attempt(core::mem::replace(&mut first, false)),
         || {
             let freed = waiting_pass(frames, limit, pass);
             pass = pass.saturating_add(1);
             freed
         },
-        || if wait { reclaimable_frames() } else { 0 },
+        || if wait { reclaimable_frames(limit) } else { 0 },
     )
 }
 
 /// Waiting pass `pass` of a request for `frames` frames: the page cache's
-/// waiting pass over `limit`'s zones (`file_map::reclaim_for_allocation`)
-/// and, for more than one frame, each shrinker asked in turn
-/// (`heap::reclaim_frames_from_each`), since a block cache entry can give
-/// back the whole block the page cache's scattered frames do not form. The
-/// ask doubles with each pass, so a fragmented cache is worked through in
-/// a number of passes logarithmic in its size. Returns the frames freed.
+/// walk over `limit`'s zones (`file_map::reclaim_for_allocation`) and the
+/// block cache's walk of its entries in those zones
+/// (`cache_kernel::reclaim_for_allocation`), on each pass for more than one frame,
+/// since a block cache entry can give back the whole block the page cache's
+/// scattered frames do not form, and for one frame when the page cache freed 0
+/// frames. Each walk stops once it frees what it was asked or has walked its
+/// lists in full, so a pass that frees 0 walked each of them. The ask doubles
+/// with each pass, so a fragmented cache is worked through in a number of
+/// passes logarithmic in its size. Returns the frames freed, each in a
+/// zone the request can use.
 fn waiting_pass(frames: usize, limit: Want, pass: u32) -> usize {
     let ask = frames.max(1).saturating_mul(1usize << pass.min(16));
-    let mut freed = super::file_map::reclaim_for_allocation(ask, limit);
-    if frames > 1 {
-        freed += super::heap::reclaim_frames_from_each(ask);
-    }
-    freed
+    let pages = super::file_map::reclaim_for_allocation(ask, limit);
+    let blocks = if frames > 1 || pages == 0 {
+        crate::block::cache_kernel::reclaim_for_allocation(ask, limit)
+    } else {
+        0
+    };
+    pages + blocks
 }
 
-/// The frames reclaim counts as its own: the page cache's listed pages and
-/// each other shrinker's count (E1 7.3). The bound on a request's waiting
-/// passes.
-fn reclaimable_frames() -> usize {
-    super::kmem::SHRINKERS.count()
+/// The frames a request limited to `limit` can wait for: the pages on the
+/// page cache's lists in its zones and the block cache's frames. The bound
+/// on its waiting passes' frees.
+fn reclaimable_frames(limit: Want) -> usize {
+    super::file_map::listed_for(limit).saturating_add(crate::block::cache_kernel::reclaimable_frames())
+}
+
+/// Whether a request limited to `limit` can use the frame `pfn`: any frame
+/// for `Want::Any`, a DMA32 frame for `Want::Dma32` (5.2).
+pub(crate) fn usable_by(limit: Want, pfn: u64) -> bool {
+    match limit {
+        Want::Any => true,
+        Want::Dma32 => frame_meta().and_then(|meta| meta.entry(pfn)).is_some_and(|entry| entry.zone() as usize == DMA32),
+    }
 }
 
 /// Whether a request in `ctx` may run a waiting page-cache pass
@@ -703,11 +722,11 @@ fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx,
             // may wait then takes the waiting step before it is refused (E3
             // plan 12.4, DEV-275(3)). A refusal after it is the allocator's
             // last one, as a block's or the heap's is (`kmem::last_failure`).
-            with_waiting_reclaim(1, want, ctx, || {
+            with_waiting_reclaim(1, want, ctx, |shrink| {
                 crate::arch_without_interrupts(|| {
                     let cpu = super::kmem::named_cpu();
                     page_cache_cpu::allocate_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, (want, 0, class, ctx), || {
-                        super::heap::reclaim_frames(1)
+                        if shrink { super::heap::reclaim_frames(1) } else { 0 }
                     })
                     .map(|(pfn, _)| pfn)
                 })
@@ -890,11 +909,11 @@ fn allocate_run(count: usize, limit: Want, site: u16, owner: u8) -> Option<u64> 
     let meta = frame_meta()?;
     let frames = count;
     let count = count as u64;
-    let (base, zone) = with_waiting_reclaim(frames, limit, Ctx::Normal, || {
+    let (base, zone) = with_waiting_reclaim(frames, limit, Ctx::Normal, |shrink| {
         crate::arch_without_interrupts(|| {
             let cpu = super::kmem::named_cpu();
             page_cache_cpu::alloc_run_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, limit, count, || {
-                super::heap::reclaim_frames(frames)
+                if shrink { super::heap::reclaim_frames(frames) } else { 0 }
             })
         })
     })
@@ -969,11 +988,11 @@ pub fn alloc_pages(order: u8, limit: Want, ctx: Ctx) -> Result<BlockLease, Alloc
     // The block cache's metadata buffers are these blocks: the waiting step
     // runs before one is refused, as before a single frame (DEV-275(3)).
     loop {
-        let (pfn, zone) = with_waiting_reclaim(1 << order, limit, ctx, || {
+        let (pfn, zone) = with_waiting_reclaim(1 << order, limit, ctx, |shrink| {
             crate::arch_without_interrupts(|| {
                 let cpu = super::kmem::named_cpu();
                 page_cache_cpu::allocate_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, (limit, order, class, ctx), || {
-                    super::heap::reclaim_frames(1 << order)
+                    if shrink { super::heap::reclaim_frames(1 << order) } else { 0 }
                 })
             })
         })

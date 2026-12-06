@@ -215,6 +215,29 @@ impl Lru {
         Ok(())
     }
 
+    /// Isolate pages from the tail of `active` into `batch`, up to its
+    /// length, whatever their `REFERENCED` bit, which each keeps for its
+    /// `putback`: the last of a waiting walk's lists, judged in full before
+    /// a request is refused (E3 plan 12.4, DEV-280). Returns the count.
+    pub fn isolate_active<P: PageLinks>(&mut self, pages: &mut P, batch: &mut [u64]) -> usize {
+        let mut isolated = 0;
+        while isolated < batch.len() && self.active.tail != NIL {
+            let page = self.active.tail;
+            let links = self.active.unlink(pages, page);
+            pages.set_links(
+                page,
+                Links {
+                    prev: NIL,
+                    next: NIL,
+                    bits: ISOLATED | (links.bits & REFERENCED),
+                },
+            );
+            batch[isolated] = page;
+            isolated += 1;
+        }
+        isolated
+    }
+
     /// An isolated page was evicted: it leaves the LRU for good.
     pub fn evicted<P: PageLinks>(&mut self, pages: &mut P, page: u64) -> Result<(), LruError> {
         if pages.links(page).bits & ISOLATED == 0 {
@@ -225,10 +248,9 @@ impl Lru {
     }
 
     /// Age `active` while `inactive` is below half of it, looking at no more
-    /// than `budget` pages. Returns the pages it looked at: those moved to
-    /// `inactive`, and the referenced ones rotated to the head of `active`
-    /// with the bit cleared, which the next aging moves.
+    /// than `budget` pages. Returns the pages moved to `inactive`.
     pub fn age_active<P: PageLinks>(&mut self, pages: &mut P, budget: usize) -> usize {
+        let mut moved = 0;
         let mut looked = 0;
         while looked < budget && self.inactive.len * 2 < self.active.len && self.active.tail != NIL {
             looked += 1;
@@ -238,9 +260,10 @@ impl Lru {
                 self.active.push_head(pages, page, ON_LRU | ACTIVE);
             } else {
                 self.inactive.push_head(pages, page, ON_LRU);
+                moved += 1;
             }
         }
-        looked
+        moved
     }
 }
 

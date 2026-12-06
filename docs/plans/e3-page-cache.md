@@ -3058,42 +3058,55 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   `tools/vfs-host-tests/tests/mapped_coherence.rs` through `HostBinding::fault`, which runs the
   production frame choice, fill, cluster, entry flags and fault-around window, not through
   `tools/pagetable-host-tests`' `resolve_fault` seam, whose fixture has no file cache.
-- **DEV-275(3), a waiting pass runs through referenced runs (12.4).** `page_daemon_pass_in` goes on
-  after a call that freed 0 pages if that call promoted referenced pages to `active`, bounded by the pages
-  the lists held when the pass began, because a pass that stopped there left the clean pages behind a
-  run of repeatedly read toolchain pages untouched and the bbench sequential row's write failed with
-  ENOMEM. A call that only put back pages reclaim keeps (dirty, a generation's, bound, busy or with
-  another reference) goes on the same way, and those pages count against the same bound, because an
-  uncommitted write's pages at the inactive tail stopped the pass in the same way. The shrinker's own
-  call keeps E1's bound of its target plus one batch.
 - **DEV-275(3), sleeping direct reclaim without the sleep (12.4).** A `Normal` frame or heap request
-  whose direct reclaim came up short runs that waiting pass itself (`file_map::reclaim_for_allocation`)
+  whose direct reclaim came up short takes the waiting step itself (`frame_allocator::with_waiting_reclaim`)
   when interrupts are enabled, and is then tried again, instead of waking the page daemon and parking
-  on its progress sequence, because the pass needs no I/O and the writer that allocates holds the mount
+  on its progress sequence, because the step needs no I/O and the writer that allocates holds the mount
   lock the daemon-side commit can need. It spins for the lists' locks, which no holder keeps across an
   allocation, and takes each cache's lock with `try_lock`, so 15's lock order is unchanged. Block
-  (`alloc_pages`) and contiguous-run requests take the same passes through
-  `page_cache_cpu::retry_while_reclaiming`, because the block cache's metadata buffers are blocks and a
-  refusal there reached the bbench sequential writer as ENOMEM once #3579 stopped the failed order-5
-  stack attempts that had been trimming the cache.
-- **Review of #3582, aging is progress (12.4).** A call that only aged active pages (moved them to
-  `inactive`, or rotated referenced ones with the bit cleared) counts as progress, and the pass's bound on
-  promoted, kept and aged pages together is three times the pages the lists held when it began, replacing
-  the once-over bound above, because a page reaches its verdict in at most three moves and a pass that met
-  a referenced working set on `active` with `inactive` empty freed 0.
-- **Review of #3582, one pass per zone (12.4).** `page_daemon_pass_in` over several zones runs a pass of
-  its own in each, highest first, and `reclaim_for_allocation` covers only the zones the request's `Want`
-  allows, because one budget shared across zones starting at DMA32 could be spent on DMA32's kept pages
-  before a `Want::Any` request's preferred NORMAL zone was reached.
-- **Review of #3582, the waiting step's bound (12.4, E1 7.2 step 4b).** The four waiting callers (a
-  single frame, `alloc_pages`, a contiguous run, the heap) share `frame_allocator::with_waiting_reclaim`,
-  whose passes go on while each frees frames until they have freed what the shrinkers counted at the
-  first refusal, with each pass asking twice the last, instead of at most four passes, because frames a
-  pass frees need not form an order-2 block and 13 refusals of a 16 KiB BreenFS metadata buffer showed in
-  run hl-seqmem-20261205-i. A pass for more than one frame also asks each shrinker in turn for its frames
-  (`Registry::reclaim_each`), not stopping once the frame count is met, because the page cache's scattered
-  frames could meet it ahead of a block-cache entry that returns a whole block; direct reclaim (step 4)
-  keeps its stop at the target.
+  (`alloc_pages`), contiguous-run and heap requests share the step, because the block cache's metadata
+  buffers are blocks and a refusal there reached the bbench sequential writer as ENOMEM once #3579
+  stopped the failed order-5 stack attempts that had been trimming the cache.
+- **DEV-280, one stopping rule for the waiting step (12.4, E1 7.2 step 4b).** This replaces the earlier
+  rounds' rules (passes that counted promotions, putbacks and aging as progress against a bound of
+  three moves per listed page, a registry walk of each shrinker, a pass cap). Progress is a frame freed
+  in a zone the request can use; a block of the requested order appearing is the next attempt's
+  success. Each waiting pass walks the page cache's inactive and active lists in each zone `limit`
+  allows (`file_map::walk_for_allocation`, NORMAL first for `Want::Any`) and the block cache's entries
+  whose blocks lie in those zones (`BufferCache::reclaim_for_allocation`), and stops once it has freed
+  what it asked or walked each list in full, as many entries as the list held when the walk reached it.
+  A page or entry reclaim keeps (bound, dirty, a generation's, pinned, waited on, busy, or in another
+  zone) goes behind the entries still to be walked and costs one look, so it cannot end the walk. A
+  pass that frees 0 has walked each eligible list in full without progress, and the request is
+  refused; otherwise the passes go on, asking twice the last, until the frees reach what those lists
+  held at the first refusal (`reclaimable_frames`), which bounds the work. The page cache's walk takes
+  the lists' lock once per batch of `RECLAIM_BATCH` pages and the block cache's walk takes the state
+  lock once per `WALK_BATCH` entries, so interrupts are masked for a bounded stretch; neither runs
+  inside E1's masked registry walk. Checks: `tools/block-host-tests/src/cache.rs`
+  `a_waiting_walk_frees_the_node_behind_more_pinned_nodes_than_a_shrink_visits` and
+  `a_waiting_walk_keeps_the_nodes_outside_its_requests_zones`, `tools/breenfs-host-tests/src/file_cache.rs`
+  `a_waiting_pass_frees_the_clean_page_behind_a_bound_run_on_the_active_list`, and
+  `tools/kmem-host-tests/tests/waiting_reclaim_callers.rs`
+  `a_waiting_pass_walks_only_the_zones_its_request_can_use`.
+- **DEV-280, the waiting walk judges active pages whatever their reference bit (12.1).** After the
+  inactive list, the walk isolates pages from the active tail (`Lru::isolate_active`) and judges each
+  one even if it is referenced. The reason: a walk that only rotated a referenced clean page would end
+  with that page unfreed and refuse the request with a clean page in the cache. The page daemon and
+  direct reclaim keep 12.1's second chance.
+- **DEV-280, the block cache's walk moves passed entries to the newest end (14).** It does this rather
+  than keep a cursor, because the walk drops the state lock between batches, and a cursor could then
+  name an entry that has since been removed.
+- **DEV-280, only a request's first attempt runs E1's shrinkers (7.2).** Later attempts drain the
+  CPUs' caches and try again (the frame, block and run callers pass a reclaim that returns 0 after the
+  first attempt), because the registry has no zone and its page-cache shrinker would evict NORMAL's
+  pages for a DMA32 request. The first attempt's direct reclaim (step 4) is unchanged. It stays blind
+  to zones, bounded at the request's frames plus one batch, and its frees are not the waiting step's
+  progress. Giving the registry a zone would change E1's shrinker interface, which DEV-39(2) leaves
+  to the coordinator. The heap's attempts keep their own slow path, since a heap request takes any zone.
+- **DEV-280, the page daemon's pass returns to its rule before #3582 (12.4).** The pass stops at a call
+  that frees 0 pages, because the waiting step no longer runs it and the daemon runs again each
+  period. The pass's per-zone split and its promoted, kept and aged progress counts served only the
+  waiting step and go with it.
 - **DEV-275(3), `/proc/meminfo` (16).** `Cached` is the resident page-cache pages, `Buffers` the block
   cache's resident bytes and `MemAvailable` MemFree plus the page cache less its charged dirty frames,
   because the fields read 0 and MemFree while the page cache held hundreds of megabytes.

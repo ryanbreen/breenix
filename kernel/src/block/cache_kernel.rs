@@ -89,6 +89,22 @@ fn shrinker_count() -> usize {
     CACHE.get().map_or(0, SystemCache::reclaimable_frames)
 }
 
+/// The frames the system block cache could give back, at most (its
+/// charged bytes): the most a run of waiting passes can free from it.
+pub fn reclaimable_frames() -> usize {
+    shrinker_count()
+}
+
+/// The block cache's part of one pass of the frame allocator's waiting step
+/// (E3 plan 12.4, DEV-280): the cache's walk for `frames` frames from
+/// blocks in the zones `limit` lets the request use, so a DMA32 request
+/// does not evict NORMAL's entries. Returns the frames given back.
+pub fn reclaim_for_allocation(frames: usize, limit: crate::memory::zone::Want) -> usize {
+    CACHE.get().map_or(0, |cache| {
+        cache.reclaim_for_allocation(frames, |pfn| crate::memory::frame_allocator::usable_by(limit, pfn))
+    })
+}
+
 fn shrinker_scan(target: usize, _ctx: crate::memory::kmem::ReclaimCtx) -> usize {
     CACHE.get().map_or(0, |cache| cache.shrink(target))
 }

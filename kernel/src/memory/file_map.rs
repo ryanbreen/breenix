@@ -1483,19 +1483,9 @@ pub(crate) struct ReclaimReport {
     pub freed: usize,
     /// A zone's lists were busy, and the call stopped (direct reclaim).
     pub busy: bool,
-    /// Referenced pages the scans moved to the active list (12.1): progress
-    /// for a waiting pass even when the call freed 0 pages.
-    pub promoted: usize,
     /// Isolated pages the call put back because reclaim keeps them (dirty,
-    /// a generation's, bound, busy, or referenced beside the tree): progress
-    /// for a waiting pass, as promotion is, since they leave the inactive
-    /// tail for the active list or the inactive head.
+    /// a generation's, bound, busy, or referenced beside the tree).
     pub kept: usize,
-    /// Active pages aging looked at (12.1): the unreferenced ones it moved
-    /// to the inactive list, and the referenced ones it rotated with the bit
-    /// cleared, which the next aging moves. Progress for a waiting pass, as
-    /// promotion is.
-    pub aged: usize,
 }
 
 /// An isolated page's custody during a scan: its cache, held so it is not
@@ -1503,7 +1493,7 @@ pub(crate) struct ReclaimReport {
 struct Isolated {
     owner: Arc<MapShared>,
     /// `None` when the reference was refused, and the page went back.
-    /// claim-lint:ok: kernel/src/memory/file_map.rs reclaim, the isolation step.
+    /// claim-lint:ok: kernel/src/memory/file_map.rs hold_isolated, the isolation step.
     page: Option<CachePage>,
     index: u64,
 }
@@ -1556,124 +1546,24 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
             let mut batch = [0u64; RECLAIM_BATCH];
             let mut held: [Option<Isolated>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
             let isolated = with_lru(zone, wait, |lists| {
-                let aged = if lists.inactive_len() * 2 < lists.active_len() {
-                    lists.age_active(&mut DescLinks, budget)
-                } else {
-                    0
-                };
-                let listed = lists.inactive_len();
-                let count = lists.scan_inactive(&mut DescLinks, budget, &mut batch[..budget]);
-                // The pages the scan looked at and did not isolate went to
-                // the active list.
-                let promoted = listed - lists.inactive_len() - count;
-                for (slot, &pfn) in batch[..count].iter().enumerate() {
-                    let frame = frame_of(pfn);
-                    let desc = desc(frame);
-                    // SAFETY: the page was on a list until this scan isolated
-                    // it under this lock, so its cache still holds the weak
-                    // reference its descriptor names (`owner_of`).
-                    match unsafe { owner_of(desc.cache()) } {
-                        // Its cache is being dropped and takes the page out
-                        // of its tree itself; it leaves the lists here.
-                        None => {
-                            let _ = lists.evicted(&mut DescLinks, pfn);
-                            desc.clear_links();
-                        }
-                        // The cache is dropped after this lock is released.
-                        Some(owner) => {
-                            let page = CachePage::retain(frame).ok();
-                            if page.is_none() {
-                                let _ = lists.putback(&mut DescLinks, pfn, false);
-                            }
-                            held[slot] = Some(Isolated { owner, page, index: desc.page_index() });
-                        }
-                    }
+                if lists.inactive_len() * 2 < lists.active_len() {
+                    lists.age_active(&mut DescLinks, budget);
                 }
-                (count, promoted, aged)
+                let count = lists.scan_inactive(&mut DescLinks, budget, &mut batch[..budget]);
+                hold_isolated(lists, &batch[..count], &mut held);
+                count
             });
-            let Some((isolated, promoted, aged)) = isolated else {
+            let Some(isolated) = isolated else {
                 report.busy = true;
                 RECLAIM_BUSY.fetch_add(1, Ordering::Relaxed);
                 return report;
             };
-            report.promoted += promoted;
-            report.aged += aged;
             report.scanned += budget;
             report.isolated += isolated;
             RECLAIM_SCANNED.fetch_add(budget as u64, Ordering::Relaxed);
-            RECLAIM_ISOLATED.fetch_add(isolated as u64, Ordering::Relaxed);
-            #[cfg(test)]
-            fill_window::isolated(isolated as u64);
-            let mut verdicts = [Verdict::Keep { active: false }; RECLAIM_BATCH];
-            let mut evicted: [Option<CachePage>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
-            // The isolated pages whose scan reference was taken.
-            let scanned = |slot: usize, held: &[Option<Isolated>]| held[slot].as_ref().is_some_and(|c| c.page.is_some());
-            for slot in 0..isolated {
-                if !scanned(slot, &held) {
-                    continue;
-                }
-                let Some(custody) = &held[slot] else { continue };
-                let Some(mut inner) = custody.owner.inner.try_lock() else { continue };
-                let pfn = batch[slot];
-                verdicts[slot] = match inner.pages.get(custody.index) {
-                    Some(page) if frame_pfn(page.frame) == pfn => {
-                        if reclaimable(&inner, custody.index, page) {
-                            evicted[slot] = inner.pages.take(custody.index, false);
-                            custody.owner.resident.store(
-                                !inner.pages.is_empty() || !inner.poisoned.is_empty(),
-                                Ordering::Release,
-                            );
-                            Verdict::Evicted
-                        } else {
-                            Verdict::Keep { active: true }
-                        }
-                    }
-                    _ => Verdict::Gone,
-                };
-            }
-            let freed = verdicts[..isolated].iter().filter(|v| **v == Verdict::Evicted).count();
-            #[cfg(test)]
-            fill_window::judged(isolated as u64);
-            // The isolated pages go back, or off the lists for good, under
-            // the lock this call took once: it waits here even in direct
-            // reclaim, since its holders only edit lists, with interrupts
-            // masked, and a page left isolated would be lost to the lists.
-            // A kept page whose cache took it out of its tree since the
-            // verdict (`lru_remove` clears the owner under this lock) is
-            // gone: listing it again would leave the scan's reference, now
-            // its last, to free a frame the lists still link.
-            // The pages whose reference was refused went back at isolation.
-            let mut kept = (0..isolated).filter(|&slot| held[slot].is_some() && !scanned(slot, &held)).count();
-            let _ = with_lru(zone, true, |lists| {
-                for (slot, &pfn) in batch[..isolated].iter().enumerate() {
-                    if !scanned(slot, &held) {
-                        continue;
-                    }
-                    if matches!(verdicts[slot], Verdict::Keep { .. }) && desc(frame_of(pfn)).cache() == 0 {
-                        verdicts[slot] = Verdict::Gone;
-                    }
-                    match verdicts[slot] {
-                        Verdict::Evicted | Verdict::Gone => {
-                            let _ = lists.evicted(&mut DescLinks, pfn);
-                        }
-                        Verdict::Keep { active } => {
-                            let _ = lists.putback(&mut DescLinks, pfn, active);
-                            kept += 1;
-                        }
-                    }
-                }
-            });
-            report.kept += kept;
-            for (slot, &pfn) in batch[..isolated].iter().enumerate() {
-                if scanned(slot, &held) && matches!(verdicts[slot], Verdict::Evicted | Verdict::Gone) {
-                    desc(frame_of(pfn)).clear_links();
-                }
-            }
-            // The tree's references, then the scan's; then the caches.
-            drop(evicted);
-            drop(held);
+            let (freed, kept) = settle_isolated(zone, &batch[..isolated], held);
             report.freed += freed;
-            RECLAIM_FREED.fetch_add(freed as u64, Ordering::Relaxed);
+            report.kept += kept;
             // A batch that only promoted referenced pages can leave the
             // inactive list empty with candidates on the active one: the
             // next batch ages them back, within the call's budget. Only
@@ -1688,102 +1578,250 @@ pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait:
     report
 }
 
+/// Take custody of the pages a scan just isolated into `batch`, under the
+/// lists' lock: each page's cache and the scan's own reference to its
+/// frame, in `held`. A page whose cache is being dropped leaves the lists
+/// here (its cache takes it out of its tree itself); one whose reference is
+/// refused goes back to the inactive head.
+fn hold_isolated(lists: &mut lru::Lru, batch: &[u64], held: &mut [Option<Isolated>]) {
+    for (slot, &pfn) in batch.iter().enumerate() {
+        let frame = frame_of(pfn);
+        let desc = desc(frame);
+        // SAFETY: the page was on a list until this scan isolated it under
+        // this lock, so its cache still holds the weak reference its
+        // descriptor names (`owner_of`).
+        match unsafe { owner_of(desc.cache()) } {
+            None => {
+                let _ = lists.evicted(&mut DescLinks, pfn);
+                desc.clear_links();
+            }
+            // The cache is dropped after this lock is released.
+            Some(owner) => {
+                let page = CachePage::retain(frame).ok();
+                if page.is_none() {
+                    let _ = lists.putback(&mut DescLinks, pfn, false);
+                }
+                held[slot] = Some(Isolated { owner, page, index: desc.page_index() });
+            }
+        }
+    }
+}
+
+/// Judge the isolated pages of `zone` in `batch` (held as `hold_isolated`
+/// left them), take the reclaimable ones out of their caches, and put the
+/// others back or off the lists for good. Returns the pages freed and the
+/// pages put back because reclaim keeps them.
+fn settle_isolated(zone: usize, batch: &[u64], held: [Option<Isolated>; RECLAIM_BATCH]) -> (usize, usize) {
+    let isolated = batch.len();
+    RECLAIM_ISOLATED.fetch_add(isolated as u64, Ordering::Relaxed);
+    #[cfg(test)]
+    fill_window::isolated(isolated as u64);
+    let mut verdicts = [Verdict::Keep { active: false }; RECLAIM_BATCH];
+    let mut evicted: [Option<CachePage>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
+    // The isolated pages whose scan reference was taken.
+    let scanned = |slot: usize, held: &[Option<Isolated>]| held[slot].as_ref().is_some_and(|c| c.page.is_some());
+    for slot in 0..isolated {
+        if !scanned(slot, &held) {
+            continue;
+        }
+        let Some(custody) = &held[slot] else { continue };
+        let Some(mut inner) = custody.owner.inner.try_lock() else { continue };
+        let pfn = batch[slot];
+        verdicts[slot] = match inner.pages.get(custody.index) {
+            Some(page) if frame_pfn(page.frame) == pfn => {
+                if reclaimable(&inner, custody.index, page) {
+                    evicted[slot] = inner.pages.take(custody.index, false);
+                    custody.owner.resident.store(
+                        !inner.pages.is_empty() || !inner.poisoned.is_empty(),
+                        Ordering::Release,
+                    );
+                    Verdict::Evicted
+                } else {
+                    Verdict::Keep { active: true }
+                }
+            }
+            _ => Verdict::Gone,
+        };
+    }
+    let freed = verdicts[..isolated].iter().filter(|v| **v == Verdict::Evicted).count();
+    #[cfg(test)]
+    fill_window::judged(isolated as u64);
+    // The isolated pages go back, or off the lists for good, under the lock
+    // this call took once: it waits here even in direct reclaim, since its
+    // holders only edit lists, with interrupts masked, and a page left
+    // isolated would be lost to the lists. A kept page whose cache took it
+    // out of its tree since the verdict (`lru_remove` clears the owner under
+    // this lock) is gone: listing it again would leave the scan's
+    // reference, now its last, to free a frame the lists still link. The
+    // pages whose reference was refused went back at isolation.
+    let mut kept = (0..isolated).filter(|&slot| held[slot].is_some() && !scanned(slot, &held)).count();
+    let _ = with_lru(zone, true, |lists| {
+        for (slot, &pfn) in batch.iter().enumerate() {
+            if !scanned(slot, &held) {
+                continue;
+            }
+            if matches!(verdicts[slot], Verdict::Keep { .. }) && desc(frame_of(pfn)).cache() == 0 {
+                verdicts[slot] = Verdict::Gone;
+            }
+            match verdicts[slot] {
+                Verdict::Evicted | Verdict::Gone => {
+                    let _ = lists.evicted(&mut DescLinks, pfn);
+                }
+                Verdict::Keep { active } => {
+                    let _ = lists.putback(&mut DescLinks, pfn, active);
+                    kept += 1;
+                }
+            }
+        }
+    });
+    for (slot, &pfn) in batch.iter().enumerate() {
+        if scanned(slot, &held) && matches!(verdicts[slot], Verdict::Evicted | Verdict::Gone) {
+            desc(frame_of(pfn)).clear_links();
+        }
+    }
+    // The tree's references, then the scan's; then the caches.
+    drop(evicted);
+    drop(held);
+    RECLAIM_FREED.fetch_add(freed as u64, Ordering::Relaxed);
+    (freed, kept)
+}
+
 /// One page-daemon pass (12.4): reclaim `want` frames, waiting for the
 /// zones' list locks, in calls of at most one batch past what is left,
-/// until `want` are free or a call makes no progress. A call that only
-/// promoted referenced pages to the active list, only put back pages
-/// reclaim keeps (an uncommitted write's), or only aged active pages made
-/// progress: the clean pages behind them, or the aged pages themselves, are
-/// the next call's (DEV-275(3)). Those moves together are bounded by three
-/// times the pages the lists held when the pass began, since a page reaches
-/// its verdict in at most three of them (a promotion or a rotation, a move
-/// to the inactive list, then its isolation); so is the pass.
-/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page, a_waiting_pass_frees_the_clean_pages_behind_a_referenced_run and a_waiting_pass_frees_the_clean_pages_behind_a_run_it_must_keep.
+/// until `want` are free or a call frees nothing.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page.
 #[cfg(test)]
 pub(crate) fn page_daemon_pass(want: usize) -> ReclaimReport {
     page_daemon_pass_in(lru_zones(), want)
 }
 
-/// `page_daemon_pass` over the zones in `zones` only: a pass of its own in
-/// each zone, highest first, until `want` are free. NORMAL is the zone a
-/// `Want::Any` request takes first and DMA32 its fallback (`zone::order`),
-/// and each zone's pass has its own calls and bound, so a long run of pages
-/// reclaim keeps in one zone does not use up the pass before the other.
-/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs a_waiting_pass_over_both_zones_frees_the_preferred_zones_clean_pages.
+/// `page_daemon_pass` over the zones in `zones` only.
 pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -> ReclaimReport {
     let mut total = ReclaimReport::default();
-    for zone in zones.rev() {
-        if total.freed >= want {
-            break;
-        }
-        let report = zone_pass(zone, want - total.freed);
-        total.scanned += report.scanned;
-        total.isolated += report.isolated;
-        total.freed += report.freed;
-        total.promoted += report.promoted;
-        total.kept += report.kept;
-        total.aged += report.aged;
-    }
-    total
-}
-
-/// One zone's part of a page-daemon pass, as `page_daemon_pass` describes.
-fn zone_pass(zone: usize, want: usize) -> ReclaimReport {
-    let listed = with_lru(zone, true, |lists| lists.inactive_len() + lists.active_len()).unwrap_or(0);
-    let mut total = ReclaimReport::default();
     while total.freed < want {
-        let report = reclaim_zones(zone..zone + 1, want - total.freed, true);
+        let report = reclaim_zones(zones.clone(), want - total.freed, true);
         total.scanned += report.scanned;
         total.isolated += report.isolated;
         total.freed += report.freed;
-        total.promoted += report.promoted;
         total.kept += report.kept;
-        total.aged += report.aged;
-        let moved = report.promoted + report.kept + report.aged;
-        if report.freed == 0 && (moved == 0 || total.promoted + total.kept + total.aged >= listed.saturating_mul(3)) {
+        if report.freed == 0 {
             break;
         }
     }
     total
 }
 
-/// The reclaim an allocation in a context that may wait for the lists'
-/// locks runs once its direct reclaim (the shrinkers, bounded and with
-/// `try_lock` only) came up short: a page-daemon pass for `frames` and one
-/// batch more (E3 plan 12.4, E1 7.2 step 4b), one pass of the frame
-/// allocator's waiting step (`frame_allocator::with_waiting_reclaim`).
-/// Returns the frames freed. So an allocation is refused only once the
-/// clean, unmapped cache pages are gone, not when the tail of the inactive
-/// list happens to hold a run of referenced or busy pages (DEV-275(3)). The
-/// pass covers only the zones `limit` lets the request use (a `Dma32`
-/// request cannot use NORMAL's frames), the preferred one first.
+/// The page cache's part of one pass of the frame allocator's waiting step
+/// (`frame_allocator::with_waiting_reclaim`, E3 plan 12.4, E1 7.2 step 4b),
+/// run once an allocation that may wait for the lists' locks came up short
+/// after its direct reclaim: a walk for `frames` frames and one batch more
+/// over the zones `limit` lets the request use (`walk_for_allocation`).
+/// Returns the frames freed, each in one of those zones, and 0 only once the walk
+/// has looked at each page those zones' lists held when it began.
 pub(crate) fn reclaim_for_allocation(frames: usize, limit: super::zone::Want) -> usize {
     let want = frames.saturating_add(RECLAIM_BATCH);
-    let zones = match limit {
-        super::zone::Want::Dma32 => super::zone::DMA32..super::zone::DMA32 + 1,
-        super::zone::Want::Any => lru_zones(),
-    };
-    let report = walk_for_allocation(zones, want);
-    for (slot, value) in LAST_ALLOCATION_PASS.iter().zip([want, report.scanned, report.freed, report.promoted, report.kept]) {
+    let report = walk_for_allocation(allowed_zones(limit), want);
+    for (slot, value) in LAST_ALLOCATION_PASS.iter().zip([want, report.scanned, report.freed, report.kept]) {
         slot.store(value as u64, Ordering::Relaxed);
     }
     report.freed
 }
 
-/// The page cache's part of one waiting pass (`reclaim_for_allocation`)
-/// over `zones`, for `want` frames: for now the page-daemon pass.
+/// The zones whose frames a request limited to `limit` can use: DMA32 only
+/// for a `Dma32` request, which cannot use NORMAL's frames, and each zone
+/// for `Want::Any`.
+fn allowed_zones(limit: super::zone::Want) -> core::ops::Range<usize> {
+    match limit {
+        super::zone::Want::Dma32 => super::zone::DMA32..super::zone::DMA32 + 1,
+        super::zone::Want::Any => lru_zones(),
+    }
+}
+
+/// The pages listed in the zones a request limited to `limit` can use: the
+/// most a run of waiting passes for it can free from the page cache.
+pub(crate) fn listed_for(limit: super::zone::Want) -> usize {
+    let lengths = lru_lengths();
+    allowed_zones(limit).map(|zone| lengths[zone][0] + lengths[zone][1]).sum()
+}
+
+/// The waiting walk (DEV-280, review of #3582) over `zones`, highest first
+/// (NORMAL is the zone a `Want::Any` request takes first and DMA32 its
+/// fallback, `zone::order`), until `want` pages are free: each zone's walk
+/// (`walk_zone`). It stops short of `want` only once it has looked at every
+/// page the zones' lists held when each zone's walk began, so a pass that
+/// frees 0 has walked them in full. `scanned` counts the pages it looked at.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs a_waiting_pass_frees_the_clean_page_behind_a_bound_run_on_the_active_list and a_waiting_pass_over_both_zones_frees_the_preferred_zones_clean_pages.
 pub(crate) fn walk_for_allocation(zones: core::ops::Range<usize>, want: usize) -> ReclaimReport {
-    page_daemon_pass_in(zones, want)
+    let mut total = ReclaimReport::default();
+    for zone in zones.rev() {
+        if total.freed >= want {
+            break;
+        }
+        let report = walk_zone(zone, want - total.freed);
+        total.scanned += report.scanned;
+        total.isolated += report.isolated;
+        total.freed += report.freed;
+        total.kept += report.kept;
+    }
+    total
+}
+
+/// One zone's waiting walk, until `want` pages are free: the inactive list
+/// from its tail, as many pages as it held when the walk reached it, by the
+/// scan's rule (a referenced page goes to the active list, the others are
+/// judged); then the active list from its tail, as many pages as it held
+/// when the walk reached it, each judged whatever its reference bit, since
+/// the request is refused if the walk frees 0 pages. A page reclaim keeps
+/// (bound, dirty, a generation's, busy) goes back to a list head, behind
+/// the pages the walk has still to reach, and costs the walk one look, so
+/// a run of them cannot end it before a clean page behind them. The walk
+/// waits for the lists' lock, which its holders keep only for list edits,
+/// and takes each cache's lock with `try_lock`.
+fn walk_zone(zone: usize, want: usize) -> ReclaimReport {
+    let mut report = ReclaimReport::default();
+    for active in [false, true] {
+        let mut left =
+            with_lru(zone, true, |lists| if active { lists.active_len() } else { lists.inactive_len() }).unwrap_or(0);
+        while report.freed < want && left > 0 {
+            let budget = RECLAIM_BATCH.min(left);
+            let mut batch = [0u64; RECLAIM_BATCH];
+            let mut held: [Option<Isolated>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
+            let (looked, isolated) = with_lru(zone, true, |lists| {
+                let (looked, count) = if active {
+                    let count = lists.isolate_active(&mut DescLinks, &mut batch[..budget]);
+                    (count, count)
+                } else {
+                    let listed = lists.inactive_len();
+                    let count = lists.scan_inactive(&mut DescLinks, budget, &mut batch[..budget]);
+                    (listed - lists.inactive_len(), count)
+                };
+                hold_isolated(lists, &batch[..count], &mut held);
+                (looked, count)
+            })
+            .unwrap_or((0, 0));
+            if looked == 0 {
+                break;
+            }
+            left = left.saturating_sub(looked);
+            report.scanned += looked;
+            report.isolated += isolated;
+            RECLAIM_SCANNED.fetch_add(looked as u64, Ordering::Relaxed);
+            let (freed, kept) = settle_isolated(zone, &batch[..isolated], held);
+            report.freed += freed;
+            report.kept += kept;
+        }
+    }
+    report
 }
 
 /// The last `reclaim_for_allocation` pass: its want, then the pages it
-/// scanned, freed, promoted and kept.
-static LAST_ALLOCATION_PASS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// looked at, freed and kept.
+static LAST_ALLOCATION_PASS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// The last waiting pass an allocation ran (`reclaim_for_allocation`): want,
-/// scanned, freed, promoted, kept. For a caller that reports a memory
+/// pages looked at, freed, kept. For a caller that reports a memory
 /// failure it was handed. Lock-free.
-pub(crate) fn last_allocation_pass() -> [u64; 5] {
+pub(crate) fn last_allocation_pass() -> [u64; 4] {
     core::array::from_fn(|slot| LAST_ALLOCATION_PASS[slot].load(Ordering::Relaxed))
 }
 
@@ -1957,13 +1995,13 @@ fn report_refusals(reported: &mut Reported) {
         }
         None => ("none", -1, -1, "none", 0),
     };
-    let [want, scanned, freed, promoted, kept] = last_allocation_pass();
+    let [want, looked, freed, kept] = last_allocation_pass();
     let zones = super::frame_allocator::zone_stats();
     let lists = lru_lengths();
     log::warn!(
         "[kmem] refusals={now} uptime_ms={uptime_ms} kmem_cause={cause} kmem_zone={zone} kmem_order={order} \
-         kmem_ctx={ctx} kmem_size={size} pass_want={want} pass_scanned={scanned} pass_freed={freed} \
-         pass_promoted={promoted} pass_kept={kept} free0={} free1={} lru0={}/{} lru1={}/{}",
+         kmem_ctx={ctx} kmem_size={size} pass_want={want} pass_looked={looked} pass_freed={freed} \
+         pass_kept={kept} free0={} free1={} lru0={}/{} lru1={}/{}",
         zones[0].free + zones[0].cached,
         zones.get(1).map_or(0, |z| z.free + z.cached),
         lists[0][0],

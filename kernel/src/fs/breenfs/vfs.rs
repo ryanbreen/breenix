@@ -3762,8 +3762,8 @@ struct LastPass;
 impl core::fmt::Display for LastPass {
     #[cfg(all(any(target_os = "none", target_os = "breenix"), not(test)))]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let [want, scanned, freed, promoted, kept] = crate::memory::file_map::last_allocation_pass();
-        write!(f, "pass_want={want} pass_scanned={scanned} pass_freed={freed} pass_promoted={promoted} pass_kept={kept} lru=")?;
+        let [want, looked, freed, kept] = crate::memory::file_map::last_allocation_pass();
+        write!(f, "pass_want={want} pass_looked={looked} pass_freed={freed} pass_kept={kept} lru=")?;
         for (zone, &[inactive, active]) in crate::memory::file_map::lru_lengths().iter().enumerate() {
             write!(f, "{}{inactive}/{active}", if zone == 0 { "" } else { "," })?;
         }

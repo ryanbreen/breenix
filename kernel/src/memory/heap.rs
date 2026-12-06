@@ -147,9 +147,11 @@ impl KernelHeap {
     /// allocator's waiting step for the request's pages (E3 plan 12.4,
     /// DEV-275(3)): the shrinkers' pass is bounded and takes the lists'
     /// lock with `try_lock`, so it can free 0 pages with the cache clean.
+    /// The front runs its own slow path on each attempt: its frames may come
+    /// from any zone, so the registry's blindness to zones is no loss to it.
     fn allocate_or_reclaim(&self, layout: Layout, ctx: kmem::Ctx) -> Result<NonNull<u8>, kmem::AllocError> {
         let pages = layout.size().div_ceil(4096);
-        super::frame_allocator::with_waiting_reclaim(pages, super::zone::Want::Any, ctx, || {
+        super::frame_allocator::with_waiting_reclaim(pages, super::zone::Want::Any, ctx, |_| {
             self.front().allocate(layout, ctx, &kmem::KernelCpu)
         })
     }
@@ -159,12 +161,6 @@ impl KernelHeap {
 /// (`kmem::Front::reclaim_frames`). Returns the frames given back.
 pub(super) fn reclaim_frames(frames: usize) -> usize {
     ALLOCATOR.front().reclaim_frames(frames, &kmem::KernelCpu)
-}
-
-/// The waiting step's shrinker walk for `frames` frames
-/// (`kmem::Front::reclaim_frames_from_each`). Returns the frames given back.
-pub(super) fn reclaim_frames_from_each(frames: usize) -> usize {
-    ALLOCATOR.front().reclaim_frames_from_each(frames, &kmem::KernelCpu)
 }
 
 unsafe impl GlobalAlloc for KernelHeap {
