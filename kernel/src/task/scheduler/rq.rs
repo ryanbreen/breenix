@@ -639,6 +639,16 @@ fn send_reschedule(cpu: usize) {
     super::request_resched_arm64(cpu);
 }
 
+/// Ask `cpu` to run a thread just queued on it under its lock. An idle CPU
+/// whose idle loop is awake is not sent the SGI (`deliver_resched_sgi`).
+#[cfg(target_arch = "aarch64")]
+fn request_resched_queued(cpu: usize) {
+    super::request_resched_queued_arm64(cpu);
+}
+
+#[cfg(target_arch = "x86_64")]
+use super::request_resched_x86 as request_resched_queued;
+
 #[cfg(target_arch = "aarch64")]
 fn stack_owner_elsewhere(tid: u64, _cpu: usize) -> Option<usize> {
     let owner = crate::arch_impl::aarch64::switch_save::saving_cpu(tid);
@@ -857,7 +867,7 @@ fn place_woken(local: &mut Held, source: Option<&mut Held>, tid: u64, target: Ta
     let home = match target {
         Target::Cpu(cpu, pinned) => match place(local, source, tid, cpu, promote, pinned) {
             Some(queued_on) => {
-                kick(queued_on);
+                kick_queued(queued_on);
                 return Some(queued_on);
             }
             None => cpu,
@@ -917,6 +927,15 @@ fn place(
 fn kick(cpu: usize) {
     if cpu != super::current_cpu_id_raw() {
         request_resched(cpu);
+    }
+}
+
+/// `kick` for a thread `place` just queued on `cpu` under `cpu`'s lock. The
+/// selection that takes `cpu` out of idle holds that lock, so it sees the
+/// thread, or this kick, coming after it, reads `cpu` busy and sends.
+fn kick_queued(cpu: usize) {
+    if cpu != super::current_cpu_id_raw() {
+        request_resched_queued(cpu);
     }
 }
 
