@@ -129,6 +129,57 @@ fn orphan_cleanup_in_distinct_leaves_fits_its_topology_bound() {
     }
 }
 
+/// #3586 review: while generation N is frozen, N+1's unlinks run on a
+/// scratch fork of frozen N's trees, but their queued cleanup runs on N's
+/// installed trees, where the mount replays the same unlinks
+/// (vfs.rs Change::Remove calls Files::unlink). N's preparation can add
+/// nodes to those trees first: its drain inserts the EXTENT items of N's
+/// dirty pages. Here it adds 1,000 to each of the four files N+1 unlinks,
+/// so each file spans leaves its unlink does not copy, and both trees keep
+/// one level. What the scratch prices for the cleanup's FS nodes must cover
+/// what the installed trees price for the same orphans by their own nodes.
+#[test]
+fn scratch_unlink_prices_the_cleanup_of_the_installed_trees() {
+    const FILES: usize = 300;
+    const EXTENTS: u64 = 1_000;
+    let disk = Disk::new(32_768);
+    let sb = superblock(0x89, disk.blocks);
+    let mut committer = Committer::format(sb.clone());
+    let mut files = Files::format(DeviceStore(&disk), &sb).unwrap();
+    let mut victims = Vec::new();
+    for n in 0..FILES {
+        let ino = files.create(2, format!("f{n:03}").as_bytes(), 0o100644, at(1)).unwrap();
+        if n < 4 { victims.push(ino); }
+    }
+    let created = files.fsync(&disk, &mut committer).unwrap();
+    let mut frozen = Files::new(DeviceStore(&disk), &created, 1, true).unwrap();
+    let (mut scratch, mut preparation) =
+        frozen.fork_restartable(DeviceStore(&disk), DeviceStore(&disk)).unwrap();
+    for n in 0..4 {
+        scratch.unlink(2, format!("f{n:03}").as_bytes(), at(3)).unwrap();
+    }
+    let priced = scratch.metadata_estimate().unwrap().fs_levels;
+    // N's drain: every other page, so each page is its own EXTENT.
+    let page = vec![0x65; BLOCK_SIZE];
+    for &ino in &victims {
+        for p in 1..=EXTENTS {
+            preparation.write(&disk, ino, 2 * p * BLOCK_SIZE as u64, &page, at(2)).unwrap();
+        }
+    }
+    let installed = preparation.fsync(&disk, &mut committer).unwrap();
+    let mut replayed = Files::new(DeviceStore(&disk), &installed, 1, true).unwrap();
+    for n in 0..4 {
+        replayed.unlink(2, format!("f{n:03}").as_bytes(), at(3)).unwrap();
+    }
+    let needed = replayed.metadata_estimate().unwrap().fs_levels;
+    let levels = (scratch.root_pointer().level, replayed.root_pointer().level);
+    std::println!("SCRATCH_CLEANUP priced={priced} installed={needed} levels={levels:?}");
+    assert_eq!(levels, (1, 1));
+    assert!(needed > 0, "the installed trees hold no earlier node for the cleanup to copy");
+    assert!(priced >= needed,
+        "the scratch priced {priced} FS nodes of cleanup; the installed trees price {needed}");
+}
+
 /// #3586 review: an unlink's settlement after its edit must not fail where
 /// its admission did not. Pricing the queued cleanup by the trees' topology
 /// reads their internal nodes; a read the heap refuses after the name went
