@@ -215,6 +215,9 @@ mod arch_impl {
     }
 }
 
+/// Read only by the SGI diagnostic counters.
+mod rq { pub fn is_idle(_: usize) -> bool { false } }
+
 /// Two reads of the clock span the poll window, so the poll checks twice.
 fn arch_read_timestamp() -> u64 {
     CLOCK.with(|c| { *c.borrow_mut() += 1; *c.borrow() })

@@ -7397,6 +7397,7 @@ pub extern "C" fn idle_loop_arm64() -> ! {
 
         // A pending interrupt wakes the masked WFI, and the unmask after it
         // takes the interrupt.
+        crate::task::scheduler::note_idle_wfi(cpu_id, true);
         super::irq_mask_account::closing();
         unsafe {
             core::arch::asm!(
@@ -7407,6 +7408,7 @@ pub extern "C" fn idle_loop_arm64() -> ! {
                 options(nomem, nostack)
             );
         }
+        crate::task::scheduler::note_idle_wfi(cpu_id, false);
 
         poll = idle_enter_scheduler_if_needed();
     }

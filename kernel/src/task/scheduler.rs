@@ -709,6 +709,9 @@ static RESCHED_SGI_ELIDED: AtomicU64 = AtomicU64::new(0);
 static IDLE_POLLS: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_arch = "aarch64")]
 static IDLE_POLL_HITS: AtomicU64 = AtomicU64::new(0);
+/// aarch64: polls that found work on their first check, before any waiting.
+#[cfg(target_arch = "aarch64")]
+static IDLE_POLL_FIRST_HITS: AtomicU64 = AtomicU64::new(0);
 
 /// aarch64: how long an idle CPU polls after it comes back from running a
 /// thread. Under HVF a reschedule SGI costs the sender about 2.3 us (the
@@ -739,6 +742,7 @@ fn deliver_resched_sgi(target: usize) {
         return;
     }
     RESCHED_SGI_SENT.fetch_add(1, Ordering::Relaxed);
+    note_resched_sgi_target(target);
     crate::arch_impl::aarch64::gic::send_sgi(
         crate::arch_impl::aarch64::constants::SGI_RESCHEDULE as u8,
         target as u8,
@@ -760,11 +764,16 @@ pub(crate) fn idle_poll_for_work(cpu: usize, has_work: impl Fn() -> bool) -> boo
     core::sync::atomic::fence(Ordering::SeqCst);
     let start = crate::arch_read_timestamp();
     let mut found = false;
+    let mut first = true;
     while IDLE_POLLING[cpu].load(Ordering::Relaxed) {
         if has_work() {
             found = true;
+            if first {
+                IDLE_POLL_FIRST_HITS.fetch_add(1, Ordering::Relaxed);
+            }
             break;
         }
+        first = false;
         if crate::arch_ticks_to_nanos(crate::arch_read_timestamp().wrapping_sub(start)) >= IDLE_POLL_NS {
             break;
         }
@@ -789,17 +798,53 @@ pub(crate) fn end_idle_poll_for_interrupt(cpu: usize) {
         IDLE_POLLING[cpu].store(false, Ordering::Relaxed);
         core::sync::atomic::fence(Ordering::SeqCst);
     }
+    note_idle_wfi(cpu, false);
 }
 
-/// aarch64: reschedule SGIs sent and elided, and idle polls started and hit.
+/// aarch64: per CPU, set while its idle loop waits in WFI (from the masked
+/// gate check to the interrupt that ends the wait). A diagnostic: only
+/// `note_resched_sgi_target` reads it, to sort the reschedule SGIs sent.
 #[cfg(target_arch = "aarch64")]
-pub fn resched_sgi_counts() -> (u64, u64, u64, u64) {
-    (
-        RESCHED_SGI_SENT.load(Ordering::Relaxed),
-        RESCHED_SGI_ELIDED.load(Ordering::Relaxed),
-        IDLE_POLLS.load(Ordering::Relaxed),
-        IDLE_POLL_HITS.load(Ordering::Relaxed),
-    )
+static IDLE_IN_WFI: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+
+/// aarch64: reschedule SGIs sent to a CPU waiting in WFI, and to a CPU that
+/// had selected its idle thread but was not waiting or polling (switching to
+/// idle, or in the idle loop's housekeeping or gate check).
+#[cfg(target_arch = "aarch64")]
+static RESCHED_SGI_TO_WFI: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_arch = "aarch64")]
+static RESCHED_SGI_TO_AWAKE_IDLE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_arch = "aarch64")]
+fn note_resched_sgi_target(target: usize) {
+    if IDLE_IN_WFI[target].load(Ordering::Relaxed) {
+        RESCHED_SGI_TO_WFI.fetch_add(1, Ordering::Relaxed);
+    } else if rq::is_idle(target) {
+        RESCHED_SGI_TO_AWAKE_IDLE.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// aarch64: the idle loop on `cpu` enters (`true`) or leaves WFI.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+pub(crate) fn note_idle_wfi(cpu: usize, waiting: bool) {
+    if cpu < MAX_CPUS {
+        IDLE_IN_WFI[cpu].store(waiting, Ordering::Relaxed);
+    }
+}
+
+/// aarch64: reschedule SGI and idle-poll counters, by /proc/stat name.
+#[cfg(target_arch = "aarch64")]
+pub fn resched_sgi_counts() -> [(&'static str, u64); 7] {
+    [
+        ("resched_sgi_sent", RESCHED_SGI_SENT.load(Ordering::Relaxed)),
+        ("resched_sgi_elided", RESCHED_SGI_ELIDED.load(Ordering::Relaxed)),
+        ("resched_sgi_to_wfi", RESCHED_SGI_TO_WFI.load(Ordering::Relaxed)),
+        ("resched_sgi_to_awake_idle", RESCHED_SGI_TO_AWAKE_IDLE.load(Ordering::Relaxed)),
+        ("idle_polls", IDLE_POLLS.load(Ordering::Relaxed)),
+        ("idle_poll_hits", IDLE_POLL_HITS.load(Ordering::Relaxed)),
+        ("idle_poll_first_hits", IDLE_POLL_FIRST_HITS.load(Ordering::Relaxed)),
+    ]
 }
 
 /// aarch64: send the SGIs CPU `cpu` deferred while it held the scheduler lock.
