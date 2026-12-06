@@ -1249,7 +1249,7 @@ pub(crate) fn write_zone_stats(out: &mut impl core::fmt::Write) -> core::fmt::Re
             zone::name(zone), stat.present, stat.free, stat.cached, stat.min, stat.low, stat.high, stat.reserve,
             u8::from(stat.pressure)
         )?;
-        let blocks = KernelZones
+        let (blocks, steal_reads) = KernelZones
             .with(zone, true, |z| {
                 let mut blocks = [[0u64; ORDERS]; super::buddy::CLASSES];
                 for class in Mobility::ALL {
@@ -1257,7 +1257,7 @@ pub(crate) fn write_zone_stats(out: &mut impl core::fmt::Write) -> core::fmt::Re
                         *count = z.buddy.blocks(class, order as u8);
                     }
                 }
-                blocks
+                (blocks, z.buddy.steal_reads())
             })
             .unwrap_or_default();
         for class in Mobility::ALL {
@@ -1267,6 +1267,7 @@ pub(crate) fn write_zone_stats(out: &mut impl core::fmt::Write) -> core::fmt::Re
             }
             writeln!(out)?;
         }
+        writeln!(out, "zone_{}_steal_reads {steal_reads}", zone::name(zone))?;
     }
     let published = (0..KernelCaches.count())
         .filter(|&cpu| KernelCaches::slot(cpu).is_some_and(|slot| slot.published.load(Ordering::Acquire)))

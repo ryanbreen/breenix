@@ -76,6 +76,11 @@ pub struct Buddy {
     free: u64,
     /// Frames seeded into the zone.
     present: u64,
+    /// Frame metadata entries an allocation from another class's pageblock
+    /// has read or written beyond its list operations (re-tagging and
+    /// counting a pageblock's frames), since boot: the fallback's work,
+    /// which the census shows (DEV-282).
+    steal_reads: u64,
 }
 
 impl Buddy {
@@ -87,7 +92,13 @@ impl Buddy {
             blocks: [[0; ORDERS]; CLASSES],
             free: 0,
             present: 0,
+            steal_reads: 0,
         }
+    }
+
+    /// The fallback's metadata reads and writes so far (`steal_reads`).
+    pub fn steal_reads(&self) -> u64 {
+        self.steal_reads
     }
 
     pub fn zone(&self) -> u8 {
@@ -243,6 +254,7 @@ impl Buddy {
                 let pfn = self.pop(map, other, k);
                 self.split(map, pfn, k, whole);
                 retag(map, pfn, 1 << whole, class);
+                self.steal_reads += 1 << whole;
                 self.split(map, pfn, whole, order);
                 return Some(pfn);
             }
@@ -266,6 +278,7 @@ impl Buddy {
     fn maybe_retag(&mut self, map: &FrameMetaMap, pfn: u64, frames: u64, class: Mobility) {
         let block = pfn & !(PAGEBLOCK_FRAMES - 1);
         let mut own = frames;
+        self.steal_reads += PAGEBLOCK_FRAMES - frames;
         for frame in block..block + PAGEBLOCK_FRAMES {
             if (pfn..pfn + frames).contains(&frame) {
                 continue;
@@ -280,10 +293,12 @@ impl Buddy {
             return;
         }
         retag(map, block, PAGEBLOCK_FRAMES, class);
+        self.steal_reads += PAGEBLOCK_FRAMES;
         // The block taken is below a pageblock (a whole free one would have
         // been taken first), so each free head here lies inside it.
         let mut frame = block;
         while frame < block + PAGEBLOCK_FRAMES {
+            self.steal_reads += 1;
             match map.entry(frame) {
                 Some(meta) if self.is_free_head(meta) => {
                     let order = meta.order();
