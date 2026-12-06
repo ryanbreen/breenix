@@ -1811,11 +1811,27 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn metadata_debt(&self) -> Result<u64, Error> {
         Ok(self.metadata_estimate()?.blocks().map_err(txn::Error::from)?)
     }
+    /// `metadata_debt` once an edit has happened: it reads no node, so it
+    /// fails only where main's arithmetic did (#3586 review). It uses the
+    /// cleanup bound the admission's estimate found, or else prices the
+    /// cleanup per orphan.
+    pub fn settled_metadata_debt(&self) -> Result<u64, Error> {
+        Ok(self.estimate(false)?.blocks().map_err(txn::Error::from)?)
+    }
     pub(super) fn metadata_estimate(&self) -> Result<super::reserve::Estimate, Error> {
+        self.estimate(true)
+    }
+    /// `metadata_estimate` once an edit has happened (`settled_metadata_debt`).
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn settled_metadata_estimate(&self) -> Result<super::reserve::Estimate, Error> {
+        self.estimate(false)
+    }
+    /// `metadata_estimate`; `walk` false counts no tree (`orphan_fs_nodes`).
+    fn estimate(&self, walk: bool) -> Result<super::reserve::Estimate, Error> {
         // The deepest of the included trees, and each extra tree's ROOT update.
         let extra = [self.default.as_ref(), self.staging.as_ref().map(|(_, root)| root)];
         let root = self.deepest_root();
-        let fs = self.orphan_fs_nodes(root.root.level)?;
+        let fs = self.orphan_fs_nodes(root.root.level, walk)?;
         let mut estimate = self.txn.metadata_estimate(root.root, self.orphan_count, fs)?;
         for _ in extra.iter().flatten() {
             estimate.space_changes = estimate.space_changes.checked_add(3).ok_or(Error::ENOSPC)?;
@@ -1842,7 +1858,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// nodes counted, and walks again only once that estimate has doubled.
     /// A bound found later is never below what an earlier estimate priced,
     /// so the debt never falls under grants already settled against it.
-    fn orphan_fs_nodes(&self, level: u8) -> Result<u64, Error> {
+    ///
+    /// Only an admission walks (`walk`): settlement after an edit takes the
+    /// bound already found, or the per-orphan estimate, so a read refused
+    /// there cannot fail an edit that has happened (#3586 review).
+    fn orphan_fs_nodes(&self, level: u8, walk: bool) -> Result<u64, Error> {
         let levels = self.orphan_count.checked_mul(3 * 4 * (u64::from(level) + 2)).ok_or(Error::ENOSPC)?;
         if self.orphan_count == 0 {
             return Ok(0);
@@ -1858,7 +1878,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             priced: cached.map_or(0, |reach| reach.priced),
         });
         let budget = levels.saturating_sub(u64::from(level)) / 2;
-        if reach.bound.is_none() && budget > 0 && budget >= reach.walked.saturating_mul(2) {
+        if walk && reach.bound.is_none() && budget > 0 && budget >= reach.walked.saturating_mul(2) {
             reach.walked = budget;
             if let Some(nodes) = self.earlier_tree_nodes(budget)? {
                 let bound = nodes.saturating_mul(2).saturating_add(u64::from(level));
@@ -1900,7 +1920,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         let per_level = self.orphan_count.checked_mul(3 * 4).ok_or(Error::ENOSPC)?;
         let level = self.deepest_root().root.level;
-        let before = self.orphan_fs_nodes(level)?;
+        let before = self.orphan_fs_nodes(level, true)?;
         let fs = match self.orphan_reach.get().and_then(|reach| reach.bound) {
             Some(bound) => per_level.saturating_mul(u64::from(level) + 3).min(bound).saturating_sub(before),
             None => per_level,

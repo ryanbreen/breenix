@@ -2713,13 +2713,18 @@ impl<W: Wait> MountState<W> {
             ..Estimate::default()
         };
         let root_update = Self::metadata_blocks(root_update, space)?;
-        let result = self.metadata_debt(space);
+        let result = self.metadata_debt(space, false);
         let debt = self.observed(result)?;
         Ok((debt, debt.saturating_sub(self.metadata_reserved.max(root_update))))
     }
-    fn metadata_debt(&self, space: u64) -> Result<u64, ops::Error> {
-        if space == 0 { return self.files.metadata_debt(); }
-        Self::metadata_blocks(self.files.metadata_estimate()?, space).map_err(|_| ops::Error::ENOSPC)
+    /// The open transaction's debt; `settled` once an edit has happened,
+    /// when it reads no node (Files::settled_metadata_debt).
+    fn metadata_debt(&self, space: u64, settled: bool) -> Result<u64, ops::Error> {
+        if space == 0 {
+            return if settled { self.files.settled_metadata_debt() } else { self.files.metadata_debt() };
+        }
+        let estimate = if settled { self.files.settled_metadata_estimate()? } else { self.files.metadata_estimate()? };
+        Self::metadata_blocks(estimate, space).map_err(|_| ops::Error::ENOSPC)
     }
     fn metadata_blocks(estimate: Estimate, space: u64) -> Result<u64, Errno> {
         let total = estimate.blocks().map_err(|_| Errno(ENOSPC))?;
@@ -3132,7 +3137,7 @@ impl<W: Wait> MountState<W> {
             // those and the work publication still owes, once per transaction;
             // return unused worst-case paths (E24 ledger 509(n)).
             let space = replay_space.unwrap_or(self.replay_space);
-            let debt = self.metadata_debt(space);
+            let debt = self.metadata_debt(space, true);
             let debt = match debt {
                 Ok(debt) => debt,
                 Err(error) => {
