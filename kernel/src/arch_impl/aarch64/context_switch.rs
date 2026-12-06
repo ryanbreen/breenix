@@ -7331,11 +7331,26 @@ pub extern "C" fn idle_loop_arm64() -> ! {
     let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
     // Breadcrumb 50: CPU 0 reached the idle loop after ERET dispatch
     cpu0_breadcrumb(cpu_id, 50);
+    // Awake until the masked gate check before WFI (`idle_mark_asleep`): a
+    // reschedule request to this idle CPU is posted and not sent as an SGI
+    // (`scheduler::deliver_resched_sgi`), and the gate check sees it.
+    crate::task::scheduler::idle_mark_awake(cpu_id);
+    // Poll before waiting when this CPU has just come back from running a
+    // thread; a wake that found no thread to run does not poll again.
+    let mut poll = true;
     loop {
         run_deferred_reclamation();
         // Lines posted on paths that may not log are written out from thread
         // context, so an idle CPU writes them (`log_notice`).
         crate::serial_line::write_notices_from_thread();
+
+        // With interrupts enabled, poll the gate for a while before waiting.
+        if poll {
+            crate::task::scheduler::idle_poll_for_work(cpu_id, || {
+                let (need, isr) = idle_gate_state();
+                need || isr
+            });
+        }
 
         unsafe {
             // Match Linux's generic idle rule: after deciding whether sleep is
@@ -7375,7 +7390,12 @@ pub extern "C" fn idle_loop_arm64() -> ! {
             }
         }
 
+        // From here a reschedule request is sent as an SGI; one posted while
+        // this CPU was awake is seen by the gate check after the fence.
+        crate::task::scheduler::idle_mark_asleep(cpu_id);
         if idle_enter_scheduler_if_needed() {
+            crate::task::scheduler::idle_mark_awake(cpu_id);
+            poll = true;
             continue;
         }
 
@@ -7391,8 +7411,9 @@ pub extern "C" fn idle_loop_arm64() -> ! {
                 options(nomem, nostack)
             );
         }
+        crate::task::scheduler::idle_mark_awake(cpu_id);
 
-        let _ = idle_enter_scheduler_if_needed();
+        poll = idle_enter_scheduler_if_needed();
     }
 }
 
