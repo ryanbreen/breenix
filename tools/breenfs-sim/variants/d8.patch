@@ -1,0 +1,19 @@
+--- a/kernel/src/fs/breenfs/vfs.rs
++++ b/kernel/src/fs/breenfs/vfs.rs
+@@ -4301,14 +4301,14 @@
+         let report = |details: core::fmt::Arguments<'_>| Self::mount_receipt(device.as_ref(), boot, details);
+         let ram = metadata_ram_bytes();
+         // D8 activation follows overlay readers and the remaining producers.
+-        const DEFERRED_ADMISSION: bool = false;
++        const DEFERRED_ADMISSION: bool = true;
+         // The queue and exact producers share the live reservation ledger
+         // (DEV-217(2)'s competing-allocation and durable-reopen check).
+         const SHARED_SPACE_FUNDING: bool = true;
+         // D10 owns the recovery space contract required for activation (DEV-223).
+         // D10-1R wires it only while a volume holds one ROOT (DEV-240(2)), so
+         // this stays false until activation also gates deferral per volume.
+-        const RECOVERY_SPACE_CONTRACT: bool = false;
++        const RECOVERY_SPACE_CONTRACT: bool = true;
+         const _: () = assert!(
+             !DEFERRED_ADMISSION || (SHARED_SPACE_FUNDING && RECOVERY_SPACE_CONTRACT)
+         );

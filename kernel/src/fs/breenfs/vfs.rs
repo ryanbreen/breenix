@@ -81,6 +81,7 @@ pub mod measurement {
             const { core::cell::RefCell::new(None) };
         static PART_COPY: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
             const { core::cell::RefCell::new(None) };
+        static WORKER_SCOPE: core::cell::Cell<Option<fn(bool)>> = const { core::cell::Cell::new(None) };
         static REFUSED_RECEIPT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         static SYNC_TIMEOUT: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnOnce()>>> =
             const { core::cell::RefCell::new(None) };
@@ -175,6 +176,20 @@ pub mod measurement {
     /// pages, under the part's mount exclusion.
     pub fn on_part_copy(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
         PART_COPY.with(|slot| *slot.borrow_mut() = hook);
+    }
+    /// Run `hook(true)` as each worker pass on this thread starts and
+    /// `hook(false)` as it ends (`as_worker`), including the passes a host
+    /// foreground caller drives in place of the worker thread
+    /// (tools/breenfs-sim puts those on the worker's timeline).
+    /// A plain function, so the thread-local needs no destructor: a first
+    /// access must not register one with std, which allocates and would add
+    /// an allocation point to the host checks' sweeps (see the idle-set note
+    /// of #3590).
+    pub fn on_worker_scope(hook: Option<fn(bool)>) {
+        WORKER_SCOPE.with(|slot| slot.set(hook));
+    }
+    fn worker_scope(begin: bool) {
+        if let Some(hook) = WORKER_SCOPE.with(core::cell::Cell::get) { hook(begin); }
     }
     pub(super) fn part_copied() {
         let hook = PART_COPY.with(|slot| slot.borrow_mut().take());
@@ -278,6 +293,11 @@ pub mod measurement {
     pub fn fail_allocation<T>(size: usize, nth: usize, run: impl FnOnce() -> T) -> T {
         super::dirty_heap_bound::fail_allocation(size, nth, run)
     }
+    /// As `fail_allocation`, also reporting whether `run` reached the
+    /// refused allocation (tools/breenfs-sim's named fault sites).
+    pub fn refuse_allocation<T>(size: usize, nth: usize, run: impl FnOnce() -> T) -> (T, bool) {
+        super::dirty_heap_bound::refuse_allocation(size, nth, run)
+    }
     pub fn take_work() -> [u64; 3] { COMMITS.with(|n| n.replace([0; 3])) }
     /// Fix the frames `fs`'s dirty limit is relative to (docs/plans/
     /// e3-page-cache.md 11.4): `limit` is a fifth of them and `background` a
@@ -330,11 +350,13 @@ pub mod measurement {
     pub fn as_worker<W: crate::block::cache::Wait + 'static, T>(
         fs: &super::BreenFs<W>, run: impl FnOnce() -> T,
     ) -> T {
+        worker_scope(true);
         let was = super::i7::set_worker(true);
         let previous = fs.inner.worker.swap(super::thread_token(), core::sync::atomic::Ordering::AcqRel);
         let result = run();
         fs.inner.worker.store(previous, core::sync::atomic::Ordering::Release);
         super::i7::set_worker(was);
+        worker_scope(false);
         result
     }
     pub fn service_at<W: crate::block::cache::Wait + 'static>(
@@ -342,6 +364,28 @@ pub mod measurement {
     ) -> Result<(bool, bool), crate::fs::errno::Errno> {
         let observed = fs.inner.signal.worker.epoch();
         as_worker(fs, || fs.commit_due(now_ns)).map(|worked| (worked, fs.inner.signal.worker.epoch() != observed))
+    }
+    /// The worker's wake epoch: a change asks the worker for a pass, as the
+    /// kernel worker's wait sees it (tools/breenfs-sim schedules passes).
+    pub fn worker_epoch<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
+        fs.inner.signal.worker.epoch()
+    }
+    /// The reservation ledger as an admission refusal reports it: blocks
+    /// charged, the open generation's grant blocks, durable free blocks and
+    /// the global reserve.
+    pub fn ledger<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> [u64; 4] {
+        let state = fs.inner.state.lock();
+        [state.reservations.charged(), state.grants.blocks, state.durable.free_blocks, state.durable.global_reserve]
+    }
+    /// When the kernel worker's wait after a pass ends with no wake: the
+    /// deadline its loop computes (`init_service`), at `now_ns`.
+    pub fn worker_deadline<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, now_ns: u64) -> u64 {
+        let state = fs.inner.state.lock();
+        if state.failed || state.publication_blocked() || fs.inner.mounted_root.device.publication_held() {
+            now_ns.saturating_add(super::COMMIT_INTERVAL_NS)
+        } else {
+            state.policy.deadline()
+        }
     }
 }
 

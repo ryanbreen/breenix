@@ -1,0 +1,256 @@
+//! bbench's disk cases (userland/bbench/src/io_work.rs, main.rs file-map),
+//! syscall for syscall, through `World`. Each case runs in its own sample
+//! directory under the rig's data directory and removes it afterwards, as
+//! the rig does.
+use super::{engine, world::*};
+
+/// The rig's Breenix data directory (userland/bbench/rig.py BREENIX_HOME).
+pub const DATA: &str = "/etc/breenix/test-ssh/home/bbench/data/sim";
+
+#[derive(Clone, Copy, Debug)]
+pub struct Scale {
+    pub files: usize,
+    pub walk_files: usize,
+    pub fsyncs: usize,
+    pub sequential_mib: usize,
+    pub map_mib: usize,
+}
+
+pub const FULL: Scale = Scale { files: 10_000, walk_files: 10_000, fsyncs: 32, sequential_mib: 1024, map_mib: 64 };
+pub const REDUCED: Scale = Scale { files: 2_000, walk_files: 2_000, fsyncs: 32, sequential_mib: 128, map_mib: 64 };
+
+/// One timed region: virtual nanoseconds and the operations it covered.
+#[derive(Clone, Debug, Default)]
+pub struct Timed {
+    pub ns: u64,
+    pub ops: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Sample {
+    pub create: Timed,
+    pub stat: Timed,
+    pub unlink: Timed,
+    pub walk: Timed,
+    pub fsync: Timed,
+    pub seq_write: Timed,
+    pub seq_read: Timed,
+    pub mmap: Timed,
+    /// Kernel-format counter text per case, before and after its timed part.
+    pub counters: Vec<(String, super::counters::Snapshot, super::counters::Snapshot)>,
+}
+
+fn timed(world: &mut World, ops: u64, run: impl FnOnce(&mut World)) -> Timed {
+    world.service();
+    let start = engine::fg_now();
+    run(world);
+    Timed { ns: engine::fg_now() - start, ops }
+}
+
+fn path(parts: &[&str]) -> Vec<u8> {
+    parts.join("/").into_bytes()
+}
+
+fn sample_dir(world: &mut World, name: &str) -> String {
+    let dir = format!("{DATA}/{name}");
+    world.mkdir_all(dir.as_bytes());
+    dir
+}
+
+fn make_paths(world: &mut World, dir: &str, count: usize, target: bool) -> Vec<Vec<u8>> {
+    let mut paths = Vec::with_capacity(count);
+    for shard in 0..count.div_ceil(100) {
+        let parent = if target {
+            let area = ["deps", "incremental", "build", ".fingerprint"][shard % 4];
+            format!("{dir}/target/release/{area}/pkg-{shard:04x}")
+        } else {
+            format!("{dir}/{shard:04x}")
+        };
+        world.mkdir_all(parent.as_bytes());
+        for entry in 0..(count - shard * 100).min(100) {
+            paths.push(path(&[&parent, &format!("artifact-{entry:04x}.o")]));
+        }
+    }
+    paths
+}
+
+/// With BREENFS_SIM_TRACE set, the ledger once per 1000 operations.
+fn trace(world: &World, what: &str, i: usize) {
+    if i % 1000 == 0 && std::env::var_os("BREENFS_SIM_TRACE").is_some() {
+        let [charged, next, free, reserve] = crate::breenfs::vfs::measurement::ledger(&world.fs);
+        eprintln!("{what} {i}: t={} charged={charged} grants_next={next} free={free} reserve={reserve}", engine::fg_now());
+    }
+}
+
+/// std::fs::write: File::create, write_all, close.
+fn fs_write(world: &mut World, path: &[u8], bytes: &[u8]) {
+    let fd = world.open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o666).expect("create");
+    world.write(fd, bytes).expect("write");
+    world.close(fd).expect("close");
+}
+
+pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample) {
+    let dir = sample_dir(world, name);
+    let paths = make_paths(world, &dir, count, false);
+    let before = super::counters::Snapshot::take(world);
+    out.create = timed(world, count as u64, |world| {
+        for (i, path) in paths.iter().enumerate() {
+            trace(world, "create", i);
+            fs_write(world, path, &[0xa5; 128]);
+        }
+    });
+    out.stat = timed(world, count as u64, |world| {
+        for path in &paths {
+            assert_eq!(world.stat(path).expect("stat"), 128);
+        }
+    });
+    out.unlink = timed(world, count as u64, |world| {
+        for (i, path) in paths.iter().enumerate() {
+            trace(world, "unlink", i);
+            world.unlink(path).expect("unlink");
+        }
+    });
+    let after = super::counters::Snapshot::take(world);
+    out.counters.push(("small-files".into(), before, after));
+    world.remove_all(dir.as_bytes()).expect("remove sample");
+}
+
+pub fn walk(world: &mut World, name: &str, count: usize, out: &mut Sample) {
+    let dir = sample_dir(world, name);
+    for path in make_paths(world, &dir, count, true) {
+        let fd = world.open(&path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o666).expect("create");
+        world.close(fd).expect("close");
+    }
+    let before = super::counters::Snapshot::take(world);
+    let mut files = 0;
+    out.walk = timed(world, count as u64, |world| {
+        let mut dirs = vec![format!("{dir}/target").into_bytes()];
+        while let Some(at) = dirs.pop() {
+            // std's read_dir: opendir, readdir until the end, closedir.
+            let fd = world.open(&at, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0).expect("opendir");
+            loop {
+                let entries = world.getdents(fd, 8192).expect("getdents");
+                if entries.is_empty() {
+                    break;
+                }
+                // The user side: a DirEntry per name; the path of each
+                // subdirectory.
+                engine::foreground(|| {
+                    for entry in entries {
+                        if entry.name == b"." || entry.name == b".." {
+                            continue;
+                        }
+                        let name = std::hint::black_box(entry.name.clone());
+                        if entry.dir {
+                            let mut child = at.clone();
+                            child.push(b'/');
+                            child.extend_from_slice(&name);
+                            dirs.push(child);
+                        } else {
+                            files += 1;
+                        }
+                    }
+                });
+            }
+            world.close(fd).expect("closedir");
+        }
+    });
+    assert_eq!(files, count, "walk saw {files} of {count} files");
+    let after = super::counters::Snapshot::take(world);
+    out.counters.push(("walk".into(), before, after));
+    world.remove_all(dir.as_bytes()).expect("remove sample");
+}
+
+pub fn fsync(world: &mut World, name: &str, count: usize, out: &mut Sample) {
+    let dir = sample_dir(world, name);
+    let file = format!("{dir}/sync");
+    let fd = world
+        .open(file.as_bytes(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0o666)
+        .expect("create sync");
+    let before = super::counters::Snapshot::take(world);
+    let mut total = Timed::default();
+    for i in 0..count {
+        world.write(fd, &[i as u8; 4096]).expect("append");
+        let one = timed(world, 1, |world| world.fsync(fd).expect("fsync"));
+        total.ns += one.ns;
+        total.ops += 1;
+    }
+    out.fsync = total;
+    let after = super::counters::Snapshot::take(world);
+    out.counters.push(("fsync".into(), before, after));
+    world.close(fd).expect("close");
+    world.remove_all(dir.as_bytes()).expect("remove sample");
+}
+
+pub fn sequential(world: &mut World, name: &str, mib: usize, out: &mut Sample) {
+    let dir = sample_dir(world, name);
+    let file = format!("{dir}/stream");
+    let payload: Vec<u8> = (0..1024 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let before = super::counters::Snapshot::take(world);
+    let mut fd = 0;
+    out.seq_write = timed(world, mib as u64, |world| {
+        fd = world.open(file.as_bytes(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o666).expect("create");
+        for _ in 0..mib {
+            assert_eq!(world.write(fd, &payload).expect("write"), payload.len());
+        }
+        world.fsync(fd).expect("fsync");
+    });
+    world.close(fd).expect("close");
+    let mut block = vec![0u8; payload.len()];
+    out.seq_read = timed(world, mib as u64, |world| {
+        let fd = world.open(file.as_bytes(), O_RDONLY | O_CLOEXEC, 0).expect("open");
+        let mut bytes = 0;
+        while bytes < mib << 20 {
+            let mut got = 0;
+            while got < block.len() {
+                let n = world.read(fd, &mut block[got..]).expect("read");
+                assert!(n > 0, "short file");
+                got += n;
+            }
+            assert!(block[0] == payload[0] && block[block.len() - 1] == payload[payload.len() - 1]);
+            bytes += got;
+        }
+        assert_eq!(world.read(fd, &mut block[..1]).expect("read eof"), 0);
+        world.close(fd).expect("close");
+    });
+    let after = super::counters::Snapshot::take(world);
+    out.counters.push(("sequential".into(), before, after));
+    world.remove_all(dir.as_bytes()).expect("remove sample");
+}
+
+/// file-map: a synced file of `mib` MiB (attr_work.rs), opened, then the
+/// timed mmap; only its filesystem part runs here.
+pub fn file_map(world: &mut World, name: &str, mib: usize, out: &mut Sample) {
+    let dir = sample_dir(world, name);
+    let file = format!("{dir}/map");
+    let chunk = vec![0x5au8; 1 << 20];
+    let fd = world.open(file.as_bytes(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644).expect("create");
+    for _ in 0..mib {
+        world.write(fd, &chunk).expect("write");
+    }
+    world.fsync(fd).expect("fsync");
+    world.close(fd).expect("close");
+    let fd = world.open(file.as_bytes(), O_RDONLY | O_CLOEXEC, 0).expect("open");
+    let _ = world.stat(file.as_bytes());
+    // The rig takes one map per sample and the median over samples; one
+    // native call is too short to time alone, so the median of 101 calls.
+    let mut each: Vec<u64> = (0..101)
+        .map(|_| timed(world, 1, |world| world.mmap_fs_part(fd).expect("mmap")).ns)
+        .collect();
+    each.sort_unstable();
+    out.mmap = Timed { ns: each[each.len() / 2], ops: 1 };
+    world.close(fd).expect("close");
+    world.remove_all(dir.as_bytes()).expect("remove sample");
+}
+
+/// One rig round of the disk cases, in the rig's case order (rig.py CASES:
+/// file-map, fsync, small-files, walk, sequential).
+pub fn round(world: &mut World, round: usize, scale: Scale) -> Sample {
+    let mut out = Sample::default();
+    file_map(world, &format!("file-map-{round}"), scale.map_mib, &mut out);
+    fsync(world, &format!("fsync-{round}"), scale.fsyncs, &mut out);
+    small_files(world, &format!("small-files-{round}"), scale.files, &mut out);
+    walk(world, &format!("walk-{round}"), scale.walk_files, &mut out);
+    sequential(world, &format!("sequential-{round}"), scale.sequential_mib, &mut out);
+    out
+}
