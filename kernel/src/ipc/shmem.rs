@@ -151,9 +151,7 @@ fn map_range_with_reader(
         } else {
             let requested = memory_common::round_down_to_page(addr);
             if in_range(requested)
-                && !process.mapping.vmas
-                    .iter()
-                    .any(|v| v.start.as_u64() < requested + len && requested < v.end.as_u64())
+                && process.mapping.overlapping_vma(requested, requested + len).is_none()
             {
                 requested
             } else {
@@ -164,9 +162,7 @@ fn map_range_with_reader(
                             .checked_sub(len)
                             .filter(|a| *a >= floor)
                             .ok_or(ENOMEM as u64)?;
-                        if let Some(vma) = process.mapping.vmas
-                            .iter()
-                            .find(|v| v.start.as_u64() < end && start < v.end.as_u64())
+                        if let Some(vma) = process.mapping.overlapping_vma(start, end)
                         {
                             end = vma.start.as_u64();
                         } else {
@@ -245,11 +241,12 @@ fn map_range_with_reader(
 pub fn object_at(addr: u64) -> Option<Arc<ShmObject>> {
     let space = crate::memory::address_space::current()?;
     let mapping = space.read();
-    mapping.vmas.iter().find_map(|v| {
+    let object = mapping.vmas.iter().find_map(|v| {
         let m = v.shm.as_ref()?;
         m.matches_attachment(v.start.as_u64(), v.shm_offset, addr)
             .then(|| m.object().clone())
-    })
+    });
+    object
 }
 
 /// Allocate backing outside the mapping lock, then callers revalidate their
@@ -259,7 +256,7 @@ pub fn prepare_population(address: u64) -> Result<(), u64> {
     let snapshot = {
         let space = crate::memory::address_space::current().ok_or(ESRCH as u64)?;
         let mapping = space.read();
-        population_snapshot(&mapping.vmas, address)
+        population_snapshot(mapping.vma_at(address), address)
     };
     if let Some((object, offset, _)) = snapshot {
         match object.ensure_page(offset) {
@@ -270,12 +267,10 @@ pub fn prepare_population(address: u64) -> Result<(), u64> {
     Ok(())
 }
 pub(crate) fn population_snapshot(
-    vmas: &[Vma],
+    vma: Option<&Vma>,
     address: u64,
 ) -> Option<(Arc<ShmObject>, u64, Protection)> {
-    let v = vmas
-        .iter()
-        .find(|v| v.shm.is_some() && v.contains(VirtAddr::new(address)))?;
+    let v = vma?;
     let m = v.shm.as_ref()?;
     Some((
         m.object().clone(),
@@ -344,7 +339,7 @@ fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
                 walked = *pid;
                 continue;
             };
-            for vma in &mapping.vmas {
+            for vma in mapping.vmas.iter() {
                 if !vma
                     .shm
                     .as_ref()
@@ -396,19 +391,10 @@ pub fn populate_page(
     process: &mut crate::memory::address_space::SpaceMut<'_>,
     address: u64,
 ) -> Option<Result<bool, u64>> {
-    if !process.mapping.vmas
-        .iter()
-        .any(|v| v.shm.is_some() && v.contains(VirtAddr::new(address)))
-    {
-        return None;
-    }
+    let vma = process.mapping.vma_at(address).filter(|vma| vma.shm.is_some())?;
     Some((|| {
         use crate::memory::file_map::{Access, FaultOutcome};
         let table = process.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
-        let vma = process.mapping.vmas
-            .iter()
-            .find(|v| v.contains(VirtAddr::new(address)))
-            .ok_or(ENOMEM as u64)?;
         if vma.prot == Protection::NONE {
             return Err(ENOMEM as u64);
         }
@@ -419,7 +405,7 @@ pub fn populate_page(
         } else {
             Access::Execute
         };
-        match resolve_page(table, &process.mapping.vmas, address, access) {
+        match resolve_page(table, core::slice::from_ref(vma), address, access) {
             FaultOutcome::Resolved | FaultOutcome::NotFile => {
                 Ok(table.translate(VirtAddr::new(address)).is_some())
             }

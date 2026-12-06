@@ -25,11 +25,12 @@ pub use super::address_space_core::{
 };
 use super::process_memory::ProcessPageTable;
 use super::vma::Vma;
+use super::vma_index::VmaIndex;
 
 /// The mapping metadata under the mapping lock.
 pub struct Mapping {
-    /// Disjoint virtual memory areas in descending start-address order.
-    pub vmas: Vec<Vma>,
+    /// Disjoint virtual memory areas, iterated in descending start-address order.
+    pub vmas: VmaIndex,
     /// Heap start address (page-aligned, set from the ELF segments' end).
     pub heap_start: u64,
     /// Current heap end (program break).
@@ -55,7 +56,7 @@ pub struct Mapping {
 impl Mapping {
     pub fn new(limits: Arc<crate::process::limits::Limits>, group: u64) -> Self {
         Self {
-            vmas: Vec::new(),
+            vmas: VmaIndex::new(),
             heap_start: 0,
             heap_end: 0,
             mmap_hint: crate::memory::vma::MMAP_REGION_END,
@@ -70,10 +71,12 @@ impl Mapping {
         }
     }
 
-    /// The VMA list, for a change that the gap index must be rebuilt after.
-    pub fn vma_list_mut(&mut self) -> &mut Vec<Vma> {
-        self.mmap_gaps = None;
-        &mut self.vmas
+    pub(crate) fn vma_at(&self, address: u64) -> Option<&Vma> {
+        self.vmas.find(address)
+    }
+
+    pub(crate) fn overlapping_vma(&self, start: u64, end: u64) -> Option<&Vma> {
+        self.vmas.overlapping(start, end).next()
     }
 
     /// Publish a VMA after taking any pending placement out of the list.
@@ -83,8 +86,7 @@ impl Mapping {
             vma.start.as_u64(),
             vma.end.as_u64(),
         );
-        let index = self.vmas.partition_point(|existing| existing.start > vma.start);
-        self.vmas.insert(index, vma);
+        self.vmas.insert(vma);
     }
 }
 
@@ -290,11 +292,9 @@ impl MemorySnapshot {
         let mapping = space.read();
         let tables = space.tables();
         let usage = &mapping.memory_usage;
-        let virtual_size = mapping
-            .vmas
-            .iter()
-            .map(|vma| vma.end.as_u64().saturating_sub(vma.start.as_u64()))
-            .fold(mapping.image_size.saturating_add((usage.heap_size + usage.stack_size) as u64), u64::saturating_add);
+        let virtual_size = mapping.image_size
+            .saturating_add((usage.heap_size + usage.stack_size) as u64)
+            .saturating_add(mapping.vmas.bytes());
         let mut resident_pages = 0u64;
         if let Some(table) = tables.table.as_ref() {
             let _ = table.walk_mapped_pages(|_, _, flags| {
@@ -418,10 +418,6 @@ impl SpaceMut<'_> {
 
     pub(crate) fn push_vma(&mut self, vma: Vma) {
         self.mapping.push_vma(vma);
-    }
-
-    pub fn vma_list_mut(&mut self) -> &mut Vec<Vma> {
-        self.mapping.vma_list_mut()
     }
 }
 

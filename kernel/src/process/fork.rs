@@ -11,7 +11,8 @@
 
 use crate::memory::frame_allocator::allocate_frame;
 use crate::memory::process_memory::{make_cow_flags, ProcessPageTable};
-use crate::memory::vma::{MmapFlags, Vma};
+use crate::memory::vma::MmapFlags;
+use crate::memory::vma_index::VmaIndex;
 use crate::process::Process;
 #[cfg(target_arch = "x86_64")]
 use crate::process::ProcessId;
@@ -121,13 +122,8 @@ pub fn copy_user_pages(
 }
 
 /// Check if a virtual address falls within a MAP_SHARED VMA.
-fn is_in_shared_vma(virt_addr: VirtAddr, vmas: &[Vma]) -> bool {
-    let addr = virt_addr.as_u64();
-    vmas.iter().any(|vma| {
-        vma.flags.contains(MmapFlags::SHARED)
-            && addr >= vma.start.as_u64()
-            && addr < vma.end.as_u64()
-    })
+fn is_in_shared_vma(virt_addr: VirtAddr, vmas: &VmaIndex) -> bool {
+    vmas.find(virt_addr.as_u64()).is_some_and(|vma| vma.flags.contains(MmapFlags::SHARED))
 }
 
 /// Set up Copy-on-Write sharing between parent and child
@@ -153,7 +149,7 @@ pub fn setup_cow_pages(
     child_page_table: &mut ProcessPageTable,
 ) -> Result<usize, &'static str> {
     // No VMAs provided — treat all pages as MAP_PRIVATE (legacy behavior)
-    setup_cow_pages_with_vmas(parent_page_table, child_page_table, &[], &[])
+    setup_cow_pages_with_vmas(parent_page_table, child_page_table, &VmaIndex::new(), &[])
 }
 
 /// Set up Copy-on-Write sharing, respecting MAP_SHARED VMAs.
@@ -172,7 +168,7 @@ pub fn setup_cow_pages(
 pub fn setup_cow_pages_with_vmas(
     parent_page_table: &ProcessPageTable,
     child_page_table: &mut ProcessPageTable,
-    vmas: &[Vma],
+    vmas: &VmaIndex,
     skip: &[(u64, u64)],
 ) -> Result<usize, &'static str> {
     let mut pages_shared = 0;

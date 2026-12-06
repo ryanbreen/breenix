@@ -1052,7 +1052,10 @@ class Rig:
                     before[system] = self.tcp_counters(system)
                 for case in cases:
                     if case not in SKIP[system]:
-                        last = min(end, samples_for(case, count * size))
+                        if case == "bcc" and getattr(self.args, "bcc_each_pair", False):
+                            last = first
+                        else:
+                            last = min(end, samples_for(case, count * size))
                         for number in range(first, last + 1):
                             self.sample(case, number, system)
                     if case in NETWORK:
@@ -1436,6 +1439,8 @@ def cli(argv):
                      help="alternate Linux/Breenix rounds, pausing the other guest")
     run.add_argument("--round-size", type=int,
                      help=f"samples per case per guest round with --paired (default {ROUND_SIZE})")
+    run.add_argument("--bcc-each-pair", action="store_true",
+                     help="take one bcc sample per guest in each paired round")
     run.add_argument("--cases", help="comma-separated subset of the rig's cases")
     run.add_argument("--headed", action="store_true", help="show each VM in a window")
     run.add_argument("--pr", type=int)
@@ -1459,6 +1464,8 @@ def cli(argv):
         parser.error(f"--count must be 1–{RUNS}, or any positive count with --paired")
     if args.round_size is not None and (not args.paired or args.round_size < 1):
         parser.error("--round-size must be positive and requires --paired")
+    if args.bcc_each_pair and not args.paired:
+        parser.error("--bcc-each-pair requires --paired")
     args.round_size = args.round_size or ROUND_SIZE
     if not args.run.replace("-", "").isalnum():
         parser.error("--run must contain only letters, digits or hyphens")

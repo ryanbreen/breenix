@@ -16,6 +16,10 @@ log: `docs/planning/ralph-roadmap.html`.
 
 ## Current Development Status
 
+K4 replaces the per-process VMA list with an ordered index and running
+resource-limit totals. The [Phase 3 gap plan](../plans/phase3-gap-plan-20261201.md#28-k4-ordered-vma-index-december-6)
+tracks the VMA work counters and the five ARM64 compile rows it targets.
+
 The on-box development loop adds a dedicated `userland/` workspace with
 `yes` as its first command. PR 3 records [R240 and Mac build and run evidence](../../userland/BUILD-TIMES.md).
 The per-program `btest` runner is the next step in the plan.

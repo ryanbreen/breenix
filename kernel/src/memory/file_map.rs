@@ -79,6 +79,7 @@ use crate::task::thread::ThreadState;
 use crate::sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard, SpinLock};
 use crate::task::waitqueue::WaitQueueHead;
 use alloc::vec::Vec;
+use super::vma_index::{VmaId, VmaIndex};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use spin::Mutex;
 #[cfg(target_arch = "x86_64")]
@@ -5421,7 +5422,7 @@ fn is_window_vma(vma: &Vma) -> bool {
 
 /// The ranges of `vmas` a fork leaves out of the child: window mappings, which the
 /// kernel marks do-not-copy.
-pub(crate) fn dontcopy_ranges(vmas: &[Vma]) -> Result<Vec<(u64, u64)>, &'static str> {
+pub(crate) fn dontcopy_ranges(vmas: &VmaIndex) -> Result<Vec<(u64, u64)>, &'static str> {
     let mut ranges = Vec::new();
     for vma in vmas.iter().filter(|v| is_window_vma(v)) {
         ranges
@@ -5435,19 +5436,15 @@ pub(crate) fn dontcopy_ranges(vmas: &[Vma]) -> Result<Vec<(u64, u64)>, &'static 
 /// Children's VMAs for fork. Each file VMA gets its own binding in the child's
 /// address space, sharing the parent's parked copies.
 pub(crate) fn fork_vmas(
-    vmas: &[Vma],
+    vmas: &VmaIndex,
     pid: ProcessId,
     pt: &ProcessPageTable,
-) -> Result<Vec<Vma>, &'static str> {
-    let mut result: Vec<Vma> = Vec::new();
-    result
-        .try_reserve(vmas.len())
-        .map_err(|_| "Out of memory for child VMAs")?;
-    for parent in vmas {
+) -> Result<VmaIndex, &'static str> {
+    vmas.try_copy(|parent| {
         // Window mappings are not inherited: the child gets neither the mapping nor its
         // pages (`dontcopy_ranges`).
         if is_window_vma(parent) {
-            continue;
+            return Ok(None);
         }
         // Another thread is still installing this shared mapping's pages, and
         // the child would not share the ones installed after the fork. A
@@ -5462,9 +5459,8 @@ pub(crate) fn fork_vmas(
         if let Some(binding) = &parent.backing {
             child.backing = Some(binding.fork(pid, pt)?);
         }
-        result.push(child);
-    }
-    Ok(result)
+        Ok(Some(child))
+    })
 }
 
 impl Binding {
@@ -5546,32 +5542,27 @@ impl Binding {
     }
 }
 
-/// Index of the file VMA that is exactly `[start, end)`, after splitting the
+/// ID of the file VMA that is exactly `[start, end)`, after splitting the
 /// VMA containing it at `start`, at `end`, or at both. The range must lie
 /// within one file VMA; ranges that span VMAs return EINVAL, as for anonymous
 /// memory. The isolated VMA's binding gets room to park `extra_parked` more
 /// private copies. Everything that can fail runs before the first change, so
 /// on error the VMAs and bindings are as they were. PROCESS_MANAGER held.
 pub(crate) fn isolate(
-    vmas: &mut Vec<Vma>,
+    vmas: &mut VmaIndex,
+    index: VmaId,
     start: u64,
     end: u64,
     extra_parked: usize,
-) -> Result<Option<usize>, &'static str> {
-    let Some(index) = vmas
-        .iter()
-        .position(|vma| vma.start.as_u64() <= start && start < vma.end.as_u64())
-    else {
-        return Ok(None);
-    };
+) -> Result<VmaId, &'static str> {
     let (vma_start, vma_end, prot, flags) = {
-        let vma = &vmas[index];
+        let vma = vmas.get(index);
         (vma.start.as_u64(), vma.end.as_u64(), vma.prot, vma.flags)
     };
-    let Some(binding) = vmas[index].backing.as_ref() else {
-        return Ok(None);
+    let Some(binding) = vmas.get(index).backing.as_ref() else {
+        return Err("Not a file VMA");
     };
-    if end > vma_end {
+    if start < vma_start || start >= end || end > vma_end {
         return Err("Range spans more than one VMA");
     }
     if start % PAGE_SIZE != 0 || end % PAGE_SIZE != 0 {
@@ -5646,8 +5637,9 @@ pub(crate) fn isolate(
         head.pages = pages;
     }
     if let Some(&first) = cuts.first() {
-        vmas[index].end = VirtAddr::new(first);
+        vmas.set_end(index, first);
     }
+    let mut isolated = index;
     for (slot, &at) in cuts.iter().enumerate() {
         let Some(mut rec) = tails[slot].take() else {
             continue;
@@ -5663,12 +5655,14 @@ pub(crate) fn isolate(
             inner.writable_shared += 1;
         }
         inner.bindings.push(rec);
-        // Each successive cut starts higher than the preceding one.
-        vmas.insert(index, vma);
+        let id = vmas.insert(vma);
+        if at == start {
+            isolated = id;
+        }
     }
     drop(inner);
     // The range is the VMA that starts at `start`.
-    Ok(Some(index + cuts.len() - usize::from(start > vma_start)))
+    Ok(isolated)
 }
 
 /// Join the file VMA that ends at `at` with the one that starts there, the
@@ -5678,23 +5672,22 @@ pub(crate) fn isolate(
 /// parked copies keep the room the split moved the second's out of, so the
 /// VMAs and bindings are as they were before the split. Err, with the VMAs
 /// unchanged, when the two are not halves of one binding.
-pub(crate) fn rejoin(vmas: &mut Vec<Vma>, at: u64) -> Result<(), &'static str> {
+pub(crate) fn rejoin(vmas: &mut VmaIndex, at: u64) -> Result<(), &'static str> {
     const NOT_HALVES: &str = "Not the halves of one file VMA split";
-    let left = vmas
-        .iter()
-        .position(|v| v.backing.is_some() && v.end.as_u64() == at)
+    let left = at.checked_sub(1)
+        .and_then(|before| vmas.containing(before))
+        .filter(|&id| vmas.get(id).end.as_u64() == at)
         .ok_or(NOT_HALVES)?;
-    let right = vmas
-        .iter()
-        .position(|v| v.backing.is_some() && v.start.as_u64() == at)
+    let right = vmas.higher(left)
+        .filter(|&id| vmas.get(id).start.as_u64() == at)
         .ok_or(NOT_HALVES)?;
-    let (Some(head), Some(tail)) = (vmas[left].backing.as_ref(), vmas[right].backing.as_ref())
+    let (Some(head), Some(tail)) = (vmas.get(left).backing.as_ref(), vmas.get(right).backing.as_ref())
     else {
         return Err(NOT_HALVES);
     };
     if !Arc::ptr_eq(&head.handle, &tail.handle)
-        || vmas[left].prot != vmas[right].prot
-        || vmas[left].flags != vmas[right].flags
+        || vmas.get(left).prot != vmas.get(right).prot
+        || vmas.get(left).flags != vmas.get(right).flags
     {
         return Err(NOT_HALVES);
     }
@@ -5731,22 +5724,21 @@ pub(crate) fn rejoin(vmas: &mut Vec<Vma>, at: u64) -> Result<(), &'static str> {
         head.pages += pages;
         inner.bindings[second].pages = 0;
     }
-    vmas[left].end = vmas[right].end;
+    let end = vmas.get(right).end.as_u64();
     // Dropping the second half's binding removes its record, and the shared
     // write count `isolate` gave it.
     drop(vmas.remove(right));
+    vmas.set_end(left, end);
     Ok(())
 }
 
-/// Remove the leaves of file VMA `vmas[index]`. The caller keeps its binding
+/// Remove the leaves of a file VMA. The caller keeps its binding
 /// alive until the shared leaf batch is flushed, then removes the VMA.
 pub(crate) fn unmap(
-    vmas: &[Vma],
-    index: usize,
+    vma: &Vma,
     pt: &mut ProcessPageTable,
     leaves: &mut super::process_memory::LeafBatch,
 ) -> Result<(), &'static str> {
-    let vma = &vmas[index];
     let (start, end) = (vma.start.as_u64(), vma.end.as_u64());
     let mut clean = true;
     let mut from = start;
@@ -5778,6 +5770,7 @@ pub(crate) fn shared_writer(vma: &Vma) -> Option<Arc<VNode>> {
 /// referenced, and the shared write authority it adds is counted. Its
 /// entries, binding and VMA protection are unchanged until `protect_commit`.
 pub(crate) struct ProtectPlan {
+    id: VmaId,
     start: u64,
     end: u64,
     handle: Arc<VNode>,
@@ -5792,7 +5785,7 @@ impl ProtectPlan {
     /// gained authority is returned, the copies' references dropped, and the
     /// split joined back, start first so the original binding takes both
     /// halves back into the room it had, with no allocation.
-    pub(crate) fn abandon(self, vmas: &mut Vec<Vma>) {
+    pub(crate) fn abandon(self, vmas: &mut VmaIndex) {
         if self.gains {
             self.handle.map.state.inner.lock().writable_shared -= 1;
         }
@@ -5814,18 +5807,14 @@ impl ProtectPlan {
 /// copies. On error the PTEs, bindings and VMAs are as they were. Err("Not a
 /// file VMA") when `start` is not in one. PROCESS_MANAGER held.
 pub(crate) fn protect_prepare(
-    vmas: &mut Vec<Vma>,
+    vmas: &mut VmaIndex,
+    id: VmaId,
     pt: &ProcessPageTable,
     start: u64,
     end: u64,
     prot: Protection,
 ) -> Result<ProtectPlan, &'static str> {
-    let Some(vma) = vmas
-        .iter()
-        .find(|vma| vma.start.as_u64() <= start && start < vma.end.as_u64())
-    else {
-        return Err("Not a file VMA");
-    };
+    let vma = vmas.get(id);
     let (vma_start, vma_end) = (vma.start.as_u64(), vma.end.as_u64());
     let Some(binding) = vma.backing.as_ref() else {
         return Err("Not a file VMA");
@@ -5869,13 +5858,17 @@ pub(crate) fn protect_prepare(
         }
         gains
     };
-    if let Err(error) = isolate(vmas, start, end, copies.len()) {
-        if gains {
-            handle.map.state.inner.lock().writable_shared -= 1;
+    let id = match isolate(vmas, id, start, end, copies.len()) {
+        Ok(id) => id,
+        Err(error) => {
+            if gains {
+                handle.map.state.inner.lock().writable_shared -= 1;
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+    };
     Ok(ProtectPlan {
+        id,
         start,
         end,
         handle,
@@ -5891,19 +5884,13 @@ pub(crate) fn protect_prepare(
 /// binding instead of being lost. The commit needs no allocation: `protect_prepare` made
 /// room to park the copies. PROCESS_MANAGER held since the plan was made.
 pub(crate) fn protect_commit(
-    vmas: &mut [Vma],
+    vmas: &mut VmaIndex,
     pt: &mut ProcessPageTable,
     plan: ProtectPlan,
     prot: Protection,
 ) -> Result<(), &'static str> {
-    let ProtectPlan { start, end, copies, gains, .. } = plan;
-    let Some(index) = vmas
-        .iter()
-        .position(|v| v.backing.is_some() && v.start.as_u64() == start)
-    else {
-        return Err("Not a file VMA");
-    };
-    let Some(binding) = vmas[index].backing.as_ref() else {
+    let ProtectPlan { id, start, end, copies, gains, .. } = plan;
+    let Some(binding) = vmas.get(id).backing.as_ref() else {
         return Err("Not a file VMA");
     };
     // PROCESS_MANAGER is held throughout, so no fault observes the binding
@@ -5951,7 +5938,7 @@ pub(crate) fn protect_commit(
     }
     drop(inner);
     binding.handle.map.request_writeback();
-    vmas[index].prot = prot;
+    vmas.set_prot(id, prot);
     Ok(())
 }
 
@@ -6136,9 +6123,7 @@ pub(crate) fn prefill_for_population(address: u64) -> Result<(), u64> {
     let fill = {
         let mapping = space.read();
         let Some(binding) = mapping
-            .vmas
-            .iter()
-            .find(|vma| vma.start.as_u64() <= address && address < vma.end.as_u64())
+            .vma_at(address)
             .and_then(|vma| vma.backing.as_ref())
         else {
             return Ok(());
@@ -6167,11 +6152,11 @@ pub(crate) fn prefill_for_population(address: u64) -> Result<(), u64> {
 /// absent page is SIGBUS, counted in `absent_bound`.
 pub(crate) fn resolve_page(
     pt: &mut ProcessPageTable,
-    vmas: &[Vma],
+    vma: Option<&Vma>,
     address: u64,
     access: Access,
 ) -> FaultOutcome {
-    resolve_file_page(pt, vmas, address, access, None)
+    resolve_file_page(pt, vma, address, access, None)
 }
 
 /// `resolve_page` for a fault that may park and fill (`fill`): an absent
@@ -6180,15 +6165,12 @@ pub(crate) fn resolve_page(
 /// runs again after the fill.
 fn resolve_file_page(
     pt: &mut ProcessPageTable,
-    vmas: &[Vma],
+    vma: Option<&Vma>,
     address: u64,
     access: Access,
     fill: Option<&mut Option<FaultFill>>,
 ) -> FaultOutcome {
-    let Some(vma) = vmas
-        .iter()
-        .find(|vma| vma.start.as_u64() <= address && address < vma.end.as_u64())
-    else {
+    let Some(vma) = vma else {
         return FaultOutcome::NotFile;
     };
     let Some(binding) = vma.backing.as_ref() else {
@@ -6441,6 +6423,6 @@ pub(crate) fn handle_fault(
     let Some(table) = tables.table.as_deref_mut() else {
         return FaultOutcome::NotFile;
     };
-    resolve_file_page(table, &mapping.vmas, address, access, fill)
+    resolve_file_page(table, mapping.vmas.find(address), address, access, fill)
 }
 

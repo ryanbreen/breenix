@@ -118,5 +118,8 @@ fn main() {{
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let retirement = include_str!("../kernel/src/memory/process_memory.rs");
     let detach = retirement.split("pub(crate) fn retain_file_vmas").nth(1).unwrap().split("pub(crate) fn release_exec_file_vmas").next().unwrap();
-    assert!(detach.contains("vma.shm = None;"));
+    assert!(detach.contains("vmas.detach_all_shm();"));
+    let index = include_str!("../kernel/src/memory/vma_index.rs");
+    let detach = index.split("fn detach_shm(").nth(1).unwrap().split("fn detach_all_shm(").next().unwrap();
+    assert!(detach.contains(".shm = None;"));
 }

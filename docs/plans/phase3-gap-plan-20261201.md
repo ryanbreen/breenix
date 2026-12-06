@@ -2351,6 +2351,25 @@ The closest margin is publication on the profile kernel, 7,040 bytes below 131,0
 
 **Deviation (DEV-39(2)).** Main has no §24.10, so the slab branch's detail 28 lands here as its own section.
 
+## 28. K4 ordered VMA index (December 6)
+
+The VMA index keeps the descending iteration order and reserves space before
+publication. It stores running AS and DATA VMA totals and detaches a contiguous
+run in logarithmic time before visiting the mappings it removed. The existing
+placement index and page-table work retain their own accounting and costs.
+
+The ARM64 compile sitting uses one bcc sample per guest in each pair via
+`--bcc-each-pair` because the default rig schedule samples bcc only in the
+first pair.
+
+The profile prediction is lower bcc munmap mean and mapping CPU share. The
+paired predictions are bcc 1.33–1.50, bld around 1.30, bobj around 1.40 and
+bmake around 1.26, given the recorded baselines of 1.98, 1.52, 1.52 and 1.50.
+Each row needs separated 95% paired-median bootstrap intervals to count as a move.
+
+The profile and paired sitting used `b1d3991b3`, which has the same kernel
+and rig code as the final revision with the host accounting fixture updates.
+
 ## Appendix: artifacts
 
 Under `~/Library/Caches/fastr-rollout/2026-12-01/phase3-attrib-out/`:

@@ -123,7 +123,7 @@ pub(crate) fn mapping_fault(
     let resolution = resolve(regime, space, from_user, |mapping| {
         // A restarted lookup decides afresh.
         fill = None;
-        if super::anon_map::reserved_page_absent(space, &mapping.vmas, address) {
+        if super::anon_map::reserved_page_absent(space, mapping.vmas.find(address), address) {
             return Lookup::WaitMapping;
         }
         lookup_of(match super::anon_map::handle_fault(space, mapping, address, access, absent) {

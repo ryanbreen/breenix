@@ -46,9 +46,7 @@ fn range(addr: u64, length: u64, aligned: bool) -> Result<(u64, u64), u64> {
 fn covered(space_mut: &crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) -> bool {
     let mut cursor = start;
     while cursor < end {
-        if let Some(vma) = space_mut.mapping.vmas
-            .iter()
-            .find(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
+        if let Some(vma) = space_mut.mapping.vma_at(cursor)
         {
             cursor = end.min(vma.end.as_u64());
         } else {
@@ -184,9 +182,7 @@ fn populate_page(
     }
     let table = space_mut.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
-    let vma = space_mut.mapping.vmas
-        .iter()
-        .find(|v| v.contains(page.start_address()));
+    let vma = space_mut.mapping.vma_at(address);
     let private_write = vma.is_some_and(|v| {
         v.flags.contains(MmapFlags::PRIVATE)
             && v.prot.contains(crate::memory::vma::Protection::WRITE)
@@ -203,7 +199,7 @@ fn populate_page(
         return Ok(Population::Resident);
     }
     // A page mmap is still installing is left to it.
-    if crate::memory::anon_map::reserved_and_absent(table, &space_mut.mapping.vmas, address) {
+    if crate::memory::anon_map::reserved_and_absent(table, vma, address) {
         return Ok(Population::Retry);
     }
     let vma = vma.ok_or(ENOMEM as u64)?;
@@ -217,7 +213,7 @@ fn populate_page(
             Access::Execute
         };
         if !matches!(
-            crate::memory::file_map::resolve_page(table, &space_mut.mapping.vmas, address, access),
+            crate::memory::file_map::resolve_page(table, Some(vma), address, access),
             FaultOutcome::Resolved
         ) {
             return Err(ENOMEM as u64);
@@ -330,7 +326,7 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
                 for &(start, end) in &p.tables.memory_locks.ranges {
                     locks.insert(start, end)?;
                 }
-                for vma in &p.mapping.vmas {
+                for vma in p.mapping.vmas.iter() {
                     locks.insert(vma.start.as_u64(), vma.end.as_u64())?;
                 }
                 let mut failure = None;
