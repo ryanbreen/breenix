@@ -1,0 +1,206 @@
+//! The per-run table and JSON, and `diff` between two runs' JSON.
+use super::rows::Sample;
+use serde_json::{json, Value};
+
+/// A bbench row: the rig's fresh Breenix value at main 42b5f29d0 (brief and
+/// profile fsprof-42b5f29-20261206-a) and Linux's paired median
+/// (hl-buddy-20261206-a), in the row's unit.
+pub struct RowDef {
+    pub id: &'static str,
+    pub unit: &'static str,
+    pub rig: Option<f64>,
+    pub linux: f64,
+    /// Time of the row outside the simulated filesystem part, from the rig
+    /// (driver-mmap only: the mmap syscall's VMA work).
+    pub outside: f64,
+}
+
+pub const ROWS: [RowDef; 8] = [
+    RowDef { id: "disk.create", unit: "us/op", rig: Some(14.9), linux: 4.11961235, outside: 0.0 },
+    RowDef { id: "disk.stat", unit: "us/op", rig: Some(1.56), linux: 0.5227209, outside: 0.0 },
+    RowDef { id: "disk.unlink", unit: "us/op", rig: Some(14.4), linux: 2.66483615, outside: 0.0 },
+    RowDef { id: "disk.walk", unit: "ms/10k", rig: None, linux: 1.243055, outside: 0.0 },
+    RowDef { id: "disk.fsync", unit: "ms/op", rig: Some(0.745), linux: 0.308025, outside: 0.0 },
+    RowDef { id: "disk.sequential-write", unit: "s/GiB", rig: Some(0.635), linux: 0.3382418925, outside: 0.0 },
+    RowDef { id: "disk.sequential-read", unit: "ms/GiB", rig: Some(69.9), linux: 53.4128665, outside: 0.0 },
+    RowDef { id: "memory.driver-mmap(fs)", unit: "us/op", rig: Some(1.55), linux: 1.125, outside: 1.70 },
+];
+
+pub fn row_value(sample: &Sample, id: &str) -> Option<f64> {
+    let per = |t: &super::rows::Timed, scale: f64| (t.ops != 0).then(|| t.ns as f64 / t.ops as f64 * scale);
+    match id {
+        "disk.create" => per(&sample.create, 1e-3),
+        "disk.stat" => per(&sample.stat, 1e-3),
+        "disk.unlink" => per(&sample.unlink, 1e-3),
+        "disk.walk" => per(&sample.walk, 1e-6 * 10_000.0),
+        "disk.fsync" => per(&sample.fsync, 1e-6),
+        "disk.sequential-write" => per(&sample.seq_write, 1e-9 * 1024.0),
+        "disk.sequential-read" => per(&sample.seq_read, 1e-6 * 1024.0),
+        "memory.driver-mmap(fs)" => per(&sample.mmap, 1e-3),
+        _ => None,
+    }
+}
+
+pub fn rows_json(sample: &Sample) -> Value {
+    rows_json_with(|id| row_value(sample, id))
+}
+
+/// Each row's median over repeated samples.
+pub fn rows_json_median(samples: &[Sample]) -> Value {
+    rows_json_with(|id| {
+        let mut values: Vec<f64> = samples.iter().filter_map(|s| row_value(s, id)).collect();
+        values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (!values.is_empty()).then(|| values[values.len() / 2])
+    })
+}
+
+pub fn rows_json_with(value: impl Fn(&str) -> Option<f64>) -> Value {
+    let rows: Vec<Value> = ROWS
+        .iter()
+        .filter_map(|def| {
+            let sim = value(def.id)?;
+            let ratio = (sim + def.outside) / def.linux;
+            let error = def.rig.map(|rig| (sim - rig) / rig * 100.0);
+            Some(json!({
+                "row": def.id, "unit": def.unit, "sim": round(sim), "rig": def.rig,
+                "linux": round(def.linux), "ratio": round(ratio),
+                "rig_ratio": def.rig.map(|rig| round((rig + def.outside) / def.linux)),
+                "error_pct": error.map(round),
+            }))
+        })
+        .collect();
+    Value::Array(rows)
+}
+
+pub fn round(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// The counters each case's table line shows.
+pub const SHOWN: [(&str, &str); 12] = [
+    ("device.write_bytes", "bytes written"),
+    ("device.write_calls", "write calls"),
+    ("device.flushes", "flushes"),
+    ("tree.node_writes", "node writes"),
+    ("tree.node_reads", "node reads"),
+    ("tree.node_decodes", "node decodes"),
+    ("tree.fs_reservation_walks", "FS reservation walks"),
+    ("tree.space_reservation_walks", "SPACE reservation walks"),
+    ("locks.fg_mount_attempts", "mount-lock attempts"),
+    ("locks.fg_mount_waits", "mount-lock waits"),
+    ("commit.publications", "commits"),
+    ("path_cache.invalidations", "path-cache invalidations"),
+];
+
+pub fn print_table(run: &Value) {
+    println!("{:<24} {:>12} {:>10} {:>10} {:>8} {:>9}", "row", "sim", "rig", "error%", "ratio", "rig ratio");
+    for row in run["rows"].as_array().into_iter().flatten() {
+        let opt = |v: &Value| v.as_f64().map_or("-".to_string(), |x| format!("{x:.3}"));
+        println!(
+            "{:<24} {:>12} {:>10} {:>10} {:>8} {:>9}  {}",
+            row["row"].as_str().unwrap_or(""),
+            opt(&row["sim"]),
+            opt(&row["rig"]),
+            opt(&row["error_pct"]),
+            opt(&row["ratio"]),
+            opt(&row["rig_ratio"]),
+            row["unit"].as_str().unwrap_or(""),
+        );
+    }
+    if let Some(cases) = run["cases"].as_object() {
+        for (case, counters) in cases {
+            let line: Vec<String> = SHOWN
+                .iter()
+                .filter_map(|(key, label)| counters.get(*key).and_then(Value::as_u64).map(|v| format!("{label} {v}")))
+                .collect();
+            println!("{case}: {}", line.join(", "));
+        }
+    }
+    if let Some(aging) = run["aging"].as_array() {
+        for round in aging {
+            println!("aging round {}: {}", round["round"], round["rows"]);
+        }
+    }
+    if !run["crash"].is_null() {
+        println!("crash: {}", run["crash"]);
+    }
+    if !run["enospc"].is_null() {
+        println!("enospc: {} failed; faults: {} failed", run["enospc"]["enospc"]["failed"], run["enospc"]["faults"]["failed"]);
+    }
+    println!("spike minimal fsync: {}", run["spikes"]["minimal_fsync"]);
+    println!("wall {:.1} s", run["wall_secs"].as_f64().unwrap_or(0.0));
+}
+
+/// The calibration gate against main 42b5f29d0 (tools/breenfs-sim/README.md):
+/// each row with a rig value within 25% of it, fresh, and the exact
+/// counters. `quick_secs` and `full_secs` are the script's measured times.
+pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
+    let mut pass = true;
+    let mut rows = Vec::new();
+    for row in run["rows"].as_array().into_iter().flatten() {
+        let (Some(rig), Some(sim)) = (row["rig"].as_f64(), row["sim"].as_f64()) else { continue };
+        let error = (sim - rig) / rig * 100.0;
+        pass &= error.abs() <= 25.0;
+        rows.push(json!({"row": row["row"], "rig": rig, "sim": sim, "error_pct": round(error), "pass": error.abs() <= 25.0}));
+    }
+    let case = |name: &str, key: &str| run["cases"][name][key].as_f64().unwrap_or(f64::NAN);
+    let fsyncs = case("fsync", "commit.publications").max(1.0);
+    let counters = [
+        // "About 79 KiB": within a tenth.
+        ("fsync KiB written per 4 KiB append", json!(79), case("fsync", "device.write_bytes") / fsyncs / 1024.0, |s: f64| (s - 79.0).abs() <= 7.9),
+        ("fsync flushes per call", json!(2), case("fsync", "device.flushes") / fsyncs, |s: f64| s == 2.0),
+        ("sequential-write publications", json!(12), case("sequential", "commit.publications"), |s: f64| s == 12.0),
+        ("sequential-write flushes", json!(24), case("sequential", "device.flushes"), |s: f64| s == 24.0),
+        ("small-files commits per sample (lane J)", json!("21-25"), case("small-files", "commit.publications"), |s: f64| (21.0..=25.0).contains(&s)),
+        ("small-files path-cache invalidations", json!(70735), case("small-files", "path_cache.invalidations"), |s: f64| s == 70735.0),
+    ];
+    let counters: Vec<Value> = counters
+        .into_iter()
+        .map(|(name, rig, sim, ok)| {
+            pass &= ok(sim);
+            json!({"name": name, "rig": rig, "sim": round(sim), "pass": ok(sim)})
+        })
+        .collect();
+    json!({
+        "pass": pass,
+        "rows": rows,
+        "counters": counters,
+        "quick_secs": quick_secs,
+        "full_secs": full_secs,
+        "aging": run["aging"],
+        "crash": run["crash"],
+        "enospc": run["enospc"],
+        "spikes": run["spikes"],
+        "notes": [],
+    })
+}
+
+/// `sim diff a.json b.json`: each row's and counter's change.
+pub fn diff(a: &Value, b: &Value) {
+    let rows = |run: &Value| -> Vec<(String, f64)> {
+        run["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| Some((row["row"].as_str()?.to_string(), row["sim"].as_f64()?)))
+            .collect()
+    };
+    let rb = rows(b);
+    println!("{:<24} {:>12} {:>12} {:>9}", "row", "a", "b", "change%");
+    for (name, va) in rows(a) {
+        if let Some((_, vb)) = rb.iter().find(|(n, _)| *n == name) {
+            println!("{name:<24} {va:>12.3} {vb:>12.3} {:>9.1}", (vb - va) / va * 100.0);
+        }
+    }
+    if let (Some(ca), Some(cb)) = (a["cases"].as_object(), b["cases"].as_object()) {
+        for (case, counters) in ca {
+            let Some(other) = cb.get(case).and_then(Value::as_object) else { continue };
+            for (key, value) in counters.as_object().into_iter().flatten() {
+                let (Some(x), Some(y)) = (value.as_u64(), other.get(key).and_then(Value::as_u64)) else { continue };
+                if x != y && SHOWN.iter().any(|(k, _)| k == key) {
+                    println!("{case} {key}: {x} -> {y}");
+                }
+            }
+        }
+    }
+}

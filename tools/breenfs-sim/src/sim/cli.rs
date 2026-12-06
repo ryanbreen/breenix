@@ -1,0 +1,260 @@
+//! Command line: `run`, `quick`, `full`, `crash`, `diff`, `fault`.
+use super::{counters, disk::SimDisk, engine, report, rows, world::World};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+const USAGE: &str = "usage: breenfs-sim <run|quick|full|crash|diff|fault|calibration> [options]
+  run   [--scale full|reduced] [--rounds N] [--image PATH] [--json OUT] [--no-crash]
+  quick [--json OUT]        every row at reduced scale and a small crash set
+  full  [--json OUT]        full-scale rows, 21-round aging, the bounded crash set, ENOSPC
+  crash [--set small|full]  the crash cases only
+  fault SITE                one named fault site (child process of `full`)
+  diff  A.json B.json
+  calibration FULL.json --quick-secs S --full-secs S --out calibration.json";
+
+struct Args {
+    rest: Vec<String>,
+}
+
+impl Args {
+    fn value(&mut self, flag: &str) -> Option<String> {
+        let index = self.rest.iter().position(|a| a == flag)?;
+        self.rest.remove(index);
+        (index < self.rest.len()).then(|| self.rest.remove(index))
+    }
+    fn flag(&mut self, flag: &str) -> bool {
+        match self.rest.iter().position(|a| a == flag) {
+            Some(index) => {
+                self.rest.remove(index);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+pub fn main() -> i32 {
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.is_empty() {
+        eprintln!("{USAGE}");
+        return 2;
+    }
+    let command = argv.remove(0);
+    let mut args = Args { rest: argv };
+    let started = Instant::now();
+    engine::install();
+    counters::start();
+    let result = match command.as_str() {
+        "run" => {
+            let scale = match args.value("--scale").as_deref() {
+                Some("full") => rows::FULL,
+                _ => rows::REDUCED,
+            };
+            let aging = args.value("--rounds").map_or(0, |r| r.parse().unwrap());
+            let reps = args.value("--reps").map_or(3, |r| r.parse().unwrap());
+            let crash = (!args.flag("--no-crash")).then_some("small");
+            let enospc = args.flag("--enospc");
+            let image = args.value("--image").map(PathBuf::from);
+            let plan = Plan { scale, reps, aging, crash, enospc };
+            run_plan(plan, image, args.value("--json"), started).map(drop)
+        }
+        "quick" => {
+            let plan = Plan { scale: rows::REDUCED, reps: 3, aging: 0, crash: Some("small"), enospc: false };
+            run_plan(plan, None, args.value("--json"), started).map(drop)
+        }
+        "full" => {
+            let plan = Plan { scale: rows::FULL, reps: 5, aging: 21, crash: Some("full"), enospc: true };
+            run_plan(plan, None, args.value("--json"), started).map(drop)
+        }
+        "crash" => {
+            let set = args.value("--set").unwrap_or_else(|| "small".into());
+            let result = super::crash::run(&set);
+            println!("{result}");
+            if result["failed"].as_u64() == Some(0) { Ok(()) } else { Err("crash cases failed".into()) }
+        }
+        "fault" => match args.rest.as_slice() {
+            [site] => {
+                let result = super::crash::fault_site(site);
+                println!("{result}");
+                Ok(())
+            }
+            _ => Err(USAGE.into()),
+        },
+        "calibration" => {
+            let quick: f64 = args.value("--quick-secs").and_then(|s| s.parse().ok()).unwrap_or(f64::NAN);
+            let full: f64 = args.value("--full-secs").and_then(|s| s.parse().ok()).unwrap_or(f64::NAN);
+            let out = args.value("--out");
+            match (args.rest.as_slice(), out) {
+                ([run], Some(out)) => {
+                    let run: Value = serde_json::from_str(&std::fs::read_to_string(run).map_err(|e| e.to_string())?)
+                        .map_err(|e| e.to_string())?;
+                    let gate = report::calibration(&run, quick, full);
+                    std::fs::write(&out, serde_json::to_string_pretty(&gate).unwrap() + "\n").map_err(|e| e.to_string())?;
+                    println!("calibration pass: {}", gate["pass"]);
+                    Ok(())
+                }
+                _ => Err(USAGE.into()),
+            }
+        }
+        "diff" => {
+            let read = |p: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
+            match args.rest.as_slice() {
+                [a, b] => {
+                    report::diff(&read(a), &read(b));
+                    Ok(())
+                }
+                _ => Err(USAGE.into()),
+            }
+        }
+        _ => Err(USAGE.into()),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("breenfs-sim: {error}");
+            1
+        }
+    }
+}
+
+/// The rig's root image for main 42b5f29d0, or `BREENFS_SIM_IMAGE`.
+pub fn default_image() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("BREENFS_SIM_IMAGE") {
+        return Ok(path.into());
+    }
+    let root = PathBuf::from(std::env::var_os("HOME").ok_or("HOME unset")?).join("Library/Caches/breenix-bench/breenix-arm64");
+    let want = std::env::var("BREENFS_SIM_IMAGE_COMMIT").unwrap_or_else(|_| "42b5f29d0".into());
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(&root).map_err(|e| format!("{}: {e}", root.display()))? {
+        let dir = entry.map_err(|e| e.to_string())?.path();
+        let Ok(text) = std::fs::read_to_string(dir.join("build.json")) else { continue };
+        let Ok(build) = serde_json::from_str::<Value>(&text) else { continue };
+        if build["commit"].as_str().is_some_and(|c| c.starts_with(&want)) && dir.join("root.raw").exists() {
+            let modified = std::fs::metadata(dir.join("root.raw")).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+            found.push((modified, dir.join("root.raw")));
+        }
+    }
+    found.sort();
+    found.pop().map(|(_, path)| path).ok_or_else(|| format!("no rig root image for commit {want}; set BREENFS_SIM_IMAGE"))
+}
+
+/// One mount of a fresh copy of `base`, one round of the cases.
+fn fresh_round(base: &SimDisk, scale: rows::Scale) -> Result<rows::Sample, String> {
+    let disk = Arc::new(base.fork());
+    engine::reset_time(1_000_000_000);
+    let mut world = World::mount(disk).map_err(|e| format!("mount: errno {}", e.0))?;
+    let sample = rows::round(&mut world, 1, scale);
+    let log = engine::take_log();
+    // BREENFS_SIM_IO_LOG=FILE: each device request of the first sample, one
+    // JSON line each (virtual start and end, kind, offset, bytes, timeline).
+    if let Some(path) = std::env::var_os("BREENFS_SIM_IO_LOG") {
+        if !std::path::Path::new(&path).exists() {
+            let lines: Vec<String> = log
+                .iter()
+                .map(|r| {
+                    json!({"at_ns": r.at_ns, "done_ns": r.done_ns, "kind": format!("{:?}", r.kind),
+                        "offset": r.offset, "len": r.len, "worker": r.worker})
+                    .to_string()
+                })
+                .collect();
+            std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| format!("io log: {e}"))?;
+        }
+    }
+    world.unmount();
+    Ok(sample)
+}
+
+pub struct Plan {
+    pub scale: rows::Scale,
+    /// Fresh samples, each on its own mount; rows report their median.
+    pub reps: usize,
+    /// Rounds on one mount (the rig's pairs), 0 to skip aging.
+    pub aging: usize,
+    pub crash: Option<&'static str>,
+    pub enospc: bool,
+}
+
+pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, started: Instant) -> Result<Value, String> {
+    let image = match image {
+        Some(path) => path,
+        None => default_image()?,
+    };
+    let loaded = Instant::now();
+    let base = SimDisk::from_sparse_file(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let load_secs = loaded.elapsed().as_secs_f64();
+    let mut samples = Vec::new();
+    for _ in 0..plan.reps.max(1) {
+        samples.push(fresh_round(&base, plan.scale)?);
+    }
+    // Counters come from the first sample; the others say whether they agree
+    // (a timer-driven publication can fall differently with native timing).
+    let case_counters = |sample: &rows::Sample| {
+        let mut cases = serde_json::Map::new();
+        for (case, before, after) in &sample.counters {
+            cases.insert(case.clone(), json!(after.delta(before)));
+        }
+        cases
+    };
+    let first = case_counters(&samples[0]);
+    let mut disagree = Vec::new();
+    for sample in &samples[1..] {
+        let other = case_counters(sample);
+        for (case, counters) in &first {
+            for (key, _) in report::SHOWN {
+                if key.starts_with("locks.fg_mount_attempts") {
+                    continue;
+                }
+                let a = counters.get(key);
+                let b = other.get(case).and_then(|c| c.get(key));
+                if a != b {
+                    disagree.push(format!("{case} {key}: {a:?} vs {b:?}"));
+                }
+            }
+        }
+    }
+    let mut aging = Vec::new();
+    if plan.aging > 1 {
+        let disk = Arc::new(base.fork());
+        engine::reset_time(1_000_000_000);
+        let mut world = World::mount(disk).map_err(|e| format!("mount: errno {}", e.0))?;
+        for round in 1..=plan.aging {
+            let sample = rows::round(&mut world, round, plan.scale);
+            let rows_json = report::rows_json(&sample);
+            let small = sample.counters.iter().find(|(c, _, _)| c == "small-files").map(|(_, b, a)| a.delta(b));
+            aging.push(json!({
+                "round": round,
+                "rows": rows_json.as_array().unwrap().iter().map(|r| json!([r["row"], r["sim"]])).collect::<Vec<_>>(),
+                "small_files_commits": small.as_ref().and_then(|d| d.get("commit.publications").copied()),
+                "ledger_charged": small.as_ref().and_then(|d| d.get("ledger.charged").copied()),
+            }));
+            engine::with(|engine| engine.log.clear());
+        }
+        world.unmount();
+    }
+    let crash_json = plan.crash.map(super::crash::run);
+    let enospc_json = plan.enospc.then(|| json!({"enospc": super::crash::enospc(), "faults": super::crash::faults()}));
+    let mut run = json!({
+        "image": image.file_name().map(|n| n.to_string_lossy().to_string()),
+        "scale": format!("{:?}", plan.scale),
+        "reps": plan.reps,
+        "variant": std::env::var("BREENFS_SIM_VARIANT").unwrap_or_else(|_| "baseline".into()),
+        "rows": report::rows_json_median(&samples),
+        "rows_each": samples.iter().map(report::rows_json).collect::<Vec<_>>(),
+        "cases": first,
+        "counters_disagree": disagree,
+        "aging": if aging.is_empty() { Value::Null } else { Value::Array(aging) },
+        "crash": crash_json.unwrap_or(Value::Null),
+        "enospc": enospc_json.unwrap_or(Value::Null),
+        "image_load_secs": report::round(load_secs),
+        "event_cost_ns": report::round(engine::with(|engine| engine.event_cost_ns)),
+        "spikes": json!({"minimal_fsync": super::spikes::minimal_fsync(32)}),
+    });
+    run["wall_secs"] = json!(report::round(started.elapsed().as_secs_f64()));
+    report::print_table(&run);
+    if let Some(out) = json_out {
+        std::fs::write(&out, serde_json::to_string_pretty(&run).unwrap()).map_err(|e| format!("{out}: {e}"))?;
+    }
+    Ok(run)
+}

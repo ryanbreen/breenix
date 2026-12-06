@@ -1,0 +1,133 @@
+//! Exact counters: the engine's device and lock counts, the path cache's,
+//! the B-tree's and the VFS adapter's host measurements, and the kernel's
+//! own mutation-cost report (the text the profile's fs-before/after files
+//! hold), as running totals a snapshot copies.
+use super::{engine, world::World};
+use crate::fs::vfs::FileSystem;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub values: BTreeMap<String, u64>,
+}
+
+std::thread_local! {
+    static TOTALS: RefCell<BTreeMap<String, u64>> = RefCell::new(BTreeMap::new());
+}
+
+fn add(name: &str, amount: u64) {
+    TOTALS.with(|totals| *totals.borrow_mut().entry(name.to_string()).or_default() += amount);
+}
+
+impl Snapshot {
+    pub fn take(world: &World) -> Self {
+        use crate::btree::measurement as tree;
+        let [reservations, granted, retained, returned, inode_writes, node_writes, node_reads, refreshes] =
+            tree::take_mutations();
+        for (name, value) in [
+            ("tree.reservations", reservations),
+            ("tree.blocks_granted", granted),
+            ("tree.blocks_retained", retained),
+            ("tree.blocks_returned", returned),
+            ("tree.inode_writes", inode_writes),
+            ("tree.node_writes", node_writes),
+            ("tree.node_reads", node_reads),
+            ("tree.vnode_refreshes", refreshes),
+        ] {
+            add(name, value);
+        }
+        let [decodes, items, fs_walks, space_walks] = tree::take_work();
+        add("tree.node_decodes", decodes);
+        add("tree.items_visited", items);
+        add("tree.fs_reservation_walks", fs_walks);
+        add("tree.space_reservation_walks", space_walks);
+        let [lookups, misses] = tree::take_node_cache();
+        add("tree.node_cache_lookups", lookups);
+        add("tree.node_cache_misses", misses);
+        let [reservation, dirty, publications] = crate::breenfs::vfs::measurement::take_work();
+        add("commit.reservation_pressure", reservation);
+        add("commit.dirty_pressure", dirty);
+        add("commit.publications_counted", publications);
+        add("locks.spin_acquisitions", crate::counted_mutex::take_acquisitions());
+
+        let mut values = TOTALS.with(|totals| totals.borrow().clone());
+        let (hits, misses, invalidations, views) = crate::fs::vfs::path_cache::counters();
+        values.insert("path_cache.hits".into(), hits);
+        values.insert("path_cache.misses".into(), misses);
+        values.insert("path_cache.invalidations".into(), invalidations);
+        values.insert("path_cache.view_invalidations".into(), views);
+        let c = engine::with(|engine| engine.c.clone());
+        for (name, value) in [
+            ("device.write_calls", c.write_calls),
+            ("device.write_bytes", c.write_bytes),
+            ("device.write_chains", c.write_chains),
+            ("device.read_calls", c.read_calls),
+            ("device.read_bytes", c.read_bytes),
+            ("device.flushes", c.flushes),
+            ("locks.fg_mount_attempts", c.fg_lock_attempts),
+            ("locks.fg_mount_waits", c.fg_lock_waits),
+            ("locks.fg_mount_wait_ns", c.fg_lock_wait_ns),
+            ("locks.worker_holds", c.worker_holds),
+            ("locks.worker_hold_ns", c.worker_hold_ns),
+            ("worker.passes", c.worker_passes),
+            ("worker.inline_passes", c.inline_passes),
+            ("worker.inline_publications", c.inline_publications),
+            ("commit.publications", c.publications),
+            ("engine.observer_events", c.observer_events),
+            ("engine.device_wait_fg_ns", c.device_wait_fg_ns),
+            ("engine.device_wait_wk_ns", c.device_wait_wk_ns),
+            ("engine.modeled_ns", c.modeled_ns),
+        ] {
+            values.insert(name.into(), value);
+        }
+        values.insert("syscalls".into(), world.syscalls);
+        let [charged, grants_next, free, reserve] = crate::breenfs::vfs::measurement::ledger(&world.fs);
+        values.insert("ledger.charged".into(), charged);
+        values.insert("ledger.grants_next".into(), grants_next);
+        values.insert("ledger.free".into(), free);
+        values.insert("ledger.reserve".into(), reserve);
+        // The kernel's mutation-cost report: completed spans and their time.
+        let mut text = String::new();
+        let _ = world.fs.mutation_costs("sim", &mut text);
+        if let Some(dir) = std::env::var_os("BREENFS_SIM_DUMP") {
+            static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (hits, misses, invalidations, views) = crate::fs::vfs::path_cache::counters();
+            let head = format!("path_cache hits={hits} misses={misses} invalidations={invalidations} view_invalidations={views}\n");
+            let _ = std::fs::write(std::path::Path::new(&dir).join(format!("snapshot-{n:03}.txt")), head + &text);
+        }
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("mutation_cost ") {
+                let field = |key: &str| {
+                    rest.split_whitespace()
+                        .find_map(|kv| kv.strip_prefix(key))
+                        .and_then(|value| value.parse::<u64>().ok())
+                };
+                let op = rest.split_whitespace().find_map(|kv| kv.strip_prefix("op=")).unwrap_or("?");
+                let phase = rest.split_whitespace().find_map(|kv| kv.strip_prefix("phase=")).unwrap_or("?");
+                if let (Some(completed), Some(total)) = (field("completed="), field("total_ns=")) {
+                    values.insert(format!("span.{op}.{phase}.n"), completed);
+                    values.insert(format!("span.{op}.{phase}.ns"), total);
+                }
+            } else if let Some(at) = line.find("write_bytes=") {
+                if let Ok(bytes) = line[at + 12..].trim().parse::<u64>() {
+                    values.insert("fs.write_bytes".into(), bytes);
+                }
+            }
+        }
+        Snapshot { values }
+    }
+
+    pub fn delta(&self, before: &Snapshot) -> BTreeMap<String, u64> {
+        self.values
+            .iter()
+            .map(|(name, &after)| (name.clone(), after.saturating_sub(before.values.get(name).copied().unwrap_or(0))))
+            .collect()
+    }
+}
+
+/// Start counting spin-mutex acquisitions on this thread.
+pub fn start() {
+    crate::counted_mutex::start_counting();
+}

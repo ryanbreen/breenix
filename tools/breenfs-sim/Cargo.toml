@@ -1,0 +1,37 @@
+[package]
+name = "breenfs-sim"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+# The simulator runs the kernel's BreenFS, VFS, path cache and buffer cache
+# source over a simulated virtio-blk device and a virtual clock. It compiles
+# the same files the kernel and the host test crates compile (see src/main.rs).
+[dependencies]
+spin_raw = { package = "spin", version = "0.9" }
+log = "0.4"
+serde_json = "1"
+libc = "0.2"
+ufs-abi = { path = "../../libs/ufs-abi" }
+# breenfs-mkfs formats the simulated disk; breenfs-check checks recovered images.
+breenfs = { path = "../breenfs", artifact = ["bin:breenfs-mkfs", "bin:breenfs-check"] }
+
+[[bin]]
+name = "breenfs-sim"
+path = "src/main.rs"
+test = false
+doctest = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))', 'cfg(feature, values("fs_fault_inject", "watchdog_fault_inject", "breenfs_commit_window", "breenfs_corrupt_inject", "profile"))', 'cfg(breenfs_sim)', 'cfg(sim_variant, values(any()))'] }
+
+# Timed like the kernel's release build (opt-level 3, no debug assertions),
+# with incremental codegen so the edit-build-run cycle stays short.
+[profile.release]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+incremental = true
+codegen-units = 64
+debug = "line-tables-only"

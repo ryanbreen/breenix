@@ -183,10 +183,31 @@ impl CommitSignal {
     }
 }
 
+/// Host builds: the clock `monotonic_ns` reads. Host checks leave it unset
+/// and read 0; tools/breenfs-sim sets its virtual clock here.
+#[cfg(test)]
+pub mod host_clock {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static CLOCK: AtomicUsize = AtomicUsize::new(0);
+    pub fn set(clock: Option<fn() -> u64>) {
+        CLOCK.store(clock.map_or(0, |clock| clock as usize), Ordering::Release);
+    }
+    pub(super) fn now() -> u64 {
+        match CLOCK.load(Ordering::Acquire) {
+            0 => 0,
+            // SAFETY: only `set` stores a nonzero value, and it stores a `fn() -> u64`.
+            clock => {
+                let clock = unsafe { core::mem::transmute::<usize, fn() -> u64>(clock) };
+                clock()
+            }
+        }
+    }
+}
+
 pub fn monotonic_ns() -> u64 {
     #[cfg(test)]
     {
-        0
+        host_clock::now()
     }
     #[cfg(not(test))]
     {

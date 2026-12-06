@@ -74,8 +74,16 @@ pub mod context {
     type Observer = Box<dyn FnMut(Event)>;
     std::thread_local! {
         static OBSERVER: RefCell<Option<Observer>> = const { RefCell::new(None) };
+        static SKIP_HOT: Cell<bool> = const { Cell::new(false) };
     }
+    /// An observer on this thread that has no use for the per-access and
+    /// per-point events (`Access`, `Point`) skips their dispatch
+    /// (tools/breenfs-sim times the code natively).
+    pub fn skip_hot(skip: bool) { SKIP_HOT.with(|s| s.set(skip)); }
     pub fn observe(event: Event) {
+        if matches!(event, Event::Access(_) | Event::Point) && SKIP_HOT.with(Cell::get) {
+            return;
+        }
         let callback = OBSERVER.with(|o| o.borrow_mut().take());
         if let Some(mut callback) = callback {
             callback(event);

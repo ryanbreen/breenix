@@ -1,0 +1,577 @@
+//! A mounted BreenFS in the kernel's mount table and the syscalls bbench
+//! makes, mirroring the kernel's syscall layer (kernel/src/syscall/fs.rs,
+//! handlers.rs, regular_read.rs) over the real namei, path cache and VFS
+//! adapter. Each syscall is timed natively as foreground work, with the
+//! modeled entry and exit; the commit worker's passes run between syscalls.
+use super::{costs, disk::SimDisk, engine};
+use crate::block::cache::{bound_for_memory, BufferCache, Wait};
+use crate::breenfs::vfs::{measurement, BreenFs};
+use crate::fs::attrs::{InodeAttrs, MountFlags};
+use crate::fs::errno::Errno;
+use crate::fs::native_namei as namei;
+use crate::fs::vfs::{self, file::OpenFile, mount, FileSystem, NewNode, NodeKind, WriteAt, WriteReq};
+use crate::permissions::Credentials;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub struct YieldWait;
+impl Wait for YieldWait {
+    fn generation(&self) -> u64 {
+        0
+    }
+    fn wait(&self, _: u64) {
+        park();
+    }
+    fn wake_all(&self) {}
+}
+
+std::thread_local! {
+    static PARK: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+    static PARKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// While set, a foreground that parks runs `hook` (crash mode: one pass of
+/// the mount's commit worker, which the kernel's worker thread would run
+/// while the caller sleeps). Unset, a park yields.
+pub fn on_park(hook: Option<Box<dyn FnMut()>>) {
+    PARK.with(|slot| *slot.borrow_mut() = hook);
+    PARKS.with(|n| n.set(0));
+}
+
+/// Parks since the last `reset_parks`; a wait past 100000 parks is a livelock.
+pub fn reset_parks() {
+    PARKS.with(|n| n.set(0));
+}
+
+pub fn park() {
+    let parks = PARKS.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    });
+    assert!(parks < 100_000, "livelock: 100000 parks in one operation");
+    // A park inside the hook's own pass yields instead of recursing.
+    match PARK.with(|slot| slot.borrow_mut().take()) {
+        Some(mut hook) => {
+            hook();
+            PARK.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(hook);
+                }
+            });
+        }
+        None => std::thread::yield_now(),
+    }
+}
+pub type Fs = BreenFs<YieldWait>;
+
+pub const O_WRONLY: u32 = 1;
+pub const O_RDONLY: u32 = 0;
+pub const O_CREAT: u32 = 0o100;
+pub const O_EXCL: u32 = 0o200;
+pub const O_TRUNC: u32 = 0o1000;
+pub const O_APPEND: u32 = 0o2000;
+pub const O_DIRECTORY: u32 = 0o200000;
+pub const O_NOFOLLOW: u32 = 0o400000;
+pub const O_CLOEXEC: u32 = 0o2000000;
+
+const EEXIST: u64 = 17;
+const ENOENT: u64 = 2;
+const EISDIR: u64 = 21;
+const ENOTDIR: u64 = 20;
+const EINVAL: u64 = 22;
+const EBADF: u64 = 9;
+const ELOOP: u64 = 40;
+const EAGAIN: u64 = 11;
+
+fn errno(error: Errno) -> u64 {
+    error.0 as u64
+}
+
+/// names::entry_dir, which the kernel compiles outside host builds.
+fn entry_dir(
+    resolved: &namei::Resolved<Vec<u8>>,
+) -> Result<(Arc<dyn FileSystem>, Arc<vfs::VNode>, vfs::NodeAttrs), u64> {
+    let parent = resolved.entry_dir().ok_or(ENOENT)?.clone();
+    let fs = parent.filesystem.clone();
+    let attrs = fs.getattr(parent.ino).map_err(errno)?;
+    Ok((fs, parent, attrs))
+}
+
+/// The process's memory as the kernel's pathname copy reads it.
+struct HostUser;
+impl crate::syscall::user_path::UserSource for HostUser {
+    fn valid(&self, _addr: u64, _len: usize) -> bool {
+        true
+    }
+    unsafe fn read(&mut self, dst: *mut u8, addr: u64, len: usize) -> Result<(), u64> {
+        // SAFETY: `addr` is the address of a live buffer `copy_in` owns,
+        // with at least `len` readable bytes (it is longer than one run).
+        unsafe { core::ptr::copy_nonoverlapping(addr as *const u8, dst, len) };
+        Ok(())
+    }
+}
+
+/// A pathname argument: the caller's C string, as std builds it on its
+/// stack (a copy and a check for an interior NUL), then the kernel's copy
+/// in (syscall/user_path.rs, the real code).
+fn copy_in(path: &[u8]) -> Result<Vec<u8>, u64> {
+    let mut c = [0u8; 512];
+    if path.len() >= 384 || path.contains(&0) {
+        return Err(EINVAL);
+    }
+    c[..path.len()].copy_from_slice(path);
+    crate::syscall::user_path::copy_path(&mut HostUser, c.as_ptr() as u64, 4096)
+}
+
+/// newfstatat's copy of the stat structure out to the caller.
+fn copy_out_stat(attrs: &vfs::NodeAttrs) -> u64 {
+    let mut stat = [0u64; 16];
+    stat[1] = attrs.ino;
+    stat[2] = attrs.nlink;
+    stat[3] = u64::from(attrs.attrs.mode);
+    stat[6] = attrs.size;
+    stat[8] = attrs.blocks;
+    let user = std::hint::black_box(stat);
+    user[6]
+}
+
+struct Fd {
+    open: OpenFile,
+    pos: u64,
+    append: bool,
+}
+
+pub struct World {
+    pub fs: Arc<Fs>,
+    pub mount_id: usize,
+    fds: HashMap<i32, Fd>,
+    cred: Credentials,
+    pub syscalls: u64,
+    _others: Vec<(Arc<Fs>, Arc<SimDisk>)>,
+}
+
+/// One directory entry as getdents64 delivered it.
+pub struct Entry {
+    pub name: Vec<u8>,
+    pub dir: bool,
+}
+
+impl World {
+    /// Mount `disk`'s default root writable as `/`, as the kernel's boot
+    /// does (`mount_writable_cached`, root 1), with the rig guest's cache
+    /// bound and dirtyable frames.
+    pub fn mount(disk: Arc<SimDisk>) -> Result<Self, Errno> {
+        let cache = Arc::new(BufferCache::with_capacity(YieldWait, bound_for_memory(costs::GUEST_MEMORY as usize)));
+        let id = mount::allocate_id()?;
+        let fs = Fs::mount_writable(disk.clone(), cache, id, 1)?;
+        measurement::fix_dirtyable(&fs, costs::DIRTYABLE_FRAMES);
+        // The other writer mounts: a volatile volume sharing the pool, one
+        // dirty page each for the whole run (its worker does not run here).
+        let mut others = Vec::new();
+        for _ in 1..costs::WRITER_MOUNTS {
+            let image = super::image::mkfs(64 << 20).map_err(|_| Errno(5))?;
+            let disk = Arc::new(SimDisk::from_bytes(&image));
+            let cache = Arc::new(BufferCache::with_capacity(YieldWait, bound_for_memory(64 << 20)));
+            let other = Fs::mount_writable(disk.clone(), cache, mount::allocate_id()?, 1)?;
+            measurement::share_dirty_pool(&fs, &other);
+            let dir = FileSystem::root(other.as_ref())?;
+            let mut node = None;
+            other.create_open(dir, b"run.log", NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o644, 0, 0)), &mut |n| {
+                node = Some(n);
+                Ok(())
+            })?;
+            let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+            other.write(&node.expect("created"), req, b"x").map_err(|e| e.errno())?;
+            others.push((other, disk));
+        }
+        let root = FileSystem::root(fs.as_ref())?;
+        let dynfs: Arc<dyn FileSystem> = fs.clone();
+        mount::register(mount::MountPoint::new(
+            id,
+            b"/".to_vec(),
+            "breenfs",
+            MountFlags::default(),
+            mount::Backend::Fs(dynfs),
+            root,
+            None,
+            None,
+        ))?;
+        let probe = fs.clone();
+        engine::with(|engine| {
+            engine.epoch = measurement::worker_epoch(&probe);
+            engine.epoch_probe = Some(Box::new(move || measurement::worker_epoch(&probe)));
+        });
+        Ok(Self { fs, mount_id: id, fds: HashMap::new(), cred: Credentials::kernel(), syscalls: 0, _others: others })
+    }
+
+    /// Leave the mount table; the mount's state stays with `self.fs`.
+    pub fn unmount(self) {
+        engine::with(|engine| engine.epoch_probe = None);
+        let _ = mount::unmount(self.mount_id, true);
+    }
+
+    /// Run the commit worker's passes that are due at the foreground's
+    /// current time: a wake the foreground made, or the worker's deadline.
+    pub fn service(&mut self) {
+        loop {
+            let now = engine::fg_now();
+            let (start, woken) = engine::with(|engine| {
+                let epoch = engine.epoch_probe.as_ref().map_or(engine.epoch, |probe| probe());
+                if epoch != engine.epoch {
+                    let at = engine.pending.take().unwrap_or(now);
+                    (Some(at + costs::WAKE_IPI_NS), true)
+                } else if engine.timer <= now {
+                    (Some(engine.timer), false)
+                } else {
+                    (None, false)
+                }
+            });
+            let Some(mut start) = start else { return };
+            let _ = woken;
+            // The kernel worker's loop: a pass, then another at once if the
+            // epoch moved during it, else a sleep until its deadline.
+            loop {
+                let observed = measurement::worker_epoch(&self.fs);
+                let fs = self.fs.clone();
+                let (result, end) = engine::worker_pass(start, |begin| measurement::service_at(&fs, begin));
+                let _ = result;
+                let epoch = measurement::worker_epoch(&self.fs);
+                if epoch != observed {
+                    start = end;
+                    continue;
+                }
+                let deadline = measurement::worker_deadline(&self.fs, end);
+                engine::with(|engine| {
+                    engine.epoch = epoch;
+                    engine.pending = None;
+                    engine.timer = deadline.max(end + 1);
+                });
+                break;
+            }
+        }
+    }
+
+    /// One syscall: modeled entry and exit, the body timed natively, then
+    /// the worker passes it made due.
+    fn sys<R>(&mut self, body: impl FnOnce(&mut Self) -> R) -> R {
+        self.service();
+        self.syscalls += 1;
+        reset_parks();
+        engine::charge(costs::SYSCALL_NS);
+        let result = engine::foreground(|| body(self));
+        self.service();
+        result
+    }
+
+    fn lowest_fd(&self) -> i32 {
+        (3..).find(|fd| !self.fds.contains_key(fd)).unwrap()
+    }
+
+    pub fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> Result<i32, u64> {
+        self.sys(|world| world.open_body(path, flags, mode))
+    }
+
+    // sys_open_from for a native filesystem target.
+    fn open_body(&mut self, path: &[u8], flags: u32, mode: u32) -> Result<i32, u64> {
+        let path = &copy_in(path)?;
+        let want_creat = flags & O_CREAT != 0;
+        let want_excl = flags & O_EXCL != 0;
+        let follow = flags & O_NOFOLLOW == 0 && !(want_creat && want_excl);
+        let mut races = 0;
+        loop {
+            let topology = vfs::path_cache::topology();
+            let resolved = if want_creat && want_excl {
+                namei::resolve_attrs_from(path, follow, None, &self.cred)
+            } else if !want_creat && flags & O_DIRECTORY != 0 {
+                namei::resolve_directory_open_from(path, follow, None, &self.cred)
+            } else {
+                namei::resolve_from(path, follow, None, &self.cred)
+            }?;
+            let _flags = mount::flags_at(&resolved.path);
+            if vfs::path_cache::topology() != topology {
+                continue;
+            }
+            if want_creat && want_excl && matches!(resolved.target, namei::Target::Inode { .. }) {
+                return Err(EEXIST);
+            }
+            if matches!(resolved.target, namei::Target::Absent { .. }) {
+                if !want_creat {
+                    return Err(ENOENT);
+                }
+                if resolved.trailing_slash {
+                    return Err(EISDIR);
+                }
+                if flags & O_DIRECTORY != 0 {
+                    return Err(ENOTDIR);
+                }
+                let parent = resolved.lookup_parent().ok_or(ENOENT)?.clone();
+                let fs = parent.filesystem.clone();
+                let mut entry = None;
+                let created = fs.create_open(parent.ino, resolved.final_name(), NodeKind::Regular, &|_parent| {
+                    Ok(InodeAttrs::new(mode & 0o7777 & !0o022, 0, 0))
+                }, &mut |node| {
+                    entry = Some(OpenFile::new(fs.clone(), node));
+                    Ok(())
+                });
+                match created {
+                    Ok(()) => {}
+                    Err(Errno(17)) if !want_excl && races < 8 => {
+                        races += 1;
+                        continue;
+                    }
+                    Err(Errno(17)) if !want_excl => return Err(EAGAIN),
+                    Err(error) => return Err(errno(error)),
+                }
+                return Ok(self.install(entry.expect("create_open prepared"), flags));
+            }
+            let node = resolved.handle().ok_or(ENOENT)?.clone();
+            let fs = node.filesystem.clone();
+            let attrs = match resolved.terminal_attrs {
+                Some((_, attrs)) => attrs,
+                None => fs.getattr(node.ino).map_err(errno)?,
+            };
+            let is_dir = attrs.kind == NodeKind::Directory;
+            if attrs.kind == NodeKind::Symlink {
+                return Err(ELOOP);
+            }
+            if is_dir && flags & 3 != O_RDONLY {
+                return Err(EISDIR);
+            }
+            if !is_dir && flags & O_DIRECTORY != 0 {
+                return Err(ENOTDIR);
+            }
+            let open = OpenFile::new(fs.clone(), node.clone());
+            if attrs.kind == NodeKind::Regular && flags & O_TRUNC != 0 {
+                FileSystem::resize(fs.as_ref(), &node, 0, false, &|_| Ok(())).map_err(errno)?;
+            }
+            return Ok(self.install(open, flags));
+        }
+    }
+
+    fn install(&mut self, open: OpenFile, flags: u32) -> i32 {
+        engine::charge(costs::FD_INSTALL_NS);
+        let fd = self.lowest_fd();
+        self.fds.insert(fd, Fd { open, pos: 0, append: flags & O_APPEND != 0 });
+        fd
+    }
+
+    pub fn close(&mut self, fd: i32) -> Result<(), u64> {
+        self.sys(|world| {
+            engine::charge(costs::FD_CLOSE_NS);
+            let entry = world.fds.remove(&fd).ok_or(EBADF)?;
+            drop(entry);
+            Ok(())
+        })
+    }
+
+    pub fn write(&mut self, fd: i32, buf: &[u8]) -> Result<usize, u64> {
+        self.sys(|world| {
+            let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
+            // copy_from_user into the kernel's buffer.
+            let kernel = buf.to_vec();
+            let req = WriteReq {
+                at: if entry.append { WriteAt::Append } else { WriteAt::Offset(entry.pos) },
+                limit: u64::MAX,
+                clear_setid: false,
+            };
+            let written = entry.open.fs.write(&entry.open.node, req, &kernel).map_err(|error| error.errno().0 as u64)?;
+            entry.pos = written.offset + written.bytes as u64;
+            Ok(written.bytes)
+        })
+    }
+
+    pub fn read(&mut self, fd: i32, out: &mut [u8]) -> Result<usize, u64> {
+        self.sys(|world| {
+            let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
+            let (fs, node) = (&entry.open.fs, &entry.open.node);
+            let length = out.len();
+            let read = crate::regular_read::read(
+                entry.pos,
+                length,
+                crate::regular_read::CHUNK,
+                |offset, buffer| fs.read(node, offset, buffer),
+                |at, bytes| {
+                    out[at..at + bytes.len()].copy_from_slice(bytes);
+                    Ok(())
+                },
+            )
+            .map_err(|failure| match failure {
+                crate::regular_read::Failure::Backend(error) => errno(error),
+                _ => 12,
+            })?;
+            entry.pos += read as u64;
+            Ok(read)
+        })
+    }
+
+    pub fn fsync(&mut self, fd: i32) -> Result<(), u64> {
+        self.sys(|world| {
+            let entry = world.fds.get(&fd).ok_or(EBADF)?;
+            entry.open.fsync(false).map_err(errno)
+        })
+    }
+
+    /// newfstatat: the cached fast path, else a full attribute walk.
+    pub fn stat(&mut self, path: &[u8]) -> Result<u64, u64> {
+        self.sys(|world| {
+            let path = &copy_in(path)?;
+            if let Some((_, attrs)) = namei::cached_stat_from(path, true, None, &world.cred) {
+                return Ok(copy_out_stat(&attrs));
+            }
+            let resolved = namei::resolve_attrs_from(path, true, None, &world.cred)?;
+            if matches!(resolved.target, namei::Target::Absent { .. }) {
+                return Err(ENOENT);
+            }
+            let attrs = match resolved.terminal_attrs {
+                Some((_, attrs)) => attrs,
+                None => {
+                    let node = resolved.handle().ok_or(ENOENT)?;
+                    node.filesystem.getattr(node.ino).map_err(errno)?
+                }
+            };
+            Ok(copy_out_stat(&attrs))
+        })
+    }
+
+    pub fn unlink(&mut self, path: &[u8]) -> Result<(), u64> {
+        self.sys(|world| {
+            let path = &copy_in(path)?;
+            let resolved = namei::unlink_from(path, None, &world.cred, &|parent, name| {
+                parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+            })?;
+            let Some(resolved) = resolved else { return Ok(()) };
+            if matches!(resolved.target, namei::Target::Absent { .. }) {
+                return Err(ENOENT);
+            }
+            let (fs, parent, attrs) = entry_dir(&resolved)?;
+            let ino = fs.lookup(parent.ino, resolved.final_name()).map_err(errno)?;
+            let victim = fs.getattr(ino).map_err(errno)?;
+            if victim.kind == NodeKind::Directory {
+                return Err(EISDIR);
+            }
+            fs.remove(parent.ino, resolved.final_name(), vfs::Remove {
+                directory: false,
+                expected: ino,
+                owner: victim.attrs.uid,
+                parent: attrs.attrs,
+            })
+            .map_err(errno)
+        })
+    }
+
+    pub fn mkdir(&mut self, path: &[u8], mode: u32) -> Result<(), u64> {
+        self.sys(|world| {
+            let path = &copy_in(path)?;
+            let resolved = namei::resolve_create_from(path, None, &world.cred)?;
+            if !matches!(resolved.target, namei::Target::Absent { .. }) {
+                return Err(EEXIST);
+            }
+            let parent = resolved.lookup_parent().or(resolved.entry_dir()).ok_or(ENOENT)?.clone();
+            let attrs = InodeAttrs::new(mode & !0o022, 0, 0);
+            parent.filesystem.create(parent.ino, resolved.final_name(), NewNode::Directory { attrs }).map_err(errno)?;
+            Ok(())
+        })
+    }
+
+    pub fn rmdir(&mut self, path: &[u8]) -> Result<(), u64> {
+        self.sys(|world| {
+            let path = &copy_in(path)?;
+            let resolved = namei::resolve_entry_from(path, None, &world.cred)?;
+            let (fs, parent, attrs) = entry_dir(&resolved)?;
+            let ino = fs.lookup(parent.ino, resolved.final_name()).map_err(errno)?;
+            let victim = fs.getattr(ino).map_err(errno)?;
+            fs.remove(parent.ino, resolved.final_name(), vfs::Remove {
+                directory: true,
+                expected: ino,
+                owner: victim.attrs.uid,
+                parent: attrs.attrs,
+            })
+            .map_err(errno)
+        })
+    }
+
+    /// getdents64 into a buffer of `count` bytes; the entries it holds.
+    pub fn getdents(&mut self, fd: i32, count: usize) -> Result<Vec<Entry>, u64> {
+        self.sys(|world| {
+            let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
+            let mut buffer = vec![0u8; count];
+            let mut used = 0usize;
+            let mut entries = Vec::new();
+            let end = entry.open.dirents(entry.pos, &mut |dirent, next| {
+                let len = (19 + dirent.name.len() + 1 + 7) & !7;
+                if used + len > count {
+                    return Ok(false);
+                }
+                let record = &mut buffer[used..used + len];
+                record[..8].copy_from_slice(&dirent.ino.to_ne_bytes());
+                record[8..16].copy_from_slice(&next.to_ne_bytes());
+                record[16..18].copy_from_slice(&(len as u16).to_ne_bytes());
+                record[18] = if dirent.kind == NodeKind::Directory { 4 } else { 8 };
+                record[19..19 + dirent.name.len()].copy_from_slice(&dirent.name);
+                record[19 + dirent.name.len()..].fill(0);
+                used += len;
+                entries.push(Entry { dir: dirent.kind == NodeKind::Directory, name: dirent.name });
+                Ok(true)
+            });
+            let end = end.map_err(errno)?;
+            if entries.is_empty() && end != entry.pos {
+                return Err(EINVAL);
+            }
+            entry.pos = end;
+            Ok(entries)
+        })
+    }
+
+    /// The filesystem's part of mmap(PROT_READ, MAP_PRIVATE) of a whole
+    /// file (syscall/mmap.rs map_file with no eager population): the
+    /// transfer lease, and its publication around the binding.
+    pub fn mmap_fs_part(&mut self, fd: i32) -> Result<(), u64> {
+        self.sys(|world| {
+            let entry = world.fds.get(&fd).ok_or(EBADF)?;
+            let io = entry.open.fs.mapping_io(&entry.open.node).map_err(errno)?;
+            io.publish(&mut |_append_only| Ok(())).map_err(errno)?;
+            drop(io);
+            Ok(())
+        })
+    }
+
+    /// Create each missing directory of `path` (untimed setup helper; it
+    /// still makes the syscalls, so it advances the clock).
+    pub fn mkdir_all(&mut self, path: &[u8]) {
+        let mut at = Vec::new();
+        for part in path.split(|&b| b == b'/').filter(|p| !p.is_empty()) {
+            at.push(b'/');
+            at.extend_from_slice(part);
+            match self.mkdir(&at, 0o755) {
+                Ok(()) | Err(EEXIST) => {}
+                Err(error) => panic!("mkdir {}: errno {error}", String::from_utf8_lossy(&at)),
+            }
+        }
+    }
+
+    /// Remove `path` and everything under it, as std's remove_dir_all does.
+    pub fn remove_all(&mut self, path: &[u8]) -> Result<(), u64> {
+        let fd = self.open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0)?;
+        let mut children = Vec::new();
+        loop {
+            let entries = self.getdents(fd, 8192)?;
+            if entries.is_empty() {
+                break;
+            }
+            children.extend(entries.into_iter().filter(|e| e.name != b"." && e.name != b".."));
+        }
+        self.close(fd)?;
+        for child in children {
+            let mut full = path.to_vec();
+            full.push(b'/');
+            full.extend_from_slice(&child.name);
+            if child.dir {
+                self.remove_all(&full)?;
+            } else {
+                self.unlink(&full)?;
+            }
+        }
+        self.rmdir(path)
+    }
+}
