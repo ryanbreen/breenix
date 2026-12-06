@@ -96,6 +96,7 @@ fn start_probe_on(
         if mapping.vmas.iter().any(|vma| vma.start.as_u64() < VMA_END && VMA_START < vma.end.as_u64()) {
             return Err("the probe's VMA range is already mapped");
         }
+        mapping.vmas.try_reserve(1).map_err(|_| "no room for the probe's VMA")?;
         let mut vma = crate::memory::vma::Vma::new(
             crate::memory::arch_stub::VirtAddr::new(VMA_START),
             crate::memory::arch_stub::VirtAddr::new(VMA_END),
@@ -117,10 +118,10 @@ fn start_probe_on(
 /// exclusive release wakes a fault waiting on the space.
 fn release_reservation(space: &AddressSpace) {
     let mut mapping = space.write();
-    for vma in mapping.vmas.iter_mut() {
-        if vma.start.as_u64() == VMA_START {
-            vma.reservation = 0;
-        }
+    if let Some(id) = mapping.vmas.containing(VMA_START)
+        .filter(|&id| mapping.vmas.get(id).start.as_u64() == VMA_START)
+    {
+        mapping.vmas.clear_reservation(id);
     }
 }
 

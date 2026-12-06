@@ -203,7 +203,7 @@ fn populate_page(
         return Ok(Population::Resident);
     }
     // A page mmap is still installing is left to it.
-    if crate::memory::anon_map::reserved_and_absent(table, &space_mut.mapping.vmas, address) {
+    if crate::memory::anon_map::reserved_and_absent(table, vma, address) {
         return Ok(Population::Retry);
     }
     let vma = vma.ok_or(ENOMEM as u64)?;
@@ -217,7 +217,7 @@ fn populate_page(
             Access::Execute
         };
         if !matches!(
-            crate::memory::file_map::resolve_page(table, &space_mut.mapping.vmas, address, access),
+            crate::memory::file_map::resolve_page(table, Some(vma), address, access),
             FaultOutcome::Resolved
         ) {
             return Err(ENOMEM as u64);
@@ -330,7 +330,7 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
                 for &(start, end) in &p.tables.memory_locks.ranges {
                     locks.insert(start, end)?;
                 }
-                for vma in &p.mapping.vmas {
+                for vma in p.mapping.vmas.iter() {
                     locks.insert(vma.start.as_u64(), vma.end.as_u64())?;
                 }
                 let mut failure = None;

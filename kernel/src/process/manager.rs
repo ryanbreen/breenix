@@ -125,7 +125,7 @@ pub(crate) enum ReapOutcome {
 pub(crate) struct PreparedExecImage {
     new_page_table: crate::memory::process_memory::UnpublishedPageTable,
     loaded_elf: crate::elf::LoadedElf,
-    exec_vmas: Vec<crate::memory::vma::Vma>,
+    exec_vmas: crate::memory::vma_index::VmaIndex,
     program_name: Option<String>,
     exe_path: Option<alloc::sync::Arc<Vec<u8>>>,
     cmdline: alloc::sync::Arc<Vec<u8>>,
@@ -1147,7 +1147,7 @@ impl ProcessManager {
                     pid.as_u64(),
                 )?;
                 let loaded_elf = elf::load_elf_into_page_table(&elf_data, page_table.as_mut())?;
-                (page_table, loaded_elf, elf_data.len(), alloc::vec::Vec::new())
+                (page_table, loaded_elf, elf_data.len(), crate::memory::vma_index::VmaIndex::new())
             }
         };
 
@@ -1685,7 +1685,7 @@ impl ProcessManager {
                     &elf_data,
                     page_table.as_mut(),
                 )?;
-                (page_table, loaded_elf, elf_data.len(), alloc::vec::Vec::new())
+                (page_table, loaded_elf, elf_data.len(), crate::memory::vma_index::VmaIndex::new())
             }
         };
         crate::diag_println!(
@@ -4929,7 +4929,7 @@ impl ProcessManager {
                     crate::memory::process_memory::UnpublishedPageTable::from_box(table, pid.as_u64());
                 Self::clear_exec_table(new_page_table.as_mut());
                 let loaded_elf = crate::elf::load_elf_into_page_table(&elf_data, new_page_table.as_mut())?;
-                (new_page_table, loaded_elf, Vec::new())
+                (new_page_table, loaded_elf, crate::memory::vma_index::VmaIndex::new())
             }
         };
         let new_entry_point = loaded_elf.entry_point.as_u64();
@@ -5155,9 +5155,7 @@ impl ProcessManager {
         process.signals.drop_timer_signals();
         space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
         #[cfg(target_arch = "x86_64")]
-        if exec_vmas.is_empty() {
-            space.mapping.vmas.clear();
-        } else {
+        {
             space.mapping.vmas = exec_vmas;
         }
         #[cfg(target_arch = "aarch64")]
@@ -5393,7 +5391,7 @@ impl ProcessManager {
                     &elf_data,
                     new_page_table.as_mut(),
                 )?;
-                (new_page_table, loaded_elf, Vec::new())
+                (new_page_table, loaded_elf, crate::memory::vma_index::VmaIndex::new())
             }
         };
         let new_entry_point = loaded_elf.entry_point;
@@ -5612,9 +5610,7 @@ impl ProcessManager {
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
         space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
-        if exec_vmas.is_empty() {
-            space.mapping.vmas.clear();
-        } else {
+        {
             space.mapping.vmas = exec_vmas;
         }
         space.mapping.mmap_gaps = None;

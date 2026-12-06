@@ -34,6 +34,19 @@ class BenchHostWait(unittest.TestCase):
 
 
 class AlternatingSchedule(unittest.TestCase):
+    def test_bcc_each_pair_produces_three_matched_ordinals(self):
+        bench = rig.Rig.__new__(rig.Rig)
+        bench.args = SimpleNamespace(count=3, round_size=5, bcc_each_pair=True)
+        bench.tcp_counters = bench.facts = mock.Mock()
+        bench.guests = {system: mock.Mock() for system in rig.SYSTEMS}
+        bench.sample = mock.Mock()
+        bench.run_paired(["bcc"])
+        self.assertEqual(bench.sample.call_args_list, [
+            mock.call("bcc", 1, "linux"), mock.call("bcc", 1, "breenix"),
+            mock.call("bcc", 6, "breenix"), mock.call("bcc", 6, "linux"),
+            mock.call("bcc", 11, "linux"), mock.call("bcc", 11, "breenix"),
+        ])
+
     def test_samples_alternate_systems_within_every_case(self):
         order = rig.schedule(["getpid", "rustc-version", "copy"], 3, ("linux", "breenix"),
                              skip={"breenix": {"rustc-version"}})

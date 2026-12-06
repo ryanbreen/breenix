@@ -136,7 +136,7 @@ pub struct ProcessPageTable {
     /// Never-reused identity of this address space (see `address_space`).
     space: u64,
     /// Superseded VMAs keep shared writer custody until this root retires.
-    retired_vmas: alloc::vec::Vec<crate::memory::vma::Vma>,
+    retired_vmas: super::vma_index::VmaIndex,
 }
 
 static NEXT_ADDRESS_SPACE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
@@ -933,7 +933,7 @@ impl ProcessPageTable {
             owned_root_slots: RootSlotOwnership::new(),
             leaves: OwnedLeafFrames::new(),
             space: next_address_space(),
-            retired_vmas: alloc::vec::Vec::new(),
+            retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
         log::debug!("ARM64: ProcessPageTable created successfully");
@@ -1081,7 +1081,7 @@ impl ProcessPageTable {
             owned_root_slots,
             leaves: OwnedLeafFrames::new(),
             space: next_address_space(),
-            retired_vmas: alloc::vec::Vec::new(),
+            retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
         log::debug!("ProcessPageTable created with global kernel page tables");
@@ -1090,15 +1090,13 @@ impl ProcessPageTable {
     }
 
     /// Transfer bindings without allocation when exec or exit supersedes the root.
-    pub(crate) fn retain_file_vmas(&mut self, vmas: &mut alloc::vec::Vec<crate::memory::vma::Vma>) {
+    pub(crate) fn retain_file_vmas(&mut self, vmas: &mut super::vma_index::VmaIndex) {
         self.assert_unclaimed();
         assert!(self.retired_vmas.is_empty());
         // User mappings end at exit/exec, before wait4 can observe completion.
         // Retired PTEs retain their own frame references through the grace
         // period, but must not keep System V attachment tokens alive.
-        for vma in vmas.iter_mut() {
-            vma.shm = None;
-        }
+        vmas.detach_all_shm();
         self.retired_vmas = core::mem::take(vmas);
     }
 

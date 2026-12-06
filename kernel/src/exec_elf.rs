@@ -811,7 +811,7 @@ struct KernelImage<'a, 't> {
     table: &'t mut ProcessPageTable,
     map_page: fn(&mut ProcessPageTable, u64, u32) -> Result<*mut u8, i32>,
     exec: Option<crate::memory::file_map::ExecImage<'a>>,
-    vmas: &'t mut Vec<crate::memory::vma::Vma>,
+    vmas: &'t mut crate::memory::vma_index::VmaIndex,
 }
 
 #[cfg(not(test))]
@@ -844,7 +844,7 @@ impl ImageTarget for KernelImage<'_, '_> {
         let vma = exec
             .map(self.table, start, end, pgoff, protection(flags))
             .map_err(|_| Errno(ENOMEM))?;
-        self.vmas.push(vma);
+        self.vmas.insert(vma);
         Ok(())
     }
 
@@ -859,7 +859,7 @@ impl ImageTarget for KernelImage<'_, '_> {
         self.vmas.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         let anonymous =
             MmapFlags::from_bits_truncate(MmapFlags::PRIVATE.bits() | MmapFlags::ANONYMOUS.bits());
-        self.vmas.push(Vma::new(VirtAddr::new(start), VirtAddr::new(end), protection(flags), anonymous));
+        self.vmas.insert(Vma::new(VirtAddr::new(start), VirtAddr::new(end), protection(flags), anonymous));
         Ok(())
     }
 
@@ -890,7 +890,7 @@ pub struct MappedElf {
     interpreter_plan: Option<ExecPlan>,
     /// The VMAs of the image's cached pieces, and of an interpreted exec's
     /// copied images, in descending start order.
-    exec_vmas: Vec<crate::memory::vma::Vma>,
+    exec_vmas: crate::memory::vma_index::VmaIndex,
     /// The program's pages were copied, not mapped from its cache.
     copied: bool,
     /// The file's length, reported as the process's code size.
@@ -947,7 +947,7 @@ impl MappedElf {
         };
         #[cfg(target_arch = "x86_64")]
         let map_page = arch::map_image_page;
-        let mut vmas = Vec::new();
+        let mut vmas = crate::memory::vma_index::VmaIndex::new();
         let mut target = KernelImage { table: table.as_mut(), map_page, exec, vmas: &mut vmas };
         // SAFETY: arch::map_image_page yields direct-map pages owned by this
         // unpublished table, which lives until this function returns.
@@ -971,7 +971,6 @@ impl MappedElf {
             phnum: plan.phnum,
             phentsize: plan.phentsize,
         };
-        vmas.sort_unstable_by_key(|vma| core::cmp::Reverse(vma.start.as_u64()));
         let image = Self {
             table,
             elf,
@@ -1011,18 +1010,17 @@ impl MappedElf {
                 },
             )?
         };
-        vmas.try_reserve_exact(regions.len()).map_err(|_| Errno(ENOMEM))?;
+        vmas.try_reserve(regions.len()).map_err(|_| Errno(ENOMEM))?;
         let flags = MmapFlags::from_bits_truncate(MmapFlags::PRIVATE.bits() | MmapFlags::ANONYMOUS.bits());
         // The copied images' pages, anonymous as before the cache.
         for region in regions {
-            vmas.push(Vma::new(
+            vmas.insert(Vma::new(
                 VirtAddr::new(region.start),
                 VirtAddr::new(region.end),
                 Protection::from_bits_truncate(prot_bits(region.flags)),
                 flags,
             ));
         }
-        vmas.sort_unstable_by_key(|vma| core::cmp::Reverse(vma.start.as_u64()));
         self.exec_vmas = vmas;
         arch::finish_image_load();
         self.table = table;
@@ -1169,7 +1167,7 @@ impl<'a> ProcessImage<'a> {
 /// What a process constructor starts from: see `ProcessImage::into_loaded`.
 #[cfg(not(test))]
 pub(crate) enum Loaded<'a> {
-    Mapped(UnpublishedPageTable, arch::LoadedElf, usize, Vec<crate::memory::vma::Vma>),
+    Mapped(UnpublishedPageTable, arch::LoadedElf, usize, crate::memory::vma_index::VmaIndex),
     Bytes(alloc::borrow::Cow<'a, [u8]>),
 }
 

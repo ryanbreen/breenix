@@ -245,11 +245,12 @@ fn map_range_with_reader(
 pub fn object_at(addr: u64) -> Option<Arc<ShmObject>> {
     let space = crate::memory::address_space::current()?;
     let mapping = space.read();
-    mapping.vmas.iter().find_map(|v| {
+    let object = mapping.vmas.iter().find_map(|v| {
         let m = v.shm.as_ref()?;
         m.matches_attachment(v.start.as_u64(), v.shm_offset, addr)
             .then(|| m.object().clone())
-    })
+    });
+    object
 }
 
 /// Allocate backing outside the mapping lock, then callers revalidate their
@@ -259,7 +260,8 @@ pub fn prepare_population(address: u64) -> Result<(), u64> {
     let snapshot = {
         let space = crate::memory::address_space::current().ok_or(ESRCH as u64)?;
         let mapping = space.read();
-        population_snapshot(&mapping.vmas, address)
+        let vma = mapping.vmas.iter().find(|v| v.contains(VirtAddr::new(address)));
+        population_snapshot(vma, address)
     };
     if let Some((object, offset, _)) = snapshot {
         match object.ensure_page(offset) {
@@ -270,12 +272,10 @@ pub fn prepare_population(address: u64) -> Result<(), u64> {
     Ok(())
 }
 pub(crate) fn population_snapshot(
-    vmas: &[Vma],
+    vma: Option<&Vma>,
     address: u64,
 ) -> Option<(Arc<ShmObject>, u64, Protection)> {
-    let v = vmas
-        .iter()
-        .find(|v| v.shm.is_some() && v.contains(VirtAddr::new(address)))?;
+    let v = vma?;
     let m = v.shm.as_ref()?;
     Some((
         m.object().clone(),
@@ -344,7 +344,7 @@ fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
                 walked = *pid;
                 continue;
             };
-            for vma in &mapping.vmas {
+            for vma in mapping.vmas.iter() {
                 if !vma
                     .shm
                     .as_ref()
@@ -419,7 +419,7 @@ pub fn populate_page(
         } else {
             Access::Execute
         };
-        match resolve_page(table, &process.mapping.vmas, address, access) {
+        match resolve_page(table, core::slice::from_ref(vma), address, access) {
             FaultOutcome::Resolved | FaultOutcome::NotFile => {
                 Ok(table.translate(VirtAddr::new(address)).is_some())
             }

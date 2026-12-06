@@ -191,7 +191,7 @@ pub fn mapped_bytes(mapping: &Mapping, tables: &Tables) -> u64 {
     let bytes = mapping.image_size
         .saturating_add(mapping.heap_end.saturating_sub(mapping.heap_start))
         .saturating_add(tables.stack_top.saturating_sub(tables.stack_bottom))
-        .saturating_add(mapping.vmas.iter().map(|v| v.size()).sum::<u64>());
+        .saturating_add(mapping.vmas.bytes());
     // Window remnants this process holds as an evidence holder, and window memory it
     // owns but has unmapped (docs/gui/breengel.md sections 17.2 and 17.3), count
     // against its address-space limit too.
@@ -213,17 +213,7 @@ pub fn reserve_gpu_bytes(mapping: &Mapping, tables: &Tables, bytes: u64) -> bool
 pub fn data_bytes(mapping: &Mapping) -> u64 {
     mapping.image_data_size
         .saturating_add(mapping.heap_end.saturating_sub(mapping.heap_start))
-        .saturating_add(
-            mapping
-                .vmas
-                .iter()
-                .filter(|v| {
-                    v.flags.contains(crate::memory::vma::MmapFlags::PRIVATE)
-                        && v.prot.contains(crate::memory::vma::Protection::WRITE)
-                })
-                .map(|v| v.size())
-                .sum::<u64>(),
-        )
+        .saturating_add(mapping.vmas.data_bytes())
 }
 
 impl Process {

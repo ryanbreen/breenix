@@ -7,11 +7,6 @@
 use alloc::{sync::Arc, vec::Vec};
 use breengel_abi::errno::{EFAULT, ENOMEM, ESRCH};
 
-#[cfg(target_arch = "aarch64")]
-use crate::memory::arch_stub::VirtAddr;
-#[cfg(target_arch = "x86_64")]
-use x86_64::VirtAddr;
-
 use crate::ipc::shmem::{Frame, MappingOrigin, ShmObject};
 use crate::memory::vma::Protection;
 use crate::syscall::memory_common::PAGE_SIZE;
@@ -129,8 +124,8 @@ fn is_piece_of(vma: &crate::memory::vma::Vma, mem: &Mem, start: u64) -> bool {
 }
 
 /// Bytes of `mem` that no piece of its window mapping at `start` in `vmas` maps any more.
-pub fn unmapped_len(mem: &Mem, start: u64, vmas: &[crate::memory::vma::Vma]) -> u64 {
-    let mapped: u64 = vmas.iter().filter(|v| is_piece_of(v, mem, start)).map(|v| v.size()).sum();
+pub fn unmapped_len(mem: &Mem, start: u64, vmas: &crate::memory::vma_index::VmaIndex) -> u64 {
+    let mapped: u64 = vmas.overlapping(start, start + mem.len).filter(|v| is_piece_of(v, mem, start)).map(|v| v.size()).sum();
     mem.len.saturating_sub(mapped)
 }
 
@@ -145,11 +140,12 @@ pub fn unmap(mem: &Mem, start: u64) {
         return;
     };
     let process = &mut space.change_current();
-    while let Some((from, to)) = process.mapping.vmas
-        .iter()
-        .find(|v| is_piece_of(v, mem, start))
-        .map(|v| (v.start.as_u64(), v.end.as_u64()))
-    {
+    loop {
+        let range = process.mapping.vmas
+            .overlapping(start, start + mem.len)
+            .find(|v| is_piece_of(v, mem, start))
+            .map(|v| (v.start.as_u64(), v.end.as_u64()));
+        let Some((from, to)) = range else { return };
         if crate::syscall::mmap::unmap_range(
             process,
             from,
@@ -187,13 +183,23 @@ pub fn protect_range(mem: &Mem, start: u64, offset: u64, len: u64, writable: boo
         is_piece_of(v, mem, start) && v.start.as_u64() < hi && lo < v.end.as_u64() && v.prot != prot
     };
     // Each piece changed may leave a prefix and a suffix.
-    let splits = process.mapping.vmas.iter().filter(|v| in_range(v)).map(|v| {
+    let splits = process.mapping.vmas.overlapping(lo, hi).filter(|v| in_range(v)).map(|v| {
         usize::from(v.start.as_u64() < lo) + usize::from(hi < v.end.as_u64())
     }).sum();
     process.mapping.vmas.try_reserve(splits).map_err(|_| ENOMEM)?;
     let flags = crate::memory::anon_map::page_flags(prot);
-    while let Some(index) = process.mapping.vmas.iter().position(|v| in_range(v)) {
-        let (vstart, vend) = (process.mapping.vmas[index].start.as_u64(), process.mapping.vmas[index].end.as_u64());
+    let vmas = &mut process.mapping.vmas;
+    let mut part = vmas.first_overlap(lo);
+    while let Some(id) = part {
+        let vma = vmas.get(id);
+        let (vstart, vend) = (vma.start.as_u64(), vma.end.as_u64());
+        if vstart >= hi {
+            break;
+        }
+        part = vmas.higher(id);
+        if !in_range(vma) {
+            continue;
+        }
         let (from, to) = (vstart.max(lo), vend.min(hi));
         let page_table = process.tables.table.as_deref_mut().ok_or(ENOMEM)?;
         let mut at = from;
@@ -202,16 +208,7 @@ pub fn protect_range(mem: &Mem, start: u64, offset: u64, len: u64, writable: boo
             page_table.update_page_flags(page, flags).map_err(|_| ENOMEM)?;
             crate::syscall::memory_common::flush_tlb(page.start_address());
         }
-        let prefix = (vstart < from).then(|| process.mapping.vmas[index].piece(VirtAddr::new(vstart), VirtAddr::new(from)));
-        let suffix = (to < vend).then(|| process.mapping.vmas[index].piece(VirtAddr::new(to), VirtAddr::new(vend)));
-        process.mapping.vmas[index] = process.mapping.vmas[index].replacement_piece(VirtAddr::new(from), VirtAddr::new(to));
-        process.mapping.vmas[index].prot = prot;
-        if let Some(prefix) = prefix {
-            process.mapping.vmas.insert(index + 1, prefix);
-        }
-        if let Some(suffix) = suffix {
-            process.mapping.vmas.insert(index, suffix);
-        }
+        vmas.protect_anon(id, from, to, prot);
     }
     Ok(())
 }
