@@ -59,6 +59,21 @@ pub struct HoldGroup {
     // Serialized by this device's cache admission. The publisher consumes
     // errors from writes that another publisher completed on its behalf.
     assisted_error: Mutex<Option<BlockError>>,
+    // The chain of this group's Dirty entries (DEV-297(6)): a commit visits
+    // these, not the device's whole cache. Locked only inside the state lock.
+    staged: Mutex<Staged>,
+}
+
+/// The head and length of a group's staged chain. Each Dirty(group) entry is
+/// on it exactly once, linked through `BufferState::Dirty::staged_next`, as
+/// clean entries are linked through their LRU keys. stage links an entry
+/// when it creates the key's Dirty(group) state, and a replacement keeps the
+/// link. Submission, the only path that takes an entry out of Dirty(group),
+/// unlinks the whole chain; linking and unlinking make no allocation.
+#[derive(Default)]
+struct Staged {
+    head: Option<u64>,
+    len: usize,
 }
 
 impl WriteGroup {
@@ -77,6 +92,7 @@ impl WriteGroup {
             requested: AtomicBool::new(false),
             ready_device,
             assisted_error: Mutex::new(None),
+            staged: Mutex::new(Staged::default()),
         }).map(Self::Hold).map_err(|_| BlockError::IoError)
     }
 
@@ -407,6 +423,8 @@ enum BufferState {
     Dirty {
         buffer: Arc<Buffer>,
         group: Arc<HoldGroup>,
+        // The next block on the group's staged chain (`Staged`).
+        staged_next: Option<u64>,
     },
     InFlight,
     Failed,
@@ -586,11 +604,6 @@ impl BufferIndex {
         let (page, slot) = self.lower_bound(start);
         self.leaves.range(page..).flatten().skip(slot)
     }
-
-    fn range_mut(&mut self, start: Bound<Key>) -> impl Iterator<Item = &mut (Key, Entry)> {
-        let (page, slot) = self.lower_bound(start);
-        self.leaves.range_mut(page..).flatten().skip(slot)
-    }
 }
 
 struct State {
@@ -676,6 +689,84 @@ impl State {
         self.buffers.get_mut(&key).expect("admitted cache request").status =
             BufferState::Clean { buffer, older: None, newer: None };
         self.link_newest(key);
+    }
+
+    fn staged_link(&mut self, key: Key) -> &mut Option<u64> {
+        let BufferState::Dirty { staged_next, .. } =
+            &mut self.buffers.get_mut(&key).expect("staged cache entry").status
+            else { unreachable!("staged chains link only dirty entries") };
+        staged_next
+    }
+
+    /// Take the head of `group`'s staged chain out of Dirty into InFlight and
+    /// return its bytes. The caller holds `staged`, the group's chain.
+    fn unstage(&mut self, staged: &mut Staged, group: &HoldGroup) -> Arc<Buffer> {
+        #[cfg(test)] measurement::commit_visit();
+        let block = staged.head.expect("staged chain head");
+        let entry = self.buffers.get_mut(&(group.device, block)).expect("staged cache entry");
+        let BufferState::Dirty { buffer, group: owner, staged_next } =
+            core::mem::replace(&mut entry.status, BufferState::InFlight)
+            else { unreachable!("staged chains link only dirty entries") };
+        debug_assert!(core::ptr::eq(owner.as_ref(), group), "a staged chain links only its group's entries");
+        staged.head = staged_next;
+        staged.len -= 1;
+        buffer
+    }
+
+    /// Sort a group's staged chain by block in place and return its new
+    /// head: a bottom-up merge sort over the entries' own links, so it
+    /// neither allocates nor recurses, and visits only the chain's entries.
+    fn sort_staged(&mut self, device: usize, mut head: Option<u64>) -> Option<u64> {
+        let mut width = 1usize;
+        loop {
+            let (mut left, mut tail, mut merges) = (head.take(), None, 0);
+            while let Some(start) = left {
+                merges += 1;
+                // The left run is up to `width` entries from `start`; the
+                // right run is up to `width` entries after it.
+                let (mut right, mut left_len) = (Some(start), 0);
+                while left_len < width {
+                    left_len += 1;
+                    right = *self.staged_link((device, right.expect("left run entry")));
+                    if right.is_none() {
+                        break;
+                    }
+                }
+                let (mut left_at, mut right_len) = (Some(start), width);
+                while left_len > 0 || (right_len > 0 && right.is_some()) {
+                    let take_left = match (left_len, right_len, left_at, right) {
+                        (0, ..) => false,
+                        (_, 0, ..) | (_, _, _, None) => true,
+                        (_, _, Some(l), Some(r)) => l < r,
+                        (_, _, None, Some(_)) => unreachable!("left run shorter than its count"),
+                    };
+                    let block = if take_left {
+                        let block = left_at.expect("left run entry");
+                        left_at = *self.staged_link((device, block));
+                        left_len -= 1;
+                        block
+                    } else {
+                        let block = right.expect("right run entry");
+                        right = *self.staged_link((device, block));
+                        right_len -= 1;
+                        block
+                    };
+                    match tail {
+                        Some(last) => *self.staged_link((device, last)) = Some(block),
+                        None => head = Some(block),
+                    }
+                    tail = Some(block);
+                }
+                left = right;
+            }
+            if let Some(last) = tail {
+                *self.staged_link((device, last)) = None;
+            }
+            if merges <= 1 {
+                return head;
+            }
+            width = width.saturating_mul(2);
+        }
     }
 
     fn reserve_queue(&mut self, device: usize) -> Result<(), BlockError> {
@@ -1443,6 +1534,7 @@ impl<W: Wait> BufferCache<W> {
                     BufferState::Dirty {
                         buffer,
                         group: owner,
+                        ..
                     },
                 ..
             }) = state.buffers.get_mut(&key)
@@ -1465,7 +1557,24 @@ impl<W: Wait> BufferCache<W> {
         let charge = self.with(|state| state.reserve_charge(bytes.len(), self.bound, &self.resident))
             .ok_or(BlockError::OutOfMemory)?;
         let buffer = Buffer::try_snapshot(bytes, charge)?;
-        self.with(|state| state.insert(key, BufferState::Dirty { buffer, group }))
+        let holder = group.clone();
+        self.with(|state| {
+            // A pinned snapshot of this group's bytes is replaced in place on
+            // the group's chain; a new Dirty(group) key joins at its head.
+            let linked = match state.buffers.get(&key) {
+                Some(Entry { status: BufferState::Dirty { group: owner, staged_next, .. }, .. })
+                    if Arc::ptr_eq(owner, &group) => Some(*staged_next),
+                _ => None,
+            };
+            let mut staged = holder.staged.lock();
+            let staged_next = linked.unwrap_or(staged.head);
+            state.insert(key, BufferState::Dirty { buffer, group, staged_next })?;
+            if linked.is_none() {
+                staged.head = Some(key.1);
+                staged.len += 1;
+            }
+            Ok(())
+        })
     }
 
     /// Submit this device's dirty group as one FIFO operation. A flush queued
@@ -1534,22 +1643,12 @@ impl<W: Wait> BufferCache<W> {
         // Staged buffers are device.block_size() bytes each (stage via size()).
         let size = device.block_size();
         let limit = Self::run_limit(size);
-        let belongs = |entry: &Entry| {
-            matches!(&entry.status, BufferState::Dirty { group: owner, .. } if core::ptr::eq(owner.as_ref(), group))
-        };
         #[cfg(test)] measurement::commit();
         let workspace = self.with(|state| {
+            // The chain is left linked if the workspace is refused below.
+            let mut staged = group.staged.lock();
+            let count = staged.len;
             let mut buffers = Vec::new();
-            let start = Bound::Included((group.device, 0));
-            let count = state
-                .buffers
-                .range(start)
-                .take_while(|(key, _)| key.0 == group.device)
-                .inspect(|_| {
-                    #[cfg(test)] measurement::commit_visit();
-                })
-                .filter(|(_, entry)| belongs(entry))
-                .count();
             buffers
                 .try_reserve_exact(count)
                 .map_err(|_| BlockError::OutOfMemory)?;
@@ -1560,23 +1659,22 @@ impl<W: Wait> BufferCache<W> {
                     .try_reserve_exact(count.min(limit) * size)
                     .map_err(|_| BlockError::OutOfMemory)?;
             }
-            for (key, entry) in state.buffers.range_mut(start).take_while(|(key, _)| key.0 == group.device) {
-                #[cfg(test)] measurement::commit_visit();
-                if belongs(entry) {
-                    if let BufferState::Dirty { buffer, .. } = &entry.status {
-                        buffers.push((*key, buffer.clone()));
-                    }
-                    entry.status = BufferState::InFlight;
-                }
+            while let Some(block) = staged.head {
+                let buffer = state.unstage(&mut staged, group);
+                buffers.push(((group.device, block), buffer));
             }
             Ok::<_, BlockError>((buffers, scratch))
         });
         group.requested.store(false, Ordering::Relaxed);
-        let Ok((buffers, mut scratch)) = workspace else {
+        let Ok((mut buffers, mut scratch)) = workspace else {
             // A staged batch already owns its bytes. Drain it under the same
             // admission even if the optional coalescing workspace is refused.
-            return self.submit_one_at_a_time(device, group.device, belongs);
+            return self.submit_one_at_a_time(device, group);
         };
+        // The chain is in staging order. Sorting the batch here, outside the
+        // state lock and without allocating, gives it the LBA order a scan
+        // of the index gave.
+        buffers.sort_unstable_by_key(|(key, _)| *key);
         // Keys iterate in LBA order, so each run is a maximal contiguous slice
         // of at most `limit` blocks and takes one device call. A failed run
         // marks each of its entries Failed; later runs are still written.
@@ -1608,20 +1706,22 @@ impl<W: Wait> BufferCache<W> {
     fn submit_one_at_a_time(
         &self,
         device: &dyn BlockDevice,
-        identity: usize,
-        belongs: impl Fn(&Entry) -> bool,
+        group: &HoldGroup,
     ) -> Result<(), BlockError> {
+        // This admission keeps any stage for the device out, so the chain
+        // changes only here. Sorting it in place keeps the LBA order without
+        // the allocation this path exists to do without; its cost under the
+        // state lock is paid only when that allocation was refused.
+        self.with(|state| {
+            let mut staged = group.staged.lock();
+            staged.head = state.sort_staged(group.device, staged.head);
+        });
         let mut result = Ok(());
-        let mut start = Bound::Included((identity, 0));
         loop {
             let next = self.with(|state| {
-                let (key, entry) = state.buffers.range_mut(start)
-                    .take_while(|(key, _)| key.0 == identity)
-                    .find(|(_, entry)| belongs(entry))?;
-                let BufferState::Dirty { buffer, .. } =
-                    core::mem::replace(&mut entry.status, BufferState::InFlight)
-                else { unreachable!("selected dirty buffer") };
-                Some((*key, buffer))
+                let mut staged = group.staged.lock();
+                let block = staged.head?;
+                Some(((group.device, block), state.unstage(&mut staged, group)))
             });
             let Some((key, buffer)) = next else { break };
             let written = self.device_write(device, key.1, 1, &buffer);
@@ -1634,7 +1734,6 @@ impl<W: Wait> BufferCache<W> {
                 }
             });
             result = result.and(written);
-            start = Bound::Excluded(key);
         }
         result
     }
