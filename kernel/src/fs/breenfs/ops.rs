@@ -656,7 +656,7 @@ pub struct Files<'a, S: NodeStore + 'a> {
 #[derive(Clone, Copy)]
 struct OrphanReach {
     generation: u64,
-    /// The mounted root's id, the staging tree's id (0 for none), and
+    /// The mounted root's id, the staging tree's id (0 without one), and
     /// whether the default tree is included: the trees the count covers.
     trees: (u64, u64, bool),
     /// 2 × earlier nodes + height once found, at least `priced`.
@@ -1851,13 +1851,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// generation at most once and allocates no other FS node; those nodes
     /// only leave the trees as the generation goes on. Their count when the
     /// bound is first found, as 2 × nodes + height (design 2.8's SPACE
-    /// bound), stays a bound for the rest of the generation and is kept,
-    /// never raised by the transaction's own copies or splits, so no edit
+    /// bound), stays a bound for the rest of the generation and is kept;
+    /// the transaction's own copies and splits do not raise it, so no edit
     /// adds to it. The walk counts only up to where the bound would be below
     /// the per-orphan estimate, reading about one internal node per 441
     /// nodes counted, and walks again only once that estimate has doubled.
-    /// A bound found later is never below what an earlier estimate priced,
-    /// so the debt never falls under grants already settled against it.
+    /// A bound found later is at least what an earlier estimate priced, so
+    /// the debt stays at or above grants already settled against it.
     ///
     /// Only an admission walks (`walk`): settlement after an edit takes the
     /// bound already found, or the per-orphan estimate, so a read refused
@@ -1896,7 +1896,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(fs)
     }
     /// Nodes of an earlier generation in the trees that can hold orphans, or
-    /// None past `budget`.
+    /// an empty result past `budget`.
     fn earlier_tree_nodes(&self, mut budget: u64) -> Result<Option<u64>, Error> {
         let view = self.txn.view();
         let generation = self.txn.generation();

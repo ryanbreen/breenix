@@ -2,8 +2,8 @@
 //! queues (Transaction::metadata_estimate). Twelve FS nodes per orphan per
 //! level are the most one orphan's cleanup can copy, but the cleanup of many
 //! orphans copies each node of an earlier generation at most once: the
-//! deletions allocate nothing but those copies. Bounded only per orphan,
-//! 10,000 queued orphans price about two million blocks and hold all of FREE
+//! deletions allocate only those copies. Bounded only per orphan,
+//! 10,000 queued orphans price about two million blocks, more than FREE,
 //! until the generation publishes. Design 2.8 bounds SPACE by its topology
 //! (2 × nodes + height); the orphan cleanup's FS nodes take the same bound.
 use super::*;
@@ -54,7 +54,7 @@ fn per_orphan_nodes(files: &Files<'_, DeviceStore<'_>>, orphans: u64) -> u64 {
 /// 10,000 files unlinked in one transaction. Their cleanup is priced at its
 /// topology bound, so the transaction's debt stays below half of FREE (the
 /// level that asks for a background publication, E24 558(x2)), where the
-/// per-orphan estimate holds all of it.
+/// per-orphan estimate holds more than FREE.
 #[test]
 fn ten_thousand_orphans_do_not_reserve_all_of_free() {
     const FILES: usize = 10_000;
@@ -82,8 +82,8 @@ fn ten_thousand_orphans_do_not_reserve_all_of_free() {
         "the cleanup allocated {} blocks over its {debt}-block debt", files.admission_allocated());
 }
 
-/// The cleanup at its worst case under the bound: every leaf of the tree
-/// holds a queued orphan's items, so the cleanup copies every node of the
+/// The cleanup at its worst case under the bound: each leaf of the tree
+/// holds a queued orphan's items, so the cleanup copies each node of the
 /// earlier generation the unlinks left. Each file carries six 4000-byte
 /// attributes (about a leaf and a half), so no two orphans' attributes share
 /// a leaf with anything the unlinks copied. The publication's whole
@@ -123,7 +123,7 @@ fn orphan_cleanup_in_distinct_leaves_fits_its_topology_bound() {
     let spent = files.admission_allocated();
     std::println!("ORPHANS_WORST cleanup={} blocks spent={spent}", spent - before);
     assert!(spent <= debt, "the publication allocated {spent} blocks over its {debt}-block debt");
-    // Every orphan's items went: nothing is left to a later publication.
+    // This publication reclaimed each of the 200 orphans.
     for ino in inodes {
         assert_eq!(files.stored_inode(ino).err(), Some(ops::Error::ENOENT), "orphan {ino} was not reclaimed");
     }
@@ -159,7 +159,7 @@ fn scratch_unlink_prices_the_cleanup_of_the_installed_trees() {
         scratch.unlink(2, format!("f{n:03}").as_bytes(), at(3)).unwrap();
     }
     let priced = scratch.metadata_estimate().unwrap().fs_levels;
-    // N's drain: every other page, so each page is its own EXTENT.
+    // N's drain: alternate pages, so each page is its own EXTENT.
     let page = vec![0x65; BLOCK_SIZE];
     for &ino in &victims {
         for p in 1..=EXTENTS {
@@ -184,7 +184,7 @@ fn scratch_unlink_prices_the_cleanup_of_the_installed_trees() {
 /// its admission did not. Pricing the queued cleanup by the trees' topology
 /// reads their internal nodes; a read the heap refuses after the name went
 /// would report ENOMEM for an unlink that happened, with its grant released.
-/// Each unlink here runs with every such count refused, so its result and its
+/// Each unlink here runs with each such count refused, so its result and its
 /// effect must agree: a refusal leaves the name, a success removes it.
 #[test]
 fn refused_topology_count_never_splits_unlink_from_its_result() {

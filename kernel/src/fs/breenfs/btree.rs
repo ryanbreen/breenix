@@ -891,8 +891,8 @@ pub(super) fn reservation_nodes<S: NodeStore>(
     Ok(count)
 }
 
-/// A tree's nodes from generations before `generation`, or None once they
-/// pass `budget`. A leaf counts by its parent's pointer, so only internal
+/// A tree's nodes from generations before `generation`, while they stay
+/// within `budget` (an empty result past it). A leaf counts by its parent's pointer, so only internal
 /// nodes are read: about one read per 441 nodes counted.
 pub(super) fn earlier_nodes<S: NodeStore>(
     store: &S,

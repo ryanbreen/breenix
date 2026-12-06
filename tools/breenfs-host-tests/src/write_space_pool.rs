@@ -3,7 +3,7 @@
 //!
 //! Design 2.8 bounds a transaction's SPACE copy-on-write work by
 //! min(changes * (height + 1), 2 * nodes + height), once for the whole
-//! transaction. A small first write priced that tree term per file, so every
+//! transaction. A small first write priced that tree term per file, so each
 //! dirty file held about eight blocks per SPACE node until publication. On a
 //! volume whose SPACE tree had grown, a few hundred small files filled FREE
 //! with these retained grants and each further create waited for a
