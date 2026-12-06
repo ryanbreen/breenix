@@ -208,6 +208,49 @@ fn unmovable_frames_stay_in_few_pageblocks_seed_e1080012() {
     assert!(used > 2 * minimum, "ungrouped: {} unmovable frames in {used} pageblocks, minimum {minimum}", ungrouped.len());
 }
 
+/// DEV-282: the aged guest of hl-allfix-20261205-a, where the page cache's
+/// unmovable frames had re-tagged most pageblocks and left movable memory no
+/// free block of its own. Each pageblock of a 64 MiB zone is unmovable and
+/// keeps one allocated frame in each 64, so its free frames lie in blocks of
+/// order 5 and below, and no whole pageblock is free. Movable frames taken
+/// from those pageblocks, half of what is free, cost the fallback at most two
+/// metadata reads or writes per frame (`Buddy::steal_reads`), not a read of
+/// the pageblock per frame.
+#[test]
+fn movable_frames_from_unmovable_pageblocks_cost_no_pageblock_read_each() {
+    let frames = 64 * MIB / PAGE;
+    let world = one_zone(frames, Mobility::Movable);
+    let unmovable: Vec<u64> = (0..frames)
+        .map(|_| {
+            let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Unmovable).expect("the zone has frames");
+            world.claim(pfn);
+            pfn
+        })
+        .collect();
+    for &pfn in unmovable.iter().filter(|&&pfn| (pfn - BASE) % 64 != 0) {
+        let generation = world.map.current_generation(pfn);
+        assert_eq!(world.map.retire(pfn, generation), ReturnOutcome::Returned);
+        world.zones.zone(DMA32).buddy.free(&world.map, pfn, 0);
+    }
+    let caches = Caches::new(1, [8, 8]);
+    let (free, _, _) = world.check(&caches);
+    assert_eq!(free, frames - frames / 64);
+    for class in [Mobility::Movable, Mobility::Reclaimable] {
+        assert!((0..=buddy::MAX_ORDER).all(|order| world.zones.zone(DMA32).buddy.blocks(class, order) == 0));
+    }
+    assert!((6..=buddy::MAX_ORDER).all(|order| world.zones.zone(DMA32).buddy.blocks(Mobility::Unmovable, order) == 0));
+
+    let wanted = free / 2;
+    let before = world.zones.zone(DMA32).buddy.steal_reads();
+    for _ in 0..wanted {
+        let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable).expect("half the free frames are asked for");
+        world.claim(pfn);
+    }
+    let reads = world.zones.zone(DMA32).buddy.steal_reads() - before;
+    assert!(reads <= 2 * wanted, "{wanted} movable frames cost the fallback {reads} metadata reads, {} per frame", reads / wanted);
+    world.check(&caches);
+}
+
 /// The watermarks and reserve of the design's first draft, with no cap by
 /// the zone's own size.
 fn first_draft(dma32: u64, normal: u64) -> (Watermarks, u64) {

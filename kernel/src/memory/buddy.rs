@@ -16,8 +16,10 @@
 //! class, a free block goes on the list of its pageblock's class, and an
 //! allocation takes from its own class first, then a whole free pageblock of
 //! another class (re-tagged to its own), and only then the largest free
-//! block of another class, re-tagging that pageblock when more than half of
-//! its frames are now allocated to its own class.
+//! block of another class, taken whole onto its own lists. A block of half a
+//! pageblock re-tags that pageblock when more than half of its frames are
+//! then its class's; a smaller block leaves the pageblock's tag as it is
+//! (DEV-282).
 use super::frame_meta::{FrameMeta, FrameMetaMap, BUDDY_HEAD, PCP_CACHED, ST_ALLOCATED};
 
 /// The largest order: a 1 GiB block (5.1).
@@ -76,6 +78,11 @@ pub struct Buddy {
     free: u64,
     /// Frames seeded into the zone.
     present: u64,
+    /// Frame metadata entries an allocation from another class's pageblock
+    /// has read or written beyond its list operations (re-tagging and
+    /// counting a pageblock's frames), since boot: the fallback's work,
+    /// which the census shows (DEV-282).
+    steal_reads: u64,
 }
 
 impl Buddy {
@@ -87,7 +94,13 @@ impl Buddy {
             blocks: [[0; ORDERS]; CLASSES],
             free: 0,
             present: 0,
+            steal_reads: 0,
         }
+    }
+
+    /// The fallback's metadata reads and writes so far (`steal_reads`).
+    pub fn steal_reads(&self) -> u64 {
+        self.steal_reads
     }
 
     pub fn zone(&self) -> u8 {
@@ -243,29 +256,51 @@ impl Buddy {
                 let pfn = self.pop(map, other, k);
                 self.split(map, pfn, k, whole);
                 retag(map, pfn, 1 << whole, class);
+                self.steal_reads += 1 << whole;
                 self.split(map, pfn, whole, order);
                 return Some(pfn);
             }
         }
-        // Then the largest free block of another class.
+        // Then the largest free block of another class, taken whole: the
+        // halves its split leaves go on this class's lists, so the class's
+        // next requests are served from them and the fallback runs once per
+        // block taken, not once per frame (DEV-282). Only a block of half a
+        // pageblock can leave more than half of it to this class, so only
+        // such a block counts the pageblock's frames to decide a re-tag.
+        // Counting for each frame read the pageblock's 512 entries per frame.
         for other in others(class) {
             if let Some(k) = self.largest(other, order) {
                 let pfn = self.pop(map, other, k);
-                self.split(map, pfn, k, order);
-                self.maybe_retag(map, pfn, 1 << order, class);
+                if k + 1 == PAGEBLOCK_ORDER {
+                    self.maybe_retag(map, pfn, 1 << k, class);
+                }
+                self.split_for(map, pfn, k, order, class);
                 return Some(pfn);
             }
         }
         None
     }
 
-    /// Re-tag the pageblock holding the block `[pfn, pfn + frames)`, which
-    /// `class` is about to own, when more than half of the pageblock's frames
-    /// would then be allocated to `class`, moving the pageblock's free heads
-    /// to that class's lists. O(pageblock) on this fallback path only.
+    /// Split the taken block `pfn` of order `from` down to `to`, pushing
+    /// each upper half on `class`'s list, whatever its pageblock's class: a
+    /// half freed after its allocation goes back to its pageblock's class.
+    fn split_for(&mut self, map: &FrameMetaMap, pfn: u64, from: u8, to: u8, class: Mobility) {
+        let mut order = from;
+        while order > to {
+            order -= 1;
+            self.link(map, pfn + (1 << order), order, class);
+        }
+    }
+
+    /// Re-tag the pageblock holding the taken block `[pfn, pfn + frames)`,
+    /// which `class` now holds, when more than half of the pageblock's frames
+    /// would then be `class`'s (the block and the frames allocated to
+    /// `class`), moving the pageblock's free heads to that class's lists.
+    /// O(pageblock), once per block of half a pageblock taken.
     fn maybe_retag(&mut self, map: &FrameMetaMap, pfn: u64, frames: u64, class: Mobility) {
         let block = pfn & !(PAGEBLOCK_FRAMES - 1);
         let mut own = frames;
+        self.steal_reads += PAGEBLOCK_FRAMES - frames;
         for frame in block..block + PAGEBLOCK_FRAMES {
             if (pfn..pfn + frames).contains(&frame) {
                 continue;
@@ -280,10 +315,12 @@ impl Buddy {
             return;
         }
         retag(map, block, PAGEBLOCK_FRAMES, class);
+        self.steal_reads += PAGEBLOCK_FRAMES;
         // The block taken is below a pageblock (a whole free one would have
         // been taken first), so each free head here lies inside it.
         let mut frame = block;
         while frame < block + PAGEBLOCK_FRAMES {
+            self.steal_reads += 1;
             match map.entry(frame) {
                 Some(meta) if self.is_free_head(meta) => {
                     let order = meta.order();
