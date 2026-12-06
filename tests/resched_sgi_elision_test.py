@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Model-check the ARM64 reschedule-SGI elision for lost wakes.
 
-A reschedule request about a thread queued on an idle CPU whose idle loop is
-awake is posted and not sent as an SGI (`deliver_resched_sgi`,
+An elidable reschedule request (a thread queued under the target's run-queue
+lock, or a wake inbox entry) to an idle CPU whose idle loop is awake is posted
+and not sent as an SGI (`deliver_resched_sgi`, `note_cpu_left_idle`,
 `idle_mark_asleep`, `idle_mark_awake`, `set_cpu_idle` and `is_cpu_idle` in
 kernel/src/task/scheduler.rs). This test compiles those functions as they
 are, against a memory model in which each thread's plain stores wait in a
@@ -13,14 +14,14 @@ store-buffer drain order within a preemption bound. The run-queue lock is a
 word in that memory whose release waits in the holder's buffer.
 
 One CPU wakes a thread on an idle, awake CPU: queued under that CPU's
-run-queue lock, or published to its wake inbox. The idle CPU runs the idle
-loop's order: poll, mark itself asleep and check for work with interrupts
-masked, wait for an interrupt, take it and check again. An interrupt may also
-arrive during the poll; its return runs a scheduling pass under the lock that
-runs the woken thread if it sees it and otherwise leaves idle for another
-thread. Every run must end with the woken thread run, or with an SGI pending
-at its CPU. Four seeded defects must each be caught, and the idle loop must
-keep the order this model assumes.
+run-queue lock, published to its wake inbox, or behind a request that is not
+elidable. The idle CPU runs the idle loop's order: poll, mark itself asleep
+and check for work with interrupts masked, wait for an interrupt, take it and
+check again. An interrupt may also arrive during the poll; its return runs a
+scheduling pass under the lock that runs the woken thread if it sees it and
+otherwise leaves idle for another thread. Every run must end with the woken
+thread run, or with an SGI pending at its CPU. Five seeded defects must each
+be caught, and the idle loop must keep the order this model assumes.
 """
 
 import os
@@ -250,15 +251,26 @@ static RESCHED_REQUESTED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(fals
 static QUEUED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 /// A wake inbox entry, published without the run-queue lock.
 static INBOX: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+/// Work behind a request that is not elidable (an owed pass, a global path).
+static OTHER: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
-/// Which wake the waker makes: queued under the target's run-queue lock, or
-/// published to its wake inbox.
-static INBOX_WAKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Which wake the waker makes: queued under the target's run-queue lock
+/// (`QUEUED_WAKE`), published to its wake inbox (`INBOX_WAKE`), or behind a
+/// request that is not elidable (`OTHER_WAKE`).
+const QUEUED_WAKE: usize = 0;
+const INBOX_WAKE: usize = 1;
+const OTHER_WAKE: usize = 2;
+static WAKE_KIND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(QUEUED_WAKE);
 
 /// The idle loop's gate (`idle_gate_state`): a posted request or queued work.
 fn gate(cpu: usize) -> bool {
     RESCHED_REQUESTED[cpu].load(Ordering::Acquire) || QUEUED[cpu].load(Ordering::Acquire)
-        || INBOX[cpu].load(Ordering::Acquire)
+        || INBOX[cpu].load(Ordering::Acquire) || OTHER[cpu].load(Ordering::Acquire)
+}
+
+/// `WakeInbox::has_work` for `note_cpu_left_idle`.
+fn wake_inbox_pending(cpu: usize) -> bool {
+    INBOX[cpu].load(Ordering::Acquire)
 }
 
 /// The idle CPU's run-queue lock, a word in the modeled memory. Taking it is
@@ -286,31 +298,40 @@ fn rq_unlock() {
 // ------------------------------------------------------------ the two CPUs
 
 fn waker() {
-    if INBOX_WAKE.load(Ordering::Relaxed) {
-        // An inbox entry, published without the lock (`publish_wake`).
-        INBOX[IDLE].store(true, Ordering::Release);
-        deliver_resched_sgi(IDLE, false);
-    } else {
-        // `place` queues the thread under the target's lock, whose release
-        // publishes the queue; `kick_queued` then asks for a pass.
-        rq_lock();
-        QUEUED[IDLE].store(true, Ordering::Release);
-        rq_unlock();
-        deliver_resched_sgi(IDLE, true);
+    match WAKE_KIND.load(Ordering::Relaxed) {
+        QUEUED_WAKE => {
+            // `place` queues the thread under the target's lock, whose release
+            // publishes the queue; `kick_queued` then asks for a pass.
+            rq_lock();
+            QUEUED[IDLE].store(true, Ordering::Release);
+            rq_unlock();
+            deliver_resched_sgi(IDLE, true);
+        }
+        INBOX_WAKE => {
+            // An inbox entry, published without the lock (`publish_wake`),
+            // then `kick_wake_inbox`.
+            INBOX[IDLE].store(true, Ordering::Release);
+            deliver_resched_sgi(IDLE, true);
+        }
+        _ => {
+            OTHER[IDLE].store(true, Ordering::Release);
+            deliver_resched_sgi(IDLE, false);
+        }
     }
 }
 
 /// An interrupt taken at a poll check. Its return runs a scheduling pass
-/// under the run-queue lock, which runs the woken thread if it sees it, and
-/// otherwise commits the CPU to another thread: the CPU leaves idle
-/// (`set_cpu_idle`).
+/// under the run-queue lock, which drains the inbox and reads the queue, runs
+/// the woken thread if it sees it, and otherwise commits the CPU to another
+/// thread: the CPU leaves idle (`set_cpu_idle`).
 fn interrupt_may_arrive() {
     let take = { let mut guard = lock(); let state = guard.as_mut().unwrap();
         state.irq_left > 0 && decide(state, 2) == 1 };
     if !take { return; }
     step(|state, _| state.irq_left -= 1);
     rq_lock();
-    let sees = QUEUED[IDLE].load(Ordering::Acquire) || INBOX[IDLE].load(Ordering::Acquire);
+    let sees = INBOX[IDLE].load(Ordering::Acquire) || QUEUED[IDLE].load(Ordering::Acquire)
+        || OTHER[IDLE].load(Ordering::Acquire);
     if !sees {
         set_cpu_idle(IDLE, false);
     }
@@ -390,8 +411,8 @@ fn run_once(irqs: usize, trail: Vec<(usize, usize)>) -> (Vec<(usize, usize)>, Op
     (trail, failure)
 }
 
-fn explore(inbox: bool, irqs: usize) -> usize {
-    INBOX_WAKE.store(inbox, Ordering::Relaxed);
+fn explore(kind: usize, irqs: usize) -> usize {
+    WAKE_KIND.store(kind, Ordering::Relaxed);
     let mut trail = Vec::new();
     let mut runs = 0;
     loop {
@@ -411,17 +432,22 @@ fn explore(inbox: bool, irqs: usize) -> usize {
 
 #[test]
 fn a_queued_wake_of_an_awake_idle_cpu_is_never_lost() {
-    eprintln!("queued, stays idle: {} schedules", explore(false, 0));
+    eprintln!("queued, stays idle: {} schedules", explore(QUEUED_WAKE, 0));
 }
 
 #[test]
 fn a_queued_wake_survives_the_cpu_leaving_idle() {
-    eprintln!("queued, leaves idle: {} schedules", explore(false, 1));
+    eprintln!("queued, leaves idle: {} schedules", explore(QUEUED_WAKE, 1));
 }
 
 #[test]
 fn an_inbox_wake_survives_the_cpu_leaving_idle() {
-    eprintln!("inbox, leaves idle: {} schedules", explore(true, 1));
+    eprintln!("inbox, leaves idle: {} schedules", explore(INBOX_WAKE, 1));
+}
+
+#[test]
+fn another_wake_survives_the_cpu_leaving_idle() {
+    eprintln!("other, leaves idle: {} schedules", explore(OTHER_WAKE, 1));
 }
 """
 
@@ -433,8 +459,8 @@ EXTRA_FNS = ["fn post_resched_arm64(cpu: usize) {", "pub fn is_cpu_idle(cpu_id: 
 
 MUTANTS = [
     ("the sender reads the idle loop's state without a fence",
-     "    if queued {\n        model_fence(Ordering::SeqCst);\n",
-     "    if queued {\n",
+     "    if elidable {\n        model_fence(Ordering::SeqCst);\n",
+     "    if elidable {\n",
      "a_queued_wake_of_an_awake_idle_cpu_is_never_lost"),
     ("the idle loop checks the gate without a fence after marking itself asleep",
      "        IDLE_AWAKE[cpu].store(false, Ordering::Relaxed);\n        model_fence(Ordering::SeqCst);\n",
@@ -444,10 +470,14 @@ MUTANTS = [
      "        if awake && idle {",
      "        if (awake || idle) && idle {",
      "a_queued_wake_of_an_awake_idle_cpu_is_never_lost"),
-    ("the sender elides a request that is not about a queued thread",
-     "    if queued {\n",
-     "    if queued || target < MAX_CPUS {\n",
+    ("a CPU leaving idle does not check its wake inbox",
+     "    if wake_inbox_pending(cpu) {",
+     "    if false && wake_inbox_pending(cpu) {",
      "an_inbox_wake_survives_the_cpu_leaving_idle"),
+    ("the sender elides a request that is not elidable",
+     "    if elidable {\n",
+     "    if elidable || target < MAX_CPUS {\n",
+     "another_wake_survives_the_cpu_leaving_idle"),
 ]
 
 
