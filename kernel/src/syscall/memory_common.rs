@@ -229,10 +229,9 @@ fn place_below(space: &mut crate::memory::address_space::SpaceMut<'_>, mut top: 
         }
         let end = start + length;
         match space.mapping.vmas
-            .iter()
-            .filter(|vma| vma.start.as_u64() < end && start < vma.end.as_u64())
+            .overlapping(start, end)
+            .last()
             .map(|vma| vma.start.as_u64())
-            .min()
         {
             // Strictly below `top`, since the overlap starts before `end`.
             Some(lowest) => top = lowest,
@@ -707,9 +706,7 @@ pub fn map_prepared_frames(
         let mut failed = false;
         while next < chunk_end {
             let address = start + (next as u64) * PAGE_SIZE;
-            let Some(owner) = vmas.iter().find(|v| {
-                v.reservation == token && v.start.as_u64() <= address && address < v.end.as_u64()
-            }) else {
+            let Some(owner) = vmas.find(address).filter(|v| v.reservation == token) else {
                 crate::memory::frame_allocator::deallocate_frame(frames[next]);
                 complete = false;
                 next += 1;
@@ -742,12 +739,20 @@ pub fn map_prepared_frames(
         if failed {
             drop(manager_guard);
             free_from(next);
-            unmap_reservation(address_space, root, token, start, next);
+            unmap_reservation(address_space, root, token, start, end, next);
             return Err(ErrorCode::OutOfMemory as u64);
         }
         if next == frames.len() {
-            for vma in vmas.iter_mut().filter(|v| v.reservation == token) {
-                vma.reservation = 0;
+            let mut part = vmas.first_overlap(start);
+            while let Some(id) = part {
+                let vma = vmas.get(id);
+                if vma.start.as_u64() >= end {
+                    break;
+                }
+                part = vmas.higher(id);
+                if vma.reservation == token {
+                    vmas.clear_reservation(id);
+                }
             }
             return Ok(PreparedMapping { complete, populate });
         }
@@ -765,6 +770,7 @@ fn unmap_reservation(
     root: u64,
     token: u64,
     start: u64,
+    end: u64,
     count: usize,
 ) {
     let mut unmapped = 0usize;
@@ -786,40 +792,27 @@ fn unmap_reservation(
             // VMA as published loses its lock with no allocation. A piece
             // another thread split off needs one more interval, and the
             // heap's refusal of it leaves that piece's lock.
-            for vma in vmas.iter().filter(|v| v.reservation == token) {
-                let _ = memory_locks.try_remove(vma.start.as_u64(), vma.end.as_u64());
-            }
-            let removed = vmas
-                .iter()
-                .filter(|v| v.reservation == token)
-                .fold(None, |span: Option<(u64, u64)>, v| {
-                    let (start, end) = (v.start.as_u64(), v.end.as_u64());
-                    Some(span.map_or((start, end), |(a, b)| (a.min(start), b.max(end))))
-                });
-            vmas.retain(|v| {
-                if v.reservation == token {
-                    MmapGaps::uncover(mmap_gaps, v.start.as_u64(), v.end.as_u64());
-                    false
-                } else {
-                    true
+            let mut removed = None;
+            let mut part = vmas.first_overlap(start);
+            while let Some(id) = part {
+                let vma = vmas.get(id);
+                let (start, stop) = (vma.start.as_u64(), vma.end.as_u64());
+                if start >= end {
+                    break;
                 }
-            });
+                part = vmas.higher(id);
+                if vma.reservation == token {
+                    let _ = memory_locks.try_remove(start, stop);
+                    drop(vmas.remove(id));
+                    MmapGaps::uncover(mmap_gaps, start, stop);
+                    removed = Some((removed.map_or(start, |(low, _)| low), stop));
+                }
+            }
             // The tables the removed VMAs used and no surviving VMA needs go
             // back, as munmap gives them back.
             if let Some((low, high)) = removed {
-                let floor = vmas
-                    .iter()
-                    .map(|v| v.end.as_u64())
-                    .filter(|end| *end <= low)
-                    .max()
-                    .unwrap_or(0);
-                let ceiling = vmas
-                    .iter()
-                    .map(|v| v.start.as_u64())
-                    .filter(|start| *start >= high)
-                    .min()
-                    .unwrap_or(crate::memory::layout::USER_STACK_REGION_END);
-                page_table.reclaim_empty_tables(low..high, floor..ceiling);
+                let bounds = vmas.hole_bounds(low, high, crate::memory::layout::USER_STACK_REGION_END);
+                page_table.reclaim_empty_tables(low..high, bounds);
             }
             return;
         }
@@ -827,9 +820,7 @@ fn unmap_reservation(
         let mut leaves = crate::memory::process_memory::LeafBatch::new();
         for index in unmapped..chunk_end {
             let address = start + (index as u64) * PAGE_SIZE;
-            if !vmas.iter().any(|v| {
-                v.reservation == token && v.start.as_u64() <= address && address < v.end.as_u64()
-            }) {
+            if !vmas.find(address).is_some_and(|v| v.reservation == token) {
                 continue;
             }
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));

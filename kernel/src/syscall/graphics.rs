@@ -330,7 +330,11 @@ fn fbmmap(width_out: u64) -> SyscallResult {
     // no longer waiting either way.
     crate::syscall::memory_common::release_placement(process, start_addr, end_addr);
 
-    if process.mapping.vmas.try_reserve(1).is_err() {
+    // A fixed mmap can have taken the placement while frames were allocated,
+    // even when its pages are still absent.
+    if process.mapping.vmas.overlapping(start_addr, end_addr).next().is_some()
+        || process.mapping.vmas.try_reserve(1).is_err()
+    {
         for frame in frames {
             crate::memory::frame_allocator::deallocate_frame(frame);
         }

@@ -350,25 +350,13 @@ fn restore_mmap_hint(
 
 /// Whether any VMA of `process` overlaps `[start, end)`.
 fn range_is_mapped(space: &crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) -> bool {
-    space.mapping.vmas
-        .iter()
-        .any(|vma| vma.start.as_u64() < end && start < vma.end.as_u64())
+    space.mapping.vmas.overlapping(start, end).next().is_some()
 }
 
 /// The bytes of `[start, end)` that VMAs of `process` already cover, and how
 /// many of those are private and writable (charged to RLIMIT_DATA).
 fn covered_bytes(space: &crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) -> (u64, u64) {
-    let mut covered = (0, 0);
-    for vma in &space.mapping.vmas {
-        let bytes = end
-            .min(vma.end.as_u64())
-            .saturating_sub(start.max(vma.start.as_u64()));
-        covered.0 += bytes;
-        if vma.flags.contains(MmapFlags::PRIVATE) && vma.prot.contains(Protection::WRITE) {
-            covered.1 += bytes;
-        }
-    }
-    covered
+    space.mapping.vmas.covered_bytes(start, end)
 }
 
 /// Whether a mapping of `length` bytes with `prot` and `flags` fits
@@ -460,7 +448,7 @@ pub(crate) fn clear_for_mapping(
     if !within_limits(
         space,
         end - start,
-        covered_bytes(space, start, end),
+        if mapped { covered_bytes(space, start, end) } else { (0, 0) },
         prot,
         flags,
     ) {
@@ -719,13 +707,17 @@ fn mprotect_check(
     let mut cursor = addr;
     let mut added_data = 0u64;
     let mut file_parts = 0usize;
+    let vmas = &space.mapping.vmas;
+    let mut part = vmas.first_overlap(addr);
     while cursor < end_addr {
-        let Some(vma) = space.mapping.vmas
-            .iter()
-            .find(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
-        else {
+        let Some(id) = part else {
             return Err(super::errno::ENOMEM as u64);
         };
+        let vma = vmas.get(id);
+        if vma.start.as_u64() > cursor {
+            return Err(super::errno::ENOMEM as u64);
+        }
+        part = vmas.higher(id);
         if !crate::ipc::shmem::mprotect_allowed(vma, new_prot) {
             return Err(super::errno::EACCES as u64);
         }
@@ -819,7 +811,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         }
         let mut writers = alloc::vec::Vec::new();
         if new_prot.contains(Protection::WRITE) {
-            for vma in process.mapping.vmas.iter().filter(|v| v.start.as_u64() < end_addr && addr < v.end.as_u64()) {
+            for vma in process.mapping.vmas.overlapping(addr, end_addr) {
                 if vma.prot.contains(Protection::WRITE) {
                     continue;
                 }
@@ -863,23 +855,22 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
     }
     let abandon = |plans: alloc::vec::Vec<crate::memory::file_map::ProtectPlan>,
-                   vmas: &mut alloc::vec::Vec<Vma>| {
+                   vmas: &mut crate::memory::vma_index::VmaIndex| {
         for plan in plans.into_iter().rev() {
             plan.abandon(vmas);
         }
     };
     let mut cursor = addr;
+    let mut part = vmas.first_overlap(addr);
     while cursor < end_addr {
-        let Some(index) = vmas
-            .iter()
-            .position(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
-        else {
+        let Some(index) = part else {
             abandon(plans, vmas);
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         };
-        let next = vmas[index].end.as_u64().min(end_addr);
-        if vmas[index].backing.is_some() {
-            match crate::memory::file_map::protect_prepare(vmas, page_table, cursor, next, new_prot) {
+        part = vmas.higher(index);
+        let next = vmas.get(index).end.as_u64().min(end_addr);
+        if vmas.get(index).backing.is_some() {
+            match crate::memory::file_map::protect_prepare(vmas, index, page_table, cursor, next, new_prot) {
                 // Room was reserved above for each file part.
                 Ok(plan) => plans.push(plan),
                 Err(error) => {
@@ -891,7 +882,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
             continue;
         }
         let shm_private =
-            vmas[index].shm.is_some() && vmas[index].flags.contains(MmapFlags::PRIVATE);
+            vmas.get(index).shm.is_some() && vmas.get(index).flags.contains(MmapFlags::PRIVATE);
         let mut from = cursor;
         while let Some(page) = page_table.next_mapped_page(from, next) {
             from = page.start_address().as_u64() + PAGE_SIZE;
@@ -941,25 +932,23 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     let root = page_table.level_4_frame().start_address().as_u64();
     let new_flags = crate::memory::anon_map::page_flags(new_prot);
     let mut cursor = addr;
+    let mut part = vmas.first_overlap(addr);
     while cursor < end_addr {
-        let Some(index) = vmas
-            .iter()
-            .position(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
-        else {
+        let Some(index) = part else {
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         };
-        let next = vmas[index].end.as_u64().min(end_addr);
-        if vmas[index].backing.is_some() {
+        part = vmas.higher(index);
+        let next = vmas.get(index).end.as_u64().min(end_addr);
+        if vmas.get(index).backing.is_some() {
             cursor = next;
             continue;
         }
-        let (start, end) = (vmas[index].start.as_u64(), vmas[index].end.as_u64());
         let mut from = cursor;
         while let Some(page) = page_table.next_mapped_page(from, next) {
             from = page.start_address().as_u64() + PAGE_SIZE;
             match crate::ipc::shmem::protect_page(
                 page_table,
-                &vmas[index],
+                vmas.get(index),
                 page.start_address().as_u64(),
                 new_prot,
             ) {
@@ -979,19 +968,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
             crate::memory::tlb::flush_user_page(root, page.start_address());
         }
         // Leave the untouched prefix/suffix with their original fault permissions.
-        let prefix = (start < cursor)
-            .then(|| vmas[index].piece(VirtAddr::new(start), VirtAddr::new(cursor)));
-        let suffix =
-            (next < end).then(|| vmas[index].piece(VirtAddr::new(next), VirtAddr::new(end)));
-        vmas[index] = vmas[index].replacement_piece(VirtAddr::new(cursor), VirtAddr::new(next));
-        vmas[index].prot = new_prot;
-        // Room for these two was reserved above.
-        if let Some(prefix) = prefix {
-            vmas.insert(index + 1, prefix);
-        }
-        if let Some(suffix) = suffix {
-            vmas.insert(index, suffix);
-        }
+        vmas.protect_anon(index, cursor, next, new_prot);
         cursor = next;
     }
 
@@ -1067,21 +1044,22 @@ pub(crate) fn unmap_range(
 
     // Split the file VMAs that extend past either end of the range first:
     // those are the only splits, and so the only steps that allocate.
-    let straddling = |vmas: &[Vma], at: u64| {
-        vmas.iter()
-            .find(|v| v.backing.is_some() && v.start.as_u64() < at && at < v.end.as_u64())
-            .map(|v| (v.start.as_u64(), v.end.as_u64()))
+    let straddling = |vmas: &crate::memory::vma_index::VmaIndex, at: u64| {
+        let id = vmas.containing(at)?;
+        let vma = vmas.get(id);
+        (vma.backing.is_some() && vma.start.as_u64() < at)
+            .then_some((id, vma.start.as_u64(), vma.end.as_u64()))
     };
     let mut split_at_start = false;
-    if let Some((_, end)) = straddling(&space.mapping.vmas, addr) {
-        file_map::isolate(&mut space.mapping.vmas, addr, end.min(end_addr), 0)
+    if let Some((id, _, end)) = straddling(&space.mapping.vmas, addr) {
+        file_map::isolate(&mut space.mapping.vmas, id, addr, end.min(end_addr), 0)
             .map_err(file_vma_errno)?;
         split_at_start = true;
     }
-    if let Some((start, _)) = straddling(&space.mapping.vmas, end_addr) {
+    if let Some((id, start, _)) = straddling(&space.mapping.vmas, end_addr) {
         // A second VMA: the first split, if any, is joined back on refusal,
         // so a refused munmap leaves the VMAs and bindings as they were.
-        if let Err(error) = file_map::isolate(&mut space.mapping.vmas, start.max(addr), end_addr, 0) {
+        if let Err(error) = file_map::isolate(&mut space.mapping.vmas, id, start.max(addr), end_addr, 0) {
             if split_at_start {
                 let _ = file_map::rejoin(&mut space.mapping.vmas, addr);
             }
@@ -1098,14 +1076,9 @@ pub(crate) fn unmap_range(
     }
     // Every file VMA the range touches now lies inside it.
     let mut leaves = crate::memory::process_memory::LeafBatch::new();
-    for index in 0..space.mapping.vmas.len() {
-        let vma = &space.mapping.vmas[index];
-        if vma.backing.is_some()
-            && vma.start.as_u64() < end_addr
-            && addr < vma.end.as_u64()
-        {
-            file_map::unmap(&space.mapping.vmas, index, page_table, &mut leaves)
-                .map_err(file_vma_errno)?;
+    for vma in space.mapping.vmas.overlapping(addr, end_addr) {
+        if vma.backing.is_some() {
+            file_map::unmap(vma, page_table, &mut leaves).map_err(file_vma_errno)?;
         }
     }
 
@@ -1118,45 +1091,18 @@ pub(crate) fn unmap_range(
         }
     }
     leaves.finish();
-    let mut index = 0;
-    while index < space.mapping.vmas.len() {
-        let vma = &space.mapping.vmas[index];
-        let (start, end) = (vma.start.as_u64(), vma.end.as_u64());
-        if start >= end_addr || end <= addr {
-            index += 1;
-            continue;
-        }
-        let prefix = (start < addr).then(|| vma.piece(vma.start, VirtAddr::new(addr)));
-        let suffix = (end_addr < end).then(|| vma.piece(VirtAddr::new(end_addr), vma.end));
-        space.mapping.vmas.remove(index);
-        for piece in suffix.into_iter().chain(prefix) {
-            space.mapping.vmas.insert(index, piece);
-            index += 1;
-        }
-        super::memory_common::MmapGaps::uncover(
-            &mut space.mapping.mmap_gaps,
-            start.max(addr),
-            end.min(end_addr),
-        );
-    }
+    let mapping = &mut *space.mapping;
+    let gaps = &mut mapping.mmap_gaps;
+    mapping.vmas.unmap(addr, end_addr, |start, end| {
+        super::memory_common::MmapGaps::uncover(gaps, start, end);
+    });
 
     // Leaf invalidation is finished, and the surviving VMAs now define the
     // floor/ceiling for empty table windows. The locks held keep this
     // tree stable through unlink, walk-cache invalidation and allocator return.
-    let floor = space.mapping.vmas
-        .iter()
-        .map(|vma| vma.end.as_u64())
-        .filter(|end| *end <= addr)
-        .max()
-        .unwrap_or(0);
-    let ceiling = space.mapping.vmas
-        .iter()
-        .map(|vma| vma.start.as_u64())
-        .filter(|start| *start >= end_addr)
-        .min()
-        .unwrap_or(crate::memory::layout::USER_STACK_REGION_END);
     if tables == EmptyTables::Reclaim {
-        page_table.reclaim_empty_tables(addr..end_addr, floor..ceiling);
+        let bounds = mapping.vmas.hole_bounds(addr, end_addr, crate::memory::layout::USER_STACK_REGION_END);
+        page_table.reclaim_empty_tables(addr..end_addr, bounds);
     }
 
     space.tables.memory_locks.remove(addr, end_addr);

@@ -133,6 +133,14 @@ pub mod address_space {
         pub limits: Arc<crate::process::limits::Limits>,
     }
     impl Mapping {
+        pub(crate) fn vma_at(&self, address: u64) -> Option<&crate::memory::vma::Vma> {
+            self.vmas.iter().find(|vma| vma.start.as_u64() <= address && address < vma.end.as_u64())
+        }
+
+        pub(crate) fn overlapping_vma(&self, start: u64, end: u64) -> Option<&crate::memory::vma::Vma> {
+            self.vmas.iter().find(|vma| vma.start.as_u64() < end && start < vma.end.as_u64())
+        }
+
         pub(crate) fn push_vma(&mut self, vma: crate::memory::vma::Vma) {
             self.vmas.push(vma);
         }

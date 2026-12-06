@@ -72,6 +72,7 @@ pub mod tlb_request;
 #[cfg(target_arch = "aarch64")]
 pub mod tlbi;
 pub mod vma;
+pub mod vma_index;
 pub mod vmap;
 pub mod locked;
 

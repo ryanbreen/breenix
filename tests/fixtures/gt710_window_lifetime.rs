@@ -122,15 +122,23 @@ mod tracing {pub mod providers {pub mod gpu {
 }}}
 mod memory {
     pub mod vma {pub struct Vma{pub bytes:std::cell::Cell<u64>}impl Vma{pub fn size(&self)->u64{self.bytes.get()}}}
+    pub mod vma_index {
+        pub struct VmaIndex(pub Vec<super::vma::Vma>);
+        impl VmaIndex {
+            pub fn bytes(&self) -> u64 {
+                self.0.iter().map(|vma| vma.size()).sum()
+            }
+        }
+    }
     pub mod address_space {
         use crate::{process::limits::Limits, Arc, Cell, Lock, MutexGuard};
-        use super::vma::Vma;
+        use super::{vma::Vma, vma_index::VmaIndex};
 
         pub struct Mapping {
             pub image_size: u64,
             pub heap_start: u64,
             pub heap_end: u64,
-            pub vmas: Vec<Vma>,
+            pub vmas: VmaIndex,
             pub group: u64,
             pub limits: Arc<Limits>,
         }
@@ -150,7 +158,7 @@ mod memory {
                         image_size: 0,
                         heap_start: 0,
                         heap_end: 0,
-                        vmas: vec![Vma { bytes: Cell::new(0) }],
+                        vmas: VmaIndex(vec![Vma { bytes: Cell::new(0) }]),
                         group,
                         limits: Arc::default(),
                     }),
@@ -353,10 +361,10 @@ mod window {
         pub fn unmap(tree:&Mem,_:u64){
             let space=crate::space_of(7).unwrap();
             let mapping=space.write();
-            let bytes=&mapping.vmas[0].bytes;
+            let bytes=&mapping.vmas.0[0].bytes;
             bytes.set(bytes.get()-tree.len());
         }
-        pub fn unmapped_len(_: &Mem,_:u64,_:&[crate::memory::vma::Vma])->u64{0}
+        pub fn unmapped_len(_: &Mem,_:u64,_:&crate::memory::vma_index::VmaIndex)->u64{0}
     }
     // CHARGED_BYTES
     pub static REGISTRY:Lock<Registry>=Lock::new(Registry{windows:BTreeMap::new(),remnants:Rows::new(),claim:None,present:State});
@@ -422,7 +430,7 @@ fn add_window_sized(id:u64,holder:Option<u64>,width:u32,height:u32)->(u32,std::s
     let tree=Arc::new(window::Tree{bytes});let weak=Arc::downgrade(&tree);
     let space=space_of(7).unwrap();
     let mapping=space.write();
-    let mapped=&mapping.vmas[0].bytes;
+    let mapped=&mapping.vmas.0[0].bytes;
     mapped.set(mapped.get()+tree.bytes.len() as u64);
     let mut registry=window::REGISTRY.lock();
     let pending_remnants = registry.windows.len() + 1;
@@ -430,7 +438,7 @@ fn add_window_sized(id:u64,holder:Option<u64>,width:u32,height:u32)->(u32,std::s
     registry.windows.insert(id,window::Window{tree_addr:0,id,owner:7,holder,front:Some(1),buffers,tree,width,height,front_commit:42,waits:Default::default(),present:window::Present{shown:()},registered:true});
     (rid,front,weak)
 }
-fn end_gpu_owner(){with_core(|c|c.reclaim(7));space_of(7).unwrap().write().vmas[0].bytes.set(0);}
+fn end_gpu_owner(){with_core(|c|c.reclaim(7));space_of(7).unwrap().write().vmas.0[0].bytes.set(0);}
 fn counts()->(usize,usize){(CONTEXT_DROPS.with(Cell::get),RESOURCE_DROPS.with(Cell::get))}
 fn drain_receipts(){CLOCK.with(|c|c.set(COMPLETE_AT.with(Cell::get)));advance_device();}
 fn stop_peer(){PROCESS.with(|p|p.borrow_mut().rows.get_mut(&9).unwrap().terminated=true);}

@@ -125,6 +125,7 @@ class ProfileRig(rig.Rig):
         self.kernel, self.bprof = kernel, bprof
         self.guests["breenix"] = rig.Guest("breenix", self.run_dir, disk, self.args.headed,
                                            kernel=kernel)
+        rig.wait_for_bench_host("breenix profile")
         self.guests["breenix"].start()
         self.setup("breenix")
         return self.commit

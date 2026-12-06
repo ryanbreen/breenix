@@ -28,12 +28,11 @@ pub(crate) fn handle_fault(
     access: Access,
     absent: bool,
 ) -> FaultOutcome {
-    let vmas = &mapping.vmas;
-    let Some(vma) = covering_vma(vmas, address) else {
+    let Some(vma) = mapping.vmas.find(address) else {
         return FaultOutcome::NotFile;
     };
     let one = core::slice::from_ref(vma);
-    if let Some((object, offset, prot)) = crate::ipc::shmem::population_snapshot(one, address) {
+    if let Some((object, offset, prot)) = crate::ipc::shmem::population_snapshot(Some(vma), address) {
         let prepared = if permitted(prot, access) {
             object.ensure_page(offset)
         } else {
@@ -43,15 +42,15 @@ pub(crate) fn handle_fault(
         let Some(table) = tables.table.as_deref_mut() else {
             return FaultOutcome::NotFile;
         };
-        if reserved_and_absent(table, vmas, address) {
+        if reserved_and_absent(table, Some(vma), address) {
             return FaultOutcome::Resolved;
         }
         if permitted(prot, access) && prepared == Err(crate::syscall::errno::ENOMEM as u64) {
             return out_of_memory();
         }
-        return resolve_shm_page(table, vmas, address, access);
+        return resolve_shm_page(table, one, address, access);
     }
-    let Some(prot) = anonymous_protection(one, address) else {
+    let Some(prot) = anonymous_protection(vma) else {
         return FaultOutcome::NotFile;
     };
     // A reserved VMA's fill ends before it plans a run (`fault_ahead::fill`).
@@ -198,10 +197,10 @@ pub(crate) fn fault_info(signal: u32, address: u64) -> crate::signal::types::Sig
 /// that lock pass.
 pub(crate) fn reserved_page_absent(
     space: &super::address_space::AddressSpace,
-    vmas: &[super::vma::Vma],
+    vma: Option<&super::vma::Vma>,
     address: u64,
 ) -> bool {
-    covering_vma(vmas, address).is_some_and(|v| v.reservation != 0)
+    vma.is_some_and(|v| v.reservation != 0)
         && space.tables().table.as_deref().is_some_and(|table| table.translate(VirtAddr::new(address)).is_none())
 }
 
@@ -210,23 +209,16 @@ pub(crate) fn reserved_page_absent(
 /// it has.
 pub(crate) fn reserved_and_absent(
     table: &super::process_memory::ProcessPageTable,
-    vmas: &[super::vma::Vma],
+    vma: Option<&super::vma::Vma>,
     address: u64,
 ) -> bool {
-    covering_vma(vmas, address).is_some_and(|v| v.reservation != 0)
+    vma.is_some_and(|v| v.reservation != 0)
         && table.translate(VirtAddr::new(address)).is_none()
 }
 
-fn anonymous_protection(vmas: &[super::vma::Vma], address: u64) -> Option<Protection> {
-    covering_vma(vmas, address)
-        .filter(|v| v.flags.contains(MmapFlags::ANONYMOUS) && v.flags.contains(MmapFlags::PRIVATE))
-        .map(|v| v.prot)
-}
-
-/// Live VMAs are disjoint and stored in descending start-address order.
-fn covering_vma(vmas: &[super::vma::Vma], address: u64) -> Option<&super::vma::Vma> {
-    let index = vmas.partition_point(|v| v.start.as_u64() > address);
-    vmas.get(index).filter(|v| v.contains(VirtAddr::new(address)))
+fn anonymous_protection(vma: &super::vma::Vma) -> Option<Protection> {
+    (vma.flags.contains(MmapFlags::ANONYMOUS) && vma.flags.contains(MmapFlags::PRIVATE))
+        .then_some(vma.prot)
 }
 
 pub(crate) use crate::ipc::shmem::resolve_page as resolve_shm_page;

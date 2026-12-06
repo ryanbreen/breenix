@@ -455,7 +455,7 @@ pub fn exec_done_current() {
 
 /// Registry charges beyond the caller's mapped tree pages: tree mapping holes and remnants.
 /// GPU target backing is reserved by the GPU core. PROCESS_MANAGER held.
-pub fn charged_bytes(tgid: u64, vmas: &[crate::memory::vma::Vma]) -> u64 {
+pub fn charged_bytes(tgid: u64, vmas: &crate::memory::vma_index::VmaIndex) -> u64 {
     let reg = REGISTRY.lock();
     let remnants: u64 = reg.remnants.values().filter(|r| r.holder == tgid).map(|r| r.charge).sum();
     let unmapped: u64 = reg

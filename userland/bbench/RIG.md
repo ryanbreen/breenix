@@ -183,7 +183,9 @@ scripts/bench-qemu-arm64.sh ratios "$series-linux.series.json" "$series-breenix.
 `--count` is the number of Linux/Breenix round pairs in paired mode (default
 five). Each guest takes up to `--round-size` samples of each selected case
 before handing off to the other guest. Linux leads odd pairs and Breenix
-leads even pairs. The single `bcc` sample stays in the first pair. The rig saves globally numbered
+leads even pairs. The single `bcc` sample stays in the first pair by default.
+Use `--bcc-each-pair` to take one `bcc` sample per guest in every pair.
+The rig saves globally numbered
 receipts so the matching sample ordinals and round boundaries can be recovered.
 It aborts a paired sitting if a guest needs a restart, leaving the receipts
 and logs for diagnosis.
