@@ -13,9 +13,14 @@
 //!
 //! The ordering rules this module encodes as types (design 3.5):
 //! - `Flushed` is the only witness an fsync may return success on. Its
-//!   field is private: `JournalState::append` makes one after the entry's
-//!   write and the flush after it returned, and `JournalState::flushed`
-//!   when the records so far are already in flushed entries.
+//!   field is private: `JournalState::complete` makes one from a `Written`,
+//!   which only `JournalState::write` makes after the entry's write and the
+//!   flush after it returned, and `JournalState::flushed` when the records
+//!   so far are already in flushed entries and no entry is in flight.
+//! - One entry is in flight at a time (`reserve` refuses while one is), so
+//!   each entry's flush follows the completion of the earlier entries'
+//!   writes, and the entry is written without the mount lock (group commit,
+//!   design 3.8).
 //! - `commit::Installed` is the only key to `JournalState::restart`, which
 //!   reuses the region from its start. Only `Committer::install` makes one,
 //!   so no entry the durable checkpoint still needs is overwritten.
@@ -221,6 +226,28 @@ impl Flushed {
     pub fn acknowledge(self) {}
 }
 
+/// The place reserved for one entry: its first device block, its sequence
+/// number and its length. Only `JournalState::reserve` makes one.
+#[derive(Debug)]
+#[must_use = "a reserved entry must be completed"]
+pub struct Slot {
+    at: u64,
+    seq: u64,
+    blocks: u64,
+}
+impl Slot {
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+}
+
+/// Witness that a slot's entry was written and a flush after it returned.
+/// Only `JournalState::write` makes one.
+#[derive(Debug)]
+pub struct Written {
+    seq: u64,
+}
+
 /// The mount's journal: where the next entry goes and what it applies to.
 #[derive(Debug)]
 pub struct JournalState {
@@ -232,6 +259,10 @@ pub struct JournalState {
     next_seq: u64,
     /// Region-relative block of the next entry.
     head: u64,
+    /// An entry is reserved and its write or flush has not returned.
+    writing: bool,
+    /// The first sequence number not yet in a flushed entry.
+    durable: u64,
     /// Counters (design 10): entries, bytes, fallbacks.
     pub entries: u64,
     pub entry_bytes: u64,
@@ -240,7 +271,7 @@ pub struct JournalState {
 
 impl JournalState {
     pub fn new(start: u64, blocks: u64, base: u64, next_seq: u64) -> Self {
-        Self { start, blocks, base, next_seq, head: 0, entries: 0, entry_bytes: 0, fallbacks: 0 }
+        Self { start, blocks, base, next_seq, head: 0, writing: false, durable: next_seq, entries: 0, entry_bytes: 0, fallbacks: 0 }
     }
     pub fn base(&self) -> u64 {
         self.base
@@ -257,27 +288,57 @@ impl JournalState {
     pub fn wants_checkpoint(&self, pending: usize) -> bool {
         (self.head + entry_blocks(pending)) * 1000 >= self.blocks * CHECKPOINT_AT_PERMILLE
     }
-    /// Write `entry` (encoded for `next_seq`, `encode_entry`) at the head,
-    /// flush, and only then advance: the witness exists only once the write
-    /// and the flush after it returned. A failure leaves the state as it was.
-    pub fn append(&mut self, device: &dyn BlockDevice, entry: &[u8]) -> Result<Flushed, commit::Error> {
-        let blocks = (entry.len() / BLOCK_SIZE) as u64;
-        if entry.len() % BLOCK_SIZE != 0 || !self.fits(blocks) {
-            return Err(commit::Error::EIO);
+    /// Whether an entry is in flight: an fsync with changes waits for it and
+    /// then writes the next entry, which holds the changes made meanwhile.
+    pub fn writing(&self) -> bool {
+        self.writing
+    }
+    /// Reserve the head for an entry of `blocks` blocks, encoded for
+    /// `next_seq`. Refused while another entry is in flight or when the entry
+    /// does not fit. The caller then writes it without the mount lock
+    /// (`write`) and ends it with `complete`.
+    pub fn reserve(&mut self, blocks: u64) -> Option<Slot> {
+        if self.writing || !self.fits(blocks) {
+            return None;
         }
-        commit::write_run(device, self.start + self.head, entry)?;
-        device.flush().map_err(commit::Error::BlockRead)?;
+        let slot = Slot { at: self.start + self.head, seq: self.next_seq, blocks };
         self.head += blocks;
         self.next_seq += 1;
-        self.entries += 1;
-        self.entry_bytes += entry.len() as u64;
-        Ok(Flushed { through: self.next_seq })
+        self.writing = true;
+        Some(slot)
     }
-    /// The witness for an fsync with no new records to write: `next_seq` advances
-    /// only in `append`, after its flush, and `restart` only after a durable
-    /// install, so the records before `next_seq` are durable.
+    /// Write a reserved slot's entry and flush. Runs without the mount
+    /// lock; the witness exists only once the write and the flush after it
+    /// returned.
+    pub fn write(device: &dyn BlockDevice, slot: &Slot, entry: &[u8]) -> Result<Written, commit::Error> {
+        if entry.len() != slot.blocks as usize * BLOCK_SIZE {
+            return Err(commit::Error::EIO);
+        }
+        commit::write_run(device, slot.at, entry)?;
+        device.flush().map_err(commit::Error::BlockRead)?;
+        Ok(Written { seq: slot.seq })
+    }
+    /// End a slot's write: the next entry may start. On success the records
+    /// through the slot's entry are durable and the witness says so; a
+    /// failure returns the error (the mount then fails, as the records the
+    /// slot held are no longer pending).
+    pub fn complete(&mut self, slot: Slot, written: Result<Written, commit::Error>) -> Result<Flushed, commit::Error> {
+        self.writing = false;
+        let written = written?;
+        if written.seq != slot.seq {
+            return Err(commit::Error::EIO);
+        }
+        self.durable = self.durable.max(slot.seq + 1);
+        self.entries += 1;
+        self.entry_bytes += slot.blocks * BLOCK_SIZE as u64;
+        Ok(Flushed { through: self.durable })
+    }
+    /// The witness for an fsync with no new records to write, when no entry
+    /// is in flight: `durable` advances only in `complete`, after the
+    /// slot's write and flush returned, so the records before it are durable.
     pub fn flushed(&self) -> Flushed {
-        Flushed { through: self.next_seq }
+        debug_assert!(!self.writing);
+        Flushed { through: self.durable }
     }
     /// Reuse the region from its start for entries on top of the installed
     /// checkpoint. Entries left in the region name an older base and stop

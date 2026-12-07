@@ -1042,6 +1042,13 @@ impl<W: Wait + 'static> Drop for ExactAdmission<'_, W> {
     }
 }
 
+/// The locked part of a journal fsync ended with its answer (a miss: take a
+/// checkpoint), or reserved a slot for the entry it encoded.
+enum JournalStep {
+    Done(Option<Result<super::journal::Flushed, Errno>>),
+    Write(super::journal::Slot, Vec<u8>),
+}
+
 struct MountState<W: Wait + 'static> {
     files: OpenFiles<W>,
     deferred: Option<Deferred>,
@@ -7169,20 +7176,65 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// written to the region and followed by one flush. An `Option` miss when the
     /// journal cannot serve this fsync; the caller then takes a checkpoint.
     /// Success carries the `Flushed` witness the fsync acknowledges with.
+    ///
+    /// Group commit (design 3.8): the entry is built and its place reserved
+    /// under the mount lock, then written and flushed without it. One entry
+    /// is in flight at a time; an fsync that finds one waits for it and then
+    /// writes the next, which holds the changes made meanwhile, so the
+    /// fsyncs that arrive during one entry's write share the next.
     fn journal_sync(&self, node: &VNode) -> Option<Result<super::journal::Flushed, Errno>> {
-        use super::journal::{self, Writer};
-        use super::journal_apply::{page_extent, Record};
         use super::journal::fallback::{self as reason, note};
         if node.map.has_dirty() {
             if super::journal_apply::feature() { note(reason::MAPPED_DIRTY); }
             return None;
         }
-        let mut guard = match self.mutation_admission_lock(CostOp::Fsync) {
-            Ok(guard) => guard,
-            Err(error) => return Some(Err(error)),
-        };
+        loop {
+            let guard = match self.mutation_admission_lock(CostOp::Fsync) {
+                Ok(guard) => guard,
+                Err(error) => return Some(Err(error)),
+            };
+            if guard.journal.as_ref()?.writing() {
+                let epoch = self.inner.signal.epoch();
+                drop(guard);
+                if let Err(error) = self.inner.signal.wait(epoch, None) {
+                    return Some(Err(error));
+                }
+                continue;
+            }
+            let (slot, entry) = match self.journal_entry(guard, node) {
+                JournalStep::Done(result) => return result,
+                JournalStep::Write(slot, entry) => (slot, entry),
+            };
+            let written = super::journal::JournalState::write(self.inner.device.as_ref(), &slot, &entry);
+            drop(entry);
+            let mut guard = self.mutation_lock(CostOp::Fsync);
+            let state = &mut *guard;
+            let completed = state.journal.as_mut().map(|journal| journal.complete(slot, written));
+            self.inner.signal.wake_waiters();
+            let flushed = match completed {
+                Some(Ok(flushed)) => flushed,
+                _ => {
+                    state.fail("journal-append", Errno(EIO));
+                    return Some(Err(Errno(EIO)));
+                }
+            };
+            if state.journal.as_ref().is_some_and(|journal| journal.wants_checkpoint(0)) {
+                self.inner.signal.requested.store(true, Ordering::Release);
+                drop(guard);
+                self.inner.signal.worker.wake();
+            }
+            return Some(Ok(flushed));
+        }
+    }
+    /// The locked part of `journal_sync`: check the journal can serve the
+    /// fsync, encode the entry and reserve its place. The records and pages
+    /// it holds are then no longer pending.
+    fn journal_entry(&self, mut guard: MountGuard<'_, MountState<W>>, node: &VNode) -> JournalStep {
+        use super::journal::{self, Writer};
+        use super::journal_apply::{page_extent, Record};
+        use super::journal::fallback::{self as reason, note};
         let state = &mut *guard;
-        let journal = state.journal.as_ref()?;
+        let Some(journal) = state.journal.as_ref() else { return JournalStep::Done(None) };
         let touched = state.nodes.get(&node.ino).and_then(|entry| entry.touched.as_ref())
             .is_some_and(|times| times.pending());
         let unusable = [
@@ -7197,7 +7249,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let fallback = |state: &mut MountState<W>, why: usize| {
             note(why);
             if let Some(journal) = state.journal.as_mut() { journal.fallbacks += 1; }
-            None
+            JournalStep::Done(None)
         };
         if let Some(&(_, why)) = unusable.iter().find(|(bad, _)| *bad) {
             return fallback(state, why);
@@ -7240,8 +7292,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             return fallback(state, reason::TOO_LARGE);
         }
         if count == 0 {
-            // Each change is already in a flushed entry.
-            return Some(Ok(journal.flushed()));
+            // Each change is already in a flushed entry, and no entry is in flight.
+            return JournalStep::Done(Some(Ok(journal.flushed())));
         }
         if !journal.fits(journal::entry_blocks(payload.len())) {
             self.inner.signal.requested.store(true, Ordering::Release);
@@ -7250,21 +7302,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let Some(entry) = journal::encode_entry(durable.fs_uuid, journal.base(), journal.next_seq(),
             self.inner.root_id, count, &payload) else { return fallback(state, reason::ALLOCATION) };
-        let flushed = match journal.append(self.inner.device.as_ref(), &entry) {
-            Ok(flushed) => flushed,
-            Err(_) => {
-                state.fail("journal-append", Errno(EIO));
-                return Some(Err(Errno(EIO)));
-            }
+        let Some(slot) = journal.reserve(journal::entry_blocks(payload.len())) else {
+            return fallback(state, reason::REGION_FULL);
         };
         if let Some(records) = files.journal.as_mut() { records.clear(); }
         for open in dirty.values_mut() { open.pages.logged(); }
-        if journal.wants_checkpoint(0) {
-            self.inner.signal.requested.store(true, Ordering::Release);
-            drop(guard);
-            self.inner.signal.worker.wake();
-        }
-        Some(Ok(flushed))
+        JournalStep::Write(slot, entry)
     }
     fn sync_generation(&self, deadline: Option<u64>, closing: bool) -> Result<(), Errno> {
         let receipt = {

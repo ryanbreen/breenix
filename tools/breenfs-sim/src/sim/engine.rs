@@ -88,6 +88,10 @@ pub struct Counters {
     pub fg_lock_wait_ns: u64,
     pub worker_holds: u64,
     pub worker_hold_ns: u64,
+    /// Foreground mount-lock holds and their virtual time, device waits
+    /// inside them included.
+    pub fg_holds: u64,
+    pub fg_hold_ns: u64,
     pub worker_passes: u64,
     pub inline_passes: u64,
     pub inline_publications: u64,
@@ -117,6 +121,7 @@ pub struct Engine {
     busy: Vec<(u64, u64)>,
     holds: Vec<(u64, u64)>,
     hold_start: Option<u64>,
+    fg_hold_start: Option<u64>,
     since_flush_bytes: u64,
     since_flush_calls: u64,
     debt: f64,
@@ -146,6 +151,7 @@ impl Engine {
             busy: Vec::new(),
             holds: Vec::new(),
             hold_start: None,
+            fg_hold_start: None,
             since_flush_bytes: 0,
             since_flush_calls: 0,
             debt: 0.0,
@@ -303,6 +309,11 @@ fn observe(event: Event) {
                     engine.c.fg_lock_wait_ns += wait;
                 }
             }
+            Event::Acquire(_) if engine.line == Line::Fg => {
+                if engine.fg_hold_start.is_none() {
+                    engine.fg_hold_start = Some(engine.now());
+                }
+            }
             Event::Acquire(_) if engine.line == Line::Wk => {
                 if engine.hold_start.is_none() {
                     engine.hold_start = Some(engine.now());
@@ -322,7 +333,15 @@ fn observe(event: Event) {
             }
             // The foreground's wake of the worker is stamped at the first
             // mount-lock release after it: the worker's pass starts from there.
-            Event::Release(_) if engine.line == Line::Fg && engine.pending.is_none() => {
+            Event::Release(_) if engine.line == Line::Fg => {
+                if let Some(start) = engine.fg_hold_start.take() {
+                    let end = engine.now();
+                    engine.c.fg_holds += 1;
+                    engine.c.fg_hold_ns += end - start;
+                }
+                if engine.pending.is_some() {
+                    return;
+                }
                 let moved = engine.epoch_probe.as_ref().is_some_and(|probe| probe() != engine.epoch);
                 if moved {
                     engine.pending = Some(engine.now());
@@ -478,7 +497,7 @@ pub fn charge(ns: u64) {
 }
 
 /// Let the foreground sit idle for `ns` (the rig's gap between samples):
-/// the clock moves, nothing is charged as work.
+/// the clock moves and no work is charged.
 pub fn idle(ns: u64) {
     with(|engine| engine.fg += ns);
 }

@@ -813,3 +813,42 @@ fn single_root_snapshot_delete_prices_the_installed_successor() {
         fs.shutdown("snapshot-exit", u64::MAX).unwrap();
     }
 }
+
+// BreenFS v2 group commit (design 3.8): one entry is in flight at a time, so
+// a second reservation waits for the first to complete; the witness covers
+// the completed entry only, and a failed write gives no witness and frees the
+// slot for the next entry.
+#[test]
+fn journal_slots_complete_one_at_a_time() {
+    use super::super::journal::JournalState;
+    struct Ram(std::sync::Mutex<Vec<u8>>, AtomicU64);
+    impl BlockDevice for Ram {
+        fn block_size(&self) -> usize { BLOCK_SIZE }
+        fn num_blocks(&self) -> u64 { 16384 }
+        fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+            let start = block as usize * BLOCK_SIZE;
+            bytes.copy_from_slice(&self.0.lock().unwrap()[start..start + bytes.len()]);
+            Ok(())
+        }
+        fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+            let start = block as usize * BLOCK_SIZE;
+            self.0.lock().unwrap()[start..start + bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        }
+        fn flush(&self) -> Result<(), BlockError> { self.1.fetch_add(1, Ordering::Relaxed); Ok(()) }
+    }
+    let ram = Ram(std::sync::Mutex::new(vec![0; 16384 * BLOCK_SIZE]), AtomicU64::new(0));
+    let mut journal = JournalState::new(8, 16, 1, 5);
+    let first = journal.reserve(2).unwrap();
+    assert_eq!(first.seq(), 5);
+    assert!(journal.writing() && journal.reserve(1).is_none(), "a second entry started while one was in flight");
+    let written = JournalState::write(&ram, &first, &vec![0xa5; 2 * BLOCK_SIZE]);
+    assert_eq!(journal.complete(first, written).unwrap().through(), 6);
+    assert_eq!(ram.1.load(Ordering::Relaxed), 1);
+    assert_eq!(ram.0.lock().unwrap()[8 * BLOCK_SIZE], 0xa5);
+    let second = journal.reserve(1).unwrap();
+    assert_eq!(second.seq(), 6);
+    assert!(journal.complete(second, Err(super::super::commit::Error::EIO)).is_err());
+    assert!(!journal.writing());
+    assert_eq!(journal.flushed().through(), 6, "a failed entry was counted durable");
+}

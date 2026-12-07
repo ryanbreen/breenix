@@ -70,6 +70,8 @@ impl Snapshot {
             ("locks.fg_mount_wait_ns", c.fg_lock_wait_ns),
             ("locks.worker_holds", c.worker_holds),
             ("locks.worker_hold_ns", c.worker_hold_ns),
+            ("locks.fg_holds", c.fg_holds),
+            ("locks.fg_hold_ns", c.fg_hold_ns),
             ("worker.passes", c.worker_passes),
             ("worker.inline_passes", c.inline_passes),
             ("worker.inline_publications", c.inline_publications),
