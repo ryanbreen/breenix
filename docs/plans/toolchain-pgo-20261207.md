@@ -35,10 +35,11 @@ so they can use the same K7 Cargo, E6 target sysroot, linker and guest runtime.
 The control uses no profile data. The PGO recipe uses Clang's IR
 instrumentation for LLVM and the Rust bootstrap's compiler instrumentation
 for rustc. After training, `llvm-profdata merge` produces the profile data for
-the two profile-use builds. The training workload is planned around
-`breenish-js` and the Breenix image-encoding libraries, which exercise Rust
-parsing, type checking, monomorphization and LLVM optimization with sources
-outside the seven measured inputs. The distribution's ARM64 opt-dist change
+the two profile-use builds. The training guest compiled `breenish-js` and
+`libimg-encode` in dev and release mode, including its `libimg` and
+`libpixcheck` dependencies. This exercised Rust parsing, type checking,
+monomorphization and LLVM optimization with sources outside the seven
+measured inputs. The distribution's ARM64 opt-dist change
 disables BOLT, and this experiment uses no BOLT. See the
 [Rust compiler team's PGO build description](https://blog.rust-lang.org/inside-rust/2020/11/11/exploring-pgo-for-the-rust-compiler/)
 and the [Rust PGO reference](https://doc.rust-lang.org/rustc/profile-guided-optimization.html).
@@ -54,6 +55,13 @@ object. A small ARM64 link probe
 combined Rust and Clang IR instrumentation with ThinLTO and produced the
 profile sections and runtime initializer. Profile writing is checked in the
 guest before training.
+
+Training began at a one-minute load of 7.64 with no backup running. The
+profile-writing smoke test recorded one hit on each branch. The four Cargo
+builds, profile transfer and merge took 27.23 seconds and produced 48 raw
+profiles. The merged file records executed functions from LLVM and
+`rustc_interface`. Its SHA-256 is
+`165f9b12207b831ee20236c983c609bffbc43dffa5a7cd432a0f496d7e438f0f`.
 
 ## Proof
 
