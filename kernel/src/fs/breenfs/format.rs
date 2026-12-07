@@ -32,6 +32,8 @@ pub const INCOMPAT_JOURNAL: u64 = 2;
 pub const INCOMPAT_KNOWN: u64 = INCOMPAT_BASE | INCOMPAT_JOURNAL;
 /// REF kind 4: the journal region (one REF, refcount 1, no CRCs).
 pub const REF_KIND_JOURNAL: u8 = 4;
+/// The largest journal region one REF describes (256 MiB).
+pub const JOURNAL_MAX_BLOCKS: u64 = 65536;
 pub const REF: u8 = 0x80;
 pub const FREE: u8 = 0x81;
 pub const PENDING: u8 = 0x82;
@@ -496,6 +498,14 @@ impl Superblock {
             s.journal_seq = u64at(b, 312);
             s.journal_head = u64at(b, 320);
             s.journal_record = u64at(b, 328);
+            // The region belongs to the allocatable blocks between the superblock rings.
+            if !(1..=JOURNAL_MAX_BLOCKS).contains(&s.journal_blocks)
+                || s.journal_start < 20
+                || s.journal_start.checked_add(s.journal_blocks)
+                    .is_none_or(|end| end > s.total_blocks.saturating_sub(4))
+            {
+                return Err(Error::Invalid);
+            }
         }
         Ok(s)
     }
