@@ -57,7 +57,7 @@ def usage(run, case, size):
     if not groups[1]:
         print(f"{case}: crossover unavailable")
         return
-    ratios, users, shares, observed, forecasts = [], [], [], [], []
+    ratios, users, shares, forecasts = [], [], [], []
     for samples in same_positions(groups, size):
         for _, cross, breenix in samples:
             if cross["metrics"]["compiler_invocations"] != breenix["metrics"]["compiler_invocations"]:
@@ -72,7 +72,6 @@ def usage(run, case, size):
         users.append((linux, cross, breenix))
         if breenix != linux:
             shares.append((cross - linux) / (breenix - linux))
-        observed.append(native_wall)
         forecasts.append(((breenix_wall - (cross - linux)) / native_wall,
                           (breenix_wall - (breenix - cross)) / native_wall))
     print("|", case, "|", " | ".join(compact(reps) for reps in zip(*ratios)), "|")

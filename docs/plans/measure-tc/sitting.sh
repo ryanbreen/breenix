@@ -40,7 +40,13 @@ if [ "${1:-}" = --build ]; then
     wait_to_start
     cd "$2"
     export BREENIX_RUST_FORK_LIBRARY="$PWD/rust-fork-e6/library"
-    exec scripts/bench-qemu-arm64.sh build-breenix
+    scripts/bench-qemu-arm64.sh build-breenix
+    if [ "$PWD" = "$root" ]; then
+        mkdir -p target/measure-tc
+        scripts/breenix-cc --arch aarch64 -Wall -Wextra -Werror -O2 \
+            "$here/child-usage.c" -o target/measure-tc/child-usage
+    fi
+    exit
 fi
 
 if [ "${1:-}" = --launch ]; then
