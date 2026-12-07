@@ -163,8 +163,15 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
         ("fsync flushes per call", json!(2), case("fsync", "device.flushes") / fsyncs, (|s: f64| s == 2.0) as fn(f64) -> bool),
         ("sequential-write publications", json!(12), case("sequential", "commit.publications"), (|s: f64| s == 12.0) as fn(f64) -> bool),
         ("sequential-write flushes", json!(24), case("sequential", "device.flushes"), (|s: f64| s == 24.0) as fn(f64) -> bool),
-        ("small-files commits per sample (lane J)", json!("21-25"), case("small-files", "commit.publications"), (|s: f64| (21.0..=25.0).contains(&s)) as fn(f64) -> bool),
-        ("small-files path-cache invalidations", json!(70735), case("small-files", "path_cache.invalidations"), (|s: f64| s == 70735.0) as fn(f64) -> bool),
+        // Rig check 1's profile (journal kernel 221f5a8, the profile the
+        // constants come from) against the warmed sitting with the journal:
+        // the median of the samples after the first.
+        ("warmed small-files commits per sample (rig check 1 profile)", json!(3), warmed(run, "small-files", "commits"), (|s: f64| s == 3.0) as fn(f64) -> bool),
+        ("warmed sequential-write publications (rig check 1 profile)", json!(8), warmed(run, "sequential", "commits"), (|s: f64| s == 8.0) as fn(f64) -> bool),
+        // Exact. The profile's window also holds the rig's own calls between
+        // its snapshots (104 more creates, 101 rmdirs, 2 renames, 3 setattrs),
+        // which the simulator does not make.
+        ("warmed small-files path-cache invalidations (rig check 1 profile)", json!(70735), warmed(run, "small-files", "invalidations"), (|s: f64| s == 70735.0) as fn(f64) -> bool),
     ];
     let counters: Vec<Value> = counters
         .into_iter()
@@ -185,6 +192,24 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
         "spikes": run["spikes"],
         "notes": [],
     })
+}
+
+/// The warmed sitting's median of `key` over `case`'s samples after the
+/// first (NaN without a warmed run).
+fn warmed(run: &Value, case: &str, key: &str) -> f64 {
+    let mut values: Vec<f64> = run["warmed"]["samples"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["case"] == case)
+        .skip(1)
+        .filter_map(|s| s[key].as_f64())
+        .collect();
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
 }
 
 /// `sim diff a.json b.json`: each row's and counter's change.

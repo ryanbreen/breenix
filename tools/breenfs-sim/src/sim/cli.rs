@@ -310,6 +310,24 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
         }
         world.unmount();
     }
+    // The warmed mount with the journal, as rig check 1's profile ran: one
+    // mount, the profile's cases in its order, 3 samples each; the counters
+    // compare samples after the first with that profile's (report.rs).
+    let warmed = if plan.aging > 1 {
+        use crate::breenfs::journal_apply::FEATURE;
+        use std::sync::atomic::Ordering::Relaxed;
+        let was = FEATURE.swap(true, Relaxed);
+        let sitting = super::sitting::Sitting {
+            rounds: 1,
+            round_size: 3,
+            cases: vec!["fsync".into(), "small-files".into(), "sequential".into()],
+        };
+        let result = super::sitting::run(&base, plan.scale, &sitting);
+        FEATURE.store(was, Relaxed);
+        Some(result?)
+    } else {
+        None
+    };
     let crash_json = plan.crash.map(super::crash::run);
     let enospc_json = plan.enospc.then(|| json!({"enospc": super::crash::enospc(None), "faults": super::crash::faults()}));
     let mut run = json!({
@@ -322,6 +340,7 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
         "cases": first,
         "counters_disagree": disagree,
         "aging": if aging.is_empty() { Value::Null } else { Value::Array(aging) },
+        "warmed": warmed.unwrap_or(Value::Null),
         "crash": crash_json.unwrap_or(Value::Null),
         "enospc": enospc_json.unwrap_or(Value::Null),
         "image_load_secs": report::round(load_secs),

@@ -4,7 +4,7 @@
 //! hold), as running totals a snapshot copies.
 use super::{engine, world::World};
 use crate::fs::vfs::FileSystem;
-use std::cell::RefCell;
+use std::sync::Mutex;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default)]
@@ -12,17 +12,17 @@ pub struct Snapshot {
     pub values: BTreeMap<String, u64>,
 }
 
-std::thread_local! {
-    static TOTALS: RefCell<BTreeMap<String, u64>> = RefCell::new(BTreeMap::new());
-}
+/// Running totals of both host threads' counters (the overlapped worker
+/// drains its thread-local counters here after each job).
+static TOTALS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
 
 fn add(name: &str, amount: u64) {
-    TOTALS.with(|totals| *totals.borrow_mut().entry(name.to_string()).or_default() += amount);
+    *TOTALS.lock().unwrap().entry(name.to_string()).or_default() += amount;
 }
 
-impl Snapshot {
-    pub fn take(world: &World) -> Self {
-        use crate::btree::measurement as tree;
+/// Move this thread's thread-local filesystem counters into the totals.
+pub fn drain_thread() {
+    use crate::btree::measurement as tree;
         let [reservations, granted, retained, returned, inode_writes, node_writes, node_reads, refreshes] =
             tree::take_mutations();
         for (name, value) in [
@@ -49,9 +49,16 @@ impl Snapshot {
         add("commit.reservation_pressure", reservation);
         add("commit.dirty_pressure", dirty);
         add("commit.publications_counted", publications);
+}
+
+impl Snapshot {
+    pub fn take(world: &World) -> Self {
+        drain_thread();
+        // The foreground's own spin acquisitions (the worker thread does
+        // not count them).
         add("locks.spin_acquisitions", crate::counted_mutex::take_acquisitions());
 
-        let mut values = TOTALS.with(|totals| totals.borrow().clone());
+        let mut values = TOTALS.lock().unwrap().clone();
         let (hits, misses, invalidations, views) = crate::fs::vfs::path_cache::counters();
         values.insert("path_cache.hits".into(), hits);
         values.insert("path_cache.misses".into(), misses);

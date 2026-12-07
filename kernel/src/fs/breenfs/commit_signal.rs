@@ -84,8 +84,32 @@ impl WakeSignal {
         if INTERRUPTS.with(|count| count.replace(count.get().saturating_sub(1)) != 0) {
             return Err(Errno(crate::syscall::errno::EINTR));
         }
-        std::thread::yield_now();
+        if !host_wait::run() {
+            std::thread::yield_now();
+        }
         Ok(())
+    }
+}
+
+/// Host checks: a simulator that runs its threads in turns (tools/breenfs-sim)
+/// gives the other thread its turn at a wake-signal wait instead of yielding.
+#[cfg(test)]
+pub mod host_wait {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static HOOK: AtomicUsize = AtomicUsize::new(0);
+    pub fn set(hook: Option<fn()>) {
+        HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+    }
+    /// Whether a hook ran.
+    pub(super) fn run() -> bool {
+        let hook = HOOK.load(Ordering::Acquire);
+        if hook == 0 {
+            return false;
+        }
+        // SAFETY: `set` stored this value from a `fn()`.
+        let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(hook) };
+        hook();
+        true
     }
 }
 

@@ -314,6 +314,12 @@ pub mod measurement {
     pub fn host_worker<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, running: bool) {
         fs.inner.host_worker.store(running, core::sync::atomic::Ordering::Release);
     }
+    /// A check's thread runs `fs`'s worker passes and sync waits for them as
+    /// the kernel's does, rather than driving a pass itself
+    /// (tools/breenfs-sim's overlapped worker).
+    pub fn sync_waits_for_worker<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, waits: bool) {
+        fs.inner.host_sync_waits.store(waits, core::sync::atomic::Ordering::Release);
+    }
     /// `to` charges `from`'s dirty limit from now on; `to` holds no charge.
     pub fn share_dirty_pool<W: crate::block::cache::Wait + 'static>(
         from: &super::BreenFs<W>, to: &super::BreenFs<W>,
@@ -920,6 +926,10 @@ struct Mount<W: Wait + 'static> {
     // admission waits for it instead of standing in (`measurement::host_worker`).
     #[cfg(test)]
     host_worker: AtomicBool,
+    // Host checks: sync waits for that thread instead of driving a pass
+    // (`measurement::sync_waits_for_worker`).
+    #[cfg(test)]
+    host_sync_waits: AtomicBool,
     mapping_passes: AtomicU64,
     mapping_pages_evicted: AtomicU64,
     mapping_requests_dropped: AtomicU64,
@@ -4665,6 +4675,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             worker_deferred: AtomicBool::new(false),
             #[cfg(test)]
             host_worker: AtomicBool::new(false),
+            #[cfg(test)]
+            host_sync_waits: AtomicBool::new(false),
             mapping_passes: AtomicU64::new(0),
             mapping_pages_evicted: AtomicU64::new(0),
             mapping_requests_dropped: AtomicU64::new(0),
@@ -7476,8 +7488,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             // callers only sleep; the mount's commit kthread performs the I/O
             // and retries a pass that returned ENOMEM.
             #[cfg(test)]
-            if let Err(error) = measurement::as_worker(self, || self.commit_due(monotonic_ns())) {
-                if error != Errno(ENOMEM) { return Err(error); }
+            if !self.inner.host_sync_waits.load(Ordering::Acquire) {
+                if let Err(error) = measurement::as_worker(self, || self.commit_due(monotonic_ns())) {
+                    if error != Errno(ENOMEM) { return Err(error); }
+                }
             }
             if self.sync_result(&receipt).is_none() {
                 self.mutation_wait(CostOp::Fsync, observed, deadline)?;

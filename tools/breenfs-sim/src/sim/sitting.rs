@@ -30,6 +30,8 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         "value": (value * 1000.0).round() / 1000.0,
         "unit": unit,
         "commits": get("commit.publications"),
+        "flushes": get("device.flushes"),
+        "invalidations": get("path_cache.invalidations"),
         "reservation_pressure": get("commit.reservation_pressure"),
         "create_wait_ms": get("span.create.wait.ns") as f64 / 1e6,
         "fg_mount_wait_ms": get("locks.fg_mount_wait_ns") as f64 / 1e6,

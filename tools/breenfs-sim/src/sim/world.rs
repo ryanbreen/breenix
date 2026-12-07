@@ -44,6 +44,10 @@ pub fn reset_parks() {
 }
 
 pub fn park() {
+    // Overlapped: the other thread's turn (engine::contend).
+    if engine::contend() {
+        return;
+    }
     let parks = PARKS.with(|n| {
         n.set(n.get() + 1);
         n.get()
@@ -154,6 +158,92 @@ pub struct World {
     pub syscalls: u64,
     _others: Vec<(Arc<Fs>, Arc<SimDisk>)>,
     kbuf: Vec<u8>,
+    overlap: Option<OverlapWorker>,
+}
+
+/// Whether rows run the commit worker on its own host thread, overlapping
+/// the foreground (engine::overlap). `BREENFS_SIM_OVERLAP=0` runs its passes
+/// between syscalls instead, as the simulator did before.
+pub fn overlap_mode() -> bool {
+    std::env::var("BREENFS_SIM_OVERLAP").map_or(true, |value| value != "0")
+}
+
+/// The overlapped commit worker's host thread. Dropping it lets a pass in
+/// flight finish, then stops the thread.
+struct OverlapWorker {
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OverlapWorker {
+    fn start(fs: Arc<Fs>) -> Self {
+        use engine::overlap::{self, Job};
+        {
+            let mut state = overlap::STATE.lock().unwrap();
+            assert!(!state.active, "one overlapped worker at a time");
+            state.active = true;
+            state.worker = overlap::Worker::Idle;
+        }
+        measurement::host_worker(&fs, true);
+        measurement::sync_waits_for_worker(&fs, true);
+        let thread = std::thread::Builder::new()
+            .name("breenfs-commit".into())
+            .spawn(move || {
+                engine::install_thread();
+                overlap::mark_worker_thread();
+                loop {
+                    match overlap::wait_job() {
+                        Job::Exit => {
+                            overlap::job_done();
+                            return;
+                        }
+                        Job::Pass(start) => {
+                            worker_passes(&fs, start);
+                            overlap::set_worker(overlap::Worker::Idle);
+                            super::counters::drain_thread();
+                            overlap::job_done();
+                        }
+                    }
+                }
+            })
+            .expect("spawn the worker thread");
+        Self { thread: Some(thread) }
+    }
+}
+
+impl Drop for OverlapWorker {
+    fn drop(&mut self) {
+        use engine::overlap::{self, Job, Worker};
+        while overlap::worker() != Worker::Idle {
+            overlap::hand(false);
+        }
+        overlap::post(Job::Exit);
+        overlap::hand(false);
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("worker thread");
+        }
+        overlap::STATE.lock().unwrap().active = false;
+    }
+}
+
+/// The kernel worker's loop from a start time: a pass, then another at once
+/// if the epoch moved during it, else a sleep until its deadline.
+fn worker_passes(fs: &Arc<Fs>, mut start: u64) {
+    loop {
+        let observed = measurement::worker_epoch(fs);
+        let (_, end) = engine::worker_pass(start, |begin| measurement::service_at(fs, begin));
+        let epoch = measurement::worker_epoch(fs);
+        if epoch != observed {
+            start = end;
+            continue;
+        }
+        let deadline = measurement::worker_deadline(fs, end);
+        engine::with(|engine| {
+            engine.epoch = epoch;
+            engine.pending = None;
+            engine.timer = deadline.max(end + 1);
+        });
+        break;
+    }
 }
 
 /// One directory entry as getdents64 delivered it.
@@ -207,53 +297,53 @@ impl World {
             engine.epoch = measurement::worker_epoch(&probe);
             engine.epoch_probe = Some(Box::new(move || measurement::worker_epoch(&probe)));
         });
-        Ok(Self { fs, mount_id: id, fds: HashMap::new(), cred: Credentials::kernel(), syscalls: 0, _others: others, kbuf: Vec::new() })
+        let overlap = overlap_mode().then(|| OverlapWorker::start(fs.clone()));
+        Ok(Self {
+            fs,
+            mount_id: id,
+            fds: HashMap::new(),
+            cred: Credentials::kernel(),
+            syscalls: 0,
+            _others: others,
+            kbuf: Vec::new(),
+            overlap,
+        })
     }
 
     /// Leave the mount table; the mount's state stays with `self.fs`.
-    pub fn unmount(self) {
+    pub fn unmount(mut self) {
+        // A pass in flight finishes before the mount leaves the table.
+        drop(self.overlap.take());
         engine::with(|engine| engine.epoch_probe = None);
         let _ = mount::unmount(self.mount_id, true);
     }
 
     /// Run the commit worker's passes that are due at the foreground's
     /// current time: a wake the foreground made, or the worker's deadline.
+    /// Overlapped, a pass starts on the worker thread and the foreground
+    /// gives it each turn whose resume time it has passed.
     pub fn service(&mut self) {
+        use engine::overlap::{self, Job, Worker};
+        if self.overlap.is_some() {
+            loop {
+                engine::catch_up();
+                if overlap::worker() != Worker::Idle {
+                    return;
+                }
+                let now = engine::fg_now();
+                let Some(start) = engine::worker_due(now) else { return };
+                overlap::set_worker(Worker::Scheduled(start));
+                overlap::post(Job::Pass(start));
+                if start > now {
+                    return;
+                }
+            }
+        }
         loop {
             let now = engine::fg_now();
-            let (start, woken) = engine::with(|engine| {
-                let epoch = engine.epoch_probe.as_ref().map_or(engine.epoch, |probe| probe());
-                if epoch != engine.epoch {
-                    let at = engine.pending.take().unwrap_or(now);
-                    (Some(at + costs::WAKE_IPI_NS), true)
-                } else if engine.timer <= now {
-                    (Some(engine.timer), false)
-                } else {
-                    (None, false)
-                }
-            });
-            let Some(mut start) = start else { return };
-            let _ = woken;
-            // The kernel worker's loop: a pass, then another at once if the
-            // epoch moved during it, else a sleep until its deadline.
-            loop {
-                let observed = measurement::worker_epoch(&self.fs);
-                let fs = self.fs.clone();
-                let (result, end) = engine::worker_pass(start, |begin| measurement::service_at(&fs, begin));
-                let _ = result;
-                let epoch = measurement::worker_epoch(&self.fs);
-                if epoch != observed {
-                    start = end;
-                    continue;
-                }
-                let deadline = measurement::worker_deadline(&self.fs, end);
-                engine::with(|engine| {
-                    engine.epoch = epoch;
-                    engine.pending = None;
-                    engine.timer = deadline.max(end + 1);
-                });
-                break;
-            }
+            let Some(start) = engine::worker_due(now) else { return };
+            engine::with(|engine| engine.pending = None);
+            worker_passes(&self.fs, start);
         }
     }
 
