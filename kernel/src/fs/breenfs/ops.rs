@@ -2847,9 +2847,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     fn replace_extent(&mut self, ino: u64, off: u64, bytes: &[u8]) -> Result<(), Error> {
         let mut crcs = Vec::new();
         crcs.try_reserve_exact(bytes.len() / BLOCK_SIZE).map_err(|_| Error::ENOMEM)?;
-        crcs.extend(bytes
-            .chunks_exact(BLOCK_SIZE)
-            .map(|bytes| { preemption_point(); crc32c::checksum(bytes) }));
+        crc32c::for_each_block(bytes.as_chunks::<BLOCK_SIZE>().0, |crc| {
+            crcs.push(crc);
+            Ok::<_, Error>(())
+        })?;
         let mut done = 0;
         let mut goal = self.data_goal(ino, off)?;
         while done < crcs.len() {
