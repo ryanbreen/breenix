@@ -174,9 +174,22 @@ pub fn fsync(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     let fd = world
         .open(file.as_bytes(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0o666)
         .expect("create sync");
+    // BREENFS_SIM_FSYNC_WRITERS=K: K other files each take a 4 KiB write
+    // that is not fsynced before each fsync (a single-threaded stand-in for
+    // concurrent writers, the case DEV-297(5c) is about). 0 by default.
+    let writers: usize = std::env::var("BREENFS_SIM_FSYNC_WRITERS").ok().and_then(|k| k.parse().ok()).unwrap_or(0);
+    let others: Vec<i32> = (0..writers)
+        .map(|k| {
+            let path = format!("{dir}/writer-{k}");
+            world.open(path.as_bytes(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0o666).expect("create writer")
+        })
+        .collect();
     let before = super::counters::Snapshot::take(world);
     let mut total = Timed::default();
     for i in 0..count {
+        for &other in &others {
+            world.write(other, &[i as u8; 4096]).expect("writer append");
+        }
         world.write(fd, &[i as u8; 4096]).expect("append");
         let one = timed(world, 1, |world| world.fsync(fd).expect("fsync"));
         total.ns += one.ns;
@@ -185,6 +198,9 @@ pub fn fsync(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     out.fsync = total;
     let after = super::counters::Snapshot::take(world);
     out.counters.push(("fsync".into(), before, after));
+    for other in others {
+        world.close(other).expect("close writer");
+    }
     world.close(fd).expect("close");
     world.remove_all(dir.as_bytes()).expect("remove sample");
 }

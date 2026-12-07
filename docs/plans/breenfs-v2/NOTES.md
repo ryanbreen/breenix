@@ -134,6 +134,46 @@ Rig check 1 (`rig-check-1.md`, one sitting, 3 pairs): fsync's paired median move
 move and the checkpoint-overlapped ones grew. That cause is open, and the simulator at the
 rig's fsync count does not reproduce it (iteration 21).
 
+## M2 calibration and first M2 pieces (2026-12-06, evening)
+
+Brief: DEV-297(7) calibration, then M2 in the simulator (5a-5d and the front end). State at the
+end of this round, for a fresh session:
+
+- **Calibration.** `tools/breenfs-sim/calibration.json` is the gate's output at 8eb31faf3 (quiet
+  host): create +1.9%, stat -19.4%, unlink -16.7%, fsync -13.2%, sequential-write +22.5%,
+  sequential-read -13.1% against rig check 1's before half (round-1 medians, `report.rs` `rig`;
+  the 42b5f29 values are kept as `rig_42b`). The mmap FS part (-72.2%) cannot be calibrated from
+  rig check 1's profile (no file-map case). Two counters miss (small-files commits, whose 21-25
+  reference is lane J's; path-cache invalidations, exact-match against a window holding the
+  rig's own report writes). Verdict: fail. Constants and their sources: design 9.3. Run the gate
+  with `tools/breenfs-sim/quiet-gate.sh WORKTREE OUT` (it waits for a
+  1-minute load below 8 and refuses a run that ends at 12 or more), then `breenfs-sim calibration
+  OUT/full.json --quick-secs S --full-secs S --out tools/breenfs-sim/calibration.json`; the notes
+  in calibration.json are commentary only.
+- **Clock.** Native segments use the thread's CPU clock (engine.rs `cpu_now`). Loaded hosts
+  still move rows 10-30%, so compare A/B runs taken back to back.
+- **New simulator tools.** `breenfs-sim sitting` (the rig sitting on one mount), per-syscall time
+  in the JSON (`sys.<name>.n` and `.ns`), the foreground mount-lock hold counter
+  (`locks.fg_holds`, `locks.fg_hold_ns`, device waits included), `BREENFS_SIM_PER_FILE=1` (5c)
+  and `BREENFS_SIM_FSYNC_WRITERS=K` (K other files written before each fsync).
+- **5d, group commit (done):** entry built under the mount lock, written and flushed outside
+  it, one entry in flight (design 3.8). Mount-lock hold per fsync 105.8 -> 4.9 us.
+- **5b, sequence-addressed records (done):** ring region, record numbers, superblock
+  `journal_head`/`journal_record` at bytes 320/328, fsync during a frozen checkpoint (design
+  3.7). Host test `journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome`.
+- **5c, per-file entries (measured, off):** `journal_apply::PER_FILE`. With 8 other writers,
+  8,320 against 41,088 bytes and 0.103 against 0.119 ms per fsync; on, the full crash set
+  fails 274 of 6,509 images on the whole-state prefix rule (design 3.9, open question 8).
+  The decision for review is the crash rule, not the code.
+- **5a, out-of-line data (not started):** design 3.3 and 3.4 hold the plan. It needs extent
+  writes of data outside a checkpoint, the `DataComplete` token type, and a crash mode that
+  reorders writes within a flush epoch (`tools/breenfs-sim/src/sim/crash.rs` builds subsets
+  per flush boundary; reordering is a new subset family).
+- **Front end (not started):** design 10.2 gives floors from the measured breakdown.
+- **Simulator limit found:** a checkpoint's freeze-to-install runs as one worker pass between
+  foreground calls, so row timings cannot show 5b's or 5d's concurrency gains, and the crash
+  suite does not fsync inside a frozen window (host tests cover that path).
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

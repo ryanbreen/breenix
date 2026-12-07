@@ -7329,8 +7329,19 @@ impl<W: Wait + 'static> BreenFs<W> {
         // them at replay (design 4.1).
         let frozen = pending.as_ref().filter(|_| !journal.frozen_logged);
         let layers = frozen.map(|pages| &pages.nodes).into_iter().chain(core::iter::once(&*dirty));
+        // DEV-297(5c), measurement only (`journal_apply::per_file`): the
+        // fsynced file's pages and those of each file a buffered rename moved.
+        let only = if super::journal_apply::per_file() {
+            let found = super::journal_apply::entry_files(node.ino, &records.bytes,
+                |dir, name| files.lookup(dir, name).ok());
+            let Some(found) = found else { return fallback(state, reason::ALLOCATION) };
+            Some(found)
+        } else {
+            None
+        };
         for (&ino, open) in layers.flat_map(|layer| layer.iter()) {
             if !open.pages.has_unlogged() { continue; }
+            if only.as_ref().is_some_and(|only| !only.contains(&ino)) { continue; }
             let inode = match files.inode(ino) {
                 Ok(inode) => inode,
                 Err(ops::Error::ENOENT) => continue,
@@ -7357,7 +7368,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         if named + pages == 0 {
             // Each change is already in a flushed entry, and no entry is in flight.
-            journal.frozen_logged = true;
+            if only.is_none() { journal.frozen_logged = true; }
             return JournalStep::Done(Some(Ok(journal.flushed())));
         }
         if !journal.fits(journal::entry_blocks(payload.len())) {
@@ -7370,9 +7381,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         let Some(slot) = journal.reserve(journal::entry_blocks(payload.len())) else {
             return fallback(state, reason::REGION_FULL);
         };
-        journal.frozen_logged = true;
+        if only.is_none() { journal.frozen_logged = true; }
         if let Some(records) = files.journal.as_mut() { records.taken(); }
-        for open in dirty.values_mut() { open.pages.logged(); }
+        match &only {
+            None => for open in dirty.values_mut() { open.pages.logged(); },
+            Some(only) => for ino in only {
+                if let Some(open) = dirty.get_mut(ino) { open.pages.logged(); }
+            },
+        }
         JournalStep::Write(slot, entry)
     }
     fn sync_generation(&self, deadline: Option<u64>, closing: bool) -> Result<(), Errno> {

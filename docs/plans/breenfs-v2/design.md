@@ -312,6 +312,41 @@ The simulator measures the mount-lock hold: in the fsync case 4.9 us per fsync, 
 105.8 us in M1, whose entry write and flush ran under the lock. fsync's own latency is
 unchanged (0.103 ms), since the bbench rows run one thread.
 
+### 3.9 Per-file entries (M2, measured and off)
+
+DEV-297(5c) asks that fsync log only the fsynced file's pages and the namespace records it
+depends on. This round implements the data half behind `journal_apply::PER_FILE` (off in the
+kernel; `BREENFS_SIM_PER_FILE=1` in the simulator): the entry still takes the whole record
+buffer, but carries DATA only for the fsynced file and for each file a buffered RENAME moved
+(3.6). Other files' pages stay unlogged and reach the media at the next checkpoint or in the
+entry of their own fsync.
+
+Measured in the simulator's fsync case, journal on, with `BREENFS_SIM_FSYNC_WRITERS=K` (K
+other files each take a 4 KiB write before each fsync; one thread):
+
+| K | Entry contents | Bytes written per fsync | fsync |
+|---|---|---|---|
+| 0 | each dirty file (M1 rule) | 8,192 | 0.103 ms |
+| 0 | per file | 8,192 | 0.103 ms |
+| 8 | each dirty file (M1 rule) | 41,088 | 0.119 ms |
+| 8 | per file | 8,320 | 0.103 ms |
+
+With per-file entries the full crash set fails 274 of 6,509 images, all on the checker's
+whole-state prefix rule (`allowed`); with them off it passes. Each failure listed has a write
+to another file that was not fsynced before the fsynced operation, in two families:
+
+- **Size without bytes.** `Append("a", 4096), Fsync("d/x")`: the append's size change is a
+  namespace record and goes in the entry, its page does not, so `a` recovers at the new size
+  without the appended bytes. Truncate grows the same way.
+- **Order.** `Overwrite("a", 1000, 3000), Create("c"), Fsync("c")`: `c` exists after recovery
+  but the earlier overwrite of `a` does not, so the recovered state is no operation's.
+
+3.1's statement already allows the second family ("data written without fsync can recover
+without the bytes whose writeback had not completed"), and arguably the first. The checker
+enforces the stronger whole-state rule, which M1's entries meet by logging each dirty file.
+Per-file entries and the whole-state rule cannot both hold, so which one M2 keeps is open
+question 8; the checker is unchanged.
+
 ## 4. The replay reserve
 
 Replaying logical records onto a copy-on-write checkpoint allocates nodes, so recovery
@@ -690,8 +725,7 @@ host tests run in vfs-host-tests (recovery_step.rs).
   is a stronger contract than per-file fsync and meets the overwriting-rename rule by
   construction; its cost is that an fsync can carry unrelated files' bytes (bounded by the
   256 KiB inline limit, beyond which it checkpoints).
-- fsync's journal write runs under the mount lock in M1; group commit (several fsyncs
-  sharing one entry and one flush) is M2 work.
+- fsync's journal write ran under the mount lock in M1; M2's group commit (3.8) moves it out.
 - Read-only mounts replay the journal into memory only when no writable mount of the device
   is live (3.1); with a live writer they follow its published checkpoints.
 - Writability is still decided on *M* before any write, and the certificate is then priced
@@ -704,7 +738,16 @@ host tests run in vfs-host-tests (recovery_step.rs).
 - The checkpoint rewrites the logged data into extents, so data is written twice (once in
   the entry, once at checkpoint); for small fsyncs the entry is the latency path and the
   checkpoint's write is amortized across many operations.
-- M2 was not started; 10.2 reports what limits each of its targets instead.
+- M2 in this round covers 5d (3.8), 5b (3.7) and 5c's data half behind an off switch (3.9).
+  5a (out-of-line data with the CRC-checked tail and the reordering crash mode) and the
+  front end (7) were not started; 10.2 gives the front end's floors from the measured parts,
+  and the create, unlink and stat targets are not met in this round.
+- 5c is built off by default rather than on, because it conflicts with the whole-state crash
+  rule (3.9, open question 8); the rule against weakening a check rules out turning it on
+  by relaxing the check.
+- The simulator runs a checkpoint's freeze-to-install as one worker pass between foreground
+  calls, so its rows cannot show the concurrency 5b and 5d buy (iteration 30); a host test
+  covers fsync inside a frozen checkpoint instead.
 - The rig check's journal switch is a build-time one (`BREENIX_BREENFS_JOURNAL=1` sets
   `cfg(breenfs_journal)` in kernel/build.rs, and boot mounts then set `FEATURE`) rather than
   a mount option, because the bench volume is the boot root, which no mount option reaches.
@@ -725,3 +768,21 @@ constants are confirmed against btree.rs before D10 retires.
    the writer's published checkpoints, not its journal-only fsyncs. M2's sequence-addressed
    records could let such a mount replay the entries after the published checkpoint, at the
    cost of re-reading the region at each publication.
+8. **Per-file entries against the whole-state crash rule (3.9).** Options: (a) keep M1's
+   rule (each entry logs each dirty file; K concurrent writers cost about K x 4 KiB per
+   fsync, 0.119 ms at K = 8 against 0.103); (b) adopt 3.1's statement as the checker's rule
+   (namespace operations a prefix, each file's bytes at least its last fsync's, any file's
+   bytes no newer than the crash), which per-file entries meet; (c) per-file entries that
+   also hold back other files' size records until their bytes are logged, which removes the
+   first family but not the second. The recommendation is (b), since 3.1 is the contract
+   already written and the second family is the ordinary cost of per-file durability.
+9. **A simulator that overlaps the checkpoint with fsync.** Today freeze-to-install is one
+   worker pass, so the frozen-window gains of 5b are measured by the host test alone. Splitting
+   the worker pass at the device writes would let the rows show them; it changes each row's
+   worker timeline, so it needs a calibration rerun.
+10. **The mmap row.** Rig check 1 has no file-map profile, and its figure includes mapping
+   setup outside the filesystem. A rig sitting that profiles the file-map case, or a gate row
+   for the FS part only, is needed before an mmap number can be quoted.
+11. **5a's crash mode.** The plan is a subset family per flush epoch: the writes between two
+   flushes are applied in each order the device may persist them (within a bound on the
+   epoch's size), with data writes and the entry's tail CRC checked against each other.

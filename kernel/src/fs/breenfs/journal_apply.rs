@@ -23,6 +23,40 @@ pub fn feature() -> bool {
     FEATURE.load(Ordering::Relaxed)
 }
 
+/// DEV-297(5c), for measurement and design review: an fsync's entry
+/// carries the fsynced file's pages and those of each file a buffered
+/// rename moved, not each dirty file's. Off in the kernel: with it the
+/// recovered state is a prefix of the namespace operations but not of the
+/// data writes (design 3.9), which the crash checker's prefix rule refuses.
+pub static PER_FILE: AtomicBool = AtomicBool::new(false);
+
+pub fn per_file() -> bool {
+    PER_FILE.load(Ordering::Relaxed)
+}
+
+/// The files whose pages a per-file entry carries: `ino`, and the file each
+/// buffered RENAME record moved, found at its target name in `lookup`'s
+/// view (design 3.6: a rename's entry holds its source's bytes).
+pub fn entry_files(ino: u64, records: &[u8], lookup: impl Fn(u64, &[u8]) -> Option<u64>) -> Option<Vec<u64>> {
+    let mut files = Vec::new();
+    files.try_reserve(1).ok()?;
+    files.push(ino);
+    let mut reader = Reader::new(records);
+    while !reader.done() {
+        let (record, body) = reader.record()?;
+        if record != tag::RENAME {
+            continue;
+        }
+        if let Some(Record::Rename { to_dir, to, .. }) = Record::decode(record, body) {
+            if let Some(moved) = lookup(to_dir, to).filter(|moved| !files.contains(moved)) {
+                files.try_reserve(1).ok()?;
+                files.push(moved);
+            }
+        }
+    }
+    Some(files)
+}
+
 /// Recoveries that applied at least one entry, and the entries applied.
 pub static REPLAYS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 pub static REPLAYED_ENTRIES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
