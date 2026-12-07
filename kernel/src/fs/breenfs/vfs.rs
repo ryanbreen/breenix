@@ -5139,8 +5139,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         let node = VNode::with_map(self.inner.id, ino, inode.created_generation, inode.size, times, fs, map, pin)?;
         Arc::try_new(node).map_err(|_| Errno(ENOMEM))
     }
-    fn open_locked(&self, state: &mut MountState<W>, ino: u64) -> Result<Arc<VNode>, Errno> {
-        let inode = state.inode(ino)?;
+    fn open_locked(&self, state: &mut MountState<W>, ino: u64, known: Option<&Inode>) -> Result<Arc<VNode>, Errno> {
+        // A caller can pass the inode it resolved in this same mount-lock
+        // hold, so validation and open use one view of its size and identity.
+        let inode = match known {
+            Some(inode) => *inode,
+            None => state.inode(ino)?,
+        };
         #[cfg(test)]
         super::preempt::context::observe(super::preempt::context::Event::BeforeOpenPin);
         if let Some(node) = state.nodes.get(&ino).and_then(|n| n.vnode(state.overlay.as_deref()))
@@ -5230,7 +5235,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     {
         let Some(readers) = self.inner.overlay.get() else { return Ok(None) };
         let pin = readers.pins.lock().get((ino, inode.created_generation));
-        if pin.is_some() { self.open_locked(state, ino)?; }
+        if pin.is_some() { self.open_locked(state, ino, None)?; }
         Ok(pin)
     }
     fn remove_entry(
@@ -6971,7 +6976,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     ) -> Result<Option<(ExactAdmission<'_, W>, Arc<VNode>)>, Errno> {
         let Some(exact) = self.begin_deferred_exact(cost)? else { return Ok(None) };
         let mut state = self.drain_deferred()?;
-        let attached = self.open_locked(&mut state, ino)?;
+        let attached = self.open_locked(&mut state, ino, None)?;
         Ok(Some((exact, attached)))
     }
 
@@ -8637,7 +8642,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     }
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno> {
         if let Some(opened) = self.open_deferred(ino, None) { return opened; }
-        self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| fs.open_locked(state, ino)))
+        self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| fs.open_locked(state, ino, None)))
     }
     fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Errno> {
         if let Some(found) = self.read_deferred(dir, |view, store| view.lookup(store, dir, name)) { return found; }
@@ -8652,7 +8657,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| {
             let result = state.files.lookup(dir.ino, name);
             let ino = state.observed(result)?;
-            fs.open_locked(state, ino)
+            fs.open_locked(state, ino, None)
         }))
     }
     fn pathname_cache(&self, ino: u64) -> Option<&PathCache> {
@@ -8814,9 +8819,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         // Read-only reads in no-wait passes (review M5 on #3310).
         let (size, opened, writable) = self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| {
-            let size = state.regular(node.ino)?.size;
+            let inode = state.regular(node.ino)?;
             // A failed writable mount must still flush through sync's EIO path.
-            Ok((size, fs.open_locked(state, node.ino)?, state.committer.is_some()))
+            Ok((inode.size, fs.open_locked(state, node.ino, Some(&inode))?, state.committer.is_some()))
         }))?;
         let transfer = Mapping {
             fs: self.clone(),

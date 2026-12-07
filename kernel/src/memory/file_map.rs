@@ -4074,10 +4074,10 @@ pub mod fill_window {
     }
 }
 
-/// A population's transfer lease and its claim (`PageClaim`).
+/// A population's transfer lease and the claim on any pages it populates.
 pub(crate) struct Population {
     file: Box<dyn MappingIo>,
-    _claim: PageClaim,
+    _claim: Option<PageClaim>,
 }
 
 impl core::ops::Deref for Population {
@@ -4098,7 +4098,7 @@ pub(crate) fn populate(
 ) -> Result<Population, MapError> {
     let file = handle.filesystem.mapping_io(handle).map_err(MapError::Io)?;
     let claim = populate_through(handle, &*file, first, count)?;
-    Ok(Population { file, _claim: claim })
+    Ok(Population { file, _claim: Some(claim) })
 }
 
 /// `populate` for a reader with readahead state `stream`, mmap's descriptor
@@ -4156,7 +4156,12 @@ pub(crate) fn populate_for_mmap(
     stream: Option<&SpinLock<Readahead>>,
     eager: bool,
 ) -> Result<Population, MapError> {
-    let count = if eager { count } else { 0 };
+    if !eager {
+        // Publication still needs a transfer lease. Before the first fault
+        // there are no cache pages for this mapping to keep against eviction.
+        let file = handle.filesystem.mapping_io(handle).map_err(MapError::Io)?;
+        return Ok(Population { file, _claim: None });
+    }
     match stream {
         Some(stream) => populate_stream(handle, first, count, stream),
         None => populate(handle, first, count),
