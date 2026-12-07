@@ -6502,6 +6502,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // the generation is still open, as after a refused write group.
                 Err(Errno(ENOMEM)) => {
                     state.orphan_floor = floor;
+                    state.orphans_asked = orphans;
                     return refused(state, Errno(ENOMEM));
                 }
                 Err(error) => {
