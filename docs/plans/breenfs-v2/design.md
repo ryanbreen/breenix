@@ -678,6 +678,60 @@ rising to 12.89 during the run), the walk is 1.878 ms per 10,000 files against t
 12.06 us, unlink 6.68 and stat 1.681 are above the quiet run's 10.57, 5.85 and 1.333 because
 the load rose. Crash full 10,216/0, ENOSPC and faults 0 failures.
 
+### 7.2 Cancellation (DEV-302(5), simulator only)
+
+Also only in draft #3594. An unlink of a file whose create the open generation's deferred list
+still holds cancels that create, rather than deferring a removal for the checkpoint to apply
+after the create.
+
+- **Which creates.** The overlay keeps a birth per file the front end creates
+  (`front::Birth`): the create's index in the deferred list, its journal record number and
+  the indices of up to six later inode edits of the file (`BIRTH_EDITS`). A freeze, which
+  moves the list, and a settle, which applies it, bump the overlay's stamp and so end the
+  births made before them. An unlink cancels when the birth is current, the file has at most
+  six edits, the journal is not refused, and no journal entry written so far holds the
+  create's record (`birth.record >= records.first`, `front_cancellable`).
+- **An fsynced create is not cancelled.** An fsync that writes an entry takes the whole
+  record buffer (`JournalRecords::taken`), so after the fsync of this file or of any other
+  dirty file the create's record is below `first` and the unlink takes the ordinary front
+  path. An fsync of a clean file writes no entry and leaves the create cancellable; the
+  ENOSPC case `front-cancel` checks both.
+- **What changes.** The create becomes `Change::Vanished { dir, ino, at }` and the file's
+  edits become `Change::Cancelled`. At the checkpoint, `Vanished` advances the tree's next
+  inode number and the directory's next index and sets the directory's times
+  (`Files::front_vanished`, which refuses with EIO unless the tree's next inode number is the
+  file's), so the numbers the tree hands out next, and readdir cookies, are those a replay of
+  the journal would give; `Cancelled` applies no change. The overlay marks the name removed,
+  keeps the inode with no links, and records the directory's new size and times; the unlink
+  takes the orphan pin and forgets the cache, as the front unlink does.
+- **Appended records.** The create's and edits' journal records stay where they are (record
+  numbers are positions other births hold) and the unlink appends its `Remove` record, so a
+  recovery that replays the journal before the checkpoint runs create, edits and removal and
+  reaches the state the cancelled apply leaves. The checkpoint writes no record of its own for
+  the cancelled file.
+- **Blocks.** The file's create is not applied to the tree, so it holds no tree blocks. Its create
+  grant and any data grant stay in the open generation's ledger and settle at that
+  generation's preparation, as the front end's other grants do (7.1, "Space"); its dirty pages go
+  with the unlinked file's cache. The bound counts live changes only (`front_live`: the list
+  less its `Cancelled` entries), capped at twice FRONT_MAX entries.
+- **Checks.** The crash corpus gains ten create-and-unlink workloads (with and without data,
+  a 70,000-byte file, a re-created name, two creates, an fsynced create, a create another
+  file's fsync logged, a checkpoint between), appended after the others so their seeds stay;
+  they are recorded from a second run with no snapshot between operations, since a
+  snapshot's file reads settle the front end. Crash small: 294 of 294 with 8 cancellations.
+  Two mutants fail it: without the unlink's `Remove` record, 8 images; without the
+  directory's next index, `front-cancel`'s cookie check.
+- **Effect.** At reduced scale 6,300 of 12,012 unlinks cancel and the changes the
+  checkpoints apply drop from 30,117 to 23,880. In the sittings before #3610 (iterations
+  84-89, on the v1 image the mount converted), the base had full-list stalls, samples where
+  an unlink waited for a whole commit (unlink.fs 17-18 us), and the head had none (2.4-4.0
+  us in each sample). On the journalled image of the final sittings neither side stalls, and
+  the front unlink is 4.40-4.59 us against the base's 4.11-4.40 (design 12 Q16). At full
+  scale most unlinks come after a freeze has ended their births (6,025 of 60,006 cancel in
+  one run), since a sample's 10,000 creates fill the request threshold first; raising
+  FRONT_MAX fourfold so a sample fits in one generation made namei and the write slower
+  (iteration 86).
+
 ## 8. Memory interface (FS and memory sub-lanes)
 
 The contract between the FS sub-lane and the memory sub-lane. Names are the proposed Rust
@@ -1094,6 +1148,25 @@ constants are confirmed against btree.rs before D10 retires.
    syscall entry, copy-in and credentials (0.72 + 0.28 us). Should M2's targets be re-set per
    part (the filesystem's own operation against Linux's), with namei, descriptor and
    path-cache work owned by the VFS lanes, or should the front end take on those parts?
+
+   Result of the DEV-302 round at a42855f3c (iterations 79-92). Kept: cancellation (7.2),
+   the grant's 64-number inode runs (C1), the create's directory-only refresh (C2) and, in the
+   simulator only, a write's part size read without the state lock (W1, a lock per write the
+   kernel does not take). The create's notification share (C3) was reverted: it moved the
+   drain into the next holder, which in `full` was the timed walk (1.8 -> 3.0 ms per 10,000).
+   Final sittings on the journalled image (2 alternating pairs, 24 samples each, load 5.5
+   rising to 11.8), base 493f503ea against head: front create 3.20 and 3.55 against 3.34 and
+   3.47 us (ratio to namei 1.95, 2.23 against 2.08, 2.11); front unlink 4.11 and 4.40 against
+   4.40 and 4.59 us (2.51, 2.77 against 2.74, 2.80); write 4.14 and 4.06 against 3.71 and 3.85
+   us (2.53, 2.55 against 2.31, 2.34). Neither target is met, and only the write moved. The
+   create's sum in the head sittings is 10.3-10.6 us (namei 1.61-1.64, descriptor and syscall
+   1.28-1.30, front create, write, close 0.31), so rig check 2 was not taken. Earlier the same
+   evening, at lower load, the sum read 6.7-7.1 us (iteration 89's sittings). In those
+   sittings and in iteration 85's, the pieces move together with whether a checkpoint runs
+   beside the foreground: a mount-lock acquisition then costs about 0.3 us (diag 6), and
+   namei, write and stat.cached rise with it. The 1.5 us create is below the sum of its
+   remaining parts in this simulator: lock 0.3-0.5, name check 0.25, the overlay and new
+   node 0.74, publish 0.41, the share 0.3, the rest 0.1-0.2 each (diag 4).
 17. **The walk with the front end.** Decided in the lane (iterations 66-67): neither option.
    The settle came from `parent()` (a listing's `..`) and applied the open generation's list,
    not a frozen one. `parent()` now reads through the overlay, and the walk is 1.878 ms per

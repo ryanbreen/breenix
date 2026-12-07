@@ -380,6 +380,59 @@ front unlink (`sys.unlink.fs`) 4.66 -> 2.33 us. Iterations 68-77.
   failures (`verify-178ef58c9/summary.txt` in the cache directory, run by `verify3.sh TAG`,
   which sets the job limits itself).
 
+## DEV-302 round (2026-12-07, evening)
+
+Brief: DEV-302(5). Move parts of create out of the call where that cuts the front create
+toward 1.5 us (DEV-301(2)); cancel a create and its unlink in the same open generation with
+its crash-consistency work; take rig check 2 only when the summed pieces predict a create at
+or below 6 us. Iterations 79-93.
+
+- **Merges.** origin/main at 17db35156 (#3608 journal fixes, #3609 VFS fast path; the
+  simulator's open and stat keep main's structure with this branch's part counters) and at
+  5ec604281 (#3610, #3612 and the data-block checksum interleave; `open` keeps the front-end
+  pass and takes main's `open_locked` argument).
+- **Cancellation (8bd1666fe, design 7.2).** Births in the overlay, `Change::Vanished` and
+  `Change::Cancelled`, `Files::front_vanished`, `front_cancellable` and `front_cancel`; the
+  ten CANCEL crash workloads recorded from a quiet second run; the ENOSPC case
+  `front-cancel`; mutants `noremove` and `noindex` each caught (`m2f/mut_cancel.py`).
+- **Create cuts (c8c2b7626).** The grant prices a run of 64 inode numbers in one walk
+  (`object_nodes` takes a range); the create refreshes only the directory in `edited`. Split
+  (diag 4 and 5): grant 258 -> 96 ns. The third cut, no share of node notifications in the
+  front create, was reverted in a42855f3c: the timed walk's opens drained the setup creates'
+  notifications instead (walk 1.8 -> 3.0 ms per 10,000, iteration 92).
+- **Simulator fidelity (a53e81e24).** Under cfg(test) `write_part_bytes` locked the state to
+  read the dirty pool, a lock per write the kernel does not take; the mount keeps a
+  test-only pool handle. Write-entry 0.38 -> 0.003 us.
+- **Reverted for no change or worse:** the publication request on the deferred list's length (84);
+  FRONT_MAX 65,536 (86: namei and write slower with the bigger overlay); the overlay's name
+  map keyed by directory and hash inline (88, patch in `m2f/nk1.patch`).
+- **Sittings are bimodal by the worker, not by the code (85).** In samples where the unlinks
+  stall on a full list (the merge base only), the checkpoint runs while the foreground waits,
+  and the other pieces are low (namei 0.70, write 1.91 us). With a checkpoint running beside
+  the foreground, each mount-lock acquisition costs about 0.3 us (diag 6) and namei, write and
+  stat.cached rise together. Compare A/B sittings mode for mode, and read
+  `sitseries.py` (per-sample pieces) and `sitkeys.py PREFIX` (detail keys side by side).
+- **Pieces against the targets.** Final sittings at a42855f3c on the journalled image, base 493f503ea
+  against head (2 pairs, load 5.5 -> 11.8): front create 3.20, 3.55 -> 3.34, 3.47 us (target
+  1.5); front unlink 4.11, 4.40 -> 4.40, 4.59 us (target 2.33); write 4.14, 4.06 -> 3.71,
+  3.85 us. Neither target is met; only the write moved (W1).
+- **Rig check 2 not taken.** The create's sum in the final sittings is 10.3-10.6 us; at lower
+  load in iteration 89's sittings it read 6.7-7.1 us. Both are above 6 us.
+- **The simulator's image after #3610.** The simulator uses the journal only on a
+  journalled image; its default image (the rig's root for main 42b5f29d0) is v1, and a `full`
+  on it measures the v1 path (fsync 0.572 ms). Pass a converted clone:
+  `BREENFS_SIM_IMAGE=<cache>/root-42b5f29d0-journal.raw` (made with `cp -c` and
+  `tools/breenfs/target/release/breenfs-convert`); `verify3.sh`, `verify4.sh` and
+  `sitab.sh` set it.
+- **Host-test budget race.** `d8_accepted_prefix_retries_while_the_normal_heap_is_refusing`
+  failed once in a parallel breenfs-host-tests run at 8bd1666fe (ENOMEM from
+  `Deferred::new`) and passes alone: the D8 tests share the process-global workspace budget
+  (`kernel/src/memory/checkpoint.rs`, ram/8 with 8 MiB per workspace). Not this branch's code.
+- **Checks at a42855f3c.** breenfs-host-tests 496 and vfs-host-tests 707 pass; six kernel
+  builds exit 0 with no new warnings; `full` on the journalled image: create 8.40 us, unlink
+  4.96, stat 0.946, fsync 0.104 ms, walk 2.039 ms per 10,000; crash full 10,314/0; ENOSPC and
+  faults 0 failures (`verify-a42855f3c/summary.txt`).
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
