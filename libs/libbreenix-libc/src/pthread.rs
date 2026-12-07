@@ -597,15 +597,14 @@ unsafe fn close_malloc_cache(p: *mut Thread, reaping: bool) -> bool {
     })
 }
 
-/// The ID malloc_thread_id reports for a fork child's survivor once
-/// __breenix_after_fork has stored the child's thread ID in its descriptor.
+/// The kernel's thread ID, independent of a descriptor borrowed by a clone
+/// or inherited by a fork child.
 pub(crate) fn fork_child_thread_id() -> u32 {
     tid()
 }
 
 /// In a fork child: the thread ID the survivor had in the parent, which
 /// libbreenix's fork records; 0 when it recorded no ID.
-#[cfg(target_arch = "aarch64")]
 pub(crate) fn fork_parent_thread_id() -> u64 {
     libbreenix::process::take_fork_parent_thread_id()
 }
