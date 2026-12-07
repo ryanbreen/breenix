@@ -122,6 +122,8 @@ class MeasurementRig(rig.Rig):
                 for arg in super().compile_env("breenix", case)[1:]
             ]
             env.append("MEASURE_TC_TRACE=1")
+        elif system == "linux":
+            env.append(f"RUSTC={rig.LINUX_TOOLCHAIN}/rustc")
         return [*env, f"RUSTC_WRAPPER={self.runners[system]}",
                 f"MEASURE_TC_RUSTC_LOG={self.usage_log}"]
 
