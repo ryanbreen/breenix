@@ -891,6 +891,37 @@ pub(super) fn reservation_nodes<S: NodeStore>(
     Ok(count)
 }
 
+/// Each node from a generation other than `generation` whose key range can
+/// hold `object`'s items, by address: the nodes a sorted apply of keys of
+/// `object` can copy (BreenFS v2 design 7.1). Leaves are named by their
+/// parents' pointers and are not read. `each` returns false to stop the
+/// walk, which then returns false.
+pub(super) fn object_nodes<S: NodeStore>(
+    store: &S,
+    root: BlockPtr,
+    object: u64,
+    generation: u64,
+    each: &mut dyn FnMut(u64) -> bool,
+) -> Result<bool, Error> {
+    if root.generation != generation && !each(root.addr) {
+        return Ok(false);
+    }
+    if root.level == 0 {
+        return Ok(true);
+    }
+    let node = store.read_node(root)?;
+    for (i, child) in node.children.iter().enumerate() {
+        preemption_point();
+        if child.key.object > object || node.children.get(i + 1).is_some_and(|next| next.key.object < object) {
+            continue;
+        }
+        if !object_nodes(store, node.child(i), object, generation, each)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// A tree's nodes from generations before `generation`, while they stay
 /// within `budget` (an empty result past it). A leaf counts by its parent's pointer, so only internal
 /// nodes are read: about one read per 441 nodes counted.

@@ -45,12 +45,26 @@ pub(super) enum Phase {
     Cleanup,
     Completion,
     MountExcluded,
-    #[cfg(not(test))]
-    #[cfg(feature = "profile")]
+    #[cfg(any(test, feature = "profile"))]
     ForegroundLockWait,
-    #[cfg(not(test))]
-    #[cfg(feature = "profile")]
+    #[cfg(any(test, feature = "profile"))]
     ForegroundMaterialize,
+    // Write-path stages (BreenFS v2 design 7.2): entry checks before
+    // admission, admission (mount lock, replay share, split mark), page
+    // preparation, the inode edit, the copy into the cache and the
+    // attribute snapshot.
+    #[cfg(any(test, feature = "profile"))]
+    WriteEntry,
+    #[cfg(any(test, feature = "profile"))]
+    WriteAdmit,
+    #[cfg(any(test, feature = "profile"))]
+    WritePages,
+    #[cfg(any(test, feature = "profile"))]
+    WriteInode,
+    #[cfg(any(test, feature = "profile"))]
+    WriteCopy,
+    #[cfg(any(test, feature = "profile"))]
+    WriteAttrs,
 }
 const OPS: &[&str] = &[
     "create",
@@ -85,12 +99,22 @@ const PHASES: &[&str] = &[
     "cleanup",
     "completion",
     "mount-excluded",
-    #[cfg(not(test))]
-    #[cfg(feature = "profile")]
+    #[cfg(any(test, feature = "profile"))]
     "foreground-lock-wait",
-    #[cfg(not(test))]
-    #[cfg(feature = "profile")]
+    #[cfg(any(test, feature = "profile"))]
     "foreground-materialize",
+    #[cfg(any(test, feature = "profile"))]
+    "write-entry",
+    #[cfg(any(test, feature = "profile"))]
+    "write-admit",
+    #[cfg(any(test, feature = "profile"))]
+    "write-pages",
+    #[cfg(any(test, feature = "profile"))]
+    "write-inode",
+    #[cfg(any(test, feature = "profile"))]
+    "write-copy",
+    #[cfg(any(test, feature = "profile"))]
+    "write-attrs",
 ];
 struct Slot {
     started: AtomicU64,
@@ -338,6 +362,12 @@ fn now() -> u64 {
     }
     #[cfg(test)]
     {
+        // A host clock installed by tools/breenfs-sim is its virtual clock:
+        // spans are then on the same timeline as its syscall times.
+        let installed = super::monotonic_ns();
+        if installed != 0 {
+            return installed;
+        }
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         START
             .get_or_init(std::time::Instant::now)

@@ -144,10 +144,11 @@ pub fn print_table(run: &Value) {
         use crate::breenfs::front::counters as c;
         use std::sync::atomic::Ordering::Relaxed;
         println!(
-            "front: creates {}, unlinks {}, inode edits {}, applied at checkpoints {}, materialized {} ({} changes), full-list waits {}, declines {:?}",
+            "front: creates {}, unlinks {}, inode edits {}, applied at checkpoints {}, materialized {} ({} changes), full-list waits {}, declines {:?}, priced nodes {}, grant blocks settled at preparation {}",
             c::CREATES.load(Relaxed), c::UNLINKS.load(Relaxed), c::INODE_EDITS.load(Relaxed),
             c::APPLIED_CHANGES.load(Relaxed), c::MATERIALIZED.load(Relaxed), c::MATERIALIZED_CHANGES.load(Relaxed),
             c::WAITS.load(Relaxed), c::DECLINES.each_ref().map(|d| d.load(Relaxed)),
+            c::PRICED_NODES.load(Relaxed), c::SETTLED_BLOCKS.load(Relaxed),
         );
     }
     println!("wall {:.1} s", run["wall_secs"].as_f64().unwrap_or(0.0));
@@ -162,6 +163,12 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
     for row in run["rows"].as_array().into_iter().flatten() {
         let (Some(rig), Some(sim)) = (row["rig"].as_f64(), row["sim"].as_f64()) else { continue };
         let error = (sim - rig) / rig * 100.0;
+        // DEV-299(3d): the mmap row is reported but not gated until M3
+        // changes mapping; the rig's headline carries it.
+        if row["row"].as_str().is_some_and(|name| name.starts_with("memory.driver-mmap")) {
+            rows.push(json!({"row": row["row"], "rig": rig, "sim": sim, "error_pct": round(error), "gated": false}));
+            continue;
+        }
         pass &= error.abs() <= 25.0;
         rows.push(json!({"row": row["row"], "rig": rig, "sim": sim, "error_pct": round(error), "pass": error.abs() <= 25.0}));
     }

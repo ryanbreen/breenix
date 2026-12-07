@@ -105,6 +105,9 @@ pub struct Counters {
     pub device_wait_fg_ns: u64,
     pub device_wait_wk_ns: u64,
     pub modeled_ns: u64,
+    /// Mount-lock holds by the innermost cost phase open on the holding
+    /// line when the hold began ("wk:" or "fg:" then op.phase): count, ns.
+    pub holds_by_phase: std::collections::BTreeMap<String, (u64, u64)>,
 }
 
 struct Inline {
@@ -127,6 +130,18 @@ pub struct Engine {
     holds: Vec<(u64, u64)>,
     hold_start: Option<u64>,
     fg_hold_start: Option<u64>,
+    /// Open cost phases on each line, innermost last, and the label each
+    /// line's current hold is attributed to: the first phase begun inside
+    /// the hold, else the innermost one open when it began.
+    phases: [Vec<(&'static str, &'static str)>; 2],
+    hold_label: [Option<(&'static str, &'static str)>; 2],
+    hold_relabeled: [bool; 2],
+    /// The mounted filesystem's state lock (`measurement::state_lock`). A
+    /// worker hold of any other mount lock (the device's publication lock)
+    /// neither delays a foreground attempt nor counts as a mount-lock hold.
+    pub state_lock: Option<usize>,
+    /// The worker's holds of those other locks: lock, start.
+    private_holds: Vec<(usize, u64)>,
     since_flush_bytes: u64,
     since_flush_calls: u64,
     debt: f64,
@@ -157,6 +172,11 @@ impl Engine {
             holds: Vec::new(),
             hold_start: None,
             fg_hold_start: None,
+            phases: [Vec::new(), Vec::new()],
+            hold_label: [None, None],
+            hold_relabeled: [false, false],
+            state_lock: None,
+            private_holds: Vec::new(),
             since_flush_bytes: 0,
             since_flush_calls: 0,
             debt: 0.0,
@@ -530,11 +550,44 @@ fn observe(event: Event) {
             Event::Acquire(_) if engine.line == Line::Fg => {
                 if engine.fg_hold_start.is_none() {
                     engine.fg_hold_start = Some(engine.now());
+                    engine.hold_label[0] = engine.phases[0].last().copied();
+                    engine.hold_relabeled[0] = false;
+                }
+            }
+            Event::Acquire(lock) if engine.line == Line::Wk && engine.state_lock.is_some_and(|state| state != lock) => {
+                let at = engine.now();
+                engine.private_holds.push((lock, at));
+            }
+            Event::Release(lock) if engine.line == Line::Wk && engine.state_lock.is_some_and(|state| state != lock) => {
+                if let Some(i) = engine.private_holds.iter().rposition(|&(l, _)| l == lock) {
+                    let (_, start) = engine.private_holds.remove(i);
+                    let end = engine.now();
+                    let slot = engine.c.holds_by_phase.entry("wk-private:publication-lock".to_string()).or_default();
+                    slot.0 += 1;
+                    slot.1 += end - start;
                 }
             }
             Event::Acquire(_) if engine.line == Line::Wk => {
                 if engine.hold_start.is_none() {
                     engine.hold_start = Some(engine.now());
+                    engine.hold_label[1] = engine.phases[1].last().copied();
+                    engine.hold_relabeled[1] = false;
+                }
+            }
+            Event::Phase { op, phase, begin } => {
+                let line = engine.line as usize;
+                if begin {
+                    engine.phases[line].push((op, phase));
+                    let held = if line == 0 { engine.fg_hold_start.is_some() } else { engine.hold_start.is_some() };
+                    if held && !engine.hold_relabeled[line] {
+                        engine.hold_label[line] = Some((op, phase));
+                        engine.hold_relabeled[line] = true;
+                    }
+                } else if let Some(at) = engine.phases[line].iter().rposition(|&p| p == (op, phase)) {
+                    engine.phases[line].remove(at);
+                }
+                if op == "commit" && phase == "publication" && !begin {
+                    engine.c.publications += 1;
                 }
             }
             Event::Release(_) if engine.line == Line::Wk => {
@@ -542,6 +595,10 @@ fn observe(event: Event) {
                     let end = engine.now();
                     engine.c.worker_holds += 1;
                     engine.c.worker_hold_ns += end - start;
+                    let label = engine.hold_label[1].take().map_or("wk:none".to_string(), |(o, p)| format!("wk:{o}.{p}"));
+                    let slot = engine.c.holds_by_phase.entry(label).or_default();
+                    slot.0 += 1;
+                    slot.1 += end - start;
                     if engine.holds.len() > 256 {
                         let floor = engine.fg;
                         engine.holds.retain(|&(_, b)| b > floor);
@@ -556,6 +613,10 @@ fn observe(event: Event) {
                     let end = engine.now();
                     engine.c.fg_holds += 1;
                     engine.c.fg_hold_ns += end - start;
+                    let label = engine.hold_label[0].take().map_or("fg:none".to_string(), |(o, p)| format!("fg:{o}.{p}"));
+                    let slot = engine.c.holds_by_phase.entry(label).or_default();
+                    slot.0 += 1;
+                    slot.1 += end - start;
                 }
                 if engine.pending.is_some() {
                     return;
@@ -564,9 +625,6 @@ fn observe(event: Event) {
                 if moved {
                     engine.pending = Some(engine.now());
                 }
-            }
-            Event::Phase { op: "commit", phase: "publication", begin: false } => {
-                engine.c.publications += 1;
             }
             _ => {}
         }

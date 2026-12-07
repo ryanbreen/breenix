@@ -1506,3 +1506,54 @@ fn journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome() {
         assert!(read(&recovered, &file, byte), "{name}: j did not recover as its fsynced {}", byte as char);
     }
 }
+
+// BreenFS v2 (DEV-299(3b)): once frozen N is prepared, its grants settle to
+// the FREE blocks its superblock consumes, before its writes and flush, so a
+// caller refused space while N is frozen retries then rather than at N's
+// install. Paused at N's first write, the ledger holds exactly what N's
+// install then takes from FREE.
+#[test]
+fn journal_frozen_grants_settle_at_preparation() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 299_030_101);
+    for name in [&b"s0"[..], b"s1", b"s2", b"s3"] {
+        let mut node = None;
+        fs.create_open(2, name, NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o644, 0, 0)),
+            &mut |prepared| { node = Some(prepared); Ok(()) }).unwrap();
+        write(&fs, &node.unwrap(), b'S');
+    }
+    let (free_before, granted) = {
+        let state = fs.inner.state.lock();
+        assert!(state.journal.is_some() && state.pending.is_none());
+        (state.durable.free_blocks, state.grants.blocks)
+    };
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let (paused_tx, paused) = mpsc::channel();
+    let (resume, resume_rx) = mpsc::channel::<()>();
+    let worker = fs.clone();
+    let thread = thread::spawn(move || {
+        context::observer(Some(Box::new(move |event| {
+            if let Event::Phase { op: "commit", phase: "write-cached", begin: true } = event {
+                paused_tx.send(()).unwrap();
+                resume_rx.recv_timeout(CREATE_REPLAY_WATCHDOG).unwrap();
+            }
+        })));
+        let result = measurement::service(&*worker);
+        context::observer(None);
+        result
+    });
+    paused.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the publication did not reach its writes");
+    let (outstanding, open) = {
+        let state = fs.inner.state.lock();
+        assert!(state.pending.is_some());
+        (state.reservations.outstanding(), state.grants.blocks)
+    };
+    resume.send(()).unwrap();
+    thread.join().unwrap().unwrap();
+    let consumed = free_before - fs.inner.state.lock().durable.free_blocks;
+    assert!(consumed < granted, "N's grants ({granted}) leave nothing to settle against {consumed} consumed");
+    assert_eq!(outstanding, open + consumed,
+        "prepared N still held {} blocks of grants for {consumed} consumed", outstanding - open);
+}

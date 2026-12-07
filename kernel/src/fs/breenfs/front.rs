@@ -39,6 +39,10 @@ pub mod counters {
     pub static APPLIED_CHANGES: AtomicU64 = AtomicU64::new(0);
     /// Create or unlink waits for a freeze with the deferred list full.
     pub static WAITS: AtomicU64 = AtomicU64::new(0);
+    /// Tree nodes the front-end grants priced, and frozen generations' grant
+    /// blocks released at their preparation (`settle_prepared`).
+    pub static PRICED_NODES: AtomicU64 = AtomicU64::new(0);
+    pub static SETTLED_BLOCKS: AtomicU64 = AtomicU64::new(0);
     /// Declines by cause: a lookup error, the grant, unlink's open, link or
     /// trim check, then admission's (`MountState::front_admits`): the mount
     /// failed, a D8 overlay, a second root, staging, a tagged tree.

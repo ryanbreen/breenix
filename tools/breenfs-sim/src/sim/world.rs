@@ -298,6 +298,7 @@ impl World {
         let probe = fs.clone();
         engine::with(|engine| {
             engine.epoch = measurement::worker_epoch(&probe);
+            engine.state_lock = Some(measurement::state_lock(&fs));
             engine.epoch_probe = Some(Box::new(move || measurement::worker_epoch(&probe)));
         });
         let overlap = overlap_mode().then(|| OverlapWorker::start(fs.clone()));
@@ -317,7 +318,10 @@ impl World {
     pub fn unmount(mut self) {
         // A pass in flight finishes before the mount leaves the table.
         drop(self.overlap.take());
-        engine::with(|engine| engine.epoch_probe = None);
+        engine::with(|engine| {
+            engine.epoch_probe = None;
+            engine.state_lock = None;
+        });
         let _ = mount::unmount(self.mount_id, true);
     }
 

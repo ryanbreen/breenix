@@ -388,6 +388,11 @@ pub mod measurement {
         let observed = fs.inner.signal.worker.epoch();
         as_worker(fs, || fs.commit_due(now_ns)).map(|worked| (worked, fs.inner.signal.worker.epoch() != observed))
     }
+    /// The address of the mount's state lock, as its lock events name it
+    /// (tools/breenfs-sim tells it from the device's publication lock).
+    pub fn state_lock<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> usize {
+        &fs.inner.state as *const _ as usize
+    }
     /// The worker's wake epoch: a change asks the worker for a pass, as the
     /// kernel worker's wait sees it (tools/breenfs-sim schedules passes).
     pub fn worker_epoch<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
@@ -1532,12 +1537,15 @@ struct OpenFiles<W: Wait + 'static> {
     front_in_flight: bool,
     front_frozen: Option<Arc<Vec<Change>>>,
     front_frozen_applied: usize,
-    // Tree items the open generation's deferred changes edit, which its
-    // front-end grants are priced on (`MountState::front_grant`), the FS
-    // nodes counted at its first front-end grant, and the keys of the frozen
-    // generation's list, which the same checkpoint tree grows by first.
+    // Tree items the open generation's deferred changes edit, the objects
+    // whose items they are and the tree nodes those objects' key ranges
+    // span, which its front-end grants are priced on
+    // (`MountState::front_grant`), and the keys of the frozen generation's
+    // list, which the same checkpoint tree grows by first.
     front_keys: u64,
-    front_tree_nodes: Option<u64>,
+    front_space: u64,
+    front_objects: OrderedSet<u64>,
+    front_nodes: OrderedSet<u64>,
     front_frozen_keys: u64,
     // A generation installed while N+1's replay was pending: its overlay
     // entries leave once the open view holds them (`MountState::materialize`).
@@ -1941,7 +1949,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
             super::front::Name::Absent => true,
             super::front::Name::Unknown => false,
         };
-        let local = front.peek_inode(0, self.files.next_local_inode());
+        let local = self.front_next_inode();
         let mut parent = self.stored_inode(dir)?;
         if parent.mode & 0o170000 != 0o040000 || parent.nlink == 0 {
             return Err(ops::Error::ENOTDIR);
@@ -2094,9 +2102,21 @@ impl<W: Wait + 'static> OpenFiles<W> {
         super::front::counters::add(&super::front::counters::MATERIALIZED, 1);
         if let Some(front) = self.front.as_mut() { front.clear(); }
         // The open transaction holds them now; their grants stay retained.
-        self.front_keys = 0;
-        self.front_tree_nodes = None;
+        self.front_priced_reset();
         Ok(())
+    }
+    /// The inode number the front end's next create takes (`front_create`).
+    fn front_next_inode(&self) -> u64 {
+        let tree = self.files.next_local_inode();
+        self.front.as_ref().map_or(tree, |front| front.peek_inode(0, tree))
+    }
+    /// A new pricing for the front end: the tree holds the changes priced
+    /// so far (a settle), or a freeze moved them to the frozen generation.
+    fn front_priced_reset(&mut self) {
+        self.front_keys = 0;
+        self.front_space = 0;
+        self.front_objects.clear();
+        self.front_nodes.clear();
     }
     pub(super) fn put_inode(&mut self, ino: u64, inode: Inode) -> Result<(), ops::Error> {
         self.replay_bounds = None;
@@ -3422,6 +3442,9 @@ impl<W: Wait> MountState<W> {
             None => DirtyPages::default().reservation_runs(offset, length),
         };
         let reserved_metadata = open.map_or(0, |node| node.reserved_metadata);
+        if self.files.front_objects.contains(&ino) && self.files.front_inode(ino).is_some() {
+            return self.front_data_grant(new_pages, pages, extra, operation);
+        }
         // A first write that fits in page 0 of an empty file, whatever its
         // byte count, is one data block and one EXTENT: the pricing below
         // holds for it as for a single byte (DEV-285).
@@ -3565,31 +3588,82 @@ impl<W: Wait> MountState<W> {
     fn front_full(&self) -> bool {
         self.files.front_deferred.len() >= FRONT_MAX
     }
-    /// The front end's space grant for an operation that changes `keys` tree
-    /// items (design 4.2, no pricing walk). One checkpoint applies the
-    /// generation's deferred changes in one preparation transaction, which
-    /// copies each FS node at most once, so the generation's K keys cost at
-    /// most min(K paths of the tree's height plus a level of growth, the FS
-    /// nodes in use plus the nodes K items' splits add), with the SPACE
-    /// changes of those copies. Each operation is granted the increase of
-    /// that bound. The FS nodes are counted once per generation, at its
-    /// first front-end grant, from the internal nodes (no pricing walk per
-    /// operation).
-    fn front_grant(&mut self, keys: u64, operation: Operation) -> Result<Grant, AdmissionError> {
-        if self.files.front_tree_nodes.is_none() {
-            let nodes = self.files.files.tree_nodes();
-            self.files.front_tree_nodes = Some(self.observed(nodes)?);
-        }
-        let before = self.files.front_keys;
-        let after = before.checked_add(keys).ok_or(Errno(ENOSPC))?;
-        let blocks = self.front_budget(after)?.saturating_sub(self.front_budget(before)?);
+    /// The front end's grant for one operation (BreenFS v2 design 7.1). A
+    /// checkpoint applies the generation's deferred changes in one
+    /// preparation transaction, which copies each FS node at most once, and
+    /// the tree does not change under the open generation's deferred keys.
+    /// The generation's keys therefore cost at most the earlier-generation
+    /// nodes whose key ranges can hold their objects' items (each object's
+    /// nodes found once per generation, by a walk of its key range), plus a
+    /// split per FRONT_KEYS_PER_SPLIT new keys at each level for this list
+    /// and the frozen one applied first, with the SPACE changes of those
+    /// copies. Each operation is granted the increase of that bound.
+    fn front_grant(&mut self, keys: u64, objects: &[u64], operation: Operation) -> Result<Grant, AdmissionError> {
+        let mut fresh = Vec::new();
+        let walked = {
+            let files = &self.files;
+            objects.iter().filter(|object| !files.front_objects.contains(*object)).try_for_each(|&object| {
+                files.files.front_object_nodes(object, &mut |addr| {
+                    if !files.front_nodes.contains(&addr) {
+                        if fresh.try_reserve(1).is_err() {
+                            return false;
+                        }
+                        fresh.push(addr);
+                    }
+                    true
+                })
+            })
+        };
+        self.observed(walked)?;
+        fresh.sort_unstable();
+        fresh.dedup();
+        let new_objects = objects.iter().filter(|object| !self.files.front_objects.contains(*object)).count();
+        self.files.front_nodes.reserve_inserts(fresh.len()).map_err(|_| Errno(ENOMEM))?;
+        self.files.front_objects.reserve_inserts(new_objects).map_err(|_| Errno(ENOMEM))?;
+        let (before_keys, before_nodes) = (self.files.front_keys, self.files.front_nodes.len() as u64);
+        let after_keys = before_keys.checked_add(keys).ok_or(Errno(ENOSPC))?;
+        let after_nodes = before_nodes + fresh.len() as u64;
+        let space = self.files.front_space;
+        let blocks = self.front_budget(after_keys, after_nodes, space)?
+            .saturating_sub(self.front_budget(before_keys, before_nodes, space)?);
         self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         let grant = self.reserve_blocks(blocks, operation)?;
-        self.files.front_keys = after;
+        // The grant is given: the objects and nodes are this generation's.
+        for addr in fresh { self.files.front_nodes.insert_reserved(addr); }
+        for &object in objects { self.files.front_objects.insert_reserved(object); }
+        self.files.front_keys = after_keys;
+        super::front::counters::add(&super::front::counters::PRICED_NODES, after_nodes - before_nodes);
         Ok(grant)
     }
-    /// The blocks the generation's first `keys` deferred keys can need.
-    fn front_budget(&self, keys: u64) -> Result<u64, Errno> {
+    /// A data write to `ino`, whose create this generation's front end holds
+    /// and priced (`front_grant`): `pages` new pages in `runs` runs. The
+    /// checkpoint inserts their EXTENTs in the same preparation as the
+    /// create, on nodes the create's grant priced, so the write adds its
+    /// keys and its allocation's SPACE changes to the generation's bound and
+    /// is granted that increase and its data blocks.
+    fn front_data_grant(&mut self, new_pages: u64, pages: u64, extra: u64, operation: Operation)
+        -> Result<DataGrant, AdmissionError>
+    {
+        // At most one EXTENT per page, and the two bookends a run keeps.
+        let keys = pages.saturating_add(2);
+        let space = pages.saturating_add(1).saturating_mul(3);
+        let nodes = self.files.front_nodes.len() as u64;
+        let (before_keys, before_space) = (self.files.front_keys, self.files.front_space);
+        let (after_keys, after_space) = (before_keys.saturating_add(keys), before_space.saturating_add(space));
+        let metadata = self.front_budget(after_keys, nodes, after_space)?
+            .saturating_sub(self.front_budget(before_keys, nodes, before_space)?);
+        let blocks = new_pages.checked_add(metadata).and_then(|b| b.checked_add(extra)).ok_or(Errno(ENOSPC))?;
+        self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+        let grant = self.reserve_blocks(blocks, operation)?;
+        self.files.front_keys = after_keys;
+        self.files.front_space = after_space;
+        Ok(DataGrant { grant, metadata: 0, first_write_space: self.first_write_space, funded_debt: 0,
+            replay_space: Some(self.replay_space), drain_growth: pages.saturating_mul(511) })
+    }
+    /// The blocks the generation's first `keys` deferred keys can need, with
+    /// `nodes` earlier-generation nodes on their objects' key ranges and
+    /// `space` SPACE changes of data allocation.
+    fn front_budget(&self, keys: u64, nodes: u64, space: u64) -> Result<u64, Errno> {
         if keys == 0 {
             return Ok(0);
         }
@@ -3599,13 +3673,12 @@ impl<W: Wait> MountState<W> {
         // more, for this list and the frozen one the checkpoint applies first.
         let added = keys.saturating_add(self.files.front_frozen_keys);
         let growth = (height + 1).saturating_mul(1 + added / FRONT_KEYS_PER_SPLIT);
-        let in_use = self.files.front_tree_nodes.ok_or(Errno(EIO))?.saturating_add(growth);
-        let nodes = keys.saturating_mul(height + 2).min(in_use);
+        let nodes = nodes.saturating_add(growth);
         Estimate {
             data_blocks: 0,
             uncopied_fs_nodes: nodes,
             fs_levels: 0,
-            space_changes: nodes.saturating_mul(6).saturating_add(3),
+            space_changes: nodes.saturating_mul(6).saturating_add(3).saturating_add(space),
             space_height,
             space_nodes,
         }
@@ -3613,11 +3686,10 @@ impl<W: Wait> MountState<W> {
         .map_err(|_| Errno(ENOSPC))
     }
     /// Ask for a checkpoint once the deferred changes reach FRONT_REQUEST,
-    /// or when retained grants pass half the space above the reserve, as
-    /// `finish_metadata` does.
+    /// or when the open generation's grants pass half the space above the
+    /// reserve (`open_grants_due`).
     fn front_requests_publication(&self) {
-        let trigger = self.durable.free_blocks.saturating_sub(self.durable.global_reserve) / 2;
-        if self.files.front_deferred.len() >= FRONT_REQUEST || self.reservations.outstanding() > trigger {
+        if self.files.front_deferred.len() >= FRONT_REQUEST || self.open_grants_due() {
             self.signal.requested.store(true, Ordering::Release);
         }
     }
@@ -3737,6 +3809,16 @@ impl<W: Wait> MountState<W> {
         self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         self.reserve_blocks(blocks, operation)
     }
+    /// Whether retained grants pass half the space above the reserve. On a
+    /// journalled mount (BreenFS v2 design 6, #3588) only the open
+    /// generation's grants count: a frozen generation's grants settle at its
+    /// own install, and counting them asks for a checkpoint after each edit
+    /// while one runs, which cascades.
+    fn open_grants_due(&self) -> bool {
+        let trigger = self.durable.free_blocks.saturating_sub(self.durable.global_reserve) / 2;
+        let retained = if self.journal.is_some() { self.grants.blocks } else { self.reservations.outstanding() };
+        retained > trigger
+    }
     fn finish_metadata<T>(&mut self, objects: &[u64], reservation: impl Into<MetadataGrant>, result: Result<T, ops::Error>) -> Result<T, Errno> {
         let MetadataGrant { mut grant, replay_space } = reservation.into();
         if result.is_ok() {
@@ -3768,8 +3850,7 @@ impl<W: Wait> MountState<W> {
             else { self.reservations.release(grant); }
             // E24 coordinator ledger 558(x2): request background publication
             // before retained reservations force foreground admission to flush.
-            let trigger = self.durable.free_blocks.saturating_sub(self.durable.global_reserve) / 2;
-            if self.reservations.outstanding() > trigger {
+            if self.open_grants_due() {
                 self.signal.requested.store(true, Ordering::Release);
             }
         } else { self.reservations.release(grant); }
@@ -4298,6 +4379,9 @@ struct FrozenGeneration<W: Wait + 'static> {
     below_hold: bool,
     unchanged: bool,
     free_blocks: u64,
+    // A journalled (BreenFS v2) mount's generation: its grants settle to its
+    // prepared allocation before its writes (`settle_prepared`).
+    journalled: bool,
 }
 /// What one successful preparation built alongside the next Files view.
 struct Preparation<W: Wait + 'static> {
@@ -5054,7 +5138,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                     front_frozen: None,
                     front_frozen_applied: 0,
                     front_keys: 0,
-                    front_tree_nodes: None,
+                    front_space: 0,
+                    front_objects: OrderedSet::default(),
+                    front_nodes: OrderedSet::default(),
                     front_frozen_keys: 0,
                     front_installed: None,
                     journal: first_record.map(JournalRecords::starting),
@@ -5257,16 +5343,13 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     fn foreground_lock_raw(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
         let _wait = self.inner.costs.span(CostOp::Foreground, CostPhase::MountExclusion);
-        #[cfg(not(test))]
-        #[cfg(feature = "profile")]
+        #[cfg(any(test, feature = "profile"))]
         let wait = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundLockWait);
         let guard = self.inner.state.lock_interruptible();
-        #[cfg(not(test))]
-        #[cfg(feature = "profile")]
+        #[cfg(any(test, feature = "profile"))]
         drop(wait);
         let guard = guard?;
-        #[cfg(not(test))]
-        #[cfg(feature = "profile")]
+        #[cfg(any(test, feature = "profile"))]
         let _materialize = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundMaterialize);
         Ok(self.materialized(guard))
     }
@@ -5856,7 +5939,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let attrs = check(directory)?;
         let grant = {
             let _reservation = self.inner.costs.span(CostOp::Create, CostPhase::Reservation);
-            match state.front_grant(FRONT_CREATE_KEYS, Operation::Allocate) {
+            let objects = [dir, state.files.front_next_inode()];
+            match state.front_grant(FRONT_CREATE_KEYS, &objects, Operation::Allocate) {
                 Ok(grant) => grant,
                 Err(_) => {
                     super::front::counters::decline(1);
@@ -6009,7 +6093,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state.root_change(dir, &self.inner.root_frozen)?;
         let grant = {
             let _reservation = self.inner.costs.span(CostOp::Unlink, CostPhase::Reservation);
-            match state.front_grant(FRONT_UNLINK_KEYS, Operation::Unlink) {
+            match state.front_grant(FRONT_UNLINK_KEYS, &[dir, victim, ops::ORPHAN_OBJECT], Operation::Unlink) {
                 Ok(grant) => grant,
                 Err(_) => {
                     super::front::counters::decline(1);
@@ -6540,6 +6624,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let (start, stop) = (index * block, (index + 1) * block);
             start < old_size && (offset > start || end < stop)
         };
+        #[cfg(any(test, feature = "profile"))]
+        let pages_stage = self.inner.costs.span(cost, CostPhase::WritePages);
         let result = self.edit_pages(&mut state, node.ino, "write-read-metadata", &mut staged, |open, read| {
             open.cache.get_or_insert_with(|| node.map.downgrade());
             let pages = &open.pages;
@@ -6579,6 +6665,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 return Err(Errno(EIO).into());
             }
         };
+        #[cfg(any(test, feature = "profile"))]
+        drop(pages_stage);
+        #[cfg(any(test, feature = "profile"))]
+        let inode_stage = self.inner.costs.span(cost, CostPhase::WriteInode);
         state.finish_data(node.ino, grant, Ok(()))?;
         #[cfg(test)]
         if let Some(credits) = credits {
@@ -6610,6 +6700,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // write makes no other freeze condition true (DEV-130(2)).
             }
         }
+        #[cfg(any(test, feature = "profile"))]
+        drop(inode_stage);
+        #[cfg(any(test, feature = "profile"))]
+        let copy_stage = self.inner.costs.span(cost, CostPhase::WriteCopy);
         // The frozen generation keeps its bytes for the frames this write
         // shares with it (11.2), before the EOF transition or the write
         // changes them.
@@ -6630,6 +6724,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(test)]
         measurement::part_copied();
         state.share_pages(node.ino, written);
+        #[cfg(any(test, feature = "profile"))]
+        drop(copy_stage);
+        #[cfg(any(test, feature = "profile"))]
+        let _attrs_stage = self.inner.costs.span(cost, CostPhase::WriteAttrs);
         let snapshot = if inode.nblocks == 0 && self.pathname_cache(node.ino).is_some()
             && state.publication_trim != Some(node.ino)
             && state.frozen_pages().is_none_or(|frozen| !frozen.nodes.contains_key(&node.ino))
@@ -7208,9 +7306,37 @@ impl<W: Wait + 'static> BreenFs<W> {
             Err((_, Errno(ENOMEM))) if !protected => return self.park(frozen),
             Err((branch, error)) => return self.abandon(frozen, branch, error),
         };
+        self.settle_prepared(&mut frozen, prepared.prepared.superblock());
         self.write_and_install(frozen, group, prepared, protected)
     }
 
+    /// BreenFS v2 (DEV-299(3b)): once N is prepared, its allocation is known.
+    /// N+1 takes FREE blocks in its own preparation, after N installs (a
+    /// freeze waits while `pending` is set), so N's grants beyond the FREE
+    /// blocks N's superblock consumes
+    /// are released now, before N's writes and flush, and a caller refused
+    /// space while N was frozen retries at once instead of at N's install.
+    fn settle_prepared(&self, frozen: &mut FrozenGeneration<W>, prepared: &Superblock) {
+        if frozen.credits.is_some() || !frozen.journalled {
+            return;
+        }
+        let mut keep = frozen.free_blocks.saturating_sub(prepared.free_blocks);
+        if keep >= frozen.grants.blocks {
+            return;
+        }
+        let mut settled = 0;
+        for grant in frozen.grants.list.iter_mut() {
+            let blocks = grant.blocks().min(keep);
+            keep -= blocks;
+            settled += grant.blocks() - blocks;
+            if frozen.ledger.settle(grant, blocks).is_err() {
+                return;
+            }
+        }
+        frozen.grants.blocks = frozen.grants.list.iter().map(Grant::blocks).sum();
+        super::front::counters::add(&super::front::counters::SETTLED_BLOCKS, settled);
+        self.inner.signal.wake_waiters();
+    }
     // The install can hold both the successor and retired views. Allocate
     // those stack slots only once preparation and its trial views are gone.
     #[inline(never)]
@@ -7919,8 +8045,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.files.front_frozen_applied = 0;
         }
         // N's front-end grants move with N's grants.
-        state.files.front_frozen_keys = core::mem::take(&mut state.files.front_keys);
-        state.files.front_tree_nodes = None;
+        state.files.front_frozen_keys = state.files.front_keys;
+        state.files.front_priced_reset();
         if let Some(namespace) = state.files.front.as_mut() {
             namespace.advance(commit.generation() + 1);
         }
@@ -7981,6 +8107,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             below_hold: state.below_hold(),
             unchanged,
             free_blocks: state.durable.free_blocks,
+            journalled: state.journal.is_some(),
         }))
     }
     /// Frozen N failed before install: fail the mount, N+1's receipts with
@@ -9897,6 +10024,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let result = (|| -> Result<WriteResult, WriteError> {
             let _mutation = i7::exception("mutation");
             let _operation = self.inner.costs.span(CostOp::Write, CostPhase::Operation);
+            #[cfg(any(test, feature = "profile"))]
+            let entry = self.inner.costs.span(CostOp::Write, CostPhase::WriteEntry);
             self.check_node(node)?;
             if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
                 return Ok(written);
@@ -9908,8 +10037,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             // claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs a_read_sees_all_of_a_concurrent_two_page_write_or_none.
             let _io = node.map.io_exclusive();
             let part = self.write_part_bytes();
+            #[cfg(any(test, feature = "profile"))]
+            drop(entry);
             if bytes.len() <= part {
+                #[cfg(any(test, feature = "profile"))]
+                let admit = self.inner.costs.span(CostOp::Write, CostPhase::WriteAdmit);
                 let state = self.admit_data(node.ino, touched_bytes(bytes.len()), Split::No, CostOp::Write)?;
+                #[cfg(any(test, feature = "profile"))]
+                drop(admit);
                 return self.write_part(CostOp::Write, state, node, req, bytes);
             }
             // N2, 11.5a: admit a larger call part by part so its dirty pages stay

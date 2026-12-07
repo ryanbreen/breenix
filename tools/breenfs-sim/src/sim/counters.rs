@@ -90,6 +90,10 @@ impl Snapshot {
         ] {
             values.insert(name.into(), value);
         }
+        for (label, (n, ns)) in &c.holds_by_phase {
+            values.insert(format!("holds.{label}.n"), *n);
+            values.insert(format!("holds.{label}.ns"), *ns);
+        }
         values.insert("syscalls".into(), world.syscalls);
         let [charged, grants_next, free, reserve] = crate::breenfs::vfs::measurement::ledger(&world.fs);
         values.insert("ledger.charged".into(), charged);

@@ -1757,11 +1757,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn next_local_inode(&self) -> u64 { self.root.next_inode }
     /// The live SPACE root's level and node count.
     pub fn space_geometry(&self) -> (u64, u64) { self.txn.space_geometry() }
-    /// The nodes of the trees that can hold orphans (the root's, the default
-    /// and staging trees), counted from their internal nodes: about one read
-    /// per 441 nodes (`btree::earlier_nodes`).
-    pub fn tree_nodes(&self) -> Result<u64, Error> {
-        self.earlier_tree_nodes_before(u64::MAX, u64::MAX)?.ok_or(Error::ENOSPC)
+    /// The booted tree's nodes from earlier generations whose key ranges can
+    /// hold `object`'s items, by address (`btree::object_nodes`): what a
+    /// checkpoint's apply of the front end's keys of `object` can copy.
+    /// `ORPHAN_OBJECT` names the orphan items. `each` returns false when it
+    /// is out of memory, and the walk stops with ENOMEM.
+    pub fn front_object_nodes(&self, object: u64, each: &mut dyn FnMut(u64) -> bool) -> Result<(), Error> {
+        match btree::object_nodes(&self.txn.view(), self.root.root, object, self.txn.generation(), each)? {
+            true => Ok(()),
+            false => Err(Error::ENOMEM),
+        }
     }
     /// Whether the view includes a default or staging tree.
     pub fn includes_tagged_tree(&self) -> bool { self.tagged() }
@@ -1939,11 +1944,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// Nodes of an earlier generation in the trees that can hold orphans, or
     /// an empty result past `budget`.
-    fn earlier_tree_nodes(&self, budget: u64) -> Result<Option<u64>, Error> {
-        self.earlier_tree_nodes_before(self.txn.generation(), budget)
-    }
-    fn earlier_tree_nodes_before(&self, generation: u64, mut budget: u64) -> Result<Option<u64>, Error> {
+    fn earlier_tree_nodes(&self, mut budget: u64) -> Result<Option<u64>, Error> {
         let view = self.txn.view();
+        let generation = self.txn.generation();
         let trees = [Some(&self.root), self.default.as_ref(), self.staging.as_ref().map(|(_, root)| root)];
         let mut nodes = 0u64;
         for root in trees.into_iter().flatten() {
