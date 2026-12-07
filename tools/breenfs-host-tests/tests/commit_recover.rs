@@ -69,6 +69,35 @@ fn image() -> Vec<u8> {
 fn sb(bytes: &[u8]) -> Superblock {
     Superblock::decode(&bytes[17 * BLOCK_SIZE..18 * BLOCK_SIZE]).unwrap()
 }
+
+#[test]
+fn journal_superblock_requires_an_in_bounds_region_matching_the_space_ref() {
+    use breenfs_host_tests::{journal_apply, recover};
+
+    let disk = RecordingDevice::new(image()).unwrap();
+    let previous = recover::recover(&disk, false).unwrap();
+    let mut journal = journal_apply::add_region(&disk, previous.clone(), 2048).unwrap().unwrap();
+
+    let mut outside = journal.clone();
+    outside.journal_start = outside.total_blocks - 1;
+    let encoded = outside.encode();
+    assert_eq!(crc32c::checksum(&encoded[12..]), u32::from_le_bytes(encoded[8..12].try_into().unwrap()));
+    assert_eq!(Superblock::decode(&encoded), Err(format::Error::Invalid));
+
+    // An in-bounds but shortened region has no exact REF in the SPACE tree.
+    journal.journal_blocks -= 1;
+    let mut bytes = disk.durable_image();
+    for (ring, base) in [(0, 16), (1, journal.total_blocks - 4)] {
+        journal.ring = ring;
+        let block = (base + u64::from(journal.slot)) as usize;
+        let encoded = journal.encode();
+        assert!(format::valid_superblock_slot(&encoded, journal.total_blocks, ring, journal.slot));
+        bytes[block * BLOCK_SIZE..(block + 1) * BLOCK_SIZE].copy_from_slice(&encoded);
+    }
+    let corrupt = RecordingDevice::new(bytes).unwrap();
+    assert_eq!(recover::recover(&corrupt, false).unwrap().generation, previous.generation);
+}
+
 fn key(ino: u64, ty: u8) -> Key {
     Key {
         object: ino,
