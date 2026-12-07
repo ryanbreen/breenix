@@ -3663,6 +3663,16 @@ fn handle_tcp_for_connection<'a>(
         && conn.ack_deadline_ms.is_none()
     {
         conn.schedule_ack();
+    } else if len != 0 && seq != start {
+        // RFC 5681 §4.2: each out-of-order segment draws an immediate duplicate
+        // ACK, so a unit queued above RCV.NXT sends one per segment it joined;
+        // the sender's fast retransmit counts them (RFC 5681 §3.2).
+        for _ in 0..segments {
+            if !conn.try_send_ack() {
+                conn.schedule_ack();
+                break;
+            }
+        }
     } else {
         conn.send_ack();
     }

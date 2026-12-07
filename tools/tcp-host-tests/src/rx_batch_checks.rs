@@ -307,3 +307,28 @@ fn a_read_takes_what_arrives_during_its_copy_up_to_its_room() {
     assert!(bytes == stream(room as u32), "the read's bytes are out of order");
     assert!(rest == stream(5 * MSS)[room..], "the bytes after the read are out of order");
 }
+
+#[test]
+fn out_of_order_segments_joined_in_a_unit_each_draw_a_duplicate_ack() {
+    let _serial = harness::lock(7_400_000);
+    // Segment 1 is lost: 2 through 9 join into one unit above RCV.NXT.
+    let train: Vec<Seg> = core::iter::once(0).chain(2..10).map(data).collect();
+    let acks_of_hole = |receiver: &Receiver| {
+        receiver
+            .flow
+            .sent()
+            .iter()
+            .filter(|s| s.len == 0 && s.ack.wrapping_sub(receiver.base) == MSS)
+            .count()
+    };
+    let reference = Receiver::open(40611);
+    reference.one_by_one(&train);
+    let per_segment = acks_of_hole(&reference);
+    let batched = Receiver::open(40612);
+    batched.batch(&train);
+    let per_batch = acks_of_hole(&batched);
+    reference.close();
+    batched.close();
+    assert_eq!(per_segment, 8, "per-segment delivery acknowledges byte {MSS} once per segment above it");
+    assert_eq!(per_batch, per_segment, "RFC 5681 4.2: each out-of-order segment draws a duplicate ACK");
+}
