@@ -338,6 +338,7 @@ mod stream_release_checks;
 
 mod fail_alloc;
 mod packet_checks;
+mod rx_batch_checks;
 
 #[test]
 fn e1_16_send_allocation_failure_precedes_queue_admission() {

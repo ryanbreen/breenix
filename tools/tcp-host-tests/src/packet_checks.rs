@@ -31,6 +31,7 @@ thread_local! {
 pub fn user_copy(dst: usize, src: usize, len: usize) {
     COPY.set(Some((dst, src, len)));
     COPY_BYTES.set(COPY_BYTES.get() + len);
+    crate::rx_batch_checks::after_user_copy();
 }
 
 pub fn wire_output(segment: &[u8]) -> Option<Result<(), &'static str>> {
@@ -63,6 +64,19 @@ pub fn wire_fragments(
             },
         ),
     )
+}
+
+/// Install the fake device and initialize the driver, once per process:
+/// `net_mmio::init` keeps the first device it finds, so a device installed
+/// after it would have no rings. Later checks reuse that device.
+fn mmio_device() {
+    static READY: std::sync::Once = std::sync::Once::new();
+    READY.call_once(|| {
+        let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
+        cfg.queue_max = 16;
+        device::install(cfg);
+        net_mmio::init().expect("fake virtio init");
+    });
 }
 
 fn drain_device() {
@@ -207,10 +221,7 @@ fn packet_storage_moves_between_user_tcp_and_dma() {
     let followup = Flow::connect(40507);
     let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
     let payload = core::array::from_fn::<_, PAYLOAD, _>(|i| (i % 251) as u8);
-    let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
-    cfg.queue_max = 16;
-    device::install(cfg);
-    net_mmio::init().expect("fake virtio init");
+    mmio_device();
     device::with(|d| {
         d.hold_tx = true;
         d.suppress_notify = true;
@@ -814,10 +825,7 @@ fn full_gap_budget_makes_room_for_a_third_connection() {
 #[test]
 fn shared_pressure_keeps_mmio_receive_moving() {
     let _serial = harness::lock(5_500_000);
-    let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
-    cfg.queue_max = 16;
-    device::install(cfg);
-    net_mmio::init().expect("fake virtio init");
+    mmio_device();
 
     let gaps: Vec<_> = (40520..40523).map(Flow::connect).collect();
     let drops = harness::stat("rx_admission_drops");
