@@ -32,6 +32,56 @@ fn status(fs: &dyn FileSystem, node: &VNode) -> SnapshotStatus {
 fn cold(recorder: &RecordingDevice) -> Arc<Device> {
     Arc::new(Device(Arc::new(RecordingDevice::new(recorder.durable_image()).unwrap())))
 }
+
+/// A crash cut: what a crash leaves of a durable image. Reads see the image,
+/// which is shared, not copied; a remount's writes stay in this device. The
+/// orphan checks read and remount a cut after each worker pass, and a copy
+/// per pass of the 8 GiB fixture cost minutes.
+struct CrashCut {
+    image: Arc<Vec<u8>>,
+    written: Mutex<std::collections::BTreeMap<u64, Vec<u8>>>,
+}
+impl CrashCut {
+    fn new(image: impl Into<Arc<Vec<u8>>>) -> Arc<Self> {
+        Arc::new(Self { image: image.into(), written: Mutex::new(Default::default()) })
+    }
+}
+/// The cut a crash now leaves of `recorder`. Drop it before the next pass:
+/// a flush copies a durable image that a cut still holds.
+fn crash_cut(recorder: &RecordingDevice) -> Arc<CrashCut> {
+    CrashCut::new(recorder.durable_shared())
+}
+impl crate::block::BlockDevice for CrashCut {
+    fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), crate::block::BlockError> {
+        assert_eq!(buf.len(), format::BLOCK_SIZE);
+        if let Some(bytes) = self.written.lock().unwrap().get(&block) {
+            buf.copy_from_slice(bytes);
+            return Ok(());
+        }
+        let start = usize::try_from(block).ok().and_then(|b| b.checked_mul(format::BLOCK_SIZE))
+            .ok_or(crate::block::BlockError::OutOfBounds)?;
+        buf.copy_from_slice(self.image.get(start..start + format::BLOCK_SIZE)
+            .ok_or(crate::block::BlockError::OutOfBounds)?);
+        Ok(())
+    }
+    fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), crate::block::BlockError> {
+        assert_eq!(buf.len(), format::BLOCK_SIZE);
+        if block >= self.num_blocks() {
+            return Err(crate::block::BlockError::OutOfBounds);
+        }
+        self.written.lock().unwrap().insert(block, buf.to_vec());
+        Ok(())
+    }
+    fn block_size(&self) -> usize {
+        format::BLOCK_SIZE
+    }
+    fn num_blocks(&self) -> u64 {
+        (self.image.len() / format::BLOCK_SIZE) as u64
+    }
+    fn flush(&self) -> Result<(), crate::block::BlockError> {
+        Ok(())
+    }
+}
 fn write(fs: &dyn FileSystem, node: &VNode, bytes: &[u8]) {
     fs.write(node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false }, bytes).unwrap();
 }
@@ -156,8 +206,8 @@ struct OrphanCut {
     inode: bool,
 }
 
-fn orphan_cut(image: Vec<u8>) -> OrphanCut {
-    cut_on(&Device(Arc::new(RecordingDevice::new(image).unwrap())))
+fn orphan_cut(image: impl Into<Arc<Vec<u8>>>) -> OrphanCut {
+    cut_on(CrashCut::new(image).as_ref())
 }
 
 fn cut_on(device: &dyn crate::block::BlockDevice) -> OrphanCut {
@@ -188,7 +238,7 @@ fn cut_on(device: &dyn crate::block::BlockDevice) -> OrphanCut {
 fn mounted_worker_reclaims_the_orphan_at_r_without_crossing_r0() {
     let r = orphan_cut(recovery_space_image("orphan-2048")).r;
     let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("orphan-{r}"))).unwrap());
-    let start = orphan_cut(recorder.durable_image());
+    let start = orphan_cut(recorder.durable_shared());
     assert_eq!((start.units, start.r, start.extents, start.inode), (r, r, 1800, true));
     assert!(start.r0 < r, "R0 = {} is not below R = {r}", start.r0);
     let fs = mount(Arc::new(Device(recorder.clone())));
@@ -197,15 +247,14 @@ fn mounted_worker_reclaims_the_orphan_at_r_without_crossing_r0() {
         pass += 1;
         assert!(pass <= 300, "the orphan is not reclaimed after 300 worker passes: {last:?}");
         measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS).unwrap();
-        let image = recorder.durable_image();
-        let cut = orphan_cut(image.clone());
+        let crashed = crash_cut(&recorder);
+        let cut = cut_on(crashed.as_ref());
         assert!(cut.units >= cut.r0, "pass {pass} installed {cut:?}, below R0");
         // Every pass takes a step or promotes stock; eight identical cuts
         // in a row are a stalled service.
         same = if cut == last { same + 1 } else { 0 };
         assert!(same < 8, "the worker made no progress for 8 passes at pass {pass}: {cut:?}");
         // A crash after this step leaves exactly this cut.
-        let crashed = Arc::new(Device(Arc::new(RecordingDevice::new(image).unwrap())));
         match BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1) {
             Ok(remounted) => remounted.shutdown("orphan-floor", u64::MAX).unwrap(),
             Err(error) => panic!("pass {pass}: {cut:?} does not mount writable: {error:?}"),
@@ -232,8 +281,10 @@ fn generation_on(device: &dyn crate::block::BlockDevice) -> u64 {
 // nodes as it frees. The mounted worker reclaims it from U = R, each cut it
 // installs holds R0, and each durable cut, which is what a crash between
 // steps leaves, mounts writable. The test reads each generation the worker
-// installs: a pass that installed two would leave one unchecked.
+// installs: a pass that installed two would leave one unchecked. Each of its
+// 46 passes mounts the 8 GiB fixture twice, so it runs in the pre-merge tier.
 #[test]
+#[cfg_attr(not(premerge), ignore = "pre-merge tier (DEV-300): BREENIX_PREMERGE=1 cargo test")]
 fn each_cut_of_a_dense_orphan_at_r_mounts_writable() {
     use crate::breenfs::reserve;
     let r = reserve::single_root_floor(2, 2).unwrap().units;
@@ -249,7 +300,7 @@ fn each_cut_of_a_dense_orphan_at_r_mounts_writable() {
         assert!(pass <= 300, "the dense orphan is not reclaimed after 300 worker passes: {last:?}");
         measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS).unwrap();
         // A crash after this pass leaves exactly its durable image.
-        let crashed = Arc::new(Disk { bytes: Mutex::new(recorder.durable_image()), writable: true });
+        let crashed = crash_cut(&recorder);
         let installed = generation_on(crashed.as_ref());
         assert!(installed <= generation + 1, "pass {pass} installed generations {}..={installed}", generation + 1);
         generation = installed;
@@ -286,7 +337,7 @@ fn each_cut_of_a_dense_orphan_at_r_mounts_writable() {
 fn file_unlinked_while_open_near_r_is_reclaimed_above_r0() {
     let r = orphan_cut(recovery_space_image("linked-2048")).r;
     let recorder = Arc::new(RecordingDevice::new(recovery_space_image(&format!("linked-{}", r + 30))).unwrap());
-    let start = orphan_cut(recorder.durable_image());
+    let start = orphan_cut(recorder.durable_shared());
     assert_eq!((start.units, start.r, start.extents, start.inode), (r + 30, r, 1800, true));
     let fs = mount(Arc::new(Device(recorder.clone())));
     let open = fs.open(16).unwrap();
@@ -296,14 +347,13 @@ fn file_unlinked_while_open_near_r_is_reclaimed_above_r0() {
     let synced = fs.sync();
     let (mut pass, mut last, mut same, mut lowest) = (0, start, 0, u64::MAX);
     loop {
-        let image = recorder.durable_image();
-        let cut = orphan_cut(image.clone());
+        let crashed = crash_cut(&recorder);
+        let cut = cut_on(crashed.as_ref());
         assert_eq!(synced, Ok(()), "the sync after the close failed at {cut:?}");
         assert!(cut.units >= cut.r0, "pass {pass} installed {cut:?}, below R0");
         lowest = lowest.min(cut.units);
         same = if cut == last { same + 1 } else { 0 };
         assert!(same < 8, "the worker made no progress for 8 passes at pass {pass}: {cut:?}");
-        let crashed = Arc::new(Disk { bytes: Mutex::new(image), writable: true });
         match BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1) {
             Ok(remounted) => remounted.shutdown("unlinked-open", u64::MAX).unwrap(),
             Err(error) => panic!("pass {pass}: {cut:?} does not mount writable: {error:?}"),
@@ -393,17 +443,18 @@ fn files_unlinked_while_open_on_a_volume_with_room_go_in_one_commit() {
 
 /// The items `ino` holds in each ROOT of a durable image, by ROOT id (the
 /// live ROOT is 1), with the ORPHAN items in the live ROOT.
-fn items_by_root(image: Vec<u8>, ino: u64) -> (Vec<(u64, usize)>, usize) {
+fn items_by_root(image: impl Into<Arc<Vec<u8>>>, ino: u64) -> (Vec<(u64, usize)>, usize) {
     use crate::breenfs::{btree, ops::key};
     // ops::ORPHAN_OBJECT, the object that holds the ORPHAN items.
     const ORPHAN_OBJECT: u64 = 0xffff_ffff_ffff_ff00;
-    let device = Device(Arc::new(RecordingDevice::new(image).unwrap()));
-    let sb = recover::recover(&device, false).unwrap();
-    let store = DeviceStore(&device);
+    let device = CrashCut::new(image);
+    let device = device.as_ref();
+    let sb = recover::recover(device, false).unwrap();
+    let store = DeviceStore(device);
     let mut held = Vec::new();
     let mut orphans = 0;
     for id in 1..16 {
-        let Ok(files) = Files::new(DeviceStore(&device), &sb, id, false) else { continue };
+        let Ok(files) = Files::new(DeviceStore(device), &sb, id, false) else { continue };
         let root = files.root_pointer();
         held.push((id, btree::range(&store, root, key(ino, format::INODE, 0), key(ino, u8::MAX, u64::MAX))
             .unwrap().len()));
@@ -433,16 +484,16 @@ fn snapshot_waits_for_the_cleanup_of_a_file_unlinked_while_open() {
     assert_eq!(fs.unlink_file(2, b"next", &|_, _| Ok(())), Some(Ok(())));
     drop(open);
     fs.sync().unwrap();
-    let first = orphan_cut(recorder.durable_image());
+    let first = orphan_cut(recorder.durable_shared());
     assert!(first.inode && first.extents > 0, "the service had nothing left after one publication: {first:?}");
     let dir = fs.open(2).unwrap();
     let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
-    let (held, orphans) = items_by_root(recorder.durable_image(), 16);
+    let (held, orphans) = items_by_root(recorder.durable_shared(), 16);
     println!("SNAPSHOT_AFTER_ORPHAN created={created:?} held={held:?} orphans={orphans}");
     assert_eq!(created, Ok(0), "the snapshot request: held {held:?}");
     assert_eq!((held.len(), held.iter().map(|&(_, n)| n).sum::<usize>(), orphans), (2, 0, 0),
         "file 16's items by ROOT {held:?}, ORPHAN items {orphans}");
-    let crashed = Arc::new(Disk { bytes: Mutex::new(recorder.durable_image()), writable: true });
+    let crashed = crash_cut(&recorder);
     BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1).unwrap()
         .shutdown("snapshot-orphan", u64::MAX).unwrap();
     fs.shutdown("snapshot-orphan", u64::MAX).unwrap();
@@ -495,7 +546,7 @@ fn snapshot_waits_only_for_the_orphans_owed_at_its_request() {
         let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
         measurement::on_snapshot_sync(None);
         let syncs = calls.load(std::sync::atomic::Ordering::Relaxed);
-        let (held, _) = items_by_root(recorder.durable_image(), first_ino);
+        let (held, _) = items_by_root(recorder.durable_shared(), first_ino);
         println!("SNAPSHOT_WRITER created={created:?} request_syncs={syncs} temp0_items_by_root={held:?}");
         assert_eq!(created, Ok(0), "the request while the writer runs, after {syncs} syncs");
         assert!(syncs < WRITER_LIMIT, "the request waited {syncs} syncs, as long as the writer ran");
@@ -544,7 +595,7 @@ fn snapshot_on_a_quiet_mount_waits_through_trims() {
         let created = control(fs.as_ref(), &dir, SNAPSHOT_CREATE, b"frozen", SNAPSHOT_READ_ONLY);
         measurement::on_snapshot_sync(None);
         let syncs = calls.load(std::sync::atomic::Ordering::Relaxed);
-        let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+        let (held, orphans) = items_by_root(recorder.durable_shared(), temp);
         println!("SNAPSHOT_QUIET created={created:?} request_syncs={syncs} temp_items_by_root={held:?} orphans={orphans}");
         assert_eq!(created, Ok(0), "the request on a quiet mount, after {syncs} syncs");
         assert_eq!((held.len(), held.iter().map(|&(_, n)| n).sum::<usize>(), orphans), (2, 0, 0),
@@ -586,7 +637,7 @@ fn one_expensive_orphan_leaves_the_small_ones_to_one_commit() {
     }
     drop(held);
     fs.sync().unwrap();
-    let image = recorder.durable_image();
+    let image = recorder.durable_shared();
     let cut = orphan_cut(image.clone());
     let left: Vec<_> = small.iter().map(|&ino| items_by_root(image.clone(), ino).0[0].1).collect();
     let (_, orphans) = items_by_root(image, 16);
@@ -638,7 +689,7 @@ fn an_xattr_heavy_orphan_leaves_the_small_ones_to_one_commit() {
         small.push(ino);
     }
     fs.sync().unwrap();
-    let before = orphan_cut(recorder.durable_image());
+    let before = orphan_cut(recorder.durable_shared());
     let held: Vec<_> = [heavy].iter().chain(&small).map(|&ino| fs.open(ino).unwrap()).collect();
     assert_eq!(fs.unlink_file(2, b"heavy", &|_, _| Ok(())), Some(Ok(())));
     for n in 0..4 {
@@ -646,7 +697,7 @@ fn an_xattr_heavy_orphan_leaves_the_small_ones_to_one_commit() {
     }
     drop(held);
     fs.sync().unwrap();
-    let image = recorder.durable_image();
+    let image = recorder.durable_shared();
     let after = orphan_cut(image.clone());
     let left: Vec<_> = small.iter().map(|&ino| items_by_root(image.clone(), ino).0[0].1).collect();
     let heavy_left = items_by_root(image, heavy).0[0].1;
@@ -686,11 +737,11 @@ fn a_pricing_trial_the_heap_cannot_hold_does_not_stall_the_sync() {
             drop(node);
             let synced = fs.sync();
             let mut passes = 0;
-            while items_by_root(recorder.durable_image(), ino).0[0].1 != 0 && passes < 16 {
+            while items_by_root(recorder.durable_shared(), ino).0[0].1 != 0 && passes < 16 {
                 passes += 1;
                 measurement::service_at(&fs, passes * COMMIT_INTERVAL_NS).unwrap();
             }
-            let (held, orphans) = items_by_root(recorder.durable_image(), ino);
+            let (held, orphans) = items_by_root(recorder.durable_shared(), ino);
             fs.shutdown("pricing-enomem", u64::MAX).unwrap();
             sent.send((synced, passes, held[0].1, orphans)).unwrap();
         });
@@ -738,11 +789,11 @@ fn a_pricing_failure_never_fails_the_sync() {
         measurement::fail_pricing_reads(None);
         measurement::refuse_pricing(None);
         let mut passes = 0;
-        while synced.is_ok() && items_by_root(recorder.durable_image(), ino).0[0].1 != 0 && passes < 16 {
+        while synced.is_ok() && items_by_root(recorder.durable_shared(), ino).0[0].1 != 0 && passes < 16 {
             passes += 1;
             if measurement::service_at(&fs, passes * COMMIT_INTERVAL_NS).is_err() { break; }
         }
-        let (held, orphans) = items_by_root(recorder.durable_image(), ino);
+        let (held, orphans) = items_by_root(recorder.durable_shared(), ino);
         let later = fs.create(2, b"later", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).map(|_| ());
         let _ = fs.shutdown("pricing-read", u64::MAX);
         println!("PRICING_READ {site} {failure:?}: sync={synced:?} passes={passes} items_left={} orphans={orphans} \
@@ -760,7 +811,7 @@ fn a_pricing_failure_never_fails_the_sync() {
     let synced = fs.sync();
     let listed = measurement::pricing_listings() - before;
     measurement::fail_pricing_reads(None);
-    let cut = orphan_cut(recorder.durable_image());
+    let cut = orphan_cut(recorder.durable_shared());
     let _ = fs.shutdown("pricing-at-r", u64::MAX);
     println!("PRICING_AT_R sync={synced:?} listings={listed} cut={cut:?}");
     assert_eq!((synced, listed), (Ok(()), 0), "the sync and the listings started at U = R");
@@ -822,7 +873,7 @@ fn an_orphan_that_does_not_fit_a_low_space_two_root_volume_stays_recorded() {
     measurement::refuse_pricing(Some(ops::Error::ENOSPC));
     let synced = fs.sync();
     measurement::refuse_pricing(None);
-    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    let (held, orphans) = items_by_root(recorder.durable_shared(), temp);
     let later = fs.create(2, b"later", NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }).map(|_| ());
     println!("TWO_ROOT_ORPHAN fill_bytes={offset} free_blocks={free} sync={synced:?} items_by_root={held:?} \
         orphans={orphans} later_create={later:?}");
@@ -831,7 +882,7 @@ fn an_orphan_that_does_not_fit_a_low_space_two_root_volume_stays_recorded() {
     assert!(held.len() == 2 && held[0].1 > 0 && orphans > 0,
         "the temp file is no longer recorded: items by ROOT {held:?}, ORPHAN items {orphans}");
     let synced = fs.sync();
-    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    let (held, orphans) = items_by_root(recorder.durable_shared(), temp);
     println!("TWO_ROOT_ORPHAN_FITS sync={synced:?} items_by_root={held:?} orphans={orphans}");
     assert_eq!((synced, held[0].1, orphans), (Ok(()), 0, 0), "the temp file once it fits: items by ROOT {held:?}");
     fs.shutdown("two-root-orphan", u64::MAX).unwrap();
@@ -889,7 +940,7 @@ fn a_two_root_remount_leaves_an_orphan_that_does_not_fit_recorded() {
     let synced = fs.sync();
     let shutdown = fs.shutdown("two-root-remount", u64::MAX);
     drop((dir, fs));
-    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    let (held, orphans) = items_by_root(recorder.durable_shared(), temp);
     println!("TWO_ROOT_REMOUNT_SHUTDOWN fill_bytes={offset} sync={synced:?} shutdown={shutdown:?} \
         items_by_root={held:?} orphans={orphans}");
     assert_eq!((synced, shutdown.is_ok()), (Ok(()), true), "the sync and clean shutdown");
@@ -900,7 +951,7 @@ fn a_two_root_remount_leaves_an_orphan_that_does_not_fit_recorded() {
     let remounted = BreenFs::mount_writable(Arc::new(Device(recorder.clone())),
         Arc::new(BufferCache::new(NoWait)), 149, 1);
     btree::measurement::refuse_allocations(false);
-    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    let (held, orphans) = items_by_root(recorder.durable_shared(), temp);
     println!("TWO_ROOT_REMOUNT mount={:?} items_by_root={held:?} orphans={orphans}", remounted.as_ref().err());
     let fs = remounted.expect("the writable remount");
     assert!(held.len() == 2 && held[0].1 > 0 && orphans > 0, "the remount dropped the orphan: {held:?}");
@@ -910,16 +961,16 @@ fn a_two_root_remount_leaves_an_orphan_that_does_not_fit_recorded() {
     let dir = fs.open(2).unwrap();
     assert_eq!(fs.unlink_file(2, b"fill", &|_, _| Ok(())), Some(Ok(())));
     fs.sync().unwrap();
-    let (held, orphans) = items_by_root(recorder.durable_image(), temp);
+    let (held, orphans) = items_by_root(recorder.durable_shared(), temp);
     assert!(held[0].1 > 0 && orphans > 0, "a two-ROOT publication took the orphan: {held:?}");
     assert_eq!(control(fs.as_ref(), &dir, SNAPSHOT_DELETE, b"frozen", 0), Ok(0));
     assert_eq!(status(fs.as_ref(), &dir).roots, 1);
     let mut publications = 0;
-    let (mut held, mut orphans) = items_by_root(recorder.durable_image(), temp);
+    let (mut held, mut orphans) = items_by_root(recorder.durable_shared(), temp);
     while (held[0].1, orphans) != (0, 0) && publications < 256 {
         fs.sync().unwrap();
         publications += 1;
-        (held, orphans) = items_by_root(recorder.durable_image(), temp);
+        (held, orphans) = items_by_root(recorder.durable_shared(), temp);
     }
     measurement::refuse_pricing(None);
     println!("TWO_ROOT_REMOUNT_SERVICE publications={publications} items_by_root={held:?} orphans={orphans}");
@@ -942,16 +993,15 @@ fn cleanup_service_keeps_r0_one_unit_above_it() {
             "R0 at heights ({fs_height}, {space_height})");
     }
     let recorder = Arc::new(RecordingDevice::new(recovery_space_image("orphan-140")).unwrap());
-    let start = orphan_cut(recorder.durable_image());
+    let start = orphan_cut(recorder.durable_shared());
     assert_eq!((start.units, start.r0, start.extents), (140, 139, 1800));
     let fs = BreenFs::mount_writable(Arc::new(Device(recorder.clone())), Arc::new(BufferCache::new(NoWait)), 149, 1)
         .unwrap_or_else(|error| panic!("{start:?} does not mount writable: {error:?}"));
     for pass in 1..=4 {
         measurement::service_at(&fs, pass * COMMIT_INTERVAL_NS).unwrap();
-        let image = recorder.durable_image();
-        let cut = orphan_cut(image.clone());
+        let crashed = crash_cut(&recorder);
+        let cut = cut_on(crashed.as_ref());
         assert!(cut.units >= cut.r0, "pass {pass} installed {cut:?}, below R0");
-        let crashed = Arc::new(Disk { bytes: Mutex::new(image), writable: true });
         match BreenFs::mount_writable(crashed, Arc::new(BufferCache::new(NoWait)), 149, 1) {
             Ok(remounted) => remounted.shutdown("r0-edge", u64::MAX).unwrap(),
             Err(error) => panic!("pass {pass}: {cut:?} does not mount writable: {error:?}"),
