@@ -14,8 +14,43 @@
 //! busy intervals both timelines share.
 use super::costs;
 use crate::breenfs::preempt::context::{self, Event};
-use std::cell::RefCell;
-use std::time::Instant;
+use std::cell::{Cell, RefCell};
+
+/// The host-native clock: this thread's CPU time, so that time the host
+/// spends running other processes (a loaded build host) is not charged to
+/// the virtual timelines. Reading it costs about 125 ns on the host
+/// (`READ_COST`), which the segment accounting takes back off.
+fn cpu_now() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn clock_gettime_nsec_np(clock: u32) -> u64;
+        }
+        const CLOCK_THREAD_CPUTIME_ID: u32 = 16;
+        // SAFETY: a libSystem call with no pointer arguments.
+        unsafe { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: writes the current thread's CPU time into `ts`.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+}
+
+std::thread_local! {
+    /// The measured cost of one `cpu_now` (`install`).
+    static READ_COST: Cell<u64> = const { Cell::new(0) };
+}
+
+/// One native segment: its start on the CPU clock and the clock reads made
+/// inside it, each of whose cost is taken off the segment.
+#[derive(Clone, Copy)]
+struct Seg {
+    start: u64,
+    reads: u64,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Line {
@@ -75,7 +110,8 @@ pub struct Engine {
     fg: u64,
     wk: u64,
     wk_free: u64,
-    seg: Option<Instant>,
+    seg: Option<Seg>,
+    last_read: [u64; 2],
     sim_pass: bool,
     inline: Option<Inline>,
     busy: Vec<(u64, u64)>,
@@ -104,6 +140,7 @@ impl Engine {
             wk: 0,
             wk_free: 0,
             seg: None,
+            last_read: [0; 2],
             sim_pass: false,
             inline: None,
             busy: Vec::new(),
@@ -129,22 +166,38 @@ impl Engine {
             Line::Wk => &mut self.wk,
         }
     }
-    fn now(&self) -> u64 {
+    /// Native time in the running segment: CPU time since its start, less
+    /// one clock read per read made (the start's own read included).
+    fn seg_elapsed(&mut self) -> u64 {
+        let Some(seg) = self.seg.as_mut() else { return 0 };
+        let now = cpu_now();
+        seg.reads += 1;
+        (now - seg.start).saturating_sub(seg.reads * READ_COST.with(Cell::get))
+    }
+    fn now(&mut self) -> u64 {
+        let elapsed = self.seg_elapsed();
         let base = match self.line {
             Line::Fg => self.fg,
             Line::Wk => self.wk,
         };
-        base + self.seg.map_or(0, |start| start.elapsed().as_nanos() as u64)
+        // A later read can net less than an earlier one by a read's jitter;
+        // the clock the filesystem reads stays monotonic on each line.
+        let line = self.line as usize;
+        let at = (base + elapsed).max(self.last_read[line]);
+        self.last_read[line] = at;
+        at
     }
     fn pause(&mut self) {
-        if let Some(start) = self.seg.take() {
-            let elapsed = start.elapsed().as_nanos() as u64;
-            *self.base() += elapsed;
+        let elapsed = self.seg_elapsed();
+        if self.seg.take().is_some() {
+            let floor = self.last_read[self.line as usize];
+            let base = self.base();
+            *base = (*base + elapsed).max(floor);
         }
     }
     fn resume(&mut self) {
         debug_assert!(self.seg.is_none());
-        self.seg = Some(Instant::now());
+        self.seg = Some(Seg { start: cpu_now(), reads: 0 });
     }
     /// Remove the measured cost of one observer dispatch from the running
     /// timeline: it is host bookkeeping the kernel does not execute.
@@ -198,7 +251,7 @@ pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
 
 /// The clock `monotonic_ns` reads (commit_signal::host_clock).
 fn clock() -> u64 {
-    ENGINE.with(|engine| engine.borrow().now())
+    ENGINE.with(|engine| engine.borrow_mut().now())
 }
 
 /// Install the clock and the observers, and measure one observer dispatch.
@@ -209,14 +262,24 @@ pub fn install() {
     crate::breenfs::vfs::measurement::on_worker_scope(Some(worker_scope));
     // The dispatch the filesystem's own observe() makes: a thread-local
     // take, the call and the put back, with this engine's handler.
+    // The clock's own read cost first: the smallest step between back-to-back
+    // reads over many tries is one read.
+    let mut steps: Vec<u64> = (0..20_000)
+        .map(|_| {
+            let a = cpu_now();
+            cpu_now() - a
+        })
+        .collect();
+    steps.sort_unstable();
+    READ_COST.with(|cost| cost.set(steps[steps.len() / 2]));
     const N: u32 = 200_000;
     let mut best = f64::MAX;
     for _ in 0..5 {
-        let start = Instant::now();
+        let start = cpu_now();
         for _ in 0..N {
             context::observe(Event::Touch);
         }
-        best = best.min(start.elapsed().as_nanos() as f64 / f64::from(N));
+        best = best.min((cpu_now() - start) as f64 / f64::from(N));
     }
     with(|engine| {
         engine.event_cost_ns = best;
@@ -400,12 +463,24 @@ pub fn foreground<R>(run: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Run `work` without the clock: host work that a modeled constant stands
+/// in for.
+pub fn untimed<R>(work: impl FnOnce() -> R) -> R {
+    device_calls(&[], work)
+}
+
 /// Add modeled foreground time.
 pub fn charge(ns: u64) {
     with(|engine| {
         engine.fg += ns;
         engine.c.modeled_ns += ns;
     });
+}
+
+/// Let the foreground sit idle for `ns` (the rig's gap between samples):
+/// the clock moves, nothing is charged as work.
+pub fn idle(ns: u64) {
+    with(|engine| engine.fg += ns);
 }
 
 pub fn fg_now() -> u64 {
@@ -451,5 +526,6 @@ pub fn reset_time(at: u64) {
         engine.since_flush_calls = 0;
         engine.pending = None;
         engine.timer = u64::MAX;
+        engine.last_read = [0; 2];
     });
 }

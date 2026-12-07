@@ -121,7 +121,11 @@ fn copy_in(path: &[u8]) -> Result<Vec<u8>, u64> {
         return Err(EINVAL);
     }
     c[..path.len()].copy_from_slice(path);
-    crate::syscall::user_path::copy_path(&mut HostUser, c.as_ptr() as u64, 4096)
+    // The kernel's copy runs untimed and is charged at the guest's cost, with
+    // the credential snapshot each path syscall takes (costs.rs).
+    let copied = engine::untimed(|| crate::syscall::user_path::copy_path(&mut HostUser, c.as_ptr() as u64, 4096));
+    engine::charge(costs::PATH_COPY_IN_NS + costs::CREDS_SNAPSHOT_NS);
+    copied
 }
 
 /// newfstatat's copy of the stat structure out to the caller.
@@ -149,6 +153,7 @@ pub struct World {
     cred: Credentials,
     pub syscalls: u64,
     _others: Vec<(Arc<Fs>, Arc<SimDisk>)>,
+    kbuf: Vec<u8>,
 }
 
 /// One directory entry as getdents64 delivered it.
@@ -202,7 +207,7 @@ impl World {
             engine.epoch = measurement::worker_epoch(&probe);
             engine.epoch_probe = Some(Box::new(move || measurement::worker_epoch(&probe)));
         });
-        Ok(Self { fs, mount_id: id, fds: HashMap::new(), cred: Credentials::kernel(), syscalls: 0, _others: others })
+        Ok(Self { fs, mount_id: id, fds: HashMap::new(), cred: Credentials::kernel(), syscalls: 0, _others: others, kbuf: Vec::new() })
     }
 
     /// Leave the mount table; the mount's state stays with `self.fs`.
@@ -367,17 +372,26 @@ impl World {
 
     pub fn write(&mut self, fd: i32, buf: &[u8]) -> Result<usize, u64> {
         self.sys(|world| {
-            let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
-            // copy_from_user into the kernel's buffer.
-            let kernel = buf.to_vec();
-            let req = WriteReq {
-                at: if entry.append { WriteAt::Append } else { WriteAt::Offset(entry.pos) },
-                limit: u64::MAX,
-                clear_setid: false,
-            };
-            let written = entry.open.fs.write(&entry.open.node, req, &kernel).map_err(|error| error.errno().0 as u64)?;
-            entry.pos = written.offset + written.bytes as u64;
-            Ok(written.bytes)
+            // copy_from_user into a kernel buffer the world keeps: a fresh
+            // host allocation per call (1 MiB in sequential, page-faulted
+            // on each touch) is host work the guest's write does not do.
+            let mut kernel = core::mem::take(&mut world.kbuf);
+            kernel.clear();
+            kernel.extend_from_slice(buf);
+            let result = (|| {
+                let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
+                let req = WriteReq {
+                    at: if entry.append { WriteAt::Append } else { WriteAt::Offset(entry.pos) },
+                    limit: u64::MAX,
+                    clear_setid: false,
+                };
+                let written =
+                    entry.open.fs.write(&entry.open.node, req, &kernel).map_err(|error| error.errno().0 as u64)?;
+                entry.pos = written.offset + written.bytes as u64;
+                Ok(written.bytes)
+            })();
+            world.kbuf = kernel;
+            result
         })
     }
 
@@ -392,7 +406,7 @@ impl World {
                 crate::regular_read::CHUNK,
                 |offset, buffer| fs.read(node, offset, buffer),
                 |at, bytes| {
-                    out[at..at + bytes.len()].copy_from_slice(bytes);
+                    engine::untimed(|| out[at..at + bytes.len()].copy_from_slice(bytes));
                     Ok(())
                 },
             )
@@ -401,6 +415,11 @@ impl World {
                 _ => 12,
             })?;
             entry.pos += read as u64;
+            // The copy to user is syscall-layer work: its host copy ran
+            // untimed above and the guest's cost per page is charged. The
+            // copy out of the cached page into the chunk is cache code and
+            // runs natively, like the rest of the page cache.
+            engine::charge((read as f64 / 4096.0 * costs::READ_TO_USER_PAGE_NS as f64) as u64);
             Ok(read)
         })
     }

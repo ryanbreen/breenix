@@ -2,13 +2,22 @@
 use super::rows::Sample;
 use serde_json::{json, Value};
 
-/// A bbench row: the rig's fresh Breenix value at main 42b5f29d0 (brief and
-/// profile fsprof-42b5f29-20261206-a) and Linux's paired median
-/// (hl-buddy-20261206-a), in the row's unit.
+/// A bbench row: the rig's Breenix value the calibration gate compares with,
+/// and Linux's paired median (hl-buddy-20261206-a), in the row's unit.
+///
+/// `rig` is the median of the first paired round (8 samples, the rig's
+/// closest to a fresh mount) of rig check 1's before half: main 1bc381897,
+/// series bfs2-rc1-base-1bc3818-20261206-a, the sitting whose profile the
+/// guest constants in costs.rs come from (design 9.3). `rig_42b` is the
+/// earlier reference, main 42b5f29d0's fresh value (fsprof-42b5f29-20261206-a);
+/// main's guest costs moved between the two (K4, the wake policy), and the
+/// constants are not from that profile. driver-mmap keeps the earlier value:
+/// rig check 1 did not run file-map.
 pub struct RowDef {
     pub id: &'static str,
     pub unit: &'static str,
     pub rig: Option<f64>,
+    pub rig_42b: Option<f64>,
     pub linux: f64,
     /// Time of the row outside the simulated filesystem part, from the rig
     /// (driver-mmap only: the mmap syscall's VMA work).
@@ -16,14 +25,14 @@ pub struct RowDef {
 }
 
 pub const ROWS: [RowDef; 8] = [
-    RowDef { id: "disk.create", unit: "us/op", rig: Some(14.9), linux: 4.11961235, outside: 0.0 },
-    RowDef { id: "disk.stat", unit: "us/op", rig: Some(1.56), linux: 0.5227209, outside: 0.0 },
-    RowDef { id: "disk.unlink", unit: "us/op", rig: Some(14.4), linux: 2.66483615, outside: 0.0 },
-    RowDef { id: "disk.walk", unit: "ms/10k", rig: None, linux: 1.243055, outside: 0.0 },
-    RowDef { id: "disk.fsync", unit: "ms/op", rig: Some(0.745), linux: 0.308025, outside: 0.0 },
-    RowDef { id: "disk.sequential-write", unit: "s/GiB", rig: Some(0.635), linux: 0.3382418925, outside: 0.0 },
-    RowDef { id: "disk.sequential-read", unit: "ms/GiB", rig: Some(69.9), linux: 53.4128665, outside: 0.0 },
-    RowDef { id: "memory.driver-mmap(fs)", unit: "us/op", rig: Some(1.55), linux: 1.125, outside: 1.70 },
+    RowDef { id: "disk.create", unit: "us/op", rig: Some(14.81), rig_42b: Some(14.9), linux: 4.11961235, outside: 0.0 },
+    RowDef { id: "disk.stat", unit: "us/op", rig: Some(1.322), rig_42b: Some(1.56), linux: 0.5227209, outside: 0.0 },
+    RowDef { id: "disk.unlink", unit: "us/op", rig: Some(19.24), rig_42b: Some(14.4), linux: 2.66483615, outside: 0.0 },
+    RowDef { id: "disk.walk", unit: "ms/10k", rig: None, rig_42b: None, linux: 1.243055, outside: 0.0 },
+    RowDef { id: "disk.fsync", unit: "ms/op", rig: Some(0.658), rig_42b: Some(0.745), linux: 0.308025, outside: 0.0 },
+    RowDef { id: "disk.sequential-write", unit: "s/GiB", rig: Some(0.5814), rig_42b: Some(0.635), linux: 0.3382418925, outside: 0.0 },
+    RowDef { id: "disk.sequential-read", unit: "ms/GiB", rig: Some(77.26), rig_42b: Some(69.9), linux: 53.4128665, outside: 0.0 },
+    RowDef { id: "memory.driver-mmap(fs)", unit: "us/op", rig: Some(1.55), rig_42b: Some(1.55), linux: 1.125, outside: 1.70 },
 ];
 
 pub fn row_value(sample: &Sample, id: &str) -> Option<f64> {
@@ -62,7 +71,7 @@ pub fn rows_json_with(value: impl Fn(&str) -> Option<f64>) -> Value {
             let ratio = (sim + def.outside) / def.linux;
             let error = def.rig.map(|rig| (sim - rig) / rig * 100.0);
             Some(json!({
-                "row": def.id, "unit": def.unit, "sim": round(sim), "rig": def.rig,
+                "row": def.id, "unit": def.unit, "sim": round(sim), "rig": def.rig, "rig_42b": def.rig_42b,
                 "linux": round(def.linux), "ratio": round(ratio),
                 "rig_ratio": def.rig.map(|rig| round((rig + def.outside) / def.linux)),
                 "error_pct": error.map(round),

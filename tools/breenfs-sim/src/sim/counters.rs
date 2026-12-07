@@ -127,6 +127,11 @@ impl Snapshot {
     }
 }
 
+/// Spin-lock acquisitions a workload took out of the counter itself.
+pub fn add_locks(count: u64) {
+    add("locks.spin_acquisitions", count);
+}
+
 /// Start counting spin-mutex acquisitions on this thread.
 pub fn start() {
     crate::counted_mutex::start_counting();

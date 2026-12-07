@@ -36,6 +36,8 @@ pub struct Sample {
     pub seq_write: Timed,
     pub seq_read: Timed,
     pub mmap: Timed,
+    /// Kernel spin-lock acquisitions in the stat loop.
+    pub stat_locks: u64,
     /// Kernel-format counter text per case, before and after its timed part.
     pub counters: Vec<(String, super::counters::Snapshot, super::counters::Snapshot)>,
 }
@@ -99,11 +101,16 @@ pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample
             fs_write(world, path, &[0xa5; 128]);
         }
     });
+    let locks_before = crate::counted_mutex::take_acquisitions();
     out.stat = timed(world, count as u64, |world| {
         for path in &paths {
             assert_eq!(world.stat(path).expect("stat"), 128);
         }
     });
+    let stat_locks = crate::counted_mutex::take_acquisitions();
+    out.stat_locks = stat_locks;
+    // Give the counts back to the case's running total.
+    super::counters::add_locks(locks_before + stat_locks);
     out.unlink = timed(world, count as u64, |world| {
         for (i, path) in paths.iter().enumerate() {
             trace(world, "unlink", i);

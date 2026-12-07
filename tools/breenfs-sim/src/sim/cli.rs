@@ -73,6 +73,34 @@ pub fn main() -> i32 {
             let plan = Plan { scale: rows::FULL, reps: 5, aging: 21, crash: Some("full"), enospc: true };
             run_plan(plan, None, args.value("--json"), started).map(drop)
         }
+        "sitting" => {
+            let scale = match args.value("--scale").as_deref() {
+                Some("reduced") => rows::REDUCED,
+                _ => rows::FULL,
+            };
+            let plan = super::sitting::Sitting {
+                rounds: args.value("--rounds").map_or(3, |r| r.parse().unwrap()),
+                round_size: args.value("--round-size").map_or(8, |r| r.parse().unwrap()),
+                cases: args
+                    .value("--cases")
+                    .unwrap_or_else(|| "fsync,small-files,sequential".into())
+                    .split(',')
+                    .map(str::to_string)
+                    .collect(),
+            };
+            let out = args.value("--json");
+            default_image()
+                .and_then(|image| SimDisk::from_sparse_file(&image).map_err(|e| format!("{}: {e}", image.display())))
+                .and_then(|base| super::sitting::run(&base, scale, &plan))
+                .and_then(|result| {
+                    super::sitting::print(&result);
+                    match out {
+                        Some(path) => std::fs::write(&path, serde_json::to_string_pretty(&result).unwrap())
+                            .map_err(|e| format!("{path}: {e}")),
+                        None => Ok(()),
+                    }
+                })
+        }
         "crash" => {
             let set = args.value("--set").unwrap_or_else(|| "small".into());
             let result = super::crash::run(&set);
@@ -262,6 +290,7 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
                 },
                 "round": round,
                 "rows": rows_json.as_array().unwrap().iter().map(|r| json!([r["row"], r["sim"]])).collect::<Vec<_>>(),
+                "stat_locks_per_call": sample.stat_locks as f64 / plan.scale.files as f64,
                 "small_files_commits": small.as_ref().and_then(|d| d.get("commit.publications").copied()),
                 "ledger_charged": small.as_ref().and_then(|d| d.get("ledger.charged").copied()),
             }));

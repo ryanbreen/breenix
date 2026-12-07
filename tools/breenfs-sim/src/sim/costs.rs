@@ -91,3 +91,38 @@ pub const DEVICE: Device = Device {
     flush_ns_per_mib: 61_300.0,
     flush_ns_per_request: 33_100.0,
 };
+
+/// Guest work the host build does not execute, from profile
+/// bfs2-rc1-prof-221f5a8-20261206 (rig check 1's sitting; design 9.3). A
+/// profile tally (an IRQ mask pair and an atomic add) costs 4.1-6.2 ns there
+/// (between cal.irq-mask-pair and cal.preempt-pair), taken as 5 ns, and a
+/// stage mark is one counter read (cal.clock-read, 9 ns); both are removed
+/// from the stage times below.
+///
+/// The credential snapshot a path syscall takes under the process manager
+/// (stat.creds, 113 ns less its pm-lock and lock tallies and its mark). The
+/// simulator's syscalls use fixed credentials.
+pub const CREDS_SNAPSHOT_NS: u64 = 113 - 2 * 5 - 9;
+
+/// The kernel's pathname copy from user memory, with its user-pointer checks
+/// (stat.copy-in, 77 ns less its uaccess tally and its mark). It replaces
+/// the host's native run of the same copy, which checks nothing.
+pub const PATH_COPY_IN_NS: u64 = 77 - 5 - 9;
+
+/// read's copy of each 4 KiB page into the user buffer, timed by PC samples
+/// in the read syscall's context of the profile's sequential case (the
+/// uaccess store blocks: 101 samples at 4000 Hz over 1 GiB = 262,144 pages,
+/// 96 ns a page). It replaces the host's native run of the same copy. The
+/// copy out of the cached page into the chunk buffer (`breenix_kmem_memcpy`,
+/// 174 samples, 166 ns a page) is page-cache code and runs natively on the
+/// host's stand-in. write's copy from user has no usable attribution: its
+/// IRQ-masked stretches move samples to the unmask (`kva::release` holds 41%
+/// of write's samples), so it stays native.
+pub const READ_TO_USER_PAGE_NS: u64 = 101 * 250_000 / 262_144;
+
+/// The rig's idle time between two samples of a paired round: the next
+/// sample's dispatch less this one's dispatch and wall time, median over
+/// the fsync case of rig check 1's journal half (16.4 ms; ssh dispatch,
+/// bbench's start and its receipt's /proc reads). The sitting mode
+/// (`sitting.rs`) idles the guest this long between samples.
+pub const RIG_DISPATCH_GAP_NS: u64 = 16_400_000;
