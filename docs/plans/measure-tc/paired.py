@@ -57,6 +57,7 @@ class MeasurementRig(rig.Rig):
         self.identity = {path: rig.sha256(source) for path, source in self.files.items()}
         self.runners = {}
         self.logs = {}
+        self.perf = False
 
     def setup(self, system):
         super().setup(system)
@@ -81,10 +82,13 @@ class MeasurementRig(rig.Rig):
         self.logs.setdefault(system, {})["page_size"] = int(
             guest.ssh([path, "--page-size"]).stdout)
         if system == "linux":
-            perf = guest.ssh("command -v perf && perf stat -e cycles:u,instructions:u,dTLB-load-misses:u true",
+            perf = guest.ssh(["/usr/bin/perf", "stat", "-e",
+                              "cycles:u,instructions:u,dTLB-load-misses:u", "/bin/true"],
                              check=False)
+            diagnostic = perf.stderr.decode(errors="replace")
+            self.perf = perf.returncode == 0 and "<not " not in diagnostic
             self.logs[system]["pmu"] = {
-                "status": perf.returncode, "diagnostic": perf.stderr.decode(errors="replace")}
+                "available": self.perf, "status": perf.returncode, "diagnostic": diagnostic}
 
     def verify_fixture(self, system):
         output = self.guests[system].ssh(["/bin/sha256sum", *self.identity]).stdout.decode()
@@ -132,7 +136,11 @@ class MeasurementRig(rig.Rig):
             return super().bbench(system, sample, words, binary, timeout, case)
         guest = self.guests[system]
         self.usage_log = f"{self.dirs(system)[0]}/{sample}-rustc-usage"
-        command = [*words[:2], self.runners[system], "--usage", *words[2:]]
+        command = [*words[:2], self.runners[system], "--usage"]
+        if system == "linux" and self.perf:
+            command += ["/usr/bin/perf", "stat", "-x", ",", "-e",
+                        "cycles:u,instructions:u,dTLB-load-misses:u", "--"]
+        command += words[2:]
         receipt = super().bbench(system, sample, command, binary, timeout, case)
         if receipt["error"]:
             return receipt
