@@ -591,8 +591,9 @@ simulator with `BREENFS_SIM_FRONT=1` beside `BREENFS_SIM_JOURNAL=1`.
   tagged tree, no D8 overlay and no failure; otherwise the operation takes the tree path.
 - **Reads.** `lookup`, `stored_inode`, `inode` and readdir (`front_read_directory`: the
   tree's entries whose names the overlay does not hold, then the overlay's present names in
-  index order) consult the overlay first. Other reads and mutations settle the front end
-  first (`front_settled`).
+  index order) consult the overlay first, and so does `parent` (a listing's `..`), since the
+  front end's operations leave a directory's kind and parent as they are. Other reads and
+  mutations settle the front end first (`front_settled`).
 - **Settling does not wait.** While generation N is frozen with a front list, the open view is
   N+1's scratch fork, which lacks N's changes. Settling applies N's list to the fork
   unrecorded (N's next view holds it already, `front_frozen`), then applies N+1's own list,
@@ -667,6 +668,18 @@ failures. The walk row is 53.6 ms per 10,000 files against the rig's 2.09: durin
 walk the simulator writes 162,133 tree nodes and runs a checkpoint, as a readdir that meets
 a frozen generation's front-end list applies that list to the open fork in the foreground
 (design 7.1, "Settling does not wait"). That is open question 17.
+
+**The walk (iterations 66-67).** Counting settles by caller during the timed walk found one per
+sample, and it came from `parent()`. It had no frozen list to apply: the walk's own 2,000
+setup creates were still the open generation's list. The VFS asks the filesystem for a
+directory's parent to fill a listing's `..`, and `parent()` ran a settling pass, so the walk's
+first opendir applied the whole list in the foreground. `parent()` now reads through the
+overlay. The `front-readdir` ENOSPC case asks the root's parent while the overlay holds
+names, and fails on the old code. At 90167a887 (`full`, journal and front end, load 6.92
+rising to 12.89 during the run), the walk is 1.878 ms per 10,000 files against the rig's
+2.0875 (-10.0%; aging rounds 1.686-2.132), with 0 node writes in the timed walk. Create
+12.06 us, unlink 6.68 and stat 1.681 are above the quiet run's 10.57, 5.85 and 1.333 because
+the load rose. Crash full 10,216/0, ENOSPC and faults 0 failures.
 
 ## 8. Memory interface (FS and memory sub-lanes)
 
@@ -1046,7 +1059,10 @@ constants are confirmed against btree.rs before D10 retires.
    syscall entry, copy-in and credentials (0.72 + 0.28 us). Should M2's targets be re-set per
    part (the filesystem's own operation against Linux's), with namei, descriptor and
    path-cache work owned by the VFS lanes, or should the front end take on those parts?
-17. **The walk with the front end.** The walk row is 53.6 ms per 10,000 files with the front end
+17. **The walk with the front end.** Decided in the lane (iterations 66-67): neither option.
+   The settle came from `parent()` (a listing's `..`) and applied the open generation's list,
+   not a frozen one. `parent()` now reads through the overlay, and the walk is 1.878 ms per
+   10,000 files with 0 node writes (7.1). The question as first asked: the walk row is 53.6 ms per 10,000 files with the front end
    against 1.49 with the journal and front end off (iteration 59) and the rig's 2.09: a readdir during a frozen generation with a
    front-end list settles by applying that list to the open fork in the foreground (162,133
    node writes in the timed walk). Should readdir read through the frozen list as it reads

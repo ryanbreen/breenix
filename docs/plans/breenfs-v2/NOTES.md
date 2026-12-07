@@ -320,7 +320,22 @@ keep main's version of the overlapping files. State for a fresh session:
   SITTING_DIR CASE` (counter deltas per sample of a sitting's captures), `scripts/hlrows.py`
   (both headlines' rows).
 - **Temporary diagnostics used and removed:** `diag_create.py apply|undo` splits the front
-  create's operation.
+  create's operation; `diag_walk.py apply|undo` counts front-end settles by caller line
+  inside the walk's timed loop only.
+- **Q17 decided in the lane (90167a887, iterations 66-67).** The walk's settle came from
+  `parent()` (the VFS fills a listing's `..` through it), which settled the open generation's
+  list of the walk's own setup creates. There was no frozen list, so the question's premise
+  and the judgement run's explanation were wrong. `parent()` now uses `front_metadata`. The
+  `front-readdir` ENOSPC case asks the root's parent and fails on the old code. `full` at
+  90167a887 (load 6.9 -> 12.9): walk 1.878 ms per 10,000 (rig 2.0875), 0 node writes in the
+  timed walk; create 12.06, unlink 6.68, stat 1.681 us (load-inflated against iteration 65's
+  quiet 10.57 / 5.85 / 1.333); crash full 10,216/0; ENOSPC and faults 0 failures; host tests
+  493 and 701 pass; six kernel builds exit 0 with no new warnings
+  (`verify-90167a887/summary.txt` in the cache directory, run by `verify2.sh TAG`). The
+  ledger report of 12:58 ET predates this and lists Q17 as open.
+- **Where to go next.** Open question 16 (re-set the targets per part, or have the front end
+  take on namei, descriptor and path-cache work) waits on the coordinator. Create, unlink and
+  stat are still above target, so rig check 2 waits too.
 
 ## Findings carried from closed issues
 
