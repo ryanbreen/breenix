@@ -782,27 +782,27 @@ fn validate_deleted_irq_primitives(sources: &[(String, String)]) -> Result<(), S
 }
 
 fn validate_unmatched_tcp_rst_is_dropped(source: &str) -> Result<(), String> {
-    let handle = function_body(source, "handle_tcp")
-        .ok_or_else(|| "missing handle_tcp".to_string())?;
+    let handle = function_body(source, "handle_segment")
+        .ok_or_else(|| "missing handle_segment".to_string())?;
     let handle_mask = code_mask(handle);
 
     let listener_return = handle
         .find("if listener_found")
-        .ok_or_else(|| "handle_tcp lost its listener-found return".to_string())?;
+        .ok_or_else(|| "handle_segment lost its listener-found return".to_string())?;
     let (_, listener_return_close) = braced_block_span(handle, &handle_mask, listener_return)
-        .ok_or_else(|| "cannot parse handle_tcp listener-found return".to_string())?;
+        .ok_or_else(|| "cannot parse handle_segment listener-found return".to_string())?;
     let send_rst = handle
-        .find("send_rst(local_ip, ip.src_ip, &header);")
-        .ok_or_else(|| "handle_tcp lost its no-socket RST response".to_string())?;
+        .find("send_rst(local_ip, src_ip, header);")
+        .ok_or_else(|| "handle_segment lost its no-socket RST response".to_string())?;
     if identifier_offsets(handle, &handle_mask, "send_rst").len() != 1 {
-        return Err("handle_tcp must have exactly one no-socket send_rst call".to_string());
+        return Err("handle_segment must have exactly one no-socket send_rst call".to_string());
     }
 
     let rst_guard = handle
         .find("if header.flags.rst")
-        .ok_or_else(|| "handle_tcp answers an unmatched RST instead of dropping it".to_string())?;
+        .ok_or_else(|| "handle_segment answers an unmatched RST instead of dropping it".to_string())?;
     let (rst_guard_open, rst_guard_close) = braced_block_span(handle, &handle_mask, rst_guard)
-        .ok_or_else(|| "cannot parse handle_tcp unmatched-RST guard".to_string())?;
+        .ok_or_else(|| "cannot parse handle_segment unmatched-RST guard".to_string())?;
     if listener_return_close >= rst_guard || rst_guard_close >= send_rst {
         return Err("unmatched-RST guard is not scoped to the no-socket response path".to_string());
     }
@@ -1096,7 +1096,7 @@ fn unmatched_tcp_rst_is_dropped_without_a_reply() {
 #[test]
 fn deliberately_broken_unmatched_rst_reply_fails_the_validator() {
     let source = repo_text("kernel/src/net/tcp.rs");
-    let handle = function_body(&source, "handle_tcp").expect("find handle_tcp fixture");
+    let handle = function_body(&source, "handle_segment").expect("find handle_segment fixture");
     let handle_mask = code_mask(handle);
     let rst_guard = handle
         .find("if header.flags.rst")

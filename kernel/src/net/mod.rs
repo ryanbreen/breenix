@@ -1269,17 +1269,21 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
             }
         }
     } else {
+        // One receive batch: TCP joins its in-order segments and wakes each
+        // reader once, at `finish`.
+        let mut batch = tcp::RxBatch::new();
         let mut processed = false;
         while remaining > 0 {
             let Some(data) = net_mmio::receive() else {
                 break;
             };
-            if process_packet_frames(&data).is_err() {
+            if process_packet_frames(&data, &mut batch).is_err() {
                 RX_LINEARIZE_DROPS.fetch_add(1, Ordering::Relaxed);
             }
             processed = true;
             remaining -= 1;
         }
+        batch.finish();
         if processed {
             net_mmio::recycle_rx_buffers();
         }
@@ -1317,7 +1321,7 @@ pub fn current_packet_src_mac() -> [u8; 6] {
 }
 
 #[cfg(target_arch = "aarch64")]
-fn process_packet_frames(packet: &net_mmio::RxFrame) -> Result<(), i32> {
+fn process_packet_frames(packet: &net_mmio::RxFrame, batch: &mut tcp::RxBatch) -> Result<(), i32> {
     let frames = &packet.frames;
     let Some(first) = frames.iter().next() else {
         return Ok(());
@@ -1331,11 +1335,13 @@ fn process_packet_frames(packet: &net_mmio::RxFrame) -> Result<(), i32> {
         if let Some(ip) = ipv4::Ipv4Packet::parse_prefix(frame.payload, available) {
             if ip.protocol == ipv4::PROTOCOL_TCP {
                 begin_frame(&frame, frames.len());
-                ipv4::handle_ipv4_frames(&ip, packet);
+                ipv4::handle_ipv4_frames(&ip, packet, batch);
                 return Ok(());
             }
         }
     }
+    // Other protocols see TCP's segments before them in arrival order.
+    batch.flush();
     if frames.count() == 1 {
         process_packet(bytes);
     } else {
