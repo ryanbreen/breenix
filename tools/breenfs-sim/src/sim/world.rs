@@ -368,6 +368,15 @@ impl World {
         result
     }
 
+    /// One part of a syscall: its foreground virtual time as
+    /// `sys.<label>` (a part of the syscall that contains it).
+    fn part<R>(label: &'static str, body: impl FnOnce() -> R) -> R {
+        let start = engine::fg_now();
+        let result = body();
+        super::counters::add_syscall(label, engine::fg_now() - start);
+        result
+    }
+
     fn lowest_fd(&self) -> i32 {
         (3..).find(|fd| !self.fds.contains_key(fd)).unwrap()
     }
@@ -385,13 +394,13 @@ impl World {
         let mut races = 0;
         loop {
             let topology = vfs::path_cache::topology();
-            let resolved = if want_creat && want_excl {
+            let resolved = Self::part("open.namei", || if want_creat && want_excl {
                 namei::resolve_attrs_from(path, follow, None, &self.cred)
             } else if !want_creat && flags & O_DIRECTORY != 0 {
                 namei::resolve_directory_open_from(path, follow, None, &self.cred)
             } else {
                 namei::resolve_from(path, follow, None, &self.cred)
-            }?;
+            })?;
             let _flags = mount::flags_at(&resolved.path);
             if vfs::path_cache::topology() != topology {
                 continue;
@@ -412,12 +421,12 @@ impl World {
                 let parent = resolved.lookup_parent().ok_or(ENOENT)?.clone();
                 let fs = parent.filesystem.clone();
                 let mut entry = None;
-                let created = fs.create_open(parent.ino, resolved.final_name(), NodeKind::Regular, &|_parent| {
+                let created = Self::part("open.create", || fs.create_open(parent.ino, resolved.final_name(), NodeKind::Regular, &|_parent| {
                     Ok(InodeAttrs::new(mode & 0o7777 & !0o022, 0, 0))
                 }, &mut |node| {
                     entry = Some(OpenFile::new(fs.clone(), node));
                     Ok(())
-                });
+                }));
                 match created {
                     Ok(()) => {}
                     Err(Errno(17)) if !want_excl && races < 8 => {
@@ -534,7 +543,7 @@ impl World {
     pub fn stat(&mut self, path: &[u8]) -> Result<u64, u64> {
         self.sys_l("stat", |world| {
             let path = &copy_in(path)?;
-            if let Some((_, attrs)) = namei::cached_stat_from(path, true, None, &world.cred) {
+            if let Some((_, attrs)) = Self::part("stat.cached", || namei::cached_stat_from(path, true, None, &world.cred)) {
                 return Ok(copy_out_stat(&attrs));
             }
             let resolved = namei::resolve_attrs_from(path, true, None, &world.cred)?;
@@ -556,7 +565,7 @@ impl World {
         self.sys_l("unlink", |world| {
             let path = &copy_in(path)?;
             let resolved = namei::unlink_from(path, None, &world.cred, &|parent, name| {
-                parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+                Self::part("unlink.fs", || parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(())))
             })?;
             let Some(resolved) = resolved else { return Ok(()) };
             if matches!(resolved.target, namei::Target::Absent { .. }) {

@@ -64,6 +64,11 @@ impl Snapshot {
         values.insert("path_cache.misses".into(), misses);
         values.insert("path_cache.invalidations".into(), invalidations);
         values.insert("path_cache.view_invalidations".into(), views);
+        let [name, attrs, replace, touch] = crate::fs::vfs::path_cache::invalidation_sites();
+        values.insert("path_invalidations.name".into(), name);
+        values.insert("path_invalidations.attrs".into(), attrs);
+        values.insert("path_invalidations.replace".into(), replace);
+        values.insert("path_invalidations.touch".into(), touch);
         let c = engine::with(|engine| engine.c.clone());
         for (name, value) in [
             ("device.write_calls", c.write_calls),

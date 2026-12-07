@@ -32,6 +32,11 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         "commits": get("commit.publications"),
         "flushes": get("device.flushes"),
         "invalidations": get("path_cache.invalidations"),
+        "invalidations_whole": sample.whole.as_ref().map(|(b, a)| a.delta(b).get("path_cache.invalidations").copied().unwrap_or(0)),
+        "invalidation_sites_whole": sample.whole.as_ref().map(|(b, a)| {
+            let d = a.delta(b);
+            ["name", "attrs", "replace", "touch"].map(|site| d.get(&format!("path_invalidations.{site}")).copied().unwrap_or(0))
+        }),
         "reservation_pressure": get("commit.reservation_pressure"),
         "create_wait_ms": get("span.create.wait.ns") as f64 / 1e6,
         "fg_mount_wait_ms": get("locks.fg_mount_wait_ns") as f64 / 1e6,

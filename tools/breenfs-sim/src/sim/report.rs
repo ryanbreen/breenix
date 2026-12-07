@@ -192,7 +192,7 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
         // Exact. The profile's window also holds the rig's own calls between
         // its snapshots (104 more creates, 101 rmdirs, 2 renames, 3 setattrs),
         // which the simulator does not make.
-        ("warmed small-files path-cache invalidations (rig check 1 profile)", json!(70735), warmed(run, "small-files", "invalidations"), (|s: f64| s == 70735.0) as fn(f64) -> bool),
+        ("warmed small-files path-cache invalidations (rig check 1 profile)", json!(70735), warmed(run, "small-files", "invalidations_whole"), (|s: f64| s == 70735.0) as fn(f64) -> bool),
     ];
     let counters: Vec<Value> = counters
         .into_iter()
