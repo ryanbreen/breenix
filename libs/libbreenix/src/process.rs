@@ -49,10 +49,8 @@ pub fn exit(code: i32) -> ! {
     }
 }
 
-// In a fork child: the ID TPIDRRO_EL0 held for the thread that called fork(),
-// read in the parent before the fork. 0 when no fork has recorded one since
-// the child hook last took it.
-#[cfg(target_arch = "aarch64")]
+// In a fork child: the ID of the thread that called fork(), read in the
+// parent before the fork. 0 when the child hook has no recorded ID to take.
 static FORKED_BY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// The calling thread's ID, which the kernel installs in TPIDRRO_EL0
@@ -68,10 +66,14 @@ fn thread_id() -> u64 {
     id
 }
 
+#[cfg(target_arch = "x86_64")]
+fn thread_id() -> u64 {
+    unsafe { raw::syscall0(nr::GETTID) }
+}
+
 /// For libc's fork child hook: the thread ID the surviving thread had in the
 /// parent, recorded by `fork()`, or 0 when it recorded no ID. Taking it clears
 /// it, so a later caller cannot read an earlier fork's value.
-#[cfg(target_arch = "aarch64")]
 pub fn take_fork_parent_thread_id() -> u64 {
     FORKED_BY.swap(0, core::sync::atomic::Ordering::Relaxed)
 }
@@ -84,7 +86,6 @@ pub fn take_fork_parent_thread_id() -> u64 {
 /// - `Err(Error)` on failure
 #[inline]
 pub fn fork() -> Result<ForkResult, Error> {
-    #[cfg(target_arch = "aarch64")]
     let forked_by = thread_id();
     let ret = unsafe {
         #[cfg(target_arch = "x86_64")]
@@ -96,7 +97,6 @@ pub fn fork() -> Result<ForkResult, Error> {
     let val = Error::from_syscall(ret as i64)?;
     if val == 0 {
         // The child has one thread, so only this one writes the value here.
-        #[cfg(target_arch = "aarch64")]
         FORKED_BY.store(forked_by, core::sync::atomic::Ordering::Relaxed);
         #[cfg(feature = "std")]
         unsafe {

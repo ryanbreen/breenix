@@ -100,9 +100,8 @@ fn malloc_thread_id() -> u32 {
     1
 }
 fn fork_child_thread_id() -> u32 {
-    unreachable!("the linker probe does not fork")
+    malloc_thread_id()
 }
-#[cfg(target_arch = "aarch64")]
 fn fork_parent_thread_id() -> u64 {
     unreachable!("the linker probe does not fork")
 }

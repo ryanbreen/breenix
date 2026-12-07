@@ -43,10 +43,13 @@ struct Links {
 }
 
 static OWNER: AtomicU32 = AtomicU32::new(0);
-// Contenders registered to sleep on OWNER (Guard::acquire). A fork child keeps
-// the parent's count: the survivor may itself be registered in a frame a
-// handler interrupted, and a count above the true number only adds wakes.
-static SLEEPERS: AtomicU32 = AtomicU32::new(0);
+// Low word: contenders registered to sleep on OWNER. High word: fork epoch.
+static SLEEPERS: AtomicU64 = AtomicU64::new(0);
+const SLEEPER_EPOCH: u64 = 1 << 32;
+
+fn sleeper_epoch(word: u64) -> u64 {
+    word & !(SLEEPER_EPOCH - 1)
+}
 static PROCESS: AtomicU32 = AtomicU32::new(0);
 static DEFERRED: AtomicBool = AtomicBool::new(false);
 // Set while libc fork holds the lock across the fork syscall. A fork child
@@ -218,6 +221,8 @@ impl Bins {
         Bin {
             entries: &mut self.entries[OFFSETS[class]..OFFSETS[class + 1]],
             len: &mut self.lens[class],
+            #[cfg(test)]
+            after_shorten: None,
         }
     }
 }
@@ -226,6 +231,8 @@ impl Bins {
 struct Bin<'a> {
     entries: &'a mut [Entry],
     len: &'a mut u8,
+    #[cfg(test)]
+    after_shorten: Option<fn(&[Entry])>,
 }
 
 impl Bin<'_> {
@@ -264,8 +271,15 @@ impl Bin<'_> {
                 && mask & (1 << slot_index(arena, entry.block, class)) != 0
             {
                 let last = self.len() - 1;
-                self.entries[index] = self.entries[last];
                 *self.len = last as u8;
+                // A reaper taking over an abandoned edit must see each slot
+                // at most once, even if the move is interrupted.
+                core::sync::atomic::compiler_fence(SeqCst);
+                #[cfg(test)]
+                if let Some(check) = self.after_shorten {
+                    check(&self.entries[..self.len()]);
+                }
+                self.entries[index] = self.entries[last];
                 removed(entry);
             } else {
                 index += 1;
@@ -306,6 +320,11 @@ pub(crate) struct ThreadCache {
     // The owner's thread ID, or UNBOUND; written by the owner.
     #[cfg(target_arch = "aarch64")]
     owner: AtomicU64,
+    // Per-thread waiter count and fork epoch, packed like SLEEPERS. A raw
+    // clone that borrowed this descriptor does not update this count.
+    sleepers: AtomicU64,
+    #[cfg(not(target_arch = "aarch64"))]
+    waiter_owner: AtomicU32,
     // Set under the central lock before the cache first holds a reservation;
     // while it is clear, the cache holds no reservation to return at close.
     linked: AtomicBool,
@@ -321,11 +340,14 @@ const UNBOUND: u64 = u64::MAX;
 
 impl ThreadCache {
     /// A cache no thread owns until one binds it (on AArch64).
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             state: AtomicU8::new(IDLE),
             #[cfg(target_arch = "aarch64")]
             owner: AtomicU64::new(UNBOUND),
+            sleepers: AtomicU64::new(sleeper_epoch(SLEEPERS.load(Relaxed))),
+            #[cfg(not(target_arch = "aarch64"))]
+            waiter_owner: AtomicU32::new(0),
             linked: AtomicBool::new(false),
             #[cfg(not(target_arch = "aarch64"))]
             next: AtomicPtr::new(null_mut()),
@@ -343,10 +365,21 @@ impl ThreadCache {
         self.owner.store(if id == 0 { UNBOUND } else { id }, Relaxed);
     }
 
-    /// Any thread that finds the cache may enter it on x86-64.
+    /// Any thread that finds the cache may enter it on x86-64, but only
+    /// its owner has a private registration count.
     #[cfg(not(target_arch = "aarch64"))]
     #[inline]
-    pub(crate) fn bind_to_caller(&self) {}
+    pub(crate) fn bind_to_caller(&self) {
+        self.waiter_owner.store(crate::fork_child_thread_id(), Relaxed);
+    }
+
+    fn owns_waiters(&self, id: u64) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        let owner = self.owner.load(Relaxed);
+        #[cfg(not(target_arch = "aarch64"))]
+        let owner = u64::from(self.waiter_owner.load(Relaxed));
+        id != 0 && owner == id
+    }
 
     // A signal can interrupt even a local edit, and a raw clone can reach a
     // cache it does not own. Neither waits for this cache.
@@ -487,6 +520,38 @@ fn futex(op: u64, value: u32) {
     }
 }
 
+fn waiter_thread_id() -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    return thread_id_register();
+    #[cfg(not(target_arch = "aarch64"))]
+    return u64::from(crate::fork_child_thread_id());
+}
+
+fn change_sleepers(epoch: u64, delta: i64) {
+    let _ = SLEEPERS.fetch_update(SeqCst, Relaxed, |word| {
+        (sleeper_epoch(word) == epoch).then(|| word.wrapping_add_signed(delta))
+    });
+}
+
+fn change_thread_sleepers(cache: &ThreadCache, delta: i64) {
+    // Update the private count first. If a handler forks between the two
+    // updates, the child hook has already included this change in SLEEPERS.
+    let local = cache.sleepers.fetch_add(delta as u64, Relaxed);
+    change_sleepers(sleeper_epoch(local), delta);
+}
+
+fn reset_sleepers(survivor: Option<&ThreadCache>, parent_tid: u64) {
+    let epoch = sleeper_epoch(SLEEPERS.load(Relaxed)).wrapping_add(SLEEPER_EPOCH);
+    let mut count = 0;
+    if let Some(cache) = survivor {
+        if cache.owns_waiters(parent_tid) {
+            count = u64::from(cache.sleepers.load(Relaxed) as u32);
+        }
+        cache.sleepers.store(epoch | count, Relaxed);
+    }
+    SLEEPERS.store(epoch | count, Relaxed);
+}
+
 pub(crate) struct Guard;
 
 impl Guard {
@@ -535,8 +600,20 @@ impl Guard {
                 return Some(Self::entered());
             }
         }
-        SLEEPERS.fetch_add(1, SeqCst);
+        let cache = unsafe { crate::malloc_thread_cache().as_ref() }
+            .filter(|cache| cache.owns_waiters(waiter_thread_id()));
+        let mut anonymous_epoch = 0;
+        if let Some(cache) = cache {
+            change_thread_sleepers(cache, 1);
+        } else {
+            anonymous_epoch = sleeper_epoch(SLEEPERS.fetch_add(1, SeqCst));
+        }
         loop {
+            // Before startup or on a raw clone there is no private count
+            // to carry across fork. Register in the child before waiting.
+            if cache.is_none() && sleeper_epoch(SLEEPERS.load(Relaxed)) != anonymous_epoch {
+                anonymous_epoch = sleeper_epoch(SLEEPERS.fetch_add(1, SeqCst));
+            }
             let observed = OWNER.load(SeqCst);
             if observed == 0 {
                 if OWNER.compare_exchange(0, id, Acquire, Relaxed).is_ok() {
@@ -546,7 +623,11 @@ impl Guard {
                 futex(0, observed);
             }
         }
-        SLEEPERS.fetch_sub(1, Relaxed);
+        if let Some(cache) = cache {
+            change_thread_sleepers(cache, -1);
+        } else {
+            change_sleepers(anonymous_epoch, -1);
+        }
         Some(Self::entered())
     }
 
@@ -571,7 +652,7 @@ impl Guard {
 impl Drop for Guard {
     fn drop(&mut self) {
         OWNER.store(0, SeqCst);
-        if SLEEPERS.load(SeqCst) != 0 {
+        if SLEEPERS.load(SeqCst) as u32 != 0 {
             futex(1, 1);
         }
     }
@@ -625,7 +706,9 @@ pub(crate) unsafe fn after_fork(pid: u32) {
         return;
     }
     let forked_by = crate::fork_parent_thread_id();
-    if let Some(survivor) = crate::malloc_thread_cache().as_ref() {
+    let survivor = crate::malloc_thread_cache().as_ref();
+    reset_sleepers(survivor, forked_by);
+    if let Some(survivor) = survivor {
         // An owner that forked from a handler inside its own edit copied
         // BUSY; that edit resumes in the child and leaves IDLE behind.
         if forked_by != 0 && survivor.owner.load(Relaxed) == forked_by {
@@ -671,6 +754,10 @@ pub(crate) unsafe fn after_fork(pid: u32) {
     // The survivor's descriptor still holds its ID from before the fork.
     let id = crate::malloc_thread_id();
     let survivor = crate::malloc_thread_cache();
+    reset_sleepers(survivor.as_ref(), crate::fork_parent_thread_id());
+    if let Some(cache) = survivor.as_ref() {
+        cache.bind_to_caller();
+    }
     if owner != 0 && owner == id {
         if FORK_HELD.swap(false, Relaxed) {
             // libc fork held the lock across the syscall: the indexes are
@@ -1531,6 +1618,81 @@ mod tests {
             put(tag, live, unmap);
             assert_eq!(drain(unmap, no_discard), 1);
         }
+    }
+
+    #[test]
+    fn fork_child_keeps_only_the_interrupted_waiter_registration() {
+        let _test = TEST_LOCK.lock().unwrap();
+        crate::malloc_thread_cache();
+        #[cfg(target_arch = "aarch64")]
+        let parent_tid = thread_id_register();
+        #[cfg(not(target_arch = "aarch64"))]
+        let parent_tid = u64::from(crate::fork_child_thread_id());
+        let parent = std::process::id();
+        let (notify, event) = std::sync::mpsc::sync_channel(0);
+        let (holder, entered) = hold_on_another_thread(class(2048).unwrap(), move || {
+            event.recv().unwrap()
+        });
+        entered.recv().unwrap();
+        *crate::CONTENDED.lock().unwrap() = Some(notify);
+        // A registration of a different parent thread, with no frame in the child.
+        SLEEPERS.fetch_add(1, SeqCst);
+        *crate::AFTER_WAKE.lock().unwrap() = Some(Box::new(move || {
+            // A handler runs while the interrupted frame is still registered.
+            let fork_guard = before_fork().unwrap();
+            let child = unsafe { fork() };
+            if child == 0 {
+                core::mem::forget(fork_guard);
+                crate::FORK_PARENT_THREAD.store(parent_tid, Relaxed);
+                unsafe { after_fork(crate::getpid() as u32) };
+                if SLEEPERS.load(Relaxed) as u32 != 1 {
+                    unsafe { _exit(1) };
+                }
+            } else {
+                drop(fork_guard);
+                assert_eq!(wait_for(child), 0, "child waiter count or release");
+            }
+        }));
+        let guard = Guard::acquire().unwrap();
+        if std::process::id() != parent {
+            let calls = crate::SYSCALLS.load(Relaxed);
+            drop(guard);
+            let quiet = SLEEPERS.load(Relaxed) as u32 == 0 && crate::SYSCALLS.load(Relaxed) == calls;
+            unsafe { _exit(if quiet { 0 } else { 2 }) };
+        }
+        SLEEPERS.fetch_sub(1, Relaxed);
+        drop(guard);
+        let (p, tag, waited) = holder.join().unwrap();
+        assert!(waited);
+        unsafe {
+            put(tag, ptr::with_exposed_provenance_mut(p), unmap);
+            assert_eq!(drain(unmap, no_discard), 1);
+        }
+    }
+
+    #[test]
+    fn interrupted_bin_removal_leaves_the_last_entry_out_of_the_active_prefix() {
+        let class = 0;
+        let mapping = map(length(class));
+        let arena_ptr = mapping.cast::<Arena>();
+        let removed = unsafe { entry_at(arena_ptr, class, 0, u64::MAX) };
+        let last = unsafe { entry_at(arena_ptr, class, 1, u64::MAX) };
+        let mut bins = Bins::new();
+        let mut bin = bins.bin(class);
+        bin.push_entry(removed);
+        bin.push_entry(last);
+        bin.after_shorten = Some(|active| {
+            // This is the prefix the reaper could see before the move.
+            assert_eq!(active.len(), 1);
+            let entry = active[0];
+            assert_eq!(slot_index(arena(entry.tag), entry.block, 0), 0);
+        });
+        let mut returned = None;
+        unsafe { bin.remove_slots(arena_ptr, class, 1, |entry| returned = Some(entry.block)) };
+        assert_eq!(returned, Some(removed.block));
+        assert_eq!(bin.pop_entry().unwrap().block, last.block);
+        assert!(bin.pop_entry().is_none());
+        unmap(mapping, length(class));
     }
 
     #[test]
