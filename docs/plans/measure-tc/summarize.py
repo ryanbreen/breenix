@@ -63,7 +63,7 @@ def usage(run, case, size):
     if not groups[1] or {((index - 1) // size) for index in groups[1]} != {0, 1, 2}:
         print(f"{case}: native user CPU {compact(native_ratios)}. Crossover incomplete.")
         return
-    ratios, users, shares, forecasts = [], [], [], []
+    ratios, users, shares, excesses, forecasts = [], [], [], [], []
     for samples in same_positions(groups, size):
         for _, cross, breenix in samples:
             if cross["metrics"]["compiler_invocations"] != breenix["metrics"]["compiler_invocations"]:
@@ -76,22 +76,32 @@ def usage(run, case, size):
         ]
         ratios.append((cross / linux, breenix / cross, breenix / linux))
         users.append((linux, cross, breenix))
+        toolchain_excess = cross - linux
+        guest_excess = breenix - cross
+        excesses.append((toolchain_excess, guest_excess))
         if breenix != linux:
-            shares.append((cross - linux) / (breenix - linux))
-        forecasts.append(((breenix_wall - (cross - linux)) / native_wall,
-                          (breenix_wall - (breenix - cross)) / native_wall))
+            shares.append(toolchain_excess / (breenix - linux))
+        half = toolchain_excess / 2
+        forecasts.append((half, 100 * half / breenix_wall,
+                          (breenix_wall - half) / native_wall,
+                          (breenix_wall - toolchain_excess) / native_wall))
     print("|", case, "|", " | ".join(compact(reps) for reps in zip(*ratios)), "|")
     print("  CPU s Linux nightly, Linux fork, Breenix fork:",
           ", ".join(compact(reps) for reps in zip(*users)))
+    print("  Excess CPU s for toolchain, guest:",
+          ", ".join(compact(reps) for reps in zip(*excesses)))
     if len(shares) == 3:
         print("  Toolchain share of signed CPU gap:", compact(shares))
-    print("  Counterfactual walls after removing toolchain or guest excess:",
+    print("  Half-recovery seconds and wall percent, half/full wall ratios:",
           ", ".join(compact(reps) for reps in zip(*forecasts)))
     for system, group in zip(systems, groups):
-        print(f"  {system} fault counts (minor/major) and system CPU (µs):",
-              [median(sample["metrics"][name] for sample in group.values())
-               for name in ("compiler_tree_minor_faults", "compiler_tree_major_faults",
-                            "compiler_tree_system_us", "compiler_tree_translated_threads")])
+        fields = ("compiler_tree_system_us", "compiler_tree_translated_threads")
+        if system != "breenix":
+            fields += ("compiler_tree_minor_faults", "compiler_tree_major_faults")
+        print(f"  {system} counters:",
+              {field.removeprefix("compiler_tree_"): median(sample["metrics"][field]
+                                                          for sample in group.values())
+               for field in fields})
         timer, cow = [], []
         for sample in group.values():
             counters = {}
