@@ -686,6 +686,43 @@ journal-build profile matches at 8), and path-cache invalidations (70,000, 7 per
 the profile's 70,735; this round did not identify the operations behind the other 735).
 Verdict: fail.
 
+### 9.4 Per-row trust and the gate at 5b6aaab (DEV-298(3d, e, g))
+
+A row that passes its band may be quoted even while the gate's overall verdict fails; the
+verdict in calibration.json is not edited.
+
+Rig sitting 2 (iteration 41) re-referenced the two fresh sequential counters on main 35bb0df7d,
+the base of this branch: the sequential case started 12 publications, 11 had completed at the
+after snapshot with the 12th in flight, and 22 flushes had completed, 2 per publication. The
+references 12 and 24 therefore stand, and the simulator's 8 and 16 are a real miss, not a
+stale reference. The sitting's file-map profile does not settle the mmap row (open question
+10): its window holds 14 mmap calls (the timed file map among them, the rest from exec and
+the loader), whose entry-to-exit mean is 0.693 us and largest 3 us, against the row's
+3.458 us. It bounds the timed call's whole syscall at 3 us but cannot split the filesystem part
+from the VMA work, so the gate keeps its FS-part reference and the row stays unquoted.
+
+The gate at 5b6aaab (5a), quiet host (load 7.37 -> 7.92), against rig check 1's before half:
+
+| Row or counter | Simulator | Rig | Error | Band |
+|---|---:|---:|---:|---|
+| disk.create | 15.38 us | 14.81 us | +3.8% | pass, quotable |
+| disk.stat | 1.122 us | 1.322 us | -15.1% | pass, quotable |
+| disk.unlink | 16.517 us | 19.24 us | -14.2% | pass, quotable |
+| disk.fsync | 0.583 ms | 0.658 ms | -11.4% | pass, quotable |
+| disk.sequential-write | 0.706 s/GiB | 0.5814 s/GiB | +21.4% | pass, quotable |
+| disk.sequential-read | 68.12 ms/GiB | 77.26 ms/GiB | -11.8% | pass, quotable |
+| memory.driver-mmap (FS part) | 0.561 us | 1.55 us | -63.8% | fail |
+| fsync KiB per 4 KiB append | 76 | 79 | | pass |
+| fsync flushes per call | 2 | 2 | | pass |
+| sequential-write publications | 8 | 12 | | fail |
+| sequential-write flushes | 16 | 24 | | fail |
+| warmed small-files commits per sample | 3 | 3 | | pass |
+| warmed sequential-write publications | 8 | 8 | | pass |
+| warmed small-files invalidations | 70,000 | 70,735 | | fail |
+
+Crash full 29,142/0 (journal off, the gate's configuration), ENOSPC and faults pass. Verdict:
+fail (the mmap row and three counters); six rows are quotable under 3g.
+
 ## 10. M1 results
 
 ### 10.1 Against the M1 targets
@@ -827,15 +864,15 @@ constants are confirmed against btree.rs before D10 retires.
 9. **A simulator that overlaps the checkpoint with fsync.** Done: the worker passes run on
    a second host thread that hands over at each device wait and contended lock (design 9.3,
    iterations 33-34); the gate was rerun with it.
-10. **The mmap row.** Rig check 1 has no file-map profile, and its figure includes mapping
-   setup outside the filesystem. A rig sitting that profiles the file-map case, or a gate row
-   for the FS part only, is needed before an mmap number can be quoted.
+10. **The mmap row.** Sitting 2 took the file-map profile (9.4): it bounds the timed mmap's
+   whole syscall at 3 us but cannot split the filesystem part from the VMA work, since its
+   14 mmap calls share one syscall row. Should the next sitting add a stage mark around the
+   file's mapping hook (a profile-feature counter, as the mutation phases are), or should the
+   gate drop the mmap row until M3 changes mapping?
 11. **5a's crash mode.** Decided by DEV-298(3b): seeded random subsets per epoch and
    single-block drops of each multi-block write (11, 3.4). The result is 0 failures, so 5a
    keeps one flush per fsync.
-12. **The gate's two stale counter references.** The fresh sequential-write publications and
-   flushes (12 and 24) were measured on main at 42b5f29d0, older than rig check 1's trees;
-   the matching warmed counter comes from rig check 1's journal-build profile and passes.
-   Should the gate take its fresh references from a profile of rig check 1's before build
-   (one more rig profile sitting), and should the invalidation counter's reference exclude
-   the 735 events outside the case once their source is known?
+12. **The gate's counter references.** Decided by DEV-298(3d): sitting 2 re-measured the
+   fresh sequential counters on main 35bb0df7d, and 12 publications and 24 flushes stand (9.4),
+   so the simulator's 8 and 16 are a model gap. Open: the invalidation counter's 735 events
+   outside the case are still unattributed.
