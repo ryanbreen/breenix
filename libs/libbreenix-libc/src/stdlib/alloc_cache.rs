@@ -15,9 +15,9 @@ const PAGE_SIZE: usize = 4096;
 const ARENA_TAG: usize = 1;
 const CLASS_MASK: usize = 0xf;
 const FRESH: usize = 1 << 5;
-const WAITERS: u32 = 1 << 31;
 const FUTEX_PRIVATE: u64 = 128;
-const CACHE_SLOTS: usize = 8;
+// Owner-word polls before a contender registers to sleep.
+const SPINS: u32 = 128;
 const IDLE: u8 = 0;
 const BUSY: u8 = 1;
 const CLOSED: u8 = 2;
@@ -43,6 +43,10 @@ struct Links {
 }
 
 static OWNER: AtomicU32 = AtomicU32::new(0);
+// Contenders registered to sleep on OWNER (Guard::acquire). A fork child keeps
+// the parent's count: the survivor may itself be registered in a frame a
+// handler interrupted, and a count above the true number only adds wakes.
+static SLEEPERS: AtomicU32 = AtomicU32::new(0);
 static PROCESS: AtomicU32 = AtomicU32::new(0);
 static DEFERRED: AtomicBool = AtomicBool::new(false);
 // Set while libc fork holds the lock across the fork syscall. A fork child
@@ -157,32 +161,126 @@ impl Entry {
     }
 }
 
-/// Bounded LIFO free list. The active entries live together in the thread
-/// descriptor, so a fork can inspect a list without looking inside free blocks.
-struct Bin {
-    entries: [Entry; CACHE_SLOTS],
-    len: usize,
+/// Entries one central acquisition moves into a thread's bin (refill) or out
+/// of it (drain), by class; a bin holds up to twice its batch. Nearly every
+/// central entry is a bin refill or drain (BREENIX_MALLOC_STATS, bmake:
+/// 1,410,524 and 912,600 of 2.4 million), so the number of central
+/// acquisitions falls with the batch. Small classes take the largest batches;
+/// from 2048 bytes up, a full bin keeps at most 64 KiB, and every bin together
+/// fits the descriptor page the fork snapshot reads.
+const BATCHES: [usize; CLASSES] = [16, 16, 16, 16, 16, 16, 12, 8, 4, 2, 1, 1];
+const OFFSETS: [usize; CLASSES + 1] = {
+    let mut offsets = [0; CLASSES + 1];
+    let mut class = 0;
+    while class < CLASSES {
+        offsets[class + 1] = offsets[class] + 2 * BATCHES[class];
+        class += 1;
+    }
+    offsets
+};
+const CACHE_ENTRIES: usize = OFFSETS[CLASSES];
+
+/// Bounded LIFO free lists, one per class, stored end to end. The active
+/// entries live together in the thread descriptor, so a fork can inspect a
+/// list without looking inside free blocks.
+struct Bins {
+    entries: [Entry; CACHE_ENTRIES],
+    lens: [u8; CLASSES],
 }
 
-impl Bin {
+impl Bins {
     const fn new() -> Self {
         Self {
-            entries: [Entry::EMPTY; CACHE_SLOTS],
-            len: 0,
+            entries: [Entry::EMPTY; CACHE_ENTRIES],
+            lens: [0; CLASSES],
         }
     }
 
     #[inline]
-    fn pop_entry(&mut self) -> Option<Entry> {
-        let index = self.len.checked_sub(1)?;
-        self.len = index;
-        Some(self.entries[index])
+    fn pop(&mut self, class: usize) -> Option<Entry> {
+        let len = self.lens[class].checked_sub(1)?;
+        self.lens[class] = len;
+        Some(self.entries[OFFSETS[class] + usize::from(len)])
     }
 
     #[inline]
+    fn push(&mut self, class: usize, entry: Entry) -> bool {
+        let len = usize::from(self.lens[class]);
+        if len == 2 * BATCHES[class] {
+            return false;
+        }
+        self.entries[OFFSETS[class] + len] = entry;
+        self.lens[class] += 1;
+        true
+    }
+
+    fn bin(&mut self, class: usize) -> Bin<'_> {
+        Bin {
+            entries: &mut self.entries[OFFSETS[class]..OFFSETS[class + 1]],
+            len: &mut self.lens[class],
+        }
+    }
+}
+
+/// One class's free list, for the central heap's edits.
+struct Bin<'a> {
+    entries: &'a mut [Entry],
+    len: &'a mut u8,
+}
+
+impl Bin<'_> {
+    fn len(&self) -> usize {
+        usize::from(*self.len)
+    }
+
+    fn room(&self) -> usize {
+        self.entries.len() - self.len()
+    }
+
+    fn pop_entry(&mut self) -> Option<Entry> {
+        let index = self.len().checked_sub(1)?;
+        *self.len = index as u8;
+        Some(self.entries[index])
+    }
+
     fn push_entry(&mut self, entry: Entry) {
-        self.entries[self.len] = entry;
-        self.len += 1;
+        self.entries[self.len()] = entry;
+        *self.len += 1;
+    }
+
+    /// Take out the entries whose slots `mask` names in `arena`, passing each
+    /// to `removed`.
+    unsafe fn remove_slots(
+        &mut self,
+        arena: *mut Arena,
+        class: usize,
+        mask: u64,
+        mut removed: impl FnMut(Entry),
+    ) {
+        let mut index = 0;
+        while index < self.len() {
+            let entry = self.entries[index];
+            if self::arena(entry.tag) == arena
+                && mask & (1 << slot_index(arena, entry.block, class)) != 0
+            {
+                let last = self.len() - 1;
+                self.entries[index] = self.entries[last];
+                *self.len = last as u8;
+                removed(entry);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    /// The mask of the slots `mask` names in `arena` that this bin holds.
+    unsafe fn holds(&self, arena: *mut Arena, class: usize, mask: u64) -> u64 {
+        self.entries[..self.len()]
+            .iter()
+            .filter(|entry| self::arena(entry.tag) == arena)
+            .map(|entry| 1 << slot_index(arena, entry.block, class))
+            .fold(0, |held, bit: u64| held | bit)
+            & mask
     }
 }
 
@@ -213,7 +311,7 @@ pub(crate) struct ThreadCache {
     linked: AtomicBool,
     #[cfg(not(target_arch = "aarch64"))]
     next: AtomicPtr<Self>,
-    bins: UnsafeCell<[Bin; CLASSES]>,
+    bins: UnsafeCell<Bins>,
 }
 
 // Above the thread IDs the kernel hands out, so enter() turns a cache bound to
@@ -231,7 +329,7 @@ impl ThreadCache {
             linked: AtomicBool::new(false),
             #[cfg(not(target_arch = "aarch64"))]
             next: AtomicPtr::new(null_mut()),
-            bins: UnsafeCell::new([const { Bin::new() }; CLASSES]),
+            bins: UnsafeCell::new(Bins::new()),
         }
     }
 
@@ -284,7 +382,7 @@ impl ThreadCache {
     #[inline]
     unsafe fn pop(&self, class: usize) -> Option<Entry> {
         let _local = self.enter()?;
-        (*self.bins.get())[class].pop_entry()
+        (*self.bins.get()).pop(class)
     }
 
     #[inline]
@@ -292,12 +390,7 @@ impl ThreadCache {
         let Some(_local) = self.enter() else {
             return false;
         };
-        let bin = &mut (*self.bins.get())[class];
-        if !self.linked.load(Relaxed) || bin.len == batch(class) * 2 {
-            return false;
-        }
-        bin.push_entry(entry);
-        true
+        self.linked.load(Relaxed) && (*self.bins.get()).push(class, entry)
     }
 }
 
@@ -341,8 +434,6 @@ fn thread_id_register() -> u64 {
 static TEST_FORK_CHILD_ID: AtomicU64 = AtomicU64::new(0);
 
 fn batch(class: usize) -> usize {
-    // Limit both the descriptor size and the memory kept in each bin.
-    const BATCHES: [usize; CLASSES] = [4, 4, 4, 4, 4, 4, 4, 4, 3, 1, 1, 1];
     BATCHES[class]
 }
 
@@ -404,12 +495,25 @@ impl Guard {
     /// be a live owner, and from this side such an owner looks the same as
     /// one a fork left behind. The fork child hook, where the memory is a
     /// private copy, repairs the second case.
+    ///
+    /// The owner word holds only the owner's ID. A contender that is about to
+    /// sleep first registers in SLEEPERS and stays registered until it holds
+    /// the lock, and a release wakes only when SLEEPERS is not 0. The
+    /// registration precedes the futex wait's compare of the owner word, and
+    /// the release clears the word before it reads SLEEPERS, each sequentially
+    /// consistent. So either the release reads the registration and wakes, or
+    /// the clear precedes the compare and the wait returns at once; a wait
+    /// that finds the word re-held is woken by that hold's release, which
+    /// reads the registration. A registered thread is awake or in the futex
+    /// queue, so no wakeup is lost, and a release with none registered makes
+    /// no system call (claim-lint:ok: tests/libc_futex_wake_model.rs checks
+    /// both).
     fn acquire() -> Option<Self> {
         let id = crate::malloc_thread_id();
-        let Err(mut observed) = OWNER.compare_exchange(0, id, Acquire, Relaxed) else {
+        let Err(observed) = OWNER.compare_exchange(0, id, Acquire, Relaxed) else {
             return Some(Self::entered());
         };
-        if observed & !WAITERS == id {
+        if observed == id {
             // Same-thread reentry from a signal handler cannot wait for
             // itself. A fork child whose thread was inside the allocator
             // when a handler forked is the same case: the interrupted call
@@ -421,23 +525,29 @@ impl Guard {
         // From here this call does not hold the lock in an interrupted frame:
         // a handler that interrupts this loop releases what it takes before
         // it returns. So a later hold under this ID is a raw clone's, and
-        // this call sets the waiter bit and waits for it like any other.
+        // this call registers and waits for it like any other.
+        //
+        // Most holds are a short index edit, shorter than a system call, so
+        // a contender first polls for a bounded time before it registers.
+        for _ in 0..SPINS {
+            core::hint::spin_loop();
+            if OWNER.load(Relaxed) == 0 && OWNER.compare_exchange(0, id, Acquire, Relaxed).is_ok() {
+                return Some(Self::entered());
+            }
+        }
+        SLEEPERS.fetch_add(1, SeqCst);
         loop {
+            let observed = OWNER.load(SeqCst);
             if observed == 0 {
-                match OWNER.compare_exchange(0, id | WAITERS, Acquire, Relaxed) {
-                    Ok(_) => return Some(Self::entered()),
-                    Err(other) => observed = other,
-                }
-            } else if observed & WAITERS == 0 {
-                match OWNER.compare_exchange(observed, observed | WAITERS, Relaxed, Relaxed) {
-                    Ok(_) => observed |= WAITERS,
-                    Err(other) => observed = other,
+                if OWNER.compare_exchange(0, id, Acquire, Relaxed).is_ok() {
+                    break;
                 }
             } else {
                 futex(0, observed);
-                observed = OWNER.load(Relaxed);
             }
         }
+        SLEEPERS.fetch_sub(1, Relaxed);
+        Some(Self::entered())
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -460,7 +570,8 @@ impl Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        if OWNER.swap(0, Release) & WAITERS != 0 {
+        OWNER.store(0, SeqCst);
+        if SLEEPERS.load(SeqCst) != 0 {
             futex(1, 1);
         }
     }
@@ -523,7 +634,7 @@ pub(crate) unsafe fn after_fork(pid: u32) {
             survivor.owner.store(UNBOUND, Relaxed);
         }
     }
-    let owner = OWNER.load(Acquire) & !WAITERS;
+    let owner = OWNER.load(Acquire);
     // The survivor's descriptor still holds its ID from before the fork.
     let id = crate::malloc_thread_id();
     if owner != 0 && owner == id {
@@ -556,7 +667,7 @@ pub(crate) unsafe fn after_fork(pid: u32) {
     if PROCESS.load(Acquire) == pid {
         return;
     }
-    let owner = OWNER.load(Acquire) & !WAITERS;
+    let owner = OWNER.load(Acquire);
     // The survivor's descriptor still holds its ID from before the fork.
     let id = crate::malloc_thread_id();
     let survivor = crate::malloc_thread_cache();
@@ -597,7 +708,8 @@ unsafe fn recover_caches(survivor: *const ThreadCache) {
     while let Some(current) = cache.as_ref() {
         cache = current.next.load(Acquire);
         if !ptr::eq(current, survivor) && current.state.load(Acquire) == IDLE {
-            for bin in &mut *current.bins.get() {
+            for class in 0..CLASSES {
+                let mut bin = (*current.bins.get()).bin(class);
                 while let Some(entry) = bin.pop_entry() {
                     return_entry(entry);
                 }
@@ -784,8 +896,8 @@ unsafe fn refill(
     let entry = entry_at(arena, class, first, used);
     if let Some((cache, _local)) = cache.and_then(|cache| Some((cache, cache.enter()?))) {
         link_cache(cache);
-        let bin = &mut (*cache.bins.get())[class];
-        let count = batch(class).saturating_sub(bin.len);
+        let mut bin = (*cache.bins.get()).bin(class);
+        let count = batch(class).saturating_sub(bin.len());
         let mut remaining = free & !mask;
         for _ in 1..count {
             if remaining == 0 {
@@ -891,6 +1003,10 @@ pub unsafe fn put_cached(
                 return;
             }
         }
+    } else if let Some(cache) = cache {
+        if cache_run(cache, entry, size, class) {
+            return;
+        }
     }
     drain_or_put(cache, entry, size, class, unmap);
 }
@@ -912,8 +1028,8 @@ unsafe fn drain_or_put(
     if size <= capacity(class) {
         if let Some((cache, _local)) = cache.and_then(|cache| Some((cache, cache.enter()?))) {
             link_cache(cache);
-            let bin = &mut (*cache.bins.get())[class];
-            if bin.len == batch(class) * 2 {
+            let mut bin = (*cache.bins.get()).bin(class);
+            if bin.room() == 0 {
                 // Remove each entry before centrally releasing its slot.
                 for _ in 0..batch(class) {
                     let old = bin.pop_entry().unwrap();
@@ -932,6 +1048,34 @@ unsafe fn drain_or_put(
 
 fn run_mask(arena: *mut Arena, class: usize, block: *mut u8, size: usize) -> u64 {
     low_bits(run_slots(class, size)) << slot_index(arena, block, class)
+}
+
+/// A free of a block grown over several slots: cache each slot as its own
+/// entry when the bin has room for the whole run. The slots stay reserved.
+#[cold]
+#[inline(never)]
+unsafe fn cache_run(cache: &ThreadCache, entry: Entry, size: usize, class: usize) -> bool {
+    let Some(_local) = cache.enter() else {
+        return false;
+    };
+    let mut bin = (*cache.bins.get()).bin(class);
+    if !cache.linked.load(Relaxed) || bin.room() < run_slots(class, size) {
+        return false;
+    }
+    let arena = arena(entry.tag);
+    cache_slots(&mut bin, arena, class, run_mask(arena, class, entry.block, size));
+    true
+}
+
+/// Push the slots `mask` names in `arena` as single-slot entries; the bin has
+/// room for them. Each was part of a block, so each is marked used rather
+/// than fresh. The lowest slot ends on top, as after a refill.
+unsafe fn cache_slots(bin: &mut Bin<'_>, arena: *mut Arena, class: usize, mut mask: u64) {
+    while mask != 0 {
+        let index = mask.ilog2() as usize;
+        bin.push_entry(entry_at(arena, class, index, u64::MAX));
+        mask ^= 1 << index;
+    }
 }
 
 unsafe fn defer_run(entry: Entry, size: usize, class: usize) {
@@ -977,13 +1121,14 @@ unsafe fn keep_or_retire(
     }
 }
 
-pub unsafe fn resize(
-    tag: usize,
-    block: *mut u8,
-    requested: *mut usize,
-    size: usize,
-    mut unmap: impl FnMut(*mut u8, usize) -> bool,
-) -> bool {
+/// Grow or shrink an arena block in place, by whole slots of its class.
+///
+/// The thread's own bin is tried first, without the central lock: its
+/// entries are slots already reserved for this thread. A block grows over
+/// neighbors the bin holds, and a shrink caches the slots it gives up. Only
+/// when the bin cannot serve the change does the call take the central lock,
+/// return the bin's entries inside the change, and claim or release the rest.
+pub unsafe fn resize(tag: usize, block: *mut u8, requested: *mut usize, size: usize) -> bool {
     let arena = arena(tag);
     let class = (*arena).class;
     let old_slots = run_slots(class, requested.read());
@@ -996,21 +1141,37 @@ pub unsafe fn resize(
     if new_slots > slots(class) - index {
         return false;
     }
+    let change = (low_bits(old_slots) ^ low_bits(new_slots)) << index;
+    let cache = crate::malloc_thread_cache().as_ref();
+    if let Some((cache, _local)) = cache.and_then(|cache| Some((cache, cache.enter()?))) {
+        let mut bin = (*cache.bins.get()).bin(class);
+        if new_slots > old_slots {
+            if bin.holds(arena, class, change) == change {
+                // The slots stay reserved, now as part of the block.
+                bin.remove_slots(arena, class, change, |_| {});
+                requested.write(size);
+                return true;
+            }
+        } else if cache.linked.load(Relaxed) && bin.room() >= old_slots - new_slots {
+            // As below, the header shrinks before the tail is cached.
+            requested.write(size);
+            cache_slots(&mut bin, arena, class, change);
+            return true;
+        }
+    }
     let Some(_guard) = Guard::acquire() else {
         return false;
     };
-    if let Some(cache) = crate::malloc_thread_cache().as_ref() {
-        if let Some(_local) = cache.enter() {
-            // Return this thread's reservations so realloc can claim its
-            // free neighbors. The realloc'd block itself keeps the arena live.
-            let bin = &mut (*cache.bins.get())[class];
-            while let Some(entry) = bin.pop_entry() {
-                let arena = return_entry(entry);
-                keep_or_retire(arena, class, &mut unmap);
-            }
+    if new_slots > old_slots {
+        if let Some((cache, _local)) = cache.and_then(|cache| Some((cache, cache.enter()?))) {
+            // Return this thread's reservations inside the growth so realloc
+            // can claim them. The realloc'd block itself keeps the arena live.
+            let mut bin = (*cache.bins.get()).bin(class);
+            bin.remove_slots(arena, class, change, |entry| {
+                return_entry(entry);
+            });
         }
     }
-    let change = (low_bits(old_slots) ^ low_bits(new_slots)) << index;
     if new_slots > old_slots {
         if (*arena).live.load(Relaxed) & change != 0 {
             return false;
@@ -1078,7 +1239,8 @@ pub(crate) unsafe fn close_thread_cache(
         return false;
     }
     unlink_cache(cache);
-    for (class, bin) in (&mut *cache.bins.get()).iter_mut().enumerate() {
+    for class in 0..CLASSES {
+        let mut bin = (*cache.bins.get()).bin(class);
         while let Some(entry) = bin.pop_entry() {
             let arena = return_entry(entry);
             keep_or_retire(arena, class, &mut unmap);
@@ -1102,7 +1264,8 @@ pub unsafe fn drain(
     // return theirs in batches or when they exit.
     if let Some(cache) = crate::malloc_thread_cache().as_ref() {
         if let Some(_local) = cache.enter() {
-            for bin in &mut *cache.bins.get() {
+            for class in 0..CLASSES {
+                let mut bin = (*cache.bins.get()).bin(class);
                 while let Some(entry) = bin.pop_entry() {
                     return_entry(entry);
                 }
@@ -1405,8 +1568,8 @@ mod tests {
 
     /// The class's bin in `cache`: its length and the blocks it holds.
     unsafe fn bin_of(cache: *const ThreadCache, class: usize) -> Vec<usize> {
-        let bin = &(*(*cache).bins.get())[class];
-        bin.entries[..bin.len].iter().map(|e| e.block.addr()).collect()
+        let bin = (*(*cache).bins.get()).bin(class);
+        bin.entries[..bin.len()].iter().map(|e| e.block.addr()).collect()
     }
 
     // x86-64 has no thread ID register, and its compare-exchange guard lets
@@ -1537,13 +1700,13 @@ mod tests {
     unsafe extern "C" fn pairs_on_segment(run: *mut SegmentRun) {
         let run = &mut *run;
         for _ in 0..16 {
-            let len = (*(*run.cache).bins.get())[run.class].len;
+            let len = (*(*run.cache).bins.get()).lens[run.class];
             // No unwrap: a panic cannot unwind through the stack switch.
             let Some((p, tag)) = take_cached(run.class, map, 0) else {
                 continue;
             };
             run.pairs += 1;
-            if (*(*run.cache).bins.get())[run.class].len < len {
+            if (*(*run.cache).bins.get()).lens[run.class] < len {
                 run.hits += 1;
             }
             p.write_bytes(0x5a, 64);
@@ -1596,6 +1759,46 @@ mod tests {
         let (pairs, hits) = run;
         assert_eq!(pairs, 16, "a pair on the segment found no block");
         assert_eq!(hits, 16, "{hits} of 16 pairs on the segment used the thread's cache");
+    }
+
+    // The thread holds the central lock throughout, so a resize that needed
+    // it would fail: each success below is served by the thread's bin.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn realloc_in_place_moves_slots_between_the_block_and_its_threads_bin() {
+        let lock = TEST_LOCK.lock().unwrap();
+        let class = class(64).unwrap();
+        let outcome = std::thread::spawn(move || unsafe {
+            let cache = crate::malloc_thread_cache();
+            (*cache).bind_to_caller();
+            // A refill reserves the block and its free neighbors in the bin.
+            let (p, tag) = take_cached(class, map, 0).unwrap();
+            let next = p.add(stride(class)).addr();
+            let reserved = bin_of(cache, class).contains(&next);
+            let mut requested = 64;
+            let held = Guard::acquire().unwrap();
+            let grown = resize(tag, p, &mut requested, 64 + stride(class));
+            let absorbed = !bin_of(cache, class).contains(&next);
+            let shrunk = resize(tag, p, &mut requested, 64);
+            let returned = bin_of(cache, class).contains(&next);
+            let regrown = resize(tag, p, &mut requested, 64 + stride(class));
+            drop(held);
+            // Freed whole, the two-slot run goes back to the bin as two entries.
+            let before = bin_of(cache, class).len();
+            put_cached(tag, p, requested, unmap);
+            let cached_run = bin_of(cache, class).len() == before + 2;
+            let retired = drain(unmap, no_discard);
+            [reserved, grown, absorbed, shrunk, returned, regrown, cached_run, retired == 1]
+        })
+        .join()
+        .unwrap();
+        unsafe { drain(unmap, no_discard) };
+        drop(lock);
+        assert_eq!(
+            outcome,
+            [true; 8],
+            "neighbor cached, grow, absorbed, shrink, returned, regrow, run cached, one arena retired"
+        );
     }
 
     static HANDLER_BLOCKS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
