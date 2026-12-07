@@ -139,17 +139,23 @@ rig's fsync count does not reproduce it (iteration 21).
 Brief: DEV-297(7) calibration, then M2 in the simulator (5a-5d and the front end). State at the
 end of this round, for a fresh session:
 
-- **Calibration.** `tools/breenfs-sim/calibration.json` is the gate's output at 8eb31faf3 (quiet
-  host): create +1.9%, stat -19.4%, unlink -16.7%, fsync -13.2%, sequential-write +22.5%,
-  sequential-read -13.1% against rig check 1's before half (round-1 medians, `report.rs` `rig`;
-  the 42b5f29 values are kept as `rig_42b`). The mmap FS part (-72.2%) cannot be calibrated from
-  rig check 1's profile (no file-map case). Two counters miss (small-files commits, whose 21-25
-  reference is lane J's; path-cache invalidations, exact-match against a window holding the
-  rig's own report writes). Verdict: fail. Constants and their sources: design 9.3. Run the gate
-  with `tools/breenfs-sim/quiet-gate.sh WORKTREE OUT` (it waits for a
-  1-minute load below 8 and refuses a run that ends at 12 or more), then `breenfs-sim calibration
-  OUT/full.json --quick-secs S --full-secs S --out tools/breenfs-sim/calibration.json`; the notes
-  in calibration.json are commentary only.
+- **Calibration.** `tools/breenfs-sim/calibration.json` is the gate's output at 1481dbd9e (quiet
+  host, load 7.6 -> 8.4): create +7.8%, stat -10.3%, unlink -14.7%, fsync -12.3%,
+  sequential-write +22.8%, sequential-read -5.9% against rig check 1's before half (round-1
+  medians, `report.rs` `rig`). The mmap FS part (-64.1%) cannot be calibrated from rig check 1
+  (no file-map profile). Counters 4 of 7: the warmed small-files commits (3) and warmed
+  sequential publications (8) match rig check 1's journal-build profile; the fresh
+  sequential publications and flushes (8/16 against main 42b5f29d0's 12/24) and the
+  path-cache invalidations (70,000 against 70,735) miss. Verdict: fail. Constants, sources
+  and the reasons: design 9.3. Run the gate with `tools/breenfs-sim/quiet-gate.sh WORKTREE OUT`
+  (it waits for a 1-minute load below 8 and refuses a run that ends at 12 or more), then
+  `breenfs-sim calibration OUT/full.json --quick-secs S --full-secs S --out
+  tools/breenfs-sim/calibration.json`; `tools/breenfs-sim/scripts/cal-summary.py` prints it.
+- **M2 numbers at 1481dbd9e** (journal and per-file entries on, quiet host, iteration 38; the
+  four rows are calibrated at that head): create 15.61 us (target 4.9), unlink 16.18 us
+  (3.2), stat 1.069 us (0.62), fsync 0.103 ms (M1's 0.37 ms). Create and unlink are limited
+  by the foreground B-tree edit and reservation walks the front end removes (design 10.2);
+  stat by the path-cache hit itself.
 - **Clock.** Native segments use the thread's CPU clock (engine.rs `cpu_now`). Loaded hosts
   still move rows 10-30%, so compare A/B runs taken back to back.
 - **New simulator tools.** `breenfs-sim sitting` (the rig sitting on one mount), per-syscall time
@@ -167,9 +173,10 @@ end of this round, for a fresh session:
   as option b): full set 6,509/0, 274 by that rule only. `BREENFS_SIM_PER_FILE=0` gives M1's
   entries and the whole-state rule.
 - **5a, out-of-line data (not started):** design 3.3 and 3.4 hold the plan. It needs extent
-  writes of data outside a checkpoint, the `DataComplete` token type, and a crash mode that
-  reorders writes within a flush epoch (`tools/breenfs-sim/src/sim/crash.rs` builds subsets
-  per flush boundary; reordering is a new subset family).
+  writes of data outside a checkpoint and the `DataComplete` token type. Its crash mode is
+  the existing per-epoch subset family (`crash.rs` `subsets`: the 2^n subsets of an epoch of n <= 8
+  writes, else prefixes, single omissions and singles, plus torn writes), which
+  already persists the entry without the data written before it in the same epoch.
 - **Front end (not started):** design 10.2 gives floors from the measured breakdown.
 - **Overlapped worker (iteration 33):** the worker passes run on a second host thread
   (`engine::overlap`, `world.rs` `OverlapWorker`), handing the virtual clock over at device

@@ -649,15 +649,25 @@ Not added, with the reason:
   9.6 ns, stat's 23 ns). A single-meaning constant could not be measured, so no per-lock constant was fitted.
 - **write's copy from user.** Its samples are moved to the IRQ unmask (`kva::release` holds 41%
   of write's samples), so it stays native.
-- **The warmed grant backlog.** The sitting mode (`breenfs-sim sitting`: one mount, 3 rounds of
-  8 samples per case, the rig's 16.4 ms gap between samples) gives 0-1 small-files commits per
-  sample against 3 in the profiled journal sample; the backlog is not reproduced (iteration 25).
+- **The warmed grant backlog.** Not a constant: it is the worker's checkpoints overlapping
+  the foreground. With the worker on its own host thread (iteration 33), the `warmed` sitting
+  gives 3 small-files commits per sample, the profiled journal sample's 3, and 8 sequential
+  publications against its 8 once the host dirty limit follows the charge as the kernel's
+  does (iteration 35). The earlier inline worker gave 0-1 (iteration 25).
 
 The simulator's native segments are timed with the thread's CPU clock (iteration 23), and the
-gate runs on a quiet host. The gate's result at 8eb31faf3 is in `calibration.json`: create,
-stat, unlink, fsync, sequential-write and sequential-read within 25% of rig check 1's before
-half; the mmap FS part (-72%) cannot be calibrated, because rig check 1 did not profile the
-file-map case and the rig's figure includes mapping setup outside the filesystem.
+gate runs on a quiet host. The gate's result at 1481dbd9e is in `calibration.json` (iteration
+37): create +7.8%, stat -10.3%, unlink -14.7%, fsync -12.3%, sequential-write +22.8% and
+sequential-read -5.9% against rig check 1's before half, 6 of 6 within 25%. The mmap FS part
+(-64.1%) cannot be calibrated: rig check 1 did not profile the file-map case, the rig's
+figure includes mapping setup outside the filesystem, and lane H's 1.53 us came from stage
+marks at 659ce07 that a 4,000 Hz PC sample cannot split for one 3 us call per sample. Three
+counters miss: fresh sequential-write publications and flushes (8 and 16 against 12 and 24,
+measured on main at 42b5f29d0, older than rig check 1's trees, which the simulator matched
+only through the earlier two-writer assumption; the warmed counter from rig check 1's
+journal-build profile matches at 8), and path-cache invalidations (70,000, 7 per file, against
+the profile's 70,735; this round did not identify the operations behind the other 735).
+Verdict: fail.
 
 ## 10. M1 results
 
@@ -679,26 +689,28 @@ the review fixes, iteration 19), so the feature switch is the only behavioural c
 
 ### 10.2 What limits the M2 targets
 
-Per-syscall virtual time at the M2 head, journal on, full scale (iteration 27). The three rows
-pass the gate (create +1.9%, unlink -16.7%, stat -19.4%), so these are calibrated; the front end
-(7) was not built in this round, so the last two rows are floors from the measured parts, not M2
-measurements.
+Per-syscall virtual time at 1481dbd9e, journal and per-file entries on, full scale, quiet
+host (iteration 38; iteration 27 had the same parts at 8eb31faf3). The three rows pass the gate
+at that head (create +7.8%, unlink -14.7%, stat -10.3%), so these are calibrated; the front end
+(7) is not built, so the last row is a floor from the measured parts, not an M2 measurement.
+Totals are per call over the 10,000-file case; the row medians are create 15.61, unlink 16.18
+and stat 1.069 us.
 
 | | create (open + write + close) | unlink | stat |
 |---|---|---|---|
 | Target | 4.9 us | 3.2 us | 0.62 us |
-| Simulated | 15.7 us (11.16 + 4.25 + 0.31) | 16.1 us | 1.17 us |
-| B-tree plan and edit in the foreground (removed by 7) | 8.97 us (create 6.79, write 2.18) | 9.79 us | 0 |
-| Reservation walks (replaced by 4.2's constants; 26.6 walks per file) | 3.00 us (1.43, 1.57) | 4.62 us | 0 |
-| The rest: syscalls, path copy and credentials, resolve, descriptor, waits | 3.4 us | 1.4 us | 1.17 us |
-| Floor with the front end (the rest plus a directory-index update and a record append, about 0.3 us) | about 3.7 us | about 1.7 us | 1.17 us |
+| Simulated | 16.10 us (11.30 + 4.49 + 0.31) | 16.69 us | 1.18 us |
+| B-tree plan and edit in the foreground (removed by 7) | 9.19 us (create 6.92, write 2.27) | 10.41 us | 0 |
+| Reservation walks (replaced by 4.2's constants) | 3.06 us (1.46, 1.60) | 4.93 us | 0 |
+| The rest: syscalls, path copy and credentials, resolve, descriptor, waits | 3.85 us | 1.35 us | 1.18 us |
+| Floor with the front end (the rest plus a directory-index update and a record append, about 0.3 us) | about 4.2 us | about 1.7 us | 1.18 us |
 
-- **create** is limited by the path walk and the descriptor work around the operation (2.60 us
-  of open outside the create operation, 0.39 of it the descriptor install), then write's 0.50 us
+- **create** is limited by the path walk and the descriptor work around the operation (2.48 us at 1481dbd9e
+  of open outside the create operation; 0.39 of it was the descriptor install at 8eb31faf3), then write's 0.62 us
   outside its edit and reservation. The floor is under the target in the simulator.
 - **unlink**'s simulated floor is under the target, but lane J measured the rig's unlink path
   walk alone at 3.47 us, above the target, while the simulator's whole non-operation part is
-  1.4 us. The simulator runs unlink 17% fast overall, so its walk is likely the part it runs
+  1.4 us. The simulator runs unlink 15% fast overall, so its walk is likely the part it runs
   much faster than the guest. The target therefore still needs J's path-walk work on the rig.
 - **stat** is the path-cache hit itself (23-24 spin acquisitions per call). The front end does
   not shorten a hit; it removes misses (an authoritative namespace that installs do not
@@ -750,16 +762,20 @@ host tests run in vfs-host-tests (recovery_step.rs).
 - The checkpoint rewrites the logged data into extents, so data is written twice (once in
   the entry, once at checkpoint); for small fsyncs the entry is the latency path and the
   checkpoint's write is amortized across many operations.
-- M2 in this round covers 5d (3.8), 5b (3.7) and 5c's data half behind an off switch (3.9).
-  5a (out-of-line data with the CRC-checked tail and the reordering crash mode) and the
-  front end (7) were not started; 10.2 gives the front end's floors from the measured parts,
-  and the create, unlink and stat targets are not met in this round.
-- 5c is built off by default rather than on, because it conflicts with the whole-state crash
-  rule (3.9, open question 8); the rule against weakening a check rules out turning it on
-  by relaxing the check.
-- The simulator runs a checkpoint's freeze-to-install as one worker pass between foreground
-  calls, so its rows cannot show the concurrency 5b and 5d buy (iteration 30); a host test
-  covers fsync inside a frozen checkpoint instead.
+- M2 so far covers 5d (3.8), 5b (3.7) and 5c (3.9, on with the journal). 5a (out-of-line
+  data with the CRC-checked tail) and the front end (7) were not started: these rounds went
+  to the overlapped worker, the calibration gate and 5c's crash rule. 10.2 gives the front
+  end's floors from the measured parts, and the create, unlink and stat targets are not met.
+- The crash checker says plainly that its whole-state rule was stronger than 3.1's written
+  contract, and applies 3.1's statement to per-file entries (3.9, open question 8 option
+  b); M1's entries keep the whole-state rule.
+- 5a's reordering crash mode is the existing per-epoch subset family (each subset of an
+  epoch's writes when it has 8 or fewer, else prefixes, single omissions and singles, plus
+  torn writes), which already persists a later write without an earlier one; 5a adds no new
+  family until its data writes exist.
+- The simulator's worker runs on its own host thread (iteration 33) rather than as one pass
+  between foreground calls, which changed each row's worker timeline; the gate was rerun at
+  1481dbd9e.
 - The rig check's journal switch is a build-time one (`BREENIX_BREENFS_JOURNAL=1` sets
   `cfg(breenfs_journal)` in kernel/build.rs, and boot mounts then set `FEATURE`) rather than
   a mount option, because the bench volume is the boot root, which no mount option reaches.
@@ -795,6 +811,15 @@ constants are confirmed against btree.rs before D10 retires.
 10. **The mmap row.** Rig check 1 has no file-map profile, and its figure includes mapping
    setup outside the filesystem. A rig sitting that profiles the file-map case, or a gate row
    for the FS part only, is needed before an mmap number can be quoted.
-11. **5a's crash mode.** The plan is a subset family per flush epoch: the writes between two
-   flushes are applied in each order the device may persist them (within a bound on the
-   epoch's size), with data writes and the entry's tail CRC checked against each other.
+11. **5a's crash mode.** The existing subset family per flush epoch already persists any
+   subset of an epoch of 8 or fewer writes, so an entry without the data written before it
+   in the same epoch is covered there. Above 8 writes it keeps prefixes, single omissions
+   and singles. A 5a fsync of a large file has many data writes and one entry per epoch:
+   is that family enough, or should 5a's epochs keep the 2^n subsets of {entry, each data
+   extent} up to a larger bound?
+12. **The gate's two stale counter references.** The fresh sequential-write publications and
+   flushes (12 and 24) were measured on main at 42b5f29d0, older than rig check 1's trees;
+   the matching warmed counter comes from rig check 1's journal-build profile and passes.
+   Should the gate take its fresh references from a profile of rig check 1's before build
+   (one more rig profile sitting), and should the invalidation counter's reference exclude
+   the 735 events outside the case once their source is known?
