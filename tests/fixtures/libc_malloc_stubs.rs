@@ -121,22 +121,22 @@ thread_local! {
 }
 #[allow(dead_code)] // Also drives the old allocator in the check-first run.
 fn malloc_thread_id() -> u32 {
-    static NEXT: AtomicU32 = AtomicU32::new(1);
-    thread_local! { static ID: u32 = NEXT.fetch_add(1, Relaxed); }
     ALIAS
         .with(|alias| alias.get())
-        .unwrap_or_else(|| ID.with(|id| *id))
+        .unwrap_or_else(fork_child_thread_id)
 }
 // libc gives a fork child's survivor its new kernel thread ID. Host threads
 // keep their fixture ID across fork, so the survivor's ID is unchanged.
 #[allow(dead_code)]
 fn fork_child_thread_id() -> u32 {
-    malloc_thread_id()
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    thread_local! { static ID: u32 = NEXT.fetch_add(1, Relaxed); }
+    ID.with(|id| *id)
 }
 // libbreenix's fork records, in the child, the thread ID its forking thread
 // had in the parent; a host test that forks records it the same way.
 static FORK_PARENT_THREAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[allow(dead_code)] // Read only by the AArch64 fork hook.
+#[allow(dead_code)] // Also drives the old allocator in the check-first run.
 fn fork_parent_thread_id() -> u64 {
     FORK_PARENT_THREAD.swap(0, Relaxed)
 }
