@@ -1781,12 +1781,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// The live SPACE root's level and node count.
     pub fn space_geometry(&self) -> (u64, u64) { self.txn.space_geometry() }
     /// The booted tree's nodes from earlier generations whose key ranges can
-    /// hold `object`'s items, by address (`btree::object_nodes`): what a
-    /// checkpoint's apply of the front end's keys of `object` can copy.
-    /// `ORPHAN_OBJECT` names the orphan items. `each` returns false when it
-    /// is out of memory, and the walk stops with ENOMEM.
-    pub fn front_object_nodes(&self, object: u64, each: &mut dyn FnMut(u64) -> bool) -> Result<(), Error> {
-        match btree::object_nodes(&self.txn.view(), self.root.root, object, self.txn.generation(), each)? {
+    /// hold the items of an object in `objects` (first and last), by address
+    /// (`btree::object_nodes`): what a checkpoint's apply of the front end's
+    /// keys of those objects can copy. `ORPHAN_OBJECT` names the orphan
+    /// items. `each` returns false when it is out of memory, and the walk
+    /// stops with ENOMEM.
+    pub fn front_object_nodes(&self, objects: (u64, u64), each: &mut dyn FnMut(u64) -> bool) -> Result<(), Error> {
+        match btree::object_nodes(&self.txn.view(), self.root.root, objects, self.txn.generation(), each)? {
             true => Ok(()),
             false => Err(Error::ENOMEM),
         }

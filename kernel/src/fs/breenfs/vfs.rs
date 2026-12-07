@@ -1498,6 +1498,8 @@ const FRONT_REQUEST: usize = FRONT_MAX / 2;
 /// INODE) and an unlink (those, the victim's INODE and its ORPHAN item).
 const FRONT_CREATE_KEYS: u64 = 4;
 const FRONT_UNLINK_KEYS: u64 = 5;
+// New inode numbers a front-end create prices together (`front_grant`).
+const FRONT_INODE_RUN: u64 = 64;
 /// New keys per split of a node at one level, at worst: a 16 KiB node
 /// holds about 200 of a create's items at 80 bytes, half of that after a
 /// split, and an unlink adds one ORPHAN item; 16 leaves a wide margin.
@@ -1549,6 +1551,9 @@ struct OpenFiles<W: Wait + 'static> {
     front_space: u64,
     front_objects: OrderedSet<u64>,
     front_nodes: OrderedSet<u64>,
+    // New inode numbers whose items the bound priced together, one walk per
+    // FRONT_INODE_RUN creates (`MountState::front_grant`).
+    front_inodes: core::ops::Range<u64>,
     front_frozen_keys: u64,
     // A generation installed while N+1's replay was pending: its overlay
     // entries leave once the open view holds them (`MountState::materialize`).
@@ -2238,6 +2243,12 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.front_space = 0;
         self.front_objects.clear();
         self.front_nodes.clear();
+        self.front_inodes = 0..0;
+    }
+    /// Whether this generation's front-end bound priced `ino`'s items: an
+    /// object it walked, or a new inode in the priced run.
+    fn front_priced(&self, ino: u64) -> bool {
+        self.front_inodes.contains(&ino) || self.front_objects.contains(&ino)
     }
     pub(super) fn put_inode(&mut self, ino: u64, inode: Inode) -> Result<(), ops::Error> {
         self.replay_bounds = None;
@@ -3579,7 +3590,7 @@ impl<W: Wait> MountState<W> {
             None => DirtyPages::default().reservation_runs(offset, length),
         };
         let reserved_metadata = open.map_or(0, |node| node.reserved_metadata);
-        if self.files.front_objects.contains(&ino) && self.files.front_inode(ino).is_some() {
+        if self.files.front_priced(ino) && self.files.front_inode(ino).is_some() {
             return self.front_data_grant(new_pages, pages, extra, operation);
         }
         // A first write that fits in page 0 of an empty file, whatever its
@@ -3737,26 +3748,41 @@ impl<W: Wait> MountState<W> {
     /// split per FRONT_KEYS_PER_SPLIT new keys at each level for this list
     /// and the frozen one applied first, with the SPACE changes of those
     /// copies. Each operation is granted the increase of that bound.
-    fn front_grant(&mut self, keys: u64, objects: &[u64], operation: Operation) -> Result<Grant, AdmissionError> {
+    /// `born`, a create's new inode number, is priced with the next
+    /// FRONT_INODE_RUN numbers in one walk when the priced run does not hold
+    /// it and ends where it starts (the numbers are handed out in order);
+    /// otherwise it is walked as one more object.
+    fn front_grant(&mut self, keys: u64, objects: &[u64], born: Option<u64>, operation: Operation)
+        -> Result<Grant, AdmissionError>
+    {
         let mut fresh = Vec::new();
+        let (run, single) = match born {
+            Some(ino) if self.files.front_priced(ino) => (None, None),
+            Some(ino) if self.files.front_inodes.is_empty() || self.files.front_inodes.end == ino =>
+                (Some((ino, ino.saturating_add(FRONT_INODE_RUN - 1))), None),
+            other => (None, other),
+        };
         let walked = {
             let files = &self.files;
-            objects.iter().filter(|object| !files.front_objects.contains(*object)).try_for_each(|&object| {
-                files.files.front_object_nodes(object, &mut |addr| {
-                    if !files.front_nodes.contains(&addr) {
-                        if fresh.try_reserve(1).is_err() {
-                            return false;
+            objects.iter().chain(single.iter()).filter(|object| !files.front_priced(**object))
+                .map(|&object| (object, object))
+                .chain(run)
+                .try_for_each(|range| {
+                    files.files.front_object_nodes(range, &mut |addr| {
+                        if !files.front_nodes.contains(&addr) {
+                            if fresh.try_reserve(1).is_err() {
+                                return false;
+                            }
+                            fresh.push(addr);
                         }
-                        fresh.push(addr);
-                    }
-                    true
+                        true
+                    })
                 })
-            })
         };
         self.observed(walked)?;
         fresh.sort_unstable();
         fresh.dedup();
-        let new_objects = objects.iter().filter(|object| !self.files.front_objects.contains(*object)).count();
+        let new_objects = objects.iter().chain(single.iter()).filter(|object| !self.files.front_priced(**object)).count();
         self.files.front_nodes.reserve_inserts(fresh.len()).map_err(|_| Errno(ENOMEM))?;
         self.files.front_objects.reserve_inserts(new_objects).map_err(|_| Errno(ENOMEM))?;
         let (before_keys, before_nodes) = (self.files.front_keys, self.files.front_nodes.len() as u64);
@@ -3769,7 +3795,11 @@ impl<W: Wait> MountState<W> {
         let grant = self.reserve_blocks(blocks, operation)?;
         // The grant is given: the objects and nodes are this generation's.
         for addr in fresh { self.files.front_nodes.insert_reserved(addr); }
-        for &object in objects { self.files.front_objects.insert_reserved(object); }
+        for &object in objects.iter().chain(single.iter()) { self.files.front_objects.insert_reserved(object); }
+        if let Some((first, last)) = run {
+            let start = if self.files.front_inodes.is_empty() { first } else { self.files.front_inodes.start };
+            self.files.front_inodes = start..last.saturating_add(1);
+        }
         self.files.front_keys = after_keys;
         super::front::counters::add(&super::front::counters::PRICED_NODES, after_nodes - before_nodes);
         Ok(grant)
@@ -5281,6 +5311,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     front_space: 0,
                     front_objects: OrderedSet::default(),
                     front_nodes: OrderedSet::default(),
+                    front_inodes: 0..0,
                     front_frozen_keys: 0,
                     front_installed: None,
                     journal: first_record.map(JournalRecords::starting),
@@ -6081,8 +6112,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let attrs = check(directory)?;
         let grant = {
             let _reservation = self.inner.costs.span(CostOp::Create, CostPhase::Reservation);
-            let objects = [dir, state.files.front_next_inode()];
-            match state.front_grant(FRONT_CREATE_KEYS, &objects, Operation::Allocate) {
+            let born = state.files.front_next_inode();
+            match state.front_grant(FRONT_CREATE_KEYS, &[dir], Some(born), Operation::Allocate) {
                 Ok(grant) => grant,
                 Err(_) => {
                     super::front::counters::decline(1);
@@ -6132,13 +6163,20 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         state.grants.push(grant);
-        state.edited(&[dir, ino], Ok(()))?;
+        // The new number is above each number handed out before (the
+        // counter only rises), so no cache holds it: only the directory is
+        // refreshed.
+        state.edited(&[dir], Ok(()))?;
         state.front_requests_publication();
         let (node, inode) = prepared.ok_or(Errno(EIO))?;
-        Ok(FrontStep::Done(self.finish_create_open(state, dir, name, ino, node, inode, parent.created_generation, None)))
+        Ok(FrontStep::Done(self.finish_create_open(state, dir, name, ino, node, inode, parent.created_generation, None, false)))
     }
     /// A created file's caches, node state, open entry and path-cache entry,
-    /// after its namespace change (the tree's or the front end's).
+    /// after its namespace change (the tree's or the front end's). `share`:
+    /// take a share of the queued node notifications. The front end's create
+    /// leaves them to the commit worker, which a VNode's last release wakes,
+    /// and to the next unlink, whose victim check takes its own share
+    /// (design 7.2).
     #[allow(clippy::too_many_arguments)]
     fn finish_create_open(
         &self,
@@ -6150,6 +6188,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         inode: Inode,
         parent_incarnation: u64,
         pinned: Option<(&Arc<overlay::Overlay>, overlay::PinSlot)>,
+        share: bool,
     ) -> Result<(), Errno> {
         // A new incarnation: any cache an earlier one of the number left is
         // not its. The room was reserved above, under this lock.
@@ -6173,7 +6212,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         entry.touched = Some(touched.clone());
         state.files.set_inode_open(ino, true).map_err(errno)?;
         // A refused share stays queued for the next holder.
-        let _ = state.retain_open();
+        if share {
+            let _ = state.retain_open();
+        }
         let publication = (!staged(dir))
             .then(|| self.inner.path_cache.capture_created(dir, parent_incarnation, name, ino))
             .flatten()
@@ -6256,7 +6297,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let grant = {
             let _reservation = self.inner.costs.span(CostOp::Unlink, CostPhase::Reservation);
-            match state.front_grant(FRONT_UNLINK_KEYS, &[dir, victim, ops::ORPHAN_OBJECT], Operation::Unlink) {
+            match state.front_grant(FRONT_UNLINK_KEYS, &[dir, victim, ops::ORPHAN_OBJECT], None, Operation::Unlink) {
                 Ok(grant) => grant,
                 Err(_) => {
                     super::front::counters::decline(1);
@@ -10056,7 +10097,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         let ino = state.finish_metadata(&[dir], grant, result)?;
         let (node, inode) = prepared.ok_or(Errno(EIO))?;
-        self.finish_create_open(state, dir, name, ino, node, inode, parent_incarnation, overlay.zip(slot))
+        self.finish_create_open(state, dir, name, ino, node, inode, parent_incarnation, overlay.zip(slot), true)
     }
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");

@@ -892,14 +892,14 @@ pub(super) fn reservation_nodes<S: NodeStore>(
 }
 
 /// Each node from a generation other than `generation` whose key range can
-/// hold `object`'s items, by address: the nodes a sorted apply of keys of
-/// `object` can copy (BreenFS v2 design 7.1). Leaves are named by their
-/// parents' pointers and are not read. `each` returns false to stop the
-/// walk, which then returns false.
+/// hold the items of an object in `first..=last`, by address: the nodes a
+/// sorted apply of keys of those objects can copy (BreenFS v2 design 7.1).
+/// Leaves are named by their parents' pointers and are not read. `each`
+/// returns false to stop the walk, which then returns false.
 pub(super) fn object_nodes<S: NodeStore>(
     store: &S,
     root: BlockPtr,
-    object: u64,
+    (first, last): (u64, u64),
     generation: u64,
     each: &mut dyn FnMut(u64) -> bool,
 ) -> Result<bool, Error> {
@@ -910,15 +910,16 @@ pub(super) fn object_nodes<S: NodeStore>(
         return Ok(true);
     }
     let node = store.read_node(root)?;
-    // Child i can hold `object`'s items when its first key's object is at
-    // most `object` and the next child's is at least `object`: the children
-    // from the last one starting below `object` up to the last one starting
-    // at it. The children are sorted, so two binary searches find them.
-    let below = node.children.partition_point(|child| child.key.object < object);
-    let through = node.children.partition_point(|child| child.key.object <= object);
+    // Child i can hold an object's items when its first key's object is at
+    // most `last` and the next child's is at least `first`: the children
+    // from the last one starting below `first` up to the last one starting
+    // at or below `last`. The children are sorted, so two binary searches
+    // find them.
+    let below = node.children.partition_point(|child| child.key.object < first);
+    let through = node.children.partition_point(|child| child.key.object <= last);
     for i in below.saturating_sub(1)..through {
         preemption_point();
-        if !object_nodes(store, node.child(i), object, generation, each)? {
+        if !object_nodes(store, node.child(i), (first, last), generation, each)? {
             return Ok(false);
         }
     }
