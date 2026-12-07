@@ -337,8 +337,8 @@
     "targets/aarch64-breenix.json": "05bbcb28fb27cd0c942ea9fcd7bf03abdc396f0e5009119a97a7dc5ebe7e0ebd"
   },
   "staging_k5_compiler_digests": {
-    "hosted_rustc_sha256": "22bad489f299c261f097e26eba9706bdfdcc810dc047730c55a00d664b6f01aa",
-    "hosted_driver_sha256": "1466b72d602d9cea8bd83a85e893ecedc10b1850fb0eda952a1dcdc7486f7c2a",
+    "hosted_rustc_sha256": "697b1abf682992538eda2d5191c3038bd9b6b2fd7b6264bb6425ed2b7a419546",
+    "hosted_driver_sha256": "28cb366f114101b195be84c2607d86f4d6780fe5e404048d0abcaa9e5b944d7c",
     "mac_rustc_sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6"
   }
 }
