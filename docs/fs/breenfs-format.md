@@ -220,6 +220,11 @@ The feature masks are the version; v1 sets incompat bit 0, and ro_compat bit 0 (
 incompat bit; new superblock fields use the zero area behind a bit; the checker and extractor refuse unknown incompat
 bits. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.9, not a measured result. -->
 
+With journaling enabled, a writable mount converts a v1 volume when it can allocate a contiguous 8 MiB journal.
+Conversion is one-way. Once the mount publishes `INCOMPAT_JOURNAL`, kernels predating PR #3604 cannot mount the converted
+filesystem, even read-only. An older kernel can still see a stale v1 checkpoint until its superblock slot is reused, so an
+apparent mount after rollback can expose old data. A read-only mount of a v1 volume leaves it in v1.
+
 ## 3. Invariants
 
 The writer keeps these at each commit; `breenfs-check` reports violations by number. Abandoned slots and nodes under a

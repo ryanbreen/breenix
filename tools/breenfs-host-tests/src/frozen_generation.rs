@@ -1539,3 +1539,38 @@ fn second_fsync_during_a_frozen_checkpoint_keeps_the_fsynced_bytes() {
         assert!(read(&recovered, &file, b'C'), "{name}: k did not recover as its fsynced C");
     }
 }
+
+#[test]
+fn truncate_and_regrow_during_a_frozen_checkpoint_keeps_a_hole() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 360_405);
+    let mut node = None;
+    fs.create_open(2, b"hole", NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o644, 0, 0)),
+        &mut |prepared| { node = Some(prepared); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    // The file has a dirty page but no installed extent that leaves a pending trim.
+    write(&fs, &node, b'B');
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    fs.resize(&node, 0, false, &|_| Ok(())).unwrap();
+    assert!(fs.inner.state.lock().files.pending_trim(node.ino).is_none());
+    fs.resize(&node, BLOCK_SIZE as u64, false, &|_| Ok(())).unwrap();
+    fs.fsync(&node, false).unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert!(state.pending.is_some());
+        assert_eq!(state.journal.as_ref().unwrap().entries, 1);
+    }
+    assert!(read(&fs, &node, 0), "the live file must read as a hole");
+    let before_install = disk.image();
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    let after_install = disk.image();
+    for (name, image) in [("before N installs", before_install), ("after N installs", after_install)] {
+        let recovered = mount(Arc::new(Disk::new(image)), true, 360_406);
+        let file = recovered.open(recovered.lookup(2, b"hole").unwrap()).unwrap();
+        assert!(read(&recovered, &file, 0), "{name}: the fsynced hole did not recover as zeros");
+    }
+}

@@ -103,11 +103,12 @@ impl Census {
     }
 }
 
-/// Count `sb`'s ROOT and FREE records. Selection itself stays as on main: a
-/// record the counts cannot read only leaves the writable decision to the
-/// evaluator.
+/// Count `sb`'s ROOT and FREE records and verify its journal allocation.
+/// An unreadable count leaves the writable decision to the evaluator.
 fn count_census(device: &dyn BlockDevice, sb: &Superblock) -> Result<Census, Error> {
     let mut counted = Census::default();
+    let journal = sb.journal();
+    let mut journal_matched = journal.is_none();
     scan_space(&DeviceStore(device), sb, |key, value| {
         if key.item_type == format::ROOT {
             counted.roots += 1;
@@ -124,9 +125,22 @@ fn count_census(device: &dyn BlockDevice, sb: &Superblock) -> Result<Census, Err
                 }
                 Err(_) => counted.unread = true,
             }
+        } else if key.item_type == format::REF
+            && journal.is_some_and(|j| key.object == j.start && key.offset == j.blocks)
+        {
+            let reference = format::Ref::decode(value).map_err(|error| match error {
+                format::Error::NoMemory => Error::from(error),
+                _ => Error::InvalidGeneration,
+            })?;
+            journal_matched = reference.kind == format::REF_KIND_JOURNAL
+                && reference.refcount == 1
+                && (1..=sb.generation).contains(&reference.alloc_generation);
         }
         Ok(())
     })?;
+    if !journal_matched {
+        return Err(Error::InvalidGeneration);
+    }
     Ok(counted)
 }
 
