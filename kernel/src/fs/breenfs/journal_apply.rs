@@ -15,12 +15,9 @@ use super::ops::{self, Files, SetAttr};
 use crate::block::BlockDevice;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// The mount feature (design 2.1): a writable mount gives a v1 volume a
-/// journal region and uses it for fsync. On in the kernel. The host crates
-/// that compile this source start with it off, because their fixtures pin v1
-/// volumes; their journal tests convert a volume themselves, and the
-/// simulator turns the feature on unless `BREENFS_SIM_JOURNAL=0`.
-pub static FEATURE: AtomicBool = AtomicBool::new(cfg!(target_os = "breenix"));
+/// The simulator can measure checkpoint-only fsync on the same image.
+/// Recovery always replays an existing journal, even in that mode.
+pub static FEATURE: AtomicBool = AtomicBool::new(true);
 
 pub fn feature() -> bool {
     FEATURE.load(Ordering::Relaxed)
@@ -740,25 +737,40 @@ impl BlockDevice for MemoryOverlay {
     }
 }
 
-/// Give a v1 volume its journal region (design 2.1): one JOURNAL extent
+/// Convert an offline v1 volume (design 2.1): one JOURNAL extent
 /// allocated like any other, published by one checkpoint whose superblock
 /// sets incompat JOURNAL and names the region. No superblock is returned when
 /// the free space holds no contiguous run of `blocks` (review Minor 4 on
-/// #3594): the volume stays v1 and mounts without a journal, unwritten.
+/// #3594): the volume stays v1, unwritten.
 pub fn add_region(device: &dyn BlockDevice, chosen: Superblock, blocks: u64) -> Result<Option<Superblock>, commit::Error> {
     use super::txn::Error as TxnError;
+    if chosen.journal().is_some() || chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
+        return Err(commit::Error::ReadOnly);
+    }
     let store = commit::DeviceStore(device);
-    let mut txn = super::txn::Transaction::new(&store, chosen.space_root, chosen.generation + 1)
+    let generation = chosen.generation.checked_add(1).ok_or(commit::Error::InvalidGeneration)?;
+    let mut txn = super::txn::Transaction::new(&store, chosen.space_root, generation)
         .map_err(|_| commit::Error::EIO)?;
     let start = match txn.allocate_journal(blocks) {
         Ok(start) => start,
         Err(TxnError::Invalid | TxnError::Space(super::space::Error::ENOSPC)) => return Ok(None),
         Err(_) => return Err(commit::Error::EIO),
     };
-    let mut committer = Committer::new(chosen.clone());
-    committer.set_journal(JournalFields { start, blocks, seq: 1, head: 0, record: 0 });
+    let fields = JournalFields { start, blocks, seq: 1, head: 0, record: 0 };
+    initialize_region(device, fields)?;
+    let mut committer = Committer::new(chosen);
+    committer.set_journal(fields);
     let data: alloc::collections::BTreeMap<u64, Vec<u8>> = alloc::collections::BTreeMap::new();
     committer.commit(device, &mut txn, &data).map(Some)
+}
+
+/// Clear stale records before publishing a journal over previously used blocks.
+pub fn initialize_region(device: &dyn BlockDevice, fields: JournalFields) -> Result<(), commit::Error> {
+    let zero = [0; BLOCK_SIZE];
+    for block in fields.start..fields.start + fields.blocks {
+        commit::write_run(device, block, &zero)?;
+    }
+    Ok(())
 }
 
 /// The bytes of one page of a file for a DATA record: the page cut at the

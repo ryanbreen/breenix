@@ -51,7 +51,7 @@ fn mount(
         id,
         super::format::copied(b"/").map_err(|_| Errno(ENOMEM))?,
         "breenfs",
-        MountFlags::default(),
+        MountFlags { read_only: fs.read_only()?, ..MountFlags::default() },
         registry::Backend::Fs(fs.clone()),
         fs.root()?,
         None,

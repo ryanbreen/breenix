@@ -4129,12 +4129,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         ops::DEFAULT_TREE | 2
     }
 
-    /// Pin the selected root after writable recovery. The view reuses the
-    /// writer's Files transaction and cache.
+    /// Pin the selected root after recovery, using the mounted Files view
+    /// and cache even when recovery opened it read-only.
     pub fn generation_view(&self, id: usize, name: &[u8]) -> Result<Arc<dyn FileSystem>, Errno> {
         let device = &self.inner.mounted_root.device;
         let state = self.foreground_lock()?;
-        state.writable()?;
+        if state.committer.is_some() {
+            state.writable()?;
+        }
         let root_id = state.roots.iter().find(|(_, (root, _))| root == name)
             .map(|(&id, _)| id).ok_or(Errno(ENOENT))?;
         device.selectable(root_id)?;
@@ -4413,10 +4415,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         // be reading: within their pins, publishing each generation.
         let publish = |sb: &Superblock| *mounts.published.lock() = Some(sb.clone());
         let readers = recover::Readers { reuse_bound: &mounts.oldest_pin, published: &publish };
-        let durable = recover::recover_detailed(device.as_ref(), writable, Some(readers)).map_err(|failure| {
+        let recovered = recover::recover_detailed(device.as_ref(), writable, Some(readers)).map_err(|failure| {
             report(format_args!("breenfs {}", failure));
             recovery_errno(failure.error)
         })?;
+        let durable = recovered.superblock;
+        let writable = writable && !recovered.journal_rejected;
+        let owner = owner.filter(|_| writable);
         // Recovery can publish orphan reclamation even if root selection fails.
         *mounts.published.lock() = Some(durable.clone());
         // BreenFS v2 (design 3.1): with no writer to replay the journal, a
@@ -4575,7 +4580,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // staging or default tree keeps the checkpoint path (design 11).
         let journal = committer.as_mut().and_then(|committer| {
             let fields = committer.durable_journal()?;
-            (!with_default && root_name.is_none()).then(|| {
+            (super::journal_apply::feature() && !with_default && root_name.is_none()).then(|| {
                 committer.set_journal(fields);
                 (super::journal::JournalState::new(fields.start, fields.blocks, fields.seq, fields.head), fields.record)
             })
