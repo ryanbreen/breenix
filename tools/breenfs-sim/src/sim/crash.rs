@@ -654,6 +654,24 @@ pub fn run(set: &str) -> Value {
             }
         }
     }
+    if crate::breenfs::journal_apply::feature() {
+        match frozen_truncate_cuts(selftest) {
+            Ok(cuts) => {
+                workloads_run += 1;
+                for (when, disk) in cuts {
+                    let case = format!("frozen truncate and regrow, {when}");
+                    checker.submit(case.clone(), &disk);
+                    images += 1;
+                    bounded += 1;
+                    match recover_frozen_hole(disk) {
+                        Ok(()) => advanced += 1,
+                        Err(error) => failures.push(format!("{case}: {error}")),
+                    }
+                }
+            }
+            Err(error) => failures.push(format!("frozen truncate and regrow: {error}")),
+        }
+    }
     let (checks, check_failures) = checker.finish();
     failures.extend(check_failures);
     let failed = failures.len();
@@ -688,6 +706,74 @@ pub fn run(set: &str) -> Value {
         "failures": failures,
         "secs": super::report::round(started.elapsed().as_secs_f64()),
     })
+}
+
+/// Freeze an uncheckpointed page, truncate it away, extend as a hole and
+/// journal-fsync it while the checkpoint is still draining. Retain the two
+/// durable cuts that recover the entry over different checkpoints.
+fn frozen_truncate_cuts(selftest: bool) -> Result<[(&'static str, SimDisk); 2], String> {
+    use crate::breenfs::{format::BLOCK_SIZE, preempt::context::{self, Event}};
+
+    let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
+    let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
+    for op in [Op::Create("hole"), Op::Append("hole", BLOCK_SIZE)] {
+        apply(&fs, op, 1).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
+    }
+    disk.track();
+    let (foreground, recording) = (fs.clone(), disk.clone());
+    let (send, receive) = std::sync::mpsc::channel();
+    let mut sender = Some(send);
+    context::observer(Some(Box::new(move |event| {
+        if !matches!(event, Event::Phase { op: "commit", phase: "drain-dirty", begin: true }) {
+            return;
+        }
+        let Some(sender) = sender.take() else { return };
+        // A distinct thread runs the foreground without the publisher's worker context.
+        let result = std::thread::scope(|scope| scope.spawn(|| -> Result<_, String> {
+            let (_, seq) = measurement::journal_head(&foreground).ok_or("missing journal")?;
+            for op in [Op::Truncate("hole", 0), Op::Truncate("hole", BLOCK_SIZE as u64), Op::Fsync("hole")] {
+                apply(&foreground, op, 2).map_err(|e| format!("{op:?}: errno {}", e.0))?;
+            }
+            if measurement::journal_head(&foreground).map(|(_, next)| next) != Some(seq + 1) {
+                return Err("fsync did not write a journal entry while frozen".into());
+            }
+            Ok(recording.position())
+        }).join()).unwrap_or_else(|_| Err("foreground panicked".into()));
+        let _ = sender.send(result);
+    })));
+    let installed = measurement::service_at(&fs, u64::MAX / 4);
+    super::engine::install_thread();
+    if !installed.map_err(|e| format!("checkpoint: errno {}", e.0))?.0 {
+        return Err("checkpoint did not install".into());
+    }
+    let (writes, flushes) = receive.try_recv().map_err(|_| "checkpoint did not freeze")??;
+    let track = disk.take_track().ok_or("missing write track")?;
+    if flushes == 0 || track.flushes.get(flushes - 1) != Some(&writes) || track.flushes.len() <= flushes {
+        return Err("expected an fsync flush followed by checkpoint flushes".into());
+    }
+    let cut = |flush: usize| {
+        let completed = flush - usize::from(selftest);
+        track.disk(completed.checked_sub(1).map_or(0, |i| track.flushes[i]), &[])
+    };
+    Ok([("before install", cut(flushes)), ("after install", cut(track.flushes.len()))])
+}
+
+fn recover_frozen_hole(disk: SimDisk) -> Result<(), String> {
+    use crate::breenfs::format::BLOCK_SIZE;
+
+    let fs = mount_disk(Arc::new(disk)).map_err(|e| format!("recovery mount: errno {}", e.0))?;
+    let read = || -> Result<_, Errno> {
+        let ino = walk(fs.as_ref(), "hole")?;
+        let node = fs.open(ino)?;
+        let mut bytes = [0xff; BLOCK_SIZE];
+        let len = fs.read(&node, 0, &mut bytes)?;
+        Ok((fs.getattr(ino)?.size, len, bytes))
+    };
+    let (size, len, bytes) = read().map_err(|e| format!("recovered read: errno {}", e.0))?;
+    if size != BLOCK_SIZE as u64 || len != BLOCK_SIZE || bytes != [0; BLOCK_SIZE] {
+        return Err("the fsynced hole did not recover as a full page of zeros".into());
+    }
+    Ok(())
 }
 
 /// ENOSPC on a 64 MiB volume: data fill, then metadata fill; each must end

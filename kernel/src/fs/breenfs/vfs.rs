@@ -8314,12 +8314,12 @@ impl<W: Wait + 'static> BreenFs<W> {
             // An unlinked file's bytes do not outlive a crash.
             if inode.nlink == 0 { continue; }
             for page in open.pages.unlogged() {
-                // The open generation's copy of this page supersedes N's. It
-                // is unlogged (so this entry holds it, after N's) or an entry
-                // since the freeze holds it; per-file entries reach the frozen
-                // layer again, and re-logging N's copy after it would restore
-                // N's bytes at replay (#3604 review).
-                if from_frozen && newer.get(&ino).is_some_and(|open| open.pages.frame(page).is_some()) {
+                // A newer frame supersedes N's even if an earlier entry
+                // already logged it. A shrink hides N's pages beyond its
+                // cut even after the file grows back over them as holes.
+                if from_frozen && newer.get(&ino).is_some_and(|open| {
+                    open.pages.frame(page).is_some() || open.hide_frozen_from.is_some_and(|cut| page >= cut)
+                }) {
                     continue;
                 }
                 let offset = page * BLOCK_SIZE as u64;
