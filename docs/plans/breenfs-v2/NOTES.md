@@ -373,6 +373,12 @@ front unlink (`sys.unlink.fs`) 4.66 -> 2.33 us. Iterations 68-77.
   0.6, the close-notification share 0.18. Taking out the largest (0.6) still leaves the
   create at 1.7-2.7 us, so the 1.5 us target needs several parts moved out of the call; that
   is design 12 Q16's open question.
+- **Checks at 178ef58c9 (iteration 78; origin/main's #3608 merged, no conflict):**
+  breenfs-host-tests 495 and vfs-host-tests 702 pass; six kernel builds exit 0 with no new
+  warnings; `full` (journal and front end, load 6.71): create 9.94 us, unlink 5.27, stat
+  1.420, fsync 0.104 ms, walk 1.769 ms per 10,000; crash full 10,218/0, ENOSPC and faults 0
+  failures (`verify-178ef58c9/summary.txt` in the cache directory, run by `verify3.sh TAG`,
+  which sets the job limits itself).
 
 ## Findings carried from closed issues
 
