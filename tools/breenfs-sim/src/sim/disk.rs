@@ -34,6 +34,8 @@ pub struct Track {
 struct Inner {
     chunks: HashMap<u64, Box<[u8]>>,
     track: Option<Track>,
+    /// Writes touching these sectors fail with an I/O error (a fault site).
+    fail: Option<std::ops::Range<u64>>,
 }
 
 pub struct SimDisk {
@@ -45,7 +47,7 @@ impl SimDisk {
     pub fn new(bytes: u64) -> Self {
         Self {
             sectors: bytes / SECTOR as u64,
-            inner: Mutex::new(Inner { chunks: HashMap::new(), track: None }),
+            inner: Mutex::new(Inner { chunks: HashMap::new(), track: None, fail: None }),
         }
     }
 
@@ -92,7 +94,7 @@ impl SimDisk {
         let inner = self.inner.lock().unwrap();
         Self {
             sectors: self.sectors,
-            inner: Mutex::new(Inner { chunks: inner.chunks.clone(), track: None }),
+            inner: Mutex::new(Inner { chunks: inner.chunks.clone(), track: None, fail: None }),
         }
     }
 
@@ -161,6 +163,11 @@ impl SimDisk {
         self.inner.lock().unwrap().track.take()
     }
 
+    /// Fail each later write that touches `sectors`; an empty argument ends the fault.
+    pub fn fail_writes(&self, sectors: Option<std::ops::Range<u64>>) {
+        self.inner.lock().unwrap().fail = sectors;
+    }
+
     /// Writes and completed flushes recorded so far.
     pub fn position(&self) -> (usize, usize) {
         let inner = self.inner.lock().unwrap();
@@ -170,6 +177,10 @@ impl SimDisk {
     fn write_at(&self, sector: u64, bytes: &[u8]) -> Result<(), BlockError> {
         if sector + (bytes.len() / SECTOR) as u64 > self.sectors || bytes.len() % SECTOR != 0 {
             return Err(BlockError::OutOfBounds);
+        }
+        let end = sector + (bytes.len() / SECTOR) as u64;
+        if self.inner.lock().unwrap().fail.as_ref().is_some_and(|fail| sector < fail.end && fail.start < end) {
+            return Err(BlockError::IoError);
         }
         // A call larger than the window is timed as calls of one window
         // each, as the driver's transfer keeps at most a window in flight.
@@ -264,7 +275,7 @@ impl Track {
         }
         SimDisk {
             sectors: self.sectors,
-            inner: Mutex::new(Inner { chunks, track: None }),
+            inner: Mutex::new(Inner { chunks, track: None, fail: None }),
         }
     }
 }

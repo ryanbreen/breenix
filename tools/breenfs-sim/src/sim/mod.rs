@@ -8,5 +8,6 @@ pub mod engine;
 pub mod image;
 pub mod report;
 pub mod rows;
+pub mod sitting;
 pub mod spikes;
 pub mod world;

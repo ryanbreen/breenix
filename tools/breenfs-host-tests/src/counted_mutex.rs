@@ -1,4 +1,5 @@
 use core::cell::Cell;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use spin_raw::{Mutex as RawMutex, MutexGuard};
 
 std::thread_local! {
@@ -15,6 +16,27 @@ pub(crate) fn take_acquisitions() -> u64 {
 
 pub(crate) fn stop_counting() {
     ACQUISITIONS.with(|count| count.set(None));
+}
+
+/// A simulator that runs its threads in turns (tools/breenfs-sim) gives the
+/// holder's thread its turn when a lock is contended; otherwise the caller
+/// spins, as the spin lock's own `lock` does.
+static CONTENDED: AtomicUsize = AtomicUsize::new(0);
+
+#[allow(dead_code)] // Only tools/breenfs-sim installs a hook.
+pub(crate) fn on_contended(hook: Option<fn()>) {
+    CONTENDED.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+}
+
+fn contended() {
+    let hook = CONTENDED.load(Ordering::Acquire);
+    if hook == 0 {
+        core::hint::spin_loop();
+    } else {
+        // SAFETY: `on_contended` stored this value from a `fn()`.
+        let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(hook) };
+        hook();
+    }
 }
 
 fn acquired() {
@@ -36,7 +58,12 @@ impl<T> Mutex<T> {
 
 impl<T: ?Sized> Mutex<T> {
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        let guard = self.0.lock();
+        let guard = loop {
+            if let Some(guard) = self.0.try_lock() {
+                break guard;
+            }
+            contended();
+        };
         acquired();
         guard
     }

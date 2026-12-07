@@ -103,6 +103,33 @@ impl Census {
     }
 }
 
+/// Count `sb`'s ROOT and FREE records. Selection itself stays as on main: a
+/// record the counts cannot read only leaves the writable decision to the
+/// evaluator.
+fn count_census(device: &dyn BlockDevice, sb: &Superblock) -> Result<Census, Error> {
+    let mut counted = Census::default();
+    scan_space(&DeviceStore(device), sb, |key, value| {
+        if key.item_type == format::ROOT {
+            counted.roots += 1;
+            match Root::decode(value) {
+                Ok(root) if root.flags & 1 == 0 => counted.fs_height = u64::from(root.root.level),
+                Ok(_) => counted.fs_height = 0,
+                Err(_) => counted.unread = true,
+            }
+        } else if key.item_type == format::FREE && key.object == super::space::FREE_OBJECT {
+            match format::Free::decode(value) {
+                Ok(free) => {
+                    counted.free_blocks = counted.free_blocks.saturating_add(free.length);
+                    counted.free_units = counted.free_units.saturating_add(free.length / 4);
+                }
+                Err(_) => counted.unread = true,
+            }
+        }
+        Ok(())
+    })?;
+    Ok(counted)
+}
+
 /// The device's readers, for a writable recovery that commits while other
 /// mounts of the device may be reading (E2 design 7.1, review M4 on #3310).
 pub(crate) struct Readers<'a> {
@@ -166,29 +193,8 @@ fn recover_capped(
     let mut rejected = invalid.first().map(|&(block, _)| block);
     let mut census = Census::default();
     for (block, sb) in &slots {
-        let mut counted = Census::default();
-        match scan_space(&DeviceStore(device), sb, |key, value| {
-            // Selection itself stays as on main: a record the counts cannot
-            // read only leaves the writable decision to the evaluator.
-            if key.item_type == format::ROOT {
-                counted.roots += 1;
-                match Root::decode(value) {
-                    Ok(root) if root.flags & 1 == 0 => counted.fs_height = u64::from(root.root.level),
-                    Ok(_) => counted.fs_height = 0,
-                    Err(_) => counted.unread = true,
-                }
-            } else if key.item_type == format::FREE && key.object == super::space::FREE_OBJECT {
-                match format::Free::decode(value) {
-                    Ok(free) => {
-                        counted.free_blocks = counted.free_blocks.saturating_add(free.length);
-                        counted.free_units = counted.free_units.saturating_add(free.length / 4);
-                    }
-                    Err(_) => counted.unread = true,
-                }
-            }
-            Ok(())
-        }) {
-            Ok(()) => {
+        match count_census(device, sb) {
+            Ok(counted) => {
                 census = counted;
                 chosen = Some((*block, sb.clone()));
                 break;
@@ -209,17 +215,20 @@ fn recover_capped(
         // when the bounded service certifies, within the cap, a
         // non-decreasing schedule that restores R0. Decide before any
         // write, including slot repair (DEV-225(4a)).
-        let single_root = census.roots == 1;
-        let certificate = if single_root && !census.holds_service_floor(&chosen) {
+        let price = |chosen: &Superblock, census: &Census| -> Result<Option<service::Certificate>, Failure> {
+            if census.roots != 1 || census.holds_service_floor(chosen) {
+                return Ok(None);
+            }
             let cap = kernel_cap();
-            let certificate = service::evaluate_within(device, &chosen, &service::single_root_price,
+            let certificate = service::evaluate_within(device, chosen, &service::single_root_price,
                 expired.unwrap_or(&cap))
                 .map_err(|error| service_failure(error, "recovery-evaluate", chosen.space_root.addr))?;
-            report_evaluation(&chosen, &certificate);
-            Some(certificate)
-        } else {
-            None
+            report_evaluation(chosen, &certificate);
+            Ok(Some(certificate))
         };
+        let mut single_root = census.roots == 1;
+        let mut certificate = price(&chosen, &census)?;
+        let certified_from = chosen.generation;
         let mut changed = false;
         let write = |block, bytes: &[u8]| commit::write(device, block, bytes)
             .map_err(|e| Failure::new(e, "superblock-repair", block, "writable-slot"));
@@ -256,6 +265,35 @@ fn recover_capped(
         }
         if changed {
             device.flush().map_err(|_| Failure::new(Error::EIO, "superblock-flush", None, "durable-repair"))?;
+        }
+        // BreenFS v2 (design 3.2): the journal's entries apply on top of M and
+        // are committed as M+1 before anything else writes; a mount with the
+        // journal feature gives a v1 volume its region.
+        let space = chosen.space_root.addr;
+        if chosen.incompat & format::INCOMPAT_JOURNAL != 0 {
+            let (replayed, _) = super::journal_apply::replay(device, chosen)
+                .map_err(|error| Failure::new(error, "journal-replay", space, "replayable-journal"))?;
+            chosen = replayed;
+        } else if super::journal_apply::feature() {
+            // Without a contiguous run for the region the volume stays v1.
+            let converted = super::journal_apply::add_region(device, chosen.clone(), super::journal::DEFAULT_REGION_BLOCKS)
+                .map_err(|error| Failure::new(error, "journal-region", space, "allocatable-region"))?;
+            if let Some(converted) = converted {
+                chosen = converted;
+            }
+        }
+        // The replay or the conversion committed M+1, so the cleanup
+        // service starts from M+1 and its certificate is priced there
+        // (review Minor 2 on #3594). M's decision above still refused an
+        // uncertifiable cut before any write.
+        if chosen.generation != certified_from {
+            let census = count_census(device, &chosen)
+                .map_err(|error| Failure::new(error, "space-tree", chosen.space_root.addr, "readable-roots"))?;
+            single_root = census.roots == 1;
+            certificate = price(&chosen, &census)?;
+        }
+        if let Some(readers) = &readers {
+            (readers.published)(&chosen);
         }
         #[cfg(any(target_os = "none", target_os = "breenix"))]
         for (ring, repaired) in ['A', 'B'].into_iter().zip(repaired) {

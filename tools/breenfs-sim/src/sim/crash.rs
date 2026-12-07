@@ -35,6 +35,7 @@ use std::time::Instant;
 
 const VOLUME: u64 = 64 << 20; // breenfs-mkfs's smallest volume, 16384 blocks
 const ENOSPC: i32 = 28;
+const EBUSY: i32 = 16;
 
 /// Mount with the real recovery code. A foreground that parks runs one
 /// pass of this mount's commit worker: no worker thread runs here, and a
@@ -170,9 +171,18 @@ fn fnv(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
+/// Each regular file's bytes, by inode number.
+type Contents = BTreeMap<u64, Vec<u8>>;
+
 /// The namespace under the root, with each file's attributes and a hash of
 /// its contents (timestamps excluded).
 fn snapshot(fs: &dyn FileSystem) -> Result<State, Errno> {
+    snapshot_full(fs).map(|(state, _)| state)
+}
+
+/// `snapshot`, with each regular file's bytes.
+fn snapshot_full(fs: &dyn FileSystem) -> Result<(State, Contents), Errno> {
+    let mut contents = Contents::new();
     let mut state = State::new();
     let mut dirs = vec![(String::new(), fs.root()?)];
     while let Some((path, dir)) = dirs.pop() {
@@ -190,6 +200,7 @@ fn snapshot(fs: &dyn FileSystem) -> Result<State, Errno> {
                 NodeKind::Regular => {
                     let node = fs.open(ino)?;
                     let mut buffer = vec![0u8; 64 << 10];
+                    let mut bytes = Vec::new();
                     let mut offset = 0;
                     while offset < attrs.size {
                         let n = fs.read(&node, offset, &mut buffer)?;
@@ -197,18 +208,57 @@ fn snapshot(fs: &dyn FileSystem) -> Result<State, Errno> {
                             break;
                         }
                         fnv(&mut data, &buffer[..n]);
+                        bytes.extend_from_slice(&buffer[..n]);
                         offset += n as u64;
                     }
                     if offset != attrs.size {
                         data ^= 0xdead;
                     }
+                    contents.insert(ino, bytes);
                 }
                 _ => {}
             }
             state.insert(child, Entry { ino, kind: attrs.kind as u8, nlink: attrs.nlink, size: attrs.size, data });
         }
     }
-    Ok(state)
+    Ok((state, contents))
+}
+
+/// Design 3.1's statement as a check, for per-file entries (design 3.9,
+/// open question 8 option b). The recovered namespace, sizes included,
+/// equals some state P in `lo..=hi`; each regular file's byte at each
+/// offset is that inode's byte (0x00 past its size) at some state from
+/// `floor[ino]` (its last acknowledged fsync's state, else the first) to P.
+/// So file data may lag the namespace but not lead it, and does not fall
+/// behind an acknowledged fsync of that file.
+fn allowed_per_file(
+    recovered: &State,
+    bytes: &Contents,
+    states: &[State],
+    contents: &[Contents],
+    lo: usize,
+    hi: usize,
+    floor: &BTreeMap<u64, usize>,
+) -> bool {
+    let same_names = |a: &State, b: &State| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|((pa, ea), (pb, eb))| {
+                pa == pb && ea.ino == eb.ino && ea.kind == eb.kind && ea.nlink == eb.nlink && ea.size == eb.size
+            })
+    };
+    (lo..=hi.max(lo)).any(|p| {
+        same_names(recovered, &states[p])
+            && recovered.values().filter(|e| e.kind == NodeKind::Regular as u8).all(|entry| {
+                let Some(data) = bytes.get(&entry.ino) else { return false };
+                let from = floor.get(&entry.ino).copied().unwrap_or(0).min(p);
+                data.iter().enumerate().all(|(offset, &byte)| {
+                    (from..=p).any(|k| {
+                        let at = contents[k].get(&entry.ino).map_or(0, |old| old.get(offset).copied().unwrap_or(0));
+                        at == byte
+                    })
+                })
+            })
+    })
 }
 
 /// breenfs-check runs, a few at a time.
@@ -284,12 +334,26 @@ fn base_volume() -> Result<SimDisk, String> {
     for (seq, op) in setup.into_iter().enumerate() {
         apply(&fs, op, 1000 + seq).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
     }
+    // A used ring holds stale bytes past its head (earlier laps' entries)
+    // rather than 0x00. Fill the region from the head on with a pattern, so a
+    // run-area block that did not persist reads back as wrong bytes rather
+    // than as the 0x00 design 3.1 allows past a file's old size (DEV-298(3b)).
+    if let (Some((start, blocks)), Some((head, _))) = (measurement::journal_region(fs.as_ref()), measurement::journal_head(fs.as_ref())) {
+        use crate::block::BlockDevice;
+        use crate::breenfs::format::BLOCK_SIZE;
+        let per_block = (BLOCK_SIZE / super::disk::SECTOR) as u64;
+        for block in head % blocks..blocks {
+            let stale: Vec<u8> = (0..BLOCK_SIZE).map(|i| (0xa5 ^ (block as usize * 7 + i / 64)) as u8 | 1).collect();
+            disk.write_blocks((start + block) * per_block, per_block as usize, &stale)
+                .map_err(|_| "stale ring fill".to_string())?;
+        }
+    }
     drop(fs);
     Ok(disk.fork())
 }
 
 /// Each core operation of the workloads.
-const CORE: [Op; 15] = [
+const CORE: [Op; 16] = [
     Op::Create("c"),
     Op::Create("d/c"),
     Op::Append("a", 4096),
@@ -304,6 +368,9 @@ const CORE: [Op; 15] = [
     Op::Truncate("a", 0),
     Op::Truncate("a", 6000),
     Op::Truncate("b", 20000),
+    // Above the inline limit: an fsync of it writes its pages out of line,
+    // in the entry's run area (M2 5a).
+    Op::Append("a", 400_000),
     Op::Background,
 ];
 
@@ -357,6 +424,8 @@ struct Recorded {
     /// change to that path's entry before the fsync (POSIX promises the
     /// file, not the volume).
     need: Vec<usize>,
+    /// Each state's file bytes, for the per-file rule.
+    contents: Vec<Contents>,
 }
 
 /// The first state holding the last change to `path`'s entry made before op `k`.
@@ -368,7 +437,8 @@ fn first_with(states: &[State], path: &str, k: usize) -> usize {
 fn record(base: &SimDisk, ops: &[Op]) -> Result<Recorded, String> {
     let disk = Arc::new(base.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
-    let mut states = vec![snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?];
+    let (first, first_bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+    let (mut states, mut contents) = (vec![first], vec![first_bytes]);
     disk.track();
     let (mut starts, mut ends, mut acked) = (Vec::new(), Vec::new(), Vec::new());
     for (seq, &op) in ops.iter().enumerate() {
@@ -376,11 +446,12 @@ fn record(base: &SimDisk, ops: &[Op]) -> Result<Recorded, String> {
         let result = apply(&fs, op, seq);
         ends.push(disk.position());
         acked.push(matches!(op, Op::Fsync(_)) && result.is_ok());
-        let state = snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+        let (state, bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
         if result.is_err() && state != states[states.len() - 1] {
             return Err(format!("{op:?} failed with {:?} but changed the namespace", result.err()));
         }
         states.push(state);
+        contents.push(bytes);
     }
     let track = disk.take_track().unwrap();
     drop(fs);
@@ -392,13 +463,19 @@ fn record(base: &SimDisk, ops: &[Op]) -> Result<Recorded, String> {
             _ => 0,
         })
         .collect();
-    Ok(Recorded { track, states, starts, ends, acked, need })
+    Ok(Recorded { track, states, starts, ends, acked, need, contents })
 }
 
 /// The bounded family of crash images at one flush boundary: (label, kept writes).
 type Keep = Vec<(usize, Option<Vec<bool>>)>;
 
-fn subsets(tail: std::ops::Range<usize>, track: &Track, every_subset: usize) -> Vec<(String, Keep)> {
+/// Seeded random subsets per epoch with more writes than `every_subset`
+/// (DEV-298(3b)).
+const RANDOM_SUBSETS: usize = 16;
+/// At most this many single-block drops per multi-block write (DEV-298(3b)).
+const BLOCK_DROPS: usize = 8;
+
+fn subsets(tail: std::ops::Range<usize>, track: &Track, every_subset: usize, seed: u64) -> Vec<(String, Keep)> {
     let n = tail.len();
     let whole = |indices: &[usize]| -> Keep { indices.iter().map(|&i| (i, None)).collect() };
     let all: Vec<usize> = tail.clone().collect();
@@ -421,6 +498,43 @@ fn subsets(tail: std::ops::Range<usize>, track: &Track, every_subset: usize) -> 
         out.push(("omit0".into(), whole(&all[1..])));
         for &i in &all {
             out.push((format!("single{i}"), whole(&[i])));
+        }
+    }
+    // DEV-298(3b): an xorshift stream seeded by the workload and boundary,
+    // so each run builds the same images.
+    let mut state = seed | 1;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    if n > every_subset {
+        for r in 0..RANDOM_SUBSETS {
+            let kept: Vec<usize> = all.iter().copied().filter(|_| next() & 1 == 1).collect();
+            out.push((format!("random{r}"), whole(&kept)));
+        }
+    }
+    // DEV-298(3b): the epoch's writes persisted except one block of a
+    // multi-block write (a run area's page, or a block of an entry or a node
+    // run). The property: a record that validates implies each data block it
+    // covers is present, so the recovered state must still be allowed.
+    let per_block = crate::breenfs::format::BLOCK_SIZE / super::disk::SECTOR;
+    for &i in &all {
+        let sectors = track.writes[i].data.len() / super::disk::SECTOR;
+        let blocks = sectors / per_block;
+        if blocks < 2 {
+            continue;
+        }
+        let mut chosen: Vec<usize> = (0..blocks).collect();
+        while chosen.len() > BLOCK_DROPS {
+            let at = (next() % chosen.len() as u64) as usize;
+            chosen.remove(at);
+        }
+        for b in chosen {
+            let mask: Vec<bool> = (0..sectors).map(|s| s / per_block != b).collect();
+            let keep: Keep = all.iter().map(|&j| (j, (j == i).then(|| mask.clone()))).collect();
+            out.push((format!("drop{i}.{b}"), keep));
         }
     }
     // Torn: the writes before one, then a prefix of that write's sectors.
@@ -451,7 +565,7 @@ pub fn run(set: &str) -> Value {
     let selftest = std::env::var_os("BREENFS_SIM_CRASH_SELFTEST").is_some();
     // Recovered states past the initial one, and images whose allowed range
     // the fsync bound narrowed.
-    let (mut advanced, mut bounded) = (0usize, 0usize);
+    let (mut advanced, mut bounded, mut per_file_only) = (0usize, 0usize, 0usize);
     for (index, ops) in workloads(set).iter().enumerate() {
         let name = format!("w{index} {ops:?}");
         let recorded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(&base, ops))) {
@@ -479,6 +593,20 @@ pub fn run(set: &str) -> Value {
                 .max()
                 .unwrap_or(0);
             let hi = (0..ops.len()).filter(|&k| recorded.starts[k].1 <= boundary).map(|k| k + 1).max().unwrap_or(0);
+            // Per inode, the state its last acknowledged fsync made durable
+            // (the per-file rule's floor).
+            let mut floor = BTreeMap::new();
+            for k in 0..ops.len() {
+                if let Op::Fsync(path) = ops[k] {
+                    if recorded.acked[k] && recorded.ends[k].1 <= boundary && recorded.ends[k].0 <= durable {
+                        let need = recorded.need[k];
+                        if let Some(entry) = recorded.states[need].get(&format!("/{path}")) {
+                            let at = floor.entry(entry.ino).or_insert(0);
+                            *at = (*at).max(need);
+                        }
+                    }
+                }
+            }
             // The negative control: a device that loses everything since its
             // second-to-last completed flush. Acknowledged fsyncs must then
             // be reported lost.
@@ -488,7 +616,8 @@ pub fn run(set: &str) -> Value {
             } else {
                 (durable, tail_end)
             };
-            for (label, keep) in subsets(durable..tail_end, track, every_subset) {
+            let seed = (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (boundary as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            for (label, keep) in subsets(durable..tail_end, track, every_subset, seed) {
                 let case = format!("{name} flush{boundary} {label}");
                 let disk = track.disk(durable, &keep);
                 checker.submit(case.clone(), &disk);
@@ -498,9 +627,17 @@ pub fn run(set: &str) -> Value {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                     let disk = Arc::new(disk);
                     let fs = mount_disk(disk.clone()).map_err(|e| format!("recovery mount: errno {}", e.0))?;
-                    let state = snapshot(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
+                    let (state, bytes) =
+                        snapshot_full(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
                     advanced += usize::from(state != recorded.states[0]);
-                    if !recorded.states[lo..=hi.max(lo)].contains(&state) {
+                    let whole = recorded.states[lo..=hi.max(lo)].contains(&state);
+                    // Per-file entries are checked against design 3.1's
+                    // statement; M1's entries against the whole-state rule.
+                    let per_file = !whole
+                        && crate::breenfs::journal_apply::per_file()
+                        && allowed_per_file(&state, &bytes, &recorded.states, &recorded.contents, lo, hi, &floor);
+                    per_file_only += usize::from(per_file);
+                    if !whole && !per_file {
                         let matched = recorded.states.iter().position(|s| *s == state);
                         return Err(format!("recovered state matches op {matched:?}, allowed {lo}..={hi}: {state:?}"));
                     }
@@ -537,6 +674,14 @@ pub fn run(set: &str) -> Value {
         "rename_cases": renames,
         "recovered_past_start": advanced,
         "fsync_bounded": bounded,
+        "per_file_rule_only": per_file_only,
+        "journal_replays": crate::breenfs::journal_apply::REPLAYS.load(std::sync::atomic::Ordering::Relaxed),
+        "journal_entries_replayed": crate::breenfs::journal_apply::REPLAYED_ENTRIES.load(std::sync::atomic::Ordering::Relaxed),
+        "journal_data_skipped": crate::breenfs::journal_apply::REPLAY_SKIPPED_DATA.load(std::sync::atomic::Ordering::Relaxed),
+        "run_entries": crate::breenfs::journal::runs::ENTRIES.load(std::sync::atomic::Ordering::Relaxed),
+        "run_blocks": crate::breenfs::journal::runs::BLOCKS.load(std::sync::atomic::Ordering::Relaxed),
+        "scans_ended_by_missing_data": crate::breenfs::journal::runs::DATA_ENDS.load(std::sync::atomic::Ordering::Relaxed),
+        "fallbacks": fallback_counts(),
         "selftest": selftest,
         "checks": checks,
         "failed": failed,
@@ -548,10 +693,13 @@ pub fn run(set: &str) -> Value {
 /// ENOSPC on a 64 MiB volume: data fill, then metadata fill; each must end
 /// in ENOSPC (no other error, no panic), keep each acknowledged byte, take
 /// writes again once space is freed, and recover clean.
-pub fn enospc() -> Value {
+pub fn enospc(only: Option<&str>) -> Value {
     let started = Instant::now();
     let mut results = Vec::new();
     for (name, chunk, files) in [("data-fill", 1usize << 20, 1usize), ("file-fill", 4096, usize::MAX)] {
+        if only.is_some_and(|only| only != name) {
+            continue;
+        }
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(chunk, files)));
         let result = match outcome {
             Ok(Ok(detail)) => json!({"case": name, "pass": true, "detail": detail}),
@@ -560,8 +708,388 @@ pub fn enospc() -> Value {
         };
         results.push(result);
     }
+    if crate::breenfs::journal_apply::feature() {
+        let journal_cases: [(&str, fn() -> Result<Value, String>); 5] =
+            [("fsync-fill", fsync_fill), ("rewrite-replay", rewrite_replay), ("no-region", no_region),
+                ("rewrite-shrink", rewrite_shrink), ("read-only-replay", read_only_replay)];
+        for (name, case) in journal_cases {
+            if only.is_some_and(|only| only != name) {
+                continue;
+            }
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case));
+            results.push(match outcome {
+                Ok(Ok(detail)) => json!({"case": name, "pass": true, "detail": detail}),
+                Ok(Err(error)) => json!({"case": name, "pass": false, "detail": error}),
+                Err(_) => json!({"case": name, "pass": false, "detail": "panicked"}),
+            });
+        }
+    }
     let failed = results.iter().filter(|r| r["pass"] != json!(true)).count();
     json!({"cases": results, "failed": failed, "secs": super::report::round(started.elapsed().as_secs_f64())})
+}
+
+pub fn fallback_counts() -> Vec<u64> {
+    use crate::breenfs::journal::fallback::COUNTS;
+    COUNTS.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect()
+}
+
+/// The journal fallbacks since `before`, by reason (nonzero ones only).
+pub fn fallback_delta(before: &[u64]) -> Value {
+    use crate::breenfs::journal::fallback::NAMES;
+    let now = fallback_counts();
+    let mut out = serde_json::Map::new();
+    for (i, name) in NAMES.iter().enumerate() {
+        if now[i] > before[i] {
+            out.insert((*name).into(), json!(now[i] - before[i]));
+        }
+    }
+    Value::Object(out)
+}
+
+/// One file's entry as `snapshot` records it.
+fn entry_of(fs: &dyn FileSystem, path: &str) -> Result<Entry, Errno> {
+    let ino = walk(fs, path)?;
+    let attrs = fs.getattr(ino)?;
+    let node = fs.open(ino)?;
+    let mut buffer = vec![0u8; attrs.size as usize];
+    let n = fs.read(&node, 0, &mut buffer)?;
+    let mut data = 0xcbf2_9ce4_8422_2325u64;
+    fnv(&mut data, &buffer[..n]);
+    if n as u64 != attrs.size {
+        data ^= 0xdead;
+    }
+    Ok(Entry { ino, kind: attrs.kind as u8, nlink: attrs.nlink, size: attrs.size, data })
+}
+
+/// The journal's ENOSPC site (design 4.3): small files, each fsynced through
+/// the journal, until the volume refuses one. Crashes follow at three
+/// points: after the last journal entry before the refusal's checkpoint
+/// (each file acknowledged by then must recover, through a replay that
+/// must find the space it needs), with that entry torn (each file
+/// acknowledged before it must recover), and after the final flush.
+/// Each recovered image passes breenfs-check and takes new files once space
+/// is freed.
+fn fsync_fill() -> Result<Value, String> {
+    use crate::breenfs::journal_apply::{REPLAYED_ENTRIES, REPLAY_FREE_AFTER, REPLAY_FREE_BEFORE};
+    use std::sync::atomic::Ordering::Relaxed;
+    let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
+    let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
+    let (start, blocks) = measurement::journal_region(&fs).ok_or("the mount has no journal region")?;
+    let per_block = (crate::breenfs::format::BLOCK_SIZE / super::disk::SECTOR) as u64;
+    let region = start * per_block..(start + blocks) * per_block;
+    disk.track();
+    let reasons = fallback_counts();
+    // Each acknowledged file with the number of flushes completed when its fsync returned.
+    let mut acked: Vec<(String, Entry, usize)> = Vec::new();
+    let mut seq = 0;
+    let refusal = 'fill: loop {
+        let path: &'static str = Box::leak(format!("f{}", acked.len()).into_boxed_str());
+        for op in [Op::Create(path), Op::Append(path, 4096), Op::Fsync(path)] {
+            seq += 1;
+            if let Err(e) = apply(&fs, op, seq) {
+                break 'fill (op, e.0);
+            }
+        }
+        let entry = entry_of(fs.as_ref(), path).map_err(|e| format!("read back {path}: errno {}", e.0))?;
+        acked.push((format!("/{path}"), entry, disk.position().1));
+    };
+    if refusal.1 != ENOSPC {
+        return Err(format!("fill ended with {:?} errno {}, not ENOSPC, after {} files", refusal.0, refusal.1, acked.len()));
+    }
+    drop(fs);
+    let track = disk.take_track().ok_or("no write track")?;
+    let flushes = track.flushes.len();
+    // The last flush whose writes since the previous flush lie inside the journal region.
+    let in_region = |i: usize| {
+        let from = if i == 0 { 0 } else { track.flushes[i - 1] };
+        from < track.flushes[i]
+            && track.writes[from..track.flushes[i]].iter().all(|w| region.contains(&w.sector))
+    };
+    let entry_flush = (1..flushes).rev().find(|&i| in_region(i)).ok_or("no journal entry in the fill")?;
+    let entry_from = track.flushes[entry_flush - 1];
+    let entry_end = track.flushes[entry_flush];
+    // The entry's last write, torn: its first half of sectors persisted.
+    let torn: Vec<(usize, Option<Vec<bool>>)> = (entry_from..entry_end)
+        .map(|i| {
+            let sectors = track.writes[i].data.len() / super::disk::SECTOR;
+            let mask = (i + 1 == entry_end).then(|| (0..sectors).map(|s| s < sectors.div_ceil(2)).collect());
+            (i, mask)
+        })
+        .collect();
+    let durable_by = |flush_count: usize| acked.iter().filter(|a| a.2 <= flush_count).count();
+    let mut detail = json!({"files_acknowledged": acked.len(), "refused": format!("{:?}", refusal.0), "flushes": flushes,
+        "entry_flush": entry_flush, "fallbacks": fallback_delta(&reasons)});
+    let mut checker = Checker::new();
+    for (name, durable, keep, must) in [
+        ("last-entry", entry_end, Vec::new(), durable_by(entry_flush + 1)),
+        ("torn-entry", entry_from, torn, durable_by(entry_flush)),
+        ("after-last-flush", track.flushes[flushes - 1], Vec::new(), acked.len()),
+    ] {
+        let replayed = REPLAYED_ENTRIES.load(Relaxed);
+        REPLAY_FREE_BEFORE.store(0, Relaxed);
+        REPLAY_FREE_AFTER.store(0, Relaxed);
+        let crashed = Arc::new(track.disk(durable, &keep));
+        let fs = mount_disk(crashed.clone()).map_err(|e| format!("{name}: recovery mount: errno {}", e.0))?;
+        let entries = REPLAYED_ENTRIES.load(Relaxed) - replayed;
+        let recovered = snapshot(fs.as_ref()).map_err(|e| format!("{name}: recovered read: errno {}", e.0))?;
+        for (path, entry, _) in &acked[..must] {
+            if recovered.get(path) != Some(entry) {
+                return Err(format!("{name}: acknowledged {path} recovered as {:?}", recovered.get(path)));
+            }
+        }
+        let free = (REPLAY_FREE_BEFORE.load(Relaxed), REPLAY_FREE_AFTER.load(Relaxed));
+        // The recovered volume works: free a quarter, then a new file fsyncs.
+        for (path, _, _) in acked.iter().take(acked.len().div_ceil(4)) {
+            let path: &'static str = Box::leak(path[1..].to_string().into_boxed_str());
+            match apply(&fs, Op::Unlink(path), 0) {
+                Ok(()) | Err(Errno(2)) => {}
+                Err(e) => return Err(format!("{name}: unlink {path}: errno {}", e.0)),
+            }
+        }
+        for (i, op) in [Op::Create("again"), Op::Append("again", 1 << 20), Op::Fsync("again")].into_iter().enumerate() {
+            apply(&fs, op, seq + 10 + i).map_err(|e| format!("{name}: {op:?} after freeing: errno {}", e.0))?;
+        }
+        drop(fs);
+        checker.submit(name.into(), &crashed);
+        detail[name] = json!({"must_recover": must, "entries_replayed": entries, "replay_free_before": free.0,
+            "replay_free_after": free.1, "recovered_files": recovered.len()});
+    }
+    let (_, failures) = checker.finish();
+    if let Some(failure) = failures.first() {
+        return Err(failure.clone());
+    }
+    Ok(detail)
+}
+
+/// The replay reserve under rewrites (design 4.1, review Minor 1 on #3594):
+/// a checkpointed 256 KiB file is rewritten whole and fsynced 16 times, each
+/// fsync one journal entry, then power is lost after the last flush. The
+/// rewrites hold a data grant of 64 blocks, so the replay may allocate those
+/// 64 data blocks and its metadata copies, not one block per page per entry
+/// (1,044 blocks before replay kept only each page's last DATA record).
+fn rewrite_replay() -> Result<Value, String> {
+    use crate::breenfs::journal_apply::{REPLAYED_ENTRIES, REPLAY_FREE_AFTER, REPLAY_FREE_BEFORE};
+    use std::sync::atomic::Ordering::Relaxed;
+    const ROUNDS: usize = 16;
+    const PAGES: u64 = 64;
+    // Metadata copies the replay commit may make: 16 nodes of 4 blocks.
+    const METADATA_BLOCKS: u64 = 64;
+    let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
+    let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
+    let size = PAGES as usize * crate::breenfs::format::BLOCK_SIZE;
+    for (seq, op) in [Op::Create("hot"), Op::Append("hot", size), Op::Fsync("hot"), Op::Background].into_iter().enumerate() {
+        apply(&fs, op, seq).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
+    }
+    disk.track();
+    let reasons = fallback_counts();
+    for round in 0..ROUNDS {
+        for op in [Op::Overwrite("hot", 0, size), Op::Fsync("hot")] {
+            apply(&fs, op, 10 + round).map_err(|e| format!("round {round} {op:?}: errno {}", e.0))?;
+        }
+    }
+    let expected = entry_of(fs.as_ref(), "hot").map_err(|e| format!("read back: errno {}", e.0))?;
+    drop(fs);
+    let track = disk.take_track().ok_or("no write track")?;
+    let last = *track.flushes.last().ok_or("no flush in the rounds")?;
+    let replayed = REPLAYED_ENTRIES.load(Relaxed);
+    let crashed = Arc::new(track.disk(last, &[]));
+    let fs = mount_disk(crashed.clone()).map_err(|e| format!("recovery mount: errno {}", e.0))?;
+    let entries = REPLAYED_ENTRIES.load(Relaxed) - replayed;
+    let recovered = entry_of(fs.as_ref(), "hot").map_err(|e| format!("recovered read: errno {}", e.0))?;
+    drop(fs);
+    let used = REPLAY_FREE_BEFORE.load(Relaxed).saturating_sub(REPLAY_FREE_AFTER.load(Relaxed));
+    let detail = json!({"entries_replayed": entries, "replay_blocks": used, "data_grant": PAGES,
+        "fallbacks": fallback_delta(&reasons)});
+    if recovered != expected {
+        return Err(format!("hot recovered as {recovered:?}, not its last acknowledged contents; {detail}"));
+    }
+    if entries < ROUNDS as u64 / 2 {
+        return Err(format!("only {entries} entries replayed, the case does not exercise the reserve; {detail}"));
+    }
+    if used > PAGES + METADATA_BLOCKS {
+        return Err(format!("replay allocated {used} blocks against a data grant of {PAGES}; {detail}"));
+    }
+    let mut checker = Checker::new();
+    checker.submit("rewrite-replay".into(), &crashed);
+    let (_, failures) = checker.finish();
+    if let Some(failure) = failures.first() {
+        return Err(failure.clone());
+    }
+    Ok(detail)
+}
+
+/// Superseded DATA across growth and shrinks (design 4.1): each round
+/// rewrites a file's first two pages, appends a page (growth: the rewrites
+/// still supersede) and truncates 1,000 bytes off (a partial cut: the cut
+/// page's run restarts), then fsyncs. After power loss at the last flush the
+/// file must hold exactly its acknowledged contents, with DATA records
+/// skipped.
+fn rewrite_shrink() -> Result<Value, String> {
+    use crate::breenfs::journal_apply::REPLAY_SKIPPED_DATA;
+    use std::sync::atomic::Ordering::Relaxed;
+    let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
+    let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
+    for (seq, op) in [Op::Create("warm"), Op::Append("warm", 16384), Op::Fsync("warm"), Op::Background].into_iter().enumerate() {
+        apply(&fs, op, seq).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
+    }
+    disk.track();
+    let mut size = 16384u64;
+    for round in 0..8 {
+        size += 4096 - 1000;
+        for op in [Op::Overwrite("warm", 0, 8192), Op::Append("warm", 4096), Op::Truncate("warm", size), Op::Fsync("warm")] {
+            apply(&fs, op, 20 + round).map_err(|e| format!("round {round} {op:?}: errno {}", e.0))?;
+        }
+    }
+    let expected = entry_of(fs.as_ref(), "warm").map_err(|e| format!("read back: errno {}", e.0))?;
+    drop(fs);
+    let track = disk.take_track().ok_or("no write track")?;
+    let last = *track.flushes.last().ok_or("no flush in the rounds")?;
+    let skipped = REPLAY_SKIPPED_DATA.load(Relaxed);
+    let crashed = Arc::new(track.disk(last, &[]));
+    let fs = mount_disk(crashed.clone()).map_err(|e| format!("recovery mount: errno {}", e.0))?;
+    let skipped = REPLAY_SKIPPED_DATA.load(Relaxed) - skipped;
+    let recovered = entry_of(fs.as_ref(), "warm").map_err(|e| format!("recovered read: errno {}", e.0))?;
+    drop(fs);
+    if recovered != expected {
+        return Err(format!("warm recovered as {recovered:?}, not {expected:?} ({skipped} DATA skipped)"));
+    }
+    if skipped == 0 {
+        return Err("no DATA record was skipped; the case does not exercise supersession".into());
+    }
+    let mut checker = Checker::new();
+    checker.submit("rewrite-shrink".into(), &crashed);
+    let (_, failures) = checker.finish();
+    if let Some(failure) = failures.first() {
+        return Err(failure.clone());
+    }
+    Ok(json!({"data_skipped": skipped, "size": expected.size}))
+}
+
+/// Read-only recovery (design 3.1, review Minor 7 on #3594): a file
+/// fsynced only into the journal, then power lost. A read-only mount must
+/// show the acknowledged contents, replayed in memory, with 0 device writes;
+/// a writable mount afterwards replays the same entries onto the media.
+fn read_only_replay() -> Result<Value, String> {
+    let disk = Arc::new(base_volume()?.fork());
+    let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
+    for (seq, op) in [Op::Background, Op::Create("ro"), Op::Append("ro", 12288), Op::Fsync("ro")].into_iter().enumerate() {
+        apply(&fs, op, 400 + seq).map_err(|e| format!("{op:?}: errno {}", e.0))?;
+    }
+    let acknowledged = snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+    // Power is lost right after the acknowledgement, before any unmount.
+    let crashed = Arc::new(disk.fork());
+    drop(fs);
+    crashed.track();
+    let cache = Arc::new(BufferCache::with_capacity(YieldWait, bound_for_memory(256 << 20)));
+    let ro = Fs::mount(crashed.clone(), cache, mount::allocate_id().map_err(|e| format!("id: errno {}", e.0))?, 1)
+        .map_err(|e| format!("read-only mount: errno {}", e.0))?;
+    let seen = snapshot(ro.as_ref()).map_err(|e| format!("read-only read: errno {}", e.0))?;
+    drop(ro);
+    let writes = crashed.position();
+    if seen != acknowledged {
+        let missing: Vec<&String> = acknowledged.keys().filter(|k| seen.get(*k) != acknowledged.get(*k)).collect();
+        return Err(format!("the read-only mount misses acknowledged state: {missing:?}"));
+    }
+    if writes != (0, 0) {
+        return Err(format!("the read-only mount wrote to the device: {writes:?} (writes, flushes)"));
+    }
+    let _ = crashed.take_track();
+    let fs = mount_disk(crashed.clone()).map_err(|e| format!("writable mount: errno {}", e.0))?;
+    let recovered = snapshot(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
+    // One mount per journalled volume (DEV-298(3f)): a read-only mount beside
+    // the live writer is refused.
+    let cache = Arc::new(BufferCache::with_capacity(YieldWait, bound_for_memory(256 << 20)));
+    match Fs::mount(crashed.clone(), cache, mount::allocate_id().map_err(|e| format!("id: errno {}", e.0))?, 1) {
+        Err(Errno(EBUSY)) => {}
+        Err(e) => return Err(format!("read-only mount beside a writer: errno {}, expected EBUSY", e.0)),
+        Ok(_) => return Err("a read-only mount beside a live writer was accepted".into()),
+    }
+    drop(fs);
+    if recovered != acknowledged {
+        return Err("the writable mount after the read-only one lost acknowledged state".into());
+    }
+    let mut checker = Checker::new();
+    checker.submit("read-only-replay".into(), &crashed);
+    let (_, failures) = checker.finish();
+    if let Some(failure) = failures.first() {
+        return Err(failure.clone());
+    }
+    Ok(json!({"files": acknowledged.len()}))
+}
+
+/// v1 conversion without room (design 2.1, review Minor 4 on #3594): a v1
+/// volume whose free space holds no contiguous run of the region's size
+/// (4 KiB files to ENOSPC, alternate ones unlinked, then one file appended
+/// to ENOSPC so the tail fills and the holes remain) is mounted with the
+/// journal feature on. The mount must skip the conversion and mount as v1,
+/// keep the namespace, and take a write and its fsync.
+fn no_region() -> Result<Value, String> {
+    use crate::breenfs::journal_apply::FEATURE;
+    use std::sync::atomic::Ordering::Relaxed;
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FEATURE.store(true, Relaxed);
+        }
+    }
+    let _restore = Restore;
+    FEATURE.store(false, Relaxed);
+    let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
+    let fs = mount_disk(disk.clone()).map_err(|e| format!("v1 mount: errno {}", e.0))?;
+    let mut files = Vec::new();
+    let mut seq = 0;
+    let refused = loop {
+        let path: &'static str = Box::leak(format!("f{}", files.len()).into_boxed_str());
+        seq += 1;
+        if let Err(e) = apply(&fs, Op::Create(path), seq).and_then(|()| apply(&fs, Op::Append(path, 4096), seq)) {
+            break e.0;
+        }
+        files.push(path);
+    };
+    if refused != ENOSPC {
+        return Err(format!("file fill ended with errno {refused}"));
+    }
+    for path in files.iter().step_by(2) {
+        apply(&fs, Op::Unlink(path), 0).map_err(|e| format!("unlink {path}: errno {}", e.0))?;
+    }
+    fs.sync().map_err(|e| format!("sync: errno {}", e.0))?;
+    let tail = loop {
+        seq += 1;
+        let op = if seq % 64 == 0 { Op::Fsync("f1") } else { Op::Append("f1", 4096) };
+        if let Err(e) = apply(&fs, op, seq) {
+            break e.0;
+        }
+    };
+    if tail != ENOSPC {
+        return Err(format!("tail fill ended with errno {tail}"));
+    }
+    fs.sync().map_err(|e| format!("sync: errno {}", e.0))?;
+    let before = snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+    drop(fs);
+    FEATURE.store(true, Relaxed);
+    let converted = Arc::new(disk.fork());
+    let fs = mount_disk(converted.clone()).map_err(|e| format!("mount with the journal feature: errno {}", e.0))?;
+    let region = measurement::journal_region(&fs);
+    if region.is_some() {
+        return Err(format!("the volume gained a region {region:?}; the case needs one that cannot"));
+    }
+    let after = snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+    if after != before {
+        return Err("the namespace changed across the skipped conversion".into());
+    }
+    let victim: &'static str = files[1];
+    for op in [Op::Overwrite(victim, 0, 4096), Op::Fsync(victim)] {
+        seq += 1;
+        apply(&fs, op, seq).map_err(|e| format!("{op:?} on the v1 mount: errno {}", e.0))?;
+    }
+    drop(fs);
+    let mut checker = Checker::new();
+    checker.submit("no-region".into(), &converted);
+    let (_, failures) = checker.finish();
+    if let Some(failure) = failures.first() {
+        return Err(failure.clone());
+    }
+    Ok(json!({"files": files.len(), "unlinked": files.len().div_ceil(2)}))
 }
 
 fn fill(chunk: usize, files_cap: usize) -> Result<Value, String> {
@@ -626,7 +1154,8 @@ fn fill(chunk: usize, files_cap: usize) -> Result<Value, String> {
 
 /// Named fault sites. Each runs in a child process (`breenfs-sim fault
 /// SITE`), since a refused allocation on an infallible path aborts.
-pub const SITES: [&str; 6] = ["space-allocation", "sync-receipt", "node-read", "inode-copy", "dirty-page", "commit-node"];
+pub const SITES: [&str; 8] = ["space-allocation", "sync-receipt", "node-read", "inode-copy", "dirty-page", "commit-node",
+    "journal-append", "journal-scan"];
 
 pub fn faults() -> Value {
     let started = Instant::now();
@@ -659,29 +1188,111 @@ pub fn fault_site(site: &str) -> Value {
     }
 }
 
+/// The `journal-scan` site (review Minor 3 on #3594): recovery's entry
+/// buffer is refused while the journal holds an acknowledged fsync. The
+/// recovery mount must fail with ENOMEM rather than end the log early and
+/// commit without the entry, and a later mount must recover the fsync.
+fn journal_scan_fault() -> Result<Value, String> {
+    use crate::block::BlockDevice;
+    use crate::breenfs::format::BLOCK_SIZE;
+    use crate::breenfs::journal::Header;
+    let disk = Arc::new(base_volume()?.fork());
+    let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
+    for (seq, op) in [Op::Background, Op::Append("a", 16384)].into_iter().enumerate() {
+        apply(&fs, op, 300 + seq).map_err(|e| format!("{op:?}: errno {}", e.0))?;
+    }
+    // The fsync's entry goes at the ring's head, or at the next lap's start
+    // when it does not fit before the region's end. The base volume's own
+    // fsync left an older entry at the region's start.
+    let (head, seq) = measurement::journal_head(&fs).ok_or("the mount has no journal region")?;
+    apply(&fs, Op::Fsync("a"), 302).map_err(|e| format!("fsync: errno {}", e.0))?;
+    let acknowledged = entry_of(fs.as_ref(), "a").map_err(|e| format!("read back: errno {}", e.0))?;
+    let (start, blocks) = measurement::journal_region(&fs).ok_or("the mount has no journal region")?;
+    // The crash is right after the acknowledgement: an unmount may commit a
+    // checkpoint (pages no entry holds), and then recovery reads no entry.
+    let crashed = Arc::new(disk.fork());
+    drop(fs);
+    let per_block = BLOCK_SIZE / super::disk::SECTOR;
+    let mut first = vec![0u8; BLOCK_SIZE];
+    let mut entry = None;
+    for at in [head % blocks, 0] {
+        crashed.read_blocks((start + at) * per_block as u64, per_block, &mut first).map_err(|e| format!("read entry: {e:?}"))?;
+        entry = Header::parse(&first).filter(|h| h.seq == seq);
+        if entry.is_some() { break; }
+    }
+    let entry = entry.ok_or(format!("no journal entry {seq} at the ring's head"))?;
+    let entry_bytes = entry.blocks as usize * BLOCK_SIZE;
+    let (refused, reached) = measurement::refuse_allocation(entry_bytes, 1, || mount_disk(crashed.clone()).map(drop));
+    if !reached {
+        return Err(format!("recovery never allocated the {entry_bytes}-byte entry buffer"));
+    }
+    if refused != Err(Errno(12)) {
+        return Err(format!("recovery with the entry buffer refused returned {refused:?}, not ENOMEM"));
+    }
+    let fs = mount_disk(crashed.clone()).map_err(|e| format!("recovery mount: errno {}", e.0))?;
+    let recovered = entry_of(fs.as_ref(), "a").map_err(|e| format!("recovered read: errno {}", e.0))?;
+    drop(fs);
+    if recovered != acknowledged {
+        return Err(format!("a recovered as {recovered:?}, not its acknowledged {acknowledged:?}"));
+    }
+    let mut checker = Checker::new();
+    checker.submit("journal-scan".into(), &crashed);
+    let (_, failures) = checker.finish();
+    if let Some(failure) = failures.first() {
+        return Err(failure.clone());
+    }
+    Ok(json!({"reached": true, "errno": 12, "entry_bytes": entry_bytes}))
+}
+
 fn fault_body(site: &str) -> Result<Value, String> {
     use crate::breenfs::format::{Inode, BLOCK_SIZE, NODE_SIZE};
+    let journal = crate::breenfs::journal_apply::feature();
+    if site == "journal-scan" {
+        return if journal { journal_scan_fault() } else { Ok(json!({"skipped": "the journal feature is off"})) };
+    }
     let base = base_volume()?;
     let disk = Arc::new(base.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
     // The operation to fault, after any preparation, and the fault itself.
+    // With the journal, fsync writes no nodes: the checkpoint (the worker's
+    // deadline pass) is the commit, and a cold node read is reached by a write.
+    if site == "journal-append" && !journal {
+        return Ok(json!({"skipped": "the journal feature is off"}));
+    }
     let (prepare, op): (Vec<Op>, Op) = match site {
-        "space-allocation" | "sync-receipt" | "commit-node" => (vec![Op::Append("a", 65536)], Op::Fsync("a")),
+        "commit-node" if journal => (vec![Op::Append("a", 65536)], Op::Background),
+        "node-read" if journal => (vec![], Op::Background),
+        "space-allocation" | "sync-receipt" | "commit-node" | "journal-append" => (vec![Op::Append("a", 65536)], Op::Fsync("a")),
         "node-read" => (vec![], Op::Fsync("d/x")),
         "inode-copy" => (vec![Op::Fsync("a")], Op::Append("a", 4096)),
         "dirty-page" => (vec![Op::Create("c")], Op::Append("c", 8192)),
         _ => return Err(format!("unknown site {site}")),
     };
-    let mut states = vec![snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?];
+    let (first, first_bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+    let (mut states, mut contents) = (vec![first], vec![first_bytes]);
     for (seq, &step) in prepare.iter().enumerate() {
         apply(&fs, step, seq).map_err(|e| format!("prepare {step:?}: errno {}", e.0))?;
-        states.push(snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?);
+        let (state, bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+        states.push(state);
+        contents.push(bytes);
     }
     // A cold metadata cache for node-read: remount the committed image.
+    // With the journal, a checkpoint first (no replay warms the remount), then
+    // an unfaulted write so the faulted checkpoint reads the cold SPACE tree.
     let fs = if site == "node-read" {
         apply(&fs, Op::Fsync("a"), 50).map_err(|e| format!("errno {}", e.0))?;
+        if journal {
+            apply(&fs, Op::Background, 51).map_err(|e| format!("checkpoint: errno {}", e.0))?;
+        }
         drop(fs);
-        mount_disk(disk.clone()).map_err(|e| format!("remount: errno {}", e.0))?
+        let fs = mount_disk(disk.clone()).map_err(|e| format!("remount: errno {}", e.0))?;
+        if journal {
+            apply(&fs, Op::Append("d/x", 4096), 52).map_err(|e| format!("write: errno {}", e.0))?;
+            let (state, bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+            states.push(state);
+            contents.push(bytes);
+        }
+        fs
     } else {
         fs
     };
@@ -702,12 +1313,22 @@ fn fault_body(site: &str) -> Result<Value, String> {
         "inode-copy" => measurement::refuse_allocation(Inode::default().encode().len(), 1, || apply(&fs, op, 100)),
         "dirty-page" => measurement::refuse_allocation(BLOCK_SIZE, 1, || apply(&fs, op, 100)),
         "commit-node" => measurement::refuse_allocation(NODE_SIZE, 1, || apply(&fs, op, 100)),
+        "journal-append" => {
+            // The entry's write fails: the fsync must fail and latch the mount.
+            let (start, blocks) = measurement::journal_region(&fs).ok_or("the mount has no journal region")?;
+            let per_block = (BLOCK_SIZE / super::disk::SECTOR) as u64;
+            disk.fail_writes(Some(start * per_block..(start + blocks) * per_block));
+            let result = apply(&fs, op, 100);
+            disk.fail_writes(None);
+            let reached = result.is_err();
+            (result, reached)
+        }
         _ => unreachable!(),
     };
     if !reached {
         return Err(format!("{op:?} never reached the refused allocation"));
     }
-    let after = snapshot(fs.as_ref()).map_err(|e| format!("snapshot after fault: errno {}", e.0))?;
+    let (after, after_bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot after fault: errno {}", e.0))?;
     let fault_errno = result.err().map(|e| e.0);
     if let Some(e) = fault_errno {
         if ![5, 12, 28, 30].contains(&e) {
@@ -718,6 +1339,7 @@ fn fault_body(site: &str) -> Result<Value, String> {
         }
     }
     states.push(after);
+    contents.push(after_bytes);
     // Afterwards: an fsync of the faulted file works, or the mount latched
     // a failure. A working fsync makes that file's changes durable.
     let path = match op {
@@ -733,8 +1355,18 @@ fn fault_body(site: &str) -> Result<Value, String> {
     drop(fs);
     let recovered_disk = Arc::new(disk.fork());
     let fs = mount_disk(recovered_disk.clone()).map_err(|e| format!("recovery mount: errno {}", e.0))?;
-    let recovered = snapshot(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
-    if !states[lo..].contains(&recovered) {
+    let (recovered, bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
+    // Per-file entries (design 3.1, 3.9): the fsynced file's bytes are at
+    // least its fsync's; another file's may be older than the namespace.
+    let last = states.len() - 1;
+    let floor: BTreeMap<u64, usize> = if retry.is_ok() {
+        states[last].get(&format!("/{path}")).map(|entry| (entry.ino, last)).into_iter().collect()
+    } else {
+        BTreeMap::new()
+    };
+    let per_file = crate::breenfs::journal_apply::per_file()
+        && allowed_per_file(&recovered, &bytes, &states, &contents, lo, last, &floor);
+    if !states[lo..].contains(&recovered) && !per_file {
         return Err(format!("recovered state is not one of states {lo}.. ({:?})", states.iter().position(|s| *s == recovered)));
     }
     drop(fs);

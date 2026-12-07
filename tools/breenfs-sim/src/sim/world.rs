@@ -44,6 +44,10 @@ pub fn reset_parks() {
 }
 
 pub fn park() {
+    // Overlapped: the other thread's turn (engine::contend).
+    if engine::contend() {
+        return;
+    }
     let parks = PARKS.with(|n| {
         n.set(n.get() + 1);
         n.get()
@@ -121,7 +125,11 @@ fn copy_in(path: &[u8]) -> Result<Vec<u8>, u64> {
         return Err(EINVAL);
     }
     c[..path.len()].copy_from_slice(path);
-    crate::syscall::user_path::copy_path(&mut HostUser, c.as_ptr() as u64, 4096)
+    // The kernel's copy runs untimed and is charged at the guest's cost, with
+    // the credential snapshot each path syscall takes (costs.rs).
+    let copied = engine::untimed(|| crate::syscall::user_path::copy_path(&mut HostUser, c.as_ptr() as u64, 4096));
+    engine::charge(costs::PATH_COPY_IN_NS + costs::CREDS_SNAPSHOT_NS);
+    copied
 }
 
 /// newfstatat's copy of the stat structure out to the caller.
@@ -149,6 +157,93 @@ pub struct World {
     cred: Credentials,
     pub syscalls: u64,
     _others: Vec<(Arc<Fs>, Arc<SimDisk>)>,
+    kbuf: Vec<u8>,
+    overlap: Option<OverlapWorker>,
+}
+
+/// Whether rows run the commit worker on its own host thread, overlapping
+/// the foreground (engine::overlap). `BREENFS_SIM_OVERLAP=0` runs its passes
+/// between syscalls instead, as the simulator did before.
+pub fn overlap_mode() -> bool {
+    std::env::var("BREENFS_SIM_OVERLAP").map_or(true, |value| value != "0")
+}
+
+/// The overlapped commit worker's host thread. Dropping it lets a pass in
+/// flight finish, then stops the thread.
+struct OverlapWorker {
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl OverlapWorker {
+    fn start(fs: Arc<Fs>) -> Self {
+        use engine::overlap::{self, Job};
+        {
+            let mut state = overlap::STATE.lock().unwrap();
+            assert!(!state.active, "one overlapped worker at a time");
+            state.active = true;
+            state.worker = overlap::Worker::Idle;
+        }
+        measurement::host_worker(&fs, true);
+        measurement::sync_waits_for_worker(&fs, true);
+        let thread = std::thread::Builder::new()
+            .name("breenfs-commit".into())
+            .spawn(move || {
+                engine::install_thread();
+                overlap::mark_worker_thread();
+                loop {
+                    match overlap::wait_job() {
+                        Job::Exit => {
+                            overlap::job_done();
+                            return;
+                        }
+                        Job::Pass(start) => {
+                            worker_passes(&fs, start);
+                            overlap::set_worker(overlap::Worker::Idle);
+                            super::counters::drain_thread();
+                            overlap::job_done();
+                        }
+                    }
+                }
+            })
+            .expect("spawn the worker thread");
+        Self { thread: Some(thread) }
+    }
+}
+
+impl Drop for OverlapWorker {
+    fn drop(&mut self) {
+        use engine::overlap::{self, Job, Worker};
+        while overlap::worker() != Worker::Idle {
+            overlap::hand(false);
+        }
+        overlap::post(Job::Exit);
+        overlap::hand(false);
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("worker thread");
+        }
+        overlap::STATE.lock().unwrap().active = false;
+    }
+}
+
+/// The kernel worker's loop from a start time: a pass, then another at once
+/// if the epoch moved during it, else a sleep until its deadline.
+fn worker_passes(fs: &Arc<Fs>, mut start: u64) {
+    loop {
+        let observed = measurement::worker_epoch(fs);
+        let (_, end) = engine::worker_pass(start, |begin| measurement::service_at(fs, begin));
+        let epoch = measurement::worker_epoch(fs);
+        if epoch != observed {
+            start = end;
+            continue;
+        }
+        let deadline = measurement::worker_deadline(fs, end);
+        engine::with(|engine| {
+            engine.epoch = epoch;
+            engine.pending = None;
+            engine.timer = deadline.max(end + 1);
+        });
+        break;
+    }
 }
 
 /// One directory entry as getdents64 delivered it.
@@ -166,6 +261,9 @@ impl World {
         let id = mount::allocate_id()?;
         let fs = Fs::mount_writable(disk.clone(), cache, id, 1)?;
         measurement::fix_dirtyable(&fs, costs::DIRTYABLE_FRAMES);
+        // As the kernel's limits do (dirty_pool.rs CachedLimits): dirty pages
+        // hold frames that are neither free nor clean cache.
+        measurement::dirtyable_follows_charge(&fs, true);
         // The other writer mounts: a volatile volume sharing the pool, one
         // dirty page each for the whole run (its worker does not run here).
         let mut others = Vec::new();
@@ -202,64 +300,66 @@ impl World {
             engine.epoch = measurement::worker_epoch(&probe);
             engine.epoch_probe = Some(Box::new(move || measurement::worker_epoch(&probe)));
         });
-        Ok(Self { fs, mount_id: id, fds: HashMap::new(), cred: Credentials::kernel(), syscalls: 0, _others: others })
+        let overlap = overlap_mode().then(|| OverlapWorker::start(fs.clone()));
+        Ok(Self {
+            fs,
+            mount_id: id,
+            fds: HashMap::new(),
+            cred: Credentials::kernel(),
+            syscalls: 0,
+            _others: others,
+            kbuf: Vec::new(),
+            overlap,
+        })
     }
 
     /// Leave the mount table; the mount's state stays with `self.fs`.
-    pub fn unmount(self) {
+    pub fn unmount(mut self) {
+        // A pass in flight finishes before the mount leaves the table.
+        drop(self.overlap.take());
         engine::with(|engine| engine.epoch_probe = None);
         let _ = mount::unmount(self.mount_id, true);
     }
 
     /// Run the commit worker's passes that are due at the foreground's
     /// current time: a wake the foreground made, or the worker's deadline.
+    /// Overlapped, a pass starts on the worker thread and the foreground
+    /// gives it each turn whose resume time it has passed.
     pub fn service(&mut self) {
+        use engine::overlap::{self, Job, Worker};
+        if self.overlap.is_some() {
+            loop {
+                engine::catch_up();
+                if overlap::worker() != Worker::Idle {
+                    return;
+                }
+                let now = engine::fg_now();
+                let Some(start) = engine::worker_due(now) else { return };
+                overlap::set_worker(Worker::Scheduled(start));
+                overlap::post(Job::Pass(start));
+                if start > now {
+                    return;
+                }
+            }
+        }
         loop {
             let now = engine::fg_now();
-            let (start, woken) = engine::with(|engine| {
-                let epoch = engine.epoch_probe.as_ref().map_or(engine.epoch, |probe| probe());
-                if epoch != engine.epoch {
-                    let at = engine.pending.take().unwrap_or(now);
-                    (Some(at + costs::WAKE_IPI_NS), true)
-                } else if engine.timer <= now {
-                    (Some(engine.timer), false)
-                } else {
-                    (None, false)
-                }
-            });
-            let Some(mut start) = start else { return };
-            let _ = woken;
-            // The kernel worker's loop: a pass, then another at once if the
-            // epoch moved during it, else a sleep until its deadline.
-            loop {
-                let observed = measurement::worker_epoch(&self.fs);
-                let fs = self.fs.clone();
-                let (result, end) = engine::worker_pass(start, |begin| measurement::service_at(&fs, begin));
-                let _ = result;
-                let epoch = measurement::worker_epoch(&self.fs);
-                if epoch != observed {
-                    start = end;
-                    continue;
-                }
-                let deadline = measurement::worker_deadline(&self.fs, end);
-                engine::with(|engine| {
-                    engine.epoch = epoch;
-                    engine.pending = None;
-                    engine.timer = deadline.max(end + 1);
-                });
-                break;
-            }
+            let Some(start) = engine::worker_due(now) else { return };
+            engine::with(|engine| engine.pending = None);
+            worker_passes(&self.fs, start);
         }
     }
 
     /// One syscall: modeled entry and exit, the body timed natively, then
     /// the worker passes it made due.
-    fn sys<R>(&mut self, body: impl FnOnce(&mut Self) -> R) -> R {
+    fn sys_l<R>(&mut self, label: &'static str, body: impl FnOnce(&mut Self) -> R) -> R {
         self.service();
         self.syscalls += 1;
         reset_parks();
+        let start = engine::fg_now();
         engine::charge(costs::SYSCALL_NS);
         let result = engine::foreground(|| body(self));
+        super::counters::add_syscall(label, engine::fg_now() - start);
         self.service();
         result
     }
@@ -269,7 +369,7 @@ impl World {
     }
 
     pub fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> Result<i32, u64> {
-        self.sys(|world| world.open_body(path, flags, mode))
+        self.sys_l("open", |world| world.open_body(path, flags, mode))
     }
 
     // sys_open_from for a native filesystem target.
@@ -357,7 +457,7 @@ impl World {
     }
 
     pub fn close(&mut self, fd: i32) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("close", |world| {
             engine::charge(costs::FD_CLOSE_NS);
             let entry = world.fds.remove(&fd).ok_or(EBADF)?;
             drop(entry);
@@ -366,23 +466,32 @@ impl World {
     }
 
     pub fn write(&mut self, fd: i32, buf: &[u8]) -> Result<usize, u64> {
-        self.sys(|world| {
-            let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
-            // copy_from_user into the kernel's buffer.
-            let kernel = buf.to_vec();
-            let req = WriteReq {
-                at: if entry.append { WriteAt::Append } else { WriteAt::Offset(entry.pos) },
-                limit: u64::MAX,
-                clear_setid: false,
-            };
-            let written = entry.open.fs.write(&entry.open.node, req, &kernel).map_err(|error| error.errno().0 as u64)?;
-            entry.pos = written.offset + written.bytes as u64;
-            Ok(written.bytes)
+        self.sys_l("write", |world| {
+            // copy_from_user into a kernel buffer the world keeps: a fresh
+            // host allocation per call (1 MiB in sequential, page-faulted
+            // on each touch) is host work the guest's write does not do.
+            let mut kernel = core::mem::take(&mut world.kbuf);
+            kernel.clear();
+            kernel.extend_from_slice(buf);
+            let result = (|| {
+                let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
+                let req = WriteReq {
+                    at: if entry.append { WriteAt::Append } else { WriteAt::Offset(entry.pos) },
+                    limit: u64::MAX,
+                    clear_setid: false,
+                };
+                let written =
+                    entry.open.fs.write(&entry.open.node, req, &kernel).map_err(|error| error.errno().0 as u64)?;
+                entry.pos = written.offset + written.bytes as u64;
+                Ok(written.bytes)
+            })();
+            world.kbuf = kernel;
+            result
         })
     }
 
     pub fn read(&mut self, fd: i32, out: &mut [u8]) -> Result<usize, u64> {
-        self.sys(|world| {
+        self.sys_l("read", |world| {
             let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
             let (fs, node) = (&entry.open.fs, &entry.open.node);
             let length = out.len();
@@ -392,7 +501,7 @@ impl World {
                 crate::regular_read::CHUNK,
                 |offset, buffer| fs.read(node, offset, buffer),
                 |at, bytes| {
-                    out[at..at + bytes.len()].copy_from_slice(bytes);
+                    engine::untimed(|| out[at..at + bytes.len()].copy_from_slice(bytes));
                     Ok(())
                 },
             )
@@ -401,12 +510,17 @@ impl World {
                 _ => 12,
             })?;
             entry.pos += read as u64;
+            // The copy to user is syscall-layer work: its host copy ran
+            // untimed above and the guest's cost per page is charged. The
+            // copy out of the cached page into the chunk is cache code and
+            // runs natively, like the rest of the page cache.
+            engine::charge((read as f64 / 4096.0 * costs::READ_TO_USER_PAGE_NS as f64) as u64);
             Ok(read)
         })
     }
 
     pub fn fsync(&mut self, fd: i32) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("fsync", |world| {
             let entry = world.fds.get(&fd).ok_or(EBADF)?;
             entry.open.fsync(false).map_err(errno)
         })
@@ -414,7 +528,7 @@ impl World {
 
     /// newfstatat: the cached fast path, else a full attribute walk.
     pub fn stat(&mut self, path: &[u8]) -> Result<u64, u64> {
-        self.sys(|world| {
+        self.sys_l("stat", |world| {
             let path = &copy_in(path)?;
             if let Some((_, attrs)) = namei::cached_stat_from(path, true, None, &world.cred) {
                 return Ok(copy_out_stat(&attrs));
@@ -435,7 +549,7 @@ impl World {
     }
 
     pub fn unlink(&mut self, path: &[u8]) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("unlink", |world| {
             let path = &copy_in(path)?;
             let resolved = namei::unlink_from(path, None, &world.cred, &|parent, name| {
                 parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
@@ -461,7 +575,7 @@ impl World {
     }
 
     pub fn mkdir(&mut self, path: &[u8], mode: u32) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("mkdir", |world| {
             let path = &copy_in(path)?;
             let resolved = namei::resolve_create_from(path, None, &world.cred)?;
             if !matches!(resolved.target, namei::Target::Absent { .. }) {
@@ -475,7 +589,7 @@ impl World {
     }
 
     pub fn rmdir(&mut self, path: &[u8]) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("rmdir", |world| {
             let path = &copy_in(path)?;
             let resolved = namei::resolve_entry_from(path, None, &world.cred)?;
             let (fs, parent, attrs) = entry_dir(&resolved)?;
@@ -493,7 +607,7 @@ impl World {
 
     /// getdents64 into a buffer of `count` bytes; the entries it holds.
     pub fn getdents(&mut self, fd: i32, count: usize) -> Result<Vec<Entry>, u64> {
-        self.sys(|world| {
+        self.sys_l("getdents", |world| {
             let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
             let mut buffer = vec![0u8; count];
             let mut used = 0usize;
@@ -527,7 +641,7 @@ impl World {
     /// file (syscall/mmap.rs map_file with no eager population): the
     /// transfer lease, and its publication around the binding.
     pub fn mmap_fs_part(&mut self, fd: i32) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("mmap_fs_part", |world| {
             let entry = world.fds.get(&fd).ok_or(EBADF)?;
             let io = entry.open.fs.mapping_io(&entry.open.node).map_err(errno)?;
             io.publish(&mut |_append_only| Ok(())).map_err(errno)?;

@@ -68,7 +68,12 @@ pub enum Kind {
     FsNode = 1,
     SpaceNode = 2,
     Data = 3,
+    /// The journal region (format::REF_KIND_JOURNAL; v2 design 2).
+    Journal = 4,
 }
+
+/// The largest journal region one REF describes (256 MiB).
+pub const JOURNAL_MAX_BLOCKS: u64 = 65536;
 
 fn key(object: u64, item_type: u8, offset: u64) -> Key {
     Key {
@@ -92,6 +97,7 @@ pub(super) fn valid_shape(length: u64, kind: u8, refcount: u32, crcs: usize) -> 
         1 => length == 4 && crcs == 0,
         2 => length == 4 && crcs == 0 && refcount == 1,
         3 => (1..=256).contains(&length) && crcs as u64 == length,
+        4 => (1..=JOURNAL_MAX_BLOCKS).contains(&length) && crcs == 0 && refcount == 1,
         _ => false,
     }
 }

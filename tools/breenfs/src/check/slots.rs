@@ -13,6 +13,7 @@ use super::report::Report;
 const MAGIC: &[u8; 8] = b"BREENFSS";
 const RING_A_FIRST: u64 = 16;
 const INCOMPAT_BASE: u64 = 1;
+const INCOMPAT_JOURNAL: u64 = 2;
 const MIN_BLOCKS: u64 = 16384;
 const MAX_BLOCKS: u64 = 1 << 48;
 
@@ -29,6 +30,8 @@ pub struct Slot {
     pub global_reserve: u64,
     pub next_root_id: u64,
     pub dirhash_key: [u8; 16],
+    /// With incompat JOURNAL: the journal region's start and length.
+    pub journal: Option<(u64, u64)>,
 }
 
 impl Slot {
@@ -111,9 +114,10 @@ fn validate(raw: Vec<u8>, ring: u8, index: u8, block: u64, partition_blocks: u64
         return Err(format!("slot field {} for generation {generation} in slot {index}", raw[41]));
     }
     let incompat = u64_at(&raw, 80);
-    if incompat != INCOMPAT_BASE {
-        return Err(format!("incompat {incompat:#x} (v1 is exactly BASE, bit 0)"));
+    if incompat != INCOMPAT_BASE && incompat != INCOMPAT_BASE | INCOMPAT_JOURNAL {
+        return Err(format!("incompat {incompat:#x} (BASE, bit 0, with optional JOURNAL, bit 1)"));
     }
+    let journal = (incompat & INCOMPAT_JOURNAL != 0).then(|| (u64_at(&raw, 296), u64_at(&raw, 304)));
     let total_blocks = u64_at(&raw, 56);
     if !(MIN_BLOCKS..=MAX_BLOCKS).contains(&total_blocks) || total_blocks > partition_blocks {
         return Err(format!("total_blocks {total_blocks} for a {partition_blocks}-block image"));
@@ -133,6 +137,7 @@ fn validate(raw: Vec<u8>, ring: u8, index: u8, block: u64, partition_blocks: u64
         global_reserve: u64_at(&raw, 120),
         next_root_id: u64_at(&raw, 128),
         dirhash_key: bytes(&raw, 136),
+        journal,
         raw,
     })
 }
@@ -164,8 +169,10 @@ fn reserved_field_problems(raw: &[u8]) -> Vec<String> {
     }
     let (compat, ro_compat) = (u64_at(raw, 64), u64_at(raw, 72));
     // ro_compat TRIM adds no superblock field.
-    if compat == 0 && ro_compat & !super::files::RO_COMPAT_TRIM == 0 && !all_zero(&raw[296..BLOCK]) {
-        problems.push("bytes 296..4095 not zero".into());
+    // incompat JOURNAL's fields are bytes 296..335 (v2 design 2.1, 3.7).
+    let zero_from = if u64_at(raw, 80) & INCOMPAT_JOURNAL != 0 { 336 } else { 296 };
+    if compat == 0 && ro_compat & !super::files::RO_COMPAT_TRIM == 0 && !all_zero(&raw[zero_from..BLOCK]) {
+        problems.push(format!("bytes {zero_from}..4095 not zero"));
     }
     problems
 }

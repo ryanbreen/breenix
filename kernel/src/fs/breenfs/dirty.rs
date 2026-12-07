@@ -10,7 +10,7 @@ use crate::{
     memory::file_map::GenFrame,
     syscall::errno::{EIO, ENOMEM},
 };
-use super::ordered::OrderedMap;
+use super::ordered::{OrderedMap, OrderedSet};
 use alloc::vec::Vec;
 
 #[cfg(test)]
@@ -40,8 +40,21 @@ pub mod measurement {
 #[derive(Default)]
 pub struct DirtyPages {
     pages: OrderedMap<u64, GenFrame>,
+    // BreenFS v2 (design 3.2): pages changed since the last journal entry.
+    unlogged: OrderedSet<u64>,
 }
 impl DirtyPages {
+    /// The pages changed since the last journal entry, in page order.
+    pub fn unlogged(&self) -> impl Iterator<Item = u64> + '_ {
+        self.unlogged.iter().copied()
+    }
+    pub fn has_unlogged(&self) -> bool {
+        !self.unlogged.is_empty()
+    }
+    /// A journal entry now holds the bytes of each of these pages.
+    pub fn logged(&mut self) {
+        self.unlogged.clear();
+    }
     pub fn bytes(&self) -> u64 {
         self.pages.len() as u64 * BLOCK_SIZE as u64
     }
@@ -58,11 +71,13 @@ impl DirtyPages {
     }
     /// Room for `count` more pages, so `insert_shared` cannot fail.
     pub fn reserve_shares(&mut self, count: usize) -> Result<(), Errno> {
-        self.pages.reserve_inserts(count).map_err(|_| Errno(ENOMEM))
+        self.pages.reserve_inserts(count).map_err(|_| Errno(ENOMEM))?;
+        self.unlogged.reserve_inserts(count).map_err(|_| Errno(ENOMEM))
     }
     /// Record `frame` as page `index`'s, in room `reserve_shares` made.
     /// Returns whether the page is new to the map.
     pub fn insert_shared(&mut self, index: u64, frame: GenFrame) -> bool {
+        self.unlogged.insert_reserved(index);
         self.pages.insert_reserved(index, frame).is_none()
     }
     pub fn indexes(&self) -> impl Iterator<Item = u64> + '_ {
@@ -129,6 +144,7 @@ impl DirtyPages {
     }
     pub fn clear(&mut self) {
         self.pages.clear();
+        self.unlogged.clear();
     }
     // Prepare the touched pages, and the map's room for them, before
     // publishing any of them. Read and allocation failures leave the previous
@@ -165,7 +181,9 @@ impl DirtyPages {
         // Bulk append rebuilds the existing index even for a one-page write
         // (#3040). Insert the prepared pages into the retained index instead.
         self.pages.reserve_inserts(prepared.len()).map_err(|_| Errno(ENOMEM))?;
+        self.unlogged.reserve_inserts(prepared.len()).map_err(|_| Errno(ENOMEM))?;
         for (index, page) in prepared {
+            self.unlogged.insert_reserved(index);
             self.pages.insert_reserved(index, page);
         }
         Ok(())
@@ -176,6 +194,7 @@ impl DirtyPages {
     pub fn truncate(&mut self, size: u64) {
         let kept = size.div_ceil(BLOCK_SIZE as u64);
         self.pages.retain(|&page, _| page < kept);
+        self.unlogged.retain(|&page| page < kept);
     }
     // Move source pages into the transaction's private extents, then drop
     // them, so the dirty map and the transaction do not both hold the
@@ -186,7 +205,7 @@ impl DirtyPages {
         write: impl FnMut(u64, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let result = self.write_runs_shared(size, write);
-        self.pages.clear();
+        self.clear();
         result
     }
     // Write the pages as runs, leaving them in place. Runs stop at a hole,

@@ -1455,3 +1455,54 @@ fn populated_readdir_edit_and_publication_codec_budget() {
     }
     assert!(failures.is_empty(), "646(b2) codec budget: {failures:?}");
 }
+
+// BreenFS v2 M2 (design 3.7): an fsync while checkpoint N is frozen writes a
+// journal entry instead of waiting for N's install. The entry holds N's
+// unlogged page and the open generation's newer one, so a crash before N's
+// superblock (recovery from N-1) and one after it (recovery from N, which
+// skips the records N contains) both recover the fsynced bytes, and the
+// ring continues after the install.
+#[test]
+fn journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 297_050_101);
+    let mut node = None;
+    fs.create_open(2, b"j", NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o644, 0, 0)),
+        &mut |prepared| { node = Some(prepared); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    let entries = |fs: &Fs| fs.inner.state.lock().journal.as_ref().map(|journal| journal.entries);
+    write(&fs, &node, b'A');
+    fs.fsync(&node, false).unwrap();
+    assert_eq!(entries(&fs), Some(1));
+    // N holds B and no entry does.
+    write(&fs, &node, b'B');
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    write(&fs, &node, b'C');
+    let (done_tx, done) = mpsc::channel();
+    let (syncing, synced) = (fs.clone(), node.clone());
+    let fsync = thread::spawn(move || done_tx.send(syncing.fsync(&synced, false)).unwrap());
+    let result = done.recv_timeout(Duration::from_secs(5));
+    assert_eq!(result, Ok(Ok(())), "the fsync waited for the frozen checkpoint's install");
+    fsync.join().unwrap();
+    assert!(fs.inner.state.lock().pending.is_some(), "N installed before the fsync's entry");
+    assert_eq!(entries(&fs), Some(2));
+    let before_install = disk.image();
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    let after_install = disk.image();
+    write(&fs, &node, b'D');
+    fs.fsync(&node, false).unwrap();
+    assert_eq!(entries(&fs), Some(3));
+    let after_next = disk.image();
+    for (name, image, byte) in [("before N's install", before_install, b'C'), ("after N's install", after_install, b'C'),
+        ("after the next entry", after_next, b'D')]
+    {
+        let recovered = mount(Arc::new(Disk::new(image)), true, 297_050_102);
+        let ino = recovered.lookup(2, b"j").unwrap();
+        let file = recovered.open(ino).unwrap();
+        assert!(read(&recovered, &file, byte), "{name}: j did not recover as its fsynced {}", byte as char);
+    }
+}

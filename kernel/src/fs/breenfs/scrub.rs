@@ -277,12 +277,7 @@ impl Scrub {
                     r.refcount != 0
                         && r.alloc_generation != 0
                         && r.alloc_generation <= generation
-                        && match r.kind {
-                            1 => length == 4 && r.crcs.is_empty(),
-                            2 => length == 4 && r.crcs.is_empty() && r.refcount == 1,
-                            3 => (1..=256).contains(&length) && r.crcs.len() as u64 == length,
-                            _ => false,
-                        }
+                        && super::space::valid_shape(length, r.kind, r.refcount, r.crcs.len())
                 })
             };
             let Some(end) = k.object.checked_add(length).filter(|_| valid) else {
@@ -290,6 +285,13 @@ impl Scrub {
                 self.floor = successor(k);
                 continue;
             };
+            // The journal region (BreenFS v2) holds no node or extent data:
+            // each entry carries its own CRC, checked by recovery's scan.
+            if reference.as_ref().is_some_and(|r| r.kind == format::REF_KIND_JOURNAL) {
+                self.address = self.address.max(end);
+                self.floor = successor(k);
+                continue;
+            }
             let cost = if data { BLOCK_SIZE } else { NODE_SIZE };
             if budget - used < cost {
                 break;
