@@ -119,15 +119,32 @@ impl crate::syscall::user_path::UserSource for HostUser {
 /// A pathname argument: the caller's C string, as std builds it on its
 /// stack (a copy and a check for an interior NUL), then the kernel's copy
 /// in (syscall/user_path.rs, the real code).
-fn copy_in(path: &[u8]) -> Result<Vec<u8>, u64> {
+fn path_argument(path: &[u8]) -> Result<[u8; 512], u64> {
     let mut c = [0u8; 512];
     if path.len() >= 384 || path.contains(&0) {
         return Err(EINVAL);
     }
     c[..path.len()].copy_from_slice(path);
+    Ok(c)
+}
+
+fn copy_in(path: &[u8]) -> Result<Vec<u8>, u64> {
+    let c = path_argument(path)?;
     // The kernel's copy runs untimed and is charged at the guest's cost, with
     // the credential snapshot each path syscall takes (costs.rs).
     let copied = engine::untimed(|| crate::syscall::user_path::copy_path(&mut HostUser, c.as_ptr() as u64, 4096));
+    engine::charge(costs::PATH_COPY_IN_NS + costs::CREDS_SNAPSHOT_NS);
+    copied
+}
+
+fn copy_in_inline<'a>(
+    path: &[u8],
+    inline: &'a mut [u8; crate::syscall::user_path::RUN],
+) -> Result<std::borrow::Cow<'a, [u8]>, u64> {
+    let c = path_argument(path)?;
+    let copied = engine::untimed(|| {
+        crate::syscall::user_path::copy_path_inline(&mut HostUser, c.as_ptr() as u64, 4096, inline)
+    });
     engine::charge(costs::PATH_COPY_IN_NS + costs::CREDS_SNAPSHOT_NS);
     copied
 }
@@ -159,6 +176,14 @@ pub struct World {
     _others: Vec<(Arc<Fs>, Arc<SimDisk>)>,
     kbuf: Vec<u8>,
     overlap: Option<OverlapWorker>,
+    pub vfs_pieces: Option<VfsPieces>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct VfsPieces {
+    pub open_namei_ns: u64,
+    pub cached_stat_ns: u64,
+    pub cached_stats: u64,
 }
 
 /// Whether rows run the commit worker on its own host thread, overlapping
@@ -311,6 +336,7 @@ impl World {
             _others: others,
             kbuf: Vec::new(),
             overlap,
+            vfs_pieces: None,
         })
     }
 
@@ -387,20 +413,28 @@ impl World {
 
     // sys_open_from for a native filesystem target.
     fn open_body(&mut self, path: &[u8], flags: u32, mode: u32) -> Result<i32, u64> {
-        let path = &copy_in(path)?;
+        let mut inline = [0; crate::syscall::user_path::RUN];
+        let path = &copy_in_inline(path, &mut inline)?;
         let want_creat = flags & O_CREAT != 0;
         let want_excl = flags & O_EXCL != 0;
         let follow = flags & O_NOFOLLOW == 0 && !(want_creat && want_excl);
         let mut races = 0;
         loop {
             let topology = vfs::path_cache::topology();
-            let resolved = Self::part("open.namei", || if want_creat && want_excl {
+            let start = engine::fg_now();
+            let resolved = if want_creat && want_excl {
                 namei::resolve_attrs_from(path, follow, None, &self.cred)
             } else if !want_creat && flags & O_DIRECTORY != 0 {
                 namei::resolve_directory_open_from(path, follow, None, &self.cred)
             } else {
                 namei::resolve_from(path, follow, None, &self.cred)
-            })?;
+            };
+            let namei_ns = engine::fg_now() - start;
+            super::counters::add_syscall("open.namei", namei_ns);
+            if let Some(pieces) = &mut self.vfs_pieces {
+                pieces.open_namei_ns += namei_ns;
+            }
+            let resolved = resolved?;
             let _flags = mount::flags_at(&resolved.path);
             if vfs::path_cache::topology() != topology {
                 continue;
@@ -542,8 +576,17 @@ impl World {
     /// newfstatat: the cached fast path, else a full attribute walk.
     pub fn stat(&mut self, path: &[u8]) -> Result<u64, u64> {
         self.sys_l("stat", |world| {
-            let path = &copy_in(path)?;
-            if let Some((_, attrs)) = Self::part("stat.cached", || namei::cached_stat_from(path, true, None, &world.cred)) {
+            let mut inline = [0; crate::syscall::user_path::RUN];
+            let path = &copy_in_inline(path, &mut inline)?;
+            let start = engine::fg_now();
+            let cached = namei::cached_stat_from(path, true, None, &world.cred);
+            let cached_ns = engine::fg_now() - start;
+            super::counters::add_syscall("stat.cached", cached_ns);
+            if let Some((_, attrs)) = cached {
+                if let Some(pieces) = &mut world.vfs_pieces {
+                    pieces.cached_stat_ns += cached_ns;
+                    pieces.cached_stats += 1;
+                }
                 return Ok(copy_out_stat(&attrs));
             }
             let resolved = namei::resolve_attrs_from(path, true, None, &world.cred)?;

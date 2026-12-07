@@ -652,6 +652,60 @@ fn chmod_and_chown_change_search_permission_for_the_next_walk() {
     assert_eq!(stat(b"/d/file", &cred).unwrap().ino, file);
 }
 
+#[test]
+fn cached_prefix_revalidates_ancestor_names_and_search_permission() {
+    let (_registry, root) = fixture();
+    let a = root.dir(root.root, b"a");
+    let b = root.dir(a, b"b");
+    let leaf = root.file(b, b"leaf");
+    let mut cred = Credentials::kernel();
+    cred.euid = 1000;
+    cred.egid = 1000;
+    let path = b"/a/b/leaf";
+    let warm = |path: &[u8]| {
+        assert_eq!(caller_attrs(path, true, None, &cred).unwrap().ino, leaf);
+        assert_eq!(cached_stat(path, &cred).unwrap().1.ino, leaf);
+    };
+    warm(path);
+
+    root.fs.setattr(a, SetAttr { mode: Some(0o700), ..SetAttr::default() }).unwrap();
+    assert!(cached_stat(path, &cred).is_none());
+    assert_eq!(stat(path, &cred), Err(EACCES as u64));
+    root.fs.setattr(a, SetAttr { mode: Some(0o755), ..SetAttr::default() }).unwrap();
+    warm(path);
+
+    root.fs.rename(root.root, b"a", root.root, b"renamed", RenameMode::NoReplace,
+        &|_, _, _, _| Ok(())).unwrap();
+    assert!(cached_stat(path, &cred).is_none());
+    assert_eq!(stat(path, &cred), Err(ENOENT as u64));
+    let moved = b"/renamed/b/leaf";
+    warm(moved);
+    root.remove(b, b"leaf", leaf, false);
+    assert!(cached_stat(moved, &cred).is_none());
+    assert_eq!(stat(moved, &cred), Err(ENOENT as u64));
+    let replacement = root.file(b, b"leaf");
+    assert_eq!(caller_attrs(moved, true, None, &cred).unwrap().ino, replacement);
+}
+
+#[test]
+fn a_warm_prefix_preserves_name_and_symlink_limits() {
+    use crate::syscall::errno::{ELOOP, ENAMETOOLONG};
+    let (_registry, root) = fixture();
+    let a = root.dir(root.root, b"a");
+    let leaf = root.file(a, b"leaf");
+    root.fs.create(a, b"link", NewNode::Symlink {
+        attrs: InodeAttrs::new(0o777, 0, 0),
+        target: b"link",
+    }).unwrap();
+    let cred = Credentials::kernel();
+    assert_eq!(caller_attrs(b"/a/leaf", true, None, &cred).unwrap().ino, leaf);
+    assert_eq!(cached_stat(b"/a/leaf", &cred).unwrap().1.ino, leaf);
+    assert_eq!(stat(b"/a/link", &cred), Err(ELOOP as u64));
+    let mut long = b"/a/".to_vec();
+    long.extend([b'x'; 256]);
+    assert_eq!(stat(&long, &cred), Err(ENAMETOOLONG as u64));
+}
+
 // The invalidation counter is process-wide, and BreenFS's own checks compiled
 // into this crate edit other mounts in parallel (crate::in_own_process).
 #[test]

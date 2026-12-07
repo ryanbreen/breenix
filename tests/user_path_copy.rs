@@ -17,7 +17,7 @@ mod user_path;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use user_path::{copy_path, UserSource, EFAULT, ENAMETOOLONG, ENOMEM};
+use user_path::{copy_path, copy_path_inline, UserSource, EFAULT, ENAMETOOLONG, ENOMEM};
 
 /// The system allocator, except that while `GROWTH_REFUSED` is set on a thread,
 /// that thread's allocations of more than `RUN` bytes fail: the kernel heap
@@ -181,6 +181,31 @@ fn a_path_across_a_page_boundary_is_one_read_per_page() {
     memory.put(ptr + path.len() as u64, &[0]);
     assert_eq!(check(&mut memory, ptr).unwrap(), path);
     assert_eq!(memory.reads, 2);
+}
+
+#[test]
+fn inline_copy_returns_short_paths_and_continues_at_the_page_boundary() {
+    use std::borrow::Cow;
+
+    let mut memory = Memory::new((BASE, BASE + 64 * PAGE));
+    memory.map(BASE / PAGE);
+    let path = bench_path();
+    let ptr = BASE + PAGE - 1 - path.len() as u64;
+    memory.put(ptr, &path);
+    memory.put(BASE + PAGE - 1, &[0]);
+    let mut inline = [0; user_path::RUN];
+    let copied = copy_path_inline(&mut memory, ptr, MAX, &mut inline).unwrap();
+    assert!(matches!(copied, Cow::Borrowed(bytes) if bytes == path));
+    assert_eq!(memory.last_page, Some(BASE / PAGE));
+
+    memory.put(BASE + PAGE - 1, b"x");
+    assert_eq!(copy_path_inline(&mut memory, ptr, MAX, &mut inline), Err(EFAULT));
+    memory.map(BASE / PAGE + 1);
+    memory.put(BASE + PAGE, b"y\0");
+    let copied = copy_path_inline(&mut memory, ptr, MAX, &mut inline).unwrap();
+    let mut expected = path;
+    expected.extend_from_slice(b"xy");
+    assert!(matches!(copied, Cow::Owned(bytes) if bytes == expected));
 }
 
 #[test]

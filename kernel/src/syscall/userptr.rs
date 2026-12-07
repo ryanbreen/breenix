@@ -1065,6 +1065,13 @@ pub fn copy_path_bytes_from_user(ptr: u64) -> Result<alloc::vec::Vec<u8>, u64> {
     super::user_path::copy_path(&mut KernelUser, ptr, MAX_PATH_LEN)
 }
 
+pub(crate) fn copy_path_inline_from_user(
+    ptr: u64,
+    inline: &mut [u8; super::user_path::RUN],
+) -> Result<alloc::borrow::Cow<'_, [u8]>, u64> {
+    super::user_path::copy_path_inline(&mut KernelUser, ptr, MAX_PATH_LEN, inline)
+}
+
 /// The calling process's memory, through the closed allow-list of legitimate
 /// user regions (see validate_user_ptr_read's comment above, #729 review
 /// finding B4) and the fault-tolerant copy.

@@ -144,7 +144,7 @@ impl Counter {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct View {
+pub struct View {
     mount_revision: u64,
     topology: u64,
 }
@@ -958,6 +958,53 @@ pub(crate) fn open_anchor(fs: &dyn FileSystem, mount: usize, ino: u64, policy: O
 pub fn cached_attrs(node: &VNode) -> Option<NodeAttrs> {
     let cache = node.filesystem.pathname_cache(node.ino)?;
     cache.probe_attrs(cache.key(node.ino), cache.view()?).0
+}
+
+#[derive(Clone, Copy)]
+pub struct Observation {
+    version: &'static AtomicU64,
+    observed: u64,
+}
+
+impl Observation {
+    pub fn current(self) -> bool {
+        self.version.load(Ordering::Acquire) == self.observed
+    }
+}
+
+pub fn node_view(node: &VNode) -> Option<View> {
+    node.filesystem.pathname_cache(node.ino)?.view()
+}
+
+/// Remember a directory's search attributes and the generation which
+/// retires them. Timestamp touches do not change its mode, owner or links.
+pub fn cached_search(node: &VNode, view: View) -> Option<(super::InodeAttrs, Observation)> {
+    let cache = node.filesystem.pathname_cache(node.ino)?;
+    let key = cache.key(node.ino);
+    let (attrs, observed) = cache.probe_attrs(key, view);
+    let attrs = attrs?;
+    if attrs.kind != NodeKind::Directory || attrs.nlink == 0 {
+        return None;
+    }
+    let (set, way) = key.attrs();
+    Some((attrs.attrs, Observation { version: &set.generations[way], observed }))
+}
+
+/// Observe a cached directory binding. The pin is valid independently of
+/// whether this name still leads to it. A prefix also keeps the revision.
+pub fn cached_directory(
+    parent: &VNode,
+    name: &[u8],
+    view: View,
+) -> Option<(Arc<VNode>, Observation)> {
+    let cache = parent.filesystem.pathname_cache(parent.ino)?;
+    let key = cache.key(parent.ino);
+    let (slot, bucket) = key.name(name);
+    let mut state = slot.state.lock();
+    let entry = state.find(bucket, key, parent.incarnation, name, view)?;
+    let Handle::Directory(child) = &entry.child else { return None };
+    let observed = slot.revision.load(Ordering::Relaxed);
+    Some((child.clone(), Observation { version: &slot.revision, observed }))
 }
 
 /// Cache-only step for a metadata walk. Intermediate directories keep a pin

@@ -1274,10 +1274,13 @@ impl FdTableInner {
     /// table cannot grow.
     fn free_slot(&mut self, start: usize) -> Result<usize, i32> {
         refuse_marked_installer()?;
-        if let Some(slot) = (start..self.allocation_limit.min(self.fds.len()))
-            .find(|&i| self.fds[i].is_none() && !self.reserved.contains(&i))
-        {
-            return Ok(slot);
+        let end = self.allocation_limit.min(self.fds.len());
+        if let Some(slots) = self.fds.get(start..end) {
+            if let Some(offset) = slots.iter().enumerate().position(|(offset, slot)| {
+                slot.is_none() && !self.reserved.contains(&(start + offset))
+            }) {
+                return Ok(start + offset);
+            }
         }
         let slot = start.max(self.fds.len());
         if slot >= self.allocation_limit {

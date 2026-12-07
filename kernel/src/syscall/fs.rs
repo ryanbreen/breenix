@@ -324,8 +324,9 @@ fn sys_open_create(
     cred: &FileCredentials,
     mount_flags: crate::fs::attrs::MountFlags,
 ) -> Result<crate::ipc::fd::FileDescriptor, crate::fs::errno::Errno> {
-    use crate::fs::{attrs::InodeAttrs, errno::Errno, vfs::{names, file::OpenFile}};
-    let (fs, parent) = names::lookup_parent(resolved)?;
+    use crate::fs::{attrs::InodeAttrs, errno::Errno, vfs::file::OpenFile};
+    let parent = resolved.lookup_parent().ok_or(Errno(super::errno::ENOENT))?;
+    let fs = &parent.filesystem;
     // create_open rechecks the absent terminal name under mutation exclusion.
     let mut entry = None;
     fs.create_open(parent.ino, resolved.final_name(), crate::fs::vfs::NodeKind::Regular, &|parent| {
@@ -464,7 +465,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     let want_excl = (flags & O_EXCL) != 0;
     // O_NOFOLLOW, and O_CREAT with O_EXCL, act on a final symlink itself.
     let follow = (flags & O_NOFOLLOW) == 0 && !(want_creat && want_excl);
-    let raw = match super::userptr::copy_path_bytes_from_user(pathname) {
+    let mut inline = [0; super::user_path::RUN];
+    let raw = match super::userptr::copy_path_inline_from_user(pathname, &mut inline) {
         Ok(path) => path,
         Err(e) => return SyscallResult::Err(e),
     };
@@ -540,17 +542,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 Err(e) => return SyscallResult::Err(e),
             };
             let entry = prepared.finish(FdKind::Ipc(file));
-            let tid = reserved.thread_id;
-            let mut reserved = Some(reserved);
-            let result = crate::process::with_process_manager(|manager| {
-                manager.find_process_by_thread_mut(tid)
-                    .map(|(_, process)| install_descriptor(&mut process.fd_table, reserved.take(), entry))
-            }).flatten();
-            return match result {
-                Some(Ok(fd)) => SyscallResult::Ok(fd as u64),
-                Some(Err(errno)) => SyscallResult::Err(errno as u64),
-                None => SyscallResult::Err(3),
-            };
+            return sys_open_install(Some(reserved), entry);
         }
 
         if want_creat && want_excl && matches!(resolved.target, Target::Inode { .. }) {
@@ -640,7 +632,11 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
 
 /// A modifying open holds its descriptor slot before entering the filesystem.
 fn sys_open_install(reserved: Option<ReservedSlot>, entry: crate::ipc::fd::FileDescriptor) -> SyscallResult {
-    let Some(tid) = crate::task::scheduler::current_thread_id() else {
+    let tid = match &reserved {
+        Some(slot) => Some(slot.thread_id),
+        None => crate::task::scheduler::current_thread_id(),
+    };
+    let Some(tid) = tid else {
         return SyscallResult::Err(3);
     };
     let mut reserved = reserved;
@@ -3687,7 +3683,7 @@ pub(crate) mod stat_measurement {
 pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> SyscallResult {
     use super::errno::{EFAULT, ENOENT};
     use super::metadata::StatTarget;
-    use super::userptr::{copy_path_bytes_from_user, copy_to_user};
+    use super::userptr::{copy_path_inline_from_user, copy_to_user};
     use crate::fs::namei::Target;
 
     #[cfg(feature = "profile")]
@@ -3703,7 +3699,8 @@ pub fn sys_newfstatat(dirfd: i32, pathname: u64, statbuf: u64, flags: u32) -> Sy
     crate::profile::stat_mark(0);
 
     // Read pathname from userspace
-    let path = match copy_path_bytes_from_user(pathname) {
+    let mut inline = [0; super::user_path::RUN];
+    let path = match copy_path_inline_from_user(pathname, &mut inline) {
         Ok(s) => s,
         Err(e) => return SyscallResult::Err(e as u64),
     };
