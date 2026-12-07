@@ -86,6 +86,9 @@ pub enum Record<'a> {
     TrimStep { ino: u64 },
     Xattr { ino: u64, name: &'a [u8], value: Option<&'a [u8]>, at: Time },
     Data { ino: u64, offset: u64, mtime: Time, ctime: Time, bytes: &'a [u8] },
+    /// DATA whose bytes are block `block` of the entry's run area (M2 5a,
+    /// design 3.3), `len` bytes of it, with that block's CRC-32C.
+    DataRef { ino: u64, offset: u64, mtime: Time, ctime: Time, len: u32, block: u32, crc: u32 },
 }
 
 fn opt_u32(w: &mut Writer<'_>, v: Option<u32>) {
@@ -239,6 +242,17 @@ impl<'a> Record<'a> {
                 w.blob(bytes);
                 at
             }
+            Self::DataRef { ino, offset, mtime, ctime, len, block, crc } => {
+                let at = w.begin(tag::DATA_REF);
+                w.u64(*ino);
+                w.u64(*offset);
+                w.time(*mtime);
+                w.time(*ctime);
+                w.u32(*len);
+                w.u32(*block);
+                w.u32(*crc);
+                at
+            }
         };
         w.end(at);
     }
@@ -289,6 +303,15 @@ impl<'a> Record<'a> {
                 mtime: r.time()?,
                 ctime: r.time()?,
                 bytes: r.blob()?,
+            },
+            tag::DATA_REF => Self::DataRef {
+                ino: r.u64()?,
+                offset: r.u64()?,
+                mtime: r.time()?,
+                ctime: r.time()?,
+                len: r.u32()?,
+                block: r.u32()?,
+                crc: r.u32()?,
             },
             _ => return None,
         };
@@ -341,17 +364,52 @@ impl<'a> Record<'a> {
             }
             Self::TrimStep { ino } => files.trim_step(ino).map(|_| ()),
             Self::Xattr { ino, name, value, at } => files.xattr(ino, name, value, at),
-            Self::Data { ino, offset, mtime, ctime, bytes } => {
-                files.write(device, ino, offset, bytes, mtime)?;
-                if ctime != mtime {
-                    let mut inode = files.stored_inode(ino)?;
-                    inode.ctime = ctime;
-                    files.put_inode(ino, inode)?;
-                }
-                Ok(())
-            }
+            Self::Data { ino, offset, mtime, ctime, bytes } => apply_data(files, device, ino, offset, mtime, ctime, bytes),
+            // Its bytes are in the run area: `apply_payload` reads them.
+            Self::DataRef { .. } => Err(ops::Error::EIO),
         }
     }
+}
+
+fn apply_data<S: NodeStore>(files: &mut Files<'_, S>, device: &dyn BlockDevice, ino: u64, offset: u64, mtime: Time,
+    ctime: Time, bytes: &[u8]) -> Result<(), ops::Error> {
+    files.write(device, ino, offset, bytes, mtime)?;
+    if ctime != mtime {
+        let mut inode = files.stored_inode(ino)?;
+        inode.ctime = ctime;
+        files.put_inode(ino, inode)?;
+    }
+    Ok(())
+}
+
+/// Whether each DATA_REF record of `payload` finds its block in the run area
+/// starting at device block `runs` with the CRC it recorded (design 3.4).
+/// Run blocks are read one at a time into one buffer.
+pub fn runs_present(device: &dyn BlockDevice, runs: u64, run_blocks: u32, payload: &[u8]) -> Result<bool, commit::Error> {
+    if run_blocks == 0 {
+        return Ok(true);
+    }
+    let mut block = Vec::new();
+    block.try_reserve_exact(BLOCK_SIZE).map_err(|_| nomem())?;
+    block.resize(BLOCK_SIZE, 0);
+    let mut reader = Reader::new(payload);
+    while !reader.done() {
+        let (record, body) = reader.record().ok_or(commit::Error::EIO)?;
+        if record != tag::DATA_REF {
+            continue;
+        }
+        let Some(Record::DataRef { block: index, crc, .. }) = Record::decode(record, body) else {
+            return Err(commit::Error::EIO);
+        };
+        if index >= run_blocks {
+            return Ok(false);
+        }
+        commit::read_into(device, runs + u64::from(index), &mut block)?;
+        if super::crc32c::checksum(&block) != crc {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The fields an INODE record changed; nblocks follows the extents.
@@ -414,12 +472,16 @@ fn supersede(device: &dyn BlockDevice, chosen: &Superblock) -> Result<Supersede,
         cursor(chosen),
         nomem,
         |block, bytes| commit::read_into(device, chosen.journal_start + block, bytes),
-        |_, payload, _| {
+        |header, payload, _, runs| {
+            // The prefix ends where replay's ends (a run area missing data).
+            if !runs_present(device, chosen.journal_start + runs, header.run_blocks(), payload)? {
+                return Ok(false);
+            }
             let mut reader = Reader::new(payload);
             while !reader.done() {
                 let (record, body) = reader.record().ok_or(commit::Error::EIO)?;
                 let barrier = match Record::decode(record, body).ok_or(commit::Error::EIO)? {
-                    Record::Data { ino, offset, .. } => {
+                    Record::Data { ino, offset, .. } | Record::DataRef { ino, offset, .. } => {
                         data.try_reserve(1).map_err(|_| nomem())?;
                         data.push((ino, offset / BLOCK_SIZE as u64, ordinal));
                         None
@@ -435,7 +497,7 @@ fn supersede(device: &dyn BlockDevice, chosen: &Superblock) -> Result<Supersede,
                 }
                 ordinal += 1;
             }
-            Ok(())
+            Ok(true)
         },
     )?;
     data.sort_unstable();
@@ -479,14 +541,16 @@ pub fn apply_payload<S: NodeStore>(
     payload: &[u8],
     skip: &mut Supersede,
     contained: u64,
+    runs: u64,
 ) -> Result<Applied, ops::Error> {
     let mut reader = Reader::new(payload);
     let mut done = Applied::default();
+    let mut block = Vec::new();
     while !reader.done() {
         let (record, body) = reader.record().ok_or(ops::Error::EIO)?;
         let record = Record::decode(record, body).ok_or(ops::Error::EIO)?;
         let superseded = skip.skip();
-        if !matches!(record, Record::Data { .. }) && (done.contained as u64) < contained {
+        if !matches!(record, Record::Data { .. } | Record::DataRef { .. }) && (done.contained as u64) < contained {
             done.contained += 1;
             continue;
         }
@@ -494,7 +558,21 @@ pub fn apply_payload<S: NodeStore>(
             done.skipped += 1;
             continue;
         }
-        record.apply(files, device)?;
+        match record {
+            Record::DataRef { ino, offset, mtime, ctime, len, block: index, .. } => {
+                if block.is_empty() {
+                    block.try_reserve_exact(BLOCK_SIZE).map_err(|_| ops::Error::ENOMEM)?;
+                    block.resize(BLOCK_SIZE, 0);
+                }
+                let len = len as usize;
+                if len > BLOCK_SIZE {
+                    return Err(ops::Error::EIO);
+                }
+                commit::read_into(device, runs + u64::from(index), &mut block).map_err(|_| ops::Error::EIO)?;
+                apply_data(files, device, ino, offset, mtime, ctime, &block[..len])?;
+            }
+            _ => record.apply(files, device)?,
+        }
         done.applied += 1;
     }
     Ok(done)
@@ -535,12 +613,16 @@ pub fn replay_view<'d>(
         cursor(chosen),
         nomem,
         |block, bytes| commit::read_into(device, chosen.journal_start + block, bytes),
-        |header, payload, contained| {
+        |header, payload, contained, runs| {
+            let runs = chosen.journal_start + runs;
+            if !runs_present(device, runs, header.run_blocks(), payload)? {
+                return Ok(false);
+            }
             if files.is_none() {
                 files = Some(Files::new(commit::DeviceStore(device), chosen, header.root, true).map_err(ops_error)?);
             }
             let view = files.as_mut().ok_or(commit::Error::EIO)?;
-            let applied = apply_payload(view, device, payload, &mut skip, contained).map_err(ops_error)?;
+            let applied = apply_payload(view, device, payload, &mut skip, contained, runs).map_err(ops_error)?;
             if (applied.applied + applied.skipped + applied.contained) as u64 != u64::from(header.records)
                 || applied.contained as u64 != contained
             {
@@ -549,7 +631,7 @@ pub fn replay_view<'d>(
             done.entries += 1;
             done.records += applied.applied as u64;
             done.skipped += applied.skipped as u64;
-            Ok(())
+            Ok(true)
         },
     )?;
     done.end = Some(end);

@@ -184,13 +184,17 @@ pub fn fsync(world: &mut World, name: &str, count: usize, out: &mut Sample) {
             world.open(path.as_bytes(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0o666).expect("create writer")
         })
         .collect();
+    // BREENFS_SIM_FSYNC_BYTES=N: each fsync follows an append of N bytes
+    // (4,096 by default, the bbench row). Above the inline limit the entry
+    // carries the pages out of line (M2 5a).
+    let bytes: usize = std::env::var("BREENFS_SIM_FSYNC_BYTES").ok().and_then(|n| n.parse().ok()).unwrap_or(4096);
     let before = super::counters::Snapshot::take(world);
     let mut total = Timed::default();
     for i in 0..count {
         for &other in &others {
             world.write(other, &[i as u8; 4096]).expect("writer append");
         }
-        world.write(fd, &[i as u8; 4096]).expect("append");
+        world.write(fd, &vec![i as u8; bytes]).expect("append");
         let one = timed(world, 1, |world| world.fsync(fd).expect("fsync"));
         total.ns += one.ns;
         total.ops += 1;

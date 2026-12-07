@@ -1065,7 +1065,8 @@ impl<W: Wait + 'static> Drop for ExactAdmission<'_, W> {
 /// checkpoint), or reserved a slot for the entry it encoded.
 enum JournalStep {
     Done(Option<Result<super::journal::Flushed, Errno>>),
-    Write(super::journal::Slot, Vec<u8>),
+    // The slot, the entry's own blocks and its run area (M2 5a).
+    Write(super::journal::Slot, Vec<u8>, Vec<u8>),
 }
 
 struct MountState<W: Wait + 'static> {
@@ -7289,12 +7290,13 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 continue;
             }
-            let (slot, entry) = match self.journal_entry(guard, node) {
+            let (slot, entry, runs) = match self.journal_entry(guard, node) {
                 JournalStep::Done(result) => return result,
-                JournalStep::Write(slot, entry) => (slot, entry),
+                JournalStep::Write(slot, entry, runs) => (slot, entry, runs),
             };
-            let written = super::journal::JournalState::write(self.inner.device.as_ref(), &slot, &entry);
+            let written = super::journal::JournalState::write(self.inner.device.as_ref(), &slot, &entry, &runs);
             drop(entry);
+            drop(runs);
             let mut guard = self.mutation_lock(CostOp::Fsync);
             let state = &mut *guard;
             let completed = state.journal.as_mut().map(|journal| journal.complete(slot, written));
@@ -7368,13 +7370,21 @@ impl<W: Wait + 'static> BreenFs<W> {
         } else {
             None
         };
-        for (&ino, open) in layers.flat_map(|layer| layer.iter()) {
+        // The pages this entry logs, in layer order (the frozen layer's first,
+        // so a later version in the open generation supersedes it at replay).
+        // Up to INLINE_DATA_MAX bytes they go inline as DATA records; beyond
+        // it, up to OUT_OF_LINE_MAX, each page is one block of the run area
+        // after the entry and a DATA_REF record carrying that block's CRC
+        // (M2 5a, design 3.3).
+        let mut logged: Vec<(u64, u64, Time, Time, &[u8])> = Vec::new();
+        let mut failed = false;
+        'files: for (&ino, open) in layers.flat_map(|layer| layer.iter()) {
             if !open.pages.has_unlogged() { continue; }
             if only.as_ref().is_some_and(|only| !only.contains(&ino)) { continue; }
             let inode = match files.inode(ino) {
                 Ok(inode) => inode,
                 Err(ops::Error::ENOENT) => continue,
-                Err(_) => { writer.failed = true; break; }
+                Err(_) => { failed = true; break; }
             };
             // An unlinked file's bytes do not outlive a crash.
             if inode.nlink == 0 { continue; }
@@ -7383,31 +7393,53 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let len = page_extent(offset, inode.size);
                 let Some(bytes) = open.pages.get(page).filter(|_| len != 0) else { continue };
                 data += len;
-                Record::Data { ino, offset, mtime: inode.mtime, ctime: inode.ctime, bytes: &bytes[..len] }
-                    .encode(&mut writer);
-                pages += 1;
+                if logged.try_reserve(1).is_err() { failed = true; break 'files; }
+                logged.push((ino, offset, inode.mtime, inode.ctime, &bytes[..len]));
+                if data > journal::OUT_OF_LINE_MAX { break 'files; }
             }
-            if data > journal::INLINE_DATA_MAX { break; }
         }
-        if writer.failed {
+        if failed {
             return fallback(state, reason::RECORDS_FAILED);
         }
-        if data > journal::INLINE_DATA_MAX {
+        if data > journal::OUT_OF_LINE_MAX {
             return fallback(state, reason::TOO_LARGE);
+        }
+        let out_of_line = data > journal::INLINE_DATA_MAX;
+        let mut runs = Vec::new();
+        if out_of_line && runs.try_reserve_exact(logged.len() * BLOCK_SIZE).is_err() {
+            return fallback(state, reason::ALLOCATION);
+        }
+        for &(ino, offset, mtime, ctime, bytes) in &logged {
+            if out_of_line {
+                let block = (runs.len() / BLOCK_SIZE) as u32;
+                let start = runs.len();
+                runs.extend_from_slice(bytes);
+                runs.resize(start + BLOCK_SIZE, 0);
+                let crc = super::crc32c::checksum(&runs[start..]);
+                Record::DataRef { ino, offset, mtime, ctime, len: bytes.len() as u32, block, crc }.encode(&mut writer);
+            } else {
+                Record::Data { ino, offset, mtime, ctime, bytes }.encode(&mut writer);
+            }
+            pages += 1;
+        }
+        drop(logged);
+        if writer.failed {
+            return fallback(state, reason::RECORDS_FAILED);
         }
         if named + pages == 0 {
             // Each change is already in a flushed entry, and no entry is in flight.
             if only.is_none() { journal.frozen_logged = true; }
             return JournalStep::Done(Some(Ok(journal.flushed())));
         }
-        if !journal.fits(journal::entry_blocks(payload.len())) {
+        let run_blocks = (runs.len() / BLOCK_SIZE) as u64;
+        if !journal.fits(journal::entry_blocks(payload.len()) + run_blocks) {
             self.inner.signal.requested.store(true, Ordering::Release);
             self.inner.signal.worker.wake();
             return fallback(state, reason::REGION_FULL);
         }
         let Some(entry) = journal::encode_entry(durable.fs_uuid, first_record, journal.next_seq(),
-            self.inner.root_id, (named + pages, pages), &payload) else { return fallback(state, reason::ALLOCATION) };
-        let Some(slot) = journal.reserve(journal::entry_blocks(payload.len())) else {
+            self.inner.root_id, (named + pages, pages), &payload, run_blocks) else { return fallback(state, reason::ALLOCATION) };
+        let Some(slot) = journal.reserve(journal::entry_blocks(payload.len()) + run_blocks) else {
             return fallback(state, reason::REGION_FULL);
         };
         if only.is_none() { journal.frozen_logged = true; }
@@ -7418,7 +7450,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if let Some(open) = dirty.get_mut(ino) { open.pages.logged(); }
             },
         }
-        JournalStep::Write(slot, entry)
+        JournalStep::Write(slot, entry, runs)
     }
     fn sync_generation(&self, deadline: Option<u64>, closing: bool) -> Result<(), Errno> {
         let receipt = {

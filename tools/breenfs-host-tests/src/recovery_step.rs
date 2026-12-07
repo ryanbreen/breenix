@@ -842,7 +842,7 @@ fn journal_slots_complete_one_at_a_time() {
     let first = journal.reserve(2).unwrap();
     assert_eq!(first.seq(), 5);
     assert!(journal.writing() && journal.reserve(1).is_none(), "a second entry started while one was in flight");
-    let written = JournalState::write(&ram, &first, &vec![0xa5; 2 * BLOCK_SIZE]);
+    let written = JournalState::write(&ram, &first, &vec![0xa5; 2 * BLOCK_SIZE], &[]);
     assert_eq!(journal.complete(first, written).unwrap().through(), 6);
     assert_eq!(ram.1.load(Ordering::Relaxed), 1);
     assert_eq!(ram.0.lock().unwrap()[8 * BLOCK_SIZE], 0xa5);

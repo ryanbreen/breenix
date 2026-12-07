@@ -334,12 +334,26 @@ fn base_volume() -> Result<SimDisk, String> {
     for (seq, op) in setup.into_iter().enumerate() {
         apply(&fs, op, 1000 + seq).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
     }
+    // A used ring holds stale bytes past its head (earlier laps' entries)
+    // rather than 0x00. Fill the region from the head on with a pattern, so a
+    // run-area block that did not persist reads back as wrong bytes rather
+    // than as the 0x00 design 3.1 allows past a file's old size (DEV-298(3b)).
+    if let (Some((start, blocks)), Some((head, _))) = (measurement::journal_region(fs.as_ref()), measurement::journal_head(fs.as_ref())) {
+        use crate::block::BlockDevice;
+        use crate::breenfs::format::BLOCK_SIZE;
+        let per_block = (BLOCK_SIZE / super::disk::SECTOR) as u64;
+        for block in head % blocks..blocks {
+            let stale: Vec<u8> = (0..BLOCK_SIZE).map(|i| (0xa5 ^ (block as usize * 7 + i / 64)) as u8 | 1).collect();
+            disk.write_blocks((start + block) * per_block, per_block as usize, &stale)
+                .map_err(|_| "stale ring fill".to_string())?;
+        }
+    }
     drop(fs);
     Ok(disk.fork())
 }
 
 /// Each core operation of the workloads.
-const CORE: [Op; 15] = [
+const CORE: [Op; 16] = [
     Op::Create("c"),
     Op::Create("d/c"),
     Op::Append("a", 4096),
@@ -354,6 +368,9 @@ const CORE: [Op; 15] = [
     Op::Truncate("a", 0),
     Op::Truncate("a", 6000),
     Op::Truncate("b", 20000),
+    // Above the inline limit: an fsync of it writes its pages out of line,
+    // in the entry's run area (M2 5a).
+    Op::Append("a", 400_000),
     Op::Background,
 ];
 
@@ -452,7 +469,13 @@ fn record(base: &SimDisk, ops: &[Op]) -> Result<Recorded, String> {
 /// The bounded family of crash images at one flush boundary: (label, kept writes).
 type Keep = Vec<(usize, Option<Vec<bool>>)>;
 
-fn subsets(tail: std::ops::Range<usize>, track: &Track, every_subset: usize) -> Vec<(String, Keep)> {
+/// Seeded random subsets per epoch with more writes than `every_subset`
+/// (DEV-298(3b)).
+const RANDOM_SUBSETS: usize = 16;
+/// At most this many single-block drops per multi-block write (DEV-298(3b)).
+const BLOCK_DROPS: usize = 8;
+
+fn subsets(tail: std::ops::Range<usize>, track: &Track, every_subset: usize, seed: u64) -> Vec<(String, Keep)> {
     let n = tail.len();
     let whole = |indices: &[usize]| -> Keep { indices.iter().map(|&i| (i, None)).collect() };
     let all: Vec<usize> = tail.clone().collect();
@@ -475,6 +498,43 @@ fn subsets(tail: std::ops::Range<usize>, track: &Track, every_subset: usize) -> 
         out.push(("omit0".into(), whole(&all[1..])));
         for &i in &all {
             out.push((format!("single{i}"), whole(&[i])));
+        }
+    }
+    // DEV-298(3b): an xorshift stream seeded by the workload and boundary,
+    // so each run builds the same images.
+    let mut state = seed | 1;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    if n > every_subset {
+        for r in 0..RANDOM_SUBSETS {
+            let kept: Vec<usize> = all.iter().copied().filter(|_| next() & 1 == 1).collect();
+            out.push((format!("random{r}"), whole(&kept)));
+        }
+    }
+    // DEV-298(3b): the epoch's writes persisted except one block of a
+    // multi-block write (a run area's page, or a block of an entry or a node
+    // run). The property: a record that validates implies each data block it
+    // covers is present, so the recovered state must still be allowed.
+    let per_block = crate::breenfs::format::BLOCK_SIZE / super::disk::SECTOR;
+    for &i in &all {
+        let sectors = track.writes[i].data.len() / super::disk::SECTOR;
+        let blocks = sectors / per_block;
+        if blocks < 2 {
+            continue;
+        }
+        let mut chosen: Vec<usize> = (0..blocks).collect();
+        while chosen.len() > BLOCK_DROPS {
+            let at = (next() % chosen.len() as u64) as usize;
+            chosen.remove(at);
+        }
+        for b in chosen {
+            let mask: Vec<bool> = (0..sectors).map(|s| s / per_block != b).collect();
+            let keep: Keep = all.iter().map(|&j| (j, (j == i).then(|| mask.clone()))).collect();
+            out.push((format!("drop{i}.{b}"), keep));
         }
     }
     // Torn: the writes before one, then a prefix of that write's sectors.
@@ -556,7 +616,8 @@ pub fn run(set: &str) -> Value {
             } else {
                 (durable, tail_end)
             };
-            for (label, keep) in subsets(durable..tail_end, track, every_subset) {
+            let seed = (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (boundary as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            for (label, keep) in subsets(durable..tail_end, track, every_subset, seed) {
                 let case = format!("{name} flush{boundary} {label}");
                 let disk = track.disk(durable, &keep);
                 checker.submit(case.clone(), &disk);
@@ -617,6 +678,10 @@ pub fn run(set: &str) -> Value {
         "journal_replays": crate::breenfs::journal_apply::REPLAYS.load(std::sync::atomic::Ordering::Relaxed),
         "journal_entries_replayed": crate::breenfs::journal_apply::REPLAYED_ENTRIES.load(std::sync::atomic::Ordering::Relaxed),
         "journal_data_skipped": crate::breenfs::journal_apply::REPLAY_SKIPPED_DATA.load(std::sync::atomic::Ordering::Relaxed),
+        "run_entries": crate::breenfs::journal::runs::ENTRIES.load(std::sync::atomic::Ordering::Relaxed),
+        "run_blocks": crate::breenfs::journal::runs::BLOCKS.load(std::sync::atomic::Ordering::Relaxed),
+        "scans_ended_by_missing_data": crate::breenfs::journal::runs::DATA_ENDS.load(std::sync::atomic::Ordering::Relaxed),
+        "fallbacks": fallback_counts(),
         "selftest": selftest,
         "checks": checks,
         "failed": failed,

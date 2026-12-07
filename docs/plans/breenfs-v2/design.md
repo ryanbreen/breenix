@@ -195,11 +195,17 @@ data and the records that reference it are one write under one CRC, so the order
 met by construction and no record references data elsewhere. An fsync whose new data is
 larger takes a checkpoint (two flushes).
 
-From M2 on, data larger than the inline limit is written in place to its own extents first.
-The rule is then: **a record that references data is appended only after that data's write
-completed.** fsync of a file starts its dirty data, waits for the completions (which append
-the extent records), writes the entry holding the records up to the current sequence
-number, and flushes once.
+From M2 on (5a), an entry whose data is larger than the inline limit, up to 2 MiB
+(`OUT_OF_LINE_MAX`), writes each logged page as one block of the entry's *run area*: ring
+blocks reserved after the entry's own blocks in the same slot. The entry header is version 2
+(`own` blocks for the header and records, `blocks` for the slot including the run area), and
+each page's record is a DATA_REF carrying the file, offset, length, the run-area block
+index and the CRC-32C of that zero-padded block. The rule is: **a record that references
+data is submitted only after that data's write completed.** `JournalState::write` writes the
+run area, waits for its completion, writes the entry, and flushes once. Recovery reads the
+entry's own blocks, checks its CRC, then reads each DATA_REF block and checks its CRC; a
+missing or stale block ends the scan there (`ScanEnd::Data`), as a torn entry does. Above
+2 MiB an fsync checkpoints, as M1 did above 256 KiB.
 
 ### 3.4 The unflushed tail
 
@@ -228,6 +234,15 @@ design review. The published fallback is a flush between data and records (+1 fl
 fsync, about +0.07 ms on the device model and +0.14 ms at the profile's flush cost). M1
 does not depend on either: its entries carry their data inline and are flushed before fsync
 returns. The simulator measures M1 at one flush per fsync (10).
+
+5a keeps one flush (DEV-298(3b) result). Its data lives in the ring's run area, not in file
+extents, so the stale content a missing block can show is an earlier lap's ring block, which
+the per-block CRC rejects as it rejects stale extent content. The crash checker's extended
+mode (iteration 40) found 0 failures over the full set, 10,216 images with the journal on,
+including 84 entries with run areas (8,439 run blocks) and 1,552 recoveries whose scan ended
+at a missing run block. Its negative control (the scan ignoring DATA_REF CRCs, over a ring
+filled with stale bytes) fails 9 of 196 small-set images, so the mode reaches the case.
+`journal::DATA_FLUSH` is the published fallback, kept off.
 
 ### 3.5 Ordering rules as types
 
@@ -766,17 +781,19 @@ host tests run in vfs-host-tests (recovery_step.rs).
 - The checkpoint rewrites the logged data into extents, so data is written twice (once in
   the entry, once at checkpoint); for small fsyncs the entry is the latency path and the
   checkpoint's write is amortized across many operations.
-- M2 so far covers 5d (3.8), 5b (3.7) and 5c (3.9, on with the journal). 5a (out-of-line
-  data with the CRC-checked tail) and the front end (7) were not started: these rounds went
-  to the overlapped worker, the calibration gate and 5c's crash rule. 10.2 gives the front
-  end's floors from the measured parts, and the create, unlink and stat targets are not met.
+- M2 covers 5d (3.8), 5b (3.7), 5c (3.9, on with the journal) and 5a (3.3, 3.4). 5a's
+  out-of-line data goes to a run area inside the journal ring rather than to the file's own
+  extents, so the checkpoint still places the data and recovery reads only extents a
+  checkpoint published.
 - The crash checker says plainly that its whole-state rule was stronger than 3.1's written
   contract, and applies 3.1's statement to per-file entries (3.9, open question 8 option
   b); M1's entries keep the whole-state rule.
-- 5a's reordering crash mode is the existing per-epoch subset family (each subset of an
-  epoch's writes when it has 8 or fewer, else prefixes, single omissions and singles, plus
-  torn writes), which already persists a later write without an earlier one; 5a adds no new
-  family until its data writes exist.
+- 5a's crash mode (DEV-298(3b)) adds two families to each flush epoch's subsets: 16 seeded
+  random subsets when the epoch has more than 8 writes (an xorshift stream seeded by the
+  workload and boundary), and, for each write of two or more blocks, images that persist
+  the epoch's writes except one of its blocks (up to 8 blocks per write, seeded). The
+  base volume's ring is filled with stale bytes, so a missing block reads as an older lap's
+  content rather than as zeros.
 - The simulator's worker runs on its own host thread (iteration 33) rather than as one pass
   between foreground calls, which changed each row's worker timeline; the gate was rerun at
   1481dbd9e.
@@ -813,12 +830,9 @@ constants are confirmed against btree.rs before D10 retires.
 10. **The mmap row.** Rig check 1 has no file-map profile, and its figure includes mapping
    setup outside the filesystem. A rig sitting that profiles the file-map case, or a gate row
    for the FS part only, is needed before an mmap number can be quoted.
-11. **5a's crash mode.** The existing subset family per flush epoch already persists any
-   subset of an epoch of 8 or fewer writes, so an entry without the data written before it
-   in the same epoch is covered there. Above 8 writes it keeps prefixes, single omissions
-   and singles. A 5a fsync of a large file has many data writes and one entry per epoch:
-   is that family enough, or should 5a's epochs keep the 2^n subsets of {entry, each data
-   extent} up to a larger bound?
+11. **5a's crash mode.** Decided by DEV-298(3b): seeded random subsets per epoch and
+   single-block drops of each multi-block write (11, 3.4). The result is 0 failures, so 5a
+   keeps one flush per fsync.
 12. **The gate's two stale counter references.** The fresh sequential-write publications and
    flushes (12 and 24) were measured on main at 42b5f29d0, older than rig check 1's trees;
    the matching warmed counter comes from rig check 1's journal-build profile and passes.

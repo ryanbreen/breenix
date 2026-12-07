@@ -49,6 +49,15 @@ pub const DEFAULT_REGION_BLOCKS: u64 = 2048;
 /// File data one entry carries inline. An fsync whose unlogged dirty data is
 /// larger takes a checkpoint instead (design 3.3).
 pub const INLINE_DATA_MAX: usize = 256 * 1024;
+/// File data one entry carries out of line, in its run area (M2 5a, design
+/// 3.3), when it is more than `INLINE_DATA_MAX`. Larger fsyncs take a
+/// checkpoint. A quarter of the default region, so an entry with a full run
+/// area still fits beside the half of the region T1 lets fill (design 6).
+pub const OUT_OF_LINE_MAX: usize = 2 * 1024 * 1024;
+/// A flush between an entry's run area and the entry itself: the published
+/// fallback to the CRC-checked tail (design 3.4). Off: the extended crash
+/// mode (DEV-298(3b)) finds no failure with one flush.
+pub const DATA_FLUSH: bool = false;
 /// A checkpoint is requested once the region's used and pending blocks
 /// reach this share of it (design 6).
 pub const CHECKPOINT_AT_PERMILLE: u64 = 500;
@@ -76,6 +85,18 @@ pub mod fallback {
     }
 }
 
+/// Entries written with a run area and their run blocks (M2 5a), and scans
+/// that ended at a run area missing its data (`ScanEnd::Data`).
+pub mod runs {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    pub static ENTRIES: AtomicU64 = AtomicU64::new(0);
+    pub static BLOCKS: AtomicU64 = AtomicU64::new(0);
+    pub static DATA_ENDS: AtomicU64 = AtomicU64::new(0);
+    pub fn note(counter: &AtomicU64, n: u64) {
+        counter.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
 /// Record tags (design 2.3). Tag values are part of the on-disk format.
 pub mod tag {
     pub const INODE: u8 = 1;
@@ -94,6 +115,10 @@ pub mod tag {
     pub const XATTR: u8 = 14;
     /// File data: ino, byte offset, mtime, ctime, bytes (at most one block).
     pub const DATA: u8 = 15;
+    /// File data in the entry's run area (M2 5a): ino, byte offset, mtime,
+    /// ctime, length (u32), the block's index in the run area (u32) and the
+    /// CRC-32C of that whole block (u32).
+    pub const DATA_REF: u8 = 16;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,9 +137,27 @@ pub struct Header {
     pub root: u64,
 }
 
+/// Header versions: 1 is an entry alone; 2 (M2 5a, design 3.3) is an entry
+/// followed by a run area of out-of-line data blocks. `blocks` then counts
+/// both, and the entry's CRC covers only the entry's own blocks; each
+/// DATA_REF record carries the CRC-32C of its block (design 3.4).
+pub const VERSION_RUNS: u32 = 2;
+
 impl Header {
+    /// Blocks of the entry itself (header, payload, padding).
+    pub fn entry_blocks(&self) -> u32 {
+        entry_blocks(self.payload as usize) as u32
+    }
+    /// Blocks of the run area after the entry.
+    pub fn run_blocks(&self) -> u32 {
+        self.blocks - self.entry_blocks()
+    }
     pub fn parse(block: &[u8]) -> Option<Self> {
-        if block.len() < HEADER_BYTES || block[..8] != ENTRY_MAGIC || u32le(block, 12) != 1 {
+        if block.len() < HEADER_BYTES || block[..8] != ENTRY_MAGIC {
+            return None;
+        }
+        let version = u32le(block, 12);
+        if version != 1 && version != VERSION_RUNS {
             return None;
         }
         let mut uuid = [0; 16];
@@ -129,7 +172,10 @@ impl Header {
             data: u32le(block, 60),
             root: u64le(block, 64),
         };
-        let fits = (header.payload as usize + HEADER_BYTES).div_ceil(BLOCK_SIZE) == header.blocks as usize;
+        let own = (header.payload as usize + HEADER_BYTES).div_ceil(BLOCK_SIZE);
+        // A version 1 entry is exactly its own blocks; a version 2 entry has
+        // at least one run block after them.
+        let fits = if version == 1 { own == header.blocks as usize } else { own < header.blocks as usize };
         (header.blocks >= 1 && fits && header.data <= header.records).then_some(header)
     }
     /// Namespace records in the entry: they carry record numbers.
@@ -146,19 +192,23 @@ pub fn entry_blocks(payload: usize) -> u64 {
 /// Encode one entry: header, payload, padding to whole blocks, and the
 /// CRC-32C of bytes 12.. of the whole entry at offset 8. `records` counts
 /// the payload's records, of which the last `data` are DATA records.
+/// `run_blocks` is the run area that follows the entry (a version 2 header
+/// when it holds blocks); the returned bytes are the entry's own blocks only.
 pub fn encode_entry(uuid: [u8; 16], first_record: u64, seq: u64, root: u64, (records, data): (u32, u32),
-    payload: &[u8]) -> Option<Vec<u8>> {
+    payload: &[u8], run_blocks: u64) -> Option<Vec<u8>> {
     let blocks = entry_blocks(payload.len());
     let len = blocks as usize * BLOCK_SIZE;
+    let total = u32::try_from(blocks + run_blocks).ok()?;
+    let version = if run_blocks == 0 { 1u32 } else { VERSION_RUNS };
     let mut entry = Vec::new();
     entry.try_reserve_exact(len).ok()?;
     entry.resize(len, 0);
     entry[..8].copy_from_slice(&ENTRY_MAGIC);
-    entry[12..16].copy_from_slice(&1u32.to_le_bytes());
+    entry[12..16].copy_from_slice(&version.to_le_bytes());
     entry[16..32].copy_from_slice(&uuid);
     entry[32..40].copy_from_slice(&first_record.to_le_bytes());
     entry[40..48].copy_from_slice(&seq.to_le_bytes());
-    entry[48..52].copy_from_slice(&(blocks as u32).to_le_bytes());
+    entry[48..52].copy_from_slice(&total.to_le_bytes());
     entry[52..56].copy_from_slice(&(payload.len() as u32).to_le_bytes());
     entry[56..60].copy_from_slice(&records.to_le_bytes());
     entry[60..64].copy_from_slice(&data.to_le_bytes());
@@ -184,6 +234,9 @@ pub enum ScanEnd {
     Header,
     /// An entry whose CRC fails (torn or partly persisted).
     Checksum,
+    /// A valid entry whose run area does not hold the data its DATA_REF
+    /// records name (a data block's CRC fails, design 3.4).
+    Data,
 }
 
 /// Where a scan starts or ended: the virtual position of the next entry,
@@ -205,9 +258,12 @@ pub fn place(head: u64, blocks: u64, region: u64) -> u64 {
 
 /// Read the entries a checkpoint needs from its cursor `from` (its
 /// superblock's journal position, entry number and first record number not
-/// in it), calling `apply` with each one's header, payload and the count of
-/// its leading namespace records the checkpoint already contains. Returns
-/// why the scan stopped and the cursor after the last entry applied.
+/// in it), calling `apply` with each one's header, payload, the count of
+/// its leading namespace records the checkpoint already contains, and the
+/// region-relative block where its run area starts. `apply` returns false
+/// when the run area does not hold the entry's data, which ends the prefix
+/// before that entry (`ScanEnd::Data`). Returns why the scan stopped and the
+/// cursor after the last entry applied.
 /// `read(block, bytes)` reads whole region-relative blocks. A refused entry
 /// buffer is `nomem()`, not an end of the prefix: the entries after it may
 /// hold acknowledged fsyncs (review Minor 3 on #3594).
@@ -217,7 +273,7 @@ pub fn scan<E>(
     from: Cursor,
     nomem: impl Fn() -> E,
     mut read: impl FnMut(u64, &mut [u8]) -> Result<(), E>,
-    mut apply: impl FnMut(&Header, &[u8], u64) -> Result<(), E>,
+    mut apply: impl FnMut(&Header, &[u8], u64, u64) -> Result<bool, E>,
 ) -> Result<(ScanEnd, Cursor), E> {
     let mut at = from;
     // The first entry may start before `from.record` (it holds records the
@@ -250,20 +306,25 @@ pub fn scan<E>(
         let Some((position, header)) = found else {
             return Ok((ScanEnd::Header, at));
         };
-        let len = header.blocks as usize * BLOCK_SIZE;
+        let own = header.entry_blocks();
+        let len = own as usize * BLOCK_SIZE;
         if entry.try_reserve_exact(len.saturating_sub(entry.len())).is_err() {
             return Err(nomem());
         }
         entry.resize(len, 0);
         entry[..BLOCK_SIZE].copy_from_slice(&block);
-        if header.blocks > 1 {
+        if own > 1 {
             read(position % blocks + 1, &mut entry[BLOCK_SIZE..])?;
         }
         if !entry_valid(&entry) {
             return Ok((ScanEnd::Checksum, at));
         }
         let contained = at.record - header.first_record;
-        apply(&header, &entry[HEADER_BYTES..HEADER_BYTES + header.payload as usize], contained)?;
+        let runs = position % blocks + u64::from(own);
+        if !apply(&header, &entry[HEADER_BYTES..HEADER_BYTES + header.payload as usize], contained, runs)? {
+            runs::note(&runs::DATA_ENDS, 1);
+            return Ok((ScanEnd::Data, at));
+        }
         at = Cursor {
             head: position + u64::from(header.blocks),
             seq: at.seq + 1,
@@ -385,9 +446,24 @@ impl JournalState {
     /// Write a reserved slot's entry and flush. Runs without the mount
     /// lock; the witness exists only once the write and the flush after it
     /// returned.
-    pub fn write(device: &dyn BlockDevice, slot: &Slot, entry: &[u8]) -> Result<Written, commit::Error> {
-        if entry.len() != slot.blocks as usize * BLOCK_SIZE {
+    ///
+    /// With a run area (M2 5a, design 3.3), the data blocks are written
+    /// first, after the entry's place, and the entry only once their write
+    /// completed, so a DATA_REF record reaches the device only after the
+    /// data it names was written. One flush follows both (design 3.4: a
+    /// record whose data did not persist fails its CRC and ends the prefix);
+    /// `DATA_FLUSH` adds the published fallback's flush between them.
+    pub fn write(device: &dyn BlockDevice, slot: &Slot, entry: &[u8], runs: &[u8]) -> Result<Written, commit::Error> {
+        if entry.len() + runs.len() != slot.blocks as usize * BLOCK_SIZE || entry.len() % BLOCK_SIZE != 0 {
             return Err(commit::Error::EIO);
+        }
+        if !runs.is_empty() {
+            runs::note(&runs::ENTRIES, 1);
+            runs::note(&runs::BLOCKS, (runs.len() / BLOCK_SIZE) as u64);
+            commit::write_run(device, slot.at + (entry.len() / BLOCK_SIZE) as u64, runs)?;
+            if DATA_FLUSH {
+                device.flush().map_err(commit::Error::BlockRead)?;
+            }
         }
         commit::write_run(device, slot.at, entry)?;
         device.flush().map_err(commit::Error::BlockRead)?;

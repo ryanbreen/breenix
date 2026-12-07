@@ -161,6 +161,10 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
         // "About 79 KiB": within a tenth.
         ("fsync KiB written per 4 KiB append", json!(79), case("fsync", "device.write_bytes") / fsyncs / 1024.0, (|s: f64| (s - 79.0).abs() <= 7.9) as fn(f64) -> bool),
         ("fsync flushes per call", json!(2), case("fsync", "device.flushes") / fsyncs, (|s: f64| s == 2.0) as fn(f64) -> bool),
+        // Re-referenced on main 35bb0df7d's fresh profile (DEV-298(3d), sitting
+        // bfs2-s2-mainfresh-35bb0df-20261206): 12 publications started in the
+        // case, 11 completed by the after snapshot with the 12th in flight, and
+        // 22 flushes completed (2 per publication), so 12 and 24 stand.
         ("sequential-write publications", json!(12), case("sequential", "commit.publications"), (|s: f64| s == 12.0) as fn(f64) -> bool),
         ("sequential-write flushes", json!(24), case("sequential", "device.flushes"), (|s: f64| s == 24.0) as fn(f64) -> bool),
         // Rig check 1's profile (journal kernel 221f5a8, the profile the
