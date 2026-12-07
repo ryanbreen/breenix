@@ -831,3 +831,88 @@ fn a_waiting_walk_keeps_the_nodes_outside_its_requests_zones() {
     assert_eq!(cache.status(&Nodes, 1), Some(BufferStatus::Clean), "the walk dropped a node outside the request's zones");
     assert_eq!(cache.status(&Nodes, 2), None, "the node inside the request's zones stayed");
 }
+
+// DEV-297(6): a commit visits its own staged buffers, not the whole cache
+// of the device, and still writes them in LBA order. Staging order,
+// an in-place rewrite, a rewrite behind a pin and a peer group's buffer
+// must not change which blocks it writes or how many entries it visits.
+#[test]
+fn a_commit_visits_only_its_groups_staged_buffers() {
+    use crate::buffer_cache::measurement::{commit_visits, commits};
+    let device = Arc::new(RecordingDevice::with_blocks(2048));
+    let cache = BufferCache::with_capacity(HostWait::new(device.clone()), 64 << 20);
+    for block in 0..1500 {
+        cache.read(&*device, block, &mut [0; SIZE]).unwrap();
+    }
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    let other = WriteGroup::hold(&*device, Arc::new(|| {}));
+    for block in [1900, 1100, 1300] {
+        cache.write(&*device, group.clone(), block, &[block as u8; SIZE]).unwrap();
+    }
+    cache.write(&*device, other.clone(), 1200, &[7; SIZE]).unwrap();
+    cache.write(&*device, group.clone(), 1100, &[1; SIZE]).unwrap();
+    let pinned = cache.pin(&*device, 1300).unwrap();
+    cache.write(&*device, group.clone(), 1300, &[3; SIZE]).unwrap();
+    let (commits_before, visits_before) = (commits(), commit_visits());
+    cache.submit(&*device, &group).wait().unwrap();
+    assert_eq!(commits() - commits_before, 1);
+    assert_eq!(commit_visits() - visits_before, 3, "entries visited by one commit");
+    let written: Vec<_> = device
+        .events()
+        .iter()
+        .filter_map(|e| match e { Event::Issue(Op::Write(block)) => Some(*block), _ => None })
+        .collect();
+    assert_eq!(written, [1100, 1300, 1900]);
+    assert_eq!(pinned[..], [1300u16 as u8; SIZE]);
+    let mut bytes = [0; SIZE];
+    device.read_block(1300, &mut bytes).unwrap();
+    assert_eq!(bytes, [3; SIZE]);
+    assert_eq!(cache.status(&*device, 1200), Some(BufferStatus::Dirty));
+    // The next commit starts from an empty list.
+    cache.write(&*device, group.clone(), 1100, &[2; SIZE]).unwrap();
+    let visits_before = commit_visits();
+    cache.submit(&*device, &group).wait().unwrap();
+    assert_eq!(commit_visits() - visits_before, 1);
+    assert_eq!(cache.status(&*device, 1100), Some(BufferStatus::Clean));
+    assert_eq!(cache.status(&*device, 1200), Some(BufferStatus::Dirty));
+}
+
+// With the coalescing workspace refused, the commit still drains exactly
+// its staged blocks, one call each, in LBA order, from its list.
+#[test]
+fn a_refused_commit_workspace_drains_the_staged_list_in_order() {
+    use crate::buffer_cache::measurement::commit_visits;
+    use crate::fail_alloc::fail_nth;
+    let device = Arc::new(RecordingDevice::with_blocks(1024));
+    let cache = BufferCache::with_capacity(HostWait::new(device.clone()), 64 << 20);
+    for block in 0..600 {
+        cache.read(&*device, block, &mut [0; SIZE]).unwrap();
+    }
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    let other = WriteGroup::hold(&*device, Arc::new(|| {}));
+    // 41 blocks, an odd chain length, staged out of order: the in-place
+    // sort must merge runs of widths 1 to 32, including a short last run.
+    let mut staged: Vec<u64> = vec![900, 101, 100, 500];
+    staged.extend((0..37).map(|i| 700 + 2 * ((i * 17) % 37)));
+    for &block in &staged {
+        cache.write(&*device, group.clone(), block, &[block as u8; SIZE]).unwrap();
+    }
+    cache.write(&*device, other.clone(), 300, &[3; SIZE]).unwrap();
+    let visits = commit_visits();
+    let (result, refused) = fail_nth(0, || cache.submit(&*device, &group).wait());
+    assert_eq!((result, refused), (Ok(()), true));
+    assert_eq!(commit_visits() - visits, staged.len() as u64);
+    let written: Vec<_> = device
+        .events()
+        .iter()
+        .filter_map(|e| match e { Event::Issue(Op::Write(block)) => Some(*block), _ => None })
+        .collect();
+    staged.sort_unstable();
+    assert_eq!(written, staged, "one call per block, in LBA order");
+    assert_eq!(cache.status(&*device, 300), Some(BufferStatus::Dirty));
+    // The list is empty afterwards: the next commit writes only a new stage.
+    cache.write(&*device, group.clone(), 7, &[7; SIZE]).unwrap();
+    let visits = commit_visits();
+    cache.submit(&*device, &group).wait().unwrap();
+    assert_eq!(commit_visits() - visits, 1);
+}
