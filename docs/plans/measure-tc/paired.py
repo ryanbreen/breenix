@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "userland/bbench"))
 import rig
 from workloads import selfhost_build
 
-USAGE = re.compile(rb"^MEASURE_TC (\d+) (\d+) (\d+) (\d+)$", re.MULTILINE)
+USAGE = re.compile(rb"^MEASURE_TC (\d+) (\d+) (\d+) (\d+) (\d+)$", re.MULTILINE)
 FIXTURE = rig.BREENIX_TOOLCHAIN
 
 
@@ -111,7 +111,7 @@ class MeasurementRig(rig.Rig):
         bundle.unlink()
         self.verify_fixture("linux")
         traced = [self.runners["linux"], "--start-breenix", f"{FIXTURE}/bin/rustc"]
-        info = guest.ssh([*traced, "-vV"]).stdout.decode()
+        info = guest.ssh([*traced, "-vV"], timeout=60).stdout.decode()
         if rig.FORK[:9] not in info:
             raise RuntimeError("Linux crossover ran a different compiler")
         self.logs.setdefault("linux", {})["crossover_rustc"] = info.splitlines()
@@ -146,12 +146,14 @@ class MeasurementRig(rig.Rig):
             return receipt
         cargo_log = (self.out[system] / f"{sample}.log").read_bytes()
         children = USAGE.findall(cargo_log)
-        compiles = USAGE.findall(guest.ssh(["/bin/cat", self.usage_log]).stdout)
+        compiles = USAGE.findall(guest.ssh(["/bin/cat", self.usage_log], check=False).stdout)
         if len(children) != 1 or not compiles:
-            raise RuntimeError(f"{system} {sample}: missing CPU accounting")
+            receipt["error"] = "missing CPU accounting"
+            return receipt
         metrics = receipt["metrics"]
         for name, total, compilers in zip(
-            ("user_us", "system_us", "minor_faults", "major_faults"), children[0], zip(*compiles)
+            ("user_us", "system_us", "minor_faults", "major_faults", "translated_threads"),
+            children[0], zip(*compiles)
         ):
             metrics[f"cargo_tree_{name}"] = int(total)
             metrics[f"compiler_tree_{name}"] = sum(map(int, compilers))
@@ -159,10 +161,18 @@ class MeasurementRig(rig.Rig):
         return receipt
 
     def sample(self, case, number, system):
+        # Alternate the toolchain that leads within the Linux rounds as well.
+        cross = system == "linux" and self.cross_error is None
+        cross_first = cross and (number - 1) // self.args.round_size % 2 == 1
+        if cross_first:
+            self.crossover_sample(case, number)
         self.cross = False
         super().sample(case, number, system)
-        if system != "linux" or self.cross_error:
-            return
+        if cross and not cross_first:
+            self.crossover_sample(case, number)
+
+    def crossover_sample(self, case, number):
+        system = "linux"
         self.cross = True
         name = f"{self.args.run}-crossover-{case}-{number}"
         print(f"linux {name} dispatch_ns={rig.time.monotonic_ns()}", flush=True)
@@ -171,7 +181,7 @@ class MeasurementRig(rig.Rig):
                                [f"{rig.LINUX_TOOLCHAIN}/cargo"], case,
                                f"{data}/{name}-artifacts",
                                ["--target", rig.BREENIX_TARGET])
-        receipt = self.bbench(system, name, words, case=case)
+        receipt = self.bbench(system, name, words, timeout=120, case=case)
         (self.cross_out / f"{name}.json").write_text(json.dumps(receipt) + "\n")
         (self.out[system] / f"{name}.log").rename(self.cross_out / f"{name}.log")
         if receipt["error"]:
@@ -187,6 +197,27 @@ class MeasurementRig(rig.Rig):
     def run(self):
         (self.run_dir / "crossover-inputs.json").write_text(json.dumps(self.identity, indent=2) + "\n")
         return super().run()
+
+    def write(self, system, commit, before, after, facts):
+        path = super().write(system, commit, before, after, facts)
+        if system == "linux" and any(self.cross_out.glob("*.json")):
+            session = f"{self.args.run}-crossover"
+            groups = rig.collect_receipts(self.cross_out, [session], "scp-upload")
+            profile = self.guests[system].profiles[0]
+            metadata = {
+                "system": system, "target": "arm64-qemu", "hardware": rig.hardware(profile),
+                "kernelCommit": rig.kernel_release(facts["kernel"]),
+                "userlandCommit": commit[:8],
+                "toolchain": f"Breenix Rust fork {rig.FORK[:9]} hosted on Linux",
+                "session": session, "pr": self.args.pr,
+                "note": "Linux crossover. Breenix compiler, runtime, target, sysroot and linker.",
+            }
+            print("Crossover series:", rig.write_series(
+                rig.SERIES_DIR, f"{session}-linux",
+                self.started.isoformat().replace("+00:00", "Z"), metadata, groups,
+                provenance={"commit": commit, "facts": facts, "inputs": self.identity},
+            ), flush=True)
+        return path
 
 
 def main():

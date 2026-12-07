@@ -54,8 +54,14 @@ def same_positions(groups, size):
 def usage(run, case, size):
     systems = ("linux", "crossover-linux", "breenix")
     groups = [receipts(run, system, case) for system in systems]
-    if not groups[1]:
-        print(f"{case}: crossover unavailable")
+    native = same_positions([groups[0], groups[2]], size)
+    native_ratios = []
+    for samples in native:
+        linux, breenix = [median(sample["metrics"][USER] for sample in group)
+                          for group in zip(*samples)]
+        native_ratios.append(breenix / linux)
+    if not groups[1] or {((index - 1) // size) for index in groups[1]} != {0, 1, 2}:
+        print(f"{case}: native user CPU {compact(native_ratios)}. Crossover incomplete.")
         return
     ratios, users, shares, forecasts = [], [], [], []
     for samples in same_positions(groups, size):
@@ -85,7 +91,26 @@ def usage(run, case, size):
         print(f"  {system} fault counts (minor/major) and system CPU (µs):",
               [median(sample["metrics"][name] for sample in group.values())
                for name in ("compiler_tree_minor_faults", "compiler_tree_major_faults",
-                            "compiler_tree_system_us")])
+                            "compiler_tree_system_us", "compiler_tree_translated_threads")])
+        timer, cow = [], []
+        for sample in group.values():
+            counters = {}
+            for boundary in ("before", "after"):
+                data = sample[boundary]
+                rows = data.get("/proc/interrupts", "").splitlines()
+                for row in rows:
+                    if row.endswith(" timer") or row.endswith(" arch_timer"):
+                        counters[boundary] = sum(map(int, row.split()[1:5]))
+            if len(counters) == 2:
+                timer.append(counters["after"] - counters["before"])
+            if system == "breenix":
+                before, after = [sample[boundary].get("/proc/cowinfo", "").split()
+                                 for boundary in ("before", "after")]
+                if before[:1] == after[:1] == ["total_faults"]:
+                    cow.append(int(after[1]) - int(before[1]))
+        print("    median timer interrupts:", median(timer) if timer else "unavailable")
+        if cow:
+            print("    median system-wide COW faults:", median(cow))
 
 
 def main(before, after):

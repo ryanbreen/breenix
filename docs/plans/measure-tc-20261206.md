@@ -13,5 +13,6 @@ half. bcc runs once per guest round, and the other packages run three times.
 The Linux round also runs the pinned Breenix compiler with its exact driver,
 sysroot, libc, loader and bld on a private Linux disk. The crossover invokes
 the Breenix-target build through Linux Cargo. A measurement launcher supplies
-the private interpreter startup field at exec and detaches before user code
-runs. Native Breenix keeps its staged Cargo.
+the private interpreter startup field and translates Breenix's thread-start
+calling convention around Linux's ARM64 clone. Ordinary syscalls pass through
+without trace stops. Native Breenix keeps its staged Cargo.

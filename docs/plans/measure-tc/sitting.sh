@@ -81,8 +81,11 @@ run_half() {
     local source="$1" run="$2" series
     "$here/sitting.sh" --launch "$source" "$run"
     series="$HOME/Library/Caches/breenix-devbox/bench-series/$run"
-    vigil-cli breenix bench record --file "$series-linux.series.json" \
-        --file "$series-breenix.series.json"
+    local inputs=(--file "$series-linux.series.json" --file "$series-breenix.series.json")
+    if [ -f "$series-crossover-linux.series.json" ]; then
+        inputs+=(--file "$series-crossover-linux.series.json")
+    fi
+    vigil-cli breenix bench record "${inputs[@]}"
 }
 
 run_half "$before" "$2"
