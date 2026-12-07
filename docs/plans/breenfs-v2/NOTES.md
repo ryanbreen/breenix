@@ -230,6 +230,61 @@ fresh session:
 - **Measurement worktree:** a detached worktree beside this one (`fs-v2-headrig-20261206`)
   holds the head being measured, so gate and rig runs do not build an edited tree.
 
+## DEV-299 round (2026-12-07)
+
+Brief: DEV-299 (3b-3g) on this branch; the journal (M1, 5a, 3f) is being carved into its own PR
+(`fs/breenfs-journal-20261207`, #3604) by another lane. When that merges, merge origin/main and
+keep main's version of the overlapping files. State for a fresh session:
+
+- **Corrections to the previous round.** The write's 6.3 us "outside its operation" was a
+  clock mismatch: spans read the host's wall clock, syscall times the simulator's virtual clock
+  (`mutation_cost::now` now reads the installed host clock first). On one clock the write's time
+  was waiting: writes refused space while N was frozen parked until N's install. The "worker
+  held the mount lock 44.6 ms" was the device publication lock across write-cached and flush,
+  which no foreground call takes; the worker's state-lock holds are about 1.7 us each (design 6).
+  The simulator now names the state lock by address (`measurement::state_lock`) and no longer
+  lets the publication lock delay foreground attempts.
+- **3b (done, bc49da51a):** no state lock across apply (the front list is applied in
+  `prepare_attempt`); a frozen generation's grants settle at its preparation (`settle_prepared`,
+  host test `journal_frozen_grants_settle_at_preparation`); write-path stage marks
+  (`write-entry`, `-admit`, `-pages`, `-inode`, `-copy`, `-attrs`).
+- **3c (done):** `MountState::open_grants_due` counts only the open generation's grants on a
+  journalled mount. Front-end grants are priced on the set of tree nodes the changed objects'
+  key ranges reach (`btree::object_nodes`), and a write to a front-created file joins that
+  bound (`front_data_grant`) (design 7.1).
+- **3d (done):** calibration reports the mmap row with `"gated": false`.
+- **Step 3 (re-judged, targets not met):** design 7.1's attribution table. Rows at bc49da51a,
+  loaded host: create 12.07 us (4.9), unlink 6.51 (3.2), stat 1.530 (0.62), fsync 0.104 ms;
+  crash small 196/0, ENOSPC 8/8. Create's parts are each about a microsecond (namei 2.75, the
+  front create 4.14, descriptor and syscall 1.30, write 3.73). Rig check 2 not taken. Design
+  12 Q16 asks whether the targets should be re-set per part.
+- **3f (735 invalidations):** 606 are the small-files case's own setup and removal (101
+  mkdirs, 101 removals, 3 each), which the rig's capture window holds and the timed loops do not
+  (simulator `invalidations_whole` 70,606; design 9.5). Per-site counters
+  (`path_invalidations`, profile kernels and the simulator) split the remaining 129 in the
+  sitting.
+- **Sitting 3 (DEV-299(3e, 3f)), predictions written before it ran.** Plan: one hold of
+  `breenix-bench-sitting` (`sitting3.sh` in the cache directory). The walk is profiled (8
+  samples) on 659ce0706 (hl-buddy's commit) and on 8cfc841dd (hl-main's) with the
+  profile-only site counters as a scratch commit (8218e4296, not pushed); 8 unprofiled
+  small-files samples on that tree give the counters. Predictions: (W1) the walk's EL0 time
+  differs by 3% or less between the commits, so the rise is in the kernel; (W2) getdents64's
+  per-call time is higher on 8cfc841dd and covers at least 60% of the 0.14 ms median rise;
+  if instead a checkpoint the creates requested overlaps the walk, the walk samples with
+  commits show it (W3), and if the directory opens rose, openat's time shows it (W4). (I1) the
+  129 invalidations beyond the case's 70,606 are mostly touches (reads' atime in the window),
+  with names at most 10 and attrs plus replace at most 30 (the 3 creates, 2 renames and 3
+  setattrs outside the case directory).
+- **Simulator tools added:** `sys.<call>.<part>` (open.namei, open.create, unlink.fs,
+  stat.cached); `holds.<label>` (mount-lock holds by phase); `invalidations_whole` and
+  `invalidation_sites_whole` in the sitting's per-sample JSON. Cache-directory helpers
+  (`~/Library/Caches/fastr-rollout/2026-12-07/breenfs-v2/`): `runfull.sh NAME [env]`,
+  `runchecks.sh NAME [SET]`, `scripts/attr.py RUN.json`, `kbuild.sh`, `scripts/invdelta.py
+  SITTING_DIR CASE` (counter deltas per sample of a sitting's captures), `scripts/hlrows.py`
+  (both headlines' rows).
+- **Temporary diagnostics used and removed:** `diag_create.py apply|undo` splits the front
+  create's operation.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

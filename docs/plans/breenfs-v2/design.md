@@ -502,10 +502,27 @@ through a fallback (4.3, 10). Triggers:
 
 Rules:
 
-- **Count only the open generation (#3588).** A frozen generation's grants are not counted
-  toward the next checkpoint, and an install does not by itself freeze the next generation.
-  With both N's and N+1's grants compared with half of free space, N's alone usually crossed
-  the line, and up to 7 commits cascaded in one bbench round.
+- **Count only the open generation (#3588, DEV-299(3c)).** A frozen generation's grants are not
+  counted toward the next checkpoint, and an install does not by itself freeze the next
+  generation. With both N's and N+1's grants compared with half of free space, N's alone
+  usually crossed the line, and up to 7 commits cascaded in one bbench round. Built for
+  journalled mounts: `MountState::open_grants_due` compares the open generation's grants
+  (`state.grants.blocks`) with half of free space above the reserve, for both the front end's
+  request and `finish_metadata`'s; a v1 mount keeps the outstanding total.
+- **A frozen generation's grants settle at its preparation (DEV-299(3b)).** Once N's
+  preparation succeeds, its superblock fixes how many FREE blocks N's install takes; N's grants
+  beyond that are released before N's writes (`settle_prepared`), and waiting callers are woken.
+  N+1 takes FREE blocks in its own preparation, after N installs (a freeze waits while `pending`
+  is set), so releasing them early cannot let two generations count the same block. A caller
+  refused space while N is frozen therefore retries at N's preparation rather than at N's
+  install. Host test `journal_frozen_grants_settle_at_preparation`: paused at N's first write,
+  the ledger holds exactly the open generation's grants plus what N's install takes (without
+  the settlement, 184 blocks were held for 12 consumed).
+- **The checkpoint holds no state lock across apply.** The front end's deferred list is applied
+  to the preparation copy in `prepare_attempt`, outside the state lock; the worker's state-lock
+  holds in small-files are about 1.7 us each (1,479 holds, 2.56 ms in total, iteration 54). The
+  44.6 ms quoted earlier as the worker's mount-lock hold was the device publication lock held
+  across write-cached and flush, which no foreground call takes.
 - **Checkpoints run in the background.** Their preparation (reap, space-tree apply, writes)
   runs in the worker without the mount lock, as v1's preparation does. A finding from the
   A/B (iteration 6): with fsync no longer committing, the orphans that earlier rows left are
@@ -574,16 +591,24 @@ simulator with `BREENFS_SIM_FRONT=1` beside `BREENFS_SIM_JOURNAL=1`.
 - **Checkpoint.** `finish_freeze` moves the list to the frozen generation;
   `prepare_attempt` applies it to the preparation copy before anything else, in order. Install
   drops the overlay entries of the installed generation.
-- **Space.** A generation's K deferred keys are priced once per generation with no walk per
-  operation: at most min(K x (h + 2), FS nodes + growth) node copies, where the FS nodes are
-  counted from the internal nodes at the generation's first front-end grant
-  (`Files::tree_nodes`) and growth is a split per 16 new keys at each level. Each operation
-  is granted the increase of that bound (`MountState::front_grant`).
+- **Space (DEV-299 round).** A generation's front-end grant is priced on the set of tree nodes
+  its changes can copy. Each object a change touches (the directory, the new or removed inode,
+  the orphan list) is walked once per generation, from the open view's root down the children
+  whose key range can hold that object's items, without reading leaves
+  (`btree::object_nodes`, `Files::front_object_nodes`); the nodes not already copied in the
+  open generation join the generation's set. The bound is that set, plus a split per 16 new keys
+  at each level, priced with the SPACE changes those copies make (`front_budget`); each
+  operation is granted the bound's increase (`MountState::front_grant`). A data write to a
+  file whose create the open generation's front end holds joins the same bound: its EXTENT keys
+  and SPACE changes are added and its data blocks granted (`front_data_grant`), rather than
+  pricing its own uncopied path (777 blocks a write while a checkpoint was frozen). Full scale:
+  about 1,100 priced nodes for 60,000 creates and 60,000 unlinks, against a bound that had
+  reached 1.63 M blocks for one generation.
 - **Bound.** At 16,384 deferred changes (`FRONT_MAX`) a create or unlink waits for the next
   freeze and then takes the front path again; the front end asks for a checkpoint at half that.
 
-Results, full scale, journal on, small-files per call (10,000 each), journal only against
-journal plus front end (iteration 50):
+Results of the first cut (iteration 50, superseded by the attribution below), full scale,
+journal on, small-files per call (10,000 each), journal only against journal plus front end:
 
 | Call | Journal only | With the front end |
 |---|---|---|
@@ -597,9 +622,33 @@ The front end removes the B-tree edit and the reservation walks from create and 
 designed. The create row (`std::fs::write`: open, write, close) does not improve, because the
 write after the create got slower: it waits on the mount lock and for installs while the
 case's checkpoints run, and it spends 6.3 us per call outside its operation span, against
-about 0 without the front end (sys.write 4.63 us, operation 5.03 us). That time is not yet attributed. stat got slower for the same
+about 0 without the front end (sys.write 4.63 us, operation 5.03 us). stat got slower for the same
 contention, as far as the counters show; its path-cache hit (23-24 locks, 1.18 us) is
 unchanged by the overlay, so the 0.62 us target needs namei work as well (10.2).
+
+**Attribution (DEV-299 round, iterations 52-61).** The 6.3 us was two things. Span times had
+been read from the host's wall clock while syscall times are on the simulator's virtual clock;
+on one clock the write's time was its `wait` (about 15 us): writes refused space while N was
+frozen, each parked until N's install. The refusals came from the front-end bound (1.63 M blocks
+for one generation) and from each write pricing its own path (777 blocks). Both are fixed
+above, and N's grants now settle at its preparation (6). Write-path stage marks
+(`write-entry`, `write-admit`, `write-pages`, `write-inode`, `write-copy`, `write-attrs`, in
+profile kernels and the simulator) attribute what remains. Per call at bc49da51a, full scale,
+journal and front end on, host load 24 to 47 (rows move 10-30% with load, 9.3):
+
+| Call | Time | Parts |
+|---|---|---|
+| open (create) | 8.19 us | namei 2.75; filesystem create 4.14 (the overlay insert with the new node and open file 1.61, the checks before the grant 1.12, finish_create_open 1.07, edited 0.34, reservation 0.34); syscall, copy-in, credentials and descriptor install 1.30 |
+| write | 3.73 us | pages 1.25, reservation 0.63, admit 0.44, copy 0.37, inode 0.36, entry 0.32, wait 0.29, attrs 0.12 (iteration 56) |
+| close | 0.31 us | |
+| unlink | 6.49 us | filesystem 4.66 (inode-edit 1.77, wait 0.80, reservation 0.70); namei and the rest 1.83 |
+| stat | 1.53 us | path-cache hit 0.72; syscall, copy-in and credentials 0.28 modeled; the rest 0.53 |
+
+Rows: create 12.07 us (target 4.9), unlink 6.51 (3.2), stat 1.530 (0.62), fsync 0.104 ms (M1's
+0.37 ms). No single part closes the gap: each of create's parts outside B-tree work is a
+microsecond or so (10.2's floor assumed 0.3 us for the overlay update and record append; the
+front create's operation is 4.1 us), and namei, the descriptor and the write are each larger
+than the row's whole budget allows. The targets are not met, so rig check 2 was not taken.
 
 ## 8. Memory interface (FS and memory sub-lanes)
 
@@ -774,6 +823,22 @@ The gate at 5b6aaab (5a), quiet host (load 7.37 -> 7.92), against rig check 1's 
 Crash full 29,142/0 (journal off, the gate's configuration), ENOSPC and faults pass. Verdict:
 fail (the mmap row and three counters); six rows are quotable under 3g.
 
+### 9.5 The gate after DEV-299 (3d, 3e, 3f)
+
+- **The mmap row is reported, not gated (3d),** until M3 changes mapping: calibration skips
+  `memory.driver-mmap` rows (`"gated": false`), and the rig's headline still carries the row.
+- **The invalidation counter's window.** The rig's small-files capture (fs-before and fs-after
+  around bbench) spans the whole case: the sample directory's 100 shard directories and the case
+  directory are made before the timed loops and removed after them. The simulator now counts
+  that window too (`invalidations_whole`): 70,606 against 70,000 for the timed loops, 3 per
+  mkdir and 3 per removal (101 each). Of the rig's 70,735, 606 are therefore the case's own
+  setup and removal. In the sitting 2 captures (main, 8 samples), the remainder is 129 in the
+  quiet samples (735, 735, 735 and 741) and more where more background activity ran (749, 758,
+  871 with 11-35 commits); each sample also made 3 creates, 6 writes, 2 renames, 3 setattrs and
+  10 fsyncs outside the case directory. Profile kernels and the simulator now count
+  invalidations by site (`path_invalidations name attrs replace touch`); the simulator's whole
+  case is name 10,101, attrs 30,303, replace 30,202, touch 0.
+
 ## 10. M1 results
 
 ### 10.1 Against the M1 targets
@@ -897,9 +962,13 @@ host tests run in vfs-host-tests (recovery_step.rs).
 - The front end covers regular-file create, a closed file's last unlink and those files'
   inode edits; mkdir, rmdir, rename, link, setattr and xattr settle the front end and take the
   tree path, and the path cache is still invalidated on mutation (7.1).
-- Front-end space is priced per generation from a count of the FS tree's nodes taken once per
-  generation (an internal-node walk), not from 4.2's constants alone, since the constants
-  priced each create as if it copied its own path (about 600 blocks), which the ledger refused.
+- Front-end space is priced per generation on the set of tree nodes its objects' key ranges
+  reach (one walk per object per generation, 7.1), not from 4.2's constants alone, since the
+  constants priced each create as if it copied its own path (about 600 blocks), which the
+  ledger refused; the per-generation FS node count is gone (Q15).
+- The 735 invalidations were attributed mostly off the rig (DEV-299(3f)): the simulator's
+  whole-case window and sitting 2's captures account for 606 (9.5); the sitting only splits the
+  remainder by site.
 
 ## 12. Open questions for design review
 
@@ -924,31 +993,25 @@ constants are confirmed against btree.rs before D10 retires.
 9. **A simulator that overlaps the checkpoint with fsync.** Done: the worker passes run on
    a second host thread that hands over at each device wait and contended lock (design 9.3,
    iterations 33-34); the gate was rerun with it.
-10. **The mmap row.** Sitting 2 took the file-map profile (9.4): it bounds the timed mmap's
-   whole syscall at 3 us but cannot split the filesystem part from the VMA work, since its
-   14 mmap calls share one syscall row. Should the next sitting add a stage mark around the
-   file's mapping hook (a profile-feature counter, as the mutation phases are), or should the
-   gate drop the mmap row until M3 changes mapping?
+10. **The mmap row.** Decided by DEV-299(3d): the gate drops the mmap row until M3 (9.5).
 11. **5a's crash mode.** Decided by DEV-298(3b): seeded random subsets per epoch and
    single-block drops of each multi-block write (11, 3.4). The result is 0 failures, so 5a
    keeps one flush per fsync.
 12. **The gate's counter references.** Decided by DEV-298(3d): sitting 2 re-measured the
    fresh sequential counters on main 35bb0df7d, and 12 publications and 24 flushes stand (9.4),
-   so the simulator's 8 and 16 are a model gap. Open: the invalidation counter's 735 events
-   outside the case are still unattributed.
-13. **The front end's create row.** create and unlink lost their B-tree edits and walks
-   (7.1), but the create row is 21.1 us at full scale against 16.4 without the front end,
-   because the following write waits and spends 6.3 us outside its operation while the case's
-   three checkpoints run (0 run there without the front end). Is the next step to attribute that
-   write time (a dirty-charge or writeback stage mark), or to move the checkpoint's own
-   foreground cost first (the worker held the mount lock 44.6 ms in the case)?
-14. **The walk row.** A readdir right after the creates no longer settles the front end
-   (`front-readdir` case), but the walk row is 59 ms per 10,000 against 1.7, since the
-   checkpoint the creates requested runs during the walk. The row has no rig reference; should
-   the gate add one before the front end is judged on it?
-15. **Front-end grants.** The per-generation bound counts the FS tree's nodes once per
-   generation. On a large tree that count is about one read per 441 nodes; is that acceptable
-   at M2, or should the count be kept current by the tree edits as SPACE's node count is?
-   Its publication trigger is `finish_metadata`'s: the outstanding grants, a frozen
-   generation's included, against half of free space; #3588 found that comparison cascades
-   checkpoints, so the checkpoint scheduler should count just the open generation's grants.
+   so the simulator's 8 and 16 are a model gap. The invalidation counter's 735 (DEV-299(3f)):
+   606 are the case's setup and removal, which the rig's window holds (9.5).
+13. **The front end's create row.** Decided by DEV-299(3b): no state lock across apply, no
+   parking until install, stage marks on the write path. Done (6, 7.1); the write is 3.7 us
+   with a 0.29 us wait, and create's row is 12.1 us, limited by parts each about a microsecond.
+14. **The walk row.** Decided by DEV-299(3e): profile main's walk rise in the next sitting and
+   add the walk row to the gate from that profile (9.5).
+15. **Front-end grants.** Decided by DEV-299(3c): the trigger counts only the open
+   generation's grants (6). The FS node count went too: grants are priced on the nodes the
+   changed objects can copy (7.1).
+16. **The M2 targets.** With the B-tree work and the waits gone, create's row is a sum of parts of
+   about a microsecond each (namei 2.75, the front create 4.14, the descriptor and syscall 1.30,
+   the write 3.73 us), and stat's 0.62 us target is below the path-cache hit plus the modeled
+   syscall entry, copy-in and credentials (0.72 + 0.28 us). Should M2's targets be re-set per
+   part (the filesystem's own operation against Linux's), with namei, descriptor and
+   path-cache work owned by the VFS lanes, or should the front end take on those parts?
