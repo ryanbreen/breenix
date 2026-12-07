@@ -46,7 +46,11 @@ and the [Rust PGO reference](https://doc.rust-lang.org/rustc/profile-guided-opti
 The hosted builds use Rust bootstrap stage 2, with the pinned fork's Mac
 twin as the bootstrap seed. The hosted standard library carries LLVM
 bitcode so the stage-2 driver can use ThinLTO. The LLVM build uses Clang
-20.1.8 with the K4 target list and C++ runtime. A small ARM64 link probe
+20.1.8 with the K4 target list and the K3 C++ runtime rebuilt as PIC. The
+private C++ archive omits the `charconv` object, which requires another
+libc's headers and has no entries in the pinned K5 driver link map.
+Artifact validation rejects drivers that import any symbol from that
+object. A small ARM64 link probe
 combined Rust and Clang IR instrumentation with ThinLTO and produced the
 profile sections and runtime initializer. Profile writing is checked in the
 guest before training.
@@ -65,7 +69,7 @@ qualify, prefer the build that moves more rows down and use build time to
 break a tie.
 
 The rig built and stamped the detached baseline at
-`92145fc1f64d8b697c92f73a8ae6ee2fed7ad9bf`. To keep that build inside the
+`471ef2f8209471fc288b3cdac322a8c4b0cc1df9`. To keep that build inside the
 clean-room boundary, staging reused the opaque BusyBox executable from a
 previous standard image and checked its contents and required applets
 before installation.
