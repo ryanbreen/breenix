@@ -3,8 +3,9 @@
 DEV-299(4) calls for two hosted toolchains at matched release settings. The
 [T-C measurement](measure-tc-20261206.md) found that the hosted compiler used
 1.233–1.339× the distributed nightly's user CPU on Linux, while running the
-same compiler on Breenix used 0.977–0.984× its Linux user CPU. This experiment
-tests whether release build settings and PGO recover the wall-time gap.
+same compiler on Breenix used 0.977–0.984× its Linux user CPU. The release
+control moved five wall-time rows down. PGO moved all seven down. Neither
+candidate moved a row up, so the ARM64 staging pins select PGO.
 
 ## Build settings
 
@@ -63,6 +64,44 @@ profiles. The merged file records executed functions from LLVM and
 `rustc_interface`. Its SHA-256 is
 `165f9b12207b831ee20236c983c609bffbc43dffa5a7cd432a0f496d7e438f0f`.
 
+## Build recipe and time
+
+Use [the release LLVM builder](../../scripts/rust-host/build_release_llvm.py)
+with the prepared K4 source directory, K3 Breenix C++ headers, LLVM 20 tools
+and ELF LLD. Its `control` mode uses the release flags without a profile.
+Use `instrumented --profile <raw-directory>` to add Clang IR instrumentation
+and `pgo --profile <merged-profile>` to consume the merged profile. The
+stage-2 Rust bootstrap receives `--rust-profile-generate <raw-directory>`
+or `--rust-profile-use <merged-profile>` for the corresponding mode.
+
+Keep the K5 bootstrap and linker inputs and set the Rust options in the
+table above. Point `build.cargo` at
+[the stage-2 Cargo wrapper](../../scripts/rust-host/stage2_cargo.py) and
+set `BREENIX_RELEASE_MODE` to the corresponding LLVM mode. Set
+`BREENIX_RELEASE_CARGO` and `BREENIX_RELEASE_FORK` to the bootstrap Cargo
+and pinned fork paths. Set `BREENIX_RELEASE_CARGO_PATCHES` and
+`BREENIX_RELEASE_CARGO_LOCK` to the K5 build-local Cargo config and lockfile.
+Use `BREENIX_RELEASE_SEED_STD` when the stage-0 compiler needs the K5 hosted
+std seed and `BREENIX_RELEASE_NATIVE_LIBC` when the Mac std build needs its
+separate Rust libc bindings. Run `x.py build --stage 2 compiler/rustc` with
+the resulting bootstrap config.
+
+The stage-2 driver links an unwind object compiled against its own hosted
+sysroot. It resolves strong imports at link time. The staging records pin
+the selected ARM64 compiler and driver while keeping the original K7 Cargo
+build receipt, Mac twin and E6 target inputs.
+
+| Toolchain | Elapsed build time |
+| --- | ---: |
+| Control | 4 h 20 m 03 s |
+| PGO, including instrumentation and training | 5 h 31 m 44 s |
+| PGO profile-use phase | 1 h 10 m 10 s |
+
+Elapsed times start at the first LLVM build for each configuration and
+include build pauses and recovery. The control repair reused the same
+Rust ThinLTO objects for the corrected ELF link. The profile-use LLVM build
+took 56 m 41 s while Rust built in parallel.
+
 ## Proof
 
 Each comparison uses its own detached `origin/main` and candidate rig run.
@@ -82,26 +121,36 @@ clean-room boundary, staging reused the opaque BusyBox executable from a
 previous standard image and checked its contents and required applets
 before installation.
 
+All four halves ran under one `breenix-bench-sitting` lock. Guest starts
+had one-minute loads from 5.35 to 8.47 and no `restic` process. The control
+after commit was `fbdd07966ab93def59037a6c8ac917d8ae8d09e9`, and the PGO
+after commit was `bb2e2e61b97581b14ed69bbaa218f3908a75c26f`. Each half
+recorded its `-linux` and `-breenix` series in Vigil under PR #3605. The run
+IDs were `tc-pgo-20261207-control-before`, `tc-pgo-20261207-control-after`,
+`tc-pgo-20261207-pgo-before` and `tc-pgo-20261207-pgo-after`.
+
+Each value below is a paired Breenix/Linux wall-time ratio. Lower is faster.
+
 ### Control versus main
 
 | Row | Main median [95% interval] | Control median [95% interval] | Result |
 | --- | ---: | ---: | --- |
-| `compile.bcc` | — | — | Pending |
-| `compile.bld` | — | — | Pending |
-| `compile.bobj` | — | — | Pending |
-| `compile.bmake` | — | — | Pending |
-| `compile.hello-object` | — | — | Pending |
-| `compile.yes-dev-box` | — | — | Pending |
-| `process.rustc-first-output` | — | — | Pending |
+| `compile.bcc` | 1.2741 [1.2610, 1.3184] | 1.1921 [1.1693, 1.2193] | moved down |
+| `compile.bld` | 1.2761 [1.2704, 1.3125] | 1.1767 [1.1551, 1.2690] | moved down |
+| `compile.bobj` | 1.3433 [1.3165, 1.3824] | 1.1990 [1.1897, 1.2170] | moved down |
+| `compile.bmake` | 1.2643 [1.2543, 1.2815] | 1.1486 [1.0748, 1.2008] | moved down |
+| `compile.hello-object` | 1.1795 [1.1167, 1.2106] | 1.0784 [1.0210, 1.0955] | moved down |
+| `compile.yes-dev-box` | 1.3361 [1.3249, 1.4417] | 1.2097 [1.0885, 1.3257] | no change |
+| `process.rustc-first-output` | 1.3476 [1.2859, 1.3867] | 1.2775 [1.1189, 1.3339] | no change |
 
 ### PGO versus main
 
 | Row | Main median [95% interval] | PGO median [95% interval] | Result |
 | --- | ---: | ---: | --- |
-| `compile.bcc` | — | — | Pending |
-| `compile.bld` | — | — | Pending |
-| `compile.bobj` | — | — | Pending |
-| `compile.bmake` | — | — | Pending |
-| `compile.hello-object` | — | — | Pending |
-| `compile.yes-dev-box` | — | — | Pending |
-| `process.rustc-first-output` | — | — | Pending |
+| `compile.bcc` | 1.2952 [1.2718, 1.3055] | 1.0499 [1.0434, 1.0792] | moved down |
+| `compile.bld` | 1.2774 [1.2766, 1.2923] | 1.0355 [1.0246, 1.0395] | moved down |
+| `compile.bobj` | 1.3612 [1.3209, 1.3887] | 1.0725 [1.0655, 1.0913] | moved down |
+| `compile.bmake` | 1.2320 [1.2290, 1.2393] | 0.9932 [0.9919, 1.0122] | moved down |
+| `compile.hello-object` | 1.2061 [1.1233, 1.2706] | 1.0124 [1.0034, 1.0538] | moved down |
+| `compile.yes-dev-box` | 1.3374 [1.3024, 1.3736] | 1.1345 [1.1163, 1.1430] | moved down |
+| `process.rustc-first-output` | 1.4347 [1.4069, 1.4622] | 1.1646 [1.1495, 1.1900] | moved down |
