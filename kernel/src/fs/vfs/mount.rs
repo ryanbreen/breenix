@@ -373,6 +373,10 @@ impl NamespaceView {
         (self.mount, self.root)
     }
 
+    pub(crate) fn snapshot_root(&self) -> Option<(usize, u64)> {
+        (!self.live).then_some((self.mount, self.root))
+    }
+
     /// As `filesystem(id)`; only a copied view's namespace root is held.
     pub fn filesystem(&self, id: usize) -> Result<Arc<dyn FileSystem>, Errno> {
         if id == self.mount && !self.live {

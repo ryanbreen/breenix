@@ -55,13 +55,6 @@ pub fn target(resolved: &Resolved<Vec<u8>>) -> Result<(Arc<dyn FileSystem>, Arc<
     held(resolved.handle().ok_or(Errno(ENOENT))?)
 }
 
-#[cfg(not(test))]
-pub fn lookup_parent(
-    resolved: &Resolved<Vec<u8>>,
-) -> Result<(Arc<dyn FileSystem>, Arc<VNode>), Errno> {
-    held(resolved.lookup_parent().ok_or(Errno(ENOENT))?)
-}
-
 /// Reuse the retained incarnation without reopening by inode number.
 pub fn held(node: &Arc<VNode>) -> Result<(Arc<dyn FileSystem>, Arc<VNode>), Errno> {
     Ok((node.filesystem.clone(), node.clone()))

@@ -38,6 +38,8 @@ pub struct Sample {
     pub mmap: Timed,
     /// Kernel spin-lock acquisitions in the stat loop.
     pub stat_locks: u64,
+    pub vfs_pieces: Option<VfsPieces>,
+    pub create_components: usize,
     /// Kernel-format counter text per case, before and after its timed part.
     pub counters: Vec<(String, super::counters::Snapshot, super::counters::Snapshot)>,
 }
@@ -95,6 +97,12 @@ pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample
     let dir = sample_dir(world, name);
     let paths = make_paths(world, &dir, count, false);
     let before = super::counters::Snapshot::take(world);
+    if std::env::var_os("BREENFS_SIM_VFS_PIECES").is_some() {
+        world.vfs_pieces = Some(VfsPieces::default());
+        out.create_components = paths.iter().map(|path| {
+            path.split(|&byte| byte == b'/').filter(|name| !name.is_empty()).count()
+        }).sum();
+    }
     out.create = timed(world, count as u64, |world| {
         for (i, path) in paths.iter().enumerate() {
             trace(world, "create", i);
@@ -107,6 +115,7 @@ pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample
             assert_eq!(world.stat(path).expect("stat"), 128);
         }
     });
+    out.vfs_pieces = world.vfs_pieces.take();
     let stat_locks = crate::counted_mutex::take_acquisitions();
     out.stat_locks = stat_locks;
     // Give the counts back to the case's running total.

@@ -331,6 +331,20 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
     };
     let crash_json = plan.crash.map(super::crash::run);
     let enospc_json = plan.enospc.then(|| json!({"enospc": super::crash::enospc(None), "faults": super::crash::faults()}));
+    let vfs_pieces: Vec<_> = samples.iter().filter_map(|sample| {
+        let pieces = sample.vfs_pieces.as_ref()?;
+        Some(json!({
+            "create_namei_ns_per_open": pieces.open_namei_ns as f64 / sample.create.ops as f64,
+            "create_namei_ns_per_component": pieces.open_namei_ns as f64 / sample.create_components as f64,
+            "cached_stat_ns_per_hit": (pieces.cached_stats != 0)
+                .then(|| pieces.cached_stat_ns as f64 / pieces.cached_stats as f64),
+            "cached_stat_hits": pieces.cached_stats,
+            "stats": sample.stat.ops,
+            "fd_install_modeled_ns": super::costs::FD_INSTALL_NS,
+            "path_syscall_modeled_ns": super::costs::SYSCALL_NS
+                + super::costs::CREDS_SNAPSHOT_NS + super::costs::PATH_COPY_IN_NS,
+        }))
+    }).collect();
     let mut run = json!({
         "image": image.file_name().map(|n| n.to_string_lossy().to_string()),
         "scale": format!("{:?}", plan.scale),
@@ -348,6 +362,9 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
         "event_cost_ns": report::round(engine::with(|engine| engine.event_cost_ns)),
         "spikes": json!({"minimal_fsync": super::spikes::minimal_fsync(32)}),
     });
+    if !vfs_pieces.is_empty() {
+        run["vfs_pieces_each"] = json!(vfs_pieces);
+    }
     run["wall_secs"] = json!(report::round(started.elapsed().as_secs_f64()));
     report::print_table(&run);
     if let Some(out) = json_out {
