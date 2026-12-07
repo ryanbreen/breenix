@@ -1139,6 +1139,11 @@ struct MountState<W: Wait + 'static> {
     retained_batches: u64,
     retaining_for_sync: usize,
     reservation_pressure: bool,
+    // The orphans the open view held at the last freeze, or fewer once the
+    // reclaim that freeze prepared lowered the count (`ORPHAN_BACKLOG`).
+    orphan_floor: usize,
+    // A namespace edit woke the worker for the orphan backlog since then.
+    orphans_asked: bool,
     // The open generation's custody (601(2)); freeze moves each whole.
     touches: OrderedMap<u64, Arc<TouchedTimes>>,
     dirty: OrderedMap<u64, GenPages>,
@@ -1476,6 +1481,17 @@ type StaleViews<W> = (FilesView<W>, Option<Arc<FrozenPages>>, Option<FilesView<W
 /// install (x11c M2). A holder's own call records at most a few changes, so
 /// the replay still gains on the record.
 const MATERIALIZE_STEPS: usize = 8;
+/// Orphans past the floor at which an fsync's journal entry asks the worker
+/// for a checkpoint (DEV-302(4)). Only checkpoint preparation reclaims an
+/// orphan; until then its ORPHAN and INODE items stay in the FS tree that
+/// lookups and directory reads descend. With the journal, fsync no
+/// longer checkpoints, and an unlink-heavy load left tens of thousands of
+/// orphans in the tree until the 5 s interval.
+const ORPHAN_BACKLOG: usize = 1024;
+/// Orphans past the floor at which an unlink asks for the checkpoint itself,
+/// for loads that do not fsync. Higher than `ORPHAN_BACKLOG`, so a burst of
+/// unlinks is not interrupted by checkpoints a following fsync can ask for.
+const ORPHAN_LIMIT: usize = 16 * 1024;
 /// Maximum detached node notifications processed per retain-open hold (E24 607).
 pub(crate) const RETAIN_OPEN_STEPS: usize = 8;
 /// The open generation's Files view (E24 coordinator 597/601). Normally it is
@@ -2382,6 +2398,24 @@ impl<W: Wait> MountState<W> {
             NodeKind::Directory => Err(Errno(EISDIR)),
             _ => Err(Errno(EINVAL)),
         }
+    }
+    /// Whether the open view holds `backlog` orphans past the floor, which
+    /// first follows the count down to what the last reclaim left; and the
+    /// orphans it holds.
+    fn orphan_backlog(&mut self, backlog: usize) -> (bool, usize) {
+        let held = self.files.files.orphans_held();
+        self.orphan_floor = self.orphan_floor.min(held);
+        (held >= self.orphan_floor.saturating_add(backlog), held)
+    }
+    /// Ask the worker for the checkpoint that reclaims the orphans once
+    /// `backlog` of them gathered. Returns whether this asked.
+    fn ask_for_orphans(&mut self, backlog: usize) -> bool {
+        if self.orphans_asked || !self.orphan_backlog(backlog).0 {
+            return false;
+        }
+        self.orphans_asked = true;
+        self.signal.worker.wake();
+        true
     }
     /// One bounded share of the node notifications. ENOMEM means a replay
     /// page was refused; the untaken notifications stay queued for a later
@@ -4658,6 +4692,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 retained_batches: 0,
                 retaining_for_sync: 0,
                 reservation_pressure: false,
+                orphan_floor: 0,
+                orphans_asked: false,
                 touches: OrderedMap::new(),
                 dirty: OrderedMap::new(),
                 dirty_nodes: OrderedSet::new(),
@@ -5316,6 +5352,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.finish_metadata(&[dir, victim], grant, result)?;
         } else {
             state.edited(&[dir, victim], Ok(()))?;
+        }
+        if !directory {
+            state.ask_for_orphans(ORPHAN_LIMIT);
         }
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
@@ -6410,7 +6449,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let share = pool.limits().mount_background(pool.writers());
                 state.dirty_bytes != 0 && (asked || reaches_background(state.dirty_bytes, share))
             };
-            if !state.policy.due(now_ns, background, fsync || force || reservation_pressure, pressure) {
+            // An ask stays until the freeze that answers it.
+            let held = state.orphan_backlog(ORPHAN_LIMIT).1;
+            let orphans = state.orphans_asked;
+            if !state.policy.due(now_ns, background, fsync || force || reservation_pressure, pressure, orphans) {
                 return Ok(false);
             }
             // The write group with its pressure callback, and the shared slot
@@ -6445,6 +6487,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 state.fail("deferred-namespace", error);
                 return Err(Errno(EIO));
             }
+            // This checkpoint's preparation reclaims the closed orphans held
+            // now; the backlog counts from them.
+            let floor = core::mem::replace(&mut state.orphan_floor, held);
+            state.orphans_asked = false;
             match self.freeze(state, now_ns, prefix) {
                 Ok(frozen) => {
                     if empty_freeze.is_some() {
@@ -6454,7 +6500,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 // freeze refuses memory only before any map moves (review C3):
                 // the generation is still open, as after a refused write group.
-                Err(Errno(ENOMEM)) => return refused(state, Errno(ENOMEM)),
+                Err(Errno(ENOMEM)) => {
+                    state.orphan_floor = floor;
+                    return refused(state, Errno(ENOMEM));
+                }
                 Err(error) => {
                     self.latch_overlay();
                     state.fail("freeze", error);
@@ -7322,6 +7371,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 self.inner.signal.requested.store(true, Ordering::Release);
                 drop(guard);
                 self.inner.signal.worker.wake();
+            } else {
+                // The entry left the orphans to a checkpoint: ask for it at
+                // this sync point once they gathered (DEV-302(4)).
+                state.ask_for_orphans(ORPHAN_BACKLOG);
             }
             return Some(Ok(flushed));
         }
@@ -9175,6 +9228,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 state.finish_metadata(&objects, grant, result)?;
             }
             None => state.edited(&objects, Ok(()))?,
+        }
+        if replaced.is_some() {
+            state.ask_for_orphans(ORPHAN_LIMIT);
         }
         let orphan = replaced.and_then(|ino| Self::take_orphan_cache_pin(&mut state, ino));
         if let Some(ino) = replaced {

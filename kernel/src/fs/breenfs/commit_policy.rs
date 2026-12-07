@@ -17,8 +17,9 @@ impl CommitPolicy {
     }
     /// Whether the open generation freezes now: its interval passed, its
     /// dirty pages passed the mount's share of `background`, an fsync asked,
-    /// or reservation or dirty pressure asked.
-    pub fn due(&self, now_ns: u64, background: bool, fsync: bool, pressure: bool) -> bool {
-        now_ns >= self.deadline() || background || fsync || pressure
+    /// reservation or dirty pressure asked, or the orphans only a checkpoint
+    /// reclaims reached their backlog.
+    pub fn due(&self, now_ns: u64, background: bool, fsync: bool, pressure: bool, orphans: bool) -> bool {
+        now_ns >= self.deadline() || background || fsync || pressure || orphans
     }
 }

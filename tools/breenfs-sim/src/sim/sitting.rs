@@ -5,7 +5,7 @@
 //! the rig's dispatch gap between samples (ssh, process start and the
 //! receipt's reads). The other guest's rounds do not appear: the rig pauses
 //! this guest's vCPUs and clock while they run.
-use super::{costs, disk::SimDisk, engine, rows, world::World};
+use super::{costs, disk::SimDisk, engine, rows, world::*};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -20,6 +20,7 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         "fsync" => (sample.fsync.ns as f64 / sample.fsync.ops.max(1) as f64 / 1e3, "us/op"),
         "small-files" => (sample.create.ns as f64 / sample.create.ops.max(1) as f64 / 1e3, "us/op create"),
         "sequential" => (sample.seq_write.ns as f64 / sample.seq_write.ops.max(1) as f64 * 1024.0 / 1e9, "s/GiB write"),
+        "walk" => (sample.walk.ns as f64 / 1e6, "ms walk"),
         _ => (f64::NAN, "?"),
     };
     let (_, before, after) = sample.counters.last().expect("case counters");
@@ -55,6 +56,23 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
     out
 }
 
+/// bbench's receipt after each sample (userland/bbench/src/main.rs): write
+/// the report, fsync it, then fsync the report directory.
+fn report_fsync(world: &mut World, name: &str) {
+    let dir = b"/reports";
+    if world.stat(dir).is_err() {
+        world.mkdir(dir, 0o755).expect("reports dir");
+    }
+    let path = format!("/reports/{name}.json");
+    let fd = world.open(path.as_bytes(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644).expect("report");
+    world.write(fd, &[b'r'; 700]).expect("write report");
+    world.fsync(fd).expect("fsync report");
+    world.close(fd).expect("close report");
+    let fd = world.open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0).expect("open reports");
+    world.fsync(fd).expect("fsync reports");
+    world.close(fd).expect("close reports");
+}
+
 /// Run the sitting on a fresh copy of `base` at `scale`.
 pub fn run(base: &SimDisk, scale: rows::Scale, plan: &Sitting) -> Result<Value, String> {
     let disk = Arc::new(base.fork());
@@ -72,7 +90,11 @@ pub fn run(base: &SimDisk, scale: rows::Scale, plan: &Sitting) -> Result<Value, 
                     "fsync" => rows::fsync(&mut world, &name, scale.fsyncs, &mut sample),
                     "small-files" => rows::small_files(&mut world, &name, scale.files, &mut sample),
                     "sequential" => rows::sequential(&mut world, &name, scale.sequential_mib, &mut sample),
+                    "walk" => rows::walk(&mut world, &name, scale.walk_files, &mut sample),
                     other => return Err(format!("sitting: case {other} is not modeled")),
+                }
+                if std::env::var_os("BREENFS_SIM_REPORT_FSYNC").is_some() {
+                    report_fsync(&mut world, &name);
                 }
                 let mut row = per_sample(case, &sample);
                 row["round"] = json!(round);

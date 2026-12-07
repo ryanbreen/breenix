@@ -1574,3 +1574,44 @@ fn truncate_and_regrow_during_a_frozen_checkpoint_keeps_a_hole() {
         assert!(read(&recovered, &file, 0), "{name}: the fsynced hole did not recover as zeros");
     }
 }
+
+/// DEV-302(4): only a checkpoint reclaims an orphan, and a journalled fsync no
+/// longer checkpoints. An fsync that finds `ORPHAN_BACKLOG` orphans past the
+/// last freeze asks the worker for one; the ask makes the next pass due even
+/// before the interval, and that checkpoint empties the orphan list.
+#[test]
+fn journal_fsync_asks_for_the_checkpoint_that_reclaims_an_orphan_backlog() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 302_040_101);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let names: Vec<Vec<u8>> = (0..=ORPHAN_BACKLOG).map(|i| alloc::format!("o-{i:05}").into_bytes()).collect();
+    let inos: Vec<u64> = names.iter().map(|name| fs.create(2, name, NewNode::Regular { attrs }).unwrap()).collect();
+    let mut node = None;
+    fs.create_open(2, b"j", NodeKind::Regular, &|_| Ok(attrs), &mut |prepared| { node = Some(prepared); Ok(()) })
+        .unwrap();
+    let node = node.unwrap();
+    // The interval checkpoints the creates; the policy's next deadline is unreachable.
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.orphans_held(), names.len());
+        assert!(!state.orphans_asked, "an unlink burst under ORPHAN_LIMIT asked for a checkpoint");
+    }
+    write(&fs, &node, b'J');
+    fs.fsync(&node, false).unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.journal.as_ref().unwrap().entries, 1, "the fsync did not take the journal");
+        assert!(state.orphans_asked, "the fsync left the orphan backlog to the interval");
+    }
+    assert_eq!(fs.commit_due(0), Ok(true), "the orphan ask did not make the checkpoint due");
+    let state = fs.inner.state.lock();
+    assert_eq!(state.files.orphans_held(), 0);
+    assert!(!state.orphans_asked);
+}
