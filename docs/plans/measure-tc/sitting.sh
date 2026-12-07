@@ -11,9 +11,10 @@ export BREENIX_RUSTC_PORT_BUILDS="$HOME/Library/Caches/breenix-e25/ak5-gnuhash-2
 export BREENIX_K7_STAGE="$HOME/Library/Caches/breenix-e25/ak7-gnuhash-20261130/stage"
 
 wait_to_start() {
-    local deadline=$((SECONDS + 525)) clock load backup
+    local deadline=$((SECONDS + 525)) clock hhmm load backup
     while ((SECONDS < deadline)); do
         clock=$(TZ=America/New_York date +%H%M)
+        hhmm=$((10#$clock))
         load=$(sysctl -n vm.loadavg | awk '{print $2}')
         backup=0
         if pgrep -x restic >/dev/null; then
@@ -21,8 +22,8 @@ wait_to_start() {
         else
             [ "$?" -eq 1 ] || return 1
         fi
-        if [[ "$clock" > 0159 && "$clock" < 0220 ]] ||
-           { [[ "$clock" > 2259 || "$clock" < 0600 ]] &&
+        if ((hhmm >= 200 && hhmm < 220)) ||
+           { ((hhmm >= 2300 || hhmm < 600)) &&
              [[ ! -e "$BREENIX_BENCH_OVERNIGHT_MARKER" ]]; } ||
            [ "$backup" -eq 1 ] ||
            ! awk -v load="$load" 'BEGIN {exit !(load <= 9)}'; then
@@ -51,7 +52,10 @@ fi
 
 if [ "${1:-}" = --launch ]; then
     export BREENIX_BENCH_SOURCE_TREE="$2"
+    # Consumed by the sourced host-slot supervisor.
+    # shellcheck disable=SC2034
     BREENIX_HOST_ENTRY="$here/sitting.sh"
+    # shellcheck disable=SC2034
     BREENIX_HOST_ARGS=("$@")
     source "$root/docker/qemu/lib/qemu-host-lock.sh"
     host_slot_acquire mac-boot
