@@ -23,6 +23,14 @@ fn item(source: &str, marker: &str) -> String {
     panic!("unclosed {marker}");
 }
 fn main() {
+    // Test tiers (ruling DEV-300(2)): BREENIX_PREMERGE=1 builds the pre-merge
+    // tier, cfg(premerge), into the crates that run this script
+    // (breenfs-host-tests, vfs-host-tests and breenfs-sim).
+    println!("cargo::rustc-check-cfg=cfg(premerge)");
+    println!("cargo:rerun-if-env-changed=BREENIX_PREMERGE");
+    if env::var("BREENIX_PREMERGE").as_deref() == Ok("1") {
+        println!("cargo::rustc-cfg=premerge");
+    }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let path = root.join("kernel/src/memory/file_map.rs");
     println!("cargo:rerun-if-changed={}", path.display());

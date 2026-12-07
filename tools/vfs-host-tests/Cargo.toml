@@ -12,9 +12,9 @@ log = "0.4"
 ufs-abi = { path = "../../libs/ufs-abi" }
 
 [dev-dependencies]
-# The library, breenfs-check for the review checks that check an image (frozen_review.rs),
-# and breenfs-mkfs for the formatted image BreenFS's recovery_step check starts from.
-breenfs = { path = "../breenfs", lib = true, artifact = ["bin:breenfs-check", "bin:breenfs-mkfs"] }
+# The library, breenfs-check and breenfs-mkfs for the formatted image BreenFS's recovery_step
+# check starts from, and breenfs-mkfs with breenfs-extract for manifest_walk's read fixture.
+breenfs = { path = "../breenfs", lib = true, artifact = ["bin:breenfs-check", "bin:breenfs-mkfs", "bin:breenfs-extract"] }
 breenfs-host-tests = { path = "../breenfs-host-tests" }
 
 [lib]

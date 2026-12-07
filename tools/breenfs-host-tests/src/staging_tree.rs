@@ -217,8 +217,29 @@ fn staging_refusals_epoch_and_freeze() {
 /// After A's inodes are stat'ed, read, listed and mapped, detaching A and
 /// attaching B serves B's inode, entries and bytes from the inode cache, the
 /// directory view and the mapping cache.
+///
+/// It needs A's inodes in the inode cache at detach. That cache draws on one
+/// process-wide budget (`INODE_HEAP`), which other checks' mounts can hold at
+/// the same time, so A's inodes may go uncached; it runs in its own process.
 #[test]
 fn reattach_serves_the_new_root_not_cached_inodes() {
+    const CHILD: &str = "BREENFS_STAGING_REATTACH_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return reattach();
+    }
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = format!("{module}::reattach_serves_the_new_root_not_cached_inodes");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test, "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"),
+        "{test} in its own process: {}\n{stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
+}
+
+fn reattach() {
     let fs = persistent();
     clone_root(&fs, b"A.new", 0);
     clone_root(&fs, b"B.new", 0);
