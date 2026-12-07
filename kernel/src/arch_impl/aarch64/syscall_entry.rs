@@ -231,7 +231,11 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
                 ))
             }
         }
-        Some(syscall) => dispatch_syscall_enum(syscall, arg1, arg2, arg3, arg4, arg5, arg6, frame),
+        Some(syscall) => dispatch_syscall_enum(
+            syscall, arg1, arg2, arg3, arg4, arg5, arg6,
+            #[cfg(feature = "profile")]
+            frame,
+        ),
         None if syscall_num == crate::syscall::SETRLIMIT_SYSCALL_NUMBER => {
             result_to_u64(crate::syscall::handlers::sys_setrlimit(arg1, arg2))
         }
@@ -708,7 +712,7 @@ fn dispatch_syscall_enum(
     arg4: u64,
     arg5: u64,
     arg6: u64,
-    _frame: &mut Aarch64ExceptionFrame,
+    #[cfg(feature = "profile")] frame: &Aarch64ExceptionFrame,
 ) -> u64 {
     use crate::syscall::SyscallNumber;
 
@@ -838,14 +842,25 @@ fn dispatch_syscall_enum(
         SyscallNumber::Clone => result_to_u64(crate::syscall::clone::sys_clone_thread(
             arg1, arg2, arg3, arg4, arg5, arg6,
         )),
-        SyscallNumber::Futex => result_to_u64(crate::syscall::futex::sys_futex(
-            arg1,
-            arg2 as u32,
-            arg3 as u32,
-            arg4,
-            arg5,
-            arg6 as u32,
-        )),
+        SyscallNumber::Futex => {
+            #[cfg(feature = "profile")]
+            let attribution = crate::profile::futex::FutexCall::enter(frame, arg2 as u32);
+            let result = crate::syscall::futex::sys_futex(
+                arg1,
+                arg2 as u32,
+                arg3 as u32,
+                arg4,
+                arg5,
+                arg6 as u32,
+                #[cfg(feature = "profile")]
+                attribution.as_ref(),
+            );
+            #[cfg(feature = "profile")]
+            if let Some(call) = attribution {
+                call.complete(&result);
+            }
+            result_to_u64(result)
+        }
         SyscallNumber::GetRandom => result_to_u64(crate::syscall::random::sys_getrandom(
             arg1,
             arg2,

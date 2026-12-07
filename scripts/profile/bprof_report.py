@@ -66,7 +66,12 @@ FLAG_KTHREAD = 2
 FLAG_MASKED_RETURN = 4
 MASKED = "[entry/exit path, IRQs masked]"
 # Version 3 adds the named work counters after the block table.
-DUMP_VERSIONS = (2, 3)
+DUMP_VERSIONS = (2, 3, 4)
+FUTEX_OPS = {0: "WAIT", 1: "WAKE", 3: "REQUEUE", 4: "CMP_REQUEUE", 6: "LOCK_PI",
+             7: "UNLOCK_PI", 8: "TRYLOCK_PI", 9: "WAIT_BITSET", 10: "WAKE_BITSET"}
+FUTEX_WRAPPERS = {"syscall", "__breenix_cancel_entry"}
+FUTEX_QUEUED = 1
+FUTEX_COMPLETED = 2
 # Image record flags above the protection bits (kernel/src/profile/images.rs).
 IMAGE_ENDED = 1 << 30
 IMAGE_KEPT = 1 << 31
@@ -145,11 +150,20 @@ def parse_dump(data):
             pc, ts, pid, tid, ctx, flags = take("<QQIIII")
             samples.append({"cpu": cpu, "pc": pc, "ts": ts, "pid": pid, "tid": tid,
                             "ctx": ctx, "flags": flags})
+    futex = None
+    if version >= 4:
+        kept, dropped = take("<QQ")
+        events = []
+        for _ in range(kept):
+            ts, pc, lr, result, pid, op, flags, _reserved = take("<QQQqIIII")
+            events.append({"ts": ts, "pc": pc, "lr": lr, "result": result,
+                           "pid": pid, "op": op, "flags": flags})
+        futex = {"events": events, "dropped": dropped}
     if at != len(data):
-        raise DumpError(f"{len(data) - at} bytes after the last sample")
+        raise DumpError(f"{len(data) - at} bytes after the last record")
     return {"frequency": frequency, "sample_hz": sample_hz, "start": start, "stop": stop,
             "cpus": cpu_rows, "syscalls": syscalls, "faults": faults, "block": block, "work": work,
-            "images": images, "names": names, "samples": samples,
+            "images": images, "names": names, "samples": samples, "futex": futex,
             "images_dropped": images_dropped, "names_dropped": names_dropped,
             "ring_samples": ring_samples}
 
@@ -416,6 +430,93 @@ def category(sample, syscall_name):
     return "kernel-other"
 
 
+def user_location(sample, by_pid, guest_names, elves, symbolizer, used_elves, ambiguous):
+    """Return (guest image, host ELF, address or unresolved location)."""
+    pc = sample["pc"]
+    image = image_of(sample, by_pid)
+    if image is CHANGING:
+        return f"[pid {sample['pid']}, mapping changing]", None, f"0x{pc:x}"
+    if image is None:
+        return f"[pid {sample['pid']}, no image]", None, f"0x{pc:x}"
+    guest = guest_names.get((image["mount"], image["ino"]),
+                            f"[inode {image['ino']} on mount {image['mount']}]")
+    host = elves.find(guest)
+    if host is not None and guest not in used_elves:
+        used_elves[guest] = sha256_of(host)
+    if host is None and elves.is_ambiguous(guest):
+        ambiguous.add(Path(guest).name)
+    if image["pgoff"] == 2**64 - 1 or host is None or symbolizer is None:
+        return guest, None, f"+0x{pc - image['start']:x}"
+    elf = symbolizer.elf(str(host))
+    offset = image["pgoff"] * PAGE + pc - image["start"]
+    address = elf.vaddr_of_offset(offset) if elf else None
+    if address is None:
+        return guest, None, f"file+0x{offset:x}"
+    return guest, str(host), address
+
+
+def resolve_locations(locations, symbolizer):
+    addresses = defaultdict(set)
+    for _, host, address in locations:
+        if host is not None:
+            addresses[host].add(address)
+    for host, pcs in addresses.items():
+        symbolizer.resolve(host, sorted(pcs))
+
+
+def location_name(location, symbolizer):
+    guest, host, address = location
+    if host is None:
+        return guest, address
+    name = symbolizer.name(host, address)
+    return guest, f"elf+0x{address:x}" if name == "??" else name
+
+
+def futex_outcome(event, op):
+    if op in ("WAIT", "WAIT_BITSET") and event["flags"] & FUTEX_QUEUED:
+        return "contended"
+    if not event["flags"] & FUTEX_COMPLETED:
+        return "pending"
+    result = event["result"]
+    if op in ("WAIT", "WAIT_BITSET") and result in (-11, -110):  # EAGAIN, ETIMEDOUT
+        return "uncontended"
+    if op in ("WAKE", "WAKE_BITSET") and result >= 0:
+        return "contended" if result else "uncontended"
+    return "other"
+
+
+def analyse_futex(trace, locate, symbolizer):
+    if trace is None:
+        return None
+    events = trace["events"]
+    sites = [locate(event) for event in events]
+    resolve_locations(set(sites), symbolizer)
+    callers = [location_name(site, symbolizer) for site in sites]
+    # LR is the caller's return PC for these wrappers. For any other SVC
+    # site, a nested call could have overwritten LR, so use the SVC itself.
+    returns = {index: locate({**events[index], "pc": events[index]["lr"]})
+               for index, (image, name) in enumerate(callers)
+               if Path(image).name == "libc.so" and name in FUTEX_WRAPPERS
+               and events[index]["lr"]}
+    resolve_locations(set(returns.values()), symbolizer)
+    for index, location in returns.items():
+        caller = location_name(location, symbolizer)
+        if location[1] is not None and not caller[1].startswith(("elf+0x", "0x")):
+            callers[index] = caller
+
+    totals = Counter()
+    caller_ops = defaultdict(lambda: defaultdict(Counter))
+    for event, caller in zip(events, callers):
+        cmd = event["op"] & ~(128 | 256)  # PRIVATE and CLOCK_REALTIME
+        op = FUTEX_OPS.get(cmd, f"OP_{cmd}")
+        totals[caller] += 1
+        caller_ops[caller][op][futex_outcome(event, op)] += 1
+    return {"kept": len(events), "dropped": trace["dropped"],
+            "callers": [{"image": image, "caller": name, "count": count,
+                         "ops": dict(caller_ops[(image, name)])}
+                        for (image, name), count in totals.most_common()]}
+
+
 def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
     names = names if names is not None else syscall_names()
     frequency = dump["frequency"] or 1
@@ -487,41 +588,18 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
     # The SHA-256 of each host ELF a guest path resolved to, so a later
     # re-analysis can tell whether it reads the same files.
     used_elves = {}
-    pending = defaultdict(list)
-    for sample in samples:
-        if sample["flags"] & (FLAG_EL1 | FLAG_MASKED_RETURN):
-            continue
-        image = image_of(sample, by_pid)
-        if image is CHANGING:
-            user_functions[(f"[pid {sample['pid']}, mapping changing]", f"0x{sample['pc']:x}")] += 1
-            user_images[f"[pid {sample['pid']}, mapping changing]"] += 1
-            continue
-        if image is None:
-            user_functions[(f"[pid {sample['pid']}, no image]", f"0x{sample['pc']:x}")] += 1
-            user_images[f"[pid {sample['pid']}, no image]"] += 1
-            continue
-        guest = dump["names"].get((image["mount"], image["ino"]),
-                                  f"[inode {image['ino']} on mount {image['mount']}]")
-        user_images[guest] += 1
-        host = elves.find(guest)
-        if host is not None and guest not in used_elves:
-            used_elves[guest] = sha256_of(host)
-        if host is None and elves.is_ambiguous(guest):
-            ambiguous.add(Path(guest).name)
-        if image["pgoff"] == 2**64 - 1 or host is None or symbolizer is None:
-            user_functions[(guest, f"+0x{sample['pc'] - image['start']:x}")] += 1
-            continue
-        elf = symbolizer.elf(str(host))
-        offset = image["pgoff"] * PAGE + sample["pc"] - image["start"]
-        address = elf.vaddr_of_offset(offset) if elf else None
-        if address is None:
-            user_functions[(guest, f"file+0x{offset:x}")] += 1
-            continue
-        pending[str(host)].append((guest, address))
-    for host, entries in pending.items():
-        symbolizer.resolve(host, [address for _, address in entries])
-        for guest, address in entries:
-            user_functions[(guest, symbolizer.name(host, address))] += 1
+
+    def locate(sample):
+        return user_location(sample, by_pid, dump["names"], elves, symbolizer, used_elves, ambiguous)
+
+    locations = Counter(locate(sample) for sample in samples
+                        if not sample["flags"] & (FLAG_EL1 | FLAG_MASKED_RETURN))
+    resolve_locations(locations, symbolizer)
+    for location, count in locations.items():
+        guest, name = location_name(location, symbolizer)
+        user_functions[(guest, name)] += count
+        user_images[guest] += count
+    futex = analyse_futex(dump.get("futex"), locate, symbolizer)
 
     syscall_rows = []
     syscall_samples = Counter()
@@ -558,7 +636,7 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
                            in user_functions.most_common(20)],
         "user_samples": sum(user_functions.values()),
         "user_images": user_images.most_common(),
-        "syscalls": syscall_rows,
+        "syscalls": syscall_rows, "futex": futex,
         "faults": [{**row, "total_s": seconds(row["time"]),
                     "mean_us": seconds(row["time"]) / row["count"] * 1e6 if row["count"] else None}
                    for row in dump["faults"]],
@@ -643,6 +721,20 @@ def render(name, report):
         mean = f"{row['mean_us']:.3g}" if row["mean_us"] is not None else "-"
         lines.append(f"| {row['name']} | {row['number']} | {row['count']} | {row['done']} | "
                      f"{row['total_s'] * 1e3:.2f} | {mean} | {row['max_us']:.0f} | {row['cpu_s'] * 1e3:.2f} |")
+    if (futex := report.get("futex")) is not None:
+        total = futex["kept"] + futex["dropped"]
+        lines += ["", "### Futex callers", "",
+                  f"{futex['kept']} entries kept, {futex['dropped']} dropped. "
+                  "A contended wait entered the queue, and a contended wake found a waiter.", "",
+                  "| image | caller | op | calls | share | contended | uncontended | other | pending |",
+                  "|---|---|---|---:|---:|---:|---:|---:|---:|"]
+        for row in futex["callers"][:20]:
+            for op, counts in sorted(row["ops"].items()):
+                count = sum(counts.values())
+                lines.append(f"| `{Path(row['image']).name}` | `{row['caller']}` | {op} | "
+                             f"{count} | {share(count, total)} | {counts.get('contended', 0)} | "
+                             f"{counts.get('uncontended', 0)} | {counts.get('other', 0)} | "
+                             f"{counts.get('pending', 0)} |")
     lines += ["", "### Page faults", "", "| kind | count | total ms | mean µs |", "|---|---:|---:|---:|"]
     for row in report["faults"]:
         mean = f"{row['mean_us']:.3g}" if row["mean_us"] is not None else "-"
