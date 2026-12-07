@@ -16,7 +16,7 @@
 //! The source is a trait so a host test can drive the same code over a model of
 //! user memory and count its reads (`tests/user_path_copy.rs`).
 
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, vec::Vec};
 
 pub const EFAULT: u64 = 14;
 pub const ENOMEM: u64 = 12;
@@ -55,15 +55,57 @@ pub fn copy_path(source: &mut impl UserSource, ptr: u64, max: usize) -> Result<V
     }
     let mut bytes = Vec::<u8>::new();
     bytes.try_reserve(RUN).map_err(|_| ENOMEM)?;
+    copy_rest(source, ptr, max, bytes)
+}
+
+/// Borrow the caller's scratch buffer when the first read contains the
+/// entire pathname. Longer or page-crossing names continue in a vector.
+pub fn copy_path_inline<'a>(
+    source: &mut impl UserSource,
+    ptr: u64,
+    max: usize,
+    inline: &'a mut [u8; RUN],
+) -> Result<Cow<'a, [u8]>, u64> {
+    if ptr == 0 || !source.valid(ptr, 1) {
+        return Err(EFAULT);
+    }
+    if max == 0 {
+        return Err(ENAMETOOLONG);
+    }
+    let run = run_len(ptr, max);
+    // SAFETY: run_len limits the write to RUN bytes in inline.
+    let got = unsafe { read_run(source, inline.as_mut_ptr(), ptr, run)? };
+    if let Some(nul) = nul_index(&inline[..got]) {
+        return Ok(Cow::Borrowed(&inline[..nul]));
+    }
+    if got == max {
+        return Err(ENAMETOOLONG);
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve(RUN).map_err(|_| ENOMEM)?;
+    bytes.extend_from_slice(&inline[..got]);
+    copy_rest(source, ptr, max, bytes).map(Cow::Owned)
+}
+
+fn run_len(addr: u64, left: usize) -> usize {
+    let page_left = (PAGE - (addr & (PAGE - 1))) as usize;
+    page_left.min(RUN).min(left)
+}
+
+fn copy_rest(
+    source: &mut impl UserSource,
+    ptr: u64,
+    max: usize,
+    mut bytes: Vec<u8>,
+) -> Result<Vec<u8>, u64> {
     // A run that does not fit the buffer's spare room is read here first, so
     // the buffer grows only for bytes before the NUL, as a byte-by-byte copy's
     // does: a fault or the NUL in the run is found before any reservation.
     let mut stage = core::mem::MaybeUninit::<[u8; RUN]>::uninit();
-    let mut offset = 0usize;
+    let mut offset = bytes.len();
     while offset < max {
         let addr = ptr.checked_add(offset as u64).ok_or(EFAULT)?;
-        let page_left = (PAGE - (addr & (PAGE - 1))) as usize;
-        let run = page_left.min(RUN).min(max - offset);
+        let run = run_len(addr, max - offset);
         let filled = bytes.len();
         let direct = bytes.capacity() - filled >= run;
         let dst = if direct {

@@ -49,6 +49,8 @@ static ROOT_CHANGED: AtomicBool = AtomicBool::new(false);
 mod path_bytes;
 #[path = "namespace_walk.rs"]
 mod namespace_walk;
+#[path = "path_prefix.rs"]
+mod path_prefix;
 use namespace_walk::{ancestry, namespace_root, top};
 use path_bytes::{copy_bytes, is_root, join, push_components, push_link_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
@@ -397,6 +399,18 @@ pub(crate) fn cached_stat_from(
     // comparison, so the components are checked against one table.
     let view = mounts::namespace_view();
     let (root_mount, root_ino) = view.root();
+    if let Some((parent, name)) = path_prefix::parent(&view, path, cred) {
+        if !search_cached_parent(&view, root_mount, &parent, name, cred) {
+            return None;
+        }
+        let (_, attrs) = path_cache::cached_step(&parent, name, true)?;
+        if follow && attrs.kind == NodeKind::Symlink
+            || attrs.kind == NodeKind::Directory && view.enter((root_mount, attrs.ino)).is_some()
+        {
+            return None;
+        }
+        return (!view.stale()).then_some((parent.mount, attrs));
+    }
     let fs = view.filesystem(root_mount).ok()?;
     let mut parent = path_cache::cached_anchor(fs.as_ref(), root_mount, root_ino)?;
     let mut parent_attrs = path_cache::cached_attrs(&parent)?;
@@ -427,6 +441,19 @@ pub(crate) fn cached_stat_from(
         parent_attrs = attrs;
     }
     None
+}
+
+fn search_cached_parent(
+    view: &mounts::NamespaceView,
+    mount: usize,
+    parent: &VNode,
+    name: &[u8],
+    cred: &super::permissions::Credentials,
+) -> bool {
+    view.virtual_cover((mount, parent.ino), name).is_none()
+        && path_cache::cached_attrs(parent)
+            .and_then(|attrs| live_directory(attrs).ok())
+            .is_some_and(|attrs| cred.may(attrs.attrs, 1))
 }
 
 pub(crate) fn resolve_create_from(
@@ -558,7 +585,15 @@ fn walk_in(
     unlink: Option<&TerminalUnlink<'_>>,
 ) -> Result<Option<Resolved<Vec<u8>>>, u64> {
     let absolute = path.starts_with(b"/");
-    let (cwd, root) = if ROOT_CHANGED.load(Ordering::Acquire) {
+    let confined = ROOT_CHANGED.load(Ordering::Acquire);
+    if absolute && !confined && unlink.is_none()
+        && matches!(mode, Mode::Lookup { .. } | Mode::Attributes { .. })
+    {
+        if let Some(resolved) = walk_cached_prefix(view, path, mode, cred) {
+            return resolved.map(Some);
+        }
+    }
+    let (cwd, root) = if confined {
         try_current_dirs()?
     } else if absolute || start.is_some() {
         (WorkingDir::Root, WorkingDir::Root)
@@ -909,6 +944,50 @@ fn walk_in(
         terminal_attrs,
         pin,
         entry_dir,
+    }))
+}
+
+fn walk_cached_prefix(
+    view: &mounts::NamespaceView,
+    path: &[u8],
+    mode: Mode,
+    cred: &super::permissions::Credentials,
+) -> Option<Result<Resolved<Vec<u8>>, u64>> {
+    let (parent, name) = path_prefix::parent(view, path, cred)?;
+    let (mount, _) = view.root();
+    if !search_cached_parent(view, mount, &parent, name, cred) {
+        return None;
+    }
+    let follow = matches!(mode, Mode::Lookup { follow: true } | Mode::Attributes { follow: true });
+    let found = if mode.uses_terminal_attrs() {
+        path_cache::lookup_terminal(&parent, name, follow)
+    } else {
+        path_cache::lookup_open(&parent, name)
+            .map(|found| found.map(|(node, attrs)| (Some(node), attrs)))
+    };
+    let (target, pin, terminal_attrs) = match found {
+        Ok(Some((node, attrs))) => {
+            if follow && attrs.kind == NodeKind::Symlink
+                || attrs.kind == NodeKind::Directory && view.enter((mount, attrs.ino)).is_some()
+            {
+                return None;
+            }
+            let device = node.as_ref().map_or(parent.mount, |node| node.mount);
+            let target = Target::Inode { mount: Mount(mount), ino: attrs.ino, file_type: attrs.kind };
+            (target, node.filter(|_| !mode.uses_terminal_attrs()), Some((device, attrs)))
+        }
+        Ok(None) => (Target::Absent { mount: Mount(mount), parent: parent.ino }, Some(parent), None),
+        Err(error) => return Some(Err(error.into())),
+    };
+    Some(copy_bytes(path).map(|path| Resolved {
+        path,
+        target,
+        last: Last::Name,
+        trailing_slash: false,
+        virtual_absent: false,
+        terminal_attrs,
+        pin,
+        entry_dir: None,
     }))
 }
 
