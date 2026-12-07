@@ -39,6 +39,7 @@ def fixture_files():
         f"{FIXTURE}/lib/{driver}": hosts / driver,
         f"{FIXTURE}/bin/bld": builds / "rust-link/aarch64/bld",
         f"{FIXTURE}/targets/aarch64-breenix.json": rig.ROOT / "aarch64-breenix.json",
+        f"{FIXTURE}/targets/aarch64-breenix-hosted.json": rig.ROOT / "aarch64-breenix-hosted.json",
         f"{FIXTURE}/lib/libc.a": e6 / "lib/tools/libc.a",
         f"{FIXTURE}/lib/linker.ld": e6 / "lib/tools/linker.ld",
     }
@@ -110,7 +111,8 @@ class MeasurementRig(rig.Rig):
         guest.ssh(["rm", remote])
         bundle.unlink()
         self.verify_fixture("linux")
-        traced = [self.runners["linux"], "--start-breenix", f"{FIXTURE}/bin/rustc"]
+        traced = ["/usr/bin/env", f"RUST_TARGET_PATH={FIXTURE}/targets",
+                  self.runners["linux"], "--start-breenix", f"{FIXTURE}/bin/rustc"]
         info = guest.ssh([*traced, "-vV"], timeout=60).stdout.decode()
         if rig.FORK[:9] not in info:
             raise RuntimeError("Linux crossover ran a different compiler")
