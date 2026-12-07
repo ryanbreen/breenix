@@ -138,6 +138,42 @@ pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample
     out.whole = Some((whole, super::counters::Snapshot::take(world)));
 }
 
+/// bbench's walk: std's read_dir (opendir, getdents until the end,
+/// closedir) depth first from `dir`/target. Returns the files seen.
+fn walk_tree(world: &mut World, dir: &str) -> usize {
+    let mut files = 0;
+    let mut dirs = vec![format!("{dir}/target").into_bytes()];
+    while let Some(at) = dirs.pop() {
+        let fd = world.open(&at, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0).expect("opendir");
+        loop {
+            let entries = world.getdents(fd, 8192).expect("getdents");
+            if entries.is_empty() {
+                break;
+            }
+            // The user side: a DirEntry per name; the path of each
+            // subdirectory.
+            engine::foreground(|| {
+                for entry in entries {
+                    if entry.name == b"." || entry.name == b".." {
+                        continue;
+                    }
+                    let name = std::hint::black_box(entry.name.clone());
+                    if entry.dir {
+                        let mut child = at.clone();
+                        child.push(b'/');
+                        child.extend_from_slice(&name);
+                        dirs.push(child);
+                    } else {
+                        files += 1;
+                    }
+                }
+            });
+        }
+        world.close(fd).expect("closedir");
+    }
+    files
+}
+
 pub fn walk(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     let dir = sample_dir(world, name);
     for path in make_paths(world, &dir, count, true) {
@@ -146,38 +182,7 @@ pub fn walk(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     }
     let before = super::counters::Snapshot::take(world);
     let mut files = 0;
-    out.walk = timed(world, count as u64, |world| {
-        let mut dirs = vec![format!("{dir}/target").into_bytes()];
-        while let Some(at) = dirs.pop() {
-            // std's read_dir: opendir, readdir until the end, closedir.
-            let fd = world.open(&at, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0).expect("opendir");
-            loop {
-                let entries = world.getdents(fd, 8192).expect("getdents");
-                if entries.is_empty() {
-                    break;
-                }
-                // The user side: a DirEntry per name; the path of each
-                // subdirectory.
-                engine::foreground(|| {
-                    for entry in entries {
-                        if entry.name == b"." || entry.name == b".." {
-                            continue;
-                        }
-                        let name = std::hint::black_box(entry.name.clone());
-                        if entry.dir {
-                            let mut child = at.clone();
-                            child.push(b'/');
-                            child.extend_from_slice(&name);
-                            dirs.push(child);
-                        } else {
-                            files += 1;
-                        }
-                    }
-                });
-            }
-            world.close(fd).expect("closedir");
-        }
-    });
+    out.walk = timed(world, count as u64, |world| files = walk_tree(world, &dir));
     assert_eq!(files, count, "walk saw {files} of {count} files");
     let after = super::counters::Snapshot::take(world);
     out.counters.push(("walk".into(), before, after));

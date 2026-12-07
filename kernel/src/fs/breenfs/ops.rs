@@ -1847,6 +1847,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(btree::RootGrowth::read(&self.txn.view(), root)?)
     }
     pub fn has_orphans(&self) -> bool { !self.orphans.is_empty() }
+    /// The orphans this view holds: unlinked inodes whose ORPHAN and INODE
+    /// items stay in the FS tree until a checkpoint reclaims them.
+    pub fn orphans_held(&self) -> usize { self.orphans.len() }
     /// Namespace edits can reach parents, victims, the next inode and ORPHAN.
     /// Count their COW paths before publishing any item changes. Shared ancestors
     /// may be counted more than once, making this an upper bound.
