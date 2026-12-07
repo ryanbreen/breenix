@@ -128,5 +128,34 @@ class ReanalyseTest(unittest.TestCase):
             profile_rig.reanalyse(self.out, ["crypto-row"])
 
 
+class FsSamplesTest(unittest.TestCase):
+    """--samples attributes each sample's commits from the counters read around it."""
+
+    BEFORE = ("path_cache hits=1 misses=2\n"
+              "mutation_cost mount=1 root=1 op=commit phase=publication started=3 completed=3 "
+              "total_ns=9000000 last_start_ns=1 last_end_ns=2 max_ns=5\n")
+    AFTER = ("mutation_cost mount=1 root=1 op=commit phase=publication started=5 completed=5 "
+             "total_ns=21000000 last_start_ns=1 last_end_ns=2 max_ns=5\n"
+             "mutation_cost mount=1 root=1 op=create phase=wait started=7 completed=7 "
+             "total_ns=4000000 last_start_ns=1 last_end_ns=2 max_ns=5\n")
+
+    def test_deltas_count_from_the_counters_before_the_sample(self):
+        deltas = profile_rig.fs_counter_deltas(self.BEFORE, self.AFTER)
+        self.assertEqual(deltas[("commit", "publication")], (2, 12_000_000))
+        self.assertEqual(deltas[("create", "wait")], (7, 4_000_000))
+
+    def test_the_table_has_one_line_per_sample(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            for number in (1, 2):
+                (out / f"small-files-{number}.fs-before.txt").write_text(self.BEFORE)
+                (out / f"small-files-{number}.fs-after.txt").write_text(self.AFTER)
+            profile_rig.write_fs_samples(out, ["small-files"], [1, 2])
+            lines = (out / "fs-samples.tsv").read_text().splitlines()
+        self.assertEqual(len(lines), 3)
+        cells = dict(zip(lines[0].split("\t"), lines[2].split("\t")))
+        self.assertEqual((cells["sample"], cells["commits"], cells["create_wait_ms"]), ("2", "2", "4.00"))
+
+
 if __name__ == "__main__":
     unittest.main()
