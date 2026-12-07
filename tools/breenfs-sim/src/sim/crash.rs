@@ -1085,9 +1085,14 @@ fn front_readdir() -> Result<Value, String> {
         return Err("the overlay held no names when the listing began".into());
     }
     let materialized = counters::MATERIALIZED.load(Relaxed);
+    // A listing's `..` (the VFS asks the parent) reads through the overlay too.
+    let parent = dynfs.parent(root).map_err(|e| format!("parent: errno {}", e.0))?;
+    if parent != root {
+        return Err(format!("the root's parent is {parent}, want {root}"));
+    }
     let pending = list("pending")?;
     if counters::MATERIALIZED.load(Relaxed) != materialized {
-        return Err("the listing settled the front end".into());
+        return Err("the listing or its parent lookup settled the front end".into());
     }
     let settled = { fs.sync().map_err(|e| format!("sync: errno {}", e.0))?; list("synced")? };
     let want: Vec<String> = live.iter().cloned().collect();

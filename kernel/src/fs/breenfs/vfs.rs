@@ -9594,7 +9594,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if let Some(parent) = self.read_deferred(dir, |view, store| Ok(view.directory(store, dir)?.parent)) {
             return parent;
         }
-        self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+        // The front end's operations (regular-file creates, last unlinks and
+        // those files' inode edits) leave a directory's kind and parent as
+        // they are, and its overlay holds the directory's newer size and
+        // times, so a readdir's `..` needs no settled tree (design 7.1).
+        self.passes(&mut front_metadata(|_: &Self, state: &mut MountState<W>| {
             state.directory(dir)?;
             Ok(state.inode(dir)?.parent)
         }))
