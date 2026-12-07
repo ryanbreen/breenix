@@ -6187,14 +6187,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         state.edited(&[dir], Ok(()))?;
         state.front_requests_publication();
         let (node, inode) = prepared.ok_or(Errno(EIO))?;
-        Ok(FrontStep::Done(self.finish_create_open(state, dir, name, ino, node, inode, parent.created_generation, None, false)))
+        Ok(FrontStep::Done(self.finish_create_open(state, dir, name, ino, node, inode, parent.created_generation, None)))
     }
     /// A created file's caches, node state, open entry and path-cache entry,
-    /// after its namespace change (the tree's or the front end's). `share`:
-    /// take a share of the queued node notifications. The front end's create
-    /// leaves them to the commit worker, which a VNode's last release wakes,
-    /// and to the next unlink, whose victim check takes its own share
-    /// (design 7.2).
+    /// after its namespace change (the tree's or the front end's).
     #[allow(clippy::too_many_arguments)]
     fn finish_create_open(
         &self,
@@ -6206,7 +6202,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         inode: Inode,
         parent_incarnation: u64,
         pinned: Option<(&Arc<overlay::Overlay>, overlay::PinSlot)>,
-        share: bool,
     ) -> Result<(), Errno> {
         // A new incarnation: any cache an earlier one of the number left is
         // not its. The room was reserved above, under this lock.
@@ -6230,9 +6225,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         entry.touched = Some(touched.clone());
         state.files.set_inode_open(ino, true).map_err(errno)?;
         // A refused share stays queued for the next holder.
-        if share {
-            let _ = state.retain_open();
-        }
+        let _ = state.retain_open();
         let publication = (!staged(dir))
             .then(|| self.inner.path_cache.capture_created(dir, parent_incarnation, name, ino))
             .flatten()
@@ -10115,7 +10108,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         let ino = state.finish_metadata(&[dir], grant, result)?;
         let (node, inode) = prepared.ok_or(Errno(EIO))?;
-        self.finish_create_open(state, dir, name, ino, node, inode, parent_incarnation, overlay.zip(slot), true)
+        self.finish_create_open(state, dir, name, ino, node, inode, parent_incarnation, overlay.zip(slot))
     }
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
