@@ -259,12 +259,14 @@ impl World {
 
     /// One syscall: modeled entry and exit, the body timed natively, then
     /// the worker passes it made due.
-    fn sys<R>(&mut self, body: impl FnOnce(&mut Self) -> R) -> R {
+    fn sys_l<R>(&mut self, label: &'static str, body: impl FnOnce(&mut Self) -> R) -> R {
         self.service();
         self.syscalls += 1;
         reset_parks();
+        let start = engine::fg_now();
         engine::charge(costs::SYSCALL_NS);
         let result = engine::foreground(|| body(self));
+        super::counters::add_syscall(label, engine::fg_now() - start);
         self.service();
         result
     }
@@ -274,7 +276,7 @@ impl World {
     }
 
     pub fn open(&mut self, path: &[u8], flags: u32, mode: u32) -> Result<i32, u64> {
-        self.sys(|world| world.open_body(path, flags, mode))
+        self.sys_l("open", |world| world.open_body(path, flags, mode))
     }
 
     // sys_open_from for a native filesystem target.
@@ -362,7 +364,7 @@ impl World {
     }
 
     pub fn close(&mut self, fd: i32) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("close", |world| {
             engine::charge(costs::FD_CLOSE_NS);
             let entry = world.fds.remove(&fd).ok_or(EBADF)?;
             drop(entry);
@@ -371,7 +373,7 @@ impl World {
     }
 
     pub fn write(&mut self, fd: i32, buf: &[u8]) -> Result<usize, u64> {
-        self.sys(|world| {
+        self.sys_l("write", |world| {
             // copy_from_user into a kernel buffer the world keeps: a fresh
             // host allocation per call (1 MiB in sequential, page-faulted
             // on each touch) is host work the guest's write does not do.
@@ -396,7 +398,7 @@ impl World {
     }
 
     pub fn read(&mut self, fd: i32, out: &mut [u8]) -> Result<usize, u64> {
-        self.sys(|world| {
+        self.sys_l("read", |world| {
             let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
             let (fs, node) = (&entry.open.fs, &entry.open.node);
             let length = out.len();
@@ -425,7 +427,7 @@ impl World {
     }
 
     pub fn fsync(&mut self, fd: i32) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("fsync", |world| {
             let entry = world.fds.get(&fd).ok_or(EBADF)?;
             entry.open.fsync(false).map_err(errno)
         })
@@ -433,7 +435,7 @@ impl World {
 
     /// newfstatat: the cached fast path, else a full attribute walk.
     pub fn stat(&mut self, path: &[u8]) -> Result<u64, u64> {
-        self.sys(|world| {
+        self.sys_l("stat", |world| {
             let path = &copy_in(path)?;
             if let Some((_, attrs)) = namei::cached_stat_from(path, true, None, &world.cred) {
                 return Ok(copy_out_stat(&attrs));
@@ -454,7 +456,7 @@ impl World {
     }
 
     pub fn unlink(&mut self, path: &[u8]) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("unlink", |world| {
             let path = &copy_in(path)?;
             let resolved = namei::unlink_from(path, None, &world.cred, &|parent, name| {
                 parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
@@ -480,7 +482,7 @@ impl World {
     }
 
     pub fn mkdir(&mut self, path: &[u8], mode: u32) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("mkdir", |world| {
             let path = &copy_in(path)?;
             let resolved = namei::resolve_create_from(path, None, &world.cred)?;
             if !matches!(resolved.target, namei::Target::Absent { .. }) {
@@ -494,7 +496,7 @@ impl World {
     }
 
     pub fn rmdir(&mut self, path: &[u8]) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("rmdir", |world| {
             let path = &copy_in(path)?;
             let resolved = namei::resolve_entry_from(path, None, &world.cred)?;
             let (fs, parent, attrs) = entry_dir(&resolved)?;
@@ -512,7 +514,7 @@ impl World {
 
     /// getdents64 into a buffer of `count` bytes; the entries it holds.
     pub fn getdents(&mut self, fd: i32, count: usize) -> Result<Vec<Entry>, u64> {
-        self.sys(|world| {
+        self.sys_l("getdents", |world| {
             let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
             let mut buffer = vec![0u8; count];
             let mut used = 0usize;
@@ -546,7 +548,7 @@ impl World {
     /// file (syscall/mmap.rs map_file with no eager population): the
     /// transfer lease, and its publication around the binding.
     pub fn mmap_fs_part(&mut self, fd: i32) -> Result<(), u64> {
-        self.sys(|world| {
+        self.sys_l("mmap_fs_part", |world| {
             let entry = world.fds.get(&fd).ok_or(EBADF)?;
             let io = entry.open.fs.mapping_io(&entry.open.node).map_err(errno)?;
             io.publish(&mut |_append_only| Ok(())).map_err(errno)?;

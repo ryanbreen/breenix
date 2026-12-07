@@ -127,6 +127,13 @@ impl Snapshot {
     }
 }
 
+/// One syscall of kind `label` took `ns` of foreground virtual time (entry
+/// to exit, the modeled constants included).
+pub fn add_syscall(label: &str, ns: u64) {
+    add(&format!("sys.{label}.n"), 1);
+    add(&format!("sys.{label}.ns"), ns);
+}
+
 /// Spin-lock acquisitions a workload took out of the counter itself.
 pub fn add_locks(count: u64) {
     add("locks.spin_acquisitions", count);
