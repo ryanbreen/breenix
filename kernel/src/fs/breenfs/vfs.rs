@@ -4419,7 +4419,15 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Recovery can publish orphan reclamation even if root selection fails.
         *mounts.published.lock() = Some(durable.clone());
         // BreenFS v2 (design 3.1): with no writer to replay the journal, a
-        // read-only mount replays it into memory and mounts that view.
+        // read-only mount replays it into memory and mounts that view. A
+        // journalled volume has one mount at a time (DEV-298(3f)): beside a
+        // live writer a read-only mount would miss the writer's entries, so it
+        // is refused.
+        if !writable && durable.incompat & format::INCOMPAT_JOURNAL != 0
+            && mounts.writer.lock().as_ref().is_some_and(|writer| writer.strong_count() != 0)
+        {
+            return Err(Errno(EBUSY));
+        }
         if !writable {
             if let Some((overlay, replayed)) = Self::replay_read_only(&device, &mounts, &durable)? {
                 drop(publication);

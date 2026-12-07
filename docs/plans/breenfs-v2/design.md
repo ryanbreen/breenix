@@ -146,10 +146,12 @@ mount, when no writable mount of the device is live, replays the same entries in
 the replay commits into a RAM overlay of the device (`journal_apply::MemoryOverlay`) and the
 mount reads that view, so nothing is written to the media. The overlay reads the base
 checkpoint's blocks through to the device, so the mount pins that generation on the device
-while it lives, and a writer that mounts later cannot reuse those blocks. While a writable
-mount is live, a read-only mount follows its published checkpoints as in v1: the writer's
-own recovery replayed the crash's entries, and entries it wrote since are not visible to
-read-only mounts until a checkpoint publishes them (open question 7).
+while it lives, and a writer that mounts later cannot reuse those blocks. A journalled
+volume has one mount at a time (DEV-298(3f), open question 7): a read-only mount of a
+journalled volume that is already mounted writable is refused with EBUSY, so no reader
+replays, or misses, a live writer's entries. Volumes without the journal keep v1's readers
+beside a writer. The simulator's `read-only-replay` case checks the refusal; with the
+refusal removed it fails ("a read-only mount beside a live writer was accepted").
 
 ### 3.2 Why the prefix holds in M1
 
@@ -750,8 +752,10 @@ host tests run in vfs-host-tests (recovery_step.rs).
   construction; its cost is that an fsync can carry unrelated files' bytes (bounded by the
   256 KiB inline limit, beyond which it checkpoints).
 - fsync's journal write ran under the mount lock in M1; M2's group commit (3.8) moves it out.
-- Read-only mounts replay the journal into memory only when no writable mount of the device
-  is live (3.1); with a live writer they follow its published checkpoints.
+- Read-only mounts replay the journal into memory only when no writable mount of the volume
+  is live; beside a live writer a read-only mount of a journalled volume is refused (3.1,
+  DEV-298(3f)), and v1 volumes keep readers beside a writer, since the ruling's reason (a live
+  writer's unpublished entries) does not arise without a journal.
 - Writability is still decided on *M* before any write, and the certificate is then priced
   again on M+1 when a replay or conversion committed. A below-R0 cut with a journal is
   evaluated twice, which keeps DEV-225(4a)'s refuse-before-writing rule.
@@ -792,10 +796,8 @@ and the 8 MiB region stay, revisited at M4 with rig numbers. (3) Sequence-addres
 land in M2. (4) Read-only mounts replay into memory (3.1, this round). (6) The tree-height
 constants are confirmed against btree.rs before D10 retires.
 
-7. **Read-only mounts beside a live writer.** Today a read-only mount beside a writer sees
-   the writer's published checkpoints, not its journal-only fsyncs. M2's sequence-addressed
-   records could let such a mount replay the entries after the published checkpoint, at the
-   cost of re-reading the region at each publication.
+7. **Read-only mounts beside a live writer.** Decided by DEV-298(3f): one mount per
+   journalled volume; a read-only mount beside a live writer is refused (3.1).
 8. **Per-file entries against the whole-state crash rule (3.9).** Decided this round as (b),
    recorded for review. Options: (a) keep M1's
    rule (each entry logs each dirty file; K concurrent writers cost about K x 4 KiB per
