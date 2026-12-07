@@ -47,8 +47,8 @@
     }
   },
   "mac_rustc_sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6",
-  "hosted_rustc_sha256": "10a4a9ddaf0072d81a3ad86055e9693bf36fd450934dd12096c8a37b24db43ad",
-  "hosted_driver_sha256": "aca2888d951a5c71ef95c64e59717c55d471756f0dfa286209d9ccea80b36df9",
+  "hosted_rustc_sha256": "697b1abf682992538eda2d5191c3038bd9b6b2fd7b6264bb6425ed2b7a419546",
+  "hosted_driver_sha256": "28cb366f114101b195be84c2607d86f4d6780fe5e404048d0abcaa9e5b944d7c",
   "sysroot": {
     "rustc_version": "rustc 1.90.0-dev (a763a7dd7 2026-11-24)",
     "commit_hash": "a763a7dd70cc6bc97736aca5eabaf867b36477bf",
@@ -96,11 +96,21 @@
     }
   },
   "hosted_link": {
-    "driver": "librustc_driver-0db8d0877f796b37.so",
+    "driver": "librustc_driver-aebdfb271aa18a92.so",
     "libc_sha256": "572bc86088a24df8ef184999f7b95e2318bcceb1e3145f43831dcc478809093b",
     "maps_sha256": {
-      "rustc.map": "4451cb85608e50be7abe1a3d84cd5e4e445eeb76c431eafbe889f384c9238a68",
-      "librustc_driver-0db8d0877f796b37.so.map": "97a75c086835cbc4915271f089cbec69eae963800e0958e1dd7b309bccc7b5e2"
+      "rustc.map": "a6320e5daf180dfc2308eee8b34dad5c651eaa816989039dd77553773548eff8",
+      "librustc_driver-aebdfb271aa18a92.so.map": "99489c40b0453499746aad918e6df9db3c071d9e4b7e90c18b2d0211bd679128"
     }
+  },
+  "hosted_release": {
+    "mode": "pgo",
+    "stage": 2,
+    "rust_codegen_units": 1,
+    "rust_codegen_units_std": 1,
+    "opt_level": 3,
+    "lto": "thin",
+    "allocator": "system",
+    "profile_sha256": "165f9b12207b831ee20236c983c609bffbc43dffa5a7cd432a0f496d7e438f0f"
   }
 }

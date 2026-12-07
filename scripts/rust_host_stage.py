@@ -436,7 +436,14 @@ def stage_hosted_toolchain(image, suites, release, artifacts, rust_link, sysroot
     if cargo is not None:
         k6 = json.loads((records / f'k6/{arch}.json').read_text())
         k7 = json.loads((records / f'k7/{arch}.json').read_text())
-        if (any(k5[name] != digest for name, digest in k7['k5_compiler_digests'].items())
+        cargo_build_compiler = k7['k5_compiler_digests']
+        active_compiler = k7.get('staging_k5_compiler_digests', cargo_build_compiler)
+        # Cargo's build receipt keeps the compiler that produced it. An ARM64
+        # optimization build may replace the guest compiler at the same revision.
+        if (active_compiler != {name: k5[name] for name in cargo_build_compiler}
+                or any(k7[name] != k5[name] for name in ('fork_commit', 'compiler_tree', 'llvm_commit'))
+                or cargo_build_compiler['mac_rustc_sha256'] != k5['mac_rustc_sha256']
+                or (arch != 'aarch64' and active_compiler != cargo_build_compiler)
                 or (k6['rustc_sha256'], k6['rustc_commit']) !=
                 (k5['mac_rustc_sha256'], k5['fork_commit'])):
             raise ValueError('K7 and K6 compiler identities must match the K5 build record')

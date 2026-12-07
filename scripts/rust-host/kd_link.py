@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Link the hosted Rust tools with ELF lld and a shared Breenix libc."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -37,20 +38,64 @@ def prepare_bunwind(inputs, lld, *, archive=None, rlib=None):
     return output
 
 
+def prepare_stage_two_bunwind(inputs, lld):
+    # An old staticlib's core refers to the panic symbols of its own sysroot.
+    # Use the current hosted compiler's core, as in the K7 Cargo link.
+    source = Path(__file__).resolve().parents[2] / 'libs/bunwind/src/lib.rs'
+    target = Path(os.environ['RUST_TARGET_PATH']) / 'aarch64-breenix-hosted.json'
+    with tempfile.TemporaryDirectory(dir=inputs) as scratch:
+        subprocess.run([
+            os.environ['RUSTC_REAL'], '--sysroot', os.environ['RUSTC_SYSROOT'],
+            '--target', target, '--edition=2021', '--crate-name', 'bunwind', '--crate-type=rlib',
+            '-Copt-level=3', '-Ccodegen-units=1', '-Crelocation-model=pic', '-Cpanic=abort',
+            '-Coverflow-checks=yes', '-Cextra-filename=-hosted', '-Dwarnings',
+            '--check-cfg=cfg(target_os,values("breenix"))', '--check-cfg=cfg(test)',
+            '--out-dir', scratch, source,
+        ], check=True)
+        return prepare_bunwind(inputs, lld, rlib=Path(scratch) / 'libbunwind-hosted.rlib')
+
+
 def prepare_getrandom(link, inputs, *, arch='x86_64'):
     # Ruling 105's custom getrandom provider needs the exact rlib rustc chose.
-    provider = next(Path(arg) for arg in link if Path(arg).name.startswith('libgetrandom-')
-                    and Path(arg).with_name(Path(arg).stem[3:] + '.d').is_file()
-                    and '/getrandom-0.3.3/src/' in Path(arg).with_name(
-                        Path(arg).stem[3:] + '.d').read_text())
+    def is_getrandom(path):
+        if not path.name.startswith('libgetrandom-'):
+            return False
+        dep_info = path.with_name(path.stem[3:] + '.d')
+        return dep_info.is_file() and '/getrandom-0.3.3/src/' in dep_info.read_text()
+
+    stage_two = arch == 'aarch64' and os.environ.get('RUSTC_STAGE') == '1'
+    provider = next((path for arg in link if is_getrandom(path := Path(arg))), None)
+    if provider is None and stage_two:
+        # ThinLTO has already absorbed getrandom's code when rustc invokes LLD.
+        # Find the rlib with this build's exact Cargo flags, excluding old builds.
+        output = Path(link[link.index('-o') + 1])
+        flags = os.environ['CARGO_ENCODED_RUSTFLAGS'].split('\x1f')
+        fingerprints = output.parent.parent / '.fingerprint'
+        matches = []
+        for candidate in output.parent.glob('libgetrandom-*.rlib'):
+            record = fingerprints / candidate.stem[3:] / 'lib-getrandom.json'
+            if (is_getrandom(candidate) and record.is_file()
+                    and json.loads(record.read_text())['rustflags'] == flags):
+                matches.append(candidate)
+        if len(matches) != 1:
+            raise ValueError(f'expected one getrandom 0.3.3 rlib for the hosted stage-2 flags, found {len(matches)}')
+        provider, = matches
+    if provider is None:
+        raise ValueError('the hosted link has no getrandom 0.3.3 rlib')
     rustc = os.environ['X2_RUSTC']
     target = Path(os.environ['RUST_TARGET_PATH'])
     output = inputs / 'getrandom.o'
     sysroot = ['--sysroot', os.environ['RUSTC_SYSROOT']] if arch == 'aarch64' else []
+    dependencies = ['-L', f"all={os.environ['X2_SYSROOT_DEPS']}"]
+    if stage_two:
+        # Stage 2 has the hosted std in its bootstrap sysroot. Adding the
+        # stage-zero seed here would put two copies of core on the search path.
+        rustc = os.environ['RUSTC_REAL']
+        dependencies = []
     subprocess.run([
         rustc, '--edition=2021', '--crate-type=lib', '--emit=obj', '-Dwarnings',
         '-Copt-level=2', '-Crelocation-model=pic', '--target', target / f'{arch}-breenix-hosted.json',
-        *sysroot, '-L', f"all={os.environ['X2_SYSROOT_DEPS']}", '-L', f'dependency={provider.parent}',
+        *sysroot, *dependencies, '-L', f'dependency={provider.parent}',
         '--extern', f'getrandom={provider}',
         Path(__file__).resolve().parents[2] / 'toolchain/rust-host/k5/getrandom.rs',
         '-o', output,
@@ -128,9 +173,14 @@ def main(args):
                      inputs / 'hosted_dso_handle.o', prepare_getrandom(link, inputs, arch=arch)))
         if arch == 'x86_64':
             link.append(runtime / 'dynamic-libs/libblake3_sse2_sse41_avx2_assembly.a')
-        bunwind = Path(os.environ['BREENIX_X2_BUNWIND']) if arch == 'aarch64' else None
+        if arch == 'aarch64' and os.environ.get('RUSTC_STAGE') == '1':
+            unwind = prepare_stage_two_bunwind(inputs, lld)
+            link.append('--no-undefined')
+        else:
+            bunwind = Path(os.environ['BREENIX_X2_BUNWIND']) if arch == 'aarch64' else None
+            unwind = prepare_bunwind(inputs, lld, archive=bunwind)
         link.extend((runtime / 'cxx-pic/lib/libc++.a', runtime / 'cxx-pic/lib/libc++abi.a',
-                     prepare_bunwind(inputs, lld, archive=bunwind)))
+                     unwind))
         map_name = output.name
     elif cargo:
         require_bunwind_only(link, lld, 'hosted Cargo')
