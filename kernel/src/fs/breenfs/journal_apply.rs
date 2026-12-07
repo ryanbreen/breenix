@@ -16,8 +16,11 @@ use crate::block::BlockDevice;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// The mount feature (design 2.1): a writable mount gives a v1 volume a
-/// journal region and uses it for fsync. Off in the kernel until M1 lands.
-pub static FEATURE: AtomicBool = AtomicBool::new(false);
+/// journal region and uses it for fsync. On in the kernel. The host crates
+/// that compile this source start with it off, because their fixtures pin v1
+/// volumes; their journal tests convert a volume themselves, and the
+/// simulator turns the feature on unless `BREENFS_SIM_JOURNAL=0`.
+pub static FEATURE: AtomicBool = AtomicBool::new(cfg!(target_os = "breenix"));
 
 pub fn feature() -> bool {
     FEATURE.load(Ordering::Relaxed)

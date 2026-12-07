@@ -7,12 +7,19 @@ set -euo pipefail
 ENTRIES="${3:-5000}"
 case "$ENTRIES" in ""|*[!0-9]*) echo "ENTRIES must be a count" >&2; exit 2;; esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export CARGO_BUILD_JOBS=4
-BUILD=()
-if [ "$(uname -s)" = Darwin ]; then BUILD=(taskpolicy -b); fi
-"${BUILD[@]}" cargo build --release --manifest-path "$ROOT/tools/breenfs/Cargo.toml" \
-    --bin breenfs-mkfs --bin breenfs-extract
-TARGET="${CARGO_TARGET_DIR:-$ROOT/tools/breenfs/target}"
+# A caller that already built the tools (the host test, through its cargo
+# artifact dependency) names them in BREENFS_MKFS and BREENFS_EXTRACT; a
+# release build here per code state cost the host test minutes.
+if [ -z "${BREENFS_MKFS:-}" ] || [ -z "${BREENFS_EXTRACT:-}" ]; then
+    export CARGO_BUILD_JOBS=4
+    BUILD=()
+    if [ "$(uname -s)" = Darwin ]; then BUILD=(taskpolicy -b); fi
+    "${BUILD[@]}" cargo build --release --manifest-path "$ROOT/tools/breenfs/Cargo.toml" \
+        --bin breenfs-mkfs --bin breenfs-extract
+    TARGET="${CARGO_TARGET_DIR:-$ROOT/tools/breenfs/target}"
+    BREENFS_MKFS="$TARGET/release/breenfs-mkfs"
+    BREENFS_EXTRACT="$TARGET/release/breenfs-extract"
+fi
 # The formatter imports SEEK_DATA ranges. Use page-granular source holes on
 # Linux hosts whose build filesystem reports a larger allocation unit.
 if [ "$(uname -s)" = Linux ] && [ -d /dev/shm ] && [ -w /dev/shm ]; then
@@ -61,7 +68,7 @@ for path in paths:
         path.chmod(0o755 if path.is_dir() else 0o644)
     os.utime(path, ns=(123456789_000000000, 123456789_000000000), follow_symlinks=False)
 PY
-"$TARGET/release/breenfs-mkfs" --size 67108864 --time 123456789 \
+"$BREENFS_MKFS" --size 67108864 --time 123456789 \
     --uuid 24301000000000000000000000000001 --hash-key 000102030405060708090a0b0c0d0e0f \
     --populate "$WORK/tree" "$1"
-"$TARGET/release/breenfs-extract" "$1" manifest > "$2"
+"$BREENFS_EXTRACT" "$1" manifest > "$2"

@@ -10,7 +10,7 @@ const USAGE: &str = "usage: breenfs-sim <run|quick|full|crash|enospc|diff|fault|
   quick [--json OUT]        every row at reduced scale and a small crash set
   full  [--json OUT]        full-scale rows, 21-round aging, the bounded crash set, ENOSPC
   crash [--set small|full]  the crash cases only
-  enospc [CASE]             the ENOSPC cases (journal cases need BREENFS_SIM_JOURNAL=1)
+  enospc [CASE]             the ENOSPC cases (BREENFS_SIM_JOURNAL=0 skips the journal cases)
   fault SITE                one named fault site (child process of `full`)
   diff  A.json B.json
   calibration FULL.json --quick-secs S --full-secs S --out calibration.json";
@@ -45,10 +45,10 @@ pub fn main() -> i32 {
     let command = argv.remove(0);
     let mut args = Args { rest: argv };
     let started = Instant::now();
-    // BREENFS_SIM_JOURNAL=1: mounts use the v2 journal feature (design 2.1).
-    if std::env::var_os("BREENFS_SIM_JOURNAL").is_some_and(|v| v == "1") {
-        crate::breenfs::journal_apply::FEATURE.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
+    // Mounts use the v2 journal feature (design 2.1), as the kernel's do;
+    // BREENFS_SIM_JOURNAL=0 measures the volume without it.
+    let journal = std::env::var_os("BREENFS_SIM_JOURNAL").is_none_or(|v| v != "0");
+    crate::breenfs::journal_apply::FEATURE.store(journal, std::sync::atomic::Ordering::Relaxed);
     // BREENFS_SIM_PER_FILE=0: an fsync's entry carries each dirty file's
     // pages (M1) instead of the fsynced file's and renamed files' (DEV-297(5c),
     // design 3.9, the default).

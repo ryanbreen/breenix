@@ -1557,3 +1557,36 @@ fn journal_frozen_grants_settle_at_preparation() {
     assert_eq!(outstanding, open + consumed,
         "prepared N still held {} blocks of grants for {consumed} consumed", outstanding - open);
 }
+
+// #3604 review: a per-file entry reaches the frozen layer's unlogged pages
+// again while N is frozen. A second fsync of the same file must not
+// re-log N's copy of a page after the open generation's newer copy, which an
+// earlier entry holds, or replay's last-record-wins restores N's bytes.
+#[test]
+fn second_fsync_during_a_frozen_checkpoint_keeps_the_fsynced_bytes() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 360_403);
+    let mut node = None;
+    fs.create_open(2, b"k", NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o644, 0, 0)),
+        &mut |prepared| { node = Some(prepared); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    write(&fs, &node, b'B');
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    write(&fs, &node, b'C');
+    fs.fsync(&node, false).unwrap();
+    fs.fsync(&node, false).unwrap();
+    assert!(read(&fs, &node, b'C'), "the live file is not C");
+    let before_install = disk.image();
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    let after_install = disk.image();
+    for (name, image) in [("before N's install", before_install), ("after N's install", after_install)] {
+        let recovered = mount(Arc::new(Disk::new(image)), true, 360_404);
+        let ino = recovered.lookup(2, b"k").unwrap();
+        let file = recovered.open(ino).unwrap();
+        assert!(read(&recovered, &file, b'C'), "{name}: k did not recover as its fsynced C");
+    }
+}

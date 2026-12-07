@@ -27,13 +27,6 @@ fn mount(
     device: Box<dyn BlockDevice>,
     target: BootMount<'_>,
 ) -> Result<Arc<dyn FileSystem>, Errno> {
-    // A BreenFS v2 test build (kernel/build.rs, BREENIX_BREENFS_JOURNAL=1):
-    // boot mounts use the journal feature. A kernel built without it does
-    // not set the feature.
-    #[cfg(breenfs_journal)]
-    if !super::journal_apply::FEATURE.swap(true, core::sync::atomic::Ordering::Relaxed) {
-        crate::serial_println!("[breenfs] journal feature on (test build)");
-    }
     if let BootMount::Explicit(point) = target {
         let cache = crate::block::cache_kernel::system_cache();
         let fs = if point.flags.read_only {

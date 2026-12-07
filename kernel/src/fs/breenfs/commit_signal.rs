@@ -97,8 +97,7 @@ impl WakeSignal {
 pub mod host_wait {
     use core::sync::atomic::{AtomicUsize, Ordering};
     static HOOK: AtomicUsize = AtomicUsize::new(0);
-    // Set only by tools/breenfs-sim; the host checks leave the hook unset.
-    #[allow(dead_code)]
+    #[allow(dead_code)] // Only tools/breenfs-sim installs a hook.
     pub fn set(hook: Option<fn()>) {
         HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
     }

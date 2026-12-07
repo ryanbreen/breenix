@@ -7,6 +7,8 @@ edition = "2021"
 # E3-1). It compiles kernel/src/memory/{page_tree,page_state,readahead,lru,
 # dirty_limit,oom_score}.rs unchanged.
 # Run: cargo test --manifest-path tools/pagecache-host-tests/Cargo.toml
+# Test tiers (ruling DEV-300(2)): the default run is the whole set, well
+# within 60 s, so there is no pre-merge tier (BREENIX_PREMERGE changes nothing).
 
 [workspace]
 

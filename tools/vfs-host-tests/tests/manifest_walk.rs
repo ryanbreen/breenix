@@ -61,6 +61,8 @@ fn manifest_walk(entries: usize, fixture_from_env: bool) {
                 .arg(&image)
                 .arg(image.with_extension("manifest"))
                 .arg(entries.to_string())
+                .env("BREENFS_MKFS", env!("CARGO_BIN_FILE_BREENFS_breenfs-mkfs"))
+                .env("BREENFS_EXTRACT", env!("CARGO_BIN_FILE_BREENFS_breenfs-extract"))
                 .status()
                 .unwrap()
                 .success());

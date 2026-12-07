@@ -3,10 +3,15 @@
 Status: M0 design and the M1 prototype (fsync on the journal), with the DEV-297(3) review
 fixes (10.3), 2026-12-06. Option B of the storage and memory assessment (ruling DEV-295):
 format v1 stays the checkpoint format, a journal region carries logical records between
-checkpoints, and the namespace and metadata move into one page cache. The M1 code compiles
-into the kernel and the simulator behind a mount feature (`journal_apply::FEATURE`) that is set
-only when the kernel is built with `BREENIX_BREENFS_JOURNAL=1`, a test build for the first rig
-check (`rig-check-1.md`). Numbers are the
+checkpoints, and the namespace and metadata move into one page cache.
+
+On main (ruling DEV-299(3a)): the journal (M1, group commit 3.8, per-file entries 3.9,
+sequence-addressed records 3.7, 5a's CRC-checked tail and out-of-line data 3.3-3.4, and the
+one-mount rule of 2.1) is on by default: `journal_apply::FEATURE` starts set in the kernel and
+in the simulator (`BREENFS_SIM_JOURNAL=0` turns it off there). The front end of 7.1 is not on
+main; it stays in draft #3594 with its sections here kept as the design record. Sections that
+describe the rig check's build-time switch (`BREENIX_BREENFS_JOURNAL=1`) describe the draft at
+that time; main has no such switch. Numbers are the
 simulator's (`tools/breenfs-sim`), judged with the fsync bias correction of 9.1. Iterations
 are logged in `iterations.md`; carried findings are in `NOTES.md`.
 
@@ -569,6 +574,10 @@ What limits each M2 target is in 10.2.
 
 ### 7.1 The front end as built (first cut, simulator only)
 
+Not on main: this section describes the front end in draft #3594, which the journal's PR to
+main leaves out (DEV-299(3a)); `front.rs` and the `front_*` functions named below exist only
+there.
+
 `kernel/src/fs/breenfs/front.rs` holds the overlay (`Namespace`): name entries (inode number
 and directory index, or removed), inodes, per-tree next inode numbers, each tagged with the
 open generation that set it. It is off in the kernel (`front::FEATURE`) and on in the
@@ -894,7 +903,8 @@ and 36% under the pooled median (iteration 22).
 ### 10.3 Review fixes (DEV-297(3))
 
 Each fix has a check that failed at b573ec876 and passes at the fix. The simulator cases
-run with `BREENFS_SIM_JOURNAL=1 scripts/breenfs-sim.sh enospc CASE` or `fault SITE`. The
+run with `scripts/breenfs-sim.sh enospc CASE` or `fault SITE` (the draft set
+`BREENFS_SIM_JOURNAL=1`; the journal is now on by default). The
 host tests run in vfs-host-tests (recovery_step.rs).
 
 | Review item | Fix | Check, and its result before the fix |
@@ -953,6 +963,7 @@ host tests run in vfs-host-tests (recovery_step.rs).
 - The rig check's journal switch is a build-time one (`BREENIX_BREENFS_JOURNAL=1` sets
   `cfg(breenfs_journal)` in kernel/build.rs, and boot mounts then set `FEATURE`) rather than
   a mount option, because the bench volume is the boot root, which no mount option reaches.
+  On main the switch is gone and the feature is on by default (DEV-299(3a)).
 - Supersession resets at a per-page barrier (a shrink, TRIM or CREATE of the same file covering
   the page) instead of at any later record of the file, so a rewrite that also grows the file
   still costs one replay block per page.

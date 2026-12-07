@@ -8236,7 +8236,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // later version of the same page in the open generation supersedes
         // them at replay (design 4.1).
         let frozen = pending.as_ref().filter(|_| !journal.frozen_logged);
-        let layers = frozen.map(|pages| &pages.nodes).into_iter().chain(core::iter::once(&*dirty));
+        let layers = frozen.map(|pages| (true, &pages.nodes)).into_iter().chain(core::iter::once((false, &*dirty)));
+        let newer: &OrderedMap<u64, GenPages> = dirty;
         // DEV-297(5c) (`journal_apply::per_file`, on by default): the fsynced
         // file's pages and those of each file a buffered rename moved.
         let only = if super::journal_apply::per_file() {
@@ -8255,7 +8256,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // (M2 5a, design 3.3).
         let mut logged: Vec<(u64, u64, Time, Time, &[u8])> = Vec::new();
         let mut failed = false;
-        'files: for (&ino, open) in layers.flat_map(|layer| layer.iter()) {
+        let files_of = layers.flat_map(|(from_frozen, layer)| layer.iter().map(move |(ino, open)| (from_frozen, ino, open)));
+        'files: for (from_frozen, &ino, open) in files_of {
             if !open.pages.has_unlogged() { continue; }
             if only.as_ref().is_some_and(|only| !only.contains(&ino)) { continue; }
             let inode = match files.inode(ino) {
@@ -8266,6 +8268,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             // An unlinked file's bytes do not outlive a crash.
             if inode.nlink == 0 { continue; }
             for page in open.pages.unlogged() {
+                // The open generation's copy of this page supersedes N's. It
+                // is unlogged (so this entry holds it, after N's) or an entry
+                // since the freeze holds it; per-file entries reach the frozen
+                // layer again, and re-logging N's copy after it would restore
+                // N's bytes at replay (#3604 review).
+                if from_frozen && newer.get(&ino).is_some_and(|open| open.pages.frame(page).is_some()) {
+                    continue;
+                }
                 let offset = page * BLOCK_SIZE as u64;
                 let len = page_extent(offset, inode.size);
                 let Some(bytes) = open.pages.get(page).filter(|_| len != 0) else { continue };

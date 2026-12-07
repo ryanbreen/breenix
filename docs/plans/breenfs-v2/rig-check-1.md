@@ -1,5 +1,8 @@
 # BreenFS v2 rig check 1 (DEV-297(4))
 
+A record of the draft (#3594) at the time. On main the journal is on by default and the
+build-time switch described below does not exist (DEV-299(3a)).
+
 The first rig measurement of the M1 journal. It is a test build only and is not merged as a
 behaviour: the kernel is built with `BREENIX_BREENFS_JOURNAL=1` (kernel/build.rs sets
 `cfg(breenfs_journal)`, and boot mounts then set `journal_apply::FEATURE`), so the bench

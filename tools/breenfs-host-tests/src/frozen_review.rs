@@ -1159,7 +1159,16 @@ fn e1_15b_allocation_point_sweep() {
         let points = child(index, 0).unwrap_or_else(|error| panic!("{case:?} baseline: {error}"));
         assert!(points != 0 || matches!(case, Sweep::Replay), "{case:?} made no allocations");
         println!("{case:?} has {points} allocation points");
-        for ordinal in 1..=points {
+        // Each ordinal is a process launch (about 4,100 across the 17 cases, a
+        // minute). The default run refuses a deterministic sample of each
+        // case: its first 8 allocations, each multiple of ceil(points / 24) and
+        // its last. The pre-merge tier (BREENIX_PREMERGE=1) refuses each of the
+        // `points` allocations.
+        let stride = points.div_ceil(24).max(1);
+        let sampled = |ordinal: usize| {
+            cfg!(premerge) || ordinal <= 8 || ordinal % stride == 0 || ordinal == points
+        };
+        for ordinal in (1..=points).filter(|&ordinal| sampled(ordinal)) {
             match child(index, ordinal) {
                 Ok(reached) if reached >= ordinal => {}
                 // Edit(EmptyRoot)'s count differs by one between launches

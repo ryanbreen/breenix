@@ -342,14 +342,6 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed={ASSEMBLER}");
     println!("cargo:rustc-check-cfg=cfg(breenix_bas_kernel_asm)");
-    // BreenFS v2 test builds only (docs/plans/breenfs-v2/rig-check-1.md):
-    // BREENIX_BREENFS_JOURNAL=1 turns the journal feature on for the
-    // kernel's BreenFS mounts. Unset, the kernel is unchanged.
-    println!("cargo:rerun-if-env-changed=BREENIX_BREENFS_JOURNAL");
-    println!("cargo:rustc-check-cfg=cfg(breenfs_journal)");
-    if env::var_os("BREENIX_BREENFS_JOURNAL").as_deref() == Some(OsStr::new("1")) {
-        println!("cargo:rustc-cfg=breenfs_journal");
-    }
     let selection = env::var_os(ASSEMBLER);
     let use_bas = match selection.as_deref().and_then(OsStr::to_str) {
         None if selection.is_none() => false,

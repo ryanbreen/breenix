@@ -139,6 +139,7 @@ KERNEL_PROFILES = {
         ("kthread_stress_test", "kernel/src/main_aarch64.rs stress entry (xtask kthread-stress)"),
         ("server_reboot_fault", "scripts/vm-persistent.sh"),
         ("watchdog_fault_inject", "scripts/vm-persistent.sh"),
+        ("profile", "scripts/bench-qemu-arm64.sh profile (userland/bbench/profile_rig.py)"),
     ],
 }
 
@@ -507,7 +508,10 @@ def discover(root=ROOT):
             argv = ["python3", TOOLCHAIN_DRIVER, "loader"]
         elif rel == "libs/libbreenix":
             argv += ["--", "--show-output"]
+        # This runner is the once-per-PR-head pass, so it runs each host-test crate's
+        # pre-merge tier (DEV-300(2)); crates without one ignore the variable.
         checks.append(Check(id=f"{group}:{rel}", group=group, argv=argv, timeout=2400,
+                            env={"BREENIX_PREMERGE": "1"},
                             lock=f"cargo:{_workspace_root(root, crate)}"))
 
     # swift

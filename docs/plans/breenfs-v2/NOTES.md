@@ -4,6 +4,12 @@ Working notes for BreenFS v2 (operator-approved option B, ruling DEV-295): a log
 authoritative in-memory namespace and a unified page cache. This file holds the decisions,
 numbers and deviations as the work goes. The plan itself is written separately.
 
+On main (DEV-299(3a)) the journal is on by default and the front end is not present: its
+notes below (front.rs, `BREENFS_SIM_FRONT`, the `front_*` functions) describe draft #3594, and
+the notes on the rig check's build switch (`BREENIX_BREENFS_JOURNAL=1`) and
+`BREENFS_SIM_JOURNAL=1` describe the draft before the journal landed. `profile_rig.py
+--samples` also stays in the draft.
+
 ## The simulator (tools/breenfs-sim)
 
 Built first, so each v2 step can be priced and crash-checked on the host before a rig run.

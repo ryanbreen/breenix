@@ -9,6 +9,21 @@ temporary files. Run it with:
 CARGO_BUILD_JOBS=4 taskpolicy -b cargo test --manifest-path tools/breenfs-host-tests/Cargo.toml
 ```
 
+Test tiers (ruling DEV-300(2)):
+
+- `cargo test` is the default run. Run it per iteration; it is sized to
+  finish within 60 s at 8 test threads.
+- `BREENIX_PREMERGE=1 cargo test` adds the pre-merge tier (`build.rs` turns it
+  into `cfg(premerge)`). Run it once per PR head; `scripts/host-checks.py`
+  sets it. It runs the full
+  allocation-point sweep (`frozen_review::e1_15b_allocation_point_sweep`), of
+  which the default run takes a sample.
+- The ignored full-size crash corpora run in the opt-in battery
+  (`scripts/breenfs-battery.py`, with `--include-ignored` and the pre-merge
+  tier).
+- `python3 scripts/host-test-times.py tools/breenfs-host-tests [--premerge]`
+  times a run and ranks its cases.
+
 Step 24.8r's rename is host-only under coordinator ledger lines 171, 203 and
 210. The kernel does not declare breenfs in `kernel/src/fs/mod.rs`; changes to
 block-cache, VFS and file-mapping files outside this core are comments only.
