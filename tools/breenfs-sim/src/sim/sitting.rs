@@ -46,7 +46,11 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
     });
     let spans: serde_json::Map<String, Value> = d
         .iter()
-        .filter(|(k, v)| (k.starts_with("span.") && k.ends_with(".ns") && **v > 0) || k.starts_with("tree.") || k.starts_with("journal"))
+        .filter(|(k, v)| (k.starts_with("span.") && k.ends_with(".ns") && **v > 0) || k.starts_with("tree.") || k.starts_with("journal")
+            // Per-syscall time and its parts (`sys.open.create`, `sys.unlink.fs`): the M2 pieces per sample.
+            || (k.starts_with("sys.") && **v > 0)
+            // Mount-lock holds by phase and the lock counters: which hold a stalled sample waited on.
+            || (k.starts_with("holds.") && **v > 0) || k.starts_with("locks."))
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
     out["detail"] = Value::Object(spans);

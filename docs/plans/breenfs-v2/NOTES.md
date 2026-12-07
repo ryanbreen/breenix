@@ -337,6 +337,43 @@ keep main's version of the overlapping files. State for a fresh session:
   take on namei, descriptor and path-cache work) waits on the coordinator. Create, unlink and
   stat are still above target, so rig check 2 waits too.
 
+## DEV-301 round (2026-12-07, afternoon)
+
+Brief: DEV-301(2), step 1: this lane owns BreenFS's share of create and unlink; the VFS
+share (namei, descriptor and syscall, path-cache hit, stat) is fs/vfs-fastpath-20261207's.
+Targets written first in design 12 Q16: front create (`sys.open.create`) 4.14 -> 1.5 us,
+front unlink (`sys.unlink.fs`) 4.66 -> 2.33 us. Iterations 68-77.
+
+- **Kept (62183c84b):** W1, `btree::object_nodes` finds the children an object can be in by
+  two binary searches; W2, one name check per front create (`OpenFiles::front_vacant`), no
+  second bucket search or directory read in `front_birth`, the parent's inode passed in; I3,
+  `MountState::directory_inode` reads the directory without a notification share, the unlink
+  takes one share before the victim's open check, and its tree lookup skips the directory
+  read (`Files::lookup_entry`); I4, the overlay's set calls search once.
+- **Reverted for no change:** a 0-block grant without the ledger call (71); the bucket
+  scanned in place (72); the unlink's cache forget without the inode read and a one-search
+  get-or-insert (74); two simulator-fidelity changes, a static hold label (75) and a radix
+  table for host frame descriptors (77).
+- **How to measure here.** Single full-scale runs move 25% with where the host places the
+  niced process. Read the pieces from small-files sittings (`sitting --cases small-files
+  --rounds 3`, journal and front end on; each sample's `sys.*` parts are in its detail now)
+  as medians and as ratios to namei, which neither side of an A/B changes. Sittings are
+  bimodal: mode B is the deferred list reaching FRONT_MAX during the unlinks while a commit
+  is in flight, and those unlinks wait for its publication (16-18 us each; the sitting
+  detail's `holds.*` and `locks.*` show the mount lock is not what they wait on). Scripts in
+  `~/Library/Caches/fastr-rollout/2026-12-07/breenfs-v2/m2f/`: `sitab.sh NAME A B [pairs]
+  [rounds]`, `sitpieces.py`, `headsum.py`, `stalls.py`, `spans.py OP`, `keys.py REGEX`,
+  `profile.sh NAME` with `tree.py SAMPLE REGEX`, and `rundiag.sh` for temporary splits.
+- **Result at 62183c84b (nine sittings):** front create 2.33-3.35 us (namei ratio
+  1.02-1.16; base 8a3ba5cc4 1.56-1.57); front unlink 3.14-4.44 us (1.11-1.65; base
+  1.71-1.95). Neither target is met. The create's sum in the same sittings is 8.5-12.6 us, so
+  rig check 2 was not taken.
+- **Where the create's time is.** The mount lock 0.3-0.4 us, the path-cache publish 0.49
+  (VFS), `edited` 0.29, the name check 0.26, the grant 0.2-0.3, the overlay inserts about
+  0.6, the close-notification share 0.18. Taking out the largest (0.6) still leaves the
+  create at 1.7-2.7 us, so the 1.5 us target needs several parts moved out of the call; that
+  is design 12 Q16's open question.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

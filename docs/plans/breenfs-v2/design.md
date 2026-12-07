@@ -1072,6 +1072,25 @@ constants are confirmed against btree.rs before D10 retires.
    (3.73 us, BreenFS's own path) is therefore part of this lane's work as well, without a
    separate target from the ruling.
 
+   Result of the DEV-301 round at 62183c84b (iterations 68-77). Single full-scale runs move
+   25% with the host's placement of the process, so the pieces were read from small-files
+   sittings (one warmed mount, 24 samples each) as medians and as ratios to namei, which this
+   lane does not change. Nine head sittings: front create 2.33-3.35 us (ratio 1.02-1.16,
+   against 1.56 and 1.57 at 8a3ba5cc4); front unlink 3.14-4.44 us (ratio 1.11-1.65, against
+   1.71 and 1.95). Neither target is met. In the same sittings the create's sum (namei 2.2-3.0,
+   descriptor and syscall 1.07-1.31, front create, write 2.6-4.6, close 0.27-0.33 us) is
+   8.5-12.6 us, so rig check 2 was not taken. What the create still spends, each part 0.2-0.6
+   us: the mount lock, the path-cache publish (VFS), `edited`'s path-cache updates, the name
+   check, the grant, the overlay inserts and one share of close notifications. Taking out the
+   largest (the overlay inserts, about 0.6 us) leaves the create at 1.7-2.7 us, and the last
+   three code candidates (iterations 71, 72 and 74) measured no change. The unlink piece has a
+   second mode: when a sample's changes pass FRONT_MAX while a commit is in flight, unlinks
+   wait for that commit's publication (16-18 us an unlink in those samples). Those waits are publication waits (`front_await_freeze`), not mount-lock
+   contention: the foreground's mount-lock waits in the same samples are 1.6 ms. The 1.5 us
+   create looks out of reach without moving the remaining parts out of the call (the open
+   question below). Cancelling a create and its unlink in the same open generation would
+   shorten the deferred list, and with it the commits this case waits on.
+
    The question as first asked: with the B-tree work and the waits gone, create's row is a sum of parts of
    about a microsecond each (namei 2.75, the front create 4.14, the descriptor and syscall 1.30,
    the write 3.73 us), and stat's 0.62 us target is below the path-cache hit plus the modeled
