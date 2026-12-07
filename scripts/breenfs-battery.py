@@ -88,6 +88,9 @@ def command_prefix() -> list[str]:
 def command_env() -> dict[str, str]:
     env = dict(os.environ)
     env["CARGO_BUILD_JOBS"] = "4"
+    # The battery includes the pre-merge tier (DEV-300(2)): the full
+    # allocation-point sweep, which the default run samples.
+    env["BREENIX_PREMERGE"] = "1"
     # Cargo targets live in the checkout's own target directories.
     env.pop("CARGO_TARGET_DIR", None)
     return env
@@ -491,7 +494,7 @@ def breenfs_stages(torture_seeds: int) -> list[Stage]:
                     "the minimized seed regressions) recovers to an acknowledged commit that breenfs-check --full "
                     "accepts. Commit, recovery, space, operations, transactions and the node cache match the model, "
                     "including the full-size forms the default run leaves out."),
-            command="cargo test --include-ignored (tools/breenfs-host-tests)", unit="tests", planned=None,
+            command="BREENIX_PREMERGE=1 cargo test --include-ignored (tools/breenfs-host-tests)", unit="tests", planned=None,
             known_issues=KNOWN_ISSUES,
             list_argv=cargo_test(host, "--include-ignored", "--list"),
             run_argv=cargo_test(host, "--include-ignored", *report_time),
@@ -501,7 +504,7 @@ def breenfs_stages(torture_seeds: int) -> list[Stage]:
             checks=("The BreenFS writer behind the VFS matches the logical model on seeds 1-64, and the read and "
                     "write conformance, mount table and writable-owner checks pass, including the full-size forms "
                     "the default run leaves out."),
-            command="cargo test --include-ignored --skip fill_and_delete (tools/vfs-host-tests)", unit="tests",
+            command="BREENIX_PREMERGE=1 cargo test --include-ignored --skip fill_and_delete (tools/vfs-host-tests)", unit="tests",
             planned=None,
             list_argv=cargo_test(vfs, "--include-ignored", *skip_fill, "--list"),
             run_argv=cargo_test(vfs, "--include-ignored", *skip_fill, *report_time),

@@ -2,6 +2,13 @@
 //! VFS conformance runner over the production ext2 namespace modules.
 //! The shared ext2 shim supplies a disk-only mount, with no page mappings or
 //! asynchronous finalizer. Kernel lifetime and transfer waits need guest coverage.
+//!
+//! Test tiers (ruling DEV-300(2)). `cargo test` is the default run: run it per
+//! iteration; it is sized to finish within 60 s at 8 test threads.
+//! `BREENIX_PREMERGE=1 cargo test` adds the pre-merge tier, run once per PR
+//! head (`scripts/host-checks.py` sets it): the dense-orphan crash-cut walk
+//! in `tests/snapshot_ioctl.rs` and the full allocation-point sweep. Time either
+//! one with `python3 scripts/host-test-times.py tools/vfs-host-tests`.
 #![cfg(test)]
 #![feature(allocator_api)]
 extern crate alloc;

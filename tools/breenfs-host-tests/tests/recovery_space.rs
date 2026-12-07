@@ -318,52 +318,6 @@ fn check_contents(device: &RecordingDevice, files: &Files<'_, DeviceStore<'_>>, 
     assert_eq!(read, [b'A'; BLOCK_SIZE]);
 }
 
-// DEV-251(1): a one-ROOT cut holding R mounts writable with no schedule
-// evaluated or published. The writer's cleanup service then reclaims the
-// crash-left orphan one trim batch (16 extents) per publication.
-#[test]
-fn writable_mount_at_r_leaves_the_orphan_to_bounded_service_steps() {
-    let disk = fixture("orphan-2048");
-    let before = recover::recover(&disk, false).unwrap();
-    let original = file(&disk, &before, 1);
-    assert_eq!(original.free_capacity(), (8256, 2048));
-    assert!(original.free_capacity().1 >= original.single_root_floor().unwrap().units);
-    assert!(original.has_orphans());
-    let preserved = original.inode(18).unwrap();
-    drop(original);
-    assert_eq!(extent_count(&disk, &before, 1, 16), 1800);
-
-    let mounted = recover::recover(&disk, true).expect("writable at R");
-    assert_eq!(mounted, before, "the mount published cleanup");
-    assert_eq!(extent_count(&disk, &mounted, 1, 16), 1800);
-    let mut files = Files::new(DeviceStore(&disk), &mounted, 1, true).unwrap();
-    let mut committer = Committer::new(mounted);
-    let mut remaining = 1800;
-    let mut publications = 0;
-    while files.has_orphans() {
-        let sb = files.fsync(&disk, &mut committer).unwrap();
-        files.next_generation(DeviceStore(&disk), &sb).unwrap();
-        publications += 1;
-        let left = extent_count(&disk, &sb, 1, 16);
-        assert!(remaining - left <= 16, "{} extents in one publication", remaining - left);
-        remaining = left;
-        assert!(publications <= 1800 / 16 + 2, "{remaining} extents left");
-    }
-    assert_eq!(remaining, 0);
-    assert!(publications >= 1800 / 16);
-    drop(files);
-
-    let after = recover::recover(&disk, false).unwrap();
-    let completed = file(&disk, &after, 1);
-    assert!(!completed.has_orphans());
-    assert!(completed.inode(16).is_err());
-    assert_eq!(completed.pending_trim(16), None);
-    assert_eq!(after.ro_compat & format::RO_COMPAT_TRIM, 0);
-    assert_eq!(completed.inode(18).unwrap(), preserved);
-    check_contents(&disk, &completed, 18);
-    full_check(&disk, "bounded-service");
-}
-
 fn item_count(device: &RecordingDevice, sb: &Superblock, root_id: u64, ino: u64, kind: u8) -> usize {
     let root = root(device, sb, root_id);
     btree::range(&DeviceStore(device), root.root, ops::key(ino, kind, 0), ops::key(ino, kind, u64::MAX))
@@ -371,15 +325,25 @@ fn item_count(device: &RecordingDevice, sb: &Superblock, root_id: u64, ino: u64,
         .len()
 }
 
-// #3542 review: each durable cut the bounded orphan service publishes is
-// one a crash can leave, so each passes the full checker (F7: a TRIM item
-// records its inode's size). A step removes at most 16 extent or xattr
-// items of the orphan (DEV-226), including the step that finishes it.
+// DEV-251(1): a one-ROOT cut holding R mounts writable with no schedule
+// evaluated or published, and the writer's cleanup service then reclaims the
+// crash-left orphan. #3542 review: each durable cut the bounded orphan
+// service publishes is one a crash can leave, so each passes the full checker
+// (F7: a TRIM item records its inode's size). A step removes at most 16
+// extent or xattr items of the orphan (DEV-226), including the step that
+// finishes it, and the other file's bytes are untouched.
 #[test]
 fn bounded_orphan_service_cuts_check_and_bound_xattr_removal() {
     let xattrs = 40;
     let disk = fixture(&format!("orphan-2048-x{xattrs}"));
+    let before = recover::recover(&disk, false).unwrap();
+    let original = file(&disk, &before, 1);
+    assert!(original.free_capacity().1 >= original.single_root_floor().unwrap().units);
+    assert!(original.has_orphans());
+    let preserved = original.inode(18).unwrap();
+    drop(original);
     let mounted = recover::recover(&disk, true).expect("writable at R");
+    assert_eq!(mounted, before, "the mount published cleanup");
     let count = |sb: &Superblock| {
         (item_count(&disk, sb, 1, 16, format::EXTENT), item_count(&disk, sb, 1, 16, format::XATTR))
     };
@@ -410,6 +374,10 @@ fn bounded_orphan_service_cuts_check_and_bound_xattr_removal() {
     let completed = file(&disk, &after, 1);
     assert!(!completed.has_orphans());
     assert!(completed.inode(16).is_err());
+    assert_eq!(completed.pending_trim(16), None);
+    assert_eq!(after.ro_compat & format::RO_COMPAT_TRIM, 0);
+    assert_eq!(completed.inode(18).unwrap(), preserved);
+    check_contents(&disk, &completed, 18);
     full_check(&disk, "orphan-xattr-done");
 }
 
