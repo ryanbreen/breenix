@@ -63,7 +63,7 @@ pub fn mount(source: u64, target: u64, flags: u64, data: u64, cred: &Credentials
         point.path.clone(),
         "breenfs",
         MountFlags {
-            read_only: flags == 1,
+            read_only: fs.read_only().map_err(|e| e.0 as u64)?,
             ..MountFlags::default()
         },
         registry::Backend::Fs(fs.clone()),

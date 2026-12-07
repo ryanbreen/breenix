@@ -15,6 +15,7 @@ fn image() -> Vec<u8> {
             fs::write(source.join("file"), [0x73; BLOCK_SIZE + 1]).unwrap();
             let output = Command::new(env!("CARGO_BIN_FILE_BREENFS_breenfs-mkfs"))
                 .args([
+                    "--no-journal",
                     "--size",
                     "67108864",
                     "--time",

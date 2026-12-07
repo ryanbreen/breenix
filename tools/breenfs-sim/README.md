@@ -58,8 +58,10 @@ deferred admission.
 - `BREENFS_SIM_IO_LOG=FILE`: each device request of the first sample, one JSON line each.
 - `BREENFS_SIM_DUMP=DIR`: the kernel-format counter text of each case.
 - `BREENFS_SIM_TRACE=1`: the reservation ledger once per 1000 operations.
-- `BREENFS_SIM_JOURNAL=0`: mounts do not use the BreenFS v2 journal feature, which is on by
-  default, as in the kernel.
+- `BREENFS_SIM_JOURNAL=0`: fresh simulator fixtures use v1 and fsync uses checkpoints on
+  supplied images. The default uses the journal on journalled images. For journal runs
+  with an older v1 image, make a copy and run `breenfs-convert` on it before passing
+  it to the simulator.
 - `BREENFS_SIM_FSYNCS=N`: fsync calls per round instead of 32. The rig's paired rounds take 8
   samples of bbench's 1,000 calls before small-files.
 

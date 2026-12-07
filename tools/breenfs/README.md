@@ -12,6 +12,12 @@ the source size. Allocated data filled with NUL bytes remains mapped; bytes alon
 whether a block is a hole. Hosts/filesystems that cannot report data ranges are
 refused rather than silently changing the allocation policy.
 
+`breenfs-mkfs` includes an 8 MiB journal by default. Use `--no-journal` to
+format a v1 image. `breenfs-convert IMAGE` adds the journal to a v1 image in
+place while it is offline and under exclusive use. Keep pre-#3604 kernels from
+mounting the converted volume writable. If an older v1 checkpoint survives,
+older writable recovery loses the commits made since conversion.
+
 `breenfs-check --full IMAGE` is the independent format checker.
 
 ## Reading an image

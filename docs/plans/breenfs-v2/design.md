@@ -46,20 +46,17 @@ rig). v2 splits durability from publication:
 | Space accounting | The region is allocated like any extent, so `free_blocks` excludes it and the checker counts the superblock's reference |
 
 <!-- claim-lint:ok: host test scrub_passes_the_journal_region in tools/breenfs-host-tests/src/recovery_step.rs (the region adds 0 bad nodes); simulator ENOSPC case no-region, 1 of 1 passing (iteration 14) -->
-A v1 volume gains the region **in place** at its first writable mount by new code
-(`journal_apply::add_region`): one transaction allocates the extent, and one checkpoint
-whose superblock sets the bit publishes it. This settles the assessment's week-1 question
-(in place, not host-side conversion): the allocation is an ordinary v1 transaction, and the
-superblock write is the commit point, so a crash before it leaves a v1 volume with the
-extent unallocated. If the free space holds no contiguous run of the region's size (a
-nearly full or fragmented volume), the conversion is skipped before anything is written and
-the volume mounts as v1 without a journal; a later mount tries again (review Minor 4; the
-simulator's `no-region` case). A v1 reader refuses the volume afterwards (an unknown incompat
-bit), which is the intended effect of an incompat feature. `breenfs-check` accepts the bit,
-the fields and REF kind 4 (`tools/breenfs/src/check/slots.rs`, `walk.rs`), and so do the
-kernel's REF decoder and the scrubber, which reads none of the region's blocks (each entry
-carries its own CRC). Before this round both refused kind 4, so a scrub of a journalled
-volume recorded the region as a bad node (host test `scrub_passes_the_journal_region`).
+A newly formatted volume can publish the region in generation 1. Under DEV-302(3), a v1
+volume only gains it **in place** through the offline `breenfs-convert IMAGE` command
+(`journal_apply::add_region`). One transaction allocates the extent, clears its blocks and
+publishes a checkpoint with the new bit. A crash before publication leaves a v1 volume with
+the extent unallocated. If no contiguous run fits, the command refuses before any write
+(the simulator's `no-region` case). See the
+[format's compatibility notes](../../fs/breenfs-format.md#29-limits-features-and-versions)
+for the effect of mounting with a pre-#3604 kernel. The checker and kernel both require
+in-bounds journal fields and the exact kind-4 REF before selecting a journalled checkpoint.
+The scrubber accounts for the allocation without reading the journal entries, which carry
+their own CRCs.
 
 ### 2.2 Entries
 
@@ -181,7 +178,7 @@ refusal removed it fails ("a read-only mount beside a live writer was accepted")
    that strands the remaining entries, acknowledged ones included (review Minor 3; the
    simulator's `journal-scan` fault site).
 6. Recovery order on a writable mount: choose *M*; decide writability on *M* before any
-   write (D10, DEV-225(4a)); repair slots; replay and commit M+1 (or convert a v1 volume);
+   write (D10, DEV-225(4a)); repair slots; replay any existing journal and commit M+1;
    then price the cleanup service's recovery certificate on the checkpoint just committed,
    and run it from there. A certificate priced on *M* would be refused as stale once M+1
    exists (review Minor 2; host test `single_root_recovery_certifies_after_the_journal_replay`,

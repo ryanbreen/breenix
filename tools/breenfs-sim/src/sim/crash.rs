@@ -1338,21 +1338,12 @@ fn front_cancel() -> Result<Value, String> {
 /// v1 conversion without room (design 2.1, review Minor 4 on #3594): a v1
 /// volume whose free space holds no contiguous run of the region's size
 /// (4 KiB files to ENOSPC, alternate ones unlinked, then one file appended
-/// to ENOSPC so the tail fills and the holes remain) is mounted with the
-/// journal feature on. The mount must skip the conversion and mount as v1,
-/// keep the namespace, and take a write and its fsync.
+/// to ENOSPC so the tail fills and the holes remain) refuses explicit
+/// conversion. It must still mount as v1, keep the namespace, and take a
+/// write and its fsync.
 fn no_region() -> Result<Value, String> {
-    use crate::breenfs::journal_apply::FEATURE;
-    use std::sync::atomic::Ordering::Relaxed;
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FEATURE.store(true, Relaxed);
-        }
-    }
-    let _restore = Restore;
-    FEATURE.store(false, Relaxed);
-    let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
+    use crate::breenfs::{journal, journal_apply, recover};
+    let disk = Arc::new(SimDisk::from_bytes(&image::format(VOLUME, false)?));
     let fs = mount_disk(disk.clone()).map_err(|e| format!("v1 mount: errno {}", e.0))?;
     let mut files = Vec::new();
     let mut seq = 0;
@@ -1384,9 +1375,14 @@ fn no_region() -> Result<Value, String> {
     fs.sync().map_err(|e| format!("sync: errno {}", e.0))?;
     let before = snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
     drop(fs);
-    FEATURE.store(true, Relaxed);
     let converted = Arc::new(disk.fork());
-    let fs = mount_disk(converted.clone()).map_err(|e| format!("mount with the journal feature: errno {}", e.0))?;
+    let chosen = recover::recover(converted.as_ref(), false).map_err(|e| format!("v1 recovery: {e:?}"))?;
+    if journal_apply::add_region(converted.as_ref(), chosen, journal::DEFAULT_REGION_BLOCKS)
+        .map_err(|e| format!("conversion: {e:?}"))?.is_some()
+    {
+        return Err("the volume had room for the journal".into());
+    }
+    let fs = mount_disk(converted.clone()).map_err(|e| format!("v1 remount: errno {}", e.0))?;
     let region = measurement::journal_region(&fs);
     if region.is_some() {
         return Err(format!("the volume gained a region {region:?}; the case needs one that cannot"));

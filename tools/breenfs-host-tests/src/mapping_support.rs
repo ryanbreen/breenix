@@ -476,6 +476,11 @@ include!(concat!(env!("OUT_DIR"), "/mapping_entries.rs"));
 // Only page-table publication/revocation and user accesses are modeled here.
 // Overlay, prepare/commit, EOF transition and writeback above are production.
 impl MapState {
+    #[cfg(test)]
+    pub fn population_claims(&self) -> usize {
+        self.state.inner.lock().populating.len()
+    }
+
     fn revoke(&self, first: u64, last: u64, aliases: bool) {
         let mut inner = self.state.inner.lock();
         let MapInner { pages, bindings, .. } = &mut *inner;

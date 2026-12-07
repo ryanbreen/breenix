@@ -50,10 +50,12 @@ pub fn check(path: &Path, full: bool) -> Outcome {
 fn run(path: &Path, full: bool, report: &mut Report) -> io::Result<bool> {
     let image = image::Image::open(path)?;
     let slots = slots::read(&image, report)?;
-    if slots.is_empty() {
+    if slots.valid.is_empty() && !slots.reserved_rejected {
         return Ok(false);
     }
-    slots::check_agreement(&slots, report);
+    if !slots::check_agreement(&slots, report) {
+        return Ok(true);
+    }
     let m = match recovery::choose(&image, &slots, report)? {
         Some(m) => m,
         None => return Ok(true),

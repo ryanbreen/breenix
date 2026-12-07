@@ -56,6 +56,7 @@ impl Drop for Corpus {
 fn mkfs(path: &Path, populate: bool) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_breenfs-mkfs"));
     command.args([
+        "--no-journal",
         "--uuid",
         "00112233445566778899aabbccddeeff",
         "--hash-key",

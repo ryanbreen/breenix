@@ -255,6 +255,54 @@ fn persistent_root_is_writable_with_existing_data_binds() {
     }
 }
 
+#[test]
+fn persistent_root_with_rejected_journal_slot_mounts_read_only_with_data_binds() {
+    use crate::breenfs::{commit, journal_apply, recover};
+
+    let _registry = crate::statfs_support::TEST_MOUNTS.lock().unwrap();
+    let payload = format!("BREENIX-BOOT 3\ntarget persistent\ncmdline persistent_root=rw\nmount {NEW_SYSTEM} / rw\nuserland install-42\n");
+    let intent = intent::parse(payload.as_bytes()).unwrap();
+    let disk = cutover_system();
+    let v1 = recover::recover(disk.as_ref(), false).unwrap();
+    let mut v2 = journal_apply::add_region(disk.as_ref(), v1, 2048).unwrap().unwrap();
+    v2.journal_start = v2.total_blocks - 1;
+    for ring in 0..2 {
+        v2.ring = ring;
+        let block = commit::slot_block(v2.total_blocks, ring, v2.slot);
+        commit::write_run(disk.as_ref(), block, &v2.encode()).unwrap();
+    }
+    let before = disk.0.lock().unwrap().clone();
+
+    let line = boot::prepare_mounts(Some(&intent), &formats(), |_, _, _| Ok(Box::new((*disk).clone())))
+        .unwrap().unwrap().pop().unwrap();
+    let id = mount::allocate_id().unwrap();
+    let point = line.point(id, None, None);
+    let root = line.mount(&formats(), &point).expect("persistent root must mount read-only");
+    assert_eq!(root.read_only(), Ok(true));
+    assert!(mount::flags_at(b"/generation").read_only);
+    let base = root.root().unwrap();
+    let marker = root.open(root.lookup(base, b"generation").unwrap()).unwrap();
+    let mut bytes = [0; 2];
+    assert_eq!(root.read(&marker, 0, &mut bytes), Ok(2));
+    assert_eq!(&bytes, b"os");
+    drop(marker);
+
+    let file = NewNode::Regular { attrs: crate::attrs::InodeAttrs::new(0o644, 0, 0) };
+    assert_eq!(root.create(base, b"root-write", file), Err(Errno(EROFS)));
+    for name in ["run", "tmp", "srv", "opt", "var", "etc", "root"] {
+        let cover = root.lookup(base, name.as_bytes()).unwrap();
+        let Some(mount::Entered::Fs(bind_id, source)) = mount::enter((id, cover)) else {
+            panic!("missing /{name} bind");
+        };
+        assert!(mount::flags_at(format!("/{name}").as_bytes()).read_only);
+        let fs = mount::filesystem(bind_id).unwrap();
+        assert_eq!(fs.create(source, b"bind-write", file), Err(Errno(EROFS)));
+        mount::unmount(bind_id, true).unwrap();
+    }
+    mount::unmount(id, true).unwrap();
+    assert!(*disk.0.lock().unwrap() == before, "read-only recovery changed the disk");
+}
+
 /// T-A4 (docs/metal/paired-generations.md 9): a draft mounted with the
 /// `root-volume` source on the persistent writer, then unmounted through the
 /// native entry the umount syscall calls (`breenfs::mount::unmount`). A cwd

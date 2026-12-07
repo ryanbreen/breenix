@@ -1,5 +1,4 @@
 //! Initial-image writer; on-disk layouts and tree edits come from the breenfs core.
-use breenfs::block::{BlockDevice, BlockError};
 use breenfs::commit::{Committer, DeviceStore};
 use breenfs::format::*;
 use breenfs::ops::{Files, SetAttr};
@@ -12,11 +11,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[path = "../image_device.rs"]
+mod image_device;
+use image_device::ImageDevice;
+
 #[path = "../sparse.rs"]
 mod sparse;
 
 type Result<T> = std::result::Result<T, String>;
-const USAGE: &str = "breenfs-mkfs [--populate DIR] [--owners FILE] [--uuid HEX] [--time SECS] [--hash-key HEX] [--label L] [--extents] --size BYTES IMAGE";
+const USAGE: &str = "breenfs-mkfs [--no-journal] [--populate DIR] [--owners FILE] [--uuid HEX] [--time SECS] [--hash-key HEX] [--label L] [--extents] --size BYTES IMAGE";
 
 struct Args {
     image: PathBuf,
@@ -28,6 +31,7 @@ struct Args {
     time: Option<Time>,
     label: [u8; 64],
     extents: bool,
+    journal: bool,
 }
 fn hex(s: &str) -> Result<[u8; 16]> {
     if s.len() != 32 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -53,6 +57,7 @@ fn args() -> Result<Args> {
     let mut owners = None;
     let mut label = [0; 64];
     let mut extents = false;
+    let mut journal = true;
     let mut seen = BTreeSet::new();
     while let Some(arg) = it.next() {
         if arg == "--help" {
@@ -66,6 +71,10 @@ fn args() -> Result<Args> {
             }
             if flag == "--extents" {
                 extents = true;
+                continue;
+            }
+            if flag == "--no-journal" {
+                journal = false;
                 continue;
             }
             if !matches!(
@@ -136,6 +145,7 @@ fn args() -> Result<Args> {
         time,
         label,
         extents,
+        journal,
     })
 }
 fn operation<T>(r: std::result::Result<T, breenfs::ops::Error>) -> Result<T> {
@@ -215,51 +225,6 @@ impl Source {
     fn aliases(&self, meta: &Metadata) -> bool {
         (self.meta.dev(), self.meta.ino()) == (meta.dev(), meta.ino())
             || self.children.iter().any(|c| c.aliases(meta))
-    }
-}
-
-// The adapter knows file I/O and records submitted ranges, not tree layouts.
-struct ImageDevice {
-    file: Mutex<File>,
-    blocks: u64,
-    written: Mutex<BTreeSet<u64>>,
-}
-impl BlockDevice for ImageDevice {
-    fn read_block(&self, block: u64, buf: &mut [u8]) -> std::result::Result<(), BlockError> {
-        if block >= self.blocks || buf.len() != BLOCK_SIZE {
-            return Err(BlockError::OutOfBounds);
-        }
-        let mut file = self.file.lock().map_err(|_| BlockError::IoError)?;
-        file.seek(SeekFrom::Start(block * BLOCK_SIZE as u64))
-            .and_then(|_| file.read_exact(buf))
-            .map_err(|_| BlockError::IoError)
-    }
-    fn write_block(&self, block: u64, buf: &[u8]) -> std::result::Result<(), BlockError> {
-        if block >= self.blocks || buf.len() != BLOCK_SIZE {
-            return Err(BlockError::OutOfBounds);
-        }
-        let mut file = self.file.lock().map_err(|_| BlockError::IoError)?;
-        file.seek(SeekFrom::Start(block * BLOCK_SIZE as u64))
-            .and_then(|_| file.write_all(buf))
-            .map_err(|_| BlockError::IoError)?;
-        self.written
-            .lock()
-            .map_err(|_| BlockError::IoError)?
-            .insert(block);
-        Ok(())
-    }
-    fn block_size(&self) -> usize {
-        BLOCK_SIZE
-    }
-    fn num_blocks(&self) -> u64 {
-        self.blocks
-    }
-    fn flush(&self) -> std::result::Result<(), BlockError> {
-        self.file
-            .lock()
-            .map_err(|_| BlockError::IoError)?
-            .sync_all()
-            .map_err(|_| BlockError::IoError)
     }
 }
 
@@ -393,10 +358,10 @@ fn mkfs(a: Args) -> Result<()> {
     let device = ImageDevice {
         file: Mutex::new(file),
         blocks: total,
-        written: Mutex::new(BTreeSet::new()),
+        written: Mutex::new(a.extents.then(BTreeSet::new)),
     };
     let mut writer = [0; 32];
-    let writer_name = b"breenfs-mkfs v1";
+    let writer_name = if a.journal { b"breenfs-mkfs v2" } else { b"breenfs-mkfs v1" };
     writer[..writer_name.len()].copy_from_slice(writer_name);
     let sb = Superblock {
         fs_uuid: a.uuid,
@@ -413,6 +378,20 @@ fn mkfs(a: Args) -> Result<()> {
         ..Superblock::default()
     };
     let mut files = operation(Files::format(DeviceStore(&device), &sb))?;
+    let mut committer = Committer::format(sb);
+    if a.journal {
+        let journal = operation(files.allocate_initial_journal())?;
+        if old.is_some() {
+            breenfs::journal_apply::initialize_region(&device, journal)
+                .map_err(|e| format!("journal initialization: {e:?}"))?;
+        }
+        committer.set_journal(journal);
+        // The image's hole supplies zeroes. Include that range when a
+        // sparse installer copies the image onto an existing device.
+        if let Some(written) = device.written.lock().map_err(|_| "image write ledger poisoned")?.as_mut() {
+            written.extend(journal.start..journal.start + journal.blocks);
+        }
+    }
     if let Some(source) = &source {
         import_source(
             &mut files,
@@ -481,7 +460,6 @@ fn mkfs(a: Args) -> Result<()> {
             ))?;
         }
     }
-    let mut committer = Committer::format(sb);
     operation(files.fsync(&device, &mut committer))?;
     if a.extents {
         let mut merged: Vec<(u64, u64)> = Vec::new();
@@ -489,6 +467,8 @@ fn mkfs(a: Args) -> Result<()> {
             .written
             .lock()
             .map_err(|_| "image write ledger poisoned")?
+            .as_ref()
+            .expect("extent recording enabled")
             .iter()
             .copied()
         {

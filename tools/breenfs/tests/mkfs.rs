@@ -158,7 +158,13 @@ mod mkfs {
                 let (start, len) = if k.item_type == REF {
                     let r = Ref::decode(v).unwrap();
                     assert_eq!((r.refcount, r.alloc_generation), (1, 1));
-                    if r.kind == 3 {
+                    if r.kind == REF_KIND_JOURNAL {
+                        assert_eq!(*k, sb.journal().unwrap().ref_key());
+                        assert!(r.crcs.is_empty());
+                        let start = k.object as usize * BLOCK_SIZE;
+                        let end = (k.object + k.offset) as usize * BLOCK_SIZE;
+                        assert!(self.0[start..end].iter().all(|&b| b == 0));
+                    } else if r.kind == 3 {
                         assert!((1..=256).contains(&k.offset));
                         assert_eq!(r.crcs.len(), k.offset as usize);
                         for (i, crc) in r.crcs.iter().enumerate() {
@@ -337,6 +343,7 @@ mod mkfs {
         }
         let sb = image.sb();
         assert_eq!((sb.generation, sb.next_root_id), (1, 2));
+        assert_eq!(sb.journal().unwrap().blocks, breenfs::journal::DEFAULT_REGION_BLOCKS);
         assert_eq!(
             sb.commit_time,
             Time {

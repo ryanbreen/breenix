@@ -7,7 +7,7 @@
 use std::io;
 
 use super::image::Image;
-use super::raw::{all_zero, bytes, u32_at, u64_at, BlockPtr, BLOCK};
+use super::raw::{all_zero, bytes, u32_at, u64_at, BlockPtr, BLOCK, FIRST_DATA_BLOCK};
 use super::report::Report;
 
 const MAGIC: &[u8; 8] = b"BREENFSS";
@@ -16,6 +16,7 @@ const INCOMPAT_BASE: u64 = 1;
 const INCOMPAT_JOURNAL: u64 = 2;
 const MIN_BLOCKS: u64 = 16384;
 const MAX_BLOCKS: u64 = 1 << 48;
+const JOURNAL_MAX_BLOCKS: u64 = 65536;
 
 pub struct Slot {
     pub ring: u8,
@@ -48,11 +49,19 @@ fn ring_letter(ring: u8) -> char {
     }
 }
 
+pub struct Slots {
+    pub valid: Vec<Slot>,
+    pub journal_rejected: bool,
+    pub reserved_rejected: bool,
+}
+
 /// Reads the eight slots and returns the valid ones, ring A first. Reports S1 for each
 /// slot that is neither valid nor all zero, and for fields of a valid slot that must be zero.
 /// claim-lint:ok: docs/fs/breenfs-format.md section 4 names the fields that must be zero.
-pub fn read(image: &Image, report: &mut Report) -> io::Result<Vec<Slot>> {
+pub fn read(image: &Image, report: &mut Report) -> io::Result<Slots> {
     let mut valid = Vec::new();
+    let mut journal_rejected = false;
+    let mut reserved_rejected = false;
     for ring in 0..2u8 {
         for index in 0..4u8 {
             let block = if ring == 0 {
@@ -73,8 +82,23 @@ pub fn read(image: &Image, report: &mut Report) -> io::Result<Vec<Slot>> {
             let label = format!("slot {}{} (block {block})", ring_letter(ring), index);
             match validate(raw, ring, index, block, image.blocks) {
                 Ok(slot) => {
-                    for problem in reserved_field_problems(&slot.raw) {
+                    let problems = reserved_field_problems(&slot.raw);
+                    for (_, problem) in &problems {
                         report.error("S1", format!("{label}: {problem}"));
+                    }
+                    if problems.iter().any(|(rejected, _)| *rejected) {
+                        reserved_rejected = true;
+                        continue;
+                    }
+                    if let Some((start, blocks)) = slot.journal {
+                        if !(1..=JOURNAL_MAX_BLOCKS).contains(&blocks)
+                            || start < FIRST_DATA_BLOCK
+                            || start.checked_add(blocks).is_none_or(|end| end > slot.total_blocks - 4)
+                        {
+                            journal_rejected = true;
+                            report.error("S1", format!("{label}: skipped generation {} with invalid journal bounds", slot.generation));
+                            continue;
+                        }
                     }
                     valid.push(slot);
                 }
@@ -82,7 +106,7 @@ pub fn read(image: &Image, report: &mut Report) -> io::Result<Vec<Slot>> {
             }
         }
     }
-    Ok(valid)
+    Ok(Slots { valid, journal_rejected, reserved_rejected })
 }
 
 /// Section 2.5's validity test.
@@ -122,9 +146,6 @@ fn validate(raw: Vec<u8>, ring: u8, index: u8, block: u64, partition_blocks: u64
     if !(MIN_BLOCKS..=MAX_BLOCKS).contains(&total_blocks) || total_blocks > partition_blocks {
         return Err(format!("total_blocks {total_blocks} for a {partition_blocks}-block image"));
     }
-    if ring == 1 && block != total_blocks - 4 + index as u64 {
-        return Err(format!("total_blocks {total_blocks} puts ring B elsewhere"));
-    }
     Ok(Slot {
         ring,
         index,
@@ -142,47 +163,50 @@ fn validate(raw: Vec<u8>, ring: u8, index: u8, block: u64, partition_blocks: u64
     })
 }
 
-/// Fields of a valid slot that section 4 requires to be zero or bounded.
+/// Fields that section 4 requires to be zero, bounded or properly encoded.
+/// The flag marks fields used to decide whether a slot can recover.
 /// claim-lint:ok: docs/fs/breenfs-format.md section 4, superblock table.
-fn reserved_field_problems(raw: &[u8]) -> Vec<String> {
+fn reserved_field_problems(raw: &[u8]) -> Vec<(bool, String)> {
     let mut problems = Vec::new();
     for (start, end, what) in [(42, 44, "bytes 42..43"), (52, 56, "bytes 52..55"), (109, 112, "space_root padding")] {
         if !all_zero(&raw[start..end]) {
-            problems.push(format!("{what} not zero"));
+            problems.push((true, format!("{what} not zero")));
         }
     }
     for (off, what) in [(152, "commit_time"), (168, "image creation time")] {
         let ns = u32_at(raw, off + 8);
         if ns > 999_999_999 || !all_zero(&raw[off + 12..off + 16]) {
-            problems.push(format!("{what} nanoseconds {ns} or padding out of range"));
+            problems.push((true, format!("{what} nanoseconds {ns} or padding out of range")));
         }
     }
     let label = &raw[200..264];
     let label_len = label.iter().position(|&b| b == 0).unwrap_or(label.len());
     if std::str::from_utf8(&label[..label_len]).is_err() || !all_zero(&label[label_len..]) {
-        problems.push("label is not NUL-padded UTF-8".into());
+        problems.push((false, "label is not NUL-padded UTF-8".into()));
     }
     let writer = &raw[264..296];
     let writer_len = writer.iter().position(|&b| b == 0).unwrap_or(writer.len());
     if !writer[..writer_len].is_ascii() || !all_zero(&writer[writer_len..]) {
-        problems.push("writer is not NUL-padded ASCII".into());
+        problems.push((false, "writer is not NUL-padded ASCII".into()));
     }
-    let (compat, ro_compat) = (u64_at(raw, 64), u64_at(raw, 72));
     // ro_compat TRIM adds no superblock field.
     // incompat JOURNAL's fields are bytes 296..335 (v2 design 2.1, 3.7).
     let zero_from = if u64_at(raw, 80) & INCOMPAT_JOURNAL != 0 { 336 } else { 296 };
-    if compat == 0 && ro_compat & !super::files::RO_COMPAT_TRIM == 0 && !all_zero(&raw[zero_from..BLOCK]) {
-        problems.push(format!("bytes {zero_from}..4095 not zero"));
+    if !all_zero(&raw[zero_from..BLOCK]) {
+        problems.push((true, format!("bytes {zero_from}..4095 not zero")));
     }
     problems
 }
 
 /// S2: valid slots share fs_uuid, and a generation's two copies differ only in ring and CRC.
 // Unknown compat and ro_compat bits are warnings (v1 defines incompat bit 0 and ro_compat bit 0, TRIM).
-pub fn check_agreement(slots: &[Slot], report: &mut Report) {
+pub fn check_agreement(slots: &Slots, report: &mut Report) -> bool {
+    let mut uuid_agrees = true;
+    let slots = &slots.valid;
     if let Some(first) = slots.first() {
         for slot in &slots[1..] {
             if slot.uuid != first.uuid {
+                uuid_agrees = false;
                 report.error("S2", format!("{} fs_uuid differs from {}", slot.name(), first.name()));
             }
         }
@@ -212,4 +236,5 @@ pub fn check_agreement(slots: &[Slot], report: &mut Report) {
             report.warning(format!("{} sets unknown compat {compat:#x} or ro_compat {ro_compat:#x} bits", slot.name()));
         }
     }
+    uuid_agrees
 }
