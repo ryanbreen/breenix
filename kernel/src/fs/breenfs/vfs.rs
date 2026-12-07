@@ -1932,29 +1932,49 @@ impl<W: Wait + 'static> OpenFiles<W> {
         if let Some(journal) = self.journal.as_mut() { change.journal(journal); }
         self.front_deferred.push(change);
     }
-    /// A regular file's create through the front end: the checks the tree
-    /// edit makes, then the overlay takes the name, the inode and the
-    /// parent's new size and times. `prepare` runs before any change.
-    fn front_create(
-        &mut self,
-        dir: u64,
-        name: &[u8],
-        inode: Inode,
-        at: Time,
-        prepare: impl FnOnce(u64, Inode) -> Result<(), ops::Error>,
-    ) -> Result<u64, ops::Error> {
+    /// A name's inode number for a front-end operation that checked the
+    /// directory under the same lock: the overlay, then the tree's bucket.
+    fn front_lookup(&self, dir: u64, name: &[u8]) -> Result<u64, ops::Error> {
+        if let Some(front) = &self.front {
+            match front.name(dir, name) {
+                super::front::Name::Present(ino) => return Ok(ino),
+                super::front::Name::Absent => return Err(ops::Error::ENOENT),
+                super::front::Name::Unknown => {}
+            }
+        }
+        self.files.lookup_entry(dir, name)
+    }
+    /// A create's name check through the front end: the overlay, then one
+    /// read of the tree's bucket for a name the overlay does not hold.
+    fn front_vacant(&self, dir: u64, name: &[u8]) -> Result<(), ops::Error> {
         let front = self.front.as_ref().ok_or(ops::Error::EINVAL)?;
         let removed = match front.name(dir, name) {
             super::front::Name::Present(_) => return Err(ops::Error::EEXIST),
             super::front::Name::Absent => true,
             super::front::Name::Unknown => false,
         };
+        self.files.front_vacant(dir, name, removed)
+    }
+    /// A regular file's create through the front end, after `front_vacant`
+    /// under the same mount lock: the checks the tree edit makes, then the
+    /// overlay takes the name, the inode and the parent's new size and
+    /// times. `parent` is the directory's inode as read under that lock.
+    /// `prepare` runs before any change.
+    #[allow(clippy::too_many_arguments)]
+    fn front_create(
+        &mut self,
+        dir: u64,
+        name: &[u8],
+        mut parent: Inode,
+        inode: Inode,
+        at: Time,
+        prepare: impl FnOnce(u64, Inode) -> Result<(), ops::Error>,
+    ) -> Result<u64, ops::Error> {
         let local = self.front_next_inode();
-        let mut parent = self.stored_inode(dir)?;
         if parent.mode & 0o170000 != 0o040000 || parent.nlink == 0 {
             return Err(ops::Error::ENOTDIR);
         }
-        let (ino, birth) = self.files.front_birth(dir, name, inode, at, local, removed)?;
+        let (ino, birth) = self.files.front_birth(dir, inode, at, local)?;
         let index = parent.next_index;
         parent.next_index = parent.next_index.checked_add(1).ok_or(ops::Error::EMLINK)?;
         parent.size = parent.size.checked_add(1).ok_or(ops::Error::EIO)?;
@@ -1976,9 +1996,12 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// A non-directory's last unlink through the front end: the overlay
     /// takes the name's removal, the victim's nlink 0 and the parent's new
     /// size and times. The caller checked the victim (closed, one link).
-    fn front_unlink(&mut self, dir: u64, name: &[u8], victim: u64, at: Time) -> Result<(), ops::Error> {
-        let mut inode = self.inode(victim)?;
-        let mut parent = self.stored_inode(dir)?;
+    /// `inode` and `parent` are the victim's and the directory's inodes as
+    /// read under the same mount lock.
+    #[allow(clippy::too_many_arguments)]
+    fn front_unlink(&mut self, dir: u64, name: &[u8], victim: u64, mut inode: Inode, mut parent: Inode, at: Time)
+        -> Result<(), ops::Error>
+    {
         if inode.nlink != 1 || inode.mode & 0o170000 == 0o040000 {
             return Err(ops::Error::EINVAL);
         }
@@ -2662,6 +2685,17 @@ impl<W: Wait> MountState<W> {
         })
     }
     fn inode(&mut self, ino: u64) -> Result<Inode, Errno> {
+        self.inode_retaining(ino, true)
+    }
+    /// `inode` without its share of the node notifications, for a front-end
+    /// operation's directory: the operation takes its one share where it
+    /// needs it (unlink before the victim's open check, create when it
+    /// opens the new file), and a directory's attributes do not depend on
+    /// the open set.
+    fn directory_inode(&mut self, ino: u64) -> Result<Inode, Errno> {
+        self.inode_retaining(ino, false)
+    }
+    fn inode_retaining(&mut self, ino: u64, retain: bool) -> Result<Inode, Errno> {
         if self.pass_touches.is_some() {
             // A no-wait pass edits no tree (ruling DEV-53(2)). Its operation
             // applies these pending stamps in a separate step after the pass.
@@ -2678,7 +2712,9 @@ impl<W: Wait> MountState<W> {
         // VNode drops do no I/O or mount locking. Refresh the writer's open
         // snapshot here so a closed orphan cannot be opened again by inode.
         // A refused share stays queued; the final-close check below covers it.
-        let _ = self.retain_open();
+        if retain {
+            let _ = self.retain_open();
+        }
         // Preparation can change the stored block count and deferred times.
         // After install, the bounded refresh removes those entries. A holder
         // reading ahead of its refresh share bypasses the cache for that inode.
@@ -5923,15 +5959,17 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Ok(FrontStep::Full(state));
         }
         state.writable()?;
-        match state.files.lookup(dir, name) {
-            Ok(_) => return Err(Errno(EEXIST)),
-            Err(ops::Error::ENOENT) => (),
+        match state.files.front_vacant(dir, name) {
+            Ok(()) => (),
+            Err(ops::Error::EEXIST) => return Err(Errno(EEXIST)),
+            // A full bucket, a bad name or a read error: the tree path
+            // reports it in its own order of checks.
             Err(_) => {
                 super::front::counters::decline(0);
                 return Ok(FrontStep::Declined(state));
             }
         }
-        let parent = state.inode(dir)?;
+        let parent = state.directory_inode(dir)?;
         let directory = attributes(dir, parent)?;
         if directory.kind != NodeKind::Directory {
             return Err(Errno(ENOTDIR));
@@ -5963,6 +6001,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let result = state.files.front_create(
             dir,
             name,
+            parent,
             Inode { mode: 0o100000 | (attrs.mode & 0o7777), uid: attrs.uid, gid: attrs.gid, ..Inode::default() },
             now(),
             |ino, inode| {
@@ -6070,8 +6109,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Ok(FrontStep::Full(state));
         }
         state.writable()?;
-        let parent = state.directory(dir)?;
-        let victim = match state.files.lookup(dir, name) {
+        // A directory has no dirty pages, so its attributes are its inode's.
+        let parent_inode = state.directory_inode(dir)?;
+        let parent = attributes(dir, parent_inode)?;
+        if parent.kind != NodeKind::Directory {
+            return Err(Errno(ENOTDIR));
+        }
+        let victim = match state.files.front_lookup(dir, name) {
             Ok(victim) => victim,
             Err(ops::Error::ENOENT) => return Err(Errno(ENOENT)),
             Err(_) => {
@@ -6079,6 +6123,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 return Ok(FrontStep::Declined(state));
             }
         };
+        // The operation's one share of the node notifications, before the
+        // victim's open check reads the open set.
         let inode = state.inode(victim)?;
         if kind(inode.mode)? == NodeKind::Directory {
             return Err(Errno(EISDIR));
@@ -6103,7 +6149,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         let _edit = self.inner.costs.span(CostOp::Unlink, CostPhase::Edit);
         state.path_cache.invalidate_name(dir, name, false);
-        if let Err(error) = state.files.front_unlink(dir, name, victim, now()) {
+        if let Err(error) = state.files.front_unlink(dir, name, victim, inode, parent_inode, now()) {
             state.reservations.release(grant);
             return Err(errno(error));
         }

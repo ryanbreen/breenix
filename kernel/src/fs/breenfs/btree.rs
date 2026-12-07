@@ -910,11 +910,14 @@ pub(super) fn object_nodes<S: NodeStore>(
         return Ok(true);
     }
     let node = store.read_node(root)?;
-    for (i, child) in node.children.iter().enumerate() {
+    // Child i can hold `object`'s items when its first key's object is at
+    // most `object` and the next child's is at least `object`: the children
+    // from the last one starting below `object` up to the last one starting
+    // at it. The children are sorted, so two binary searches find them.
+    let below = node.children.partition_point(|child| child.key.object < object);
+    let through = node.children.partition_point(|child| child.key.object <= object);
+    for i in below.saturating_sub(1)..through {
         preemption_point();
-        if child.key.object > object || node.children.get(i + 1).is_some_and(|next| next.key.object < object) {
-            continue;
-        }
         if !object_nodes(store, node.child(i), object, generation, each)? {
             return Ok(false);
         }

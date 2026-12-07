@@ -1723,15 +1723,29 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 && (root.source_root == id || !self.roots.contains_key(&root.source_root)))
     }
     pub fn root_pointer(&self) -> BlockPtr { self.root.root }
-    /// The front end's view of a create (BreenFS v2 design 7): the checks
-    /// `create_node_prepared` makes before its first edit, against the tree,
-    /// and the new inode's number and contents, without an edit. Only the
-    /// booted tree, so numbers are untagged.
+    /// The front end's name check for a create (BreenFS v2 design 7): the
+    /// tree's side of `vacant`, from one read of the name's bucket. The
+    /// caller asked the overlay first and checks the parent's kind and
+    /// counters on the overlay's copy of it.
     /// `removed`: the front end holds an unlink of this name not yet applied,
     /// so the tree's entry is one the apply removes first; the bucket's room
     /// is still counted with it.
-    pub fn front_birth(&self, dir: u64, name: &[u8], inode: Inode, at: Time, local: u64, removed: bool)
-        -> Result<(u64, Inode), Error> {
+    pub fn front_vacant(&self, dir: u64, name: &[u8], removed: bool) -> Result<(), Error> {
+        valid_name(name)?;
+        let (_, bucket) = self.bucket(dir, name)?;
+        if !removed && bucket.iter().any(|r| r.name == name) {
+            return Err(Error::EEXIST);
+        }
+        if bucket.iter().map(|r| 10 + r.name.len()).sum::<usize>() + 10 + name.len() > 6144 {
+            return Err(Error::ENOSPC);
+        }
+        Ok(())
+    }
+    /// The front end's view of a create (BreenFS v2 design 7): the checks
+    /// `create_node_prepared` makes before its first edit that
+    /// `front_vacant` does not, and the new inode's number and contents,
+    /// without an edit. Only the booted tree, so numbers are untagged.
+    pub fn front_birth(&self, dir: u64, inode: Inode, at: Time, local: u64) -> Result<(u64, Inode), Error> {
         self.require_writable()?;
         if self.tagged() || self.tag(dir) != 0 {
             return Err(Error::EINVAL);
@@ -1740,15 +1754,6 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let kind = inode_kind(inode.mode)?;
         if kind == 2 || kind == 7 {
             return Err(Error::EINVAL);
-        }
-        match self.vacant(dir, name, kind) {
-            Err(Error::EEXIST) if removed => {
-                let (_, bucket) = self.bucket(dir, name)?;
-                if bucket.iter().map(|r| 10 + r.name.len()).sum::<usize>() + 10 + name.len() > 6144 {
-                    return Err(Error::ENOSPC);
-                }
-            }
-            result => result?,
         }
         local.checked_add(1).filter(|_| local >= 16 && local < STAGING_TREE).ok_or(Error::EMLINK)?;
         Ok((local, created_inode(inode, kind, dir, None, at, self.txn.generation())))
@@ -2016,6 +2021,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Error> {
         valid_name(name)?;
         self.directory(dir)?;
+        self.lookup_entry(dir, name)
+    }
+    /// `lookup` for a caller that checked `dir` is a directory.
+    pub fn lookup_entry(&self, dir: u64, name: &[u8]) -> Result<u64, Error> {
+        valid_name(name)?;
         self.bucket(dir, name)?
             .1
             .into_iter()

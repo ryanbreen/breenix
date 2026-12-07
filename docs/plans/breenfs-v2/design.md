@@ -1053,7 +1053,26 @@ constants are confirmed against btree.rs before D10 retires.
 15. **Front-end grants.** Decided by DEV-299(3c): the trigger counts only the open
    generation's grants (6). The FS node count went too: grants are priced on the nodes the
    changed objects can copy (7.1).
-16. **The M2 targets.** With the B-tree work and the waits gone, create's row is a sum of parts of
+16. **The M2 targets.** Decided by DEV-301(2): targets per piece, each owned and written down
+   before its work. This lane owns BreenFS's own share of create and unlink; namei,
+   descriptor and syscall, the path-cache hit and stat belong to the VFS fast-path lane
+   (fs/vfs-fastpath-20261207), whose paths this lane does not change. Written before the
+   work (Dec 7, ET afternoon), measured as the simulator's per-call parts in small-files at
+   full scale, journal and front end on, against iteration 58's values at bc49da51a:
+
+   | Piece | Simulator part | Today | Target |
+   |---|---|---|---|
+   | front create | `sys.open.create` | 4.14 us | 1.5 us |
+   | front unlink | `sys.unlink.fs` | 4.66 us | 2.33 us (half) |
+
+   Rig check 2 is taken when the pieces sum to a create at or below 6 us: this lane's front
+   create, write and close plus the VFS lane's namei and descriptor parts at their values of
+   the day. At iteration 58's values the VFS parts are 2.75 + 1.30 = 4.05 us, so the
+   filesystem's open, write and close together would have to come to 1.95 us; the write
+   (3.73 us, BreenFS's own path) is therefore part of this lane's work as well, without a
+   separate target from the ruling.
+
+   The question as first asked: with the B-tree work and the waits gone, create's row is a sum of parts of
    about a microsecond each (namei 2.75, the front create 4.14, the descriptor and syscall 1.30,
    the write 3.73 us), and stat's 0.62 us target is below the path-cache hit plus the modeled
    syscall entry, copy-in and credentials (0.72 + 0.28 us). Should M2's targets be re-set per

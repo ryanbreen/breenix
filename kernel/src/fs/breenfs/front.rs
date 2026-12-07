@@ -142,13 +142,8 @@ impl Namespace {
     /// Set a name (reserved room and a key from `name_key`); `index` is a
     /// present name's directory index.
     pub fn set_name(&mut self, key: Box<[u8]>, ino: Option<u64>, index: u64) {
-        let epoch = self.epoch;
-        match self.names.get_mut(&*key) {
-            Some(named) => *named = Named { ino, index, epoch },
-            None => {
-                self.names.insert_reserved(key, Named { ino, index, epoch });
-            }
-        }
+        // One search: an existing entry keeps its key and takes the value.
+        self.names.insert_reserved(key, Named { ino, index, epoch: self.epoch });
     }
     /// Whether the overlay holds a name in `dir`, present or removed.
     pub fn names_in(&self, dir: u64) -> bool {
@@ -170,13 +165,7 @@ impl Namespace {
         self.names.range::<[u8], _>((Bound::Included(&low[..]), end))
     }
     pub fn set_inode(&mut self, ino: u64, inode: Inode) {
-        let epoch = self.epoch;
-        match self.inodes.get_mut(&ino) {
-            Some(stored) => *stored = Stored { inode, epoch },
-            None => {
-                self.inodes.insert_reserved(ino, Stored { inode, epoch });
-            }
-        }
+        self.inodes.insert_reserved(ino, Stored { inode, epoch: self.epoch });
     }
     /// The next local inode number of tree `tag`: the larger of the
     /// overlay's and the tree's. The overlay's leads while its creates are
@@ -187,12 +176,7 @@ impl Namespace {
     }
     /// Hand out `local` (from `peek_inode`); the room was reserved.
     pub fn take_inode(&mut self, tag: u64, local: u64) {
-        match self.next_inode.get_mut(&tag) {
-            Some(next) => *next = local + 1,
-            None => {
-                self.next_inode.insert_reserved(tag, local + 1);
-            }
-        }
+        self.next_inode.insert_reserved(tag, local + 1);
     }
     /// The open generation froze: later changes belong to `epoch`.
     pub fn advance(&mut self, epoch: u64) {
