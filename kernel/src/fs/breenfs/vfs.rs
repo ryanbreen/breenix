@@ -340,6 +340,7 @@ pub mod measurement {
         let pool = alloc::sync::Arc::clone(from.inner.state.lock().dirty_charge.pool());
         let mut state = to.inner.state.lock();
         assert_eq!(state.dirty_charge.charge.charged(), 0, "the mount already holds a charge");
+        *to.inner.write_pool.lock() = pool.clone();
         state.dirty_charge = super::DirtyMount::new(pool, to.inner.signal.clone()).unwrap();
     }
     /// How often writers parked on `fs`'s dirty limit.
@@ -906,6 +907,11 @@ struct Mount<W: Wait + 'static> {
     events: Arc<NodeEvents>,
     path_cache: Arc<PathCache>,
     costs: Costs,
+    /// Host checks: the dirty pool this mount charges, read by
+    /// `write_part_bytes` without the state lock, as the kernel reads its
+    /// one pool; `share_dirty_pool` replaces it.
+    #[cfg(test)]
+    write_pool: Mutex<Arc<DirtyPool>>,
     state: MountLock<MountState<W>>,
     device: Arc<dyn BlockDevice>,
     owner: Option<WritableOwner>,
@@ -5297,6 +5303,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             events: events.clone(),
             path_cache: path_cache.clone(),
             costs: Costs::new(),
+            #[cfg(test)]
+            write_pool: Mutex::new(dirty_charge.pool().clone()),
             state: MountLock::new(MountState {
                 deferred,
                 files: OpenFiles {
@@ -6969,7 +6977,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(not(test))]
         let pages = DirtyPool::kernel().limits().part_pages();
         #[cfg(test)]
-        let pages = self.inner.state.lock().dirty_charge.pool().limits().part_pages();
+        let pages = self.inner.write_pool.lock().limits().part_pages();
         usize::try_from(pages.saturating_mul(BLOCK_SIZE as u64)).unwrap_or(usize::MAX)
     }
     /// The parts after the first, which `first` admitted with the mark set,
