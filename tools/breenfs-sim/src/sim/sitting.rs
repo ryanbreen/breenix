@@ -1,0 +1,105 @@
+//! `sitting`: one mount driven through a rig sitting's sample sequence, so the
+//! warmed mount's grant backlog builds as it does on the rig (design 9.3)
+//! instead of being fitted. A paired round runs each case `round_size`
+//! times back to back in the rig's case order, and the guest sits idle for
+//! the rig's dispatch gap between samples (ssh, process start and the
+//! receipt's reads). The other guest's rounds do not appear: the rig pauses
+//! this guest's vCPUs and clock while they run.
+use super::{costs, disk::SimDisk, engine, rows, world::World};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+pub struct Sitting {
+    pub rounds: usize,
+    pub round_size: usize,
+    pub cases: Vec<String>,
+}
+
+fn per_sample(case: &str, sample: &rows::Sample) -> Value {
+    let (value, unit) = match case {
+        "fsync" => (sample.fsync.ns as f64 / sample.fsync.ops.max(1) as f64 / 1e3, "us/op"),
+        "small-files" => (sample.create.ns as f64 / sample.create.ops.max(1) as f64 / 1e3, "us/op create"),
+        "sequential" => (sample.seq_write.ns as f64 / sample.seq_write.ops.max(1) as f64 * 1024.0 / 1e9, "s/GiB write"),
+        _ => (f64::NAN, "?"),
+    };
+    let (_, before, after) = sample.counters.last().expect("case counters");
+    let d = after.delta(before);
+    let get = |key: &str| d.get(key).copied().unwrap_or(0);
+    let mut out = json!({
+        "case": case,
+        "value": (value * 1000.0).round() / 1000.0,
+        "unit": unit,
+        "commits": get("commit.publications"),
+        "flushes": get("device.flushes"),
+        "invalidations": get("path_cache.invalidations"),
+        "reservation_pressure": get("commit.reservation_pressure"),
+        "create_wait_ms": get("span.create.wait.ns") as f64 / 1e6,
+        "fg_mount_wait_ms": get("locks.fg_mount_wait_ns") as f64 / 1e6,
+        "worker_hold_ms": get("locks.worker_hold_ns") as f64 / 1e6,
+        "grants_next_after": after.values.get("ledger.grants_next").copied().unwrap_or(0),
+        "charged_after": after.values.get("ledger.charged").copied().unwrap_or(0),
+    });
+    let spans: serde_json::Map<String, Value> = d
+        .iter()
+        .filter(|(k, v)| (k.starts_with("span.") && k.ends_with(".ns") && **v > 0) || k.starts_with("tree.") || k.starts_with("journal"))
+        .map(|(k, v)| (k.clone(), json!(v)))
+        .collect();
+    out["detail"] = Value::Object(spans);
+    if case == "small-files" {
+        out["stat_us"] = json!((sample.stat.ns as f64 / sample.stat.ops.max(1) as f64 / 1e3 * 1000.0).round() / 1000.0);
+        out["unlink_us"] = json!((sample.unlink.ns as f64 / sample.unlink.ops.max(1) as f64 / 1e3 * 1000.0).round() / 1000.0);
+    }
+    if case == "sequential" {
+        out["read_ms_per_gib"] = json!((sample.seq_read.ns as f64 / sample.seq_read.ops.max(1) as f64 * 1024.0 / 1e6 * 10.0).round() / 10.0);
+    }
+    out
+}
+
+/// Run the sitting on a fresh copy of `base` at `scale`.
+pub fn run(base: &SimDisk, scale: rows::Scale, plan: &Sitting) -> Result<Value, String> {
+    let disk = Arc::new(base.fork());
+    engine::reset_time(1_000_000_000);
+    let mut world = World::mount(disk).map_err(|e| format!("mount: errno {}", e.0))?;
+    let mut samples = Vec::new();
+    let mut n = 0;
+    for round in 1..=plan.rounds {
+        for case in &plan.cases {
+            for _ in 0..plan.round_size {
+                n += 1;
+                let name = format!("{case}-{n}");
+                let mut sample = rows::Sample::default();
+                match case.as_str() {
+                    "fsync" => rows::fsync(&mut world, &name, scale.fsyncs, &mut sample),
+                    "small-files" => rows::small_files(&mut world, &name, scale.files, &mut sample),
+                    "sequential" => rows::sequential(&mut world, &name, scale.sequential_mib, &mut sample),
+                    other => return Err(format!("sitting: case {other} is not modeled")),
+                }
+                let mut row = per_sample(case, &sample);
+                row["round"] = json!(round);
+                row["at_ms"] = json!(engine::fg_now() / 1_000_000);
+                samples.push(row);
+                engine::idle(costs::RIG_DISPATCH_GAP_NS);
+                world.service();
+            }
+        }
+        engine::with(|engine| engine.log.clear());
+    }
+    world.unmount();
+    Ok(json!({ "rounds": plan.rounds, "round_size": plan.round_size, "cases": plan.cases, "samples": samples }))
+}
+
+pub fn print(result: &Value) {
+    for case in result["cases"].as_array().into_iter().flatten() {
+        let case = case.as_str().unwrap_or("?");
+        let rows: Vec<&Value> =
+            result["samples"].as_array().into_iter().flatten().filter(|s| s["case"] == case).collect();
+        let values: Vec<String> = rows.iter().map(|s| format!("{}", s["value"])).collect();
+        let commits: Vec<String> = rows.iter().map(|s| format!("{}", s["commits"])).collect();
+        println!("{case} ({}): {}", rows.first().map_or("", |s| s["unit"].as_str().unwrap_or("")), values.join(" "));
+        println!("{case} commits: {}", commits.join(" "));
+        if case == "small-files" {
+            let waits: Vec<String> = rows.iter().map(|s| format!("{:.1}", s["create_wait_ms"].as_f64().unwrap_or(0.0))).collect();
+            println!("{case} create wait ms: {}", waits.join(" "));
+        }
+    }
+}

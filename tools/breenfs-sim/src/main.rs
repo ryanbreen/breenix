@@ -210,5 +210,13 @@ pub mod user_path_impl;
 mod sim;
 
 fn main() {
+    // The native timings stand for a guest vCPU on a performance core. On a
+    // loaded Apple host a default-QoS thread can run on an efficiency core,
+    // about twice as slow, so ask for the performance cores.
+    #[cfg(target_os = "macos")]
+    // SAFETY: sets this thread's own QoS class; no pointers are passed.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+    }
     std::process::exit(sim::cli::main());
 }

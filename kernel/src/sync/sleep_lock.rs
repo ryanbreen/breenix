@@ -131,6 +131,14 @@ impl Parker {
         self.host.parks.fetch_add(1, Ordering::SeqCst);
         let mut sleep = self.host.sleep.lock().unwrap();
         while !free() {
+            if host_park::installed() {
+                // The other thread's turn may release this lock and wake
+                // its contenders, which takes `sleep`.
+                drop(sleep);
+                host_park::run();
+                sleep = self.host.sleep.lock().unwrap();
+                continue;
+            }
             sleep = self.host.wake.wait_timeout(sleep, std::time::Duration::from_millis(50)).unwrap().0;
         }
         drop(sleep);
@@ -143,6 +151,29 @@ impl Parker {
         self.host.direct_wakes.fetch_add(1, Ordering::SeqCst);
         let _sleep = self.host.sleep.lock().unwrap();
         self.host.wake.notify_all();
+    }
+}
+
+/// Host checks: a simulator that runs its threads in turns (tools/breenfs-sim)
+/// parks a contender by giving the other thread its turn instead of
+/// sleeping on the condition variable.
+#[cfg(test)]
+pub mod host_park {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static HOOK: AtomicUsize = AtomicUsize::new(0);
+    pub fn set(hook: Option<fn()>) {
+        HOOK.store(hook.map_or(0, |hook| hook as usize), Ordering::Release);
+    }
+    pub(super) fn installed() -> bool {
+        HOOK.load(Ordering::Acquire) != 0
+    }
+    pub(super) fn run() {
+        let hook = HOOK.load(Ordering::Acquire);
+        if hook != 0 {
+            // SAFETY: `set` stored this value from a `fn()`.
+            let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(hook) };
+            hook();
+        }
     }
 }
 

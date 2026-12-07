@@ -5,11 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-const USAGE: &str = "usage: breenfs-sim <run|quick|full|crash|diff|fault|calibration> [options]
+const USAGE: &str = "usage: breenfs-sim <run|quick|full|crash|enospc|diff|fault|calibration> [options]
   run   [--scale full|reduced] [--rounds N] [--image PATH] [--json OUT] [--no-crash]
   quick [--json OUT]        every row at reduced scale and a small crash set
   full  [--json OUT]        full-scale rows, 21-round aging, the bounded crash set, ENOSPC
   crash [--set small|full]  the crash cases only
+  enospc [CASE]             the ENOSPC cases (BREENFS_SIM_JOURNAL=0 skips the journal cases)
   fault SITE                one named fault site (child process of `full`)
   diff  A.json B.json
   calibration FULL.json --quick-secs S --full-secs S --out calibration.json";
@@ -44,6 +45,16 @@ pub fn main() -> i32 {
     let command = argv.remove(0);
     let mut args = Args { rest: argv };
     let started = Instant::now();
+    // Mounts use the v2 journal feature (design 2.1), as the kernel's do;
+    // BREENFS_SIM_JOURNAL=0 measures the volume without it.
+    let journal = std::env::var_os("BREENFS_SIM_JOURNAL").is_none_or(|v| v != "0");
+    crate::breenfs::journal_apply::FEATURE.store(journal, std::sync::atomic::Ordering::Relaxed);
+    // BREENFS_SIM_PER_FILE=0: an fsync's entry carries each dirty file's
+    // pages (M1) instead of the fsynced file's and renamed files' (DEV-297(5c),
+    // design 3.9, the default).
+    if std::env::var_os("BREENFS_SIM_PER_FILE").is_some_and(|v| v == "0") {
+        crate::breenfs::journal_apply::PER_FILE.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     engine::install();
     counters::start();
     let result = match command.as_str() {
@@ -68,11 +79,44 @@ pub fn main() -> i32 {
             let plan = Plan { scale: rows::FULL, reps: 5, aging: 21, crash: Some("full"), enospc: true };
             run_plan(plan, None, args.value("--json"), started).map(drop)
         }
+        "sitting" => {
+            let scale = match args.value("--scale").as_deref() {
+                Some("reduced") => rows::REDUCED,
+                _ => rows::FULL,
+            };
+            let plan = super::sitting::Sitting {
+                rounds: args.value("--rounds").map_or(3, |r| r.parse().unwrap()),
+                round_size: args.value("--round-size").map_or(8, |r| r.parse().unwrap()),
+                cases: args
+                    .value("--cases")
+                    .unwrap_or_else(|| "fsync,small-files,sequential".into())
+                    .split(',')
+                    .map(str::to_string)
+                    .collect(),
+            };
+            let out = args.value("--json");
+            default_image()
+                .and_then(|image| SimDisk::from_sparse_file(&image).map_err(|e| format!("{}: {e}", image.display())))
+                .and_then(|base| super::sitting::run(&base, scale, &plan))
+                .and_then(|result| {
+                    super::sitting::print(&result);
+                    match out {
+                        Some(path) => std::fs::write(&path, serde_json::to_string_pretty(&result).unwrap())
+                            .map_err(|e| format!("{path}: {e}")),
+                        None => Ok(()),
+                    }
+                })
+        }
         "crash" => {
             let set = args.value("--set").unwrap_or_else(|| "small".into());
             let result = super::crash::run(&set);
             println!("{result}");
             if result["failed"].as_u64() == Some(0) { Ok(()) } else { Err("crash cases failed".into()) }
+        }
+        "enospc" => {
+            let result = super::crash::enospc(args.rest.first().map(String::as_str));
+            println!("{result}");
+            if result["failed"].as_u64() == Some(0) { Ok(()) } else { Err("ENOSPC cases failed".into()) }
         }
         "fault" => match args.rest.as_slice() {
             [site] => {
@@ -177,6 +221,15 @@ pub struct Plan {
 }
 
 pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, started: Instant) -> Result<Value, String> {
+    // BREENFS_SIM_FSYNCS=N: fsync calls per round instead of the scale's 32.
+    // The rig's paired rounds run 8 samples of 1,000 calls each before
+    // small-files, and journal-served fsyncs leave that much checkpoint work
+    // to the next case (rig-check-1.md).
+    let fsyncs = match std::env::var("BREENFS_SIM_FSYNCS") {
+        Ok(text) => text.parse().map_err(|_| format!("BREENFS_SIM_FSYNCS={text}: not a count"))?,
+        Err(_) => plan.scale.fsyncs,
+    };
+    let plan = Plan { scale: rows::Scale { fsyncs, ..plan.scale }, ..plan };
     let image = match image {
         Some(path) => path,
         None => default_image()?,
@@ -226,9 +279,27 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
             let (round_commits, round_visits) = (commits() - commits_before, commit_visits() - visits_before);
             let rows_json = report::rows_json(&sample);
             let small = sample.counters.iter().find(|(c, _, _)| c == "small-files").map(|(_, b, a)| a.delta(b));
+            let fsync = sample.counters.iter().find(|(c, _, _)| c == "fsync").map(|(_, b, a)| a.delta(b));
+            let per_fsync = |key: &str| {
+                fsync.as_ref().and_then(|d| d.get(key).copied()).map(|v| v as f64 / plan.scale.fsyncs as f64)
+            };
             aging.push(json!({
+                "fsync_per_call": {
+                    "write_bytes": per_fsync("device.write_bytes"),
+                    "write_calls": per_fsync("device.write_calls"),
+                    "flushes": per_fsync("device.flushes"),
+                    "node_writes": per_fsync("tree.node_writes"),
+                    "node_reads": per_fsync("tree.node_reads"),
+                    "node_cache_misses": per_fsync("tree.node_cache_misses"),
+                    "device_wait_fg_ns": per_fsync("engine.device_wait_fg_ns"),
+                    "device_wait_wk_ns": per_fsync("engine.device_wait_wk_ns"),
+                    "mount_wait_ns": per_fsync("locks.fg_mount_wait_ns"),
+                    "worker_hold_ns": per_fsync("locks.worker_hold_ns"),
+                    "read_calls": per_fsync("device.read_calls"),
+                },
                 "round": round,
                 "rows": rows_json.as_array().unwrap().iter().map(|r| json!([r["row"], r["sim"]])).collect::<Vec<_>>(),
+                "stat_locks_per_call": sample.stat_locks as f64 / plan.scale.files as f64,
                 "small_files_commits": small.as_ref().and_then(|d| d.get("commit.publications").copied()),
                 "ledger_charged": small.as_ref().and_then(|d| d.get("ledger.charged").copied()),
                 // The buffer cache's group submissions in the round, and the
@@ -240,8 +311,26 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
         }
         world.unmount();
     }
+    // The warmed mount with the journal, as rig check 1's profile ran: one
+    // mount, the profile's cases in its order, 3 samples each; the counters
+    // compare samples after the first with that profile's (report.rs).
+    let warmed = if plan.aging > 1 {
+        use crate::breenfs::journal_apply::FEATURE;
+        use std::sync::atomic::Ordering::Relaxed;
+        let was = FEATURE.swap(true, Relaxed);
+        let sitting = super::sitting::Sitting {
+            rounds: 1,
+            round_size: 3,
+            cases: vec!["fsync".into(), "small-files".into(), "sequential".into()],
+        };
+        let result = super::sitting::run(&base, plan.scale, &sitting);
+        FEATURE.store(was, Relaxed);
+        Some(result?)
+    } else {
+        None
+    };
     let crash_json = plan.crash.map(super::crash::run);
-    let enospc_json = plan.enospc.then(|| json!({"enospc": super::crash::enospc(), "faults": super::crash::faults()}));
+    let enospc_json = plan.enospc.then(|| json!({"enospc": super::crash::enospc(None), "faults": super::crash::faults()}));
     let mut run = json!({
         "image": image.file_name().map(|n| n.to_string_lossy().to_string()),
         "scale": format!("{:?}", plan.scale),
@@ -252,6 +341,7 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
         "cases": first,
         "counters_disagree": disagree,
         "aging": if aging.is_empty() { Value::Null } else { Value::Array(aging) },
+        "warmed": warmed.unwrap_or(Value::Null),
         "crash": crash_json.unwrap_or(Value::Null),
         "enospc": enospc_json.unwrap_or(Value::Null),
         "image_load_secs": report::round(load_secs),

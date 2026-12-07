@@ -15,7 +15,47 @@
 use super::costs;
 use crate::breenfs::preempt::context::{self, Event};
 use std::cell::RefCell;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
+
+/// The host-native clock: this thread's CPU time, so that time the host
+/// spends running other processes (a loaded build host) is not charged to
+/// the virtual timelines. Reading it costs about 125 ns on the host
+/// (`READ_COST`), which the segment accounting takes back off.
+fn cpu_now() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn clock_gettime_nsec_np(clock: u32) -> u64;
+        }
+        const CLOCK_THREAD_CPUTIME_ID: u32 = 16;
+        // SAFETY: a libSystem call with no pointer arguments.
+        unsafe { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: writes the current thread's CPU time into `ts`.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+}
+
+/// The measured cost of one `cpu_now` (`install`), the same on both host
+/// threads.
+static READ_COST: AtomicU64 = AtomicU64::new(0);
+
+fn read_cost() -> u64 {
+    READ_COST.load(Ordering::Relaxed)
+}
+
+/// One native segment: its start on the CPU clock and the clock reads made
+/// inside it, each of whose cost is taken off the segment.
+#[derive(Clone, Copy)]
+struct Seg {
+    start: u64,
+    reads: u64,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Line {
@@ -53,6 +93,10 @@ pub struct Counters {
     pub fg_lock_wait_ns: u64,
     pub worker_holds: u64,
     pub worker_hold_ns: u64,
+    /// Foreground mount-lock holds and their virtual time, device waits
+    /// inside them included.
+    pub fg_holds: u64,
+    pub fg_hold_ns: u64,
     pub worker_passes: u64,
     pub inline_passes: u64,
     pub inline_publications: u64,
@@ -75,12 +119,14 @@ pub struct Engine {
     fg: u64,
     wk: u64,
     wk_free: u64,
-    seg: Option<Instant>,
+    seg: Option<Seg>,
+    last_read: [u64; 2],
     sim_pass: bool,
     inline: Option<Inline>,
     busy: Vec<(u64, u64)>,
     holds: Vec<(u64, u64)>,
     hold_start: Option<u64>,
+    fg_hold_start: Option<u64>,
     since_flush_bytes: u64,
     since_flush_calls: u64,
     debt: f64,
@@ -104,11 +150,13 @@ impl Engine {
             wk: 0,
             wk_free: 0,
             seg: None,
+            last_read: [0; 2],
             sim_pass: false,
             inline: None,
             busy: Vec::new(),
             holds: Vec::new(),
             hold_start: None,
+            fg_hold_start: None,
             since_flush_bytes: 0,
             since_flush_calls: 0,
             debt: 0.0,
@@ -129,22 +177,38 @@ impl Engine {
             Line::Wk => &mut self.wk,
         }
     }
-    fn now(&self) -> u64 {
+    /// Native time in the running segment: CPU time since its start, less
+    /// one clock read per read made (the start's own read included).
+    fn seg_elapsed(&mut self) -> u64 {
+        let Some(seg) = self.seg.as_mut() else { return 0 };
+        let now = cpu_now();
+        seg.reads += 1;
+        (now - seg.start).saturating_sub(seg.reads * read_cost())
+    }
+    fn now(&mut self) -> u64 {
+        let elapsed = self.seg_elapsed();
         let base = match self.line {
             Line::Fg => self.fg,
             Line::Wk => self.wk,
         };
-        base + self.seg.map_or(0, |start| start.elapsed().as_nanos() as u64)
+        // A later read can net less than an earlier one by a read's jitter;
+        // the clock the filesystem reads stays monotonic on each line.
+        let line = self.line as usize;
+        let at = (base + elapsed).max(self.last_read[line]);
+        self.last_read[line] = at;
+        at
     }
     fn pause(&mut self) {
-        if let Some(start) = self.seg.take() {
-            let elapsed = start.elapsed().as_nanos() as u64;
-            *self.base() += elapsed;
+        let elapsed = self.seg_elapsed();
+        if self.seg.take().is_some() {
+            let floor = self.last_read[self.line as usize];
+            let base = self.base();
+            *base = (*base + elapsed).max(floor);
         }
     }
     fn resume(&mut self) {
         debug_assert!(self.seg.is_none());
-        self.seg = Some(Instant::now());
+        self.seg = Some(Seg { start: cpu_now(), reads: 0 });
     }
     /// Remove the measured cost of one observer dispatch from the running
     /// timeline: it is host bookkeeping the kernel does not execute.
@@ -188,35 +252,258 @@ impl Engine {
     }
 }
 
-std::thread_local! {
-    static ENGINE: RefCell<Engine> = RefCell::new(Engine::new());
+/// The engine both host threads use. One thread runs simulator code at a
+/// time: the overlapped worker (`overlap`) runs only while the foreground
+/// waits for the baton, and the other way round, and the RefCell catches a
+/// nested borrow.
+struct Global(RefCell<Engine>);
+// SAFETY: access is serialized by the baton (`Baton::hand`): a thread touches
+// the engine only while `Baton::turn` names it, and the handoff goes through
+// a Mutex, which orders the two threads' accesses.
+unsafe impl Sync for Global {}
+// SAFETY: as above; one thread at a time holds the baton that uses the engine.
+unsafe impl Send for Global {}
+impl Global {
+    fn with<R>(&self, f: impl FnOnce(&RefCell<Engine>) -> R) -> R {
+        f(&self.0)
+    }
 }
+static ENGINE: LazyLock<Global> = LazyLock::new(|| Global(RefCell::new(Engine::new())));
 
 pub fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
     ENGINE.with(|engine| f(&mut engine.borrow_mut()))
 }
 
+/// Overlapped commit worker (design 12 Q9): the worker's passes run on a
+/// second host thread, and the two threads take turns. The worker hands the
+/// baton to the foreground at each device call it waits for (its timeline
+/// stands at the call's completion) and at each contended lock or wait; the
+/// foreground hands it back at a syscall boundary, a device call or a
+/// contended lock or wait once its timeline has passed the worker's resume
+/// time. So a checkpoint's freeze-to-install overlaps the foreground's
+/// operations as it does in the kernel, while each native segment is still
+/// timed alone. Turns are decided by the two virtual clocks.
+pub mod overlap {
+    use super::{with, Line};
+    use std::sync::{Condvar, Mutex};
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Worker {
+        /// No pass: the worker thread waits for a job.
+        Idle,
+        /// A pass is due to start at this time.
+        Scheduled(u64),
+        /// Inside a pass, waiting for a device call that completes at this
+        /// time, or for a lock or wait the foreground holds.
+        Suspended(u64),
+    }
+
+    pub enum Job {
+        Pass(u64),
+        Exit,
+    }
+
+    pub struct State {
+        pub turn: Line,
+        pub job: Option<Job>,
+        pub worker: Worker,
+        pub active: bool,
+        /// Handoffs, for the report.
+        pub handoffs: u64,
+        /// Where the handing line's clock stood: a blocked receiver resumes
+        /// no earlier.
+        stood: u64,
+        /// Blocked handoffs in a row; both lines blocked on each other is a
+        /// simulator deadlock.
+        blocked_run: u64,
+    }
+
+    pub static STATE: Mutex<State> = Mutex::new(State {
+        turn: Line::Fg,
+        job: None,
+        worker: Worker::Idle,
+        active: false,
+        handoffs: 0,
+        stood: 0,
+        blocked_run: 0,
+    });
+    static CV: Condvar = Condvar::new();
+
+    pub fn active() -> bool {
+        STATE.lock().unwrap().active
+    }
+    pub fn worker() -> Worker {
+        STATE.lock().unwrap().worker
+    }
+    pub fn set_worker(worker: Worker) {
+        STATE.lock().unwrap().worker = worker;
+    }
+
+    /// Give the baton to the other line and wait for it to come back.
+    /// `blocked`: this line waits for the other (a contended lock or wait),
+    /// so its clock moves to where the other line stood when it handed back.
+    pub fn hand(blocked: bool) {
+        hand_from(blocked, None);
+    }
+
+    /// `hand`, with the clock a blocked receiver resumes from given: a
+    /// device call's issue time rather than its completion.
+    pub fn hand_from(blocked: bool, stood: Option<u64>) {
+        // The turn is the thread's; the clock is the line in effect, which
+        // on the foreground thread is the worker's while it drives a pass
+        // in place of the worker (a host-only path).
+        let me = this_thread();
+        let (line, running, at) = with(|engine| {
+            let running = engine.seg.is_some();
+            engine.pause();
+            let at = match engine.line {
+                Line::Fg => engine.fg,
+                Line::Wk => engine.wk,
+            };
+            (engine.line, running, at)
+        });
+        let other = match me {
+            Line::Fg => Line::Wk,
+            Line::Wk => Line::Fg,
+        };
+        let resume_from = {
+            let mut state = STATE.lock().unwrap();
+            state.turn = other;
+            state.handoffs += 1;
+            state.stood = stood.unwrap_or(at);
+            if blocked {
+                state.blocked_run += 1;
+                assert!(state.blocked_run < 10_000_000, "simulator deadlock: both lines blocked on each other");
+            } else {
+                state.blocked_run = 0;
+            }
+            CV.notify_all();
+            while state.turn != me {
+                state = CV.wait(state).unwrap();
+            }
+            state.stood
+        };
+        with(|engine| {
+            engine.line = line;
+            if blocked {
+                let mine = match line {
+                    Line::Fg => &mut engine.fg,
+                    Line::Wk => &mut engine.wk,
+                };
+                *mine = (*mine).max(resume_from);
+            }
+            if running {
+                engine.resume();
+            }
+        });
+    }
+
+    std::thread_local! {
+        static WORKER_THREAD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    /// Mark the calling thread as the overlapped worker's.
+    pub fn mark_worker_thread() {
+        WORKER_THREAD.with(|flag| flag.set(true));
+    }
+
+    /// Which turn the calling thread takes.
+    pub fn this_thread() -> Line {
+        if WORKER_THREAD.with(core::cell::Cell::get) {
+            Line::Wk
+        } else {
+            Line::Fg
+        }
+    }
+
+    /// Post `job` for the worker thread.
+    pub fn post(job: Job) {
+        STATE.lock().unwrap().job = Some(job);
+    }
+
+    /// The worker thread: wait for the baton, take the job, run it.
+    /// Returns when it takes `Exit`.
+    pub fn wait_job() -> Job {
+        let mut state = STATE.lock().unwrap();
+        loop {
+            if state.turn == Line::Wk {
+                if let Some(job) = state.job.take() {
+                    return job;
+                }
+            }
+            state = CV.wait(state).unwrap();
+        }
+    }
+
+    /// The worker thread finished a job: the baton goes to the foreground
+    /// and the worker thread waits for the next job.
+    pub fn job_done() {
+        let at = with(|engine| {
+            engine.pause();
+            engine.wk
+        });
+        let mut state = STATE.lock().unwrap();
+        state.turn = Line::Fg;
+        state.handoffs += 1;
+        state.stood = at;
+        state.blocked_run = 0;
+        CV.notify_all();
+    }
+}
+
 /// The clock `monotonic_ns` reads (commit_signal::host_clock).
 fn clock() -> u64 {
-    ENGINE.with(|engine| engine.borrow().now())
+    ENGINE.with(|engine| engine.borrow_mut().now())
 }
 
 /// Install the clock and the observers, and measure one observer dispatch.
-pub fn install() {
-    crate::breenfs::commit_signal::host_clock::set(Some(clock));
+/// The per-thread part of `install`, for the overlapped worker's thread:
+/// the filesystem's observer is a thread-local.
+pub fn install_thread() {
     context::observer(Some(Box::new(observe)));
     context::skip_hot(true);
+}
+
+/// A contended spin lock or sleep lock: the other thread's turn when
+/// overlapped; otherwise what the host lock does alone.
+fn contended_spin() {
+    if !contend() {
+        core::hint::spin_loop();
+    }
+}
+fn contended_sleep() {
+    if !contend() {
+        std::thread::yield_now();
+    }
+}
+
+pub fn install() {
+    crate::breenfs::commit_signal::host_clock::set(Some(clock));
+    install_thread();
+    crate::counted_mutex::on_contended(Some(contended_spin));
+    crate::sleep_lock::host_park::set(Some(contended_sleep));
+    crate::breenfs::commit_signal::host_wait::set(Some(contended_sleep));
     crate::breenfs::vfs::measurement::on_worker_scope(Some(worker_scope));
     // The dispatch the filesystem's own observe() makes: a thread-local
     // take, the call and the put back, with this engine's handler.
+    // The clock's own read cost first: the smallest step between back-to-back
+    // reads over many tries is one read.
+    let mut steps: Vec<u64> = (0..20_000)
+        .map(|_| {
+            let a = cpu_now();
+            cpu_now() - a
+        })
+        .collect();
+    steps.sort_unstable();
+    READ_COST.store(steps[steps.len() / 2], Ordering::Relaxed);
     const N: u32 = 200_000;
     let mut best = f64::MAX;
     for _ in 0..5 {
-        let start = Instant::now();
+        let start = cpu_now();
         for _ in 0..N {
             context::observe(Event::Touch);
         }
-        best = best.min(start.elapsed().as_nanos() as f64 / f64::from(N));
+        best = best.min((cpu_now() - start) as f64 / f64::from(N));
     }
     with(|engine| {
         engine.event_cost_ns = best;
@@ -240,6 +527,11 @@ fn observe(event: Event) {
                     engine.c.fg_lock_wait_ns += wait;
                 }
             }
+            Event::Acquire(_) if engine.line == Line::Fg => {
+                if engine.fg_hold_start.is_none() {
+                    engine.fg_hold_start = Some(engine.now());
+                }
+            }
             Event::Acquire(_) if engine.line == Line::Wk => {
                 if engine.hold_start.is_none() {
                     engine.hold_start = Some(engine.now());
@@ -259,7 +551,15 @@ fn observe(event: Event) {
             }
             // The foreground's wake of the worker is stamped at the first
             // mount-lock release after it: the worker's pass starts from there.
-            Event::Release(_) if engine.line == Line::Fg && engine.pending.is_none() => {
+            Event::Release(_) if engine.line == Line::Fg => {
+                if let Some(start) = engine.fg_hold_start.take() {
+                    let end = engine.now();
+                    engine.c.fg_holds += 1;
+                    engine.c.fg_hold_ns += end - start;
+                }
+                if engine.pending.is_some() {
+                    return;
+                }
                 let moved = engine.epoch_probe.as_ref().is_some_and(|probe| probe() != engine.epoch);
                 if moved {
                     engine.pending = Some(engine.now());
@@ -329,19 +629,97 @@ fn worker_scope(begin: bool) {
 /// Block-layer calls: each `(kind, offset, bytes)` in order, then `work`
 /// (the host's own copy into or out of the image); the clock does not run for either.
 pub fn device_calls<R>(calls: &[(Kind, u64, u64)], work: impl FnOnce() -> R) -> R {
-    let running = with(|engine| {
+    let (running, issued) = with(|engine| {
         let running = engine.seg.is_some();
         engine.pause();
-        running
+        (running, engine.now())
     });
     for &(kind, offset, bytes) in calls {
         device_call(kind, offset, bytes);
     }
     let result = work();
+    if !calls.is_empty() && overlap::active() {
+        after_device_wait(issued);
+    }
     if running {
         with(|engine| engine.resume());
     }
     result
+}
+
+/// Overlap mode, after a device call: the worker gives the foreground its
+/// turn while the call is in flight; the foreground lets a worker whose
+/// resume time it has passed run first.
+fn after_device_wait(issued: u64) {
+    match overlap::this_thread() {
+        Line::Wk => {
+            let at = with(|engine| engine.wk);
+            overlap::set_worker(overlap::Worker::Suspended(at));
+            overlap::hand_from(false, Some(issued));
+        }
+        Line::Fg => catch_up(),
+    }
+}
+
+/// Overlap mode, on the foreground: give the worker its turns until its next
+/// resume time is past the foreground's clock.
+pub fn catch_up() {
+    loop {
+        let now = with(|engine| engine.now());
+        match overlap::worker() {
+            overlap::Worker::Scheduled(at) | overlap::Worker::Suspended(at) if at <= now => overlap::hand(false),
+            _ => return,
+        }
+    }
+}
+
+/// When the worker should next start a pass, seen at `now` on the
+/// foreground: a wake the foreground made (the worker signal's epoch moved;
+/// the pass starts a wake IPI after the stamped wake), or its deadline.
+pub fn worker_due(now: u64) -> Option<u64> {
+    with(|engine| {
+        let epoch = engine.epoch_probe.as_ref().map_or(engine.epoch, |probe| probe());
+        if epoch != engine.epoch {
+            Some(engine.pending.unwrap_or(now) + costs::WAKE_IPI_NS)
+        } else if engine.timer <= now {
+            Some(engine.timer)
+        } else {
+            None
+        }
+    })
+}
+
+/// Overlap mode: the running line cannot go on (a contended lock, or a wait
+/// for the other line's progress). The baton goes to the other line, and
+/// this line's clock moves to where the other stood when it hands back.
+/// False when neither line can make progress for it (the caller falls back).
+pub fn contend() -> bool {
+    if !overlap::active() {
+        return false;
+    }
+    match overlap::this_thread() {
+        Line::Wk => {
+            let at = with(|engine| engine.now());
+            overlap::set_worker(overlap::Worker::Suspended(at));
+            overlap::hand(true);
+            true
+        }
+        Line::Fg => {
+            match overlap::worker() {
+                overlap::Worker::Idle => {
+                    // A wait with the worker asleep: its wake or deadline.
+                    let now = with(|engine| engine.now());
+                    let due = worker_due(now).or_else(|| with(|engine| (engine.timer != u64::MAX).then_some(engine.timer)));
+                    let Some(start) = due else { return false };
+                    overlap::set_worker(overlap::Worker::Scheduled(start));
+                    overlap::post(overlap::Job::Pass(start));
+                }
+                overlap::Worker::Scheduled(_) | overlap::Worker::Suspended(_) => {}
+            }
+            overlap::hand(true);
+            true
+        }
+    }
 }
 
 /// One block-layer call, with the clock paused. `bytes` written or read, or
@@ -400,12 +778,24 @@ pub fn foreground<R>(run: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Run `work` without the clock: host work that a modeled constant stands
+/// in for.
+pub fn untimed<R>(work: impl FnOnce() -> R) -> R {
+    device_calls(&[], work)
+}
+
 /// Add modeled foreground time.
 pub fn charge(ns: u64) {
     with(|engine| {
         engine.fg += ns;
         engine.c.modeled_ns += ns;
     });
+}
+
+/// Let the foreground sit idle for `ns` (the rig's gap between samples):
+/// the clock moves and no work is charged.
+pub fn idle(ns: u64) {
+    with(|engine| engine.fg += ns);
 }
 
 pub fn fg_now() -> u64 {
@@ -451,5 +841,6 @@ pub fn reset_time(at: u64) {
         engine.since_flush_calls = 0;
         engine.pending = None;
         engine.timer = u64::MAX;
+        engine.last_read = [0; 2];
     });
 }

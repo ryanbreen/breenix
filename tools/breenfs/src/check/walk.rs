@@ -132,6 +132,10 @@ pub fn run<'i>(image: &'i Image, m: &Slot, report: &mut Report) -> io::Result<Wa
     };
     let ptr = m.space_root;
     walk.reference(ptr.addr);
+    // A journal region (incompat JOURNAL, v2) is referenced by the superblock.
+    if let Some((start, _)) = m.journal {
+        walk.reference(start);
+    }
     walk.visit(report, root_visit(ptr, TREE_SPACE, m.generation, "space_root".into()))?;
     let roots = walk.roots.clone();
     for root in roots {
@@ -342,7 +346,7 @@ impl Walk<'_> {
                 }
                 self.ref_items.push(RefItem { start: key.object, length: key.offset, kind: p[4], refcount: u32_at(p, 0) });
                 match p[4] {
-                    1 | 2 => {
+                    1 | 2 | 4 => {
                         size(16, &mut bad);
                     }
                     3 => {
