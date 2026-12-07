@@ -187,6 +187,49 @@ end of this round, for a fresh session:
   at the region's start and passed by an unrelated allocation; it now reads the fsync's entry
   at the ring's head. `node-read` takes the per-file rule.
 
+
+## DEV-298 round (2026-12-06, night)
+
+Brief: DEV-298 (3a, 3b, 3f, 3g, one rig sitting for 3c-3e), 5a, then the front end. State for a
+fresh session:
+
+- **3a** was done in the previous round (per-file rule, iteration 36). **3f** is in 24a1265cb:
+  a read-only mount of a journalled volume with a live writer gets EBUSY (sim case
+  `read-only-replay`, iteration 39).
+- **Rig sitting 2** (22:30-22:31 ET, one lock hold, load 7.8): outputs in the cache directory
+  `breenfs-v2/s2/sitting/` (main-fresh, main-round, head-round, each with `fs-samples.tsv`
+  from `profile_rig.py --samples 8 --profile-cases small-files`). Create's slow mode is
+  FS-side: a foreground create or unlink parks in `reserve_with_pressure` until the frozen
+  generation installs (`ReleaseViewBusy` for unlink's release, the pending-denial wait for
+  create). Main: create waits 49-72 ms in 6 of 8 samples; journal build: create waits under
+  2.1 ms, unlink waits 76-122 ms in the 4 samples with a checkpoint (iteration 41).
+- **Gate at 5b6aaab** (iteration 42, design 9.4): six rows within 25% and quotable under 3g;
+  mmap FS part and three counters fail; verdict fail. The fresh sequential references (12, 24)
+  were re-confirmed on main 35bb0df7d. The mmap row is still unquotable (open question 10).
+- **5a (done, 5b6aaabba):** run area in the ring after the entry (header version 2, DATA_REF
+  with per-block CRC, `ScanEnd::Data`), inline up to 256 KiB, out of line up to 2 MiB
+  (`journal::OUT_OF_LINE_MAX`). Crash mode of 3b in `crash.rs` (`RANDOM_SUBSETS`,
+  `BLOCK_DROPS`, stale ring fill in `base_volume`). Full set with the journal 10,216/0;
+  negative control 9/196; one flush (`journal::DATA_FLUSH` false). 400 KB fsync 0.516 ms
+  against 0.805 ms with the journal off (`BREENFS_SIM_FSYNC_BYTES=N`).
+- **Front end (first cut, design 7.1, iterations 43-50):** `kernel/src/fs/breenfs/front.rs` is
+  the overlay (`Namespace`); vfs.rs's `front_*` functions are the rest (`front_create_open`,
+  `front_unlink`, `front_settled`, `front_materialize`, `front_read_directory`,
+  `MountState::front_grant`). Off in the kernel; on in the simulator with
+  `BREENFS_SIM_JOURNAL=1 BREENFS_SIM_FRONT=1`, whose report prints a `front:` line (creates,
+  unlinks, applied, materialized, waits, declines by cause). Full scale: create 21.12 us
+  (target 4.9, journal only 16.39), unlink 4.86 (target 3.2, journal only 16.88), stat 1.77
+  (target 0.62), fsync 0.103 ms; crash 10,216/0, ENOSPC 8/8 (with `front-readdir`), faults
+  pass. Targets not met, so rig check 2 was not taken. Next: the write after a front-end
+  create waits and spends 6.3 us outside its operation while the case's checkpoints run
+  (design 12 Q13); the walk row (Q14); grants (Q15).
+- **Diagnostic recipe used this round:** `#[track_caller]` on `foreground_lock`,
+  `mutation_admission_lock`, `passes` and `front_settled`, with a static per-line counter
+  printed by the report, attributes settles to callers in one run; it was removed before the
+  commit (`edit_front14.py` in the cache directory applies and undoes it).
+- **Measurement worktree:** a detached worktree beside this one (`fs-v2-headrig-20261206`)
+  holds the head being measured, so gate and rig runs do not build an edited tree.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

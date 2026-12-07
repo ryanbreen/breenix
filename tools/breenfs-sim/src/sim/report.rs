@@ -140,6 +140,16 @@ pub fn print_table(run: &Value) {
         println!("enospc: {} failed; faults: {} failed", run["enospc"]["enospc"]["failed"], run["enospc"]["faults"]["failed"]);
     }
     println!("spike minimal fsync: {}", run["spikes"]["minimal_fsync"]);
+    if crate::breenfs::front::enabled() {
+        use crate::breenfs::front::counters as c;
+        use std::sync::atomic::Ordering::Relaxed;
+        println!(
+            "front: creates {}, unlinks {}, inode edits {}, applied at checkpoints {}, materialized {} ({} changes), full-list waits {}, declines {:?}",
+            c::CREATES.load(Relaxed), c::UNLINKS.load(Relaxed), c::INODE_EDITS.load(Relaxed),
+            c::APPLIED_CHANGES.load(Relaxed), c::MATERIALIZED.load(Relaxed), c::MATERIALIZED_CHANGES.load(Relaxed),
+            c::WAITS.load(Relaxed), c::DECLINES.each_ref().map(|d| d.load(Relaxed)),
+        );
+    }
     println!("wall {:.1} s", run["wall_secs"].as_f64().unwrap_or(0.0));
 }
 

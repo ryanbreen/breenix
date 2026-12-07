@@ -550,6 +550,57 @@ mount lock. M2 replaces both.
 
 What limits each M2 target is in 10.2.
 
+### 7.1 The front end as built (first cut, simulator only)
+
+`kernel/src/fs/breenfs/front.rs` holds the overlay (`Namespace`): name entries (inode number
+and directory index, or removed), inodes, per-tree next inode numbers, each tagged with the
+open generation that set it. It is off in the kernel (`front::FEATURE`) and on in the
+simulator with `BREENFS_SIM_FRONT=1` beside `BREENFS_SIM_JOURNAL=1`.
+
+- **What takes the front path.** A regular file's create in a non-staged directory, a closed
+  file's last unlink (one link, no open descriptor or vnode, no pending trim), and the inode
+  edits of files the overlay holds (a write's size and times). Each runs the tree path's
+  checks, updates the overlay, appends its journal record (`Change::journal`) and defers the
+  same `Change` to `OpenFiles::front_deferred`. The mount must have one root, no staging, no
+  tagged tree, no D8 overlay and no failure; otherwise the operation takes the tree path.
+- **Reads.** `lookup`, `stored_inode`, `inode` and readdir (`front_read_directory`: the
+  tree's entries whose names the overlay does not hold, then the overlay's present names in
+  index order) consult the overlay first. Other reads and mutations settle the front end
+  first (`front_settled`).
+- **Settling does not wait.** While generation N is frozen with a front list, the open view is
+  N+1's scratch fork, which lacks N's changes. Settling applies N's list to the fork
+  unrecorded (N's next view holds it already, `front_frozen`), then applies N+1's own list,
+  recording each change in N+1's replay log, as a tree edit's own record would be.
+- **Checkpoint.** `finish_freeze` moves the list to the frozen generation;
+  `prepare_attempt` applies it to the preparation copy before anything else, in order. Install
+  drops the overlay entries of the installed generation.
+- **Space.** A generation's K deferred keys are priced once per generation with no walk per
+  operation: at most min(K x (h + 2), FS nodes + growth) node copies, where the FS nodes are
+  counted from the internal nodes at the generation's first front-end grant
+  (`Files::tree_nodes`) and growth is a split per 16 new keys at each level. Each operation
+  is granted the increase of that bound (`MountState::front_grant`).
+- **Bound.** At 16,384 deferred changes (`FRONT_MAX`) a create or unlink waits for the next
+  freeze and then takes the front path again; the front end asks for a checkpoint at half that.
+
+Results, full scale, journal on, small-files per call (10,000 each), journal only against
+journal plus front end (iteration 50):
+
+| Call | Journal only | With the front end |
+|---|---|---|
+| open (create) | 11.58 us (operation 9.01: edit 7.07, reservation 1.48) | 6.26 us (operation 3.55: edit 2.21, reservation 0.05) |
+| write | 4.63 us | 14.59 us (operation 8.02, of which wait 4.68) |
+| unlink | 16.88 us (operation 15.64: edit 10.36, reservation 4.84) | 4.79 us (operation 3.62: edit 1.80, reservation 0.04) |
+| stat | 1.22 us | 1.83 us |
+| checkpoints in the case | 0 | 3 (44.6 ms of worker mount-lock holds) |
+
+The front end removes the B-tree edit and the reservation walks from create and unlink, as
+designed. The create row (`std::fs::write`: open, write, close) does not improve, because the
+write after the create got slower: it waits on the mount lock and for installs while the
+case's checkpoints run, and it spends 6.3 us per call outside its operation span, against
+about 0 without the front end (sys.write 4.63 us, operation 5.03 us). That time is not yet attributed. stat got slower for the same
+contention, as far as the counters show; its path-cache hit (23-24 locks, 1.18 us) is
+unchanged by the overlay, so the 0.62 us target needs namei work as well (10.2).
+
 ## 8. Memory interface (FS and memory sub-lanes)
 
 The contract between the FS sub-lane and the memory sub-lane. Names are the proposed Rust
@@ -840,6 +891,15 @@ host tests run in vfs-host-tests (recovery_step.rs).
 - Supersession resets at a per-page barrier (a shrink, TRIM or CREATE of the same file covering
   the page) instead of at any later record of the file, so a rewrite that also grows the file
   still costs one replay block per page.
+- The front end's checkpoint applies the deferred changes in operation order through the
+  existing `Change::replay`, not sorted and batched per leaf as section 7 describes; the
+  sorted apply is left until the in-order version's results are understood (7.1).
+- The front end covers regular-file create, a closed file's last unlink and those files'
+  inode edits; mkdir, rmdir, rename, link, setattr and xattr settle the front end and take the
+  tree path, and the path cache is still invalidated on mutation (7.1).
+- Front-end space is priced per generation from a count of the FS tree's nodes taken once per
+  generation (an internal-node walk), not from 4.2's constants alone, since the constants
+  priced each create as if it copied its own path (about 600 blocks), which the ledger refused.
 
 ## 12. Open questions for design review
 
@@ -876,3 +936,19 @@ constants are confirmed against btree.rs before D10 retires.
    fresh sequential counters on main 35bb0df7d, and 12 publications and 24 flushes stand (9.4),
    so the simulator's 8 and 16 are a model gap. Open: the invalidation counter's 735 events
    outside the case are still unattributed.
+13. **The front end's create row.** create and unlink lost their B-tree edits and walks
+   (7.1), but the create row is 21.1 us at full scale against 16.4 without the front end,
+   because the following write waits and spends 6.3 us outside its operation while the case's
+   three checkpoints run (0 run there without the front end). Is the next step to attribute that
+   write time (a dirty-charge or writeback stage mark), or to move the checkpoint's own
+   foreground cost first (the worker held the mount lock 44.6 ms in the case)?
+14. **The walk row.** A readdir right after the creates no longer settles the front end
+   (`front-readdir` case), but the walk row is 59 ms per 10,000 against 1.7, since the
+   checkpoint the creates requested runs during the walk. The row has no rig reference; should
+   the gate add one before the front end is judged on it?
+15. **Front-end grants.** The per-generation bound counts the FS tree's nodes once per
+   generation. On a large tree that count is about one read per 441 nodes; is that acceptable
+   at M2, or should the count be kept current by the tree edits as SPACE's node count is?
+   Its publication trigger is `finish_metadata`'s: the outstanding grants, a frozen
+   generation's included, against half of free space; #3588 found that comparison cascades
+   checkpoints, so the checkpoint scheduler should count just the open generation's grants.

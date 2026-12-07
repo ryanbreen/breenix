@@ -1723,6 +1723,48 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 && (root.source_root == id || !self.roots.contains_key(&root.source_root)))
     }
     pub fn root_pointer(&self) -> BlockPtr { self.root.root }
+    /// The front end's view of a create (BreenFS v2 design 7): the checks
+    /// `create_node_prepared` makes before its first edit, against the tree,
+    /// and the new inode's number and contents, without an edit. Only the
+    /// booted tree, so numbers are untagged.
+    /// `removed`: the front end holds an unlink of this name not yet applied,
+    /// so the tree's entry is one the apply removes first; the bucket's room
+    /// is still counted with it.
+    pub fn front_birth(&self, dir: u64, name: &[u8], inode: Inode, at: Time, local: u64, removed: bool)
+        -> Result<(u64, Inode), Error> {
+        self.require_writable()?;
+        if self.tagged() || self.tag(dir) != 0 {
+            return Err(Error::EINVAL);
+        }
+        valid_time(at)?;
+        let kind = inode_kind(inode.mode)?;
+        if kind == 2 || kind == 7 {
+            return Err(Error::EINVAL);
+        }
+        match self.vacant(dir, name, kind) {
+            Err(Error::EEXIST) if removed => {
+                let (_, bucket) = self.bucket(dir, name)?;
+                if bucket.iter().map(|r| 10 + r.name.len()).sum::<usize>() + 10 + name.len() > 6144 {
+                    return Err(Error::ENOSPC);
+                }
+            }
+            result => result?,
+        }
+        local.checked_add(1).filter(|_| local >= 16 && local < STAGING_TREE).ok_or(Error::EMLINK)?;
+        Ok((local, created_inode(inode, kind, dir, None, at, self.txn.generation())))
+    }
+    /// The booted tree's next inode number.
+    pub fn next_local_inode(&self) -> u64 { self.root.next_inode }
+    /// The live SPACE root's level and node count.
+    pub fn space_geometry(&self) -> (u64, u64) { self.txn.space_geometry() }
+    /// The nodes of the trees that can hold orphans (the root's, the default
+    /// and staging trees), counted from their internal nodes: about one read
+    /// per 441 nodes (`btree::earlier_nodes`).
+    pub fn tree_nodes(&self) -> Result<u64, Error> {
+        self.earlier_tree_nodes_before(u64::MAX, u64::MAX)?.ok_or(Error::ENOSPC)
+    }
+    /// Whether the view includes a default or staging tree.
+    pub fn includes_tagged_tree(&self) -> bool { self.tagged() }
     /// The view's read-only store.
     pub fn store(&self) -> &S { self.txn.base() }
     pub fn store_mut(&mut self) -> &mut S { self.txn.base_mut() }
@@ -1897,9 +1939,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// Nodes of an earlier generation in the trees that can hold orphans, or
     /// an empty result past `budget`.
-    fn earlier_tree_nodes(&self, mut budget: u64) -> Result<Option<u64>, Error> {
+    fn earlier_tree_nodes(&self, budget: u64) -> Result<Option<u64>, Error> {
+        self.earlier_tree_nodes_before(self.txn.generation(), budget)
+    }
+    fn earlier_tree_nodes_before(&self, generation: u64, mut budget: u64) -> Result<Option<u64>, Error> {
         let view = self.txn.view();
-        let generation = self.txn.generation();
         let trees = [Some(&self.root), self.default.as_ref(), self.staging.as_ref().map(|(_, root)| root)];
         let mut nodes = 0u64;
         for root in trees.into_iter().flatten() {

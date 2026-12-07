@@ -712,7 +712,9 @@ pub fn enospc(only: Option<&str>) -> Value {
         let journal_cases: [(&str, fn() -> Result<Value, String>); 5] =
             [("fsync-fill", fsync_fill), ("rewrite-replay", rewrite_replay), ("no-region", no_region),
                 ("rewrite-shrink", rewrite_shrink), ("read-only-replay", read_only_replay)];
-        for (name, case) in journal_cases {
+        let front_cases: &[(&str, fn() -> Result<Value, String>)] =
+            if crate::breenfs::front::enabled() { &[("front-readdir", front_readdir)] } else { &[] };
+        for &(name, case) in journal_cases.iter().chain(front_cases) {
             if only.is_some_and(|only| only != name) {
                 continue;
             }
@@ -1015,6 +1017,88 @@ fn read_only_replay() -> Result<Value, String> {
         return Err(failure.clone());
     }
     Ok(json!({"files": acknowledged.len()}))
+}
+
+/// readdir through the front end's overlay (design 7): with creates,
+/// unlinks and a re-created name held in the overlay, a listing read a few
+/// entries per call must name each live file once, in rising cookies,
+/// without settling the front end; after a sync it must list the same.
+fn front_readdir() -> Result<Value, String> {
+    use crate::breenfs::front::counters;
+    use std::sync::atomic::Ordering::Relaxed;
+    let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
+    let fs = mount_disk(disk).map_err(|e| format!("mount: errno {}", e.0))?;
+    let dynfs: &dyn FileSystem = fs.as_ref();
+    // Tree-held names first, so the listing merges both sources.
+    let mut live = std::collections::BTreeSet::new();
+    for i in 0..40 {
+        let path: &'static str = Box::leak(format!("t{i}").into_boxed_str());
+        apply(&fs, Op::Create(path), i).map_err(|e| format!("create {path}: errno {}", e.0))?;
+        live.insert(path.to_string());
+    }
+    fs.sync().map_err(|e| format!("sync: errno {}", e.0))?;
+    let created = counters::CREATES.load(Relaxed);
+    for i in 0..100 {
+        let path: &'static str = Box::leak(format!("f{i}").into_boxed_str());
+        apply(&fs, Op::Create(path), 100 + i).map_err(|e| format!("create {path}: errno {}", e.0))?;
+        live.insert(path.to_string());
+    }
+    let removed = (0..100).step_by(3).map(|i| format!("f{i}")).chain((0..40).step_by(4).map(|i| format!("t{i}")));
+    for name in removed {
+        let path: &'static str = Box::leak(name.into_boxed_str());
+        apply(&fs, Op::Unlink(path), 0).map_err(|e| format!("unlink {path}: errno {}", e.0))?;
+        live.remove(path);
+    }
+    for path in ["f3", "t4"] {
+        apply(&fs, Op::Create(path), 300).map_err(|e| format!("re-create {path}: errno {}", e.0))?;
+        live.insert(path.to_string());
+    }
+    let through_front = counters::CREATES.load(Relaxed) - created;
+    let root = dynfs.root().map_err(|e| format!("root: errno {}", e.0))?;
+    let list = |label: &str| -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        let mut cookie = 0;
+        loop {
+            let mut taken = 0;
+            let mut last = cookie;
+            let end = dynfs.readdir(root, cookie, &mut |entry, next| {
+                if taken == 7 {
+                    return Ok(false);
+                }
+                if next <= last {
+                    return Err(Errno(crate::syscall_errno::EIO));
+                }
+                last = next;
+                taken += 1;
+                names.push(String::from_utf8_lossy(&entry.name).into_owned());
+                Ok(true)
+            }).map_err(|e| format!("{label} readdir: errno {}", e.0))?;
+            if taken == 0 {
+                break;
+            }
+            cookie = end;
+        }
+        Ok(names)
+    };
+    let held = measurement::front_names(&fs);
+    if held == 0 {
+        return Err("the overlay held no names when the listing began".into());
+    }
+    let materialized = counters::MATERIALIZED.load(Relaxed);
+    let pending = list("pending")?;
+    if counters::MATERIALIZED.load(Relaxed) != materialized {
+        return Err("the listing settled the front end".into());
+    }
+    let settled = { fs.sync().map_err(|e| format!("sync: errno {}", e.0))?; list("synced")? };
+    let want: Vec<String> = live.iter().cloned().collect();
+    for (label, names) in [("pending", &pending), ("synced", &settled)] {
+        let mut sorted = names.clone();
+        sorted.sort();
+        if sorted != want {
+            return Err(format!("{label} listing {} names, want {}: {sorted:?}", names.len(), want.len()));
+        }
+    }
+    Ok(json!({"live": want.len(), "front_creates": through_front, "overlay_names": held}))
 }
 
 /// v1 conversion without room (design 2.1, review Minor 4 on #3594): a v1
