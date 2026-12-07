@@ -267,7 +267,10 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
         engine::reset_time(1_000_000_000);
         let mut world = World::mount(disk).map_err(|e| format!("mount: errno {}", e.0))?;
         for round in 1..=plan.aging {
+            use crate::block::cache::measurement::{commit_visits, commits};
+            let (commits_before, visits_before) = (commits(), commit_visits());
             let sample = rows::round(&mut world, round, plan.scale);
+            let (round_commits, round_visits) = (commits() - commits_before, commit_visits() - visits_before);
             let rows_json = report::rows_json(&sample);
             let small = sample.counters.iter().find(|(c, _, _)| c == "small-files").map(|(_, b, a)| a.delta(b));
             let fsync = sample.counters.iter().find(|(c, _, _)| c == "fsync").map(|(_, b, a)| a.delta(b));
@@ -293,6 +296,10 @@ pub fn run_plan(plan: Plan, image: Option<PathBuf>, json_out: Option<String>, st
                 "stat_locks_per_call": sample.stat_locks as f64 / plan.scale.files as f64,
                 "small_files_commits": small.as_ref().and_then(|d| d.get("commit.publications").copied()),
                 "ledger_charged": small.as_ref().and_then(|d| d.get("ledger.charged").copied()),
+                // The buffer cache's group submissions in the round, and the
+                // index entries they visited (DEV-297(6)).
+                "cache_commits": round_commits,
+                "cache_commit_visits": round_visits,
             }));
             engine::with(|engine| engine.log.clear());
         }
