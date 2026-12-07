@@ -905,8 +905,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             staged: None,
         })
     }
+    /// Attach the default tree for persistent-root binds, including read-only recovery.
     pub fn include_default_tree(&mut self) -> Result<(), Error> {
-        if self.root_id == 1 || !self.writable {
+        if self.root_id == 1 {
             return Err(Error::EINVAL);
         }
         let default = self.roots.get(&1).ok_or(Error::ENOENT)?.clone();
