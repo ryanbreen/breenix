@@ -164,27 +164,59 @@ class ProfileRig(rig.Rig):
             return rig.failure_receipt(sample, words, "receipt names another sample")
         return value
 
-    def profile_case(self, case, out):
-        number = 1
-        if self.args.warmup:
-            # The series' medians are mostly of later samples: one unprofiled sample
-            # first leaves the caches as they were for those.
-            self.sample(case, 1, "breenix")
-            number = 2
+    def fs_counters(self, case):
+        """The guest's filesystem counters, for a case that has disk rows."""
+        if not any(row.id.startswith("disk.") for row in rows_of(case)):
+            return None
+        guest = self.guests["breenix"]
+        if not guest.alive():
+            return None
+        return guest.ssh(["/bin/cat", "/proc/breenix/fs-mutation-costs"]).stdout
+
+    def counted_sample(self, case, out, number):
+        """One unprofiled sample with the filesystem counters read before and after it
+        (--samples with --profile-cases)."""
+        tag = sample_tag(case, number, self.args.samples)
+        before = self.fs_counters(case)
+        self.sample(case, number, "breenix")
+        after = self.fs_counters(case)
+        if before is not None and after is not None:
+            (out / f"{tag}.fs-before.txt").write_bytes(before)
+            (out / f"{tag}.fs-after.txt").write_bytes(after)
+        receipt = self.out["breenix"] / f"{self.args.run}-{case}-{number}.json"
+        if receipt.exists():
+            (out / "samples").mkdir(exist_ok=True)
+            shutil.copyfile(receipt, out / "samples" / f"{tag}.json")
+        return receipt.exists()
+
+    def profile_case(self, case, out, number=None):
+        if number is None:
+            number = 1
+            if self.args.warmup:
+                # The series' medians are mostly of later samples: one unprofiled sample
+                # first leaves the caches as they were for those.
+                self.sample(case, 1, "breenix")
+                number = 2
+        tag = sample_tag(case, number, self.args.samples)
+        first = number == first_sample(self.args)
         name = f"{self.args.run}-{case}-{number}"
         guest = self.guests["breenix"]
-        if any(row.id.startswith("disk.") for row in rows_of(case)):
-            counters = ["/bin/cat", "/proc/breenix/fs-mutation-costs"]
-            (out / f"{case}.fs-before.txt").write_bytes(guest.ssh(counters).stdout)
-        else:
-            counters = None
+        before = self.fs_counters(case)
+        if before is not None:
+            (out / f"{tag}.fs-before.txt").write_bytes(before)
         self.profiling = name
         try:
             self.sample(case, number, "breenix")
         finally:
             self.profiling = None
-        if counters is not None and guest.alive():
-            (out / f"{case}.fs-after.txt").write_bytes(guest.ssh(counters).stdout)
+        after = self.fs_counters(case) if before is not None else None
+        if after is not None:
+            (out / f"{tag}.fs-after.txt").write_bytes(after)
+        if self.args.samples > 1:
+            receipt_copy = self.out["breenix"] / f"{name}.json"
+            if receipt_copy.exists():
+                (out / "samples").mkdir(exist_ok=True)
+                shutil.copyfile(receipt_copy, out / "samples" / f"{tag}.json")
         receipt_path = self.out["breenix"] / f"{name}.json"
         receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else None
         local = self.run_dir / f"{name}.bin"
@@ -205,7 +237,9 @@ class ProfileRig(rig.Rig):
                                           bprof_report.index_elves(userland_elves(), self.run_elves),
                                           bprof_report.Symbolizer(bprof_report.find_symbolizer()))
         for row in rows_of(case):
-            directory = out / row.id
+            # The first sample keeps the layout SUMMARY.md reads; later ones (--samples)
+            # go under the row's directory by sample number.
+            directory = out / row.id if first else out / row.id / f"sample-{number}"
             directory.mkdir(parents=True, exist_ok=True)
             if receipt is not None:
                 (directory / "receipt.json").write_text(json.dumps(receipt, indent=1) + "\n")
@@ -230,6 +264,77 @@ class ProfileRig(rig.Rig):
                 "shared_with": [other.id for other in rows_of(case) if other.id != row.id],
             }, indent=1) + "\n")
         return fetched
+
+
+def first_sample(args):
+    return 2 if args.warmup else 1
+
+
+def sample_tag(case, number, samples):
+    """File-name stem of one sample's counters: the case alone when the run takes one
+    sample per case (the layout before --samples), else the case and sample number."""
+    return case if samples == 1 else f"{case}-{number}"
+
+
+def fs_counter_deltas(before, after):
+    """{(op, phase): (completed, total_ns)} that `after`'s fs-mutation-costs lines add to
+    `before`'s. Slots absent before count from zero."""
+    def slots(text):
+        found = {}
+        for line in text.splitlines():
+            if not line.startswith("mutation_cost "):
+                continue
+            fields = dict(word.split("=", 1) for word in line.split()[1:] if "=" in word)
+            key = (fields.get("op"), fields.get("phase"))
+            found[key] = (int(fields.get("completed", 0)), int(fields.get("total_ns", 0)))
+        return found
+    old, new = slots(before), slots(after)
+    return {key: (count - old.get(key, (0, 0))[0], total - old.get(key, (0, 0))[1])
+            for key, (count, total) in new.items()}
+
+
+# Per-sample columns of fs-samples.tsv: (heading, op, phase, field) where field 0 is
+# the completed count and 1 the nanoseconds.
+FS_SAMPLE_COLUMNS = (
+    ("commits", "commit", "publication", 0),
+    ("commit_ms", "commit", "publication", 1),
+    ("drain_dirty_ms", "commit", "drain-dirty", 1),
+    ("prepare_reap_ms", "commit", "prepare-reap", 1),
+    ("write_cached_ms", "commit", "write-cached", 1),
+    ("create_ms", "create", "operation", 1),
+    ("create_wait_ms", "create", "wait", 1),
+    ("unlink_ms", "unlink", "operation", 1),
+    ("unlink_wait_ms", "unlink", "wait", 1),
+    ("write_wait_ms", "write", "wait", 1),
+    ("fsync_wait_ms", "fsync", "wait", 1),
+)
+
+
+def write_fs_samples(out, cases, numbers):
+    """OUT/fs-samples.tsv: per sample, the commits that published during it and the
+    time its operations spent, from the counters read around it, beside the sample's
+    rows from its receipt."""
+    lines = ["\t".join(["case", "sample", *(column[0] for column in FS_SAMPLE_COLUMNS), "rows"])]
+    for case in cases:
+        for number in numbers:
+            tag = sample_tag(case, number, len(numbers))
+            before, after = out / f"{tag}.fs-before.txt", out / f"{tag}.fs-after.txt"
+            if not (before.exists() and after.exists()):
+                continue
+            deltas = fs_counter_deltas(before.read_text(), after.read_text())
+            cells = []
+            for _, op, phase, field in FS_SAMPLE_COLUMNS:
+                value = deltas.get((op, phase), (0, 0))[field]
+                cells.append(str(value) if field == 0 else f"{value / 1e6:.2f}")
+            receipt_path = out / "samples" / f"{tag}.json"
+            rows = []
+            if receipt_path.exists():
+                receipt = json.loads(receipt_path.read_text())
+                for row in rows_of(case):
+                    values = tables.values([receipt], row.fields, row.scale) if receipt.get("error") is None else []
+                    rows.append(f"{row.id}={values[0]:.4g}" if values else f"{row.id}=err")
+            lines.append("\t".join([case, str(number), *cells, " ".join(rows)]))
+    (out / "fs-samples.tsv").write_text("\n".join(lines) + "\n")
 
 
 def build_profile_kernel():
@@ -433,8 +538,17 @@ def main(argv=None):
                         help="build the profiled kernel and stop (the launcher runs this first)")
     parser.add_argument("--prebuilt-kernel", action="store_true",
                         help="use the profiled kernel already in target/profile")
+    parser.add_argument("--samples", type=int, default=1,
+                        help="samples per case, taken in the paired rig's round order (each case's "
+                        "samples in turn), each with the filesystem counters read before and after "
+                        "it into OUT/fs-samples.tsv")
+    parser.add_argument("--profile-cases",
+                        help="with --samples, the cases whose samples are profiled (default: all); "
+                        "the others' samples run unprofiled and keep their counters")
     args = parser.parse_args(argv)
     args.count = 1
+    if args.samples < 1:
+        parser.error("--samples must be at least 1")
     if not args.run.replace("-", "").isalnum():
         parser.error("--run must contain only letters, digits or hyphens")
     case_by_row = {row.id: row.case for row in tables.ROWS}
@@ -471,12 +585,35 @@ def main(argv=None):
             "when": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             "kernel_sha256": rig.sha256(PROFILE_KERNEL), "bprof_sha256": rig.sha256(BPROF),
             "run_dir": str(profile.run_dir), "results": {}}
+    profiled = set(cases)
+    if args.profile_cases:
+        profiled = {case_by_row.get(name, name) for name in args.profile_cases.split(",")}
+        if profiled - set(cases):
+            parser.error(f"--profile-cases names cases not in --cases: "
+                         f"{', '.join(sorted(profiled - set(cases)))}")
+    numbers = list(range(first_sample(args), first_sample(args) + args.samples))
+    meta["samples"] = args.samples
+    meta["profiled_cases"] = sorted(profiled)
     try:
         profile.boot()
         for case in cases:
-            print(f"profile {case}", flush=True)
-            meta["results"][case] = profile.profile_case(case, out)
+            if args.samples == 1:
+                print(f"profile {case}", flush=True)
+                meta["results"][case] = profile.profile_case(case, out)
+            else:
+                if args.warmup:
+                    profile.sample(case, 1, "breenix")
+                results = []
+                for number in numbers:
+                    print(f"{'profile' if case in profiled else 'count'} {case} {number}", flush=True)
+                    if case in profiled:
+                        results.append(profile.profile_case(case, out, number))
+                    else:
+                        results.append(profile.counted_sample(case, out, number))
+                meta["results"][case] = results
             meta_path.write_text(json.dumps(meta, indent=1) + "\n")
+        if args.samples > 1:
+            write_fs_samples(out, cases, numbers)
     finally:
         for guest in profile.guests.values():
             guest.stop()
