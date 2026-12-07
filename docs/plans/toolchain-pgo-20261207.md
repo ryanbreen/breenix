@@ -89,7 +89,9 @@ the resulting bootstrap config.
 The stage-2 driver links an unwind object compiled against its own hosted
 sysroot. It resolves strong imports at link time. The staging records pin
 the selected ARM64 compiler and driver while keeping the original K7 Cargo
-build receipt, Mac twin and E6 target inputs.
+build receipt, Mac twin and E6 target inputs. Point `BREENIX_RUSTC_PORT_BUILDS`
+at the K5 cache containing the pinned PGO artifacts and run
+`userspace/programs/build.sh --arch aarch64 --rustc` to stage them.
 
 | Toolchain | Elapsed build time |
 | --- | ---: |
