@@ -43,6 +43,14 @@ disables BOLT, and this experiment uses no BOLT. See the
 [Rust compiler team's PGO build description](https://blog.rust-lang.org/inside-rust/2020/11/11/exploring-pgo-for-the-rust-compiler/)
 and the [Rust PGO reference](https://doc.rust-lang.org/rustc/profile-guided-optimization.html).
 
+The hosted builds use Rust bootstrap stage 2, with the pinned fork's Mac
+twin as the bootstrap seed. The hosted standard library carries LLVM
+bitcode so the stage-2 driver can use ThinLTO. The LLVM build uses Clang
+20.1.8 with the K4 target list and C++ runtime. A small ARM64 link probe
+combined Rust and Clang IR instrumentation with ThinLTO and produced the
+profile sections and runtime initializer. Profile writing is checked in the
+guest before training.
+
 ## Proof
 
 Each comparison uses its own detached `origin/main` and candidate rig run.
@@ -54,6 +62,12 @@ intervals count as `no change`. Only disjoint intervals establish a direction.
 An eligible build must move at least one row down and move none up. If both
 qualify, prefer the build that moves more rows down and use build time to
 break a tie.
+
+The rig built and stamped the detached baseline at
+`92145fc1f64d8b697c92f73a8ae6ee2fed7ad9bf`. To keep that build inside the
+clean-room boundary, staging reused the opaque BusyBox executable from a
+previous standard image and checked its contents and required applets
+before installation.
 
 ### Control versus main
 
