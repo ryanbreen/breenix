@@ -1,808 +1,208 @@
 {
   "aging": [
     {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 403176.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109946.90625,
+        "node_cache_misses": 0.0,
+        "node_reads": 110.5625,
+        "node_writes": 81.375,
+        "read_calls": 0.0,
+        "worker_hold_ns": 457875.84375,
+        "write_bytes": 77824.0,
+        "write_calls": 5.03125
+      },
       "ledger_charged": 652036,
       "round": 1,
       "rows": [
         [
           "disk.create",
-          14.34
+          15.362
         ],
         [
           "disk.stat",
-          0.842
+          1.075
         ],
         [
           "disk.unlink",
-          15.729
+          16.557
         ],
         [
           "disk.walk",
-          1.357
+          1.461
         ],
         [
           "disk.fsync",
-          0.548
+          0.57
         ],
         [
           "disk.sequential-write",
-          0.699
+          0.7
         ],
         [
           "disk.sequential-read",
-          50.069
+          67.553
         ],
         [
           "memory.driver-mmap(fs)",
-          0.415
+          0.521
         ]
       ],
-      "small_files_commits": 0
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.356
     },
     {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 403176.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 110178.625,
+        "node_cache_misses": 0.0,
+        "node_reads": 123.4375,
+        "node_writes": 92.4375,
+        "read_calls": 0.0,
+        "worker_hold_ns": 461888.34375,
+        "write_bytes": 77824.0,
+        "write_calls": 5.03125
+      },
       "ledger_charged": 652036,
       "round": 2,
       "rows": [
         [
           "disk.create",
-          14.05
+          15.231
         ],
         [
           "disk.stat",
-          0.801
+          1.087
         ],
         [
           "disk.unlink",
-          15.67
+          16.603
         ],
         [
           "disk.walk",
-          1.34
+          1.542
         ],
         [
           "disk.fsync",
-          0.612
+          0.574
         ],
         [
           "disk.sequential-write",
-          0.708
+          0.723
         ],
         [
           "disk.sequential-read",
-          50.263
+          69.363
         ],
         [
           "memory.driver-mmap(fs)",
-          0.457
+          0.645
         ]
       ],
-      "small_files_commits": 0
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.236
     },
     {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 403176.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109813.0625,
+        "node_cache_misses": 0.0,
+        "node_reads": 122.875,
+        "node_writes": 91.9375,
+        "read_calls": 0.0,
+        "worker_hold_ns": 471745.28125,
+        "write_bytes": 77824.0,
+        "write_calls": 5.03125
+      },
       "ledger_charged": 652036,
       "round": 3,
       "rows": [
         [
           "disk.create",
-          14.288
+          15.072
         ],
         [
           "disk.stat",
-          0.809
+          1.027
         ],
         [
           "disk.unlink",
-          15.664
+          16.354
         ],
         [
           "disk.walk",
-          1.343
+          1.423
         ],
         [
           "disk.fsync",
-          0.726
+          0.589
         ],
         [
           "disk.sequential-write",
-          0.708
+          0.723
         ],
         [
           "disk.sequential-read",
-          50.415
+          68.412
         ],
         [
           "memory.driver-mmap(fs)",
-          0.458
+          0.603
         ]
       ],
-      "small_files_commits": 0
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.17
     },
     {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 403176.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109661.71875,
+        "node_cache_misses": 0.0,
+        "node_reads": 123.4375,
+        "node_writes": 92.4375,
+        "read_calls": 0.0,
+        "worker_hold_ns": 478190.21875,
+        "write_bytes": 77824.0,
+        "write_calls": 5.03125
+      },
       "ledger_charged": 652036,
       "round": 4,
       "rows": [
         [
           "disk.create",
-          14.091
+          15.055
         ],
         [
           "disk.stat",
-          0.817
+          1.029
         ],
         [
           "disk.unlink",
-          15.628
+          16.377
         ],
         [
           "disk.walk",
-          1.368
+          1.481
         ],
         [
           "disk.fsync",
-          0.707
-        ],
-        [
-          "disk.sequential-write",
-          0.719
-        ],
-        [
-          "disk.sequential-read",
-          50.291
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.458
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 5,
-      "rows": [
-        [
-          "disk.create",
-          14.053
-        ],
-        [
-          "disk.stat",
-          0.842
-        ],
-        [
-          "disk.unlink",
-          15.44
-        ],
-        [
-          "disk.walk",
-          1.352
-        ],
-        [
-          "disk.fsync",
-          0.688
-        ],
-        [
-          "disk.sequential-write",
-          0.708
-        ],
-        [
-          "disk.sequential-read",
-          50.174
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 6,
-      "rows": [
-        [
-          "disk.create",
-          14.445
-        ],
-        [
-          "disk.stat",
-          0.854
-        ],
-        [
-          "disk.unlink",
-          15.671
-        ],
-        [
-          "disk.walk",
-          1.462
-        ],
-        [
-          "disk.fsync",
-          0.707
-        ],
-        [
-          "disk.sequential-write",
-          0.714
-        ],
-        [
-          "disk.sequential-read",
-          50.486
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 7,
-      "rows": [
-        [
-          "disk.create",
-          14.11
-        ],
-        [
-          "disk.stat",
-          0.815
-        ],
-        [
-          "disk.unlink",
-          15.545
-        ],
-        [
-          "disk.walk",
-          1.379
-        ],
-        [
-          "disk.fsync",
-          0.698
-        ],
-        [
-          "disk.sequential-write",
-          0.71
-        ],
-        [
-          "disk.sequential-read",
-          50.089
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 8,
-      "rows": [
-        [
-          "disk.create",
-          14.148
-        ],
-        [
-          "disk.stat",
-          0.874
-        ],
-        [
-          "disk.unlink",
-          15.766
-        ],
-        [
-          "disk.walk",
-          1.451
-        ],
-        [
-          "disk.fsync",
-          0.699
-        ],
-        [
-          "disk.sequential-write",
-          0.709
-        ],
-        [
-          "disk.sequential-read",
-          50.378
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 9,
-      "rows": [
-        [
-          "disk.create",
-          14.221
-        ],
-        [
-          "disk.stat",
-          0.832
-        ],
-        [
-          "disk.unlink",
-          15.476
-        ],
-        [
-          "disk.walk",
-          1.388
-        ],
-        [
-          "disk.fsync",
-          0.71
-        ],
-        [
-          "disk.sequential-write",
-          0.713
-        ],
-        [
-          "disk.sequential-read",
-          50.198
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 10,
-      "rows": [
-        [
-          "disk.create",
-          14.11
-        ],
-        [
-          "disk.stat",
-          0.852
-        ],
-        [
-          "disk.unlink",
-          15.501
-        ],
-        [
-          "disk.walk",
-          1.414
-        ],
-        [
-          "disk.fsync",
-          0.675
-        ],
-        [
-          "disk.sequential-write",
-          0.704
-        ],
-        [
-          "disk.sequential-read",
-          49.856
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.458
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 11,
-      "rows": [
-        [
-          "disk.create",
-          14.026
-        ],
-        [
-          "disk.stat",
-          0.831
-        ],
-        [
-          "disk.unlink",
-          15.459
-        ],
-        [
-          "disk.walk",
-          1.343
-        ],
-        [
-          "disk.fsync",
-          0.685
-        ],
-        [
-          "disk.sequential-write",
-          0.704
-        ],
-        [
-          "disk.sequential-read",
-          50.074
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 12,
-      "rows": [
-        [
-          "disk.create",
-          13.947
-        ],
-        [
-          "disk.stat",
-          0.854
-        ],
-        [
-          "disk.unlink",
-          15.431
-        ],
-        [
-          "disk.walk",
-          1.374
-        ],
-        [
-          "disk.fsync",
-          0.722
-        ],
-        [
-          "disk.sequential-write",
-          0.705
-        ],
-        [
-          "disk.sequential-read",
-          50.388
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 13,
-      "rows": [
-        [
-          "disk.create",
-          14.113
-        ],
-        [
-          "disk.stat",
-          0.826
-        ],
-        [
-          "disk.unlink",
-          15.644
-        ],
-        [
-          "disk.walk",
-          1.336
-        ],
-        [
-          "disk.fsync",
-          0.708
-        ],
-        [
-          "disk.sequential-write",
-          0.705
-        ],
-        [
-          "disk.sequential-read",
-          50.387
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.458
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 14,
-      "rows": [
-        [
-          "disk.create",
-          14.15
-        ],
-        [
-          "disk.stat",
-          0.841
-        ],
-        [
-          "disk.unlink",
-          15.505
-        ],
-        [
-          "disk.walk",
-          1.399
-        ],
-        [
-          "disk.fsync",
-          0.729
-        ],
-        [
-          "disk.sequential-write",
-          0.704
-        ],
-        [
-          "disk.sequential-read",
-          50.51
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 15,
-      "rows": [
-        [
-          "disk.create",
-          14.093
-        ],
-        [
-          "disk.stat",
-          0.848
-        ],
-        [
-          "disk.unlink",
-          15.533
-        ],
-        [
-          "disk.walk",
-          1.372
-        ],
-        [
-          "disk.fsync",
-          0.707
-        ],
-        [
-          "disk.sequential-write",
-          0.704
-        ],
-        [
-          "disk.sequential-read",
-          50.261
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.458
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 16,
-      "rows": [
-        [
-          "disk.create",
-          14.158
-        ],
-        [
-          "disk.stat",
-          0.858
-        ],
-        [
-          "disk.unlink",
-          15.652
-        ],
-        [
-          "disk.walk",
-          1.365
-        ],
-        [
-          "disk.fsync",
-          0.694
-        ],
-        [
-          "disk.sequential-write",
-          0.706
-        ],
-        [
-          "disk.sequential-read",
-          50.703
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.458
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 17,
-      "rows": [
-        [
-          "disk.create",
-          14.106
-        ],
-        [
-          "disk.stat",
-          0.838
-        ],
-        [
-          "disk.unlink",
-          15.545
-        ],
-        [
-          "disk.walk",
-          1.34
-        ],
-        [
-          "disk.fsync",
-          0.671
-        ],
-        [
-          "disk.sequential-write",
-          0.704
-        ],
-        [
-          "disk.sequential-read",
-          50.409
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.458
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 18,
-      "rows": [
-        [
-          "disk.create",
-          14.192
-        ],
-        [
-          "disk.stat",
-          0.848
-        ],
-        [
-          "disk.unlink",
-          15.637
-        ],
-        [
-          "disk.walk",
-          1.396
-        ],
-        [
-          "disk.fsync",
-          0.675
-        ],
-        [
-          "disk.sequential-write",
-          0.704
-        ],
-        [
-          "disk.sequential-read",
-          50.225
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 19,
-      "rows": [
-        [
-          "disk.create",
-          14.148
-        ],
-        [
-          "disk.stat",
-          0.807
-        ],
-        [
-          "disk.unlink",
-          15.493
-        ],
-        [
-          "disk.walk",
-          1.376
-        ],
-        [
-          "disk.fsync",
-          0.69
-        ],
-        [
-          "disk.sequential-write",
-          0.705
-        ],
-        [
-          "disk.sequential-read",
-          50.46
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 20,
-      "rows": [
-        [
-          "disk.create",
-          14.197
-        ],
-        [
-          "disk.stat",
-          0.849
-        ],
-        [
-          "disk.unlink",
-          15.612
-        ],
-        [
-          "disk.walk",
-          1.378
-        ],
-        [
-          "disk.fsync",
-          0.733
-        ],
-        [
-          "disk.sequential-write",
-          0.706
-        ],
-        [
-          "disk.sequential-read",
-          50.276
-        ],
-        [
-          "memory.driver-mmap(fs)",
-          0.457
-        ]
-      ],
-      "small_files_commits": 0
-    },
-    {
-      "ledger_charged": 652036,
-      "round": 21,
-      "rows": [
-        [
-          "disk.create",
-          14.815
-        ],
-        [
-          "disk.stat",
-          0.887
-        ],
-        [
-          "disk.unlink",
-          15.776
-        ],
-        [
-          "disk.walk",
-          1.395
-        ],
-        [
-          "disk.fsync",
-          0.709
+          0.592
         ],
         [
           "disk.sequential-write",
@@ -810,14 +210,950 @@
         ],
         [
           "disk.sequential-read",
-          50.599
+          68.143
         ],
         [
           "memory.driver-mmap(fs)",
-          0.75
+          0.644
         ]
       ],
-      "small_files_commits": 0
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.2308
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 403176.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109991.15625,
+        "node_cache_misses": 0.0,
+        "node_reads": 123.4375,
+        "node_writes": 92.4375,
+        "read_calls": 0.0,
+        "worker_hold_ns": 479022.21875,
+        "write_bytes": 77824.0,
+        "write_calls": 5.03125
+      },
+      "ledger_charged": 652036,
+      "round": 5,
+      "rows": [
+        [
+          "disk.create",
+          14.936
+        ],
+        [
+          "disk.stat",
+          1.029
+        ],
+        [
+          "disk.unlink",
+          16.497
+        ],
+        [
+          "disk.walk",
+          1.444
+        ],
+        [
+          "disk.fsync",
+          0.591
+        ],
+        [
+          "disk.sequential-write",
+          0.719
+        ],
+        [
+          "disk.sequential-read",
+          67.955
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.645
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.2927
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 403176.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109725.5,
+        "node_cache_misses": 0.0,
+        "node_reads": 122.875,
+        "node_writes": 91.9375,
+        "read_calls": 0.0,
+        "worker_hold_ns": 483472.4375,
+        "write_bytes": 77824.0,
+        "write_calls": 5.03125
+      },
+      "ledger_charged": 652036,
+      "round": 6,
+      "rows": [
+        [
+          "disk.create",
+          14.973
+        ],
+        [
+          "disk.stat",
+          0.995
+        ],
+        [
+          "disk.unlink",
+          16.155
+        ],
+        [
+          "disk.walk",
+          1.433
+        ],
+        [
+          "disk.fsync",
+          0.601
+        ],
+        [
+          "disk.sequential-write",
+          0.725
+        ],
+        [
+          "disk.sequential-read",
+          69.317
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.645
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.074
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 403176.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109807.4375,
+        "node_cache_misses": 0.0,
+        "node_reads": 123.4375,
+        "node_writes": 92.4375,
+        "read_calls": 0.0,
+        "worker_hold_ns": 481454.25,
+        "write_bytes": 77824.0,
+        "write_calls": 5.03125
+      },
+      "ledger_charged": 652036,
+      "round": 7,
+      "rows": [
+        [
+          "disk.create",
+          15.014
+        ],
+        [
+          "disk.stat",
+          1.062
+        ],
+        [
+          "disk.unlink",
+          16.187
+        ],
+        [
+          "disk.walk",
+          1.398
+        ],
+        [
+          "disk.fsync",
+          0.592
+        ],
+        [
+          "disk.sequential-write",
+          0.755
+        ],
+        [
+          "disk.sequential-read",
+          70.526
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.604
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.2046
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109939.09375,
+        "node_cache_misses": 0.0,
+        "node_reads": 113.3125,
+        "node_writes": 89.0625,
+        "read_calls": 0.0,
+        "worker_hold_ns": 418224.3125,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 8,
+      "rows": [
+        [
+          "disk.create",
+          14.938
+        ],
+        [
+          "disk.stat",
+          1.077
+        ],
+        [
+          "disk.unlink",
+          16.985
+        ],
+        [
+          "disk.walk",
+          1.398
+        ],
+        [
+          "disk.fsync",
+          0.531
+        ],
+        [
+          "disk.sequential-write",
+          0.716
+        ],
+        [
+          "disk.sequential-read",
+          68.288
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.645
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.245
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109991.25,
+        "node_cache_misses": 0.0,
+        "node_reads": 108.1875,
+        "node_writes": 84.8125,
+        "read_calls": 0.0,
+        "worker_hold_ns": 451599.625,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 9,
+      "rows": [
+        [
+          "disk.create",
+          15.276
+        ],
+        [
+          "disk.stat",
+          1.116
+        ],
+        [
+          "disk.unlink",
+          16.556
+        ],
+        [
+          "disk.walk",
+          1.609
+        ],
+        [
+          "disk.fsync",
+          0.563
+        ],
+        [
+          "disk.sequential-write",
+          0.723
+        ],
+        [
+          "disk.sequential-read",
+          68.645
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.687
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.1318
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109879.0,
+        "node_cache_misses": 0.0,
+        "node_reads": 106.25,
+        "node_writes": 82.9375,
+        "read_calls": 0.0,
+        "worker_hold_ns": 416994.78125,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 10,
+      "rows": [
+        [
+          "disk.create",
+          15.007
+        ],
+        [
+          "disk.stat",
+          1.117
+        ],
+        [
+          "disk.unlink",
+          16.557
+        ],
+        [
+          "disk.walk",
+          1.508
+        ],
+        [
+          "disk.fsync",
+          0.523
+        ],
+        [
+          "disk.sequential-write",
+          0.744
+        ],
+        [
+          "disk.sequential-read",
+          71.786
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.604
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.2957
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109911.75,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 420044.3125,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 11,
+      "rows": [
+        [
+          "disk.create",
+          15.925
+        ],
+        [
+          "disk.stat",
+          1.188
+        ],
+        [
+          "disk.unlink",
+          19.157
+        ],
+        [
+          "disk.walk",
+          1.709
+        ],
+        [
+          "disk.fsync",
+          0.535
+        ],
+        [
+          "disk.sequential-write",
+          0.708
+        ],
+        [
+          "disk.sequential-read",
+          68.696
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.77
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.329
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109957.21875,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 419238.6875,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 12,
+      "rows": [
+        [
+          "disk.create",
+          15.02
+        ],
+        [
+          "disk.stat",
+          1.081
+        ],
+        [
+          "disk.unlink",
+          16.2
+        ],
+        [
+          "disk.walk",
+          1.47
+        ],
+        [
+          "disk.fsync",
+          0.532
+        ],
+        [
+          "disk.sequential-write",
+          0.736
+        ],
+        [
+          "disk.sequential-read",
+          71.802
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.686
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.2467
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109987.1875,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 426849.21875,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 13,
+      "rows": [
+        [
+          "disk.create",
+          16.849
+        ],
+        [
+          "disk.stat",
+          1.197
+        ],
+        [
+          "disk.unlink",
+          18.141
+        ],
+        [
+          "disk.walk",
+          1.734
+        ],
+        [
+          "disk.fsync",
+          0.562
+        ],
+        [
+          "disk.sequential-write",
+          0.708
+        ],
+        [
+          "disk.sequential-read",
+          72.506
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.728
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.206
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 110154.09375,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 417105.78125,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 14,
+      "rows": [
+        [
+          "disk.create",
+          15.091
+        ],
+        [
+          "disk.stat",
+          1.116
+        ],
+        [
+          "disk.unlink",
+          16.067
+        ],
+        [
+          "disk.walk",
+          1.618
+        ],
+        [
+          "disk.fsync",
+          0.527
+        ],
+        [
+          "disk.sequential-write",
+          0.759
+        ],
+        [
+          "disk.sequential-read",
+          74.658
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.646
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.2927
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 110028.84375,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 428992.28125,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 15,
+      "rows": [
+        [
+          "disk.create",
+          17.366
+        ],
+        [
+          "disk.stat",
+          1.301
+        ],
+        [
+          "disk.unlink",
+          18.907
+        ],
+        [
+          "disk.walk",
+          1.687
+        ],
+        [
+          "disk.fsync",
+          0.563
+        ],
+        [
+          "disk.sequential-write",
+          0.707
+        ],
+        [
+          "disk.sequential-read",
+          67.882
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.605
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.1633
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109975.59375,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 422690.53125,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 16,
+      "rows": [
+        [
+          "disk.create",
+          15.44
+        ],
+        [
+          "disk.stat",
+          1.104
+        ],
+        [
+          "disk.unlink",
+          16.696
+        ],
+        [
+          "disk.walk",
+          1.954
+        ],
+        [
+          "disk.fsync",
+          0.533
+        ],
+        [
+          "disk.sequential-write",
+          0.726
+        ],
+        [
+          "disk.sequential-read",
+          68.362
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.646
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.35
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 110161.78125,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 417578.625,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 17,
+      "rows": [
+        [
+          "disk.create",
+          15.302
+        ],
+        [
+          "disk.stat",
+          1.043
+        ],
+        [
+          "disk.unlink",
+          16.083
+        ],
+        [
+          "disk.walk",
+          1.471
+        ],
+        [
+          "disk.fsync",
+          0.528
+        ],
+        [
+          "disk.sequential-write",
+          0.705
+        ],
+        [
+          "disk.sequential-read",
+          67.951
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.604
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.2663
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109685.15625,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 419661.0,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 18,
+      "rows": [
+        [
+          "disk.create",
+          15.372
+        ],
+        [
+          "disk.stat",
+          1.06
+        ],
+        [
+          "disk.unlink",
+          16.31
+        ],
+        [
+          "disk.walk",
+          1.453
+        ],
+        [
+          "disk.fsync",
+          0.531
+        ],
+        [
+          "disk.sequential-write",
+          0.71
+        ],
+        [
+          "disk.sequential-read",
+          70.187
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.605
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.314
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 110655.34375,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 422787.40625,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 19,
+      "rows": [
+        [
+          "disk.create",
+          15.55
+        ],
+        [
+          "disk.stat",
+          1.068
+        ],
+        [
+          "disk.unlink",
+          16.855
+        ],
+        [
+          "disk.walk",
+          1.466
+        ],
+        [
+          "disk.fsync",
+          0.533
+        ],
+        [
+          "disk.sequential-write",
+          0.714
+        ],
+        [
+          "disk.sequential-read",
+          69.331
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.688
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.101
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 110116.03125,
+        "node_cache_misses": 0.0,
+        "node_reads": 105.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 430140.15625,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 20,
+      "rows": [
+        [
+          "disk.create",
+          15.52
+        ],
+        [
+          "disk.stat",
+          1.096
+        ],
+        [
+          "disk.unlink",
+          16.612
+        ],
+        [
+          "disk.walk",
+          1.557
+        ],
+        [
+          "disk.fsync",
+          0.548
+        ],
+        [
+          "disk.sequential-write",
+          0.713
+        ],
+        [
+          "disk.sequential-read",
+          68.66
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.686
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.3175
+    },
+    {
+      "cache_commit_visits": 0,
+      "cache_commits": 0,
+      "fsync_per_call": {
+        "device_wait_fg_ns": 0.0,
+        "device_wait_wk_ns": 341976.5,
+        "flushes": 2.0,
+        "mount_wait_ns": 109853.09375,
+        "node_cache_misses": 0.0,
+        "node_reads": 107.8125,
+        "node_writes": 82.6875,
+        "read_calls": 0.0,
+        "worker_hold_ns": 418013.59375,
+        "write_bytes": 77824.0,
+        "write_calls": 4.03125
+      },
+      "ledger_charged": 652036,
+      "round": 21,
+      "rows": [
+        [
+          "disk.create",
+          15.09
+        ],
+        [
+          "disk.stat",
+          1.097
+        ],
+        [
+          "disk.unlink",
+          16.732
+        ],
+        [
+          "disk.walk",
+          1.509
+        ],
+        [
+          "disk.fsync",
+          0.524
+        ],
+        [
+          "disk.sequential-write",
+          0.707
+        ],
+        [
+          "disk.sequential-read",
+          68.66
+        ],
+        [
+          "memory.driver-mmap(fs)",
+          0.895
+        ]
+      ],
+      "small_files_commits": 0,
+      "stat_locks_per_call": 24.2924
     }
   ],
   "counters": [
@@ -835,42 +1171,68 @@
     },
     {
       "name": "sequential-write publications",
-      "pass": true,
+      "pass": false,
       "rig": 12,
-      "sim": 12.0
+      "sim": 8.0
     },
     {
       "name": "sequential-write flushes",
-      "pass": true,
-      "rig": 24,
-      "sim": 24.0
-    },
-    {
-      "name": "small-files commits per sample (lane J)",
       "pass": false,
-      "rig": "21-25",
-      "sim": 0.0
+      "rig": 24,
+      "sim": 16.0
     },
     {
-      "name": "small-files path-cache invalidations",
+      "name": "warmed small-files commits per sample (rig check 1 profile)",
+      "pass": true,
+      "rig": 3,
+      "sim": 3.0
+    },
+    {
+      "name": "warmed sequential-write publications (rig check 1 profile)",
+      "pass": true,
+      "rig": 8,
+      "sim": 8.0
+    },
+    {
+      "name": "warmed small-files path-cache invalidations (rig check 1 profile)",
       "pass": false,
       "rig": 70735,
       "sim": 70000.0
     }
   ],
   "crash": {
-    "checks": 15309,
+    "checks": 29142,
     "failed": 0,
     "failure_kinds": {},
     "failures": [],
-    "fsync_bounded": 2932,
-    "recovered_past_start": 8102,
-    "rename_cases": 5574,
-    "run": 15309,
-    "secs": 7.714,
+    "fallbacks": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      3,
+      0,
+      0
+    ],
+    "fsync_bounded": 5318,
+    "journal_data_skipped": 0,
+    "journal_entries_replayed": 0,
+    "journal_replays": 0,
+    "per_file_rule_only": 0,
+    "recovered_past_start": 11304,
+    "rename_cases": 9424,
+    "run": 29142,
+    "run_blocks": 0,
+    "run_entries": 0,
+    "scans_ended_by_missing_data": 0,
+    "secs": 17.871,
     "selftest": false,
     "set": "full",
-    "workloads": 1245
+    "workloads": 1372
   },
   "enospc": {
     "enospc": {
@@ -895,11 +1257,11 @@
         }
       ],
       "failed": 0,
-      "secs": 1.926
+      "secs": 1.983
     },
     "faults": {
       "failed": 0,
-      "secs": 0.27,
+      "secs": 0.396,
       "sites": [
         {
           "detail": {
@@ -960,77 +1322,77 @@
           },
           "pass": true,
           "site": "commit-node"
+        },
+        {
+          "detail": {
+            "skipped": "the journal feature is off"
+          },
+          "pass": true,
+          "site": "journal-append"
+        },
+        {
+          "detail": {
+            "skipped": "the journal feature is off"
+          },
+          "pass": true,
+          "site": "journal-scan"
         }
       ]
     }
   },
-  "full_secs": 46.2,
-  "notes": [
-    "Result: the gate fails. Rows within 25%: create +3.2%, unlink +13.2%, fsync -24.7%, sequential-write +12.8%. Misses: stat -42.8%, sequential-read -27.4%, driver-mmap FS part -73.2%. Counters: 4 of 6 match.",
-    "fsync is marginal: an earlier full run of the same code read -25.75% and two quick runs -25.6% and -25.9%, so it straddles the bound. Its device time follows the profile (76 KiB in 5 write calls and 2 flushes per call); what is missing is about 0.18 ms of guest-side work per call that the host does not execute.",
-    "stat miss (0.89 against 1.56 us, hit path 1.155): the path-cache hit, user_path::copy_path and the stat copy-out run natively; only the 126 ns syscall constant stands for the guest's entry work. No modeled constant covers the guest's per-lock cost (interrupt mask, preemption count, per-CPU access on each kernel spin lock), and a constant fitted to this row would break the one-meaning rule. Candidate: a per-acquisition cost measured on the rig, applied to the spin acquisitions each case already counts.",
-    "sequential-read miss (50.7 against 69.9 ms/GiB; Linux 53.4): the host page cache is the stand-in mapping_support.rs, whose copy to the user buffer is one host memcpy per call; the guest's per-page lookup and copy_to_user are not executed.",
-    "driver-mmap FS part miss (0.42 against 1.55 us): the sim times mapping_io, publish and drop. The rig's 1.55 us is the profile's attribution of the mmap syscall to the filesystem, which includes mapping-state setup that the host stand-in does not execute. Earlier sim readings of 1.6-1.9 us were observer dispatch for Point events, which skip_hot now removes.",
-    "Counters: fsync 76.0 KiB and 2 flushes per 4 KiB append match. Sequential-write 12 publications and 24 flushes match, but only through the WRITER_MOUNTS=2 assumption (root plus the volatile /tmp and /run volume share the dirty pool's background share); the rig does not record its writer count, so this match is not independent evidence.",
-    "Path-cache invalidations 70,000 against 70,735: the rig's profile window also held the rig's own report writes (10 fsyncs, 6 publications, 2 renames, 3 setattrs) that the workload does not make; the sim's 70,000 is 7 per file over 10,000 files.",
-    "Commits 0 against 21-25: lane J measured 21-25 at 3594568e8, and #3588's accounting (13 in create, 3 in unlink) shows the trigger cascade still in main 42b5f29d0: the trigger compares the outstanding grants of both frozen N and open N+1 with half of free space. On the rig, grants_n 623,481 plus grants_next 1,296,980 nearly equal free 1,924,125; the sim's fresh mount charges about 652,000 blocks over 10,000 creates and stays below the line in each of the 21 aging rounds. The sim does not reproduce the rig's grant backlog, which built up on a long-lived mount from earlier cases and the rig's own writes. This is the largest known modeling gap for create and unlink.",
-    "Because of that gap, create and unlink matching within 3% and 13% may partly be offsetting errors: the sim's create operation span is 9.3-10.9 us against the rig's 8.69, while it pays no share of the rig's commit hand-offs (153 ms of mount-lock wait and 108 ms of replay per sample in #3588's accounting).",
-    "Aging (21 rounds on one mount): create -1.7% at round 4 and +3.3% at round 21, unlink -0.6% and +0.3%, 0 small-files commits in each of the 21 rounds. The sim shows no create or unlink growth. That is evidence the rig's growth (create +15%, unlink +20% by round 4; create from 6.6x to 9-10x Linux) lies outside the modeled FS on a fresh image, most likely in the grant backlog and commit cascade the sim lacks. fsync grows +29% by round 4 (0.548 to 0.707 ms), about half of the rig's aged +0.32 ms. The mmap FS part grows +81% by round 21.",
-    "Host load averaged 5 to 13 during these runs. Rows are medians of 5 fresh samples (mmap: the median of 101 calls). Repeated full runs moved create between 14.5 and 15.4 us and unlink between 15.4 and 16.3 us.",
-    "Crash: 1,245 workloads and 15,309 crash images, 0 failures (breenfs-check --full, recovery mount, prefix state, per-file fsync bound, post-recovery create and fsync). The negative control, a device that loses its last completed flush, fails 890 of 8,048 images.",
-    "quick_secs: scripts/breenfs-sim.sh quick after a one-line edit to kernel/src/fs/breenfs/vfs.rs that changes generated code, at load 12.9; it includes the incremental build (5.5 s). full_secs includes the build check."
-  ],
+  "full_secs": 78.0,
+  "notes": [],
   "pass": false,
-  "quick_secs": 9.3,
+  "quick_secs": 2.0,
   "rows": [
     {
-      "error_pct": 3.235,
+      "error_pct": 3.849,
       "pass": true,
-      "rig": 14.9,
+      "rig": 14.81,
       "row": "disk.create",
-      "sim": 15.382
+      "sim": 15.38
     },
     {
-      "error_pct": -42.821,
-      "pass": false,
-      "rig": 1.56,
+      "error_pct": -15.129,
+      "pass": true,
+      "rig": 1.322,
       "row": "disk.stat",
-      "sim": 0.892
+      "sim": 1.122
     },
     {
-      "error_pct": 13.181,
+      "error_pct": -14.153,
       "pass": true,
-      "rig": 14.4,
+      "rig": 19.24,
       "row": "disk.unlink",
-      "sim": 16.298
+      "sim": 16.517
     },
     {
-      "error_pct": -24.698,
+      "error_pct": -11.398,
       "pass": true,
-      "rig": 0.745,
+      "rig": 0.658,
       "row": "disk.fsync",
-      "sim": 0.561
+      "sim": 0.583
     },
     {
-      "error_pct": 12.756,
+      "error_pct": 21.431,
       "pass": true,
-      "rig": 0.635,
+      "rig": 0.5814,
       "row": "disk.sequential-write",
-      "sim": 0.716
+      "sim": 0.706
     },
     {
-      "error_pct": -27.415,
-      "pass": false,
-      "rig": 69.9,
+      "error_pct": -11.825,
+      "pass": true,
+      "rig": 77.26,
       "row": "disk.sequential-read",
-      "sim": 50.737
+      "sim": 68.124
     },
     {
-      "error_pct": -73.161,
+      "error_pct": -63.806,
       "pass": false,
       "rig": 1.55,
       "row": "memory.driver-mmap(fs)",
-      "sim": 0.416
+      "sim": 0.561
     }
   ],
   "spikes": {

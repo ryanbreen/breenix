@@ -2,13 +2,22 @@
 use super::rows::Sample;
 use serde_json::{json, Value};
 
-/// A bbench row: the rig's fresh Breenix value at main 42b5f29d0 (brief and
-/// profile fsprof-42b5f29-20261206-a) and Linux's paired median
-/// (hl-buddy-20261206-a), in the row's unit.
+/// A bbench row: the rig's Breenix value the calibration gate compares with,
+/// and Linux's paired median (hl-buddy-20261206-a), in the row's unit.
+///
+/// `rig` is the median of the first paired round (8 samples, the rig's
+/// closest to a fresh mount) of rig check 1's before half: main 1bc381897,
+/// series bfs2-rc1-base-1bc3818-20261206-a, the sitting whose profile the
+/// guest constants in costs.rs come from (design 9.3). `rig_42b` is the
+/// earlier reference, main 42b5f29d0's fresh value (fsprof-42b5f29-20261206-a);
+/// main's guest costs moved between the two (K4, the wake policy), and the
+/// constants are not from that profile. driver-mmap keeps the earlier value:
+/// rig check 1 did not run file-map.
 pub struct RowDef {
     pub id: &'static str,
     pub unit: &'static str,
     pub rig: Option<f64>,
+    pub rig_42b: Option<f64>,
     pub linux: f64,
     /// Time of the row outside the simulated filesystem part, from the rig
     /// (driver-mmap only: the mmap syscall's VMA work).
@@ -16,14 +25,14 @@ pub struct RowDef {
 }
 
 pub const ROWS: [RowDef; 8] = [
-    RowDef { id: "disk.create", unit: "us/op", rig: Some(14.9), linux: 4.11961235, outside: 0.0 },
-    RowDef { id: "disk.stat", unit: "us/op", rig: Some(1.56), linux: 0.5227209, outside: 0.0 },
-    RowDef { id: "disk.unlink", unit: "us/op", rig: Some(14.4), linux: 2.66483615, outside: 0.0 },
-    RowDef { id: "disk.walk", unit: "ms/10k", rig: None, linux: 1.243055, outside: 0.0 },
-    RowDef { id: "disk.fsync", unit: "ms/op", rig: Some(0.745), linux: 0.308025, outside: 0.0 },
-    RowDef { id: "disk.sequential-write", unit: "s/GiB", rig: Some(0.635), linux: 0.3382418925, outside: 0.0 },
-    RowDef { id: "disk.sequential-read", unit: "ms/GiB", rig: Some(69.9), linux: 53.4128665, outside: 0.0 },
-    RowDef { id: "memory.driver-mmap(fs)", unit: "us/op", rig: Some(1.55), linux: 1.125, outside: 1.70 },
+    RowDef { id: "disk.create", unit: "us/op", rig: Some(14.81), rig_42b: Some(14.9), linux: 4.11961235, outside: 0.0 },
+    RowDef { id: "disk.stat", unit: "us/op", rig: Some(1.322), rig_42b: Some(1.56), linux: 0.5227209, outside: 0.0 },
+    RowDef { id: "disk.unlink", unit: "us/op", rig: Some(19.24), rig_42b: Some(14.4), linux: 2.66483615, outside: 0.0 },
+    RowDef { id: "disk.walk", unit: "ms/10k", rig: None, rig_42b: None, linux: 1.243055, outside: 0.0 },
+    RowDef { id: "disk.fsync", unit: "ms/op", rig: Some(0.658), rig_42b: Some(0.745), linux: 0.308025, outside: 0.0 },
+    RowDef { id: "disk.sequential-write", unit: "s/GiB", rig: Some(0.5814), rig_42b: Some(0.635), linux: 0.3382418925, outside: 0.0 },
+    RowDef { id: "disk.sequential-read", unit: "ms/GiB", rig: Some(77.26), rig_42b: Some(69.9), linux: 53.4128665, outside: 0.0 },
+    RowDef { id: "memory.driver-mmap(fs)", unit: "us/op", rig: Some(1.55), rig_42b: Some(1.55), linux: 1.125, outside: 1.70 },
 ];
 
 pub fn row_value(sample: &Sample, id: &str) -> Option<f64> {
@@ -62,7 +71,7 @@ pub fn rows_json_with(value: impl Fn(&str) -> Option<f64>) -> Value {
             let ratio = (sim + def.outside) / def.linux;
             let error = def.rig.map(|rig| (sim - rig) / rig * 100.0);
             Some(json!({
-                "row": def.id, "unit": def.unit, "sim": round(sim), "rig": def.rig,
+                "row": def.id, "unit": def.unit, "sim": round(sim), "rig": def.rig, "rig_42b": def.rig_42b,
                 "linux": round(def.linux), "ratio": round(ratio),
                 "rig_ratio": def.rig.map(|rig| round((rig + def.outside) / def.linux)),
                 "error_pct": error.map(round),
@@ -152,10 +161,21 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
         // "About 79 KiB": within a tenth.
         ("fsync KiB written per 4 KiB append", json!(79), case("fsync", "device.write_bytes") / fsyncs / 1024.0, (|s: f64| (s - 79.0).abs() <= 7.9) as fn(f64) -> bool),
         ("fsync flushes per call", json!(2), case("fsync", "device.flushes") / fsyncs, (|s: f64| s == 2.0) as fn(f64) -> bool),
+        // Re-referenced on main 35bb0df7d's fresh profile (DEV-298(3d), sitting
+        // bfs2-s2-mainfresh-35bb0df-20261206): 12 publications started in the
+        // case, 11 completed by the after snapshot with the 12th in flight, and
+        // 22 flushes completed (2 per publication), so 12 and 24 stand.
         ("sequential-write publications", json!(12), case("sequential", "commit.publications"), (|s: f64| s == 12.0) as fn(f64) -> bool),
         ("sequential-write flushes", json!(24), case("sequential", "device.flushes"), (|s: f64| s == 24.0) as fn(f64) -> bool),
-        ("small-files commits per sample (lane J)", json!("21-25"), case("small-files", "commit.publications"), (|s: f64| (21.0..=25.0).contains(&s)) as fn(f64) -> bool),
-        ("small-files path-cache invalidations", json!(70735), case("small-files", "path_cache.invalidations"), (|s: f64| s == 70735.0) as fn(f64) -> bool),
+        // Rig check 1's profile (journal kernel 221f5a8, the profile the
+        // constants come from) against the warmed sitting with the journal:
+        // the median of the samples after the first.
+        ("warmed small-files commits per sample (rig check 1 profile)", json!(3), warmed(run, "small-files", "commits"), (|s: f64| s == 3.0) as fn(f64) -> bool),
+        ("warmed sequential-write publications (rig check 1 profile)", json!(8), warmed(run, "sequential", "commits"), (|s: f64| s == 8.0) as fn(f64) -> bool),
+        // Exact. The profile's window also holds the rig's own calls between
+        // its snapshots (104 more creates, 101 rmdirs, 2 renames, 3 setattrs),
+        // which the simulator does not make.
+        ("warmed small-files path-cache invalidations (rig check 1 profile)", json!(70735), warmed(run, "small-files", "invalidations"), (|s: f64| s == 70735.0) as fn(f64) -> bool),
     ];
     let counters: Vec<Value> = counters
         .into_iter()
@@ -176,6 +196,24 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
         "spikes": run["spikes"],
         "notes": [],
     })
+}
+
+/// The warmed sitting's median of `key` over `case`'s samples after the
+/// first (NaN without a warmed run).
+fn warmed(run: &Value, case: &str, key: &str) -> f64 {
+    let mut values: Vec<f64> = run["warmed"]["samples"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["case"] == case)
+        .skip(1)
+        .filter_map(|s| s[key].as_f64())
+        .collect();
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
 }
 
 /// `sim diff a.json b.json`: each row's and counter's change.

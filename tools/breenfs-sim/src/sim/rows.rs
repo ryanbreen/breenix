@@ -36,6 +36,8 @@ pub struct Sample {
     pub seq_write: Timed,
     pub seq_read: Timed,
     pub mmap: Timed,
+    /// Kernel spin-lock acquisitions in the stat loop.
+    pub stat_locks: u64,
     /// Kernel-format counter text per case, before and after its timed part.
     pub counters: Vec<(String, super::counters::Snapshot, super::counters::Snapshot)>,
 }
@@ -99,11 +101,16 @@ pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample
             fs_write(world, path, &[0xa5; 128]);
         }
     });
+    let locks_before = crate::counted_mutex::take_acquisitions();
     out.stat = timed(world, count as u64, |world| {
         for path in &paths {
             assert_eq!(world.stat(path).expect("stat"), 128);
         }
     });
+    let stat_locks = crate::counted_mutex::take_acquisitions();
+    out.stat_locks = stat_locks;
+    // Give the counts back to the case's running total.
+    super::counters::add_locks(locks_before + stat_locks);
     out.unlink = timed(world, count as u64, |world| {
         for (i, path) in paths.iter().enumerate() {
             trace(world, "unlink", i);
@@ -167,10 +174,27 @@ pub fn fsync(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     let fd = world
         .open(file.as_bytes(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0o666)
         .expect("create sync");
+    // BREENFS_SIM_FSYNC_WRITERS=K: K other files each take a 4 KiB write
+    // that is not fsynced before each fsync (a single-threaded stand-in for
+    // concurrent writers, the case DEV-297(5c) is about). 0 by default.
+    let writers: usize = std::env::var("BREENFS_SIM_FSYNC_WRITERS").ok().and_then(|k| k.parse().ok()).unwrap_or(0);
+    let others: Vec<i32> = (0..writers)
+        .map(|k| {
+            let path = format!("{dir}/writer-{k}");
+            world.open(path.as_bytes(), O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC, 0o666).expect("create writer")
+        })
+        .collect();
+    // BREENFS_SIM_FSYNC_BYTES=N: each fsync follows an append of N bytes
+    // (4,096 by default, the bbench row). Above the inline limit the entry
+    // carries the pages out of line (M2 5a).
+    let bytes: usize = std::env::var("BREENFS_SIM_FSYNC_BYTES").ok().and_then(|n| n.parse().ok()).unwrap_or(4096);
     let before = super::counters::Snapshot::take(world);
     let mut total = Timed::default();
     for i in 0..count {
-        world.write(fd, &[i as u8; 4096]).expect("append");
+        for &other in &others {
+            world.write(other, &[i as u8; 4096]).expect("writer append");
+        }
+        world.write(fd, &vec![i as u8; bytes]).expect("append");
         let one = timed(world, 1, |world| world.fsync(fd).expect("fsync"));
         total.ns += one.ns;
         total.ops += 1;
@@ -178,6 +202,9 @@ pub fn fsync(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     out.fsync = total;
     let after = super::counters::Snapshot::take(world);
     out.counters.push(("fsync".into(), before, after));
+    for other in others {
+        world.close(other).expect("close writer");
+    }
     world.close(fd).expect("close");
     world.remove_all(dir.as_bytes()).expect("remove sample");
 }

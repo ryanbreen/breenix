@@ -4,6 +4,12 @@ Working notes for BreenFS v2 (operator-approved option B, ruling DEV-295): a log
 authoritative in-memory namespace and a unified page cache. This file holds the decisions,
 numbers and deviations as the work goes. The plan itself is written separately.
 
+On main (DEV-299(3a)) the journal is on by default and the front end is not present: its
+notes below (front.rs, `BREENFS_SIM_FRONT`, the `front_*` functions) describe draft #3594, and
+the notes on the rig check's build switch (`BREENIX_BREENFS_JOURNAL=1`) and
+`BREENFS_SIM_JOURNAL=1` describe the draft before the journal landed. `profile_rig.py
+--samples` also stays in the draft.
+
 ## The simulator (tools/breenfs-sim)
 
 Built first, so each v2 step can be priced and crash-checked on the host before a rig run.
@@ -112,6 +118,123 @@ including the 5.5 s incremental build. `full` takes 46.2 s: full-scale rows, 21 
 - `quick` runs at reduced scale (2,000 files, 128 MiB), so its rows are for A/B comparison;
   calibration uses `full`.
 - The rig's second dirty-pool writer (WRITER_MOUNTS=2) is an assumption the rig does not record.
+
+## M0 design and M1 prototype (2026-12-06)
+
+The design is `design.md` in this directory and the iteration log is `iterations.md`. M1
+(fsync on the journal) is in the tree behind `journal_apply::FEATURE`, which a production
+kernel never sets; the simulator turns it on with `BREENFS_SIM_JOURNAL=1`, and a test kernel
+built with `BREENIX_BREENFS_JOURNAL=1` sets it for boot mounts (the rig check, `rig-check-1.md`).
+The DEV-297(3) review fixes are in design 10.3, each with its check. At full scale with the
+feature on: fsync 0.103 ms simulated (0.137-0.320 ms after design 9.1's bias corrections), 1
+flush and 8 KiB per 4 KiB fsync, flat across 21 aging rounds; crash 6,449 images with 0
+failures (4,102 replays); ENOSPC 7 of 7 including `fsync-fill`, `rewrite-replay` and
+`read-only-replay`; faults 8 of 8 including `journal-append` and `journal-scan`. With the
+feature off the tree measures as main (fsync 0.560 ms, crash 15,309 images with 0 failures).
+The simulator's fsync aging is the buffer cache's whole-cache scan per commit (design 9.2,
+`variants/cache-dirty-list.patch`).
+
+Rig check 1 (`rig-check-1.md`, one sitting, 3 pairs): fsync's paired median moved from 1.205 to
+0.272 (Breenix 0.787 -> 0.160 ms); create (4.451 -> 6.673) and sequential-write (1.600 ->
+1.810) show no change by their intervals. Create's samples are bimodal: the fast ones did not
+move and the checkpoint-overlapped ones grew. That cause is open, and the simulator at the
+rig's fsync count does not reproduce it (iteration 21).
+
+## M2 calibration and first M2 pieces (2026-12-06, evening)
+
+Brief: DEV-297(7) calibration, then M2 in the simulator (5a-5d and the front end). State at the
+end of this round, for a fresh session:
+
+- **Calibration.** `tools/breenfs-sim/calibration.json` is the gate's output at 1481dbd9e (quiet
+  host, load 7.6 -> 8.4): create +7.8%, stat -10.3%, unlink -14.7%, fsync -12.3%,
+  sequential-write +22.8%, sequential-read -5.9% against rig check 1's before half (round-1
+  medians, `report.rs` `rig`). The mmap FS part (-64.1%) cannot be calibrated from rig check 1
+  (no file-map profile). Counters 4 of 7: the warmed small-files commits (3) and warmed
+  sequential publications (8) match rig check 1's journal-build profile; the fresh
+  sequential publications and flushes (8/16 against main 42b5f29d0's 12/24) and the
+  path-cache invalidations (70,000 against 70,735) miss. Verdict: fail. Constants, sources
+  and the reasons: design 9.3. Run the gate with `tools/breenfs-sim/quiet-gate.sh WORKTREE OUT`
+  (it waits for a 1-minute load below 8 and refuses a run that ends at 12 or more), then
+  `breenfs-sim calibration OUT/full.json --quick-secs S --full-secs S --out
+  tools/breenfs-sim/calibration.json`; `tools/breenfs-sim/scripts/cal-summary.py` prints it.
+- **M2 numbers at 1481dbd9e** (journal and per-file entries on, quiet host, iteration 38; the
+  four rows are calibrated at that head): create 15.61 us (target 4.9), unlink 16.18 us
+  (3.2), stat 1.069 us (0.62), fsync 0.103 ms (M1's 0.37 ms). Create and unlink are limited
+  by the foreground B-tree edit and reservation walks the front end removes (design 10.2);
+  stat by the path-cache hit itself.
+- **Clock.** Native segments use the thread's CPU clock (engine.rs `cpu_now`). Loaded hosts
+  still move rows 10-30%, so compare A/B runs taken back to back.
+- **New simulator tools.** `breenfs-sim sitting` (the rig sitting on one mount), per-syscall time
+  in the JSON (`sys.<name>.n` and `.ns`), the foreground mount-lock hold counter
+  (`locks.fg_holds`, `locks.fg_hold_ns`, device waits included), `BREENFS_SIM_PER_FILE=1` (5c)
+  and `BREENFS_SIM_FSYNC_WRITERS=K` (K other files written before each fsync).
+- **5d, group commit (done):** entry built under the mount lock, written and flushed outside
+  it, one entry in flight (design 3.8). Mount-lock hold per fsync 105.8 -> 4.9 us.
+- **5b, sequence-addressed records (done):** ring region, record numbers, superblock
+  `journal_head`/`journal_record` at bytes 320/328, fsync during a frozen checkpoint (design
+  3.7). Host test `journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome`.
+- **5c, per-file entries (on by default since iteration 36):** `journal_apply::PER_FILE`. With 8
+  other writers, 8,320 against 41,088 bytes and 0.103 against 0.119 ms per fsync. The crash
+  checker applies design 3.1's statement to them (`allowed_per_file`, open question 8 decided
+  as option b): full set 6,509/0, 274 by that rule only. `BREENFS_SIM_PER_FILE=0` gives M1's
+  entries and the whole-state rule.
+- **5a, out-of-line data (not started):** design 3.3 and 3.4 hold the plan. It needs extent
+  writes of data outside a checkpoint and the `DataComplete` token type. Its crash mode is
+  the existing per-epoch subset family (`crash.rs` `subsets`: the 2^n subsets of an epoch of n <= 8
+  writes, else prefixes, single omissions and singles, plus torn writes), which
+  already persists the entry without the data written before it in the same epoch.
+- **Front end (not started):** design 10.2 gives floors from the measured breakdown.
+- **Overlapped worker (iteration 33):** the worker passes run on a second host thread
+  (`engine::overlap`, `world.rs` `OverlapWorker`), handing the virtual clock over at device
+  waits and contended locks; `BREENFS_SIM_OVERLAP=0` restores the inline passes. The `warmed`
+  sitting in `full` reproduces the rig profile's grant backlog (3 small-files commits per
+  sample). The crash suite still does not fsync inside a frozen window (host tests cover it).
+- **Fault checks fixed (iteration 36):** `journal-scan` had read the base volume's old entry
+  at the region's start and passed by an unrelated allocation; it now reads the fsync's entry
+  at the ring's head. `node-read` takes the per-file rule.
+
+
+## DEV-298 round (2026-12-06, night)
+
+Brief: DEV-298 (3a, 3b, 3f, 3g, one rig sitting for 3c-3e), 5a, then the front end. State for a
+fresh session:
+
+- **3a** was done in the previous round (per-file rule, iteration 36). **3f** is in 24a1265cb:
+  a read-only mount of a journalled volume with a live writer gets EBUSY (sim case
+  `read-only-replay`, iteration 39).
+- **Rig sitting 2** (22:30-22:31 ET, one lock hold, load 7.8): outputs in the cache directory
+  `breenfs-v2/s2/sitting/` (main-fresh, main-round, head-round, each with `fs-samples.tsv`
+  from `profile_rig.py --samples 8 --profile-cases small-files`). Create's slow mode is
+  FS-side: a foreground create or unlink parks in `reserve_with_pressure` until the frozen
+  generation installs (`ReleaseViewBusy` for unlink's release, the pending-denial wait for
+  create). Main: create waits 49-72 ms in 6 of 8 samples; journal build: create waits under
+  2.1 ms, unlink waits 76-122 ms in the 4 samples with a checkpoint (iteration 41).
+- **Gate at 5b6aaab** (iteration 42, design 9.4): six rows within 25% and quotable under 3g;
+  mmap FS part and three counters fail; verdict fail. The fresh sequential references (12, 24)
+  were re-confirmed on main 35bb0df7d. The mmap row is still unquotable (open question 10).
+- **5a (done, 5b6aaabba):** run area in the ring after the entry (header version 2, DATA_REF
+  with per-block CRC, `ScanEnd::Data`), inline up to 256 KiB, out of line up to 2 MiB
+  (`journal::OUT_OF_LINE_MAX`). Crash mode of 3b in `crash.rs` (`RANDOM_SUBSETS`,
+  `BLOCK_DROPS`, stale ring fill in `base_volume`). Full set with the journal 10,216/0;
+  negative control 9/196; one flush (`journal::DATA_FLUSH` false). 400 KB fsync 0.516 ms
+  against 0.805 ms with the journal off (`BREENFS_SIM_FSYNC_BYTES=N`).
+- **Front end (first cut, design 7.1, iterations 43-50):** `kernel/src/fs/breenfs/front.rs` is
+  the overlay (`Namespace`); vfs.rs's `front_*` functions are the rest (`front_create_open`,
+  `front_unlink`, `front_settled`, `front_materialize`, `front_read_directory`,
+  `MountState::front_grant`). Off in the kernel; on in the simulator with
+  `BREENFS_SIM_JOURNAL=1 BREENFS_SIM_FRONT=1`, whose report prints a `front:` line (creates,
+  unlinks, applied, materialized, waits, declines by cause). Full scale: create 21.12 us
+  (target 4.9, journal only 16.39), unlink 4.86 (target 3.2, journal only 16.88), stat 1.77
+  (target 0.62), fsync 0.103 ms; crash 10,216/0, ENOSPC 8/8 (with `front-readdir`), faults
+  pass. Targets not met, so rig check 2 was not taken. Next: the write after a front-end
+  create waits and spends 6.3 us outside its operation while the case's checkpoints run
+  (design 12 Q13); the walk row (Q14); grants (Q15).
+- **Diagnostic recipe used this round:** `#[track_caller]` on `foreground_lock`,
+  `mutation_admission_lock`, `passes` and `front_settled`, with a static per-line counter
+  printed by the report, attributes settles to callers in one run; it was removed before the
+  commit (`edit_front14.py` in the cache directory applies and undoes it).
+- **Measurement worktree:** a detached worktree beside this one (`fs-v2-headrig-20261206`)
+  holds the head being measured, so gate and rig runs do not build an edited tree.
 
 ## Findings carried from closed issues
 

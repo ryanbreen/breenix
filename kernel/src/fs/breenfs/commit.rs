@@ -113,6 +113,9 @@ pub struct Committer {
     in_flight: bool,
     waiters: Vec<Arc<FsyncWaiter>>,
     pending_scrub: Option<(u64, u64)>,
+    // The journal fields the next prepared superblock carries (v2 design 2):
+    // region start, length and the first entry sequence after it.
+    journal: Option<format::JournalFields>,
 }
 impl Committer {
     /// Publish generation 1 from an unpublished formatter template. Generation
@@ -130,7 +133,21 @@ impl Committer {
             failed: false,
             waiters: Vec::new(),
             pending_scrub: None,
+            journal: None,
         }
+    }
+    /// The journal region and where the entries that apply on top of the
+    /// next prepared generation start (v2 design 2.2, 3.7).
+    pub fn set_journal(&mut self, fields: format::JournalFields) {
+        self.journal = Some(fields);
+    }
+    /// The durable superblock's journal fields, when it has a region.
+    pub fn durable_journal(&self) -> Option<format::JournalFields> {
+        self.durable.journal()
+    }
+    /// Whether a generation is between freeze and install.
+    pub fn in_flight(&self) -> bool {
+        self.in_flight
     }
     /// Queue a completed durable walk for the next generation prepared.
     pub fn record_scrub(&mut self, generation: u64, errors: u64) {
@@ -237,6 +254,7 @@ impl Committer {
             generation: self.open_generation,
             durable: self.durable.clone(),
             scrub: self.pending_scrub,
+            journal: self.journal,
             waiters: Vec::new(),
         });
         match &result {
@@ -271,14 +289,19 @@ impl Committer {
             generation,
             durable: self.durable.clone(),
             scrub: self.pending_scrub.take(),
+            journal: self.journal,
             waiters: core::mem::take(&mut self.waiters),
         })
     }
     /// Install N under the mount exclusion (601(4)): constant work. The
     /// publication wakes N's receipts after releasing the exclusion.
-    pub fn install(&mut self, sb: &Superblock) {
+    /// N's superblock and the flush after it completed: N is the durable
+    /// generation. The returned witness is the only key to reusing the v2
+    /// journal region (journal.rs `retire`, design 3.5).
+    pub fn install(&mut self, sb: &Superblock) -> Installed {
         self.in_flight = false;
         self.durable = sb.clone();
+        Installed { generation: sb.generation, journal_head: sb.journal_head }
     }
     /// N could not be published. N+1 can no longer commit: fail the mount
     /// and N+1's receipts; the publication fails N's after the exclusion.
@@ -295,12 +318,30 @@ impl Committer {
     }
 }
 
+/// Witness that checkpoint `generation` is durable and installed. Its
+/// fields are private to this module: only `Committer::install` makes one.
+#[must_use = "an install's witness retires the v2 journal's older entries"]
+pub struct Installed {
+    generation: u64,
+    journal_head: u64,
+}
+impl Installed {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    /// The ring position the installed checkpoint's entries start at.
+    pub fn journal_head(&self) -> u64 {
+        self.journal_head
+    }
+}
+
 /// Generation N between freeze and install, owned by its publication. Its
 /// preparation needs no committer or mount state (E24 coordinator 597/601).
 pub struct FrozenCommit {
     generation: u64,
     durable: Superblock,
     scrub: Option<(u64, u64)>,
+    journal: Option<format::JournalFields>,
     waiters: Vec<Arc<FsyncWaiter>>,
 }
 impl FrozenCommit {
@@ -358,6 +399,14 @@ impl FrozenCommit {
         if let Some((walked, errors)) = self.scrub {
             sb.last_scrub_generation = walked;
             sb.last_scrub_errors = errors;
+        }
+        if let Some(fields) = self.journal {
+            sb.incompat |= format::INCOMPAT_JOURNAL;
+            sb.journal_start = fields.start;
+            sb.journal_blocks = fields.blocks;
+            sb.journal_seq = fields.seq;
+            sb.journal_head = fields.head;
+            sb.journal_record = fields.record;
         }
         sb.generation = generation;
         sb.slot = (generation % 4) as u8;
@@ -951,6 +1000,24 @@ pub(crate) fn write(device: &dyn BlockDevice, addr: u64, bytes: &[u8]) -> Result
         device
             .write_block(start + i as u64, b)
             .map_err(|_| Error::EIO)?;
+    }
+    Ok(())
+}
+/// `write` as whole device requests of up to the device's single-write
+/// limit each (the journal's entries, v2 design 3.2).
+pub fn write_run(device: &dyn BlockDevice, addr: u64, bytes: &[u8]) -> Result<(), Error> {
+    let total = partition_blocks(device)?;
+    let sector = device.block_size();
+    if bytes.len() % BLOCK_SIZE != 0
+        || addr.checked_add((bytes.len() / BLOCK_SIZE) as u64).is_none_or(|end| end > total)
+    {
+        return Err(Error::EIO);
+    }
+    let start = addr.checked_mul((BLOCK_SIZE / sector) as u64).ok_or(Error::EIO)?;
+    let chunk = (device.max_single_write_bytes() / BLOCK_SIZE * BLOCK_SIZE).max(BLOCK_SIZE);
+    for (i, run) in bytes.chunks(chunk).enumerate() {
+        let first = start + (i * chunk / sector) as u64;
+        device.write_blocks(first, run.len() / sector, run).map_err(|_| Error::EIO)?;
     }
     Ok(())
 }

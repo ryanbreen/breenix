@@ -1,0 +1,65 @@
+diff --git a/kernel/src/block/cache.rs b/kernel/src/block/cache.rs
+index e3a92c434..38574d8a8 100644
+--- a/kernel/src/block/cache.rs
++++ b/kernel/src/block/cache.rs
+@@ -59,6 +59,8 @@ pub struct HoldGroup {
+     // Serialized by this device's cache admission. The publisher consumes
+     // errors from writes that another publisher completed on its behalf.
+     assisted_error: Mutex<Option<BlockError>>,
++    // Blocks this group staged, so submission visits its own buffers only.
++    staged: Mutex<alloc::vec::Vec<u64>>,
+ }
+ 
+ impl WriteGroup {
+@@ -77,6 +79,7 @@ impl WriteGroup {
+             requested: AtomicBool::new(false),
+             ready_device,
+             assisted_error: Mutex::new(None),
++            staged: Mutex::new(alloc::vec::Vec::new()),
+         }).map(Self::Hold).map_err(|_| BlockError::IoError)
+     }
+ 
+@@ -1456,6 +1459,8 @@ impl<W: Wait> BufferCache<W> {
+         let charge = self.with(|state| state.reserve_charge(bytes.len(), self.bound, &self.resident))
+             .ok_or(BlockError::OutOfMemory)?;
+         let buffer = Buffer::try_snapshot(bytes, charge)?;
++        group.staged.lock().try_reserve(1).map_err(|_| BlockError::OutOfMemory)?;
++        group.staged.lock().push(key.1);
+         self.with(|state| state.insert(key, BufferState::Dirty { buffer, group }))
+     }
+ 
+@@ -1528,14 +1533,13 @@ impl<W: Wait> BufferCache<W> {
+         let belongs = |entry: &Entry| {
+             matches!(&entry.status, BufferState::Dirty { group: owner, .. } if core::ptr::eq(owner.as_ref(), group))
+         };
++        let mut staged = core::mem::take(&mut *group.staged.lock());
++        staged.sort_unstable();
++        staged.dedup();
+         let workspace = self.with(|state| {
+             let mut buffers = Vec::new();
+-            let start = Bound::Included((group.device, 0));
+-            let count = state
+-                .buffers
+-                .range(start)
+-                .take_while(|(key, _)| key.0 == group.device)
+-                .filter(|(_, entry)| belongs(entry))
++            let count = staged.iter()
++                .filter(|&&block| state.buffers.get(&(group.device, block)).is_some_and(|entry| belongs(entry)))
+                 .count();
+             buffers
+                 .try_reserve_exact(count)
+@@ -1547,10 +1551,12 @@ impl<W: Wait> BufferCache<W> {
+                     .try_reserve_exact(count.min(limit) * size)
+                     .map_err(|_| BlockError::OutOfMemory)?;
+             }
+-            for (key, entry) in state.buffers.range_mut(start).take_while(|(key, _)| key.0 == group.device) {
++            for &block in &staged {
++                let key = (group.device, block);
++                let Some(entry) = state.buffers.get_mut(&key) else { continue };
+                 if belongs(entry) {
+                     if let BufferState::Dirty { buffer, .. } = &entry.status {
+-                        buffers.push((*key, buffer.clone()));
++                        buffers.push((key, buffer.clone()));
+                     }
+                     entry.status = BufferState::InFlight;
+                 }

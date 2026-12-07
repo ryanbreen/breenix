@@ -1040,6 +1040,16 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let result = self.reserve_extent(crcs.len() as u64, Kind::Data, crcs, goal, true);
         self.result(result)
     }
+    /// Allocate the journal region: one contiguous run of `length` blocks,
+    /// held by a JOURNAL REF (v2 design 2). The superblock is its only
+    /// reference.
+    pub fn allocate_journal(&mut self, length: u64) -> Result<u64, Error> {
+        self.healthy()?;
+        let result = self.reserve_extent(length, Kind::Journal, &[], None, false);
+        let (start, got) = self.result(result)?;
+        if got != length { return Err(Error::Invalid); }
+        Ok(start)
+    }
     pub fn increment(&mut self, start: u64, length: u64) -> Result<(), Error> {
         self.healthy()?;
         let result = (|| {

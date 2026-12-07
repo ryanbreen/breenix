@@ -15,6 +15,13 @@ KIND = sys.argv[2]
 # "rename-edge-N" is "unlink-edge-N" with RENAME_FRAGMENTS more FREE blocks
 # in three-block runs: blocks for main's grant but no COW unit.
 # "linked-N" is "orphan-N" with the 1,800-extent file still linked as "next".
+# A "-j" suffix gives the cut a BreenFS v2 journal (docs/plans/breenfs-v2/
+# design.md 2): an 8-block region taken from the end of "fill"'s data, and
+# one entry at its start holding a TOUCH of the root directory.
+JOURNAL = KIND.endswith("-j")
+KIND = KIND.removesuffix("-j")
+JOURNAL_BLOCKS = 8 if JOURNAL else 0
+TOUCH_SECONDS = 1_700_000_000
 ORPHAN_XATTRS = 0
 if KIND.startswith("orphan-") and "-x" in KIND:
     KIND, xattr_count = KIND.rsplit("-x", 1)
@@ -212,8 +219,9 @@ def records(node_count):
         free.append((used + 1, size))
         runs.append((used, 1))
         used += size + 1
-    while used < PENDING_START:
-        length = 1 if len(runs) < VICTIM_EXTENTS else min(256, PENDING_START - used)
+    named_end = PENDING_START - JOURNAL_BLOCKS
+    while used < named_end:
+        length = 1 if len(runs) < VICTIM_EXTENTS else min(256, named_end - used)
         runs.append((used, length))
         used += length
     return runs, free
@@ -283,6 +291,8 @@ while True:
     fs_count = node_total(len(fs_leaves))
     addresses = list(range(20, 20 + 4 * node_count, 4))
     space_records = [((addr, 0x80, size), reference(3, size)) for addr, size in data_runs]
+    if JOURNAL:
+        space_records.append(((PENDING_START - JOURNAL_BLOCKS, 0x80, JOURNAL_BLOCKS), reference(4, JOURNAL_BLOCKS)))
     space_records += [((FREE, 0x81, addr), pack("<Q", size)) for addr, size in free_runs]
     if LOW or (UNLINK_EDGE and (EDGE_UNITS is None or PROMOTE_EDGE)):
         space_records.append(((FREE + 16, 0x82, PENDING_START),
@@ -330,11 +340,28 @@ for ring, start in enumerate((16, TOTAL - 4)):
     slot = GENERATION % 4
     raw = bytearray(BLOCK)
     pack_into("<8sII16sQBB2xII4x4Q", raw, 0, b"BREENFSS", 0, 1, UUID,
-              GENERATION, ring, slot, BLOCK, NODE, TOTAL, 0, int(TRIM), 1)
+              GENERATION, ring, slot, BLOCK, NODE, TOTAL, 0, int(TRIM), 3 if JOURNAL else 1)
     raw[88:112] = encode_ptr(space_root)
     pack_into("<QQQ", raw, 112, free_blocks + int(KIND == "invalid-stock"), 4096, 3 if TRIM else 2)
+    if JOURNAL:
+        # journal_start, journal_blocks, journal_seq (the first entry's).
+        pack_into("<QQQ", raw, 296, PENDING_START - JOURNAL_BLOCKS, JOURNAL_BLOCKS, 1)
     pack_into("<I", raw, 8, crc(raw[12:]))
     image[(start + slot) * BLOCK:(start + slot + 1) * BLOCK] = raw
+if JOURNAL:
+    # One entry (design 2.2): header (its first record number 0, matching the
+    # journal_record of 0 the superblock holds at byte 328), a TOUCH record (tag 2:
+    # ino, then atime, mtime and ctime as seconds and nanoseconds) for the
+    # root directory, padded to one block, CRC-32C over bytes 12.. at offset 8.
+    stamp = pack("<qI", TOUCH_SECONDS, 0)
+    body = pack("<Q", 2) + stamp * 3
+    payload = pack("<BI", 2, len(body)) + body
+    entry = bytearray(BLOCK)
+    pack_into("<8sII16sQQIIIIQ", entry, 0, b"BFSJENT1", 0, 1, UUID, 0, 1, 1, len(payload), 1, 0, 1)
+    entry[72:72 + len(payload)] = payload
+    pack_into("<I", entry, 8, crc(entry[12:]))
+    start = PENDING_START - JOURNAL_BLOCKS
+    image[start * BLOCK:(start + 1) * BLOCK] = entry
 if FRAGMENTED:
     image.close()
 else:
