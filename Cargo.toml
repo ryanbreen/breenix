@@ -727,6 +727,9 @@ name = "libc_entropy_host"
 name = "libc_files_host"
 
 [[test]]
+name = "libc_futex_wake_model"
+
+[[test]]
 name = "libc_getcwd_host"
 
 [[test]]

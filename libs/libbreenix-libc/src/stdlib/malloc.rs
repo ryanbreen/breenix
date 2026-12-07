@@ -133,7 +133,7 @@ pub unsafe extern "C" fn realloc(ptr: *mut u8, size: usize) -> *mut u8 {
     let old = *h;
     let tag = *h.add(1);
     if alloc_cache::is_arena_tag(tag)
-        && alloc_cache::resize(tag, ptr, h, size, |base, len| unmap(base, len))
+        && alloc_cache::resize(tag, ptr, h, size)
     {
         return ptr;
     }
