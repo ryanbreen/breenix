@@ -10,6 +10,7 @@ pub fn image() -> std::vec::Vec<u8> {
             ));
             let output = Command::new(env!("CARGO_BIN_FILE_BREENFS_breenfs-mkfs"))
                 .args([
+                    "--no-journal",
                     "--size",
                     "67108864",
                     "--time",

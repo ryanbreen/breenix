@@ -262,3 +262,48 @@ pub fn checksum(bytes: &[u8]) -> u32 {
     crc.update(bytes);
     crc.finish()
 }
+
+/// Visit each data block's CRC in file order. Independent blocks can share
+/// the hardware loop without changing the checksum stored for any block.
+pub fn for_each_block<const BLOCK: usize, E>(
+    blocks: &[[u8; BLOCK]],
+    mut visit: impl FnMut(u32) -> Result<(), E>,
+) -> Result<(), E> {
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+    let blocks = if BLOCK % 8 == 0 && hardware_available() {
+        let (groups, tail) = blocks.as_chunks::<4>();
+        for group in groups {
+            super::preempt::preemption_point();
+            // SAFETY: the CPU implements CRC32C and each block has whole words.
+            for crc in unsafe { checksum_four(group) } {
+                visit(crc)?;
+            }
+        }
+        tail
+    } else {
+        blocks
+    };
+    for block in blocks {
+        super::preempt::preemption_point();
+        visit(checksum(block))?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[cfg_attr(target_arch = "aarch64", target_feature(enable = "crc"))]
+unsafe fn checksum_four<const BLOCK: usize>(blocks: &[[u8; BLOCK]; 4]) -> [u32; 4] {
+    let [a, b, c, d] = blocks.each_ref().map(|block| block.as_chunks::<8>().0);
+    let mut crc = [!0; 4];
+    for index in 0..a.len() {
+        // SAFETY: the caller established the CPU feature. The arrays have
+        // the same size and from_le_bytes also handles unaligned blocks.
+        unsafe {
+            crc[0] = hardware::word(crc[0], u64::from_le_bytes(a[index]));
+            crc[1] = hardware::word(crc[1], u64::from_le_bytes(b[index]));
+            crc[2] = hardware::word(crc[2], u64::from_le_bytes(c[index]));
+            crc[3] = hardware::word(crc[3], u64::from_le_bytes(d[index]));
+        }
+    }
+    crc.map(|value| !value)
+}

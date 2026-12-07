@@ -246,9 +246,11 @@ fn a_lazy_mmap_populates_no_page() {
     let (_fs, _disk, node) = fixture(&numbered(64, 0));
     let Ok(population) = populate_for_mmap(&node, 0, 64, None, false) else { panic!("population failed") };
     assert_eq!(node.map.cache_counts().0, 0, "mmap populated the file's pages");
+    assert_eq!(node.map.population_claims(), 0, "lazy mmap took a population claim");
     drop(population);
     let Ok(population) = populate_for_mmap(&node, 0, 64, None, true) else { panic!("population failed") };
     assert_eq!(node.map.cache_counts().0, 64, "an eager mmap left pages absent");
+    assert_eq!(node.map.population_claims(), 1, "eager mmap lost its claim before publication");
     drop(population);
 }
 

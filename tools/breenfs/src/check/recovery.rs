@@ -2,54 +2,84 @@
 //!
 //! Each candidate generation, highest first, passes when its space root matches its pointer
 //! and so does each FS tree root that a ROOT item written in that generation names. The
-//! search for ROOT items follows the space-tree paths that can hold the ROOT key range,
-//! and each node on those paths must match the entry that names it.
+//! search follows SPACE paths that can hold a ROOT or the slot's exact journal REF.
 
 use std::io;
 
 use super::image::Image;
 use super::node::{self, Expect, Node};
-use super::raw::{BlockPtr, Key, TREE_FS, TREE_SPACE};
+use super::raw::{u32_at, u64_at, BlockPtr, Key, TREE_FS, TREE_SPACE};
 use super::report::Report;
-use super::slots::Slot;
+use super::slots::{Slot, Slots};
 
 pub const ROOT_OBJECT: u64 = 0xFFFF_FFFF_FFFF_FF10;
 pub const ROOT_TYPE: u8 = 0x90;
+const REF_TYPE: u8 = 0x80;
+const JOURNAL_REF_KIND: u8 = 4;
 
 /// Returns the slot holding M. When no candidate passes, reports S3 and returns no slot.
-pub fn choose<'s>(image: &Image, slots: &'s [Slot], report: &mut Report) -> io::Result<Option<&'s Slot>> {
-    let mut generations: Vec<u64> = slots.iter().map(|s| s.generation).collect();
-    generations.sort_unstable_by(|a, b| b.cmp(a));
-    generations.dedup();
-    let mut rejected: Vec<(u64, String)> = Vec::new();
-    for generation in generations {
-        let copies = slots.iter().filter(|s| s.generation == generation);
-        let slot = match copies.min_by_key(|s| s.ring) {
-            Some(slot) => slot,
-            None => continue,
-        };
-        match candidate_problem(image, slot)? {
-            None => {
-                for above in slots.iter().filter(|s| s.generation > generation) {
-                    let why = rejected.iter().find(|(g, _)| *g == above.generation).map(|(_, r)| r.as_str());
-                    report.warning(format!(
-                        "{} generation {} is abandoned above M = {generation}: {}",
-                        above.name(),
-                        above.generation,
-                        why.unwrap_or("not chosen")
-                    ));
-                }
-                return Ok(Some(slot));
+pub fn choose<'s>(image: &Image, slots: &'s Slots, report: &mut Report) -> io::Result<Option<&'s Slot>> {
+    if slots.valid.is_empty() && slots.reserved_rejected {
+        // Slot inspection already reported S1 for the recognized but unusable copies.
+        return Ok(None);
+    }
+    let mut journal_rejected = slots.journal_rejected;
+    let mut candidates: Vec<_> = slots.valid.iter().collect();
+    candidates.sort_by_key(|slot| std::cmp::Reverse(slot.generation));
+    let mut rejected: Vec<(&Slot, String)> = Vec::new();
+    let mut chosen: Option<&Slot> = None;
+    for slot in candidates {
+        let generation = slot.generation;
+        if let Some(selected) = chosen {
+            if generation < selected.generation {
+                break;
             }
-            Some(reason) => rejected.push((generation, reason)),
+            if slot.journal.is_none()
+                || (selected.journal.is_some()
+                    && slot.raw[296..336] == selected.raw[296..336]
+                    && slot.raw[88..112] == selected.raw[88..112])
+            {
+                continue;
+            }
+        }
+        match candidate_problem(image, slot)? {
+            None if chosen.is_none() => chosen = Some(slot),
+            None => (),
+            Some(Problem::Tree(reason)) => rejected.push((slot, reason)),
+            Some(Problem::Journal) => {
+                journal_rejected = true;
+                let reason = "missing or invalid journal REF";
+                report.error("S3", format!("{}: skipped generation {generation} with {reason}", slot.name()));
+                rejected.push((slot, reason.into()));
+            }
         }
     }
-    let reasons: Vec<String> = rejected.iter().map(|(g, r)| format!("generation {g}: {r}")).collect();
+    if let Some(slot) = chosen {
+        for (rejected_slot, reason) in rejected {
+            let generation = slot.generation;
+            let status = if rejected_slot.generation > generation { "is abandoned above" } else { "was skipped at" };
+            report.warning(format!(
+                "{} generation {} {status} M = {generation}: {reason}",
+                rejected_slot.name(),
+                rejected_slot.generation,
+            ));
+        }
+        if journal_rejected {
+            report.warning(format!("M = {} is eligible for read-only recovery due to a rejected journal slot", slot.generation));
+        }
+        return Ok(Some(slot));
+    }
+    let reasons: Vec<_> = rejected.iter().map(|(slot, r)| format!("{} generation {}: {r}", slot.name(), slot.generation)).collect();
     report.error("S3", format!("no valid slot's roots match their pointers ({})", reasons.join("; ")));
     Ok(None)
 }
 
-fn candidate_problem(image: &Image, slot: &Slot) -> io::Result<Option<String>> {
+enum Problem {
+    Tree(String),
+    Journal,
+}
+
+fn candidate_problem(image: &Image, slot: &Slot) -> io::Result<Option<Problem>> {
     let ptr = slot.space_root;
     let expect = Expect {
         addr: ptr.addr,
@@ -60,8 +90,11 @@ fn candidate_problem(image: &Image, slot: &Slot) -> io::Result<Option<String>> {
         uuid: &slot.uuid,
     };
     let mut roots = Vec::new();
-    if let Err(reason) = find_roots(image, slot, &expect, &mut roots)? {
-        return Ok(Some(reason));
+    let mut journal = slot.journal.map(|(start, blocks)| {
+        (Key { object: start, ty: REF_TYPE, offset: blocks }, false)
+    });
+    if let Err(reason) = find_candidate_items(image, slot, &expect, &mut roots, &mut journal)? {
+        return Ok(Some(Problem::Tree(reason)));
     }
     for (id, root) in roots.iter().filter(|(_, r)| r.generation == slot.generation) {
         let expect = Expect {
@@ -73,10 +106,10 @@ fn candidate_problem(image: &Image, slot: &Slot) -> io::Result<Option<String>> {
             uuid: &slot.uuid,
         };
         if let Err(reason) = verify(image, slot, &expect)? {
-            return Ok(Some(format!("root {id}: {reason}")));
+            return Ok(Some(Problem::Tree(format!("root {id}: {reason}"))));
         }
     }
-    Ok(None)
+    Ok(journal.is_some_and(|(_, found)| !found).then_some(Problem::Journal))
 }
 
 /// Reads the node `expect` names, or the reason it fails its pointer.
@@ -91,11 +124,12 @@ fn verify(image: &Image, slot: &Slot, expect: &Expect<'_>) -> io::Result<Result<
     })
 }
 
-fn find_roots(
+fn find_candidate_items(
     image: &Image,
     slot: &Slot,
     expect: &Expect<'_>,
     out: &mut Vec<(u64, BlockPtr)>,
+    journal: &mut Option<(Key, bool)>,
 ) -> io::Result<Result<(), String>> {
     let n = match verify(image, slot, expect)? {
         Ok(n) => n,
@@ -105,6 +139,14 @@ fn find_roots(
     let range_hi = Key { object: ROOT_OBJECT, ty: ROOT_TYPE, offset: u64::MAX };
     if n.level == 0 {
         for item in node::leaf_items(&n) {
+            if let Some((_, found)) = journal.as_mut().filter(|(key, _)| item.key == *key) {
+                *found = item.payload(&n).is_some_and(|p| {
+                    p.len() == 16
+                        && u32_at(p, 0) == 1
+                        && p[4..8] == [JOURNAL_REF_KIND, 0, 0, 0]
+                        && (1..=slot.generation).contains(&u64_at(p, 8))
+                });
+            }
             if item.key.object != ROOT_OBJECT || item.key.ty != ROOT_TYPE {
                 continue;
             }
@@ -117,7 +159,8 @@ fn find_roots(
     let entries = node::entries(&n);
     for (i, entry) in entries.iter().enumerate() {
         let next = entries.get(i + 1).map(|e| e.key);
-        let may_hold = entry.key <= range_hi && next.is_none_or(|k| k > range_lo);
+        let may_hold = entry.key <= range_hi && next.is_none_or(|k| k > range_lo)
+            || journal.is_some_and(|(key, _)| entry.key <= key && next.is_none_or(|k| k > key));
         if !may_hold {
             continue;
         }
@@ -129,7 +172,7 @@ fn find_roots(
             level: Some((n.level - 1, "N3")),
             uuid: &slot.uuid,
         };
-        if let Err(reason) = find_roots(image, slot, &child, out)? {
+        if let Err(reason) = find_candidate_items(image, slot, &child, out, journal)? {
             return Ok(Err(reason));
         }
     }

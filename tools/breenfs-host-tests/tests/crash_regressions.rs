@@ -62,6 +62,7 @@ fn populated(dir: &Path) -> Vec<u8> {
     let path = dir.join("populated.img");
     let output = Command::new(env!("CARGO_BIN_FILE_BREENFS_breenfs-mkfs"))
         .args([
+            "--no-journal",
             "--size",
             "67108864",
             "--time",

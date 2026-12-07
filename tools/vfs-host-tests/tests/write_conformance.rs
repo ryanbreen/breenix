@@ -71,6 +71,51 @@ const LINK: &LinkCheck<'_> = &|_, _| Ok(());
 const RENAME: &RenameCheck<'_> = &|_, _, _, _| Ok(());
 
 #[test]
+fn journal_policy_writable_v1_stays_v1() {
+    let (disk, _) = fixture();
+    let fs = mount(disk.clone());
+    assert_eq!(fs.read_only(), Ok(false));
+    let create = || NewNode::Regular { attrs: ATTRS };
+    fs.create(2, b"v1-write", create()).unwrap();
+    fs.sync().unwrap();
+    drop(fs);
+    let durable = recover::recover(disk.as_ref(), false).unwrap();
+    assert!(durable.journal().is_none());
+    assert!(mount(disk).lookup(2, b"v1-write").is_ok());
+}
+
+#[test]
+fn journal_policy_rejected_generation_mounts_read_only_without_disk_writes() {
+    use crate::breenfs::journal_apply;
+
+    for bad_bounds in [true, false] {
+        let (disk, seed) = fixture();
+        let v1 = recover::recover(disk.as_ref(), false).unwrap();
+        let mut v2 = journal_apply::add_region(disk.as_ref(), v1, 2048).unwrap().unwrap();
+        if bad_bounds {
+            v2.journal_start = v2.total_blocks - 1;
+        } else {
+            v2.journal_blocks -= 1;
+        }
+        let before = {
+            let mut bytes = disk.bytes.lock().unwrap();
+            for (ring, base) in [(0, 16), (1, v2.total_blocks - 4)] {
+                v2.ring = ring;
+                let start = (base + u64::from(v2.slot)) as usize * format::BLOCK_SIZE;
+                bytes[start..start + format::BLOCK_SIZE].copy_from_slice(&v2.encode());
+            }
+            bytes.clone()
+        };
+        let fs = mount(disk.clone());
+        assert_eq!(fs.lookup(2, b"seed"), Ok(seed));
+        assert_eq!(fs.read_only(), Ok(true));
+        assert_eq!(fs.create(2, b"must-refuse", NewNode::Regular { attrs: ATTRS }), Err(Errno(EROFS)));
+        drop(fs);
+        assert!(disk.bytes.lock().unwrap().as_slice() == before);
+    }
+}
+
+#[test]
 fn breenfs_namespace_round_trips_a_remount() {
     let (disk, seed) = fixture();
     let fs = mount(disk.clone());

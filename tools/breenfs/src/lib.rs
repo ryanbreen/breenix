@@ -40,6 +40,18 @@ pub mod journal_apply;
 #[path = "../../../kernel/src/fs/breenfs/txn.rs"]
 pub mod txn;
 
+/// Convert an exclusively held, offline image. Already journalled images
+/// keep their current checkpoint; a rejected journal slot bars conversion.
+pub fn convert_journal(device: &dyn block::BlockDevice) -> Result<Option<format::Superblock>, commit::Error> {
+    let chosen = recover::recover_detailed(device, false, None)
+        .map_err(|failure| failure.error)?
+        .into_superblock(true)?;
+    if chosen.journal().is_some() {
+        return Ok(Some(chosen));
+    }
+    journal_apply::add_region(device, chosen, journal::DEFAULT_REGION_BLOCKS)
+}
+
 #[path = "../../../kernel/src/block/read_failure.rs"]
 pub mod read_failure;
 

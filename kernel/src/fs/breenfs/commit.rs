@@ -437,10 +437,10 @@ impl FrozenCommit {
                 || length != r.crcs.len() as u64 || bytes.len() != r.crcs.len() * BLOCK_SIZE {
                 return Err(Error::EIO);
             }
-            for (chunk, crc) in bytes.chunks_exact(BLOCK_SIZE).zip(r.crcs) {
-                preemption_point();
-                if crc32c::checksum(chunk) != crc { return Err(Error::EIO); }
-            }
+            let mut expected = r.crcs.into_iter();
+            crc32c::for_each_block(bytes.as_chunks::<BLOCK_SIZE>().0, |crc| {
+                if expected.next() == Some(crc) { Ok(()) } else { Err(Error::EIO) }
+            })?;
             expected_data += 1;
         }
         if expected_data != data.count() {

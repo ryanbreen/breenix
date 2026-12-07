@@ -383,6 +383,33 @@ pub struct JournalFields {
     pub head: u64,
     pub record: u64,
 }
+
+impl JournalFields {
+    fn valid_region(self, total_blocks: u64) -> bool {
+        (1..=JOURNAL_MAX_BLOCKS).contains(&self.blocks)
+            && self.start >= 20
+            && self.start.checked_add(self.blocks)
+                .is_some_and(|end| end <= total_blocks.saturating_sub(4))
+    }
+
+    pub fn ref_key(self) -> Key {
+        Key { object: self.start, item_type: REF, offset: self.blocks }
+    }
+
+    pub fn matches_ref(value: &[u8], generation: u64) -> bool {
+        // A journal REF has only the fixed header, without data checksums.
+        value.len() == 16
+            && u32at(value, 0) == 1
+            && value[4..8] == [REF_KIND_JOURNAL, 0, 0, 0]
+            && (1..=generation).contains(&u64at(value, 8))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SlotError {
+    Invalid(Error),
+    JournalBounds { generation: u64 },
+}
 impl Default for Superblock {
     fn default() -> Self {
         Self {
@@ -455,6 +482,13 @@ impl Superblock {
         b
     }
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
+        let s = Self::decode_fields(b)?;
+        if s.journal().is_some_and(|j| !j.valid_region(s.total_blocks)) {
+            return Err(Error::Invalid);
+        }
+        Ok(s)
+    }
+    fn decode_fields(b: &[u8]) -> Result<Self, Error> {
         need(b, BLOCK_SIZE)?;
         if &b[0..8] != b"BREENFSS"
             || u32at(b, 12) != 1
@@ -498,14 +532,6 @@ impl Superblock {
             s.journal_seq = u64at(b, 312);
             s.journal_head = u64at(b, 320);
             s.journal_record = u64at(b, 328);
-            // The region belongs to the allocatable blocks between the superblock rings.
-            if !(1..=JOURNAL_MAX_BLOCKS).contains(&s.journal_blocks)
-                || s.journal_start < 20
-                || s.journal_start.checked_add(s.journal_blocks)
-                    .is_none_or(|end| end > s.total_blocks.saturating_sub(4))
-            {
-                return Err(Error::Invalid);
-            }
         }
         Ok(s)
     }
@@ -521,21 +547,31 @@ impl Superblock {
     }
 }
 pub fn valid_superblock_slot(b: &[u8], partition_blocks: u64, ring: u8, slot: u8) -> bool {
-    match Superblock::decode(b) {
-        Ok(s) => {
-            s.generation > 0
-                && ring < 2
-                && slot < 4
-                && s.ring == ring
-                && s.slot == slot
-                && u64::from(slot) == s.generation % 4
-                && s.incompat & INCOMPAT_BASE != 0
-                && s.incompat & !INCOMPAT_KNOWN == 0
-                && (16384..=1u64 << 48).contains(&s.total_blocks)
-                && s.total_blocks <= partition_blocks
-        }
-        Err(_) => false,
+    decode_superblock_slot(b, partition_blocks, ring, slot).is_ok()
+}
+
+/// Distinguish a CRC-verified slot with invalid journal bounds from a torn slot.
+pub fn decode_superblock_slot(
+    b: &[u8], partition_blocks: u64, ring: u8, slot: u8,
+) -> Result<Superblock, SlotError> {
+    let s = Superblock::decode_fields(b).map_err(SlotError::Invalid)?;
+    if s.generation == 0
+        || ring >= 2
+        || slot >= 4
+        || s.ring != ring
+        || s.slot != slot
+        || u64::from(slot) != s.generation % 4
+        || s.incompat & INCOMPAT_BASE == 0
+        || s.incompat & !INCOMPAT_KNOWN != 0
+        || !(16384..=1u64 << 48).contains(&s.total_blocks)
+        || s.total_blocks > partition_blocks
+    {
+        return Err(SlotError::Invalid(Error::Invalid));
     }
+    if s.journal().is_some_and(|j| !j.valid_region(s.total_blocks)) {
+        return Err(SlotError::JournalBounds { generation: s.generation });
+    }
+    Ok(s)
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct NodeHeader {

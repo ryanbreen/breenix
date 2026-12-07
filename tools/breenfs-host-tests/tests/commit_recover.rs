@@ -44,6 +44,7 @@ fn image() -> Vec<u8> {
             fs::set_permissions(dir.join("file"), fs::Permissions::from_mode(0o644)).unwrap();
             let out = Command::new(env!("CARGO_BIN_FILE_BREENFS_breenfs-mkfs"))
                 .args([
+                    "--no-journal",
                     "--size",
                     "67108864",
                     "--time",

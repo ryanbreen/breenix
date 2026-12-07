@@ -6,7 +6,8 @@
 //! The 5 cases run on a CPU with or without the instruction; without it, the hardware
 //! case checks that `checksum` runs the table instead.
 use breenfs_host_tests::crc32c::{
-    checksum, hardware_available, routine, update_hardware, update_table, Crc32c, Routine,
+    checksum, for_each_block, hardware_available, routine, update_hardware, update_table, Crc32c,
+    Routine,
 };
 
 /// The reference, from the definition: shift each message bit through the
@@ -64,6 +65,19 @@ fn random_bytes(seed: u64, len: usize) -> Vec<u8> {
             (state.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 56) as u8
         })
         .collect()
+}
+
+#[test]
+fn data_block_checksums_keep_block_order_and_the_scalar_tail() {
+    let bytes = random_bytes(0x24e6_1c32, 7 * BLOCK + 1);
+    let (blocks, _) = bytes[1..].as_chunks::<BLOCK>();
+    let mut checksums = Vec::new();
+    for_each_block(blocks, |crc| {
+        checksums.push(crc);
+        Ok::<_, ()>(())
+    }).unwrap();
+    let expected: Vec<_> = blocks.iter().map(|block| !update_bytewise(!0, block)).collect();
+    assert_eq!(checksums, expected);
 }
 
 /// Each routine against `update_bytewise` at each length 0..=4096 and

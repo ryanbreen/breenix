@@ -197,6 +197,35 @@ fn check(path: &PathBuf) -> (i32, String) {
 }
 
 #[test]
+fn journal_policy_checker_skips_bad_bounds_and_missing_exact_ref() {
+    let path = clean_image("journal-slots");
+    let conversion = Command::new(env!("CARGO_BIN_EXE_breenfs-convert")).arg(&path).output().unwrap();
+    assert!(conversion.status.success(), "{:?}", conversion.stderr);
+    assert_eq!(check(&path), (0, String::new()));
+    let file = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    let slots = [18, TOTAL - 2].map(|block| {
+        let offset = block * BLOCK as u64;
+        let mut clean = [0; BLOCK];
+        file.read_exact_at(&mut clean, offset).unwrap();
+        assert_eq!(u64::from_le_bytes(clean[32..40].try_into().unwrap()), 2);
+        (offset, clean)
+    });
+    for (field, value, reason) in [(296, TOTAL - 4, "journal bounds"), (304, 2047, "journal REF")] {
+        for (offset, mut sb) in slots {
+            put(&mut sb, field, &value.to_le_bytes());
+            let crc = checksum(&sb[12..]);
+            put(&mut sb, 8, &crc.to_le_bytes());
+            file.write_all_at(&sb, offset).unwrap();
+        }
+        let (code, out) = check(&path);
+        assert_eq!(code, 4, "{out}");
+        assert!(out.contains("generation 2") && out.contains(reason), "{out}");
+        assert!(out.contains("M = 1") && out.contains("read-only"), "{out}");
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn no_valid_slot_exits_8() {
     let zero = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("check-zero.img");
     File::create(&zero).unwrap().set_len(TOTAL * BLOCK as u64).unwrap();
