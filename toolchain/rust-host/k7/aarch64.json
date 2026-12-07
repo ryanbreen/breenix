@@ -335,5 +335,10 @@
     "corpus/offline-path-workspace/words/src/lib.rs": "23eedf4804e4e130d583c34de49ebac7a4769463d59958857dedb5bf35b51229",
     "targets/aarch64-breenix-hosted.json": "79618ae239e8029443b07092151b129127fc8962039880023367218ce3769a00",
     "targets/aarch64-breenix.json": "05bbcb28fb27cd0c942ea9fcd7bf03abdc396f0e5009119a97a7dc5ebe7e0ebd"
+  },
+  "staging_k5_compiler_digests": {
+    "hosted_rustc_sha256": "22bad489f299c261f097e26eba9706bdfdcc810dc047730c55a00d664b6f01aa",
+    "hosted_driver_sha256": "1466b72d602d9cea8bd83a85e893ecedc10b1850fb0eda952a1dcdc7486f7c2a",
+    "mac_rustc_sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6"
   }
 }
