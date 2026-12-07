@@ -659,6 +659,15 @@ microsecond or so (10.2's floor assumed 0.3 us for the overlay update and record
 front create's operation is 4.1 us), and namei, the descriptor and the write are each larger
 than the row's whole budget allows. The targets are not met, so rig check 2 was not taken.
 
+The judgement run (`full`, 5 repetitions and 21 aging rounds, journal and front end on, at
+a4981b594, quiet host, load 7.61 at start): create 10.57 us (target 4.9), unlink 5.85 (3.2),
+stat 1.333 (0.62), fsync 0.104 ms (M1's 0.37 ms); flat across the aging rounds (create
+9.78-10.66, unlink 5.23-6.21); crash full set 10,216 of 10,216, ENOSPC and fault sites 0
+failures. The walk row is 53.6 ms per 10,000 files against the rig's 2.09: during the timed
+walk the simulator writes 162,133 tree nodes and runs a checkpoint, as a readdir that meets
+a frozen generation's front-end list applies that list to the open fork in the foreground
+(design 7.1, "Settling does not wait"). That is open question 17.
+
 ## 8. Memory interface (FS and memory sub-lanes)
 
 The contract between the FS sub-lane and the memory sub-lane. Names are the proposed Rust
@@ -846,7 +855,18 @@ fail (the mmap row and three counters); six rows are quotable under 3g.
   871 with 11-35 commits); each sample also made 3 creates, 6 writes, 2 renames, 3 setattrs and
   10 fsyncs outside the case directory. Profile kernels and the simulator now count
   invalidations by site (`path_invalidations name attrs replace touch`); the simulator's whole
-  case is name 10,101, attrs 30,303, replace 30,202, touch 0.
+  case is name 10,101, attrs 30,303, replace 30,202, touch 0. Sitting 3 (main 8cfc841dd with
+  those counters, 8 samples) gave name 10,105, attrs 30,319, replace 30,209 and touch 100 in the
+  quietest samples (70,733): the 127 beyond the case's 606 are 100 touches in each sample,
+  which the simulator does not make, and 27 from the operations outside the case directory.
+  The counter stays a fail at its exact reference.
+- **The walk row (3e).** The gate compares disk.walk with the headline of record's Breenix
+  median, 2.0875 ms per 10,000 files (hl-main-8cfc841dd-20261207-a). Sitting 3's walk profile
+  puts the row in the kernel's directory reads and opens (getdents64 7.4 us per call; user
+  time under 1% of the window), which the simulator runs. The same sitting profiled
+  659ce0706 (hl-buddy's commit): its walk is not faster (2.330 ms median against 2.147,
+  intervals overlapping), so the headline's rise from 1.546 to 1.804 is not a change on the
+  walk's path; it splits into Breenix +7.0% and Linux -4.4% between the two sittings.
 
 ## 10. M1 results
 
@@ -1026,3 +1046,9 @@ constants are confirmed against btree.rs before D10 retires.
    syscall entry, copy-in and credentials (0.72 + 0.28 us). Should M2's targets be re-set per
    part (the filesystem's own operation against Linux's), with namei, descriptor and
    path-cache work owned by the VFS lanes, or should the front end take on those parts?
+17. **The walk with the front end.** The walk row is 53.6 ms per 10,000 files with the front end
+   against 1.49 with the journal and front end off (iteration 59) and the rig's 2.09: a readdir during a frozen generation with a
+   front-end list settles by applying that list to the open fork in the foreground (162,133
+   node writes in the timed walk). Should readdir read through the frozen list as it reads
+   the open overlay (no settle), or should a frozen list be applied by the worker before the
+   next foreground settle needs it?

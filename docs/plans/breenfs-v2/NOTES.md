@@ -263,7 +263,10 @@ keep main's version of the overlapping files. State for a fresh session:
   loaded host: create 12.07 us (4.9), unlink 6.51 (3.2), stat 1.530 (0.62), fsync 0.104 ms;
   crash small 196/0, ENOSPC 8/8. Create's parts are each about a microsecond (namei 2.75, the
   front create 4.14, descriptor and syscall 1.30, write 3.73). Rig check 2 not taken. Design
-  12 Q16 asks whether the targets should be re-set per part.
+  12 Q16 asks whether the targets should be re-set per part. Judgement run (`full`, quiet host,
+  a4981b594, `runs/final-full.txt` in the cache directory): create 10.57 us, unlink 5.85, stat
+  1.333, fsync 0.104 ms; crash full 10,216/0, ENOSPC and faults 0 failures; walk 53.6 ms per
+  10,000 (Q17: a readdir settles a frozen front-end list in the foreground).
 - **3f (735 invalidations):** 606 are the small-files case's own setup and removal (101
   mkdirs, 101 removals, 3 each), which the rig's capture window holds and the timed loops do not
   (simulator `invalidations_whole` 70,606; design 9.5). Per-site counters
@@ -281,6 +284,34 @@ keep main's version of the overlapping files. State for a fresh session:
   129 invalidations beyond the case's 70,606 are mostly touches (reads' atime in the window),
   with names at most 10 and attrs plus replace at most 30 (the 3 creates, 2 renames and 3
   setattrs outside the case directory).
+- **Sitting 3 (11:53-12:22 ET, one hold of `breenix-bench-sitting`, load 7.97 at start).**
+  This branch's rig (`profile_rig.py --samples`) ran against each tree's build inputs
+  (`BREENIX_BENCH_SOURCE_TREE`), since the older trees' rig lacks `--samples`; outputs in the
+  cache directory's `s3/`. A first attempt at 11:10 found another lane holding the lock and
+  `deploy-lock run` returned at once (exit 3); `sitting3.sh` now waits for the lock.
+  - **Walk (3e).** Profiled walk medians: 659ce0706 2.330 ms [2.189, 2.747], 8cfc841dd 2.147 ms
+    [2.060, 2.665] (8 samples each, 95% bootstrap intervals; no change). getdents64 per call
+    8.66 against 7.41 us (its 428 calls per sample include the cleanup's reads), openat and
+    close unchanged, user samples 18 against 18.5. W1 held (user time the same); W2 did not
+    (getdents64 is not slower on 8cfc841dd); W3 and W4 find no difference (commits per walk sample
+    10 against 8, openat the same). So the profile attributes 0 ms of the rise to a change in
+    the walk's own path. The headline rise is real (paired medians 1.546 [1.518, 1.622] and
+    1.804 [1.691, 1.830]) and splits into Breenix's pooled median +7.0% (1.951 -> 2.088 ms)
+    and Linux's -4.4%; in the headlines the walk runs after the round's other cases, here
+    alone, so what the earlier cases leave behind (a checkpoint backlog) is the remaining
+    candidate. The gate's walk row is referenced to hl-main's 2.0875 ms (report.rs).
+  - **Invalidations (3f).** 8 small-files samples on 8cfc841dd with the site counters: 70,733
+    to 70,753, split name 10,105, attrs 30,319, replace 30,209, touch 100 in the quietest
+    samples, against the simulator's whole case 10,101 / 30,303 / 30,202 / 0. The 127 beyond
+    the case's 606 are 100 touches, the same in each sample, and 27 names, attrs and replaces
+    from the operations outside the case directory (2 or 3 renames, 5 to 12 setattrs, 3
+    creates per sample). I1 held. Which call makes the 100 touches (a read's atime, a fill, a
+    FIFO) is not split; the simulator makes none.
+- **Journal merge (1e040bef6).** #3604 merged at 11:51 ET; origin/main was merged with main's
+  version kept where both changed the same lines (the journal on by default, the build-time
+  switch gone, #3604's review fix and test). After it the branch's kernel diff against main is
+  the front end and the DEV-299 changes only. The simulator now runs with the journal unless
+  `BREENFS_SIM_JOURNAL=0`.
 - **Simulator tools added:** `sys.<call>.<part>` (open.namei, open.create, unlink.fs,
   stat.cached); `holds.<label>` (mount-lock holds by phase); `invalidations_whole` and
   `invalidation_sites_whole` in the sitting's per-sample JSON. Cache-directory helpers
