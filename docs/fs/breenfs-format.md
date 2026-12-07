@@ -159,10 +159,14 @@ A failure in steps 3–6 writes no superblock, returns EIO and turns the mount r
 2. Valid slots that disagree on `fs_uuid` refuse the mount.
 3. *M* is the highest valid generation whose space root, and whose ROOT tree roots written in that generation, match
    their pointers (magic, CRC, address, generation, level, uuid, tree).
-4. A writable mount zeroes valid slots above *M*, and flushes, before its first commit, so an abandoned commit is
+4. With `INCOMPAT_JOURNAL`, the extent must be 1 to 65,536 blocks entirely within `[20, total_blocks - 4)`.
+   Its SPACE tree must contain the exact `(journal_start, REF, journal_blocks)` key with kind 4, refcount 1,
+   no data CRCs and an allocation generation between 1 and the slot generation. A CRC-valid slot rejected by
+   either check is logged with its generation. If a usable checkpoint survives, it is mounted read-only.
+5. A writable mount zeroes valid slots above *M*, and flushes, before its first commit, so an abandoned commit is
    never chosen later. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.5, not a measured result. -->
 
-There is no log to replay; orphan reclaim, pending trims (TRIM items) and DEAD reaping resume. Image writers write all eight slots, zeroing
+On a v1 volume, orphan reclaim, pending trims (TRIM items) and DEAD reaping resume without journal replay. Image writers write all eight slots, zeroing
 unused ones, so a stale superblock from an earlier image never wins. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.5, not a measured result. -->
 
 **fsync.** `fsync`, `fdatasync`, `syncfs`, `sync`, `msync(MS_SYNC)` and `O_SYNC`/`O_DSYNC` writes return after step
@@ -220,10 +224,11 @@ The feature masks are the version; v1 sets incompat bit 0, and ro_compat bit 0 (
 incompat bit; new superblock fields use the zero area behind a bit; the checker and extractor refuse unknown incompat
 bits. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.9, not a measured result. -->
 
-With journaling enabled, a writable mount converts a v1 volume when it can allocate a contiguous 8 MiB journal.
-Conversion is one-way. Once the mount publishes `INCOMPAT_JOURNAL`, kernels predating PR #3604 cannot mount the converted
-filesystem, even read-only. An older kernel can still see a stale v1 checkpoint until its superblock slot is reused, so an
-apparent mount after rollback can expose old data. A read-only mount of a v1 volume leaves it in v1.
+`breenfs-mkfs` puts an 8 MiB journal in a new volume unless given `--no-journal`. Existing v1 volumes remain
+writable in v1. To convert one in place, take the image offline and run `breenfs-convert IMAGE`, which requires an
+8 MiB contiguous free extent. Conversion is one-way. A kernel predating PR #3604 rejects journalled slots. If a v1
+checkpoint still survives and the older kernel mounts it writable, recovery erases the journalled slots and loses
+the commits made since conversion.
 
 ## 3. Invariants
 
@@ -432,4 +437,10 @@ DEAD has a zero-byte payload. FREE has an 8-byte `length` at offset 0. PENDING h
 
 `breenfs-check [--full] IMAGE` writes one finding per stdout line: `error <ID> <detail>` for an invariant violation, or `warning <detail>` for a warning. The ID is the invariant identifier from section 3. Exit status is exit 0 for a clean image, exit 1 for warnings only, exit 4 for any error, and exit 8 if the file is unreadable or no valid slot exists. Exit 8 takes precedence over the other statuses. Full mode checks data CRCs and the zero tail in F7; the ordinary mode checks the remaining image invariants. W1–W3 are harness-only and cannot be established from an image. <!-- claim-lint:ok: Normative format requirement; docs/fs/breenfs-design.md sections 2–3. -->
 
-Recovery reads slots A at blocks 16..19 and B at `total_blocks-4..total_blocks-1`. A slot passes the section 2.5 validity test only if its physical ring and slot match its fields and its generation, the supported format and the partition bounds. Disagreement of UUID among valid slots refuses recovery. For each candidate generation, validate the SPACE root against its pointer, then the ROOT tree roots written in that generation against their pointers; choose the highest candidate passing those checks as M. A valid higher slot is abandoned and is a warning; before a writable mount's first commit it is zeroed and flushed. If there is no valid slot, the checker exits 8. A node less than one quarter full is a warning. <!-- claim-lint:ok: Recovery and warning requirements are specified in docs/fs/breenfs-design.md sections 2.5 and 3, not measured results. -->
+Recovery reads slots A at blocks 16..19 and B at the partition's last four blocks. The checker applies the slot
+and journal rules from section 2.5 when determining which checkpoint is eligible for recovery.
+Disagreement of UUID among valid slots refuses recovery. The checker reports a rejected journal slot as an error
+and identifies the surviving read-only generation, when one exists. Other abandoned higher slots and nodes less
+than one quarter full are warnings. With no valid slot the checker exits 8, except that recognized copies
+rejected for malformed reserved fields retain their S1 finding and exit 4.
+<!-- claim-lint:ok: Recovery and warning requirements are specified in docs/fs/breenfs-design.md sections 2.5 and 3, not measured results. -->

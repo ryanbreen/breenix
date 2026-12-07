@@ -41,14 +41,28 @@ impl core::fmt::Display for Failure {
 }
 
 pub fn recover(device: &dyn BlockDevice, writable: bool) -> Result<Superblock, Error> {
-    recover_detailed(device, writable, None).map_err(|failure| failure.error)
+    recover_detailed(device, writable, None).map_err(|failure| failure.error)?.into_superblock(writable)
 }
 
 /// `recover` with the caller's cap on a below-R0 evaluation (DEV-251(1), DEV-259).
 /// The kernel's own mounts use `EVALUATION_CAP_NS` on the monotonic clock.
 pub fn recover_within(device: &dyn BlockDevice, writable: bool, expired: &dyn Fn() -> bool)
     -> Result<Superblock, Error> {
-    recover_capped(device, writable, None, Some(expired)).map_err(|failure| failure.error)
+    recover_capped(device, writable, None, Some(expired)).map_err(|failure| failure.error)?.into_superblock(writable)
+}
+
+pub(crate) struct Recovered {
+    pub(crate) superblock: Superblock,
+    pub(crate) journal_rejected: bool,
+}
+
+impl Recovered {
+    pub(crate) fn into_superblock(self, require_writable: bool) -> Result<Superblock, Error> {
+        if require_writable && self.journal_rejected {
+            return Err(Error::ReadOnly);
+        }
+        Ok(self.superblock)
+    }
 }
 
 /// The cap on a below-R0 schedule evaluation at writable mount (DEV-251(1), DEV-259).
@@ -103,9 +117,9 @@ impl Census {
     }
 }
 
-/// Count `sb`'s ROOT and FREE records and verify its journal allocation.
-/// An unreadable count leaves the writable decision to the evaluator.
-fn count_census(device: &dyn BlockDevice, sb: &Superblock) -> Result<Census, Error> {
+/// Count `sb`'s ROOT and FREE records. A missing or invalid journal REF
+/// disqualifies the slot; an unreadable count is left to the evaluator.
+fn count_census(device: &dyn BlockDevice, sb: &Superblock) -> Result<Option<Census>, Error> {
     let mut counted = Census::default();
     let journal = sb.journal();
     let mut journal_matched = journal.is_none();
@@ -125,23 +139,19 @@ fn count_census(device: &dyn BlockDevice, sb: &Superblock) -> Result<Census, Err
                 }
                 Err(_) => counted.unread = true,
             }
-        } else if key.item_type == format::REF
-            && journal.is_some_and(|j| key.object == j.start && key.offset == j.blocks)
-        {
-            let reference = format::Ref::decode(value).map_err(|error| match error {
-                format::Error::NoMemory => Error::from(error),
-                _ => Error::InvalidGeneration,
-            })?;
-            journal_matched = reference.kind == format::REF_KIND_JOURNAL
-                && reference.refcount == 1
-                && (1..=sb.generation).contains(&reference.alloc_generation);
+        } else if journal.is_some_and(|j| key == j.ref_key()) {
+            journal_matched = format::JournalFields::matches_ref(value, sb.generation);
         }
         Ok(())
     })?;
-    if !journal_matched {
-        return Err(Error::InvalidGeneration);
-    }
-    Ok(counted)
+    Ok(journal_matched.then_some(counted))
+}
+
+fn report_journal_rejection(block: u64, generation: u64, reason: &str) {
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    crate::serial_println!("[breenfs] skipped generation {generation} in slot block {block}: {reason}; read-only recovery");
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    let _ = (block, generation, reason);
 }
 
 /// The device's readers, for a writable recovery that commits while other
@@ -160,7 +170,7 @@ pub(crate) fn recover_detailed(
     device: &dyn BlockDevice,
     writable: bool,
     readers: Option<Readers<'_>>,
-) -> Result<Superblock, Failure> {
+) -> Result<Recovered, Failure> {
     recover_capped(device, writable, readers, None)
 }
 
@@ -171,7 +181,7 @@ fn recover_capped(
     writable: bool,
     readers: Option<Readers<'_>>,
     expired: Option<&dyn Fn() -> bool>,
-) -> Result<Superblock, Failure> {
+) -> Result<Recovered, Failure> {
     let total = commit::partition_blocks(device)
         .map_err(|e| Failure::new(e, "geometry", None, "supported-sector-size-and-length"))?;
     let mut slots = Vec::new();
@@ -180,19 +190,26 @@ fn recover_capped(
     slots.try_reserve_exact(8).and_then(|()| invalid.try_reserve_exact(8))
         .map_err(|e| Failure::new(no_memory(e), "superblock-read", None, "readable-slot"))?;
     let mut uuid = None;
+    let mut journal_rejected = false;
     for ring in 0..2 {
         for slot in 0..4 {
             let block = commit::slot_block(total, ring, slot);
             let bytes = commit::read(device, block, BLOCK_SIZE)
                 .map_err(|e| Failure::new(e, "superblock-read", block, "readable-slot"))?;
-            if !format::valid_superblock_slot(&bytes, total, ring, slot) {
-                if bytes.iter().any(|&b| b != 0) {
-                    invalid.push((block, slot));
+            let sb = match format::decode_superblock_slot(&bytes, total, ring, slot) {
+                Ok(sb) => sb,
+                Err(format::SlotError::JournalBounds { generation }) => {
+                    journal_rejected = true;
+                    report_journal_rejection(block, generation, "invalid journal bounds");
+                    continue;
                 }
-                continue;
-            }
-            let sb = Superblock::decode(&bytes)
-                .map_err(|e| Failure::new(e.into(), "superblock-decode", block, "valid-slot"))?;
+                Err(format::SlotError::Invalid(_)) => {
+                    if bytes.iter().any(|&b| b != 0) {
+                        invalid.push((block, slot));
+                    }
+                    continue;
+                }
+            };
             if let Some(expected) = uuid.filter(|&u| u != sb.fs_uuid) {
                 let mut failure = Failure::new(Error::UuidMismatch, "superblock-uuid", block, "matching-uuid");
                 failure.uuids = Some((expected, sb.fs_uuid));
@@ -203,22 +220,39 @@ fn recover_capped(
         }
     }
     slots.sort_by(|a, b| b.1.generation.cmp(&a.1.generation));
-    let mut chosen = None;
+    let mut chosen: Option<(u64, Superblock)> = None;
     let mut rejected = invalid.first().map(|&(block, _)| block);
     let mut census = Census::default();
     for (block, sb) in &slots {
+        if let Some((_, selected)) = &chosen {
+            if sb.generation < selected.generation {
+                break;
+            }
+            // A differing journal mirror would be overwritten by repair.
+            // Identical journal fields and SPACE pointers share one walk.
+            if sb.journal().is_none()
+                || (sb.journal() == selected.journal() && sb.space_root == selected.space_root)
+            {
+                continue;
+            }
+        }
         match count_census(device, sb) {
-            Ok(counted) => {
+            Ok(Some(counted)) if chosen.is_none() => {
                 census = counted;
                 chosen = Some((*block, sb.clone()));
-                break;
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                journal_rejected = true;
+                rejected = Some(*block);
+                report_journal_rejection(*block, sb.generation, "missing or invalid journal REF");
             }
             Err(Error::InvalidGeneration) => rejected = Some(sb.space_root.addr),
             Err(e) => return Err(Failure::new(e, "space-tree", sb.space_root.addr, "readable-roots")),
         }
     }
     let (chosen_block, mut chosen) = chosen.ok_or_else(|| Failure::new(Error::NoGeneration, "generation", rejected, "valid-generation"))?;
-    if writable {
+    if writable && !journal_rejected {
         if chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
             return Err(Failure::new(Error::ReadOnly, "writable-features", chosen_block, "writable-features"));
         }
@@ -280,29 +314,21 @@ fn recover_capped(
         if changed {
             device.flush().map_err(|_| Failure::new(Error::EIO, "superblock-flush", None, "durable-repair"))?;
         }
-        // BreenFS v2 (design 3.2): the journal's entries apply on top of M and
-        // are committed as M+1 before anything else writes; a mount with the
-        // journal feature gives a v1 volume its region.
+        // The journal's entries apply on top of M and are committed as M+1
+        // before the cleanup service opens its first transaction.
         let space = chosen.space_root.addr;
         if chosen.incompat & format::INCOMPAT_JOURNAL != 0 {
             let (replayed, _) = super::journal_apply::replay(device, chosen)
                 .map_err(|error| Failure::new(error, "journal-replay", space, "replayable-journal"))?;
             chosen = replayed;
-        } else if super::journal_apply::feature() {
-            // Without a contiguous run for the region the volume stays v1.
-            let converted = super::journal_apply::add_region(device, chosen.clone(), super::journal::DEFAULT_REGION_BLOCKS)
-                .map_err(|error| Failure::new(error, "journal-region", space, "allocatable-region"))?;
-            if let Some(converted) = converted {
-                chosen = converted;
-            }
         }
-        // The replay or the conversion committed M+1, so the cleanup
-        // service starts from M+1 and its certificate is priced there
+        // If replay committed M+1, the cleanup service starts from M+1
+        // and its certificate is priced there
         // (review Minor 2 on #3594). M's decision above still refused an
         // uncertifiable cut before any write.
         if chosen.generation != certified_from {
-            let census = count_census(device, &chosen)
-                .map_err(|error| Failure::new(error, "space-tree", chosen.space_root.addr, "readable-roots"))?;
+            let census = count_census(device, &chosen).and_then(|census| census.ok_or(Error::InvalidGeneration))
+                .map_err(|error| Failure::new(error, "space-tree", chosen.space_root.addr, "readable-roots-and-journal-ref"))?;
             single_root = census.roots == 1;
             certificate = price(&chosen, &census)?;
         }
@@ -327,14 +353,14 @@ fn recover_capped(
                 }
             })
             .map_err(|error| service_failure(error, "recovery-commit", space))?;
-            return Ok(chosen);
+            return Ok(Recovered { superblock: chosen, journal_rejected });
         }
         if single_root {
-            return Ok(chosen);
+            return Ok(Recovered { superblock: chosen, journal_rejected });
         }
         chosen = reclaim_orphans(device, chosen, &readers)?;
     }
-    Ok(chosen)
+    Ok(Recovered { superblock: chosen, journal_rejected })
 }
 
 /// Resume committed orphan work before exposing a writable mount, deleting a

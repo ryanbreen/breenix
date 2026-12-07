@@ -27,6 +27,7 @@ fn bit_flips_error_never_panic_and_checker_names_the_block() {
     let populated_path = dir.join("populated.img");
     let output = Command::new(env!("CARGO_BIN_FILE_BREENFS_breenfs-mkfs"))
         .args([
+            "--no-journal",
             "--size",
             "67108864",
             "--time",

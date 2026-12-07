@@ -824,6 +824,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         )?;
         Ok(files)
     }
+
+    /// Reserve the journal and put its coordinates in the first publication.
+    /// The formatter supplies a zeroed region.
+    pub fn allocate_initial_journal(&mut self) -> Result<format::JournalFields, Error> {
+        self.require_writable()?;
+        let blocks = super::journal::DEFAULT_REGION_BLOCKS;
+        let start = self.txn.allocate_journal(blocks)?;
+        Ok(format::JournalFields { start, blocks, seq: 1, head: 0, record: 0 })
+    }
+
     /// Import source timestamps after data and children, before mkfs publication.
     /// Later transactions must use setattr's normal ctime/btime semantics.
     pub fn set_initial_times(&mut self, ino: u64, times: [Time; 4]) -> Result<(), Error> {
@@ -895,8 +905,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             staged: None,
         })
     }
+    /// Attach the default tree for persistent-root binds, including read-only recovery.
     pub fn include_default_tree(&mut self) -> Result<(), Error> {
-        if self.root_id == 1 || !self.writable {
+        if self.root_id == 1 {
             return Err(Error::EINVAL);
         }
         let default = self.roots.get(&1).ok_or(Error::ENOENT)?.clone();

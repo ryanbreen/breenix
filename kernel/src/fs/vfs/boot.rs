@@ -196,6 +196,7 @@ fn mount_cutover(
     }
     entries.push(entry);
     let writer: Arc<dyn FileSystem> = writer;
+    let bind_flags = registry::MountFlags { read_only: writer.read_only()?, ..Default::default() };
     for (path, source_parent) in [
         ("/root", default),
         ("/etc", shared),
@@ -218,7 +219,7 @@ fn mount_cutover(
             id,
             path.as_bytes().to_vec(),
             "breenfs",
-            Default::default(),
+            bind_flags,
             registry::Backend::Fs(writer.clone()),
             source,
             Some((point.id, cover)),
@@ -238,7 +239,7 @@ impl ExplicitMount<'_> {
             self.id,
             self.path.as_bytes().to_vec(),
             fs.kind()?,
-            self.flags,
+            registry::MountFlags { read_only: self.flags.read_only || fs.read_only()?, ..self.flags },
             registry::Backend::Fs(fs.clone()),
             fs.root()?,
             self.cover,
@@ -280,6 +281,7 @@ pub(crate) fn format_volatile(device: &dyn BlockDevice) -> Result<(), Errno> {
     for (name, mode) in [(b"tmp".as_slice(), 0o1777), (b"run", 0o755)] {
         files.mkdir(2, name, mode, time).map_err(|_| Errno(EIO))?;
     }
+    // Boot-local RAM storage uses checkpoint publication and has no journal to replay.
     files.fsync(device, &mut Committer::format(sb)).map_err(|_| Errno(EIO))?;
     Ok(())
 }

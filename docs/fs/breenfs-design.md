@@ -301,10 +301,12 @@ otherwise. EIO from fsync leaves the outcome unknown, as POSIX permits. <!-- cla
 2. Valid slots that disagree on `fs_uuid` refuse the mount.
 3. *M* is the highest valid generation whose space root, and whose ROOT tree roots written in that generation, match
    their pointers (magic, CRC, address, generation, level, uuid, tree).
-4. A writable mount zeroes valid slots above *M*, writes *M*'s superblock to the slot of *M* in any ring where that
+4. A CRC-valid slot rejected for out-of-bounds journal fields or a missing or invalid journal REF is logged with its
+   generation. If a usable checkpoint survives, recovery mounts it read-only before any slot repair or reclamation.
+5. A writable mount zeroes valid slots above *M*, writes *M*'s superblock to the slot of *M* in any ring where that
    copy is missing or invalid, and flushes, before its first commit. A read-only mount changes nothing on disk. <!-- claim-lint:ok: Normative recovery contract in docs/fs/breenfs-design.md section 2.5, authorized by E24 coordinator ruling line 217 for #3020. -->
 
-There is no log to replay; orphan reclaim, pending trims (TRIM items) and DEAD reaping resume. Image writers write all eight slots, zeroing
+On a v1 volume, orphan reclaim, pending trims (TRIM items) and DEAD reaping resume without journal replay. Image writers write all eight slots, zeroing
 unused ones, so a stale superblock from an earlier image never wins. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.5, not a measured result. -->
 
 **fsync.** `fsync`, `fdatasync`, `syncfs`, `sync`, `msync(MS_SYNC)` and `O_SYNC`/`O_DSYNC` writes return after step
@@ -365,8 +367,11 @@ The feature masks are the version; v1 sets incompat bit 0, and ro_compat bit 0 (
 incompat bit; new superblock fields use the zero area behind a bit; the checker and extractor refuse unknown incompat
 bits. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.9, not a measured result. -->
 
-Writable mounts with journaling enabled can [convert v1 volumes to the journal format](breenfs-format.md#29-limits-features-and-versions).
-The conversion is one-way, so a kernel predating PR #3604 cannot mount a converted volume after a rollback.
+`breenfs-mkfs` puts an 8 MiB journal in a new volume unless given `--no-journal`. Existing v1 volumes remain
+writable in v1. To convert one in place, take the image offline and run `breenfs-convert IMAGE`, which requires an
+8 MiB contiguous free extent. Conversion is one-way. A kernel predating PR #3604 rejects journalled slots. If a v1
+checkpoint still survives and the older kernel mounts it writable, recovery erases the journalled slots and loses
+the commits made since conversion.
 
 ## 3. Invariants
 
