@@ -1758,6 +1758,24 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         local.checked_add(1).filter(|_| local >= 16 && local < STAGING_TREE).ok_or(Error::EMLINK)?;
         Ok((local, created_inode(inode, kind, dir, None, at, self.txn.generation())))
     }
+    /// A front-end create its unlink cancelled in the same open generation
+    /// (BreenFS v2 design 7.2), applied in the create's place: the tree's
+    /// inode number and the directory's next index advance and its times
+    /// move as the create's did, with no inode, entry or size change, so
+    /// the creates after it take the numbers and indices the overlay gave.
+    pub fn front_vanished(&mut self, dir: u64, ino: u64, at: Time) -> Result<(), Error> {
+        self.require_writable()?;
+        if self.tagged() || self.tag(dir) != 0 || self.tree(dir).next_inode != ino {
+            return Err(Error::EIO);
+        }
+        valid_time(at)?;
+        let mut parent = self.directory(dir)?;
+        parent.next_index = parent.next_index.checked_add(1).ok_or(Error::EMLINK)?;
+        parent.mtime = at;
+        parent.ctime = at;
+        self.put_inode(dir, parent)?;
+        self.follow(Follow::NextInode { dir, next: ino + 1 })
+    }
     /// The booted tree's next inode number.
     pub fn next_local_inode(&self) -> u64 { self.root.next_inode }
     /// The live SPACE root's level and node count.

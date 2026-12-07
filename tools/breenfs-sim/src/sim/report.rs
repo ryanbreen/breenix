@@ -149,8 +149,8 @@ pub fn print_table(run: &Value) {
         use crate::breenfs::front::counters as c;
         use std::sync::atomic::Ordering::Relaxed;
         println!(
-            "front: creates {}, unlinks {}, inode edits {}, applied at checkpoints {}, materialized {} ({} changes), full-list waits {}, declines {:?}, priced nodes {}, grant blocks settled at preparation {}",
-            c::CREATES.load(Relaxed), c::UNLINKS.load(Relaxed), c::INODE_EDITS.load(Relaxed),
+            "front: creates {}, unlinks {} ({} cancelled their create), inode edits {}, applied at checkpoints {}, materialized {} ({} changes), full-list waits {}, declines {:?}, priced nodes {}, grant blocks settled at preparation {}",
+            c::CREATES.load(Relaxed), c::UNLINKS.load(Relaxed), c::CANCELLED.load(Relaxed), c::INODE_EDITS.load(Relaxed),
             c::APPLIED_CHANGES.load(Relaxed), c::MATERIALIZED.load(Relaxed), c::MATERIALIZED_CHANGES.load(Relaxed),
             c::WAITS.load(Relaxed), c::DECLINES.each_ref().map(|d| d.load(Relaxed)),
             c::PRICED_NODES.load(Relaxed), c::SETTLED_BLOCKS.load(Relaxed),

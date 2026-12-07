@@ -33,6 +33,8 @@ pub mod counters {
     use core::sync::atomic::{AtomicU64, Ordering};
     pub static CREATES: AtomicU64 = AtomicU64::new(0);
     pub static UNLINKS: AtomicU64 = AtomicU64::new(0);
+    /// Unlinks that cancelled their file's create in the open generation.
+    pub static CANCELLED: AtomicU64 = AtomicU64::new(0);
     pub static INODE_EDITS: AtomicU64 = AtomicU64::new(0);
     pub static MATERIALIZED: AtomicU64 = AtomicU64::new(0);
     pub static MATERIALIZED_CHANGES: AtomicU64 = AtomicU64::new(0);
@@ -70,6 +72,34 @@ struct Named {
 struct Stored {
     inode: Inode,
     epoch: u64,
+    birth: Option<Birth>,
+}
+
+/// The deferred edits of one front-end-created file a cancellation can
+/// replace; a file with more is not cancelled.
+const BIRTH_EDITS: usize = 6;
+
+/// Where a file the open generation's front end created sits in the
+/// deferred list (design 7.2): its create's index and journal record
+/// number, and the indices of its inode edits since. Valid while the list
+/// keeps its indices: a freeze moves the list and a settle applies it, and
+/// each bumps the overlay's stamp.
+#[derive(Clone, Copy)]
+pub struct Birth {
+    pub create: usize,
+    pub record: u64,
+    edits: [usize; BIRTH_EDITS],
+    count: usize,
+    overflow: bool,
+    stamp: u64,
+}
+
+impl Birth {
+    /// The file's inode edits in the deferred list; no list when it has
+    /// more than a cancellation tracks.
+    pub fn edits(&self) -> Option<&[usize]> {
+        (!self.overflow).then(|| &self.edits[..self.count])
+    }
 }
 
 /// What the overlay says about a name.
@@ -90,6 +120,9 @@ pub struct Namespace {
     /// leads the tree's own counter while deferred creates are not applied.
     next_inode: OrderedMap<u64, u64>,
     epoch: u64,
+    /// A birth carries the stamp it was made under; a freeze or a settle
+    /// moves the stamp on, which ends the births made before it.
+    stamp: u64,
 }
 
 fn key(dir: u64, name: &[u8], out: &mut [u8; KEY_MAX]) -> usize {
@@ -164,8 +197,49 @@ impl Namespace {
         };
         self.names.range::<[u8], _>((Bound::Included(&low[..]), end))
     }
+    /// Set an inode (reserved room); an entry keeps its birth.
     pub fn set_inode(&mut self, ino: u64, inode: Inode) {
-        self.inodes.insert_reserved(ino, Stored { inode, epoch: self.epoch });
+        if let Some(stored) = self.inodes.get_mut(&ino) {
+            stored.inode = inode;
+            stored.epoch = self.epoch;
+            return;
+        }
+        self.inodes.insert_reserved(ino, Stored { inode, epoch: self.epoch, birth: None });
+    }
+    /// A file the front end creates (reserved room): its inode, and its
+    /// create's index in the deferred list and journal record number.
+    pub fn set_born(&mut self, ino: u64, inode: Inode, create: usize, record: u64) {
+        let birth = Birth { create, record, edits: [0; BIRTH_EDITS], count: 0, overflow: false, stamp: self.stamp };
+        self.inodes.insert_reserved(ino, Stored { inode, epoch: self.epoch, birth: Some(birth) });
+    }
+    /// An inode edit of `ino` at `index` of the deferred list.
+    pub fn note_edit(&mut self, ino: u64, index: usize) {
+        let stamp = self.stamp;
+        let Some(birth) = self.inodes.get_mut(&ino).and_then(|stored| stored.birth.as_mut()) else { return };
+        if birth.stamp != stamp {
+            return;
+        }
+        if birth.count == BIRTH_EDITS {
+            birth.overflow = true;
+        } else {
+            birth.edits[birth.count] = index;
+            birth.count += 1;
+        }
+    }
+    /// `ino`'s birth, if the deferred list still holds it at its indices.
+    pub fn birth(&self, ino: u64) -> Option<Birth> {
+        self.inodes.get(&ino)?.birth.filter(|birth| birth.stamp == self.stamp)
+    }
+    /// `ino`'s create was cancelled: it has no birth any more.
+    pub fn end_birth(&mut self, ino: u64) {
+        if let Some(stored) = self.inodes.get_mut(&ino) {
+            stored.birth = None;
+        }
+    }
+    /// The deferred list's indices move (a settle applies it): no birth
+    /// may be cancelled any more.
+    pub fn forget_births(&mut self) {
+        self.stamp += 1;
     }
     /// The next local inode number of tree `tag`: the larger of the
     /// overlay's and the tree's. The overlay's leads while its creates are
@@ -181,6 +255,7 @@ impl Namespace {
     /// The open generation froze: later changes belong to `epoch`.
     pub fn advance(&mut self, epoch: u64) {
         self.epoch = epoch;
+        self.stamp += 1;
     }
     /// Generation `epoch` installed: its changes are in the tree, so the
     /// entries no later generation set are dropped. The inode counters stay:
@@ -194,5 +269,6 @@ impl Namespace {
         self.names.clear();
         self.inodes.clear();
         self.next_inode.clear();
+        self.stamp += 1;
     }
 }

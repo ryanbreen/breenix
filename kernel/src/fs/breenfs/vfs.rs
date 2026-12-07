@@ -1529,6 +1529,9 @@ struct OpenFiles<W: Wait + 'static> {
     // writable journalled mount with `front::FEATURE` on.
     front: Option<super::front::Namespace>,
     front_deferred: Vec<Change>,
+    // Entries of `front_deferred` a cancellation emptied (`Cancelled`),
+    // which the list's bound does not count (design 7.2).
+    front_cancelled: usize,
     // A frozen generation N carries front-end changes. The open view is the
     // scratch fork of N's frozen view until N's install (and N+1's replay
     // after it) swaps N's next view in, and the fork lacks them. Settling
@@ -1636,7 +1639,7 @@ impl Change {
         use super::journal_apply::Record;
         let record = match *self {
             Self::Inode { ino, before, after } => Record::Inode { ino, before, after },
-            Self::Touch { .. } | Self::Open { .. } | Self::Retain(_) => return,
+            Self::Touch { .. } | Self::Open { .. } | Self::Retain(_) | Self::Vanished { .. } | Self::Cancelled => return,
             Self::Snapshot { ref name, read_only, id } => Record::Snapshot { name, read_only, id },
             Self::CreateRoot { ref name, at, id } => Record::CreateRoot { name, at, id },
             Self::RenameRoot { ref from, ref to } => Record::RenameRoot { from, to },
@@ -1767,6 +1770,12 @@ enum Change {
     // A batch of a pending trim, run before the file grows (DEV-97(3)).
     TrimStep { ino: u64 },
     Xattr { ino: u64, name: Vec<u8>, value: Option<Vec<u8>>, at: Time },
+    // A front-end create its unlink cancelled in the open generation (design
+    // 7.2), in the create's place, and a cancelled file's inode edit. Only
+    // in deferred lists and the replay log: the journal keeps the create's
+    // and the unlink's records, which replay to the same state.
+    Vanished { dir: u64, ino: u64, at: Time },
+    Cancelled,
 }
 impl Change {
     // Read in place: a refused replay starts again from the log's first
@@ -1819,6 +1828,8 @@ impl Change {
             // N's preparation may have run batches already; this one trims what is left.
             Self::TrimStep { ino } => files.trim_step(ino).map(|_| ()),
             Self::Xattr { ino, ref name, ref value, at } => files.xattr(ino, name, value.as_deref(), at),
+            Self::Vanished { dir, ino, at } => files.front_vanished(dir, ino, at),
+            Self::Cancelled => Ok(()),
         }
     }
 }
@@ -1865,7 +1876,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
                 Change::Create { target, .. } => {
                     bounds.growing_edits = bounds.growing_edits.saturating_add(3 + u64::from(target.is_some()));
                 }
-                Change::Inode { .. } | Change::Open { .. } | Change::Retain(_) => (),
+                Change::Inode { .. } | Change::Open { .. } | Change::Retain(_) | Change::Vanished { .. } | Change::Cancelled => (),
                 // The tighter bound covers simple creates and first writes.
                 // Other mutations can alter their replay paths and debt.
                 _ => self.replay_bounds = None,
@@ -1877,6 +1888,10 @@ impl<W: Wait + 'static> OpenFiles<W> {
     // method resolution prefers them to FilesView's through Deref.
     fn front_inode(&self, ino: u64) -> Option<Inode> {
         self.front.as_ref()?.inode(ino)
+    }
+    /// The deferred changes a checkpoint applies (`Cancelled` excluded).
+    fn front_live(&self) -> usize {
+        self.front_deferred.len() - self.front_cancelled
     }
     /// Whether the front end holds changes the open view's tree lacks.
     fn front_pending(&self) -> bool {
@@ -1984,9 +1999,10 @@ impl<W: Wait + 'static> OpenFiles<W> {
         let copy = self.copy(name)?;
         self.front_reserve(1, 2)?;
         prepare(ino, birth)?;
+        let (position, record) = (self.front_deferred.len(), self.journal.as_ref().map_or(0, JournalRecords::next));
         let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
         front.set_name(key, Some(ino), index);
-        front.set_inode(ino, birth);
+        front.set_born(ino, birth, position, record);
         front.set_inode(dir, parent);
         front.take_inode(0, local);
         super::front::counters::add(&super::front::counters::CREATES, 1);
@@ -2020,6 +2036,81 @@ impl<W: Wait + 'static> OpenFiles<W> {
         front.set_inode(dir, parent);
         super::front::counters::add(&super::front::counters::UNLINKS, 1);
         self.front_defer(Change::Remove { dir, name: copy, directory: false, at });
+        Ok(())
+    }
+    /// Whether `victim`'s last unlink cancels its create (design 7.2): the
+    /// open generation's front end created it, its create and inode edits
+    /// are still in the deferred list at the indices the overlay noted, and
+    /// no journal entry has taken its create's record, so no fsync (of it
+    /// or of any other file) made the create durable.
+    fn front_cancellable(&self, victim: u64) -> bool {
+        let Some(birth) = self.front.as_ref().and_then(|front| front.birth(victim)) else { return false };
+        birth.edits().is_some()
+            && self.journal.as_ref().is_some_and(|records| !records.refused && birth.record >= records.first)
+    }
+    /// A last unlink that cancels the file's create (`front_cancellable`):
+    /// the create's place in the deferred list takes `Vanished` (the
+    /// directory's index and times and the inode number advance as the
+    /// create's did), the file's inode edits become `Cancelled`, and the
+    /// unlink defers only the directory's inode change, so the checkpoint
+    /// writes no inode, entry or orphan for the file. The journal takes the
+    /// unlink's record as usual: with the create's record still unwritten,
+    /// a replay applies both or neither. The caller checked the victim as
+    /// for `front_unlink`.
+    #[allow(clippy::too_many_arguments)]
+    fn front_cancel(&mut self, dir: u64, name: &[u8], victim: u64, mut inode: Inode, mut after: Inode, at: Time)
+        -> Result<(), ops::Error>
+    {
+        if inode.nlink != 1 || inode.mode & 0o170000 == 0o040000 {
+            return Err(ops::Error::EINVAL);
+        }
+        super::ops::valid_name(name)?;
+        let before = after;
+        inode.nlink = 0;
+        inode.ctime = at;
+        after.size = after.size.checked_sub(1).ok_or(ops::Error::EIO)?;
+        after.mtime = at;
+        after.ctime = at;
+        let birth = self.front.as_ref().and_then(|front| front.birth(victim)).ok_or(ops::Error::EIO)?;
+        let edits = birth.edits().ok_or(ops::Error::EIO)?;
+        let created_at = match self.front_deferred.get(birth.create) {
+            Some(Change::Create { dir: created_in, name: created, ino, at, target: None, .. })
+                if *ino == victim && *created_in == dir && created[..] == *name => *at,
+            _ => return Err(ops::Error::EIO),
+        };
+        if edits.iter().any(|&index| !matches!(self.front_deferred.get(index),
+            Some(Change::Inode { ino, .. } | Change::Touch { ino, .. }) if *ino == victim))
+        {
+            return Err(ops::Error::EIO);
+        }
+        let key = super::front::Namespace::name_key(dir, name).map_err(|_| ops::Error::ENOMEM)?;
+        let copy = self.copy(name)?;
+        self.front_reserve(1, 2)?;
+        for &index in edits {
+            self.front_deferred[index] = Change::Cancelled;
+        }
+        self.front_deferred[birth.create] = Change::Vanished { dir, ino: victim, at: created_at };
+        let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+        front.set_name(key, None, 0);
+        front.set_inode(victim, inode);
+        front.end_birth(victim);
+        front.set_inode(dir, after);
+        super::front::counters::add(&super::front::counters::UNLINKS, 1);
+        super::front::counters::add(&super::front::counters::CANCELLED, 1);
+        if let Some(journal) = self.journal.as_mut() {
+            Change::Remove { dir, name: copy, directory: false, at }.journal(journal);
+        }
+        self.front_cancelled += edits.len();
+        // Neither `Vanished` nor this change moves the directory's size, so
+        // the tree's size is right after each change. The unlink sets the
+        // directory's times only; an inode change of the same directory at
+        // the list's end takes them instead of a new entry, since a merge of
+        // the two sets the same fields to the same values.
+        let times = |previous: Inode| Inode { mtime: at, ctime: at, ..previous };
+        match self.front_deferred.last_mut() {
+            Some(Change::Inode { ino, after: last, .. }) if *ino == dir => *last = times(*last),
+            _ => self.front_deferred.push(Change::Inode { ino: dir, before, after: times(before) }),
+        }
         Ok(())
     }
     /// A directory listing through the overlay (design 7): the tree's
@@ -2082,7 +2173,10 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// An inode the overlay holds is stored there, with its record.
     fn front_put_inode(&mut self, ino: u64, before: Inode, inode: Inode) -> Result<(), ops::Error> {
         self.front_reserve(0, 1)?;
-        self.front.as_mut().ok_or(ops::Error::EINVAL)?.set_inode(ino, inode);
+        let position = self.front_deferred.len();
+        let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+        front.set_inode(ino, inode);
+        front.note_edit(ino, position);
         super::front::counters::add(&super::front::counters::INODE_EDITS, 1);
         self.front_defer(Change::Inode { ino, before, after: inode });
         Ok(())
@@ -2093,6 +2187,9 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// applied and dropped from the list; the overlay still describes the
     /// rest, so a later call continues.
     fn front_materialize(&mut self) -> Result<(), ops::Error> {
+        // The list leaves its indices, applied or not: no create is
+        // cancelled after a settle.
+        if let Some(front) = self.front.as_mut() { front.forget_births(); }
         if let Some(frozen) = self.front_frozen.clone() {
             if self.front_in_flight {
                 for change in &frozen[self.front_frozen_applied..] {
@@ -2119,6 +2216,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         for change in list.drain(..applied) {
             self.log_change(change);
         }
+        self.front_cancelled = list.iter().filter(|change| matches!(change, Change::Cancelled)).count();
         self.front_deferred = list;
         super::front::counters::add(&super::front::counters::MATERIALIZED_CHANGES, applied as u64);
         result?;
@@ -2231,7 +2329,10 @@ impl<W: Wait + 'static> OpenFiles<W> {
             changed |= touched_inode(&mut inode, open);
             if changed {
                 self.front_reserve(0, 1)?;
-                self.front.as_mut().ok_or(ops::Error::EINVAL)?.set_inode(ino, inode);
+                let position = self.front_deferred.len();
+                let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+                front.set_inode(ino, inode);
+                front.note_edit(ino, position);
                 if let Some(journal) = self.journal.as_mut() {
                     journal.push(&super::journal_apply::Record::Times {
                         ino, atime: inode.atime, mtime: inode.mtime, ctime: inode.ctime,
@@ -3621,8 +3722,10 @@ impl<W: Wait> MountState<W> {
             Ok(())
         })
     }
+    /// The deferred list's bound counts the changes a checkpoint applies,
+    /// not the emptied entries (`Cancelled`), and caps the list at twice it.
     fn front_full(&self) -> bool {
-        self.files.front_deferred.len() >= FRONT_MAX
+        self.files.front_live() >= FRONT_MAX || self.files.front_deferred.len() >= 2 * FRONT_MAX
     }
     /// The front end's grant for one operation (BreenFS v2 design 7.1). A
     /// checkpoint applies the generation's deferred changes in one
@@ -3725,7 +3828,7 @@ impl<W: Wait> MountState<W> {
     /// or when the open generation's grants pass half the space above the
     /// reserve (`open_grants_due`).
     fn front_requests_publication(&self) {
-        if self.files.front_deferred.len() >= FRONT_REQUEST || self.open_grants_due() {
+        if self.files.front_live() >= FRONT_REQUEST || self.open_grants_due() {
             self.signal.requested.store(true, Ordering::Release);
         }
     }
@@ -5170,6 +5273,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     files, log: None, replay_bounds: None,
                     front: front_namespace,
                     front_deferred: Vec::new(),
+                    front_cancelled: 0,
                     front_in_flight: false,
                     front_frozen: None,
                     front_frozen_applied: 0,
@@ -6137,6 +6241,19 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Ok(FrontStep::Declined(state));
         }
         state.root_change(dir, &self.inner.root_frozen)?;
+        // A file this open generation created, with its create not yet in an
+        // entry: the unlink cancels the create and needs no grant (design 7.2).
+        if state.files.front_cancellable(victim) {
+            let _edit = self.inner.costs.span(CostOp::Unlink, CostPhase::Edit);
+            state.path_cache.invalidate_name(dir, name, false);
+            state.files.front_cancel(dir, name, victim, inode, parent_inode, now()).map_err(errno)?;
+            state.edited(&[dir, victim], Ok(()))?;
+            let orphan = Self::take_orphan_cache_pin(&mut state, victim);
+            state.forget_unlinked_cache(victim);
+            drop(state);
+            drop(orphan);
+            return Ok(FrontStep::Done(Ok(())));
+        }
         let grant = {
             let _reservation = self.inner.costs.span(CostOp::Unlink, CostPhase::Reservation);
             match state.front_grant(FRONT_UNLINK_KEYS, &[dir, victim, ops::ORPHAN_OBJECT], Operation::Unlink) {
@@ -8085,6 +8202,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state.files.log = Some(ReplayLog::watched(recorded.clone()));
         // The freeze runs with no replay pending, so N-1's list has landed.
         *Arc::get_mut(&mut front).ok_or(Errno(EIO))? = core::mem::take(&mut state.files.front_deferred);
+        state.files.front_cancelled = 0;
         if !front.is_empty() {
             state.files.front_in_flight = true;
             state.files.front_frozen = Some(front.clone());
