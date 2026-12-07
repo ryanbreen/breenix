@@ -54,8 +54,9 @@ guest before training.
 ## Proof
 
 Each comparison uses its own detached `origin/main` and candidate rig run.
-Each run uses its own Linux guest, three alternating round pairs and one bcc
-sample in each pair. The [rig](../../userland/bbench/RIG.md#paired-rounds-under-load)
+Each run uses its own Linux guest and three alternating round pairs. Each
+pair takes one bcc sample and five samples of each other row. The
+[rig](../../userland/bbench/RIG.md#paired-rounds-under-load)
 computes the median of the three matched round ratios. The 95% bootstrap
 intervals enumerate all 27 resamples with replacement. Touching or overlapping
 intervals count as `no change`. Only disjoint intervals establish a direction.
