@@ -305,9 +305,18 @@ pub mod measurement {
     pub fn fix_dirtyable<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, frames: u64) {
         fs.inner.state.lock().dirty_charge.pool().fix_dirtyable(frames);
     }
+    /// The limits follow the frames charged, as the kernel's do: `frames`
+    /// less the pool's charge (tools/breenfs-sim).
+    pub fn dirtyable_follows_charge<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, follow: bool) {
+        fs.inner.state.lock().dirty_charge.pool().follow_charge(follow);
+    }
     /// The mount's journal region (start block, blocks), when it has one.
     pub fn journal_region<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> Option<(u64, u64)> {
         fs.inner.state.lock().journal.as_ref().map(|journal| (journal.start, journal.blocks))
+    }
+    /// The journal's next entry: its virtual position and sequence number.
+    pub fn journal_head<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> Option<(u64, u64)> {
+        fs.inner.state.lock().journal.as_ref().map(|journal| (journal.head(), journal.next_seq()))
     }
     /// A check's thread runs `fs`'s worker passes: admission waits for them
     /// instead of standing in for the worker.
@@ -7341,8 +7350,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // them at replay (design 4.1).
         let frozen = pending.as_ref().filter(|_| !journal.frozen_logged);
         let layers = frozen.map(|pages| &pages.nodes).into_iter().chain(core::iter::once(&*dirty));
-        // DEV-297(5c), measurement only (`journal_apply::per_file`): the
-        // fsynced file's pages and those of each file a buffered rename moved.
+        // DEV-297(5c) (`journal_apply::per_file`, on by default): the fsynced
+        // file's pages and those of each file a buffered rename moved.
         let only = if super::journal_apply::per_file() {
             let found = super::journal_apply::entry_files(node.ino, &records.bytes,
                 |dir, name| files.lookup(dir, name).ok());

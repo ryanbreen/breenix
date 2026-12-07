@@ -312,11 +312,11 @@ The simulator measures the mount-lock hold: in the fsync case 4.9 us per fsync, 
 105.8 us in M1, whose entry write and flush ran under the lock. fsync's own latency is
 unchanged (0.103 ms), since the bbench rows run one thread.
 
-### 3.9 Per-file entries (M2, measured and off)
+### 3.9 Per-file entries (M2, on with the journal)
 
 DEV-297(5c) asks that fsync log only the fsynced file's pages and the namespace records it
-depends on. This round implements the data half behind `journal_apply::PER_FILE` (off in the
-kernel; `BREENFS_SIM_PER_FILE=1` in the simulator): the entry still takes the whole record
+depends on. `journal_apply::PER_FILE` (on by default; `BREENFS_SIM_PER_FILE=0` in the simulator gives
+M1's entries) implements the data half: the entry still takes the whole record
 buffer, but carries DATA only for the fsynced file and for each file a buffered RENAME moved
 (3.6). Other files' pages stay unlogged and reach the media at the next checkpoint or in the
 entry of their own fsync.
@@ -342,10 +342,22 @@ to another file that was not fsynced before the fsynced operation, in two famili
   but the earlier overwrite of `a` does not, so the recovered state is no operation's.
 
 3.1's statement already allows the second family ("data written without fsync can recover
-without the bytes whose writeback had not completed"), and arguably the first. The checker
-enforces the stronger whole-state rule, which M1's entries meet by logging each dirty file.
-Per-file entries and the whole-state rule cannot both hold, so which one M2 keeps is open
-question 8; the checker is unchanged.
+without the bytes whose writeback had not completed"), and the first, since bytes past a
+file's old size read back as 0x00. Per-file entries and the whole-state rule cannot both hold.
+Decision (open question 8, option b): M2 keeps per-file entries, and the crash checker applies
+3.1's statement to them. A recovered image passes when its names, kinds, link counts and sizes
+are those of one state P in the allowed range, and each regular file's byte at each offset is
+that file's byte (0x00 past its size) at some state between its last acknowledged fsync's and
+P (`crash.rs` `allowed_per_file`). With M1's entries the checker keeps the whole-state rule.
+The full crash set then passes, 6,509 images with 0 failures, 274 of them by the per-file rule
+alone; the fault sites and ENOSPC cases pass with it.
+
+Two fault checks changed with it. `node-read` faults a checkpoint, and the fsync after it
+logs `a` only, so another file's append recovers at its new size with 0x00 bytes: the site now
+accepts the per-file rule. `journal-scan` read the entry at the region's start, which is the
+base volume's own fsync's (the ring does not restart at a checkpoint), so it refused an
+allocation of that older entry's size; it passed before only because another 16 KiB
+allocation happened during recovery. It now reads the fsync's entry at the ring's head.
 
 ## 4. The replay reserve
 
@@ -768,7 +780,8 @@ constants are confirmed against btree.rs before D10 retires.
    the writer's published checkpoints, not its journal-only fsyncs. M2's sequence-addressed
    records could let such a mount replay the entries after the published checkpoint, at the
    cost of re-reading the region at each publication.
-8. **Per-file entries against the whole-state crash rule (3.9).** Options: (a) keep M1's
+8. **Per-file entries against the whole-state crash rule (3.9).** Decided this round as (b),
+   recorded for review. Options: (a) keep M1's
    rule (each entry logs each dirty file; K concurrent writers cost about K x 4 KiB per
    fsync, 0.119 ms at K = 8 against 0.103); (b) adopt 3.1's statement as the checker's rule
    (namespace operations a prefix, each file's bytes at least its last fsync's, any file's
@@ -776,10 +789,9 @@ constants are confirmed against btree.rs before D10 retires.
    also hold back other files' size records until their bytes are logged, which removes the
    first family but not the second. The recommendation is (b), since 3.1 is the contract
    already written and the second family is the ordinary cost of per-file durability.
-9. **A simulator that overlaps the checkpoint with fsync.** Today freeze-to-install is one
-   worker pass, so the frozen-window gains of 5b are measured by the host test alone. Splitting
-   the worker pass at the device writes would let the rows show them; it changes each row's
-   worker timeline, so it needs a calibration rerun.
+9. **A simulator that overlaps the checkpoint with fsync.** Done: the worker passes run on
+   a second host thread that hands over at each device wait and contended lock (design 9.3,
+   iterations 33-34); the gate was rerun with it.
 10. **The mmap row.** Rig check 1 has no file-map profile, and its figure includes mapping
    setup outside the filesystem. A rig sitting that profiles the file-map case, or a gate row
    for the FS part only, is needed before an mmap number can be quoted.

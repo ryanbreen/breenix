@@ -49,10 +49,11 @@ pub fn main() -> i32 {
     if std::env::var_os("BREENFS_SIM_JOURNAL").is_some_and(|v| v == "1") {
         crate::breenfs::journal_apply::FEATURE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    // BREENFS_SIM_PER_FILE=1: an fsync's entry carries only the fsynced
-    // file's pages and those of renamed files (DEV-297(5c), design 3.9).
-    if std::env::var_os("BREENFS_SIM_PER_FILE").is_some_and(|v| v == "1") {
-        crate::breenfs::journal_apply::PER_FILE.store(true, std::sync::atomic::Ordering::Relaxed);
+    // BREENFS_SIM_PER_FILE=0: an fsync's entry carries each dirty file's
+    // pages (M1) instead of the fsynced file's and renamed files' (DEV-297(5c),
+    // design 3.9, the default).
+    if std::env::var_os("BREENFS_SIM_PER_FILE").is_some_and(|v| v == "0") {
+        crate::breenfs::journal_apply::PER_FILE.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     engine::install();
     counters::start();

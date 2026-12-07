@@ -261,6 +261,9 @@ impl World {
         let id = mount::allocate_id()?;
         let fs = Fs::mount_writable(disk.clone(), cache, id, 1)?;
         measurement::fix_dirtyable(&fs, costs::DIRTYABLE_FRAMES);
+        // As the kernel's limits do (dirty_pool.rs CachedLimits): dirty pages
+        // hold frames that are neither free nor clean cache.
+        measurement::dirtyable_follows_charge(&fs, true);
         // The other writer mounts: a volatile volume sharing the pool, one
         // dirty page each for the whole run (its worker does not run here).
         let mut others = Vec::new();

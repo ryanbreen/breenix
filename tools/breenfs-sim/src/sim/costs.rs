@@ -106,7 +106,7 @@ pub const CREDS_SNAPSHOT_NS: u64 = 113 - 2 * 5 - 9;
 
 /// The kernel's pathname copy from user memory, with its user-pointer checks
 /// (stat.copy-in, 77 ns less its uaccess tally and its mark). It replaces
-/// the host's native run of the same copy, which checks nothing.
+/// the host's native run of the same copy, which runs no pointer checks.
 pub const PATH_COPY_IN_NS: u64 = 77 - 5 - 9;
 
 /// read's copy of each 4 KiB page into the user buffer, timed by PC samples

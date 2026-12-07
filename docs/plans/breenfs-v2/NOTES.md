@@ -161,18 +161,24 @@ end of this round, for a fresh session:
 - **5b, sequence-addressed records (done):** ring region, record numbers, superblock
   `journal_head`/`journal_record` at bytes 320/328, fsync during a frozen checkpoint (design
   3.7). Host test `journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome`.
-- **5c, per-file entries (measured, off):** `journal_apply::PER_FILE`. With 8 other writers,
-  8,320 against 41,088 bytes and 0.103 against 0.119 ms per fsync; on, the full crash set
-  fails 274 of 6,509 images on the whole-state prefix rule (design 3.9, open question 8).
-  The decision for review is the crash rule, not the code.
+- **5c, per-file entries (on by default since iteration 36):** `journal_apply::PER_FILE`. With 8
+  other writers, 8,320 against 41,088 bytes and 0.103 against 0.119 ms per fsync. The crash
+  checker applies design 3.1's statement to them (`allowed_per_file`, open question 8 decided
+  as option b): full set 6,509/0, 274 by that rule only. `BREENFS_SIM_PER_FILE=0` gives M1's
+  entries and the whole-state rule.
 - **5a, out-of-line data (not started):** design 3.3 and 3.4 hold the plan. It needs extent
   writes of data outside a checkpoint, the `DataComplete` token type, and a crash mode that
   reorders writes within a flush epoch (`tools/breenfs-sim/src/sim/crash.rs` builds subsets
   per flush boundary; reordering is a new subset family).
 - **Front end (not started):** design 10.2 gives floors from the measured breakdown.
-- **Simulator limit found:** a checkpoint's freeze-to-install runs as one worker pass between
-  foreground calls, so row timings cannot show 5b's or 5d's concurrency gains, and the crash
-  suite does not fsync inside a frozen window (host tests cover that path).
+- **Overlapped worker (iteration 33):** the worker passes run on a second host thread
+  (`engine::overlap`, `world.rs` `OverlapWorker`), handing the virtual clock over at device
+  waits and contended locks; `BREENFS_SIM_OVERLAP=0` restores the inline passes. The `warmed`
+  sitting in `full` reproduces the rig profile's grant backlog (3 small-files commits per
+  sample). The crash suite still does not fsync inside a frozen window (host tests cover it).
+- **Fault checks fixed (iteration 36):** `journal-scan` had read the base volume's old entry
+  at the region's start and passed by an unrelated allocation; it now reads the fsync's entry
+  at the ring's head. `node-read` takes the per-file rule.
 
 ## Findings carried from closed issues
 

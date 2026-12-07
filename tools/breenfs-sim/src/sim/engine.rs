@@ -261,7 +261,7 @@ struct Global(RefCell<Engine>);
 // the engine only while `Baton::turn` names it, and the handoff goes through
 // a Mutex, which orders the two threads' accesses.
 unsafe impl Sync for Global {}
-// SAFETY: as above; the engine is never used by two threads at once.
+// SAFETY: as above; one thread at a time holds the baton that uses the engine.
 unsafe impl Send for Global {}
 impl Global {
     fn with<R>(&self, f: impl FnOnce(&RefCell<Engine>) -> R) -> R {
@@ -692,7 +692,7 @@ pub fn worker_due(now: u64) -> Option<u64> {
 /// Overlap mode: the running line cannot go on (a contended lock, or a wait
 /// for the other line's progress). The baton goes to the other line, and
 /// this line's clock moves to where the other stood when it hands back.
-/// False when nothing can make progress for it (the caller falls back).
+/// False when neither line can make progress for it (the caller falls back).
 pub fn contend() -> bool {
     if !overlap::active() {
         return false;

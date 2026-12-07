@@ -52,6 +52,9 @@ pub(super) struct DirtyPool {
     /// check, so `limit` and `background` are constants of the fixture.
     #[cfg(test)]
     dirtyable: AtomicU64,
+    /// Host checks: whether the frames charged come off `dirtyable`.
+    #[cfg(test)]
+    follow_charge: core::sync::atomic::AtomicBool,
 }
 
 /// The kernel's pool, shared by the kernel's mounts.
@@ -82,6 +85,8 @@ impl DirtyPool {
             limits: CachedLimits::new(),
             #[cfg(test)]
             dirtyable: AtomicU64::new(HOST_DIRTYABLE),
+            #[cfg(test)]
+            follow_charge: core::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -110,14 +115,24 @@ impl DirtyPool {
         self.limits.get(&self.count)
     }
 
+    /// Host checks: the fixed frames, less the frames charged now when the
+    /// check asked to follow the charge as the kernel's `CachedLimits` does
+    /// (dirty pages hold frames that are neither free nor clean cache).
     #[cfg(test)]
     pub(super) fn limits(&self) -> Limits {
-        Limits::from_dirtyable(self.dirtyable.load(Ordering::Acquire), 0)
+        let base = self.dirtyable.load(Ordering::Acquire);
+        let held = if self.follow_charge.load(Ordering::Acquire) { self.count.charged() } else { 0 };
+        Limits::from_dirtyable(base.saturating_sub(held), 0)
     }
 
     #[cfg(test)]
     pub(super) fn fix_dirtyable(&self, frames: u64) {
         self.dirtyable.store(frames, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(super) fn follow_charge(&self, follow: bool) {
+        self.follow_charge.store(follow, Ordering::Release);
     }
 
     /// A writer parked because its charge did not fit.

@@ -23,12 +23,13 @@ pub fn feature() -> bool {
     FEATURE.load(Ordering::Relaxed)
 }
 
-/// DEV-297(5c), for measurement and design review: an fsync's entry
-/// carries the fsynced file's pages and those of each file a buffered
-/// rename moved, not each dirty file's. Off in the kernel: with it the
-/// recovered state is a prefix of the namespace operations but not of the
-/// data writes (design 3.9), which the crash checker's prefix rule refuses.
-pub static PER_FILE: AtomicBool = AtomicBool::new(false);
+/// DEV-297(5c): an fsync's entry carries the fsynced file's pages and those
+/// of each file a buffered rename moved, not each dirty file's. The
+/// recovered state is then a prefix of the namespace operations, with each
+/// file's data at least its last fsync's and no newer than that prefix
+/// (design 3.1's statement, which the crash checker applies to these entries,
+/// design 3.9). On with the journal; off gives M1's entries.
+pub static PER_FILE: AtomicBool = AtomicBool::new(true);
 
 pub fn per_file() -> bool {
     PER_FILE.load(Ordering::Relaxed)

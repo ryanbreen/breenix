@@ -170,9 +170,18 @@ fn fnv(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
+/// Each regular file's bytes, by inode number.
+type Contents = BTreeMap<u64, Vec<u8>>;
+
 /// The namespace under the root, with each file's attributes and a hash of
 /// its contents (timestamps excluded).
 fn snapshot(fs: &dyn FileSystem) -> Result<State, Errno> {
+    snapshot_full(fs).map(|(state, _)| state)
+}
+
+/// `snapshot`, with each regular file's bytes.
+fn snapshot_full(fs: &dyn FileSystem) -> Result<(State, Contents), Errno> {
+    let mut contents = Contents::new();
     let mut state = State::new();
     let mut dirs = vec![(String::new(), fs.root()?)];
     while let Some((path, dir)) = dirs.pop() {
@@ -190,6 +199,7 @@ fn snapshot(fs: &dyn FileSystem) -> Result<State, Errno> {
                 NodeKind::Regular => {
                     let node = fs.open(ino)?;
                     let mut buffer = vec![0u8; 64 << 10];
+                    let mut bytes = Vec::new();
                     let mut offset = 0;
                     while offset < attrs.size {
                         let n = fs.read(&node, offset, &mut buffer)?;
@@ -197,18 +207,57 @@ fn snapshot(fs: &dyn FileSystem) -> Result<State, Errno> {
                             break;
                         }
                         fnv(&mut data, &buffer[..n]);
+                        bytes.extend_from_slice(&buffer[..n]);
                         offset += n as u64;
                     }
                     if offset != attrs.size {
                         data ^= 0xdead;
                     }
+                    contents.insert(ino, bytes);
                 }
                 _ => {}
             }
             state.insert(child, Entry { ino, kind: attrs.kind as u8, nlink: attrs.nlink, size: attrs.size, data });
         }
     }
-    Ok(state)
+    Ok((state, contents))
+}
+
+/// Design 3.1's statement as a check, for per-file entries (design 3.9,
+/// open question 8 option b). The recovered namespace, sizes included,
+/// equals some state P in `lo..=hi`; each regular file's byte at each
+/// offset is that inode's byte (0x00 past its size) at some state from
+/// `floor[ino]` (its last acknowledged fsync's state, else the first) to P.
+/// So file data may lag the namespace but not lead it, and does not fall
+/// behind an acknowledged fsync of that file.
+fn allowed_per_file(
+    recovered: &State,
+    bytes: &Contents,
+    states: &[State],
+    contents: &[Contents],
+    lo: usize,
+    hi: usize,
+    floor: &BTreeMap<u64, usize>,
+) -> bool {
+    let same_names = |a: &State, b: &State| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|((pa, ea), (pb, eb))| {
+                pa == pb && ea.ino == eb.ino && ea.kind == eb.kind && ea.nlink == eb.nlink && ea.size == eb.size
+            })
+    };
+    (lo..=hi.max(lo)).any(|p| {
+        same_names(recovered, &states[p])
+            && recovered.values().filter(|e| e.kind == NodeKind::Regular as u8).all(|entry| {
+                let Some(data) = bytes.get(&entry.ino) else { return false };
+                let from = floor.get(&entry.ino).copied().unwrap_or(0).min(p);
+                data.iter().enumerate().all(|(offset, &byte)| {
+                    (from..=p).any(|k| {
+                        let at = contents[k].get(&entry.ino).map_or(0, |old| old.get(offset).copied().unwrap_or(0));
+                        at == byte
+                    })
+                })
+            })
+    })
 }
 
 /// breenfs-check runs, a few at a time.
@@ -357,6 +406,8 @@ struct Recorded {
     /// change to that path's entry before the fsync (POSIX promises the
     /// file, not the volume).
     need: Vec<usize>,
+    /// Each state's file bytes, for the per-file rule.
+    contents: Vec<Contents>,
 }
 
 /// The first state holding the last change to `path`'s entry made before op `k`.
@@ -368,7 +419,8 @@ fn first_with(states: &[State], path: &str, k: usize) -> usize {
 fn record(base: &SimDisk, ops: &[Op]) -> Result<Recorded, String> {
     let disk = Arc::new(base.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
-    let mut states = vec![snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?];
+    let (first, first_bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+    let (mut states, mut contents) = (vec![first], vec![first_bytes]);
     disk.track();
     let (mut starts, mut ends, mut acked) = (Vec::new(), Vec::new(), Vec::new());
     for (seq, &op) in ops.iter().enumerate() {
@@ -376,11 +428,12 @@ fn record(base: &SimDisk, ops: &[Op]) -> Result<Recorded, String> {
         let result = apply(&fs, op, seq);
         ends.push(disk.position());
         acked.push(matches!(op, Op::Fsync(_)) && result.is_ok());
-        let state = snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+        let (state, bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
         if result.is_err() && state != states[states.len() - 1] {
             return Err(format!("{op:?} failed with {:?} but changed the namespace", result.err()));
         }
         states.push(state);
+        contents.push(bytes);
     }
     let track = disk.take_track().unwrap();
     drop(fs);
@@ -392,7 +445,7 @@ fn record(base: &SimDisk, ops: &[Op]) -> Result<Recorded, String> {
             _ => 0,
         })
         .collect();
-    Ok(Recorded { track, states, starts, ends, acked, need })
+    Ok(Recorded { track, states, starts, ends, acked, need, contents })
 }
 
 /// The bounded family of crash images at one flush boundary: (label, kept writes).
@@ -451,7 +504,7 @@ pub fn run(set: &str) -> Value {
     let selftest = std::env::var_os("BREENFS_SIM_CRASH_SELFTEST").is_some();
     // Recovered states past the initial one, and images whose allowed range
     // the fsync bound narrowed.
-    let (mut advanced, mut bounded) = (0usize, 0usize);
+    let (mut advanced, mut bounded, mut per_file_only) = (0usize, 0usize, 0usize);
     for (index, ops) in workloads(set).iter().enumerate() {
         let name = format!("w{index} {ops:?}");
         let recorded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(&base, ops))) {
@@ -479,6 +532,20 @@ pub fn run(set: &str) -> Value {
                 .max()
                 .unwrap_or(0);
             let hi = (0..ops.len()).filter(|&k| recorded.starts[k].1 <= boundary).map(|k| k + 1).max().unwrap_or(0);
+            // Per inode, the state its last acknowledged fsync made durable
+            // (the per-file rule's floor).
+            let mut floor = BTreeMap::new();
+            for k in 0..ops.len() {
+                if let Op::Fsync(path) = ops[k] {
+                    if recorded.acked[k] && recorded.ends[k].1 <= boundary && recorded.ends[k].0 <= durable {
+                        let need = recorded.need[k];
+                        if let Some(entry) = recorded.states[need].get(&format!("/{path}")) {
+                            let at = floor.entry(entry.ino).or_insert(0);
+                            *at = (*at).max(need);
+                        }
+                    }
+                }
+            }
             // The negative control: a device that loses everything since its
             // second-to-last completed flush. Acknowledged fsyncs must then
             // be reported lost.
@@ -498,9 +565,17 @@ pub fn run(set: &str) -> Value {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
                     let disk = Arc::new(disk);
                     let fs = mount_disk(disk.clone()).map_err(|e| format!("recovery mount: errno {}", e.0))?;
-                    let state = snapshot(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
+                    let (state, bytes) =
+                        snapshot_full(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
                     advanced += usize::from(state != recorded.states[0]);
-                    if !recorded.states[lo..=hi.max(lo)].contains(&state) {
+                    let whole = recorded.states[lo..=hi.max(lo)].contains(&state);
+                    // Per-file entries are checked against design 3.1's
+                    // statement; M1's entries against the whole-state rule.
+                    let per_file = !whole
+                        && crate::breenfs::journal_apply::per_file()
+                        && allowed_per_file(&state, &bytes, &recorded.states, &recorded.contents, lo, hi, &floor);
+                    per_file_only += usize::from(per_file);
+                    if !whole && !per_file {
                         let matched = recorded.states.iter().position(|s| *s == state);
                         return Err(format!("recovered state matches op {matched:?}, allowed {lo}..={hi}: {state:?}"));
                     }
@@ -537,6 +612,7 @@ pub fn run(set: &str) -> Value {
         "rename_cases": renames,
         "recovered_past_start": advanced,
         "fsync_bounded": bounded,
+        "per_file_rule_only": per_file_only,
         "journal_replays": crate::breenfs::journal_apply::REPLAYS.load(std::sync::atomic::Ordering::Relaxed),
         "journal_entries_replayed": crate::breenfs::journal_apply::REPLAYED_ENTRIES.load(std::sync::atomic::Ordering::Relaxed),
         "journal_data_skipped": crate::breenfs::journal_apply::REPLAY_SKIPPED_DATA.load(std::sync::atomic::Ordering::Relaxed),
@@ -834,8 +910,9 @@ fn read_only_replay() -> Result<Value, String> {
         apply(&fs, op, 400 + seq).map_err(|e| format!("{op:?}: errno {}", e.0))?;
     }
     let acknowledged = snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
-    drop(fs);
+    // Power is lost right after the acknowledgement, before any unmount.
     let crashed = Arc::new(disk.fork());
+    drop(fs);
     crashed.track();
     let cache = Arc::new(BufferCache::with_capacity(YieldWait, bound_for_memory(256 << 20)));
     let ro = Fs::mount(crashed.clone(), cache, mount::allocate_id().map_err(|e| format!("id: errno {}", e.0))?, 1)
@@ -1047,18 +1124,29 @@ fn journal_scan_fault() -> Result<Value, String> {
     use crate::breenfs::journal::Header;
     let disk = Arc::new(base_volume()?.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
-    // No entry precedes the fsync's on this fresh ring, so it is at the ring's start.
-    for (seq, op) in [Op::Background, Op::Append("a", 16384), Op::Fsync("a")].into_iter().enumerate() {
+    for (seq, op) in [Op::Background, Op::Append("a", 16384)].into_iter().enumerate() {
         apply(&fs, op, 300 + seq).map_err(|e| format!("{op:?}: errno {}", e.0))?;
     }
+    // The fsync's entry goes at the ring's head, or at the next lap's start
+    // when it does not fit before the region's end. The base volume's own
+    // fsync left an older entry at the region's start.
+    let (head, seq) = measurement::journal_head(&fs).ok_or("the mount has no journal region")?;
+    apply(&fs, Op::Fsync("a"), 302).map_err(|e| format!("fsync: errno {}", e.0))?;
     let acknowledged = entry_of(fs.as_ref(), "a").map_err(|e| format!("read back: errno {}", e.0))?;
-    let (start, _) = measurement::journal_region(&fs).ok_or("the mount has no journal region")?;
-    drop(fs);
+    let (start, blocks) = measurement::journal_region(&fs).ok_or("the mount has no journal region")?;
+    // The crash is right after the acknowledgement: an unmount may commit a
+    // checkpoint (pages no entry holds), and then recovery reads no entry.
     let crashed = Arc::new(disk.fork());
+    drop(fs);
     let per_block = BLOCK_SIZE / super::disk::SECTOR;
     let mut first = vec![0u8; BLOCK_SIZE];
-    crashed.read_blocks(start * per_block as u64, per_block, &mut first).map_err(|e| format!("read entry: {e:?}"))?;
-    let entry = Header::parse(&first).ok_or("no journal entry at the region's start")?;
+    let mut entry = None;
+    for at in [head % blocks, 0] {
+        crashed.read_blocks((start + at) * per_block as u64, per_block, &mut first).map_err(|e| format!("read entry: {e:?}"))?;
+        entry = Header::parse(&first).filter(|h| h.seq == seq);
+        if entry.is_some() { break; }
+    }
+    let entry = entry.ok_or(format!("no journal entry {seq} at the ring's head"))?;
     let entry_bytes = entry.blocks as usize * BLOCK_SIZE;
     let (refused, reached) = measurement::refuse_allocation(entry_bytes, 1, || mount_disk(crashed.clone()).map(drop));
     if !reached {
@@ -1106,10 +1194,13 @@ fn fault_body(site: &str) -> Result<Value, String> {
         "dirty-page" => (vec![Op::Create("c")], Op::Append("c", 8192)),
         _ => return Err(format!("unknown site {site}")),
     };
-    let mut states = vec![snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?];
+    let (first, first_bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+    let (mut states, mut contents) = (vec![first], vec![first_bytes]);
     for (seq, &step) in prepare.iter().enumerate() {
         apply(&fs, step, seq).map_err(|e| format!("prepare {step:?}: errno {}", e.0))?;
-        states.push(snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?);
+        let (state, bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+        states.push(state);
+        contents.push(bytes);
     }
     // A cold metadata cache for node-read: remount the committed image.
     // With the journal, a checkpoint first (no replay warms the remount), then
@@ -1123,7 +1214,9 @@ fn fault_body(site: &str) -> Result<Value, String> {
         let fs = mount_disk(disk.clone()).map_err(|e| format!("remount: errno {}", e.0))?;
         if journal {
             apply(&fs, Op::Append("d/x", 4096), 52).map_err(|e| format!("write: errno {}", e.0))?;
-            states.push(snapshot(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?);
+            let (state, bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
+            states.push(state);
+            contents.push(bytes);
         }
         fs
     } else {
@@ -1161,7 +1254,7 @@ fn fault_body(site: &str) -> Result<Value, String> {
     if !reached {
         return Err(format!("{op:?} never reached the refused allocation"));
     }
-    let after = snapshot(fs.as_ref()).map_err(|e| format!("snapshot after fault: errno {}", e.0))?;
+    let (after, after_bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot after fault: errno {}", e.0))?;
     let fault_errno = result.err().map(|e| e.0);
     if let Some(e) = fault_errno {
         if ![5, 12, 28, 30].contains(&e) {
@@ -1172,6 +1265,7 @@ fn fault_body(site: &str) -> Result<Value, String> {
         }
     }
     states.push(after);
+    contents.push(after_bytes);
     // Afterwards: an fsync of the faulted file works, or the mount latched
     // a failure. A working fsync makes that file's changes durable.
     let path = match op {
@@ -1187,8 +1281,18 @@ fn fault_body(site: &str) -> Result<Value, String> {
     drop(fs);
     let recovered_disk = Arc::new(disk.fork());
     let fs = mount_disk(recovered_disk.clone()).map_err(|e| format!("recovery mount: errno {}", e.0))?;
-    let recovered = snapshot(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
-    if !states[lo..].contains(&recovered) {
+    let (recovered, bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("recovered read: errno {}", e.0))?;
+    // Per-file entries (design 3.1, 3.9): the fsynced file's bytes are at
+    // least its fsync's; another file's may be older than the namespace.
+    let last = states.len() - 1;
+    let floor: BTreeMap<u64, usize> = if retry.is_ok() {
+        states[last].get(&format!("/{path}")).map(|entry| (entry.ino, last)).into_iter().collect()
+    } else {
+        BTreeMap::new()
+    };
+    let per_file = crate::breenfs::journal_apply::per_file()
+        && allowed_per_file(&recovered, &bytes, &states, &contents, lo, last, &floor);
+    if !states[lo..].contains(&recovered) && !per_file {
         return Err(format!("recovered state is not one of states {lo}.. ({:?})", states.iter().position(|s| *s == recovered)));
     }
     drop(fs);
