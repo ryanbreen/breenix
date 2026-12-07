@@ -8,7 +8,7 @@
 //! (vfs.rs `Change`), plus DATA, which carries a file page's bytes.
 use super::btree::NodeStore;
 use super::commit::{self, Committer};
-use super::format::{self, Inode, Superblock, Time, BLOCK_SIZE};
+use super::format::{self, Inode, JournalFields, Superblock, Time, BLOCK_SIZE};
 use alloc::vec::Vec;
 use super::journal::{self, tag, Reader, Writer};
 use super::ops::{self, Files, SetAttr};
@@ -376,11 +376,10 @@ fn supersede(device: &dyn BlockDevice, chosen: &Superblock) -> Result<Supersede,
     journal::scan(
         chosen.journal_blocks,
         chosen.fs_uuid,
-        chosen.generation,
-        chosen.journal_seq,
+        cursor(chosen),
         nomem,
         |block, bytes| commit::read_into(device, chosen.journal_start + block, bytes),
-        |_, payload| {
+        |_, payload, _| {
             let mut reader = Reader::new(payload);
             while !reader.done() {
                 let (record, body) = reader.record().ok_or(commit::Error::EIO)?;
@@ -426,27 +425,49 @@ fn supersede(device: &dyn BlockDevice, chosen: &Superblock) -> Result<Supersede,
     Ok(Supersede { ordinals, next: 0, at: 0 })
 }
 
-/// Apply one entry's payload: its records, in order, without the DATA
-/// records `skip` supersedes. Returns the records applied and skipped.
+/// What one entry's application did: records applied, DATA records
+/// superseded (design 4.1), and leading namespace records the checkpoint
+/// already contained (design 3.7).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Applied {
+    pub applied: usize,
+    pub skipped: usize,
+    pub contained: usize,
+}
+
+/// Apply one entry's payload: its records, in order, without the first
+/// `contained` namespace records (the checkpoint holds them) and without the
+/// DATA records `skip` supersedes.
 pub fn apply_payload<S: NodeStore>(
     files: &mut Files<'_, S>,
     device: &dyn BlockDevice,
     payload: &[u8],
     skip: &mut Supersede,
-) -> Result<(usize, usize), ops::Error> {
+    contained: u64,
+) -> Result<Applied, ops::Error> {
     let mut reader = Reader::new(payload);
-    let (mut applied, mut skipped) = (0, 0);
+    let mut done = Applied::default();
     while !reader.done() {
         let (record, body) = reader.record().ok_or(ops::Error::EIO)?;
         let record = Record::decode(record, body).ok_or(ops::Error::EIO)?;
-        if skip.skip() {
-            skipped += 1;
+        let superseded = skip.skip();
+        if !matches!(record, Record::Data { .. }) && (done.contained as u64) < contained {
+            done.contained += 1;
+            continue;
+        }
+        if superseded {
+            done.skipped += 1;
             continue;
         }
         record.apply(files, device)?;
-        applied += 1;
+        done.applied += 1;
     }
-    Ok((applied, skipped))
+    Ok(done)
+}
+
+/// Where a checkpoint's entries start (design 3.7).
+fn cursor(chosen: &Superblock) -> journal::Cursor {
+    journal::Cursor { head: chosen.journal_head, seq: chosen.journal_seq, record: chosen.journal_record }
 }
 
 /// What a recovery replay did (design 3.2).
@@ -457,8 +478,8 @@ pub struct Replayed {
     /// Superseded DATA records not applied (design 4.1).
     pub skipped: u64,
     pub end: Option<journal::ScanEnd>,
-    /// The sequence number after the last entry applied.
-    pub next_seq: u64,
+    /// The cursor after the last entry applied.
+    pub next: journal::Cursor,
 }
 
 /// Apply the journal of the durable checkpoint `chosen` to a writable view
@@ -467,43 +488,44 @@ pub fn replay_view<'d>(
     device: &'d dyn BlockDevice,
     chosen: &Superblock,
 ) -> Result<(Option<Files<'d, commit::DeviceStore<'d>>>, Replayed), commit::Error> {
-    let mut done = Replayed { next_seq: chosen.journal_seq, ..Replayed::default() };
+    let mut done = Replayed { next: cursor(chosen), ..Replayed::default() };
     if chosen.incompat & format::INCOMPAT_JOURNAL == 0 {
         return Ok((None, done));
     }
     let mut skip = supersede(device, chosen)?;
     let mut files: Option<Files<'d, commit::DeviceStore<'d>>> = None;
-    let (end, next_seq) = journal::scan(
+    let (end, next) = journal::scan(
         chosen.journal_blocks,
         chosen.fs_uuid,
-        chosen.generation,
-        chosen.journal_seq,
+        cursor(chosen),
         nomem,
         |block, bytes| commit::read_into(device, chosen.journal_start + block, bytes),
-        |header, payload| {
+        |header, payload, contained| {
             if files.is_none() {
                 files = Some(Files::new(commit::DeviceStore(device), chosen, header.root, true).map_err(ops_error)?);
             }
             let view = files.as_mut().ok_or(commit::Error::EIO)?;
-            let (records, skipped) = apply_payload(view, device, payload, &mut skip).map_err(ops_error)?;
-            if (records + skipped) as u64 != u64::from(header.records) {
+            let applied = apply_payload(view, device, payload, &mut skip, contained).map_err(ops_error)?;
+            if (applied.applied + applied.skipped + applied.contained) as u64 != u64::from(header.records)
+                || applied.contained as u64 != contained
+            {
                 return Err(commit::Error::EIO);
             }
             done.entries += 1;
-            done.records += records as u64;
-            done.skipped += skipped as u64;
+            done.records += applied.applied as u64;
+            done.skipped += applied.skipped as u64;
             Ok(())
         },
     )?;
     done.end = Some(end);
-    done.next_seq = next_seq;
+    done.next = next;
     Ok((files, done))
 }
 
 /// Replay the journal of the durable checkpoint `chosen` onto it and, when
 /// any entry applied, commit the result as checkpoint `chosen + 1` (whose
-/// superblock names the next sequence number), so the mount starts from a
-/// checkpoint with an empty journal. Without a journal, or with no entry,
+/// superblock names the cursor after the last entry applied), so the mount
+/// starts from a checkpoint with an empty journal. Without a journal, or with no entry,
 /// `chosen` is returned unchanged.
 pub fn replay(device: &dyn BlockDevice, chosen: Superblock) -> Result<(Superblock, Replayed), commit::Error> {
     let (files, done) = replay_view(device, &chosen)?;
@@ -512,7 +534,13 @@ pub fn replay(device: &dyn BlockDevice, chosen: Superblock) -> Result<(Superbloc
     REPLAYED_ENTRIES.fetch_add(done.entries, Ordering::Relaxed);
     REPLAY_SKIPPED_DATA.fetch_add(done.skipped, Ordering::Relaxed);
     let mut committer = Committer::new(chosen.clone());
-    committer.set_journal(chosen.journal_start, chosen.journal_blocks, done.next_seq);
+    committer.set_journal(JournalFields {
+        start: chosen.journal_start,
+        blocks: chosen.journal_blocks,
+        seq: done.next.seq,
+        head: done.next.head,
+        record: done.next.record,
+    });
     let sb = files.fsync(device, &mut committer).map_err(|_| commit::Error::EIO)?;
     REPLAY_FREE_BEFORE.store(chosen.free_blocks, Ordering::Relaxed);
     REPLAY_FREE_AFTER.store(sb.free_blocks, Ordering::Relaxed);
@@ -608,7 +636,7 @@ pub fn add_region(device: &dyn BlockDevice, chosen: Superblock, blocks: u64) -> 
         Err(_) => return Err(commit::Error::EIO),
     };
     let mut committer = Committer::new(chosen.clone());
-    committer.set_journal(start, blocks, 1);
+    committer.set_journal(JournalFields { start, blocks, seq: 1, head: 0, record: 0 });
     let data: alloc::collections::BTreeMap<u64, Vec<u8>> = alloc::collections::BTreeMap::new();
     committer.commit(device, &mut txn, &data).map(Some)
 }

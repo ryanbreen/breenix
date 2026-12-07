@@ -1047,7 +1047,7 @@ fn journal_scan_fault() -> Result<Value, String> {
     use crate::breenfs::journal::Header;
     let disk = Arc::new(base_volume()?.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
-    // A checkpoint restarts the region, so the fsync's entry is its first.
+    // No entry precedes the fsync's on this fresh ring, so it is at the ring's start.
     for (seq, op) in [Op::Background, Op::Append("a", 16384), Op::Fsync("a")].into_iter().enumerate() {
         apply(&fs, op, 300 + seq).map_err(|e| format!("{op:?}: errno {}", e.0))?;
     }

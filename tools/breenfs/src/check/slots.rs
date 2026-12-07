@@ -169,8 +169,8 @@ fn reserved_field_problems(raw: &[u8]) -> Vec<String> {
     }
     let (compat, ro_compat) = (u64_at(raw, 64), u64_at(raw, 72));
     // ro_compat TRIM adds no superblock field.
-    // incompat JOURNAL's fields are bytes 296..319.
-    let zero_from = if u64_at(raw, 80) & INCOMPAT_JOURNAL != 0 { 320 } else { 296 };
+    // incompat JOURNAL's fields are bytes 296..335 (v2 design 2.1, 3.7).
+    let zero_from = if u64_at(raw, 80) & INCOMPAT_JOURNAL != 0 { 336 } else { 296 };
     if compat == 0 && ro_compat & !super::files::RO_COMPAT_TRIM == 0 && !all_zero(&raw[zero_from..BLOCK]) {
         problems.push(format!("bytes {zero_from}..4095 not zero"));
     }

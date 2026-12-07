@@ -1473,16 +1473,71 @@ struct OpenFiles<W: Wait + 'static> {
     // a journal region.
     journal: Option<JournalRecords>,
 }
-/// Encoded journal records not yet in an entry (design 2.3).
-#[derive(Default)]
+/// Encoded journal records not yet in an entry (design 2.3), with their
+/// record numbers (design 3.7): `bytes` holds records `first..first +
+/// records`.
 struct JournalRecords {
     bytes: Vec<u8>,
     records: u32,
-    // An encoding was refused: the journal cannot describe the open
-    // generation until the next checkpoint installs.
+    first: u64,
+    // An encoding was refused: the buffer has lost a change made since the
+    // last entry. The next freeze drops the buffer and starts a gap.
     refused: bool,
+    // Records before `gap_end` that no entry holds: entries can be written
+    // only once a checkpoint containing them is durable.
+    gap_end: u64,
+    // The last freeze's first record number not in its checkpoint, and the
+    // buffer's length then: at that checkpoint's install the bytes before it
+    // are no longer needed. Cleared once an entry took the buffer.
+    mark: Option<(u64, usize)>,
 }
 impl JournalRecords {
+    /// An empty buffer whose next record is numbered `first`.
+    fn starting(first: u64) -> Self {
+        Self { bytes: Vec::new(), records: 0, first, refused: false, gap_end: 0, mark: None }
+    }
+    /// The next record's number.
+    fn next(&self) -> u64 {
+        self.first + u64::from(self.records)
+    }
+    /// Whether an entry written now holds the changes since `durable` (the
+    /// durable checkpoint's first record number not in it) without a gap.
+    fn usable(&self, durable: u64) -> bool {
+        !self.refused && self.gap_end <= durable
+    }
+    /// A checkpoint freezes: its first record number not contained, and the
+    /// mark its install trims to. A refused buffer is dropped here, and
+    /// entries wait until this checkpoint is durable.
+    fn freeze(&mut self) -> u64 {
+        let first_out = self.next();
+        if self.refused {
+            self.bytes.clear();
+            self.records = 0;
+            self.first = first_out;
+            self.refused = false;
+            self.gap_end = first_out;
+        }
+        self.mark = Some((first_out, self.bytes.len()));
+        first_out
+    }
+    /// The checkpoint frozen at the mark is durable: drop the records it
+    /// contains that no entry took.
+    fn retire(&mut self, durable: u64) {
+        let Some((first_out, length)) = self.mark.take() else { return };
+        if first_out != durable || first_out < self.first {
+            return;
+        }
+        self.bytes.drain(..length);
+        self.records -= (first_out - self.first) as u32;
+        self.first = first_out;
+    }
+    /// An entry holds each buffered record.
+    fn taken(&mut self) {
+        self.first = self.next();
+        self.bytes.clear();
+        self.records = 0;
+        self.mark = None;
+    }
     fn push(&mut self, record: &super::journal_apply::Record<'_>) {
         if self.refused { return; }
         let before = self.bytes.len();
@@ -1494,11 +1549,6 @@ impl JournalRecords {
             return;
         }
         self.records += 1;
-    }
-    fn clear(&mut self) {
-        self.bytes.clear();
-        self.records = 0;
-        self.refused = false;
     }
 }
 impl Change {
@@ -4496,12 +4546,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         // entries, so the journal starts empty on top of `durable`. A
         // staging or default tree keeps the checkpoint path (design 11).
         let journal = committer.as_mut().and_then(|committer| {
-            let (start, blocks, seq) = committer.durable_journal()?;
+            let fields = committer.durable_journal()?;
             (!with_default && root_name.is_none()).then(|| {
-                committer.set_journal(start, blocks, seq);
-                super::journal::JournalState::new(start, blocks, durable.generation, seq)
+                committer.set_journal(fields);
+                (super::journal::JournalState::new(fields.start, fields.blocks, fields.seq, fields.head), fields.record)
             })
         });
+        let (journal, first_record) = journal.map_or((None, None), |(journal, record)| (Some(journal), Some(record)));
         let data = Box::try_new(DataBlocks {
             device: device.clone(),
             blocks: durable.total_blocks,
@@ -4526,7 +4577,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             costs: Costs::new(),
             state: MountLock::new(MountState {
                 deferred,
-                files: OpenFiles { files, log: None, replay_bounds: None, journal: journal.as_ref().map(|_| JournalRecords::default()) },
+                files: OpenFiles { files, log: None, replay_bounds: None, journal: first_record.map(JournalRecords::starting) },
                 path_cache,
                 replay_seed: None,
                 next_files: None,
@@ -6527,11 +6578,14 @@ impl<W: Wait + 'static> BreenFs<W> {
                     state.path_cache.invalidate_attrs(ino);
                 }
                 state.publication_trim = trimmed_inode;
-                // N is durable: journal entries now apply on top of it, from
-                // the region's start (design 3.7).
+                // N is durable: the ring's entries before N's position and the
+                // buffered records N contains are no longer needed (design 3.7).
                 if let Some(installed) = state.committer.as_mut().map(|committer| committer.install(&sb)) {
                     if let Some(journal) = state.journal.as_mut() {
-                        journal.restart(installed);
+                        journal.retire(installed);
+                    }
+                    if let Some(records) = state.files.journal.as_mut() {
+                        records.retire(sb.journal_record);
                     }
                 }
                 state.write_join = core::mem::take(&mut frozen.write_join);
@@ -7074,13 +7128,18 @@ impl<W: Wait + 'static> BreenFs<W> {
         reader_base: Option<overlay::BaseSlot>,
         (scratch, files): (FilesView<W>, Option<FilesView<W>>),
     ) -> Result<Box<FrozenGeneration<W>>, Errno> {
-        // BreenFS v2 (design 3.7): N holds each change the journal's pending
-        // records describe, and its superblock names the sequence number of
-        // the first entry after it. Records made from here on are N+1's.
-        if let Some(journal) = state.journal.as_ref() {
-            let (start, blocks, seq) = (journal.start, journal.blocks, journal.next_seq());
-            state.committer.as_mut().ok_or(Errno(EIO))?.set_journal(start, blocks, seq);
-            if let Some(records) = state.files.journal.as_mut() { records.clear(); }
+        // BreenFS v2 (design 3.7): N holds each change made so far. Its
+        // superblock names the first record number it does not contain and
+        // the ring position and entry number of the next entry, which holds
+        // the buffered records (those N contains are skipped on top of N).
+        // N's dirty pages that no entry holds go in the next entry, so an
+        // fsync before N installs is durable on top of N-1 as well.
+        if let Some(journal) = state.journal.as_mut() {
+            let record = state.files.journal.as_mut().map_or(0, JournalRecords::freeze);
+            let fields = format::JournalFields { start: journal.start, blocks: journal.blocks,
+                seq: journal.next_seq(), head: journal.head(), record };
+            journal.frozen_logged = false;
+            state.committer.as_mut().ok_or(Errno(EIO))?.set_journal(fields);
         }
         // 601(3): the receipt boundary moves here.
         let commit = state.committer.as_mut().ok_or(Errno(EIO))?.freeze().map_err(|_| Errno(EIO))?;
@@ -7234,17 +7293,16 @@ impl<W: Wait + 'static> BreenFs<W> {
         use super::journal_apply::{page_extent, Record};
         use super::journal::fallback::{self as reason, note};
         let state = &mut *guard;
-        let Some(journal) = state.journal.as_ref() else { return JournalStep::Done(None) };
+        if state.journal.is_none() { return JournalStep::Done(None) }
         let touched = state.nodes.get(&node.ino).and_then(|entry| entry.touched.as_ref())
             .is_some_and(|times| times.pending());
         let unusable = [
             (state.failed, reason::FAILED),
-            (state.files.log.is_some(), reason::FROZEN),
             (state.overlay.is_some(), reason::OVERLAY),
-            (journal.base() != state.durable.generation, reason::STALE_BASE),
             (touched, reason::PENDING_TIMES),
-            (!state.committer.as_ref().is_some_and(|c| !c.in_flight() && !c.read_only()), reason::COMMITTER),
-            (!state.files.journal.as_ref().is_some_and(|records| !records.refused), reason::RECORDS_FAILED),
+            (!state.committer.as_ref().is_some_and(|c| !c.read_only()), reason::COMMITTER),
+            (!state.files.journal.as_ref().is_some_and(|records| records.usable(state.durable.journal_record)),
+                reason::RECORDS_FAILED),
         ];
         let fallback = |state: &mut MountState<W>, why: usize| {
             note(why);
@@ -7254,7 +7312,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         if let Some(&(_, why)) = unusable.iter().find(|(bad, _)| *bad) {
             return fallback(state, why);
         }
-        let MountState { dirty, files, journal, durable, .. } = state;
+        let MountState { dirty, files, journal, durable, pending, .. } = state;
         let journal = journal.as_mut().expect("journal checked above");
         let records = files.journal.as_ref().expect("records checked above");
         let mut payload = Vec::new();
@@ -7262,10 +7320,16 @@ impl<W: Wait + 'static> BreenFs<W> {
             return fallback(state, reason::ALLOCATION);
         }
         payload.extend_from_slice(&records.bytes);
-        let mut count = records.records;
+        let (first_record, named) = (records.first, records.records);
         let mut data = 0usize;
+        let mut pages = 0u32;
         let mut writer = Writer::new(&mut payload);
-        for (&ino, open) in dirty.iter() {
+        // The frozen checkpoint's pages that no entry holds come first, so a
+        // later version of the same page in the open generation supersedes
+        // them at replay (design 4.1).
+        let frozen = pending.as_ref().filter(|_| !journal.frozen_logged);
+        let layers = frozen.map(|pages| &pages.nodes).into_iter().chain(core::iter::once(&*dirty));
+        for (&ino, open) in layers.flat_map(|layer| layer.iter()) {
             if !open.pages.has_unlogged() { continue; }
             let inode = match files.inode(ino) {
                 Ok(inode) => inode,
@@ -7281,7 +7345,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 data += len;
                 Record::Data { ino, offset, mtime: inode.mtime, ctime: inode.ctime, bytes: &bytes[..len] }
                     .encode(&mut writer);
-                count += 1;
+                pages += 1;
             }
             if data > journal::INLINE_DATA_MAX { break; }
         }
@@ -7291,8 +7355,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         if data > journal::INLINE_DATA_MAX {
             return fallback(state, reason::TOO_LARGE);
         }
-        if count == 0 {
+        if named + pages == 0 {
             // Each change is already in a flushed entry, and no entry is in flight.
+            journal.frozen_logged = true;
             return JournalStep::Done(Some(Ok(journal.flushed())));
         }
         if !journal.fits(journal::entry_blocks(payload.len())) {
@@ -7300,12 +7365,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.inner.signal.worker.wake();
             return fallback(state, reason::REGION_FULL);
         }
-        let Some(entry) = journal::encode_entry(durable.fs_uuid, journal.base(), journal.next_seq(),
-            self.inner.root_id, count, &payload) else { return fallback(state, reason::ALLOCATION) };
+        let Some(entry) = journal::encode_entry(durable.fs_uuid, first_record, journal.next_seq(),
+            self.inner.root_id, (named + pages, pages), &payload) else { return fallback(state, reason::ALLOCATION) };
         let Some(slot) = journal.reserve(journal::entry_blocks(payload.len())) else {
             return fallback(state, reason::REGION_FULL);
         };
-        if let Some(records) = files.journal.as_mut() { records.clear(); }
+        journal.frozen_logged = true;
+        if let Some(records) = files.journal.as_mut() { records.taken(); }
         for open in dirty.values_mut() { open.pages.logged(); }
         JournalStep::Write(slot, entry)
     }

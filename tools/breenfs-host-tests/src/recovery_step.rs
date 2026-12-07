@@ -838,7 +838,7 @@ fn journal_slots_complete_one_at_a_time() {
         fn flush(&self) -> Result<(), BlockError> { self.1.fetch_add(1, Ordering::Relaxed); Ok(()) }
     }
     let ram = Ram(std::sync::Mutex::new(vec![0; 16384 * BLOCK_SIZE]), AtomicU64::new(0));
-    let mut journal = JournalState::new(8, 16, 1, 5);
+    let mut journal = JournalState::new(8, 16, 5, 0);
     let first = journal.reserve(2).unwrap();
     assert_eq!(first.seq(), 5);
     assert!(journal.writing() && journal.reserve(1).is_none(), "a second entry started while one was in flight");

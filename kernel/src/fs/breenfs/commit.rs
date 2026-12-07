@@ -115,7 +115,7 @@ pub struct Committer {
     pending_scrub: Option<(u64, u64)>,
     // The journal fields the next prepared superblock carries (v2 design 2):
     // region start, length and the first entry sequence after it.
-    journal: Option<(u64, u64, u64)>,
+    journal: Option<format::JournalFields>,
 }
 impl Committer {
     /// Publish generation 1 from an unpublished formatter template. Generation
@@ -136,15 +136,14 @@ impl Committer {
             journal: None,
         }
     }
-    /// The journal region and the sequence number of the first entry that
-    /// will apply on top of the next prepared generation (v2 design 2.2, 3.7).
-    pub fn set_journal(&mut self, start: u64, blocks: u64, seq: u64) {
-        self.journal = Some((start, blocks, seq));
+    /// The journal region and where the entries that apply on top of the
+    /// next prepared generation start (v2 design 2.2, 3.7).
+    pub fn set_journal(&mut self, fields: format::JournalFields) {
+        self.journal = Some(fields);
     }
     /// The durable superblock's journal fields, when it has a region.
-    pub fn durable_journal(&self) -> Option<(u64, u64, u64)> {
-        (self.durable.incompat & format::INCOMPAT_JOURNAL != 0)
-            .then_some((self.durable.journal_start, self.durable.journal_blocks, self.durable.journal_seq))
+    pub fn durable_journal(&self) -> Option<format::JournalFields> {
+        self.durable.journal()
     }
     /// Whether a generation is between freeze and install.
     pub fn in_flight(&self) -> bool {
@@ -298,11 +297,11 @@ impl Committer {
     /// publication wakes N's receipts after releasing the exclusion.
     /// N's superblock and the flush after it completed: N is the durable
     /// generation. The returned witness is the only key to reusing the v2
-    /// journal region (journal.rs `restart`, design 3.5).
+    /// journal region (journal.rs `retire`, design 3.5).
     pub fn install(&mut self, sb: &Superblock) -> Installed {
         self.in_flight = false;
         self.durable = sb.clone();
-        Installed { generation: sb.generation }
+        Installed { generation: sb.generation, journal_head: sb.journal_head }
     }
     /// N could not be published. N+1 can no longer commit: fail the mount
     /// and N+1's receipts; the publication fails N's after the exclusion.
@@ -320,14 +319,19 @@ impl Committer {
 }
 
 /// Witness that checkpoint `generation` is durable and installed. Its
-/// field is private to this module: only `Committer::install` makes one.
-#[must_use = "an install's witness restarts the v2 journal region"]
+/// fields are private to this module: only `Committer::install` makes one.
+#[must_use = "an install's witness retires the v2 journal's older entries"]
 pub struct Installed {
     generation: u64,
+    journal_head: u64,
 }
 impl Installed {
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+    /// The ring position the installed checkpoint's entries start at.
+    pub fn journal_head(&self) -> u64 {
+        self.journal_head
     }
 }
 
@@ -337,7 +341,7 @@ pub struct FrozenCommit {
     generation: u64,
     durable: Superblock,
     scrub: Option<(u64, u64)>,
-    journal: Option<(u64, u64, u64)>,
+    journal: Option<format::JournalFields>,
     waiters: Vec<Arc<FsyncWaiter>>,
 }
 impl FrozenCommit {
@@ -396,11 +400,13 @@ impl FrozenCommit {
             sb.last_scrub_generation = walked;
             sb.last_scrub_errors = errors;
         }
-        if let Some((start, blocks, seq)) = self.journal {
+        if let Some(fields) = self.journal {
             sb.incompat |= format::INCOMPAT_JOURNAL;
-            sb.journal_start = start;
-            sb.journal_blocks = blocks;
-            sb.journal_seq = seq;
+            sb.journal_start = fields.start;
+            sb.journal_blocks = fields.blocks;
+            sb.journal_seq = fields.seq;
+            sb.journal_head = fields.head;
+            sb.journal_record = fields.record;
         }
         sb.generation = generation;
         sb.slot = (generation % 4) as u8;

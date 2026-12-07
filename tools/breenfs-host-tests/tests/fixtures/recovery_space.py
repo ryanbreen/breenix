@@ -349,14 +349,15 @@ for ring, start in enumerate((16, TOTAL - 4)):
     pack_into("<I", raw, 8, crc(raw[12:]))
     image[(start + slot) * BLOCK:(start + slot + 1) * BLOCK] = raw
 if JOURNAL:
-    # One entry (design 2.2): header, a TOUCH record (tag 2: ino, then atime,
-    # mtime and ctime as seconds and nanoseconds) for the root directory,
-    # padded to one block, CRC-32C over bytes 12.. at offset 8.
+    # One entry (design 2.2): header (its first record number 0, matching the
+    # journal_record of 0 the superblock holds at byte 328), a TOUCH record (tag 2:
+    # ino, then atime, mtime and ctime as seconds and nanoseconds) for the
+    # root directory, padded to one block, CRC-32C over bytes 12.. at offset 8.
     stamp = pack("<qI", TOUCH_SECONDS, 0)
     body = pack("<Q", 2) + stamp * 3
     payload = pack("<BI", 2, len(body)) + body
     entry = bytearray(BLOCK)
-    pack_into("<8sII16sQQIIIIQ", entry, 0, b"BFSJENT1", 0, 1, UUID, GENERATION, 1, 1, len(payload), 1, 0, 1)
+    pack_into("<8sII16sQQIIIIQ", entry, 0, b"BFSJENT1", 0, 1, UUID, 0, 1, 1, len(payload), 1, 0, 1)
     entry[72:72 + len(payload)] = payload
     pack_into("<I", entry, 8, crc(entry[12:]))
     start = PENDING_START - JOURNAL_BLOCKS

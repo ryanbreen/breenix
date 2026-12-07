@@ -36,7 +36,7 @@ rig). v2 splits durability from publication:
 | Item | Value |
 |---|---|
 | Incompat bit | `INCOMPAT_JOURNAL = 2` (bit 1; bit 0 `INCOMPAT_BASE` stays required) |
-| Superblock fields | `journal_start` at byte 296, `journal_blocks` at 304, `journal_seq` at 312 (u64 LE), present only with the bit; the check for unused bytes starts at 320 instead of 296 |
+| Superblock fields | `journal_start` at byte 296, `journal_blocks` at 304, `journal_seq` at 312, and from M2 `journal_head` at 320 and `journal_record` at 328 (u64 LE), present only with the bit; the check for unused bytes starts at 336 instead of 296 |
 | Region | One extent of `journal_blocks` blocks, a REF item of kind 4 (`Kind::Journal`, refcount 1, no data CRCs), 1 to 65,536 blocks; M1 uses 2,048 (8 MiB) |
 | Space accounting | The region is allocated like any extent, so `free_blocks` excludes it and the checker counts the superblock's reference |
 
@@ -58,7 +58,10 @@ volume recorded the region as a bad node (host test `scrub_passes_the_journal_re
 
 ### 2.2 Entries
 
-An entry is one device write of whole blocks at the region's head:
+The region is a ring (3.7). An entry is one device write of whole blocks at the ring's head;
+an entry does not wrap, so one that does not fit before the region's end starts the next lap at
+block 0. Positions are virtual block counts that only grow; a position's block is its
+remainder by the region's length.
 
 | Bytes | Field |
 |---|---|
@@ -66,21 +69,27 @@ An entry is one device write of whole blocks at the region's head:
 | 8..12 | CRC-32C of bytes 12 to the end of the entry (header, payload and padding) |
 | 12..16 | version (1) |
 | 16..32 | filesystem uuid |
-| 32..40 | `base`: the checkpoint generation the entry applies on top of |
+| 32..40 | `first_record`: the record number of the entry's first namespace record (M2; M1 wrote the checkpoint generation here) |
 | 40..48 | `seq`: the entry's sequence number |
 | 48..52 | blocks in the entry (u32) |
 | 52..56 | payload bytes (u32) |
 | 56..60 | records in the payload (u32); replay fails with EIO if the payload decodes to a different count |
-| 60..64 | reserved, must read 0 (`Header::parse` refuses an entry otherwise) |
+| 60..64 | DATA records among them (u32), which follow the namespace records (M2; reserved as 0 in M1) |
 | 64..72 | id of the root the records apply to |
 | 72.. | payload, then padding to a block boundary |
 
-Checkpoint *M*'s superblock names `journal_seq`, the first sequence number that applies to
-*M*. Recovery reads entries from the region's start while each one has the magic, the
-volume's uuid, `base == M`, `seq ==` the expected next number, a size inside the region and
-a matching CRC, and stops at the first entry that fails (the prefix rule). An entry from an
-earlier epoch has a different `base` or a lower `seq`, so stale bytes in the region end the
-scan rather than apply.
+Each namespace record has a record number; an entry's namespace records are numbered from
+`first_record` on, and DATA records are not numbered. Checkpoint *M*'s superblock names where its
+entries start: `journal_head` (the virtual position), `journal_seq` (that entry's number) and
+`journal_record` (the first record number *M* does not contain). Recovery reads entries from
+`journal_head` while each one has the magic, the volume's uuid, `seq ==` the expected next
+number, a size inside the region, a record number that continues the previous entry's (the
+first entry's may start before `journal_record`, as it can hold records *M* contains) and a
+matching CRC; the entry is at the expected position or, when it would not have fitted before
+the region's end, at the next lap's start. The scan stops at the first entry that fails (the
+prefix rule) and reads at most one region's length. Replay skips the leading namespace records
+numbered below `journal_record`. A stale entry has a lower `seq` or breaks the record
+numbering, so stale bytes end the scan rather than apply.
 
 ### 2.3 Records
 
@@ -154,10 +163,10 @@ read-only mounts until a checkpoint publishes them (open question 7).
    before the last completed flush was written before that flush was issued, so it is on
    the media (virtio-blk FLUSH commits writes that completed before it), and the scan cannot
    end before the last acknowledged fsync's entry.
-4. Entries are written only while no checkpoint is in flight and only on top of the durable
-   checkpoint (`base == durable generation`), and the region is reused only after the next
-   checkpoint is installed (3.5), so no entry needed by the durable checkpoint is
-   overwritten.
+4. The ring is reused only behind the durable checkpoint's `journal_head` (3.7), and only an
+   install's witness moves that tail (3.5), so no entry needed by the durable checkpoint is
+   overwritten. (M1 wrote entries only while no checkpoint was in flight; M2 writes them
+   during a checkpoint, 3.7.)
    <!-- claim-lint:ok: simulator fault site journal-scan, 1 of 1 passing (iteration 14) -->
 5. Only a header or CRC failure ends the prefix. A refused allocation while scanning (an
    entry's buffer can be as large as the region) fails recovery with ENOMEM, so the mount can
@@ -231,10 +240,14 @@ elsewhere cannot build one:
   leaves the head, the sequence number and the counters as they were. The fsync with no new
   records to write gets one from `JournalState::flushed`, which is sound because `next_seq`
   advances only in `append`, after the flush.
-- `commit::Installed` is the only argument `JournalState::restart` accepts (the region is
-  reused from its start). Only `Committer::install`, which runs after the checkpoint's
-  superblock and the flush after it completed, creates one, so the region is not
-  overwritten while the durable checkpoint still needs its entries.
+- `commit::Installed` is the only argument `JournalState::retire` accepts (the ring's tail
+  moves to the installed checkpoint's `journal_head`). Only `Committer::install`, which runs
+  after the checkpoint's superblock and the flush after it completed, creates one, so the
+  region is not overwritten while the durable checkpoint still needs its entries.
+- From M2 the entry's write leaves the mount lock (3.8). `JournalState::reserve` returns a
+  `Slot` and refuses while one is in flight; `JournalState::write` returns a `Written` only
+  after the slot's write and the flush after it returned; `JournalState::complete` turns a
+  `Written` into the `Flushed` witness. Each token's fields are private to journal.rs.
   <!-- claim-lint:ok: full crash set with the journal: 6,449 of 6,449 images recover, replaying 4,892 entries (iteration 19); a change missing from the records would lose state at replay -->
 - The M1 head carried a `tainted` flag that no code set. It is removed: every change of the
   open generation is either a record or, if its encoding is refused, marks the record buffer
@@ -252,14 +265,52 @@ writes data and names together. From M2, the rename record's constructor takes t
 `WritebackDone`: the rename starts and waits for the source's writeback (a data-write wait,
 no flush) before its record is appended.
 
-### 3.7 Region reuse and the checkpoint boundary
+### 3.7 Region reuse and the checkpoint boundary (M2: sequence-addressed records)
 
-At freeze, the open generation's record buffer is cleared and the frozen checkpoint's
-superblock is given `journal_seq = next_seq`. While the checkpoint is in flight, fsync takes
-the v1 path (it waits for a publication); this is the `frozen` fallback. At install the
-journal restarts at block 0 with `base` = the installed generation. A crash after the new
-superblock is durable finds the old entries' `base` stale and replays no entry; a crash
-before it replays them onto the previous checkpoint.
+M1 cleared the record buffer at each freeze, gave the frozen checkpoint `journal_seq =
+next_seq`, sent fsync to the v1 path while a checkpoint was in flight (the `frozen`
+fallback) and restarted the region at block 0 at each install. M2 (DEV-297(5b)) replaces this:
+
+- **Freeze.** Checkpoint *N*'s superblock gets `journal_record` = the next record number,
+  `journal_seq` = the next entry number and `journal_head` = the ring's head. The record
+  buffer is kept: its records go in the next entry, which is the first that recovery from
+  *N* reads, and that recovery skips the ones *N* contains. *N*'s dirty pages that no entry
+  holds are marked for the next entry too.
+- **fsync while N is frozen** writes an entry as at any other time. The entry holds the
+  records since the last entry (some of them in *N*) and the bytes of *N*'s unlogged pages
+  followed by the open generation's, so a later version of a page supersedes *N*'s at replay
+  (4.1). If *N* does not install, recovery from *N-1* reads the entries from *N-1*'s head,
+  which include this one whole; if *N* installs, recovery from *N* starts at this entry and
+  skips the records *N* holds. Host test
+  `journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome` pauses a
+  checkpoint between freeze and install, fsyncs, and recovers images taken before the
+  install, after it, and after the next entry. At the M1 head the fsync waited for the
+  install (the test's 5-second bound).
+- **Install.** The ring's tail moves to *N*'s `journal_head` (`retire`, keyed by
+  `Installed`), and the buffered records *N* contains are dropped if no entry took them.
+- **Refused encodings.** A refused record encoding leaves a gap in the buffer. The next freeze
+  drops the buffer and records the gap's end; entries resume once a checkpoint containing
+  the gap is durable (the `records-failed` fallback until then), so no entry is ever
+  replayed across a gap.
+- **Space.** An entry fits when its end, placed with the wrap rule, is within one region's
+  length of the tail. T1 (6) asks for a checkpoint when head minus tail reaches half the
+  region. A full ring is the `region-full` fallback, as in M1.
+
+### 3.8 Group commit (M2)
+
+DEV-297(5d): fsync's journal write leaves the mount lock. `journal_sync` builds the payload,
+encodes the entry and reserves its slot under the lock, takes the record buffer and marks the
+pages logged, then writes and flushes the entry without the lock and takes the lock again
+only to complete the slot. One entry is in flight at a time: an fsync that finds one waits on
+the mount's waiter signal and then writes the next entry, which holds the changes made
+meanwhile, so the fsyncs that arrive during one entry's write share the next entry and its
+flush. Keeping one entry in flight also keeps the ordering argument of 3.2: an entry's flush
+is issued after the earlier entries' writes completed. A failed write or flush fails the
+mount (the records it held are no longer pending), as in M1.
+
+The simulator measures the mount-lock hold: in the fsync case 4.9 us per fsync, against
+105.8 us in M1, whose entry write and flush ran under the lock. fsync's own latency is
+unchanged (0.103 ms), since the bbench rows run one thread.
 
 ## 4. The replay reserve
 
@@ -400,11 +451,11 @@ Rules:
 - **Near full, T2 dominates.** In the ENOSPC fill, about 950 checkpoints ran for 8,363
   fsyncs. That keeps the replay need small but costs two flushes each; M2's per-type
   constants (4.2) are what reduce it.
-- **fsync during a checkpoint.** M1 waits (the `frozen` fallback). M2 lets entries continue:
-  records carry sequence numbers, a checkpoint's superblock names the first sequence it does
-  not contain, and recovery from any checkpoint replays entries whose records are at or
-  after that number. The region is then reused only past the oldest sequence the durable
-  checkpoint still needs (open question 3).
+- **fsync during a checkpoint.** M1 waited (the `frozen` fallback). M2 writes entries during
+  a checkpoint (3.7): records carry record numbers, a checkpoint's superblock names the first
+  record number it does not contain and where its entries start, and recovery from any
+  checkpoint replays the records from that number on. The ring is reused only behind the
+  durable checkpoint's entries.
 
 ## 7. The authoritative namespace (M2)
 
@@ -534,13 +585,32 @@ separate small PR.
 
 ### 9.3 Constants before M2 numbers (DEV-296 c)
 
-Not done in this round, because no M2 number is reported. The plan is three constants, each
-with one physical meaning, fitted once from the rig profile and then frozen: guest cost per
-lock acquire and release (with its interrupt and preemption bookkeeping), guest cost per
-syscall entry and exit (including user-pointer checks), and cost per 4 KiB page copied
-between user and kernel; plus the grant backlog of a warmed mount, built by the aging
-precondition rather than fitted. calibration.json's verdict is regenerated by the gate, not
-edited.
+Done in the M2 round, from profile bfs2-rc1-prof-221f5a8-20261206 (rig check 1's sitting),
+with each stage's profile instrument overhead removed (a tally 5 ns, a stage mark 9 ns):
+
+| Constant | Value | Source |
+|---|---|---|
+| `CREDS_SNAPSHOT_NS` | 94 ns | `stat.creds`, 113 ns less two tallies and a mark |
+| `PATH_COPY_IN_NS` | 63 ns | `stat.copy-in`, 77 ns less a tally and a mark; replaces the host's unchecked copy |
+| `READ_TO_USER_PAGE_NS` | 96 ns per 4 KiB page | read's uaccess stores by PC sample in the sequential case (101 samples at 4,000 Hz over 262,144 pages) |
+
+Not added, with the reason:
+
+- **Per-lock cost.** stat's resolve takes 23-24 spin acquisitions per call in the simulator
+  against 22.98 in the profile, so the work matches, but the guest's per-lock time could not
+  be isolated: lock samples are partly inlined into their callers (openat's locks cost under
+  9.6 ns, stat's 23 ns). A single-meaning constant could not be measured, so no per-lock constant was fitted.
+- **write's copy from user.** Its samples are moved to the IRQ unmask (`kva::release` holds 41%
+  of write's samples), so it stays native.
+- **The warmed grant backlog.** The sitting mode (`breenfs-sim sitting`: one mount, 3 rounds of
+  8 samples per case, the rig's 16.4 ms gap between samples) gives 0-1 small-files commits per
+  sample against 3 in the profiled journal sample; the backlog is not reproduced (iteration 25).
+
+The simulator's native segments are timed with the thread's CPU clock (iteration 23), and the
+gate runs on a quiet host. The gate's result at 8eb31faf3 is in `calibration.json`: create,
+stat, unlink, fsync, sequential-write and sequential-read within 25% of rig check 1's before
+half; the mmap FS part (-72%) cannot be calibrated, because rig check 1 did not profile the
+file-map case and the rig's figure includes mapping setup outside the filesystem.
 
 ## 10. M1 results
 
@@ -562,22 +632,35 @@ the review fixes, iteration 19), so the feature switch is the only behavioural c
 
 ### 10.2 What limits the M2 targets
 
-M2 was not built in this round. From the simulator's phase costs at this head (fresh,
-before the 9.3 constants, so the absolute values are not trusted):
+Per-syscall virtual time at the M2 head, journal on, full scale (iteration 27). The three rows
+pass the gate (create +1.9%, unlink -16.7%, stat -19.4%), so these are calibrated; the front end
+(7) was not built in this round, so the last two rows are floors from the measured parts, not M2
+measurements.
 
-- **create** (target 4.9 us; simulated 12.6-16.3 us): the B-tree plan and edit under the
-  mount lock and the spare-node growth #3590 measured (about 1.2 us of the plan) go away
-  with 7's front end. What remains is the path walk (3.48 us on the rig, the memory
-  sub-lane's J work), the open, write and close syscalls, and the record append.
-- **unlink** (target 3.2 us; simulated 11.0-17.6 us): the same plan and edit removal, plus
-  orphan bookkeeping moving to the checkpoint. The path walk alone is 3.47 us on the rig,
-  above the target, so the target needs J's work too (the assessment's "below about 5.5 us
-  needs J").
-- **stat** (target 0.62 us; simulated 0.64-0.94 us, rig 1.56 us): the path-cache hit path
-  (1.155 us on the rig) is the limit; an authoritative cache that installs do not invalidate
-  removes the misses, and J's hit-path work sets the floor. The simulator under-counts guest
-  per-lock and syscall-entry cost here (9.3), so stat is the row the constants matter most
-  for.
+| | create (open + write + close) | unlink | stat |
+|---|---|---|---|
+| Target | 4.9 us | 3.2 us | 0.62 us |
+| Simulated | 15.7 us (11.16 + 4.25 + 0.31) | 16.1 us | 1.17 us |
+| B-tree plan and edit in the foreground (removed by 7) | 8.97 us (create 6.79, write 2.18) | 9.79 us | 0 |
+| Reservation walks (replaced by 4.2's constants; 26.6 walks per file) | 3.00 us (1.43, 1.57) | 4.62 us | 0 |
+| The rest: syscalls, path copy and credentials, resolve, descriptor, waits | 3.4 us | 1.4 us | 1.17 us |
+| Floor with the front end (the rest plus a directory-index update and a record append, about 0.3 us) | about 3.7 us | about 1.7 us | 1.17 us |
+
+- **create** is limited by the path walk and the descriptor work around the operation (2.60 us
+  of open outside the create operation, 0.39 of it the descriptor install), then write's 0.50 us
+  outside its edit and reservation. The floor is under the target in the simulator.
+- **unlink**'s simulated floor is under the target, but lane J measured the rig's unlink path
+  walk alone at 3.47 us, above the target, while the simulator's whole non-operation part is
+  1.4 us. The simulator runs unlink 17% fast overall, so its walk is likely the part it runs
+  much faster than the guest. The target therefore still needs J's path-walk work on the rig.
+- **stat** is the path-cache hit itself (23-24 spin acquisitions per call). The front end does
+  not shorten a hit; it removes misses (an authoritative namespace that installs do not
+  invalidate). The 0.62 us target needs J's hit-path work (fewer locks per component).
+
+fsync after 5d and 5b: 0.103 ms simulated, 1 flush and 8 KiB per 4 KiB fsync, flat over 4 aging
+rounds, inside M1's 0.37 ms target. The journal path is not covered by the gate's fsync row
+(which runs main's path); against rig check 1's journal half the simulator is 3.5% over round 2
+and 36% under the pooled median (iteration 22).
 
 ### 10.3 Review fixes (DEV-297(3))
 

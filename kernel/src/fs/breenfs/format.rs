@@ -360,12 +360,26 @@ pub struct Superblock {
     pub last_scrub_errors: u64,
     pub label: [u8; 64],
     pub writer: [u8; 32],
-    /// With INCOMPAT_JOURNAL: the region's first block and length, and the
-    /// sequence number of the first entry that applies on top of this
-    /// generation. Offsets 296, 304 and 312; 0 otherwise.
+    /// With INCOMPAT_JOURNAL: the region's first block and length, the
+    /// entry number of the first entry that applies on top of this
+    /// generation, the ring position where it starts, and the first record
+    /// number this generation does not contain (design 3.7). Offsets 296,
+    /// 304, 312, 320 and 328; 0 otherwise.
     pub journal_start: u64,
     pub journal_blocks: u64,
     pub journal_seq: u64,
+    pub journal_head: u64,
+    pub journal_record: u64,
+}
+
+/// A superblock's journal fields (design 3.7).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct JournalFields {
+    pub start: u64,
+    pub blocks: u64,
+    pub seq: u64,
+    pub head: u64,
+    pub record: u64,
 }
 impl Default for Superblock {
     fn default() -> Self {
@@ -392,6 +406,8 @@ impl Default for Superblock {
             journal_start: 0,
             journal_blocks: 0,
             journal_seq: 0,
+            journal_head: 0,
+            journal_record: 0,
         }
     }
 }
@@ -429,6 +445,8 @@ impl Superblock {
             put(&mut b, 296, &self.journal_start.to_le_bytes());
             put(&mut b, 304, &self.journal_blocks.to_le_bytes());
             put(&mut b, 312, &self.journal_seq.to_le_bytes());
+            put(&mut b, 320, &self.journal_head.to_le_bytes());
+            put(&mut b, 328, &self.journal_record.to_le_bytes());
         }
         let c = crc32c::checksum(&b[12..]);
         put(&mut b, 8, &c.to_le_bytes());
@@ -444,7 +462,7 @@ impl Superblock {
             || b[52..56] != [0; 4]
             || b[164..168] != [0; 4]
             || b[180..184] != [0; 4]
-            || b[if u64at(b, 80) & INCOMPAT_JOURNAL != 0 { 320 } else { 296 }..BLOCK_SIZE]
+            || b[if u64at(b, 80) & INCOMPAT_JOURNAL != 0 { 336 } else { 296 }..BLOCK_SIZE]
                 .iter().any(|&x| x != 0)
         {
             return Err(Error::Invalid);
@@ -476,8 +494,20 @@ impl Superblock {
             s.journal_start = u64at(b, 296);
             s.journal_blocks = u64at(b, 304);
             s.journal_seq = u64at(b, 312);
+            s.journal_head = u64at(b, 320);
+            s.journal_record = u64at(b, 328);
         }
         Ok(s)
+    }
+    /// The journal fields, with INCOMPAT_JOURNAL.
+    pub fn journal(&self) -> Option<JournalFields> {
+        (self.incompat & INCOMPAT_JOURNAL != 0).then_some(JournalFields {
+            start: self.journal_start,
+            blocks: self.journal_blocks,
+            seq: self.journal_seq,
+            head: self.journal_head,
+            record: self.journal_record,
+        })
     }
 }
 pub fn valid_superblock_slot(b: &[u8], partition_blocks: u64, ring: u8, slot: u8) -> bool {

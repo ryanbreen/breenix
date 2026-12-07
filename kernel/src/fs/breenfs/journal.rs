@@ -3,13 +3,24 @@
 //! design.md sections 2, 3 and 6).
 //!
 //! The journal is a preallocated region named by the superblock (incompat
-//! JOURNAL). An entry is one device write of whole blocks: a 72-byte header,
-//! then the payload (records), padded to a block boundary. Entry `seq` applies on top of
-//! checkpoint `base`; the superblock of `base` names the first sequence
-//! number that applies to it. Recovery reads entries from the region's
-//! start while each one has the right magic, uuid, base and sequence and a
-//! valid CRC over the whole entry, and stops at the first that does not
-//! (the prefix rule, design 2.2).
+//! JOURNAL), used as a ring (design 3.7). An entry is one device write of
+//! whole blocks: a 72-byte header, then the payload (records), padded to a
+//! block boundary; an entry does not wrap, so one that does not fit before the
+//! region's end starts the next lap at block 0. Positions are virtual block
+//! counts that only grow; a position's block is its remainder by the
+//! region's length.
+//!
+//! Records are sequence-addressed (design 3.7): each namespace record has a
+//! record number, an entry names its first record's, and a checkpoint's
+//! superblock names the first record it does not contain together with the
+//! position and entry number where the entries holding it start. Recovery
+//! from any durable checkpoint reads entries from that position while each
+//! one has the right magic, uuid and entry number, continues the record
+//! numbers, and has a valid CRC over the whole entry, skips the records the
+//! checkpoint contains, and stops at the first entry that fails (the prefix
+//! rule, design 2.2). fsync therefore writes entries while a checkpoint is
+//! in flight; the region is reused only behind the durable checkpoint's
+//! position (`retire`, which only an install's witness opens).
 //!
 //! The ordering rules this module encodes as types (design 3.5):
 //! - `Flushed` is the only witness an fsync may return success on. Its
@@ -21,9 +32,10 @@
 //!   each entry's flush follows the completion of the earlier entries'
 //!   writes, and the entry is written without the mount lock (group commit,
 //!   design 3.8).
-//! - `commit::Installed` is the only key to `JournalState::restart`, which
-//!   reuses the region from its start. Only `Committer::install` makes one,
-//!   so no entry the durable checkpoint still needs is overwritten.
+//! - `commit::Installed` is the only key to `JournalState::retire`, which
+//!   moves the ring's tail to the installed checkpoint's position. Only
+//!   `Committer::install` makes one, so no entry the durable checkpoint still
+//!   needs is overwritten.
 use super::commit;
 use super::crc32c;
 use super::format::{BLOCK_SIZE, Inode, Time};
@@ -87,33 +99,42 @@ pub mod tag {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Header {
     pub uuid: [u8; 16],
-    pub base: u64,
+    /// The record number of the entry's first namespace record (design 3.7).
+    pub first_record: u64,
     pub seq: u64,
     pub blocks: u32,
     pub payload: u32,
+    /// Records in the payload: the namespace records first, then `data`
+    /// DATA records.
     pub records: u32,
+    pub data: u32,
     /// The ROOT the records apply to (the mounted root).
     pub root: u64,
 }
 
 impl Header {
     pub fn parse(block: &[u8]) -> Option<Self> {
-        if block.len() < HEADER_BYTES || block[..8] != ENTRY_MAGIC || u32le(block, 12) != 1 || block[60..64] != [0; 4] {
+        if block.len() < HEADER_BYTES || block[..8] != ENTRY_MAGIC || u32le(block, 12) != 1 {
             return None;
         }
         let mut uuid = [0; 16];
         uuid.copy_from_slice(&block[16..32]);
         let header = Self {
             uuid,
-            base: u64le(block, 32),
+            first_record: u64le(block, 32),
             seq: u64le(block, 40),
             blocks: u32le(block, 48),
             payload: u32le(block, 52),
             records: u32le(block, 56),
+            data: u32le(block, 60),
             root: u64le(block, 64),
         };
         let fits = (header.payload as usize + HEADER_BYTES).div_ceil(BLOCK_SIZE) == header.blocks as usize;
-        (header.blocks >= 1 && fits).then_some(header)
+        (header.blocks >= 1 && fits && header.data <= header.records).then_some(header)
+    }
+    /// Namespace records in the entry: they carry record numbers.
+    pub fn named(&self) -> u64 {
+        u64::from(self.records - self.data)
     }
 }
 
@@ -123,8 +144,10 @@ pub fn entry_blocks(payload: usize) -> u64 {
 }
 
 /// Encode one entry: header, payload, padding to whole blocks, and the
-/// CRC-32C of bytes 12.. of the whole entry at offset 8.
-pub fn encode_entry(uuid: [u8; 16], base: u64, seq: u64, root: u64, records: u32, payload: &[u8]) -> Option<Vec<u8>> {
+/// CRC-32C of bytes 12.. of the whole entry at offset 8. `records` counts
+/// the payload's records, of which the last `data` are DATA records.
+pub fn encode_entry(uuid: [u8; 16], first_record: u64, seq: u64, root: u64, (records, data): (u32, u32),
+    payload: &[u8]) -> Option<Vec<u8>> {
     let blocks = entry_blocks(payload.len());
     let len = blocks as usize * BLOCK_SIZE;
     let mut entry = Vec::new();
@@ -133,11 +156,12 @@ pub fn encode_entry(uuid: [u8; 16], base: u64, seq: u64, root: u64, records: u32
     entry[..8].copy_from_slice(&ENTRY_MAGIC);
     entry[12..16].copy_from_slice(&1u32.to_le_bytes());
     entry[16..32].copy_from_slice(&uuid);
-    entry[32..40].copy_from_slice(&base.to_le_bytes());
+    entry[32..40].copy_from_slice(&first_record.to_le_bytes());
     entry[40..48].copy_from_slice(&seq.to_le_bytes());
     entry[48..52].copy_from_slice(&(blocks as u32).to_le_bytes());
     entry[52..56].copy_from_slice(&(payload.len() as u32).to_le_bytes());
     entry[56..60].copy_from_slice(&records.to_le_bytes());
+    entry[60..64].copy_from_slice(&data.to_le_bytes());
     entry[64..72].copy_from_slice(&root.to_le_bytes());
     entry[HEADER_BYTES..HEADER_BYTES + payload.len()].copy_from_slice(payload);
     let crc = crc32c::checksum(&entry[12..]);
@@ -153,58 +177,99 @@ pub fn entry_valid(entry: &[u8]) -> bool {
 /// Why a recovery scan stopped. Each is a legal end of the prefix.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScanEnd {
-    /// The region's end.
+    /// A whole region's length of entries was read.
     Full,
-    /// A block that is not an entry header for this base and sequence.
+    /// A block that is not an entry header for this uuid, entry number and
+    /// record number, at the position or at the next lap's start.
     Header,
     /// An entry whose CRC fails (torn or partly persisted).
     Checksum,
 }
 
-/// Read the entries that apply on top of checkpoint `base`, from the
-/// region's start and `first_seq`, calling `apply` with each one's header
-/// and payload in order. Returns why the scan stopped and the next sequence
-/// number. `read(block, bytes)` reads whole region-relative blocks. A
-/// refused entry buffer is `nomem()`, not an end of the prefix: the
-/// entries after it may hold acknowledged fsyncs (review Minor 3 on #3594).
+/// Where a scan starts or ended: the virtual position of the next entry,
+/// its entry number and the next record number.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Cursor {
+    pub head: u64,
+    pub seq: u64,
+    pub record: u64,
+}
+
+/// The virtual position where an entry of `blocks` blocks goes when the
+/// next free position is `head`: there, or the next lap's start when it
+/// would cross the region's end.
+pub fn place(head: u64, blocks: u64, region: u64) -> u64 {
+    let offset = head % region;
+    if offset + blocks <= region { head } else { head + (region - offset) }
+}
+
+/// Read the entries a checkpoint needs from its cursor `from` (its
+/// superblock's journal position, entry number and first record number not
+/// in it), calling `apply` with each one's header, payload and the count of
+/// its leading namespace records the checkpoint already contains. Returns
+/// why the scan stopped and the cursor after the last entry applied.
+/// `read(block, bytes)` reads whole region-relative blocks. A refused entry
+/// buffer is `nomem()`, not an end of the prefix: the entries after it may
+/// hold acknowledged fsyncs (review Minor 3 on #3594).
 pub fn scan<E>(
     blocks: u64,
     uuid: [u8; 16],
-    base: u64,
-    first_seq: u64,
+    from: Cursor,
     nomem: impl Fn() -> E,
     mut read: impl FnMut(u64, &mut [u8]) -> Result<(), E>,
-    mut apply: impl FnMut(&Header, &[u8]) -> Result<(), E>,
-) -> Result<(ScanEnd, u64), E> {
-    let mut at = 0u64;
-    let mut seq = first_seq;
-    let mut first = [0u8; BLOCK_SIZE];
+    mut apply: impl FnMut(&Header, &[u8], u64) -> Result<(), E>,
+) -> Result<(ScanEnd, Cursor), E> {
+    let mut at = from;
+    // The first entry may start before `from.record` (it holds records the
+    // checkpoint contains); each later one continues the record numbers.
+    let mut first = true;
+    let mut block = [0u8; BLOCK_SIZE];
     let mut entry = Vec::new();
     loop {
-        if at >= blocks {
-            return Ok((ScanEnd::Full, seq));
+        if at.head - from.head >= blocks {
+            return Ok((ScanEnd::Full, at));
         }
-        read(at, &mut first)?;
-        let Some(header) = Header::parse(&first)
-            .filter(|h| h.uuid == uuid && h.base == base && h.seq == seq && at + u64::from(h.blocks) <= blocks)
-        else {
-            return Ok((ScanEnd::Header, seq));
+        let wanted = |h: &Header| {
+            h.uuid == uuid && h.seq == at.seq && u64::from(h.blocks) <= blocks
+                && if first { h.first_record <= at.record } else { h.first_record == at.record }
+                && h.first_record + h.named() >= at.record
+        };
+        // The entry is at the position or, when it did not fit before the
+        // region's end, at the next lap's start.
+        let lap = at.head + (blocks - at.head % blocks);
+        let mut found = None;
+        for position in [Some(at.head), (at.head % blocks != 0).then_some(lap)].into_iter().flatten() {
+            read(position % blocks, &mut block)?;
+            if let Some(header) = Header::parse(&block).filter(|h| wanted(h)
+                && place(at.head, u64::from(h.blocks), blocks) == position)
+            {
+                found = Some((position, header));
+                break;
+            }
+        }
+        let Some((position, header)) = found else {
+            return Ok((ScanEnd::Header, at));
         };
         let len = header.blocks as usize * BLOCK_SIZE;
         if entry.try_reserve_exact(len.saturating_sub(entry.len())).is_err() {
             return Err(nomem());
         }
         entry.resize(len, 0);
-        entry[..BLOCK_SIZE].copy_from_slice(&first);
+        entry[..BLOCK_SIZE].copy_from_slice(&block);
         if header.blocks > 1 {
-            read(at + 1, &mut entry[BLOCK_SIZE..])?;
+            read(position % blocks + 1, &mut entry[BLOCK_SIZE..])?;
         }
         if !entry_valid(&entry) {
-            return Ok((ScanEnd::Checksum, seq));
+            return Ok((ScanEnd::Checksum, at));
         }
-        apply(&header, &entry[HEADER_BYTES..HEADER_BYTES + header.payload as usize])?;
-        at += u64::from(header.blocks);
-        seq += 1;
+        let contained = at.record - header.first_record;
+        apply(&header, &entry[HEADER_BYTES..HEADER_BYTES + header.payload as usize], contained)?;
+        at = Cursor {
+            head: position + u64::from(header.blocks),
+            seq: at.seq + 1,
+            record: header.first_record + header.named(),
+        };
+        first = false;
     }
 }
 
@@ -248,21 +313,25 @@ pub struct Written {
     seq: u64,
 }
 
-/// The mount's journal: where the next entry goes and what it applies to.
+/// The mount's journal ring: where the next entry goes and how much of the
+/// region the durable checkpoint still needs.
 #[derive(Debug)]
 pub struct JournalState {
     pub start: u64,
     pub blocks: u64,
-    /// The durable checkpoint entries apply on top of.
-    base: u64,
     /// The next entry's sequence number.
     next_seq: u64,
-    /// Region-relative block of the next entry.
+    /// Virtual position of the next entry.
     head: u64,
+    /// Virtual position of the first entry the durable checkpoint needs.
+    tail: u64,
     /// An entry is reserved and its write or flush has not returned.
     writing: bool,
     /// The first sequence number not yet in a flushed entry.
     durable: u64,
+    /// The frozen checkpoint's dirty pages are in an entry (design 3.7):
+    /// cleared at each freeze, set by the first entry after it.
+    pub frozen_logged: bool,
     /// Counters (design 10): entries, bytes, fallbacks.
     pub entries: u64,
     pub entry_bytes: u64,
@@ -270,39 +339,45 @@ pub struct JournalState {
 }
 
 impl JournalState {
-    pub fn new(start: u64, blocks: u64, base: u64, next_seq: u64) -> Self {
-        Self { start, blocks, base, next_seq, head: 0, writing: false, durable: next_seq, entries: 0, entry_bytes: 0, fallbacks: 0 }
-    }
-    pub fn base(&self) -> u64 {
-        self.base
+    /// A ring whose durable checkpoint's entries start at `head` with entry
+    /// number `next_seq` (no entry after them yet: recovery replayed any).
+    pub fn new(start: u64, blocks: u64, next_seq: u64, head: u64) -> Self {
+        Self { start, blocks, next_seq, head, tail: head, writing: false, durable: next_seq, frozen_logged: true,
+            entries: 0, entry_bytes: 0, fallbacks: 0 }
     }
     pub fn next_seq(&self) -> u64 {
         self.next_seq
     }
-    /// Whether an entry of `blocks` blocks fits after the head.
-    pub fn fits(&self, blocks: u64) -> bool {
-        self.head + blocks <= self.blocks
+    /// The virtual position of the next entry.
+    pub fn head(&self) -> u64 {
+        self.head
     }
-    /// Whether the region, with `pending` more bytes of records, has reached
+    /// Whether an entry of `blocks` blocks fits before the durable
+    /// checkpoint's entries.
+    pub fn fits(&self, blocks: u64) -> bool {
+        blocks <= self.blocks && place(self.head, blocks, self.blocks) + blocks - self.tail <= self.blocks
+    }
+    /// Whether the ring, with `pending` more bytes of records, has reached
     /// the checkpoint threshold.
     pub fn wants_checkpoint(&self, pending: usize) -> bool {
-        (self.head + entry_blocks(pending)) * 1000 >= self.blocks * CHECKPOINT_AT_PERMILLE
+        (self.head - self.tail + entry_blocks(pending)) * 1000 >= self.blocks * CHECKPOINT_AT_PERMILLE
     }
     /// Whether an entry is in flight: an fsync with changes waits for it and
     /// then writes the next entry, which holds the changes made meanwhile.
     pub fn writing(&self) -> bool {
         self.writing
     }
-    /// Reserve the head for an entry of `blocks` blocks, encoded for
-    /// `next_seq`. Refused while another entry is in flight or when the entry
-    /// does not fit. The caller then writes it without the mount lock
+    /// Reserve the place for an entry of `blocks` blocks, encoded for
+    /// `next_seq`. Refused while another entry is in flight or when the
+    /// entry does not fit. The caller then writes it without the mount lock
     /// (`write`) and ends it with `complete`.
     pub fn reserve(&mut self, blocks: u64) -> Option<Slot> {
         if self.writing || !self.fits(blocks) {
             return None;
         }
-        let slot = Slot { at: self.start + self.head, seq: self.next_seq, blocks };
-        self.head += blocks;
+        let at = place(self.head, blocks, self.blocks);
+        let slot = Slot { at: self.start + at % self.blocks, seq: self.next_seq, blocks };
+        self.head = at + blocks;
         self.next_seq += 1;
         self.writing = true;
         Some(slot)
@@ -340,12 +415,10 @@ impl JournalState {
         debug_assert!(!self.writing);
         Flushed { through: self.durable }
     }
-    /// Reuse the region from its start for entries on top of the installed
-    /// checkpoint. Entries left in the region name an older base and stop
-    /// the scan.
-    pub fn restart(&mut self, installed: commit::Installed) {
-        self.base = installed.generation();
-        self.head = 0;
+    /// Move the ring's tail to the installed checkpoint's position: the
+    /// entries before it are no longer needed by any durable checkpoint.
+    pub fn retire(&mut self, installed: commit::Installed) {
+        self.tail = self.tail.max(installed.journal_head()).min(self.head);
     }
 }
 
