@@ -2374,6 +2374,12 @@ struct Rwlock {
     writers_waiting: u32,
     writers: *mut RwWaiter,
     sequence: AtomicU32,
+    // Readers and writers between reading `sequence` to wait on it and
+    // retaking the gate after the wait; under the gate. A release that moves
+    // the sequence wakes only when it reads this above 0 under the same gate
+    // section. A waiter registered later read the moved sequence, so its
+    // futex wait returns at once (tests/libc_futex_wake_model.rs).
+    waiting: u32,
 }
 struct RwWaiter {
     next: *mut RwWaiter,
@@ -2498,16 +2504,23 @@ unsafe fn rw_take(p: *mut u8, write: bool, attempt: bool, deadline: *const i64, 
             return EBUSY;
         }
         let seq = (*r).sequence.load(Relaxed);
+        (*r).waiting += 1;
         (*r).gate.unlock();
         let result = deadline_wait(&(*r).sequence, seq, deadline, clock);
         (*r).gate.lock();
+        (*r).waiting -= 1;
         if result != 0 {
+            // A writer that gives up no longer holds back the readers its
+            // queued request excluded.
+            let others = write && (*r).waiting != 0;
             if write {
                 remove_writer(r, &mut waiter);
                 (*r).sequence.fetch_add(1, Release);
-                wake(&(*r).sequence, u32::MAX);
             }
             (*r).gate.unlock();
+            if others {
+                wake(&(*r).sequence, u32::MAX);
+            }
             return result;
         }
     }
@@ -2529,6 +2542,7 @@ pub unsafe extern "C" fn pthread_rwlock_init(p: *mut u8, attr: *const u8) -> i32
             writers_waiting: 0,
             writers: null_mut(),
             sequence: AtomicU32::new(0),
+            waiting: 0,
         },
     );
     0
@@ -2622,8 +2636,11 @@ pub unsafe extern "C" fn pthread_rwlock_unlock(p: *mut u8) -> i32 {
         return EPERM;
     }
     (*r).sequence.fetch_add(1, Release);
+    let waiting = (*r).waiting != 0;
     (*r).gate.unlock();
-    wake(&(*r).sequence, u32::MAX);
+    if waiting {
+        wake(&(*r).sequence, u32::MAX);
+    }
     0
 }
 #[repr(C)]
