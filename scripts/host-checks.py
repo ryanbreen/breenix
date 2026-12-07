@@ -139,6 +139,7 @@ KERNEL_PROFILES = {
         ("kthread_stress_test", "kernel/src/main_aarch64.rs stress entry (xtask kthread-stress)"),
         ("server_reboot_fault", "scripts/vm-persistent.sh"),
         ("watchdog_fault_inject", "scripts/vm-persistent.sh"),
+        ("profile", "scripts/bench-qemu-arm64.sh profile (userland/bbench/profile_rig.py)"),
     ],
 }
 
