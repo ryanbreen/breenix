@@ -40,12 +40,7 @@ fn charge_decoded_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
     std::thread_local! {
         static BUDGET: Arc<CacheBudget> = Arc::new(CacheBudget::new());
     }
-    BUDGET.with(|budget| charge_thread_budget(budget, bytes, limit))
-}
-/// Charge a host thread's own budget (see `charge_decoded_heap`).
-#[cfg(not(any(target_os = "none", target_os = "breenix")))]
-pub(super) fn charge_thread_budget(budget: &Arc<CacheBudget>, bytes: usize, limit: usize) -> Option<CacheCharge> {
-    CacheCharge::new(BudgetRef::Shared(Arc::clone(budget)), bytes, limit)
+    BUDGET.with(|budget| CacheCharge::new(BudgetRef::Shared(Arc::clone(budget)), bytes, limit))
 }
 
 pub(super) fn metadata_ram_bytes() -> usize {
@@ -68,15 +63,15 @@ impl CacheBudget {
         Self(AtomicUsize::new(0))
     }
 
-    // Host builds charge per-thread budgets (`charge_thread_budget`).
-    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    // The host core library does not compile the VFS inode cache.
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
     pub(super) fn charge(&'static self, bytes: usize, limit: usize) -> Option<CacheCharge> {
         CacheCharge::new(BudgetRef::Static(self), bytes, limit)
     }
 }
 
 enum BudgetRef {
-    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
     Static(&'static CacheBudget),
     #[cfg(not(any(target_os = "none", target_os = "breenix")))]
     Shared(Arc<CacheBudget>),
@@ -85,7 +80,7 @@ enum BudgetRef {
 impl BudgetRef {
     fn counter(&self) -> &AtomicUsize {
         match self {
-            #[cfg(any(target_os = "none", target_os = "breenix"))]
+            #[cfg(any(test, target_os = "none", target_os = "breenix"))]
             Self::Static(budget) => &budget.0,
             #[cfg(not(any(target_os = "none", target_os = "breenix")))]
             Self::Shared(budget) => &budget.0,

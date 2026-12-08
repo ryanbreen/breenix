@@ -2713,9 +2713,23 @@ fn charge_inode_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
 fn charge_inode_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
     extern crate std;
     std::thread_local! {
-        static BUDGET: Arc<CacheBudget> = Arc::new(CacheBudget::new());
+        static BUDGET: Cell<Option<&'static CacheBudget>> = const { Cell::new(None) };
     }
-    BUDGET.with(|budget| super::node_cache::charge_thread_budget(budget, bytes, limit))
+    let budget = match BUDGET.with(Cell::get) {
+        Some(budget) => budget,
+        None => {
+            // A fallible allocation, so a refused one leaves the inode
+            // uncached as a refused charge does. The budget outlives the
+            // thread for the charges it handed out.
+            let mut slot = Vec::new();
+            slot.try_reserve_exact(1).ok()?;
+            slot.push(CacheBudget::new());
+            let budget: &'static CacheBudget = &Vec::leak(slot)[0];
+            BUDGET.with(|cell| cell.set(Some(budget)));
+            budget
+        }
+    };
+    budget.charge(bytes, limit)
 }
 
 type InodeSlot = Option<(u64, Inode)>;
