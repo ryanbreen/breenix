@@ -49,7 +49,12 @@ if [ -n "$archive" ]; then
     # script's per-checkout lock, and check, install and link only the copy.
     lock="$root/target/userspace-build.lock"
     snapshot=(install -m 0644 "$archive" "$work/libc.a")
-    if [ "${BREENIX_USERSPACE_BUILD_LOCK:-}" = "$lock" ]; then
+    # build-lock.py exports the path as its caller spelled it, which may run
+    # through a symlink to this checkout; a second flock on the same file
+    # would wait on our own caller. Compare the paths with symlinks resolved.
+    inherited=${BREENIX_USERSPACE_BUILD_LOCK:-}
+    resolve() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+    if [ -n "$inherited" ] && [ "$(resolve "$inherited")" = "$(resolve "$lock")" ]; then
         "${snapshot[@]}"
     else
         python3 "$root/scripts/build-lock.py" "$lock" BREENIX_USERSPACE_BUILD_LOCK "${snapshot[@]}"

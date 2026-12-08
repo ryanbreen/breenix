@@ -11,6 +11,7 @@ import fcntl
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -54,7 +55,8 @@ class SuppliedLibcLock(unittest.TestCase):
     def start(self, env):
         return subprocess.Popen([str(self.repo / 'scripts/build-toolchain.sh'), '--arch', 'aarch64',
                                  '--output', str(self.temp / 'bundle'), '--libc', str(self.archive)],
-                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True)
 
     def hold_lock(self):
         fd = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o600)
@@ -83,6 +85,23 @@ class SuppliedLibcLock(unittest.TestCase):
         self.hold_lock()
         run = self.start({**self.env, LOCK_ENV: str(self.lock)})
         _, err = run.communicate(timeout=60)
+        self.assertNotIn('build-lock: waiting', err)
+        self.assertEqual(self.copies.read_bytes(), gnu_archive(MARKER, 'uncleaned'))
+
+    def test_a_lock_inherited_through_a_symlinked_checkout_is_not_taken_again(self):
+        # build-lock.py exports the lock path as its caller spelled it, here through a
+        # symlink to the checkout; build-toolchain.sh spells its own from its script path.
+        alias = self.temp / 'alias'
+        alias.symlink_to(self.repo)
+        self.hold_lock()
+        run = self.start({**self.env, LOCK_ENV: str(alias / 'target/userspace-build.lock')})
+        try:
+            _, err = run.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            # build-lock.py, waiting in flock, holds the stderr pipe too.
+            os.killpg(run.pid, signal.SIGKILL)
+            run.communicate()
+            self.fail('build-toolchain.sh waited on the lock its caller holds')
         self.assertNotIn('build-lock: waiting', err)
         self.assertEqual(self.copies.read_bytes(), gnu_archive(MARKER, 'uncleaned'))
 
