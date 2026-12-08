@@ -1891,8 +1891,9 @@ fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
 /// without that node. Once N lands, N+1's replay onto N's view copies the
 /// node in N+1's own transaction while N's share has left the reserved
 /// count. N+1, frozen with no edit after that, still holds a grant for each
-/// FREE block its preparation takes; short, `settle_prepared` would settle
-/// nothing and the preparation would take blocks no grant covers.
+/// FREE block its preparation takes; short, `settle_prepared` would return
+/// before settling a grant, and the preparation would take blocks beyond
+/// the grants N+1 holds.
 #[test]
 fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
     let (fs, names, inos, _node) = orphan_backlog_mount(3_628_000_001, true);
