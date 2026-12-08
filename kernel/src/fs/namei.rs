@@ -610,6 +610,12 @@ fn walk_in(
             return resolved.map(Some);
         }
     }
+    if absolute && !confined && mode == Mode::Entry {
+        if let Some(edit) = unlink.and_then(|unlink| unlink_cached_prefix(view, path, cred, unlink)) {
+            *edited = true;
+            return edit.map(|()| None);
+        }
+    }
     let (cwd, root) = if confined {
         try_current_dirs()?
     } else if absolute || start.is_some() {
@@ -965,6 +971,25 @@ fn walk_in(
         pin,
         entry_dir,
     }))
+}
+
+/// Plain unlink's terminal edit from a cached directory prefix, as
+/// `walk_cached_prefix` answers a lookup: the parent comes from the pathname
+/// cache with each directory's search permission rechecked, and the edit
+/// runs only on the view the parent came from. A prefix the cache does not
+/// hold, or an edit the backend declines, returns to the full walk.
+fn unlink_cached_prefix(
+    view: &mounts::NamespaceView,
+    path: &[u8],
+    cred: &super::permissions::Credentials,
+    unlink: &TerminalUnlink<'_>,
+) -> Option<Result<(), u64>> {
+    let (parent, name) = path_prefix::parent(view, path, cred)?;
+    let (mount, _) = view.root();
+    if !search_cached_parent(view, mount, &parent, name, cred) || view.stale() {
+        return None;
+    }
+    unlink(&parent, name).map(|result| result.map_err(Into::into))
 }
 
 fn walk_cached_prefix(

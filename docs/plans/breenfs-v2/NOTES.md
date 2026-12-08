@@ -584,6 +584,12 @@ the rig. Iterations 114 onward; the rig record is `rig-check-3.md`.
   probes its last component in the path cache and does not ask the filesystem on a miss;
   `create_open` reports EEXIST for an existing name, and the open retries once as a plain
   lookup. Create 9.33 -> 8.24 us per file in the simulator.
+- **Fix 2: unlink's walk** (iteration 118). Plain unlink of an absolute path takes its parent
+  from the cached prefix, as a cached lookup does; a miss or a declined edit takes the full
+  walk. Unlink 4.81 -> 3.01 us per file in the simulator (its walk 1.03 -> 0.10). Create fell
+  too (8.73 -> 6.72 us), from scheduling rather than the create path: BreenFS also commits on a
+  timer (`COMMIT_INTERVAL_NS`), the shorter round runs fewer checkpoints, fewer creates overlap
+  one and more unlinks cancel a still-deferred create. That share follows the round's shape.
 - **Host-test interference (pre-existing).** `d8_accepted_prefix_retries_while_the_normal_heap_is_refusing`
   can fail with ENOMEM at `Deferred::new` when breenfs-host-tests run in parallel: `Workspace::new`
   takes from the process-wide `WORKSPACE_BYTES` budget (ram/8, about 8 MiB per workspace), which
