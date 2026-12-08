@@ -159,3 +159,48 @@ and its 95% two-level bootstrap interval; a row moved only if the intervals do n
 - **disk.stat.** No change.
 - **disk.fsync.** No change.
 - No row moves up.
+
+## Paired sitting: results
+
+Sitting p, 18:55-18:57 ET, one hold of `breenix-bench-sitting`, started at a 1-minute load of
+8.85 (6.13 at its end). Before: origin/main d0926f0a8, series `bfs2-rc7-base-d0926f0-20261208-p`.
+After: a9953a6c0 (the kernel of e068f2fd4), series `bfs2-rc7-head-a9953a6-20261208-p`. Each half
+ran its own Linux guest, 5 pairs, round size 8, `fsync,small-files`, 40 samples per row; each
+series is recorded with `vigil-cli breenix bench record` (4 of 4 recorded). Rows are the rig's
+paired median and its 95% two-level bootstrap interval (`paired_boot.py`).
+
+| Row | Before: paired median [95%] | After: paired median [95%] | Verdict |
+|---|---|---|---|
+| disk.create | 1.869 [1.526, 1.964] | 1.379 [1.275, 1.428] | moved down (intervals separate) |
+| disk.unlink | 0.848 [0.811, 0.887] | 0.857 [0.824, 0.898] | no change (intervals overlap) |
+| disk.stat | 1.064 [1.005, 1.096] | 1.119 [1.057, 1.158] | no change (intervals overlap) |
+| disk.fsync | 0.163 [0.140, 0.355] | 0.267 [0.141, 0.352] | no change (intervals overlap) |
+
+Medians over the 40 samples, before and after: Breenix create 0.07557 and 0.05754 s per 10,000
+files, Linux create 0.04188 and 0.0418 s; Breenix unlink 0.02507 and 0.02511 s, stat 0.006301
+and 0.006602 s, fsync 0.106 and 0.1127 ms. Per sample (`receipts.py`, `tailcount6.py`), creates
+at or below 6.8 us, 6.8-15 us and above 15 us per file:
+
+| Half | at or below 6.8 | 6.8-15 | above 15 | create median, slowest (us per file) |
+|---|---|---|---|---|
+| before | 15 | 25 | 0 | 7.56, 9.27 |
+| after | 40 | 0 | 0 | 5.75, 6.63 |
+
+24 of the before half's 25 middle samples had no device write during the sample (sample 19 had
+171). Unlink samples above 5 us: 7 of 40 before, 0 of 40 after.
+
+| Prediction | Result | Verdict | Right? |
+|---|---|---|---|
+| disk.create before: 5-20 of 40 at 6.8-15 us, paired median 1.30-1.45 | 25 of 40, 1.869 | moved down | wrong: 25, against 5 and 10 in rig check 6's halves and 16 in run A |
+| disk.create after: at most 3 of 40 at 6.8-15 us, 0 above 15, paired median 1.18-1.30; intervals separate | 0 of 40 and 0, 1.379; intervals separate | moved down | right on the counts and the separation, wrong on the median (1.379 is above 1.30) |
+| disk.unlink no change | 0.848 -> 0.857 | no change | right |
+| disk.stat no change | 1.064 -> 1.119 | no change | right |
+| disk.fsync no change | 0.163 -> 0.267 | no change | right |
+| No row moves up | no row's intervals separate upward | - | right |
+
+## Decision
+
+Create moved down and no row moved up, so the PR is ready for review (DEV-309(2): the fix lands
+with an independent review). What is left of create's ratio is the fast samples' own cost:
+5.75 us per file against Linux's 4.18, inside the create's stages (2,081 ns per file in run A)
+and the write (1,872 ns).
