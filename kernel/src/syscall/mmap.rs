@@ -7,7 +7,6 @@
 //! both x86_64 and ARM64.
 
 use crate::fs::{errno::Errno, vfs::VNode};
-use crate::ipc::fd::{FdKind, OpenFileDescription, RegularFile};
 use alloc::sync::Arc;
 use crate::memory::vma::{MmapFlags, Protection, Vma};
 use crate::syscall::{ErrorCode, SyscallResult};
@@ -26,6 +25,18 @@ use crate::syscall::memory_common::{
 };
 
 extern crate alloc;
+
+/// Whether `fd` is an open descriptor of the calling process.
+fn descriptor_is_open(fd: i32) -> bool {
+    let Some(thread_id) = get_current_thread_id() else {
+        return false;
+    };
+    let manager_guard = crate::process::manager();
+    manager_guard
+        .as_ref()
+        .and_then(|manager| manager.find_process_by_thread(thread_id))
+        .map_or(false, |(_pid, process)| process.fd_table.get(fd).is_some())
+}
 
 /// Syscall 9: mmap - Map memory into process address space
 ///
@@ -61,15 +72,27 @@ pub fn sys_mmap(
         offset
     );
 
+    // A file mapping names a descriptor, which is looked up before any other
+    // argument is checked: one that is not open is EBADF. Argument errors
+    // (EINVAL) come next, and then the descriptor's kind and access mode.
+    if !flags.contains(MmapFlags::ANONYMOUS) && !descriptor_is_open(fd as i32) {
+        return SyscallResult::Err(crate::syscall::errno::EBADF as u64);
+    }
+
+    // Validate length
+    if length == 0 {
+        log::warn!("sys_mmap: length is 0");
+        return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
+    }
+
     let file = if flags.contains(MmapFlags::ANONYMOUS) {
-        if length == 0 {
-            return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
-        }
         None
     } else {
+        if let Some(r) = crate::ipc::shmem::mmap_fd(fd as i32, addr, length, prot, flags, offset) {
+            return r;
+        }
         match file_mapping(fd as i32, length, prot, flags, offset) {
-            Ok(FileMapping::Regular(file, description, may_write)) => Some((file, description, may_write)),
-            Ok(FileMapping::Shmem(file)) => return file.map(addr, length, prot, flags, offset),
+            Ok(handle) => Some(handle),
             Err(errno) => return SyscallResult::Err(errno),
         }
     };
@@ -227,10 +250,10 @@ pub fn sys_mmap(
         SyscallResult::Err(errno)
     };
 
-    if let Some((file, description, may_write)) = file {
+    if let Some((description, handle, may_write)) = file {
         return match map_file(
-            file,
             description,
+            handle,
             &address_space,
             root,
             Vma::new(
@@ -445,34 +468,17 @@ pub(crate) fn clear_for_mapping(
     unmap_range(space, start, end, tables)
 }
 
-enum FileMapping {
-    Regular(Arc<RegularFile>, Arc<OpenFileDescription>, bool),
-    Shmem(crate::ipc::shmem::MmapFile),
-}
-
-/// Resolve and snapshot one descriptor before dropping the process manager.
-/// For a bad descriptor, EBADF precedes checks of the other arguments.
+/// The descriptor, file handle and write access for a file-backed mmap
+/// request, or its errno. The descriptor is known to be open and `length`
+/// nonzero.
 fn file_mapping(
     fd: i32,
     length: u64,
     prot: Protection,
     flags: MmapFlags,
     offset: u64,
-) -> Result<FileMapping, u64> {
-    use crate::syscall::errno::{EACCES, EBADF, EINVAL, ENODEV, ENOMEM, EOVERFLOW};
-    let thread_id = get_current_thread_id().ok_or(EBADF as u64)?;
-    let manager_guard = crate::process::manager();
-    let descriptor = manager_guard
-        .as_ref()
-        .and_then(|manager| manager.find_process_by_thread(thread_id))
-        .and_then(|(_, process)| process.fd_table.get(fd))
-        .ok_or(EBADF as u64)?;
-    if length == 0 {
-        return Err(EINVAL as u64);
-    }
-    if let Some(file) = crate::ipc::shmem::MmapFile::from_descriptor(descriptor, prot, flags)? {
-        return Ok(FileMapping::Shmem(file));
-    }
+) -> Result<(crate::ipc::fd::FileDescriptor, Arc<VNode>, bool), u64> {
+    use crate::syscall::errno::{EACCES, EINVAL, ENODEV, ENOMEM, EOVERFLOW};
     let kind = flags.bits() & 3;
     if kind == 0 || !is_page_aligned(offset) {
         return Err(EINVAL as u64);
@@ -491,7 +497,17 @@ fn file_mapping(
     if length.checked_add(PAGE_SIZE - 1).is_none() {
         return Err(ENOMEM as u64);
     }
-    let FdKind::RegularFile(file) = &descriptor.kind else {
+    let thread_id = get_current_thread_id().ok_or(ErrorCode::NoSuchProcess as u64)?;
+    let manager_guard = crate::process::manager();
+    let (_pid, process) = manager_guard
+        .as_ref()
+        .and_then(|manager| manager.find_process_by_thread(thread_id))
+        .ok_or(ErrorCode::NoSuchProcess as u64)?;
+    let descriptor = process
+        .fd_table
+        .get(fd)
+        .ok_or(crate::syscall::errno::EBADF as u64)?;
+    let crate::ipc::FdKind::RegularFile(file) = &descriptor.kind else {
         return Err(ENODEV as u64);
     };
     if !descriptor.readable() {
@@ -501,7 +517,8 @@ fn file_mapping(
     if kind != 2 && prot.contains(Protection::WRITE) && !may_write {
         return Err(EACCES as u64);
     }
-    Ok(FileMapping::Regular(file.clone(), descriptor.open_description(), may_write))
+    let snapshot = descriptor.try_snapshot().map_err(|error| error as u64)?;
+    Ok((snapshot, file.open.node.clone(), may_write))
 }
 
 /// Populate through a transfer lease, then register under filesystem exclusion
@@ -509,7 +526,7 @@ fn file_mapping(
 /// faults, not here. If registration fails, the pages population read are
 /// left for the filesystem service to retire.
 ///
-/// `_description` keeps the open file description alive until the binding is
+/// `_description` is the request's descriptor, held until the binding is
 /// published or refused: its write access counts in the file's writers, so a
 /// close meanwhile cannot let an exec start sharing the file's pages
 /// (ETXTBSY, docs/plans/e3-page-cache.md 10.3). `locks_future` is whether
@@ -517,8 +534,8 @@ fn file_mapping(
 /// mapping (`file_map::mmap_populates`).
 #[allow(clippy::too_many_arguments)]
 fn map_file(
-    file: Arc<RegularFile>,
-    _description: Arc<OpenFileDescription>,
+    _description: crate::ipc::fd::FileDescriptor,
+    handle: Arc<VNode>,
     address_space: &Arc<crate::memory::address_space::AddressSpace>,
     root: u64,
     vma: Vma,
@@ -527,125 +544,124 @@ fn map_file(
     locks_future: bool,
 ) -> Result<(u64, bool), u64> {
     use crate::memory::file_map::{self, MapError};
-    let handle = &file.open.node;
+    let object = handle.clone();
     let abandon = |errno: u64| {
-        handle.map.abandon_population();
+        object.map.abandon_population();
         errno
+    };
+    // The descriptor's readahead state is the mapping's stream until the VMA
+    // carries its own (docs/plans/e3-page-cache.md 8.1).
+    let stream = match &_description.kind {
+        crate::ipc::FdKind::RegularFile(file) => Some(&file.readahead),
+        _ => None,
     };
     // Faults fill, so mmap creates the VMA only, unless the mapping asks for
     // its pages now (docs/plans/e3-page-cache.md 9.1).
     let eager = file_map::mmap_populates(vma.flags.bits(), locks_future);
-    let shared = vma.flags.bits() & 3 != 2;
-    let population = if !eager && !shared {
-        None
-    } else {
-        // The descriptor's readahead state is the mapping's stream until the VMA has one.
-        Some(file_map::populate_for_mmap(handle, pgoff, vma.size() / PAGE_SIZE, Some(&file.readahead), eager)
-            .map_err(|error: MapError| error.errno() as u64)?)
-    };
+    let population = file_map::populate_for_mmap(&handle, pgoff, vma.size() / PAGE_SIZE, stream, eager);
+    let _population = population.map_err(|error: MapError| error.errno() as u64)?;
     // The set-ID clear changes the inode, so the refusals that can come
     // before it do: the population above, and room for the binding (the
     // caller reserved room for the VMA). It takes the filesystem lock, which
     // PROCESS_MANAGER may not hold, and it precedes publication, so no store
     // can reach the file first.
-    let shared_write = shared && vma.prot.contains(Protection::WRITE);
-    if shared_write {
-        handle.map.reserve_binding().map_err(|_| abandon(ErrorCode::OutOfMemory as u64))?;
-        drop_writer_privilege(handle).map_err(abandon)?;
+    handle
+        .map
+        .reserve_binding()
+        .map_err(|_| abandon(ErrorCode::OutOfMemory as u64))?;
+    if vma.flags.bits() & 3 != 2 && vma.prot.contains(Protection::WRITE) {
+        drop_writer_privilege(&handle).map_err(|errno| abandon(errno))?;
     }
-    let _binding = population.as_ref().map(|_| handle.map.allow_mapping_binding())
-        .transpose().map_err(|errno| abandon(errno as u64))?;
+    let _binding = handle.map.allow_mapping_binding().map_err(|errno| abandon(errno as u64))?;
     let mut vma = Some(vma);
     let mut result = Err(ErrorCode::IoError as u64);
-    let mut install = |append_only| {
-        result = (|| {
-            let mut vma = vma.take().ok_or(ErrorCode::IoError as u64)?;
-            if shared_write && append_only {
-                return Err(abandon(crate::syscall::errno::EACCES as u64));
-            }
-            // The filesystem lock is held: the mapping lock comes after it.
-            let process = &mut address_space.change_current();
-            if process
-                .tables
-                .table
-                .as_deref()
-                .map(|pt| pt.level_4_frame().start_address().as_u64())
-                != Some(root)
-            {
-                return Err(abandon(ErrorCode::OutOfMemory as u64));
-            }
-            let (start, end) = (vma.start.as_u64(), vma.end.as_u64());
-            let bind_errno = |error: &'static str| if error == file_map::ROOT_FROZEN {
-                crate::syscall::errno::EBUSY as u64
-            } else if error == file_map::TEXT_BUSY {
-                crate::syscall::errno::ETXTBSY as u64
-            } else {
-                ErrorCode::OutOfMemory as u64
-            };
-            // A running image refuses shared write authority before the
-            // range is cleared, so a refused MAP_FIXED request leaves the
-            // mapping it would replace. The gate keeps the answer until bind.
-            if shared {
+    let published = _population
+        .publish(&mut |append_only| {
+            result = (|| {
+                let mut vma = vma.take().ok_or(ErrorCode::IoError as u64)?;
+                if vma.flags.bits() & 3 != 2 && vma.prot.contains(Protection::WRITE) && append_only
+                {
+                    return Err(abandon(crate::syscall::errno::EACCES as u64));
+                }
+                // The filesystem lock is held: the mapping lock comes after it.
+                let process = &mut address_space.change_current();
+                if process
+                    .tables
+                    .table
+                    .as_deref()
+                    .map(|pt| pt.level_4_frame().start_address().as_u64())
+                    != Some(root)
+                {
+                    return Err(abandon(ErrorCode::OutOfMemory as u64));
+                }
+                let (start, end) = (vma.start.as_u64(), vma.end.as_u64());
+                let bind_errno = |error: &'static str| if error == file_map::ROOT_FROZEN {
+                    crate::syscall::errno::EBUSY as u64
+                } else if error == file_map::TEXT_BUSY {
+                    crate::syscall::errno::ETXTBSY as u64
+                } else {
+                    ErrorCode::OutOfMemory as u64
+                };
+                // A running image refuses shared write authority before the
+                // range is cleared, so a refused MAP_FIXED request leaves the
+                // mapping it would replace. The gate keeps the answer until bind.
+                let shared = vma.flags.bits() & 3 != 2;
                 if let Err(error) = handle.map.refuse_text_busy(shared, may_write && !append_only) {
                     return Err(abandon(bind_errno(error)));
                 }
-            }
-            // Claimed before the range is cleared, so a frozen root's
-            // refusal leaves the mapping a MAP_FIXED request would replace.
-            let claim = if shared_write {
-                match file_map::claim_shared_write(handle) {
-                    Ok(claim) => Some(claim),
+                // Claimed before the range is cleared, so a frozen root's
+                // refusal leaves the mapping a MAP_FIXED request would replace.
+                let claim = if vma.flags.bits() & 3 != 2 && vma.prot.contains(Protection::WRITE) {
+                    match file_map::claim_shared_write(&handle) {
+                        Ok(claim) => Some(claim),
+                        Err(error) => return Err(abandon(bind_errno(error))),
+                    }
+                } else {
+                    None
+                };
+                // The binding is registered before the range is cleared,
+                // covering no page until the clear has succeeded, so a refusal
+                // of either leaves the mapping a MAP_FIXED request would
+                // replace.
+                let Some(page_table) = process.tables.table.as_deref() else {
+                    return Err(abandon(ErrorCode::OutOfMemory as u64));
+                };
+                let binding = match file_map::bind_pending(
+                    handle.clone(),
+                    crate::process::ProcessId::new(crate::memory::address_space::current_pid()),
+                    page_table,
+                    &vma,
+                    pgoff,
+                    may_write && !append_only,
+                    claim,
+                    false,
+                ) {
+                    Ok(binding) => binding,
                     Err(error) => return Err(abandon(bind_errno(error))),
+                };
+                if let Err(errno) =
+                    clear_for_mapping(process, start, end, vma.prot, vma.flags, EmptyTables::Reclaim)
+                {
+                    drop(binding);
+                    return Err(abandon(errno));
                 }
-            } else {
-                None
-            };
-            // The binding is registered before the range is cleared,
-            // covering no page until the clear has succeeded, so a refusal
-            // of either leaves the mapping a MAP_FIXED request would
-            // replace.
-            let Some(page_table) = process.tables.table.as_deref() else {
-                return Err(abandon(ErrorCode::OutOfMemory as u64));
-            };
-            let binding = match file_map::bind_pending(
-                handle.clone(),
-                crate::process::ProcessId::new(crate::memory::address_space::current_pid()),
-                page_table,
-                &vma,
-                pgoff,
-                may_write && !append_only,
-                claim,
-                false,
-            ) {
-                Ok(binding) => binding,
-                Err(error) => return Err(abandon(bind_errno(error))),
-            };
-            if let Err(errno) =
-                clear_for_mapping(process, start, end, vma.prot, vma.flags, EmptyTables::Reclaim)
-            {
-                drop(binding);
-                return Err(abandon(errno));
-            }
-            binding.cover(&vma);
-            vma.backing = Some(binding);
-            process.push_vma(vma);
-            super::memory_advice::record_future(&mut process.tables, start, end);
-            Ok((
-                start,
-                process.tables.memory_locks.future && !process.tables.memory_locks.onfault,
-            ))
-        })();
-        result
-            .as_ref()
-            .map(|_| ())
-            .map_err(|errno| Errno(*errno as i32))
-    };
-    let published = match &population {
-        Some(population) => population.publish(&mut install),
-        None => file_map::publish_lazy_private(handle, &mut install),
-    }.map_err(|errno| abandon(errno.into()));
+                binding.cover(&vma);
+                vma.backing = Some(binding);
+                process.push_vma(vma);
+                super::memory_advice::record_future(&mut process.tables, start, end);
+                Ok((
+                    start,
+                    process.tables.memory_locks.future && !process.tables.memory_locks.onfault,
+                ))
+            })();
+            result
+                .as_ref()
+                .map(|_| ())
+                .map_err(|errno| Errno(*errno as i32))
+        })
+        .map_err(|errno| abandon(errno.into()));
     if result == Err(crate::syscall::errno::ETXTBSY as u64) {
-        log::warn!("ETXTBSY: shared write mapping of a running image refused (ino {})", handle.ino);
+        log::warn!("ETXTBSY: shared write mapping of a running image refused (ino {})", object.ino);
     }
     published?;
     result

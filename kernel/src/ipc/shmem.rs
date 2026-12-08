@@ -13,10 +13,9 @@ use crate::syscall::errno::{EAGAIN, EINVAL, ENOMEM, EOVERFLOW, ESRCH};
 use crate::syscall::memory_common::{self, PAGE_SIZE};
 use alloc::sync::Arc;
 pub use namespace::{
-    access_path, link_fd, link_path, open_path, rename_path, stat_path, unlink_path,
+    access_path, link_fd, link_path, mmap_fd, open_path, rename_path, stat_path, unlink_path,
     virtual_entry,
 };
-pub(crate) use namespace::MmapFile;
 pub(crate) use object::release_frame;
 pub(crate) use object::Frame;
 pub use object::{page_count, MappingOrigin, ShmMapping, ShmObject};

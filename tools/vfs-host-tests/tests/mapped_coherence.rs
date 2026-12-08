@@ -224,15 +224,12 @@ fn numbered(pages: u64, tail: usize) -> Vec<u8> {
 fn read_only() -> crate::memory::file_map::Protection {
     crate::memory::file_map::Protection::from_bits_truncate(1)
 }
-/// A private lazy mapping of the first `pages` pages.
+/// A private mapping of the first `pages` pages as mmap makes one, with no
+/// population of its own (`populate_for_mmap`, not eager).
 fn lazy_binding(node: &Arc<VNode>, pages: u64) -> crate::memory::file_map::HostBinding {
-    use crate::memory::file_map::{bind_unpopulated, publish_lazy_private};
-    let mut binding = None;
-    publish_lazy_private(node, &mut |_| {
-        binding = Some(bind_unpopulated(node.clone(), pages * PAGE));
-        Ok(())
-    }).unwrap();
-    binding.unwrap()
+    use crate::memory::file_map::{bind_populated, populate_for_mmap};
+    let Ok(population) = populate_for_mmap(node, 0, pages, None, false) else { panic!("population failed") };
+    bind_populated(node.clone(), &*population, pages * PAGE)
 }
 fn entry_page(table: &crate::memory::file_map::HostTable) -> Vec<u64> {
     use crate::memory::file_map::FAULT_VA;

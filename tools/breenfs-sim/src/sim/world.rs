@@ -709,11 +709,14 @@ impl World {
 
     /// The filesystem's part of mmap(PROT_READ, MAP_PRIVATE) of a whole
     /// file (syscall/mmap.rs map_file with no eager population): the
-    /// filesystem exclusion around publication of the binding.
+    /// transfer lease, and its publication around the binding.
     pub fn mmap_fs_part(&mut self, fd: i32) -> Result<(), u64> {
         self.sys_l("mmap_fs_part", |world| {
             let entry = world.fds.get(&fd).ok_or(EBADF)?;
-            crate::memory::file_map::publish_lazy_private(&entry.open.node, &mut |_| Ok(())).map_err(errno)
+            let io = entry.open.fs.mapping_io(&entry.open.node).map_err(errno)?;
+            io.publish(&mut |_append_only| Ok(())).map_err(errno)?;
+            drop(io);
+            Ok(())
         })
     }
 
