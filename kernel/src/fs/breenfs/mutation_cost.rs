@@ -81,18 +81,39 @@ pub(super) enum Phase {
     FrontSignal,
     #[cfg(any(test, feature = "profile"))]
     FrontFinish,
-    // The waits inside `Wait`, by what they wait for: a full front-end
-    // list's freeze, space (a refusal while a generation is pending, or
-    // reservation pressure's publication), a busy release view, and the
-    // dirty limit's throttle.
-    #[cfg(any(test, feature = "profile"))]
-    WaitFrontFull,
-    #[cfg(any(test, feature = "profile"))]
-    WaitSpace,
-    #[cfg(any(test, feature = "profile"))]
-    WaitReleaseBusy,
-    #[cfg(any(test, feature = "profile"))]
-    WaitDirty,
+}
+/// The waits inside `Wait`, by what they wait for: a full front-end list's
+/// freeze, space (a refusal while a generation is pending, or reservation
+/// pressure's publication), a busy release view, and the dirty limit's
+/// throttle. Their slots and the freeze reasons are statics, not fields of
+/// `Costs`: a mount builds `Costs` in `mount_recovered`'s frame on the
+/// ARM64 boot stack, and 2.7 KB more there hung the profile kernel's root
+/// mount (rig check 6). With more than one mount they sum over mounts.
+#[cfg(any(test, feature = "profile"))]
+#[derive(Clone, Copy)]
+pub(super) enum WaitSite {
+    FrontFull,
+    Space,
+    ReleaseBusy,
+    Dirty,
+}
+#[cfg(any(test, feature = "profile"))]
+const WAIT_SITES: &[&str] = &["wait-front-full", "wait-space", "wait-release-busy", "wait-dirty"];
+#[cfg(any(test, feature = "profile"))]
+static SITE_SLOTS: [Slot; OPS.len() * WAIT_SITES.len()] = [const { Slot::new() }; OPS.len() * WAIT_SITES.len()];
+#[cfg(any(test, feature = "profile"))]
+static FREEZES: Freezes = Freezes::new();
+#[cfg(any(test, feature = "profile"))]
+pub(super) fn wait_site(op: Op, site: WaitSite) -> Span<'static> {
+    let slot = &SITE_SLOTS[op as usize * WAIT_SITES.len() + site as usize];
+    let start = now();
+    slot.last_start_ns.fetch_max(start, Ordering::Relaxed);
+    slot.started.fetch_add(1, Ordering::Release);
+    Span { slot, start, #[cfg(test)] names: (OPS[op as usize], WAIT_SITES[site as usize]) }
+}
+#[cfg(any(test, feature = "profile"))]
+pub(super) fn freeze(freeze: Freeze) {
+    FREEZES.record(freeze);
 }
 const OPS: &[&str] = &[
     "create",
@@ -155,14 +176,6 @@ const PHASES: &[&str] = &[
     "front-signal",
     #[cfg(any(test, feature = "profile"))]
     "front-finish",
-    #[cfg(any(test, feature = "profile"))]
-    "wait-front-full",
-    #[cfg(any(test, feature = "profile"))]
-    "wait-space",
-    #[cfg(any(test, feature = "profile"))]
-    "wait-release-busy",
-    #[cfg(any(test, feature = "profile"))]
-    "wait-dirty",
 ];
 /// Why each checkpoint froze (profile kernels and the simulator): each
 /// condition true at the freeze is counted, so one freeze can count under
@@ -283,8 +296,6 @@ pub(super) struct Costs {
     slots: [Slot; OPS.len() * PHASES.len()],
     refusals: Refusals,
     write_bytes: AtomicU64,
-    #[cfg(any(test, feature = "profile"))]
-    pub freezes: Freezes,
 }
 impl Costs {
     pub fn new() -> Self {
@@ -292,8 +303,6 @@ impl Costs {
             slots: [const { Slot::new() }; OPS.len() * PHASES.len()],
             refusals: Refusals::new(),
             write_bytes: AtomicU64::new(0),
-            #[cfg(any(test, feature = "profile"))]
-            freezes: Freezes::new(),
         }
     }
     pub fn record_write(&self, bytes: usize) {
@@ -384,20 +393,27 @@ impl Costs {
     /// Concurrent slots are sampled independently; no mutation lock is taken.
     pub fn report(&self, mount: usize, root: u64, text: &mut impl Write) -> fmt::Result {
         for (i, slot) in self.slots.iter().enumerate() {
-            let completed = slot.completed.load(Ordering::Acquire);
-            let started = slot.started.load(Ordering::Acquire);
-            if started == 0 {
-                continue;
-            }
-            writeln!(text, "mutation_cost mount={mount} root={root} op={} phase={} started={started} completed={completed} total_ns={} last_start_ns={} last_end_ns={} max_ns={}",
-                OPS[i / PHASES.len()], PHASES[i % PHASES.len()], slot.total_ns.load(Ordering::Relaxed),
-                slot.last_start_ns.load(Ordering::Relaxed), slot.last_end_ns.load(Ordering::Relaxed),
-                slot.max_ns.load(Ordering::Relaxed))?;
+            report_slot(slot, mount, root, OPS[i / PHASES.len()], PHASES[i % PHASES.len()], text)?;
         }
         #[cfg(any(test, feature = "profile"))]
-        self.freezes.report(mount, root, text)?;
+        {
+            for (i, slot) in SITE_SLOTS.iter().enumerate() {
+                report_slot(slot, mount, root, OPS[i / WAIT_SITES.len()], WAIT_SITES[i % WAIT_SITES.len()], text)?;
+            }
+            FREEZES.report(mount, root, text)?;
+        }
         self.report_refusals(mount, root, text)
     }
+}
+fn report_slot(slot: &Slot, mount: usize, root: u64, op: &str, phase: &str, text: &mut impl Write) -> fmt::Result {
+    let completed = slot.completed.load(Ordering::Acquire);
+    let started = slot.started.load(Ordering::Acquire);
+    if started == 0 {
+        return Ok(());
+    }
+    writeln!(text, "mutation_cost mount={mount} root={root} op={op} phase={phase} started={started} completed={completed} total_ns={} last_start_ns={} last_end_ns={} max_ns={}",
+        slot.total_ns.load(Ordering::Relaxed), slot.last_start_ns.load(Ordering::Relaxed),
+        slot.last_end_ns.load(Ordering::Relaxed), slot.max_ns.load(Ordering::Relaxed))
 }
 /// A receipt field that prints `unreadable` for a failed PENDING read.
 struct NumberOr(u64);
