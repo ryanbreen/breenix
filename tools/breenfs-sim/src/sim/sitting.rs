@@ -21,6 +21,7 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         "small-files" => (sample.create.ns as f64 / sample.create.ops.max(1) as f64 / 1e3, "us/op create"),
         "sequential" => (sample.seq_write.ns as f64 / sample.seq_write.ops.max(1) as f64 * 1024.0 / 1e9, "s/GiB write"),
         "walk" => (sample.walk.ns as f64 / 1e6, "ms walk"),
+        "file-map" => (sample.mmap.ns as f64 / 1e3, "us/op filesystem"),
         _ => (f64::NAN, "?"),
     };
     let (_, before, after) = sample.counters.last().expect("case counters");
@@ -35,6 +36,7 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         "device_write_calls": get("device.write_calls"),
         "device_write_bytes": get("device.write_bytes"),
         "device_worker_wait_ns": get("engine.device_wait_wk_ns"),
+        "checkpoint_data_runs": get("engine.checkpoint_data_runs"),
         "write_wait_ns": get("span.write.wait.ns"),
         "fsync_wait_ns": get("span.fsync.wait.ns"),
         "invalidations": get("path_cache.invalidations"),
@@ -64,7 +66,13 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         out["stat_us"] = json!((sample.stat.ns as f64 / sample.stat.ops.max(1) as f64 / 1e3 * 1000.0).round() / 1000.0);
         out["unlink_us"] = json!((sample.unlink.ns as f64 / sample.unlink.ops.max(1) as f64 / 1e3 * 1000.0).round() / 1000.0);
     }
+    if case == "file-map" {
+        out["direct_publications"] = json!(sample.mmap_direct);
+    }
     if case == "sequential" {
+        out["mib"] = json!(sample.seq_write.ops);
+        out["write_ns"] = json!(sample.seq_write.ns);
+        out["final_fsync_ns"] = json!(get("sys.fsync.ns"));
         out["read_ms_per_gib"] = json!((sample.seq_read.ns as f64 / sample.seq_read.ops.max(1) as f64 * 1024.0 / 1e6 * 10.0).round() / 10.0);
     }
     out
@@ -105,6 +113,7 @@ pub fn run(base: &SimDisk, scale: rows::Scale, plan: &Sitting) -> Result<Value, 
                     "small-files" => rows::small_files(&mut world, &name, scale.files, &mut sample),
                     "sequential" => rows::sequential(&mut world, &name, scale.sequential_mib, &mut sample),
                     "walk" => rows::walk(&mut world, &name, scale.walk_files, &mut sample),
+                    "file-map" => rows::file_map(&mut world, &name, scale.map_mib, &mut sample),
                     other => return Err(format!("sitting: case {other} is not modeled")),
                 }
                 if std::env::var_os("BREENFS_SIM_REPORT_FSYNC").is_some() {

@@ -579,6 +579,16 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn mapping_io(&self, _node: &VNode) -> Result<Box<dyn MappingIo>, Errno> {
         Err(Errno(EOPNOTSUPP))
     }
+    /// Publish a lazy private mapping using the descriptor's open node.
+    /// The backend takes the mapping binding gate before filesystem exclusion.
+    /// `Ok(false)` leaves `bind` uncalled for the normal transfer path.
+    fn try_publish_lazy_private(
+        &self,
+        _node: &Arc<VNode>,
+        _bind: &mut dyn FnMut(bool) -> Result<(), Errno>,
+    ) -> Result<bool, Errno> {
+        Ok(false)
+    }
     fn cache_policy(&self) -> CachePolicy {
         CachePolicy::MappedOnly
     }

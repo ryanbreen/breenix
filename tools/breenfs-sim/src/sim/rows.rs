@@ -36,6 +36,7 @@ pub struct Sample {
     pub seq_write: Timed,
     pub seq_read: Timed,
     pub mmap: Timed,
+    pub mmap_direct: usize,
     /// Kernel spin-lock acquisitions in the stat loop.
     pub stat_locks: u64,
     pub vfs_pieces: Option<VfsPieces>,
@@ -282,11 +283,17 @@ pub fn file_map(world: &mut World, name: &str, mib: usize, out: &mut Sample) {
     let _ = world.stat(file.as_bytes());
     // The rig takes one map per sample and the median over samples; one
     // native call is too short to time alone, so the median of 101 calls.
+    let before = super::counters::Snapshot::take(world);
+    let transfer = std::env::var_os("BREENFS_SIM_MMAP_TRANSFER").is_some_and(|value| value == "1");
     let mut each: Vec<u64> = (0..101)
-        .map(|_| timed(world, 1, |world| world.mmap_fs_part(fd).expect("mmap")).ns)
+        .map(|_| timed(world, 1, |world| {
+            out.mmap_direct += usize::from(world.mmap_fs_part(fd, transfer).expect("mmap"));
+        }).ns)
         .collect();
     each.sort_unstable();
     out.mmap = Timed { ns: each[each.len() / 2], ops: 1 };
+    let after = super::counters::Snapshot::take(world);
+    out.counters.push(("file-map".into(), before, after));
     world.close(fd).expect("close");
     world.remove_all(dir.as_bytes()).expect("remove sample");
 }

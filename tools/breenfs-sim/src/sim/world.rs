@@ -314,6 +314,13 @@ impl World {
         // As the kernel's limits do (dirty_pool.rs CachedLimits): dirty pages
         // hold frames that are neither free nor clean cache.
         measurement::dirtyable_follows_charge(&fs, true);
+        if sequential_profile {
+            // The worker's private copies hold extra frames while the
+            // frozen cache pages remain charged. Both reduce dirtyable RAM.
+            let frames = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            measurement::follow_checkpoint_frames(&fs, frames.clone());
+            engine::with(|engine| engine.checkpoint_frames = Some(frames));
+        }
         let factor = |name| std::env::var(name).map_or(1, |value| value.parse().expect(name));
         let limit_multiplier = factor("BREENFS_SIM_DIRTY_LIMIT_MULTIPLIER");
         let background_divisor = factor("BREENFS_SIM_BACKGROUND_DIVISOR");
@@ -765,13 +772,16 @@ impl World {
     /// The filesystem's part of mmap(PROT_READ, MAP_PRIVATE) of a whole
     /// file (syscall/mmap.rs map_file with no eager population): the
     /// transfer lease, and its publication around the binding.
-    pub fn mmap_fs_part(&mut self, fd: i32) -> Result<(), u64> {
+    pub fn mmap_fs_part(&mut self, fd: i32, force_transfer: bool) -> Result<bool, u64> {
         self.sys_l("mmap_fs_part", |world| {
             let entry = world.fds.get(&fd).ok_or(EBADF)?;
-            let io = entry.open.fs.mapping_io(&entry.open.node).map_err(errno)?;
-            io.publish(&mut |_append_only| Ok(())).map_err(errno)?;
-            drop(io);
-            Ok(())
+            let node = &entry.open.node;
+            let mut bind = |_append_only| Ok(());
+            if !force_transfer && entry.open.fs.try_publish_lazy_private(node, &mut bind).map_err(errno)? {
+                return Ok(true);
+            }
+            entry.open.fs.mapping_io(node).map_err(errno)?.publish(&mut bind).map_err(errno)?;
+            Ok(false)
         })
     }
 

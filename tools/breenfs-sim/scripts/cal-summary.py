@@ -8,6 +8,8 @@ for row in d["rows"]:
     print(f"row {row['row']}: sim {row['sim']} rig {row['rig']} error {row['error_pct']:+.1f}% pass {verdict}")
 for c in d["counters"]:
     print(f"counter {c['name']}: sim {c['sim']} rig {c['rig']} pass {c['pass']}")
+for name, c in d.get("sequential_write", {}).get("counters", {}).items():
+    print(f"sequential-write {name}: sim {c['sim']} rig {c['rig']} pass {c['pass']}")
 crash = d.get("crash", {})
 print(f"crash {crash.get('run')} run, {crash.get('failed')} failed")
 enospc = d.get("enospc", {})

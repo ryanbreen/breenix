@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-const USAGE: &str = "usage: breenfs-sim <run|quick|full|crash|enospc|diff|fault|calibration> [options]
+const USAGE: &str = "usage: breenfs-sim <run|quick|full|sitting|crash|enospc|diff|fault|calibration|calibrate-sequential> [options]
   run   [--scale full|reduced] [--rounds N] [--image PATH] [--json OUT] [--no-crash]
   quick [--json OUT]        every row at reduced scale and a small crash set
   full  [--json OUT]        full-scale rows, 21-round aging, the bounded crash set, ENOSPC
@@ -13,7 +13,8 @@ const USAGE: &str = "usage: breenfs-sim <run|quick|full|crash|enospc|diff|fault|
   enospc [CASE]             the ENOSPC cases (BREENFS_SIM_JOURNAL=0 skips the journal cases)
   fault SITE                one named fault site (child process of `full`)
   diff  A.json B.json
-  calibration FULL.json --quick-secs S --full-secs S --out calibration.json";
+  calibration FULL.json --quick-secs S --full-secs S --out calibration.json
+  calibrate-sequential SITTING.json --out calibration.json";
 
 struct Args {
     rest: Vec<String>,
@@ -143,6 +144,24 @@ pub fn main() -> i32 {
                     let gate = report::calibration(&run, quick, full);
                     std::fs::write(&out, serde_json::to_string_pretty(&gate).unwrap() + "\n").map_err(|e| e.to_string())?;
                     println!("calibration pass: {}", gate["pass"]);
+                    Ok(())
+                })(),
+                _ => Err(USAGE.into()),
+            }
+        }
+        "calibrate-sequential" => {
+            let out = args.value("--out");
+            match (args.rest.as_slice(), out) {
+                ([run], Some(out)) => (|| -> Result<(), String> {
+                    let read = |path: &str| -> Result<Value, String> {
+                        let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+                        serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))
+                    };
+                    let mut gate = read(&out)?;
+                    report::calibrate_sequential(&mut gate, &read(run)?)?;
+                    std::fs::write(&out, serde_json::to_string_pretty(&gate).unwrap() + "\n")
+                        .map_err(|error| format!("{out}: {error}"))?;
+                    println!("sequential calibration pass: {} (overall: {})", gate["sequential_write"]["pass"], gate["pass"]);
                     Ok(())
                 })(),
                 _ => Err(USAGE.into()),
