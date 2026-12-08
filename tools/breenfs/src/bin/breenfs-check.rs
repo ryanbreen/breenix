@@ -3,8 +3,9 @@
 //! Checks a breenfs image against docs/fs/breenfs-format.md section 3 and prints one finding per
 //! line: `error <ID> <detail>` or `warning <detail>`. Exit 0 clean, 1 warnings only, 4 any
 //! error, 8 unreadable or no valid superblock slot. With --full, a single-ROOT cut whose
-//! writable cleanup the bounded recovery service cannot certify adds RS1, or RS2 when the
-//! format checks found no error (otherwise RS2 restates that error). A usage error also exits 8, since no
+//! writable cleanup the bounded recovery service cannot certify adds RS1 or RS2; an RS2 whose
+//! cause is an unreadable tree is left out when a format check already named an error, which
+//! it would restate. A usage error also exits 8, since no
 //! image was checked.
 
 #[path = "../check/mod.rs"]
@@ -41,18 +42,11 @@ fn main() {
     };
     let mut outcome = check::check(&image, full);
     if full && outcome.code != check::EXIT_UNREADABLE {
-        let format_error = outcome.code == 4;
-        if let Some((id, detail)) = recovery_space::finding(&image) {
-            // RS2 is the writer's evaluator refusing a cut for a reason other
-            // than space. When a format check has already named an error, that
-            // refusal restates it (an invalid node is Tree(InvalidNode) to the
-            // evaluator) and adds no finding. RS1, a space verdict, is
-            // reported as before, and RS2 still reports on an image the
-            // format checks passed, where it is the only finding.
-            if id != "RS2" || !format_error {
-                outcome.lines.push(format!("error {id} {detail}"));
-                outcome.code = 4;
-            }
+        // With a format error already named, an evaluator that could not read
+        // a tree restates it, and recovery_space::finding adds no RS2 for it.
+        if let Some((id, detail)) = recovery_space::finding(&image, outcome.code == 4) {
+            outcome.lines.push(format!("error {id} {detail}"));
+            outcome.code = 4;
         }
     }
     let mut out = io::stdout().lock();
