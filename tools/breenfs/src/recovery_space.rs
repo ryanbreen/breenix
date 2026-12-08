@@ -38,7 +38,11 @@ impl BlockDevice for Image {
 }
 
 /// The writable recovery finding for the selected single-root cut.
-pub fn finding(path: &Path) -> Option<(&'static str, String)> {
+/// `format_error`: a format check has already reported an error. Then an
+/// evaluator that could not read a tree (`Tree(_)`, an invalid node to it)
+/// restates that error and adds no RS2; a refusal for another reason, such
+/// as invalid FREE stock, still reports RS2 beside the format finding.
+pub fn finding(path: &Path, format_error: bool) -> Option<(&'static str, String)> {
     let file = File::open(path).ok()?;
     let blocks = file.metadata().ok()?.len() / BLOCK_SIZE as u64;
     let image = Image(file, blocks);
@@ -47,6 +51,7 @@ pub fn finding(path: &Path) -> Option<(&'static str, String)> {
     let error = match service::evaluate(&image, &selected, &service::single_root_price) {
         Ok(_) => return None,
         Err(error @ service::Error::RecoverySpace) => error,
+        Err(service::Error::Tree(_)) if format_error => return None,
         Err(error) => return Some(("RS2", format!(
             "recovery-evaluate generation {}: cannot certify writable recovery ({error:?})",
             selected.generation

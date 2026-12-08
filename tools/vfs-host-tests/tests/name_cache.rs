@@ -1613,7 +1613,10 @@ fn topology_retries_leave_main_its_create_race_attempts() {
 // #3626 review Minor: after a probe read the final name absent, sys_open_from
 // resolves it again once when the create reports EEXIST, or EROFS from a mount
 // that went read-only while the create waited (an existing file still opens).
-// Defect caught: dropping EROFS from the retry, or sys_open not asking it.
+// Defect caught: dropping EROFS from the retry, or retrying more than once.
+// Whether sys_open_from asks it is not checked here: the syscall's loop has no
+// host harness, and a scan of its source text passed with the call commented
+// out (#3631 review).
 #[test]
 fn a_probe_open_resolves_again_once_after_eexist_or_erofs() {
     use crate::vfs::open_retries::OpenRetries;
@@ -1625,12 +1628,6 @@ fn a_probe_open_resolves_again_once_after_eexist_or_erofs() {
     let mut probe = true;
     assert!(!OpenRetries::retry_probe(&mut probe, Errno(EACCES)));
     assert!(probe, "another error leaves the probe's retry");
-    let open = include_str!("../../../kernel/src/syscall/fs.rs");
-    let create = open.split_once("match sys_open_create(&resolved").expect("sys_open_from's create").1;
-    let arm = create.find("Ok(entry) => entry,").expect("the create's success arm");
-    let next = &create[arm..][..create[arm..].find("Err(").map_or(0, |at| at + 80)];
-    assert!(next.contains("Err(error) if OpenRetries::retry_probe(&mut probe, error) => continue,"),
-        "the create's first error arm is the probe's retry:\n{next}");
 }
 
 // An O_CREAT open resolves its final name with `OpenCache::Probe`: a name the

@@ -68,9 +68,15 @@ def cargo_bins():
 def userspace_build_lock():
     """Hold build.sh's lock, as scripts/build-lock.py takes it, unless this process inherits it."""
     # build-lock.py exports the path as its caller spelled it, which may run through a
-    # symlink to this checkout; a second flock on the same file would wait on ourselves.
+    # symlink or another letter case to this checkout; a second flock on the same file
+    # would wait on ourselves. Compare the files (device and inode), not the spellings,
+    # as scripts/build-toolchain.sh does with `test -ef`.
     inherited = os.environ.get("BREENIX_USERSPACE_BUILD_LOCK")
-    if inherited and os.path.realpath(inherited) == os.path.realpath(USERSPACE_BUILD_LOCK):
+    try:
+        held = bool(inherited) and os.path.samefile(inherited, USERSPACE_BUILD_LOCK)
+    except OSError:
+        held = False
+    if held:
         yield
         return
     USERSPACE_BUILD_LOCK.parent.mkdir(parents=True, exist_ok=True)

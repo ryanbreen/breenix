@@ -25,6 +25,22 @@ fn word(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes.try_into().unwrap())
 }
 
+/// Incompat bits a slot may carry: BASE, and the v2 journal region.
+const INCOMPAT_BASE: u64 = 1;
+const INCOMPAT_JOURNAL: u64 = 2;
+const REF_KIND_JOURNAL: u8 = 4;
+const JOURNAL_MAX_BLOCKS: usize = 65536;
+
+/// The kind byte of a leaf REF item, read from its payload in `node`.
+fn ref_kind(node: &[u8], record: &[u8]) -> Result<u8, ()> {
+    let offset = u16::from_le_bytes(record[17..19].try_into().unwrap()) as usize;
+    let length = u16::from_le_bytes(record[19..21].try_into().unwrap()) as usize;
+    if length < 16 {
+        return Err(());
+    }
+    node.get(offset + 4).copied().ok_or(())
+}
+
 fn mark(map: &mut [u8], first: usize, count: usize) {
     for block in first..first + count {
         map[block / 8] |= 1 << (block % 8);
@@ -91,10 +107,18 @@ impl Tree<'_> {
                     kind @ (0x80 | 0x83) => {
                         let start = usize::try_from(number(&record[..8])).map_err(|_| ())?;
                         let length = usize::try_from(number(&record[9..17])).map_err(|_| ())?;
+                        // A REF's payload names its kind at byte 4. The
+                        // journal region (kind 4) is one REF of up to 65,536
+                        // blocks; data REFs cover at most 256 and node REFs 4.
+                        let limit = if kind == 0x80 && ref_kind(bytes, record)? == REF_KIND_JOURNAL {
+                            JOURNAL_MAX_BLOCKS
+                        } else {
+                            256
+                        };
                         if start < 20
                             || start >= self.total - 4
                             || length == 0
-                            || length > (self.total - 4 - start).min(256)
+                            || length > (self.total - 4 - start).min(limit)
                             || (kind == 0x83 && length != NODE_BLOCKS)
                         {
                             return Err(());
@@ -143,7 +167,7 @@ pub fn discover(
                 || word(&bytes[44..48]) != BLOCK as u32
                 || word(&bytes[48..52]) != NODE as u32
                 || number(&bytes[56..64]) != total as u64
-                || number(&bytes[80..88]) != 1
+                || ![INCOMPAT_BASE, INCOMPAT_BASE | INCOMPAT_JOURNAL].contains(&number(&bytes[80..88]))
             {
                 continue;
             }

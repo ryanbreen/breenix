@@ -63,14 +63,15 @@ pub mod context {
     // Test-only scheduler/ownership observations for E24 coordinator 597(x11a).
     // Taking the callback out prevents observer reads from recursively observing.
     // Touch: touch() has read the open generation and not yet recorded its
-    // stamp (x11c M4).
+    // stamp (x11c M4). FrontDeclined: a create's front step handed the
+    // operation to the tree path.
     #[derive(Clone, Copy)]
     pub enum Event {
         Acquire(usize), Release(usize), Access(usize), Point, Yield, Touch, MappingsStaged,
         CommitWait { signal: usize, epoch: u64 },
         Phase { op: &'static str, phase: &'static str, begin: bool },
         MountAttempt(usize), GenerationPin, DeferredSealed, BeforeOpenPin, ReadDirectoryCookie,
-        CheckpointDataCopy(usize),
+        CheckpointDataCopy(usize), FrontDeclined,
     }
     type Observer = Box<dyn FnMut(Event)>;
     std::thread_local! {

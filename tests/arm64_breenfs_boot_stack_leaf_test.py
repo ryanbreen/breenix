@@ -54,5 +54,27 @@ class LeafSelection(unittest.TestCase):
             STACK.heaviest_chain((prologues, calls), ROOT, (LEAF, CALLER))
 
 
+class BelowTheLeaf(unittest.TestCase):
+    """#3631 review: write_prepared calls Superblock::encode directly, a
+    4,144-byte frame live under the leaf's, which the walk stopped before."""
+
+    def test_the_heaviest_direct_chain_below_the_leaf_is_counted(self):
+        leaf = CALLER + "h02"
+        encode = "kernel::fs::breenfs::format::Superblock::encode::h05"
+        crc = "kernel::fs::breenfs::crc32c::checksum::h06"
+        small = "kernel::fs::breenfs::commit::fill::h07"
+        panic = "core::panicking::panic_fmt::h08"
+        prologues = {leaf: prologue(7088), encode: prologue(4144), crc: prologue(48),
+                     small: prologue(1280), panic: prologue(9000)}
+        # A cycle back to the leaf ends that branch; a panic is left out.
+        calls = {leaf: {encode, small, panic}, encode: {crc, leaf}, crc: set(), small: set(), panic: set()}
+        total, chain = STACK.heaviest_below((prologues, calls), leaf)
+        self.assertEqual((total, [name for _, name in chain]), (4144 + 48, [encode, crc]))
+
+    def test_a_leaf_without_callees_adds_nothing(self):
+        leaf = CALLER + "h02"
+        self.assertEqual(STACK.heaviest_below(({leaf: prologue(7088)}, {leaf: set()}), leaf), (0, []))
+
+
 if __name__ == "__main__":
     unittest.main()

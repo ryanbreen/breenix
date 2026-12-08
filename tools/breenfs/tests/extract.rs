@@ -248,11 +248,13 @@ fn ls_and_dump_have_fixed_text() {
     let empty = scratch.0.join("empty");
     make(&empty, None);
     assert_eq!(extract(&[empty.as_os_str(), "dump".as_ref()]), concat!(
-        "superblock generation=1 uuid=00112233445566778899aabbccddeeff total_blocks=16384 free_blocks=16352\n",
+        "superblock generation=1 uuid=00112233445566778899aabbccddeeff total_blocks=16384 free_blocks=14304\n",
         "space object=20 type=80 offset=4 data=01000000020000000100000000000000\n",
         "space object=24 type=80 offset=4 data=01000000010000000100000000000000\n",
+        // The default 8 MiB journal region: REF kind 4, 2048 blocks.
+        "space object=28 type=80 offset=2048 data=01000000040000000100000000000000\n",
         "space object=18446744073709551376 type=90 offset=1 data=18000000000000000100000000000000e1641bc90000000010000000000000000000000000000000010000000000000015cd5b070000000000000000000000000764656661756c74\n",
-        "space object=18446744073709551392 type=81 offset=28 data=e03f000000000000\n",
+        "space object=18446744073709551392 type=81 offset=2076 data=e037000000000000\n",
         "fs root=1 object=2 type=01 offset=0 data=ed41000002000000000000000000000000000000000000000000000000000000020000000000000000000000000000000200000000000000010000000000000015cd5b07000000000000000015cd5b07000000000000000015cd5b07000000000000000015cd5b07000000000000000000000000000000000000000000000000\n",
     ).as_bytes());
 }
@@ -392,6 +394,7 @@ fn blocks_and_owners_cover_the_populated_image() {
                 )
             }
             2 => "space-node\n".into(),
+            format::REF_KIND_JOURNAL => "journal\n".into(),
             3 => {
                 for block in key.object..key.object + key.offset {
                     assert!(

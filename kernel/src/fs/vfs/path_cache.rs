@@ -194,10 +194,14 @@ struct NameSet {
     revision: AtomicU64,
     // Each bucket's ways. It lives beside the lock rather than in the page,
     // so a probe loads it with the lock instead of after the page pointer.
-    // Only written under `state`. Only two directory pins can share a
-    // bucket. A file uses its first way, or its second: a colliding file's
-    // fill takes a free way there, and retiring the first way moves the
-    // second up, so a file can sit behind a directory.
+    // Only written under `state`. Each entry packs a bucket's first way
+    // (low nibble) and second way (high nibble); the second is vacant
+    // whenever the first is. Either way can hold a file or a directory, in
+    // either order: a colliding file's fill keeps a file in the first way
+    // and takes a free way as the second (`file_fill_way`), a directory fill
+    // can replace a file in either way (`directory_fill_way`), and retiring
+    // the first way moves the second up (`Ways::remove`). A bucket holds at
+    // most two directories, since a set has two directory pins.
     index: [AtomicU8; NAME_INDEX],
 }
 
