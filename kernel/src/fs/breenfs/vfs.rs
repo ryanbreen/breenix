@@ -5169,6 +5169,15 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.inner.signal.worker.wake();
         }
     }
+
+    /// What a read's queued readahead window holds `node` by: the canonical
+    /// VNode, kept alive through worker readahead.
+    fn readahead_hold(&self, node: &VNode) -> Option<Arc<VNode>> {
+        match self.inner.overlay.get() {
+            Some(overlay) => overlay.pins.lock().get((node.ino, node.incarnation)),
+            None => node.share().ok(),
+        }
+    }
     /// A VNode for `ino`, sharing `cached`, the cache its index kept, when
     /// there is one (docs/plans/e3-page-cache.md 4.2).
     fn new_node(&self, ino: u64, inode: Inode, epoch: u64, cached: Option<MapState>) -> Result<Arc<VNode>, Errno> {
@@ -8817,13 +8826,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn read(&self, node: &VNode, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         self.check_node(node)?;
         let length = if self.inner.writable {
-            crate::memory::file_map::read_cached(node, off, buf, |node| {
-                match self.inner.overlay.get() {
-                    // Keep the canonical VNode alive through worker readahead.
-                    Some(overlay) => overlay.pins.lock().get((node.ino, node.incarnation)),
-                    None => node.share().ok(),
-                }
-            })?
+            crate::memory::file_map::read_cached(node, off, buf, |node| self.readahead_hold(node))?
         } else {
             self.passes(&mut ReadOp { ino: node.ino, off, buf, fills: Fills::default() })?
         };
@@ -8832,6 +8835,22 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             self.touch(node, true);
         }
         Ok(length)
+    }
+    /// A writable mount's `read` straight into `target`
+    /// (docs/plans/seq-read-zero-copy-20261207.md). A read-only mount reads in
+    /// passes into a buffer and declines.
+    fn read_direct(&self, node: &VNode, off: u64, target: &mut dyn ReadTarget) -> Option<Result<DirectRead, Errno>> {
+        if !self.inner.writable {
+            return None;
+        }
+        Some((|| {
+            self.check_node(node)?;
+            let read = crate::memory::file_map::read_cached_into(node, off, target, |node| self.readahead_hold(node))?;
+            if read.bytes != 0 {
+                self.touch(node, true);
+            }
+            Ok(read)
+        })())
     }
     fn cache_policy(&self) -> CachePolicy {
         CachePolicy::Native

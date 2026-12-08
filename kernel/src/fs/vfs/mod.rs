@@ -169,6 +169,60 @@ impl core::fmt::Debug for VNode {
             .finish_non_exhaustive()
     }
 }
+/// Where a read through the page cache puts a file's bytes
+/// (`FileSystem::read_direct`; docs/plans/seq-read-zero-copy-20261207.md). The
+/// cache calls, per run of copies: `begin` holding only the file's I/O lock
+/// shared; `ready` for each file page's bytes, holding no spin lock; `put` or
+/// `zero` for those bytes under the file's map lock; and `end` before it may
+/// sleep or return. Nothing between `begin` and `end` sleeps.
+/// claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs checks this order on production `read_cached_into`.
+pub trait ReadTarget {
+    /// The bytes wanted, from the target's byte 0.
+    fn wanted(&self) -> usize;
+    /// Start a run of copies.
+    fn begin(&mut self) {}
+    /// End the run.
+    fn end(&mut self) {}
+    /// Whether bytes `[at, at + count)` can be written in this run. A target
+    /// that cannot write them stops the read before them.
+    fn ready(&mut self, _at: usize, _count: usize) -> bool {
+        true
+    }
+    /// Copy `count` bytes from `src` to `[at, at + count)`, which `ready`
+    /// accepted in this run.
+    ///
+    /// # Safety
+    /// `src` is readable for `count` bytes.
+    unsafe fn put(&mut self, at: usize, src: *const u8, count: usize);
+    /// Write `count` bytes of 00 at `at`, which `ready` accepted in this run.
+    fn zero(&mut self, at: usize, count: usize);
+}
+
+impl ReadTarget for [u8] {
+    fn wanted(&self) -> usize {
+        self.len()
+    }
+    unsafe fn put(&mut self, at: usize, src: *const u8, count: usize) {
+        let target = &mut self[at..at + count];
+        // SAFETY: `target` holds `count` bytes; `src` is readable for `count`
+        // bytes by the method's contract, and cannot borrow this mutably
+        // borrowed slice.
+        unsafe { core::ptr::copy_nonoverlapping(src, target.as_mut_ptr(), count) };
+    }
+    fn zero(&mut self, at: usize, count: usize) {
+        self[at..at + count].fill(0);
+    }
+}
+
+/// What a direct read did: `bytes` reached the target, and `blocked` says it
+/// stopped there because the target could not take the next file page
+/// (`ReadTarget::ready`), not at EOF or a failed page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectRead {
+    pub bytes: usize,
+    pub blocked: bool,
+}
+
 /// A pinned transfer excludes content mutations until dropped. Data I/O holds
 /// no process-manager or mapping lock. Publication takes the filesystem guard
 /// before entering the caller's short process-manager section.
@@ -471,6 +525,12 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     // Data
     fn read(&self, _node: &VNode, _off: u64, _buf: &mut [u8]) -> Result<usize, Errno> {
         Err(Errno(EOPNOTSUPP))
+    }
+    /// `read` into `target` without a kernel buffer, for a filesystem whose
+    /// reads go through the page cache. A filesystem whose reads do not
+    /// declines, and the caller reads through `read`.
+    fn read_direct(&self, _node: &VNode, _off: u64, _target: &mut dyn ReadTarget) -> Option<Result<DirectRead, Errno>> {
+        None
     }
     fn write(&self, _node: &VNode, _req: WriteReq, _buf: &[u8]) -> Result<WriteResult, WriteError> {
         Err(Errno(EOPNOTSUPP).into())

@@ -857,6 +857,8 @@ impl ProcessPageTable {
     /// copy can start, and the copying CPU ends its claim without the lock,
     /// so the wait ends with the copy. The paths that can meet a copy wait
     /// for it before they take the lock; this is for the ones that cannot.
+    /// A holder of the mapping lock reads with `leaf_under_mapping_lock`
+    /// instead, since the copy waits for that lock with its claim set.
     fn await_copy(&self) {
         crate::memory::fork_copy::wait(self.level_4_frame.start_address().as_u64());
     }
@@ -2273,6 +2275,19 @@ impl ProcessPageTable {
         page: Page<Size4KiB>,
     ) -> Option<(PhysFrame<Size4KiB>, PageTableFlags)> {
         self.await_copy();
+        self.leaf_under_mapping_lock(page)
+    }
+
+    /// `get_page_info` without waiting out a fork's copy, for a caller that
+    /// holds this address space's mapping lock, shared or exclusive. A fork
+    /// lowers the descriptors only while it holds that lock exclusive
+    /// (`ForkCopy::copy`), so a holder reads them unchanged by any copy. It
+    /// must not wait for a claim either: a fork takes its claim before it asks
+    /// for the mapping lock and keeps it while it waits for the holder.
+    pub(crate) fn leaf_under_mapping_lock(
+        &self,
+        page: Page<Size4KiB>,
+    ) -> Option<(PhysFrame<Size4KiB>, PageTableFlags)> {
         let phys_offset = crate::memory::physical_memory_offset();
         let virt_addr = page.start_address();
 
