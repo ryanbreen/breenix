@@ -437,7 +437,7 @@ impl View {
         store: &impl NodeStore,
         dir: u64,
         start: u64,
-        sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::Lap::start();
@@ -462,14 +462,7 @@ impl View {
                         return true;
                     }
                     outcome = record_kind(entry.kind).and_then(|kind| {
-                        sink(
-                            DirEnt {
-                                ino: entry.ino,
-                                kind,
-                                name: entry.name,
-                            },
-                            next,
-                        )
+                        sink(DirName { ino: entry.ino, kind, name: &entry.name }, next)
                     });
                     if outcome == Ok(true) {
                         cookie = next;
@@ -501,10 +494,10 @@ impl View {
             {
                 continue;
             }
-            let entry = DirEnt {
+            let entry = DirName {
                 ino: record.ino,
                 kind: kind(record.child.mode)?,
-                name: format::copied(record.name()).map_err(|error| errno(error.into()))?,
+                name: record.name(),
             };
             if !sink(entry, index + 1)? {
                 break;
@@ -865,7 +858,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         &self,
         dir: u64,
         cookie: u64,
-        sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
     ) -> Option<Result<u64, Errno>> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::Lap::start();

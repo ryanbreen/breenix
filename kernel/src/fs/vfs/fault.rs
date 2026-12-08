@@ -344,6 +344,14 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     ) -> Result<u64, Errno> {
         self.inner.readdir(dir, cookie, sink)
     }
+    fn readdir_names(
+        &self,
+        dir: u64,
+        cookie: u64,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
+    ) -> Result<u64, Errno> {
+        self.inner.readdir_names(dir, cookie, sink)
+    }
     fn create(&self, dir: u64, name: &[u8], node: NewNode<'_>) -> Result<u64, Errno> {
         self.inner.create(dir, name, node)
     }

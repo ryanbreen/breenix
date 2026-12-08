@@ -1193,7 +1193,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     let mut records = alloc::vec::Vec::new();
     let buffer_size = count as usize;
     let mut new_position = start_position;
-    let traversal = open.dirents(start_position, &mut |entry, next_cookie| {
+    let traversal = open.dirent_names(start_position, &mut |entry, next_cookie| {
         let reclen = super::staging::dirent64_len(entry.name.len());
         if reclen > buffer_size - records.len() {
             return if records.is_empty() {
@@ -1207,7 +1207,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
             entry.ino,
             next_cookie as i64,
             node_kind_to_dt(entry.kind),
-            &entry.name,
+            entry.name,
             buffer_size,
         )
         .map_err(|_| crate::fs::errno::Errno(super::errno::ENOMEM))?;

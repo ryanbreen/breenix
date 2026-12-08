@@ -1,6 +1,6 @@
 //! Backend-neutral state retained by an open file. Descriptor positions stay
 //! with the caller, so duplicated descriptors can share their position lock.
-use super::{DirEnt, FileSystem, NodeKind, VNode};
+use super::{DirEnt, DirName, FileSystem, NodeKind, VNode};
 use crate::fs::errno::Errno;
 use alloc::sync::Arc;
 use core::sync::atomic::AtomicU64;
@@ -29,8 +29,18 @@ impl OpenFile {
     /// and 1 name the VFS dots; backend cookies start at 2 (breenfs DIR_INDEX).
     pub fn dirents(
         &self,
-        mut pos: u64,
+        pos: u64,
         emit: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
+    ) -> Result<u64, Errno> {
+        self.dirent_names(pos, &mut |entry, next| emit(entry.to_owned()?, next))
+    }
+
+    /// `dirents` with each name lent to the sink for its call
+    /// (`FileSystem::readdir_names`).
+    pub fn dirent_names(
+        &self,
+        mut pos: u64,
+        emit: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
         if pos < 2 {
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -46,16 +56,12 @@ impl OpenFile {
                 if pos > position {
                     continue;
                 }
-                if !emit(DirEnt {
-                    ino,
-                    kind: NodeKind::Directory,
-                    name: name.to_vec(),
-                }, position + 1)? {
+                if !emit(DirName { ino, kind: NodeKind::Directory, name }, position + 1)? {
                     return Ok(pos);
                 }
                 pos = position + 1;
             }
         }
-        self.fs.readdir(self.node.ino, pos.max(2), emit)
+        self.fs.readdir_names(self.node.ino, pos.max(2), emit)
     }
 }
