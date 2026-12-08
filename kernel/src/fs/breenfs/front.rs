@@ -74,6 +74,9 @@ struct Named {
     ino: Option<u64>,
     /// A present name's directory index (its DIR_INDEX key).
     index: u64,
+    /// A present name's file type bits (`S_IFMT` of its inode's mode at the
+    /// create), which no later edit changes, so readdir needs no inode.
+    file_type: u32,
     epoch: u64,
 }
 
@@ -181,20 +184,23 @@ impl Namespace {
         bytes.extend_from_slice(&buf[..n]);
         Ok(bytes.into_boxed_slice())
     }
-    /// Set a name (reserved room and a key from `name_key`); `index` is a
-    /// present name's directory index.
-    pub fn set_name(&mut self, key: Box<[u8]>, ino: Option<u64>, index: u64) {
+    /// Set a name (reserved room and a key from `name_key`); `index` and
+    /// `mode` are a present name's directory index and its inode's mode.
+    pub fn set_name(&mut self, key: Box<[u8]>, ino: Option<u64>, index: u64, mode: u32) {
+        let file_type = mode & 0o170000;
         // One search: an existing entry keeps its key and takes the value.
-        self.names.insert_reserved(key, Named { ino, index, epoch: self.epoch });
+        self.names.insert_reserved(key, Named { ino, index, file_type, epoch: self.epoch });
     }
     /// Whether the overlay holds a name in `dir`, present or removed.
     pub fn names_in(&self, dir: u64) -> bool {
         self.span(dir).next().is_some()
     }
-    /// The present names of `dir`: name, inode number and directory index,
-    /// in name order.
-    pub fn entries(&self, dir: u64) -> impl Iterator<Item = (&[u8], u64, u64)> + '_ {
-        self.span(dir).filter_map(|(key, named)| named.ino.map(|ino| (&key[8..], ino, named.index)))
+    /// The present names of `dir`: name, inode number, directory index and
+    /// file type bits, in name order.
+    pub fn entries(&self, dir: u64) -> impl Iterator<Item = (&[u8], u64, u64, u32)> + '_ {
+        self.span(dir).filter_map(|(key, named)| {
+            named.ino.map(|ino| (&key[8..], ino, named.index, named.file_type))
+        })
     }
     fn span(&self, dir: u64) -> impl Iterator<Item = (&Box<[u8]>, &Named)> + '_ {
         use core::ops::Bound;

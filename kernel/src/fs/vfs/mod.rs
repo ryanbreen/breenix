@@ -277,6 +277,25 @@ pub struct DirEnt {
     pub name: Vec<u8>,
 }
 
+/// A directory entry whose name the backend lends for the sink's call only
+/// (`FileSystem::readdir_names`), so a reply can be built without one heap
+/// copy of each name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirName<'a> {
+    pub ino: u64,
+    pub kind: NodeKind,
+    pub name: &'a [u8],
+}
+
+impl DirName<'_> {
+    pub fn to_owned(self) -> Result<DirEnt, Errno> {
+        let mut name = Vec::new();
+        name.try_reserve_exact(self.name.len()).map_err(|_| Errno(crate::syscall::errno::ENOMEM))?;
+        name.extend_from_slice(self.name);
+        Ok(DirEnt { ino: self.ino, kind: self.kind, name })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeAttrs {
     pub ino: u64,
@@ -488,6 +507,19 @@ pub trait FileSystem: core::any::Any + Send + Sync {
         cookie: u64,
         sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno>;
+    /// `readdir` with each name lent to the sink for its call. A backend that
+    /// can lend names without copying them overrides this; `readdir` stays
+    /// the contract both follow.
+    fn readdir_names(
+        &self,
+        dir: u64,
+        cookie: u64,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
+    ) -> Result<u64, Errno> {
+        self.readdir(dir, cookie, &mut |entry, next| {
+            sink(DirName { ino: entry.ino, kind: entry.kind, name: &entry.name }, next)
+        })
+    }
     fn create(&self, dir: u64, name: &[u8], node: NewNode<'_>) -> Result<u64, Errno>;
     /// Create a regular file or socket at an absent name. Check VFS policy on the current
     /// parent, then prepare the VNode and caller's open state before publishing

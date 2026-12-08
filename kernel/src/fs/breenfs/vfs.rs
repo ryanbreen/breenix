@@ -1317,8 +1317,10 @@ struct MountState<W: Wait + 'static> {
     // from memory (design 7.3a): that view's superblock. The pass's misses
     // are that view's reads, so its pin is of that generation.
     observing: Option<Superblock>,
-    // Metadata edits made on this mount (finish_metadata), so a readdir
-    // reply that spans passes can tell an edit landed between them.
+    // Namespace changes this mount's readers can see: metadata edits
+    // (finish_metadata), the front end's creates, unlinks and renames, and a
+    // read-only mount's adopted publications. A readdir reply that spans
+    // passes tells by it that one landed between them (#3625 review M1).
     metadata_edits: u64,
     // Roots a queued delete or rename changes, with the generation that
     // carries the change (design 7.3a). Each mark lives until that
@@ -2200,7 +2202,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         prepare(ino, birth)?;
         let (position, record) = (self.front_deferred.len(), self.journal.as_ref().map_or(0, JournalRecords::next));
         let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
-        front.set_name(key, Some(ino), index);
+        front.set_name(key, Some(ino), index, inode.mode);
         front.set_born(ino, birth, position, record);
         front.set_inode(dir, parent);
         front.take_inode(0, local);
@@ -2230,7 +2232,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         let copy = self.copy(name)?;
         self.front_reserve(1, 2)?;
         let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
-        front.set_name(key, None, 0);
+        front.set_name(key, None, 0, 0);
         front.set_inode(victim, inode);
         front.set_inode(dir, parent);
         super::front::counters::add(&super::front::counters::UNLINKS, 1);
@@ -2290,7 +2292,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         }
         self.front_deferred[birth.create] = Change::Vanished { dir, ino: victim, at: created_at };
         let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
-        front.set_name(key, None, 0);
+        front.set_name(key, None, 0, 0);
         front.set_inode(victim, inode);
         front.end_birth(victim);
         front.set_inode(dir, after);
@@ -2374,8 +2376,8 @@ impl<W: Wait + 'static> OpenFiles<W> {
         let (from_copy, to_copy) = (self.copy(from)?, self.copy(to)?);
         self.front_reserve(2, 4)?;
         let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
-        front.set_name(from_key, None, 0);
-        front.set_name(to_key, Some(source), index);
+        front.set_name(from_key, None, 0, 0);
+        front.set_name(to_key, Some(source), index, inode.mode);
         front.set_inode(source, inode);
         front.end_birth(source);
         if let Some((ino, replaced)) = victim {
@@ -2400,20 +2402,18 @@ impl<W: Wait + 'static> OpenFiles<W> {
         &self,
         dir: u64,
         mut cookie: u64,
-        sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
     ) -> Result<Result<u64, Errno>, ops::Error> {
         let Some(front) = self.front.as_ref().filter(|front| front.names_in(dir)) else {
             return read_directory(self, dir, cookie, sink);
         };
         let start = cookie;
         let mut outcome = Ok(true);
-        self.files.visit_directory_entries(dir, start, &mut |next, entry| {
-            if front.name(dir, &entry.name) != super::front::Name::Unknown {
+        self.files.visit_directory_names(dir, start, &mut |next, ino, kind, name| {
+            if front.name(dir, name) != super::front::Name::Unknown {
                 return true;
             }
-            let accepted = record_kind(entry.kind).and_then(|kind| sink(
-                DirEnt { ino: entry.ino, kind, name: entry.name }, next,
-            ));
+            let accepted = record_kind(kind).and_then(|kind| sink(DirName { ino, kind, name }, next));
             match accepted {
                 Ok(true) => { cookie = next; true }
                 result => { outcome = result; false }
@@ -2426,20 +2426,15 @@ impl<W: Wait + 'static> OpenFiles<W> {
         }
         let mut added = Vec::new();
         added.try_reserve_exact(front.entries(dir).count()).map_err(|_| ops::Error::ENOMEM)?;
-        added.extend(front.entries(dir).filter(|&(_, _, index)| index >= start.max(2)));
-        added.sort_unstable_by_key(|&(_, _, index)| index);
-        for (name, ino, index) in added {
-            let kind = match self.front_inode(ino) {
-                Some(inode) => match kind(inode.mode) {
-                    Ok(kind) => kind,
-                    Err(error) => return Ok(Err(error)),
-                },
-                None => NodeKind::Regular,
+        added.extend(front.entries(dir).filter(|&(_, _, index, _)| index >= start.max(2)));
+        added.sort_unstable_by_key(|&(_, _, index, _)| index);
+        for (name, ino, index, file_type) in added {
+            // The name's own type bits: the create's, which no edit changes.
+            let kind = match kind(file_type) {
+                Ok(kind) => kind,
+                Err(error) => return Ok(Err(error)),
             };
-            let mut copy = Vec::new();
-            copy.try_reserve_exact(name.len()).map_err(|_| ops::Error::ENOMEM)?;
-            copy.extend_from_slice(name);
-            match sink(DirEnt { ino, kind, name: copy }, index + 1) {
+            match sink(DirName { ino, kind, name }, index + 1) {
                 Ok(true) => cookie = index + 1,
                 Ok(false) => break,
                 Err(error) => return Ok(Err(error)),
@@ -4403,6 +4398,8 @@ const PASS_HOLD: u32 = 4;
 /// up to this size is filled from one pass.
 const READDIR_PASS_BYTES: usize = 64 * 1024;
 const READDIR_RECORD_OVERHEAD: usize = 24;
+/// Records a pass's batch has room for before it grows, with 16 name bytes each.
+const READDIR_BATCH_START: usize = 128;
 
 /// One read-only operation's work in a no-wait pass (design 7.2).
 trait PassOp<W: Wait + 'static> {
@@ -5987,12 +5984,14 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// from the batch's last cookie, if no metadata edit landed since the
     /// reply's first batch; otherwise the call returns at the batch
     /// boundary, so one reply is one generation's (review M6 on #3310).
+    /// A batch keeps its names back to back in one buffer and lends each to
+    /// the sink, so a pass makes no allocation per entry.
     fn readdir_in_passes(
         &self,
         front_aware: bool,
         mut cookie: u64,
-        sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
-        mut walk: impl FnMut(&mut MountState<W>, u64, &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>)
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
+        mut walk: impl FnMut(&mut MountState<W>, u64, &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>)
             -> Result<u64, Errno>,
     ) -> Result<u64, Errno> {
         let mut first = None;
@@ -6000,7 +5999,12 @@ impl<W: Wait + 'static> BreenFs<W> {
             let start = cookie;
             let mut pass = Plain {
                 run: |_: &Self, state: &mut MountState<W>| {
-                let mut batch = Vec::new();
+                // Room for a typical directory's batch at the start, so it
+                // and its names grow a few times at most.
+                let mut batch: Vec<(u64, NodeKind, u64, usize)> = Vec::new();
+                batch.try_reserve(READDIR_BATCH_START).map_err(|_| Errno(ENOMEM))?;
+                let mut names = Vec::new();
+                names.try_reserve(READDIR_BATCH_START * 16).map_err(|_| Errno(ENOMEM))?;
                 let mut bytes = 0;
                 let mut more = false;
                 let end = walk(state, start, &mut |entry, next| {
@@ -6011,21 +6015,26 @@ impl<W: Wait + 'static> BreenFs<W> {
                     }
                     bytes += size;
                     batch.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-                    batch.push((entry, next));
+                    names.try_reserve(entry.name.len()).map_err(|_| Errno(ENOMEM))?;
+                    names.extend_from_slice(entry.name);
+                    batch.push((entry.ino, entry.kind, next, entry.name.len()));
                     Ok(true)
                 })?;
-                Ok((batch, end, more, state.metadata_edits))
+                Ok((batch, names, end, more, state.metadata_edits))
                 },
                 reflects_touches: false,
                 front_aware,
             };
-            let (batch, end, more, edits) = self.passes(&mut pass)?;
+            let (batch, names, end, more, edits) = self.passes(&mut pass)?;
             if first.is_some_and(|first| first != edits) {
                 return Ok(cookie);
             }
             first = Some(edits);
-            for (entry, next) in batch {
-                if !sink(entry, next)? {
+            let mut at = 0;
+            for (ino, kind, next, len) in batch {
+                let name = &names[at..at + len];
+                at += len;
+                if !sink(DirName { ino, kind, name }, next)? {
                     return Ok(cookie);
                 }
                 cookie = next;
@@ -6081,6 +6090,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.files.files = state.edited(&[], Ok(files))?;
             state.durable = sb;
             state.durable_units = units;
+            // The new view is a namespace change for this mount's readers.
+            state.metadata_edits = state.metadata_edits.wrapping_add(1);
             // A population that filled from the old view merges after this:
             // mark its claim so it fills again from the new one (E3 plan 6.1a).
             for entry in state.nodes.values() {
@@ -6561,6 +6572,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         let signal_piece = piece!(self, Create, FrontSignal);
         state.grants.push(grant);
+        state.metadata_edits = state.metadata_edits.wrapping_add(1);
         // The new number is above each number handed out before (the
         // counter only rises), so no cache holds it: only the directory is
         // refreshed.
@@ -6684,6 +6696,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let namespace_piece = piece!(self, Unlink, FrontNamespace);
             state.path_cache.invalidate_name(dir, name, false);
             state.files.front_cancel(dir, name, victim, inode, parent_inode, now()).map_err(errno)?;
+            state.metadata_edits = state.metadata_edits.wrapping_add(1);
             drop(namespace_piece);
             let signal_piece = piece!(self, Unlink, FrontSignal);
             state.edited(&[dir, victim], Ok(()))?;
@@ -6712,6 +6725,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.reservations.release(grant);
             return Err(errno(error));
         }
+        state.metadata_edits = state.metadata_edits.wrapping_add(1);
         drop(namespace_piece);
         let signal_piece = piece!(self, Unlink, FrontSignal);
         state.grants.push(grant);
@@ -6885,6 +6899,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.reservations.release(grant);
             return Err(errno(error));
         }
+        // A namespace change for a readdir reply spanning passes, as the
+        // front end's create and unlink are (#3625 review M1).
+        state.metadata_edits = state.metadata_edits.wrapping_add(1);
         state.grants.push(grant);
         let mut edited = [from_dir, to_dir, source, 0];
         let edited_count = match replaced {
@@ -10707,6 +10724,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         cookie: u64,
         sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
+        self.readdir_names(dir, cookie, &mut |entry, next| sink(entry.to_owned()?, next))
+    }
+    fn readdir_names(
+        &self,
+        dir: u64,
+        cookie: u64,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
+    ) -> Result<u64, Errno> {
         if let Some(next) = self.readdir_deferred(dir, cookie, sink) { return next; }
         self.readdir_in_passes(true, cookie, sink, |state, start, collect| {
             let result = state.files.front_read_directory(dir, start, collect);
@@ -11758,6 +11783,14 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
         cookie: u64,
         sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
+        self.readdir_names(dir, cookie, &mut |entry, next| sink(entry.to_owned()?, next))
+    }
+    fn readdir_names(
+        &self,
+        dir: u64,
+        cookie: u64,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
+    ) -> Result<u64, Errno> {
         let (id, closed) = (self.root.mounted.id, &self.root.closed_inodes);
         self.writer.readdir_in_passes(false, cookie, sink, |state, start, collect| {
             let result = state.files.files.with_read_root(id, closed, |files| -> Result<_, ReadError> {
@@ -11866,13 +11899,11 @@ fn read_directory<S: super::btree::NodeStore>(
     files: &Files<'_, S>,
     dir: u64,
     mut cookie: u64,
-    sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
+    sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
 ) -> Result<Result<u64, Errno>, ops::Error> {
     let mut outcome = Ok(());
-    files.visit_directory_entries(dir, cookie, &mut |next, entry| {
-        let accepted = record_kind(entry.kind).and_then(|kind| sink(
-            DirEnt { ino: entry.ino, kind, name: entry.name }, next,
-        ));
+    files.visit_directory_names(dir, cookie, &mut |next, ino, kind, name| {
+        let accepted = record_kind(kind).and_then(|kind| sink(DirName { ino, kind, name }, next));
         match accepted {
             Ok(true) => { cookie = next; true }
             Ok(false) => false,

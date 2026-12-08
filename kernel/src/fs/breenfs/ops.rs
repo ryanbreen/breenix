@@ -2161,6 +2161,23 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         cookie: u64,
         emit: &mut dyn FnMut(u64, DirRecord) -> bool,
     ) -> Result<(), Error> {
+        let mut copied = Ok(());
+        self.visit_directory_names(dir, cookie, &mut |next, ino, kind, name| {
+            match format::copied(name) {
+                Ok(name) => emit(next, DirRecord { ino, kind, name }),
+                Err(error) => { copied = Err(error); false }
+            }
+        })?;
+        copied.map_err(Error::from)
+    }
+    /// `visit_directory_entries` with each record's inode number, kind byte
+    /// and name, the name lent from the tree node for the call.
+    pub fn visit_directory_names(
+        &self,
+        dir: u64,
+        cookie: u64,
+        emit: &mut dyn FnMut(u64, u64, u8, &[u8]) -> bool,
+    ) -> Result<(), Error> {
         let inode = self.directory(dir)?;
         btree::visit_range(
             &self.txn.view(),
@@ -2171,9 +2188,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 if k.offset >= inode.next_index {
                     return Err(Error::EIO);
                 }
-                let mut record = dir_index_record(bytes)?;
-                record.ino = self.namespace_ino(dir, record.ino).map_err(|_| btree::Error::InvalidNode)?;
-                Ok(emit(k.offset + 1, record))
+                let (ino, kind, name) = dir_index_name(bytes)?;
+                let ino = self.namespace_ino(dir, ino).map_err(|_| btree::Error::InvalidNode)?;
+                Ok(emit(k.offset + 1, ino, kind, name))
             },
         )
     }
@@ -3829,6 +3846,17 @@ fn dir_index_record(bytes: &[u8]) -> Result<DirRecord, Error> {
         return Err(Error::EIO);
     }
     Ok(record)
+}
+/// `dir_index_record`'s inode number, kind byte and name, the name lent from
+/// `bytes`: the same checks without the name's copy.
+fn dir_index_name(bytes: &[u8]) -> Result<(u64, u8, &[u8]), Error> {
+    let name = DirRecord::decode_name(bytes)?;
+    if 10 + name.len() != bytes.len() {
+        return Err(Error::EIO);
+    }
+    let mut ino = [0; 8];
+    ino.copy_from_slice(&bytes[..8]);
+    Ok((u64::from_le_bytes(ino), bytes[8], name))
 }
 
 pub fn dir_records(mut bytes: &[u8]) -> Result<Vec<DirRecord>, Error> {
