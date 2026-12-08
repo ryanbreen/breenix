@@ -53,6 +53,13 @@ pub mod counters {
     pub fn decline(cause: usize) {
         DECLINES[cause].fetch_add(1, Ordering::Relaxed);
     }
+    /// The simulator: the time the front end's deferred changes spend
+    /// encoding their journal records, by change (create, inode edit,
+    /// remove, other), in the mutation-cost clock's nanoseconds.
+    #[cfg(test)]
+    pub static JOURNAL_NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    #[cfg(test)]
+    pub static JOURNAL_N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
     pub fn add(counter: &AtomicU64, n: u64) {
         counter.fetch_add(n, Ordering::Relaxed);
     }
