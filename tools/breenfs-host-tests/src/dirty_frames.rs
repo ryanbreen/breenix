@@ -128,6 +128,9 @@ fn reading_and_writing_64_mib_leaves_no_data_in_the_block_cache() {
 fn reclaim_in_the_replay_window_keeps_the_installed_page() {
     own_lru_pool();
     let (disk, fs, node) = formatted(0x82, 3_408_002, 16_384);
+    // The window between G's install and the end of its replay, which the
+    // worker runs after the install (design 6.1).
+    super::measurement::set_replay_mode(&fs, super::measurement::ReplayMode::Deferred);
     let other = create(&fs, b"g");
     write_at(&fs, &node, 0, &vec![b'A'; 8 * BS]);
     fs.fsync(&node, false).unwrap();

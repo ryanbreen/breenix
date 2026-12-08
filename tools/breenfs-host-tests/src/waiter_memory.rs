@@ -149,7 +149,25 @@ fn a_waiter_refusal_in_preparation_parks_n_and_keeps_its_writes() {
 /// so the write is neither dropped nor the mount latched.
 #[test]
 fn a_waiter_refusal_in_replay_keeps_n_plus_1() {
+    waiter_refusal_in_replay(super::measurement::ReplayMode::Shares);
+}
+
+/// The same refusal in the worker's replay without the mount lock (design
+/// 6.1): the round parks and the next pass replays the record again.
+#[test]
+fn a_waiter_refusal_in_the_off_lock_replay_keeps_n_plus_1() {
+    waiter_refusal_in_replay(super::measurement::ReplayMode::Deferred);
+}
+
+fn waiter_refusal_in_replay(mode: super::measurement::ReplayMode) {
+    let shares = mode == super::measurement::ReplayMode::Shares;
+    let step = |fs: &Fs| if shares {
+        fs.inner.state.lock().materialize()
+    } else {
+        super::measurement::replay_away(fs).is_ok() && !fs.inner.state.lock().replaying()
+    };
     let (disk, fs) = mount(image(), true, 2_415_384_003);
+    super::measurement::set_replay_mode(&fs, mode);
     let node = open(&fs, b"file-0399");
     assert_eq!(write_at(&fs, &node, 0, FIRST), Ok(FIRST.len()));
     let generation = fs.inner.state.lock().durable.generation + 1;
@@ -173,12 +191,12 @@ fn a_waiter_refusal_in_replay_keeps_n_plus_1() {
     assert!(fs.inner.state.lock().replaying(), "N+1's write left no replay");
     cold_caches(&fs);
     disk.refuse.store(true, Ordering::Release);
-    fs.inner.state.lock().materialize();
+    assert!(!step(&fs), "the replay completed with its cold read refused");
     disk.refuse.store(false, Ordering::Release);
     assert!(disk.refused.load(Ordering::Acquire) != 0, "the replay read no cold node");
     assert_eq!(fs.failure(), None);
     assert_eq!(fs.read_only(), Ok(false));
-    while !fs.inner.state.lock().materialize() {}
+    while !step(&fs) {}
     assert_eq!(read_at(&fs, &other, 0, NEXT.len()), NEXT, "N+1's accepted write was dropped");
     let generation = fs.inner.state.lock().durable.generation + 1;
     assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true));

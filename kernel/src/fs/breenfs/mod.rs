@@ -11,6 +11,7 @@ pub mod crc32c;
 pub mod deferred;
 pub mod dirty;
 pub mod format;
+pub mod front;
 pub mod journal;
 pub mod journal_apply;
 pub mod mount;

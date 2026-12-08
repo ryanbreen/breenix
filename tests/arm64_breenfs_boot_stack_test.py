@@ -52,6 +52,15 @@ PREPARE_RESERVE = 20 * 1024
 ORPHAN_RECOVERY = "kernel::fs::breenfs::recover::reclaim_orphans::"
 ORPHAN_WRITE_LEAF = ("kernel::fs::breenfs::commit::PreparedCommit::write_direct::",)
 PUBLICATION_MIN_FREE = 24 * 1024
+# BreenFS v2 design 6.1: the worker replays N+1's record without the mount
+# lock after N's publication returns. Its deepest leaf is a failed replay's
+# view swap (a refusal other than ENOMEM, through fail_away). The chain
+# below replay_failed was 4,480 bytes in a static walk of the fixed kernel.
+# Run from the tail of write_and_install, the replay's frames stacked on the
+# publication's and the worker faulted in its guard page on the rig
+# (docs/plans/breenfs-v2/rig-check-2.md).
+REPLAY_LEAF = ("kernel::fs::breenfs::vfs::MountState$LT$W$GT$::replay_failed::",)
+REPLAY_RESERVE = 8 * 1024
 
 
 def frame_size(disassembly, required=True):
@@ -201,6 +210,8 @@ def check(kernel, objdump, path):
                4096, min_free=PUBLICATION_MIN_FREE)
         budget("BreenFS publication preparation", 128 * 1024, PUBLICATION_ROOT, PREPARE_LEAF,
                4096 + PREPARE_RESERVE, min_free=PUBLICATION_MIN_FREE)
+        budget("BreenFS off-lock replay", 128 * 1024, PUBLICATION_ROOT, REPLAY_LEAF,
+               REPLAY_RESERVE, min_free=PUBLICATION_MIN_FREE)
     if over:
         raise SystemExit("\n".join(over))
 
