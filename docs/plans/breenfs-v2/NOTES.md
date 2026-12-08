@@ -677,6 +677,14 @@ the largest remaining piece (one commit each), then rig check 4 (`rig-check-4.md
   namespace 1.02 with the node's five allocations 0.59, finish 0.74, check 0.39; write 2.12:
   pages 0.75, reservation 0.48) are each below 0.8 us and spread, as DEV-305 found; the
   descriptor, namei and path-cache share is the VFS lane's.
+- **Rig check 4** (`rig-check-4.md`, sitting a, 09:52 ET, origin/main 52a797650 against
+  fea84c99b). Paired medians [95%]: create 2.575 [1.643, 2.991] -> 1.383 [1.328, 2.941], unlink
+  0.970 -> 0.837, stat 1.246 -> 1.248, fsync 0.226 -> 0.156; all 4 no change (intervals
+  overlap). Create's slow group of 7-17 us samples (19 of 24 before) is gone apart from 4 samples
+  at 7.5-9.0 us; what keeps create's interval open is the checkpoint-overlap tail, 4 of 24 after
+  samples at 18-27 us with a checkpoint writing (93-677 device writes) during the creates, 3 of
+  them in one round. No ready PR; fix 1 stays on #3594. Next: attribute that tail (which
+  checkpoint it is, what it writes, and why its write runs inside the next sample's creates).
 
 ## Findings carried from closed issues
 
