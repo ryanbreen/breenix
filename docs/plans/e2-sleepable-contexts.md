@@ -1322,8 +1322,9 @@ under the guard.
   block on each of its passes, and the reader finishes within the hold and one more pass.
 - **readdir's per-pass buffer.** A pass collects up to 64 KiB of entries, counted as name bytes plus 24
   (at least their getdents64 record size), and the sink sees them once the pass completes. A sink that
-  takes a whole batch gets the next one from the batch's last cookie, unless a metadata edit
-  (`finish_metadata`, counted in `MountState::metadata_edits`) landed since the call's first batch: then
+  takes a whole batch gets the next one from the batch's last cookie, unless a namespace change
+  (counted in `MountState::metadata_edits`: a `finish_metadata` edit, a front-end create or unlink, or a
+  read-only mount's adopted publication, #3625 review M1) landed since the call's first batch: then
   the call returns at the batch boundary, because getdents64 appends a call's batches into one reply and
   a rename between them would show both names (review M6 on #3310). `vfs::names::parent_name`, which
   scanned a directory with one readdir call, resumes from the returned cookie until it finds the name or

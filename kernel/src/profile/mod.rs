@@ -166,7 +166,35 @@ pub const WORK_SLAB_GIVE_SLOW: usize = WORK_CAL_PREEMPT + 10;
 pub const WORK_SLAB_DRAIN_ASK: usize = WORK_CAL_PREEMPT + 11;
 pub const WORK_SLAB_DRAIN_SERVE: usize = WORK_CAL_PREEMPT + 12;
 pub const WORK_SLAB_DRAIN_TIMEOUT: usize = WORK_CAL_PREEMPT + 13;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 14;
+/// A cache-only stat resolve's pieces (`fs::stages::Lap`): the start
+/// directory, the namespace view, the cached prefix, the leaf parent's search
+/// check, the leaf's cached step, and the closing checks.
+pub const WORK_STAT_R_START: usize = WORK_CAL_PREEMPT + 14;
+pub const WORK_STAT_R_VIEW: usize = WORK_CAL_PREEMPT + 15;
+pub const WORK_STAT_R_PREFIX: usize = WORK_CAL_PREEMPT + 16;
+pub const WORK_STAT_R_SEARCH: usize = WORK_CAL_PREEMPT + 17;
+pub const WORK_STAT_R_STEP: usize = WORK_CAL_PREEMPT + 18;
+pub const WORK_STAT_R_TAIL: usize = WORK_CAL_PREEMPT + 19;
+/// getdents64's pieces: the descriptor lookup, the dot entries, the
+/// backend's readdir, the copy-out and the position update; and inside a
+/// BreenFS readdir, the namespace view, the directory checks, the base
+/// tree's entries (with the sink) and the overlay's records.
+pub const WORK_DENTS_FD: usize = WORK_CAL_PREEMPT + 20;
+pub const WORK_DENTS_DOTS: usize = WORK_CAL_PREEMPT + 21;
+pub const WORK_DENTS_BACKEND: usize = WORK_CAL_PREEMPT + 22;
+pub const WORK_DENTS_COPY: usize = WORK_CAL_PREEMPT + 23;
+pub const WORK_DENTS_POSITION: usize = WORK_CAL_PREEMPT + 24;
+pub const WORK_DENTS_VIEW: usize = WORK_CAL_PREEMPT + 25;
+pub const WORK_DENTS_DIRECTORY: usize = WORK_CAL_PREEMPT + 26;
+pub const WORK_DENTS_VISIT: usize = WORK_CAL_PREEMPT + 27;
+pub const WORK_DENTS_RECORDS: usize = WORK_CAL_PREEMPT + 28;
+/// An open with O_DIRECTORY and without O_CREAT, whole.
+pub const WORK_OPEN_DIRECTORY: usize = WORK_CAL_PREEMPT + 29;
+/// A cached step's name probe (to its binding, under the name set's lock)
+/// and the rest: the child's attribute probe and the closing checks.
+pub const WORK_STEP_NAME: usize = WORK_CAL_PREEMPT + 30;
+pub const WORK_STEP_ATTRS: usize = WORK_CAL_PREEMPT + 31;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 32;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -274,6 +302,24 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "slab.drain-ask",
     "slab.drain-serve",
     "slab.drain-timeout",
+    "stat.r.start",
+    "stat.r.view",
+    "stat.r.prefix",
+    "stat.r.search",
+    "stat.r.step",
+    "stat.r.tail",
+    "dents.fd",
+    "dents.dots",
+    "dents.backend",
+    "dents.copy",
+    "dents.position",
+    "dents.b.view",
+    "dents.b.directory",
+    "dents.b.visit",
+    "dents.b.records",
+    "open.directory",
+    "step.name",
+    "step.attrs",
 ];
 const _: () = {
     let mut slot = 0;
