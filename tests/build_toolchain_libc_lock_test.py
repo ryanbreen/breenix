@@ -64,15 +64,18 @@ class SuppliedLibcLock(unittest.TestCase):
 
     def test_the_copy_waits_for_a_build_holding_the_lock(self):
         fd = self.hold_lock()
+        # The holder is mid-republish: the archive is not yet a whole E6 libc,
+        # and only the copy taken after the holder lets go is checked.
+        self.archive.write_bytes(b'!<arch>\n')
         run = self.start(self.env)
         self.assertIn('build-lock: waiting', run.stderr.readline())
         # The holder cleans the archive in place before it lets go.
         self.archive.write_bytes(gnu_archive(MARKER, 'cleaned'))
         fcntl.flock(fd, fcntl.LOCK_UN)
-        run.wait(timeout=60)
-        run.stderr.close()
+        _, err = run.communicate(timeout=60)
         # The run fails later (this repository has no linker script); only the copy matters.
         self.assertNotEqual(run.returncode, 0)
+        self.assertNotIn('not an E6 libc archive', err)
         self.assertEqual(self.copies.read_bytes(), gnu_archive(MARKER, 'cleaned'))
         self.assertFalse((self.temp / 'bundle').exists())
 

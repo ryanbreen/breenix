@@ -314,6 +314,43 @@ class Arm64InputTests(unittest.TestCase):
 
             self.assertEqual(cargo_archives, [str(archive)])
 
+    def test_the_checkout_libc_is_built_and_cleaned_under_the_userspace_lock(self):
+        # boot-interactive.sh hands build-toolchain.sh the checkout's own libc.a, which
+        # it copies under build.sh's lock; the driver's writes there must hold it too.
+        import fcntl
+        path = ROOT / "toolchain/tests/host-check.py"
+        spec = importlib.util.spec_from_file_location("host_input_driver_lock", path)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "userspace-build.lock"
+            held = []
+
+            def run(command, **kwargs):
+                probe = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append((Path(str(command[0])).name, False))
+                except BlockingIOError:
+                    held.append((Path(str(command[0])).name, True))
+                finally:
+                    os.close(probe)
+                return driver.subprocess.CompletedProcess(command, 0)
+
+            env = {k: v for k, v in os.environ.items() if k != "BREENIX_USERSPACE_BUILD_LOCK"}
+            with (
+                patch.object(driver, "USERSPACE_BUILD_LOCK", lock),
+                patch.object(driver, "llvm_tools", return_value=(Path(directory) / "clang", None)),
+                patch.object(driver.subprocess, "run", side_effect=run),
+                patch.dict(os.environ, env, clear=True),
+            ):
+                driver.build_libc("aarch64-breenix")
+                driver.build_libc("aarch64-breenix", target_dir=Path(directory) / "private")
+
+        python = Path(sys.executable).name
+        self.assertEqual(held, [("cargo", True), (python, True), ("cargo", False)])
+
 
 class CoverageTests(unittest.TestCase):
     def test_a_feature_a_script_builds_needs_a_profile(self):
