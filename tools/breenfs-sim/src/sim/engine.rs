@@ -15,7 +15,7 @@
 use super::costs;
 use crate::breenfs::preempt::context::{self, Event};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
 
 /// The host-native clock: this thread's CPU time, so that time the host
@@ -168,6 +168,16 @@ pub struct Engine {
     pub waiter_probe: Option<(usize, Box<dyn Fn() -> u64>)>,
     /// Overlap mode: the waiters' epoch the parked foreground waits past.
     fg_waiting: Option<u64>,
+    /// Overlap mode: the foreground is parked on a contended lock. In the
+    /// kernel the holder's release wakes it and it runs from there on its
+    /// own CPU, so once the worker holds no lock the foreground takes its
+    /// turn at the worker's next event (`waiter_woken`, `observe`), rather
+    /// than at the worker's next device call or the end of its pass. The
+    /// foreground sets it and the worker reads it, each holding the baton.
+    fg_lock_parked: bool,
+    /// The worker released its last lock while the foreground was parked
+    /// on one.
+    lock_released: bool,
 }
 
 impl Engine {
@@ -210,18 +220,20 @@ impl Engine {
             epoch_probe: None,
             waiter_probe: None,
             fg_waiting: None,
+            fg_lock_parked: false,
+            lock_released: false,
         }
     }
     /// On the worker thread, holding no lock: whether the parked
     /// foreground's wait has been woken (its signal's epoch moved). A
     /// foreground parked on a lock is woken at the worker's next event
-    /// (`LOCK_RELEASED`): a guard's Release is observed before its unlock.
+    /// (`lock_released`): a guard's Release is observed before its unlock.
     fn waiter_woken(&mut self) -> bool {
         if self.hold_start.is_some() || !self.private_holds.is_empty() || overlap::this_thread() != Line::Wk {
             return false;
         }
-        if FG_LOCK_PARKED.load(Ordering::Acquire) {
-            LOCK_RELEASED.store(true, Ordering::Release);
+        if self.fg_lock_parked {
+            self.lock_released = true;
             return false;
         }
         let moved = match (self.fg_waiting, self.waiter_probe.as_ref()) {
@@ -555,22 +567,16 @@ fn contended_sleep() {
         std::thread::yield_now();
     }
 }
-/// The foreground is parked on a contended lock. In the kernel the holder's
-/// release wakes it and it runs from there on its own CPU, so once the
-/// worker holds no lock the foreground takes its turn at the worker's next
-/// event (`waiter_woken`, `LOCK_RELEASED`), rather than at the worker's next
-/// device call or the end of its pass.
-static FG_LOCK_PARKED: AtomicBool = AtomicBool::new(false);
-/// The worker released its last lock while the foreground was parked on one.
-static LOCK_RELEASED: AtomicBool = AtomicBool::new(false);
+/// A contended lock: the foreground marks itself parked on it
+/// (`Engine::fg_lock_parked`) while the other line has the turn.
 fn contend_lock() -> bool {
     let fg = overlap::active() && overlap::this_thread() == Line::Fg;
     if fg {
-        FG_LOCK_PARKED.store(true, Ordering::Release);
+        with(|engine| engine.fg_lock_parked = true);
     }
     let contended = contend();
     if fg {
-        FG_LOCK_PARKED.store(false, Ordering::Release);
+        with(|engine| engine.fg_lock_parked = false);
     }
     contended
 }
@@ -625,8 +631,8 @@ fn observe(event: Event) {
             && overlap::this_thread() == Line::Wk
             && engine.hold_start.is_none()
             && engine.private_holds.is_empty()
-            && LOCK_RELEASED.swap(false, Ordering::AcqRel)
-            && FG_LOCK_PARKED.load(Ordering::Acquire)
+            && core::mem::take(&mut engine.lock_released)
+            && engine.fg_lock_parked
         {
             wake_fg = true;
         }
