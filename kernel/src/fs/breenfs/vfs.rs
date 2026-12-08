@@ -217,6 +217,32 @@ pub mod measurement {
             });
         }
     }
+    std::thread_local! {
+        // The flag has no destructor, so the reservation path reads it
+        // without registering one: that registration allocates, and the
+        // allocation sweeps (frozen_review e1_15b) refuse each allocation.
+        static CREATE_BUSY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        static BUSY_CREATE: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnOnce()>>> =
+            const { core::cell::RefCell::new(None) };
+    }
+    /// The next create reservation on this thread finds the release view
+    /// busy once, and `hook` runs with no mount lock held before the create
+    /// takes the lock again: a check can act inside a create's retry
+    /// (#3618 review).
+    pub fn busy_create(hook: alloc::boxed::Box<dyn FnOnce()>) {
+        BUSY_CREATE.with(|slot| *slot.borrow_mut() = Some(hook));
+        CREATE_BUSY.with(|busy| busy.set(true));
+    }
+    pub(super) fn create_busy() -> bool {
+        CREATE_BUSY.with(core::cell::Cell::get)
+    }
+    pub(super) fn create_readmitting() {
+        if !CREATE_BUSY.with(|busy| busy.replace(false)) {
+            return;
+        }
+        let hook = BUSY_CREATE.with(|slot| slot.borrow_mut().take());
+        if let Some(hook) = hook { hook(); }
+    }
     /// Run `hook` on this thread after each part of a split write that leaves
     /// more to admit, with no mount lock held (paired generations T-A3).
     pub fn on_write_part(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
@@ -6724,8 +6750,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             if create {
                 // The entry lock already gave this create its replay share.
                 // Both the scratch view and the materialized view admit edits.
+                // A front-end create may have landed while this one waited
+                // unlocked, and the tree edit needs it settled, as at entry
+                // (#3618 review).
+                #[cfg(test)]
+                measurement::create_readmitting();
                 let _wait = self.inner.costs.span(cost, CostPhase::Wait);
-                self.inner.state.lock_interruptible()
+                self.front_settled(self.inner.state.lock_interruptible()?)
             } else {
                 admit()
             }
@@ -6736,7 +6767,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.protect_edit()?;
             let result = {
                 let _reservation = self.inner.costs.span(cost, CostPhase::Reservation);
-                reserve(&mut state)
+                #[cfg(test)]
+                let busy = create && measurement::create_busy();
+                #[cfg(not(test))]
+                let busy = false;
+                if busy { Err(AdmissionError::ReleaseViewBusy) } else { reserve(&mut state) }
             };
             #[cfg(test)]
             admission.attempt(result.as_ref().err().map(|error| error.errno().0));

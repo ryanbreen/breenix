@@ -884,12 +884,12 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         let shm_private =
             vmas.get(index).shm.is_some() && vmas.get(index).flags.contains(MmapFlags::PRIVATE);
         let mut from = cursor;
-        while let Some(page) = page_table.next_mapped_page(from, next) {
+        while let Some(page) = page_table.next_mapped_page_under_mapping_lock(from, next) {
             from = page.start_address().as_u64() + PAGE_SIZE;
             if shm_private {
                 continue;
             }
-            let Some((_, old_flags)) = page_table.get_page_info(page) else {
+            let Some((_, old_flags)) = page_table.leaf_under_mapping_lock(page) else {
                 continue;
             };
             if crate::memory::process_memory::is_cow_page(old_flags)
@@ -910,9 +910,9 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         let table = &*page_table;
         let mut from = addr;
         crate::memory::anon_map::sync_for_execution(core::iter::from_fn(|| loop {
-            let page = table.next_mapped_page(from, end_addr)?;
+            let page = table.next_mapped_page_under_mapping_lock(from, end_addr)?;
             from = page.start_address().as_u64() + PAGE_SIZE;
-            if let Some((frame, flags)) = table.get_page_info(page) {
+            if let Some((frame, flags)) = table.leaf_under_mapping_lock(page) {
                 if flags.contains(PageTableFlags::NO_EXECUTE) {
                     return Some(frame);
                 }
@@ -944,7 +944,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
             continue;
         }
         let mut from = cursor;
-        while let Some(page) = page_table.next_mapped_page(from, next) {
+        while let Some(page) = page_table.next_mapped_page_under_mapping_lock(from, next) {
             from = page.start_address().as_u64() + PAGE_SIZE;
             match crate::ipc::shmem::protect_page(
                 page_table,
@@ -959,7 +959,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
                 Ok(false) => {}
                 Err(errno) => return SyscallResult::Err(errno),
             }
-            if page_table.get_page_info(page).is_none() {
+            if page_table.leaf_under_mapping_lock(page).is_none() {
                 continue;
             }
             if page_table.update_page_flags(page, new_flags).is_err() {

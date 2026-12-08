@@ -22,15 +22,43 @@ pub mod address_space_core;
 #[path = "../../../kernel/src/memory/fault_ahead.rs"]
 pub mod fault_ahead;
 
+// A fork's claim and copy states, compiled unchanged. The host does not run
+// the kernel's fork, so the child-table half (`forming`) has no caller here.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/fork_copy.rs"]
+pub mod fork_copy;
+
 pub mod sync {
     pub use crate::{lock_core, sleep_lock, validator};
 }
 
 pub mod memory {
-    pub use crate::address_space_core;
+    pub use crate::{address_space_core, fork_copy};
+}
+
+/// The CPU a check's thread stands for, as `fork_copy` reads it.
+pub mod task {
+    pub mod scheduler {
+        use std::cell::Cell;
+
+        pub const MAX_CPUS: usize = 4;
+
+        std::thread_local! {
+            static CPU: Cell<usize> = const { Cell::new(0) };
+        }
+
+        pub fn current_cpu() -> usize {
+            CPU.with(Cell::get)
+        }
+
+        pub fn set_cpu(cpu: usize) {
+            CPU.with(|slot| slot.set(cpu));
+        }
+    }
 }
 
 mod address_space_checks;
+mod fork_claim_checks;
 mod fault_restart_checks;
 mod kernel_walk_checks;
 mod table_prepare_checks;

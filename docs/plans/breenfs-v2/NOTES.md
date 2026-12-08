@@ -609,7 +609,7 @@ the rig. Iterations 114 onward; the rig record is `rig-check-3.md`.
   cache; both halves used a clone of headline d's copy, its Cargo digest the pinned one.
 - **Carve 2.** `fs/breenfs-front-2-20261208` from origin/main 71da810d7: this round's 5 commits
   cherry-picked (NOTES.md conflicts resolved to the draft's version at each commit), tree equal
-  to the draft's 49299d9fd. Opened ready as #3621 at 17d492793.
+  to the draft's 49299d9fd. Opened ready as #3621 at 17d492793; merged as 2386bff6f.
 - **Simulator host modes.** Rig-shaped sittings (`--rounds 3 --round-size 8`) fall into a fast
   and a slow host mode on both sides (stat 0.67-0.71 against 0.88-0.94 us, which these commits
   do not touch), so compare within a mode or pool at least 4 pairs.
