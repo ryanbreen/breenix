@@ -3038,7 +3038,9 @@ fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate::me
     crate::tracing::providers::process::trace_cow_fault(0, (far >> 12) as u16);
 
     // The mapping lock shared excludes a fork copying this address space and
-    // a protection change; the page-table lock covers the break (E2.8).
+    // a protection change; the page-table lock covers the break (E2.8). A
+    // fork claims the space before it waits for that lock, so the lookup
+    // under it does not wait for the claim (`leaf_under_mapping_lock`).
     let Some(space) = fault_space() else {
         return false;
     };

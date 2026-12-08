@@ -193,6 +193,7 @@ pub struct World {
     pub syscalls: u64,
     _others: Vec<(Arc<Fs>, Arc<SimDisk>)>,
     kbuf: Vec<u8>,
+    sequential_profile: bool,
     overlap: Option<OverlapWorker>,
     pub vfs_pieces: Option<VfsPieces>,
 }
@@ -303,14 +304,28 @@ impl World {
         let cache = Arc::new(BufferCache::with_capacity(YieldWait, bound_for_memory(costs::GUEST_MEMORY as usize)));
         let id = mount::allocate_id()?;
         let fs = Fs::mount_writable(disk.clone(), cache, id, 1)?;
-        measurement::fix_dirtyable(&fs, costs::DIRTYABLE_FRAMES);
+        let sequential_profile = costs::sequential_profile();
+        let dirtyable = if sequential_profile {
+            costs::SEQUENTIAL_DIRTYABLE_FRAMES
+        } else {
+            costs::DIRTYABLE_FRAMES
+        };
+        measurement::fix_dirtyable(&fs, dirtyable);
         // As the kernel's limits do (dirty_pool.rs CachedLimits): dirty pages
         // hold frames that are neither free nor clean cache.
         measurement::dirtyable_follows_charge(&fs, true);
-        // The other writer mounts: a volatile volume sharing the pool, one
-        // dirty page each for the whole run (its worker does not run here).
+        let factor = |name| std::env::var(name).map_or(1, |value| value.parse().expect(name));
+        let limit_multiplier = factor("BREENFS_SIM_DIRTY_LIMIT_MULTIPLIER");
+        let background_divisor = factor("BREENFS_SIM_BACKGROUND_DIVISOR");
+        if limit_multiplier != 1 || background_divisor != 1 {
+            measurement::set_dirty_limit_factors(&fs, limit_multiplier, background_divisor);
+        }
+        // The historical mixed workload assumes a busy volatile mount. In
+        // the isolated profile only the root issues workload writes. Do not
+        // hold an artificial dirty page for the entire sequential sample.
+        let writer_mounts = if sequential_profile { 1 } else { costs::WRITER_MOUNTS };
         let mut others = Vec::new();
-        for _ in 1..costs::WRITER_MOUNTS {
+        for _ in 1..writer_mounts {
             let image = super::image::mkfs(64 << 20).map_err(|_| Errno(5))?;
             let disk = Arc::new(SimDisk::from_bytes(&image));
             let cache = Arc::new(BufferCache::with_capacity(YieldWait, bound_for_memory(64 << 20)));
@@ -352,6 +367,7 @@ impl World {
             syscalls: 0,
             _others: others,
             kbuf: Vec::new(),
+            sequential_profile,
             overlap,
             vfs_pieces: None,
         })
@@ -522,7 +538,12 @@ impl World {
             // on each touch) is host work the guest's write does not do.
             let mut kernel = core::mem::take(&mut world.kbuf);
             kernel.clear();
-            kernel.extend_from_slice(buf);
+            if world.sequential_profile {
+                engine::untimed(|| kernel.extend_from_slice(buf));
+                engine::charge(buf.len() as u64 * costs::GUEST_WRITE_STAGING_NS_PER_MIB / (1 << 20));
+            } else {
+                kernel.extend_from_slice(buf);
+            }
             let result = (|| {
                 let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
                 let req = WriteReq {

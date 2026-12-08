@@ -310,6 +310,12 @@ pub mod measurement {
     pub fn dirtyable_follows_charge<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, follow: bool) {
         fs.inner.state.lock().dirty_charge.pool().follow_charge(follow);
     }
+    /// Vary the hard admission limit and background trigger independently.
+    pub fn set_dirty_limit_factors<W: crate::block::cache::Wait + 'static>(
+        fs: &super::BreenFs<W>, limit_multiplier: u64, background_divisor: u64,
+    ) {
+        fs.inner.state.lock().dirty_charge.pool().set_limit_factors(limit_multiplier, background_divisor);
+    }
     /// The mount's journal region (start block, blocks), when it has one.
     pub fn journal_region<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> Option<(u64, u64)> {
         fs.inner.state.lock().journal.as_ref().map(|journal| (journal.start, journal.blocks))
