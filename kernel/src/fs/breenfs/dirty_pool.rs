@@ -55,6 +55,8 @@ pub(super) struct DirtyPool {
     /// Host checks: whether the frames charged come off `dirtyable`.
     #[cfg(test)]
     follow_charge: core::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    limit_factors: std::sync::OnceLock<(u64, u64)>,
 }
 
 /// The kernel's pool, shared by the kernel's mounts.
@@ -87,6 +89,8 @@ impl DirtyPool {
             dirtyable: AtomicU64::new(HOST_DIRTYABLE),
             #[cfg(test)]
             follow_charge: core::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            limit_factors: std::sync::OnceLock::new(),
         }
     }
 
@@ -122,7 +126,18 @@ impl DirtyPool {
     pub(super) fn limits(&self) -> Limits {
         let base = self.dirtyable.load(Ordering::Acquire);
         let held = if self.follow_charge.load(Ordering::Acquire) { self.count.charged() } else { 0 };
-        Limits::from_dirtyable(base.saturating_sub(held), 0)
+        let mut limits = Limits::from_dirtyable(base.saturating_sub(held), 0);
+        if let Some(&(limit_multiplier, background_divisor)) = self.limit_factors.get() {
+            limits.limit = limits.limit.saturating_mul(limit_multiplier);
+            limits.background /= background_divisor;
+        }
+        limits
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_limit_factors(&self, limit_multiplier: u64, background_divisor: u64) {
+        assert!(limit_multiplier != 0 && background_divisor != 0);
+        self.limit_factors.set((limit_multiplier, background_divisor)).unwrap();
     }
 
     #[cfg(test)]

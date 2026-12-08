@@ -120,6 +120,7 @@ pub struct Engine {
     wk: u64,
     wk_free: u64,
     seg: Option<Seg>,
+    fg_page_edit: bool,
     last_read: [u64; 2],
     sim_pass: bool,
     inline: Option<Inline>,
@@ -135,6 +136,7 @@ pub struct Engine {
     pub log: Vec<Request>,
     pub log_on: bool,
     pub device: costs::Device,
+    sequential_profile: bool,
     pub pending: Option<u64>,
     pub timer: u64,
     pub epoch: u64,
@@ -144,12 +146,14 @@ pub struct Engine {
 
 impl Engine {
     fn new() -> Self {
+        let sequential_profile = costs::sequential_profile();
         Self {
             line: Line::Fg,
             fg: 0,
             wk: 0,
             wk_free: 0,
             seg: None,
+            fg_page_edit: false,
             last_read: [0; 2],
             sim_pass: false,
             inline: None,
@@ -164,7 +168,8 @@ impl Engine {
             c: Counters::default(),
             log: Vec::new(),
             log_on: true,
-            device: costs::DEVICE,
+            device: if sequential_profile { costs::SEQUENTIAL_DEVICE } else { costs::DEVICE },
+            sequential_profile,
             pending: None,
             timer: u64::MAX,
             epoch: 0,
@@ -183,7 +188,12 @@ impl Engine {
         let Some(seg) = self.seg.as_mut() else { return 0 };
         let now = cpu_now();
         seg.reads += 1;
-        (now - seg.start).saturating_sub(seg.reads * read_cost())
+        let elapsed = (now - seg.start).saturating_sub(seg.reads * read_cost());
+        if self.line == Line::Fg && self.fg_page_edit {
+            (elapsed as f64 * costs::GUEST_PAGE_EDIT_FACTOR) as u64
+        } else {
+            elapsed
+        }
     }
     fn now(&mut self) -> u64 {
         let elapsed = self.seg_elapsed();
@@ -517,6 +527,21 @@ fn observe(event: Event) {
         let mut engine = engine.borrow_mut();
         engine.charge_event();
         match event {
+            Event::Phase { op: "write", phase: "inode-edit", begin }
+                if engine.sequential_profile && engine.line == Line::Fg =>
+            {
+                let running = engine.seg.is_some();
+                engine.pause();
+                engine.fg_page_edit = begin;
+                if running {
+                    engine.resume();
+                }
+            }
+            Event::NarrowChecksumBytes(bytes) if engine.sequential_profile => {
+                let ns = bytes as u64 * costs::NARROW_CRC_EXTRA_NS_PER_MIB / (1 << 20);
+                *engine.base() += ns;
+                engine.c.modeled_ns += ns;
+            }
             Event::MountAttempt(_) if engine.line == Line::Fg => {
                 engine.c.fg_lock_attempts += 1;
                 let at = engine.now();

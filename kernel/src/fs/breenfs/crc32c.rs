@@ -272,6 +272,10 @@ pub fn for_each_block<const BLOCK: usize, E>(
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     let blocks = if BLOCK % 8 == 0 && hardware_available() {
         let (groups, tail) = blocks.as_chunks::<4>();
+        #[cfg(test)]
+        super::preempt::context::observe(super::preempt::context::Event::NarrowChecksumBytes(
+            core::mem::size_of_val(groups),
+        ));
         for group in groups {
             super::preempt::preemption_point();
             // SAFETY: the CPU implements CRC32C and each block has whole words.

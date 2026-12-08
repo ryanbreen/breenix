@@ -64,6 +64,14 @@ deferred admission.
   it to the simulator.
 - `BREENFS_SIM_FSYNCS=N`: fsync calls per round instead of 32. The rig's paired rounds take 8
   samples of bbench's 1,000 calls before small-files.
+- `BREENFS_SIM_SEQUENTIAL_PROFILE=1`: use the device, memory and write staging inputs
+  from the isolated 1 GiB profile at `a0e9ae9c6`. Run `sitting --cases sequential
+  --rounds 1 --round-size 1` against that profile's root image. This profile has its
+  own entry in `calibration.json`; the historical mixed-workload gate is unchanged.
+- `BREENFS_SIM_DIRTY_LIMIT_MULTIPLIER=N` and `BREENFS_SIM_BACKGROUND_DIVISOR=N`:
+  vary the hard limit and background trigger independently for attribution.
+  `BREENFS_SIM_OVERLAP=0` runs the worker serially, charging publication delay
+  elsewhere on the same foreground timeline, so compare whole-row latency in that control.
 
 Calibration results and their explanations are in `calibration.json`; design notes and
 deviations are in `docs/plans/breenfs-v2/NOTES.md`.
