@@ -53,6 +53,18 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
+# One run of this script per checkout at a time. Each run rebuilds
+# libs/libbreenix-libc, and cargo republishes the uncleaned libc.a (with
+# compiler_builtins' math) on each build, fresh or not, until
+# libc-clean-archive.py strips it again. A second run linking or auditing in
+# that window fails libc-symbol-audit.py with a foreign math symbol. A nested
+# run inherits the lock through the environment and does not wait for itself.
+USERSPACE_BUILD_LOCK="$PROJECT_ROOT/target/userspace-build.lock"
+if [ "${BREENIX_USERSPACE_BUILD_LOCK:-}" != "$USERSPACE_BUILD_LOCK" ]; then
+    exec python3 "$PROJECT_ROOT/scripts/build-lock.py" "$USERSPACE_BUILD_LOCK" \
+        BREENIX_USERSPACE_BUILD_LOCK bash "${BASH_SOURCE[0]}" "$@"
+fi
+
 usage() {
     echo "Usage: $0 [--arch x86_64|aarch64] [--hosted-bin NAME [--features FEATURES] | --rust-host | --bunwind | --cxx-runtime | --llvm | --rustc | --rust-link | --cargo-suite | --dynamic | --kd-libc | --kd-loader | --bbench]" >&2
     exit 2
