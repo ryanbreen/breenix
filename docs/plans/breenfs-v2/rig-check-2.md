@@ -128,3 +128,64 @@ Main's stat is bimodal across sittings in the simulator (0.80, 1.25, 1.28 us); t
 The range's other end is again the additive correction (rig main's Breenix value less the
 simulator's difference). For create and unlink it is the lower end here, because the simulator's
 main is above the rig's.
+
+## Sitting b (22:25-22:27 ET): results
+
+One hold of `breenix-bench-sitting`, started at a 1-minute load of 8.84 (8.44 when it ended). Series
+`bfs2-rc2-base-4ab9c4c-20261207-b` (before, origin/main 4ab9c4c54) and
+`bfs2-rc2-head-dd580df-20261207-b` (after, dd580df17 with the front end), each recorded with
+`vigil-cli breenix bench record`. 3 pairs, round size 8, 24 matched samples per row and half. The
+after half's serial has the front end's boot line and no fault.
+
+| Row | Before: paired median [95%] | After: paired median [95%] | Verdict |
+|---|---|---|---|
+| disk.create | 5.493 [4.416, 5.884] | 2.526 [1.533, 2.814] | moved, down (intervals separate) |
+| disk.unlink | 5.316 [5.199, 5.613] | 1.408 [1.257, 1.503] | moved, down (intervals separate) |
+| disk.stat | 1.211 [1.153, 1.334] | 1.336 [1.176, 1.391] | no change (intervals overlap) |
+| disk.fsync | 0.235 [0.168, 0.326] | 0.243 [0.155, 0.314] | no change (intervals overlap) |
+| disk.walk | 2.402 [2.039, 2.561] | 2.082 [1.755, 2.251] | no change (intervals overlap) |
+
+Breenix medians over the 24 samples, before and after: create 22.61 and 10.45 us per file; unlink
+14.93 and 3.98 us; stat 0.690 and 0.751 us; fsync 0.0933 and 0.1005 ms; walk 2.792 and 2.621 ms.
+Linux's medians in the two halves: create 4.08 and 4.28 us, unlink 2.77 and 2.86 us, stat 0.565
+and 0.580 us, fsync 0.484 and 0.525 ms, walk 1.226 and 1.354 ms.
+
+Per sample, the after half's creates run 5.7-39.3 us per file (6 of 24 under 8 us, 1 over 20 us),
+against 12.5-25.7 us before; its unlinks run 3.4-4.6 us in 21 of 24 samples and 15.6-16.9 us in
+3, against 13.8-23.7 us before.
+
+### Prediction errors
+
+The factor is the after half's paired median over the before half's; the error is (predicted -
+rig) / rig.
+
+| Row | Predicted factor (range) | Rig factor | Factor error | Predicted value (range) | Rig value | Verdict |
+|---|---|---|---|---|---|---|
+| disk.create | 0.352 (0.15-0.35) | 0.460 | -24% | 7.3 us (3.1-7.3) | 10.45 us | predicted ("moved, down"); point low |
+| disk.unlink | 0.303 (0.20-0.30) | 0.265 | +14% | 4.5 us (3.0-4.5) | 3.98 us | predicted; value inside the range |
+| disk.stat | 0.978 (0.94-1.51) | 1.103 | -11% | 0.63 us (0.61-0.97) | 0.751 us | predicted ("no change") |
+| disk.fsync | 1.004 | 1.031 | -3% | 0.090 ms | 0.1005 ms | predicted ("no change") |
+| disk.walk | 1.255 (1.17-1.26) | 0.867 | +45% | 2.92 ms (2.73-2.92) | 2.621 ms | not predicted: the rig shows no change, point down |
+
+### What the errors say
+
+- **create.** The direction and the verdict were right; the rig's after value (10.45 us) is
+  above the predicted range (3.1-7.3 us). The after half's samples spread over two modes and a
+  tail: 5.7-7.5 us in 6 samples, 8.3-13.1 us in 16, and 18.4 and 39.3 us; what separates the
+  modes on the rig is not attributed here. The simulator's main is 21% above this half's rig
+  main and its head 8% under the rig's head, so its saving per create (17.7 us) is larger than
+  the rig's (12.2 us).
+- **unlink.** Inside the predicted range. The 3 slow samples (15.6-16.9 us) match the
+  simulator's mode B, a deferred list at FRONT_MAX while a commit is in flight.
+- **stat.** No change, as predicted for this pair. The first prediction set (1.47, for the pair
+  of sitting a) would have been wrong: its main sittings were in the simulator's low stat mode.
+- **walk.** The simulator predicted a rise of 17-26% and the rig shows no change. Breenix's walk
+  fell 6% (2.792 to 2.621 ms) while Linux's rose 10% between the halves. The simulator's walk is
+  32% under the rig's on main, and DEV-304(3)'s walk attribution (profile inside a full headline
+  round) is still open, so the simulator's walk is not a quotable predictor yet.
+
+## Decision (DEV-304(4))
+
+Create and unlink moved down and no row moved up, so the front end is carved into its own PR to
+main, on by default (branch `fs/breenfs-front-20261207`), with the checkpoint's off-lock replay,
+cancellation and the worker stack fix.

@@ -498,6 +498,44 @@ predict a create at or below 6 us. Iterations 94-106.
   claim-lint: scripts/claim-lint.py --files <pr-body>        -> exit 0
   ```
 
+## DEV-304 round (2026-12-07, night)
+
+Brief: DEV-304(4), rig check 2 now (the piece-sum gate withdrawn), predictions first; carve the
+front end if create or unlink moves and no row moves up. Iterations 107-112; the record is
+`rig-check-2.md`.
+
+- **Merges.** origin/main a0e9ae9c6 (#3615 zero-copy read, no conflict) and 4ab9c4c54 (#3614,
+  #3617, the CRC loop, RIG.md's PGO stage input; `mutation_cost::now` takes main's text, the
+  simulator's `observe` keeps both arms).
+- **Stage inputs.** RIG.md's `ak5-gnuhash-20261130` holds the control build and main's K5 record
+  pins the PGO build since #3605, so `--rustc` staging refused it. Both halves were built as the
+  headline of record was (its K5 PGO directory, the verified launcher and driver reused,
+  `rust-fork-e6`, the E6 toolchain); RIG.md on main now says the same (d31c0d5db).
+- **Test-build switch.** `BREENIX_BREENFS_FRONT=1` at kernel build time sets `cfg(breenfs_front)`
+  and boot mounts turn `front::FEATURE` on (draft only; the carve turns it on by default).
+- **Worker stack overflow (found by the rig, fixed code first).** Sitting a's after half lost its
+  guest: the commit worker faulted in its guard page. The repository's static budget
+  (`tests/arm64_breenfs_boot_stack_test.py`) read 166,128 of 131,072 bytes on the head and 92,960
+  on main: DEV-303's off-lock replay ran from the tail of `write_and_install`, so `replay_off_lock`
+  (40,464) and `materialized` (34,672) stacked on the publication's frames. That round never ran
+  the budget, and host threads' stacks hide it from the simulator and host tests. Fixed in
+  f315ca2a9 (iteration 109); a new budget covers the replay down to `replay_failed`. Run the
+  budget at every code state that touches the worker's path:
+  `python3 tests/arm64_breenfs_boot_stack_test.py KERNEL --objdump /opt/homebrew/opt/llvm/bin/llvm-objdump`.
+- **Rig check 2, sitting b (main 4ab9c4c54 against dd580df17).** Paired medians [95%]: create
+  5.493 [4.416, 5.884] -> 2.526 [1.533, 2.814] and unlink 5.316 [5.199, 5.613] -> 1.408 [1.257,
+  1.503], both moved down; stat, fsync and walk no change. Breenix per file: create 22.61 ->
+  10.45 us, unlink 14.93 -> 3.98 us. Predictions held for create, unlink, stat and fsync by
+  verdict; walk was predicted up 17-26% and the rig shows no change.
+- **Carve.** `fs/breenfs-front-20261207` from origin/main 4ab9c4c54: this branch's diff with the
+  front end on by default, the test-build switch removed, and the simulator's
+  `BREENFS_SIM_FRONT=0` to turn it off.
+- **Tools** (cache `rc2/`): `predict.sh PAIRS DIR` (simulator sittings shaped like a rig half,
+  both commits), `simsit.py`, `build2.sh` and `build_pgo.py` (PGO rig builds of both trees),
+  `gate.sh SECS` (the start gate), `sitting.sh` (RC2_LETTER), `paired_boot.py`, `samples.py RUN`
+  (per-sample create, unlink and stat), `deepest.py KERNEL NAME` (heaviest direct-call chain
+  below a function), `verify-carve.sh REPO TAG`.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
