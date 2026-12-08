@@ -501,3 +501,100 @@ fn a_failed_page_past_the_demand_does_not_fail_a_read_of_a_windowed_page() {
     assert_eq!(read, Ok(BS), "the read of page 0, whose window's page 1 failed");
     assert!(buf[..] == bytes[..BS], "the read's page 0 differs from the file");
 }
+
+/// A read target (docs/plans/seq-read-zero-copy-20261207.md) that checks the
+/// cache's hook order (its `ready`, `put` and 00-filling calls inside a run,
+/// runs not nested) and refuses the bytes from `refuse_from` on in each run
+/// after run `refuse_after_run`, as a page the caller unmapped would be.
+struct Probe {
+    bytes: Vec<u8>,
+    runs: usize,
+    open: bool,
+    refuse_from: usize,
+    refuse_after_run: usize,
+}
+
+impl Probe {
+    fn new(length: usize, refuse_from: usize, refuse_after_run: usize) -> Self {
+        Self { bytes: vec![0xee; length], runs: 0, open: false, refuse_from, refuse_after_run }
+    }
+}
+
+impl crate::vfs::ReadTarget for Probe {
+    fn wanted(&self) -> usize {
+        self.bytes.len()
+    }
+    fn begin(&mut self) {
+        assert!(!self.open, "a run began inside a run");
+        self.open = true;
+        self.runs += 1;
+    }
+    fn end(&mut self) {
+        assert!(self.open, "a run ended that never began");
+        self.open = false;
+    }
+    fn ready(&mut self, at: usize, count: usize) -> bool {
+        assert!(self.open, "ready outside a run");
+        self.runs <= self.refuse_after_run || at + count <= self.refuse_from
+    }
+    unsafe fn put(&mut self, at: usize, src: *const u8, count: usize) {
+        assert!(self.open, "a copy outside a run");
+        // SAFETY: the cache passes a readable source of `count` bytes.
+        self.bytes[at..at + count].copy_from_slice(unsafe { core::slice::from_raw_parts(src, count) });
+    }
+    fn zero(&mut self, at: usize, count: usize) {
+        assert!(self.open, "a copy outside a run");
+        self.bytes[at..at + count].fill(0);
+    }
+}
+
+fn read_direct(fs: &Fs, node: &VNode, offset: u64, probe: &mut Probe) -> crate::vfs::DirectRead {
+    fs.read_direct(node, offset, probe).expect("a writable mount reads directly").unwrap()
+}
+
+/// A direct read whose target refuses a page part way (a buffer page that is
+/// not resident) stops before that file page: the bytes before it are the
+/// file's, and the refused page and the pages after it keep their bytes.
+/// Defect: a refused page written anyway, or bytes after it delivered past a
+/// gap.
+#[test]
+fn a_direct_read_stops_before_a_page_its_target_refuses() {
+    let (_disk, fs, node, bytes, _) = mounted(0x80, 3_407_016, &[(0, 16)]);
+    assert!(read_all(&fs, &node, bytes.len()) == bytes, "the first read differs from the file");
+    let mut probe = Probe::new(8 * BS, 3 * BS + 10, 0);
+    let read = read_direct(&fs, &node, BS as u64, &mut probe);
+    assert_eq!(read, crate::vfs::DirectRead { bytes: 3 * BS, blocked: true });
+    assert!(probe.bytes[..3 * BS] == bytes[BS..4 * BS], "the bytes before the refused page");
+    assert!(probe.bytes[3 * BS..].iter().all(|&byte| byte == 0xee), "bytes reached the refused page or past it");
+    assert!(!probe.open, "the read returned inside a run");
+}
+
+/// A fill sleeps, so the run before it ends and the copy after it starts a
+/// new run that asks the target again: a page the caller revoked meanwhile
+/// (munmap or mprotect while the read slept) is refused, not written through
+/// a frame resolved before the fill. Defect: one run across the fill.
+#[test]
+fn a_direct_read_asks_its_target_again_after_a_fill() {
+    let (disk, fs, node, bytes, blocks) = mounted(0x81, 3_407_017, &[(0, 16)]);
+    let mut probe = Probe::new(4 * BS, BS, 1);
+    let read = read_direct(&fs, &node, 0, &mut probe);
+    assert!(data_reads(&disk, &blocks) > 0, "the read filled from the device");
+    assert_eq!(probe.runs, 2, "a run before the fill and one after it");
+    assert_eq!(read, crate::vfs::DirectRead { bytes: BS, blocked: true });
+    assert!(probe.bytes[..BS] == bytes[..BS], "the page before the revoked one");
+    assert!(probe.bytes[BS..].iter().all(|&byte| byte == 0xee), "bytes reached the revoked page or past it");
+}
+
+/// A direct read past EOF, which falls mid-page, is short, and writes no
+/// byte of the target past the count. Defect: a whole last page copied.
+#[test]
+fn a_direct_read_at_eof_writes_nothing_past_its_count() {
+    let (fs, node) = writable(0x82, 3_407_018, 2, b'A');
+    write_at(&fs, &node, 2 * BS as u64, &[b'B'; 100]);
+    let mut probe = Probe::new(4 * BS, usize::MAX, 0);
+    let read = read_direct(&fs, &node, BS as u64, &mut probe);
+    assert_eq!(read, crate::vfs::DirectRead { bytes: BS + 100, blocked: false });
+    assert!(probe.bytes[..BS].iter().all(|&byte| byte == b'A'));
+    assert!(probe.bytes[BS..BS + 100].iter().all(|&byte| byte == b'B'));
+    assert!(probe.bytes[BS + 100..].iter().all(|&byte| byte == 0xee), "bytes written past EOF");
+}

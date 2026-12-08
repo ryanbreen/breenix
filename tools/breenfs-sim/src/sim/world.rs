@@ -88,6 +88,24 @@ const EBADF: u64 = 9;
 const ELOOP: u64 = 40;
 const EAGAIN: u64 = 11;
 
+/// The workload's buffer as a direct read's target: host memory the
+/// simulated caller has already touched, so the kernel's direct copy reaches
+/// each of its pages (the kernel's `UserPages`).
+struct UserBuffer<'a>(&'a mut [u8]);
+
+impl vfs::ReadTarget for UserBuffer<'_> {
+    fn wanted(&self) -> usize {
+        self.0.len()
+    }
+    unsafe fn put(&mut self, at: usize, src: *const u8, count: usize) {
+        // SAFETY: the method's contract.
+        unsafe { self.0.put(at, src, count) }
+    }
+    fn zero(&mut self, at: usize, count: usize) {
+        self.0.zero(at, count)
+    }
+}
+
 fn errno(error: Errno) -> u64 {
     error.0 as u64
 }
@@ -552,13 +570,24 @@ impl World {
             let entry = world.fds.get_mut(&fd).ok_or(EBADF)?;
             let (fs, node) = (&entry.open.fs, &entry.open.node);
             let length = out.len();
+            let out = core::cell::RefCell::new(out);
+            let mut staged = 0usize;
             let read = crate::regular_read::read(
                 entry.pos,
                 length,
                 crate::regular_read::CHUNK,
+                |offset, at, len| {
+                    let mut out = out.borrow_mut();
+                    let mut target = UserBuffer(&mut out[at..at + len]);
+                    Some(fs.read_direct(node, offset, &mut target)?.map(|read| match read.blocked {
+                        true => crate::regular_read::Direct::Blocked(read.bytes),
+                        false => crate::regular_read::Direct::Done(read.bytes),
+                    }))
+                },
                 |offset, buffer| fs.read(node, offset, buffer),
                 |at, bytes| {
-                    engine::untimed(|| out[at..at + bytes.len()].copy_from_slice(bytes));
+                    engine::untimed(|| out.borrow_mut()[at..at + bytes.len()].copy_from_slice(bytes));
+                    staged += bytes.len();
                     Ok(())
                 },
             )
@@ -567,11 +596,13 @@ impl World {
                 _ => 12,
             })?;
             entry.pos += read as u64;
-            // The copy to user is syscall-layer work: its host copy ran
-            // untimed above and the guest's cost per page is charged. The
-            // copy out of the cached page into the chunk is cache code and
+            // A copy through the kernel buffer to user is syscall-layer
+            // work: its host copy ran untimed above and the guest's cost per
+            // page is charged. The copy out of the cached page, into the
+            // buffer or straight into the caller's pages
+            // (docs/plans/seq-read-zero-copy-20261207.md), is cache code and
             // runs natively, like the rest of the page cache.
-            engine::charge((read as f64 / 4096.0 * costs::READ_TO_USER_PAGE_NS as f64) as u64);
+            engine::charge((staged as f64 / 4096.0 * costs::READ_TO_USER_PAGE_NS as f64) as u64);
             Ok(read)
         })
     }
