@@ -465,6 +465,10 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     let want_excl = (flags & O_EXCL) != 0;
     // O_NOFOLLOW, and O_CREAT with O_EXCL, act on a final symlink itself.
     let follow = (flags & O_NOFOLLOW) == 0 && !(want_creat && want_excl);
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut whole = crate::profile::Lap::start();
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
     let mut inline = [0; super::user_path::RUN];
     let raw = match super::userptr::copy_path_inline_from_user(pathname, &mut inline) {
         Ok(path) => path,
@@ -474,6 +478,13 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    // The walk's directory opens, by absolute pathname, timed by piece.
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let profiled = !want_creat && flags & O_DIRECTORY != 0 && raw.starts_with(b"/");
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut piece = |slot: usize| if profiled { lap.lap(slot) };
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    piece(crate::profile::WORK_OD_COPY);
     // Bound namespace contention so the syscall returns to signal delivery.
     let mut retries = crate::fs::vfs::open_retries::OpenRetries::new();
     // An O_CREAT open first lets a final name the pathname cache misses
@@ -496,6 +507,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             Ok(r) => r,
             Err(e) => return SyscallResult::Err(e),
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        piece(crate::profile::WORK_OD_RESOLVE);
         let path = resolved.virtual_path().unwrap_or("");
         let mount_flags = crate::fs::vfs::mount::flags_at(&resolved.path);
         // A mount or unmount since the walk began could pair the walk's
@@ -622,10 +635,14 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 None => SyscallResult::Err(6),
             };
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        piece(crate::profile::WORK_OD_CHECK);
         let entry = match prepare_open_descriptor(OpenFile::new(fs.clone(), node.clone()), is_dir, flags, mount_flags) {
             Ok(entry) => entry,
             Err(error) => return SyscallResult::Err(error.into()),
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        piece(crate::profile::WORK_OD_PREPARE);
         // The profiler names the images a dynamic loader maps from this file.
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         if is_reg {
@@ -636,7 +653,13 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 return SyscallResult::Err(error.into());
             }
         }
-        return sys_open_install(reserved, entry);
+        let installed = sys_open_install(reserved, entry);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        if profiled {
+            piece(crate::profile::WORK_OD_INSTALL);
+            whole.lap(crate::profile::WORK_OPEN_DIR_ABS);
+        }
+        return installed;
     }
 }
 

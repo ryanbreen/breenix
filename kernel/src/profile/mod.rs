@@ -194,7 +194,37 @@ pub const WORK_OPEN_DIRECTORY: usize = WORK_CAL_PREEMPT + 29;
 /// and the rest: the child's attribute probe and the closing checks.
 pub const WORK_STEP_NAME: usize = WORK_CAL_PREEMPT + 30;
 pub const WORK_STEP_ATTRS: usize = WORK_CAL_PREEMPT + 31;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 32;
+/// A directory open by absolute pathname (the walk's; a relative one is
+/// `rm -r`'s), whole, and its pieces: the pathname copy-in and credentials,
+/// the resolve, the mount and target checks, the open description, and the
+/// descriptor install.
+pub const WORK_OPEN_DIR_ABS: usize = WORK_CAL_PREEMPT + 32;
+pub const WORK_OD_COPY: usize = WORK_CAL_PREEMPT + 33;
+pub const WORK_OD_RESOLVE: usize = WORK_CAL_PREEMPT + 34;
+pub const WORK_OD_CHECK: usize = WORK_CAL_PREEMPT + 35;
+pub const WORK_OD_PREPARE: usize = WORK_CAL_PREEMPT + 36;
+pub const WORK_OD_INSTALL: usize = WORK_CAL_PREEMPT + 37;
+/// Inside an absolute directory open's full walk: the start frames, each
+/// component's search check and its lookup, and the closing frame and path.
+pub const WORK_ODW_START: usize = WORK_CAL_PREEMPT + 38;
+pub const WORK_ODW_SEARCH: usize = WORK_CAL_PREEMPT + 39;
+pub const WORK_ODW_LOOKUP: usize = WORK_CAL_PREEMPT + 40;
+pub const WORK_ODW_TAIL: usize = WORK_CAL_PREEMPT + 41;
+/// A stat resolve the cache did not answer: the full walk's time.
+pub const WORK_STAT_R_WALK: usize = WORK_CAL_PREEMPT + 42;
+/// Name fills (counts): a file's fill that replaced another binding of its
+/// own bucket, one that replaced another bucket's binding in a full set, and
+/// a fill dropped (revision or view moved, no page, or a pinned bucket).
+pub const WORK_NAME_EVICT_BUCKET: usize = WORK_CAL_PREEMPT + 43;
+pub const WORK_NAME_EVICT_SET: usize = WORK_CAL_PREEMPT + 44;
+pub const WORK_NAME_FILL_SKIP: usize = WORK_CAL_PREEMPT + 45;
+/// A writable BreenFS readdir's passes: entering the pass, the directory
+/// walk into the batch, leaving the pass, and the sink's copies.
+pub const WORK_DENTS_W_ENTER: usize = WORK_CAL_PREEMPT + 46;
+pub const WORK_DENTS_W_WALK: usize = WORK_CAL_PREEMPT + 47;
+pub const WORK_DENTS_W_LEAVE: usize = WORK_CAL_PREEMPT + 48;
+pub const WORK_DENTS_W_SINK: usize = WORK_CAL_PREEMPT + 49;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 50;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -320,6 +350,24 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "open.directory",
     "step.name",
     "step.attrs",
+    "open.dir-abs",
+    "od.copy",
+    "od.resolve",
+    "od.check",
+    "od.prepare",
+    "od.install",
+    "odw.start",
+    "odw.search",
+    "odw.lookup",
+    "odw.tail",
+    "stat.r.walk",
+    "name.evict-bucket",
+    "name.evict-set",
+    "name.fill-skip",
+    "dents.w.enter",
+    "dents.w.walk",
+    "dents.w.leave",
+    "dents.w.sink",
 ];
 const _: () = {
     let mut slot = 0;

@@ -1375,16 +1375,23 @@ fn fill_name(
     work_test::record(work_test::Work::FillName(node.ino));
     #[cfg(test)]
     cost_test::record(cost_test::Event::Fill);
+    // A profile kernel counts the fills dropped and the bindings replaced.
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    use crate::profile::{work_count as note, WORK_NAME_EVICT_BUCKET, WORK_NAME_EVICT_SET, WORK_NAME_FILL_SKIP};
     let (slot, bucket) = parent.name(name);
     let mut state = slot.lock(bucket);
     if state.page.is_none() {
         drop(state);
         let Some(_allocating) = Allocating::begin() else {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            note(WORK_NAME_FILL_SKIP);
             return;
         };
         let Ok(page) = Page::try_new(NamePage {
             bindings: [const { None }; NAME_WAYS],
         }) else {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            note(WORK_NAME_FILL_SKIP);
             return;
         };
         state = slot.lock(bucket);
@@ -1400,16 +1407,24 @@ fn fill_name(
         let directory = kind == NodeKind::Directory;
         let next_way = state.next_way;
         let Some(mut ways) = state.ways() else {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            note(WORK_NAME_FILL_SKIP);
             return;
         };
         let way = if directory {
             ways.directory_fill_way(bucket, parent, name, next_way)
         } else {
             let Some(way) = ways.file_fill_way(bucket, parent, name, view, next_way) else {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                note(WORK_NAME_FILL_SKIP);
                 return;
             };
             way
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        if let Some(old) = ways.bindings[way].as_ref().filter(|old| !old.names(parent, name)) {
+            note(if usize::from(old.bucket) == bucket { WORK_NAME_EVICT_BUCKET } else { WORK_NAME_EVICT_SET });
+        }
         ways.remove(way);
         let child = if directory {
             Handle::Directory(node.clone())
@@ -1429,5 +1444,8 @@ fn fill_name(
             child,
         });
         state.next_way = (way + 1) % NAME_WAYS;
+    } else {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        note(WORK_NAME_FILL_SKIP);
     }
 }

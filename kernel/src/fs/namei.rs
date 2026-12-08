@@ -617,6 +617,13 @@ fn walk_in(
     unlink: Option<&TerminalUnlink<'_>>,
 ) -> Result<Option<Resolved<Vec<u8>>>, u64> {
     let absolute = path.starts_with(b"/");
+    // An absolute directory open's full walk, timed by piece.
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let profiled = absolute && matches!(mode, Mode::OpenDirectory { .. });
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut piece = |slot: usize| if profiled { lap.lap(slot) };
     let confined = ROOT_CHANGED.load(Ordering::Acquire);
     if absolute && !confined && unlink.is_none()
         && matches!(mode, Mode::Lookup { .. } | Mode::Attributes { .. })
@@ -668,6 +675,8 @@ fn walk_in(
     let mut terminal_attrs = None;
     let mut terminal_parent = None;
     let mut component_attrs = None;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    piece(crate::profile::WORK_ODW_START);
 
     while let Some(name) = pending.pop() {
         let is_final = pending.is_empty();
@@ -720,6 +729,8 @@ fn walk_in(
         } else {
             None
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        piece(crate::profile::WORK_ODW_SEARCH);
         match name.as_ref() {
             b"." => {
                 last = Last::Dot;
@@ -847,6 +858,8 @@ fn walk_in(
                     };
                     opened?.map(|(node, attrs)| (Some(node), attrs))
                 };
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                piece(crate::profile::WORK_ODW_LOOKUP);
                 let Some((node, inode)) = found else {
                     if !is_final {
                         return Err(ENOENT as u64);
@@ -976,8 +989,11 @@ fn walk_in(
         }
         Node::Virtual => (Target::Virtual, None, None),
     };
+    let path = join(&stack)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    piece(crate::profile::WORK_ODW_TAIL);
     Ok(Some(Resolved {
-        path: join(&stack)?,
+        path,
         target,
         last,
         trailing_slash,
