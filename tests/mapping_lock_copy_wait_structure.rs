@@ -8,7 +8,9 @@
 //! The check finds the `ProcessPageTable` methods in
 //! `kernel/src/memory/process_memory.rs` that wait for a fork's copy, either
 //! itself (`await_copy`) or through another such method, and refuses a call
-//! to any of them from `user_target.rs`.
+//! to any of them from `user_target.rs` and from the older mapping-lock
+//! holders the same review named: the ARM64 copy-on-write fault, madvise's
+//! range check and mincore.
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 fn root() -> PathBuf {
@@ -17,9 +19,33 @@ fn root() -> PathBuf {
     source.parent().unwrap().parent().unwrap().to_path_buf()
 }
 
-/// `source` without line comments.
-fn code(source: &str) -> String {
+/// The file at `path` under the repository root, without line comments.
+fn code(path: &str) -> String {
+    let source = fs::read_to_string(root().join(path)).unwrap();
     source.lines().map(|line| line.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n")
+}
+
+/// The text of the function whose `fn` keyword is at `start`, through its
+/// body's closing brace. A declaration without a body has no text.
+fn span(source: &str, start: usize) -> Option<&str> {
+    let open = start + source[start..].find(['{', ';'])?;
+    if source.as_bytes()[open] == b';' {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (at, byte) in source[open..].bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&source[start..open + at + 1]);
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced braces")
 }
 
 /// Each function in `source` as (name, text from `fn` to its body's closing brace).
@@ -33,41 +59,29 @@ fn functions(source: &str) -> Vec<(String, &str)> {
             continue;
         }
         let name: String = source[search..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-        let Some(open) = source[start..].find(['{', ';']).map(|at| start + at) else { break };
-        if source.as_bytes()[open] == b';' {
-            continue;
+        if let Some(text) = span(source, start) {
+            found.push((name, text));
         }
-        let mut depth = 0usize;
-        let mut close = None;
-        for (at, byte) in source[open..].bytes().enumerate() {
-            match byte {
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        close = Some(open + at + 1);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        found.push((name, &source[start..close.expect("unbalanced braces")]));
     }
     found
 }
 
-#[test]
-fn a_direct_read_never_waits_for_a_fork_copy_under_the_mapping_lock() {
-    let root = root();
-    let tables = code(&fs::read_to_string(root.join("kernel/src/memory/process_memory.rs")).unwrap());
-    let target = code(&fs::read_to_string(root.join("kernel/src/memory/user_target.rs")).unwrap());
+/// The one function named `name` in `source`.
+fn function<'a>(source: &'a str, name: &str) -> &'a str {
+    let pattern = format!("fn {name}(");
+    let mut starts = source.match_indices(&pattern).map(|(at, _)| at);
+    let start = starts.next().unwrap_or_else(|| panic!("no fn {name}"));
+    assert!(starts.next().is_none(), "more than one fn {name}");
+    span(source, start).unwrap_or_else(|| panic!("fn {name} has no body"))
+}
 
-    let methods = functions(&tables);
+/// The `ProcessPageTable` methods that wait for a fork's copy, directly or
+/// through another such method.
+fn waiting_readers(methods: &[(String, &str)]) -> BTreeSet<String> {
     let mut waiting: BTreeSet<String> = BTreeSet::new();
     loop {
         let before = waiting.len();
-        for (name, body) in &methods {
+        for (name, body) in methods {
             if name == "await_copy" || waiting.contains(name) {
                 continue;
             }
@@ -82,11 +96,25 @@ fn a_direct_read_never_waits_for_a_fork_copy_under_the_mapping_lock() {
         }
     }
     assert!(
-        waiting.contains("get_page_info") && waiting.contains("translate_page"),
+        waiting.contains("get_page_info") && waiting.contains("translate_page") && waiting.contains("translate"),
         "the scan no longer finds ProcessPageTable's waiting readers: {waiting:?}"
     );
+    assert!(!waiting.contains("leaf_under_mapping_lock"), "the mapping-lock lookup waits for a fork copy");
+    waiting
+}
 
-    let called: Vec<&String> = waiting.iter().filter(|name| target.contains(&format!(".{name}("))).collect();
+/// The waiting readers `text` calls.
+fn waits_in<'a>(waiting: &'a BTreeSet<String>, text: &str) -> Vec<&'a String> {
+    waiting.iter().filter(|name| text.contains(&format!(".{name}("))).collect()
+}
+
+#[test]
+fn a_direct_read_never_waits_for_a_fork_copy_under_the_mapping_lock() {
+    let tables = code("kernel/src/memory/process_memory.rs");
+    let target = code("kernel/src/memory/user_target.rs");
+    let waiting = waiting_readers(&functions(&tables));
+
+    let called = waits_in(&waiting, &target);
     assert!(
         called.is_empty(),
         "user_target.rs holds the mapping lock and calls readers that wait for a fork copy: {called:?}"
@@ -95,9 +123,28 @@ fn a_direct_read_never_waits_for_a_fork_copy_under_the_mapping_lock() {
         target.contains(".leaf_under_mapping_lock("),
         "user_target.rs resolves frames with the lookup valid under the mapping lock"
     );
-    let (_, lookup) = methods
-        .iter()
-        .find(|(name, _)| name == "leaf_under_mapping_lock")
-        .expect("ProcessPageTable::leaf_under_mapping_lock");
-    assert!(!waiting.contains("leaf_under_mapping_lock"), "the mapping-lock lookup waits for a fork copy: {lookup}");
+}
+
+#[test]
+fn older_mapping_lock_holders_never_wait_for_a_fork_copy() {
+    let tables = code("kernel/src/memory/process_memory.rs");
+    let exception = code("kernel/src/arch_impl/aarch64/exception.rs");
+    let advice = code("kernel/src/syscall/memory_advice.rs");
+    let waiting = waiting_readers(&functions(&tables));
+
+    // Each site holds the mapping lock where it reads the tables, and names
+    // the call its lookup goes through, so the check cannot pass by a rename.
+    let sites = [
+        ("the ARM64 copy-on-write fault", function(&exception, "handle_cow_fault_arm64"), ".resolve_cow_write("),
+        ("madvise's range check", function(&advice, "covered"), ".leaf_under_mapping_lock("),
+        ("mincore", function(&advice, "sys_mincore"), ".leaf_under_mapping_lock("),
+    ];
+    for (site, body, lookup) in sites {
+        let called = waits_in(&waiting, body);
+        assert!(
+            called.is_empty(),
+            "{site} holds the mapping lock and calls readers that wait for a fork copy: {called:?}"
+        );
+        assert!(body.contains(lookup), "{site} no longer reads the tables through {lookup}");
+    }
 }
