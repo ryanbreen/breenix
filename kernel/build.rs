@@ -342,6 +342,14 @@ fn main() {
     }
     println!("cargo:rerun-if-env-changed={ASSEMBLER}");
     println!("cargo:rustc-check-cfg=cfg(breenix_bas_kernel_asm)");
+    // BreenFS v2 test builds only (docs/plans/breenfs-v2/rig-check-2.md):
+    // BREENIX_BREENFS_FRONT=1 turns the front end on for the kernel's
+    // BreenFS boot mounts. Unset, the kernel is unchanged.
+    println!("cargo:rerun-if-env-changed=BREENIX_BREENFS_FRONT");
+    println!("cargo:rustc-check-cfg=cfg(breenfs_front)");
+    if env::var_os("BREENIX_BREENFS_FRONT").as_deref() == Some(OsStr::new("1")) {
+        println!("cargo:rustc-cfg=breenfs_front");
+    }
     let selection = env::var_os(ASSEMBLER);
     let use_bas = match selection.as_deref().and_then(OsStr::to_str) {
         None if selection.is_none() => false,
