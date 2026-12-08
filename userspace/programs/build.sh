@@ -33,7 +33,7 @@
 #   ./userspace/programs/build.sh --arch x86_64|aarch64 --llvm
 #     Link llc and llvm-mc into target/llvm/<arch>.
 #   ./userspace/programs/build.sh --rustc
-#     Stage the linked K5 twin compiler and maps into target/rustc/x86_64.
+#     Stage the linked K5 twin compiler, and any diagnostic link maps, into target/rustc/x86_64.
 #   ./userspace/programs/build.sh --cargo-suite
 #     Build the hosted Cargo suite into target/hosted.
 #   ./userspace/programs/build.sh --rust-link

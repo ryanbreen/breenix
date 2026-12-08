@@ -46,12 +46,13 @@ BREENIX_E6_TOOLCHAIN=$toolchain/e6/aarch64 \
 ```
 
 `BREENIX_RUSTC_PORT_BUILDS` is the ARM K5 cache. Its `hosted/` supplies the
-compiler, driver and link maps, and `shared-libc/libc.so` supplies the ABI
+compiler and driver, and `shared-libc/libc.so` supplies the ABI
 reference for the locally built `libc.so`. They must be the ones
 `toolchain/rust-host/k5/aarch64.json` pins: since #3605 that record pins the
 PGO build (its `hosted_release` entry, mode `pgo`), and `--rustc` staging
-(`scripts/rust-host/rustc_port.py`) refuses a compiler, driver or link map
-whose digest differs.
+(`scripts/rust-host/rustc_port.py`) refuses a compiler or driver whose digest
+differs. The cache's two link maps (`hosted/maps/`) are diagnostics a run does
+not need (DEV-309(6)); see below.
 
 `BREENIX_K7_STAGE` holds the ARM K7 Cargo, at `aarch64/bin/cargo`, whose digest
 `toolchain/rust-host/k7/aarch64.json` pins. The tool target's E6 sysroot and link
@@ -73,7 +74,7 @@ inputs out of those places.
 
 | Input | Directory under `$toolchain` | Pin | If it is missing |
 | --- | --- | --- | --- |
-| K5 PGO compiler | `k5-aarch64-pgo/` (`hosted/bin/rustc`, `hosted/lib/<driver>`, `hosted/maps/*.map`, `shared-libc/libc.so`) | `toolchain/rust-host/k5/aarch64.json` (`hosted_rustc_sha256`, `hosted_driver_sha256`, `hosted_link`) | Build it with the PGO recipe in `docs/plans/toolchain-pgo-20261207.md` ("Build recipe and time": `scripts/rust-host/build_release_llvm.py pgo --profile <merged profile>` with its K4 source, C++ header, LLVM and LLD inputs, then `x.py build --stage 2 compiler/rustc` with `--rust-profile-use`, keeping K5's hosted linker `scripts/rust-host/kd_link.py` and its `BREENIX_X2_*` inputs). That linker writes the two link maps, `rustc.map` and `librustc_driver-<hash>.so.map`, to `$BREENIX_X2_STAGE/maps/` as it links the compiler and driver. Copy the hosted compiler, the driver, those two maps (into `hosted/maps/`) and the pinned `libc.so` into this layout, and check it with `python3 scripts/rust-host/rustc_port.py --arch aarch64 --cache $toolchain/k5-aarch64-pgo --stage-hosted <empty directory>` |
+| K5 PGO compiler | `k5-aarch64-pgo/` (`hosted/bin/rustc`, `hosted/lib/<driver>`, `shared-libc/libc.so`; optional diagnostic `hosted/maps/*.map`) | `toolchain/rust-host/k5/aarch64.json` (`hosted_rustc_sha256`, `hosted_driver_sha256`, `hosted_link`) | Build it with the PGO recipe in `docs/plans/toolchain-pgo-20261207.md` ("Build recipe and time": `scripts/rust-host/build_release_llvm.py pgo --profile <merged profile>` with its K4 source, C++ header, LLVM and LLD inputs, then `x.py build --stage 2 compiler/rustc` with `--rust-profile-use`, keeping K5's hosted linker `scripts/rust-host/kd_link.py` and its `BREENIX_X2_*` inputs). That linker writes the two link maps, `rustc.map` and `librustc_driver-<hash>.so.map`, to `$BREENIX_X2_STAGE/maps/` as it links the compiler and driver. Copy the hosted compiler, the driver, those two maps (into `hosted/maps/`) and the pinned `libc.so` into this layout, and check it with `python3 scripts/rust-host/rustc_port.py --arch aarch64 --cache $toolchain/k5-aarch64-pgo --stage-hosted <empty directory>` |
 | K7 Cargo | `k7-aarch64/stage/` (`aarch64/bin/cargo`) | `toolchain/rust-host/k7/aarch64.json` (`cargo_sha256`) | Build it as `toolchain/rust-host/k7/README.md` describes (`x.py build --stage 1 src/tools/cargo` from an APFS clone of `$toolchain/k5-aarch64-twin/build`), install the ARM result as `aarch64/bin/cargo`, and compare `shasum -a 256` with `cargo_sha256` |
 | K5 Mac twin | `k5-aarch64-twin/`, the twin bootstrap's run directory: `bootstrap.toml`, the `o5-before` and `o5-after` status files, the `bootstrap-final.json` receipt and `bootstrap-final.log`, and the build directory `build/`, whose `aarch64-apple-darwin/stage1/` holds the twin (`bin/rustc`, with LLVM linked statically) | `toolchain/rust-host/k5/aarch64.json` (`mac_rustc_sha256`) | Run the ARM bootstrap in `toolchain/rust-host/k5/README.md` ("AArch64 bootstrap and X2") with `$toolchain/k5-aarch64-twin` as its run directory in place of the cache it names, and `build.build-dir` set to its `build/`: hosts `aarch64-apple-darwin` and `aarch64-breenix-hosted`, targets `aarch64-breenix` and `aarch64-breenix-hosted`, at most four jobs, `x.py build --stage 1 compiler/rustc library/std`. Compare `shasum -a 256 $toolchain/k5-aarch64-twin/build/aarch64-apple-darwin/stage1/bin/rustc` with `mac_rustc_sha256`. Do not run `rustc_port.py --fork` to check it: that rewrites `k5/aarch64.json` without the PGO entries |
 | E6 tool target | `e6/aarch64/` | `toolchain/rust-host/e6/aarch64.json` (`files_sha256`) | `python3 scripts/rust-host/e6_toolchain.py capture --arch aarch64 --twin $toolchain/k5-aarch64-twin/build/aarch64-apple-darwin/stage1/bin/rustc --out $toolchain/e6/aarch64` |
@@ -81,13 +82,17 @@ inputs out of those places.
 A rebuild whose digests differ from its pin is a different toolchain: re-pin it
 and take a new headline, rather than mix it with rows measured on this one.
 
-The two K5 link maps come only from the PGO link that built the pinned
-driver: `kd_link.py` writes them beside that link, under `$BREENIX_X2_STAGE`;
-the copy above is the step that puts them in `$toolchain`. Copy
-them before that stage directory is cleaned. The guest image does not carry
-them (`scripts/rust_host_stage.py` stages the compiler and driver), but
-`build.sh --arch aarch64 --rustc` refuses a K5 directory that lacks them, so
-a K5 directory without them needs the PGO rebuild above. A tree
+The two K5 link maps are diagnostics a run does not need (DEV-309(6)). The
+compiler and driver are digest-checked against the pin either way, and the
+guest image does not carry the maps (`scripts/rust_host_stage.py` stages the
+compiler and driver). `build.sh --arch aarch64 --rustc` stages a K5 directory
+without them, prints which maps the cache lacks, and goes on. A lane report
+need not mention them, and they are no reason for the 5.5-hour PGO rebuild. A map
+that is present must still match its pin. They come only from the PGO link
+that built the pinned driver: `kd_link.py` writes them beside that link,
+under `$BREENIX_X2_STAGE`, and the copy above is the step that puts them in
+`$toolchain`; copy them before that stage directory is cleaned if you want
+them for symbolizing. A tree
 older than #3605 pins the control build: build its K5 and K7 with the same
 recipes (the LLVM builder's `control` mode for the control build).
 
