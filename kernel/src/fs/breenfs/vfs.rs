@@ -6322,9 +6322,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         if state.front_full() {
             return Ok(FrontStep::Full(state));
         }
-        state.writable()?;
+        // The name before EROFS, as on the tree path.
         match state.files.front_vacant(dir, name) {
-            Ok(()) => (),
+            Ok(()) => state.writable()?,
             Err(ops::Error::EEXIST) => return Err(Errno(EEXIST)),
             // A full bucket, a bad name or a read error: the tree path
             // reports it in its own order of checks.
@@ -10595,7 +10595,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Create, CostPhase::Operation);
         let _exact;
-        let state = if self.inner.overlay.get().is_some() {
+        let mut state = if self.inner.overlay.get().is_some() {
             match self.admit_namespace(dir, name, overlay::Edit::CreateOpen(kind, check), Some(prepare))? {
                 Ok(_) => return Ok(()),
                 Err(gate) => _exact = gate,
@@ -10616,7 +10616,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         } else {
             self.mutation_admission_lock(CostOp::Create)?
         };
-        state.writable()?;
+        if let Err(read_only) = state.writable() {
+            // An existing name reports EEXIST before EROFS: a latched mount
+            // resets its pathname cache view, so an O_CREAT open of an
+            // existing file reaches here through the probe.
+            return match state.files.lookup(dir, name) {
+                Ok(_) => Err(Errno(EEXIST)),
+                Err(ops::Error::ENOENT) => Err(read_only),
+                Err(error) => state.observed(Err(error)),
+            };
+        }
         let (mut state, (attrs, bits, grant, parent_incarnation)) = self.reserve_with_pressure(CostOp::Create, state, || self.mutation_admission_lock(CostOp::Create), |state| {
             match state.files.lookup(dir, name) {
                 Ok(_) => return Err(Errno(EEXIST).into()),
