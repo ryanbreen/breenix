@@ -1106,6 +1106,8 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     if count == 0 {
         return SyscallResult::Err(EINVAL as u64);
     }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
 
     // Get current process and find the fd
     let thread_id = match crate::task::scheduler::current_thread_id() {
@@ -1185,6 +1187,8 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         )
     };
     drop(manager_guard);
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_DENTS_FD);
 
     let mut records = alloc::vec::Vec::new();
     let buffer_size = count as usize;
@@ -1218,10 +1222,14 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno.into()),
     }
     let bytes_written = records.len();
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_DENTS_BACKEND);
 
     if let Err(errno) = copy_dirents_to_user(dirp, &records) {
         return SyscallResult::Err(errno);
     }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_DENTS_COPY);
 
     // Update directory position
     let mut manager_guard = crate::process::manager();
@@ -1236,6 +1244,10 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
             }
         }
     }
+    drop(manager_guard);
+    drop(records);
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_DENTS_POSITION);
 
     log::debug!(
         "sys_getdents64: wrote {} bytes, new_position={}",
@@ -3852,7 +3864,14 @@ const AT_REMOVEDIR: i32 = 0x200;
 
 /// openat(dirfd, pathname, flags, mode) - replacement for open
 pub fn sys_openat(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallResult {
-    sys_open_from(dirfd, pathname, flags, mode)
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
+    let result = sys_open_from(dirfd, pathname, flags, mode);
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    if flags & O_DIRECTORY != 0 && flags & O_CREAT == 0 {
+        lap.lap(crate::profile::WORK_OPEN_DIRECTORY);
+    }
+    result
 }
 
 /// faccessat(dirfd, pathname, mode, flags) - replacement for access

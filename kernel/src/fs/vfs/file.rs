@@ -33,8 +33,12 @@ impl OpenFile {
         emit: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
         if pos < 2 {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let mut lap = crate::profile::Lap::start();
             // The backend validates that this is a directory before dots escape.
             let parent = self.fs.parent(self.node.ino)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_DENTS_DOTS);
             for (position, ino, name) in [
                 (0, self.node.ino, b".".as_slice()),
                 (1, parent, b"..".as_slice()),
