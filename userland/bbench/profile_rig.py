@@ -604,7 +604,8 @@ def main(argv=None):
                 if args.warmup:
                     profile.sample(case, 1, "breenix")
                 results = []
-                for number in numbers:
+                # As in the paired rig's first round: bcc takes one sample.
+                for number in numbers[:rig.samples_for(case, len(numbers))]:
                     print(f"{'profile' if case in profiled else 'count'} {case} {number}", flush=True)
                     if case in profiled:
                         results.append(profile.profile_case(case, out, number))
