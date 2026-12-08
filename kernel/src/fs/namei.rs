@@ -283,8 +283,11 @@ fn virtual_entry(path: &str) -> Option<bool> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     /// Look the target up: a final symlink is followed when `follow` is set
-    /// or the pathname ends in `/`. The result holds the target.
-    Lookup { follow: bool },
+    /// or the pathname ends in `/`. The result holds the target. With
+    /// `probe` (an O_CREAT open), a final name the pathname cache does not
+    /// hold, in a directory it caches, is reported absent without a
+    /// filesystem lookup: the open's create rechecks the name.
+    Lookup { follow: bool, probe: bool },
     /// Preserve the pin and permission checks without filling the pathname cache.
     OpenDirectory { follow: bool },
     /// As Lookup, returning the terminal metadata snapshot instead of a pin.
@@ -319,7 +322,7 @@ impl Mode {
 /// followed; symlinks in every earlier component always are, and so is a
 /// final one when the pathname ends in `/`.
 pub fn resolve(path: &str, follow: bool) -> Result<Resolved, u64> {
-    walk(path, Mode::Lookup { follow })
+    walk(path, Mode::Lookup { follow, probe: false })
 }
 
 /// Resolve `path` to the directory entry an unlink, rmdir or rename acts on.
@@ -349,7 +352,21 @@ pub(crate) fn resolve_from(
     start: Option<WorkingDir>,
     cred: &super::permissions::Credentials,
 ) -> Result<Resolved<Vec<u8>>, u64> {
-    walk_bytes(path, Mode::Lookup { follow }, start, cred)
+    walk_bytes(path, Mode::Lookup { follow, probe: false }, start, cred)
+}
+
+/// `resolve_from` for an O_CREAT open without O_EXCL: a final name missing
+/// from the pathname cache resolves as absent without the filesystem's
+/// lookup (`Mode::Lookup`'s `probe`). An absent result is therefore
+/// unverified: the caller creates under the filesystem's exclusion, and on
+/// EEXIST resolves again with `resolve_from`.
+pub(crate) fn resolve_open_create_from(
+    path: &[u8],
+    follow: bool,
+    start: Option<WorkingDir>,
+    cred: &super::permissions::Credentials,
+) -> Result<Resolved<Vec<u8>>, u64> {
+    walk_bytes(path, Mode::Lookup { follow, probe: true }, start, cred)
 }
 
 pub(crate) fn resolve_directory_open_from(
@@ -510,7 +527,7 @@ fn walk_with(path: &str, mode: Mode, start: Option<WorkingDir>, cred: &super::pe
 /// Byte-preserving path resolution for AF_UNIX, including non-UTF-8 components.
 /// Creation holds the parent, lookup holds the target, exactly as the text API.
 pub(crate) fn resolve_socket_path(path: &[u8], create: bool, cred: &super::permissions::Credentials) -> Result<Resolved<Vec<u8>>, u64> {
-    walk_bytes(path, if create { Mode::Create } else { Mode::Lookup { follow: true } }, None, cred)
+    walk_bytes(path, if create { Mode::Create } else { Mode::Lookup { follow: true, probe: false } }, None, cred)
 }
 fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::permissions::Credentials) -> Result<Resolved<Vec<u8>>, u64> {
     walk_with_unlink(path, mode, start, cred, None)
@@ -611,7 +628,7 @@ fn walk_in(
     };
     let mut trailing_slash = path.ends_with(b"/");
     let follow_final = match mode {
-        Mode::Lookup { follow } | Mode::OpenDirectory { follow } | Mode::Attributes { follow } => follow || trailing_slash,
+        Mode::Lookup { follow, .. } | Mode::OpenDirectory { follow } | Mode::Attributes { follow } => follow || trailing_slash,
         Mode::Entry | Mode::Rename | Mode::Create => false,
     };
     let mut pending = Vec::new();
@@ -646,6 +663,9 @@ fn walk_in(
                     lookup_cache = path_cache::OpenCache::FillNames;
                 }
             }
+        }
+        if is_final && !trailing_slash && matches!(mode, Mode::Lookup { probe: true, .. }) {
+            lookup_cache = path_cache::OpenCache::Probe;
         }
         if !top_is_dir {
             return Err(ENOTDIR as u64);
@@ -958,11 +978,15 @@ fn walk_cached_prefix(
     if !search_cached_parent(view, mount, &parent, name, cred) {
         return None;
     }
-    let follow = matches!(mode, Mode::Lookup { follow: true } | Mode::Attributes { follow: true });
+    let follow = matches!(mode, Mode::Lookup { follow: true, .. } | Mode::Attributes { follow: true });
+    let policy = match mode {
+        Mode::Lookup { probe: true, .. } if !path.ends_with(b"/") => path_cache::OpenCache::Probe,
+        _ => path_cache::OpenCache::Fill,
+    };
     let found = if mode.uses_terminal_attrs() {
         path_cache::lookup_terminal(&parent, name, follow)
     } else {
-        path_cache::lookup_open(&parent, name)
+        path_cache::lookup_open_with(&parent, name, policy)
             .map(|found| found.map(|(node, attrs)| (Some(node), attrs)))
     };
     let (target, pin, terminal_attrs) = match found {
@@ -1013,7 +1037,7 @@ pub(crate) fn resolve_file_bytes(path: &[u8]) -> Result<(Mount, u64, Arc<VNode>,
 
 pub(crate) fn resolve_bytes(path: &[u8], follow: bool) -> Result<Resolved<Vec<u8>>, u64> {
     let cred = super::permissions::Credentials::current(false)?;
-    walk_bytes(path, Mode::Lookup { follow }, None, &cred)
+    walk_bytes(path, Mode::Lookup { follow, probe: false }, None, &cred)
 }
 
 /// A process's working directory.

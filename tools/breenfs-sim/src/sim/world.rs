@@ -463,6 +463,7 @@ impl World {
         let want_excl = flags & O_EXCL != 0;
         let follow = flags & O_NOFOLLOW == 0 && !(want_creat && want_excl);
         let mut races = 0;
+        let mut probe = want_creat && !want_excl && flags & O_DIRECTORY == 0;
         loop {
             let topology = vfs::path_cache::topology();
             let start = engine::fg_now();
@@ -470,6 +471,8 @@ impl World {
                 namei::resolve_attrs_from(path, follow, None, &self.cred)
             } else if !want_creat && flags & O_DIRECTORY != 0 {
                 namei::resolve_directory_open_from(path, follow, None, &self.cred)
+            } else if probe {
+                namei::resolve_open_create_from(path, follow, None, &self.cred)
             } else {
                 namei::resolve_from(path, follow, None, &self.cred)
             };
@@ -507,6 +510,7 @@ impl World {
                 }));
                 match created {
                     Ok(()) => {}
+                    Err(Errno(17)) if core::mem::take(&mut probe) => continue,
                     Err(Errno(17)) if !want_excl && races < 8 => {
                         races += 1;
                         continue;
