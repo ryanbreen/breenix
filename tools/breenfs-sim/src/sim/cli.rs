@@ -55,6 +55,12 @@ pub fn main() -> i32 {
     if std::env::var_os("BREENFS_SIM_PER_FILE").is_some_and(|v| v == "0") {
         crate::breenfs::journal_apply::PER_FILE.store(false, std::sync::atomic::Ordering::Relaxed);
     }
+    // Journalled mounts take creates, unlinks and those files' inode edits
+    // through the front end (design 7), as the kernel does by default;
+    // BREENFS_SIM_FRONT=0 measures them without it.
+    if std::env::var_os("BREENFS_SIM_FRONT").is_some_and(|v| v == "0") {
+        crate::breenfs::front::FEATURE.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     engine::install();
     counters::start();
     let result = match command.as_str() {

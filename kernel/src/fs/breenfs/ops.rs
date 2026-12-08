@@ -1734,6 +1734,77 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 && (root.source_root == id || !self.roots.contains_key(&root.source_root)))
     }
     pub fn root_pointer(&self) -> BlockPtr { self.root.root }
+    /// The front end's name check for a create (BreenFS v2 design 7): the
+    /// tree's side of `vacant`, from one read of the name's bucket. The
+    /// caller asked the overlay first and checks the parent's kind and
+    /// counters on the overlay's copy of it.
+    /// `removed`: the front end holds an unlink of this name not yet applied,
+    /// so the tree's entry is one the apply removes first; the bucket's room
+    /// is still counted with it.
+    pub fn front_vacant(&self, dir: u64, name: &[u8], removed: bool) -> Result<(), Error> {
+        valid_name(name)?;
+        let (_, bucket) = self.bucket(dir, name)?;
+        if !removed && bucket.iter().any(|r| r.name == name) {
+            return Err(Error::EEXIST);
+        }
+        if bucket.iter().map(|r| 10 + r.name.len()).sum::<usize>() + 10 + name.len() > 6144 {
+            return Err(Error::ENOSPC);
+        }
+        Ok(())
+    }
+    /// The front end's view of a create (BreenFS v2 design 7): the checks
+    /// `create_node_prepared` makes before its first edit that
+    /// `front_vacant` does not, and the new inode's number and contents,
+    /// without an edit. Only the booted tree, so numbers are untagged.
+    pub fn front_birth(&self, dir: u64, inode: Inode, at: Time, local: u64) -> Result<(u64, Inode), Error> {
+        self.require_writable()?;
+        if self.tagged() || self.tag(dir) != 0 {
+            return Err(Error::EINVAL);
+        }
+        valid_time(at)?;
+        let kind = inode_kind(inode.mode)?;
+        if kind == 2 || kind == 7 {
+            return Err(Error::EINVAL);
+        }
+        local.checked_add(1).filter(|_| local >= 16 && local < STAGING_TREE).ok_or(Error::EMLINK)?;
+        Ok((local, created_inode(inode, kind, dir, None, at, self.txn.generation())))
+    }
+    /// A front-end create its unlink cancelled in the same open generation
+    /// (BreenFS v2 design 7.2), applied in the create's place: the tree's
+    /// inode number and the directory's next index advance and its times
+    /// move as the create's did, with no inode, entry or size change, so
+    /// the creates after it take the numbers and indices the overlay gave.
+    pub fn front_vanished(&mut self, dir: u64, ino: u64, at: Time) -> Result<(), Error> {
+        self.require_writable()?;
+        if self.tagged() || self.tag(dir) != 0 || self.tree(dir).next_inode != ino {
+            return Err(Error::EIO);
+        }
+        valid_time(at)?;
+        let mut parent = self.directory(dir)?;
+        parent.next_index = parent.next_index.checked_add(1).ok_or(Error::EMLINK)?;
+        parent.mtime = at;
+        parent.ctime = at;
+        self.put_inode(dir, parent)?;
+        self.follow(Follow::NextInode { dir, next: ino + 1 })
+    }
+    /// The booted tree's next inode number.
+    pub fn next_local_inode(&self) -> u64 { self.root.next_inode }
+    /// The live SPACE root's level and node count.
+    pub fn space_geometry(&self) -> (u64, u64) { self.txn.space_geometry() }
+    /// The booted tree's nodes from earlier generations whose key ranges can
+    /// hold the items of an object in `objects` (first and last), by address
+    /// (`btree::object_nodes`): what a checkpoint's apply of the front end's
+    /// keys of those objects can copy. `ORPHAN_OBJECT` names the orphan
+    /// items. `each` returns false when it is out of memory, and the walk
+    /// stops with ENOMEM.
+    pub fn front_object_nodes(&self, objects: (u64, u64), each: &mut dyn FnMut(u64) -> bool) -> Result<(), Error> {
+        match btree::object_nodes(&self.txn.view(), self.root.root, objects, self.txn.generation(), each)? {
+            true => Ok(()),
+            false => Err(Error::ENOMEM),
+        }
+    }
+    /// Whether the view includes a default or staging tree.
+    pub fn includes_tagged_tree(&self) -> bool { self.tagged() }
     /// The view's read-only store.
     pub fn store(&self) -> &S { self.txn.base() }
     pub fn store_mut(&mut self) -> &mut S { self.txn.base_mut() }
@@ -1983,6 +2054,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Error> {
         valid_name(name)?;
         self.directory(dir)?;
+        self.lookup_entry(dir, name)
+    }
+    /// `lookup` for a caller that checked `dir` is a directory.
+    pub fn lookup_entry(&self, dir: u64, name: &[u8]) -> Result<u64, Error> {
+        valid_name(name)?;
         self.bucket(dir, name)?
             .1
             .into_iter()

@@ -315,7 +315,10 @@ fn frozen_generation_keeps_foreground_progress_and_atomic_recovery() {
     // installed, including an N page overwritten into N+1 during preparation.
     let agree = read(&fs, &first, b'N') && read(&fs, &fs.open(16).unwrap(), b'N')
         && read(&fs, &overwritten, b'O') && read(&fs, &fs.open(17).unwrap(), b'O');
-    let exclusion_ok = o.sections.len() == 2 && o.sections.iter().all(|n| *n <= MAX_EXCLUDED_ITEMS)
+    // Freeze and install, then (design 6.1) the worker's replay holds:
+    // its takes, its tail of at most REPLAY_TAIL records a hold, the swap
+    // and the refresh shares. Each stays within c and no section yields.
+    let exclusion_ok = o.sections.len() >= 2 && o.sections.iter().all(|n| *n <= MAX_EXCLUDED_ITEMS)
         && o.excluded_yields == 0;
     let progress_ok = o.issued && o.preparation_end_seen && o.progress_before_end == [true; 4];
     let coherence_ok = o.steps > 0 && o.coherent_steps == o.steps
@@ -496,10 +499,22 @@ fn create_during_publication(
 
 #[test]
 fn create_during_frozen_preparation_has_exact_admission_and_bounded_replay() {
+    create_during_frozen_preparation(measurement::ReplayMode::Shares);
+}
+
+// Design 6.1: the creates arrive after the install, before the worker's
+// replay without the mount lock has run. They replay no record themselves.
+#[test]
+fn create_during_frozen_preparation_leaves_the_replay_to_the_worker() {
+    create_during_frozen_preparation(measurement::ReplayMode::Deferred);
+}
+
+fn create_during_frozen_preparation(mode: measurement::ReplayMode) {
     const CREATES: usize = 300;
     let started = Instant::now();
     let disk = Arc::new(Disk::new(incremental_files_view::image(FILES).clone()));
     let fs = mount(disk, true, 241515613);
+    measurement::set_replay_mode(&fs, mode);
     write(&fs, &fs.open(16).unwrap(), b'N');
     write(&fs, &fs.open(17).unwrap(), b'N');
     for ino in 18..16 + DIRTY_OPS {
@@ -552,7 +567,11 @@ fn create_during_frozen_preparation_has_exact_admission_and_bounded_replay() {
     // A create while preparation is held has no installed log to replay.
     // Exercise the bound with the same log still backlogged after install.
     let (after_waits, after_locks, after_steps) = first_after_install.unwrap();
-    assert!(after_steps > 0, "post-install create reached no queued replay");
+    if mode == measurement::ReplayMode::Shares {
+        assert!(after_steps > 0, "post-install create reached no queued replay");
+    } else {
+        assert_eq!(max_steps, 0, "a create replayed records the worker holds");
+    }
     assert_eq!(pressure, 1, "post-install shortage must publish exactly once");
     println!("CREATE_SUMMARY files={FILES} dirty={DIRTY_OPS} creates={CREATES} generation={generation} waits={waits} locks={locks} peak_replay={max_steps} min_grant_headroom={min_headroom} post_install_waits={after_waits} post_install_locks={after_locks} post_install_replay={after_steps} pressure_publications={pressure} seconds={:.3}",
         started.elapsed().as_secs_f64());
@@ -1507,6 +1526,57 @@ fn journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome() {
     }
 }
 
+// BreenFS v2 (DEV-299(3b)): once frozen N is prepared, its grants settle to
+// the FREE blocks its superblock consumes, before its writes and flush, so a
+// caller refused space while N is frozen retries then rather than at N's
+// install. Paused at N's first write, the ledger holds exactly what N's
+// install then takes from FREE.
+#[test]
+fn journal_frozen_grants_settle_at_preparation() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 299_030_101);
+    for name in [&b"s0"[..], b"s1", b"s2", b"s3"] {
+        let mut node = None;
+        fs.create_open(2, name, NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o644, 0, 0)),
+            &mut |prepared| { node = Some(prepared); Ok(()) }).unwrap();
+        write(&fs, &node.unwrap(), b'S');
+    }
+    let (free_before, granted) = {
+        let state = fs.inner.state.lock();
+        assert!(state.journal.is_some() && state.pending.is_none());
+        (state.durable.free_blocks, state.grants.blocks)
+    };
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let (paused_tx, paused) = mpsc::channel();
+    let (resume, resume_rx) = mpsc::channel::<()>();
+    let worker = fs.clone();
+    let thread = thread::spawn(move || {
+        context::observer(Some(Box::new(move |event| {
+            if let Event::Phase { op: "commit", phase: "write-cached", begin: true } = event {
+                paused_tx.send(()).unwrap();
+                resume_rx.recv_timeout(CREATE_REPLAY_WATCHDOG).unwrap();
+            }
+        })));
+        let result = measurement::service(&*worker);
+        context::observer(None);
+        result
+    });
+    paused.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the publication did not reach its writes");
+    let (outstanding, open) = {
+        let state = fs.inner.state.lock();
+        assert!(state.pending.is_some());
+        (state.reservations.outstanding(), state.grants.blocks)
+    };
+    resume.send(()).unwrap();
+    thread.join().unwrap().unwrap();
+    let consumed = free_before - fs.inner.state.lock().durable.free_blocks;
+    assert!(consumed < granted, "N's grants ({granted}) leave nothing to settle against {consumed} consumed");
+    assert_eq!(outstanding, open + consumed,
+        "prepared N still held {} blocks of grants for {consumed} consumed", outstanding - open);
+}
+
 // #3604 review: a per-file entry reaches the frozen layer's unlogged pages
 // again while N is frozen. A second fsync of the same file must not
 // re-log N's copy of a page after the open generation's newer copy, which an
@@ -1575,25 +1645,43 @@ fn truncate_and_regrow_during_a_frozen_checkpoint_keeps_a_hole() {
     }
 }
 
-/// DEV-302(4): only a checkpoint reclaims an orphan, and a journalled fsync no
-/// longer checkpoints. An fsync that finds `ORPHAN_BACKLOG` orphans past the
-/// last freeze asks the worker for one; the ask makes the next pass due even
-/// before the interval, and that checkpoint empties the orphan list.
-#[test]
-fn journal_fsync_asks_for_the_checkpoint_that_reclaims_an_orphan_backlog() {
+/// A journalled mount with `ORPHAN_BACKLOG + 1` files checkpointed, and an
+/// open file `j` to fsync. Without `front`, the mount drops its empty front
+/// namespace before any operation, as a mount with `front::FEATURE` off
+/// does not build one (`BreenFs::mount`); the flag itself is process-wide, and host tests mount
+/// in parallel.
+fn orphan_backlog_mount(seed: usize, front: bool) -> (Arc<Fs>, Vec<Vec<u8>>, Vec<u64>, Arc<VNode>) {
     let disk = Arc::new(Disk::new(crate::test_image::image()));
     let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
     super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
-    let fs = mount(disk, true, 302_040_101);
+    let fs = mount(disk, true, seed);
+    {
+        let mut state = fs.inner.state.lock();
+        assert!(state.files.front.is_some(), "a journalled writable mount has the front end by default");
+        if !front {
+            state.files.front = None;
+        }
+    }
     let attrs = InodeAttrs::new(0o100644, 0, 0);
     let names: Vec<Vec<u8>> = (0..=ORPHAN_BACKLOG).map(|i| alloc::format!("o-{i:05}").into_bytes()).collect();
     let inos: Vec<u64> = names.iter().map(|name| fs.create(2, name, NewNode::Regular { attrs }).unwrap()).collect();
     let mut node = None;
     fs.create_open(2, b"j", NodeKind::Regular, &|_| Ok(attrs), &mut |prepared| { node = Some(prepared); Ok(()) })
         .unwrap();
-    let node = node.unwrap();
     // The interval checkpoints the creates; the policy's next deadline is unreachable.
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    (fs, names, inos, node.unwrap())
+}
+
+/// DEV-302(4): only a checkpoint reclaims an orphan, and a journalled fsync no
+/// longer checkpoints. An fsync that finds `ORPHAN_BACKLOG` orphans past the
+/// last freeze asks the worker for one; the ask makes the next pass due even
+/// before the interval, and that checkpoint empties the orphan list. The
+/// mount runs without the front end, whose unlinks leave no tree orphan
+/// (the next test); the unlinks it declines still do.
+#[test]
+fn journal_fsync_asks_for_the_checkpoint_that_reclaims_an_orphan_backlog() {
+    let (fs, names, inos, node) = orphan_backlog_mount(302_040_101, false);
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
         fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
@@ -1614,4 +1702,64 @@ fn journal_fsync_asks_for_the_checkpoint_that_reclaims_an_orphan_backlog() {
     let state = fs.inner.state.lock();
     assert_eq!(state.files.orphans_held(), 0);
     assert!(!state.orphans_asked);
+}
+
+/// The front end's unlink of a closed file defers its tree edit, so the
+/// tree gains no orphan and an fsync has no backlog to ask for; the
+/// checkpoint that applies the removes reclaims them in its preparation and
+/// leaves no orphan behind for the next one.
+#[test]
+fn front_end_unlinks_leave_no_orphan_backlog_past_their_checkpoint() {
+    let (fs, names, inos, node) = orphan_backlog_mount(302_040_102, true);
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    write(&fs, &node, b'J');
+    fs.fsync(&node, false).unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), names.len(), "the front end did not take the unlinks");
+        assert_eq!(state.files.orphans_held(), 0);
+        assert!(!state.orphans_asked, "the fsync asked for a backlog the tree does not hold");
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert_eq!(state.files.orphans_held(), 0, "the checkpoint that applied the removes left their orphans");
+    assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
+}
+
+/// #3618 review Major: a write that ends past a pending trim's recorded size
+/// finishes the trim with tree edits (`finish_trim`), under the write's raw
+/// lock. With a front-end create deferred, those edits need the front end
+/// settled first; before the fix `trim_step`'s guard refused with EIO and
+/// the mount latched failed.
+#[test]
+fn write_past_a_pending_trim_settles_the_front_end_first() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 361_800);
+    assert!(fs.inner.state.lock().files.front.is_some());
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let mut node = None;
+    fs.create_open(2, b"big", NodeKind::Regular, &|_| Ok(attrs), &mut |p| { node = Some(p); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    // More than TRIM_BATCH extents, so a shrink to 0 leaves its trim pending.
+    for i in 0..40u64 {
+        fs.write(&node, WriteReq { at: WriteAt::Offset(2 * i * BLOCK_SIZE as u64), limit: u64::MAX, clear_setid: false },
+            &vec![b'F'; BLOCK_SIZE]).unwrap();
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    fs.resize(&node, 0, false, &|_| Ok(())).unwrap();
+    assert!(fs.inner.state.lock().files.pending_trim(node.ino).is_some(), "the shrink left no trim pending");
+    fs.create_open(2, b"g", NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+    assert!(fs.inner.state.lock().files.front_live() > 0, "the front end did not take the create");
+    let written = fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false },
+        &vec![b'W'; BLOCK_SIZE]).map(|w| w.bytes);
+    let state = fs.inner.state.lock();
+    assert!(matches!(written, Ok(n) if n == BLOCK_SIZE) && !state.failed,
+        "write {written:?}, mount failed {}", state.failed);
+    assert!(state.files.pending_trim(node.ino).is_none(), "the write left the trim pending");
+    assert!(state.files.files.lookup(2, b"g").is_ok(), "the settle did not put the create in the tree");
 }

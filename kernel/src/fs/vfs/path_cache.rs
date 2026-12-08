@@ -52,6 +52,33 @@ const COUNTER_CPUS: usize = 1;
 static COUNTERS: [CpuCounters; COUNTER_CPUS] =
     [const { CpuCounters([const { AtomicU64::new(0) }; 4]) }; COUNTER_CPUS];
 
+/// Invalidations by site, for profile kernels and the simulator: a name's
+/// retirement, an inode's attributes retired, a writer's snapshot replaced,
+/// and a touch. Their sum is the `Invalidation` counter.
+#[cfg(any(test, feature = "profile"))]
+static SITES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+#[cfg(any(test, feature = "profile"))]
+#[derive(Clone, Copy)]
+enum Site {
+    Name,
+    Attrs,
+    Replace,
+    Touch,
+}
+
+#[inline(always)]
+#[cfg(any(test, feature = "profile"))]
+fn site(site: Site) {
+    SITES[site as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// The invalidation count by site: name, attrs, replace, touch.
+#[cfg(any(test, feature = "profile"))]
+pub fn invalidation_sites() -> [u64; 4] {
+    [0, 1, 2, 3].map(|index| SITES[index].load(Ordering::Relaxed))
+}
+
 #[cfg(not(test))]
 #[path = "path_cache_page.rs"]
 mod page;
@@ -497,6 +524,8 @@ impl PathCache {
         let (set, way) = self.key(ino).attrs();
         set.generations[way].fetch_add(1, Ordering::Release);
         Counter::Invalidation.increment();
+        #[cfg(any(test, feature = "profile"))]
+        site(Site::Attrs);
     }
 
     /// Invalidate a writer's old snapshot and refresh its resident record
@@ -529,10 +558,14 @@ impl PathCache {
             }
         }
         Counter::Invalidation.increment();
+        #[cfg(any(test, feature = "profile"))]
+        site(Site::Replace);
     }
 
     pub(crate) fn touch_invalidated() {
         Counter::Invalidation.increment();
+        #[cfg(any(test, feature = "profile"))]
+        site(Site::Touch);
     }
 
     /// A new VNode can produce touches. Move the cached inode's clock with
@@ -597,6 +630,8 @@ impl PathCache {
             }
         }
         Counter::Invalidation.increment();
+        #[cfg(any(test, feature = "profile"))]
+        site(Site::Name);
     }
 
     /// After registry removal, stop old walks from repopulating this cache

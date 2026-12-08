@@ -214,6 +214,8 @@ impl CommitSignal {
 pub mod host_clock {
     use core::sync::atomic::{AtomicUsize, Ordering};
     static CLOCK: AtomicUsize = AtomicUsize::new(0);
+    // Set only by tools/breenfs-sim; the host checks leave the clock unset.
+    #[allow(dead_code)]
     pub fn set(clock: Option<fn() -> u64>) {
         CLOCK.store(clock.map_or(0, |clock| clock as usize), Ordering::Release);
     }
