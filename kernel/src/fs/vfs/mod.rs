@@ -492,6 +492,9 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// Create a regular file or socket at an absent name. Check VFS policy on the current
     /// parent, then prepare the VNode and caller's open state before publishing
     /// the name. An existing name returns EEXIST; any failure leaves it absent.
+    /// A filesystem with a pathname cache returns EEXIST before `check` runs:
+    /// an O_CREAT open may reach here for a name its cache missed
+    /// (`OpenCache::Probe`) and then resolves the name again.
     /// Callbacks must not acquire filesystem or process-manager locks.
     fn create_open(
         &self,
