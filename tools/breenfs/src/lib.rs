@@ -148,6 +148,12 @@ pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
 #[path = "../../../kernel/src/fs/breenfs/preempt.rs"]
 pub mod preempt;
 
+/// The kernel's lock names over host locks: this offline tool has no
+/// preemption depth to raise.
+pub mod sync {
+    pub type SpinLock<T> = spin::Mutex<T>;
+}
+
 /// Under `cfg(test)` commit.rs and space.rs ask the kernel's checkpoint
 /// workspace whether one is active. This crate does not compile the workspace
 /// (kernel/src/memory/checkpoint.rs), so the answers are the kernel's own for an
