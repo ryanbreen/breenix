@@ -569,8 +569,10 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
             let entry = match sys_open_create(&resolved, flags, mode, &cred, mount_flags) {
                 Ok(entry) => entry,
-                // The probe's absent name exists: look it up.
-                Err(Errno(EEXIST)) if core::mem::take(&mut probe) => continue,
+                // The probe's absent name exists: look it up. A mount that
+                // went read-only while the create waited reports EROFS
+                // before the name; an existing file still opens.
+                Err(Errno(EEXIST | super::errno::EROFS)) if core::mem::take(&mut probe) => continue,
                 Err(Errno(EEXIST)) if !want_excl && retries.retry_race() => continue,
                 Err(Errno(EEXIST)) if !want_excl => {
                     return SyscallResult::Err(super::errno::EAGAIN as u64);

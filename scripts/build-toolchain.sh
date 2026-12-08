@@ -36,20 +36,35 @@ if [ -n "$archive" ]; then
     legacy_inputs+=("$archive")
 fi
 python3 "$root/scripts/userspace_generation.py" legacy "${legacy_inputs[@]}"
-# The bundle ships the E6 headers; a supplied archive must be the E6 libc.
-if [ -n "$archive" ]; then
-    python3 "$root/scripts/userspace_generation.py" e6-libc "$archive"
-fi
-clang=${BREENIX_TOOLCHAIN_CLANG:?set the pinned absolute Clang path}
-lld=${BREENIX_TOOLCHAIN_LLD:?set the pinned absolute lld path}
-clang_pin=${BREENIX_TOOLCHAIN_CLANG_SHA256:?set the Clang executable SHA-256}
-lld_pin=${BREENIX_TOOLCHAIN_LLD_SHA256:?set the lld executable SHA-256}
 
 # Keep a partial build private. Put the published directory on the same
 # filesystem so the suite staging path can only see it after it is complete.
 work=$(mktemp -d "$(dirname "$output")/.toolchain-build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd)
+if [ -n "$archive" ]; then
+    # A supplied archive may be this checkout's libs/libbreenix-libc output,
+    # which a concurrent userspace/programs/build.sh republishes uncleaned (with
+    # compiler_builtins' math) until it strips it again. Copy it once under that
+    # script's per-checkout lock, and check, install and link only the copy.
+    lock="$root/target/userspace-build.lock"
+    snapshot=(install -m 0644 "$archive" "$work/libc.a")
+    if [ "${BREENIX_USERSPACE_BUILD_LOCK:-}" = "$lock" ]; then
+        "${snapshot[@]}"
+    else
+        python3 "$root/scripts/build-lock.py" "$lock" BREENIX_USERSPACE_BUILD_LOCK "${snapshot[@]}"
+    fi
+    # The bundle ships the E6 headers; a supplied archive must be the E6 libc.
+    python3 "$root/scripts/userspace_generation.py" e6-libc "$work/libc.a" || {
+        echo "build-toolchain: --libc $archive is not an E6 libc archive" >&2
+        exit 1
+    }
+    archive="$work/libc.a"
+fi
+clang=${BREENIX_TOOLCHAIN_CLANG:?set the pinned absolute Clang path}
+lld=${BREENIX_TOOLCHAIN_LLD:?set the pinned absolute lld path}
+clang_pin=${BREENIX_TOOLCHAIN_CLANG_SHA256:?set the Clang executable SHA-256}
+lld_pin=${BREENIX_TOOLCHAIN_LLD_SHA256:?set the lld executable SHA-256}
 commit=$(git -C "$root" rev-parse HEAD)
 guest="$work/bundle/root"
 dev="$guest/opt/breenix-dev/25.2"
@@ -67,19 +82,6 @@ if [ -z "$archive" ]; then
     archive="$work/libc-target/$c_target/release/libc.a"
     python3 "$root/scripts/libc-clean-archive.py" --archive "$archive" \
         --tool-dir "$(dirname "$clang")"
-else
-    # A supplied archive may be this checkout's libs/libbreenix-libc output,
-    # which a concurrent userspace/programs/build.sh republishes uncleaned (with
-    # compiler_builtins' math) until it strips it again. Copy it once under that
-    # script's per-checkout lock, and check, install and link only the copy.
-    lock="$root/target/userspace-build.lock"
-    snapshot=(install -m 0644 "$archive" "$work/libc.a")
-    if [ "${BREENIX_USERSPACE_BUILD_LOCK:-}" = "$lock" ]; then
-        "${snapshot[@]}"
-    else
-        python3 "$root/scripts/build-lock.py" "$lock" BREENIX_USERSPACE_BUILD_LOCK "${snapshot[@]}"
-    fi
-    archive="$work/libc.a"
 fi
 
 install -m 0644 "$archive" "$dev/lib/libc.a"

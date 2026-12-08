@@ -96,8 +96,9 @@ class ResolverImageTests(unittest.TestCase):
             args = json.loads(capture.read_text())
             self.assertEqual(args[-3:-1], ['sh', '-c'])
             self.assertIn('umount /mnt/ext2', args[-1])
-            for seed in ('target/ext2-aarch64.img', 'testdata/ext2-aarch64.img'):
-                self.assertEqual((repo / seed).read_bytes(), b'fixture image')
+            self.assertEqual((repo / 'target/ext2-aarch64.img').read_bytes(), b'fixture image')
+            # The ARM64 seed stays out of testdata/, which host checks pack (#3624).
+            self.assertFalse((repo / 'testdata/ext2-aarch64.img').exists())
             self.check_seeds(args[-1], '/mnt/ext2/etc', repo)
 
 

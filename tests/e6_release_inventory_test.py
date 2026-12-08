@@ -201,10 +201,14 @@ class SeedPublication(unittest.TestCase):
         self.assertEqual(sorted(line.strip() for line in destinations),
                          sorted(['mv -f "$OUTPUT_FILE" "$SEED_FILE"', 'cp "$SEED_FILE" "$TESTDATA_PARTIAL"',
                                  'SIZE=$(ls -lh "$SEED_FILE" | awk \'{print $5}\')']))
-        # TESTDATA_FILE is written only by that rename.
+        # TESTDATA_FILE is written only by that rename, and only for x86-64: the ARM64
+        # seed stays out of testdata/, which host checks pack (#3624).
         writes = [line.strip() for line in lines if 'TESTDATA_FILE' in line
                   and not line.lstrip().startswith(('#', 'echo', 'TESTDATA_FILE=', 'TESTDATA_PARTIAL='))]
-        self.assertEqual(writes, ['mv -f "$TESTDATA_PARTIAL" "$TESTDATA_FILE"'])
+        self.assertEqual(writes, ['if [[ -n "$TESTDATA_FILE" ]]; then',
+                                  'mv -f "$TESTDATA_PARTIAL" "$TESTDATA_FILE"'])
+        self.assertIn('TESTDATA_FILE="$PROJECT_ROOT/testdata/ext2.img"', source)
+        self.assertNotIn('TESTDATA_FILE="$PROJECT_ROOT/testdata/ext2-aarch64.img"', source)
 
 
 class SeedGeneration(unittest.TestCase):

@@ -236,6 +236,15 @@ pub mod measurement {
     pub(super) fn create_busy() -> bool {
         CREATE_BUSY.with(core::cell::Cell::get)
     }
+    /// Run `run` while this thread holds the whole inode-cache budget its
+    /// mounts charge (#3624).
+    pub fn with_inode_budget_full<R>(run: impl FnOnce() -> R) -> R {
+        let held = super::charge_inode_heap(super::INODE_HEAP_CAP, super::INODE_HEAP_CAP)
+            .expect("this thread's inode-cache budget is free");
+        let result = run();
+        drop(held);
+        result
+    }
     pub(super) fn create_readmitting() {
         if !CREATE_BUSY.with(|busy| busy.replace(false)) {
             return;
@@ -2683,7 +2692,38 @@ impl<W: Wait + 'static> Drop for NodePin<W> {
 }
 const INODE_HEAP_CAP: usize = 2 * 1024 * 1024;
 const INODES_PER_CHUNK: usize = 64;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
 static INODE_HEAP: CacheBudget = CacheBudget::new();
+
+/// The system-wide inode-cache budget. A host test thread has one of its own,
+/// as the decoded-node budget does, so a check's mount caches its inodes
+/// whatever the mounts of the checks beside it hold (#3624).
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+fn charge_inode_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
+    INODE_HEAP.charge(bytes, limit)
+}
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+fn charge_inode_heap(bytes: usize, limit: usize) -> Option<CacheCharge> {
+    extern crate std;
+    std::thread_local! {
+        static BUDGET: Cell<Option<&'static CacheBudget>> = const { Cell::new(None) };
+    }
+    let budget = match BUDGET.with(Cell::get) {
+        Some(budget) => budget,
+        None => {
+            // A fallible allocation, so a refused one leaves the inode
+            // uncached as a refused charge does. The budget outlives the
+            // thread for the charges it handed out.
+            let mut slot = Vec::new();
+            slot.try_reserve_exact(1).ok()?;
+            slot.push(CacheBudget::new());
+            let budget: &'static CacheBudget = &Vec::leak(slot)[0];
+            BUDGET.with(|cell| cell.set(Some(budget)));
+            budget
+        }
+    };
+    budget.charge(bytes, limit)
+}
 
 type InodeSlot = Option<(u64, Inode)>;
 
@@ -2730,7 +2770,7 @@ impl InodeCache {
             if count == 0 {
                 return;
             }
-            let Some(charge) = INODE_HEAP.charge(count * table_slot, self.limit) else { return };
+            let Some(charge) = charge_inode_heap(count * table_slot, self.limit) else { return };
             if self.pages.try_reserve_exact(count).is_err() {
                 return;
             }
@@ -2740,7 +2780,7 @@ impl InodeCache {
         let (page, slot) = self.index(ino);
         let page = &mut self.pages[page];
         if page.is_none() {
-            let Some(charge) = INODE_HEAP.charge(chunk_bytes, self.limit) else { return };
+            let Some(charge) = charge_inode_heap(chunk_bytes, self.limit) else { return };
             let mut slots = Vec::new();
             if slots.try_reserve_exact(INODES_PER_CHUNK).is_err() {
                 return;
@@ -6329,9 +6369,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         if state.front_full() {
             return Ok(FrontStep::Full(state));
         }
-        state.writable()?;
+        // The name before EROFS, as on the tree path.
         match state.files.front_vacant(dir, name) {
-            Ok(()) => (),
+            Ok(()) => state.writable()?,
             Err(ops::Error::EEXIST) => return Err(Errno(EEXIST)),
             // A full bucket, a bad name or a read error: the tree path
             // reports it in its own order of checks.
@@ -10610,7 +10650,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Create, CostPhase::Operation);
         let _exact;
-        let state = if self.inner.overlay.get().is_some() {
+        let mut state = if self.inner.overlay.get().is_some() {
             match self.admit_namespace(dir, name, overlay::Edit::CreateOpen(kind, check), Some(prepare))? {
                 Ok(_) => return Ok(()),
                 Err(gate) => _exact = gate,
@@ -10631,7 +10671,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         } else {
             self.mutation_admission_lock(CostOp::Create)?
         };
-        state.writable()?;
+        if let Err(read_only) = state.writable() {
+            // An existing name reports EEXIST before EROFS: a latched mount
+            // resets its pathname cache view, so an O_CREAT open of an
+            // existing file reaches here through the probe.
+            return match state.files.lookup(dir, name) {
+                Ok(_) => Err(Errno(EEXIST)),
+                Err(ops::Error::ENOENT) => Err(read_only),
+                Err(error) => state.observed(Err(error)),
+            };
+        }
         let (mut state, (attrs, bits, grant, parent_incarnation)) = self.reserve_with_pressure(CostOp::Create, state, || self.mutation_admission_lock(CostOp::Create), |state| {
             match state.files.lookup(dir, name) {
                 Ok(_) => return Err(Errno(EEXIST).into()),
