@@ -100,12 +100,15 @@ def build_libc(target, env=None, target_dir=LIBC / "target"):
     # The checkout's own archive is the one boot-interactive.sh hands
     # build-toolchain.sh, which copies it under build.sh's lock. Cargo
     # republishes it uncleaned, fresh or not (userspace/programs/build.sh), so build and clean it under
-    # that lock, as build.sh does.
-    clang, _ = llvm_tools()
+    # that lock, and with the tools build.sh cleans it with (breenix-cc's directory;
+    # LLVM_CLANG may be a Clang with no llvm-ar beside it).
+    arch = "aarch64" if target.startswith("aarch64") else "x86_64"
+    tools = Path(subprocess.check_output(
+        [ROOT / "scripts/breenix-cc", "--arch", arch, "--tool-dir"], text=True).strip())
     with userspace_build_lock():
         subprocess.run(command, cwd=LIBC, env=env, check=True)
         subprocess.run([sys.executable, ROOT / "scripts/libc-clean-archive.py",
-                        "--archive", archive, "--tool-dir", clang.parent], cwd=ROOT, check=True)
+                        "--archive", archive, "--tool-dir", tools], cwd=ROOT, check=True)
     return archive
 
 

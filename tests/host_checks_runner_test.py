@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -11,6 +12,9 @@ from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# The driver asks scripts/breenix-cc for its tool directory; mocks of
+# subprocess.run hand that one call to the real run.
+REAL_RUN = subprocess.run
 RUNNER = ROOT / "scripts/host-checks.py"
 
 
@@ -328,6 +332,8 @@ class Arm64InputTests(unittest.TestCase):
             held = []
 
             def run(command, **kwargs):
+                if Path(str(command[0])).name == "breenix-cc":
+                    return REAL_RUN(command, **kwargs)
                 probe = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
                 try:
                     fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -339,6 +345,7 @@ class Arm64InputTests(unittest.TestCase):
                 return driver.subprocess.CompletedProcess(command, 0)
 
             env = {k: v for k, v in os.environ.items() if k != "BREENIX_USERSPACE_BUILD_LOCK"}
+            env["BREENIX_CC_CLANG"] = "/bin/sh"
             with (
                 patch.object(driver, "USERSPACE_BUILD_LOCK", lock),
                 patch.object(driver, "llvm_tools", return_value=(Path(directory) / "clang", None)),
@@ -372,6 +379,8 @@ class Arm64InputTests(unittest.TestCase):
             commands = []
 
             def run(command, **kwargs):
+                if Path(str(command[0])).name == "breenix-cc":
+                    return REAL_RUN(command, **kwargs)
                 commands.append(Path(str(command[0])).name)
                 return driver.subprocess.CompletedProcess(command, 0)
 
@@ -393,6 +402,42 @@ class Arm64InputTests(unittest.TestCase):
                 os.close(holder)
 
         self.assertEqual(commands, ["cargo", Path(sys.executable).name])
+
+    def test_the_checkout_libc_is_cleaned_with_build_sh_tools_not_llvm_clang(self):
+        # LLVM_CLANG may name a Clang with no llvm-ar beside it (Apple's /usr/bin/clang);
+        # build.sh cleans this archive with breenix-cc's tool directory.
+        path = ROOT / "toolchain/tests/host-check.py"
+        spec = importlib.util.spec_from_file_location("host_input_driver_tools", path)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory) / "llvm/bin"
+            tools.mkdir(parents=True)
+            shim = tools / "clang"
+            shim.write_text("#!/bin/sh\n[ \"$1\" = -print-resource-dir ] && echo /nonexistent\n")
+            shim.chmod(0o755)
+            cleaned = []
+
+            def run(command, **kwargs):
+                if Path(str(command[0])).name == "breenix-cc":
+                    return REAL_RUN(command, **kwargs)
+                if Path(str(command[0])).name != "cargo":
+                    cleaned.append(Path(command[command.index("--tool-dir") + 1]))
+                return driver.subprocess.CompletedProcess(command, 0)
+
+            with (
+                patch.object(driver, "USERSPACE_BUILD_LOCK", Path(directory) / "u.lock"),
+                patch.object(driver, "llvm_tools",
+                             return_value=(Path("/usr/bin/clang"), Path(directory) / "ld.lld")),
+                patch.object(driver.subprocess, "run", side_effect=run),
+                patch.dict(os.environ, {"BREENIX_CC_CLANG": str(shim),
+                                        "LLVM_CLANG": "/usr/bin/clang"}),
+            ):
+                os.environ.pop("BREENIX_USERSPACE_BUILD_LOCK", None)
+                driver.build_libc("aarch64-breenix")
+
+        self.assertEqual(cleaned, [tools])
 
 
 class CoverageTests(unittest.TestCase):
