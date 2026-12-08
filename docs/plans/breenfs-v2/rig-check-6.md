@@ -146,3 +146,50 @@ do not overlap. Each series is recorded with `vigil-cli breenix bench record`.
 - **disk.fsync.** The fsync case makes no tree edit while a list is frozen. No change.
 
 No row is predicted to move up.
+
+## Sitting d (15:34-15:37 ET): results
+
+One hold of `breenix-bench-sitting`, started at a 1-minute load of 8.42 (8.56 when the after half
+ended). Series `bfs2-rc6-base-ac99988-20261208-d` (before, origin/main ac99988ff) and
+`bfs2-rc6-head-099d464-20261208-d` (after, 099d464f8), each recorded with `vigil-cli breenix
+bench record`. 5 pairs, round size 8, 40 matched samples per row and half. The after half is at
+099d464f8 rather than the predictions' commit: between them only the instrument's cfg changed
+(profile-only, no longer `test`), which the rig's production kernel does not build either way.
+
+| Row | Before: paired median [95%] | After: paired median [95%] | Verdict |
+|---|---|---|---|
+| disk.create | 1.410 [1.332, 1.662] | 1.327 [1.274, 1.683] | no change (intervals overlap) |
+| disk.unlink | 0.911 [0.760, 1.346] | 0.804 [0.772, 0.826] | no change (intervals overlap) |
+| disk.stat | 1.287 [1.113, 1.408] | 1.229 [1.187, 1.299] | no change (intervals overlap) |
+| disk.fsync | 0.227 [0.158, 0.331] | 0.312 [0.154, 0.398] | no change (intervals overlap) |
+
+Breenix medians over the 40 samples, before and after: create 5.52 and 5.37 us per file, unlink
+2.23 and 2.14 us, stat 0.658 and 0.675 us, fsync 0.1004 and 0.0997 ms. Linux's: create 4.02 and
+4.04 us, unlink 2.69 and 2.68 us, stat 0.522 and 0.539 us, fsync 0.511 and 0.538 ms.
+
+Per sample (`receipts.py`, `tailcount6.py`), creates at or below 6.8 us, 6.8-15 us and above
+15 us: before 29, 5 and 6 of 40; after 30, 10 and 0 of 40. The before half's 6 tail samples are
+6, 29, 36, 39 and 40 at 24.7-25.6 us with 677-683 device writes during the sample, and 21 at 15.7
+us with 140. The after half's slowest create is 8.38 us. No 6.8-15 us sample in either half (after 6.9-8.4
+us, before 6.8-8.3 us) had a device write during the sample.
+
+### Prediction errors
+
+| Row | Predicted | Rig | Predicted verdict | Rig verdict |
+|---|---|---|---|---|
+| disk.create | before: 5-9 of 40 above 15 us, 1.35-1.50; after: 0 of 40 above 15 us, at least 27 at or below 6.8 us, 1.30-1.45 | before: 6 of 40 above 15 us, 1.410; after: 0 of 40 above 15 us, 30 at or below 6.8 us, 1.327 | no change | no change |
+| disk.unlink | no change | 0.911 -> 0.804 | no change | no change |
+| disk.stat | no change | 1.287 -> 1.229 | no change | no change |
+| disk.fsync | no change | 0.227 -> 0.312 | no change | no change |
+
+The tail is gone from the after half (0 of 40 samples above 15 us, against 6 of 40 before and 7
+of 40 in rig check 5's after half), and its largest create sample fell from 25.6 to 8.4 us per
+file. The paired median does not show it: each round's ratio is the median of its 8 samples, and
+the before half's tail held 1 sample in each of rounds 1, 3 and 4 and 3 of round 5's 8, which
+leaves each round's median among its fast samples. The 6.8-15 us group (10 of 40 after, 5
+before) has no checkpoint write in the sample and is not attributed.
+
+## Decision (DEV-308(3))
+
+Create did not move by the rows rule (its intervals overlap), so this round is a draft PR with
+the attribution and fix 4, not a ready one; no row moved up.
