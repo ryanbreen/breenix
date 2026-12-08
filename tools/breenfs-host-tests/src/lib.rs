@@ -369,8 +369,9 @@ pub mod validator;
 #[cfg(test)]
 #[path = "../../../kernel/src/sync/sleep_lock.rs"]
 pub mod sleep_lock;
-#[cfg(test)]
+/// journal_apply's overlay takes `SpinLock` in test and non-test builds of this crate.
 pub mod sync {
+    #[cfg(test)]
     pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;

@@ -5,8 +5,14 @@ use std::sync::Arc;
 use crate::breenfs_files::{Reader, BLOCK, NODE};
 use crate::live_flash::{Manifest, Token};
 
+// The kernel's CRC source, of which the fixture uses the single-buffer
+// checksum; its multi-block loop and that loop's preemption point go unused.
+#[allow(dead_code)]
 #[path = "../src/breenfs_crc32c.rs"]
 mod fixture_crc;
+#[allow(dead_code)]
+#[path = "../src/breenfs_preempt.rs"]
+mod preempt;
 use crate::live_sequence::{process, Media, Outcome};
 use crate::sha256::sha256;
 use crate::slot_transaction::{self, RecordStore, Records, Store, RECORD_PATHS, RECORD_SIZE};
