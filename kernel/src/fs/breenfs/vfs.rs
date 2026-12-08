@@ -25,6 +25,22 @@ pub fn dirty_limit_counts() -> [u64; 4] {
     [pool.count.charged(), limits.limit, limits.background, pool.throttle_waits()]
 }
 use mutation_cost::{Costs, Op as CostOp, Phase as CostPhase};
+/// A profile-only cost span (`mutation_cost`'s profile phases): an empty
+/// guard in a kernel built without the `profile` feature.
+#[cfg(any(test, feature = "profile"))]
+macro_rules! piece {
+    ($fs:expr, $op:ident, $phase:ident) => {
+        Some($fs.inner.costs.span(CostOp::$op, CostPhase::$phase))
+    };
+}
+#[cfg(not(any(test, feature = "profile")))]
+macro_rules! piece {
+    ($fs:expr, $op:ident, $phase:ident) => {
+        NoPiece
+    };
+}
+#[cfg(not(any(test, feature = "profile")))]
+struct NoPiece;
 use super::{
     abi::*,
     scrub::{self, Scrub},
@@ -2084,7 +2100,20 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// A change the overlay already shows: its journal record now, its tree
     /// edit at the checkpoint (or at materialization). The room was reserved.
     fn front_defer(&mut self, change: Change) {
+        #[cfg(test)]
+        let (start, kind) = (mutation_cost::now(), match change {
+            Change::Create { .. } => 0,
+            Change::Inode { .. } => 1,
+            Change::Remove { .. } => 2,
+            _ => 3,
+        });
         if let Some(journal) = self.journal.as_mut() { change.journal(journal); }
+        #[cfg(test)]
+        {
+            use super::front::counters::{add, JOURNAL_N, JOURNAL_NS};
+            add(&JOURNAL_NS[kind], mutation_cost::now().saturating_sub(start));
+            add(&JOURNAL_N[kind], 1);
+        }
         self.front_deferred.push(change);
     }
     /// A name's inode number for a front-end operation that checked the
@@ -6275,6 +6304,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         check: &dyn Fn(NodeAttrs) -> Result<InodeAttrs, Errno>,
         prepare: &mut dyn FnMut(Arc<VNode>) -> Result<(), Errno>,
     ) -> Result<FrontStep<'a, W>, Errno> {
+        let check_piece = piece!(self, Create, FrontCheck);
         match state.front_admits() {
             Some(Ok(())) => (),
             Some(Err(cause)) => {
@@ -6303,6 +6333,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Err(Errno(ENOTDIR));
         }
         let attrs = check(directory)?;
+        drop(check_piece);
         let grant = {
             let _reservation = self.inner.costs.span(CostOp::Create, CostPhase::Reservation);
             let born = state.files.front_next_inode();
@@ -6314,6 +6345,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
             }
         };
+        let room_piece = piece!(self, Create, FrontRoom);
         if let Err(error) = state.with_caches_mut(CacheIndex::reserve)
             .and_then(|()| state.nodes.reserve_inserts(1).map_err(|_| Errno(ENOMEM)))
             .and_then(|()| state.files.files.reserve_open().map_err(errno))
@@ -6322,10 +6354,12 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.reservations.release(grant);
             return Err(error);
         }
+        drop(room_piece);
         let mut prepared = None;
         let mut preparation_error = None;
         let epoch = state.durable.generation;
         let _edit = self.inner.costs.span(CostOp::Create, CostPhase::Edit);
+        let namespace_piece = piece!(self, Create, FrontNamespace);
         let result = state.files.front_create(
             dir,
             name,
@@ -6333,6 +6367,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             Inode { mode: 0o100000 | (attrs.mode & 0o7777), uid: attrs.uid, gid: attrs.gid, ..Inode::default() },
             now(),
             |ino, inode| {
+                let _node_piece = piece!(self, Create, FrontNode);
                 let result = self.new_node(ino, inode, epoch, None).and_then(|node| {
                     prepare(node.clone())?;
                     prepared = Some((node, inode));
@@ -6344,6 +6379,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 })
             },
         );
+        drop(namespace_piece);
         if let Some(e) = preparation_error {
             state.reservations.release(grant);
             return Err(e);
@@ -6355,13 +6391,16 @@ impl<W: Wait + 'static> BreenFs<W> {
                 return Err(errno(error));
             }
         };
+        let signal_piece = piece!(self, Create, FrontSignal);
         state.grants.push(grant);
         // The new number is above each number handed out before (the
         // counter only rises), so no cache holds it: only the directory is
         // refreshed.
         state.edited(&[dir], Ok(()))?;
         state.front_requests_publication();
+        drop(signal_piece);
         let (node, inode) = prepared.ok_or(Errno(EIO))?;
+        let _finish_piece = piece!(self, Create, FrontFinish);
         Ok(FrontStep::Done(self.finish_create_open(state, dir, name, ino, node, inode, parent.created_generation, None)))
     }
     /// A created file's caches, node state, open entry and path-cache entry,
@@ -6428,6 +6467,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         name: &[u8],
         check: &dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>,
     ) -> Result<FrontStep<'a, W>, Errno> {
+        let check_piece = piece!(self, Unlink, FrontCheck);
         match state.front_admits() {
             Some(Ok(())) => (),
             Some(Err(cause)) => {
@@ -6468,13 +6508,19 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Ok(FrontStep::Declined(state));
         }
         state.root_change(dir, &self.inner.root_frozen)?;
+        drop(check_piece);
         // A file this open generation created, with its create not yet in an
         // entry: the unlink cancels the create and needs no grant (design 7.2).
         if state.files.front_cancellable(victim) {
             let _edit = self.inner.costs.span(CostOp::Unlink, CostPhase::Edit);
+            let namespace_piece = piece!(self, Unlink, FrontNamespace);
             state.path_cache.invalidate_name(dir, name, false);
             state.files.front_cancel(dir, name, victim, inode, parent_inode, now()).map_err(errno)?;
+            drop(namespace_piece);
+            let signal_piece = piece!(self, Unlink, FrontSignal);
             state.edited(&[dir, victim], Ok(()))?;
+            drop(signal_piece);
+            let _finish_piece = piece!(self, Unlink, FrontFinish);
             let orphan = Self::take_orphan_cache_pin(&mut state, victim);
             state.forget_unlinked_cache(victim);
             drop(state);
@@ -6492,14 +6538,19 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         let _edit = self.inner.costs.span(CostOp::Unlink, CostPhase::Edit);
+        let namespace_piece = piece!(self, Unlink, FrontNamespace);
         state.path_cache.invalidate_name(dir, name, false);
         if let Err(error) = state.files.front_unlink(dir, name, victim, inode, parent_inode, now()) {
             state.reservations.release(grant);
             return Err(errno(error));
         }
+        drop(namespace_piece);
+        let signal_piece = piece!(self, Unlink, FrontSignal);
         state.grants.push(grant);
         state.edited(&[dir, victim], Ok(()))?;
         state.front_requests_publication();
+        drop(signal_piece);
+        let _finish_piece = piece!(self, Unlink, FrontFinish);
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
         drop(state);

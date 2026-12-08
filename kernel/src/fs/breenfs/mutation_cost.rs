@@ -65,6 +65,22 @@ pub(super) enum Phase {
     WriteCopy,
     #[cfg(any(test, feature = "profile"))]
     WriteAttrs,
+    // Front-end create and unlink pieces (BreenFS v2 design 7): the checks
+    // up to the grant, the open-entry room, the overlay and journal update,
+    // the new file's node and open entry, the edit's signal, and the
+    // node, open-set and path-cache work after the namespace change.
+    #[cfg(any(test, feature = "profile"))]
+    FrontCheck,
+    #[cfg(any(test, feature = "profile"))]
+    FrontRoom,
+    #[cfg(any(test, feature = "profile"))]
+    FrontNamespace,
+    #[cfg(any(test, feature = "profile"))]
+    FrontNode,
+    #[cfg(any(test, feature = "profile"))]
+    FrontSignal,
+    #[cfg(any(test, feature = "profile"))]
+    FrontFinish,
 }
 const OPS: &[&str] = &[
     "create",
@@ -115,6 +131,18 @@ const PHASES: &[&str] = &[
     "write-copy",
     #[cfg(any(test, feature = "profile"))]
     "write-attrs",
+    #[cfg(any(test, feature = "profile"))]
+    "front-check",
+    #[cfg(any(test, feature = "profile"))]
+    "front-room",
+    #[cfg(any(test, feature = "profile"))]
+    "front-namespace",
+    #[cfg(any(test, feature = "profile"))]
+    "front-node",
+    #[cfg(any(test, feature = "profile"))]
+    "front-signal",
+    #[cfg(any(test, feature = "profile"))]
+    "front-finish",
 ];
 struct Slot {
     started: AtomicU64,
@@ -355,7 +383,7 @@ impl Drop for Span<'_> {
         self.slot.completed.fetch_add(1, Ordering::Release);
     }
 }
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     #[cfg(test)]
     {
         // Host tests leave the kernel clock unset. The simulator installs

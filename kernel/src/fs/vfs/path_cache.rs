@@ -892,12 +892,18 @@ pub(crate) enum OpenCache {
     // use any current attributes, but don't install a snapshot on a miss.
     FillNames,
     ExistingOnly,
+    // An O_CREAT open's final name (docs/plans/breenfs-v2/rig-check-3.md):
+    // a hit is used as by `Fill`, and a miss in a cached directory is
+    // reported absent without asking the filesystem. The caller's create
+    // decides under the filesystem's own exclusion, and an EEXIST there
+    // sends the open back through a full lookup.
+    Probe,
 }
 
 impl OpenCache {
     pub(crate) fn attrs(self, fs: &dyn FileSystem, ino: u64) -> Result<NodeAttrs, Errno> {
         match self {
-            Self::Fill => fs.getattr(ino),
+            Self::Fill | Self::Probe => fs.getattr(ino),
             Self::FillNames | Self::ExistingOnly => fs.getattr_for_directory_open(ino),
         }
     }
@@ -1206,12 +1212,12 @@ pub(crate) fn lookup_open_with(
     let Some(view) = cache.view() else {
         return uncached(parent, name, policy);
     };
-    let (revision, node) = {
+    let (revision, node, named) = {
         let mut state = slot.state.lock();
-        let node = state
-            .find(bucket, key, parent.incarnation, name, view)
-            .and_then(|entry| entry.child.open());
-        (slot.revision.load(Ordering::Relaxed), node)
+        let entry = state.find(bucket, key, parent.incarnation, name, view);
+        let named = entry.is_some();
+        let node = entry.and_then(|entry| entry.child.open());
+        (slot.revision.load(Ordering::Relaxed), node, named)
     };
     if let Some(node) = node {
         Counter::Hit.increment();
@@ -1222,6 +1228,9 @@ pub(crate) fn lookup_open_with(
     match policy {
         OpenCache::Fill | OpenCache::FillNames => fill_on_miss(parent, name, cache, view, revision, policy),
         OpenCache::ExistingOnly => uncached(parent, name, policy),
+        // A binding whose node was released names an existing file.
+        OpenCache::Probe if named => fill_on_miss(parent, name, cache, view, revision, OpenCache::Fill),
+        OpenCache::Probe => Ok(None),
     }
 }
 

@@ -476,6 +476,10 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     };
     // Bound namespace contention so the syscall returns to signal delivery.
     let mut retries = crate::fs::vfs::open_retries::OpenRetries::new();
+    // An O_CREAT open first lets a final name the pathname cache misses
+    // resolve as absent, so the create checks the name once, under the
+    // filesystem's exclusion; after an EEXIST it resolves with a full lookup.
+    let mut probe = want_creat && !want_excl && flags & O_DIRECTORY == 0;
     loop {
         // The mount table this attempt's walk and flags_at must both see.
         let topology = crate::fs::vfs::path_cache::topology();
@@ -483,6 +487,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             super::metadata::resolve_attrs_at
         } else if !want_creat && flags & O_DIRECTORY != 0 {
             super::metadata::resolve_directory_open_at
+        } else if probe {
+            super::metadata::resolve_open_create_at
         } else {
             super::metadata::resolve_at
         };
@@ -563,6 +569,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
             let entry = match sys_open_create(&resolved, flags, mode, &cred, mount_flags) {
                 Ok(entry) => entry,
+                // The probe's absent name exists: look it up.
+                Err(Errno(EEXIST)) if core::mem::take(&mut probe) => continue,
                 Err(Errno(EEXIST)) if !want_excl && retries.retry_race() => continue,
                 Err(Errno(EEXIST)) if !want_excl => {
                     return SyscallResult::Err(super::errno::EAGAIN as u64);
