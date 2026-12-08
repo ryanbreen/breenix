@@ -11021,7 +11021,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 };
                 match self.front_create_open(state, dir, name, check, prepare)? {
                     FrontStep::Done(result) => return result,
-                    FrontStep::Declined(state) => break self.front_settled(state)?,
+                    FrontStep::Declined(state) => {
+                        #[cfg(test)]
+                        super::preempt::context::observe(super::preempt::context::Event::FrontDeclined);
+                        break self.front_settled(state)?;
+                    }
                     FrontStep::Full(state) => self.front_await_freeze(state, CostOp::Create)?,
                 }
             }
