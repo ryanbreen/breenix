@@ -3380,10 +3380,10 @@ impl<W: Wait> MountState<W> {
                         if let (Some(generation), Some(namespace)) = (self.files.front_installed.take(), self.files.front.as_mut()) {
                             namespace.installed(generation);
                         }
-                        self.front_landed();
                         let scratch = core::mem::replace(&mut self.files.files, next);
                         self.files.log = None;
                         self.files.replay_bounds = None;
+                        self.front_landed();
                         // Each install is preceded by a freeze, which takes this slot.
                         self.stale_views = Some((scratch, self.installed.take(), self.replay_seed.take()));
                     }
@@ -3770,11 +3770,29 @@ impl<W: Wait> MountState<W> {
         }
         self.files.front_materialize()
     }
-    /// N's front-end changes are in the open view's tree: the debt they
-    /// added there is the open generation's from now on.
+    /// N's front-end changes are in the open view's tree, which is N's next
+    /// view now: N's share leaves the reserved count. An open-generation
+    /// edit of a node N's list had already copied on the fork was priced
+    /// without that node, and N+1's replay copied it in N+1's own
+    /// transaction (#3628 review Minor), so the shortfall against the
+    /// landed debt, up to N's share, is charged here; N+1 does not freeze
+    /// with grants short of it. Refused, the next admission collects it.
     fn front_landed(&mut self) {
         self.files.front_landed();
-        self.metadata_reserved = self.metadata_reserved.saturating_sub(core::mem::take(&mut self.front_frozen_reserved));
+        let share = core::mem::take(&mut self.front_frozen_reserved);
+        self.metadata_reserved = self.metadata_reserved.saturating_sub(share);
+        if share == 0 {
+            return;
+        }
+        let Ok(debt) = self.metadata_debt(self.replay_space, true) else { return; };
+        let short = debt.saturating_sub(self.metadata_reserved).min(share);
+        if short == 0 || self.grants.try_reserve(1).is_err() {
+            return;
+        }
+        if let Ok(grant) = self.reserve_blocks(short, Operation::Allocate) {
+            self.grants.push(grant);
+            self.metadata_reserved += short;
+        }
     }
     fn metadata_blocks(estimate: Estimate, space: u64) -> Result<u64, Errno> {
         let total = estimate.blocks().map_err(|_| Errno(ENOSPC))?;
@@ -8385,11 +8403,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                     if let Some(namespace) = state.files.front.as_mut() {
                         namespace.installed(frozen.commit.generation());
                     }
-                    state.front_landed();
                     state.publication_trim = None;
                     state.files.log = None;
                     state.files.replay_bounds = None;
-                    Some((core::mem::replace(&mut state.files.files, next), replay_copy))
+                    let scratch = core::mem::replace(&mut state.files.files, next);
+                    state.front_landed();
+                    Some((scratch, replay_copy))
                 };
                 self.inner.materialize.store(true, Ordering::Release);
                 #[cfg(test)] measurement::phase(2);
