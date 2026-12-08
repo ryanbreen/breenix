@@ -15,7 +15,7 @@
 use super::costs;
 use crate::breenfs::preempt::context::{self, Event};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::LazyLock;
 
 /// The host-native clock: this thread's CPU time, so that time the host
@@ -213,9 +213,15 @@ impl Engine {
         }
     }
     /// On the worker thread, holding no lock: whether the parked
-    /// foreground's wait has been woken (its signal's epoch moved).
+    /// foreground's wait has been woken (its signal's epoch moved). A
+    /// foreground parked on a lock is woken at the worker's next event
+    /// (`LOCK_RELEASED`): a guard's Release is observed before its unlock.
     fn waiter_woken(&mut self) -> bool {
         if self.hold_start.is_some() || !self.private_holds.is_empty() || overlap::this_thread() != Line::Wk {
+            return false;
+        }
+        if FG_LOCK_PARKED.load(Ordering::Acquire) {
+            LOCK_RELEASED.store(true, Ordering::Release);
             return false;
         }
         let moved = match (self.fg_waiting, self.waiter_probe.as_ref()) {
@@ -535,8 +541,13 @@ pub fn install_thread() {
 /// A contended spin lock or sleep lock: the other thread's turn when
 /// overlapped; otherwise what the host lock does alone.
 fn contended_spin() {
-    if !contend() {
+    if !contend_lock() {
         core::hint::spin_loop();
+    }
+}
+fn contended_lock_sleep() {
+    if !contend_lock() {
+        std::thread::yield_now();
     }
 }
 fn contended_sleep() {
@@ -544,12 +555,31 @@ fn contended_sleep() {
         std::thread::yield_now();
     }
 }
+/// The foreground is parked on a contended lock. In the kernel the holder's
+/// release wakes it and it runs from there on its own CPU, so once the
+/// worker holds no lock the foreground takes its turn at the worker's next
+/// event (`waiter_woken`, `LOCK_RELEASED`), rather than at the worker's next
+/// device call or the end of its pass.
+static FG_LOCK_PARKED: AtomicBool = AtomicBool::new(false);
+/// The worker released its last lock while the foreground was parked on one.
+static LOCK_RELEASED: AtomicBool = AtomicBool::new(false);
+fn contend_lock() -> bool {
+    let fg = overlap::active() && overlap::this_thread() == Line::Fg;
+    if fg {
+        FG_LOCK_PARKED.store(true, Ordering::Release);
+    }
+    let contended = contend();
+    if fg {
+        FG_LOCK_PARKED.store(false, Ordering::Release);
+    }
+    contended
+}
 
 pub fn install() {
     crate::breenfs::commit_signal::host_clock::set(Some(clock));
     install_thread();
     crate::counted_mutex::on_contended(Some(contended_spin));
-    crate::sleep_lock::host_park::set(Some(contended_sleep));
+    crate::sleep_lock::host_park::set(Some(contended_lock_sleep));
     crate::breenfs::commit_signal::host_wait::set(Some(contended_sleep));
     crate::breenfs::vfs::measurement::on_worker_scope(Some(worker_scope));
     // The dispatch the filesystem's own observe() makes: a thread-local
@@ -589,6 +619,17 @@ fn observe(event: Event) {
     ENGINE.with(|engine| {
         let mut engine = engine.borrow_mut();
         engine.charge_event();
+        // The lock the parked foreground waits on is unlocked by now: its
+        // turn, unless the worker is taking a lock again.
+        if !matches!(event, Event::Acquire(_))
+            && overlap::this_thread() == Line::Wk
+            && engine.hold_start.is_none()
+            && engine.private_holds.is_empty()
+            && LOCK_RELEASED.swap(false, Ordering::AcqRel)
+            && FG_LOCK_PARKED.load(Ordering::Acquire)
+        {
+            wake_fg = true;
+        }
         match event {
             Event::CommitWait { signal, epoch } if engine.line == Line::Fg && overlap::this_thread() == Line::Fg => {
                 if engine.waiter_probe.as_ref().is_some_and(|&(waited, _)| waited == signal) {
