@@ -749,14 +749,14 @@ impl GenFrame {
         unsafe { core::slice::from_raw_parts_mut(ptr, PAGE_SIZE as usize) }
     }
 
-    /// Append this page to a reserved run under the slot lock. A frozen
-    /// generation drains without holding the filesystem lock.
-    pub(crate) fn append_to(&self, run: &mut Vec<u8>) {
+    /// Copy the page's first `out.len()` bytes into `out` under the slot
+    /// lock: a frozen generation's drain, which holds no filesystem lock.
+    pub(crate) fn copy_to(&self, out: &mut [u8]) {
         let page = self.page.lock();
-        debug_assert!(run.capacity() - run.len() >= PAGE_SIZE as usize);
-        // SAFETY: the slot lock keeps the frame alive through the copy.
-        let bytes = unsafe { core::slice::from_raw_parts(page.ptr(), PAGE_SIZE as usize) };
-        run.extend_from_slice(bytes);
+        let length = out.len().min(PAGE_SIZE as usize);
+        // SAFETY: the slot lock keeps this reference to the frame; `length`
+        // is at most a page.
+        unsafe { core::ptr::copy_nonoverlapping(page.ptr(), out.as_mut_ptr(), length) };
     }
 
     /// Whether this slot holds the cache frame `CacheWrite::frame_of` named.

@@ -202,9 +202,9 @@ impl DirtyPages {
     pub fn write_runs(
         &mut self,
         size: u64,
-        mut write: impl FnMut(u64, &[u8]) -> Result<(), Errno>,
+        write: impl FnMut(u64, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        let result = self.write_runs_shared(size, |offset, run| write(offset, &run));
+        let result = self.write_runs_shared(size, write);
         self.clear();
         result
     }
@@ -219,9 +219,10 @@ impl DirtyPages {
     pub fn write_runs_shared(
         &self,
         size: u64,
-        mut write: impl FnMut(u64, Vec<u8>) -> Result<(), Errno>,
+        mut write: impl FnMut(u64, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let mut pages = self.pages.iter();
+        let mut run = Vec::new();
         while let Some((&first, page)) = pages.next() {
             preemption_point();
             #[cfg(test)]
@@ -238,20 +239,21 @@ impl DirtyPages {
                 .take_while(|(index, next)| index == next)
                 .count();
             let bytes = (following + 1) * BLOCK_SIZE;
-            let mut run = Vec::new();
-            run.try_reserve_exact(bytes).map_err(|_| Errno(ENOMEM))?;
-            page.append_to(&mut run);
-            for _ in 0..following {
+            if bytes > run.len() {
+                run.try_reserve_exact(bytes - run.len()).map_err(|_| Errno(ENOMEM))?;
+                run.resize(bytes, 0);
+            }
+            page.copy_to(&mut run[..BLOCK_SIZE]);
+            for n in 1..=following {
                 let Some((_, page)) = pages.next() else {
                     return Err(Errno(EIO));
                 };
                 #[cfg(test)]
                 measurement::drained();
-                page.append_to(&mut run);
+                page.copy_to(&mut run[n * BLOCK_SIZE..(n + 1) * BLOCK_SIZE]);
             }
             let length = remaining.min(bytes as u64) as usize;
-            run.truncate(length);
-            write(offset, run)?;
+            write(offset, &run[..length])?;
         }
         Ok(())
     }
