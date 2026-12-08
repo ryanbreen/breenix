@@ -626,7 +626,7 @@ fn walk_in(
     let mut piece = |slot: usize| if profiled { lap.lap(slot) };
     let confined = ROOT_CHANGED.load(Ordering::Acquire);
     if absolute && !confined && unlink.is_none()
-        && matches!(mode, Mode::Lookup { .. } | Mode::Attributes { .. })
+        && matches!(mode, Mode::Lookup { .. } | Mode::OpenDirectory { .. } | Mode::Attributes { .. })
     {
         if let Some(resolved) = walk_cached_prefix(view, path, mode, cred) {
             return resolved.map(Some);
@@ -1034,10 +1034,15 @@ fn walk_cached_prefix(
     if !search_cached_parent(view, mount, &parent, name, cred) {
         return None;
     }
-    let follow = matches!(mode, Mode::Lookup { follow: true, .. } | Mode::Attributes { follow: true });
+    let follow = matches!(
+        mode,
+        Mode::Lookup { follow: true, .. } | Mode::OpenDirectory { follow: true } | Mode::Attributes { follow: true }
+    );
+    // A directory open reuses resident bindings and leaves a miss unfilled,
+    // as its full walk does (`Mode::open_cache`).
     let policy = match mode {
         Mode::Lookup { probe: true, .. } if !path.ends_with(b"/") => path_cache::OpenCache::Probe,
-        _ => path_cache::OpenCache::Fill,
+        _ => mode.open_cache(),
     };
     let found = if mode.uses_terminal_attrs() {
         path_cache::lookup_terminal(&parent, name, follow)

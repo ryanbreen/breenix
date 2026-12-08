@@ -1037,7 +1037,7 @@ fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
             assert_eq!(resolved.handle().unwrap().ino, ino);
         })
     };
-    let check_probes = |events: Vec<_>, path| {
+    let check_probes = |events: Vec<_>, path, lookups: &[usize]| {
         let mut slots = Vec::new();
         let mut fills = 0;
         for event in events {
@@ -1048,11 +1048,13 @@ fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
                 _ => {}
             }
         }
-        assert_eq!(slots, [1, 1, 1], "{path}: slots examined per attribute lookup");
+        assert_eq!(slots, lookups, "{path}: slots examined per attribute lookup");
         assert_eq!(fills, 0, "{path}: cache fills");
     };
-    check_probes(resolve(b"/d/warm", warm), "warm directory");
-    check_probes(resolve(b"/d/cold", cold), "cold directory");
+    // The first open builds the cached prefix `d` (`/`'s search check), then
+    // reads `d` and the leaf; the second reuses the prefix.
+    check_probes(resolve(b"/d/warm", warm), "warm directory", &[1, 1, 1]);
+    check_probes(resolve(b"/d/cold", cold), "cold directory", &[1, 1]);
     assert_eq!(held.handle().unwrap().ino, warm);
 }
 
@@ -1118,8 +1120,12 @@ fn directory_open_keeps_a_warm_ancestor_after_a_same_set_fill() {
         "after a directory fill in the ancestor's set at a different bucket",
     );
 
-    // The ancestor was read most recently. A third directory gets a pin
-    // even in the same bucket, and evicts the unrefreshed directory.
+    // A warm open of `path` reaches the ancestor through the cached prefix,
+    // which revalidates its binding without probing it, so the ancestor's
+    // own open refreshes its pin. It was then read most recently. A third
+    // directory gets a pin even in the same bucket, and evicts the
+    // unrefreshed directory.
+    assert_eq!(open_lookups(&format!("/{ancestor_name}"), ancestor), 0);
     let aliased_path = format!("/{alias}");
     drop(walk(aliased_path.as_bytes(), &cred).unwrap());
     assert_eq!(open_lookups(&path, leaf), 0);
@@ -1630,4 +1636,42 @@ fn probe_open_reads_a_missed_name_absent_and_create_reports_it_existing() {
     assert_eq!(walk(b"/d/kept", &cred).unwrap().handle().map(|node| node.ino), Some(kept));
     let hit = resolve_open_create_from(b"/d/kept", true, None, &cred).unwrap();
     assert_eq!(hit.handle().map(|node| node.ino), Some(kept), "a cached name resolves as a lookup does");
+}
+
+// disk.walk's directory opens (docs/plans/walk-stat-2-20261208.md): a warm
+// absolute directory open takes the cached prefix and probes the final name
+// only, however deep the path, and a miss still leaves the cache unfilled.
+#[test]
+fn a_warm_directory_open_probes_only_its_final_name() {
+    use crate::fs::native_namei::resolve_directory_open_from;
+    use crate::vfs::path_cache::cost_test::{self, Event};
+    let (_registry, root) = fixture();
+    let mut dir = root.root;
+    let mut path = String::new();
+    for name in ["home", "sshtest", "bench", "walk", "target", "release", "deps", "pkg-0000"] {
+        dir = root.dir(dir, name.as_bytes());
+        path.push('/');
+        path.push_str(name);
+    }
+    let cred = Credentials::kernel();
+    drop(walk(path.as_bytes(), &cred).unwrap());
+    let open = |path: &str| {
+        let mut ino = None;
+        let events = cost_test::capture(|| {
+            let resolved = resolve_directory_open_from(path.as_bytes(), true, None, &cred).unwrap();
+            ino = resolved.handle().map(|node| node.ino);
+        });
+        let count = |wanted: Event| events.iter().filter(|&&event| event == wanted).count();
+        (ino, count(Event::NameLookupProbe), count(Event::BackendLookup), count(Event::Fill))
+    };
+    let _warm = open(&path);
+    assert_eq!(open(&path), (Some(dir), 1, 0, 0), "warm open: one name probe, no backend lookup, no fill");
+
+    // A name the cache has not seen is looked up and left unfilled.
+    let cold = root.dir(dir, b"cold");
+    let cold_path = format!("{path}/cold");
+    for _ in 0..2 {
+        let (ino, _, lookups, fills) = open(&cold_path);
+        assert_eq!((ino, lookups, fills), (Some(cold), 1, 0), "cold final name stays unfilled");
+    }
 }
