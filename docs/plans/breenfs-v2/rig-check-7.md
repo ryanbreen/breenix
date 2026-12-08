@@ -137,6 +137,13 @@ while N+1's replay holds off the freeze.
   written files leave three deferred changes, the unlink of one cancels its folded create, and
   the checkpoint stores the inode the overlay showed for each of the other two. With folding
   off it fails at the first check (six changes for three files).
+- The simulator's `full` at e068f2fd4: crash full 0 failed of 11,113 checks, faults 0 failed,
+  and ENOSPC 1 failed: `front-cancel`'s case of a create, eight appends and an unlink expected
+  no cancellation, since the eight inode edits passed a birth's six. With fix 6 they fold into
+  the create, so the unlink cancels it, which is the fix's intent. The case now expects 1
+  cancellation (design 7.3), and ENOSPC is 0 failed. Host tests: 516 and 736 passed, 0 failed;
+  six kernel builds (x86-64 and ARM64; production, testing, profile) with 0 warnings; stack
+  budgets pass.
 
 ## Paired sitting: prediction (written before it)
 
