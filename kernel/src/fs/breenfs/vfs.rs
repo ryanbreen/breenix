@@ -1289,6 +1289,12 @@ struct MountState<W: Wait + 'static> {
     reservations: SharedLedger,
     grants: Grants,
     metadata_reserved: u64,
+    // The share of `metadata_reserved` that is the frozen generation's: the
+    // debt its front-end list added to the scratch fork when a settle
+    // applied it there (`front_materialize`). N's publication does that
+    // work and N's grants carry it, so the open generation's edits are not
+    // charged it; it leaves the reserved count when N's changes land.
+    front_frozen_reserved: u64,
     first_write_space: u64,
     // SPACE funded independently of the FS allocations the scratch log owes.
     replay_space: u64,
@@ -2443,14 +2449,10 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.front_defer(Change::Inode { ino, before, after: inode });
         Ok(())
     }
-    /// Apply the deferred changes to the open view's tree, in order. The
-    /// caller holds no frozen generation and no pending replay, so the tree
-    /// holds each change before them. A refusal leaves the applied prefix
-    /// applied and dropped from the list; the overlay still describes the
-    /// rest, so a later call continues.
-    fn front_materialize(&mut self) -> Result<(), ops::Error> {
-        // The list leaves its indices, applied or not: no create is
-        // cancelled after a settle.
+    /// The first part of a settle: a frozen generation's list, applied to
+    /// the scratch fork unrecorded (N's next view holds it already). The
+    /// list leaves its indices: no create is cancelled after a settle.
+    fn front_apply_frozen(&mut self) -> Result<(), ops::Error> {
         if let Some(front) = self.front.as_mut() { front.forget_births(); }
         if let Some(frozen) = self.front_frozen.clone() {
             if self.front_in_flight {
@@ -2461,6 +2463,15 @@ impl<W: Wait + 'static> OpenFiles<W> {
                 }
             }
         }
+        Ok(())
+    }
+    /// Apply the deferred changes to the open view's tree, in order. The
+    /// caller holds no frozen generation and no pending replay, so the tree
+    /// holds each change before them. A refusal leaves the applied prefix
+    /// applied and dropped from the list; the overlay still describes the
+    /// rest, so a later call continues.
+    fn front_materialize(&mut self) -> Result<(), ops::Error> {
+        self.front_apply_frozen()?;
         // While N is frozen, N+1's replay record takes each change, as a tree
         // edit's own record would; its journal record is written already.
         self.make_room(self.front_deferred.len())?;
@@ -3334,7 +3345,7 @@ impl<W: Wait> MountState<W> {
                         if let (Some(generation), Some(namespace)) = (self.files.front_installed.take(), self.files.front.as_mut()) {
                             namespace.installed(generation);
                         }
-                        self.files.front_landed();
+                        self.front_landed();
                         let scratch = core::mem::replace(&mut self.files.files, next);
                         self.files.log = None;
                         self.files.replay_bounds = None;
@@ -3706,6 +3717,29 @@ impl<W: Wait> MountState<W> {
         }
         let estimate = if settled { self.files.settled_metadata_estimate()? } else { self.files.metadata_estimate()? };
         Self::metadata_blocks(estimate, space).map_err(|_| ops::Error::ENOSPC)
+    }
+    /// Settle the front end (`OpenFiles::front_materialize`). The debt the
+    /// frozen generation's list adds to the scratch fork is N's: it counts
+    /// as reserved until N's changes land (`front_frozen_reserved`), so the
+    /// open generation's next tree edit is not charged it (DEV-307(4)).
+    fn front_materialize(&mut self) -> Result<(), ops::Error> {
+        if self.files.front_frozen_unapplied() {
+            let before = self.metadata_debt(self.replay_space, true);
+            let applied = self.files.front_apply_frozen();
+            if let (Ok(before), Ok(after)) = (before, self.metadata_debt(self.replay_space, true)) {
+                let owed = after.saturating_sub(before);
+                self.metadata_reserved = self.metadata_reserved.saturating_add(owed);
+                self.front_frozen_reserved = self.front_frozen_reserved.saturating_add(owed);
+            }
+            applied?;
+        }
+        self.files.front_materialize()
+    }
+    /// N's front-end changes are in the open view's tree: the debt they
+    /// added there is the open generation's from now on.
+    fn front_landed(&mut self) {
+        self.files.front_landed();
+        self.metadata_reserved = self.metadata_reserved.saturating_sub(core::mem::take(&mut self.front_frozen_reserved));
     }
     fn metadata_blocks(estimate: Estimate, space: u64) -> Result<u64, Errno> {
         let total = estimate.blocks().map_err(|_| Errno(ENOSPC))?;
@@ -5624,6 +5658,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 reservations: SharedLedger(ledger),
                 grants: Grants::default(),
                 metadata_reserved: 0,
+                front_frozen_reserved: 0,
                 first_write_space: 0,
                 replay_space: 0,
                 drain_growth: 0,
@@ -5794,7 +5829,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         if !state.files.front_pending() || state.failed || self.is_worker() {
             return Ok(state);
         }
-        let result = state.files.front_materialize();
+        let result = state.front_materialize();
         state.edited(&[], result)?;
         Ok(state)
     }
@@ -8293,7 +8328,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     if let Some(namespace) = state.files.front.as_mut() {
                         namespace.installed(frozen.commit.generation());
                     }
-                    state.files.front_landed();
+                    state.front_landed();
                     state.publication_trim = None;
                     state.files.log = None;
                     state.files.replay_bounds = None;
@@ -9096,6 +9131,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     space_growth_bytes: node_bytes + dirty_blocks * 41 + 341 }
             });
         state.metadata_reserved = 0;
+        state.front_frozen_reserved = 0;
         state.first_write_space = 0;
         state.replay_space = 0;
         let unchanged = state.fresh && dirty_blocks == 0;

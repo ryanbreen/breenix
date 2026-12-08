@@ -1832,3 +1832,55 @@ fn chmod_and_rename_leave_the_deferred_creates_deferred() {
     assert!(state.files.files.stored_inode(victim).is_err(), "the replaced file was not reclaimed");
     assert_eq!(state.files.orphans_held(), 0);
 }
+
+/// DEV-307: while N is frozen with front-end unlinks, a tree edit of the open
+/// generation (bbench's rmdir of its sample directory) first settles N's list
+/// onto the scratch fork. The debt that list adds there, each unlink's orphan
+/// at the fork's per-orphan estimate, is N's, and N's grants carry it.
+/// Charged to the rmdir, it lifted the open generation's grants past half of
+/// free space between samples, which asked for a checkpoint of a near-empty
+/// generation that the next sample's creates queued behind. The rmdir keeps
+/// its own debt only, and N's share leaves the reserved count when N lands.
+/// Before the fix the rmdir's charge exceeded this volume's free space, and
+/// it waited for N's publication.
+#[test]
+fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
+    let (fs, names, inos, _node) = orphan_backlog_mount(307_000_001, true);
+    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    assert_eq!(fs.inner.state.lock().files.front_live(), names.len(), "the front end did not take the unlinks");
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    let before = fs.inner.state.lock().grants.blocks;
+    // Charged N's debt, the rmdir is refused space on this volume and waits
+    // for N's publication, which is paused here.
+    let (done_tx, done) = mpsc::channel();
+    let remover = fs.clone();
+    thread::spawn(move || {
+        let parent = remover.getattr(2).unwrap().attrs;
+        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+    });
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert!(state.files.front_frozen.as_ref().is_some_and(|list| state.files.front_frozen_applied == list.len()),
+            "the rmdir did not settle N's list onto the fork");
+        // One level of the per-orphan estimate for N's orphans: below what
+        // they add to the fork at any height, above an rmdir's own debt.
+        let charged = state.grants.blocks - before;
+        assert!(charged < 12 * names.len() as u64, "the rmdir was charged {charged} blocks for N's {} unlinks", names.len());
+        assert!(state.front_frozen_reserved > 0);
+    }
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert_eq!(state.front_frozen_reserved, 0, "N's share stayed reserved after N landed");
+    assert!(state.files.files.lookup(2, b"d").is_err());
+    assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
+}
