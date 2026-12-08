@@ -168,6 +168,16 @@ pub struct Engine {
     pub waiter_probe: Option<(usize, Box<dyn Fn() -> u64>)>,
     /// Overlap mode: the waiters' epoch the parked foreground waits past.
     fg_waiting: Option<u64>,
+    /// Overlap mode: the foreground is parked on a contended lock. In the
+    /// kernel the holder's release wakes it and it runs from there on its
+    /// own CPU, so once the worker holds no lock the foreground takes its
+    /// turn at the worker's next event (`waiter_woken`, `observe`), rather
+    /// than at the worker's next device call or the end of its pass. The
+    /// foreground sets it and the worker reads it, each holding the baton.
+    fg_lock_parked: bool,
+    /// The worker released its last lock while the foreground was parked
+    /// on one.
+    lock_released: bool,
 }
 
 impl Engine {
@@ -210,12 +220,20 @@ impl Engine {
             epoch_probe: None,
             waiter_probe: None,
             fg_waiting: None,
+            fg_lock_parked: false,
+            lock_released: false,
         }
     }
     /// On the worker thread, holding no lock: whether the parked
-    /// foreground's wait has been woken (its signal's epoch moved).
+    /// foreground's wait has been woken (its signal's epoch moved). A
+    /// foreground parked on a lock is woken at the worker's next event
+    /// (`lock_released`): a guard's Release is observed before its unlock.
     fn waiter_woken(&mut self) -> bool {
         if self.hold_start.is_some() || !self.private_holds.is_empty() || overlap::this_thread() != Line::Wk {
+            return false;
+        }
+        if self.fg_lock_parked {
+            self.lock_released = true;
             return false;
         }
         let moved = match (self.fg_waiting, self.waiter_probe.as_ref()) {
@@ -535,8 +553,13 @@ pub fn install_thread() {
 /// A contended spin lock or sleep lock: the other thread's turn when
 /// overlapped; otherwise what the host lock does alone.
 fn contended_spin() {
-    if !contend() {
+    if !contend_lock() {
         core::hint::spin_loop();
+    }
+}
+fn contended_lock_sleep() {
+    if !contend_lock() {
+        std::thread::yield_now();
     }
 }
 fn contended_sleep() {
@@ -544,12 +567,25 @@ fn contended_sleep() {
         std::thread::yield_now();
     }
 }
+/// A contended lock: the foreground marks itself parked on it
+/// (`Engine::fg_lock_parked`) while the other line has the turn.
+fn contend_lock() -> bool {
+    let fg = overlap::active() && overlap::this_thread() == Line::Fg;
+    if fg {
+        with(|engine| engine.fg_lock_parked = true);
+    }
+    let contended = contend();
+    if fg {
+        with(|engine| engine.fg_lock_parked = false);
+    }
+    contended
+}
 
 pub fn install() {
     crate::breenfs::commit_signal::host_clock::set(Some(clock));
     install_thread();
     crate::counted_mutex::on_contended(Some(contended_spin));
-    crate::sleep_lock::host_park::set(Some(contended_sleep));
+    crate::sleep_lock::host_park::set(Some(contended_lock_sleep));
     crate::breenfs::commit_signal::host_wait::set(Some(contended_sleep));
     crate::breenfs::vfs::measurement::on_worker_scope(Some(worker_scope));
     // The dispatch the filesystem's own observe() makes: a thread-local
@@ -589,6 +625,17 @@ fn observe(event: Event) {
     ENGINE.with(|engine| {
         let mut engine = engine.borrow_mut();
         engine.charge_event();
+        // The lock the parked foreground waits on is unlocked by now: its
+        // turn, unless the worker is taking a lock again.
+        if !matches!(event, Event::Acquire(_))
+            && overlap::this_thread() == Line::Wk
+            && engine.hold_start.is_none()
+            && engine.private_holds.is_empty()
+            && core::mem::take(&mut engine.lock_released)
+            && engine.fg_lock_parked
+        {
+            wake_fg = true;
+        }
         match event {
             Event::CommitWait { signal, epoch } if engine.line == Line::Fg && overlap::this_thread() == Line::Fg => {
                 if engine.waiter_probe.as_ref().is_some_and(|&(waited, _)| waited == signal) {

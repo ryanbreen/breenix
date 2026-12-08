@@ -1795,6 +1795,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(())
     }
+    /// The front end's room check for a rename (DEV-306): `rename`'s check of
+    /// the destination name's bucket, from one read of it. Like
+    /// `front_vacant`, it counts the bucket's names as the tree holds them.
+    pub fn front_rename_room(&self, (from_dir, from): (u64, &[u8]), (to_dir, to): (u64, &[u8])) -> Result<(), Error> {
+        valid_name(to)?;
+        let (_, bucket) = self.bucket(to_dir, to)?;
+        let retained: usize = bucket.iter()
+            .filter(|r| r.name != to && !(from_dir == to_dir && r.name == from))
+            .map(|r| 10 + r.name.len())
+            .sum();
+        if retained + 10 + to.len() > 6144 {
+            return Err(Error::ENOSPC);
+        }
+        Ok(())
+    }
     /// The front end's view of a create (BreenFS v2 design 7): the checks
     /// `create_node_prepared` makes before its first edit that
     /// `front_vacant` does not, and the new inode's number and contents,
