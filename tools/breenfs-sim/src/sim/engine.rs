@@ -85,6 +85,7 @@ pub struct Counters {
     pub write_calls: u64,
     pub write_bytes: u64,
     pub write_chains: u64,
+    pub checkpoint_data_runs: u64,
     pub read_calls: u64,
     pub read_bytes: u64,
     pub flushes: u64,
@@ -155,6 +156,8 @@ pub struct Engine {
     pub log_on: bool,
     pub device: costs::Device,
     sequential_profile: bool,
+    checkpoint_direct: bool,
+    pub checkpoint_frames: Option<std::sync::Arc<AtomicU64>>,
     pub pending: Option<u64>,
     pub timer: u64,
     pub epoch: u64,
@@ -198,6 +201,9 @@ impl Engine {
             log_on: true,
             device: if sequential_profile { costs::SEQUENTIAL_DEVICE } else { costs::DEVICE },
             sequential_profile,
+            checkpoint_direct: std::env::var_os("BREENFS_SIM_CHECKPOINT_DIRECT")
+                .is_some_and(|value| value == "1"),
+            checkpoint_frames: None,
             pending: None,
             timer: u64::MAX,
             epoch: 0,
@@ -599,6 +605,17 @@ fn observe(event: Event) {
                     engine.resume();
                 }
             }
+            Event::CheckpointDataCopy(bytes) if engine.line == Line::Wk => {
+                if let Some(frames) = &engine.checkpoint_frames {
+                    frames.fetch_add(bytes.div_ceil(4096) as u64, Ordering::Release);
+                }
+                if bytes == 1 << 20 {
+                    engine.c.checkpoint_data_runs += 1;
+                    if engine.sequential_profile && !engine.checkpoint_direct {
+                        *engine.base() += costs::SEQUENTIAL_CHECKPOINT_VA_NS;
+                    }
+                }
+            }
             Event::MountAttempt(_) if engine.line == Line::Fg => {
                 engine.c.fg_lock_attempts += 1;
                 let at = engine.now();
@@ -655,6 +672,9 @@ fn observe(event: Event) {
                 }
                 if op == "commit" && phase == "publication" && !begin {
                     engine.c.publications += 1;
+                    if let Some(frames) = &engine.checkpoint_frames {
+                        frames.store(0, Ordering::Release);
+                    }
                 }
             }
             Event::Release(_) if engine.line == Line::Wk => {

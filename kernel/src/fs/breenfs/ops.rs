@@ -2941,6 +2941,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             // copy of frozen N, which restarts from its seed (DEV-88(3)).
             self.data.put(addr, format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?)
                 .map_err(|_| Error::ENOMEM)?;
+            #[cfg(test)]
+            super::preempt::context::observe(super::preempt::context::Event::CheckpointDataCopy((next - done) * BLOCK_SIZE));
             self.insert(
                 ino,
                 self.inode_key(ino, format::EXTENT, off + (done * BLOCK_SIZE) as u64),

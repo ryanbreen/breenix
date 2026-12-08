@@ -36,6 +36,7 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         "device_write_calls": get("device.write_calls"),
         "device_write_bytes": get("device.write_bytes"),
         "device_worker_wait_ns": get("engine.device_wait_wk_ns"),
+        "checkpoint_data_runs": get("engine.checkpoint_data_runs"),
         "write_wait_ns": get("span.write.wait.ns"),
         "fsync_wait_ns": get("span.fsync.wait.ns"),
         "invalidations": get("path_cache.invalidations"),
@@ -69,6 +70,9 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         out["direct_publications"] = json!(sample.mmap_direct);
     }
     if case == "sequential" {
+        out["mib"] = json!(sample.seq_write.ops);
+        out["write_ns"] = json!(sample.seq_write.ns);
+        out["final_fsync_ns"] = json!(get("sys.fsync.ns"));
         out["read_ms_per_gib"] = json!((sample.seq_read.ns as f64 / sample.seq_read.ops.max(1) as f64 * 1024.0 / 1e6 * 10.0).round() / 10.0);
     }
     out

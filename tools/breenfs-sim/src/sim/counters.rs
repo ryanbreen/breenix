@@ -74,6 +74,7 @@ impl Snapshot {
             ("device.write_calls", c.write_calls),
             ("device.write_bytes", c.write_bytes),
             ("device.write_chains", c.write_chains),
+            ("engine.checkpoint_data_runs", c.checkpoint_data_runs),
             ("device.read_calls", c.read_calls),
             ("device.read_bytes", c.read_bytes),
             ("device.flushes", c.flushes),

@@ -220,6 +220,59 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
     })
 }
 
+/// Refresh the isolated sequential check against its recorded rig sample.
+/// The historical mixed-workload gate still reflects its original rows and
+/// counters. DEV-299(3d) reports mmap without gating it until M3.
+pub fn calibrate_sequential(calibration: &mut Value, run: &Value) -> Result<(), String> {
+    let [sample] = run["samples"].as_array().map(Vec::as_slice).unwrap_or_default() else {
+        return Err("sequential calibration needs one sample".into());
+    };
+    if sample["case"] != "sequential" || sample["mib"] != 1024 {
+        return Err("sequential calibration needs the full 1 GiB sequential case".into());
+    }
+    let sequential = &mut calibration["sequential_write"];
+    let mut pass = true;
+    for (key, field, band) in [
+        ("publications", "commits", 0.0),
+        ("flushes", "flushes", 0.0),
+        ("admission_wait_ns", "write_wait_ns", 25.0),
+        ("write_ns", "write_ns", 25.0),
+        ("final_fsync_ns", "final_fsync_ns", 25.0),
+    ] {
+        let rig = sequential["counters"][key]["rig"].as_u64()
+            .ok_or_else(|| format!("missing reference counter {key}"))?;
+        let sim = sample[field].as_u64().ok_or_else(|| format!("missing simulator counter {field}"))?;
+        let within_band = if band == 0.0 {
+            sim == rig
+        } else {
+            (sim.abs_diff(rig) as f64) * 100.0 <= (rig as f64) * band
+        };
+        let row = &mut sequential["counters"][key];
+        row["sim"] = json!(sim);
+        row["pass"] = json!(within_band);
+        if band != 0.0 {
+            row["error_pct"] = json!(round((sim as f64 - rig as f64) * 100.0 / rig as f64));
+            row["band_pct"] = json!(band);
+        }
+        pass &= within_band;
+    }
+    sequential["pass"] = json!(pass);
+    for row in calibration["rows"].as_array_mut().into_iter().flatten() {
+        if row["row"] == "memory.driver-mmap(fs)" {
+            row["gated"] = json!(false);
+            row.as_object_mut().unwrap().remove("pass");
+        }
+        if row["gated"] != false {
+            pass &= row["pass"] == true;
+        }
+    }
+    for counter in calibration["counters"].as_array().into_iter().flatten() {
+        pass &= counter["pass"] == true;
+    }
+    calibration["pass"] = json!(pass);
+    Ok(())
+}
+
 /// The warmed sitting's median of `key` over `case`'s samples after the
 /// first (NaN without a warmed run).
 fn warmed(run: &Value, case: &str, key: &str) -> f64 {
