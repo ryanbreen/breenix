@@ -88,6 +88,11 @@ class ResolverImageTests(unittest.TestCase):
             uname = repo / 'stubs/uname'
             uname.write_text('#!/bin/sh\necho Darwin\n')
             uname.chmod(0o755)
+            # What earlier publishers left in testdata/: the seed, and the partial
+            # copy an interrupted one left beside it (#3626 review Minor).
+            stale = [repo / 'testdata/ext2-aarch64.img', repo / 'testdata/.ext2-aarch64.img.partial']
+            for path in stale:
+                path.write_bytes(b'stale seed')
             env = dict(os.environ, PATH=str(repo / 'stubs') + ':' + os.environ['PATH'],
                        CAPTURE=str(capture), OUTPUT_DIR=str(repo / 'target'))
             result = subprocess.run(['/bin/bash', str(repo / 'scripts/create_ext2_disk.sh'), '--arch', 'aarch64'],
@@ -97,8 +102,9 @@ class ResolverImageTests(unittest.TestCase):
             self.assertEqual(args[-3:-1], ['sh', '-c'])
             self.assertIn('umount /mnt/ext2', args[-1])
             self.assertEqual((repo / 'target/ext2-aarch64.img').read_bytes(), b'fixture image')
-            # The ARM64 seed stays out of testdata/, which host checks pack (#3624).
-            self.assertFalse((repo / 'testdata/ext2-aarch64.img').exists())
+            # The ARM64 seed stays out of testdata/, which host checks pack (#3624),
+            # and the publisher removes what earlier runs left there.
+            self.assertEqual([path.name for path in stale if path.exists()], [])
             self.check_seeds(args[-1], '/mnt/ext2/etc', repo)
 
 

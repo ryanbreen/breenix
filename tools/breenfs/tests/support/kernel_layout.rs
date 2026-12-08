@@ -15,5 +15,8 @@ mod btree {
 }
 #[path = "../../../../kernel/src/fs/breenfs/crc32c.rs"]
 pub mod crc32c;
+// crc32c's checksum loops call the commit path's preemption point.
+#[path = "../../../../kernel/src/fs/breenfs/preempt.rs"]
+pub mod preempt;
 #[path = "../../../../kernel/src/fs/breenfs/format.rs"]
 pub mod format;

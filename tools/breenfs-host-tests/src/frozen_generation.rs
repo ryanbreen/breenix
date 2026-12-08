@@ -1884,3 +1884,155 @@ fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
     assert!(state.files.files.lookup(2, b"d").is_err());
     assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
 }
+
+/// #3628 review Minor: a settle books the whole rise in the fork's debt from
+/// N's list as N's, so an N+1 tree edit of a node only N's list copied there
+/// (directory 2's inode: N's unlinks and the rmdir both edit it) is priced
+/// without that node. Once N lands, N+1's replay onto N's view copies the
+/// node in N+1's own transaction while N's share has left the reserved
+/// count. N+1, frozen with no edit after that, still holds a grant for each
+/// FREE block its preparation takes; short, `settle_prepared` would return
+/// before settling a grant, and the preparation would take blocks beyond
+/// the grants N+1 holds.
+#[test]
+fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
+    let (fs, names, inos, _node) = orphan_backlog_mount(3_628_000_001, true);
+    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    assert_eq!(fs.inner.state.lock().files.front_live(), names.len(), "the front end did not take the unlinks");
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    let (done_tx, done) = mpsc::channel();
+    let remover = fs.clone();
+    thread::spawn(move || {
+        let parent = remover.getattr(2).unwrap().attrs;
+        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+    });
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert!(state.files.front_frozen.as_ref().is_some_and(|list| state.files.front_frozen_applied == list.len()),
+            "the rmdir did not settle N's list onto the fork");
+        assert!(state.front_frozen_reserved > 0);
+    }
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    {
+        // N+1 as it freezes next, with no edit since N landed: its debt is
+        // gross (the copies its replay made and what its preparation owes),
+        // since a net FREE count here also takes in N's reclaimed orphans
+        // and released PENDING blocks.
+        let state = fs.inner.state.lock();
+        assert!(state.pending.is_none() && state.files.log.is_none() && !state.files.front_in_flight,
+            "N's install did not land N+1 on N's view");
+        assert_eq!(state.front_frozen_reserved, 0);
+        let space = state.replay_space;
+        let debt = state.metadata_debt(space, true).unwrap();
+        let (granted, reserved) = (state.grants.blocks, state.metadata_reserved);
+        println!("FRONT_SHARED_NODE debt={debt} reserved={reserved} granted={granted} copied={}",
+            state.files.files.admission_allocated());
+        assert!(debt > 0, "N+1's replay copied nothing");
+        assert!(granted >= debt, "N+1 holds {granted} blocks of grants for a debt of {debt}");
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert!(state.files.files.lookup(2, b"d").is_err());
+}
+
+/// #3625 review Major 1: the front end's unlink and create are namespace
+/// edits a readdir reply spanning batches must see. An unlink of an entry
+/// in the first batch and a create at a fresh cookie between the batches
+/// would otherwise put both names, which no generation held together, into
+/// one reply.
+#[test]
+fn a_reply_across_batches_holds_no_front_end_unlink_and_create_together() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 362_501);
+    assert!(fs.inner.state.lock().files.front.is_some());
+    let dir = fs.create(2, b"long", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let name = |i: usize| alloc::format!("{i:04}-{}", "n".repeat(200)).into_bytes();
+    let inos: Vec<u64> = (0..400).map(|i| fs.create(dir, &name(i), NewNode::Regular { attrs }).unwrap()).collect();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let editor = fs.clone();
+    let mut edited = false;
+    let mut got = Vec::new();
+    fs.readdir(dir, 0, &mut |entry, _| {
+        if !edited {
+            // The first batch is collected; the next pass has not run.
+            edited = true;
+            let parent = editor.getattr(dir).unwrap().attrs;
+            editor.remove(dir, &name(0), Remove { directory: false, expected: inos[0], owner: 0, parent }).unwrap();
+            editor.create_open(dir, b"tail", NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+            assert_eq!(editor.inner.state.lock().files.front_live(), 2, "the front end did not take both edits");
+        }
+        got.push(entry.name);
+        Ok(true)
+    }).unwrap();
+    assert!(edited && got.len() > 1, "the edits did not run during the listing");
+    assert!(!(got.contains(&name(0)) && got.iter().any(|n| n == b"tail")),
+        "one reply held a front-end unlink's name and a later create's name");
+}
+
+/// #3625 review Minor: a warm readdir at a directory's end finds no entry,
+/// so it reserves no batch and a refused batch-sized request cannot fail it
+/// with ENOMEM. The batch and its names were reserved before the walk.
+#[test]
+fn a_warm_readdir_at_the_end_reserves_no_batch() {
+    let fs = mount(Arc::new(Disk::new(crate::test_image::image())), true, 362_502);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    for name in [b"a", b"b"] {
+        fs.create(dir, name, NewNode::Regular { attrs }).unwrap();
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let mut end = None;
+    fs.readdir(dir, 0, &mut |_, next| { end = Some(next); Ok(true) }).unwrap();
+    let end = end.expect("the directory lists its two entries");
+    let batch = super::READDIR_BATCH_START * core::mem::size_of::<(u64, NodeKind, u64, usize)>();
+    for size in [batch, super::READDIR_BATCH_START * 16] {
+        let (listed, requested) = super::dirty_heap_bound::refuse_allocation(size, 1, || {
+            let mut entries = 0;
+            let result = fs.readdir(dir, end, &mut |_, _| { entries += 1; Ok(true) });
+            (result, entries)
+        });
+        assert_eq!(listed, (Ok(end), 0), "refusing a {size}-byte request failed a readdir at the end");
+        assert!(!requested, "a readdir that found no entry asked for a {size}-byte batch buffer");
+    }
+}
+
+/// #3626 review Minor: the front end's create reports an existing name
+/// before EROFS, as the tree path does (vfs-host-tests checksum's
+/// a_latched_mount_reports_an_existing_name_before_erofs). The committer
+/// refuses commits while the mount has not latched yet, so the front end
+/// still admits the create and its own order decides. Defect caught: a
+/// front step that checks writability first fails open(existing, O_CREAT).
+#[test]
+fn the_front_end_reports_an_existing_name_before_erofs() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 362_503);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    fs.create(2, b"kept", NewNode::Regular { attrs }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    {
+        let mut state = fs.inner.state.lock();
+        state.committer.as_mut().unwrap().fail();
+        assert_eq!(state.front_admits(), Some(Ok(())), "the create takes the front end");
+        assert_eq!(state.writable(), Err(Errno(EROFS)));
+    }
+    let existing = fs.create_open(2, b"kept", NodeKind::Regular,
+        &|_| panic!("an existing name is not checked"), &mut |_| panic!("an existing name is not prepared"));
+    assert_eq!(existing, Err(Errno(EEXIST)), "the name before EROFS");
+    let absent = fs.create_open(2, b"absent", NodeKind::Regular,
+        &|_| Ok(attrs), &mut |_| panic!("a read-only mount prepares nothing"));
+    assert_eq!(absent, Err(Errno(EROFS)), "an absent name is still refused");
+}

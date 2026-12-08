@@ -411,22 +411,37 @@ pub(crate) fn cached_stat_from(
             return None;
         }
     }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
     // One mount-table read: the root, its filesystem, the topology and the
     // table's crossings. A table change after it fails the closing topology
     // comparison, so the components are checked against one table.
     let view = mounts::namespace_view();
     let (root_mount, root_ino) = view.root();
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_STAT_R_VIEW);
     if let Some((parent, name)) = path_prefix::parent(&view, path, cred) {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_STAT_R_PREFIX);
         if !search_cached_parent(&view, root_mount, &parent, name, cred) {
             return None;
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_STAT_R_SEARCH);
         let (_, attrs) = path_cache::cached_step(&parent, name, true)?;
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_STAT_R_STEP);
         if follow && attrs.kind == NodeKind::Symlink
             || attrs.kind == NodeKind::Directory && view.enter((root_mount, attrs.ino)).is_some()
         {
             return None;
         }
-        return (!view.stale()).then_some((parent.mount, attrs));
+        let answer = (!view.stale()).then_some((parent.mount, attrs));
+        drop(parent);
+        drop(view);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_STAT_R_TAIL);
+        return answer;
     }
     let fs = view.filesystem(root_mount).ok()?;
     let mut parent = path_cache::cached_anchor(fs.as_ref(), root_mount, root_ino)?;

@@ -49,8 +49,16 @@ PREPARE_RESERVE = 20 * 1024
 # then writes it through commit_prepared_files and write_prepared. Require
 # the write below reclaim_orphans because the single-ROOT service can also
 # call write_direct. Leave a page for the indirect block-device calls.
+# write_direct is generic over its data runs; since #3622 staged checkpoint
+# runs (OrderedMap<u64, StagedRun>), LLVM inlines this path's instance, with
+# FrozenCommit::prepare, into write_prepared, whose frame then holds both
+# (issue #3627). commit_prepared_files is the next caller out.
 ORPHAN_RECOVERY = "kernel::fs::breenfs::recover::reclaim_orphans::"
-ORPHAN_WRITE_LEAF = ("kernel::fs::breenfs::commit::PreparedCommit::write_direct::",)
+ORPHAN_WRITE_LEAF = (
+    "kernel::fs::breenfs::commit::PreparedCommit::write_direct::",
+    "kernel::fs::breenfs::commit::Committer::write_prepared::",
+    "kernel::fs::breenfs::commit::Committer::commit_prepared_files::",
+)
 PUBLICATION_MIN_FREE = 24 * 1024
 # BreenFS v2 design 6.1: the worker replays N+1's record without the mount
 # lock after N's publication returns. Its deepest leaf is a failed replay's
@@ -114,8 +122,11 @@ def heaviest_chain(graph, root, leaves):
     """The direct-call chain from `root` to a leaf whose prologue frames sum highest.
 
     `leaves` lists the leaf and the callers it may be inlined into, deepest
-    first; the first one present out of line is the leaf, and each of its
-    generic instances ends the walk. Returns
+    first; the first one with an out-of-line instance that `root` reaches is
+    the leaf, and each of its reached generic instances ends the walk. An
+    instance the root does not reach (another caller's monomorphization)
+    does not stop the search, so a leaf inlined on this path falls back to
+    the caller that holds its frame. Returns
     (total, [(frame, function), ...]). Only `bl` edges are followed: an
     indirect call on the path would hide its callee's frame from the sum.
     """
@@ -123,10 +134,17 @@ def heaviest_chain(graph, root, leaves):
     named_root = function_named(prologues, root)
     if named_root is None:
         raise ValueError(f"expected one function for {root}, got 0")
-    leaf = next((set(found) for name in leaves if (found := functions_named(prologues, name))), None)
-    if leaf is None:
+    present = [set(found) for name in leaves if (found := functions_named(prologues, name))]
+    if not present:
         raise ValueError(f"none of {list(leaves)} is out of line")
-    root = named_root
+    for leaf in present:
+        if (chain := chain_to(prologues, calls, named_root, leaf)) is not None:
+            return chain
+    raise ValueError(f"no direct-call path from {named_root} to {sorted(set().union(*present))}")
+
+
+def chain_to(prologues, calls, root, leaf):
+    """`heaviest_chain`'s walk from `root` to the function set `leaf`, or None."""
     frames, best, open_calls = {}, {}, set()
 
     def frame(function):
@@ -152,10 +170,7 @@ def heaviest_chain(graph, root, leaves):
         return best[function]
 
     sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
-    chain = walk(root)
-    if chain is None:
-        raise ValueError(f"no direct-call path from {root} to {sorted(leaf)}")
-    return chain
+    return walk(root)
 
 
 def check(kernel, objdump, path):

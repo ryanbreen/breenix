@@ -733,6 +733,31 @@ tail's fix with 5 pairs (`rig-check-5.md`), and carve both if create moves.
   fix and fix 2 cherry-picked, with rig-check-4.md, rig-check-5.md and this file: ready PR #3628
   at bca02038f.
 
+## DEV-308(3) round (2026-12-08)
+
+- **Merge of origin/main (#3625, getdents64 lends names).** One textual conflict, in
+  `frozen_generation.rs`, where both sides added tests (both kept). Two semantic joins:
+  `front_rename`'s `set_name` calls take #3625's mode argument (the destination name carries
+  the renamed file's type bits), and `BreenFs::front_rename` bumps `metadata_edits` as #3625
+  made the front end's create and unlink do, so a readdir reply spanning passes sees a
+  front-end rename. A front-end setattr changes no type bits and no name, so it needs no bump.
+- **Review Minor confirmed and fixed (fix 3).** Host test
+  `the_next_generation_holds_grants_for_a_node_the_frozen_list_copied`: after N lands, N+1
+  (an rmdir that shared directory 2's path with N's front unlinks) held 8 blocks of grants for
+  a debt of 12. The rmdir took `reserve_metadata` (no replay bounds), so its grant settled to
+  what it added on the fork, where N's list had already copied the shared nodes. A net FREE
+  count does not show it (N+1's install returns more blocks than it takes, from N's reclaimed
+  orphans). `front_landed` now runs after the view swap and charges the landed debt's
+  shortfall, up to N's share, as a grant; refused, the next admission collects it. After: 12,
+  12, 12.
+- **Review Nit.** The simulator's lock-park flags are `Engine` fields under the baton rather
+  than process-wide atomics. Deviation from the brief, in one sentence: not thread-locals,
+  because the foreground sets the park flag and the worker reads it.
+- **Checks at 2a7f9bf29.** breenfs-host-tests 511 passed, 0 failed; vfs-host-tests 727, 0;
+  crash full 0 failures in 11,113 (516 front renames, 180 front inode edits); six kernel
+  builds 0 warnings; the stack check's three budgets pass (52,032, 17,344, 60,224 bytes)
+  before its #3627 failure. No rig run: the resolution combines, and rig check 5 stands.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

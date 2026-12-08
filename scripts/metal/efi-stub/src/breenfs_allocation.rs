@@ -1,8 +1,14 @@
 //! Discover the published allocation set from the BreenFS superblocks and space tree.
 //! The independent host checker reads data blocks in the reconstructed image to validate their CRCs.
 
+// The kernel's CRC source, of which the stub uses the single-buffer checksum;
+// the kernel's multi-block loop and its preemption point go unused here.
+#[allow(dead_code)]
 #[path = "breenfs_crc32c.rs"]
 mod crc32c;
+#[allow(dead_code)]
+#[path = "breenfs_preempt.rs"]
+mod preempt;
 
 pub const BLOCK: usize = 4096;
 const NODE_BLOCKS: usize = 4;

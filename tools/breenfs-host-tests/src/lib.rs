@@ -11,7 +11,7 @@ extern crate self as spin;
 #[cfg(test)]
 mod counted_mutex;
 #[cfg(test)]
-pub use {counted_mutex::Mutex, spin_raw::Once};
+pub use {counted_mutex::Mutex, spin_raw::{MutexGuard, Once}};
 
 #[path = "../../../kernel/src/fs/breenfs/abi.rs"]
 pub mod abi;
@@ -369,10 +369,12 @@ pub mod validator;
 #[cfg(test)]
 #[path = "../../../kernel/src/sync/sleep_lock.rs"]
 pub mod sleep_lock;
-#[cfg(test)]
+/// journal_apply's overlay takes `SpinLock` in test and non-test builds of this crate.
 pub mod sync {
+    #[cfg(test)]
     pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
+    pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
 }
 #[cfg(test)]
 pub mod irq_safe_mutex {

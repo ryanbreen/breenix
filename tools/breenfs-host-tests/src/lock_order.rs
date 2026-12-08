@@ -1186,6 +1186,38 @@ fn a_directory_reply_across_batches_shows_a_rename_once() {
     assert_eq!(inos.len(), got.len(), "one reply named an inode twice across a rename");
 }
 
+/// #3625 review Major 1: a read-only mount adopts the writer's publication
+/// inside a pass, which is a namespace change for its readers too. A rename
+/// the writer publishes between the observer's batches would put the new
+/// name, at a fresh cookie, into the reply that already holds the old one.
+#[test]
+fn a_read_only_reply_across_batches_shows_a_published_rename_once() {
+    let (disk, _) = image();
+    let fs = mount(&disk, 157);
+    let dir = fs.create(2, b"long", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    let name = |i: usize| format!("{i:04}-{}", "n".repeat(200)).into_bytes();
+    for i in 0..400 {
+        fs.create(dir, &name(i), regular()).unwrap();
+    }
+    fs.sync().unwrap();
+    let observer = Fs::mount(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 158, 1).unwrap();
+    let mut renamed = false;
+    let mut got = Vec::new();
+    observer.readdir(dir, 0, &mut |entry, _| {
+        if !renamed {
+            // The observer's first batch is collected; its next pass has not run.
+            renamed = true;
+            fs.rename(dir, &name(0), dir, b"renamed", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+            fs.sync().unwrap();
+        }
+        got.push((entry.name, entry.ino));
+        Ok(true)
+    }).unwrap();
+    assert!(renamed && got.len() > 1, "the rename did not run during the listing");
+    let inos: BTreeSet<_> = got.iter().map(|(_, ino)| *ino).collect();
+    assert_eq!(inos.len(), got.len(), "one read-only reply named an inode twice across a published rename");
+}
+
 /// Review M7 (#3310): an interrupted snapshot delete keeps its root marked
 /// until the delete publishes, so a constructor cannot select the root the
 /// queued delete removes.

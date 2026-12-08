@@ -1226,6 +1226,10 @@ fn front_readdir() -> Result<Value, String> {
                 if next <= last {
                     return Err(Errno(crate::syscall_errno::EIO));
                 }
+                // A listed name must be a regular file, whichever source it came from.
+                if entry.kind != NodeKind::Regular {
+                    return Err(Errno(crate::syscall_errno::EIO));
+                }
                 last = next;
                 taken += 1;
                 names.push(String::from_utf8_lossy(&entry.name).into_owned());
