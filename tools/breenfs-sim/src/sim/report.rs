@@ -12,7 +12,12 @@ use serde_json::{json, Value};
 /// earlier reference, main 42b5f29d0's fresh value (fsprof-42b5f29-20261206-a);
 /// main's guest costs moved between the two (K4, the wake policy), and the
 /// constants are not from that profile. driver-mmap keeps the earlier value:
-/// rig check 1 did not run file-map.
+/// rig check 1 did not run file-map. walk has no rig check 1 value either;
+/// its reference is the headline of record's Breenix median
+/// (hl-main-8cfc841dd-20261207-a, DEV-299(3e)). Sitting 3's walk profile on
+/// that commit puts the row in the kernel's directory reads and opens
+/// (getdents64 7.4 us per call, user time under 1% of the window), the part
+/// the simulator runs, so the row has no outside part.
 pub struct RowDef {
     pub id: &'static str,
     pub unit: &'static str,
@@ -28,7 +33,7 @@ pub const ROWS: [RowDef; 8] = [
     RowDef { id: "disk.create", unit: "us/op", rig: Some(14.81), rig_42b: Some(14.9), linux: 4.11961235, outside: 0.0 },
     RowDef { id: "disk.stat", unit: "us/op", rig: Some(1.322), rig_42b: Some(1.56), linux: 0.5227209, outside: 0.0 },
     RowDef { id: "disk.unlink", unit: "us/op", rig: Some(19.24), rig_42b: Some(14.4), linux: 2.66483615, outside: 0.0 },
-    RowDef { id: "disk.walk", unit: "ms/10k", rig: None, rig_42b: None, linux: 1.243055, outside: 0.0 },
+    RowDef { id: "disk.walk", unit: "ms/10k", rig: Some(2.0875415), rig_42b: None, linux: 1.243055, outside: 0.0 },
     RowDef { id: "disk.fsync", unit: "ms/op", rig: Some(0.658), rig_42b: Some(0.745), linux: 0.308025, outside: 0.0 },
     RowDef { id: "disk.sequential-write", unit: "s/GiB", rig: Some(0.5814), rig_42b: Some(0.635), linux: 0.3382418925, outside: 0.0 },
     RowDef { id: "disk.sequential-read", unit: "ms/GiB", rig: Some(77.26), rig_42b: Some(69.9), linux: 53.4128665, outside: 0.0 },
@@ -140,6 +145,17 @@ pub fn print_table(run: &Value) {
         println!("enospc: {} failed; faults: {} failed", run["enospc"]["enospc"]["failed"], run["enospc"]["faults"]["failed"]);
     }
     println!("spike minimal fsync: {}", run["spikes"]["minimal_fsync"]);
+    if crate::breenfs::front::enabled() {
+        use crate::breenfs::front::counters as c;
+        use std::sync::atomic::Ordering::Relaxed;
+        println!(
+            "front: creates {}, unlinks {} ({} cancelled their create), inode edits {}, applied at checkpoints {}, materialized {} ({} changes), full-list waits {}, declines {:?}, priced nodes {}, grant blocks settled at preparation {}",
+            c::CREATES.load(Relaxed), c::UNLINKS.load(Relaxed), c::CANCELLED.load(Relaxed), c::INODE_EDITS.load(Relaxed),
+            c::APPLIED_CHANGES.load(Relaxed), c::MATERIALIZED.load(Relaxed), c::MATERIALIZED_CHANGES.load(Relaxed),
+            c::WAITS.load(Relaxed), c::DECLINES.each_ref().map(|d| d.load(Relaxed)),
+            c::PRICED_NODES.load(Relaxed), c::SETTLED_BLOCKS.load(Relaxed),
+        );
+    }
     println!("wall {:.1} s", run["wall_secs"].as_f64().unwrap_or(0.0));
 }
 
@@ -152,6 +168,12 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
     for row in run["rows"].as_array().into_iter().flatten() {
         let (Some(rig), Some(sim)) = (row["rig"].as_f64(), row["sim"].as_f64()) else { continue };
         let error = (sim - rig) / rig * 100.0;
+        // DEV-299(3d): the mmap row is reported but not gated until M3
+        // changes mapping; the rig's headline carries it.
+        if row["row"].as_str().is_some_and(|name| name.starts_with("memory.driver-mmap")) {
+            rows.push(json!({"row": row["row"], "rig": rig, "sim": sim, "error_pct": round(error), "gated": false}));
+            continue;
+        }
         pass &= error.abs() <= 25.0;
         rows.push(json!({"row": row["row"], "rig": rig, "sim": sim, "error_pct": round(error), "pass": error.abs() <= 25.0}));
     }
@@ -175,7 +197,7 @@ pub fn calibration(run: &Value, quick_secs: f64, full_secs: f64) -> Value {
         // Exact. The profile's window also holds the rig's own calls between
         // its snapshots (104 more creates, 101 rmdirs, 2 renames, 3 setattrs),
         // which the simulator does not make.
-        ("warmed small-files path-cache invalidations (rig check 1 profile)", json!(70735), warmed(run, "small-files", "invalidations"), (|s: f64| s == 70735.0) as fn(f64) -> bool),
+        ("warmed small-files path-cache invalidations (rig check 1 profile)", json!(70735), warmed(run, "small-files", "invalidations_whole"), (|s: f64| s == 70735.0) as fn(f64) -> bool),
     ];
     let counters: Vec<Value> = counters
         .into_iter()

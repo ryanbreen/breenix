@@ -614,6 +614,9 @@ pub fn mutation_costs() -> Result<String, Errno> {
         .map_err(|_| Errno(EIO))?;
     #[cfg(feature = "profile")]
     {
+        let [name, attrs, replace, touch] = super::path_cache::invalidation_sites();
+        writeln!(text, "path_invalidations name={name} attrs={attrs} replace={replace} touch={touch}")
+            .map_err(|_| Errno(EIO))?;
         let (cache_only, cache_only_ns, walked, walked_ns) = crate::syscall::fs::stat_measurement::stat_counters();
         writeln!(text, "path_stat cache_only={cache_only} cache_only_ns={cache_only_ns} walked={walked} walked_ns={walked_ns}")
             .map_err(|_| Errno(EIO))?;

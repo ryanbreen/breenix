@@ -374,6 +374,23 @@ const CORE: [Op; 16] = [
     Op::Background,
 ];
 
+/// Creates and unlinks in one open generation (design 7.2): cancelled ones
+/// beside kept creates, data and fsyncs of other files after them, a name
+/// re-created, and the cases that must not cancel (the file's own fsync,
+/// another file's fsync, a checkpoint between).
+const CANCEL: [&[Op]; 10] = [
+    &[Op::Create("c"), Op::Unlink("c"), Op::Fsync("d/x")],
+    &[Op::Create("c"), Op::Append("c", 4096), Op::Unlink("c"), Op::Create("e"), Op::Fsync("e")],
+    &[Op::Create("c"), Op::Create("e"), Op::Append("e", 4096), Op::Unlink("c"), Op::Fsync("e")],
+    &[Op::Create("c"), Op::Create("d/c"), Op::Unlink("c"), Op::Append("d/c", 70000), Op::Fsync("d/c")],
+    &[Op::Create("c"), Op::Append("c", 70000), Op::Unlink("c"), Op::Background, Op::Create("e"), Op::Fsync("e")],
+    &[Op::Create("c"), Op::Unlink("c"), Op::Create("c"), Op::Append("c", 4096), Op::Fsync("c")],
+    &[Op::Create("c"), Op::Create("e"), Op::Unlink("e"), Op::Unlink("c"), Op::Append("a", 4096), Op::Fsync("a")],
+    &[Op::Create("c"), Op::Append("c", 4096), Op::Fsync("c"), Op::Unlink("c"), Op::Fsync("d/x")],
+    &[Op::Create("c"), Op::Fsync("d/x"), Op::Unlink("c"), Op::Fsync("d/x")],
+    &[Op::Create("c"), Op::Background, Op::Unlink("c"), Op::Create("e"), Op::Fsync("e")],
+];
+
 /// A core operation followed by an fsync of its file, of an unrelated file, or no fsync.
 fn steps(op: Op, persist: usize) -> Vec<Op> {
     match (persist, op.target()) {
@@ -413,6 +430,15 @@ fn workloads(set: &str) -> Vec<Vec<Op>> {
     out
 }
 
+/// The workloads, each with whether its images come from a quiet run
+/// (`record`): the cancellation workloads, last, so the others keep their
+/// indices and seeds.
+fn all_workloads(set: &str) -> Vec<(Vec<Op>, bool)> {
+    let mut out: Vec<(Vec<Op>, bool)> = workloads(set).into_iter().map(|w| (w, false)).collect();
+    out.extend(CANCEL.iter().map(|w| (w.to_vec(), true)));
+    out
+}
+
 struct Recorded {
     track: Track,
     states: Vec<State>,
@@ -434,18 +460,25 @@ fn first_with(states: &[State], path: &str, k: usize) -> usize {
     (0..k).rev().find(|&i| states[i].get(&key) != states[i + 1].get(&key)).map_or(0, |i| i + 1)
 }
 
-fn record(base: &SimDisk, ops: &[Op]) -> Result<Recorded, String> {
+/// Record a workload: the state after each operation and the device's
+/// writes and flushes. `quiet`: the snapshots' file reads settle the front
+/// end, which ends the births before an unlink could cancel one (design
+/// 7.2), so the images come from a second run of the same operations on a
+/// fresh fork with no reads between them; it must return the same results
+/// and end in the same state.
+fn record(base: &SimDisk, ops: &[Op], quiet: bool) -> Result<Recorded, String> {
     let disk = Arc::new(base.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
     let (first, first_bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
     let (mut states, mut contents) = (vec![first], vec![first_bytes]);
     disk.track();
-    let (mut starts, mut ends, mut acked) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut starts, mut ends, mut acked, mut oks) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (seq, &op) in ops.iter().enumerate() {
         starts.push(disk.position());
         let result = apply(&fs, op, seq);
         ends.push(disk.position());
         acked.push(matches!(op, Op::Fsync(_)) && result.is_ok());
+        oks.push(result.is_ok());
         let (state, bytes) = snapshot_full(fs.as_ref()).map_err(|e| format!("snapshot: errno {}", e.0))?;
         if result.is_err() && state != states[states.len() - 1] {
             return Err(format!("{op:?} failed with {:?} but changed the namespace", result.err()));
@@ -453,8 +486,28 @@ fn record(base: &SimDisk, ops: &[Op]) -> Result<Recorded, String> {
         states.push(state);
         contents.push(bytes);
     }
-    let track = disk.take_track().unwrap();
+    let mut track = disk.take_track().unwrap();
     drop(fs);
+    if quiet {
+        let disk = Arc::new(base.fork());
+        let fs = mount_disk(disk.clone()).map_err(|e| format!("quiet mount: errno {}", e.0))?;
+        disk.track();
+        (starts.clear(), ends.clear());
+        for (seq, &op) in ops.iter().enumerate() {
+            starts.push(disk.position());
+            let result = apply(&fs, op, seq);
+            ends.push(disk.position());
+            if result.is_ok() != oks[seq] {
+                return Err(format!("quiet run: {op:?} returned {result:?}, the recorded run did not"));
+            }
+        }
+        track = disk.take_track().unwrap();
+        let last = snapshot(fs.as_ref()).map_err(|e| format!("quiet snapshot: errno {}", e.0))?;
+        if Some(&last) != states.last() {
+            return Err("the quiet run ends in another state".into());
+        }
+        drop(fs);
+    }
     let need = ops
         .iter()
         .enumerate()
@@ -555,6 +608,8 @@ fn subsets(tail: std::ops::Range<usize>, track: &Track, every_subset: usize, see
 pub fn run(set: &str) -> Value {
     let started = Instant::now();
     let every_subset = if set == "full" { 8 } else { 5 };
+    let cancelled_before = crate::breenfs::front::counters::CANCELLED.load(std::sync::atomic::Ordering::Relaxed);
+    let front_before = crate::breenfs::front::counters::CREATES.load(std::sync::atomic::Ordering::Relaxed);
     let base = match base_volume() {
         Ok(base) => base,
         Err(error) => return json!({"set": set, "run": 0, "failed": 1, "failures": [error]}),
@@ -566,9 +621,9 @@ pub fn run(set: &str) -> Value {
     // Recovered states past the initial one, and images whose allowed range
     // the fsync bound narrowed.
     let (mut advanced, mut bounded, mut per_file_only) = (0usize, 0usize, 0usize);
-    for (index, ops) in workloads(set).iter().enumerate() {
+    for (index, (ops, quiet)) in all_workloads(set).iter().enumerate() {
         let name = format!("w{index} {ops:?}");
-        let recorded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(&base, ops))) {
+        let recorded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(&base, ops, *quiet))) {
             Ok(Ok(recorded)) => recorded,
             Ok(Err(error)) => {
                 failures.push(format!("{name}: {error}"));
@@ -688,6 +743,8 @@ pub fn run(set: &str) -> Value {
         "set": set,
         "failure_kinds": kinds,
         "workloads": workloads_run,
+        "front_cancelled": crate::breenfs::front::counters::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) - cancelled_before,
+        "front_creates": crate::breenfs::front::counters::CREATES.load(std::sync::atomic::Ordering::Relaxed) - front_before,
         "run": images,
         "rename_cases": renames,
         "recovered_past_start": advanced,
@@ -798,7 +855,9 @@ pub fn enospc(only: Option<&str>) -> Value {
         let journal_cases: [(&str, fn() -> Result<Value, String>); 5] =
             [("fsync-fill", fsync_fill), ("rewrite-replay", rewrite_replay), ("no-region", no_region),
                 ("rewrite-shrink", rewrite_shrink), ("read-only-replay", read_only_replay)];
-        for (name, case) in journal_cases {
+        let front_cases: &[(&str, fn() -> Result<Value, String>)] =
+            if crate::breenfs::front::enabled() { &[("front-readdir", front_readdir), ("front-cancel", front_cancel)] } else { &[] };
+        for &(name, case) in journal_cases.iter().chain(front_cases) {
             if only.is_some_and(|only| only != name) {
                 continue;
             }
@@ -1101,6 +1160,179 @@ fn read_only_replay() -> Result<Value, String> {
         return Err(failure.clone());
     }
     Ok(json!({"files": acknowledged.len()}))
+}
+
+/// readdir through the front end's overlay (design 7): with creates,
+/// unlinks and a re-created name held in the overlay, a listing read a few
+/// entries per call must name each live file once, in rising cookies,
+/// without settling the front end; after a sync it must list the same.
+fn front_readdir() -> Result<Value, String> {
+    use crate::breenfs::front::counters;
+    use std::sync::atomic::Ordering::Relaxed;
+    let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
+    let fs = mount_disk(disk).map_err(|e| format!("mount: errno {}", e.0))?;
+    let dynfs: &dyn FileSystem = fs.as_ref();
+    // Tree-held names first, so the listing merges both sources.
+    let mut live = std::collections::BTreeSet::new();
+    for i in 0..40 {
+        let path: &'static str = Box::leak(format!("t{i}").into_boxed_str());
+        apply(&fs, Op::Create(path), i).map_err(|e| format!("create {path}: errno {}", e.0))?;
+        live.insert(path.to_string());
+    }
+    fs.sync().map_err(|e| format!("sync: errno {}", e.0))?;
+    let created = counters::CREATES.load(Relaxed);
+    for i in 0..100 {
+        let path: &'static str = Box::leak(format!("f{i}").into_boxed_str());
+        apply(&fs, Op::Create(path), 100 + i).map_err(|e| format!("create {path}: errno {}", e.0))?;
+        live.insert(path.to_string());
+    }
+    let removed = (0..100).step_by(3).map(|i| format!("f{i}")).chain((0..40).step_by(4).map(|i| format!("t{i}")));
+    for name in removed {
+        let path: &'static str = Box::leak(name.into_boxed_str());
+        apply(&fs, Op::Unlink(path), 0).map_err(|e| format!("unlink {path}: errno {}", e.0))?;
+        live.remove(path);
+    }
+    for path in ["f3", "t4"] {
+        apply(&fs, Op::Create(path), 300).map_err(|e| format!("re-create {path}: errno {}", e.0))?;
+        live.insert(path.to_string());
+    }
+    let through_front = counters::CREATES.load(Relaxed) - created;
+    let root = dynfs.root().map_err(|e| format!("root: errno {}", e.0))?;
+    let list = |label: &str| -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        let mut cookie = 0;
+        loop {
+            let mut taken = 0;
+            let mut last = cookie;
+            let end = dynfs.readdir(root, cookie, &mut |entry, next| {
+                if taken == 7 {
+                    return Ok(false);
+                }
+                if next <= last {
+                    return Err(Errno(crate::syscall_errno::EIO));
+                }
+                last = next;
+                taken += 1;
+                names.push(String::from_utf8_lossy(&entry.name).into_owned());
+                Ok(true)
+            }).map_err(|e| format!("{label} readdir: errno {}", e.0))?;
+            if taken == 0 {
+                break;
+            }
+            cookie = end;
+        }
+        Ok(names)
+    };
+    let held = measurement::front_names(&fs);
+    if held == 0 {
+        return Err("the overlay held no names when the listing began".into());
+    }
+    let materialized = counters::MATERIALIZED.load(Relaxed);
+    // A listing's `..` (the VFS asks the parent) reads through the overlay too.
+    let parent = dynfs.parent(root).map_err(|e| format!("parent: errno {}", e.0))?;
+    if parent != root {
+        return Err(format!("the root's parent is {parent}, want {root}"));
+    }
+    let pending = list("pending")?;
+    if counters::MATERIALIZED.load(Relaxed) != materialized {
+        return Err("the listing or its parent lookup settled the front end".into());
+    }
+    let settled = { fs.sync().map_err(|e| format!("sync: errno {}", e.0))?; list("synced")? };
+    let want: Vec<String> = live.iter().cloned().collect();
+    for (label, names) in [("pending", &pending), ("synced", &settled)] {
+        let mut sorted = names.clone();
+        sorted.sort();
+        if sorted != want {
+            return Err(format!("{label} listing {} names, want {}: {sorted:?}", names.len(), want.len()));
+        }
+    }
+    Ok(json!({"live": want.len(), "front_creates": through_front, "overlay_names": held}))
+}
+
+/// Cancelled creates (design 7.2). A create whose unlink follows in the
+/// same open generation, with no journal entry taking its record, is
+/// cancelled; an fsynced create, a create another file's fsync logged, a
+/// create a checkpoint took and a file with more inode edits than a birth
+/// tracks are unlinked the usual way. The creates after cancelled ones keep
+/// their inode numbers through the checkpoint, whose apply checks each,
+/// and a remount lists exactly the live files with those numbers.
+fn front_cancel() -> Result<Value, String> {
+    use crate::breenfs::front::counters;
+    use std::sync::atomic::Ordering::Relaxed;
+    let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
+    let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
+    let path = |name: String| -> &'static str { Box::leak(name.into_boxed_str()) };
+    for op in [Op::Mkdir("d"), Op::Create("d/x"), Op::Append("d/x", 2048)] {
+        apply(&fs, op, 0).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
+    }
+    fs.sync().map_err(|e| format!("sync: errno {}", e.0))?;
+    let mut seq = 1;
+    let mut run = |label: &str, ops: &[Op], want: u64| -> Result<(), String> {
+        let before = counters::CANCELLED.load(Relaxed);
+        for &op in ops {
+            if matches!(op, Op::Background) {
+                fs.sync().map_err(|e| format!("{label}: sync: errno {}", e.0))?;
+            } else {
+                apply(&fs, op, seq).map_err(|e| format!("{label}: {op:?}: errno {}", e.0))?;
+            }
+            seq += 1;
+        }
+        let got = counters::CANCELLED.load(Relaxed) - before;
+        if got != want { Err(format!("{label}: {got} cancellations, want {want}")) } else { Ok(()) }
+    };
+    run("written then unlinked", &[Op::Create("c"), Op::Append("c", 4096), Op::Append("c", 100), Op::Unlink("c")], 1)?;
+    run("fsynced", &[Op::Create("c"), Op::Append("c", 4096), Op::Fsync("c"), Op::Unlink("c")], 0)?;
+    // An fsync of a clean file writes no entry, so it does not count.
+    run("a clean file's fsync", &[Op::Create("c"), Op::Fsync("d/x"), Op::Unlink("c")], 1)?;
+    run("another file's fsync", &[Op::Create("c"), Op::Append("d/x", 100), Op::Fsync("d/x"), Op::Unlink("c")], 0)?;
+    run("a checkpoint between", &[Op::Create("c"), Op::Background, Op::Unlink("c")], 0)?;
+    let edits: Vec<Op> = std::iter::once(Op::Create("c")).chain((0..8).map(|_| Op::Append("c", 512))).chain([Op::Unlink("c")]).collect();
+    run("more edits than a birth tracks", &edits, 0)?;
+    // Alternate files cancelled among kept ones, then a checkpoint.
+    let names: Vec<&'static str> = (0..12).map(|i| path(format!("f{i}"))).collect();
+    let mut ops = Vec::new();
+    for &name in &names {
+        ops.extend([Op::Create(name), Op::Append(name, 3000)]);
+    }
+    ops.extend(names.iter().step_by(2).map(|&name| Op::Unlink(name)));
+    run("alternate", &ops, 6)?;
+    run("a name re-created after its cancel", &[Op::Create("f0"), Op::Append("f0", 1000), Op::Fsync("f0")], 0)?;
+    let dynfs: &dyn FileSystem = fs.as_ref();
+    let numbers: Vec<(String, u64)> = names.iter().skip(1).step_by(2).chain(["f0"].iter())
+        .map(|&name| walk(dynfs, name).map(|ino| (name.to_string(), ino)))
+        .collect::<Result<_, _>>().map_err(|e| format!("lookup: errno {}", e.0))?;
+    // Each name's cookie (its directory index + 1) through the overlay.
+    let cookies = |dynfs: &dyn FileSystem| -> Result<Vec<(Vec<u8>, u64)>, String> {
+        let mut out = Vec::new();
+        let root = dynfs.root().map_err(|e| format!("root: errno {}", e.0))?;
+        dynfs.readdir(root, 0, &mut |entry, next| {
+            out.push((entry.name.clone(), next));
+            Ok(true)
+        }).map_err(|e| format!("readdir: errno {}", e.0))?;
+        out.sort();
+        Ok(out)
+    };
+    let listed = cookies(dynfs)?;
+    let live = snapshot(dynfs).map_err(|e| format!("snapshot: errno {}", e.0))?;
+    fs.sync().map_err(|e| format!("final sync: errno {}", e.0))?;
+    drop(fs);
+    let fs = mount_disk(disk).map_err(|e| format!("remount: errno {}", e.0))?;
+    let dynfs: &dyn FileSystem = fs.as_ref();
+    let recovered = snapshot(dynfs).map_err(|e| format!("remount snapshot: errno {}", e.0))?;
+    if recovered != live {
+        return Err(format!("remount lists {:?}, want {:?}", recovered.keys().collect::<Vec<_>>(), live.keys().collect::<Vec<_>>()));
+    }
+    for (name, ino) in &numbers {
+        let now = walk(dynfs, name).map_err(|e| format!("remount lookup {name}: errno {}", e.0))?;
+        if now != *ino {
+            return Err(format!("{name} is inode {now} after the checkpoint, was {ino}"));
+        }
+    }
+    let relisted = cookies(dynfs)?;
+    if relisted != listed {
+        return Err(format!("cookies after the checkpoint {relisted:?}, through the overlay {listed:?}"));
+    }
+    Ok(json!({"cancelled": counters::CANCELLED.load(Relaxed), "live": live.len()}))
 }
 
 /// v1 conversion without room (design 2.1, review Minor 4 on #3594): a v1

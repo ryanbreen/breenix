@@ -4,7 +4,8 @@ import sys
 
 d = json.load(open(sys.argv[1]))
 for row in d["rows"]:
-    print(f"row {row['row']}: sim {row['sim']} rig {row['rig']} error {row['error_pct']:+.1f}% pass {row['pass']}")
+    verdict = row["pass"] if "pass" in row else "not gated"
+    print(f"row {row['row']}: sim {row['sim']} rig {row['rig']} error {row['error_pct']:+.1f}% pass {verdict}")
 for c in d["counters"]:
     print(f"counter {c['name']}: sim {c['sim']} rig {c['rig']} pass {c['pass']}")
 crash = d.get("crash", {})

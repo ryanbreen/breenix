@@ -504,10 +504,27 @@ through a fallback (4.3, 10). Triggers:
 
 Rules:
 
-- **Count only the open generation (#3588).** A frozen generation's grants are not counted
-  toward the next checkpoint, and an install does not by itself freeze the next generation.
-  With both N's and N+1's grants compared with half of free space, N's alone usually crossed
-  the line, and up to 7 commits cascaded in one bbench round.
+- **Count only the open generation (#3588, DEV-299(3c)).** A frozen generation's grants are not
+  counted toward the next checkpoint, and an install does not by itself freeze the next
+  generation. With both N's and N+1's grants compared with half of free space, N's alone
+  usually crossed the line, and up to 7 commits cascaded in one bbench round. Built for
+  journalled mounts: `MountState::open_grants_due` compares the open generation's grants
+  (`state.grants.blocks`) with half of free space above the reserve, for both the front end's
+  request and `finish_metadata`'s; a v1 mount keeps the outstanding total.
+- **A frozen generation's grants settle at its preparation (DEV-299(3b)).** Once N's
+  preparation succeeds, its superblock fixes how many FREE blocks N's install takes; N's grants
+  beyond that are released before N's writes (`settle_prepared`), and waiting callers are woken.
+  N+1 takes FREE blocks in its own preparation, after N installs (a freeze waits while `pending`
+  is set), so releasing them early cannot let two generations count the same block. A caller
+  refused space while N is frozen therefore retries at N's preparation rather than at N's
+  install. Host test `journal_frozen_grants_settle_at_preparation`: paused at N's first write,
+  the ledger holds exactly the open generation's grants plus what N's install takes (without
+  the settlement, 184 blocks were held for 12 consumed).
+- **The checkpoint holds no state lock across apply.** The front end's deferred list is applied
+  to the preparation copy in `prepare_attempt`, outside the state lock; the worker's state-lock
+  holds in small-files are about 1.7 us each (1,479 holds, 2.56 ms in total, iteration 54). The
+  44.6 ms quoted earlier as the worker's mount-lock hold was the device publication lock held
+  across write-cached and flush, which no foreground call takes.
 - **Checkpoints run in the background.** Their preparation (reap, space-tree apply, writes)
   runs in the worker without the mount lock, as v1's preparation does. A finding from the
   A/B (iteration 6): with fsync no longer committing, the orphans that earlier rows left are
@@ -522,6 +539,126 @@ Rules:
   record number it does not contain and where its entries start, and recovery from any
   checkpoint replays the records from that number on. The ring is reused only behind the
   durable checkpoint's entries.
+
+### 6.1 Publication without the foreground's lock (DEV-303(3))
+
+**What the foreground waits on (iterations 94-97).** Splitting each small-files call by the
+checkpoint's phase when it starts (a temporary phase flag set at freeze, install and the
+replay's end) shows no per-call cost of a checkpoint running beside the foreground: in the
+frozen window namei is 1.29 us against 1.39 with no checkpoint, the write 3.24 against 3.32.
+The rise is one call per checkpoint. The first foreground call that wants the mount lock after
+N installs waits 3.6-4.4 ms, which adds 0.35-0.40 us to the mean of whichever piece it lands
+in (namei in some samples, the write in others). In that window the commit worker replays N+1's
+record onto N's installed view under the mount lock, `MATERIALIZE_STEPS` (8) records per
+hold, and takes the lock again at once from its freeze loop, so the waiter gets it only when
+the replay is done. One sitting (8 samples, 24 installs): 8,082 records per install (130,131
+`Open`, 63,124 `Remove`, 707 `Create`; the removes and creates are the front end's list that
+the sample's `remove_all` settled while N was frozen), replayed in 34,256 holds, 614 ms of
+host time in total, against 11 ms for the 80,000 inode refreshes. Waits for the lock itself, the
+iteration 85 figure of about 0.3 us per acquisition, are this stall spread over a sample's
+acquisitions. Without it they are a few microseconds per sample.
+
+**Design.** The replay becomes the worker's own work, done without the mount lock, as the
+preparation's front-end apply already is (`prepare_attempt` replays `frozen.front` onto its
+copy with no lock). Under the mount lock stay only constant-time moves:
+
+1. *Install* (unchanged hold): N's next view becomes `replay_seed`, the replay copy built in
+   preparation becomes `next_files`, the materialize flag is set, as today, and the replay is
+   marked as the worker's (`replay_away`) unless the mount is D8 funded.
+2. *Take* (a short hold): the worker moves the copy out of `next_files` (when N+1 logged its
+   first record only after the preparation, there is no copy, and the worker makes one from
+   the seed here with `restart_copy`, which copies only the unfrozen state, as a holder's
+   share does after a refusal; that was two installs in three in the sittings), and moves the records logged so far out of N+1's log into a
+   segment it owns (`ReplayLog::take_records`: the page table moves, no record is copied and
+   no memory is allocated; the log stays in place and takes the next record into a new page).
+3. *Replay* (no lock): the worker applies the segment's records to the copy, oldest first,
+   with a preemption point per record. Meanwhile the foreground works on N+1's scratch view,
+   which reads N's pages, and keeps appending records to the log, as it does today while the
+   replay is pending.
+4. Steps 2 and 3 repeat while the log holds more than `REPLAY_TAIL` records
+   (`MATERIALIZE_STEPS`, 8), up to `REPLAY_ROUNDS` (4) segments. Each round's segment is
+   what the foreground logged during the previous round's replay, so the rounds shrink when
+   the worker replays faster than the foreground logs. They need not: one trace had rounds of
+   8,253 and then 7,806 records.
+5. *Tail* (short holds): the worker applies the rest from a cursor into the log, at most
+   `REPLAY_TAIL` records a hold, the bound the holders' shares had. The records stay in the
+   log, so a refusal here restarts from the seed and the log's first record, as in step 3.
+6. *Swap* (the hold that applies the last record): the worker puts the copy back as
+   `next_files` and runs the existing completion (`materialize`'s Done branch: constant
+   moves, the scratch view and N's pages go to `stale_views` and are dropped outside the
+   lock). The worker took a reference to N's front-end list at its first hold, so the
+   completion drops a count and the worker drops the list (up to 16,000 records) after the
+   lock. It wakes waiters.
+7. *Refresh* (short holds): the worker clears N's refresh list in shares of
+   `MATERIALIZE_STEPS` (about 1.1 us a hold at 0.14 us a step) right after the swap, rather
+   than leaving them to foreground acquisitions.
+
+**Rules while the replay is the worker's.** `materialize` does no replay share (a foreground
+holder skips it and does not restart a copy), and a caller refused with `ReleaseViewBusy`
+waits for the swap's wake instead of looping to help. The freeze loop runs the worker's replay
+instead of shares. The segments are N+1's record as much as the log is: the replay is whole
+only with the segments and the log applied in order.
+
+**Failure and memory.** A refused allocation during an off-lock round drops the copy outside
+the lock, records the memory wait and parks the segments in `MountState` (fixed slots, moved
+whole); the replay stays the worker's, and its next pass restarts from N's installed view
+(`restart_copy` of the seed, as the shares path does after a refusal) and applies the parked
+segments again, then the log, so a refused replay still starts from its first record
+(DEV-88(3)). Any other replay error fails the mount as `replay-open-generation`, as today. A
+mount that fails while the worker is away is seen at the next hold; the worker drops the copy
+and its segments outside the lock. A D8 funded mount (`deferred` set) keeps the shares path
+unchanged. The unfunded shares path stays as the baseline: the simulator runs it with
+`BREENFS_SIM_REPLAY_SHARES=1` and host checks with `measurement::ReplayMode::Shares`, which
+also cover the share checks the off-lock path has its own variants of.
+
+**What still takes the lock.** Freeze, install, take, the tail holds, swap and the refresh
+shares: each a constant number of moves, at most `REPLAY_TAIL` records or at most
+`MATERIALIZE_STEPS` inode refreshes, independent of the record's length, except the front
+end's landing in the swap (`Namespace::installed`, a pass over the overlay: 0-174 us at up
+to 20,100 entries; Q18). The foreground's operations still serialize among themselves on the
+mount lock, so a swap the foreground reads without the lock would save only the swap's own
+hold; that is the deviation from the ruling's example, stated in section 11.
+
+**Predictions (written before the build).** In a small-files sitting: (P1) no foreground
+call waits more than 100 us for the mount lock after an install (today one per install
+waits 3.6-4.4 ms); (P2) each piece's mean falls by the stall it carried, so the write and
+namei means each drop by 0.15-0.40 us in the samples the stall hit and the phase split shows
+no call above 1 ms in the replay phase; (P3) calls in the frozen window cost what they cost
+with no checkpoint, within 0.1 us, as today; (P4) the worker's mount-lock hold time per
+sample falls from tens of milliseconds of host time to under 2 ms.
+
+**Result (iterations 97-106).** Three defects surfaced on the way, each fixed: two installs
+in three had no replay copy (N+1's first record came after the preparation) and fell back to
+holders' shares; a freeze that moved a full front-end list did not wake the creates waiting
+on it (`front_await_freeze`), which slept to the preparation's grant settlement, 88-113 ms
+later; and the simulator resumed a parked foreground only at the worker's next device call,
+so a long CPU-only pass held the parked foreground until it ended. In the final A/B (3 alternating pairs, 24 samples
+each, load 15 falling to 11), off-lock against the shares path at the same build
+(`BREENFS_SIM_REPLAY_SHARES=1`), pooled sitting medians:
+
+| Piece | Off-lock | Shares | Off-lock by phase: no checkpoint, frozen, replay pending |
+|---|---|---|---|
+| namei | 1.61 us | 1.77 us | 1.66, 1.66, 1.49 |
+| front create | 3.09 us | 2.95 us | 2.98, 3.22, 2.92 |
+| write | 3.65 us | 3.55 us | 3.67, 3.76, 3.55 |
+| front unlink | 3.49 us | 3.89 us | (frozen only) 3.83 |
+| stat | 1.31 us | 1.27 us | (frozen only) 1.32 |
+| stat.cached | 0.38 us | 0.36 us | (frozen only) 0.38 |
+
+The replay-pending window now holds about 2,400 calls a sample, costed as calls with no
+checkpoint; under shares it held 0.3 calls a sample, the stalled one (3.9 ms for namei).
+Unlink and stat run entirely while a checkpoint is frozen in small-files, so the case has no
+"without" for them. P1: foreground waits over 100 us per sample, median 0 (max 3) against 1
+(max 18); the ones left are the freeze and install holds (100-334 us) and the landing above,
+and the largest (2.1-8.8 ms in a sample) fall on the first sample after a sitting's remount.
+P2 is not shown at this noise: off-lock is lower for namei in 2 of 3 pairs, for the front
+unlink in 2 of 3, for the write in 1 of 3 and for the front create in 1 of 3, while the host
+alone moves stat.cached 0.30-0.38 us between sittings; what did move is where the time goes,
+the replay-pending window costing what a call with no checkpoint costs. P3: frozen-window calls are within 0.1 us of no-checkpoint calls for namei and
+write; the front create's frozen mean includes its full-list waits. P4: worker lock time per
+sample 1.45 ms (max 2.94) against 3.25 ms (max 47.2). One shares sitting waited 27.4 ms per
+sample on the lock, against 0.77-0.88 ms off-lock: once the foreground runs from the install
+wake, it contends with each 8-record share.
 
 ## 7. The authoritative namespace (M2)
 
@@ -571,8 +708,9 @@ simulator with `BREENFS_SIM_FRONT=1` beside `BREENFS_SIM_JOURNAL=1`.
   tagged tree, no D8 overlay and no failure; otherwise the operation takes the tree path.
 - **Reads.** `lookup`, `stored_inode`, `inode` and readdir (`front_read_directory`: the
   tree's entries whose names the overlay does not hold, then the overlay's present names in
-  index order) consult the overlay first. Other reads and mutations settle the front end
-  first (`front_settled`).
+  index order) consult the overlay first, and so does `parent` (a listing's `..`), since the
+  front end's operations leave a directory's kind and parent as they are. Other reads and
+  mutations settle the front end first (`front_settled`).
 - **Settling does not wait.** While generation N is frozen with a front list, the open view is
   N+1's scratch fork, which lacks N's changes. Settling applies N's list to the fork
   unrecorded (N's next view holds it already, `front_frozen`), then applies N+1's own list,
@@ -580,16 +718,24 @@ simulator with `BREENFS_SIM_FRONT=1` beside `BREENFS_SIM_JOURNAL=1`.
 - **Checkpoint.** `finish_freeze` moves the list to the frozen generation;
   `prepare_attempt` applies it to the preparation copy before anything else, in order. Install
   drops the overlay entries of the installed generation.
-- **Space.** A generation's K deferred keys are priced once per generation with no walk per
-  operation: at most min(K x (h + 2), FS nodes + growth) node copies, where the FS nodes are
-  counted from the internal nodes at the generation's first front-end grant
-  (`Files::tree_nodes`) and growth is a split per 16 new keys at each level. Each operation
-  is granted the increase of that bound (`MountState::front_grant`).
+- **Space (DEV-299 round).** A generation's front-end grant is priced on the set of tree nodes
+  its changes can copy. Each object a change touches (the directory, the new or removed inode,
+  the orphan list) is walked once per generation, from the open view's root down the children
+  whose key range can hold that object's items, without reading leaves
+  (`btree::object_nodes`, `Files::front_object_nodes`); the nodes not already copied in the
+  open generation join the generation's set. The bound is that set, plus a split per 16 new keys
+  at each level, priced with the SPACE changes those copies make (`front_budget`); each
+  operation is granted the bound's increase (`MountState::front_grant`). A data write to a
+  file whose create the open generation's front end holds joins the same bound: its EXTENT keys
+  and SPACE changes are added and its data blocks granted (`front_data_grant`), rather than
+  pricing its own uncopied path (777 blocks a write while a checkpoint was frozen). Full scale:
+  about 1,100 priced nodes for 60,000 creates and 60,000 unlinks, against a bound that had
+  reached 1.63 M blocks for one generation.
 - **Bound.** At 16,384 deferred changes (`FRONT_MAX`) a create or unlink waits for the next
   freeze and then takes the front path again; the front end asks for a checkpoint at half that.
 
-Results, full scale, journal on, small-files per call (10,000 each), journal only against
-journal plus front end (iteration 50):
+Results of the first cut (iteration 50, superseded by the attribution below), full scale,
+journal on, small-files per call (10,000 each), journal only against journal plus front end:
 
 | Call | Journal only | With the front end |
 |---|---|---|
@@ -603,9 +749,108 @@ The front end removes the B-tree edit and the reservation walks from create and 
 designed. The create row (`std::fs::write`: open, write, close) does not improve, because the
 write after the create got slower: it waits on the mount lock and for installs while the
 case's checkpoints run, and it spends 6.3 us per call outside its operation span, against
-about 0 without the front end (sys.write 4.63 us, operation 5.03 us). That time is not yet attributed. stat got slower for the same
+about 0 without the front end (sys.write 4.63 us, operation 5.03 us). stat got slower for the same
 contention, as far as the counters show; its path-cache hit (23-24 locks, 1.18 us) is
 unchanged by the overlay, so the 0.62 us target needs namei work as well (10.2).
+
+**Attribution (DEV-299 round, iterations 52-61).** The 6.3 us was two things. Span times had
+been read from the host's wall clock while syscall times are on the simulator's virtual clock;
+on one clock the write's time was its `wait` (about 15 us): writes refused space while N was
+frozen, each parked until N's install. The refusals came from the front-end bound (1.63 M blocks
+for one generation) and from each write pricing its own path (777 blocks). Both are fixed
+above, and N's grants now settle at its preparation (6). Write-path stage marks
+(`write-entry`, `write-admit`, `write-pages`, `write-inode`, `write-copy`, `write-attrs`, in
+profile kernels and the simulator) attribute what remains. Per call at bc49da51a, full scale,
+journal and front end on, host load 24 to 47 (rows move 10-30% with load, 9.3):
+
+| Call | Time | Parts |
+|---|---|---|
+| open (create) | 8.19 us | namei 2.75; filesystem create 4.14 (the overlay insert with the new node and open file 1.61, the checks before the grant 1.12, finish_create_open 1.07, edited 0.34, reservation 0.34); syscall, copy-in, credentials and descriptor install 1.30 |
+| write | 3.73 us | pages 1.25, reservation 0.63, admit 0.44, copy 0.37, inode 0.36, entry 0.32, wait 0.29, attrs 0.12 (iteration 56) |
+| close | 0.31 us | |
+| unlink | 6.49 us | filesystem 4.66 (inode-edit 1.77, wait 0.80, reservation 0.70); namei and the rest 1.83 |
+| stat | 1.53 us | path-cache hit 0.72; syscall, copy-in and credentials 0.28 modeled; the rest 0.53 |
+
+Rows: create 12.07 us (target 4.9), unlink 6.51 (3.2), stat 1.530 (0.62), fsync 0.104 ms (M1's
+0.37 ms). No single part closes the gap: each of create's parts outside B-tree work is a
+microsecond or so (10.2's floor assumed 0.3 us for the overlay update and record append; the
+front create's operation is 4.1 us), and namei, the descriptor and the write are each larger
+than the row's whole budget allows. The targets are not met, so rig check 2 was not taken.
+
+The judgement run (`full`, 5 repetitions and 21 aging rounds, journal and front end on, at
+a4981b594, quiet host, load 7.61 at start): create 10.57 us (target 4.9), unlink 5.85 (3.2),
+stat 1.333 (0.62), fsync 0.104 ms (M1's 0.37 ms); flat across the aging rounds (create
+9.78-10.66, unlink 5.23-6.21); crash full set 10,216 of 10,216, ENOSPC and fault sites 0
+failures. The walk row is 53.6 ms per 10,000 files against the rig's 2.09: during the timed
+walk the simulator writes 162,133 tree nodes and runs a checkpoint, as a readdir that meets
+a frozen generation's front-end list applies that list to the open fork in the foreground
+(design 7.1, "Settling does not wait"). That is open question 17.
+
+**The walk (iterations 66-67).** Counting settles by caller during the timed walk found one per
+sample, and it came from `parent()`. It had no frozen list to apply: the walk's own 2,000
+setup creates were still the open generation's list. The VFS asks the filesystem for a
+directory's parent to fill a listing's `..`, and `parent()` ran a settling pass, so the walk's
+first opendir applied the whole list in the foreground. `parent()` now reads through the
+overlay. The `front-readdir` ENOSPC case asks the root's parent while the overlay holds
+names, and fails on the old code. At 90167a887 (`full`, journal and front end, load 6.92
+rising to 12.89 during the run), the walk is 1.878 ms per 10,000 files against the rig's
+2.0875 (-10.0%; aging rounds 1.686-2.132), with 0 node writes in the timed walk. Create
+12.06 us, unlink 6.68 and stat 1.681 are above the quiet run's 10.57, 5.85 and 1.333 because
+the load rose. Crash full 10,216/0, ENOSPC and faults 0 failures.
+
+### 7.2 Cancellation (DEV-302(5), simulator only)
+
+Also only in draft #3594. An unlink of a file whose create the open generation's deferred list
+still holds cancels that create, rather than deferring a removal for the checkpoint to apply
+after the create.
+
+- **Which creates.** The overlay keeps a birth per file the front end creates
+  (`front::Birth`): the create's index in the deferred list, its journal record number and
+  the indices of up to six later inode edits of the file (`BIRTH_EDITS`). A freeze, which
+  moves the list, and a settle, which applies it, bump the overlay's stamp and so end the
+  births made before them. An unlink cancels when the birth is current, the file has at most
+  six edits, the journal is not refused, and no journal entry written so far holds the
+  create's record (`birth.record >= records.first`, `front_cancellable`).
+- **An fsynced create is not cancelled.** An fsync that writes an entry takes the whole
+  record buffer (`JournalRecords::taken`), so after the fsync of this file or of any other
+  dirty file the create's record is below `first` and the unlink takes the ordinary front
+  path. An fsync of a clean file writes no entry and leaves the create cancellable; the
+  ENOSPC case `front-cancel` checks both.
+- **What changes.** The create becomes `Change::Vanished { dir, ino, at }` and the file's
+  edits become `Change::Cancelled`. At the checkpoint, `Vanished` advances the tree's next
+  inode number and the directory's next index and sets the directory's times
+  (`Files::front_vanished`, which refuses with EIO unless the tree's next inode number is the
+  file's), so the numbers the tree hands out next, and readdir cookies, are those a replay of
+  the journal would give; `Cancelled` applies no change. The overlay marks the name removed,
+  keeps the inode with no links, and records the directory's new size and times; the unlink
+  takes the orphan pin and forgets the cache, as the front unlink does.
+- **Appended records.** The create's and edits' journal records stay where they are (record
+  numbers are positions other births hold) and the unlink appends its `Remove` record, so a
+  recovery that replays the journal before the checkpoint runs create, edits and removal and
+  reaches the state the cancelled apply leaves. The checkpoint writes no record of its own for
+  the cancelled file.
+- **Blocks.** The file's create is not applied to the tree, so it holds no tree blocks. Its create
+  grant and any data grant stay in the open generation's ledger and settle at that
+  generation's preparation, as the front end's other grants do (7.1, "Space"); its dirty pages go
+  with the unlinked file's cache. The bound counts live changes only (`front_live`: the list
+  less its `Cancelled` entries), capped at twice FRONT_MAX entries.
+- **Checks.** The crash corpus gains ten create-and-unlink workloads (with and without data,
+  a 70,000-byte file, a re-created name, two creates, an fsynced create, a create another
+  file's fsync logged, a checkpoint between), appended after the others so their seeds stay;
+  they are recorded from a second run with no snapshot between operations, since a
+  snapshot's file reads settle the front end. Crash small: 294 of 294 with 8 cancellations.
+  Two mutants fail it: without the unlink's `Remove` record, 8 images; without the
+  directory's next index, `front-cancel`'s cookie check.
+- **Effect.** At reduced scale 6,300 of 12,012 unlinks cancel and the changes the
+  checkpoints apply drop from 30,117 to 23,880. In the sittings before #3610 (iterations
+  84-89, on the v1 image the mount converted), the base had full-list stalls, samples where
+  an unlink waited for a whole commit (unlink.fs 17-18 us), and the head had none (2.4-4.0
+  us in each sample). On the journalled image of the final sittings neither side stalls, and
+  the front unlink is 4.40-4.59 us against the base's 4.11-4.40 (design 12 Q16). At full
+  scale most unlinks come after a freeze has ended their births (6,025 of 60,006 cancel in
+  one run), since a sample's 10,000 creates fill the request threshold first; raising
+  FRONT_MAX fourfold so a sample fits in one generation made namei and the write slower
+  (iteration 86).
 
 ## 8. Memory interface (FS and memory sub-lanes)
 
@@ -780,6 +1025,33 @@ The gate at 5b6aaab (5a), quiet host (load 7.37 -> 7.92), against rig check 1's 
 Crash full 29,142/0 (journal off, the gate's configuration), ENOSPC and faults pass. Verdict:
 fail (the mmap row and three counters); six rows are quotable under 3g.
 
+### 9.5 The gate after DEV-299 (3d, 3e, 3f)
+
+- **The mmap row is reported, not gated (3d),** until M3 changes mapping: calibration skips
+  `memory.driver-mmap` rows (`"gated": false`), and the rig's headline still carries the row.
+- **The invalidation counter's window.** The rig's small-files capture (fs-before and fs-after
+  around bbench) spans the whole case: the sample directory's 100 shard directories and the case
+  directory are made before the timed loops and removed after them. The simulator now counts
+  that window too (`invalidations_whole`): 70,606 against 70,000 for the timed loops, 3 per
+  mkdir and 3 per removal (101 each). Of the rig's 70,735, 606 are therefore the case's own
+  setup and removal. In the sitting 2 captures (main, 8 samples), the remainder is 129 in the
+  quiet samples (735, 735, 735 and 741) and more where more background activity ran (749, 758,
+  871 with 11-35 commits); each sample also made 3 creates, 6 writes, 2 renames, 3 setattrs and
+  10 fsyncs outside the case directory. Profile kernels and the simulator now count
+  invalidations by site (`path_invalidations name attrs replace touch`); the simulator's whole
+  case is name 10,101, attrs 30,303, replace 30,202, touch 0. Sitting 3 (main 8cfc841dd with
+  those counters, 8 samples) gave name 10,105, attrs 30,319, replace 30,209 and touch 100 in the
+  quietest samples (70,733): the 127 beyond the case's 606 are 100 touches in each sample,
+  which the simulator does not make, and 27 from the operations outside the case directory.
+  The counter stays a fail at its exact reference.
+- **The walk row (3e).** The gate compares disk.walk with the headline of record's Breenix
+  median, 2.0875 ms per 10,000 files (hl-main-8cfc841dd-20261207-a). Sitting 3's walk profile
+  puts the row in the kernel's directory reads and opens (getdents64 7.4 us per call; user
+  time under 1% of the window), which the simulator runs. The same sitting profiled
+  659ce0706 (hl-buddy's commit): its walk is not faster (2.330 ms median against 2.147,
+  intervals overlapping), so the headline's rise from 1.546 to 1.804 is not a change on the
+  walk's path; it splits into Breenix +7.0% and Linux -4.4% between the two sittings.
+
 ## 10. M1 results
 
 ### 10.1 Against the M1 targets
@@ -905,9 +1177,17 @@ host tests run in vfs-host-tests (recovery_step.rs).
 - The front end covers regular-file create, a closed file's last unlink and those files'
   inode edits; mkdir, rmdir, rename, link, setattr and xattr settle the front end and take the
   tree path, and the path cache is still invalidated on mutation (7.1).
-- Front-end space is priced per generation from a count of the FS tree's nodes taken once per
-  generation (an internal-node walk), not from 4.2's constants alone, since the constants
-  priced each create as if it copied its own path (about 600 blocks), which the ledger refused.
+- Front-end space is priced per generation on the set of tree nodes its objects' key ranges
+  reach (one walk per object per generation, 7.1), not from 4.2's constants alone, since the
+  constants priced each create as if it copied its own path (about 600 blocks), which the
+  ledger refused; the per-generation FS node count is gone (Q15).
+- The 735 invalidations were attributed mostly off the rig (DEV-299(3f)): the simulator's
+  whole-case window and sitting 2's captures account for 606 (9.5); the sitting only splits the
+  remainder by site.
+- DEV-303(3): the checkpoint's replay moved off the mount lock, but freeze, install, take,
+  swap and the refresh shares still take it as short constant-time holds (6.1), because the
+  foreground's own operations serialize on that lock and a lock-free swap would save only one
+  hold per install.
 
 ## 12. Open questions for design review
 
@@ -932,31 +1212,109 @@ constants are confirmed against btree.rs before D10 retires.
 9. **A simulator that overlaps the checkpoint with fsync.** Done: the worker passes run on
    a second host thread that hands over at each device wait and contended lock (design 9.3,
    iterations 33-34); the gate was rerun with it.
-10. **The mmap row.** Sitting 2 took the file-map profile (9.4): it bounds the timed mmap's
-   whole syscall at 3 us but cannot split the filesystem part from the VMA work, since its
-   14 mmap calls share one syscall row. Should the next sitting add a stage mark around the
-   file's mapping hook (a profile-feature counter, as the mutation phases are), or should the
-   gate drop the mmap row until M3 changes mapping?
+10. **The mmap row.** Decided by DEV-299(3d): the gate drops the mmap row until M3 (9.5).
 11. **5a's crash mode.** Decided by DEV-298(3b): seeded random subsets per epoch and
    single-block drops of each multi-block write (11, 3.4). The result is 0 failures, so 5a
    keeps one flush per fsync.
 12. **The gate's counter references.** Decided by DEV-298(3d): sitting 2 re-measured the
    fresh sequential counters on main 35bb0df7d, and 12 publications and 24 flushes stand (9.4),
-   so the simulator's 8 and 16 are a model gap. Open: the invalidation counter's 735 events
-   outside the case are still unattributed.
-13. **The front end's create row.** create and unlink lost their B-tree edits and walks
-   (7.1), but the create row is 21.1 us at full scale against 16.4 without the front end,
-   because the following write waits and spends 6.3 us outside its operation while the case's
-   three checkpoints run (0 run there without the front end). Is the next step to attribute that
-   write time (a dirty-charge or writeback stage mark), or to move the checkpoint's own
-   foreground cost first (the worker held the mount lock 44.6 ms in the case)?
-14. **The walk row.** A readdir right after the creates no longer settles the front end
-   (`front-readdir` case), but the walk row is 59 ms per 10,000 against 1.7, since the
-   checkpoint the creates requested runs during the walk. The row has no rig reference; should
-   the gate add one before the front end is judged on it?
-15. **Front-end grants.** The per-generation bound counts the FS tree's nodes once per
-   generation. On a large tree that count is about one read per 441 nodes; is that acceptable
-   at M2, or should the count be kept current by the tree edits as SPACE's node count is?
-   Its publication trigger is `finish_metadata`'s: the outstanding grants, a frozen
-   generation's included, against half of free space; #3588 found that comparison cascades
-   checkpoints, so the checkpoint scheduler should count just the open generation's grants.
+   so the simulator's 8 and 16 are a model gap. The invalidation counter's 735 (DEV-299(3f)):
+   606 are the case's setup and removal, which the rig's window holds (9.5).
+13. **The front end's create row.** Decided by DEV-299(3b): no state lock across apply, no
+   parking until install, stage marks on the write path. Done (6, 7.1); the write is 3.7 us
+   with a 0.29 us wait, and create's row is 12.1 us, limited by parts each about a microsecond.
+14. **The walk row.** Decided by DEV-299(3e): profile main's walk rise in the next sitting and
+   add the walk row to the gate from that profile (9.5).
+15. **Front-end grants.** Decided by DEV-299(3c): the trigger counts only the open
+   generation's grants (6). The FS node count went too: grants are priced on the nodes the
+   changed objects can copy (7.1).
+16. **The M2 targets.** Decided by DEV-301(2): targets per piece, each owned and written down
+   before its work. This lane owns BreenFS's own share of create and unlink; namei,
+   descriptor and syscall, the path-cache hit and stat belong to the VFS fast-path lane
+   (fs/vfs-fastpath-20261207), whose paths this lane does not change. Written before the
+   work (Dec 7, ET afternoon), measured as the simulator's per-call parts in small-files at
+   full scale, journal and front end on, against iteration 58's values at bc49da51a:
+
+   | Piece | Simulator part | Today | Target |
+   |---|---|---|---|
+   | front create | `sys.open.create` | 4.14 us | 1.5 us |
+   | front unlink | `sys.unlink.fs` | 4.66 us | 2.33 us (half) |
+
+   Rig check 2 is taken when the pieces sum to a create at or below 6 us: this lane's front
+   create, write and close plus the VFS lane's namei and descriptor parts at their values of
+   the day. At iteration 58's values the VFS parts are 2.75 + 1.30 = 4.05 us, so the
+   filesystem's open, write and close together would have to come to 1.95 us; the write
+   (3.73 us, BreenFS's own path) is therefore part of this lane's work as well, without a
+   separate target from the ruling.
+
+   Result of the DEV-301 round at 62183c84b (iterations 68-77). Single full-scale runs move
+   25% with the host's placement of the process, so the pieces were read from small-files
+   sittings (one warmed mount, 24 samples each) as medians and as ratios to namei, which this
+   lane does not change. Nine head sittings: front create 2.33-3.35 us (ratio 1.02-1.16,
+   against 1.56 and 1.57 at 8a3ba5cc4); front unlink 3.14-4.44 us (ratio 1.11-1.65, against
+   1.71 and 1.95). Neither target is met. In the same sittings the create's sum (namei 2.2-3.0,
+   descriptor and syscall 1.07-1.31, front create, write 2.6-4.6, close 0.27-0.33 us) is
+   8.5-12.6 us, so rig check 2 was not taken. What the create still spends, each part 0.2-0.6
+   us: the mount lock, the path-cache publish (VFS), `edited`'s path-cache updates, the name
+   check, the grant, the overlay inserts and one share of close notifications. Taking out the
+   largest (the overlay inserts, about 0.6 us) leaves the create at 1.7-2.7 us, and the last
+   three code candidates (iterations 71, 72 and 74) measured no change. The unlink piece has a
+   second mode: when a sample's changes pass FRONT_MAX while a commit is in flight, unlinks
+   wait for that commit's publication (16-18 us an unlink in those samples). Those waits are publication waits (`front_await_freeze`), not mount-lock
+   contention: the foreground's mount-lock waits in the same samples are 1.6 ms. The 1.5 us
+   create looks out of reach without moving the remaining parts out of the call (the open
+   question below). Cancelling a create and its unlink in the same open generation would
+   shorten the deferred list, and with it the commits this case waits on.
+
+   The question as first asked: with the B-tree work and the waits gone, create's row is a sum of parts of
+   about a microsecond each (namei 2.75, the front create 4.14, the descriptor and syscall 1.30,
+   the write 3.73 us), and stat's 0.62 us target is below the path-cache hit plus the modeled
+   syscall entry, copy-in and credentials (0.72 + 0.28 us). Should M2's targets be re-set per
+   part (the filesystem's own operation against Linux's), with namei, descriptor and
+   path-cache work owned by the VFS lanes, or should the front end take on those parts?
+
+   Result of the DEV-302 round at a42855f3c (iterations 79-92). Kept: cancellation (7.2),
+   the grant's 64-number inode runs (C1), the create's directory-only refresh (C2) and, in the
+   simulator only, a write's part size read without the state lock (W1, a lock per write the
+   kernel does not take). The create's notification share (C3) was reverted: it moved the
+   drain into the next holder, which in `full` was the timed walk (1.8 -> 3.0 ms per 10,000).
+   Final sittings on the journalled image (2 alternating pairs, 24 samples each, load 5.5
+   rising to 11.8), base 493f503ea against head: front create 3.20 and 3.55 against 3.34 and
+   3.47 us (ratio to namei 1.95, 2.23 against 2.08, 2.11); front unlink 4.11 and 4.40 against
+   4.40 and 4.59 us (2.51, 2.77 against 2.74, 2.80); write 4.14 and 4.06 against 3.71 and 3.85
+   us (2.53, 2.55 against 2.31, 2.34). Neither target is met, and only the write moved. The
+   create's sum in the head sittings is 10.3-10.6 us (namei 1.61-1.64, descriptor and syscall
+   1.28-1.30, front create, write, close 0.31), so rig check 2 was not taken. Earlier the same
+   evening, at lower load, the sum read 6.7-7.1 us (iteration 89's sittings). In those
+   sittings and in iteration 85's, the pieces move together with whether a checkpoint runs
+   beside the foreground: a mount-lock acquisition then costs about 0.3 us (diag 6), and
+   namei, write and stat.cached rise with it. The 1.5 us create is below the sum of its
+   remaining parts in this simulator: lock 0.3-0.5, name check 0.25, the overlay and new
+   node 0.74, publish 0.41, the share 0.3, the rest 0.1-0.2 each (diag 4).
+
+   Result of the DEV-303 round (iterations 94-106). DEV-303(3) answered the 0.3 us per
+   acquisition: it was one stall per install (3.6-4.4 ms, the replay of N+1's record in
+   8-record shares under the lock) spread over a sample's acquisitions, not a per-call cost of
+   a checkpoint beside the foreground. The replay now runs on the worker without the lock
+   (6.1); calls while it is pending cost what calls with no checkpoint cost. Pooled over the
+   final A/B's off-lock sittings: open 6.48 us (namei 1.61, front create 3.09, descriptor and
+   syscall 1.78), write 3.65, close 0.31, so the create's sum is 10.4 us and rig check 2 was
+   not taken. Neither piece target is met (front create 3.09 against 1.5 us, front unlink
+   3.49 against 2.33 us).
+17. **The walk with the front end.** Decided in the lane (iterations 66-67): neither option.
+   The settle came from `parent()` (a listing's `..`) and applied the open generation's list,
+   not a frozen one. `parent()` now reads through the overlay, and the walk is 1.878 ms per
+   10,000 files with 0 node writes (7.1). The question as first asked: the walk row is 53.6 ms per 10,000 files with the front end
+   against 1.49 with the journal and front end off (iteration 59) and the rig's 2.09: a readdir during a frozen generation with a
+   front-end list settles by applying that list to the open fork in the foreground (162,133
+   node writes in the timed walk). Should readdir read through the frozen list as it reads
+   the open overlay (no settle), or should a frozen list be applied by the worker before the
+   next foreground settle needs it?
+18. **The front end's landing under the lock.** The install of a generation with no replay,
+   and the completion of one with a replay, prune the overlay of the entries the installed
+   generation holds (`Namespace::installed`: a `retain` over its names and inodes), 0-174 us
+   at up to 20,100 entries, under the mount lock (6.1). The entries it removes describe
+   changes the installed tree now holds, so the worker could prune them in bounded shares after the swap, the
+   overlay holding them (memory, and a larger map for each lookup) until it does. Should the
+   landing become a worker prune in shares, or is a pass of this size under the lock
+   acceptable until M2's namespace cache replaces the overlay (7)?
