@@ -1885,6 +1885,64 @@ fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
     assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
 }
 
+/// #3628 review Minor: a settle books the whole rise in the fork's debt from
+/// N's list as N's, so an N+1 tree edit of a node only N's list copied there
+/// (directory 2's inode: N's unlinks and the rmdir both edit it) is priced
+/// without that node. Once N lands, N+1's replay onto N's view copies the
+/// node in N+1's own transaction while N's share has left the reserved
+/// count. N+1, frozen with no edit after that, still holds a grant for each
+/// FREE block its preparation takes; short, `settle_prepared` would settle
+/// nothing and the preparation would take blocks no grant covers.
+#[test]
+fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
+    let (fs, names, inos, _node) = orphan_backlog_mount(3_628_000_001, true);
+    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    assert_eq!(fs.inner.state.lock().files.front_live(), names.len(), "the front end did not take the unlinks");
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    let (done_tx, done) = mpsc::channel();
+    let remover = fs.clone();
+    thread::spawn(move || {
+        let parent = remover.getattr(2).unwrap().attrs;
+        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+    });
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert!(state.files.front_frozen.as_ref().is_some_and(|list| state.files.front_frozen_applied == list.len()),
+            "the rmdir did not settle N's list onto the fork");
+        assert!(state.front_frozen_reserved > 0);
+    }
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    {
+        // N+1 as it freezes next, with no edit since N landed: its debt is
+        // gross (the copies its replay made and what its preparation owes),
+        // since a net FREE count here also takes in N's reclaimed orphans
+        // and released PENDING blocks.
+        let state = fs.inner.state.lock();
+        assert!(state.pending.is_none() && state.files.log.is_none() && !state.files.front_in_flight,
+            "N's install did not land N+1 on N's view");
+        assert_eq!(state.front_frozen_reserved, 0);
+        let space = state.replay_space;
+        let debt = state.metadata_debt(space, true).unwrap();
+        let (granted, reserved) = (state.grants.blocks, state.metadata_reserved);
+        println!("FRONT_SHARED_NODE debt={debt} reserved={reserved} granted={granted} copied={}",
+            state.files.files.admission_allocated());
+        assert!(debt > 0, "N+1's replay copied nothing");
+        assert!(granted >= debt, "N+1 holds {granted} blocks of grants for a debt of {debt}");
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert!(state.files.files.lookup(2, b"d").is_err());
+}
+
 /// #3625 review Major 1: the front end's unlink and create are namespace
 /// edits a readdir reply spanning batches must see. An unlink of an entry
 /// in the first batch and a create at a fresh cookie between the batches
