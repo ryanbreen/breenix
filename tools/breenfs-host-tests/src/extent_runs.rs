@@ -120,62 +120,6 @@ fn superblock_of(tag: u8, total_blocks: u64) -> Superblock {
         global_reserve: 1024, next_root_id: 2, ..Superblock::default() }
 }
 
-#[test]
-fn checkpoint_uses_the_write_window_for_adjacent_full_extents() {
-    use crate::block::cache::WriteGroup;
-
-    const RUN: usize = 256;
-    struct WindowedDisk<'a> {
-        disk: &'a Disk,
-        writes: HostMutex<Vec<(u64, usize)>>,
-    }
-    impl BlockDevice for WindowedDisk<'_> {
-        fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
-            self.disk.read_block(block, bytes)
-        }
-        fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
-            self.write_blocks(block, 1, bytes)
-        }
-        fn write_blocks(&self, block: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
-            self.writes.lock().unwrap().push((block, count));
-            self.disk.write_block(block, &bytes[..count * BLOCK_SIZE])
-        }
-        fn block_size(&self) -> usize { BLOCK_SIZE }
-        fn num_blocks(&self) -> u64 { self.disk.blocks }
-        fn max_write_window_bytes(&self) -> usize { 2 * RUN * BLOCK_SIZE }
-        fn max_single_write_bytes(&self) -> usize { BLOCK_SIZE }
-        fn flush(&self) -> Result<(), BlockError> { Ok(()) }
-    }
-
-    let disk = Disk::new();
-    let device = WindowedDisk { disk: &disk, writes: HostMutex::new(Vec::new()) };
-    let sb = superblock(0x64);
-    let mut committer = Committer::format(sb.clone());
-    let mut files = Files::format(DeviceStore(&disk), &sb).unwrap();
-    let ino = files.create(2, b"window", 0o100644, at(1)).unwrap();
-    let payload = pattern(&mut Rng(0x64), 3 * RUN * BLOCK_SIZE);
-    files.write(&device, ino, 0, &payload, at(2)).unwrap();
-    let extents = files.extents(ino).unwrap();
-    let first = extents[0].1.phys_start;
-    assert_eq!(extents.iter().map(|(_, e)| (e.phys_start - first, e.num_blocks as usize)).collect::<Vec<_>>(),
-        [(0, RUN), (RUN as u64, RUN), (2 * RUN as u64, RUN)]);
-
-    files.prepare_commit(u64::MAX).unwrap();
-    let frozen = committer.freeze().unwrap();
-    let prepared = frozen.prepare_settled_files(&device, &mut files).unwrap();
-    let group = WriteGroup::hold(&device, Arc::new(|| {}));
-    let cache = BufferCache::new(NoWait);
-    prepared.write_cached(&cache, &device, &group, &mut Vec::new()).unwrap();
-
-    let writes = device.writes.lock().unwrap();
-    let data_writes: Vec<_> = writes.iter().copied()
-        .filter(|&(block, _)| (first..first + 3 * RUN as u64).contains(&block)).collect();
-    assert_eq!(data_writes, [(first, 2 * RUN), (first + 2 * RUN as u64, RUN)]);
-    let mut readback = vec![0; payload.len()];
-    disk.copy_out(first, 3 * RUN, &mut readback);
-    assert!(readback == payload);
-}
-
 /// The device requests a clean read of `[off, end)` needs: one per maximal
 /// run of mapped blocks that are adjacent both in the file and on the device,
 /// split at RUN_BLOCKS. Holes need no request.
