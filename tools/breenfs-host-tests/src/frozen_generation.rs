@@ -1789,3 +1789,46 @@ fn a_create_retry_settles_a_front_end_create_made_while_it_waited() {
     assert!(state.files.files.lookup(2, b"g").is_ok(), "the retry did not settle the front-end create");
     assert!(state.files.files.lookup(2, b"d").is_ok());
 }
+
+/// DEV-306: a chmod of a file the open generation has not touched and a
+/// rename that replaces a file go through the front end, so neither applies
+/// the deferred creates under the mount lock first (on the rig, blogd's chmod
+/// and rename of its own files did, for tens of milliseconds, while bbench's
+/// creates waited). The checkpoint then puts both in the tree and reclaims
+/// the replaced file.
+#[test]
+fn chmod_and_rename_leave_the_deferred_creates_deferred() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 306_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let old = fs.create(2, b"old", NewNode::Regular { attrs }).unwrap();
+    let victim = fs.create(2, b"victim", NewNode::Regular { attrs }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let mut born = Vec::new();
+    for name in [&b"f0"[..], b"f1"] {
+        fs.create_open(2, name, NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+        born.push(fs.lookup(2, name).unwrap());
+    }
+    let live = fs.inner.state.lock().files.front_live();
+    fs.setattr(old, SetAttr { mode: Some(0o600), ..SetAttr::default() }).unwrap();
+    fs.rename(2, b"f0", 2, b"victim", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), live + 2, "the chmod and rename did not go through the front end");
+        assert!(state.files.files.lookup(2, b"f1").is_err(), "the chmod or rename settled the deferred creates");
+    }
+    assert_eq!(fs.getattr(old).unwrap().attrs.mode & 0o7777, 0o600);
+    assert_eq!(fs.lookup(2, b"victim"), Ok(born[0]));
+    assert!(fs.lookup(2, b"f0").is_err());
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert_eq!(state.files.files.lookup(2, b"victim"), Ok(born[0]));
+    assert_eq!(state.files.files.lookup(2, b"f1"), Ok(born[1]));
+    assert!(state.files.files.lookup(2, b"f0").is_err());
+    assert_eq!(state.files.files.stored_inode(old).unwrap().mode & 0o7777, 0o600);
+    assert!(state.files.files.stored_inode(victim).is_err(), "the replaced file was not reclaimed");
+    assert_eq!(state.files.orphans_held(), 0);
+}
