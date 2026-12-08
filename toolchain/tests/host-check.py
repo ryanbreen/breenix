@@ -67,7 +67,10 @@ def cargo_bins():
 @contextlib.contextmanager
 def userspace_build_lock():
     """Hold build.sh's lock, as scripts/build-lock.py takes it, unless this process inherits it."""
-    if os.environ.get("BREENIX_USERSPACE_BUILD_LOCK") == str(USERSPACE_BUILD_LOCK):
+    # build-lock.py exports the path as its caller spelled it, which may run through a
+    # symlink to this checkout; a second flock on the same file would wait on ourselves.
+    inherited = os.environ.get("BREENIX_USERSPACE_BUILD_LOCK")
+    if inherited and os.path.realpath(inherited) == os.path.realpath(USERSPACE_BUILD_LOCK):
         yield
         return
     USERSPACE_BUILD_LOCK.parent.mkdir(parents=True, exist_ok=True)

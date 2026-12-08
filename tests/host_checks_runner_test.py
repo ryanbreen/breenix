@@ -351,6 +351,49 @@ class Arm64InputTests(unittest.TestCase):
         python = Path(sys.executable).name
         self.assertEqual(held, [("cargo", True), (python, True), ("cargo", False)])
 
+    def test_a_lock_inherited_through_a_symlinked_checkout_is_not_taken_again(self):
+        # build-lock.py exports the path as given; the driver resolves its checkout.
+        # A second flock on the same file from this process would wait on itself.
+        import fcntl
+        path = ROOT / "toolchain/tests/host-check.py"
+        spec = importlib.util.spec_from_file_location("host_input_driver_alias", path)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+
+        with tempfile.TemporaryDirectory() as directory:
+            real = Path(directory) / "repo"
+            (real / "target").mkdir(parents=True)
+            alias = Path(directory) / "alias"
+            alias.symlink_to(real)
+            lock = real / "target/userspace-build.lock"
+            holder = os.open(alias / "target/userspace-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            real_flock = fcntl.flock
+            commands = []
+
+            def run(command, **kwargs):
+                commands.append(Path(str(command[0])).name)
+                return driver.subprocess.CompletedProcess(command, 0)
+
+            try:
+                with (
+                    patch.object(driver, "USERSPACE_BUILD_LOCK", lock),
+                    patch.object(driver, "llvm_tools",
+                                 return_value=(Path(directory) / "clang", Path(directory) / "ld.lld")),
+                    patch.object(driver.subprocess, "run", side_effect=run),
+                    # A wait here is the deadlock: fail instead of blocking.
+                    patch.object(driver.fcntl, "flock",
+                                 side_effect=lambda fd, op: real_flock(fd, op | fcntl.LOCK_NB)),
+                    patch.dict(os.environ, {"BREENIX_CC_CLANG": "/bin/sh",
+                                            "BREENIX_USERSPACE_BUILD_LOCK":
+                                            str(alias / "target/userspace-build.lock")}),
+                ):
+                    driver.build_libc("aarch64-breenix")
+            finally:
+                os.close(holder)
+
+        self.assertEqual(commands, ["cargo", Path(sys.executable).name])
+
 
 class CoverageTests(unittest.TestCase):
     def test_a_feature_a_script_builds_needs_a_profile(self):
