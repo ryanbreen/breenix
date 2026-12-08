@@ -2250,11 +2250,6 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.front_defer(Change::Remove { dir, name: copy, directory: false, at });
         Ok(())
     }
-    /// Whether `victim`'s last unlink cancels its create (design 7.2): the
-    /// open generation's front end created it, its create and inode edits
-    /// are still in the deferred list at the indices the overlay noted, and
-    /// no journal entry has taken its create's record, so no fsync (of it
-    /// or of any other file) made the create durable.
     /// Where `ino`'s create sits in the deferred list, when an edit of it
     /// can be folded into that create (design 7.3): the overlay's birth is
     /// current, so the list keeps its indices, and no edit of the file was
@@ -2271,6 +2266,11 @@ impl<W: Wait + 'static> OpenFiles<W> {
             _ => None,
         }
     }
+    /// Whether `victim`'s last unlink cancels its create (design 7.2): the
+    /// open generation's front end created it, its create and inode edits
+    /// are still in the deferred list at the indices the overlay noted, and
+    /// no journal entry has taken its create's record, so no fsync (of it
+    /// or of any other file) made the create durable.
     fn front_cancellable(&self, victim: u64) -> bool {
         let Some(birth) = self.front.as_ref().and_then(|front| front.birth(victim)) else { return false };
         birth.edits().is_some()
