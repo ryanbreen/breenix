@@ -12,12 +12,12 @@ use spin::Mutex;
 /// Name one directory by its parent's current entry, using byte names.
 /// Retain both incarnations across the separate parent and readdir operations.
 ///
-/// Every dirfd- or cwd-relative pathname walk names each ancestor of its
-/// start this way (`namespace_walk::ancestry`). A scan of the parent decodes
-/// its entries until the child's, so its cost grows with the parent's size.
+/// A dirfd- or cwd-relative pathname walk names each ancestor of its start
+/// this way (`namespace_walk::ancestry`). A scan of the parent decodes its
+/// entries until the child's, so its cost grows with the parent's size.
 /// The name a scan found is kept as a hint, and a later call uses it once a
 /// lookup of that name in the parent still finds this directory: a directory
-/// has one name, so that lookup proves the hint. A hint a rename or removal
+/// has one name, so that lookup confirms the hint. A hint a rename or removal
 /// made stale fails the lookup, and the scan runs as before.
 pub fn parent_name(node: &VNode) -> Result<(Arc<VNode>, Vec<u8>), Errno> {
     let fs = &node.filesystem;
@@ -106,7 +106,8 @@ fn hint_slot(mount: usize, ino: u64) -> usize {
 }
 
 /// The hinted name of `node` in `parent`, once a lookup confirms it. A slot
-/// another CPU holds counts as no hint: callers never wait on this table.
+/// another CPU holds counts as no hint, so a caller takes `try_lock` and
+/// does not wait on this table.
 fn hinted_name(node: &VNode, parent: u64) -> Option<Vec<u8>> {
     // Copied out under the slot's lock; allocated and looked up after it.
     let mut bytes = [0u8; HINT_NAME_MAX];
@@ -128,8 +129,9 @@ fn hinted_name(node: &VNode, parent: u64) -> Option<Vec<u8>> {
     Some(owned)
 }
 
-/// Keep `name` as `node`'s hint in `parent`. A refused copy, a longer name or
-/// a held slot keeps nothing; the next call scans again.
+/// Keep `name` as `node`'s hint in `parent`. After a refused copy, a longer
+/// name or a held slot, the slot keeps its previous hint and the next call
+/// for `node` scans again.
 fn keep_hint(node: &VNode, parent: u64, name: &[u8]) {
     let mut kept = Vec::new();
     if name.len() > HINT_NAME_MAX || kept.try_reserve_exact(name.len()).is_err() {

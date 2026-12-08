@@ -75,7 +75,8 @@ Mutation: with the hint disabled, the second count is 1 and the test fails.
 One sitting on 2026-12-08, 06:00-06:25 ET, at a 1-minute load of 3.4-4.0. It ran the full
 default round in headline order: paired mode, 3 pairs of 12, each half with its own Linux run.
 - Before: origin/main 71da810d7, in a detached worktree (run walkround-before-20261207).
-- After: this branch at 7cf3bab6a (run walkround-after-20261207).
+- After: this branch at 7cf3bab6a (run walkround-after-20261207). The commits after it
+  change only this document and doc comments in `kernel/src/fs/vfs/names.rs`.
 
 Both trees were built on the PGO K5 pin RIG.md names. Each cell is the rig's paired median
 (Breenix over Linux), with the exact 95% percentile-bootstrap interval of the median of the
