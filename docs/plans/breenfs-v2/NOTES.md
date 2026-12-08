@@ -618,6 +618,66 @@ the rig. Iterations 114 onward; the rig record is `rig-check-3.md`.
   profiles without observer frames), `verify.sh REPO TAG`, `predict3.sh PAIRS OUT`,
   `build3.sh` (both rig halves), `sitting3.sh` (RC3_LETTER).
 
+## DEV-306 round (2026-12-08)
+
+Brief: DEV-306(3), attribute create's fast and slow samples, fix the slow group's cause and then
+the largest remaining piece (one commit each), then rig check 4 (`rig-check-4.md`).
+
+- **Merge.** origin/main 2386bff6f (#3621, #3620) merged as c5953c12c; the carved files were
+  already main's. origin/main 52a797650 (#3623: fork-claim follow-ups, RIG.md's toolchain
+  inputs moved out of the pruned caches) merged as 50196695e.
+- **What the receipts already say** (rig check 3, both halves). Linux's creates are 4.0-4.2 us in
+  all 48 samples and Breenix's stat 0.60-0.77 us in 46 of 48, so the slow group is not host speed.
+  The 4 creates above 24 us are the samples with a publication (600-800 device writes, 2-4
+  flushes); the slow group's other samples (7.5-13.3 us) include samples with no device write at
+  all (head 14, 16, 20, 23), so a publication during the create phase is not the whole cause.
+  The slow group gathers in runs (head 11-16 and 19-24, base 13-16 and 19-21) rather than at
+  random, so it follows state that lasts across samples.
+- **Profile sitting, prediction (written before it).** main 2386bff6f, profile kernel,
+  `small-files` 24 samples, each profiled, with the per-sample BreenFS spans. Predicted: the
+  split reproduces (at least 4 samples above 7.5 us and 4 below 6.8 us, profile-scaled), and the
+  slow samples' extra time sits in the spans that run while a frozen generation is in flight
+  (write admission's replay share, foreground lock wait and materialize), not in the front
+  end's namespace or room pieces (the allocator) or its check (the path-cache probe).
+- **Profile sitting, result** (`rc4-prof-main-2386bff-20261208-a`, one hold of the bench lock,
+  24 samples). The split reproduced: 8 samples at 6.0-7.0 us per create, 16 at 7.6-15.3 us. The
+  prediction's direction was wrong: the slow samples' extra time is mount-lock waiting (create
+  wait 4-7.5 us per file in the slow samples against 0.03 in the fast ones, and write admission
+  2.3 against 0.24), and the holder is not the checkpoint. It is another process's `fchmod`:
+  in the 24 samples the guest's log daemon (`blogd`, its append's `fchmod` and `fchown`) and
+  pid 1 ran 2,775 and 1,894 PC samples in `fchmod`, against 116 in `fchmodat`, 49 in `rename`
+  and 5 in `linkat`. Neither setattr nor rename was a front-end operation, so each one settled
+  the whole deferred list (`front_settled`, up to 16,384 changes and a frozen list to the
+  scratch fork) under the mount lock before it ran: single holds of up to 139 ms.
+  In sample 2 the `fchmod` window is 71.7 ms long and holds no bbench PC sample. Whether a
+  sample is slow is whether such a hold lands in its create phase; in the fast samples it lands
+  in the unlinks (unlink wait 4.5 us per file, the 14-16 us unlink samples) or the removal.
+  Materialization (3 ms at most) and the commit's install (0.1 ms) are not the cause. `ctxcount.py`,
+  `split.py` and `timeline.py` in the round's cache directory.
+- **Fix 1 (671f52a20): setattr and file rename go through the front end.** A setattr of an
+  unstaged inode edits the overlay inode and defers a `Change::Inode`; a rename whose source is
+  a regular file (no victim, or a closed one-link regular victim with no pending trim) edits
+  both names, both directories and the source in the overlay and defers a `Change::Rename`,
+  with the destination bucket's room checked first (`front_rename_room`). Directory sources,
+  exchanges, staged directories and open or multi-link victims still settle. Deviation from
+  the brief: the fix extends the front end to two more operations rather than changing the
+  create path, because the slow group's cause is outside create. Checks: crash full 0 failures
+  in 11,113 (516 front renames, 180 front inode edits, from a new `Chmod` op in CORE and two
+  cancel cases); the host test `chmod_and_rename_leave_the_deferred_creates_deferred` fails on
+  the old code; six kernel builds with 0 warnings; ARM64 stack budgets pass.
+- **Fix 2: none.** Deviation from the brief: no second fix commit, because no remaining piece
+  was both the largest and removable. The simulator (no log daemon, so it shows the post-fix
+  shape) has a tail of its own on main and on fix 1 alike: 2-3 of 24 samples at 20-35 us,
+  where the checkpoint after the previous sample's directory removal (which settled its
+  unlinks) is still in flight when the creates start, so the list reaches FRONT_MAX and creates
+  wait about 120 ms for its publication. Raising FRONT_MAX to 4 times the request (request kept
+  at 8,192) did not remove it: 3 of 24 samples stayed slow, now waiting on space-reservation
+  pressure (a create's declined grant settles and waits 208 ms) or in write admission (205 ms).
+  Reverted. The per-file pieces of the fast samples on the rig (create.operation 2.52 us:
+  namespace 1.02 with the node's five allocations 0.59, finish 0.74, check 0.39; write 2.12:
+  pages 0.75, reservation 0.48) are each below 0.8 us and spread, as DEV-305 found; the
+  descriptor, namei and path-cache share is the VFS lane's.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
