@@ -183,7 +183,13 @@ pub const TALLY_NAME_PROBE: usize = 6;
 pub const TALLY_ATTR_PROBE: usize = 7;
 pub const TALLY_ALLOC: usize = 8;
 pub const TALLY_LOCK: usize = 9;
-const TALLIES: usize = 10;
+/// BreenFS node reads (DEV-304(3)): from a transaction's private or pooled
+/// copy, from the decoded-node cache (or a pass's held set), and decoded from
+/// block bytes because neither had it.
+pub const TALLY_NODE_PRIVATE: usize = 10;
+pub const TALLY_NODE_HIT: usize = 11;
+pub const TALLY_NODE_DECODE: usize = 12;
+const TALLIES: usize = 13;
 /// The ARM64 syscall numbers whose clean calls are tallied.
 const NR_NEWFSTATAT: u64 = 79;
 const NR_GETPID: u64 = 172;
@@ -226,6 +232,9 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "nfs.attr-probe",
     "nfs.alloc",
     "nfs.lock",
+    "nfs.node-private",
+    "nfs.node-hit",
+    "nfs.node-decode",
     "nfs.calls",
     "getpid.preempt",
     "getpid.irq-mask",
@@ -237,6 +246,9 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "getpid.attr-probe",
     "getpid.alloc",
     "getpid.lock",
+    "getpid.node-private",
+    "getpid.node-hit",
+    "getpid.node-decode",
     "getpid.calls",
     "dents.preempt",
     "dents.irq-mask",
@@ -248,6 +260,9 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "dents.attr-probe",
     "dents.alloc",
     "dents.lock",
+    "dents.node-private",
+    "dents.node-hit",
+    "dents.node-decode",
     "dents.calls",
     "open.preempt",
     "open.irq-mask",
@@ -259,6 +274,9 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "open.attr-probe",
     "open.alloc",
     "open.lock",
+    "open.node-private",
+    "open.node-hit",
+    "open.node-decode",
     "open.calls",
     "cal.preempt-pair",
     "cal.irq-mask-pair",

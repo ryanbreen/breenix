@@ -802,6 +802,8 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
         }
         if let Some(pending) = self.pending.as_ref().and_then(Weak::upgrade).filter(|p| p.is_pending()) {
             if let Some(bytes) = pending.node(ptr.addr) {
+                #[cfg(all(target_arch = "aarch64", feature = "profile", not(test)))]
+                crate::profile::tally(crate::profile::TALLY_NODE_DECODE);
                 // A failed publication can leave these bytes off disk.
                 let decoded = if self.decoded.in_pass() {
                     btree::decode_verified_node::<false>(bytes, ptr)
@@ -815,8 +817,12 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
             }
         }
         if let Some(node) = self.decoded.get(ptr) {
+            #[cfg(all(target_arch = "aarch64", feature = "profile", not(test)))]
+            crate::profile::tally(crate::profile::TALLY_NODE_HIT);
             return node;
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile", not(test)))]
+        crate::profile::tally(crate::profile::TALLY_NODE_DECODE);
         if self.decoded.in_pass() {
             // No-wait pass (design 7.2): not BufferCache::read_verified,
             // whose admission ticket queues even a hit behind another

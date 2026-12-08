@@ -280,14 +280,23 @@ impl<S: NodeStore> NodeStore for View<'_, S> {
 
     fn read_node(&self, ptr: BlockPtr) -> Result<Arc<Node>, btree::Error> {
         if let Some(node) = self.private(ptr.addr) {
+            #[cfg(all(target_arch = "aarch64", feature = "profile", not(test)))]
+            crate::profile::tally(crate::profile::TALLY_NODE_PRIVATE);
             self.base.fetch_work()?;
             return read_private(node, ptr);
         }
         if let Some(copy) = self.pool.and_then(|pool| pool.copy(ptr)) {
+            #[cfg(all(target_arch = "aarch64", feature = "profile", not(test)))]
+            crate::profile::tally(crate::profile::TALLY_NODE_PRIVATE);
             return Ok(copy.clone());
         }
         if let Some((key, node)) = self.reads.borrow().as_ref().and_then(|reads| reads.get(&ptr.addr)) {
-            if *key == ptr { self.base.fetch_work()?; return Ok(node.clone()); }
+            if *key == ptr {
+                #[cfg(all(target_arch = "aarch64", feature = "profile", not(test)))]
+                crate::profile::tally(crate::profile::TALLY_NODE_HIT);
+                self.base.fetch_work()?;
+                return Ok(node.clone());
+            }
         }
         let node = self.base.read_node(ptr)?;
         if let Some(reads) = self.reads.borrow_mut().as_mut() {
