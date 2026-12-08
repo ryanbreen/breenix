@@ -332,17 +332,17 @@ impl Drop for Span<'_> {
     }
 }
 fn now() -> u64 {
-    #[cfg(not(test))]
-    {
-        super::monotonic_ns()
-    }
     #[cfg(test)]
     {
+        // Host tests leave the kernel clock unset. The simulator installs
+        // virtual time, which must include a parked writer's modeled wait.
+        let now = super::monotonic_ns();
+        if now != 0 {
+            return now;
+        }
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        START
-            .get_or_init(std::time::Instant::now)
-            .elapsed()
-            .as_nanos() as u64
-            + 1
+        START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64 + 1
     }
+    #[cfg(not(test))]
+    super::monotonic_ns()
 }

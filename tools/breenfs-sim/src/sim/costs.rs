@@ -92,6 +92,36 @@ pub const DEVICE: Device = Device {
     flush_ns_per_request: 33_100.0,
 };
 
+/// Inputs from the single fresh sequential sample at a0e9ae9c6. Keep this
+/// capture's flush latency out of the older, mixed-workload device model.
+pub fn sequential_profile() -> bool {
+    std::env::var_os("BREENFS_SIM_SEQUENTIAL_PROFILE").is_some_and(|value| value == "1")
+}
+
+pub const SEQUENTIAL_DIRTYABLE_FRAMES: u64 = 1_911_580 / 4;
+
+// Guest page-cache writes use the kernel's frame allocator and direct map.
+// The simulator uses the host-test frame stand-ins. Their inode-edit span
+// took 261 ms against 156 ms for the same 1 GiB of new pages in the guest.
+pub const GUEST_PAGE_EDIT_FACTOR: f64 = 156.0 / 261.0;
+
+// In the guest the write syscalls took 633 ms, including 525 ms inside
+// BreenFS. Price the syscall's staging copy and allocation per MiB, less
+// syscall entry/exit, which is already charged separately.
+pub const GUEST_WRITE_STAGING_NS_PER_MIB: u64 = 105_000;
+
+pub const SEQUENTIAL_DEVICE: Device = Device {
+    // The profile counted 1,107 requests over 1,027.4 MiB in 114.81 ms.
+    // Retain the standing per-request cost and price the rest per MiB.
+    write_ns_per_mib: (114_810_000.0 - 1_107.0 * DEVICE.write_base_ns) / 1_027.4,
+    // The root's 14 checkpoint flushes took 151.265 ms. This is a capture
+    // of one host backing file, including its long writeback flushes.
+    flush_base_ns: 151_265_000.0 / 14.0,
+    flush_ns_per_mib: 0.0,
+    flush_ns_per_request: 0.0,
+    ..DEVICE
+};
+
 /// Guest work the host build does not execute, from profile
 /// bfs2-rc1-prof-221f5a8-20261206 (rig check 1's sitting; design 9.3). A
 /// profile tally (an IRQ mask pair and an atomic add) costs 4.1-6.2 ns there
