@@ -96,7 +96,7 @@ Fix: the worker replays after `finish_publication` returns (in `commit_generatio
 5.404], unlink 5.658 [5.455, 6.264], stat 1.190 [1.121, 1.295], fsync 0.214 [0.122, 0.269], walk
 1.911 [1.823, 2.362]) are kept for the record; sitting b repeats both halves.
 
-## Predictions for sitting b (written 22:28 ET, before it)
+## Predictions for sitting b (written 22:24 ET, before it)
 
 Sitting b measures a new pair: origin/main 4ab9c4c54 (merged into the branch at dd580df17:
 #3614's sequential-write calibration, #3617, the CRC loop) against dd580df17, which carries the

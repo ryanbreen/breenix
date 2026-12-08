@@ -4,11 +4,13 @@ Working notes for BreenFS v2 (operator-approved option B, ruling DEV-295): a log
 authoritative in-memory namespace and a unified page cache. This file holds the decisions,
 numbers and deviations as the work goes. The plan itself is written separately.
 
-On main (DEV-299(3a)) the journal is on by default and the front end is not present: its
-notes below (front.rs, `BREENFS_SIM_FRONT`, the `front_*` functions) describe draft #3594, and
-the notes on the rig check's build switch (`BREENIX_BREENFS_JOURNAL=1`) and
-`BREENFS_SIM_JOURNAL=1` describe the draft before the journal landed. `profile_rig.py
---samples` also stays in the draft.
+On main (DEV-299(3a)) the journal is on by default. The front end, the checkpoint's off-lock
+replay and cancellation reach main in the carve `fs/breenfs-front-20261207` (DEV-304(4)), with
+the front end on by default for writable journalled mounts; the simulator turns it off with
+`BREENFS_SIM_FRONT=0`. Notes below that say `BREENFS_SIM_FRONT=1` turns it on describe draft
+#3594 before the carve, and the notes on the rig check's build switch
+(`BREENIX_BREENFS_JOURNAL=1`) and `BREENFS_SIM_JOURNAL=1` describe the draft before the journal
+landed. `profile_rig.py --samples` stays in the draft.
 
 ## The simulator (tools/breenfs-sim)
 
@@ -315,7 +317,7 @@ keep main's version of the overlapping files. State for a fresh session:
 - **Simulator tools added:** `sys.<call>.<part>` (open.namei, open.create, unlink.fs,
   stat.cached); `holds.<label>` (mount-lock holds by phase); `invalidations_whole` and
   `invalidation_sites_whole` in the sitting's per-sample JSON. Cache-directory helpers
-  (`~/Library/Caches/fastr-rollout/2026-12-07/breenfs-v2/`): `runfull.sh NAME [env]`,
+  (the lane's local cache directory): `runfull.sh NAME [env]`,
   `runchecks.sh NAME [SET]`, `scripts/attr.py RUN.json`, `kbuild.sh`, `scripts/invdelta.py
   SITTING_DIR CASE` (counter deltas per sample of a sitting's captures), `scripts/hlrows.py`
   (both headlines' rows).
@@ -361,7 +363,7 @@ front unlink (`sys.unlink.fs`) 4.66 -> 2.33 us. Iterations 68-77.
   bimodal: mode B is the deferred list reaching FRONT_MAX during the unlinks while a commit
   is in flight, and those unlinks wait for its publication (16-18 us each; the sitting
   detail's `holds.*` and `locks.*` show the mount lock is not what they wait on). Scripts in
-  `~/Library/Caches/fastr-rollout/2026-12-07/breenfs-v2/m2f/`: `sitab.sh NAME A B [pairs]
+  the lane's local cache directory `m2f/`: `sitab.sh NAME A B [pairs]
   [rounds]`, `sitpieces.py`, `headsum.py`, `stalls.py`, `spans.py OP`, `keys.py REGEX`,
   `profile.sh NAME` with `tree.py SAMPLE REGEX`, and `rundiag.sh` for temporary splits.
 - **Result at 62183c84b (nine sittings):** front create 2.33-3.35 us (namei ratio
@@ -529,7 +531,27 @@ front end if create or unlink moves and no row moves up. Iterations 107-112; the
   verdict; walk was predicted up 17-26% and the rig shows no change.
 - **Carve.** `fs/breenfs-front-20261207` from origin/main 4ab9c4c54: this branch's diff with the
   front end on by default, the test-build switch removed, and the simulator's
-  `BREENFS_SIM_FRONT=0` to turn it off.
+  `BREENFS_SIM_FRONT=0` to turn it off. Opened ready as #3618 at 787d78759. The draft keeps the
+  front end off by default and its build switch until #3618 lands and main is merged in here.
+- **Orphan backlog with the front end on (found by the carve's host tests).** #3613's test
+  failed with the front end on: 0 tree orphans where it expected 1,025. A front-end unlink of a
+  closed file defers its tree edit, so the tree gains no ORPHAN or INODE item for lookups to
+  descend, and the checkpoint that applies the removes reclaims them in the same preparation.
+  The fsync ask (`ORPHAN_BACKLOG`) therefore covers only the unlinks the front end declines
+  (open files, more than one link, more than one ROOT, staging, a failed mount), and the
+  front end's own ask at `FRONT_REQUEST` bounds the deferred removes. The test now runs on a
+  mount without the front end (it drops the empty namespace before any operation, as a mount
+  with `front::FEATURE` off never builds one); a second test checks the front end's side: 1,025
+  deferred unlinks, no tree orphan and no ask at the fsync, none left after their checkpoint.
+  Unlinking open files instead was tried and does not test the same thing: those orphans take
+  the priced path, and one checkpoint reclaimed 8 of 1,025.
+- **Front-end counters in `full` follow host load.** The `front:` line of `full` sums the
+  threaded rows and aging rounds as well as the crash set. Over the same front-end code, 3 runs
+  read: 6,019 cancellations and 323 full-list waits while a host-test build of ours ran beside
+  it; 115,987 and 0 at a host load near 25 from other work; 100,680 and 80 with nothing of ours
+  beside it (the carve's final checks, load 7.7-11). The crash set's own counters (10,698
+  creates, 8 cancelled) are the same in 3 of 3. These counters are not a quotable measure of
+  the front end; the rig and the sitting are.
 - **Tools** (cache `rc2/`): `predict.sh PAIRS DIR` (simulator sittings shaped like a rig half,
   both commits), `simsit.py`, `build2.sh` and `build_pgo.py` (PGO rig builds of both trees),
   `gate.sh SECS` (the start gate), `sitting.sh` (RC2_LETTER), `paired_boot.py`, `samples.py RUN`
