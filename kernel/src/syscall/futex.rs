@@ -701,9 +701,8 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
         return Some((group, uaddr));
     }
     // A shared word's key translates through the caller's tables, under its
-    // mapping lock, which a fork copying them holds. A fork claims the space
-    // before it waits for that lock, so the lookup does not wait for the
-    // claim (`leaf_under_mapping_lock`).
+    // mapping lock, which a fork copying them holds exclusive, so the lookup
+    // skips the copy wait (`leaf_under_mapping_lock`).
     let physical = {
         let mapping = space.read();
         let addr = VirtAddr::new(uaddr);

@@ -13,6 +13,7 @@ use crate::memory::frame_allocator::{
     acquire_leaf_mapping, allocate_frame_leased, deallocate_leaf_frame, FrameLease, FrameOwner,
     LeafMappingClass, ReturnOutcome,
 };
+use crate::memory::fork_copy::CopyChecked;
 use crate::memory::layout::USER_STACK_REGION_END;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
@@ -602,7 +603,7 @@ impl crate::memory::table_reclaim::TableOps for ReclaimTables<'_> {
             .position(|lease| lease.frame().start_address() == child)
             .expect("reclaim table lost its lease");
         // SAFETY: PROCESS_MANAGER excludes software walkers/mutators, and
-        // assert_unclaimed excludes the fork's outside-lock copy. Hardware
+        // assert_not_copying excludes the fork's outside-lock copy. Hardware
         // walkers are drained by flush before release consumes this lease.
         (unsafe { descriptors(parent) })[index].store(0, Ordering::Release);
         self.0.tables.leases.swap_remove(lease_index)
@@ -686,7 +687,7 @@ impl crate::memory::table_prepare::BuildOps for PrepareTables<'_> {
         use crate::memory::table_prepare::Child;
         // SAFETY: the walk starts at this address space's root and descends
         // through its own table descriptors, under PROCESS_MANAGER, with the
-        // fork's copy excluded (assert_unclaimed).
+        // fork's copy excluded (assert_not_copying).
         let raw = (unsafe { descriptors(table) })[index].load(Ordering::Relaxed);
         if raw == 0 {
             return Child::Absent;
@@ -834,30 +835,27 @@ pub(crate) enum AbandonReason {
     AlreadyTerminated,
 }
 
+/// The mutators start with `assert_not_copying`, and the software readers
+/// with `await_copy`: `fork_copy::CopyChecked`'s own bodies, which the host
+/// checks drive. The copy holds this table's page-table lock, which the other
+/// callers hold too, so a mutator reaching a copy is the copying CPU changing
+/// its own parent or a path without the lock, not a race to lose quietly, and
+/// a reader waits only on a path without the lock. A claim that is only
+/// waiting for the locks neither refuses nor waits
+/// (docs/plans/fork-claim-20261208.md). A holder of the mapping lock reads
+/// with `leaf_under_mapping_lock` and `next_mapped_page_under_mapping_lock`,
+/// which skip the wait: the copy holds that lock exclusive, so such a holder
+/// does not find one.
+impl CopyChecked for ProcessPageTable {
+    fn copy_root(&self) -> u64 {
+        self.level_4_frame.start_address().as_u64()
+    }
+}
+
 impl ProcessPageTable {
     /// Frames owned by this address space's page tables, including its root.
     pub fn table_frames(&self) -> usize {
         1 + self.tables.leases.len()
-    }
-
-    /// Refuse to change a table a fork is copying (`memory::fork_copy`). The
-    /// copy holds this table's page-table lock, which the other callers
-    /// hold too, so reaching this during a copy is the copying CPU changing
-    /// its own parent or a path without the lock, not a race to lose
-    /// quietly. A claim that is only waiting for the locks does not refuse
-    /// (docs/plans/fork-claim-20261208.md).
-    fn assert_unclaimed(&self) {
-        crate::memory::fork_copy::assert_no_copy(self.level_4_frame.start_address().as_u64());
-    }
-
-    /// Wait out a fork another CPU is copying this table in before reading
-    /// its descriptors in software, since the copy lowers them in place
-    /// (`memory::fork_copy`). A caller holding the page-table lock does not
-    /// find one, so this waits only for a path without the lock. A holder
-    /// of the mapping lock reads with `leaf_under_mapping_lock` and
-    /// `next_mapped_page_under_mapping_lock`, which do not wait at all.
-    fn await_copy(&self) {
-        crate::memory::fork_copy::wait_for_copy(self.level_4_frame.start_address().as_u64());
     }
 
     /// Create a new page table for a process (ARM64 version)
@@ -1090,7 +1088,7 @@ impl ProcessPageTable {
 
     /// Transfer bindings without allocation when exec or exit supersedes the root.
     pub(crate) fn retain_file_vmas(&mut self, vmas: &mut super::vma_index::VmaIndex) {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         assert!(self.retired_vmas.is_empty());
         // User mappings end at exit/exec, before wait4 can observe completion.
         // Retired PTEs retain their own frame references through the grace
@@ -1103,7 +1101,7 @@ impl ProcessPageTable {
     /// leaves retain their own frame references until root reclamation, so
     /// release its file bindings without retaining inode or writer custody.
     pub(crate) fn release_exec_file_vmas(&mut self) {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         self.retired_vmas.clear();
     }
 
@@ -1491,7 +1489,7 @@ impl ProcessPageTable {
     /// Chunks made before a refusal stay, empty, as chunks do until teardown.
     pub(crate) fn prepare_user_range(&mut self, start: u64, end: u64) -> Result<(), &'static str> {
         use crate::memory::table_prepare;
-        self.assert_unclaimed();
+        self.assert_not_copying();
         if start >= end || end > USER_STACK_REGION_END {
             return Err("User range outside the user address space");
         }
@@ -1541,7 +1539,7 @@ impl ProcessPageTable {
         frame: PhysFrame<Size4KiB>,
         flags: PageTableFlags,
     ) -> Result<(), &'static str> {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         log::trace!(
             "ProcessPageTable::map_page called for page {:#x}",
             page.start_address().as_u64()
@@ -1751,7 +1749,7 @@ impl ProcessPageTable {
         &mut self,
         page: Page<Size4KiB>,
     ) -> Result<ReleasedLeaf, &'static str> {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         let page_addr = page.start_address().as_u64();
         let record = self.leaves.search(page_addr).ok_or_else(|| {
             crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
@@ -1793,7 +1791,7 @@ impl ProcessPageTable {
         bounds: core::ops::Range<u64>,
     ) -> usize {
         self.await_copy();
-        self.assert_unclaimed();
+        self.assert_not_copying();
         let root = self.level_4_frame.start_address();
         crate::memory::table_reclaim::reclaim_range(
             &mut ReclaimTables(self),
@@ -1808,7 +1806,7 @@ impl ProcessPageTable {
     /// whose descriptor and custody record disagree. The caller flushes and
     /// releases a returned leaf, as for `unmap_page_deferred`.
     pub(crate) fn revoke_page(&mut self, page: Page<Size4KiB>) -> Result<Revoked, RevokeFailed> {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         let recorded = self.leaves.search(page.start_address().as_u64()).is_some();
         let mapped = self.mapper.translate_page(page).is_ok();
         match (recorded, mapped) {
@@ -1909,7 +1907,7 @@ impl ProcessPageTable {
     /// mapping; its current descriptor supplies the frame identity so a CoW
     /// replacement does not change the record's ownership key.
     pub(crate) fn release_mapped_leaves(&mut self) {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         if self.leaves.released {
             return;
         }
@@ -1938,7 +1936,7 @@ impl ProcessPageTable {
     /// slots consume an independent audit budget; user-leaf releases consume
     /// the caller's frame budget, which is also used by table retirement.
     pub(crate) fn release_mapped_leaves_bounded(&mut self, budget: &mut u32) -> RetireProgress {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         if self.leaves.released {
             return RetireProgress::Complete;
         }
@@ -2010,7 +2008,7 @@ impl ProcessPageTable {
         page: Page<Size4KiB>,
         new_flags: PageTableFlags,
     ) -> Result<(), &'static str> {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         if self.root_slot_custody(page.start_address().as_u64()) == RootSlotCustody::Inherited {
             crate::trace_count!(crate::tracing::providers::teardown::PT_ROOT_SLOT_REFUSED);
             return Err("Cannot update flags in an inherited root page-table slot");
@@ -2146,7 +2144,7 @@ impl ProcessPageTable {
     /// handler that reacquires it. The ordinary data-abort path shares this
     /// implementation, including break-before-make and leaf retirement.
     pub(crate) fn resolve_cow_write(&mut self, far: u64, pid: u64) -> bool {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         use crate::memory::cow_stats;
         use crate::memory::cow_stats::work;
         use crate::memory::frame_metadata::frame_is_shared;
@@ -2154,11 +2152,10 @@ impl ProcessPageTable {
         let page: Page<Size4KiB> = Page::containing_address(faulting_addr);
         let mut lap = cow_stats::Lap::start();
 
-        // No wait for a fork's copy: the claim was absent above, and the
-        // caller holds either PROCESS_MANAGER, under which a claim cannot appear,
-        // or the mapping lock, without which no copy runs. A fault holding
-        // that lock must not wait for a claim the copy holds while it waits
-        // for the lock (`leaf_under_mapping_lock`).
+        // No wait for a fork's copy: `assert_not_copying` found no copy above,
+        // and a copy cannot start while the caller holds this table's page-table
+        // lock or owns the table, since the copy holds that lock throughout
+        // (`leaf_under_mapping_lock`).
         let (old_frame, old_flags) = match self.leaf_under_mapping_lock(page) {
             Some(info) => info,
             None => {
@@ -2292,9 +2289,9 @@ impl ProcessPageTable {
     /// `get_page_info` without waiting out a fork's copy, for a caller that
     /// holds this address space's mapping lock, shared or exclusive. A fork
     /// lowers the descriptors only while it holds that lock exclusive
-    /// (`ForkCopy::copy`), so a holder reads them unchanged by any copy. It
-    /// must not wait for a claim either: a fork takes its claim before it asks
-    /// for the mapping lock and keeps it while it waits for the holder.
+    /// (`ForkCopy::copy`), so a holder reads them unchanged by any copy and
+    /// has no copy to wait for. A fork may hold its claim while it waits for the
+    /// holder; no reader waits for a claim (`memory::fork_copy`).
     pub(crate) fn leaf_under_mapping_lock(
         &self,
         page: Page<Size4KiB>,
@@ -2487,7 +2484,7 @@ impl ProcessPageTable {
     /// unmap pages that might conflict with the new program.
     #[allow(dead_code)]
     pub fn clear_userspace_for_exec(&mut self) -> Result<(), &'static str> {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         log::debug!("clear_userspace_for_exec: Clearing common userspace regions");
 
         // Clear the standard userspace regions that programs typically use
@@ -2520,7 +2517,7 @@ impl ProcessPageTable {
         start_addr: VirtAddr,
         end_addr: VirtAddr,
     ) -> Result<(), &'static str> {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         log::debug!(
             "Unmapping user pages from {:#x} to {:#x}",
             start_addr.as_u64(),
@@ -2576,7 +2573,7 @@ impl ProcessPageTable {
     /// this address space is no longer live. Work is resumable and the root is
     /// always attempted last, after every intermediate-table lease is consumed.
     pub(crate) fn retire_bounded(&mut self, pid: u64, budget: &mut u32) -> RetireProgress {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         match self.tables.disposition {
             Disposition::Retired => return RetireProgress::Complete,
             Disposition::Undecided => {
@@ -2638,7 +2635,7 @@ impl ProcessPageTable {
     /// custody. The caller supplies the shared retirement budget, and old exec
     /// roots remain resumable through the ordinary exit pipeline.
     pub(crate) fn cleanup_for_exec(&mut self, pid: u64, budget: &mut u32) -> RetireProgress {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         if self.release_mapped_leaves_bounded(budget) != RetireProgress::Complete {
             return RetireProgress::Budgeted;
         }
@@ -2648,7 +2645,7 @@ impl ProcessPageTable {
 
 impl Drop for ProcessPageTable {
     fn drop(&mut self) {
-        self.assert_unclaimed();
+        self.assert_not_copying();
         // A retired root was unregistered before its frame went back, and the
         // address may already be a new space's root. Any other disposition
         // keeps the frame, so the address cannot be reissued and the entry

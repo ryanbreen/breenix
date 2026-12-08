@@ -215,6 +215,11 @@ impl ProcessPageTable {
     pub fn get_page_info(&self, page: HostPage) -> Option<(Frame, Flags)> {
         self.pages.get(&page.start_address().as_u64()).copied()
     }
+    /// No fork copies this table, so the read under the mapping lock is the
+    /// same lookup.
+    pub fn leaf_under_mapping_lock(&self, page: HostPage) -> Option<(Frame, Flags)> {
+        self.get_page_info(page)
+    }
     pub fn map_page(
         &mut self,
         page: HostPage,
