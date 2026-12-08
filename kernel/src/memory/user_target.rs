@@ -8,7 +8,10 @@
 //! copy and the exec teardown take the lock exclusive, and a fault changes
 //! only an absent or copy-on-write entry, not a present, writable one, so the
 //! frames resolved in the run stay their pages' frames and stay writable by
-//! the process until `end`, which forgets them.
+//! the process until `end`, which forgets them. The run reads the page
+//! tables without waiting for a fork's copy claim: the fork holds that claim
+//! while it waits for the run's lock, and cannot copy until it has the lock
+//! (`ProcessPageTable::leaf_under_mapping_lock`).
 //! claim-lint:ok: kernel/src/syscall/mmap.rs and kernel/src/syscall/memory_advice.rs take `change_current`; kernel/src/process/manager.rs ForkCopy::copy takes `change`.
 //!
 //! A page whose frame is not one a read may write
@@ -73,7 +76,8 @@ impl<'a> UserPages<'a> {
             if at >= area_end {
                 area_end = direct_area_end(mapping, at)?;
             }
-            let (frame, flags) = table.get_page_info(Page::<Size4KiB>::containing_address(VirtAddr::new(at)))?;
+            let (frame, flags) =
+                table.leaf_under_mapping_lock(Page::<Size4KiB>::containing_address(VirtAddr::new(at)))?;
             direct_entry(flags).then(|| frame.start_address().as_u64())
         });
     }

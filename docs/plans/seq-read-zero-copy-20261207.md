@@ -84,7 +84,11 @@ run that holds the mapping lock. The run's bytes land in frames that were
 mapped writable for the whole run. A change made between runs is seen by the
 next `begin`, which resolves the frames again. An unmapped or read-only page no
 longer qualifies, so the staged piece reports EFAULT, as a read racing an
-`munmap` does today. A fork is excluded in the same way. A fork between runs
+`munmap` does today. A fork is excluded in the same way. A run reads the page
+tables without waiting for a fork's copy claim, because a fork takes the claim
+before it asks for the mapping lock and keeps it while it waits for the run
+(review of #3615); `tests/mapping_lock_copy_wait_structure.rs` holds the run
+to `ProcessPageTable::leaf_under_mapping_lock`. A fork between runs
 leaves the parent's pages copy-on-write, so they do not qualify until the
 staged piece's write fault gives the parent its own copy. The direct copy does
 not write the child's frames.

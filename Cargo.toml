@@ -820,6 +820,9 @@ name = "namei_component_cost"
 name = "net_lock_structure"
 
 [[test]]
+name = "mapping_lock_copy_wait_structure"
+
+[[test]]
 name = "net_rx_claim"
 
 [[test]]
