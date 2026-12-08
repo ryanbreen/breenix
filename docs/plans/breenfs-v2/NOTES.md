@@ -686,6 +686,39 @@ the largest remaining piece (one commit each), then rig check 4 (`rig-check-4.md
   them in one round. No ready PR; fix 1 stays on #3594. Next: attribute that tail (which
   checkpoint it is, what it writes, and why its write runs inside the next sample's creates).
 
+## DEV-307 round (2026-12-08)
+
+Brief: DEV-307(4), attribute and fix create's checkpoint-overlap tail, then measure fix 1 and the
+tail's fix with 5 pairs (`rig-check-5.md`), and carve both if create moves.
+
+- **Merges.** origin/main 82d108368 (#3622) as edcb5a52f; origin/main 45e2dd5f9 (#3626, the
+  DEV-307(7) minors) as 08c0baf2c. Both clean.
+- **Simulator fault first** (df5b0994b). A foreground parked on a lock got its turn back only at
+  the worker's next device call, so a create that met the freeze hold waited out the whole
+  preparation (about 126 ms) as mount-lock wait. My DEV-306 note that the tail is "creates wait
+  about 120 ms for FRONT_MAX's publication" was right about the wait, but some of the samples it
+  was read from were this fault. Fixed by handing the turn over at the worker's next event once
+  it holds no lock (a Release is observed before the unlock).
+- **Attribution** (rc5 cache: `diag_wait.py`, `diag_full.py`, `diag_site.py`, `diag_grant.py`,
+  `tl.py`, `tailkeys.py`). The tail's create wait is `front_await_freeze`: FRONT_MAX reached
+  (each file is a create and the write's inode edit, so 10,000 files are 20,000 changes) while a
+  small generation (837-6,148 changes) publishes. That generation was frozen at N's install
+  because `finish_metadata`'s `open_grants_due` had raised the request: bbench's rmdir of the
+  sample directory, made while N (about 16,000 changes) was frozen, settled N's list onto the
+  scratch fork and was charged the fork's whole debt, 72 blocks for each of N's changes (the
+  fork's per-orphan estimate), 591,000-1,575,000 blocks against a trigger of about 970,000.
+  Journal space, the allocator and the mount lock are not it (no journal request site fired, no
+  refusal, lock waits as in the fast samples).
+- **Fix 2** (2d79e13c5). The debt N's list adds to the fork counts as reserved and as N's
+  (`front_frozen_reserved`) until N's changes land. Host test
+  `a_tree_edit_is_not_charged_the_frozen_front_lists_debt` fails on the old code (the rmdir is
+  refused space and waits for N's paused publication; 20 s watchdog) and passes on the fix.
+  Simulator, 4 alternating pairs of rig-shaped sittings: tails 13/96 -> 0/96, checkpoints per
+  sample 1.52 -> 1.07.
+- **Not taken.** Merging a file's inode edits into its deferred create would halve the list's
+  growth (FRONT_MAX would hold 16,384 files rather than 8,192), but with fix 2 the list no
+  longer reaches FRONT_MAX in the simulator, so it is not this round's fix.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
