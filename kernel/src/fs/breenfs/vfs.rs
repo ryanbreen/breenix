@@ -218,6 +218,40 @@ pub mod measurement {
     }
     /// Replayed changes and refreshed inodes since the last take (x11c M2).
     pub fn take_materialized() -> u64 { MATERIALIZED.with(|n| n.replace(0)) }
+    /// The checkpoint's phase, for the simulator's per-call split (design
+    /// 6.1): 0 no checkpoint, 1 frozen (freeze to install), 2 installed with its
+    /// replay or refresh pending.
+    static PHASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    pub(super) fn phase(phase: u64) { PHASE.store(phase, core::sync::atomic::Ordering::Relaxed); }
+    pub fn checkpoint_phase() -> u64 { PHASE.load(core::sync::atomic::Ordering::Relaxed) }
+    /// Who replays N+1's record after an install, per mount (design 6.1).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u8)]
+    pub enum ReplayMode {
+        /// The worker, without the mount lock, at the end of the publication.
+        Away = 0,
+        /// Holders' shares under the mount lock, as before 6.1 and as a D8
+        /// funded mount still does: the simulator's A/B baseline.
+        Shares = 1,
+        /// The worker's replay, left to a later `replay_away` call, so a
+        /// check can act inside the window or refuse its allocations.
+        Deferred = 2,
+    }
+    pub fn set_replay_mode<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, mode: ReplayMode) {
+        fs.inner.replay_mode.store(mode as u8, core::sync::atomic::Ordering::Release);
+    }
+    pub(super) fn replay_mode<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> ReplayMode {
+        match fs.inner.replay_mode.load(core::sync::atomic::Ordering::Acquire) {
+            1 => ReplayMode::Shares,
+            2 => ReplayMode::Deferred,
+            _ => ReplayMode::Away,
+        }
+    }
+    /// The worker's off-lock replay (`replay_off_lock`), as its freeze loop
+    /// runs it.
+    pub fn replay_away<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> Result<(), crate::fs::errno::Errno> {
+        fs.replay_off_lock()
+    }
     pub(super) fn materialized() { MATERIALIZED.with(|n| n.set(n.get() + 1)); }
     // Host-only observations for coordinator E24 ledger 544. Disabled unless
     // the cost replay explicitly takes events; no guest code is generated.
@@ -314,6 +348,10 @@ pub mod measurement {
     pub fn journal_region<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> Option<(u64, u64)> {
         fs.inner.state.lock().journal.as_ref().map(|journal| (journal.start, journal.blocks))
     }
+    /// The names the front end's overlay holds (design 7).
+    pub fn front_names<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> usize {
+        fs.inner.state.lock().files.front.as_ref().map_or(0, |front| front.len().0)
+    }
     /// The journal's next entry: its virtual position and sequence number.
     pub fn journal_head<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> Option<(u64, u64)> {
         fs.inner.state.lock().journal.as_ref().map(|journal| (journal.head(), journal.next_seq()))
@@ -336,6 +374,7 @@ pub mod measurement {
         let pool = alloc::sync::Arc::clone(from.inner.state.lock().dirty_charge.pool());
         let mut state = to.inner.state.lock();
         assert_eq!(state.dirty_charge.charge.charged(), 0, "the mount already holds a charge");
+        *to.inner.write_pool.lock() = pool.clone();
         state.dirty_charge = super::DirtyMount::new(pool, to.inner.signal.clone()).unwrap();
     }
     /// How often writers parked on `fs`'s dirty limit.
@@ -384,10 +423,24 @@ pub mod measurement {
         let observed = fs.inner.signal.worker.epoch();
         as_worker(fs, || fs.commit_due(now_ns)).map(|worked| (worked, fs.inner.signal.worker.epoch() != observed))
     }
+    /// The address of the mount's state lock, as its lock events name it
+    /// (tools/breenfs-sim tells it from the device's publication lock).
+    pub fn state_lock<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> usize {
+        &fs.inner.state as *const _ as usize
+    }
     /// The worker's wake epoch: a change asks the worker for a pass, as the
     /// kernel worker's wait sees it (tools/breenfs-sim schedules passes).
     pub fn worker_epoch<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
         fs.inner.signal.worker.epoch()
+    }
+    /// The mount's commit signal, by the address its `CommitWait` events
+    /// carry, and its waiters' epoch: a parked caller's wake, as the kernel's
+    /// wait sees it (tools/breenfs-sim resumes the parked foreground there).
+    pub fn waiter_signal<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> usize {
+        alloc::sync::Arc::as_ptr(&fs.inner.signal) as usize
+    }
+    pub fn waiter_epoch<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
+        fs.inner.signal.epoch()
     }
     /// The reservation ledger as an admission refusal reports it: blocks
     /// charged, the open generation's grant blocks, durable free blocks and
@@ -897,6 +950,11 @@ struct Mount<W: Wait + 'static> {
     events: Arc<NodeEvents>,
     path_cache: Arc<PathCache>,
     costs: Costs,
+    /// Host checks: the dirty pool this mount charges, read by
+    /// `write_part_bytes` without the state lock, as the kernel reads its
+    /// one pool; `share_dirty_pool` replaces it.
+    #[cfg(test)]
+    write_pool: Mutex<Arc<DirtyPool>>,
     state: MountLock<MountState<W>>,
     device: Arc<dyn BlockDevice>,
     owner: Option<WritableOwner>,
@@ -939,6 +997,10 @@ struct Mount<W: Wait + 'static> {
     // (`measurement::sync_waits_for_worker`).
     #[cfg(test)]
     host_sync_waits: AtomicBool,
+    // Host checks and the simulator: who replays after an install
+    // (`measurement::ReplayMode`).
+    #[cfg(test)]
+    replay_mode: core::sync::atomic::AtomicU8,
     mapping_passes: AtomicU64,
     mapping_pages_evicted: AtomicU64,
     mapping_requests_dropped: AtomicU64,
@@ -1085,6 +1147,14 @@ struct MountState<W: Wait + 'static> {
     publication_trim: Option<u64>,
     // The next record of the log the replay applies to `next_files`.
     replay_cursor: ReplayCursor,
+    // The commit worker owns the replay (design 6.1): it takes `next_files`
+    // and N+1's records and replays them without this lock, so holders do
+    // no replay share. Set at install, cleared at the swap or a failure.
+    replay_away: bool,
+    // N+1's records the worker took out of the log, oldest first, parked
+    // here after a refusal: a restart applies them again before the log
+    // (DEV-88(3)). Empty while the worker holds them, or with no refusal.
+    replay_segments: [ReplayLog; REPLAY_ROUNDS],
     // Frozen N whose preparation the heap refused, unchanged since its
     // freeze, until memory frees (DEV-88(3)). Its receipts keep waiting.
     parked: Option<Box<FrozenGeneration<W>>>,
@@ -1481,6 +1551,13 @@ type StaleViews<W> = (FilesView<W>, Option<Arc<FrozenPages>>, Option<FilesView<W
 /// install (x11c M2). A holder's own call records at most a few changes, so
 /// the replay still gains on the record.
 const MATERIALIZE_STEPS: usize = 8;
+/// Segments of N+1's record the commit worker takes and replays without the
+/// mount lock before the swap (design 6.1).
+const REPLAY_ROUNDS: usize = 4;
+/// Records the worker replays under one hold once its rounds end: a log at
+/// most this long is not taken for another round. The holders' shares had
+/// the same bound (`MATERIALIZE_STEPS`).
+const REPLAY_TAIL: usize = MATERIALIZE_STEPS;
 /// Orphans past the floor at which an fsync's journal entry asks the worker
 /// for a checkpoint (DEV-302(4)). Only checkpoint preparation reclaims an
 /// orphan; until then its ORPHAN and INODE items stay in the FS tree that
@@ -1494,6 +1571,30 @@ const ORPHAN_BACKLOG: usize = 1024;
 const ORPHAN_LIMIT: usize = 16 * 1024;
 /// Maximum detached node notifications processed per retain-open hold (E24 607).
 pub(crate) const RETAIN_OPEN_STEPS: usize = 8;
+/// The front end's bound on one generation's deferred changes (design 7,
+/// 4.2): at it, a create or unlink waits for the next freeze, which moves
+/// the list to the frozen generation, and then takes the front path again.
+const FRONT_MAX: usize = 16384;
+/// Deferred changes at which the front end asks for a checkpoint: half the
+/// bound, so the list rarely reaches it while a checkpoint runs.
+const FRONT_REQUEST: usize = FRONT_MAX / 2;
+/// Tree items a create changes (INODE, DIR_ENTRY, DIR_INDEX, the parent's
+/// INODE) and an unlink (those, the victim's INODE and its ORPHAN item).
+const FRONT_CREATE_KEYS: u64 = 4;
+const FRONT_UNLINK_KEYS: u64 = 5;
+// New inode numbers a front-end create prices together (`front_grant`).
+const FRONT_INODE_RUN: u64 = 64;
+/// New keys per split of a node at one level, at worst: a 16 KiB node
+/// holds about 200 of a create's items at 80 bytes, half of that after a
+/// split, and an unlink adds one ORPHAN item; 16 leaves a wide margin.
+const FRONT_KEYS_PER_SPLIT: u64 = 16;
+/// What a front-end operation did: finished, declined with the exclusion,
+/// or found the deferred list at FRONT_MAX (`MountState::front_full`).
+enum FrontStep<'a, W: Wait + 'static> {
+    Done(Result<(), Errno>),
+    Declined(MountGuard<'a, MountState<W>>),
+    Full(MountGuard<'a, MountState<W>>),
+}
 /// The open generation's Files view (E24 coordinator 597/601). Normally it is
 /// the mount's transaction. While generation N is frozen, N+1 runs on a
 /// scratch fork of N's frozen view (`log` is Some): its changes describe N+1
@@ -1508,6 +1609,39 @@ struct OpenFiles<W: Wait + 'static> {
     // journal entry, encoded as journal records. Some only on a mount with
     // a journal region.
     journal: Option<JournalRecords>,
+    // BreenFS v2 front end (design 7): the open generation's namespace and
+    // inode changes held ahead of the B-trees, and those changes in order,
+    // which the checkpoint applies to its preparation copy. Some only on a
+    // writable journalled mount with `front::FEATURE` on.
+    front: Option<super::front::Namespace>,
+    front_deferred: Vec<Change>,
+    // Entries of `front_deferred` a cancellation emptied (`Cancelled`),
+    // which the list's bound does not count (design 7.2).
+    front_cancelled: usize,
+    // A frozen generation N carries front-end changes. The open view is the
+    // scratch fork of N's frozen view until N's install (and N+1's replay
+    // after it) swaps N's next view in, and the fork lacks them. Settling
+    // applies `front_frozen` to the fork first, unrecorded, since N's next
+    // view holds them already; `front_frozen_applied` counts those applied.
+    front_in_flight: bool,
+    front_frozen: Option<Arc<Vec<Change>>>,
+    front_frozen_applied: usize,
+    // Tree items the open generation's deferred changes edit, the objects
+    // whose items they are and the tree nodes those objects' key ranges
+    // span, which its front-end grants are priced on
+    // (`MountState::front_grant`), and the keys of the frozen generation's
+    // list, which the same checkpoint tree grows by first.
+    front_keys: u64,
+    front_space: u64,
+    front_objects: OrderedSet<u64>,
+    front_nodes: OrderedSet<u64>,
+    // New inode numbers whose items the bound priced together, one walk per
+    // FRONT_INODE_RUN creates (`MountState::front_grant`).
+    front_inodes: core::ops::Range<u64>,
+    front_frozen_keys: u64,
+    // A generation installed while N+1's replay was pending: its overlay
+    // entries leave once the open view holds them (`MountState::materialize`).
+    front_installed: Option<u64>,
 }
 /// Encoded journal records not yet in an entry (design 2.3), with their
 /// record numbers (design 3.7): `bytes` holds records `first..first +
@@ -1594,7 +1728,7 @@ impl Change {
         use super::journal_apply::Record;
         let record = match *self {
             Self::Inode { ino, before, after } => Record::Inode { ino, before, after },
-            Self::Touch { .. } | Self::Open { .. } | Self::Retain(_) => return,
+            Self::Touch { .. } | Self::Open { .. } | Self::Retain(_) | Self::Vanished { .. } | Self::Cancelled => return,
             Self::Snapshot { ref name, read_only, id } => Record::Snapshot { name, read_only, id },
             Self::CreateRoot { ref name, at, id } => Record::CreateRoot { name, at, id },
             Self::RenameRoot { ref from, ref to } => Record::RenameRoot { from, to },
@@ -1635,6 +1769,15 @@ impl ReplayLog {
     fn watched(recorded: Arc<AtomicBool>) -> Self { Self { recorded: Some(recorded), ..Self::new() } }
     fn len(&self) -> usize { self.len }
     fn is_empty(&self) -> bool { self.len == 0 }
+    /// The records logged so far, as a log of their own, oldest first. The
+    /// page table moves and no memory is allocated; this log keeps its watch
+    /// and takes its next record into a new page (design 6.1).
+    fn take_records(&mut self) -> ReplayLog {
+        ReplayLog { pages: core::mem::take(&mut self.pages), len: core::mem::replace(&mut self.len, 0), recorded: None }
+    }
+    fn iter(&self) -> impl Iterator<Item = &Change> {
+        self.pages.iter().flatten()
+    }
     /// Room for `additional` (at most one page) more records in the last page.
     fn make_room(&mut self, additional: usize) -> Result<(), ops::Error> {
         debug_assert!(additional <= REPLAY_PAGE_RECORDS);
@@ -1725,6 +1868,12 @@ enum Change {
     // A batch of a pending trim, run before the file grows (DEV-97(3)).
     TrimStep { ino: u64 },
     Xattr { ino: u64, name: Vec<u8>, value: Option<Vec<u8>>, at: Time },
+    // A front-end create its unlink cancelled in the open generation (design
+    // 7.2), in the create's place, and a cancelled file's inode edit. Only
+    // in deferred lists and the replay log: the journal keeps the create's
+    // and the unlink's records, which replay to the same state.
+    Vanished { dir: u64, ino: u64, at: Time },
+    Cancelled,
 }
 impl Change {
     // Read in place: a refused replay starts again from the log's first
@@ -1777,6 +1926,8 @@ impl Change {
             // N's preparation may have run batches already; this one trims what is left.
             Self::TrimStep { ino } => files.trim_step(ino).map(|_| ()),
             Self::Xattr { ino, ref name, ref value, at } => files.xattr(ino, name, value.as_deref(), at),
+            Self::Vanished { dir, ino, at } => files.front_vanished(dir, ino, at),
+            Self::Cancelled => Ok(()),
         }
     }
 }
@@ -1812,19 +1963,385 @@ impl<W: Wait + 'static> OpenFiles<W> {
         if self.log.is_none() && self.journal.is_none() { return; }
         let change = change();
         if let Some(journal) = self.journal.as_mut() { change.journal(journal); }
+        self.log_change(change);
+    }
+    /// N+1's replay record of `change`, while a generation is frozen; the
+    /// room was reserved (`make_room`).
+    fn log_change(&mut self, change: Change) {
         let Some(log) = self.log.as_mut() else { return; };
         if let Some(bounds) = self.replay_bounds.as_mut() {
             match &change {
                 Change::Create { target, .. } => {
                     bounds.growing_edits = bounds.growing_edits.saturating_add(3 + u64::from(target.is_some()));
                 }
-                Change::Inode { .. } | Change::Open { .. } | Change::Retain(_) => (),
+                Change::Inode { .. } | Change::Open { .. } | Change::Retain(_) | Change::Vanished { .. } | Change::Cancelled => (),
                 // The tighter bound covers simple creates and first writes.
                 // Other mutations can alter their replay paths and debt.
                 _ => self.replay_bounds = None,
             }
         }
         log.push_back(change);
+    }
+    // BreenFS v2 front end (design 7). Reads below take the overlay first;
+    // method resolution prefers them to FilesView's through Deref.
+    fn front_inode(&self, ino: u64) -> Option<Inode> {
+        self.front.as_ref()?.inode(ino)
+    }
+    /// The deferred changes a checkpoint applies (`Cancelled` excluded).
+    fn front_live(&self) -> usize {
+        self.front_deferred.len() - self.front_cancelled
+    }
+    /// Whether the front end holds changes the open view's tree lacks.
+    fn front_pending(&self) -> bool {
+        !self.front_deferred.is_empty() || self.front_frozen_unapplied()
+    }
+    fn front_frozen_unapplied(&self) -> bool {
+        self.front_in_flight && self.front_frozen.as_ref().is_some_and(|list| self.front_frozen_applied < list.len())
+    }
+    /// N's front-end changes are in the open view's tree (`front_in_flight`).
+    fn front_landed(&mut self) {
+        self.front_frozen_keys = 0;
+        self.front_in_flight = false;
+        self.front_frozen = None;
+        self.front_frozen_applied = 0;
+    }
+    /// A mutation that edits the tree directly needs the tree to hold each
+    /// earlier change: the caller settled the front end first.
+    fn front_guard(&self) -> Result<(), ops::Error> {
+        if self.front_pending() { Err(ops::Error::EIO) } else { Ok(()) }
+    }
+    fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, ops::Error> {
+        if let Some(front) = &self.front {
+            match front.name(dir, name) {
+                super::front::Name::Present(ino) => return Ok(ino),
+                super::front::Name::Absent => return Err(ops::Error::ENOENT),
+                super::front::Name::Unknown => {}
+            }
+        }
+        self.files.lookup(dir, name)
+    }
+    fn stored_inode(&self, ino: u64) -> Result<Inode, ops::Error> {
+        match self.front_inode(ino) {
+            Some(inode) => Ok(inode),
+            None => self.files.stored_inode(ino),
+        }
+    }
+    fn inode(&self, ino: u64) -> Result<Inode, ops::Error> {
+        match self.front_inode(ino) {
+            Some(inode) if inode.nlink == 0 && !self.files.inode_open(ino) => Err(ops::Error::ENOENT),
+            Some(inode) => Ok(inode),
+            None => self.files.inode(ino),
+        }
+    }
+    /// Room for an operation's overlay entries and deferred changes, taken
+    /// before it changes anything.
+    fn front_reserve(&mut self, names: usize, inodes: usize) -> Result<(), ops::Error> {
+        self.front.as_mut().ok_or(ops::Error::EINVAL)?.reserve(names, inodes).map_err(|_| ops::Error::ENOMEM)?;
+        self.front_deferred.try_reserve(1).map_err(|_| ops::Error::ENOMEM)
+    }
+    /// A change the overlay already shows: its journal record now, its tree
+    /// edit at the checkpoint (or at materialization). The room was reserved.
+    fn front_defer(&mut self, change: Change) {
+        if let Some(journal) = self.journal.as_mut() { change.journal(journal); }
+        self.front_deferred.push(change);
+    }
+    /// A name's inode number for a front-end operation that checked the
+    /// directory under the same lock: the overlay, then the tree's bucket.
+    fn front_lookup(&self, dir: u64, name: &[u8]) -> Result<u64, ops::Error> {
+        if let Some(front) = &self.front {
+            match front.name(dir, name) {
+                super::front::Name::Present(ino) => return Ok(ino),
+                super::front::Name::Absent => return Err(ops::Error::ENOENT),
+                super::front::Name::Unknown => {}
+            }
+        }
+        self.files.lookup_entry(dir, name)
+    }
+    /// A create's name check through the front end: the overlay, then one
+    /// read of the tree's bucket for a name the overlay does not hold.
+    fn front_vacant(&self, dir: u64, name: &[u8]) -> Result<(), ops::Error> {
+        let front = self.front.as_ref().ok_or(ops::Error::EINVAL)?;
+        let removed = match front.name(dir, name) {
+            super::front::Name::Present(_) => return Err(ops::Error::EEXIST),
+            super::front::Name::Absent => true,
+            super::front::Name::Unknown => false,
+        };
+        self.files.front_vacant(dir, name, removed)
+    }
+    /// A regular file's create through the front end, after `front_vacant`
+    /// under the same mount lock: the checks the tree edit makes, then the
+    /// overlay takes the name, the inode and the parent's new size and
+    /// times. `parent` is the directory's inode as read under that lock.
+    /// `prepare` runs before any change.
+    #[allow(clippy::too_many_arguments)]
+    fn front_create(
+        &mut self,
+        dir: u64,
+        name: &[u8],
+        mut parent: Inode,
+        inode: Inode,
+        at: Time,
+        prepare: impl FnOnce(u64, Inode) -> Result<(), ops::Error>,
+    ) -> Result<u64, ops::Error> {
+        let local = self.front_next_inode();
+        if parent.mode & 0o170000 != 0o040000 || parent.nlink == 0 {
+            return Err(ops::Error::ENOTDIR);
+        }
+        let (ino, birth) = self.files.front_birth(dir, inode, at, local)?;
+        let index = parent.next_index;
+        parent.next_index = parent.next_index.checked_add(1).ok_or(ops::Error::EMLINK)?;
+        parent.size = parent.size.checked_add(1).ok_or(ops::Error::EIO)?;
+        parent.mtime = at;
+        parent.ctime = at;
+        let key = super::front::Namespace::name_key(dir, name).map_err(|_| ops::Error::ENOMEM)?;
+        let copy = self.copy(name)?;
+        self.front_reserve(1, 2)?;
+        prepare(ino, birth)?;
+        let (position, record) = (self.front_deferred.len(), self.journal.as_ref().map_or(0, JournalRecords::next));
+        let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+        front.set_name(key, Some(ino), index);
+        front.set_born(ino, birth, position, record);
+        front.set_inode(dir, parent);
+        front.take_inode(0, local);
+        super::front::counters::add(&super::front::counters::CREATES, 1);
+        self.front_defer(Change::Create { dir, name: copy, inode, target: None, at, ino });
+        Ok(ino)
+    }
+    /// A non-directory's last unlink through the front end: the overlay
+    /// takes the name's removal, the victim's nlink 0 and the parent's new
+    /// size and times. The caller checked the victim (closed, one link).
+    /// `inode` and `parent` are the victim's and the directory's inodes as
+    /// read under the same mount lock.
+    #[allow(clippy::too_many_arguments)]
+    fn front_unlink(&mut self, dir: u64, name: &[u8], victim: u64, mut inode: Inode, mut parent: Inode, at: Time)
+        -> Result<(), ops::Error>
+    {
+        if inode.nlink != 1 || inode.mode & 0o170000 == 0o040000 {
+            return Err(ops::Error::EINVAL);
+        }
+        super::ops::valid_name(name)?;
+        inode.nlink = 0;
+        inode.ctime = at;
+        parent.size = parent.size.checked_sub(1).ok_or(ops::Error::EIO)?;
+        parent.mtime = at;
+        parent.ctime = at;
+        let key = super::front::Namespace::name_key(dir, name).map_err(|_| ops::Error::ENOMEM)?;
+        let copy = self.copy(name)?;
+        self.front_reserve(1, 2)?;
+        let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+        front.set_name(key, None, 0);
+        front.set_inode(victim, inode);
+        front.set_inode(dir, parent);
+        super::front::counters::add(&super::front::counters::UNLINKS, 1);
+        self.front_defer(Change::Remove { dir, name: copy, directory: false, at });
+        Ok(())
+    }
+    /// Whether `victim`'s last unlink cancels its create (design 7.2): the
+    /// open generation's front end created it, its create and inode edits
+    /// are still in the deferred list at the indices the overlay noted, and
+    /// no journal entry has taken its create's record, so no fsync (of it
+    /// or of any other file) made the create durable.
+    fn front_cancellable(&self, victim: u64) -> bool {
+        let Some(birth) = self.front.as_ref().and_then(|front| front.birth(victim)) else { return false };
+        birth.edits().is_some()
+            && self.journal.as_ref().is_some_and(|records| !records.refused && birth.record >= records.first)
+    }
+    /// A last unlink that cancels the file's create (`front_cancellable`):
+    /// the create's place in the deferred list takes `Vanished` (the
+    /// directory's index and times and the inode number advance as the
+    /// create's did), the file's inode edits become `Cancelled`, and the
+    /// unlink defers only the directory's inode change, so the checkpoint
+    /// writes no inode, entry or orphan for the file. The journal takes the
+    /// unlink's record as usual: with the create's record still unwritten,
+    /// a replay applies both or neither. The caller checked the victim as
+    /// for `front_unlink`.
+    #[allow(clippy::too_many_arguments)]
+    fn front_cancel(&mut self, dir: u64, name: &[u8], victim: u64, mut inode: Inode, mut after: Inode, at: Time)
+        -> Result<(), ops::Error>
+    {
+        if inode.nlink != 1 || inode.mode & 0o170000 == 0o040000 {
+            return Err(ops::Error::EINVAL);
+        }
+        super::ops::valid_name(name)?;
+        let before = after;
+        inode.nlink = 0;
+        inode.ctime = at;
+        after.size = after.size.checked_sub(1).ok_or(ops::Error::EIO)?;
+        after.mtime = at;
+        after.ctime = at;
+        let birth = self.front.as_ref().and_then(|front| front.birth(victim)).ok_or(ops::Error::EIO)?;
+        let edits = birth.edits().ok_or(ops::Error::EIO)?;
+        let created_at = match self.front_deferred.get(birth.create) {
+            Some(Change::Create { dir: created_in, name: created, ino, at, target: None, .. })
+                if *ino == victim && *created_in == dir && created[..] == *name => *at,
+            _ => return Err(ops::Error::EIO),
+        };
+        if edits.iter().any(|&index| !matches!(self.front_deferred.get(index),
+            Some(Change::Inode { ino, .. } | Change::Touch { ino, .. }) if *ino == victim))
+        {
+            return Err(ops::Error::EIO);
+        }
+        let key = super::front::Namespace::name_key(dir, name).map_err(|_| ops::Error::ENOMEM)?;
+        let copy = self.copy(name)?;
+        self.front_reserve(1, 2)?;
+        for &index in edits {
+            self.front_deferred[index] = Change::Cancelled;
+        }
+        self.front_deferred[birth.create] = Change::Vanished { dir, ino: victim, at: created_at };
+        let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+        front.set_name(key, None, 0);
+        front.set_inode(victim, inode);
+        front.end_birth(victim);
+        front.set_inode(dir, after);
+        super::front::counters::add(&super::front::counters::UNLINKS, 1);
+        super::front::counters::add(&super::front::counters::CANCELLED, 1);
+        if let Some(journal) = self.journal.as_mut() {
+            Change::Remove { dir, name: copy, directory: false, at }.journal(journal);
+        }
+        self.front_cancelled += edits.len();
+        // Neither `Vanished` nor this change moves the directory's size, so
+        // the tree's size is right after each change. The unlink sets the
+        // directory's times only; an inode change of the same directory at
+        // the list's end takes them instead of a new entry, since a merge of
+        // the two sets the same fields to the same values.
+        let times = |previous: Inode| Inode { mtime: at, ctime: at, ..previous };
+        match self.front_deferred.last_mut() {
+            Some(Change::Inode { ino, after: last, .. }) if *ino == dir => *last = times(*last),
+            _ => self.front_deferred.push(Change::Inode { ino: dir, before, after: times(before) }),
+        }
+        Ok(())
+    }
+    /// A directory listing through the overlay (design 7): the tree's
+    /// entries whose names the overlay does not hold, then the overlay's
+    /// present names in index order. A front-end create takes the parent's
+    /// next index, and a tree edit settles the front end first, so each
+    /// overlay entry's index follows each listed tree entry's and the
+    /// cookies (index + 1) stay ordered.
+    fn front_read_directory(
+        &self,
+        dir: u64,
+        mut cookie: u64,
+        sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
+    ) -> Result<Result<u64, Errno>, ops::Error> {
+        let Some(front) = self.front.as_ref().filter(|front| front.names_in(dir)) else {
+            return read_directory(self, dir, cookie, sink);
+        };
+        let start = cookie;
+        let mut outcome = Ok(true);
+        self.files.visit_directory_entries(dir, start, &mut |next, entry| {
+            if front.name(dir, &entry.name) != super::front::Name::Unknown {
+                return true;
+            }
+            let accepted = record_kind(entry.kind).and_then(|kind| sink(
+                DirEnt { ino: entry.ino, kind, name: entry.name }, next,
+            ));
+            match accepted {
+                Ok(true) => { cookie = next; true }
+                result => { outcome = result; false }
+            }
+        })?;
+        match outcome {
+            Ok(true) => (),
+            Ok(false) => return Ok(Ok(cookie)),
+            Err(error) => return Ok(Err(error)),
+        }
+        let mut added = Vec::new();
+        added.try_reserve_exact(front.entries(dir).count()).map_err(|_| ops::Error::ENOMEM)?;
+        added.extend(front.entries(dir).filter(|&(_, _, index)| index >= start.max(2)));
+        added.sort_unstable_by_key(|&(_, _, index)| index);
+        for (name, ino, index) in added {
+            let kind = match self.front_inode(ino) {
+                Some(inode) => match kind(inode.mode) {
+                    Ok(kind) => kind,
+                    Err(error) => return Ok(Err(error)),
+                },
+                None => NodeKind::Regular,
+            };
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(name.len()).map_err(|_| ops::Error::ENOMEM)?;
+            copy.extend_from_slice(name);
+            match sink(DirEnt { ino, kind, name: copy }, index + 1) {
+                Ok(true) => cookie = index + 1,
+                Ok(false) => break,
+                Err(error) => return Ok(Err(error)),
+            }
+        }
+        Ok(Ok(cookie))
+    }
+    /// An inode the overlay holds is stored there, with its record.
+    fn front_put_inode(&mut self, ino: u64, before: Inode, inode: Inode) -> Result<(), ops::Error> {
+        self.front_reserve(0, 1)?;
+        let position = self.front_deferred.len();
+        let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+        front.set_inode(ino, inode);
+        front.note_edit(ino, position);
+        super::front::counters::add(&super::front::counters::INODE_EDITS, 1);
+        self.front_defer(Change::Inode { ino, before, after: inode });
+        Ok(())
+    }
+    /// Apply the deferred changes to the open view's tree, in order. The
+    /// caller holds no frozen generation and no pending replay, so the tree
+    /// holds each change before them. A refusal leaves the applied prefix
+    /// applied and dropped from the list; the overlay still describes the
+    /// rest, so a later call continues.
+    fn front_materialize(&mut self) -> Result<(), ops::Error> {
+        // The list leaves its indices, applied or not: no create is
+        // cancelled after a settle.
+        if let Some(front) = self.front.as_mut() { front.forget_births(); }
+        if let Some(frozen) = self.front_frozen.clone() {
+            if self.front_in_flight {
+                for change in &frozen[self.front_frozen_applied..] {
+                    preemption_point();
+                    change.replay(&mut self.files)?;
+                    self.front_frozen_applied += 1;
+                }
+            }
+        }
+        // While N is frozen, N+1's replay record takes each change, as a tree
+        // edit's own record would; its journal record is written already.
+        self.make_room(self.front_deferred.len())?;
+        let mut list = core::mem::take(&mut self.front_deferred);
+        let mut applied = 0;
+        let mut result = Ok(());
+        for change in &list {
+            preemption_point();
+            if let Err(error) = change.replay(&mut self.files) {
+                result = Err(error);
+                break;
+            }
+            applied += 1;
+        }
+        for change in list.drain(..applied) {
+            self.log_change(change);
+        }
+        self.front_cancelled = list.iter().filter(|change| matches!(change, Change::Cancelled)).count();
+        self.front_deferred = list;
+        super::front::counters::add(&super::front::counters::MATERIALIZED_CHANGES, applied as u64);
+        result?;
+        super::front::counters::add(&super::front::counters::MATERIALIZED, 1);
+        if let Some(front) = self.front.as_mut() { front.clear(); }
+        // The open transaction holds them now; their grants stay retained.
+        self.front_priced_reset();
+        Ok(())
+    }
+    /// The inode number the front end's next create takes (`front_create`).
+    fn front_next_inode(&self) -> u64 {
+        let tree = self.files.next_local_inode();
+        self.front.as_ref().map_or(tree, |front| front.peek_inode(0, tree))
+    }
+    /// A new pricing for the front end: the tree holds the changes priced
+    /// so far (a settle), or a freeze moved them to the frozen generation.
+    fn front_priced_reset(&mut self) {
+        self.front_keys = 0;
+        self.front_space = 0;
+        self.front_objects.clear();
+        self.front_nodes.clear();
+        self.front_inodes = 0..0;
+    }
+    /// Whether this generation's front-end bound priced `ino`'s items: an
+    /// object it walked, or a new inode in the priced run.
+    fn front_priced(&self, ino: u64) -> bool {
+        self.front_inodes.contains(&ino) || self.front_objects.contains(&ino)
     }
     pub(super) fn put_inode(&mut self, ino: u64, inode: Inode) -> Result<(), ops::Error> {
         self.replay_bounds = None;
@@ -1839,11 +2356,14 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// generation is frozen. A caller that edits pages reads it before that
     /// edit, so a refused copy returns before the edit (E1-15 review C4).
     fn replay_before(&self, ino: u64) -> Result<Option<Inode>, ops::Error> {
-        if self.log.is_some() || self.journal.is_some() { self.files.stored_inode(ino).map(Some) } else { Ok(None) }
+        if self.log.is_some() || self.journal.is_some() { self.stored_inode(ino).map(Some) } else { Ok(None) }
     }
     /// Store `inode` with the replay record `before` names; the room for the
     /// record is the caller's.
     fn put_recorded_inode(&mut self, ino: u64, before: Option<Inode>, inode: Inode) -> Result<(), ops::Error> {
+        if self.front_inode(ino).is_some() {
+            return self.front_put_inode(ino, before.ok_or(ops::Error::EIO)?, inode);
+        }
         self.make_room(1)?;
         store_inode(&mut self.files, ino, inode)?;
         if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
@@ -1853,11 +2373,19 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// it follows (review C2). The record's room is the caller's.
     /// The stored bytes are planned exactly, so the edit draws its value from the plan.
     fn prepare_inode(&mut self, ino: u64, inode: Inode) -> Result<ops::Prepared, ops::Error> {
+        if self.front_inode(ino).is_some() {
+            // The overlay stores it (`put_prepared_inode`): an empty plan.
+            return self.files.prepare(|_| Ok(())).map(|((), prepared)| prepared);
+        }
         self.files.prepare(|files| files.put_inode(ino, inode)).map(|((), prepared)| prepared)
     }
     /// Store the inode `prepare_inode` planned, with the replay record `before` names.
     fn put_prepared_inode(&mut self, ino: u64, before: Option<Inode>, inode: Inode, prepared: ops::Prepared)
         -> Result<(), ops::Error> {
+        if self.front_inode(ino).is_some() {
+            self.files.apply_prepared(prepared)?;
+            return self.front_put_inode(ino, before.ok_or(ops::Error::EIO)?, inode);
+        }
         self.make_room(1)?;
         self.files.apply_prepared(prepared)?;
         if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
@@ -1870,6 +2398,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// the caller's.
     fn prepare_trim(&mut self, ino: u64, size: u64, mut inode: Inode)
         -> Result<(Inode, ops::Prepared), ops::Error> {
+        self.front_guard()?;
         self.files.prepare(|files| {
             inode.nblocks = files.trim(ino, size)?;
             files.put_inode(ino, inode)?;
@@ -1880,6 +2409,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// reserved before its first change, with its replay record (DEV-97(3)).
     /// Returns whether the trim is still pending.
     fn trim_step(&mut self, ino: u64) -> Result<bool, ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let (more, prepared) = self.files.prepare(|files| files.trim_step(ino))?;
         self.files.apply_prepared(prepared)?;
@@ -1897,6 +2427,25 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(())
     }
     fn record_touches(&mut self, ino: u64, older: Stamps, open: Stamps) -> Result<bool, ops::Error> {
+        if let Some(before) = self.front_inode(ino) {
+            let mut inode = before;
+            let mut changed = touched_inode(&mut inode, older);
+            changed |= touched_inode(&mut inode, open);
+            if changed {
+                self.front_reserve(0, 1)?;
+                let position = self.front_deferred.len();
+                let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+                front.set_inode(ino, inode);
+                front.note_edit(ino, position);
+                if let Some(journal) = self.journal.as_mut() {
+                    journal.push(&super::journal_apply::Record::Times {
+                        ino, atime: inode.atime, mtime: inode.mtime, ctime: inode.ctime,
+                    });
+                }
+                self.front_deferred.push(Change::Touch { ino, older, open });
+            }
+            return Ok(changed);
+        }
         self.make_room(1)?;
         let changed = apply_inode_touches(&mut self.files, ino, older, open)?;
         if changed {
@@ -1930,6 +2479,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.files.retain_open_inodes(inodes).expect("host open-inode snapshot");
     }
     fn snapshot(&mut self, name: &[u8], read_only: bool) -> Result<u64, ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let copy = self.copy(name)?;
         let id = self.files.snapshot(name, read_only)?;
@@ -1937,6 +2487,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(id)
     }
     fn create_empty_root(&mut self, name: &[u8], at: Time) -> Result<u64, ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let copy = self.copy(name)?;
         let id = self.files.create_empty_root(name, at)?;
@@ -1944,6 +2495,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(id)
     }
     fn rename_root(&mut self, from: &[u8], to: &[u8]) -> Result<(), ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let from_copy = self.copy(from)?;
         let to_copy = self.copy(to)?;
@@ -1952,6 +2504,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(())
     }
     fn delete_root(&mut self, name: &[u8]) -> Result<(), ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let copy = self.copy(name)?;
         self.files.delete_root(name)?;
@@ -1959,6 +2512,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(())
     }
     fn setattr(&mut self, ino: u64, attrs: &ops::SetAttr, at: Time) -> Result<(), ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         self.files.setattr(ino, attrs, at)?;
         self.record(|| Change::Setattr { ino, attrs: attrs.clone(), at });
@@ -1973,6 +2527,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         at: Time,
         prepare: impl FnOnce(u64, Inode) -> Result<(), ops::Error>,
     ) -> Result<u64, ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let copy = self.copy(name)?;
         let target_copy = target.map(|bytes| self.copy(bytes)).transpose()?;
@@ -1981,6 +2536,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(ino)
     }
     fn link(&mut self, ino: u64, dir: u64, name: &[u8], at: Time) -> Result<(), ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let copy = self.copy(name)?;
         self.files.link(ino, dir, name, at)?;
@@ -1988,6 +2544,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(())
     }
     fn rmdir(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let copy = self.copy(name)?;
         self.files.rmdir(dir, name, at)?;
@@ -1995,6 +2552,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(())
     }
     fn unlink(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let copy = self.copy(name)?;
         self.files.unlink(dir, name, at)?;
@@ -2003,6 +2561,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     }
     fn rename(&mut self, from_dir: u64, from: &[u8], to_dir: u64, to: &[u8], at: Time)
         -> Result<(), ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let (from_copy, to_copy) = (self.copy(from)?, self.copy(to)?);
         self.files.rename(from_dir, from, to_dir, to, at)?;
@@ -2010,6 +2569,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(())
     }
     fn xattr(&mut self, ino: u64, name: &[u8], value: Option<&[u8]>, at: Time) -> Result<(), ops::Error> {
+        self.front_guard()?;
         self.make_room(1)?;
         let copy = self.copy(name)?;
         let value_copy = value.map(|bytes| self.copy(bytes)).transpose()?;
@@ -2330,6 +2890,17 @@ impl<W: Wait> MountState<W> {
         })
     }
     fn inode(&mut self, ino: u64) -> Result<Inode, Errno> {
+        self.inode_retaining(ino, true)
+    }
+    /// `inode` without its share of the node notifications, for a front-end
+    /// operation's directory: the operation takes its one share where it
+    /// needs it (unlink before the victim's open check, create when it
+    /// opens the new file), and a directory's attributes do not depend on
+    /// the open set.
+    fn directory_inode(&mut self, ino: u64) -> Result<Inode, Errno> {
+        self.inode_retaining(ino, false)
+    }
+    fn inode_retaining(&mut self, ino: u64, retain: bool) -> Result<Inode, Errno> {
         if self.pass_touches.is_some() {
             // A no-wait pass edits no tree (ruling DEV-53(2)). Its operation
             // applies these pending stamps in a separate step after the pass.
@@ -2346,7 +2917,9 @@ impl<W: Wait> MountState<W> {
         // VNode drops do no I/O or mount locking. Refresh the writer's open
         // snapshot here so a closed orphan cannot be opened again by inode.
         // A refused share stays queued; the final-close check below covers it.
-        let _ = self.retain_open();
+        if retain {
+            let _ = self.retain_open();
+        }
         // Preparation can change the stored block count and deferred times.
         // After install, the bounded refresh removes those entries. A holder
         // reading ahead of its refresh share bypasses the cache for that inode.
@@ -2581,6 +3154,11 @@ impl<W: Wait> MountState<W> {
         };
         let mut steps = 0;
         if self.replay_seed.is_some() {
+            // The worker replays without this lock (design 6.1); the refresh
+            // follows its swap.
+            if self.replay_away {
+                return false;
+            }
             let _replay = i7::exception("replay");
             match self.replay_share(&mut steps) {
                 Replayed::Done => {
@@ -2589,6 +3167,10 @@ impl<W: Wait> MountState<W> {
                     if let Some(next) = self.next_files.take() {
                         self.memory_wait = None;
                         self.publication_trim = None;
+                        if let (Some(generation), Some(namespace)) = (self.files.front_installed.take(), self.files.front.as_mut()) {
+                            namespace.installed(generation);
+                        }
+                        self.files.front_landed();
                         let scratch = core::mem::replace(&mut self.files.files, next);
                         self.files.log = None;
                         self.files.replay_bounds = None;
@@ -2597,20 +3179,7 @@ impl<W: Wait> MountState<W> {
                     }
                 }
                 Replayed::More => return false,
-                Replayed::Failed(error) => {
-                    self.publication_trim = None;
-                    // The next view contains only the replay prefix that succeeded.
-                    if let Some(next) = self.next_files.take().or_else(|| self.replay_seed.take()) {
-                        self.path_cache.invalidate_view();
-                        let scratch = core::mem::replace(&mut self.files.files, next);
-                        self.files.log = None;
-                        self.files.replay_bounds = None;
-                        self.stale_views = Some((scratch, self.installed.take(), self.replay_seed.take()));
-                    }
-                    self.inodes.clear();
-                    self.record_metadata(error);
-                    self.fail("replay-open-generation", Errno(EIO));
-                }
+                Replayed::Failed(error) => self.replay_failed(error),
             }
             // Installed N's pages leave the charge with the replay (11.5).
             self.settle_dirty(true);
@@ -2635,6 +3204,21 @@ impl<W: Wait> MountState<W> {
     /// Whether N+1's record still awaits replay onto installed N.
     fn replaying(&self) -> bool {
         self.replay_seed.is_some()
+    }
+    /// A replay that failed other than for memory fails the mount. The next
+    /// view contains only the replay prefix that succeeded.
+    fn replay_failed(&mut self, error: ops::Error) {
+        self.publication_trim = None;
+        if let Some(next) = self.next_files.take().or_else(|| self.replay_seed.take()) {
+            self.path_cache.invalidate_view();
+            let scratch = core::mem::replace(&mut self.files.files, next);
+            self.files.log = None;
+            self.files.replay_bounds = None;
+            self.stale_views = Some((scratch, self.installed.take(), self.replay_seed.take()));
+        }
+        self.inodes.clear();
+        self.record_metadata(error);
+        self.fail("replay-open-generation", Errno(EIO));
     }
     /// Replay up to the rest of `MATERIALIZE_STEPS` records onto the seed's
     /// copy, making the copy first if a refusal dropped it.
@@ -3124,6 +3708,9 @@ impl<W: Wait> MountState<W> {
             None => DirtyPages::default().reservation_runs(offset, length),
         };
         let reserved_metadata = open.map_or(0, |node| node.reserved_metadata);
+        if self.files.front_priced(ino) && self.files.front_inode(ino).is_some() {
+            return self.front_data_grant(new_pages, pages, extra, operation);
+        }
         // A first write that fits in page 0 of an empty file, whatever its
         // byte count, is one data block and one EXTENT: the pricing below
         // holds for it as for a single byte (DEV-285).
@@ -3246,6 +3833,153 @@ impl<W: Wait> MountState<W> {
         }
         result
     }
+    /// Whether the front end takes an operation (design 7.1), or the cause
+    /// it declines (`front::counters::DECLINES`); no answer with it off.
+    fn front_admits(&self) -> Option<Result<(), usize>> {
+        self.files.front.as_ref()?;
+        Some(if self.failed {
+            Err(3)
+        } else if self.overlay.is_some() {
+            Err(4)
+        } else if self.roots.len() != 1 {
+            Err(5)
+        } else if self.staging.is_some() {
+            Err(6)
+        } else if self.files.files.includes_tagged_tree() {
+            Err(7)
+        } else {
+            Ok(())
+        })
+    }
+    /// The deferred list's bound counts the changes a checkpoint applies,
+    /// not the emptied entries (`Cancelled`), and caps the list at twice it.
+    fn front_full(&self) -> bool {
+        self.files.front_live() >= FRONT_MAX || self.files.front_deferred.len() >= 2 * FRONT_MAX
+    }
+    /// The front end's grant for one operation (BreenFS v2 design 7.1). A
+    /// checkpoint applies the generation's deferred changes in one
+    /// preparation transaction, which copies each FS node at most once, and
+    /// the tree does not change under the open generation's deferred keys.
+    /// The generation's keys therefore cost at most the earlier-generation
+    /// nodes whose key ranges can hold their objects' items (each object's
+    /// nodes found once per generation, by a walk of its key range), plus a
+    /// split per FRONT_KEYS_PER_SPLIT new keys at each level for this list
+    /// and the frozen one applied first, with the SPACE changes of those
+    /// copies. Each operation is granted the increase of that bound.
+    /// `born`, a create's new inode number, is priced with the next
+    /// FRONT_INODE_RUN numbers in one walk when the priced run does not hold
+    /// it and ends where it starts (the numbers are handed out in order);
+    /// otherwise it is walked as one more object.
+    fn front_grant(&mut self, keys: u64, objects: &[u64], born: Option<u64>, operation: Operation)
+        -> Result<Grant, AdmissionError>
+    {
+        let mut fresh = Vec::new();
+        let (run, single) = match born {
+            Some(ino) if self.files.front_priced(ino) => (None, None),
+            Some(ino) if self.files.front_inodes.is_empty() || self.files.front_inodes.end == ino =>
+                (Some((ino, ino.saturating_add(FRONT_INODE_RUN - 1))), None),
+            other => (None, other),
+        };
+        let walked = {
+            let files = &self.files;
+            objects.iter().chain(single.iter()).filter(|object| !files.front_priced(**object))
+                .map(|&object| (object, object))
+                .chain(run)
+                .try_for_each(|range| {
+                    files.files.front_object_nodes(range, &mut |addr| {
+                        if !files.front_nodes.contains(&addr) {
+                            if fresh.try_reserve(1).is_err() {
+                                return false;
+                            }
+                            fresh.push(addr);
+                        }
+                        true
+                    })
+                })
+        };
+        self.observed(walked)?;
+        fresh.sort_unstable();
+        fresh.dedup();
+        let new_objects = objects.iter().chain(single.iter()).filter(|object| !self.files.front_priced(**object)).count();
+        self.files.front_nodes.reserve_inserts(fresh.len()).map_err(|_| Errno(ENOMEM))?;
+        self.files.front_objects.reserve_inserts(new_objects).map_err(|_| Errno(ENOMEM))?;
+        let (before_keys, before_nodes) = (self.files.front_keys, self.files.front_nodes.len() as u64);
+        let after_keys = before_keys.checked_add(keys).ok_or(Errno(ENOSPC))?;
+        let after_nodes = before_nodes + fresh.len() as u64;
+        let space = self.files.front_space;
+        let blocks = self.front_budget(after_keys, after_nodes, space)?
+            .saturating_sub(self.front_budget(before_keys, before_nodes, space)?);
+        self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+        let grant = self.reserve_blocks(blocks, operation)?;
+        // The grant is given: the objects and nodes are this generation's.
+        for addr in fresh { self.files.front_nodes.insert_reserved(addr); }
+        for &object in objects.iter().chain(single.iter()) { self.files.front_objects.insert_reserved(object); }
+        if let Some((first, last)) = run {
+            let start = if self.files.front_inodes.is_empty() { first } else { self.files.front_inodes.start };
+            self.files.front_inodes = start..last.saturating_add(1);
+        }
+        self.files.front_keys = after_keys;
+        super::front::counters::add(&super::front::counters::PRICED_NODES, after_nodes - before_nodes);
+        Ok(grant)
+    }
+    /// A data write to `ino`, whose create this generation's front end holds
+    /// and priced (`front_grant`): `pages` new pages in `runs` runs. The
+    /// checkpoint inserts their EXTENTs in the same preparation as the
+    /// create, on nodes the create's grant priced, so the write adds its
+    /// keys and its allocation's SPACE changes to the generation's bound and
+    /// is granted that increase and its data blocks.
+    fn front_data_grant(&mut self, new_pages: u64, pages: u64, extra: u64, operation: Operation)
+        -> Result<DataGrant, AdmissionError>
+    {
+        // At most one EXTENT per page, and the two bookends a run keeps.
+        let keys = pages.saturating_add(2);
+        let space = pages.saturating_add(1).saturating_mul(3);
+        let nodes = self.files.front_nodes.len() as u64;
+        let (before_keys, before_space) = (self.files.front_keys, self.files.front_space);
+        let (after_keys, after_space) = (before_keys.saturating_add(keys), before_space.saturating_add(space));
+        let metadata = self.front_budget(after_keys, nodes, after_space)?
+            .saturating_sub(self.front_budget(before_keys, nodes, before_space)?);
+        let blocks = new_pages.checked_add(metadata).and_then(|b| b.checked_add(extra)).ok_or(Errno(ENOSPC))?;
+        self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+        let grant = self.reserve_blocks(blocks, operation)?;
+        self.files.front_keys = after_keys;
+        self.files.front_space = after_space;
+        Ok(DataGrant { grant, metadata: 0, first_write_space: self.first_write_space, funded_debt: 0,
+            replay_space: Some(self.replay_space), drain_growth: pages.saturating_mul(511) })
+    }
+    /// The blocks the generation's first `keys` deferred keys can need, with
+    /// `nodes` earlier-generation nodes on their objects' key ranges and
+    /// `space` SPACE changes of data allocation.
+    fn front_budget(&self, keys: u64, nodes: u64, space: u64) -> Result<u64, Errno> {
+        if keys == 0 {
+            return Ok(0);
+        }
+        let height = u64::from(self.files.root_pointer().level) + 1;
+        let (space_height, space_nodes) = self.files.files.space_geometry();
+        // A split per FRONT_KEYS_PER_SPLIT new keys at each level, and one
+        // more, for this list and the frozen one the checkpoint applies first.
+        let added = keys.saturating_add(self.files.front_frozen_keys);
+        let growth = (height + 1).saturating_mul(1 + added / FRONT_KEYS_PER_SPLIT);
+        let nodes = nodes.saturating_add(growth);
+        Estimate {
+            data_blocks: 0,
+            uncopied_fs_nodes: nodes,
+            fs_levels: 0,
+            space_changes: nodes.saturating_mul(6).saturating_add(3).saturating_add(space),
+            space_height,
+            space_nodes,
+        }
+        .blocks()
+        .map_err(|_| Errno(ENOSPC))
+    }
+    /// Ask for a checkpoint once the deferred changes reach FRONT_REQUEST,
+    /// or when the open generation's grants pass half the space above the
+    /// reserve (`open_grants_due`).
+    fn front_requests_publication(&self) {
+        if self.files.front_live() >= FRONT_REQUEST || self.open_grants_due() {
+            self.signal.requested.store(true, Ordering::Release);
+        }
+    }
     fn reserve_create(&mut self, dir: u64, inline: bool) -> Result<MetadataGrant, AdmissionError> {
         if self.files.log.is_some() && self.files.replay_bounds.is_none() {
             return self.reserve_metadata(&[dir], 5, true, false, Operation::Allocate).map(Into::into);
@@ -3362,6 +4096,16 @@ impl<W: Wait> MountState<W> {
         self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         self.reserve_blocks(blocks, operation)
     }
+    /// Whether retained grants pass half the space above the reserve. On a
+    /// journalled mount (BreenFS v2 design 6, #3588) only the open
+    /// generation's grants count: a frozen generation's grants settle at its
+    /// own install, and counting them asks for a checkpoint after each edit
+    /// while one runs, which cascades.
+    fn open_grants_due(&self) -> bool {
+        let trigger = self.durable.free_blocks.saturating_sub(self.durable.global_reserve) / 2;
+        let retained = if self.journal.is_some() { self.grants.blocks } else { self.reservations.outstanding() };
+        retained > trigger
+    }
     fn finish_metadata<T>(&mut self, objects: &[u64], reservation: impl Into<MetadataGrant>, result: Result<T, ops::Error>) -> Result<T, Errno> {
         let MetadataGrant { mut grant, replay_space } = reservation.into();
         if result.is_ok() {
@@ -3393,8 +4137,7 @@ impl<W: Wait> MountState<W> {
             else { self.reservations.release(grant); }
             // E24 coordinator ledger 558(x2): request background publication
             // before retained reservations force foreground admission to flush.
-            let trigger = self.durable.free_blocks.saturating_sub(self.durable.global_reserve) / 2;
-            if self.reservations.outstanding() > trigger {
+            if self.open_grants_due() {
                 self.signal.requested.store(true, Ordering::Release);
             }
         } else { self.reservations.release(grant); }
@@ -3443,12 +4186,20 @@ trait PassOp<W: Wait + 'static> {
     fn reflects_touches(&self) -> bool {
         false
     }
+    /// The pass reads through the front end's overlay (design 7) and needs
+    /// no settled tree.
+    fn front_aware(&self) -> bool {
+        false
+    }
 }
 
 /// An operation whose passes read only metadata.
 struct Plain<F> {
     run: F,
     reflects_touches: bool,
+    // Its reads take the front end's overlay (design 7), so its passes need
+    // no settled tree.
+    front_aware: bool,
 }
 impl<W, T, F> PassOp<W> for Plain<F>
 where
@@ -3462,13 +4213,25 @@ where
     fn reflects_touches(&self) -> bool {
         self.reflects_touches
     }
+    fn front_aware(&self) -> bool {
+        self.front_aware
+    }
 }
 fn metadata<W, T, F>(run: F) -> Plain<F>
 where
     W: Wait + 'static,
     F: FnMut(&BreenFs<W>, &mut MountState<W>) -> Result<T, Errno>,
 {
-    Plain { run, reflects_touches: false }
+    Plain { run, reflects_touches: false, front_aware: false }
+}
+/// `metadata` for a pass whose reads go through the overlay-aware ones
+/// (`OpenFiles::lookup`, `inode`, `MountState::attrs`, `open_locked`).
+fn front_metadata<W, T, F>(run: F) -> Plain<F>
+where
+    W: Wait + 'static,
+    F: FnMut(&BreenFs<W>, &mut MountState<W>) -> Result<T, Errno>,
+{
+    Plain { run, reflects_touches: false, front_aware: true }
 }
 
 /// A reader's hold on its device's publication (design 7.2 step 4). It is
@@ -3867,6 +4630,8 @@ struct FreezeStorage<W: Wait + 'static> {
     generation: Box<core::mem::MaybeUninit<FrozenGeneration<W>>>,
     recorded: Arc<AtomicBool>,
     pages: Arc<FrozenPages>,
+    // N's front-end list, shared with the open view (`OpenFiles::front_frozen`).
+    front: Arc<Vec<Change>>,
 }
 
 struct FrozenGeneration<W: Wait + 'static> {
@@ -3882,6 +4647,10 @@ struct FrozenGeneration<W: Wait + 'static> {
     files: Option<FilesView<W>>,
     // Whether N+1 recorded a change to replay (the replay log's flag).
     recorded: Arc<AtomicBool>,
+    // N's front-end changes (design 7), which each preparation attempt
+    // applies to its copy before anything else; read in place, so a refused
+    // attempt applies them again to the next copy.
+    front: Arc<Vec<Change>>,
     commit: FrozenCommit,
     write_join: Vec<u8>,
     // Shared with readers through MountState.pending until install.
@@ -3897,6 +4666,9 @@ struct FrozenGeneration<W: Wait + 'static> {
     below_hold: bool,
     unchanged: bool,
     free_blocks: u64,
+    // A journalled (BreenFS v2) mount's generation: its grants settle to its
+    // prepared allocation before its writes (`settle_prepared`).
+    journalled: bool,
 }
 /// What one successful preparation built alongside the next Files view.
 struct Preparation<W: Wait + 'static> {
@@ -4090,6 +4862,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         self.passes(&mut Plain {
             run: |_: &Self, state: &mut MountState<W>| state.attrs(ino),
             reflects_touches: true,
+            front_aware: true,
         })
     }
 
@@ -4108,6 +4881,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Ok(AttrSnapshot { value, touch, cacheable })
             },
             reflects_touches: true,
+            front_aware: true,
         })
     }
 
@@ -4634,6 +5408,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             .map_err(|_| Errno(ENOMEM))?;
         let generation = AtomicU64::new(durable.generation + 1);
         let durable_units = files.free_capacity().1;
+        // The front end needs the journal: its changes reach the device only
+        // as journal records until a checkpoint applies them (design 7).
+        let front_namespace = (first_record.is_some() && deferred.is_none() && super::front::enabled())
+            .then(|| super::front::Namespace::new(durable.generation + 1));
         // Allocate first so the compiler can build the enlarged publication
         // state in its final storage instead of passing a Mount by value to
         // Arc::try_new on the early boot stack.
@@ -4642,14 +5420,34 @@ impl<W: Wait + 'static> BreenFs<W> {
             events: events.clone(),
             path_cache: path_cache.clone(),
             costs: Costs::new(),
+            #[cfg(test)]
+            write_pool: Mutex::new(dirty_charge.pool().clone()),
             state: MountLock::new(MountState {
                 deferred,
-                files: OpenFiles { files, log: None, replay_bounds: None, journal: first_record.map(JournalRecords::starting) },
+                files: OpenFiles {
+                    files, log: None, replay_bounds: None,
+                    front: front_namespace,
+                    front_deferred: Vec::new(),
+                    front_cancelled: 0,
+                    front_in_flight: false,
+                    front_frozen: None,
+                    front_frozen_applied: 0,
+                    front_keys: 0,
+                    front_space: 0,
+                    front_objects: OrderedSet::default(),
+                    front_nodes: OrderedSet::default(),
+                    front_inodes: 0..0,
+                    front_frozen_keys: 0,
+                    front_installed: None,
+                    journal: first_record.map(JournalRecords::starting),
+                },
                 path_cache,
                 replay_seed: None,
                 next_files: None,
                 publication_trim: None,
                 replay_cursor: ReplayCursor::default(),
+                replay_away: false,
+                replay_segments: [const { ReplayLog::new() }; REPLAY_ROUNDS],
                 parked: None,
                 write_join: Vec::new(),
                 memory_wait: None,
@@ -4736,6 +5534,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             host_worker: AtomicBool::new(false),
             #[cfg(test)]
             host_sync_waits: AtomicBool::new(false),
+            #[cfg(test)]
+            replay_mode: core::sync::atomic::AtomicU8::new(0),
             mapping_passes: AtomicU64::new(0),
             mapping_pages_evicted: AtomicU64::new(0),
             mapping_requests_dropped: AtomicU64::new(0),
@@ -4811,20 +5611,47 @@ impl<W: Wait + 'static> BreenFs<W> {
         if matches!(op, CostOp::Writeback) {
             return Ok(self.materialized(self.inner.state.lock_interruptible()?));
         }
+        // Data writes and fsync read inodes through the overlay (design 7).
+        if matches!(op, CostOp::Write | CostOp::Fsync) {
+            return self.foreground_lock_raw();
+        }
         self.foreground_lock()
     }
+    /// The foreground exclusion with the front end settled: the open view's
+    /// tree holds each change the overlay shows.
     fn foreground_lock(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
+        let state = self.foreground_lock_raw()?;
+        self.front_settled(state)
+    }
+    /// Settle the front end (design 7) before a tree edit or read that needs
+    /// the tree to hold the deferred changes: apply a frozen generation's changes to
+    /// the scratch fork, then the open generation's own (`front_materialize`).
+    fn front_settled<'a>(&'a self, mut state: MountGuard<'a, MountState<W>>) -> Result<MountGuard<'a, MountState<W>>, Errno> {
+        if !state.files.front_pending() || state.failed || self.is_worker() {
+            return Ok(state);
+        }
+        let result = state.files.front_materialize();
+        state.edited(&[], result)?;
+        Ok(state)
+    }
+    /// The deferred list is at FRONT_MAX: wait for the next publication
+    /// event, by which a freeze has moved the list or the worker is closer
+    /// to one, without settling the front end.
+    fn front_await_freeze(&self, state: MountGuard<'_, MountState<W>>, cost: CostOp) -> Result<(), Errno> {
+        super::front::counters::add(&super::front::counters::WAITS, 1);
+        let observed = self.inner.signal.epoch();
+        drop(state);
+        self.await_publication(cost, observed)
+    }
+    fn foreground_lock_raw(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
         let _wait = self.inner.costs.span(CostOp::Foreground, CostPhase::MountExclusion);
-        #[cfg(not(test))]
-        #[cfg(feature = "profile")]
+        #[cfg(any(test, feature = "profile"))]
         let wait = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundLockWait);
         let guard = self.inner.state.lock_interruptible();
-        #[cfg(not(test))]
-        #[cfg(feature = "profile")]
+        #[cfg(any(test, feature = "profile"))]
         drop(wait);
         let guard = guard?;
-        #[cfg(not(test))]
-        #[cfg(feature = "profile")]
+        #[cfg(any(test, feature = "profile"))]
         let _materialize = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundMaterialize);
         Ok(self.materialized(guard))
     }
@@ -4841,7 +5668,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut touched = false;
         let mut hold = None;
         loop {
-            let mut state = self.foreground_lock()?;
+            let mut state = if op.front_aware() { self.foreground_lock_raw()? } else { self.foreground_lock()? };
             let device = &self.inner.mounted_root.device;
             if passes >= PASS_HOLD && hold.is_none() {
                 hold = Some(device.hold_publication());
@@ -4923,6 +5750,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// boundary, so one reply is one generation's (review M6 on #3310).
     fn readdir_in_passes(
         &self,
+        front_aware: bool,
         mut cookie: u64,
         sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
         mut walk: impl FnMut(&mut MountState<W>, u64, &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>)
@@ -4931,7 +5759,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut first = None;
         loop {
             let start = cookie;
-            let (batch, end, more, edits) = self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+            let mut pass = Plain {
+                run: |_: &Self, state: &mut MountState<W>| {
                 let mut batch = Vec::new();
                 let mut bytes = 0;
                 let mut more = false;
@@ -4947,7 +5776,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                     Ok(true)
                 })?;
                 Ok((batch, end, more, state.metadata_edits))
-            }))?;
+                },
+                reflects_touches: false,
+                front_aware,
+            };
+            let (batch, end, more, edits) = self.passes(&mut pass)?;
             if first.is_some_and(|first| first != edits) {
                 return Ok(cookie);
             }
@@ -5142,6 +5975,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     fn materialized<'a>(&self, mut state: MountGuard<'a, MountState<W>>) -> MountGuard<'a, MountState<W>> {
         if self.inner.materialize.load(Ordering::Acquire) && state.materialize() {
             self.inner.materialize.store(false, Ordering::Release);
+            #[cfg(test)] measurement::phase(0);
         }
         state
     }
@@ -5297,6 +6131,18 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Err(gate) => _exact = gate,
             }
             self.drain_deferred()?
+        } else if !directory && !staged(dir) {
+            loop {
+                let state = {
+                    let _wait = self.inner.costs.span(cost, CostPhase::Wait);
+                    self.foreground_lock_raw()?
+                };
+                match self.front_unlink(state, dir, name, &check)? {
+                    FrontStep::Done(result) => return result,
+                    FrontStep::Declined(state) => break self.front_settled(state)?,
+                    FrontStep::Full(state) => self.front_await_freeze(state, cost)?,
+                }
+            }
         } else {
             self.mutation_admission_lock(cost)?
         };
@@ -5362,6 +6208,250 @@ impl<W: Wait + 'static> BreenFs<W> {
         drop(orphan);
         drop(pin);
         Ok(())
+    }
+    /// A regular file's create and open through the front end (design 7):
+    /// the overlay takes the namespace change and the journal its record; the
+    /// tree edit waits for the checkpoint. Declined, with the exclusion, when
+    /// the front end is off or its constant grant is refused, so the caller
+    /// takes the tree path.
+    fn front_create_open<'a>(
+        &'a self,
+        mut state: MountGuard<'a, MountState<W>>,
+        dir: u64,
+        name: &[u8],
+        check: &dyn Fn(NodeAttrs) -> Result<InodeAttrs, Errno>,
+        prepare: &mut dyn FnMut(Arc<VNode>) -> Result<(), Errno>,
+    ) -> Result<FrontStep<'a, W>, Errno> {
+        match state.front_admits() {
+            Some(Ok(())) => (),
+            Some(Err(cause)) => {
+                super::front::counters::decline(cause);
+                return Ok(FrontStep::Declined(state));
+            }
+            None => return Ok(FrontStep::Declined(state)),
+        }
+        if state.front_full() {
+            return Ok(FrontStep::Full(state));
+        }
+        state.writable()?;
+        match state.files.front_vacant(dir, name) {
+            Ok(()) => (),
+            Err(ops::Error::EEXIST) => return Err(Errno(EEXIST)),
+            // A full bucket, a bad name or a read error: the tree path
+            // reports it in its own order of checks.
+            Err(_) => {
+                super::front::counters::decline(0);
+                return Ok(FrontStep::Declined(state));
+            }
+        }
+        let parent = state.directory_inode(dir)?;
+        let directory = attributes(dir, parent)?;
+        if directory.kind != NodeKind::Directory {
+            return Err(Errno(ENOTDIR));
+        }
+        let attrs = check(directory)?;
+        let grant = {
+            let _reservation = self.inner.costs.span(CostOp::Create, CostPhase::Reservation);
+            let born = state.files.front_next_inode();
+            match state.front_grant(FRONT_CREATE_KEYS, &[dir], Some(born), Operation::Allocate) {
+                Ok(grant) => grant,
+                Err(_) => {
+                    super::front::counters::decline(1);
+                    return Ok(FrontStep::Declined(state));
+                }
+            }
+        };
+        if let Err(error) = state.with_caches_mut(CacheIndex::reserve)
+            .and_then(|()| state.nodes.reserve_inserts(1).map_err(|_| Errno(ENOMEM)))
+            .and_then(|()| state.files.files.reserve_open().map_err(errno))
+            .and_then(|()| state.files.make_room(1).map_err(errno))
+        {
+            state.reservations.release(grant);
+            return Err(error);
+        }
+        let mut prepared = None;
+        let mut preparation_error = None;
+        let epoch = state.durable.generation;
+        let _edit = self.inner.costs.span(CostOp::Create, CostPhase::Edit);
+        let result = state.files.front_create(
+            dir,
+            name,
+            parent,
+            Inode { mode: 0o100000 | (attrs.mode & 0o7777), uid: attrs.uid, gid: attrs.gid, ..Inode::default() },
+            now(),
+            |ino, inode| {
+                let result = self.new_node(ino, inode, epoch, None).and_then(|node| {
+                    prepare(node.clone())?;
+                    prepared = Some((node, inode));
+                    Ok(())
+                });
+                result.map_err(|e| {
+                    preparation_error = Some(e);
+                    ops::Error::EIO
+                })
+            },
+        );
+        if let Some(e) = preparation_error {
+            state.reservations.release(grant);
+            return Err(e);
+        }
+        let ino = match result {
+            Ok(ino) => ino,
+            Err(error) => {
+                state.reservations.release(grant);
+                return Err(errno(error));
+            }
+        };
+        state.grants.push(grant);
+        // The new number is above each number handed out before (the
+        // counter only rises), so no cache holds it: only the directory is
+        // refreshed.
+        state.edited(&[dir], Ok(()))?;
+        state.front_requests_publication();
+        let (node, inode) = prepared.ok_or(Errno(EIO))?;
+        Ok(FrontStep::Done(self.finish_create_open(state, dir, name, ino, node, inode, parent.created_generation, None)))
+    }
+    /// A created file's caches, node state, open entry and path-cache entry,
+    /// after its namespace change (the tree's or the front end's).
+    #[allow(clippy::too_many_arguments)]
+    fn finish_create_open(
+        &self,
+        mut state: MountGuard<'_, MountState<W>>,
+        dir: u64,
+        name: &[u8],
+        ino: u64,
+        node: Arc<VNode>,
+        inode: Inode,
+        parent_incarnation: u64,
+        pinned: Option<(&Arc<overlay::Overlay>, overlay::PinSlot)>,
+    ) -> Result<(), Errno> {
+        // A new incarnation: any cache an earlier one of the number left is
+        // not its. The room was reserved above, under this lock.
+        state.with_caches_mut(|caches| {
+            caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
+        });
+        // The open generation made this inode, so fsync's shortcut must not
+        // read the new cache as durable (docs/plans/e3-page-cache.md 11.6).
+        node.map.note_change(state.open_generation());
+        let entry = state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
+        entry.links = inode.nlink;
+        let pin = node.pin::<NodePin<W>>().ok_or(Errno(EIO))?;
+        if let Some((overlay, slot)) = pinned {
+            slot.install::<W>(&mut overlay.pins.lock(), &node);
+            pin.attached.store(true, Ordering::Relaxed);
+            entry.close_settled = false;
+        } else {
+            entry.node = Arc::downgrade(&node);
+        }
+        let touched = &pin.touched;
+        entry.touched = Some(touched.clone());
+        state.files.set_inode_open(ino, true).map_err(errno)?;
+        // A refused share stays queued for the next holder.
+        let _ = state.retain_open();
+        let publication = (!staged(dir))
+            .then(|| self.inner.path_cache.capture_created(dir, parent_incarnation, name, ino))
+            .flatten()
+            .zip(attributes(ino, inode).ok())
+            .map(|(created, value)| {
+                let touch = Some(TouchVersion::capture(touched.clone()));
+                (created, AttrSnapshot { value, touch, cacheable: true })
+            });
+        drop(state);
+        if let Some((created, snapshot)) = publication {
+            created.publish(name, &node, snapshot);
+        }
+        Ok(())
+    }
+    /// A closed non-directory's last unlink through the front end (design
+    /// 7): the overlay takes the removal and the journal its record; the
+    /// tree edit, and with it the release, waits for the checkpoint, so the
+    /// unlink does not park on a frozen generation's install. Declined, with
+    /// the exclusion, for an open file, another link, a pending trim, the
+    /// front end off or its grant refused.
+    fn front_unlink<'a>(
+        &'a self,
+        mut state: MountGuard<'a, MountState<W>>,
+        dir: u64,
+        name: &[u8],
+        check: &dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>,
+    ) -> Result<FrontStep<'a, W>, Errno> {
+        match state.front_admits() {
+            Some(Ok(())) => (),
+            Some(Err(cause)) => {
+                super::front::counters::decline(cause);
+                return Ok(FrontStep::Declined(state));
+            }
+            None => return Ok(FrontStep::Declined(state)),
+        }
+        if state.front_full() {
+            return Ok(FrontStep::Full(state));
+        }
+        state.writable()?;
+        // A directory has no dirty pages, so its attributes are its inode's.
+        let parent_inode = state.directory_inode(dir)?;
+        let parent = attributes(dir, parent_inode)?;
+        if parent.kind != NodeKind::Directory {
+            return Err(Errno(ENOTDIR));
+        }
+        let victim = match state.files.front_lookup(dir, name) {
+            Ok(victim) => victim,
+            Err(ops::Error::ENOENT) => return Err(Errno(ENOENT)),
+            Err(_) => {
+                super::front::counters::decline(0);
+                return Ok(FrontStep::Declined(state));
+            }
+        };
+        // The operation's one share of the node notifications, before the
+        // victim's open check reads the open set.
+        let inode = state.inode(victim)?;
+        if kind(inode.mode)? == NodeKind::Directory {
+            return Err(Errno(EISDIR));
+        }
+        check(parent, victim, inode.uid)?;
+        let open = state.files.inode_open(victim)
+            || state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0);
+        if inode.nlink != 1 || open || state.files.pending_trim(victim).is_some() {
+            super::front::counters::decline(2);
+            return Ok(FrontStep::Declined(state));
+        }
+        state.root_change(dir, &self.inner.root_frozen)?;
+        // A file this open generation created, with its create not yet in an
+        // entry: the unlink cancels the create and needs no grant (design 7.2).
+        if state.files.front_cancellable(victim) {
+            let _edit = self.inner.costs.span(CostOp::Unlink, CostPhase::Edit);
+            state.path_cache.invalidate_name(dir, name, false);
+            state.files.front_cancel(dir, name, victim, inode, parent_inode, now()).map_err(errno)?;
+            state.edited(&[dir, victim], Ok(()))?;
+            let orphan = Self::take_orphan_cache_pin(&mut state, victim);
+            state.forget_unlinked_cache(victim);
+            drop(state);
+            drop(orphan);
+            return Ok(FrontStep::Done(Ok(())));
+        }
+        let grant = {
+            let _reservation = self.inner.costs.span(CostOp::Unlink, CostPhase::Reservation);
+            match state.front_grant(FRONT_UNLINK_KEYS, &[dir, victim, ops::ORPHAN_OBJECT], None, Operation::Unlink) {
+                Ok(grant) => grant,
+                Err(_) => {
+                    super::front::counters::decline(1);
+                    return Ok(FrontStep::Declined(state));
+                }
+            }
+        };
+        let _edit = self.inner.costs.span(CostOp::Unlink, CostPhase::Edit);
+        state.path_cache.invalidate_name(dir, name, false);
+        if let Err(error) = state.files.front_unlink(dir, name, victim, inode, parent_inode, now()) {
+            state.reservations.release(grant);
+            return Err(errno(error));
+        }
+        state.grants.push(grant);
+        state.edited(&[dir, victim], Ok(()))?;
+        state.front_requests_publication();
+        let orphan = Self::take_orphan_cache_pin(&mut state, victim);
+        state.forget_unlinked_cache(victim);
+        drop(state);
+        drop(orphan);
+        Ok(FrontStep::Done(Ok(())))
     }
     /// Release the namespace's cache pin after a successful last-link edit.
     /// The returned pin drops outside mount exclusion, where it may free the
@@ -5581,7 +6671,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                     // dirty data, then revalidate the whole operation.
                     let observed = self.inner.signal.epoch();
                     let pending = state.pending.is_some();
-                    let can_replay = state.replaying() && memory::ready(state.memory_wait);
+                    // A replay the worker holds is not a holder's to help
+                    // with (design 6.1): wait for its swap instead.
+                    let can_replay = state.replaying() && !state.replay_away && memory::ready(state.memory_wait);
                     drop(state);
                     if self.is_worker() {
                         self.inner.worker_deferred.store(true, Ordering::Release);
@@ -5871,6 +6963,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let (start, stop) = (index * block, (index + 1) * block);
             start < old_size && (offset > start || end < stop)
         };
+        #[cfg(any(test, feature = "profile"))]
+        let pages_stage = self.inner.costs.span(cost, CostPhase::WritePages);
         let result = self.edit_pages(&mut state, node.ino, "write-read-metadata", &mut staged, |open, read| {
             open.cache.get_or_insert_with(|| node.map.downgrade());
             let pages = &open.pages;
@@ -5910,6 +7004,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 return Err(Errno(EIO).into());
             }
         };
+        #[cfg(any(test, feature = "profile"))]
+        drop(pages_stage);
+        #[cfg(any(test, feature = "profile"))]
+        let inode_stage = self.inner.costs.span(cost, CostPhase::WriteInode);
         state.finish_data(node.ino, grant, Ok(()))?;
         #[cfg(test)]
         if let Some(credits) = credits {
@@ -5941,6 +7039,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // write makes no other freeze condition true (DEV-130(2)).
             }
         }
+        #[cfg(any(test, feature = "profile"))]
+        drop(inode_stage);
+        #[cfg(any(test, feature = "profile"))]
+        let copy_stage = self.inner.costs.span(cost, CostPhase::WriteCopy);
         // The frozen generation keeps its bytes for the frames this write
         // shares with it (11.2), before the EOF transition or the write
         // changes them.
@@ -5961,6 +7063,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(test)]
         measurement::part_copied();
         state.share_pages(node.ino, written);
+        #[cfg(any(test, feature = "profile"))]
+        drop(copy_stage);
+        #[cfg(any(test, feature = "profile"))]
+        let _attrs_stage = self.inner.costs.span(cost, CostPhase::WriteAttrs);
         let snapshot = if inode.nblocks == 0 && self.pathname_cache(node.ino).is_some()
             && state.publication_trim != Some(node.ino)
             && state.frozen_pages().is_none_or(|frozen| !frozen.nodes.contains_key(&node.ino))
@@ -5998,7 +7104,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(not(test))]
         let pages = DirtyPool::kernel().limits().part_pages();
         #[cfg(test)]
-        let pages = self.inner.state.lock().dirty_charge.pool().limits().part_pages();
+        let pages = self.inner.write_pool.lock().limits().part_pages();
         usize::try_from(pages.saturating_mul(BLOCK_SIZE as u64)).unwrap_or(usize::MAX)
     }
     /// The parts after the first, which `first` admitted with the mark set,
@@ -6410,6 +7516,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             if state.committer.is_none() {
                 return Ok(false);
             }
+            if state.replay_away {
+                // This worker's own replay, parked by a refusal (design 6.1).
+                drop(_excluded);
+                drop(guard);
+                self.replay_off_lock()?;
+                continue;
+            }
             if state.replaying() || !state.refresh.is_empty() {
                 // Finish one share per hold before freezing. Account for it
                 // separately from the two publication sections.
@@ -6496,6 +7609,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     if empty_freeze.is_some() {
                         self.inner.overlay.get().expect("empty deferred freeze").live.lock().empty_frozen = true;
                     }
+                    #[cfg(test)] measurement::phase(1);
                     break frozen;
                 }
                 // freeze refuses memory only before any map moves (review C3):
@@ -6513,6 +7627,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         drop(empty_freeze);
+        // A create or unlink refused by a full front-end list waits for this
+        // move of the list (`front_await_freeze`), not for N's install.
+        if !frozen.front.is_empty() {
+            self.inner.signal.wake_waiters();
+        }
         self.finish_publication(frozen, group, prepared_slot, protected)
     }
 
@@ -6550,9 +7669,37 @@ impl<W: Wait + 'static> BreenFs<W> {
             Err((_, Errno(ENOMEM))) if !protected => return self.park(frozen),
             Err((branch, error)) => return self.abandon(frozen, branch, error),
         };
+        self.settle_prepared(&mut frozen, prepared.prepared.superblock());
         self.write_and_install(frozen, group, prepared, protected)
     }
 
+    /// BreenFS v2 (DEV-299(3b)): once N is prepared, its allocation is known.
+    /// N+1 takes FREE blocks in its own preparation, after N installs (a
+    /// freeze waits while `pending` is set), so N's grants beyond the FREE
+    /// blocks N's superblock consumes
+    /// are released now, before N's writes and flush, and a caller refused
+    /// space while N was frozen retries at once instead of at N's install.
+    fn settle_prepared(&self, frozen: &mut FrozenGeneration<W>, prepared: &Superblock) {
+        if frozen.credits.is_some() || !frozen.journalled {
+            return;
+        }
+        let mut keep = frozen.free_blocks.saturating_sub(prepared.free_blocks);
+        if keep >= frozen.grants.blocks {
+            return;
+        }
+        let mut settled = 0;
+        for grant in frozen.grants.list.iter_mut() {
+            let blocks = grant.blocks().min(keep);
+            keep -= blocks;
+            settled += grant.blocks() - blocks;
+            if frozen.ledger.settle(grant, blocks).is_err() {
+                return;
+            }
+        }
+        frozen.grants.blocks = frozen.grants.list.iter().map(Grant::blocks).sum();
+        super::front::counters::add(&super::front::counters::SETTLED_BLOCKS, settled);
+        self.inner.signal.wake_waiters();
+    }
     // The install can hold both the successor and retired views. Allocate
     // those stack slots only once preparation and its trial views are gone.
     #[inline(never)]
@@ -6717,19 +7864,35 @@ impl<W: Wait + 'static> BreenFs<W> {
                     // the seed of a restarted replay (DEV-88(3)); until then
                     // the scratch view reads N's pages.
                     state.installed = installed_pages;
+                    // The scratch view lacks N's front-end changes until the
+                    // replay swaps N's next view in (`materialize`).
+                    state.files.front_installed = Some(frozen.commit.generation());
                     state.replay_seed = Some(next);
                     state.next_files = replay_copy;
                     state.replay_cursor = ReplayCursor::default();
+                    // The worker replays the record without this lock once
+                    // the install's hold ends (design 6.1); a funded
+                    // checkpoint's holders keep their shares. With no copy
+                    // (N+1 recorded its first change after the preparation)
+                    // the worker makes it from the seed at its first hold.
+                    state.replay_away = state.deferred.is_none();
+                    #[cfg(test)]
+                    { state.replay_away &= measurement::replay_mode(self) != measurement::ReplayMode::Shares; }
                     None
                 } else {
                     // N+1 made no change while N was frozen: N's next view is
                     // N+1's view as it stands.
+                    if let Some(namespace) = state.files.front.as_mut() {
+                        namespace.installed(frozen.commit.generation());
+                    }
+                    state.files.front_landed();
                     state.publication_trim = None;
                     state.files.log = None;
                     state.files.replay_bounds = None;
                     Some((core::mem::replace(&mut state.files.files, next), replay_copy))
                 };
                 self.inner.materialize.store(true, Ordering::Release);
+                #[cfg(test)] measurement::phase(2);
                 // N is durable: with no replay pending its pages leave the
                 // charge now, and wake the writers it throttled (11.5).
                 state.settle_dirty(false);
@@ -6787,7 +7950,231 @@ impl<W: Wait + 'static> BreenFs<W> {
         } else {
             self.inner.decoded.finish_adoption(&prepared);
         }
+        // N+1's record, replayed by this worker without the mount lock
+        // (design 6.1). A refusal parks it for the next pass's freeze loop.
+        #[cfg(test)]
+        let deferred = measurement::replay_mode(self) == measurement::ReplayMode::Deferred;
+        #[cfg(not(test))]
+        let deferred = false;
+        if result.is_ok() && !deferred && self.replay_off_lock() == Err(Errno(ENOMEM)) {
+            self.inner.signal.worker.wake();
+        }
         result.map(|_| true).map_err(|_| Errno(EIO))
+    }
+    /// The commit worker's replay of N+1's record onto installed N (design
+    /// 6.1): take the copy and the records logged so far in a short hold,
+    /// replay them with no lock, again while the log grew past
+    /// `REPLAY_TAIL`, then apply the rest and swap the copy in under one
+    /// hold, and refresh in `MATERIALIZE_STEPS` shares. Ok when the replay
+    /// is not the worker's or is done; ENOMEM when a refusal parked it.
+    fn replay_off_lock(&self) -> Result<(), Errno> {
+        let mut segments = [const { ReplayLog::new() }; REPLAY_ROUNDS];
+        let (mut copy, mut used, front) = {
+            let mut guard = self.inner.state.lock();
+            let state = &mut *guard;
+            if !state.replay_away {
+                return Ok(());
+            }
+            if state.failed {
+                self.fail_away(guard, None, segments, None);
+                return Ok(());
+            }
+            let copy = match state.next_files.take() {
+                Some(copy) => copy,
+                // No copy (a refusal dropped it, or N+1's first change came
+                // after the preparation): start from N's installed view once
+                // memory frees, as a holder's share does.
+                None => {
+                    if !memory::ready(state.memory_wait) {
+                        return Err(Errno(ENOMEM));
+                    }
+                    let restarted = match state.replay_seed.as_ref() {
+                        Some(seed) => seed.restart_copy(seed.store().sibling()),
+                        None => Err(ops::Error::EIO),
+                    };
+                    match restarted {
+                        Ok(copy) => copy,
+                        Err(error) if errno(error) == Errno(ENOMEM) => {
+                            state.wait_for_memory();
+                            return Err(Errno(ENOMEM));
+                        }
+                        Err(error) => {
+                            self.fail_away(guard, None, segments, Some(error));
+                            return Ok(());
+                        }
+                    }
+                }
+            };
+            core::mem::swap(&mut segments, &mut state.replay_segments);
+            // N's front-end list (thousands of records): the completion
+            // drops the mount's reference under the lock, and this one goes
+            // after the lock is released.
+            let front = state.files.front_frozen.clone();
+            (copy, segments.iter().take_while(|segment| !segment.is_empty()).count(), front)
+        };
+        // Segments a refused attempt parked are applied again first.
+        for index in 0..used {
+            if let Err(error) = Self::replay_records(&segments[index], &mut copy) {
+                return self.replay_refused(copy, segments, error);
+            }
+        }
+        // After the rounds, the rest is applied from a cursor into the log,
+        // at most REPLAY_TAIL records a hold. It stays in the log, so a
+        // refused attempt still restarts from the seed and the log's first record.
+        let mut cursor: Option<ReplayCursor> = None;
+        loop {
+            let mut guard = self.inner.state.lock();
+            let state = &mut *guard;
+            if state.failed {
+                self.fail_away(guard, Some(copy), segments, None);
+                return Ok(());
+            }
+            let pending = state.files.log.as_ref().map_or(0, ReplayLog::len);
+            if cursor.is_none() && pending > REPLAY_TAIL && used < REPLAY_ROUNDS {
+                // Another round without the lock.
+                if let Some(log) = state.files.log.as_mut() {
+                    segments[used] = log.take_records();
+                }
+                drop(guard);
+                used += 1;
+                if let Err(error) = Self::replay_records(&segments[used - 1], &mut copy) {
+                    return self.replay_refused(copy, segments, error);
+                }
+                continue;
+            }
+            let (tail, more) = {
+                let _replay = i7::exception("replay");
+                let mut at = cursor.unwrap_or_default();
+                let mut result = Ok(());
+                let mut more = false;
+                if let Some(log) = state.files.log.as_ref() {
+                    for _ in 0..REPLAY_TAIL {
+                        let Some(change) = log.get(at) else { break };
+                        preemption_point();
+                        #[cfg(test)] measurement::materialized();
+                        if let Err(error) = change.replay(&mut copy) {
+                            result = Err(error);
+                            break;
+                        }
+                        at = log.next(at);
+                    }
+                    more = log.get(at).is_some();
+                }
+                cursor = Some(at);
+                (result, more)
+            };
+            if let Err(error) = tail {
+                if errno(error) == Errno(ENOMEM) {
+                    // The rest stays in the log; the segments are parked.
+                    state.replay_segments = segments;
+                    state.wait_for_memory();
+                    drop(guard);
+                    drop(copy);
+                    return Err(Errno(ENOMEM));
+                }
+                self.fail_away(guard, Some(copy), segments, Some(error));
+                return Ok(());
+            }
+            if more {
+                drop(guard);
+                continue;
+            }
+            // The swap, in the hold that applied the last record: the
+            // completion's constant moves (`materialize`'s Done branch).
+            let tail = state.files.log.as_mut().map(ReplayLog::take_records);
+            state.next_files = Some(copy);
+            state.replay_away = false;
+            state.replay_cursor = ReplayCursor::default();
+            let mut guard = self.materialized(guard);
+            let stale = guard.stale_views.take();
+            drop(guard);
+            drop(tail);
+            drop(segments);
+            drop(front);
+            self.drop_stale(stale);
+            self.inner.signal.wake_waiters();
+            break;
+        }
+        // N's refresh in bounded shares, on this worker rather than at the
+        // foreground's next acquisitions.
+        loop {
+            preemption_point();
+            let guard = self.materialized(self.inner.state.lock());
+            if guard.failed || !self.inner.materialize.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        }
+    }
+    /// Apply `log`'s records to `copy`, oldest first.
+    fn replay_records(log: &ReplayLog, copy: &mut FilesView<W>) -> Result<(), ops::Error> {
+        for change in log.iter() {
+            preemption_point();
+            #[cfg(test)] measurement::materialized();
+            change.replay(copy)?;
+        }
+        Ok(())
+    }
+    /// An off-lock round failed. For memory: drop the copy and park the
+    /// segments, so the next pass restarts from N's installed view and
+    /// applies the record again from its start (DEV-88(3)). Otherwise as `fail_away`.
+    fn replay_refused(&self, copy: FilesView<W>, segments: [ReplayLog; REPLAY_ROUNDS], error: ops::Error) -> Result<(), Errno> {
+        if errno(error) != Errno(ENOMEM) {
+            self.fail_away(self.inner.state.lock(), Some(copy), segments, Some(error));
+            return Ok(());
+        }
+        drop(copy);
+        let mut state = self.inner.state.lock();
+        if state.failed {
+            self.fail_away(state, None, segments, None);
+            return Ok(());
+        }
+        state.replay_segments = segments;
+        state.wait_for_memory();
+        Err(Errno(ENOMEM))
+    }
+    /// End a worker-held replay that cannot finish. With `error` on a
+    /// healthy mount, the replayed prefix (or N's view) becomes the open
+    /// view and the mount fails, as a holder's failed share does. On a
+    /// mount that failed meanwhile, the replay is abandoned and the scratch
+    /// view keeps serving reads, as when an install fails (764 k2).
+    /// Everything replaced is dropped outside the lock.
+    fn fail_away(
+        &self,
+        mut guard: MountGuard<'_, MountState<W>>,
+        copy: Option<FilesView<W>>,
+        segments: [ReplayLog; REPLAY_ROUNDS],
+        error: Option<ops::Error>,
+    ) {
+        let state = &mut *guard;
+        state.replay_away = false;
+        let parked = core::mem::replace(&mut state.replay_segments, [const { ReplayLog::new() }; REPLAY_ROUNDS]);
+        let mut abandoned = None;
+        let mut copy = copy;
+        match error {
+            Some(error) if !state.failed => {
+                if let Some(copy) = copy.take() {
+                    state.next_files = Some(copy);
+                }
+                state.replay_failed(error);
+                state.settle_dirty(true);
+            }
+            _ => abandoned = Some((state.next_files.take(), state.replay_seed.take(), state.files.detach_replay())),
+        }
+        let stale = state.stale_views.take();
+        drop(guard);
+        drop((copy, segments, parked, abandoned));
+        self.drop_stale(stale);
+        self.inner.signal.wake_all();
+    }
+    /// Drop replaced views outside the exclusion; installed N's cache pages
+    /// become clean (`drop_stale_views`).
+    fn drop_stale(&self, stale: Option<StaleViews<W>>) {
+        if let Some(stale) = stale {
+            if let Some(installed) = stale.1.as_ref() {
+                installed.adopt();
+            }
+            drop(stale);
+        }
     }
     /// The write group with its pressure callback and the shared slot of the
     /// prepared commit: one publication attempt's fixed-size allocations.
@@ -6849,6 +8236,16 @@ impl<W: Wait + 'static> BreenFs<W> {
         slot: Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>>,
     ) -> Result<Preparation<W>, PreparationError> {
         files.begin_preparation();
+        {
+            // Timed as apply-touches only when there is a list: tests key on that
+            // phase marking the touch drain.
+            let _front = (!frozen.front.is_empty()).then(|| self.inner.costs.span(CostOp::Commit, CostPhase::ApplyTouches));
+            for change in frozen.front.iter() {
+                preemption_point();
+                change.replay(files).map_err(|error| ("front-apply", errno(error)))?;
+            }
+            super::front::counters::add(&super::front::counters::APPLIED_CHANGES, frozen.front.len() as u64);
+        }
         let mut touched = {
             let _touches = self.inner.costs.span(CostOp::Commit, CostPhase::ApplyTouches);
             #[cfg(test)] let _phase = publication_phases::Phase::new("apply_touches");
@@ -7187,7 +8584,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let recorded = Arc::try_new(AtomicBool::new(false)).map_err(|_| Errno(ENOMEM))?;
             let pages = Arc::try_new(FrozenPages { nodes: OrderedMap::new(), bytes: 0, generation: 0 })
                 .map_err(|_| Errno(ENOMEM))?;
-            Ok::<_, Errno>(FreezeStorage { generation, recorded, pages })
+            let front = Arc::try_new(Vec::new()).map_err(|_| Errno(ENOMEM))?;
+            Ok::<_, Errno>(FreezeStorage { generation, recorded, pages, front })
         })?;
         // 601(1): N's transaction moves out whole; N+1 gets a scratch fork,
         // and N's preparation a copy of N's unfrozen state (DEV-88(3)).
@@ -7214,7 +8612,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state: &mut MountState<W>,
         now_ns: u64,
         prefix: Option<&overlay::Attempt>,
-        FreezeStorage { generation, recorded, mut pages }: FreezeStorage<W>,
+        FreezeStorage { generation, recorded, mut pages, mut front }: FreezeStorage<W>,
         reader_base: Option<overlay::BaseSlot>,
         (scratch, files): (FilesView<W>, Option<FilesView<W>>),
     ) -> Result<Box<FrozenGeneration<W>>, Errno> {
@@ -7235,6 +8633,20 @@ impl<W: Wait + 'static> BreenFs<W> {
         let commit = state.committer.as_mut().ok_or(Errno(EIO))?.freeze().map_err(|_| Errno(EIO))?;
         let seed = core::mem::replace(&mut state.files.files, scratch);
         state.files.log = Some(ReplayLog::watched(recorded.clone()));
+        // The freeze runs with no replay pending, so N-1's list has landed.
+        *Arc::get_mut(&mut front).ok_or(Errno(EIO))? = core::mem::take(&mut state.files.front_deferred);
+        state.files.front_cancelled = 0;
+        if !front.is_empty() {
+            state.files.front_in_flight = true;
+            state.files.front_frozen = Some(front.clone());
+            state.files.front_frozen_applied = 0;
+        }
+        // N's front-end grants move with N's grants.
+        state.files.front_frozen_keys = state.files.front_keys;
+        state.files.front_priced_reset();
+        if let Some(namespace) = state.files.front.as_mut() {
+            namespace.advance(commit.generation() + 1);
+        }
         // 601(2): N's pages and touches move whole; N+1 starts with empty maps.
         let frozen = Arc::get_mut(&mut pages).ok_or(Errno(EIO))?;
         frozen.nodes = core::mem::take(&mut state.dirty);
@@ -7278,6 +8690,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             seed,
             files,
             recorded,
+            front,
             commit,
             write_join: core::mem::take(&mut state.write_join),
             pages,
@@ -7291,6 +8704,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             below_hold: state.below_hold(),
             unchanged,
             free_blocks: state.durable.free_blocks,
+            journalled: state.journal.is_some(),
         }))
     }
     /// Frozen N failed before install: fail the mount, N+1's receipts with
@@ -8701,11 +10115,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     }
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno> {
         if let Some(opened) = self.open_deferred(ino, None) { return opened; }
-        self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| fs.open_locked(state, ino, None)))
+        self.passes(&mut front_metadata(|fs: &Self, state: &mut MountState<W>| fs.open_locked(state, ino, None)))
     }
     fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Errno> {
         if let Some(found) = self.read_deferred(dir, |view, store| view.lookup(store, dir, name)) { return found; }
-        self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+        self.passes(&mut front_metadata(|_: &Self, state: &mut MountState<W>| {
             let result = state.files.lookup(dir, name);
             state.observed(result)
         }))
@@ -8713,7 +10127,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn lookup_open(&self, dir: &VNode, name: &[u8]) -> Result<Arc<VNode>, Errno> {
         self.check_node(dir)?;
         if let Some(opened) = self.open_deferred(dir.ino, Some(name)) { return opened; }
-        self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| {
+        self.passes(&mut front_metadata(|fs: &Self, state: &mut MountState<W>| {
             let result = state.files.lookup(dir.ino, name);
             let ino = state.observed(result)?;
             fs.open_locked(state, ino, None)
@@ -8781,7 +10195,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if let Some(parent) = self.read_deferred(dir, |view, store| Ok(view.directory(store, dir)?.parent)) {
             return parent;
         }
-        self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
+        // The front end's operations (regular-file creates, last unlinks and
+        // those files' inode edits) leave a directory's kind and parent as
+        // they are, and its overlay holds the directory's newer size and
+        // times, so a readdir's `..` needs no settled tree (design 7.1).
+        self.passes(&mut front_metadata(|_: &Self, state: &mut MountState<W>| {
             state.directory(dir)?;
             Ok(state.inode(dir)?.parent)
         }))
@@ -8793,8 +10211,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
         if let Some(next) = self.readdir_deferred(dir, cookie, sink) { return next; }
-        self.readdir_in_passes(cookie, sink, |state, start, collect| {
-            let result = read_directory(&state.files, dir, start, collect);
+        self.readdir_in_passes(true, cookie, sink, |state, start, collect| {
+            let result = state.files.front_read_directory(dir, start, collect);
             state.observed(result)?
         })
     }
@@ -8988,6 +10406,18 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 Err(gate) => _exact = gate,
             }
             self.drain_deferred()?
+        } else if kind == NodeKind::Regular && !staged(dir) {
+            loop {
+                let state = {
+                    let _wait = self.inner.costs.span(CostOp::Create, CostPhase::Wait);
+                    self.foreground_lock_raw()?
+                };
+                match self.front_create_open(state, dir, name, check, prepare)? {
+                    FrontStep::Done(result) => return result,
+                    FrontStep::Declined(state) => break self.front_settled(state)?,
+                    FrontStep::Full(state) => self.front_await_freeze(state, CostOp::Create)?,
+                }
+            }
         } else {
             self.mutation_admission_lock(CostOp::Create)?
         };
@@ -9063,42 +10493,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         let ino = state.finish_metadata(&[dir], grant, result)?;
         let (node, inode) = prepared.ok_or(Errno(EIO))?;
-        // A new incarnation: any cache an earlier one of the number left is
-        // not its. The room was reserved above, under this lock.
-        state.with_caches_mut(|caches| {
-            caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
-        });
-        // The open generation made this inode, so fsync's shortcut must not
-        // read the new cache as durable (docs/plans/e3-page-cache.md 11.6).
-        node.map.note_change(state.open_generation());
-        let entry = state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
-        entry.links = inode.nlink;
-        let pin = node.pin::<NodePin<W>>().ok_or(Errno(EIO))?;
-        if let Some((overlay, slot)) = overlay.zip(slot) {
-            slot.install::<W>(&mut overlay.pins.lock(), &node);
-            pin.attached.store(true, Ordering::Relaxed);
-            entry.close_settled = false;
-        } else {
-            entry.node = Arc::downgrade(&node);
-        }
-        let touched = &pin.touched;
-        entry.touched = Some(touched.clone());
-        state.files.set_inode_open(ino, true).map_err(errno)?;
-        // A refused share stays queued for the next holder.
-        let _ = state.retain_open();
-        let publication = (!staged(dir))
-            .then(|| self.inner.path_cache.capture_created(dir, parent_incarnation, name, ino))
-            .flatten()
-            .zip(attributes(ino, inode).ok())
-            .map(|(created, value)| {
-                let touch = Some(TouchVersion::capture(touched.clone()));
-                (created, AttrSnapshot { value, touch, cacheable: true })
-            });
-        drop(state);
-        if let Some((created, snapshot)) = publication {
-            created.publish(name, &node, snapshot);
-        }
-        Ok(())
+        self.finish_create_open(state, dir, name, ino, node, inode, parent_incarnation, overlay.zip(slot))
     }
     fn link(&self, ino: u64, dir: u64, name: &[u8], check: &LinkCheck<'_>) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
@@ -9247,6 +10642,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let result = (|| -> Result<WriteResult, WriteError> {
             let _mutation = i7::exception("mutation");
             let _operation = self.inner.costs.span(CostOp::Write, CostPhase::Operation);
+            #[cfg(any(test, feature = "profile"))]
+            let entry = self.inner.costs.span(CostOp::Write, CostPhase::WriteEntry);
             self.check_node(node)?;
             if let Some(written) = self.write_deferred_birth(node, req, bytes)? {
                 return Ok(written);
@@ -9258,8 +10655,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             // claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs a_read_sees_all_of_a_concurrent_two_page_write_or_none.
             let _io = node.map.io_exclusive();
             let part = self.write_part_bytes();
+            #[cfg(any(test, feature = "profile"))]
+            drop(entry);
             if bytes.len() <= part {
+                #[cfg(any(test, feature = "profile"))]
+                let admit = self.inner.costs.span(CostOp::Write, CostPhase::WriteAdmit);
                 let state = self.admit_data(node.ino, touched_bytes(bytes.len()), Split::No, CostOp::Write)?;
+                #[cfg(any(test, feature = "profile"))]
+                drop(admit);
                 return self.write_part(CostOp::Write, state, node, req, bytes);
             }
             // N2, 11.5a: admit a larger call part by part so its dirty pages stay
@@ -9786,7 +11189,7 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
         sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
         let (id, closed) = (self.root.mounted.id, &self.root.closed_inodes);
-        self.writer.readdir_in_passes(cookie, sink, |state, start, collect| {
+        self.writer.readdir_in_passes(false, cookie, sink, |state, start, collect| {
             let result = state.files.files.with_read_root(id, closed, |files| -> Result<_, ReadError> {
                 Ok(read_directory(files, dir, start, collect)?)
             });

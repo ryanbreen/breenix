@@ -315,7 +315,10 @@ fn frozen_generation_keeps_foreground_progress_and_atomic_recovery() {
     // installed, including an N page overwritten into N+1 during preparation.
     let agree = read(&fs, &first, b'N') && read(&fs, &fs.open(16).unwrap(), b'N')
         && read(&fs, &overwritten, b'O') && read(&fs, &fs.open(17).unwrap(), b'O');
-    let exclusion_ok = o.sections.len() == 2 && o.sections.iter().all(|n| *n <= MAX_EXCLUDED_ITEMS)
+    // Freeze and install, then (design 6.1) the worker's replay holds:
+    // its takes, its tail of at most REPLAY_TAIL records a hold, the swap
+    // and the refresh shares. Each stays within c and no section yields.
+    let exclusion_ok = o.sections.len() >= 2 && o.sections.iter().all(|n| *n <= MAX_EXCLUDED_ITEMS)
         && o.excluded_yields == 0;
     let progress_ok = o.issued && o.preparation_end_seen && o.progress_before_end == [true; 4];
     let coherence_ok = o.steps > 0 && o.coherent_steps == o.steps
@@ -496,10 +499,22 @@ fn create_during_publication(
 
 #[test]
 fn create_during_frozen_preparation_has_exact_admission_and_bounded_replay() {
+    create_during_frozen_preparation(measurement::ReplayMode::Shares);
+}
+
+// Design 6.1: the creates arrive after the install, before the worker's
+// replay without the mount lock has run. They replay no record themselves.
+#[test]
+fn create_during_frozen_preparation_leaves_the_replay_to_the_worker() {
+    create_during_frozen_preparation(measurement::ReplayMode::Deferred);
+}
+
+fn create_during_frozen_preparation(mode: measurement::ReplayMode) {
     const CREATES: usize = 300;
     let started = Instant::now();
     let disk = Arc::new(Disk::new(incremental_files_view::image(FILES).clone()));
     let fs = mount(disk, true, 241515613);
+    measurement::set_replay_mode(&fs, mode);
     write(&fs, &fs.open(16).unwrap(), b'N');
     write(&fs, &fs.open(17).unwrap(), b'N');
     for ino in 18..16 + DIRTY_OPS {
@@ -552,7 +567,11 @@ fn create_during_frozen_preparation_has_exact_admission_and_bounded_replay() {
     // A create while preparation is held has no installed log to replay.
     // Exercise the bound with the same log still backlogged after install.
     let (after_waits, after_locks, after_steps) = first_after_install.unwrap();
-    assert!(after_steps > 0, "post-install create reached no queued replay");
+    if mode == measurement::ReplayMode::Shares {
+        assert!(after_steps > 0, "post-install create reached no queued replay");
+    } else {
+        assert_eq!(max_steps, 0, "a create replayed records the worker holds");
+    }
     assert_eq!(pressure, 1, "post-install shortage must publish exactly once");
     println!("CREATE_SUMMARY files={FILES} dirty={DIRTY_OPS} creates={CREATES} generation={generation} waits={waits} locks={locks} peak_replay={max_steps} min_grant_headroom={min_headroom} post_install_waits={after_waits} post_install_locks={after_locks} post_install_replay={after_steps} pressure_publications={pressure} seconds={:.3}",
         started.elapsed().as_secs_f64());
@@ -1505,6 +1524,57 @@ fn journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome() {
         let file = recovered.open(ino).unwrap();
         assert!(read(&recovered, &file, byte), "{name}: j did not recover as its fsynced {}", byte as char);
     }
+}
+
+// BreenFS v2 (DEV-299(3b)): once frozen N is prepared, its grants settle to
+// the FREE blocks its superblock consumes, before its writes and flush, so a
+// caller refused space while N is frozen retries then rather than at N's
+// install. Paused at N's first write, the ledger holds exactly what N's
+// install then takes from FREE.
+#[test]
+fn journal_frozen_grants_settle_at_preparation() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 299_030_101);
+    for name in [&b"s0"[..], b"s1", b"s2", b"s3"] {
+        let mut node = None;
+        fs.create_open(2, name, NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o644, 0, 0)),
+            &mut |prepared| { node = Some(prepared); Ok(()) }).unwrap();
+        write(&fs, &node.unwrap(), b'S');
+    }
+    let (free_before, granted) = {
+        let state = fs.inner.state.lock();
+        assert!(state.journal.is_some() && state.pending.is_none());
+        (state.durable.free_blocks, state.grants.blocks)
+    };
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let (paused_tx, paused) = mpsc::channel();
+    let (resume, resume_rx) = mpsc::channel::<()>();
+    let worker = fs.clone();
+    let thread = thread::spawn(move || {
+        context::observer(Some(Box::new(move |event| {
+            if let Event::Phase { op: "commit", phase: "write-cached", begin: true } = event {
+                paused_tx.send(()).unwrap();
+                resume_rx.recv_timeout(CREATE_REPLAY_WATCHDOG).unwrap();
+            }
+        })));
+        let result = measurement::service(&*worker);
+        context::observer(None);
+        result
+    });
+    paused.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the publication did not reach its writes");
+    let (outstanding, open) = {
+        let state = fs.inner.state.lock();
+        assert!(state.pending.is_some());
+        (state.reservations.outstanding(), state.grants.blocks)
+    };
+    resume.send(()).unwrap();
+    thread.join().unwrap().unwrap();
+    let consumed = free_before - fs.inner.state.lock().durable.free_blocks;
+    assert!(consumed < granted, "N's grants ({granted}) leave nothing to settle against {consumed} consumed");
+    assert_eq!(outstanding, open + consumed,
+        "prepared N still held {} blocks of grants for {consumed} consumed", outstanding - open);
 }
 
 // #3604 review: a per-file entry reaches the frozen layer's unlogged pages

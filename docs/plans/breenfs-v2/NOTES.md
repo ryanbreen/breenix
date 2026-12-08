@@ -236,6 +236,268 @@ fresh session:
 - **Measurement worktree:** a detached worktree beside this one (`fs-v2-headrig-20261206`)
   holds the head being measured, so gate and rig runs do not build an edited tree.
 
+## DEV-299 round (2026-12-07)
+
+Brief: DEV-299 (3b-3g) on this branch; the journal (M1, 5a, 3f) is being carved into its own PR
+(`fs/breenfs-journal-20261207`, #3604) by another lane. When that merges, merge origin/main and
+keep main's version of the overlapping files. State for a fresh session:
+
+- **Corrections to the previous round.** The write's 6.3 us "outside its operation" was a
+  clock mismatch: spans read the host's wall clock, syscall times the simulator's virtual clock
+  (`mutation_cost::now` now reads the installed host clock first). On one clock the write's time
+  was waiting: writes refused space while N was frozen parked until N's install. The "worker
+  held the mount lock 44.6 ms" was the device publication lock across write-cached and flush,
+  which no foreground call takes; the worker's state-lock holds are about 1.7 us each (design 6).
+  The simulator now names the state lock by address (`measurement::state_lock`) and no longer
+  lets the publication lock delay foreground attempts.
+- **3b (done, bc49da51a):** no state lock across apply (the front list is applied in
+  `prepare_attempt`); a frozen generation's grants settle at its preparation (`settle_prepared`,
+  host test `journal_frozen_grants_settle_at_preparation`); write-path stage marks
+  (`write-entry`, `-admit`, `-pages`, `-inode`, `-copy`, `-attrs`).
+- **3c (done):** `MountState::open_grants_due` counts only the open generation's grants on a
+  journalled mount. Front-end grants are priced on the set of tree nodes the changed objects'
+  key ranges reach (`btree::object_nodes`), and a write to a front-created file joins that
+  bound (`front_data_grant`) (design 7.1).
+- **3d (done):** calibration reports the mmap row with `"gated": false`.
+- **Step 3 (re-judged, targets not met):** design 7.1's attribution table. Rows at bc49da51a,
+  loaded host: create 12.07 us (4.9), unlink 6.51 (3.2), stat 1.530 (0.62), fsync 0.104 ms;
+  crash small 196/0, ENOSPC 8/8. Create's parts are each about a microsecond (namei 2.75, the
+  front create 4.14, descriptor and syscall 1.30, write 3.73). Rig check 2 not taken. Design
+  12 Q16 asks whether the targets should be re-set per part. Judgement run (`full`, quiet host,
+  a4981b594, `runs/final-full.txt` in the cache directory): create 10.57 us, unlink 5.85, stat
+  1.333, fsync 0.104 ms; crash full 10,216/0, ENOSPC and faults 0 failures; walk 53.6 ms per
+  10,000 (Q17: a readdir settles a frozen front-end list in the foreground).
+- **3f (735 invalidations):** 606 are the small-files case's own setup and removal (101
+  mkdirs, 101 removals, 3 each), which the rig's capture window holds and the timed loops do not
+  (simulator `invalidations_whole` 70,606; design 9.5). Per-site counters
+  (`path_invalidations`, profile kernels and the simulator) split the remaining 129 in the
+  sitting.
+- **Sitting 3 (DEV-299(3e, 3f)), predictions written before it ran.** Plan: one hold of
+  `breenix-bench-sitting` (`sitting3.sh` in the cache directory). The walk is profiled (8
+  samples) on 659ce0706 (hl-buddy's commit) and on 8cfc841dd (hl-main's) with the
+  profile-only site counters as a scratch commit (8218e4296, not pushed); 8 unprofiled
+  small-files samples on that tree give the counters. Predictions: (W1) the walk's EL0 time
+  differs by 3% or less between the commits, so the rise is in the kernel; (W2) getdents64's
+  per-call time is higher on 8cfc841dd and covers at least 60% of the 0.14 ms median rise;
+  if instead a checkpoint the creates requested overlaps the walk, the walk samples with
+  commits show it (W3), and if the directory opens rose, openat's time shows it (W4). (I1) the
+  129 invalidations beyond the case's 70,606 are mostly touches (reads' atime in the window),
+  with names at most 10 and attrs plus replace at most 30 (the 3 creates, 2 renames and 3
+  setattrs outside the case directory).
+- **Sitting 3 (11:53-12:22 ET, one hold of `breenix-bench-sitting`, load 7.97 at start).**
+  This branch's rig (`profile_rig.py --samples`) ran against each tree's build inputs
+  (`BREENIX_BENCH_SOURCE_TREE`), since the older trees' rig lacks `--samples`; outputs in the
+  cache directory's `s3/`. A first attempt at 11:10 found another lane holding the lock and
+  `deploy-lock run` returned at once (exit 3); `sitting3.sh` now waits for the lock.
+  - **Walk (3e).** Profiled walk medians: 659ce0706 2.330 ms [2.189, 2.747], 8cfc841dd 2.147 ms
+    [2.060, 2.665] (8 samples each, 95% bootstrap intervals; no change). getdents64 per call
+    8.66 against 7.41 us (its 428 calls per sample include the cleanup's reads), openat and
+    close unchanged, user samples 18 against 18.5. W1 held (user time the same); W2 did not
+    (getdents64 is not slower on 8cfc841dd); W3 and W4 find no difference (commits per walk sample
+    10 against 8, openat the same). So the profile attributes 0 ms of the rise to a change in
+    the walk's own path. The headline rise is real (paired medians 1.546 [1.518, 1.622] and
+    1.804 [1.691, 1.830]) and splits into Breenix's pooled median +7.0% (1.951 -> 2.088 ms)
+    and Linux's -4.4%; in the headlines the walk runs after the round's other cases, here
+    alone, so what the earlier cases leave behind (a checkpoint backlog) is the remaining
+    candidate. The gate's walk row is referenced to hl-main's 2.0875 ms (report.rs).
+  - **Invalidations (3f).** 8 small-files samples on 8cfc841dd with the site counters: 70,733
+    to 70,753, split name 10,105, attrs 30,319, replace 30,209, touch 100 in the quietest
+    samples, against the simulator's whole case 10,101 / 30,303 / 30,202 / 0. The 127 beyond
+    the case's 606 are 100 touches, the same in each sample, and 27 names, attrs and replaces
+    from the operations outside the case directory (2 or 3 renames, 5 to 12 setattrs, 3
+    creates per sample). I1 held. Which call makes the 100 touches (a read's atime, a fill, a
+    FIFO) is not split; the simulator makes none.
+- **Journal merge (1e040bef6).** #3604 merged at 11:51 ET; origin/main was merged with main's
+  version kept where both changed the same lines (the journal on by default, the build-time
+  switch gone, #3604's review fix and test). After it the branch's kernel diff against main is
+  the front end and the DEV-299 changes only. The simulator now runs with the journal unless
+  `BREENFS_SIM_JOURNAL=0`.
+- **Simulator tools added:** `sys.<call>.<part>` (open.namei, open.create, unlink.fs,
+  stat.cached); `holds.<label>` (mount-lock holds by phase); `invalidations_whole` and
+  `invalidation_sites_whole` in the sitting's per-sample JSON. Cache-directory helpers
+  (`~/Library/Caches/fastr-rollout/2026-12-07/breenfs-v2/`): `runfull.sh NAME [env]`,
+  `runchecks.sh NAME [SET]`, `scripts/attr.py RUN.json`, `kbuild.sh`, `scripts/invdelta.py
+  SITTING_DIR CASE` (counter deltas per sample of a sitting's captures), `scripts/hlrows.py`
+  (both headlines' rows).
+- **Temporary diagnostics used and removed:** `diag_create.py apply|undo` splits the front
+  create's operation; `diag_walk.py apply|undo` counts front-end settles by caller line
+  inside the walk's timed loop only.
+- **Q17 decided in the lane (90167a887, iterations 66-67).** The walk's settle came from
+  `parent()` (the VFS fills a listing's `..` through it), which settled the open generation's
+  list of the walk's own setup creates. There was no frozen list, so the question's premise
+  and the judgement run's explanation were wrong. `parent()` now uses `front_metadata`. The
+  `front-readdir` ENOSPC case asks the root's parent and fails on the old code. `full` at
+  90167a887 (load 6.9 -> 12.9): walk 1.878 ms per 10,000 (rig 2.0875), 0 node writes in the
+  timed walk; create 12.06, unlink 6.68, stat 1.681 us (load-inflated against iteration 65's
+  quiet 10.57 / 5.85 / 1.333); crash full 10,216/0; ENOSPC and faults 0 failures; host tests
+  493 and 701 pass; six kernel builds exit 0 with no new warnings
+  (`verify-90167a887/summary.txt` in the cache directory, run by `verify2.sh TAG`). The
+  ledger report of 12:58 ET predates this and lists Q17 as open.
+- **Where to go next.** Open question 16 (re-set the targets per part, or have the front end
+  take on namei, descriptor and path-cache work) waits on the coordinator. Create, unlink and
+  stat are still above target, so rig check 2 waits too.
+
+## DEV-301 round (2026-12-07, afternoon)
+
+Brief: DEV-301(2), step 1: this lane owns BreenFS's share of create and unlink; the VFS
+share (namei, descriptor and syscall, path-cache hit, stat) is fs/vfs-fastpath-20261207's.
+Targets written first in design 12 Q16: front create (`sys.open.create`) 4.14 -> 1.5 us,
+front unlink (`sys.unlink.fs`) 4.66 -> 2.33 us. Iterations 68-77.
+
+- **Kept (62183c84b):** W1, `btree::object_nodes` finds the children an object can be in by
+  two binary searches; W2, one name check per front create (`OpenFiles::front_vacant`), no
+  second bucket search or directory read in `front_birth`, the parent's inode passed in; I3,
+  `MountState::directory_inode` reads the directory without a notification share, the unlink
+  takes one share before the victim's open check, and its tree lookup skips the directory
+  read (`Files::lookup_entry`); I4, the overlay's set calls search once.
+- **Reverted for no change:** a 0-block grant without the ledger call (71); the bucket
+  scanned in place (72); the unlink's cache forget without the inode read and a one-search
+  get-or-insert (74); two simulator-fidelity changes, a static hold label (75) and a radix
+  table for host frame descriptors (77).
+- **How to measure here.** Single full-scale runs move 25% with where the host places the
+  niced process. Read the pieces from small-files sittings (`sitting --cases small-files
+  --rounds 3`, journal and front end on; each sample's `sys.*` parts are in its detail now)
+  as medians and as ratios to namei, which neither side of an A/B changes. Sittings are
+  bimodal: mode B is the deferred list reaching FRONT_MAX during the unlinks while a commit
+  is in flight, and those unlinks wait for its publication (16-18 us each; the sitting
+  detail's `holds.*` and `locks.*` show the mount lock is not what they wait on). Scripts in
+  `~/Library/Caches/fastr-rollout/2026-12-07/breenfs-v2/m2f/`: `sitab.sh NAME A B [pairs]
+  [rounds]`, `sitpieces.py`, `headsum.py`, `stalls.py`, `spans.py OP`, `keys.py REGEX`,
+  `profile.sh NAME` with `tree.py SAMPLE REGEX`, and `rundiag.sh` for temporary splits.
+- **Result at 62183c84b (nine sittings):** front create 2.33-3.35 us (namei ratio
+  1.02-1.16; base 8a3ba5cc4 1.56-1.57); front unlink 3.14-4.44 us (1.11-1.65; base
+  1.71-1.95). Neither target is met. The create's sum in the same sittings is 8.5-12.6 us, so
+  rig check 2 was not taken.
+- **Where the create's time is.** The mount lock 0.3-0.4 us, the path-cache publish 0.49
+  (VFS), `edited` 0.29, the name check 0.26, the grant 0.2-0.3, the overlay inserts about
+  0.6, the close-notification share 0.18. Taking out the largest (0.6) still leaves the
+  create at 1.7-2.7 us, so the 1.5 us target needs several parts moved out of the call; that
+  is design 12 Q16's open question.
+- **Checks at 178ef58c9 (iteration 78; origin/main's #3608 merged, no conflict):**
+  breenfs-host-tests 495 and vfs-host-tests 702 pass; six kernel builds exit 0 with no new
+  warnings; `full` (journal and front end, load 6.71): create 9.94 us, unlink 5.27, stat
+  1.420, fsync 0.104 ms, walk 1.769 ms per 10,000; crash full 10,218/0, ENOSPC and faults 0
+  failures (`verify-178ef58c9/summary.txt` in the cache directory, run by `verify3.sh TAG`,
+  which sets the job limits itself).
+
+## DEV-302 round (2026-12-07, evening)
+
+Brief: DEV-302(5). Move parts of create out of the call where that cuts the front create
+toward 1.5 us (DEV-301(2)); cancel a create and its unlink in the same open generation with
+its crash-consistency work; take rig check 2 only when the summed pieces predict a create at
+or below 6 us. Iterations 79-93.
+
+- **Merges.** origin/main at 17db35156 (#3608 journal fixes, #3609 VFS fast path; the
+  simulator's open and stat keep main's structure with this branch's part counters) and at
+  5ec604281 (#3610, #3612 and the data-block checksum interleave; `open` keeps the front-end
+  pass and takes main's `open_locked` argument).
+- **Cancellation (8bd1666fe, design 7.2).** Births in the overlay, `Change::Vanished` and
+  `Change::Cancelled`, `Files::front_vanished`, `front_cancellable` and `front_cancel`; the
+  ten CANCEL crash workloads recorded from a quiet second run; the ENOSPC case
+  `front-cancel`; mutants `noremove` and `noindex` each caught (`m2f/mut_cancel.py`).
+- **Create cuts (c8c2b7626).** The grant prices a run of 64 inode numbers in one walk
+  (`object_nodes` takes a range); the create refreshes only the directory in `edited`. Split
+  (diag 4 and 5): grant 258 -> 96 ns. The third cut, no share of node notifications in the
+  front create, was reverted in a42855f3c: the timed walk's opens drained the setup creates'
+  notifications instead (walk 1.8 -> 3.0 ms per 10,000, iteration 92).
+- **Simulator fidelity (a53e81e24).** Under cfg(test) `write_part_bytes` locked the state to
+  read the dirty pool, a lock per write the kernel does not take; the mount keeps a
+  test-only pool handle. Write-entry 0.38 -> 0.003 us.
+- **Reverted for no change or worse:** the publication request on the deferred list's length (84);
+  FRONT_MAX 65,536 (86: namei and write slower with the bigger overlay); the overlay's name
+  map keyed by directory and hash inline (88, patch in `m2f/nk1.patch`).
+- **Sittings are bimodal by the worker, not by the code (85).** In samples where the unlinks
+  stall on a full list (the merge base only), the checkpoint runs while the foreground waits,
+  and the other pieces are low (namei 0.70, write 1.91 us). With a checkpoint running beside
+  the foreground, each mount-lock acquisition costs about 0.3 us (diag 6) and namei, write and
+  stat.cached rise together. Compare A/B sittings mode for mode, and read
+  `sitseries.py` (per-sample pieces) and `sitkeys.py PREFIX` (detail keys side by side).
+- **Pieces against the targets.** Final sittings at a42855f3c on the journalled image, base 493f503ea
+  against head (2 pairs, load 5.5 -> 11.8): front create 3.20, 3.55 -> 3.34, 3.47 us (target
+  1.5); front unlink 4.11, 4.40 -> 4.40, 4.59 us (target 2.33); write 4.14, 4.06 -> 3.71,
+  3.85 us. Neither target is met; only the write moved (W1).
+- **Rig check 2 not taken.** The create's sum in the final sittings is 10.3-10.6 us; at lower
+  load in iteration 89's sittings it read 6.7-7.1 us. Both are above 6 us.
+- **The simulator's image after #3610.** The simulator uses the journal only on a
+  journalled image; its default image (the rig's root for main 42b5f29d0) is v1, and a `full`
+  on it measures the v1 path (fsync 0.572 ms). Pass a converted clone:
+  `BREENFS_SIM_IMAGE=<cache>/root-42b5f29d0-journal.raw` (made with `cp -c` and
+  `tools/breenfs/target/release/breenfs-convert`); `verify3.sh`, `verify4.sh` and
+  `sitab.sh` set it.
+- **Host-test budget race.** `d8_accepted_prefix_retries_while_the_normal_heap_is_refusing`
+  failed once in a parallel breenfs-host-tests run at 8bd1666fe (ENOMEM from
+  `Deferred::new`) and passes alone: the D8 tests share the process-global workspace budget
+  (`kernel/src/memory/checkpoint.rs`, ram/8 with 8 MiB per workspace). Not this branch's code.
+- **Checks at a42855f3c.** breenfs-host-tests 496 and vfs-host-tests 707 pass; six kernel
+  builds exit 0 with no new warnings; `full` on the journalled image: create 8.40 us, unlink
+  4.96, stat 0.946, fsync 0.104 ms, walk 2.039 ms per 10,000; crash full 10,314/0; ENOSPC and
+  faults 0 failures (`verify-a42855f3c/summary.txt`).
+
+## DEV-303 round (2026-12-07, evening)
+
+Brief: DEV-303(3), the checkpoint's apply and publication without the mount lock the
+foreground takes (Q16's answer), designed in design 6.1, built and measured in the
+simulator; then cancellation coverage at full scale; rig check 2 only when the summed pieces
+predict a create at or below 6 us. Iterations 94-106.
+
+- **Merge.** origin/main at 6070a2b14 (#3610, #3612, #3613: the orphan backlog asks for a
+  checkpoint), main's version of their files; commit_thread 5/5 and frozen_generation 18 pass
+  at the merge (3bdc846db).
+- **What the 0.3 us per acquisition was.** A per-call phase split (`sys.X.p0`/`.p1`/`.p2` in
+  the simulator) shows no per-call cost of a checkpoint beside the foreground. The rise was
+  one foreground call per install waiting 3.6-4.4 ms while the worker replayed N+1's record
+  (about 8,000 records, 98% of the time) in 8-record shares under the lock, retaking it at
+  once from its freeze loop.
+- **Design 6.1, built.** The worker takes the log's records in up to 4 rounds without the
+  lock (`ReplayLog::take_records` moves pages), applies the rest from a cursor at most 8
+  records a hold, swaps in the hold that applies the last record, then clears N's refresh
+  list in shares. A refusal parks the segments in `MountState` and the next pass restarts
+  from the seed (DEV-88(3)). A D8 funded mount keeps the shares path. Holds over 100 us that
+  remain: freeze and install (100-334 us) and the overlay prune at landing (0-174 us, Q18).
+- **Defects found on the way, fixed.** Two installs in three had no replay copy and fell
+  back to shares (the worker now makes it from the seed). A freeze that moved a full
+  front-end list did not wake the creates waiting on it, which slept 88-113 ms to the
+  preparation's grant settlement. The completion dropped N's front-end list (up to 16,225
+  records, 42-324 us) under the lock; the worker now holds a reference and drops it after.
+- **Simulator fidelity.** A foreground parked in a commit wait resumed only at the worker's
+  next device call or pass end; it now resumes when the worker, holding no lock, has moved
+  the wait's epoch. Without it a long CPU-only worker pass held the parked foreground until the pass ended (95.6 ms in one trace, iteration 99).
+  `locks.fg_mount_long_waits` counts foreground lock waits over 100 us.
+- **Switches.** `BREENFS_SIM_REPLAY_SHARES=1` runs the shares path in the simulator (the
+  A/B); host checks pick `measurement::ReplayMode` per mount (`Away`, `Shares`, `Deferred`).
+- **Pieces (final A/B, 3 alternating pairs, 24 samples each, load 15 -> 11).** Pooled sitting
+  medians off-lock against shares: namei 1.61 against 1.77 us, front create 3.09 against
+  2.95, write 3.65 against 3.55, front unlink 3.49 against 3.89, stat 1.31 against 1.27,
+  stat.cached 0.38 against 0.36. Off-lock by phase (no checkpoint, frozen, replay pending): namei
+  1.66, 1.66, 1.49; front create 2.98, 3.22, 2.92; write 3.67, 3.76, 3.55. Worker lock time
+  per sample 1.45 ms against 3.25 (max 2.94 against 47.2). The pairs do not separate any
+  piece at this host noise (stat.cached moves 0.30-0.38 us between sittings).
+- **Rig check 2 not taken.** The create's sum in the final A/B is 10.4 us (open 6.48: namei
+  1.61, front create 3.09, descriptor and syscall 1.78; write 3.65; close 0.31).
+- **Tools** (cache `dev303/`): `sit.sh NAME PAIRS ROUNDS side=bin[:ENV]`, `abs.py DIR SIDE...`
+  (pieces by phase and lock figures), `persit.py` (per sitting), `longwaits.py` (samples
+  with lock waits over 100 us and their holds), `bld.sh NAME [DIAG.py]`.
+- **Checks at the round's code state.** breenfs-host-tests 500 and vfs-host-tests 711 pass
+  (each with the 4 off-lock checks added); the simulator builds with 0 warnings; six kernel
+  builds exit 0 with no new warnings (`verify-dev303b/summary.txt`).
+- **Full scale (step 2), one `full` run at the round's code state** (journal and front end,
+  journalled image, load 7.17 at start): create 7.18 us, unlink 4.34, stat 1.137, fsync
+  0.103 ms, walk 2.103 ms per 10,000 (aging rounds 2.02-2.88); crash full set 10,314 of
+  10,314; ENOSPC and fault sites 0 failures; full-list waits 0. Cancellation coverage: 89,212
+  of 558,959 unlinks cancelled their create (16.0%), against 35,460 (6.3%) at a42855f3c. Both
+  are single runs at different code states; this round did not isolate what moved the count.
+  Against a42855f3c's run, create 8.40 and unlink 4.96 are lower and stat 0.946 is higher;
+  single `full` runs of one binary move up to 25%, so these are not separated either.
+- **Claim discipline.**
+
+  ```
+  claim-lint: scripts/claim-lint.py                          -> exit 1 (26 wording findings, reworded)
+  claim-lint: scripts/claim-lint.py                          -> exit 0
+  claim-lint: scripts/claim-lint.py --commit-msg <msg>       -> exit 0
+  claim-lint: scripts/claim-lint.py --files <pr-body>        -> exit 1 (1 unquantified "none", reworded)
+  claim-lint: scripts/claim-lint.py --files <pr-body>        -> exit 0
+  ```
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

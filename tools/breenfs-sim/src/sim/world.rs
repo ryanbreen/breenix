@@ -323,8 +323,16 @@ impl World {
         let probe = fs.clone();
         engine::with(|engine| {
             engine.epoch = measurement::worker_epoch(&probe);
+            engine.state_lock = Some(measurement::state_lock(&fs));
             engine.epoch_probe = Some(Box::new(move || measurement::worker_epoch(&probe)));
+            let waiters = fs.clone();
+            engine.waiter_probe = Some((measurement::waiter_signal(&fs), Box::new(move || measurement::waiter_epoch(&waiters))));
         });
+        // `BREENFS_SIM_REPLAY_SHARES=1`: N+1's replay in holders' shares
+        // under the mount lock, as before design 6.1 (the A/B switch).
+        if std::env::var("BREENFS_SIM_REPLAY_SHARES").is_ok_and(|value| value == "1") {
+            measurement::set_replay_mode(&fs, measurement::ReplayMode::Shares);
+        }
         let overlap = overlap_mode().then(|| OverlapWorker::start(fs.clone()));
         Ok(Self {
             fs,
@@ -343,7 +351,11 @@ impl World {
     pub fn unmount(mut self) {
         // A pass in flight finishes before the mount leaves the table.
         drop(self.overlap.take());
-        engine::with(|engine| engine.epoch_probe = None);
+        engine::with(|engine| {
+            engine.epoch_probe = None;
+            engine.waiter_probe = None;
+            engine.state_lock = None;
+        });
         let _ = mount::unmount(self.mount_id, true);
     }
 
@@ -382,11 +394,22 @@ impl World {
         self.service();
         self.syscalls += 1;
         reset_parks();
+        super::counters::syscall_start();
         let start = engine::fg_now();
         engine::charge(costs::SYSCALL_NS);
         let result = engine::foreground(|| body(self));
         super::counters::add_syscall(label, engine::fg_now() - start);
+        super::counters::settle_handoffs();
         self.service();
+        result
+    }
+
+    /// One part of a syscall: its foreground virtual time as
+    /// `sys.<label>` (a part of the syscall that contains it).
+    fn part<R>(label: &'static str, body: impl FnOnce() -> R) -> R {
+        let start = engine::fg_now();
+        let result = body();
+        super::counters::add_syscall(label, engine::fg_now() - start);
         result
     }
 
@@ -408,7 +431,7 @@ impl World {
         let mut races = 0;
         loop {
             let topology = vfs::path_cache::topology();
-            let start = self.vfs_pieces.is_some().then(engine::fg_now);
+            let start = engine::fg_now();
             let resolved = if want_creat && want_excl {
                 namei::resolve_attrs_from(path, follow, None, &self.cred)
             } else if !want_creat && flags & O_DIRECTORY != 0 {
@@ -416,8 +439,10 @@ impl World {
             } else {
                 namei::resolve_from(path, follow, None, &self.cred)
             };
-            if let (Some(start), Some(pieces)) = (start, &mut self.vfs_pieces) {
-                pieces.open_namei_ns += engine::fg_now() - start;
+            let namei_ns = engine::fg_now() - start;
+            super::counters::add_syscall("open.namei", namei_ns);
+            if let Some(pieces) = &mut self.vfs_pieces {
+                pieces.open_namei_ns += namei_ns;
             }
             let resolved = resolved?;
             let _flags = mount::flags_at(&resolved.path);
@@ -440,12 +465,12 @@ impl World {
                 let parent = resolved.lookup_parent().ok_or(ENOENT)?.clone();
                 let fs = parent.filesystem.clone();
                 let mut entry = None;
-                let created = fs.create_open(parent.ino, resolved.final_name(), NodeKind::Regular, &|_parent| {
+                let created = Self::part("open.create", || fs.create_open(parent.ino, resolved.final_name(), NodeKind::Regular, &|_parent| {
                     Ok(InodeAttrs::new(mode & 0o7777 & !0o022, 0, 0))
                 }, &mut |node| {
                     entry = Some(OpenFile::new(fs.clone(), node));
                     Ok(())
-                });
+                }));
                 match created {
                     Ok(()) => {}
                     Err(Errno(17)) if !want_excl && races < 8 => {
@@ -563,11 +588,13 @@ impl World {
         self.sys_l("stat", |world| {
             let mut inline = [0; crate::syscall::user_path::RUN];
             let path = &copy_in_inline(path, &mut inline)?;
-            let start = world.vfs_pieces.is_some().then(engine::fg_now);
+            let start = engine::fg_now();
             let cached = namei::cached_stat_from(path, true, None, &world.cred);
+            let cached_ns = engine::fg_now() - start;
+            super::counters::add_syscall("stat.cached", cached_ns);
             if let Some((_, attrs)) = cached {
-                if let (Some(start), Some(pieces)) = (start, &mut world.vfs_pieces) {
-                    pieces.cached_stat_ns += engine::fg_now() - start;
+                if let Some(pieces) = &mut world.vfs_pieces {
+                    pieces.cached_stat_ns += cached_ns;
                     pieces.cached_stats += 1;
                 }
                 return Ok(copy_out_stat(&attrs));
@@ -591,7 +618,7 @@ impl World {
         self.sys_l("unlink", |world| {
             let path = &copy_in(path)?;
             let resolved = namei::unlink_from(path, None, &world.cred, &|parent, name| {
-                parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+                Self::part("unlink.fs", || parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(())))
             })?;
             let Some(resolved) = resolved else { return Ok(()) };
             if matches!(resolved.target, namei::Target::Absent { .. }) {

@@ -42,6 +42,9 @@ pub struct Sample {
     pub create_components: usize,
     /// Kernel-format counter text per case, before and after its timed part.
     pub counters: Vec<(String, super::counters::Snapshot, super::counters::Snapshot)>,
+    /// small-files: the counters over the whole case (setup and removal
+    /// included), the window the rig's capture spans.
+    pub whole: Option<(super::counters::Snapshot, super::counters::Snapshot)>,
 }
 
 fn timed(world: &mut World, ops: u64, run: impl FnOnce(&mut World)) -> Timed {
@@ -94,6 +97,9 @@ fn fs_write(world: &mut World, path: &[u8], bytes: &[u8]) {
 }
 
 pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample) {
+    // The rig's capture spans bbench's whole run: the sample directory's
+    // setup and removal as well as the timed loops.
+    let whole = super::counters::Snapshot::take(world);
     let dir = sample_dir(world, name);
     let paths = make_paths(world, &dir, count, false);
     let before = super::counters::Snapshot::take(world);
@@ -129,6 +135,7 @@ pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample
     let after = super::counters::Snapshot::take(world);
     out.counters.push(("small-files".into(), before, after));
     world.remove_all(dir.as_bytes()).expect("remove sample");
+    out.whole = Some((whole, super::counters::Snapshot::take(world)));
 }
 
 /// bbench's walk: std's read_dir (opendir, getdents until the end,
