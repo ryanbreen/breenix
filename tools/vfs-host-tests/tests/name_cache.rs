@@ -966,6 +966,34 @@ fn unlink_does_not_refill_the_parent_attributes_it_will_retire() {
     assert_eq!(root.assert_entry(dir, b"file"), None);
 }
 
+/// Unlink takes its parent from the cached prefix (rig-check-3.md, fix 2).
+/// An ancestor whose search permission was revoked after the prefix was
+/// cached must refuse the edit, not hand the backend a cached parent.
+#[test]
+fn unlink_through_a_cached_prefix_rechecks_ancestor_search_permission() {
+    let (_registry, root) = fixture();
+    let a = root.dir(root.root, b"a");
+    let b = root.dir(a, b"b");
+    let leaf = root.file(b, b"leaf");
+    let mut cred = Credentials::kernel();
+    cred.euid = 1000;
+    cred.egid = 1000;
+    let path = b"/a/b/leaf";
+    let unlink = |cred: &Credentials| crate::fs::native_namei::unlink_from(path, None, cred, &|parent, name| {
+        parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+    });
+    assert_eq!(caller_attrs(path, true, None, &cred).unwrap().ino, leaf);
+    assert_eq!(cached_stat(path, &cred).unwrap().1.ino, leaf);
+
+    root.fs.setattr(a, SetAttr { mode: Some(0o700), ..SetAttr::default() }).unwrap();
+    assert!(matches!(unlink(&cred), Err(error) if error == EACCES as u64));
+    assert_eq!(root.assert_entry(b, b"leaf").unwrap().ino, leaf);
+
+    root.fs.setattr(a, SetAttr { mode: Some(0o755), ..SetAttr::default() }).unwrap();
+    assert!(matches!(unlink(&cred), Ok(None)));
+    assert_eq!(root.assert_entry(b, b"leaf"), None);
+}
+
 #[test]
 fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
     use crate::vfs::path_cache::{self, cost_test::{self, Event}, AttrSnapshot};
