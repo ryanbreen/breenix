@@ -480,12 +480,22 @@ predict a create at or below 6 us. Iterations 94-106.
 - **Checks at the round's code state.** breenfs-host-tests 500 and vfs-host-tests 711 pass
   (each with the 4 off-lock checks added); the simulator builds with 0 warnings; six kernel
   builds exit 0 with no new warnings (`verify-dev303b/summary.txt`).
+- **Full scale (step 2), one `full` run at the round's code state** (journal and front end,
+  journalled image, load 7.17 at start): create 7.18 us, unlink 4.34, stat 1.137, fsync
+  0.103 ms, walk 2.103 ms per 10,000 (aging rounds 2.02-2.88); crash full set 10,314 of
+  10,314; ENOSPC and fault sites 0 failures; full-list waits 0. Cancellation coverage: 89,212
+  of 558,959 unlinks cancelled their create (16.0%), against 35,460 (6.3%) at a42855f3c. Both
+  are single runs at different code states; this round did not isolate what moved the count.
+  Against a42855f3c's run, create 8.40 and unlink 4.96 are lower and stat 0.946 is higher;
+  single `full` runs of one binary move up to 25%, so these are not separated either.
 - **Claim discipline.**
 
   ```
   claim-lint: scripts/claim-lint.py                          -> exit 1 (26 wording findings, reworded)
   claim-lint: scripts/claim-lint.py                          -> exit 0
   claim-lint: scripts/claim-lint.py --commit-msg <msg>       -> exit 0
+  claim-lint: scripts/claim-lint.py --files <pr-body>        -> exit 1 (1 unquantified "none", reworded)
+  claim-lint: scripts/claim-lint.py --files <pr-body>        -> exit 0
   ```
 
 ## Findings carried from closed issues
