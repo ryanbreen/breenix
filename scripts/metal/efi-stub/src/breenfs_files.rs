@@ -1,6 +1,7 @@
 //! Bounded, read-only access to the default system tree, from the BreenFS v1
 //! on-disk format. Every node is checked against its parent pointer and CRC.
 //! Files used by the manager must be dense and root-controlled.
+
 // The kernel's CRC source, of which the stub uses the single-buffer checksum;
 // the kernel's multi-block loop and its preemption point go unused here.
 #[allow(dead_code)]

@@ -6031,7 +6031,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     // The first entry reserves room for a typical directory's
                     // batch, so it and its names grow a few times at most. A
                     // pass that finds no entry (an empty directory or EOF)
-                    // allocates nothing.
+                    // reserves no batch.
                     if batch.capacity() == 0 {
                         batch.try_reserve(READDIR_BATCH_START).map_err(|_| Errno(ENOMEM))?;
                         names.try_reserve(READDIR_BATCH_START * 16).map_err(|_| Errno(ENOMEM))?;
