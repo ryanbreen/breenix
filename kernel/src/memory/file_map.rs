@@ -4168,6 +4168,21 @@ pub(crate) fn populate_for_mmap(
     }
 }
 
+/// A private lazy VMA needs publication exclusion but has no page data to
+/// transfer. A backend without a direct publication path supplies its lease.
+pub(crate) fn publish_lazy_private(
+    handle: &Arc<VNode>,
+    bind: &mut dyn FnMut(bool) -> Result<(), Errno>,
+) -> Result<(), Errno> {
+    if handle.filesystem.try_publish_lazy_private(handle, bind)? {
+        return Ok(());
+    }
+    let transfer = handle.filesystem.mapping_io(handle)?;
+    #[cfg(not(test))]
+    let _gate = handle.map.allow_mapping_binding().map_err(Errno)?;
+    transfer.publish(bind)
+}
+
 /// The pages a fault's fill claims around a miss at `index`
 /// (docs/plans/e3-page-cache.md 9.4): the aligned cluster of
 /// `FAULT_AROUND_PAGES` pages holding it, clipped to the binding's file pages

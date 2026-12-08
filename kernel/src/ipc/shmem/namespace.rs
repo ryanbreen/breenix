@@ -471,35 +471,43 @@ pub fn stat_path(path: &str, statbuf: u64) -> Option<SyscallResult> {
         Ok(0)
     })()))
 }
-pub fn mmap_fd(
-    fd: i32,
-    addr: u64,
-    len: u64,
-    prot: Protection,
-    flags: MmapFlags,
-    offset: u64,
-) -> Option<SyscallResult> {
-    let tid = super::memory_common::get_current_thread_id()?;
-    let file = {
-        let guard = crate::process::manager();
-        let (_, process) = guard.as_ref()?.find_process_by_thread(tid)?;
-        let descriptor = process.fd_table.get(fd)?;
+pub(crate) struct MmapFile {
+    object: Arc<ShmObject>,
+    writable: bool,
+}
+
+impl MmapFile {
+    pub(crate) fn from_descriptor(
+        descriptor: &FileDescriptor,
+        prot: Protection,
+        flags: MmapFlags,
+    ) -> Result<Option<Self>, u64> {
         let FdKind::Ipc(file) = &descriptor.kind else {
-            return None;
+            return Ok(None);
         };
-        if !file.as_any().is::<ShmFile>() {
-            return None;
-        }
+        let Some(file) = file.as_any().downcast_ref::<ShmFile>() else { return Ok(None) };
         if !descriptor.readable()
             || (prot.contains(Protection::WRITE)
                 && flags.contains(MmapFlags::SHARED)
                 && !descriptor.writable())
         {
-            return Some(SyscallResult::Err(errno::EACCES as u64));
+            return Err(errno::EACCES as u64);
         }
-        file.clone()
-    };
-    Some(result((|| {
+        Ok(Some(Self { object: file.object.clone(), writable: file.writable }))
+    }
+
+    pub(crate) fn map(
+        self,
+        addr: u64,
+        len: u64,
+        prot: Protection,
+        flags: MmapFlags,
+        offset: u64,
+    ) -> SyscallResult {
+        result(self.map_checked(addr, len, prot, flags, offset))
+    }
+
+    fn map_checked(self, addr: u64, len: u64, prot: Protection, flags: MmapFlags, offset: u64) -> Result<u64, u64> {
         let kind = flags.bits() & 3;
         if kind == 0 {
             return Err(errno::EINVAL as u64);
@@ -534,21 +542,17 @@ pub fn mmap_fd(
         } else {
             flags
         };
-        let file = file
-            .as_any()
-            .downcast_ref::<ShmFile>()
-            .ok_or(errno::ENODEV as u64)?;
         map_range(
-            &file.object,
+            &self.object,
             addr,
             len,
             prot,
             flags,
             offset,
             MappingOrigin::Mmap,
-            flags.contains(MmapFlags::PRIVATE) || file.writable,
+            flags.contains(MmapFlags::PRIVATE) || self.writable,
         )
-    })()))
+    }
 }
 
 pub fn access_path(

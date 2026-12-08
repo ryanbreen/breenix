@@ -101,6 +101,7 @@ fn main() {
         // absent page and its cluster, and fault-around's window and installs.
         "pub(crate) fn mmap_populates(",
         "pub(crate) fn populate_for_mmap(",
+        "pub(crate) fn publish_lazy_private(",
         "pub(crate) fn fault_cluster(",
         "pub(crate) fn fill_for_fault(",
         "pub(crate) trait AroundTable",
