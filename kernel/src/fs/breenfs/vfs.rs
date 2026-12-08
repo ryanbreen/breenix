@@ -1298,12 +1298,15 @@ struct MountState<W: Wait + 'static> {
     reservations: SharedLedger,
     grants: Grants,
     metadata_reserved: u64,
-    // The share of `metadata_reserved` that is the frozen generation's: the
-    // debt its front-end list added to the scratch fork when a settle
-    // applied it there (`front_materialize`). N's publication does that
-    // work and N's grants carry it, so the open generation's edits are not
-    // charged it; it leaves the reserved count when N's changes land.
-    front_frozen_reserved: u64,
+    // The share of `metadata_reserved` that is the scratch fork's estimate
+    // of the front-end lists a settle applied there (`front_materialize`):
+    // the frozen list's debt, which N's publication does and N's grants
+    // carry, and the open list's at the fork's per-orphan estimate, whose
+    // work the open list's front-end grants priced. The open generation's
+    // edits are not charged it; it leaves the reserved count when N's
+    // changes land, and `front_landed` charges what N's installed trees
+    // still say is owed.
+    fork_reserved: u64,
     first_write_space: u64,
     // SPACE funded independently of the FS allocations the scratch log owes.
     replay_space: u64,
@@ -3755,36 +3758,60 @@ impl<W: Wait> MountState<W> {
     }
     /// Settle the front end (`OpenFiles::front_materialize`). The debt the
     /// frozen generation's list adds to the scratch fork is N's: it counts
-    /// as reserved until N's changes land (`front_frozen_reserved`), so the
+    /// as reserved until N's changes land (`fork_reserved`), so the
     /// open generation's next tree edit is not charged it (DEV-307(4)).
+    ///
+    /// The open list's own changes, applied on the fork, are counted the
+    /// same way (DEV-308(3)). The fork prices each of their orphans at the
+    /// per-orphan estimate, 72 blocks a level-one unlink, because N's
+    /// preparation can still add nodes to the trees the cleanup will run
+    /// on; the front end's grants, which stay retained, priced that work on
+    /// the nodes it can copy. Charged to the tree edit that settled (bbench's
+    /// rmdir of its sample directory), it held 0.9-1.0 M blocks of grant
+    /// while N prepared, and creates were refused space until N installed.
     fn front_materialize(&mut self) -> Result<(), ops::Error> {
         if self.files.front_frozen_unapplied() {
             let before = self.metadata_debt(self.replay_space, true);
             let applied = self.files.front_apply_frozen();
-            if let (Ok(before), Ok(after)) = (before, self.metadata_debt(self.replay_space, true)) {
-                let owed = after.saturating_sub(before);
-                self.metadata_reserved = self.metadata_reserved.saturating_add(owed);
-                self.front_frozen_reserved = self.front_frozen_reserved.saturating_add(owed);
-            }
+            self.fork_owes(before);
             applied?;
         }
-        self.files.front_materialize()
+        let before = self.files.files.is_scratch().then(|| self.metadata_debt(self.replay_space, true));
+        let applied = self.files.front_materialize();
+        if let Some(before) = before {
+            self.fork_owes(before);
+        }
+        applied
+    }
+    /// Count the rise of the fork's debt since `before` as reserved and as
+    /// the fork's share (`fork_reserved`).
+    fn fork_owes(&mut self, before: Result<u64, ops::Error>) {
+        if let (Ok(before), Ok(after)) = (before, self.metadata_debt(self.replay_space, true)) {
+            let owed = after.saturating_sub(before);
+            self.metadata_reserved = self.metadata_reserved.saturating_add(owed);
+            self.fork_reserved = self.fork_reserved.saturating_add(owed);
+        }
     }
     /// N's front-end changes are in the open view's tree, which is N's next
-    /// view now: N's share leaves the reserved count. An open-generation
+    /// view now: the fork's share leaves the reserved count. An open-generation
     /// edit of a node N's list had already copied on the fork was priced
     /// without that node, and N+1's replay copied it in N+1's own
     /// transaction (#3628 review Minor), so the shortfall against the
-    /// landed debt, up to N's share, is charged here; N+1 does not freeze
+    /// landed debt, up to the share, is charged here; N+1 does not freeze
     /// with grants short of it. Refused, the next admission collects it.
+    /// The landed debt is priced as an admission prices it, with the
+    /// orphans' cleanup under N's installed trees' topology bound, since
+    /// the share holds the open list's orphans at the fork's per-orphan
+    /// estimate; when that walk's read is refused, at the settled estimate.
     fn front_landed(&mut self) {
         self.files.front_landed();
-        let share = core::mem::take(&mut self.front_frozen_reserved);
+        let share = core::mem::take(&mut self.fork_reserved);
         self.metadata_reserved = self.metadata_reserved.saturating_sub(share);
         if share == 0 {
             return;
         }
-        let Ok(debt) = self.metadata_debt(self.replay_space, true) else { return; };
+        let debt = self.metadata_debt(self.replay_space, false).or_else(|_| self.metadata_debt(self.replay_space, true));
+        let Ok(debt) = debt else { return; };
         let short = debt.saturating_sub(self.metadata_reserved).min(share);
         if short == 0 || self.grants.try_reserve(1).is_err() {
             return;
@@ -5713,7 +5740,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 reservations: SharedLedger(ledger),
                 grants: Grants::default(),
                 metadata_reserved: 0,
-                front_frozen_reserved: 0,
+                fork_reserved: 0,
                 first_write_space: 0,
                 replay_space: 0,
                 drain_growth: 0,
@@ -9238,7 +9265,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     space_growth_bytes: node_bytes + dirty_blocks * 41 + 341 }
             });
         state.metadata_reserved = 0;
-        state.front_frozen_reserved = 0;
+        state.fork_reserved = 0;
         state.first_write_space = 0;
         state.replay_space = 0;
         let unchanged = state.fresh && dirty_blocks == 0;
