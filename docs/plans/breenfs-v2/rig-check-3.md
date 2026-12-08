@@ -63,3 +63,54 @@ fsync 0.243, and a later paired run at main read create about 2.2-2.5 and unlink
 
 Neither row is predicted to reach DEV-305's 1.2x target for create; unlink's predicted range
 reaches it at its low end.
+
+## Build note
+
+RIG.md's K7 stage (`breenix-e25/ak7-gnuhash-20261130/stage`) was gone from the host's cache when
+the halves were built (its parent directory was emptied at 04:30 ET), so both halves used a clone
+of the copy headline d (hl-main-71da810d7-20261208-d) keeps with its task; its Cargo's SHA-256 is
+the one `toolchain/rust-host/k7/aarch64.json` pins (`33455a6c...`). The K5 input is headline c's
+PGO directory, as in rig check 2, and its digests are checked against the K5 record by the build.
+
+## Sitting a (08:24-08:27 ET): results
+
+One hold of `breenix-bench-sitting`, started at a 1-minute load of 5.28 (5.17 when the after half
+ended). Series `bfs2-rc3-base-71da810-20261208-a` (before, origin/main 71da810d7) and
+`bfs2-rc3-head-f92b41b-20261208-a` (after, f92b41bad: fixes 1 and 2), each recorded with
+`vigil-cli breenix bench record`. 3 pairs, round size 8, 24 matched samples per row and half.
+
+| Row | Before: paired median [95%] | After: paired median [95%] | Verdict |
+|---|---|---|---|
+| disk.create | 2.200 [1.396, 3.154] | 2.150 [1.340, 2.679] | no change (intervals overlap) |
+| disk.unlink | 1.426 [1.261, 2.101] | 0.991 [0.771, 1.059] | moved, down (intervals separate) |
+| disk.stat | 1.309 [1.230, 1.367] | 1.215 [1.182, 1.295] | no change (intervals overlap) |
+| disk.fsync | 0.163 [0.136, 0.393] | 0.199 [0.170, 0.423] | no change (intervals overlap) |
+
+Breenix medians over the 24 samples, before and after: create 6.30 and 7.59 us per file, unlink
+3.83 and 2.75 us, stat 0.721 and 0.690 us, fsync 0.0937 and 0.1335 ms. Linux's: create 4.04 and
+4.06 us, unlink 2.72 and 2.73 us, stat 0.557 and 0.561 us, fsync 0.545 and 0.516 ms.
+
+Per sample, both halves' creates fall into a fast mode (before 5.35-6.42 us in 13 of 24 samples;
+after 5.12-6.75 us in 11 of 24) and a slow mode (before 7.50-13.28 us in 9; after 7.45-12.55 us
+in 11), with 2 samples of 24-34 us in each half. The after half has more samples in its slow
+mode, which is why its pooled Breenix median is higher while its paired median is not. Unlinks run
+3.26-4.12 us in 18 of the before half's 24 samples and 2.00-2.92 us in 19 of the after half's 24.
+
+### Prediction errors
+
+| Row | Predicted factor (range) | Rig factor (after over before) | Predicted verdict | Rig verdict |
+|---|---|---|---|---|
+| disk.create | 0.83 (0.83-0.95) | 0.977 | no change | no change |
+| disk.unlink | 0.72 (0.70-0.78) | 0.695 | moved, down | moved, down; factor 1% below the range |
+| disk.stat | 0.93 (0.93-1.0) | 0.928 | no change | no change |
+| disk.fsync | 1.00 | 1.22 | no change | no change |
+
+The 4 verdicts match the predictions. Unlink's after half reads 0.99x Linux, inside DEV-305's 1.2x
+target; create, at 2.15x, is not. What separates create's two modes on the rig is not attributed
+here: the simulator shows a matching pair of host modes in both sides (NOTES.md, DEV-305 round),
+and its within-mode create factor (0.88-0.97) is what the rig's paired median shows.
+
+## Decision (DEV-305(4))
+
+Unlink moved down and no row moved up, so fixes 1 and 2, with the attribution spans and the
+simulator's bookkeeping fix, go to main in a ready PR from `fs/breenfs-front-2-20261208`.

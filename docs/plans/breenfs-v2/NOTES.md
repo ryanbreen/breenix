@@ -594,9 +594,26 @@ the rig. Iterations 114 onward; the rig record is `rig-check-3.md`.
   can fail with ENOMEM at `Deferred::new` when breenfs-host-tests run in parallel: `Workspace::new`
   takes from the process-wide `WORKSPACE_BYTES` budget (ram/8, about 8 MiB per workspace), which
   other tests' workspaces share. It passes alone, and the code under test is unchanged here.
+- **After fix 2** (`attr.py`, 72 samples): create 6.72 us per file (1.63x Linux): write data
+  path 2.44, open state and path-cache publish 1.01, descriptor work 0.89, front checks 0.55,
+  namei 0.41, overlay 0.39; unlink 3.01 us (1.07x): front checks 0.80, overlay and invalidation
+  0.69, finish 0.59, signal 0.32, walk and copy 0.28. No third fix: the next pieces are either
+  spread (the write path) or work that moves rather than goes (`retain_open` settling the last
+  close; the cache index sweep, about 0.25 us per create and unlink together).
+- **Rig check 3** (`rig-check-3.md`, sitting a, 08:24 ET, origin/main 71da810d7 against
+  f92b41bad). Paired medians [95%]: unlink 1.426 [1.261, 2.101] -> 0.991 [0.771, 1.059], moved
+  down; create 2.200 -> 2.150, stat 1.309 -> 1.215 and fsync 0.163 -> 0.199, no change. The 4
+  verdicts were predicted. Create's rig samples split into a fast mode (5.1-6.8 us) and a slow
+  one (7.5-13.3 us) in both halves; that split, not the create path, now sets create's paired
+  median, and it is the next thing to attribute. RIG.md's K7 stage directory was gone from the
+  cache; both halves used a clone of headline d's copy, its Cargo digest the pinned one.
+- **Simulator host modes.** Rig-shaped sittings (`--rounds 3 --round-size 8`) fall into a fast
+  and a slow host mode on both sides (stat 0.67-0.71 against 0.88-0.94 us, which these commits
+  do not touch), so compare within a mode or pool at least 4 pairs.
 - **Tools** (cache `2026-12-08/breenfs-v2/`): `bld.sh NAME`, `sit.sh NAME PAIRS ROUNDS side=bin`
   (alternating sittings and `abs.py`), `attr.py`, `perfile.py`, `sample.sh` and `tree.py` (host
-  profiles without observer frames), `verify.sh REPO TAG`.
+  profiles without observer frames), `verify.sh REPO TAG`, `predict3.sh PAIRS OUT`,
+  `build3.sh` (both rig halves), `sitting3.sh` (RC3_LETTER).
 
 ## Findings carried from closed issues
 
