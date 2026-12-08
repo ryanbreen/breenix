@@ -59,8 +59,12 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # libc-clean-archive.py strips it again. A second run linking or auditing in
 # that window fails libc-symbol-audit.py with a foreign math symbol. A nested
 # run inherits the lock through the environment and does not wait for itself.
+# build-lock.py exports the path as its caller spelled it, which may run through
+# a symlink or another letter case to this checkout; compare the files (device
+# and inode), not the spellings, as scripts/build-toolchain.sh does.
 USERSPACE_BUILD_LOCK="$PROJECT_ROOT/target/userspace-build.lock"
-if [ "${BREENIX_USERSPACE_BUILD_LOCK:-}" != "$USERSPACE_BUILD_LOCK" ]; then
+INHERITED_BUILD_LOCK="${BREENIX_USERSPACE_BUILD_LOCK:-}"
+if [ -z "$INHERITED_BUILD_LOCK" ] || ! [ "$INHERITED_BUILD_LOCK" -ef "$USERSPACE_BUILD_LOCK" ]; then
     exec python3 "$PROJECT_ROOT/scripts/build-lock.py" "$USERSPACE_BUILD_LOCK" \
         BREENIX_USERSPACE_BUILD_LOCK bash "${BASH_SOURCE[0]}" "$@"
 fi
