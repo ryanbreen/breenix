@@ -1389,36 +1389,55 @@
     },
     {
       "error_pct": -63.806,
-      "pass": false,
+      "gated": false,
       "rig": 1.55,
       "row": "memory.driver-mmap(fs)",
       "sim": 0.561
     }
   ],
   "sequential_write": {
-    "rig_commit": "a0e9ae9c6e2ff61055d72243c9efa882520835ba",
-    "rig_profile": "dev304-main-a0e9ae9-20261207",
-    "sim_commit": "1d5525ab0",
     "case": "single fresh 1 GiB sequential sample",
-    "pass": true,
     "counters": {
-      "publications": { "rig": 7, "sim": 7, "pass": true },
-      "flushes": { "rig": 14, "sim": 14, "pass": true },
-      "admission_wait_ns": { "rig": 366367657, "sim": 381488635, "error_pct": 4.13, "band_pct": 25, "pass": true }
+      "admission_wait_ns": {
+        "band_pct": 25.0,
+        "error_pct": -1.799,
+        "pass": true,
+        "rig": 355021917,
+        "sim": 348636281
+      },
+      "final_fsync_ns": {
+        "band_pct": 25.0,
+        "error_pct": -13.821,
+        "pass": true,
+        "rig": 65325375,
+        "sim": 56296998
+      },
+      "flushes": {
+        "pass": true,
+        "rig": 16,
+        "sim": 16
+      },
+      "publications": {
+        "pass": true,
+        "rig": 8,
+        "sim": 8
+      },
+      "write_ns": {
+        "band_pct": 25.0,
+        "error_pct": -0.209,
+        "pass": true,
+        "rig": 636069209,
+        "sim": 634737357
+      }
     },
-    "write_wall_ms": { "rig": 804.984, "sim": 716 },
-    "final_fsync_ms": { "rig": 170.920, "sim": 90.847 },
     "notes": [
-      "The earlier 12-publication, 24-flush reference is from 35bb0df7d. This capture had 7 completed root publications and 14 completed root flushes in both filesystem cost counters and the block-cache receipt.",
-      "The older simulator used host wall time for filesystem spans. The focused model uses virtual time, prices the guest page edit, write staging and strict-alignment checksum work, and uses the fresh sample's device and memory inputs.",
-      "The profile isolated the root writer. The model omits the synthetic second writer that older mixed-workload simulations keep dirty for the whole run."
+      "Use the root image with the recorded digest and the stock sequential profile model.",
+      "Write wall time includes the final fsync. Admission and final fsync are foreground spans. The checkpoint worker overlaps them during the write."
     ],
-    "attribution": {
-      "stock": { "write_ms": 716, "admission_wait_ms": 381.489, "fsync_wait_ms": 90.847, "publications": 7 },
-      "double_dirty_limit": { "write_ms": 712, "admission_wait_ms": 268.944, "fsync_wait_ms": 181.838, "publications": 5 },
-      "half_background_threshold": { "write_ms": 767, "admission_wait_ms": 352.550, "fsync_wait_ms": 136.207, "publications": 8 },
-      "serialize_worker": { "write_ms": 761, "admission_wait_ms": 0.155, "fsync_wait_ms": 0.000495, "publications": 7 }
-    }
+    "pass": true,
+    "rig_commit": "71da810d731f828d0e4311ba3e7f1b0f1bebc2f8",
+    "rig_image_sha256": "f18b7ef58cf0c74b422381df4a55b7686b470598fefbd39cf5048da270464a6c",
+    "rig_profile": "dev305-main-71da810d7-20261208"
   },
   "spikes": {
     "minimal_fsync": {

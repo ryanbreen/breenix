@@ -169,3 +169,30 @@ fn older_mapping_lock_holders_never_wait_for_a_fork_copy() {
         assert!(body.contains(lookup), "{site} no longer reads the tables through {lookup}");
     }
 }
+
+/// `ProcessPageTable`'s fork-copy checks are `fork_copy::CopyChecked`'s
+/// default bodies, which `tools/pagetable-host-tests` drives on a host table.
+/// The kernel's table supplies only its root; an inherent method of either
+/// name would take precedence over the trait's and leave the host checks
+/// driving code the kernel does not run.
+#[test]
+fn the_table_runs_the_copy_checks_the_host_checks_drive() {
+    let tables = code("kernel/src/memory/process_memory.rs");
+    let start = tables
+        .find("impl CopyChecked for ProcessPageTable")
+        .expect("ProcessPageTable no longer implements fork_copy::CopyChecked");
+    let implementation = span(&tables, start).expect("the CopyChecked impl has no body");
+    let supplied: Vec<String> = functions(implementation).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(supplied, ["copy_root"], "ProcessPageTable overrides CopyChecked's checks");
+    for (name, _) in functions(&tables) {
+        assert!(
+            name != "assert_not_copying" && name != "await_copy",
+            "process_memory.rs defines its own {name}, which shadows CopyChecked's"
+        );
+    }
+    let checks = code("kernel/src/memory/fork_copy.rs");
+    let trait_start = checks.find("trait CopyChecked").expect("fork_copy::CopyChecked is gone");
+    let defaults = span(&checks, trait_start).expect("CopyChecked has no body");
+    assert!(function(defaults, "assert_not_copying").contains("assert_no_copy("));
+    assert!(function(defaults, "await_copy").contains("wait_for_copy("));
+}

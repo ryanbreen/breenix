@@ -615,6 +615,49 @@ pub(super) const DEFAULT_TREE: u64 = 1 << 63;
 pub const STAGING_TREE: u64 = 1 << 62;
 pub(super) const TREE_TAGS: u64 = DEFAULT_TREE | STAGING_TREE;
 
+const EXTENT_RUN_BYTES: usize = 256 * BLOCK_SIZE;
+
+pub(crate) enum StagedRun {
+    Heap(Vec<u8>),
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    Direct(crate::block::cache::frames::Block),
+}
+
+impl StagedRun {
+    fn copy(bytes: &[u8], checkpoint: bool) -> Result<Self, Error> {
+        if checkpoint && bytes.len() == EXTENT_RUN_BYTES {
+            #[cfg(any(target_os = "none", target_os = "breenix"))]
+            if let Some(block) = crate::block::cache::frames::Block::try_copy_no_reclaim(bytes) {
+                return Ok(Self::Direct(block));
+            }
+        }
+        Ok(Self::Heap(format::copied(bytes)?))
+    }
+}
+
+impl core::ops::Deref for StagedRun {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Heap(bytes) => bytes,
+            #[cfg(any(target_os = "none", target_os = "breenix"))]
+            Self::Direct(block) => block.as_slice(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl core::ops::DerefMut for StagedRun {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Heap(bytes) => bytes,
+            #[cfg(any(target_os = "none", target_os = "breenix"))]
+            Self::Direct(block) => block.as_mut_slice(),
+        }
+    }
+}
+
 pub struct Files<'a, S: NodeStore + 'a> {
     txn: Transaction<'a, S>,
     root: Root,
@@ -633,7 +676,7 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // Non-private extents retain their generation's immutable REF tree. New
     // extents are served from data until the next Files view is opened.
     space_root: BlockPtr,
-    data: OrderedMap<u64, Vec<u8>>,
+    data: OrderedMap<u64, StagedRun>,
     open_inodes: Inodes,
     orphans: OrderedMap<u64, Orphan>,
     // Cleanup newly deferred by this transaction, funded by its namespace grants.
@@ -2940,7 +2983,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     // Logical runs are bounded to 1 MiB (design 1.2); fragmented FREE space
     // can require several physical extents for one such run.
-    fn replace_extent(&mut self, ino: u64, off: u64, bytes: &[u8]) -> Result<(), Error> {
+    fn replace_extent(&mut self, ino: u64, off: u64, bytes: &[u8], checkpoint: bool) -> Result<(), Error> {
         let mut crcs = Vec::new();
         crcs.try_reserve_exact(bytes.len() / BLOCK_SIZE).map_err(|_| Error::ENOMEM)?;
         crc32c::for_each_block(bytes.as_chunks::<BLOCK_SIZE>().0, |crc| {
@@ -2956,8 +2999,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let next = done + blocks as usize;
             // Publication's data copy: a refusal drops the preparation's
             // copy of frozen N, which restarts from its seed (DEV-88(3)).
-            self.data.put(addr, format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?)
+            self.data.put(addr, StagedRun::copy(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE], checkpoint)?)
                 .map_err(|_| Error::ENOMEM)?;
+            #[cfg(test)]
+            super::preempt::context::observe(super::preempt::context::Event::CheckpointDataCopy((next - done) * BLOCK_SIZE));
             self.insert(
                 ino,
                 self.inode_key(ino, format::EXTENT, off + (done * BLOCK_SIZE) as u64),
@@ -3030,7 +3075,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         bytes: &[u8],
         at: Time,
     ) -> Result<usize, Error> {
-        self.whole(|files| files.write_edits(device, ino, offset, bytes, at))
+        self.whole(|files| files.write_edits(device, ino, offset, bytes, at, false))
+    }
+
+    /// The frozen drain owns its private copies until publish or retry.
+    /// Funded attempts keep their original allocation routing.
+    pub fn write_checkpoint(
+        &mut self,
+        device: &dyn BlockDevice,
+        ino: u64,
+        offset: u64,
+        bytes: &[u8],
+        at: Time,
+        funded: bool,
+    ) -> Result<usize, Error> {
+        self.whole(|files| files.write_edits(device, ino, offset, bytes, at, !funded))
     }
     fn write_edits(
         &mut self,
@@ -3039,6 +3098,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         offset: u64,
         bytes: &[u8],
         at: Time,
+        checkpoint: bool,
     ) -> Result<usize, Error> {
         self.require_writable()?;
         let mut inode = self.regular(ino)?;
@@ -3077,9 +3137,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             &scratch
         };
         let removed = self.remove_range(ino, start, rounded)?;
-        for (n, run) in blocks.chunks(256 * BLOCK_SIZE).enumerate() {
+        for (n, run) in blocks.chunks(EXTENT_RUN_BYTES).enumerate() {
             preemption_point();
-            self.replace_extent(ino, start + (n * 256 * BLOCK_SIZE) as u64, run)?;
+            self.replace_extent(ino, start + (n * EXTENT_RUN_BYTES) as u64, run, checkpoint)?;
         }
         inode.size = inode.size.max(end);
         inode.mtime = at;
@@ -3117,7 +3177,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let block = BLOCK_SIZE as u64;
             let offset = inode.size / block * block;
             let removed = self.remove_range(ino, offset, offset + block)?;
-            self.replace_extent(ino, offset, &format::zeroed(BLOCK_SIZE)?)?;
+            self.replace_extent(ino, offset, &format::zeroed(BLOCK_SIZE)?, false)?;
             inode.nblocks = inode.nblocks.checked_sub(removed)
                 .and_then(|left| left.checked_add(1)).ok_or(Error::EIO)?;
             self.put_inode(ino, inode)?;
@@ -3444,7 +3504,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             };
             self.remove_range(ino, floor, u64::MAX)?;
             if let Some(b) = tail {
-                self.replace_extent(ino, floor, &b)?;
+                self.replace_extent(ino, floor, &b, false)?;
             }
         }
         inode.size = size;
@@ -3629,7 +3689,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     pub(crate) fn commit_buffers(
         &mut self,
-    ) -> (&mut Transaction<'a, S>, &mut OrderedMap<u64, Vec<u8>>) {
+    ) -> (&mut Transaction<'a, S>, &mut OrderedMap<u64, StagedRun>) {
         // Reap can also release a private extent, so filter just before
         // serialization after the last settling pass.
         self.data.retain(|addr, _| {

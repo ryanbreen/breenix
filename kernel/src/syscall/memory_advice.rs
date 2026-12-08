@@ -189,8 +189,8 @@ fn populate_page(
         v.flags.contains(MmapFlags::PRIVATE)
             && v.prot.contains(crate::memory::vma::Protection::WRITE)
     });
-    // The mapping lock is held exclusive, so the lookups do not wait for a
-    // fork's claim (`leaf_under_mapping_lock`).
+    // The mapping lock is held exclusive, so no fork copies the table and
+    // the lookups skip the copy wait (`leaf_under_mapping_lock`).
     if let Some((_, flags)) = table.leaf_under_mapping_lock(page) {
         if private_write
             && crate::memory::process_memory::is_cow_page(flags)
@@ -424,8 +424,8 @@ fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
                 v.flags.contains(MmapFlags::ANONYMOUS) && v.flags.contains(MmapFlags::PRIVATE)
             });
             let non_vma = vma.is_none();
-            // Mapping lock exclusive: the lookups below do not wait for a
-            // fork's claim (`leaf_under_mapping_lock`).
+            // Mapping lock exclusive, so no fork copies the table: the lookups
+            // below skip the copy wait (`leaf_under_mapping_lock`).
             let table = p.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
             if anonymous {
                 if pass == Pass::Discard && table.leaf_under_mapping_lock(page).is_some() {

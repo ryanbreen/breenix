@@ -406,7 +406,7 @@ pub fn populate_page(
             Access::Execute
         };
         match resolve_page(table, core::slice::from_ref(vma), address, access) {
-            // Under the mapping lock: no wait for a fork's claim
+            // Under the mapping lock no fork copies the table: no copy wait
             // (`leaf_under_mapping_lock`).
             FaultOutcome::Resolved | FaultOutcome::NotFile => Ok(table
                 .leaf_under_mapping_lock(Page::<Size4KiB>::containing_address(VirtAddr::new(address)))
@@ -429,8 +429,8 @@ pub fn protect_page(
         return Ok(false);
     }
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
-    // mprotect holds the mapping lock exclusive: no wait for a fork's claim
-    // (`leaf_under_mapping_lock`).
+    // mprotect holds the mapping lock exclusive, so no fork copies the
+    // table: no copy wait (`leaf_under_mapping_lock`).
     let Some((frame, _)) = table.leaf_under_mapping_lock(page) else {
         return Ok(true);
     };

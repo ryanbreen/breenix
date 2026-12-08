@@ -55,6 +55,9 @@ pub(super) struct DirtyPool {
     /// Host checks: whether the frames charged come off `dirtyable`.
     #[cfg(test)]
     follow_charge: core::sync::atomic::AtomicBool,
+    /// Frames owned by a simulated checkpoint's private data copies.
+    #[cfg(test)]
+    checkpoint_frames: std::sync::OnceLock<Arc<AtomicU64>>,
     #[cfg(test)]
     limit_factors: std::sync::OnceLock<(u64, u64)>,
 }
@@ -89,6 +92,8 @@ impl DirtyPool {
             dirtyable: AtomicU64::new(HOST_DIRTYABLE),
             #[cfg(test)]
             follow_charge: core::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            checkpoint_frames: std::sync::OnceLock::new(),
             #[cfg(test)]
             limit_factors: std::sync::OnceLock::new(),
         }
@@ -126,7 +131,8 @@ impl DirtyPool {
     pub(super) fn limits(&self) -> Limits {
         let base = self.dirtyable.load(Ordering::Acquire);
         let held = if self.follow_charge.load(Ordering::Acquire) { self.count.charged() } else { 0 };
-        let mut limits = Limits::from_dirtyable(base.saturating_sub(held), 0);
+        let copies = self.checkpoint_frames.get().map_or(0, |frames| frames.load(Ordering::Acquire));
+        let mut limits = Limits::from_dirtyable(base.saturating_sub(held).saturating_sub(copies), 0);
         if let Some(&(limit_multiplier, background_divisor)) = self.limit_factors.get() {
             limits.limit = limits.limit.saturating_mul(limit_multiplier);
             limits.background /= background_divisor;
@@ -148,6 +154,11 @@ impl DirtyPool {
     #[cfg(test)]
     pub(super) fn follow_charge(&self, follow: bool) {
         self.follow_charge.store(follow, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(super) fn follow_checkpoint_frames(&self, frames: Arc<AtomicU64>) {
+        self.checkpoint_frames.set(frames).unwrap();
     }
 
     /// A writer parked because its charge did not fit.

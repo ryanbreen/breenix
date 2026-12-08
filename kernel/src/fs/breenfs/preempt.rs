@@ -70,6 +70,7 @@ pub mod context {
         CommitWait { signal: usize, epoch: u64 },
         Phase { op: &'static str, phase: &'static str, begin: bool },
         MountAttempt(usize), GenerationPin, DeferredSealed, BeforeOpenPin, ReadDirectoryCookie,
+        CheckpointDataCopy(usize),
     }
     type Observer = Box<dyn FnMut(Event)>;
     std::thread_local! {

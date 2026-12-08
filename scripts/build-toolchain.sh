@@ -67,6 +67,19 @@ if [ -z "$archive" ]; then
     archive="$work/libc-target/$c_target/release/libc.a"
     python3 "$root/scripts/libc-clean-archive.py" --archive "$archive" \
         --tool-dir "$(dirname "$clang")"
+else
+    # A supplied archive may be this checkout's libs/libbreenix-libc output,
+    # which a concurrent userspace/programs/build.sh republishes uncleaned (with
+    # compiler_builtins' math) until it strips it again. Copy it once under that
+    # script's per-checkout lock, and check, install and link only the copy.
+    lock="$root/target/userspace-build.lock"
+    snapshot=(install -m 0644 "$archive" "$work/libc.a")
+    if [ "${BREENIX_USERSPACE_BUILD_LOCK:-}" = "$lock" ]; then
+        "${snapshot[@]}"
+    else
+        python3 "$root/scripts/build-lock.py" "$lock" BREENIX_USERSPACE_BUILD_LOCK "${snapshot[@]}"
+    fi
+    archive="$work/libc.a"
 fi
 
 install -m 0644 "$archive" "$dev/lib/libc.a"
