@@ -1790,6 +1790,160 @@ fn a_create_retry_settles_a_front_end_create_made_while_it_waited() {
     assert!(state.files.files.lookup(2, b"d").is_ok());
 }
 
+/// DEV-306: a chmod of a file the open generation has not touched and a
+/// rename that replaces a file go through the front end, so neither applies
+/// the deferred creates under the mount lock first (on the rig, blogd's chmod
+/// and rename of its own files did, for tens of milliseconds, while bbench's
+/// creates waited). The checkpoint then puts both in the tree and reclaims
+/// the replaced file.
+#[test]
+fn chmod_and_rename_leave_the_deferred_creates_deferred() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 306_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let old = fs.create(2, b"old", NewNode::Regular { attrs }).unwrap();
+    let victim = fs.create(2, b"victim", NewNode::Regular { attrs }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let mut born = Vec::new();
+    for name in [&b"f0"[..], b"f1"] {
+        fs.create_open(2, name, NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+        born.push(fs.lookup(2, name).unwrap());
+    }
+    let live = fs.inner.state.lock().files.front_live();
+    fs.setattr(old, SetAttr { mode: Some(0o600), ..SetAttr::default() }).unwrap();
+    fs.rename(2, b"f0", 2, b"victim", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), live + 2, "the chmod and rename did not go through the front end");
+        assert!(state.files.files.lookup(2, b"f1").is_err(), "the chmod or rename settled the deferred creates");
+    }
+    assert_eq!(fs.getattr(old).unwrap().attrs.mode & 0o7777, 0o600);
+    assert_eq!(fs.lookup(2, b"victim"), Ok(born[0]));
+    assert!(fs.lookup(2, b"f0").is_err());
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert_eq!(state.files.files.lookup(2, b"victim"), Ok(born[0]));
+    assert_eq!(state.files.files.lookup(2, b"f1"), Ok(born[1]));
+    assert!(state.files.files.lookup(2, b"f0").is_err());
+    assert_eq!(state.files.files.stored_inode(old).unwrap().mode & 0o7777, 0o600);
+    assert!(state.files.files.stored_inode(victim).is_err(), "the replaced file was not reclaimed");
+    assert_eq!(state.files.orphans_held(), 0);
+}
+
+/// DEV-307: while N is frozen with front-end unlinks, a tree edit of the open
+/// generation (bbench's rmdir of its sample directory) first settles N's list
+/// onto the scratch fork. The debt that list adds there, each unlink's orphan
+/// at the fork's per-orphan estimate, is N's, and N's grants carry it.
+/// Charged to the rmdir, it lifted the open generation's grants past half of
+/// free space between samples, which asked for a checkpoint of a near-empty
+/// generation that the next sample's creates queued behind. The rmdir keeps
+/// its own debt only, and N's share leaves the reserved count when N lands.
+/// Before the fix the rmdir's charge exceeded this volume's free space, and
+/// it waited for N's publication.
+#[test]
+fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
+    let (fs, names, inos, _node) = orphan_backlog_mount(307_000_001, true);
+    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    assert_eq!(fs.inner.state.lock().files.front_live(), names.len(), "the front end did not take the unlinks");
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    let before = fs.inner.state.lock().grants.blocks;
+    // Charged N's debt, the rmdir is refused space on this volume and waits
+    // for N's publication, which is paused here.
+    let (done_tx, done) = mpsc::channel();
+    let remover = fs.clone();
+    thread::spawn(move || {
+        let parent = remover.getattr(2).unwrap().attrs;
+        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+    });
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert!(state.files.front_frozen.as_ref().is_some_and(|list| state.files.front_frozen_applied == list.len()),
+            "the rmdir did not settle N's list onto the fork");
+        // One level of the per-orphan estimate for N's orphans: below what
+        // they add to the fork at any height, above an rmdir's own debt.
+        let charged = state.grants.blocks - before;
+        assert!(charged < 12 * names.len() as u64, "the rmdir was charged {charged} blocks for N's {} unlinks", names.len());
+        assert!(state.front_frozen_reserved > 0);
+    }
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert_eq!(state.front_frozen_reserved, 0, "N's share stayed reserved after N landed");
+    assert!(state.files.files.lookup(2, b"d").is_err());
+    assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
+}
+
+/// #3628 review Minor: a settle books the whole rise in the fork's debt from
+/// N's list as N's, so an N+1 tree edit of a node only N's list copied there
+/// (directory 2's inode: N's unlinks and the rmdir both edit it) is priced
+/// without that node. Once N lands, N+1's replay onto N's view copies the
+/// node in N+1's own transaction while N's share has left the reserved
+/// count. N+1, frozen with no edit after that, still holds a grant for each
+/// FREE block its preparation takes; short, `settle_prepared` would return
+/// before settling a grant, and the preparation would take blocks beyond
+/// the grants N+1 holds.
+#[test]
+fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
+    let (fs, names, inos, _node) = orphan_backlog_mount(3_628_000_001, true);
+    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    assert_eq!(fs.inner.state.lock().files.front_live(), names.len(), "the front end did not take the unlinks");
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    let (done_tx, done) = mpsc::channel();
+    let remover = fs.clone();
+    thread::spawn(move || {
+        let parent = remover.getattr(2).unwrap().attrs;
+        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+    });
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert!(state.files.front_frozen.as_ref().is_some_and(|list| state.files.front_frozen_applied == list.len()),
+            "the rmdir did not settle N's list onto the fork");
+        assert!(state.front_frozen_reserved > 0);
+    }
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    {
+        // N+1 as it freezes next, with no edit since N landed: its debt is
+        // gross (the copies its replay made and what its preparation owes),
+        // since a net FREE count here also takes in N's reclaimed orphans
+        // and released PENDING blocks.
+        let state = fs.inner.state.lock();
+        assert!(state.pending.is_none() && state.files.log.is_none() && !state.files.front_in_flight,
+            "N's install did not land N+1 on N's view");
+        assert_eq!(state.front_frozen_reserved, 0);
+        let space = state.replay_space;
+        let debt = state.metadata_debt(space, true).unwrap();
+        let (granted, reserved) = (state.grants.blocks, state.metadata_reserved);
+        println!("FRONT_SHARED_NODE debt={debt} reserved={reserved} granted={granted} copied={}",
+            state.files.files.admission_allocated());
+        assert!(debt > 0, "N+1's replay copied nothing");
+        assert!(granted >= debt, "N+1 holds {granted} blocks of grants for a debt of {debt}");
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert!(state.files.files.lookup(2, b"d").is_err());
+}
+
 /// #3625 review Major 1: the front end's unlink and create are namespace
 /// edits a readdir reply spanning batches must see. An unlink of an entry
 /// in the first batch and a create at a fresh cookie between the batches
