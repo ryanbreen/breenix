@@ -195,7 +195,8 @@ struct NameSet {
     // Each bucket's ways. It lives beside the lock rather than in the page,
     // so a probe loads it with the lock instead of after the page pointer.
     // Only written under `state`. Only two directory pins can share a
-    // bucket. Files use its first way.
+    // bucket. A file uses its first way, or its second when another file
+    // holds the first and the set has a free way.
     index: [AtomicU8; NAME_INDEX],
 }
 
@@ -325,11 +326,13 @@ impl Ways<'_> {
         if self.bindings[way].as_ref().is_some_and(&mut matches) {
             return Some(way);
         }
-        if allow_alias {
-            let alternate = self.alternate_way(bucket)?;
-            if self.bindings[alternate].as_ref().is_some_and(matches) {
-                return Some(alternate);
-            }
+        // The second way holds a directory or, since a file fill keeps a
+        // colliding file there (`file_fill_way`), a file. A caller that
+        // cannot name a directory skips only a directory there.
+        let alternate = self.alternate_way(bucket)?;
+        let binding = self.bindings[alternate].as_ref()?;
+        if (allow_alias || matches!(binding.child, Handle::File(_))) && matches(binding) {
+            return Some(alternate);
         }
         None
     }
@@ -420,6 +423,21 @@ impl Ways<'_> {
             return Some(self.file_or_free_way(next_way));
         };
         if !self.directory_ways.contains(&(way as u8)) {
+            // The name's own file binding, current or not, is replaced in place.
+            let own = self.find_way(bucket, true, |entry| entry.names(parent, name))
+                .filter(|&own| !self.directory_ways.contains(&(own as u8)));
+            if let Some(own) = own {
+                return Some(own);
+            }
+            // Another file of this view holds the bucket's first way. Keep it
+            // and take a free way as the bucket's second, if both are free:
+            // a full set still replaces the first way's file.
+            let other_file = self.bindings[way].as_ref().is_some_and(|entry| entry.view == view);
+            if other_file && self.alternate_way(bucket).is_none() {
+                if let Some(free) = self.bindings.iter().position(Option::is_none) {
+                    return Some(free);
+                }
+            }
             return Some(way);
         }
         if self.find_way(bucket, true, |entry| {
@@ -702,8 +720,8 @@ impl PathCache {
 
     /// Called under backend exclusion before an entry can cease to name its
     /// old child. For rmdir, release the cache's own pin before counting the
-    /// application's directory references. File unlink can skip the second
-    /// index position, which can only contain a directory.
+    /// application's directory references. File unlink skips a directory in
+    /// the second index position, not a file.
     pub(crate) fn invalidate_name(&self, dir: u64, name: &[u8], allow_directory_alias: bool) {
         #[cfg(test)]
         work_test::record(work_test::Work::RetireName(dir));

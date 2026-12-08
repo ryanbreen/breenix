@@ -1675,3 +1675,40 @@ fn a_warm_directory_open_probes_only_its_final_name() {
         assert_eq!((ino, lookups, fills), (Some(cold), 1, 0), "cold final name stays unfilled");
     }
 }
+
+// The stat tail (docs/plans/walk-stat-2-20261208.md): two files whose names
+// share a set and bucket both stay cached while the set has a free way, and
+// unlinking the one in the bucket's second way retires that binding.
+#[test]
+fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
+    use crate::vfs::path_cache::cost_test;
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cache = root.fs.pathname_cache(dir).unwrap();
+    let location = |name: &str| cost_test::name_location(cache, dir, name.as_bytes());
+    let first = String::from("file-0");
+    let second = (1..4_000_000)
+        .map(|i| format!("file-{i}"))
+        .find(|name| location(name) == location(&first))
+        .unwrap();
+    let inos = [root.file(dir, first.as_bytes()), root.file(dir, second.as_bytes())];
+    let cred = Credentials::kernel();
+    drop(walk(b"/d", &cred).unwrap());
+    for name in [&first, &second] {
+        drop(walk(format!("/d/{name}").as_bytes(), &cred).unwrap());
+    }
+    for (name, ino) in [&first, &second].into_iter().zip(inos) {
+        let hit = cached_stat(format!("/d/{name}").as_bytes(), &cred);
+        assert_eq!(hit.map(|(_, attrs)| attrs.ino), Some(ino), "{name} after both fills");
+    }
+
+    // A handle keeps the unlinked inode, and a getattr refills its
+    // attributes: a binding the unlink left would now answer a stat.
+    let held = walk(format!("/d/{second}").as_bytes(), &cred).unwrap();
+    root.remove(dir, second.as_bytes(), inos[1], false);
+    assert_eq!(root.fs.getattr(inos[1]).unwrap().nlink, 0);
+    assert!(cached_stat(format!("/d/{second}").as_bytes(), &cred).is_none(), "unlinked name");
+    assert_eq!(stat(format!("/d/{second}").as_bytes(), &cred), Err(ENOENT as u64));
+    assert_eq!(cached_stat(format!("/d/{first}").as_bytes(), &cred).map(|(_, attrs)| attrs.ino), Some(inos[0]));
+    drop(held);
+}
