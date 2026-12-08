@@ -105,6 +105,36 @@ class SuppliedLibcLock(unittest.TestCase):
         self.assertNotIn('build-lock: waiting', err)
         self.assertEqual(self.copies.read_bytes(), gnu_archive(MARKER, 'uncleaned'))
 
+    def finish_without_waiting(self, run):
+        try:
+            _, err = run.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(run.pid, signal.SIGKILL)
+            run.communicate()
+            self.fail('build-toolchain.sh waited on the lock its caller holds')
+        self.assertNotIn('build-lock: waiting', err)
+        self.assertEqual(self.copies.read_bytes(), gnu_archive(MARKER, 'uncleaned'))
+
+    def test_a_lock_inherited_through_another_letter_case_is_not_taken_again(self):
+        # On a case-insensitive volume REPO and repo name one directory, and
+        # realpath keeps the spelling it was given.
+        alias = self.temp / 'REPO'
+        if not alias.exists() or not os.path.samefile(alias, self.repo):
+            self.skipTest('the temporary directory is on a case-sensitive volume')
+        self.hold_lock()
+        self.finish_without_waiting(self.start({**self.env, LOCK_ENV: str(alias / 'target/userspace-build.lock')}))
+
+    def test_a_relative_lock_path_survives_a_change_of_directory(self):
+        # The wrapper takes the lock by a relative path, and its child changes
+        # directory before it runs the bundle script.
+        command = [str(self.repo / 'scripts/build-toolchain.sh'), '--arch', 'aarch64',
+                   '--output', str(self.temp / 'bundle'), '--libc', str(self.archive)]
+        run = subprocess.Popen(['python3', str(self.repo / 'scripts/build-lock.py'), 'target/userspace-build.lock',
+                                LOCK_ENV, 'sh', '-c', 'cd / && exec "$0" "$@"', *command],
+                               cwd=self.repo, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+        self.finish_without_waiting(run)
+
 
 if __name__ == '__main__':
     unittest.main()
