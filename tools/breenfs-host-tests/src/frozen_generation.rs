@@ -1645,25 +1645,43 @@ fn truncate_and_regrow_during_a_frozen_checkpoint_keeps_a_hole() {
     }
 }
 
-/// DEV-302(4): only a checkpoint reclaims an orphan, and a journalled fsync no
-/// longer checkpoints. An fsync that finds `ORPHAN_BACKLOG` orphans past the
-/// last freeze asks the worker for one; the ask makes the next pass due even
-/// before the interval, and that checkpoint empties the orphan list.
-#[test]
-fn journal_fsync_asks_for_the_checkpoint_that_reclaims_an_orphan_backlog() {
+/// A journalled mount with `ORPHAN_BACKLOG + 1` files checkpointed, and an
+/// open file `j` to fsync. Without `front`, the mount drops its empty front
+/// namespace before any operation, as a mount with `front::FEATURE` off
+/// does not build one (`BreenFs::mount`); the flag itself is process-wide, and host tests mount
+/// in parallel.
+fn orphan_backlog_mount(seed: usize, front: bool) -> (Arc<Fs>, Vec<Vec<u8>>, Vec<u64>, Arc<VNode>) {
     let disk = Arc::new(Disk::new(crate::test_image::image()));
     let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
     super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
-    let fs = mount(disk, true, 302_040_101);
+    let fs = mount(disk, true, seed);
+    {
+        let mut state = fs.inner.state.lock();
+        assert!(state.files.front.is_some(), "a journalled writable mount has the front end by default");
+        if !front {
+            state.files.front = None;
+        }
+    }
     let attrs = InodeAttrs::new(0o100644, 0, 0);
     let names: Vec<Vec<u8>> = (0..=ORPHAN_BACKLOG).map(|i| alloc::format!("o-{i:05}").into_bytes()).collect();
     let inos: Vec<u64> = names.iter().map(|name| fs.create(2, name, NewNode::Regular { attrs }).unwrap()).collect();
     let mut node = None;
     fs.create_open(2, b"j", NodeKind::Regular, &|_| Ok(attrs), &mut |prepared| { node = Some(prepared); Ok(()) })
         .unwrap();
-    let node = node.unwrap();
     // The interval checkpoints the creates; the policy's next deadline is unreachable.
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    (fs, names, inos, node.unwrap())
+}
+
+/// DEV-302(4): only a checkpoint reclaims an orphan, and a journalled fsync no
+/// longer checkpoints. An fsync that finds `ORPHAN_BACKLOG` orphans past the
+/// last freeze asks the worker for one; the ask makes the next pass due even
+/// before the interval, and that checkpoint empties the orphan list. The
+/// mount runs without the front end, whose unlinks leave no tree orphan
+/// (the next test); the unlinks it declines still do.
+#[test]
+fn journal_fsync_asks_for_the_checkpoint_that_reclaims_an_orphan_backlog() {
+    let (fs, names, inos, node) = orphan_backlog_mount(302_040_101, false);
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
         fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
@@ -1684,4 +1702,64 @@ fn journal_fsync_asks_for_the_checkpoint_that_reclaims_an_orphan_backlog() {
     let state = fs.inner.state.lock();
     assert_eq!(state.files.orphans_held(), 0);
     assert!(!state.orphans_asked);
+}
+
+/// The front end's unlink of a closed file defers its tree edit, so the
+/// tree gains no orphan and an fsync has no backlog to ask for; the
+/// checkpoint that applies the removes reclaims them in its preparation and
+/// leaves no orphan behind for the next one.
+#[test]
+fn front_end_unlinks_leave_no_orphan_backlog_past_their_checkpoint() {
+    let (fs, names, inos, node) = orphan_backlog_mount(302_040_102, true);
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    write(&fs, &node, b'J');
+    fs.fsync(&node, false).unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), names.len(), "the front end did not take the unlinks");
+        assert_eq!(state.files.orphans_held(), 0);
+        assert!(!state.orphans_asked, "the fsync asked for a backlog the tree does not hold");
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert_eq!(state.files.orphans_held(), 0, "the checkpoint that applied the removes left their orphans");
+    assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
+}
+
+/// #3618 review Major: a write that ends past a pending trim's recorded size
+/// finishes the trim with tree edits (`finish_trim`), under the write's raw
+/// lock. With a front-end create deferred, those edits need the front end
+/// settled first; before the fix `trim_step`'s guard refused with EIO and
+/// the mount latched failed.
+#[test]
+fn write_past_a_pending_trim_settles_the_front_end_first() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 361_800);
+    assert!(fs.inner.state.lock().files.front.is_some());
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let mut node = None;
+    fs.create_open(2, b"big", NodeKind::Regular, &|_| Ok(attrs), &mut |p| { node = Some(p); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    // More than TRIM_BATCH extents, so a shrink to 0 leaves its trim pending.
+    for i in 0..40u64 {
+        fs.write(&node, WriteReq { at: WriteAt::Offset(2 * i * BLOCK_SIZE as u64), limit: u64::MAX, clear_setid: false },
+            &vec![b'F'; BLOCK_SIZE]).unwrap();
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    fs.resize(&node, 0, false, &|_| Ok(())).unwrap();
+    assert!(fs.inner.state.lock().files.pending_trim(node.ino).is_some(), "the shrink left no trim pending");
+    fs.create_open(2, b"g", NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+    assert!(fs.inner.state.lock().files.front_live() > 0, "the front end did not take the create");
+    let written = fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false },
+        &vec![b'W'; BLOCK_SIZE]).map(|w| w.bytes);
+    let state = fs.inner.state.lock();
+    assert!(matches!(written, Ok(n) if n == BLOCK_SIZE) && !state.failed,
+        "write {written:?}, mount failed {}", state.failed);
+    assert!(state.files.pending_trim(node.ino).is_none(), "the write left the trim pending");
+    assert!(state.files.files.lookup(2, b"g").is_ok(), "the settle did not put the create in the tree");
 }

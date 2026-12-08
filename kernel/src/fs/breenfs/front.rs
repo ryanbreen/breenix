@@ -20,9 +20,10 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// The front end's switch: on with the journal in the simulator
-/// (`BREENFS_SIM_FRONT=1`) and off in the kernel until it is reviewed.
-pub static FEATURE: AtomicBool = AtomicBool::new(false);
+/// The front end's switch: on by default, for writable journalled mounts
+/// (rig check 2, docs/plans/breenfs-v2/rig-check-2.md). The simulator turns
+/// it off with `BREENFS_SIM_FRONT=0`.
+pub static FEATURE: AtomicBool = AtomicBool::new(true);
 
 pub fn enabled() -> bool {
     FEATURE.load(Ordering::Relaxed)

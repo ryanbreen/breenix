@@ -531,8 +531,10 @@ front end if create or unlink moves and no row moves up. Iterations 107-112; the
   verdict; walk was predicted up 17-26% and the rig shows no change.
 - **Carve.** `fs/breenfs-front-20261207` from origin/main 4ab9c4c54: this branch's diff with the
   front end on by default, the test-build switch removed, and the simulator's
-  `BREENFS_SIM_FRONT=0` to turn it off. Opened ready as #3618 at 787d78759. The draft keeps the
-  front end off by default and its build switch until #3618 lands and main is merged in here.
+  `BREENFS_SIM_FRONT=0` to turn it off. Opened ready as #3618 at 787d78759; merged to main as
+  71da810d7 (DEV-305(1)), with the review's `finish_trim` fix (72064f369). Merged into this draft
+  on Dec 8 keeping main's version of every carved file, so the draft's code now equals main's and
+  the front end is on by default here too.
 - **Orphan backlog with the front end on (found by the carve's host tests).** #3613's test
   failed with the front end on: 0 tree orphans where it expected 1,025. A front-end unlink of a
   closed file defers its tree edit, so the tree gains no ORPHAN or INODE item for lookups to
