@@ -5375,7 +5375,8 @@ pub(crate) fn claim_shared_write(handle: &Arc<VNode>) -> Result<SharedWriteClaim
     Ok(SharedWriteClaim(Some(handle.clone())))
 }
 
-/// Register a binding for a new file VMA. PROCESS_MANAGER held, and the
+/// Register a binding with its full coverage for a new file VMA. The
+/// address-space mapping lock is held, and the
 /// population (its lease and its claim on the range) and the mount read guard
 /// held through publication, so no content mutation or eviction has removed
 /// the populated pages. A shared writable VMA brings its `SharedWriteClaim`.
@@ -5392,9 +5393,7 @@ pub(crate) fn bind(
     claim: Option<SharedWriteClaim>,
     exec: bool,
 ) -> Result<Binding, &'static str> {
-    let binding = bind_pending(handle, pid, pt, vma, pgoff, may_write, claim, exec)?;
-    binding.cover(vma);
-    Ok(binding)
+    register_binding(handle, pid, pt, vma, pgoff, may_write, claim, exec, vma.size() / PAGE_SIZE)
 }
 
 /// `bind`, with the binding covering no page until `Binding::cover`: mmap
@@ -5411,6 +5410,21 @@ pub(crate) fn bind_pending(
     may_write: bool,
     claim: Option<SharedWriteClaim>,
     exec: bool,
+) -> Result<Binding, &'static str> {
+    register_binding(handle, pid, pt, vma, pgoff, may_write, claim, exec, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_binding(
+    handle: Arc<VNode>,
+    pid: ProcessId,
+    pt: &ProcessPageTable,
+    vma: &Vma,
+    pgoff: u64,
+    may_write: bool,
+    claim: Option<SharedWriteClaim>,
+    exec: bool,
+    pages: u64,
 ) -> Result<Binding, &'static str> {
     let shared = vma.flags.bits() & 3 != 2;
     let claim = if shared && vma.prot.contains(Protection::WRITE) {
@@ -5435,7 +5449,7 @@ pub(crate) fn bind_pending(
             pid,
             space: pt.address_space(),
             va: vma.start.as_u64(),
-            pages: 0,
+            pages,
             pgoff,
             prot: vma.prot,
             shared: vma.flags.bits() & 3 != 2,
