@@ -115,7 +115,12 @@ pub(crate) fn resolve_stat_at(
     if let Some((device, attrs)) = namei::cached_stat_from(path, follow, start.as_ref(), cred) {
         return Ok(StatTarget::Cached(device, attrs));
     }
-    namei::resolve_attrs_from(path, follow, start, cred).map(StatTarget::Walked)
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.skip();
+    let walked = namei::resolve_attrs_from(path, follow, start, cred).map(StatTarget::Walked);
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_STAT_R_WALK);
+    walked
 }
 
 pub(crate) fn resolve_create_at(fd: i32, path: &[u8], cred: &Credentials) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
