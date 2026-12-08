@@ -1211,7 +1211,7 @@ fn front_readdir() -> Result<Value, String> {
                 if next <= last {
                     return Err(Errno(crate::syscall_errno::EIO));
                 }
-                // Every listed name is a regular file, whichever source it came from.
+                // A listed name must be a regular file, whichever source it came from.
                 if entry.kind != NodeKind::Regular {
                     return Err(Errno(crate::syscall_errno::EIO));
                 }
