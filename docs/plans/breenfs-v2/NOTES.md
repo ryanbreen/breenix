@@ -795,6 +795,17 @@ and measure the fix with 5 pairs (`rig-check-6.md`).
   of 40 before (24.7-25.6 us with about 680 device writes), 0 of 40 after (slowest 8.38 us).
   The tail is gone but a round's median does not see it, so the PR is a draft. Left: a 6.8-15
   us group (10 of 40 after, 5 before) with no checkpoint write in the sample, not attributed.
+- **DEV-309(4).** Fix 4 was built to move the tail, so the tail count (6 of 40 above 15 us before, 0 of 40 after) is its proof: origin/main
+  (#3632) merged in without conflicts and the PR marked ready for an independent review of the
+  space accounting and ENOSPC. Next: attribute the 6.8-15 us group, which now sets create's
+  median.
+- **Replay room for a long open list (found by fix 4's host test).** The default host run
+  (debug assertions on) failed `a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks`
+  at `ReplayLog::make_room`'s one-page assertion: `OpenFiles::front_materialize` asked for room
+  for the whole open list (1,025 unlinks) while N was frozen. In a release kernel the records
+  past the first page were pushed without a reservation, so a refused page allocation there
+  panicked instead of refusing before the view changed (E1-15). The settle now reserves and
+  applies a page at a time. The merge of main did not touch these lines.
 
 ## Findings carried from closed issues
 

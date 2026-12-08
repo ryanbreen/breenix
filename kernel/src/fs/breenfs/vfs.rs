@@ -2481,23 +2481,32 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.front_apply_frozen()?;
         // While N is frozen, N+1's replay record takes each change, as a tree
         // edit's own record would; its journal record is written already.
-        self.make_room(self.front_deferred.len())?;
-        let mut list = core::mem::take(&mut self.front_deferred);
+        // The log reserves at most a page at a time (`ReplayLog::make_room`),
+        // so the list goes a page at a time: room, then the page's changes.
+        // Neither conversion of the list allocates.
+        let mut list = VecDeque::from(core::mem::take(&mut self.front_deferred));
         let mut applied = 0;
         let mut result = Ok(());
-        for change in &list {
-            preemption_point();
-            if let Err(error) = change.replay(&mut self.files) {
+        while !list.is_empty() && result.is_ok() {
+            let page = list.len().min(REPLAY_PAGE_RECORDS);
+            if let Err(error) = self.make_room(page) {
                 result = Err(error);
                 break;
             }
-            applied += 1;
-        }
-        for change in list.drain(..applied) {
-            self.log_change(change);
+            for _ in 0..page {
+                let Some(change) = list.pop_front() else { break; };
+                preemption_point();
+                if let Err(error) = change.replay(&mut self.files) {
+                    list.push_front(change);
+                    result = Err(error);
+                    break;
+                }
+                self.log_change(change);
+                applied += 1;
+            }
         }
         self.front_cancelled = list.iter().filter(|change| matches!(change, Change::Cancelled)).count();
-        self.front_deferred = list;
+        self.front_deferred = Vec::from(list);
         super::front::counters::add(&super::front::counters::MATERIALIZED_CHANGES, applied as u64);
         result?;
         super::front::counters::add(&super::front::counters::MATERIALIZED, 1);

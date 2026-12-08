@@ -193,3 +193,9 @@ before) has no checkpoint write in the sample and is not attributed.
 
 Create did not move by the rows rule (its intervals overlap), so this round is a draft PR with
 the attribution and fix 4, not a ready one; no row moved up.
+
+## Decision (DEV-309(4))
+
+Fix 4 was built to move the tail, and the tail count (6 of 40 above 15 us before, 0 of 40 after)
+is accepted as its proof. origin/main is merged in and the PR is marked ready for an independent
+review of the space accounting and ENOSPC. The 6.8-15 us group is attributed next.
