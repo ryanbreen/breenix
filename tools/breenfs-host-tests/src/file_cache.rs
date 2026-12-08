@@ -150,6 +150,31 @@ fn cached(node: &VNode) -> usize {
     node.map.cache_counts().0
 }
 
+#[test]
+fn lazy_private_publication_uses_the_live_node_and_current_eof() {
+    use crate::memory::file_map::{bind_unpopulated, HostFault, HostTable, Protection};
+
+    let (fs, files) = files(3_406_029, &[b"driver"], &[2]);
+    let node = fs.open(files[0].0).unwrap();
+    let length = (2 * BLOCK_SIZE) as u64;
+    let mut binding = None;
+    let mut bind = |append_only: bool| {
+        assert!(!append_only);
+        binding = Some(bind_unpopulated(node.clone(), length));
+        Ok(())
+    };
+    // A noncanonical VNode sharing the same cache takes the transfer path.
+    assert!(!fs.try_publish_lazy_private(&node.share().unwrap(), &mut |_| panic!("noncanonical binding")).unwrap());
+    fs.resize(&node, BLOCK_SIZE as u64, false, &|_| Ok(())).unwrap();
+    assert!(fs.try_publish_lazy_private(&node, &mut bind).unwrap());
+    let binding = binding.unwrap();
+    let mut table = HostTable::default();
+    let read = Protection::from_bits_truncate(1);
+    binding.fault(&mut table, 0, read, 2).unwrap();
+    assert_eq!(binding.load(0), Ok(files[0].1[0]));
+    assert_eq!(binding.fault(&mut table, BLOCK_SIZE as u64, read, 2), Err(HostFault::Sigbus));
+}
+
 /// A file unlinked while open keeps its pages until its last close, and the
 /// last close drops the cache, its pages with it; a file unlinked while
 /// closed loses its kept cache at the unlink. The old tree dropped a closed
