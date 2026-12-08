@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Supply host binaries and staged inputs to toolchain fixtures."""
+import contextlib
+import fcntl
 import os
 from pathlib import Path
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -12,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLCHAIN = ROOT / "toolchain"
 BIN = TOOLCHAIN / "target/debug"
 LIBC = ROOT / "libs/libbreenix-libc"
+# userspace/programs/build.sh's per-checkout lock (scripts/build-lock.py).
+USERSPACE_BUILD_LOCK = ROOT / "target/userspace-build.lock"
 PINNED_CLANG = ("BREENIX_TOOLCHAIN_CLANG", "BREENIX_TOOLCHAIN_CLANG_SHA256")
 PINNED_LINKER = ("BREENIX_TOOLCHAIN_LLD", "BREENIX_TOOLCHAIN_LLD_SHA256")
 
@@ -59,11 +64,51 @@ def cargo_bins():
                    check=True)
 
 
+@contextlib.contextmanager
+def userspace_build_lock():
+    """Hold build.sh's lock, as scripts/build-lock.py takes it, unless this process inherits it."""
+    # build-lock.py exports the path as its caller spelled it, which may run through a
+    # symlink to this checkout; a second flock on the same file would wait on ourselves.
+    inherited = os.environ.get("BREENIX_USERSPACE_BUILD_LOCK")
+    if inherited and os.path.realpath(inherited) == os.path.realpath(USERSPACE_BUILD_LOCK):
+        yield
+        return
+    USERSPACE_BUILD_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(USERSPACE_BUILD_LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            sys.exit(f"build-lock: unsafe lock file {USERSPACE_BUILD_LOCK}")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"build-lock: waiting for another build holding {USERSPACE_BUILD_LOCK}",
+                  file=sys.stderr, flush=True)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def build_libc(target, env=None, target_dir=LIBC / "target"):
     archive = target_dir / target / "release/libc.a"
-    subprocess.run(["cargo", "build", "--release", "--locked", "--target", ROOT / f"{target}.json",
-                    "--target-dir", target_dir],
-                   cwd=LIBC, env=env, check=True)
+    command = ["cargo", "build", "--release", "--locked", "--target", ROOT / f"{target}.json",
+               "--target-dir", target_dir]
+    if target_dir != LIBC / "target":
+        subprocess.run(command, cwd=LIBC, env=env, check=True)
+        return archive
+    # The checkout's own archive is the one boot-interactive.sh hands
+    # build-toolchain.sh, which copies it under build.sh's lock. Cargo
+    # republishes it uncleaned, fresh or not (userspace/programs/build.sh), so build and clean it under
+    # that lock, and with the tools build.sh cleans it with (breenix-cc's directory;
+    # LLVM_CLANG may be a Clang with no llvm-ar beside it).
+    arch = "aarch64" if target.startswith("aarch64") else "x86_64"
+    tools = Path(subprocess.check_output(
+        [ROOT / "scripts/breenix-cc", "--arch", arch, "--tool-dir"], text=True).strip())
+    with userspace_build_lock():
+        subprocess.run(command, cwd=LIBC, env=env, check=True)
+        subprocess.run([sys.executable, ROOT / "scripts/libc-clean-archive.py",
+                        "--archive", archive, "--tool-dir", tools], cwd=ROOT, check=True)
     return archive
 
 

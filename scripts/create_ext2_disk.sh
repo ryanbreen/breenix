@@ -17,7 +17,7 @@
 #       [--arch aarch64] [--toolchain-bundle BUNDLE] [--milestone EFFORT/ID]
 #
 # Suite staging makes a separate work image from the ordinary seed and
-# reserves target/ext2*.img and testdata/ext2*.img for the seed builder.
+# reserves target/ext2*.img and testdata/ext2.img for the seed builder.
 #
 # --size below what the current userspace binaries + fonts payload needs is
 # rejected up front with the computed shortfall (#850) rather than failing
@@ -90,12 +90,18 @@ fi
 if [[ "$ARCH" == "aarch64" ]]; then
     USERSPACE_DIR="$PROJECT_ROOT/userspace/programs/aarch64"
     SEED_FILE="$TARGET_DIR/ext2-aarch64.img"
-    TESTDATA_FILE="$PROJECT_ROOT/testdata/ext2-aarch64.img"
+    # The ARM64 seed is published in target/ only. A copy in testdata/, which
+    # earlier runs left, would enter the host checks that pack testdata/
+    # (vfs-host-tests root_cost, #3624).
+    TESTDATA_FILE=
+    STALE_TESTDATA="$PROJECT_ROOT/testdata/ext2-aarch64.img"
     # ARM64 uses the same payload-derived default as x86_64
 else
     USERSPACE_DIR="$PROJECT_ROOT/userspace/programs"
     SEED_FILE="$TARGET_DIR/ext2.img"
+    # metal-build packs the x86-64 seed from testdata/.
     TESTDATA_FILE="$PROJECT_ROOT/testdata/ext2.img"
+    STALE_TESTDATA=
 fi
 # Pack into a private file beside the seed. The seed is replaced, by a rename,
 # only after the layout check, so a failed or interrupted pack leaves it as it was.
@@ -845,21 +851,24 @@ INITJS
     echo "ext2 image created successfully"
 fi
 
-# Copy to testdata/ for version control
+# Publish the seed, and the x86-64 copy in testdata/
 if [[ -f "$OUTPUT_FILE" ]]; then
     python3 "$SCRIPT_DIR/check-layout.py" "$OUTPUT_FILE" --table "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
     mv -f "$OUTPUT_FILE" "$SEED_FILE"
-    # metal-build packs from testdata/: copy beside it, then rename, so an
-    # interrupted copy leaves the previous seed in place.
-    TESTDATA_PARTIAL="$(dirname "$TESTDATA_FILE")/.$(basename "$TESTDATA_FILE").partial"
-    rm -f "$TESTDATA_PARTIAL"
-    cp "$SEED_FILE" "$TESTDATA_PARTIAL"
-    mv -f "$TESTDATA_PARTIAL" "$TESTDATA_FILE"
-    SIZE=$(ls -lh "$SEED_FILE" | awk '{print $5}')
     echo ""
-    echo "ext2 disk created and copied to testdata/:"
+    echo "ext2 disk created:"
     echo "  $SEED_FILE"
-    echo "  $TESTDATA_FILE"
+    [[ -z "$STALE_TESTDATA" ]] || rm -f "$STALE_TESTDATA"
+    if [[ -n "$TESTDATA_FILE" ]]; then
+        # metal-build packs from testdata/: copy beside it, then rename, so an
+        # interrupted copy leaves the previous seed in place.
+        TESTDATA_PARTIAL="$(dirname "$TESTDATA_FILE")/.$(basename "$TESTDATA_FILE").partial"
+        rm -f "$TESTDATA_PARTIAL"
+        cp "$SEED_FILE" "$TESTDATA_PARTIAL"
+        mv -f "$TESTDATA_PARTIAL" "$TESTDATA_FILE"
+        echo "  $TESTDATA_FILE"
+    fi
+    SIZE=$(ls -lh "$SEED_FILE" | awk '{print $5}')
     echo "  Size: $SIZE"
     echo ""
     echo "Contents:"

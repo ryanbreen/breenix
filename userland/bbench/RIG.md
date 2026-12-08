@@ -58,36 +58,34 @@ whose digest differs.
 inputs come from the capture `scripts/rust-host/e6_toolchain.py` makes with the
 K5 Mac twin (`BREENIX_E6_TOOLCHAIN`, whose default lies under
 `~/Library/Caches/breenix-e25`), pinned by `toolchain/rust-host/e6/aarch64.json`.
+The twin is the Mac-hosted stage-1 rustc of the ARM K5 bootstrap, the
+compiler whose digest `toolchain/rust-host/k5/aarch64.json` records as
+`mac_rustc_sha256`. Rebuilding the E6 capture or the K7 Cargo runs it.
 
 ### Where the toolchain inputs live
 
-Each of the three is a pinned build that takes hours to make again, so they live
-under `~/.local/share/breenix/toolchain`, which no host housekeeping names, and
-not in a cache directory. Host cache housekeeping deletes each direct child of
-`~/Library/Caches/breenix-e25` that has gone seven days untouched. It deleted
-the K5 and K7 stages this file named before (`ak5-gnuhash-20261130`,
-`ak7-gnuhash-20261130`) and `k7` at 4:30 AM ET on 2026-12-08, `ak5` and `e6`
-on 2026-12-06, and `k5` on 2026-12-04. The same housekeeping deletes `target/`
-from clean worktrees idle three days, and the bench cleanup deletes run images
-and idle per-worktree images under `~/Library/Caches/breenix-bench`, so neither
-place holds these inputs either.
+Each of the four is a pinned build that takes hours to make again, so they live
+under `~/.local/share/breenix/toolchain` and not in a cache directory.
+Host cache housekeeping may delete idle children of
+`~/Library/Caches/breenix-e25`, idle worktrees' `target/`, and run and
+per-worktree images under `~/Library/Caches/breenix-bench`, so keep these
+inputs out of those places.
 
 | Input | Directory under `$toolchain` | Pin | If it is missing |
 | --- | --- | --- | --- |
 | K5 PGO compiler | `k5-aarch64-pgo/` (`hosted/bin/rustc`, `hosted/lib/<driver>`, `hosted/maps/*.map`, `shared-libc/libc.so`) | `toolchain/rust-host/k5/aarch64.json` (`hosted_rustc_sha256`, `hosted_driver_sha256`, `hosted_link`) | Build it with the PGO recipe in `docs/plans/toolchain-pgo-20261207.md` ("Build recipe and time": `scripts/rust-host/build_release_llvm.py pgo --profile <merged profile>` with its K4 source, C++ header, LLVM and LLD inputs, then `x.py build --stage 2 compiler/rustc` with `--rust-profile-use`), copy the hosted compiler, driver, both link maps and the pinned `libc.so` into this layout, and check it with `python3 scripts/rust-host/rustc_port.py --arch aarch64 --cache $toolchain/k5-aarch64-pgo --stage-hosted <empty directory>` |
-| K7 Cargo | `k7-aarch64/stage/` (`aarch64/bin/cargo`) | `toolchain/rust-host/k7/aarch64.json` (`cargo_sha256`) | Build it as `toolchain/rust-host/k7/README.md` describes (`x.py build --stage 1 src/tools/cargo` from a clone of the K5 twin build), install the ARM result as `aarch64/bin/cargo`, and compare `shasum -a 256` with `cargo_sha256` |
-| E6 tool target | `e6/aarch64/` | `toolchain/rust-host/e6/aarch64.json` (`files_sha256`) | `python3 scripts/rust-host/e6_toolchain.py capture --arch aarch64 --twin <K5 Mac twin rustc> --out $toolchain/e6/aarch64`, with the twin whose digest is `mac_rustc_sha256` in `toolchain/rust-host/k5/aarch64.json` |
+| K7 Cargo | `k7-aarch64/stage/` (`aarch64/bin/cargo`) | `toolchain/rust-host/k7/aarch64.json` (`cargo_sha256`) | Build it as `toolchain/rust-host/k7/README.md` describes (`x.py build --stage 1 src/tools/cargo` from an APFS clone of `$toolchain/k5-aarch64-twin/build`), install the ARM result as `aarch64/bin/cargo`, and compare `shasum -a 256` with `cargo_sha256` |
+| K5 Mac twin | `k5-aarch64-twin/`, the twin bootstrap's run directory: `bootstrap.toml`, the `o5-before` and `o5-after` status files, the `bootstrap-final.json` receipt and `bootstrap-final.log`, and the build directory `build/`, whose `aarch64-apple-darwin/stage1/` holds the twin (`bin/rustc`, with LLVM linked statically) | `toolchain/rust-host/k5/aarch64.json` (`mac_rustc_sha256`) | Run the ARM bootstrap in `toolchain/rust-host/k5/README.md` ("AArch64 bootstrap and X2") with `$toolchain/k5-aarch64-twin` as its run directory in place of the cache it names, and `build.build-dir` set to its `build/`: hosts `aarch64-apple-darwin` and `aarch64-breenix-hosted`, targets `aarch64-breenix` and `aarch64-breenix-hosted`, at most four jobs, `x.py build --stage 1 compiler/rustc library/std`. Compare `shasum -a 256 $toolchain/k5-aarch64-twin/build/aarch64-apple-darwin/stage1/bin/rustc` with `mac_rustc_sha256`. Do not run `rustc_port.py --fork` to check it: that rewrites `k5/aarch64.json` without the PGO entries |
+| E6 tool target | `e6/aarch64/` | `toolchain/rust-host/e6/aarch64.json` (`files_sha256`) | `python3 scripts/rust-host/e6_toolchain.py capture --arch aarch64 --twin $toolchain/k5-aarch64-twin/build/aarch64-apple-darwin/stage1/bin/rustc --out $toolchain/e6/aarch64` |
 
 A rebuild whose digests differ from its pin is a different toolchain: re-pin it
 and take a new headline, rather than mix it with rows measured on this one.
 
-The K5 directory holds the pinned compiler, driver and `libc.so`, each checked
-against the pin, but not the two link maps: the original PGO link wrote them,
-and no copy of them was found on this host. Until a rebuild supplies them,
-`build.sh --arch aarch64 --rustc` refuses the cache. The control build
-(before #3605) and the stages before F8 were deleted with the directories
-above; a tree that old needs its K5 and K7 built again with the same recipes
-(the LLVM builder's `control` mode for the control build).
+The two K5 link maps come only from the PGO link that built the pinned
+driver. `build.sh --arch aarch64 --rustc` refuses a K5 directory that lacks
+them, so a K5 directory without them needs the PGO rebuild above. A tree
+older than #3605 pins the control build: build its K5 and K7 with the same
+recipes (the LLVM builder's `control` mode for the control build).
 
 `build-breenix` runs the builds the
 `rustc,cargo` suite boot runs (`scripts/boot-interactive.sh`):
