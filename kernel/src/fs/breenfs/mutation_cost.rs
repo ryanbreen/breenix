@@ -82,6 +82,41 @@ pub(super) enum Phase {
     #[cfg(any(test, feature = "profile"))]
     FrontFinish,
 }
+/// The waits inside `Wait`, by what they wait for: a full front-end list's
+/// freeze, space (a refusal while a generation is pending, or reservation
+/// pressure's publication), a busy release view, and the dirty limit's
+/// throttle. Their slots and the freeze reasons are statics, not fields of
+/// `Costs`: a mount builds `Costs` in `mount_recovered`'s frame on the
+/// ARM64 boot stack, and 2.7 KB more there hung the profile kernel's root
+/// mount (rig check 6). With more than one mount they sum over mounts, so
+/// only profile kernels have them: host tests and the simulator run many
+/// mounts in one process, and a mount's report must not change under it.
+#[cfg(feature = "profile")]
+#[derive(Clone, Copy)]
+pub(super) enum WaitSite {
+    FrontFull,
+    Space,
+    ReleaseBusy,
+    Dirty,
+}
+#[cfg(feature = "profile")]
+const WAIT_SITES: &[&str] = &["wait-front-full", "wait-space", "wait-release-busy", "wait-dirty"];
+#[cfg(feature = "profile")]
+static SITE_SLOTS: [Slot; OPS.len() * WAIT_SITES.len()] = [const { Slot::new() }; OPS.len() * WAIT_SITES.len()];
+#[cfg(feature = "profile")]
+static FREEZES: Freezes = Freezes::new();
+#[cfg(feature = "profile")]
+pub(super) fn wait_site(op: Op, site: WaitSite) -> Span<'static> {
+    let slot = &SITE_SLOTS[op as usize * WAIT_SITES.len() + site as usize];
+    let start = now();
+    slot.last_start_ns.fetch_max(start, Ordering::Relaxed);
+    slot.started.fetch_add(1, Ordering::Release);
+    Span { slot, start, #[cfg(test)] names: (OPS[op as usize], WAIT_SITES[site as usize]) }
+}
+#[cfg(feature = "profile")]
+pub(super) fn freeze(freeze: Freeze) {
+    FREEZES.record(freeze);
+}
 const OPS: &[&str] = &[
     "create",
     "link",
@@ -144,6 +179,57 @@ const PHASES: &[&str] = &[
     #[cfg(any(test, feature = "profile"))]
     "front-finish",
 ];
+/// Why each checkpoint froze (profile kernels): each
+/// condition true at the freeze is counted, so one freeze can count under
+/// several; with the changes the freeze moved off the front-end list and the
+/// dirty bytes it took.
+#[cfg(feature = "profile")]
+pub(super) struct Freezes {
+    counts: [AtomicU64; FREEZE_FIELDS.len()],
+    last_ns: AtomicU64,
+}
+#[cfg(feature = "profile")]
+const FREEZE_FIELDS: &[&str] = &[
+    "n", "deadline", "background", "requested", "front_request", "grants_due", "reservation_pressure",
+    "pressure", "orphans", "moved", "dirty_bytes",
+];
+#[cfg(feature = "profile")]
+pub(super) struct Freeze {
+    pub deadline: bool,
+    pub background: bool,
+    pub requested: bool,
+    pub front_request: bool,
+    pub grants_due: bool,
+    pub reservation_pressure: bool,
+    pub pressure: bool,
+    pub orphans: bool,
+    pub moved: u64,
+    pub dirty_bytes: u64,
+}
+#[cfg(feature = "profile")]
+impl Freezes {
+    const fn new() -> Self {
+        Self { counts: [const { AtomicU64::new(0) }; FREEZE_FIELDS.len()], last_ns: AtomicU64::new(0) }
+    }
+    pub fn record(&self, freeze: Freeze) {
+        let values = [
+            1, u64::from(freeze.deadline), u64::from(freeze.background), u64::from(freeze.requested),
+            u64::from(freeze.front_request), u64::from(freeze.grants_due), u64::from(freeze.reservation_pressure),
+            u64::from(freeze.pressure), u64::from(freeze.orphans), freeze.moved, freeze.dirty_bytes,
+        ];
+        for (count, value) in self.counts.iter().zip(values) {
+            count.fetch_add(value, Ordering::Relaxed);
+        }
+        self.last_ns.store(now(), Ordering::Relaxed);
+    }
+    fn report(&self, mount: usize, root: u64, text: &mut impl Write) -> fmt::Result {
+        write!(text, "freezes mount={mount} root={root}")?;
+        for (name, count) in FREEZE_FIELDS.iter().zip(&self.counts) {
+            write!(text, " {name}={}", count.load(Ordering::Relaxed))?;
+        }
+        writeln!(text, " last_ns={}", self.last_ns.load(Ordering::Relaxed))
+    }
+}
 struct Slot {
     started: AtomicU64,
     completed: AtomicU64,
@@ -309,18 +395,27 @@ impl Costs {
     /// Concurrent slots are sampled independently; no mutation lock is taken.
     pub fn report(&self, mount: usize, root: u64, text: &mut impl Write) -> fmt::Result {
         for (i, slot) in self.slots.iter().enumerate() {
-            let completed = slot.completed.load(Ordering::Acquire);
-            let started = slot.started.load(Ordering::Acquire);
-            if started == 0 {
-                continue;
+            report_slot(slot, mount, root, OPS[i / PHASES.len()], PHASES[i % PHASES.len()], text)?;
+        }
+        #[cfg(feature = "profile")]
+        {
+            for (i, slot) in SITE_SLOTS.iter().enumerate() {
+                report_slot(slot, mount, root, OPS[i / WAIT_SITES.len()], WAIT_SITES[i % WAIT_SITES.len()], text)?;
             }
-            writeln!(text, "mutation_cost mount={mount} root={root} op={} phase={} started={started} completed={completed} total_ns={} last_start_ns={} last_end_ns={} max_ns={}",
-                OPS[i / PHASES.len()], PHASES[i % PHASES.len()], slot.total_ns.load(Ordering::Relaxed),
-                slot.last_start_ns.load(Ordering::Relaxed), slot.last_end_ns.load(Ordering::Relaxed),
-                slot.max_ns.load(Ordering::Relaxed))?;
+            FREEZES.report(mount, root, text)?;
         }
         self.report_refusals(mount, root, text)
     }
+}
+fn report_slot(slot: &Slot, mount: usize, root: u64, op: &str, phase: &str, text: &mut impl Write) -> fmt::Result {
+    let completed = slot.completed.load(Ordering::Acquire);
+    let started = slot.started.load(Ordering::Acquire);
+    if started == 0 {
+        return Ok(());
+    }
+    writeln!(text, "mutation_cost mount={mount} root={root} op={op} phase={phase} started={started} completed={completed} total_ns={} last_start_ns={} last_end_ns={} max_ns={}",
+        slot.total_ns.load(Ordering::Relaxed), slot.last_start_ns.load(Ordering::Relaxed),
+        slot.last_end_ns.load(Ordering::Relaxed), slot.max_ns.load(Ordering::Relaxed))
 }
 /// A receipt field that prints `unreadable` for a failed PENDING read.
 struct NumberOr(u64);

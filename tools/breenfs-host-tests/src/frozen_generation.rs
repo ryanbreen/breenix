@@ -1873,14 +1873,14 @@ fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
         // they add to the fork at any height, above an rmdir's own debt.
         let charged = state.grants.blocks - before;
         assert!(charged < 12 * names.len() as u64, "the rmdir was charged {charged} blocks for N's {} unlinks", names.len());
-        assert!(state.front_frozen_reserved > 0);
+        assert!(state.fork_reserved > 0);
     }
     publisher.paused.install();
     publisher.thread.join().unwrap();
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     let state = fs.inner.state.lock();
     assert!(!state.failed);
-    assert_eq!(state.front_frozen_reserved, 0, "N's share stayed reserved after N landed");
+    assert_eq!(state.fork_reserved, 0, "N's share stayed reserved after N landed");
     assert!(state.files.files.lookup(2, b"d").is_err());
     assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
 }
@@ -1917,7 +1917,7 @@ fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
         let state = fs.inner.state.lock();
         assert!(state.files.front_frozen.as_ref().is_some_and(|list| state.files.front_frozen_applied == list.len()),
             "the rmdir did not settle N's list onto the fork");
-        assert!(state.front_frozen_reserved > 0);
+        assert!(state.fork_reserved > 0);
     }
     publisher.paused.install();
     publisher.thread.join().unwrap();
@@ -1929,7 +1929,7 @@ fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
         let state = fs.inner.state.lock();
         assert!(state.pending.is_none() && state.files.log.is_none() && !state.files.front_in_flight,
             "N's install did not land N+1 on N's view");
-        assert_eq!(state.front_frozen_reserved, 0);
+        assert_eq!(state.fork_reserved, 0);
         let space = state.replay_space;
         let debt = state.metadata_debt(space, true).unwrap();
         let (granted, reserved) = (state.grants.blocks, state.metadata_reserved);
@@ -1942,6 +1942,108 @@ fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
     let state = fs.inner.state.lock();
     assert!(!state.failed);
     assert!(state.files.files.lookup(2, b"d").is_err());
+}
+
+/// DEV-308(3): while N is frozen, the open generation's own front-end
+/// unlinks go to its list, and a tree edit (bbench's rmdir of its sample
+/// directory) settles that list onto the scratch fork. The fork prices each
+/// unlink's orphan at the per-orphan estimate, which the front end's grants
+/// had priced on the nodes it can copy; charged to the rmdir, the rig's
+/// open generation held 0.9-1.0 M blocks of grant while N prepared, and
+/// creates were refused space until N installed. The rmdir keeps its own
+/// debt only; once N lands, the open generation holds grants for what N's
+/// installed trees say it owes.
+#[test]
+fn a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks() {
+    let (fs, names, inos, _node) = orphan_backlog_mount(308_300_001, true);
+    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    fs.create(2, b"n", NewNode::Regular { attrs }).unwrap();
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    let before = {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), names.len(), "the front end did not take the open generation's unlinks");
+        state.grants.blocks
+    };
+    let (done_tx, done) = mpsc::channel();
+    let remover = fs.clone();
+    thread::spawn(move || {
+        let parent = remover.getattr(2).unwrap().attrs;
+        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+    });
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), 0, "the rmdir did not settle the open list onto the fork");
+        // One level of the per-orphan estimate for the open list's orphans:
+        // below what they add to the fork at any height, above an rmdir's
+        // own debt.
+        let charged = state.grants.blocks - before;
+        assert!(charged < 12 * names.len() as u64, "the rmdir was charged {charged} blocks for {} unlinks", names.len());
+        assert!(state.fork_reserved > 0);
+    }
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert!(state.pending.is_none() && state.files.log.is_none(), "N's install did not land N+1 on N's view");
+        assert_eq!(state.fork_reserved, 0, "the fork's share stayed reserved after N landed");
+        let debt = state.metadata_debt(state.replay_space, true).unwrap();
+        assert!(state.grants.blocks >= debt, "N+1 holds {} blocks of grants for a debt of {debt}", state.grants.blocks);
+        // Priced on N's installed trees, the orphans' cleanup is under their
+        // topology bound, not the fork's per-orphan estimate again.
+        assert!(state.grants.blocks < before + 12 * names.len() as u64,
+            "N+1 holds {} blocks of grants after N landed, from {before}", state.grants.blocks);
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert!(state.files.files.lookup(2, b"d").is_err());
+    assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
+    assert!(inos.iter().all(|&ino| state.files.files.stored_inode(ino).is_err()), "an unlinked file was not reclaimed");
+}
+
+/// #3633 review Major: a topology read refused while N lands must not leave
+/// the per-orphan estimate recorded as the orphans' price (`OrphanReach.priced`),
+/// which a later successful walk keeps, so the next mkdir after the fault
+/// clears is refused space and waits for a checkpoint it does not need.
+#[test]
+fn a_refused_landing_walk_does_not_price_the_next_admission() {
+    let (fs, names, inos, _node) = orphan_backlog_mount(36_330_002, true);
+    fs.create(2, b"n", NewNode::Regular { attrs: InodeAttrs::new(0o100644, 0, 0) }).unwrap();
+    measurement::set_replay_mode(&fs, measurement::ReplayMode::Deferred);
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    let parent = fs.getattr(2).unwrap().attrs;
+    assert_eq!(fs.remove(2, b"missing", Remove { directory: true, expected: 0, owner: 0, parent }), Err(Errno(ENOENT)));
+    assert!(fs.inner.state.lock().fork_reserved > 0, "the open list was not settled onto the fork");
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    assert!(fs.inner.state.lock().replaying());
+    btree::measurement::refuse_earlier_walks(true);
+    let landed = fs.replay_off_lock();
+    btree::measurement::refuse_earlier_walks(false);
+    landed.unwrap();
+    let generation = fs.inner.state.lock().durable.generation;
+    let admitted = {
+        let mut state = fs.inner.state.lock();
+        let admission = state.reserve_create(2, false);
+        let admitted = admission.is_ok();
+        if let Ok(grant) = admission { state.reservations.release(grant.grant); }
+        admitted
+    };
+    fs.create(2, b"next", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    let after = fs.inner.state.lock().durable.generation;
+    assert_eq!((admitted, after), (true, generation), "the next mkdir paid for the refused walk's fallback price");
 }
 
 /// #3625 review Major 1: the front end's unlink and create are namespace

@@ -757,6 +757,56 @@ tail's fix with 5 pairs (`rig-check-5.md`), and carve both if create moves.
   builds 0 warnings; the stack check's three budgets pass (52,032, 17,344, 60,224 bytes)
   before its #3627 failure. No rig run: the resolution combines, and rig check 5 stands.
 
+## DEV-308(3) round, rig check 6 (2026-12-08)
+
+Brief: attribute the rig's remaining create tail with the profile kernel, fix its largest cause,
+and measure the fix with 5 pairs (`rig-check-6.md`).
+
+- **Instrument** (59111efc3, 1618bd602, 099d464f8): wait-site phases (`wait-front-full`,
+  `wait-space`, `wait-release-busy`, `wait-dirty`) and a `freezes` line of freeze reasons in
+  `/proc/breenix/fs-mutation-costs`, profile kernels only. As fields of `Costs` they grew
+  `mount_recovered`'s ARM64 boot-stack frame by 2.7 KB and the profile kernel's root mount hung
+  (profile sitting a); as statics built under `cfg(test)` too, they summed over the test
+  process's mounts and failed a vfs host test's report comparison, so they are profile-only.
+- **Attribution** (rc6 cache: `tail6r.py`, `attr6.sh`). The sampling profile sitting (b) formed
+  no tail (0 of 40 above 15 us). Sitting c, rig check 5's paired flow on a scratch
+  profile-feature kernel without sampling: 8 of 40 small-files samples at 20.1-31.2 us, and in
+  each `create.wait-space` holds 53-106% of the excess; `wait-front-full` 0-23%; the mount lock,
+  dirty throttle and page allocation about 0. My prediction (at least 70% `wait-front-full`) was
+  wrong. Refusal receipts: free 1,914,323 blocks, frozen grants 1,901,143.
+- **Cause.** bbench's rmdir settles the open generation's own front list onto N+1's scratch
+  fork, which prices each unlink's orphan at the uncapped per-orphan estimate (72 blocks at
+  level one); `reserve_namespace` charged the rmdir that rise (903,768-1,018,676 blocks a grant
+  in the simulator). Fix 2 had covered only the frozen list's rise. The simulator has the cause,
+  but in its one-round sitting no generation held enough grants to refuse a create (largest
+  per-sample charge 1.25 M blocks against 1.95 M free); not recalibrated.
+- **Fix 4** (e4e78272b). The open list's rise on a fork joins the fork's share
+  (`fork_reserved`); `front_landed` prices the landed debt with the orphan walk (the settled
+  estimate if that read is refused) and charges the shortfall up to the share. Host test
+  `a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks` fails without the
+  credit (the rmdir waits for N, 20 s watchdog) and without the walk (3,976 blocks of grants
+  for a settled debt of 147,728).
+- **Checks at 099d464f8.** breenfs-host-tests 514 passed, 0 failed; vfs-host-tests 731, 0;
+  crash full 0 failures in 11,113, ENOSPC and faults 0; six kernel builds 0 warnings; the
+  stack check passes (#3627's fix is on main).
+- **Rig check 6** (sitting d, 15:34 ET, origin/main ac99988ff against 099d464f8, 5 pairs).
+  Paired medians [95%]: create 1.410 [1.332, 1.662] -> 1.327 [1.274, 1.683], unlink 0.911 ->
+  0.804, stat 1.287 -> 1.229, fsync 0.227 -> 0.312; all 4 no change. Creates above 15 us: 6
+  of 40 before (24.7-25.6 us with about 680 device writes), 0 of 40 after (slowest 8.38 us).
+  The tail is gone but a round's median does not see it, so the PR is a draft. Left: a 6.8-15
+  us group (10 of 40 after, 5 before) with no checkpoint write in the sample, not attributed.
+- **DEV-309(4).** Fix 4 was built to move the tail, so the tail count (6 of 40 above 15 us before, 0 of 40 after) is its proof: origin/main
+  (#3632) merged in without conflicts and the PR marked ready for an independent review of the
+  space accounting and ENOSPC. Next: attribute the 6.8-15 us group, which now sets create's
+  median.
+- **Replay room for a long open list (found by fix 4's host test).** The default host run
+  (debug assertions on) failed `a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks`
+  at `ReplayLog::make_room`'s one-page assertion: `OpenFiles::front_materialize` asked for room
+  for the whole open list (1,025 unlinks) while N was frozen. In a release kernel the records
+  past the first page were pushed without a reservation, so a refused page allocation there
+  panicked instead of refusing before the view changed (E1-15). The settle now reserves and
+  applies a page at a time. The merge of main did not touch these lines.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
