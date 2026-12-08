@@ -2147,8 +2147,12 @@ impl ProcessPageTable {
         let page: Page<Size4KiB> = Page::containing_address(faulting_addr);
         let mut lap = cow_stats::Lap::start();
 
-        // Get current page info
-        let (old_frame, old_flags) = match self.get_page_info(page) {
+        // No wait for a fork's copy: the claim was absent above, and the
+        // caller holds either PROCESS_MANAGER, under which a claim cannot appear,
+        // or the mapping lock, without which no copy runs. A fault holding
+        // that lock must not wait for a claim the copy holds while it waits
+        // for the lock (`leaf_under_mapping_lock`).
+        let (old_frame, old_flags) = match self.leaf_under_mapping_lock(page) {
             Some(info) => info,
             None => {
                 return false;

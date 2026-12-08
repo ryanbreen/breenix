@@ -32,6 +32,11 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         "unit": unit,
         "commits": get("commit.publications"),
         "flushes": get("device.flushes"),
+        "device_write_calls": get("device.write_calls"),
+        "device_write_bytes": get("device.write_bytes"),
+        "device_worker_wait_ns": get("engine.device_wait_wk_ns"),
+        "write_wait_ns": get("span.write.wait.ns"),
+        "fsync_wait_ns": get("span.fsync.wait.ns"),
         "invalidations": get("path_cache.invalidations"),
         "invalidations_whole": sample.whole.as_ref().map(|(b, a)| a.delta(b).get("path_cache.invalidations").copied().unwrap_or(0)),
         "invalidation_sites_whole": sample.whole.as_ref().map(|(b, a)| {
