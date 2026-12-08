@@ -471,35 +471,56 @@ pub fn stat_path(path: &str, statbuf: u64) -> Option<SyscallResult> {
         Ok(0)
     })()))
 }
-pub fn mmap_fd(
-    fd: i32,
-    addr: u64,
-    len: u64,
-    prot: Protection,
-    flags: MmapFlags,
-    offset: u64,
-) -> Option<SyscallResult> {
-    let tid = super::memory_common::get_current_thread_id()?;
-    let file = {
-        let guard = crate::process::manager();
-        let (_, process) = guard.as_ref()?.find_process_by_thread(tid)?;
-        let descriptor = process.fd_table.get(fd)?;
+/// The object retained from an mmap descriptor. Placement happens after the
+/// descriptor table is unlocked.
+pub(crate) struct ShmMmapFile {
+    object: Arc<ShmObject>,
+    writable: bool,
+}
+
+impl ShmMmapFile {
+    #[inline]
+    pub(crate) fn from_descriptor(
+        descriptor: &FileDescriptor,
+        prot: Protection,
+        flags: MmapFlags,
+    ) -> Option<Result<Self, u64>> {
         let FdKind::Ipc(file) = &descriptor.kind else {
             return None;
         };
-        if !file.as_any().is::<ShmFile>() {
-            return None;
-        }
+        let file = file.as_any().downcast_ref::<ShmFile>()?;
         if !descriptor.readable()
             || (prot.contains(Protection::WRITE)
                 && flags.contains(MmapFlags::SHARED)
                 && !descriptor.writable())
         {
-            return Some(SyscallResult::Err(errno::EACCES as u64));
+            return Some(Err(errno::EACCES as u64));
         }
-        file.clone()
-    };
-    Some(result((|| {
+        Some(Ok(Self {
+            object: file.object.clone(),
+            writable: file.writable,
+        }))
+    }
+
+    pub(crate) fn map(
+        self,
+        addr: u64,
+        len: u64,
+        prot: Protection,
+        flags: MmapFlags,
+        offset: u64,
+    ) -> SyscallResult {
+        result(self.map_range(addr, len, prot, flags, offset))
+    }
+
+    fn map_range(
+        self,
+        addr: u64,
+        len: u64,
+        prot: Protection,
+        flags: MmapFlags,
+        offset: u64,
+    ) -> Result<u64, u64> {
         let kind = flags.bits() & 3;
         if kind == 0 {
             return Err(errno::EINVAL as u64);
@@ -534,21 +555,38 @@ pub fn mmap_fd(
         } else {
             flags
         };
-        let file = file
-            .as_any()
-            .downcast_ref::<ShmFile>()
-            .ok_or(errno::ENODEV as u64)?;
         map_range(
-            &file.object,
+            &self.object,
             addr,
             len,
             prot,
             flags,
             offset,
             MappingOrigin::Mmap,
-            flags.contains(MmapFlags::PRIVATE) || file.writable,
+            flags.contains(MmapFlags::PRIVATE) || self.writable,
         )
-    })()))
+    }
+}
+
+#[cfg(test)]
+pub fn mmap_fd(
+    fd: i32,
+    addr: u64,
+    len: u64,
+    prot: Protection,
+    flags: MmapFlags,
+    offset: u64,
+) -> Option<SyscallResult> {
+    let tid = super::memory_common::get_current_thread_id()?;
+    let file = {
+        let guard = crate::process::manager();
+        let (_, process) = guard.as_ref()?.find_process_by_thread(tid)?;
+        ShmMmapFile::from_descriptor(process.fd_table.get(fd)?, prot, flags)?
+    };
+    Some(match file {
+        Ok(file) => file.map(addr, len, prot, flags, offset),
+        Err(errno) => SyscallResult::Err(errno),
+    })
 }
 
 pub fn access_path(

@@ -7,6 +7,8 @@
 //! both x86_64 and ARM64.
 
 use crate::fs::{errno::Errno, vfs::VNode};
+use crate::ipc::fd::{FdKind, FileDescriptor};
+use crate::ipc::shmem::ShmMmapFile;
 use alloc::sync::Arc;
 use crate::memory::vma::{MmapFlags, Protection, Vma};
 use crate::syscall::{ErrorCode, SyscallResult};
@@ -26,16 +28,9 @@ use crate::syscall::memory_common::{
 
 extern crate alloc;
 
-/// Whether `fd` is an open descriptor of the calling process.
-fn descriptor_is_open(fd: i32) -> bool {
-    let Some(thread_id) = get_current_thread_id() else {
-        return false;
-    };
-    let manager_guard = crate::process::manager();
-    manager_guard
-        .as_ref()
-        .and_then(|manager| manager.find_process_by_thread(thread_id))
-        .map_or(false, |(_pid, process)| process.fd_table.get(fd).is_some())
+enum MmapFile {
+    Regular(FileDescriptor, Arc<VNode>, bool),
+    Shm(ShmMmapFile),
 }
 
 /// Syscall 9: mmap - Map memory into process address space
@@ -72,27 +67,18 @@ pub fn sys_mmap(
         offset
     );
 
-    // A file mapping names a descriptor, which is looked up before any other
-    // argument is checked: one that is not open is EBADF. Argument errors
-    // (EINVAL) come next, and then the descriptor's kind and access mode.
-    if !flags.contains(MmapFlags::ANONYMOUS) && !descriptor_is_open(fd as i32) {
-        return SyscallResult::Err(crate::syscall::errno::EBADF as u64);
-    }
-
-    // Validate length
-    if length == 0 {
-        log::warn!("sys_mmap: length is 0");
-        return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
-    }
-
     let file = if flags.contains(MmapFlags::ANONYMOUS) {
+        if length == 0 {
+            log::warn!("sys_mmap: length is 0");
+            return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
+        }
         None
     } else {
-        if let Some(r) = crate::ipc::shmem::mmap_fd(fd as i32, addr, length, prot, flags, offset) {
-            return r;
-        }
         match file_mapping(fd as i32, length, prot, flags, offset) {
-            Ok(handle) => Some(handle),
+            Ok(MmapFile::Regular(description, node, may_write)) => {
+                Some((description, node, may_write))
+            }
+            Ok(MmapFile::Shm(file)) => return file.map(addr, length, prot, flags, offset),
             Err(errno) => return SyscallResult::Err(errno),
         }
     };
@@ -542,17 +528,33 @@ pub(crate) fn clear_for_mapping(
     unmap_range(space, start, end, tables)
 }
 
-/// The descriptor, file handle and write access for a file-backed mmap
-/// request, or its errno. The descriptor is known to be open and `length`
-/// nonzero.
+/// Resolve a file-backed mmap against one open descriptor, so the kind, access
+/// mode and retained object all come from the same table entry.
 fn file_mapping(
     fd: i32,
     length: u64,
     prot: Protection,
     flags: MmapFlags,
     offset: u64,
-) -> Result<(crate::ipc::fd::FileDescriptor, Arc<VNode>, bool), u64> {
-    use crate::syscall::errno::{EACCES, EINVAL, ENODEV, ENOMEM, EOVERFLOW};
+) -> Result<MmapFile, u64> {
+    use crate::ipc::fd::status_flags::{O_ACCMODE, O_RDONLY, O_RDWR};
+    use crate::syscall::errno::{EACCES, EBADF, EINVAL, ENODEV, ENOMEM, EOVERFLOW};
+
+    // A missing descriptor takes precedence over any argument error.
+    let thread_id = get_current_thread_id().ok_or(EBADF as u64)?;
+    let manager_guard = crate::process::manager();
+    let descriptor = manager_guard
+        .as_ref()
+        .and_then(|manager| manager.find_process_by_thread(thread_id))
+        .and_then(|(_, process)| process.fd_table.get(fd))
+        .ok_or(EBADF as u64)?;
+    if length == 0 {
+        return Err(EINVAL as u64);
+    }
+    if let Some(file) = ShmMmapFile::from_descriptor(descriptor, prot, flags) {
+        return file.map(MmapFile::Shm);
+    }
+
     let kind = flags.bits() & 3;
     if kind == 0 || !is_page_aligned(offset) {
         return Err(EINVAL as u64);
@@ -571,28 +573,19 @@ fn file_mapping(
     if length.checked_add(PAGE_SIZE - 1).is_none() {
         return Err(ENOMEM as u64);
     }
-    let thread_id = get_current_thread_id().ok_or(ErrorCode::NoSuchProcess as u64)?;
-    let manager_guard = crate::process::manager();
-    let (_pid, process) = manager_guard
-        .as_ref()
-        .and_then(|manager| manager.find_process_by_thread(thread_id))
-        .ok_or(ErrorCode::NoSuchProcess as u64)?;
-    let descriptor = process
-        .fd_table
-        .get(fd)
-        .ok_or(crate::syscall::errno::EBADF as u64)?;
-    let crate::ipc::FdKind::RegularFile(file) = &descriptor.kind else {
+    let FdKind::RegularFile(file) = &descriptor.kind else {
         return Err(ENODEV as u64);
     };
-    if !descriptor.readable() {
+    let access = descriptor.status_flags() & O_ACCMODE;
+    if !matches!(access, O_RDONLY | O_RDWR) {
         return Err(EACCES as u64);
     }
-    let may_write = descriptor.writable();
+    let may_write = access == O_RDWR;
     if kind != 2 && prot.contains(Protection::WRITE) && !may_write {
         return Err(EACCES as u64);
     }
     let snapshot = descriptor.try_snapshot().map_err(|error| error as u64)?;
-    Ok((snapshot, file.open.node.clone(), may_write))
+    Ok(MmapFile::Regular(snapshot, file.open.node.clone(), may_write))
 }
 
 /// Populate through a transfer lease, then register under filesystem exclusion
