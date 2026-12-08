@@ -7,7 +7,7 @@ mod namespace;
 #[path = "shmem/object.rs"]
 mod object;
 #[cfg(target_arch = "aarch64")]
-use crate::memory::arch_stub::VirtAddr;
+use crate::memory::arch_stub::{Page, Size4KiB, VirtAddr};
 use crate::memory::vma::{MmapFlags, Protection, Vma};
 use crate::syscall::errno::{EAGAIN, EINVAL, ENOMEM, EOVERFLOW, ESRCH};
 use crate::syscall::memory_common::{self, PAGE_SIZE};
@@ -20,7 +20,7 @@ pub(crate) use object::release_frame;
 pub(crate) use object::Frame;
 pub use object::{page_count, MappingOrigin, ShmMapping, ShmObject};
 #[cfg(target_arch = "x86_64")]
-use x86_64::VirtAddr;
+use x86_64::{structures::paging::{Page, Size4KiB}, VirtAddr};
 
 pub fn map_object(
     obj: &Arc<ShmObject>,
@@ -406,9 +406,11 @@ pub fn populate_page(
             Access::Execute
         };
         match resolve_page(table, core::slice::from_ref(vma), address, access) {
-            FaultOutcome::Resolved | FaultOutcome::NotFile => {
-                Ok(table.translate(VirtAddr::new(address)).is_some())
-            }
+            // Under the mapping lock: no wait for a fork's claim
+            // (`leaf_under_mapping_lock`).
+            FaultOutcome::Resolved | FaultOutcome::NotFile => Ok(table
+                .leaf_under_mapping_lock(Page::<Size4KiB>::containing_address(VirtAddr::new(address)))
+                .is_some()),
             _ => Err(ENOMEM as u64),
         }
     })())
@@ -426,12 +428,10 @@ pub fn protect_page(
     if vma.shm.is_none() || !vma.flags.contains(MmapFlags::PRIVATE) {
         return Ok(false);
     }
-    #[cfg(target_arch = "aarch64")]
-    use crate::memory::arch_stub::{Page, Size4KiB};
-    #[cfg(target_arch = "x86_64")]
-    use x86_64::structures::paging::{Page, Size4KiB};
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
-    let Some((frame, _)) = table.get_page_info(page) else {
+    // mprotect holds the mapping lock exclusive: no wait for a fork's claim
+    // (`leaf_under_mapping_lock`).
+    let Some((frame, _)) = table.leaf_under_mapping_lock(page) else {
         return Ok(true);
     };
     let mut flags = crate::memory::anon_map::page_flags(prot);

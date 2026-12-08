@@ -10,7 +10,9 @@
 //! itself (`await_copy`) or through another such method, and refuses a call
 //! to any of them from `user_target.rs` and from the older mapping-lock
 //! holders the same review named: the ARM64 copy-on-write fault, madvise's
-//! range check and mincore.
+//! range check and mincore; then the x86 copy-on-write fault and the sites
+//! issue #3616 lists (the futex shared key, the anonymous fault's checks, the
+//! shm fault and populate, madvise populate and mprotect).
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 fn root() -> PathBuf {
@@ -128,18 +130,37 @@ fn a_direct_read_never_waits_for_a_fork_copy_under_the_mapping_lock() {
 #[test]
 fn older_mapping_lock_holders_never_wait_for_a_fork_copy() {
     let tables = code("kernel/src/memory/process_memory.rs");
-    let exception = code("kernel/src/arch_impl/aarch64/exception.rs");
-    let advice = code("kernel/src/syscall/memory_advice.rs");
     let waiting = waiting_readers(&functions(&tables));
+    assert!(
+        waiting.contains("next_mapped_page") && !waiting.contains("next_mapped_page_under_mapping_lock"),
+        "the mapping-lock walk waits for a fork copy, or the scan no longer finds the waiting walk: {waiting:?}"
+    );
 
     // Each site holds the mapping lock where it reads the tables, and names
     // the call its lookup goes through, so the check cannot pass by a rename.
+    // The first three are #3617's; the rest are the x86 copy-on-write fault
+    // (#3617 review) and the point lookups #3616 lists.
     let sites = [
-        ("the ARM64 copy-on-write fault", function(&exception, "handle_cow_fault_arm64"), ".resolve_cow_write("),
-        ("madvise's range check", function(&advice, "covered"), ".leaf_under_mapping_lock("),
-        ("mincore", function(&advice, "sys_mincore"), ".leaf_under_mapping_lock("),
+        ("the ARM64 copy-on-write fault", "kernel/src/arch_impl/aarch64/exception.rs", "handle_cow_fault_arm64", ".resolve_cow_write("),
+        ("madvise's range check", "kernel/src/syscall/memory_advice.rs", "covered", ".leaf_under_mapping_lock("),
+        ("mincore", "kernel/src/syscall/memory_advice.rs", "sys_mincore", ".leaf_under_mapping_lock("),
+        ("the x86 copy-on-write fault", "kernel/src/interrupts.rs", "resolve_cow_write", ".leaf_under_mapping_lock("),
+        ("the futex shared-word key", "kernel/src/syscall/futex.rs", "futex_key", ".leaf_under_mapping_lock("),
+        ("the anonymous fault's install check", "kernel/src/memory/anon_map.rs", "mapped", ".leaf_under_mapping_lock("),
+        ("the anonymous fault's reservation check", "kernel/src/memory/anon_map.rs", "reserved_page_absent", "reserved_and_absent("),
+        ("the reservation check", "kernel/src/memory/anon_map.rs", "reserved_and_absent", ".leaf_under_mapping_lock("),
+        ("the shm fault", "kernel/src/ipc/shmem/fault.rs", "resolve_page", ".leaf_under_mapping_lock("),
+        ("shm populate", "kernel/src/ipc/shmem.rs", "populate_page", ".leaf_under_mapping_lock("),
+        ("shm mprotect", "kernel/src/ipc/shmem.rs", "protect_page", ".leaf_under_mapping_lock("),
+        ("madvise populate", "kernel/src/syscall/memory_advice.rs", "populate_page", ".leaf_under_mapping_lock("),
+        ("madvise's discard", "kernel/src/syscall/memory_advice.rs", "dontneed_pass", ".leaf_under_mapping_lock("),
+        ("mprotect", "kernel/src/syscall/mmap.rs", "sys_mprotect", ".next_mapped_page_under_mapping_lock("),
+        ("mprotect's file part", "kernel/src/memory/file_map.rs", "protect_prepare", ".next_mapped_page_under_mapping_lock("),
+        ("mprotect's file commit", "kernel/src/memory/file_map.rs", "protect_commit", ".next_mapped_page_under_mapping_lock("),
     ];
-    for (site, body, lookup) in sites {
+    for (site, path, name, lookup) in sites {
+        let source = code(path);
+        let body = function(&source, name);
         let called = waits_in(&waiting, body);
         assert!(
             called.is_empty(),

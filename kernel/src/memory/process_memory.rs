@@ -1774,9 +1774,11 @@ impl ProcessPageTable {
     }
 
     /// Check leaf custody before a range removal starts, while its table is locked.
+    /// Its callers (munmap, and mprotect's file part) hold the mapping lock
+    /// exclusive, so it walks without waiting out a fork's copy.
     pub(crate) fn can_unmap_range(&self, start: u64, end: u64) -> bool {
         let mut from = start;
-        while let Some(page) = self.next_mapped_page(from, end) {
+        while let Some(page) = self.next_mapped_page_under_mapping_lock(from, end) {
             from = page.start_address().as_u64() + 4096;
             if self.leaves.search(page.start_address().as_u64()).is_none() {
                 return false;
@@ -1838,12 +1840,19 @@ impl ProcessPageTable {
     /// Absent intermediate tables are skipped whole, so the cost follows the
     /// mapped part of the range rather than its length.
     pub(crate) fn next_mapped_page(&self, start: u64, end: u64) -> Option<Page<Size4KiB>> {
+        self.await_copy();
+        self.next_mapped_page_under_mapping_lock(start, end)
+    }
+
+    /// `next_mapped_page` without waiting out a fork's copy, for a caller
+    /// that holds this address space's mapping lock, as for
+    /// `leaf_under_mapping_lock`.
+    pub(crate) fn next_mapped_page_under_mapping_lock(&self, start: u64, end: u64) -> Option<Page<Size4KiB>> {
         fn skip(address: u64, shift: u32) -> u64 {
             ((address >> shift) + 1)
                 .checked_shl(shift)
                 .unwrap_or(u64::MAX)
         }
-        self.await_copy();
         let phys_offset = crate::memory::physical_memory_offset();
         let mut address = start & !0xfff;
         while address < end {
