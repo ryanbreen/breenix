@@ -17,6 +17,21 @@ mod regular_read;
 mod memory {
     #[path = READAHEAD_PATH]
     pub mod readahead;
+    // The fixture's backend reads only through the kernel buffer, so read(2)
+    // does not reach the caller's pages directly here.
+    pub mod address_space {
+        pub struct AddressSpace;
+        pub fn current() -> Option<std::sync::Arc<AddressSpace>> { None }
+    }
+    pub mod layout {
+        pub fn is_valid_user_range(_: u64, _: usize) -> bool { true }
+    }
+    pub mod user_target {
+        pub struct UserPages;
+        impl UserPages {
+            pub fn new(_: &super::address_space::AddressSpace, _: u64, _: usize) -> Self { Self }
+        }
+    }
 }
 
 // The kernel's lock type for that state, over the fixture's Mutex.
@@ -82,6 +97,7 @@ mod fs {
             pub clear_setid: bool,
         }
         pub struct WriteResult { pub offset: u64, pub bytes: usize }
+        pub struct DirectRead { pub bytes: usize, pub blocked: bool }
         pub enum WriteError { FileSizeLimit }
         impl WriteError {
             pub fn errno(&self) -> super::errno::Errno { super::errno::Errno(27) }
@@ -387,6 +403,12 @@ impl Backend {
         drop(bytes);
         self.stop_after(Pause::Read);
         Ok(count)
+    }
+
+    fn read_direct(
+        &self, _: &Node, _: u64, _: &mut memory::user_target::UserPages,
+    ) -> Option<Result<fs::vfs::DirectRead, fs::errno::Errno>> {
+        unreachable!("the fixture has no address space to read into")
     }
 
     fn write(&self, _: &Node, req: fs::vfs::WriteReq, input: &[u8]) -> Result<fs::vfs::WriteResult, fs::vfs::WriteError> {

@@ -1345,11 +1345,26 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
                 Err(error) => return SyscallResult::Err(error.into()),
             };
             let to_read = count.min(attrs.size.saturating_sub(*position)) as usize;
-            // A bounded buffer in a loop, not one sized to the request (#3040).
+            let space = crate::memory::address_space::current();
+            // Straight into the caller's pages where the filesystem and the
+            // pages allow it (docs/plans/seq-read-zero-copy-20261207.md);
+            // otherwise a bounded buffer in a loop, not one sized to the
+            // request (#3040).
             let bytes_read = match regular_read::read(
                 *position,
                 to_read,
                 regular_read::CHUNK,
+                |offset, at, len| {
+                    let user = buf_ptr.checked_add(at as u64)?;
+                    if len == 0 || !crate::memory::layout::is_valid_user_range(user, len) {
+                        return None;
+                    }
+                    let mut target = crate::memory::user_target::UserPages::new(space.as_deref()?, user, len);
+                    Some(fs.read_direct(node, offset, &mut target)?.map(|read| match read.blocked {
+                        true => regular_read::Direct::Blocked(read.bytes),
+                        false => regular_read::Direct::Done(read.bytes),
+                    }))
+                },
                 |offset, piece| fs.read(node, offset, piece),
                 |at, bytes| {
                     let user = buf_ptr.checked_add(at as u64).ok_or(())?;
