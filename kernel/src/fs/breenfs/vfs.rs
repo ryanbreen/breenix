@@ -10877,8 +10877,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if node.mount != self.inner.id {
             return Err(Errno(EXDEV));
         }
-        #[cfg(not(test))]
-        let _gate = node.map.allow_mapping_binding().map_err(Errno)?;
+        // The exec binding gate keeps new shared write authority out while
+        // exec copies the image. A private binding can only write a COW
+        // page, so publication needs only filesystem exclusion.
         let mut state = self.foreground_lock_raw()?;
         let writable = state.writable();
         let state = &mut *state;

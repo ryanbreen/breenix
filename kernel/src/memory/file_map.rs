@@ -2617,9 +2617,9 @@ impl MapState {
     }
 
     /// Exec holds the gate as its writer while it copies an image, and can block
-    /// on disk reads while holding it; mmap holds it shared while it publishes
-    /// a binding. Both take it inside system calls, which run with preemption
-    /// disabled, so a retry loop there keeps its CPU from the holder that has
+    /// on disk reads while holding it; mmap's transfer path holds it shared
+    /// while it publishes a binding. Both take it inside system calls with
+    /// preemption disabled, so a retry loop keeps its CPU from the holder that has
     /// to release the gate. A taker that finds the gate held sleeps on
     /// `binding_waiters` until the release wakes it. The gate is tried again
     /// under the queue's lock before the sleep is published, so a release
