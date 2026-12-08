@@ -95,3 +95,36 @@ Fix: the worker replays after `finish_publication` returns (in `commit_generatio
 `materialized` runs in a sibling frame. The before half's paired medians (create 5.301 [3.211,
 5.404], unlink 5.658 [5.455, 6.264], stat 1.190 [1.121, 1.295], fsync 0.214 [0.122, 0.269], walk
 1.911 [1.823, 2.362]) are kept for the record; sitting b repeats both halves.
+
+## Predictions for sitting b (written 22:28 ET, before it)
+
+Sitting b measures a new pair: origin/main 4ab9c4c54 (merged into the branch at dd580df17:
+#3614's sequential-write calibration, #3617, the CRC loop) against dd580df17, which carries the
+stack fix (f315ca2a9) and is built with `BREENIX_BREENFS_FRONT=1`. Its kernel passes the three
+worker budgets (off-lock replay 34,624 bytes free, publication freeze 38,144, preparation
+35,728). The simulator was rebuilt at both commits and run as before (3 alternating pairs, 72
+samples per side, load 6.7-12.5), on a clone of 4ab9c4c54's rig root image.
+
+| Row | Sim main | Sim head | Factor | Rig main (sitting a's before half, Breenix median) |
+|---|---|---|---|---|
+| disk.create | 27.34 us | 9.63 us | 0.352 | 20.83 us (sim +31%) |
+| disk.unlink | 16.78 us | 5.08 us | 0.303 | 14.71 us (sim +14%) |
+| disk.stat | 1.233 us | 1.206 us | 0.978 | 0.642 us (sim +92%) |
+| disk.fsync | 0.1033 ms | 0.1037 ms | 1.004 | 0.0900 ms (sim +15%) |
+| disk.walk | 1.580 ms | 1.983 ms | 1.255 | 2.329 ms (sim -32%) |
+
+Main's stat is bimodal across sittings in the simulator (0.80, 1.25, 1.28 us); the head's is not
+(1.18, 1.22, 1.28 us). The first prediction set's stat rise (1.47) came from main sittings in the low mode (3 of 3: 0.92, 0.92,
+0.92 us).
+
+| Row | Predicted factor (range) | Predicted Breenix value after | Predicted verdict |
+|---|---|---|---|
+| disk.create | 0.35 (0.15-0.35) | 3.1-7.3 us | moved, down |
+| disk.unlink | 0.30 (0.20-0.30) | 3.0-4.5 us | moved, down |
+| disk.stat | 0.98 (0.94-1.51 over the per-sitting pairs) | 0.61-0.97 us | no change |
+| disk.fsync | 1.00 | 0.090 ms | no change |
+| disk.walk | 1.26 (1.17-1.26) | 2.73-2.92 ms | up at 1.26; at 1.17 inside sitting a's interval width (+/-13%), so it may not separate |
+
+The range's other end is again the additive correction (rig main's Breenix value less the
+simulator's difference). For create and unlink it is the lower end here, because the simulator's
+main is above the rig's.
