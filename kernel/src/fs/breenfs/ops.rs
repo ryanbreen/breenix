@@ -1849,6 +1849,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn next_local_inode(&self) -> u64 { self.root.next_inode }
     /// The live SPACE root's level and node count.
     pub fn space_geometry(&self) -> (u64, u64) { self.txn.space_geometry() }
+    /// Whether this view is N+1's scratch fork over frozen N (`fork`).
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn is_scratch(&self) -> bool { self.txn.is_scratch() }
     /// The booted tree's nodes from earlier generations whose key ranges can
     /// hold the items of an object in `objects` (first and last), by address
     /// (`btree::object_nodes`): what a checkpoint's apply of the front end's
