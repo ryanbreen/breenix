@@ -511,7 +511,7 @@ impl FrozenCommit {
 pub struct PreparedCommit {
     sb: Superblock,
     nodes: OrderedMap<u64, EncodedNode>,
-    data: OrderedMap<u64, Vec<u8>>,
+    data: OrderedMap<u64, super::ops::StagedRun>,
     formatting: bool,
     installed: AtomicBool,
 }
@@ -915,11 +915,11 @@ impl DataRuns for BTreeMap<u64, Vec<u8>> {
     fn runs(&self) -> impl Iterator<Item = (u64, usize)> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.len())) }
     fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.as_slice())) }
 }
-impl DataRuns for OrderedMap<u64, Vec<u8>> {
-    fn run(&self, start: u64) -> Option<&[u8]> { self.get(&start).map(Vec::as_slice) }
+impl<T: core::ops::Deref<Target = [u8]>> DataRuns for OrderedMap<u64, T> {
+    fn run(&self, start: u64) -> Option<&[u8]> { self.get(&start).map(core::ops::Deref::deref) }
     fn count(&self) -> usize { self.len() }
     fn runs(&self) -> impl Iterator<Item = (u64, usize)> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.len())) }
-    fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.as_slice())) }
+    fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, &**bytes)) }
 }
 
 /// A transaction or SPACE failure during preparation: a refused allocation
