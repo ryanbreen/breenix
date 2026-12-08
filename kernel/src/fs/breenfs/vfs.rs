@@ -6864,11 +6864,21 @@ impl<W: Wait + 'static> BreenFs<W> {
         incoming: u64,
     ) -> Result<MountGuard<'a, MountState<W>>, Errno> {
         while state.files.pending_trim(ino).is_some_and(|recorded| end > recorded) {
+            // A write holds the raw lock (`mutation_admission_lock`), and the
+            // batch edits the tree: settle the front end first (#3618 review).
+            state = self.front_settled(state)?;
             let (mut next, grant) = self.reserve_with_pressure(
                 cost, state, || self.admit_data(ino, incoming, split, cost), |state| {
                     state.root_change(ino, &self.inner.root_frozen)?;
                     state.reserve_trim_batch(ino)
                 })?;
+            if next.files.front_pending() && !self.is_worker() {
+                // A front-end change landed while the reservation waited
+                // unlocked: settle it before this batch's edit.
+                next.reservations.release(grant);
+                state = next;
+                continue;
+            }
             let _edit = self.inner.costs.span(cost, CostPhase::Edit);
             let result = next.files.trim_step(ino);
             next.finish_metadata(&[ino], grant, result)?;

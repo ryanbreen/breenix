@@ -1728,3 +1728,38 @@ fn front_end_unlinks_leave_no_orphan_backlog_past_their_checkpoint() {
     assert_eq!(state.files.orphans_held(), 0, "the checkpoint that applied the removes left their orphans");
     assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
 }
+
+/// #3618 review Major: a write that ends past a pending trim's recorded size
+/// finishes the trim with tree edits (`finish_trim`), under the write's raw
+/// lock. With a front-end create deferred, those edits need the front end
+/// settled first; before the fix `trim_step`'s guard refused with EIO and
+/// the mount latched failed.
+#[test]
+fn write_past_a_pending_trim_settles_the_front_end_first() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 361_800);
+    assert!(fs.inner.state.lock().files.front.is_some());
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let mut node = None;
+    fs.create_open(2, b"big", NodeKind::Regular, &|_| Ok(attrs), &mut |p| { node = Some(p); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    // More than TRIM_BATCH extents, so a shrink to 0 leaves its trim pending.
+    for i in 0..40u64 {
+        fs.write(&node, WriteReq { at: WriteAt::Offset(2 * i * BLOCK_SIZE as u64), limit: u64::MAX, clear_setid: false },
+            &vec![b'F'; BLOCK_SIZE]).unwrap();
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    fs.resize(&node, 0, false, &|_| Ok(())).unwrap();
+    assert!(fs.inner.state.lock().files.pending_trim(node.ino).is_some(), "the shrink left no trim pending");
+    fs.create_open(2, b"g", NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+    assert!(fs.inner.state.lock().files.front_live() > 0, "the front end did not take the create");
+    let written = fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false },
+        &vec![b'W'; BLOCK_SIZE]).map(|w| w.bytes);
+    let state = fs.inner.state.lock();
+    assert!(matches!(written, Ok(n) if n == BLOCK_SIZE) && !state.failed,
+        "write {written:?}, mount failed {}", state.failed);
+    assert!(state.files.pending_trim(node.ino).is_none(), "the write left the trim pending");
+    assert!(state.files.files.lookup(2, b"g").is_ok(), "the settle did not put the create in the tree");
+}
