@@ -5840,7 +5840,8 @@ impl ProtectPlan {
 /// refuses it, DEV-44), and the part is split out with room to park the
 /// copies. On error the PTEs, bindings and VMAs are as they were. Err("Not a
 /// file VMA") when `start` is not in one. The mapping lock is held exclusive
-/// (`sys_mprotect`), so the lookups do not wait for a fork's claim.
+/// (`sys_mprotect`), which a fork's copy needs too, so the lookups skip the
+/// copy wait.
 pub(crate) fn protect_prepare(
     vmas: &mut VmaIndex,
     id: VmaId,
@@ -5918,8 +5919,8 @@ pub(crate) fn protect_prepare(
 /// faults install them again under `prot`; a private copy is parked in its
 /// binding instead of being lost. The commit needs no allocation: `protect_prepare` made
 /// room to park the copies. The address space's mapping lock is held exclusive
-/// since the plan was made (`sys_mprotect`), so the walk does not wait for a
-/// fork's claim (`ProcessPageTable::leaf_under_mapping_lock`).
+/// since the plan was made (`sys_mprotect`), so no fork copies the table and
+/// the walk skips the copy wait (`ProcessPageTable::leaf_under_mapping_lock`).
 pub(crate) fn protect_commit(
     vmas: &mut VmaIndex,
     pt: &mut ProcessPageTable,

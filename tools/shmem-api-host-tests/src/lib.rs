@@ -410,6 +410,8 @@ pub mod signal {
 pub mod host_fork_copy;
 #[path = "../../../kernel/src/memory/vma.rs"]
 pub mod host_vma;
+#[path = "../../../kernel/src/memory/fault_ahead.rs"]
+pub mod fault_ahead;
 pub use memory::file_map;
 pub mod memory {
     pub mod kmem {
@@ -442,8 +444,14 @@ pub mod memory {
             if prot.contains(super::vma::Protection::WRITE) {
                 f.insert(super::Flags::WRITABLE);
             }
+            if !prot.contains(super::vma::Protection::EXEC) {
+                f.insert(super::Flags::NO_EXECUTE);
+            }
             f
         }
+        /// The kernel cleans an executable frame to the point of unification on
+        /// ARM64; host memory needs no instruction-cache maintenance.
+        pub fn sync_for_execution(_frames: impl IntoIterator<Item = super::Frame>) {}
     }
     pub mod arch_stub {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -479,6 +487,7 @@ pub mod memory {
             pub const USER_ACCESSIBLE: Self = Self(2);
             pub const WRITABLE: Self = Self(4);
             pub const BIT_9: Self = Self(512);
+            pub const NO_EXECUTE: Self = Self(1 << 63);
             pub fn contains(self, o: Self) -> bool {
                 self.0 & o.0 == o.0
             }
@@ -1084,12 +1093,21 @@ fn production_split_sysv_attachment_uses_original_address_and_offset() {
 fn unpublished_fork_stays_visible_until_child_publication() {
     let _lock = kernel_fixture();
     let mut claim = memory::fork_copy::CopyClaim::take(0x1000, 0x2000);
-    assert!(memory::fork_copy::copying(0x1000));
+    assert!(memory::fork_copy::claimed(0x1000));
+    assert!(!memory::fork_copy::copying(0x1000));
     assert!(memory::fork_copy::forming(0x2000));
     assert!(memory::fork_copy::any_forming());
-    claim.end_copy();
-    memory::fork_copy::wait(0x1000);
+    // A claim alone refuses no mutator; the copy, inside it, does.
+    memory::fork_copy::assert_no_copy(0x1000);
+    claim.begin_copy();
+    assert!(memory::fork_copy::copying(0x1000));
+    claim.finish_copy();
     assert!(!memory::fork_copy::copying(0x1000));
+    memory::fork_copy::wait_for_copy(0x1000);
+    assert!(memory::fork_copy::claimed(0x1000));
+    claim.end_copy();
+    memory::fork_copy::wait_for_claim(0x1000);
+    assert!(!memory::fork_copy::claimed(0x1000));
     assert!(memory::fork_copy::any_forming());
     drop(claim);
     assert!(!memory::fork_copy::any_forming());

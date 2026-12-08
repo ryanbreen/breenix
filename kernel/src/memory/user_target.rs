@@ -9,8 +9,8 @@
 //! only an absent or copy-on-write entry, not a present, writable one, so the
 //! frames resolved in the run stay their pages' frames and stay writable by
 //! the process until `end`, which forgets them. The run reads the page
-//! tables without waiting for a fork's copy claim: the fork holds that claim
-//! while it waits for the run's lock, and cannot copy until it has the lock
+//! tables without the copy wait: a fork cannot copy until it has the run's
+//! lock exclusive, so the run never finds a copy
 //! (`ProcessPageTable::leaf_under_mapping_lock`).
 //! claim-lint:ok: kernel/src/syscall/mmap.rs and kernel/src/syscall/memory_advice.rs take `change_current`; kernel/src/process/manager.rs ForkCopy::copy takes `change`.
 //!
