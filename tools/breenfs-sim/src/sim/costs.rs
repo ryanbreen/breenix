@@ -110,13 +110,6 @@ pub const GUEST_PAGE_EDIT_FACTOR: f64 = 156.0 / 261.0;
 // syscall entry/exit, which is already charged separately.
 pub const GUEST_WRITE_STAGING_NS_PER_MIB: u64 = 105_000;
 
-// The ARM64 kernel's strict-alignment target lowered each checksum word to
-// eight byte loads when source alignment was unknown. The rig sampled about
-// 257 ms in this loop for two passes over 1 GiB. The native ARM64 loop used
-// wide unaligned loads and took 65 ms for the same byte count. The rest is
-// charged only to calls through the loop with unknown alignment.
-pub const NARROW_CRC_EXTRA_NS_PER_MIB: u64 = 94_000;
-
 pub const SEQUENTIAL_DEVICE: Device = Device {
     // The profile counted 1,107 requests over 1,027.4 MiB in 114.81 ms.
     // Retain the standing per-request cost and price the rest per MiB.

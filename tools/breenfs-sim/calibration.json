@@ -1398,12 +1398,13 @@
   "sequential_write": {
     "rig_commit": "a0e9ae9c6e2ff61055d72243c9efa882520835ba",
     "rig_profile": "dev304-main-a0e9ae9-20261207",
+    "sim_commit": "1d5525ab0",
     "case": "single fresh 1 GiB sequential sample",
     "pass": true,
     "counters": {
       "publications": { "rig": 7, "sim": 7, "pass": true },
       "flushes": { "rig": 14, "sim": 14, "pass": true },
-      "admission_wait_ns": { "rig": 366368000, "sim": 381488635, "error_pct": 4.13, "band_pct": 25, "pass": true }
+      "admission_wait_ns": { "rig": 366367657, "sim": 381488635, "error_pct": 4.13, "band_pct": 25, "pass": true }
     },
     "write_wall_ms": { "rig": 804.984, "sim": 716 },
     "final_fsync_ms": { "rig": 170.920, "sim": 90.847 },

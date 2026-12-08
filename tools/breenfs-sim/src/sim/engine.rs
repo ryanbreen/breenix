@@ -537,11 +537,6 @@ fn observe(event: Event) {
                     engine.resume();
                 }
             }
-            Event::NarrowChecksumBytes(bytes) if engine.sequential_profile => {
-                let ns = bytes as u64 * costs::NARROW_CRC_EXTRA_NS_PER_MIB / (1 << 20);
-                *engine.base() += ns;
-                engine.c.modeled_ns += ns;
-            }
             Event::MountAttempt(_) if engine.line == Line::Fg => {
                 engine.c.fg_lock_attempts += 1;
                 let at = engine.now();
