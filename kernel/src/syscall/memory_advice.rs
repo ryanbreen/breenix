@@ -189,11 +189,11 @@ fn populate_page(
         v.flags.contains(MmapFlags::PRIVATE)
             && v.prot.contains(crate::memory::vma::Protection::WRITE)
     });
-    if table.translate(page.start_address()).is_some() {
+    // The mapping lock is held exclusive, so the lookups do not wait for a
+    // fork's claim (`leaf_under_mapping_lock`).
+    if let Some((_, flags)) = table.leaf_under_mapping_lock(page) {
         if private_write
-            && table
-                .get_page_info(page)
-                .is_some_and(|(_, f)| crate::memory::process_memory::is_cow_page(f))
+            && crate::memory::process_memory::is_cow_page(flags)
             && !table.resolve_cow_write(address, crate::memory::address_space::current_pid())
         {
             return Err(ENOMEM as u64);
@@ -220,13 +220,11 @@ fn populate_page(
         ) {
             return Err(ENOMEM as u64);
         }
-        if table.translate(page.start_address()).is_none() {
+        let Some((_, flags)) = table.leaf_under_mapping_lock(page) else {
             return Ok(Population::Retry);
-        }
+        };
         if private_write
-            && table
-                .get_page_info(page)
-                .is_some_and(|(_, f)| crate::memory::process_memory::is_cow_page(f))
+            && crate::memory::process_memory::is_cow_page(flags)
             && !table.resolve_cow_write(address, crate::memory::address_space::current_pid())
         {
             return Err(ENOMEM as u64);
@@ -426,9 +424,11 @@ fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
                 v.flags.contains(MmapFlags::ANONYMOUS) && v.flags.contains(MmapFlags::PRIVATE)
             });
             let non_vma = vma.is_none();
+            // Mapping lock exclusive: the lookups below do not wait for a
+            // fork's claim (`leaf_under_mapping_lock`).
             let table = p.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
             if anonymous {
-                if pass == Pass::Discard && table.get_page_info(page).is_some() {
+                if pass == Pass::Discard && table.leaf_under_mapping_lock(page).is_some() {
                     leaves.push(table.unmap_page_deferred(page).map_err(|_| ENOMEM as u64)?);
                 }
                 continue;
@@ -438,7 +438,7 @@ fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
             }
             // Heap, stack and writable ELF leaves lack faultable VMAs. Keep
             // their mapping and clear their bytes in private custody.
-            let Some((_, flags)) = table.get_page_info(page) else {
+            let Some((_, flags)) = table.leaf_under_mapping_lock(page) else {
                 continue;
             };
             let cow = crate::memory::process_memory::is_cow_page(flags);
@@ -449,7 +449,7 @@ fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
                 return Err(ENOMEM as u64);
             }
             if pass == Pass::Discard {
-                let (frame, _) = table.get_page_info(page).ok_or(ENOMEM as u64)?;
+                let (frame, _) = table.leaf_under_mapping_lock(page).ok_or(ENOMEM as u64)?;
                 let offset = crate::memory::physical_memory_offset().as_u64();
                 // SAFETY: the leaf has exclusive writable custody under the page-table lock.
                 unsafe {

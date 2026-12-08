@@ -510,14 +510,14 @@ impl ProcessManagerGuard {
     ) -> Self {
         loop {
             let root = self.as_ref().and_then(&root_of);
-            let Some(root) = root.filter(|&root| crate::memory::fork_copy::copying(root)) else {
+            let Some(root) = root.filter(|&root| crate::memory::fork_copy::claimed(root)) else {
                 return self;
             };
             drop(self);
             let masked = !crate::arch_interrupts_enabled();
             // SAFETY: no lock is held; the mask is restored below.
             unsafe { crate::arch_enable_interrupts() };
-            crate::memory::fork_copy::wait(root);
+            crate::memory::fork_copy::wait_for_claim(root);
             if masked {
                 // SAFETY: restores the caller's masked state.
                 unsafe { crate::arch_disable_interrupts() };

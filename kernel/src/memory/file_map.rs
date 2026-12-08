@@ -5839,7 +5839,8 @@ impl ProtectPlan {
 /// are referenced, shared write authority it adds is counted (a frozen root
 /// refuses it, DEV-44), and the part is split out with room to park the
 /// copies. On error the PTEs, bindings and VMAs are as they were. Err("Not a
-/// file VMA") when `start` is not in one. PROCESS_MANAGER held.
+/// file VMA") when `start` is not in one. The mapping lock is held exclusive
+/// (`sys_mprotect`), so the lookups do not wait for a fork's claim.
 pub(crate) fn protect_prepare(
     vmas: &mut VmaIndex,
     id: VmaId,
@@ -5872,10 +5873,10 @@ pub(crate) fn protect_prepare(
             return Err("Permission denied");
         }
         let mut from = start;
-        while let Some(page) = pt.next_mapped_page(from, end) {
+        while let Some(page) = pt.next_mapped_page_under_mapping_lock(from, end) {
             from = page.start_address().as_u64() + PAGE_SIZE;
             let index = rec.index(page.start_address().as_u64());
-            if let Some((frame, _)) = pt.get_page_info(page) {
+            if let Some((frame, _)) = pt.leaf_under_mapping_lock(page) {
                 if inner.pages.get(index).map(|page| page.frame) != Some(frame) {
                     copies
                         .try_reserve(1)
@@ -5916,7 +5917,9 @@ pub(crate) fn protect_prepare(
 /// Make the change `plan` prepared: the part's entries are removed, and
 /// faults install them again under `prot`; a private copy is parked in its
 /// binding instead of being lost. The commit needs no allocation: `protect_prepare` made
-/// room to park the copies. PROCESS_MANAGER held since the plan was made.
+/// room to park the copies. The address space's mapping lock is held exclusive
+/// since the plan was made (`sys_mprotect`), so the walk does not wait for a
+/// fork's claim (`ProcessPageTable::leaf_under_mapping_lock`).
 pub(crate) fn protect_commit(
     vmas: &mut VmaIndex,
     pt: &mut ProcessPageTable,
@@ -5927,8 +5930,8 @@ pub(crate) fn protect_commit(
     let Some(binding) = vmas.get(id).backing.as_ref() else {
         return Err("Not a file VMA");
     };
-    // PROCESS_MANAGER is held throughout, so no fault observes the binding
-    // and the VMA apart.
+    // The mapping lock is held exclusive throughout, so no fault observes the
+    // binding and the VMA apart.
     let mut inner = binding.handle.map.state.inner.lock();
     let valid = pages(inner.mapped_size);
     let Some(rec) = inner.rec_mut(binding.id) else {
@@ -5940,7 +5943,7 @@ pub(crate) fn protect_commit(
     let mut clean = true;
     let mut leaves = super::process_memory::LeafBatch::new();
     let mut from = start;
-    while let Some(page) = pt.next_mapped_page(from, end) {
+    while let Some(page) = pt.next_mapped_page_under_mapping_lock(from, end) {
         from = page.start_address().as_u64() + PAGE_SIZE;
         clean &= revoke_entry(pt, page, &mut leaves);
     }

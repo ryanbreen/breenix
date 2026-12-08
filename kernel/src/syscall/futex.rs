@@ -21,9 +21,9 @@ use spin::Mutex;
 use crate::task::thread::ThreadState;
 
 #[cfg(not(target_arch = "x86_64"))]
-use crate::memory::arch_stub::VirtAddr;
+use crate::memory::arch_stub::{Page, Size4KiB, VirtAddr};
 #[cfg(target_arch = "x86_64")]
-use x86_64::VirtAddr;
+use x86_64::{structures::paging::{Page, Size4KiB}, VirtAddr};
 
 /// Futex operation codes (Linux-compatible).
 const FUTEX_WAIT: u32 = 0;
@@ -701,7 +701,9 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
         return Some((group, uaddr));
     }
     // A shared word's key translates through the caller's tables, under its
-    // mapping lock, which a fork copying them holds.
+    // mapping lock, which a fork copying them holds. A fork claims the space
+    // before it waits for that lock, so the lookup does not wait for the
+    // claim (`leaf_under_mapping_lock`).
     let physical = {
         let mapping = space.read();
         let addr = VirtAddr::new(uaddr);
@@ -709,7 +711,12 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
             vma.contains(addr) && vma.flags.contains(crate::memory::vma::MmapFlags::SHARED)
         });
         if shared {
-            space.tables().table.as_ref().and_then(|table| table.translate(addr)).map(|phys| phys.as_u64())
+            space
+                .tables()
+                .table
+                .as_ref()
+                .and_then(|table| table.leaf_under_mapping_lock(Page::<Size4KiB>::containing_address(addr)))
+                .map(|(frame, _)| frame.start_address().as_u64() + (uaddr & 0xfff))
         } else {
             None
         }
