@@ -101,6 +101,14 @@ impl Snapshot {
             values.insert(format!("holds.{label}.n"), *n);
             values.insert(format!("holds.{label}.ns"), *ns);
         }
+        {
+            use crate::breenfs::front::counters::{JOURNAL_N, JOURNAL_NS};
+            use std::sync::atomic::Ordering::Relaxed;
+            for (i, kind) in ["create", "inode", "remove", "other"].iter().enumerate() {
+                values.insert(format!("journal.{kind}.n"), JOURNAL_N[i].load(Relaxed));
+                values.insert(format!("journal.{kind}.ns"), JOURNAL_NS[i].load(Relaxed));
+            }
+        }
         values.insert("syscalls".into(), world.syscalls);
         let [charged, grants_next, free, reserve] = crate::breenfs::vfs::measurement::ledger(&world.fs);
         values.insert("ledger.charged".into(), charged);
@@ -155,17 +163,23 @@ impl Snapshot {
 /// `sys.<label>.ho` when the worker's host thread ran since the previous
 /// syscall ended or during this one: that host time follows the host's
 /// cache state, not the kernel's work.
+///
+/// The bookkeeping runs off the clock: a part's record is made inside the
+/// syscall that contains it, and its string keys and map inserts are host
+/// work the kernel does not do (it had added about 0.9 us to each open).
 pub fn add_syscall(label: &str, ns: u64) {
     use std::sync::atomic::Ordering::Relaxed;
-    add(&format!("sys.{label}.n"), 1);
-    add(&format!("sys.{label}.ns"), ns);
-    let phase = PHASE_AT.load(Relaxed);
-    add(&format!("sys.{label}.p{phase}.n"), 1);
-    add(&format!("sys.{label}.p{phase}.ns"), ns);
-    if HANDOFFS_SEEN.load(Relaxed) != engine::overlap::handoffs() || HANDED.load(Relaxed) {
-        add(&format!("sys.{label}.ho.n"), 1);
-        add(&format!("sys.{label}.ho.ns"), ns);
-    }
+    engine::untimed(|| {
+        add(&format!("sys.{label}.n"), 1);
+        add(&format!("sys.{label}.ns"), ns);
+        let phase = PHASE_AT.load(Relaxed);
+        add(&format!("sys.{label}.p{phase}.n"), 1);
+        add(&format!("sys.{label}.p{phase}.ns"), ns);
+        if HANDOFFS_SEEN.load(Relaxed) != engine::overlap::handoffs() || HANDED.load(Relaxed) {
+            add(&format!("sys.{label}.ho.n"), 1);
+            add(&format!("sys.{label}.ho.ns"), ns);
+        }
+    });
 }
 
 static PHASE_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
