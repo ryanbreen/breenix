@@ -296,7 +296,31 @@ pub fn for_each_block<const BLOCK: usize, E>(
 unsafe fn checksum_four<const BLOCK: usize>(blocks: &[[u8; BLOCK]; 4]) -> [u32; 4] {
     let [a, b, c, d] = blocks.each_ref().map(|block| block.as_ptr().cast::<u64>());
     let mut crc = [!0; 4];
-    for index in 0..BLOCK / 8 {
+    #[cfg(target_arch = "aarch64")]
+    let first_unpaired = {
+        for index in 0..BLOCK / 16 {
+            // SAFETY: the caller established CRC support and word alignment.
+            // A pair has word alignment, and the loop visits only complete pairs.
+            unsafe {
+                let [a0, a1] = *a.cast::<[u64; 2]>().add(index);
+                let [b0, b1] = *b.cast::<[u64; 2]>().add(index);
+                let [c0, c1] = *c.cast::<[u64; 2]>().add(index);
+                let [d0, d1] = *d.cast::<[u64; 2]>().add(index);
+                crc[0] = hardware::word(crc[0], u64::from_le(a0));
+                crc[1] = hardware::word(crc[1], u64::from_le(b0));
+                crc[2] = hardware::word(crc[2], u64::from_le(c0));
+                crc[3] = hardware::word(crc[3], u64::from_le(d0));
+                crc[0] = hardware::word(crc[0], u64::from_le(a1));
+                crc[1] = hardware::word(crc[1], u64::from_le(b1));
+                crc[2] = hardware::word(crc[2], u64::from_le(c1));
+                crc[3] = hardware::word(crc[3], u64::from_le(d1));
+            }
+        }
+        BLOCK / 16 * 2
+    };
+    #[cfg(target_arch = "x86_64")]
+    let first_unpaired = 0;
+    for index in first_unpaired..BLOCK / 8 {
         // SAFETY: the caller checked alignment and the CPU feature. Each
         // pointer stays within its block, and u64 accepts all byte patterns.
         // A typed load gives strict-alignment targets a full word at once.
