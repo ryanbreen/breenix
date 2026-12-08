@@ -195,8 +195,9 @@ struct NameSet {
     // Each bucket's ways. It lives beside the lock rather than in the page,
     // so a probe loads it with the lock instead of after the page pointer.
     // Only written under `state`. Only two directory pins can share a
-    // bucket. A file uses its first way, or its second when another file
-    // holds the first and the set has a free way.
+    // bucket. A file uses its first way, or its second: a colliding file's
+    // fill takes a free way there, and retiring the first way moves the
+    // second up, so a file can sit behind a directory.
     index: [AtomicU8; NAME_INDEX],
 }
 
@@ -399,8 +400,15 @@ impl Ways<'_> {
                 return way;
             }
         }
-        // Reuse a file's bucket when different name types collide.
-        let file = self.way(bucket).filter(|&way| !self.directory_ways.contains(&(way as u8)));
+        // Reuse a file's bucket when different name types collide. A file can
+        // hold the second way behind a directory (`file_fill_way` keeps a
+        // colliding file there, and `remove` moves the second way up), and
+        // `insert` needs that way vacant.
+        let pins = *self.directory_ways;
+        let file = [self.way(bucket), self.alternate_way(bucket)]
+            .into_iter()
+            .flatten()
+            .find(|&way| !pins.contains(&(way as u8)));
         if let Some(lru) = Self::decode_way(self.directory_ways[1]) {
             if let Some(file) = file {
                 self.remove(lru);

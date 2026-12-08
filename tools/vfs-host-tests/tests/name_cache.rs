@@ -1735,3 +1735,68 @@ fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
     assert_eq!(cached_stat(format!("/d/{first}").as_bytes(), &cred).map(|(_, attrs)| attrs.ino), Some(inos[0]));
     drop(held);
 }
+
+// #3632 review: a file kept in a bucket's second way (above) must not be
+// overwritten by a later directory fill in that bucket. Files A, B and C and
+// directories D and E share one bucket; X is a directory elsewhere in the
+// set. After X, A, B, D and C fill, the bucket holds D in its first way and
+// C in its second, so E's fill must reuse C's way, or C's index entry is
+// lost and a later reuse of C's way unindexes E's pin: rmdir then counts
+// the cache's own pin and returns EBUSY.
+#[test]
+fn a_directory_fill_reuses_a_file_in_its_bucket_second_way() {
+    use crate::vfs::path_cache::cost_test;
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cache = root.fs.pathname_cache(dir).unwrap();
+    let location = |name: &str| cost_test::name_location(cache, dir, name.as_bytes());
+    let root_cache = root.fs.pathname_cache(root.root).unwrap();
+    let dir_set = cost_test::name_location(root_cache, root.root, b"d").0;
+
+    let target = location("n-0");
+    assert_ne!(target.0, dir_set, "choose another directory name");
+    let mut same = Vec::new();
+    let mut others = Vec::new();
+    let mut buckets = vec![target.1];
+    for i in 1..20_000_000u64 {
+        let name = format!("n-{i}");
+        let (set, bucket) = location(&name);
+        if set != target.0 {
+            continue;
+        }
+        if bucket == target.1 && same.len() < 4 {
+            same.push(name);
+        } else if !buckets.contains(&bucket) && others.len() < 26 {
+            buckets.push(bucket);
+            others.push(name);
+        }
+        if same.len() == 4 && others.len() == 26 {
+            break;
+        }
+    }
+    let a = String::from("n-0");
+    let [b, c, dir_d, dir_e] = <[String; 4]>::try_from(same).unwrap();
+    let dir_x = others.remove(0);
+
+    root.dir(dir, dir_x.as_bytes());
+    for name in [&a, &b, &c] {
+        root.file(dir, name.as_bytes());
+    }
+    root.dir(dir, dir_d.as_bytes());
+    let e = root.dir(dir, dir_e.as_bytes());
+    for name in &others {
+        root.file(dir, name.as_bytes());
+    }
+
+    let cred = Credentials::kernel();
+    let fill = |name: &str| drop(walk(format!("/d/{name}").as_bytes(), &cred).unwrap());
+    drop(walk(b"/d", &cred).unwrap());
+    for name in [&dir_x, &a, &b, &dir_d, &c, &dir_e] {
+        fill(name);
+    }
+    // Files elsewhere in the set until the round-robin reuses C's way.
+    for name in &others {
+        fill(name);
+    }
+    root.remove(dir, dir_e.as_bytes(), e, true);
+}
