@@ -81,6 +81,18 @@ pub(super) enum Phase {
     FrontSignal,
     #[cfg(any(test, feature = "profile"))]
     FrontFinish,
+    // The waits inside `Wait`, by what they wait for: a full front-end
+    // list's freeze, space (a refusal while a generation is pending, or
+    // reservation pressure's publication), a busy release view, and the
+    // dirty limit's throttle.
+    #[cfg(any(test, feature = "profile"))]
+    WaitFrontFull,
+    #[cfg(any(test, feature = "profile"))]
+    WaitSpace,
+    #[cfg(any(test, feature = "profile"))]
+    WaitReleaseBusy,
+    #[cfg(any(test, feature = "profile"))]
+    WaitDirty,
 }
 const OPS: &[&str] = &[
     "create",
@@ -143,7 +155,66 @@ const PHASES: &[&str] = &[
     "front-signal",
     #[cfg(any(test, feature = "profile"))]
     "front-finish",
+    #[cfg(any(test, feature = "profile"))]
+    "wait-front-full",
+    #[cfg(any(test, feature = "profile"))]
+    "wait-space",
+    #[cfg(any(test, feature = "profile"))]
+    "wait-release-busy",
+    #[cfg(any(test, feature = "profile"))]
+    "wait-dirty",
 ];
+/// Why each checkpoint froze (profile kernels and the simulator): each
+/// condition true at the freeze is counted, so one freeze can count under
+/// several; with the changes the freeze moved off the front-end list and the
+/// dirty bytes it took.
+#[cfg(any(test, feature = "profile"))]
+pub(super) struct Freezes {
+    counts: [AtomicU64; FREEZE_FIELDS.len()],
+    last_ns: AtomicU64,
+}
+#[cfg(any(test, feature = "profile"))]
+const FREEZE_FIELDS: &[&str] = &[
+    "n", "deadline", "background", "requested", "front_request", "grants_due", "reservation_pressure",
+    "pressure", "orphans", "moved", "dirty_bytes",
+];
+#[cfg(any(test, feature = "profile"))]
+pub(super) struct Freeze {
+    pub deadline: bool,
+    pub background: bool,
+    pub requested: bool,
+    pub front_request: bool,
+    pub grants_due: bool,
+    pub reservation_pressure: bool,
+    pub pressure: bool,
+    pub orphans: bool,
+    pub moved: u64,
+    pub dirty_bytes: u64,
+}
+#[cfg(any(test, feature = "profile"))]
+impl Freezes {
+    const fn new() -> Self {
+        Self { counts: [const { AtomicU64::new(0) }; FREEZE_FIELDS.len()], last_ns: AtomicU64::new(0) }
+    }
+    pub fn record(&self, freeze: Freeze) {
+        let values = [
+            1, u64::from(freeze.deadline), u64::from(freeze.background), u64::from(freeze.requested),
+            u64::from(freeze.front_request), u64::from(freeze.grants_due), u64::from(freeze.reservation_pressure),
+            u64::from(freeze.pressure), u64::from(freeze.orphans), freeze.moved, freeze.dirty_bytes,
+        ];
+        for (count, value) in self.counts.iter().zip(values) {
+            count.fetch_add(value, Ordering::Relaxed);
+        }
+        self.last_ns.store(now(), Ordering::Relaxed);
+    }
+    fn report(&self, mount: usize, root: u64, text: &mut impl Write) -> fmt::Result {
+        write!(text, "freezes mount={mount} root={root}")?;
+        for (name, count) in FREEZE_FIELDS.iter().zip(&self.counts) {
+            write!(text, " {name}={}", count.load(Ordering::Relaxed))?;
+        }
+        writeln!(text, " last_ns={}", self.last_ns.load(Ordering::Relaxed))
+    }
+}
 struct Slot {
     started: AtomicU64,
     completed: AtomicU64,
@@ -212,6 +283,8 @@ pub(super) struct Costs {
     slots: [Slot; OPS.len() * PHASES.len()],
     refusals: Refusals,
     write_bytes: AtomicU64,
+    #[cfg(any(test, feature = "profile"))]
+    pub freezes: Freezes,
 }
 impl Costs {
     pub fn new() -> Self {
@@ -219,6 +292,8 @@ impl Costs {
             slots: [const { Slot::new() }; OPS.len() * PHASES.len()],
             refusals: Refusals::new(),
             write_bytes: AtomicU64::new(0),
+            #[cfg(any(test, feature = "profile"))]
+            freezes: Freezes::new(),
         }
     }
     pub fn record_write(&self, bytes: usize) {
@@ -319,6 +394,8 @@ impl Costs {
                 slot.last_start_ns.load(Ordering::Relaxed), slot.last_end_ns.load(Ordering::Relaxed),
                 slot.max_ns.load(Ordering::Relaxed))?;
         }
+        #[cfg(any(test, feature = "profile"))]
+        self.freezes.report(mount, root, text)?;
         self.report_refusals(mount, root, text)
     }
 }

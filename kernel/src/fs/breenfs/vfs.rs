@@ -5895,6 +5895,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         super::front::counters::add(&super::front::counters::WAITS, 1);
         let observed = self.inner.signal.epoch();
         drop(state);
+        #[cfg(any(test, feature = "profile"))]
+        let _site = self.inner.costs.span(cost, CostPhase::WaitFrontFull);
         self.await_publication(cost, observed)
     }
     fn foreground_lock_raw(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
@@ -7023,6 +7025,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
             }
             let _wait = self.inner.costs.span(cost, CostPhase::Wait);
+            #[cfg(any(test, feature = "profile"))]
+            let _site = self.inner.costs.span(cost, CostPhase::WaitDirty);
             pool.progress.wait(progress, None)?;
         }
     }
@@ -7174,11 +7178,15 @@ impl<W: Wait + 'static> BreenFs<W> {
                         self.inner.worker_deferred.store(true, Ordering::Release);
                         return Err(Errno(EAGAIN));
                     }
+                    #[cfg(any(test, feature = "profile"))]
+                    let site = self.inner.costs.span(cost, CostPhase::WaitReleaseBusy);
                     if pending {
                         self.mutation_wait(cost, observed, None)?;
                     } else if !can_replay {
                         self.await_publication(cost, observed)?;
                     }
+                    #[cfg(any(test, feature = "profile"))]
+                    drop(site);
                     state = readmit()?;
                     continue;
                 }
@@ -7195,7 +7203,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 self.note_refusal(&state, cost, state.durable.generation.saturating_add(1), Some(denial));
                 let observed = self.inner.signal.epoch();
                 drop(state);
-                self.mutation_wait(cost, observed, None)?;
+                {
+                    #[cfg(any(test, feature = "profile"))]
+                    let _site = self.inner.costs.span(cost, CostPhase::WaitSpace);
+                    self.mutation_wait(cost, observed, None)?;
+                }
                 state = readmit()?;
                 continue;
             }
@@ -7245,6 +7257,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 drop(state);
                 let signal = &self.inner.signal;
                 signal.worker.wake();
+                #[cfg(any(test, feature = "profile"))]
+                let _site = self.inner.costs.span(cost, CostPhase::WaitSpace);
                 loop {
                     let observed = signal.epoch();
                     if let Some(result) = waiter.result() {
@@ -7270,7 +7284,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let requested = !state.reservation_pressure;
                 state.reservation_pressure = true;
                 drop(state);
-                self.await_publication(cost, observed)?;
+                {
+                    #[cfg(any(test, feature = "profile"))]
+                    let _site = self.inner.costs.span(cost, CostPhase::WaitSpace);
+                    self.await_publication(cost, observed)?;
+                }
                 #[cfg(test)]
                 admission.pressure(requested);
                 state = readmit()?;
@@ -8096,6 +8114,19 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Err(error) => return refused(state, error),
             }
             _publication = self.inner.costs.span(CostOp::Commit, CostPhase::Publication);
+            #[cfg(any(test, feature = "profile"))]
+            self.inner.costs.freezes.record(mutation_cost::Freeze {
+                deadline: now_ns >= state.policy.deadline(),
+                background,
+                requested: fsync,
+                front_request: state.files.front_live() >= FRONT_REQUEST,
+                grants_due: state.open_grants_due(),
+                reservation_pressure,
+                pressure,
+                orphans,
+                moved: state.files.front_live() as u64,
+                dirty_bytes: state.dirty_bytes,
+            });
             #[cfg(test)] { _cache_cleanup = publication_phases::CacheCleanup::new(); }
             #[cfg(test)]
             measurement::prepared(force || reservation_pressure, pressure);
