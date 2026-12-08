@@ -2759,13 +2759,13 @@ impl InodeCache {
         (index / INODES_PER_CHUNK, index % INODES_PER_CHUNK)
     }
 
-    fn get(&self, ino: u64) -> Option<&Inode> {
+    fn get(&self, ino: u64) -> Option<Inode> {
         if self.pages.is_empty() {
             return None;
         }
         let (page, slot) = self.index(ino);
-        self.pages[page].as_ref()?.slots[slot].as_ref()
-            .filter(|(cached, _)| *cached == ino)
+        self.pages[page].as_ref()?.slots[slot]
+            .filter(|&(cached, _)| cached == ino)
             .map(|(_, inode)| inode)
     }
 
@@ -3041,7 +3041,7 @@ impl<W: Wait> MountState<W> {
         // After install, the bounded refresh removes those entries. A holder
         // reading ahead of its refresh share bypasses the cache for that inode.
         let refreshing = self.refresh.contains(&ino);
-        let inode = if let Some(inode) = self.inodes.get(ino).copied().filter(|_| !refreshing) {
+        let inode = if let Some(inode) = self.inodes.get(ino).filter(|_| !refreshing) {
             inode
         } else {
             let result = self.files.inode(ino);
@@ -10534,13 +10534,12 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if inode.created_generation != node.incarnation || kind(inode.mode)? != NodeKind::Regular {
             return Ok(false);
         }
-        let size = inode.size;
         state.writable()?;
         let Some(entry) = state.nodes.get_mut(&node.ino) else { return Ok(false) };
         if entry.node.as_ptr() != Arc::as_ptr(node) {
             return Ok(false);
         }
-        node.map.resync_unbound(size);
+        node.map.resync_unbound(inode.size);
         bind(false)?;
         self.pin_mapping(entry, node);
         Ok(true)
