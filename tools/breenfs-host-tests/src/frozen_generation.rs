@@ -1789,3 +1789,40 @@ fn a_create_retry_settles_a_front_end_create_made_while_it_waited() {
     assert!(state.files.files.lookup(2, b"g").is_ok(), "the retry did not settle the front-end create");
     assert!(state.files.files.lookup(2, b"d").is_ok());
 }
+
+/// #3625 review Major 1: the front end's unlink and create are namespace
+/// edits a readdir reply spanning batches must see. An unlink of an entry
+/// in the first batch and a create at a fresh cookie between the batches
+/// would otherwise put both names, which no generation held together, into
+/// one reply.
+#[test]
+fn a_reply_across_batches_holds_no_front_end_unlink_and_create_together() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 362_501);
+    assert!(fs.inner.state.lock().files.front.is_some());
+    let dir = fs.create(2, b"long", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let name = |i: usize| alloc::format!("{i:04}-{}", "n".repeat(200)).into_bytes();
+    let inos: Vec<u64> = (0..400).map(|i| fs.create(dir, &name(i), NewNode::Regular { attrs }).unwrap()).collect();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let editor = fs.clone();
+    let mut edited = false;
+    let mut got = Vec::new();
+    fs.readdir(dir, 0, &mut |entry, _| {
+        if !edited {
+            // The first batch is collected; the next pass has not run.
+            edited = true;
+            let parent = editor.getattr(dir).unwrap().attrs;
+            editor.remove(dir, &name(0), Remove { directory: false, expected: inos[0], owner: 0, parent }).unwrap();
+            editor.create_open(dir, b"tail", NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+            assert_eq!(editor.inner.state.lock().files.front_live(), 2, "the front end did not take both edits");
+        }
+        got.push(entry.name);
+        Ok(true)
+    }).unwrap();
+    assert!(edited && got.len() > 1, "the edits did not run during the listing");
+    assert!(!(got.contains(&name(0)) && got.iter().any(|n| n == b"tail")),
+        "one reply held a front-end unlink's name and a later create's name");
+}

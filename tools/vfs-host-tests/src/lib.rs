@@ -175,6 +175,7 @@ pub mod sleep_lock;
 pub mod sync {
     pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
+    pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
 }
 pub mod irq_safe_mutex {
     // Host tests run on OS threads and have no guest interrupts to mask.

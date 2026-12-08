@@ -437,8 +437,10 @@ impl View {
         store: &impl NodeStore,
         dir: u64,
         start: u64,
-        sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
     ) -> Result<u64, Errno> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::Lap::start();
         self.directory(store, dir)?;
         let mut outcome = Ok(true);
         let mut cookie = start;
@@ -447,6 +449,8 @@ impl View {
             Err(ops::Error::ENOENT) => None,
             Err(error) => return Err(errno(error)),
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_DENTS_DIRECTORY);
         if let Some(base) = base {
             self.base
                 .root
@@ -458,14 +462,7 @@ impl View {
                         return true;
                     }
                     outcome = record_kind(entry.kind).and_then(|kind| {
-                        sink(
-                            DirEnt {
-                                ino: entry.ino,
-                                kind,
-                                name: entry.name,
-                            },
-                            next,
-                        )
+                        sink(DirName { ino: entry.ino, kind, name: &entry.name }, next)
                     });
                     if outcome == Ok(true) {
                         cookie = next;
@@ -474,6 +471,8 @@ impl View {
                 })
                 .map_err(errno)?;
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_DENTS_VISIT);
         outcome?;
         if outcome == Ok(false) {
             return Ok(cookie);
@@ -495,16 +494,18 @@ impl View {
             {
                 continue;
             }
-            let entry = DirEnt {
+            let entry = DirName {
                 ino: record.ino,
                 kind: kind(record.child.mode)?,
-                name: format::copied(record.name()).map_err(|error| errno(error.into()))?,
+                name: record.name(),
             };
             if !sink(entry, index + 1)? {
                 break;
             }
             cookie = index + 1;
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_DENTS_RECORDS);
         Ok(cookie)
     }
 }
@@ -857,8 +858,10 @@ impl<W: Wait + 'static> BreenFs<W> {
         &self,
         dir: u64,
         cookie: u64,
-        sink: &mut dyn FnMut(DirEnt, u64) -> Result<bool, Errno>,
+        sink: &mut dyn FnMut(DirName<'_>, u64) -> Result<bool, Errno>,
     ) -> Option<Result<u64, Errno>> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::Lap::start();
         let view = {
             let live = self.deferred_readers(dir)?.live.lock();
             if live.legacy {
@@ -866,7 +869,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             live.view()
         };
-        Some(view.readdir(&self.deferred_store(&view), dir, cookie, sink))
+        let store = self.deferred_store(&view);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_DENTS_VIEW);
+        Some(view.readdir(&store, dir, cookie, sink))
     }
 
     pub(super) fn open_deferred(

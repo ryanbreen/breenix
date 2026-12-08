@@ -107,7 +107,11 @@ pub(crate) fn resolve_stat_at(
     follow: bool,
     cred: &Credentials,
 ) -> Result<StatTarget, u64> {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
     let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_STAT_R_START);
     if let Some((device, attrs)) = namei::cached_stat_from(path, follow, start.as_ref(), cred) {
         return Ok(StatTarget::Cached(device, attrs));
     }
