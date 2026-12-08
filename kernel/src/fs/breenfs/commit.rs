@@ -712,9 +712,9 @@ impl PreparedCommit {
         // 11.3, 14). Each run of it goes to the device under the cache's
         // admission, which orders it with the staged nodes and retires any
         // stale copy of its blocks; the group's submit and the data flush
-        // below still precede the superblock writes. Join adjacent short
-        // extents up to RUN_BYTES. Large extents use their prepared bytes
-        // directly and can fill the device's write window.
+        // below still precede the superblock writes. Join adjacent full
+        // runs into the device's write window. Small extents keep the
+        // smaller buffer, and a solitary full run goes straight through.
         let write_data = |start: u64, bytes: &[u8]| {
             let mut block = start;
             for run in bytes.chunks(run_bytes) {
@@ -725,11 +725,10 @@ impl PreparedCommit {
             Ok::<(), PublicationError>(())
         };
         joined.clear();
-        let join = joined.capacity() >= RUN_BYTES
-            || (self.data.iter().any(|(_, bytes)| bytes.len() < RUN_BYTES)
-                && joined.try_reserve_exact(RUN_BYTES).is_ok());
         let mut joined_start = 0;
-        for (&addr, bytes) in self.data.iter() {
+        let mut joined_limit = 0;
+        let mut runs = self.data.iter().peekable();
+        while let Some((&addr, bytes)) = runs.next() {
             preemption_point();
             let start = addr * (BLOCK_SIZE / sector) as u64;
             #[cfg(feature = "breenfs_corrupt_inject")]
@@ -742,24 +741,31 @@ impl PreparedCommit {
                 })?;
                 continue;
             }
-            if !join {
-                write_data(start, bytes)?;
-                continue;
-            }
             if !joined.is_empty() {
                 let follows = joined_start + (joined.len() / sector) as u64 == start;
-                if follows && joined.len() + bytes.len() <= RUN_BYTES {
+                if follows && joined.len() + bytes.len() <= joined_limit {
                     joined.extend_from_slice(bytes);
                     continue;
                 }
                 write_data(joined_start, joined)?;
                 joined.clear();
             }
-            if bytes.len() >= RUN_BYTES {
-                write_data(start, bytes)?;
+            let limit = if bytes.len() < RUN_BYTES {
+                RUN_BYTES
+            } else if runs.peek().is_some_and(|(next, following)| {
+                addr + (bytes.len() / BLOCK_SIZE) as u64 == **next
+                    && bytes.len() + following.len() <= run_bytes
+            }) {
+                run_bytes
             } else {
+                0
+            };
+            if limit != 0 && joined.try_reserve_exact(limit).is_ok() {
                 joined_start = start;
+                joined_limit = limit;
                 joined.extend_from_slice(bytes);
+            } else {
+                write_data(start, bytes)?;
             }
         }
         if !joined.is_empty() {
