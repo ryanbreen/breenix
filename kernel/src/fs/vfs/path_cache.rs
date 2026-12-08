@@ -1020,6 +1020,8 @@ pub fn cached_step(
     name: &[u8],
     terminal: bool,
 ) -> Option<(Option<Arc<VNode>>, NodeAttrs)> {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
     let cache = parent.filesystem.pathname_cache(parent.ino)?;
     let key = cache.key(parent.ino);
     let view = cache.view()?;
@@ -1031,9 +1033,13 @@ pub fn cached_step(
         let child = if terminal { None } else { Some(entry.child.open()?) };
         (revision, entry.ino, child)
     };
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_STEP_NAME);
     let attrs = cache.probe_attrs(cache.key(ino), view).0?;
     if slot.revision.load(Ordering::Acquire) == revision && cache.view() == Some(view) {
         Counter::Hit.increment();
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_STEP_ATTRS);
         return Some((child, attrs));
     }
     None

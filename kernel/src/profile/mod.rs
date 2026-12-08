@@ -190,7 +190,11 @@ pub const WORK_DENTS_VISIT: usize = WORK_CAL_PREEMPT + 27;
 pub const WORK_DENTS_RECORDS: usize = WORK_CAL_PREEMPT + 28;
 /// An open with O_DIRECTORY and without O_CREAT, whole.
 pub const WORK_OPEN_DIRECTORY: usize = WORK_CAL_PREEMPT + 29;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 30;
+/// A cached step's name probe (to its binding, under the name set's lock)
+/// and the rest: the child's attribute probe and the closing checks.
+pub const WORK_STEP_NAME: usize = WORK_CAL_PREEMPT + 30;
+pub const WORK_STEP_ATTRS: usize = WORK_CAL_PREEMPT + 31;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 32;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -314,6 +318,8 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "dents.b.visit",
     "dents.b.records",
     "open.directory",
+    "step.name",
+    "step.attrs",
 ];
 const _: () = {
     let mut slot = 0;
