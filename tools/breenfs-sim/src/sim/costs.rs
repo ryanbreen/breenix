@@ -92,35 +92,46 @@ pub const DEVICE: Device = Device {
     flush_ns_per_request: 33_100.0,
 };
 
-/// Inputs from the single fresh sequential sample at a0e9ae9c6. Keep this
+/// Inputs from the single fresh sequential sample at 71da810d7. Keep this
 /// capture's flush latency out of the older, mixed-workload device model.
 pub fn sequential_profile() -> bool {
     std::env::var_os("BREENFS_SIM_SEQUENTIAL_PROFILE").is_some_and(|value| value == "1")
 }
 
-pub const SEQUENTIAL_DIRTYABLE_FRAMES: u64 = 1_911_580 / 4;
+pub const SEQUENTIAL_DIRTYABLE_FRAMES: u64 = 1_905_428 / 4;
 
 // Guest page-cache writes use the kernel's frame allocator and direct map.
 // The simulator uses the host-test frame stand-ins. Their inode-edit span
 // took 261 ms against 156 ms for the same 1 GiB of new pages in the guest.
 pub const GUEST_PAGE_EDIT_FACTOR: f64 = 156.0 / 261.0;
 
-// In the guest the write syscalls took 633 ms, including 525 ms inside
+// In the guest the write syscalls took 605.8 ms, including 505.7 ms inside
 // BreenFS. Price the syscall's staging copy and allocation per MiB, less
 // syscall entry/exit, which is already charged separately.
-pub const GUEST_WRITE_STAGING_NS_PER_MIB: u64 = 105_000;
+pub const GUEST_WRITE_STAGING_NS_PER_MIB: u64 = 97_600;
+
+/// Guest VA work for a full checkpoint run. Of the 4 kHz worker samples,
+/// 173 landed in `map_fresh` and 176 in `kva::release`. The host's copy
+/// runs in both models. The direct-map control drops this charge for eligible runs.
+pub const SEQUENTIAL_CHECKPOINT_VA_NS: u64 = (173 + 176) * 250_000 / 1024;
 
 pub const SEQUENTIAL_DEVICE: Device = Device {
-    // The profile counted 1,107 requests over 1,027.4 MiB in 114.81 ms.
+    // The profile counted 1,114 requests over 1,077,538,816 bytes in 273.43 ms.
     // Retain the standing per-request cost and price the rest per MiB.
-    write_ns_per_mib: (114_810_000.0 - 1_107.0 * DEVICE.write_base_ns) / 1_027.4,
-    // The root's 14 checkpoint flushes took 151.265 ms. This is a capture
-    // of one host backing file, including its long writeback flushes.
-    flush_base_ns: 151_265_000.0 / 14.0,
-    flush_ns_per_mib: 0.0,
+    write_ns_per_mib: (273_430_750.0 - 1_114.0 * DEVICE.write_base_ns) / SEQUENTIAL_WRITE_MIB,
+    // Root checkpoint flushes took 20.180 ms over 16 barriers. Seven other
+    // flushes took 1.019 ms, an estimate of one small flush's fixed cost.
+    // Their difference prices the bytes the root flushed. That charges its
+    // final checkpoint for the data it drained instead of the mean charge
+    // of every publication and superblock flush in the capture.
+    flush_base_ns: SEQUENTIAL_FLUSH_BASE_NS,
+    flush_ns_per_mib: (20_179_708.0 - 16.0 * SEQUENTIAL_FLUSH_BASE_NS) / SEQUENTIAL_WRITE_MIB,
     flush_ns_per_request: 0.0,
     ..DEVICE
 };
+
+const SEQUENTIAL_WRITE_MIB: f64 = 1_077_538_816.0 / (1 << 20) as f64;
+const SEQUENTIAL_FLUSH_BASE_NS: f64 = 1_019_000.0 / 7.0;
 
 /// Guest work the host build does not execute, from profile
 /// bfs2-rc1-prof-221f5a8-20261206 (rig check 1's sitting; design 9.3). A

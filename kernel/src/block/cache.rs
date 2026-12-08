@@ -190,7 +190,7 @@ pub fn bound_for_memory(memory: usize) -> usize {
 /// it in with a page-aligned allocation of the same size. A new block's
 /// bytes are uninitialized, so it is filled through its raw pointer, and its
 /// slices cover only the `len` bytes it was filled with.
-mod frames {
+pub(crate) mod frames {
     pub const FRAME: usize = 4096;
 
     /// The order of the smallest block of frames that holds `len` bytes.
@@ -208,10 +208,23 @@ mod frames {
     #[cfg(any(target_os = "none", target_os = "breenix"))]
     impl Block {
         fn try_new(order: u8) -> Option<Self> {
-            use crate::memory::{frame_allocator, kmem::Ctx, zone::Want};
-            let lease = frame_allocator::alloc_pages(order, Want::Any, Ctx::Normal).ok()?;
+            Self::try_new_in(order, crate::memory::kmem::Ctx::Normal)
+        }
+
+        #[track_caller]
+        fn try_new_in(order: u8, ctx: crate::memory::kmem::Ctx) -> Option<Self> {
+            use crate::memory::{frame_allocator, zone::Want};
+            let lease = frame_allocator::alloc_pages(order, Want::Any, ctx).ok()?;
             let at = crate::memory::physical_memory_offset().as_u64() + lease.pfn() * FRAME as u64;
             Some(Self { lease: Some(lease), bytes: at as *mut u8, len: 0 })
+        }
+
+        /// Try a direct-map copy without reclaim before the caller falls back
+        /// to its usual allocation. The caller picks sizes that use the whole block.
+        #[track_caller]
+        pub(crate) fn try_copy_no_reclaim(from: &[u8]) -> Option<Self> {
+            Self::try_new_in(order(from.len()), crate::memory::kmem::Ctx::NoReclaim)
+                .map(|block| block.initialize(from))
         }
 
         /// The frames the block holds, which its drop returns.
@@ -273,12 +286,16 @@ mod frames {
     impl Block {
         /// The smallest block that holds `from`, holding a copy of it.
         pub fn try_copy(from: &[u8]) -> Option<Self> {
-            let mut block = Self::try_new(order(from.len()))?;
+            Self::try_new(order(from.len())).map(|block| block.initialize(from))
+        }
+
+        fn initialize(mut self, from: &[u8]) -> Self {
+            debug_assert!(from.len() <= self.frames() * FRAME);
             // SAFETY: the new block owns at least `from.len()` bytes at
             // `bytes`, which no reference reaches and `from` cannot overlap.
-            unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), block.bytes, from.len()) };
-            block.len = from.len();
-            Some(block)
+            unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), self.bytes, from.len()) };
+            self.len = from.len();
+            self
         }
 
         pub fn as_slice(&self) -> &[u8] {
