@@ -36,7 +36,8 @@ pub(crate) fn resolve_page(
     if offset / PAGE_SIZE >= mapping.object().size().div_ceil(PAGE_SIZE) {
         return FaultOutcome::Signal(crate::signal::constants::SIGBUS);
     }
-    // Under the mapping lock: no wait for a fork's claim (`leaf_under_mapping_lock`).
+    // Under the mapping lock no fork copies the table: no copy wait
+    // (`leaf_under_mapping_lock`).
     if let Some((_, flags)) = table.leaf_under_mapping_lock(page) {
         if vma.flags.contains(MmapFlags::PRIVATE)
             && matches!(access, Access::Write)

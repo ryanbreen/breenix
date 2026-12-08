@@ -128,6 +128,27 @@ pub(crate) fn wait_for_copy(root: u64) {
     }
 }
 
+/// The fork-copy checks of a page table (`ProcessPageTable`). Both read
+/// **copying**, not the claim. A table supplies only its root and uses these
+/// bodies as they are, so the host checks
+/// (`tools/pagetable-host-tests/src/fork_claim_checks.rs`) run the kernel's
+/// own checks.
+pub(crate) trait CopyChecked {
+    /// The root of this table's address space, as a fork claims it.
+    fn copy_root(&self) -> u64;
+
+    /// Before a change: refuse a table a fork is copying (`assert_no_copy`).
+    fn assert_not_copying(&self) {
+        assert_no_copy(self.copy_root());
+    }
+
+    /// Before reading the descriptors in software: wait out a fork's copy,
+    /// which lowers them in place (`wait_for_copy`).
+    fn await_copy(&self) {
+        wait_for_copy(self.copy_root());
+    }
+}
+
 /// Whether a fork is building the unpublished child table whose address
 /// space is `space`: from its claim until it publishes or abandons the child,
 /// under PROCESS_MANAGER. A caller holding the lock must release it before

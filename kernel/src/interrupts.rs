@@ -1020,8 +1020,8 @@ fn resolve_cow_write(
     let page = Page::<Size4KiB>::containing_address(faulting_addr);
 
     // The fault holds the mapping lock shared, which a fork's copy needs
-    // exclusive while its claim is already set: read without waiting for the
-    // claim (`leaf_under_mapping_lock`).
+    // exclusive, so no copy runs: read without the copy wait
+    // (`leaf_under_mapping_lock`).
     let (old_frame, old_flags) = match page_table.leaf_under_mapping_lock(page) {
         Some(info) => info,
         None => return false,
