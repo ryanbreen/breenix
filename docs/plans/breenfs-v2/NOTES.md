@@ -718,6 +718,19 @@ tail's fix with 5 pairs (`rig-check-5.md`), and carve both if create moves.
 - **Not taken.** Merging a file's inode edits into its deferred create would halve the list's
   growth (FRONT_MAX would hold 16,384 files rather than 8,192), but with fix 2 the list no
   longer reaches FRONT_MAX in the simulator, so it is not this round's fix.
+- **Rig check 5** (`rig-check-5.md`, sitting a, 13:14 ET, origin/main 45e2dd5f9 against
+  dbbabb4c8, 5 pairs). Paired medians [95%]: create 2.428 [1.859, 3.035] -> 1.410 [1.327,
+  1.590], moved down; unlink 0.984 [0.924, 1.094] -> 0.816 [0.776, 0.889], moved down; stat
+  1.285 -> 1.245 and fsync 0.240 -> 0.217, no change. The rig's tail remains: 7 of 40 after
+  samples above 15 us (two shapes: 527-678 device writes at 20-28 us, about 95 writes at 16-18
+  us). Fix 2's over-charge was the simulator's whole tail and is not the rig's; that tail is
+  the next attribution, with a profile sitting at this head.
+- **Stack check on main.** `tests/arm64_breenfs_boot_stack_test.py` fails at main 45e2dd5f9
+  (and at this branch's merge) with no direct-call path from `reclaim_orphans` to
+  `PreparedCommit::write_direct`; it passed at c5953c12c. Filed as #3627; the three budgets it
+  checks before that pass.
+- **Carve 3.** `fs/breenfs-front-3-20261208` from origin/main 45e2dd5f9: fix 1, the simulator
+  fix and fix 2 cherry-picked, with rig-check-4.md, rig-check-5.md and this file.
 
 ## Findings carried from closed issues
 

@@ -110,3 +110,62 @@ Rig check 4's after half (fix 1 only) read create 1.383 [1.328, 2.941], with 16 
   no change.
 
 No row is predicted to move up.
+
+## Sitting a (13:14-13:17 ET): results
+
+One hold of `breenix-bench-sitting`, started at a 1-minute load of 7.35 (8.24 when the after half
+ended). Series `bfs2-rc5-base-45e2dd5-20261208-a` (before, origin/main 45e2dd5f9) and
+`bfs2-rc5-head-dbbabb4-20261208-a` (after, dbbabb4c8: fix 1 and fix 2 on main 45e2dd5f9), each
+recorded with `vigil-cli breenix bench record`. 5 pairs, round size 8, 40 matched samples per row
+and half.
+
+| Row | Before: paired median [95%] | After: paired median [95%] | Verdict |
+|---|---|---|---|
+| disk.create | 2.428 [1.859, 3.035] | 1.410 [1.327, 1.590] | moved down |
+| disk.unlink | 0.984 [0.924, 1.094] | 0.816 [0.776, 0.889] | moved down |
+| disk.stat | 1.285 [1.258, 1.368] | 1.245 [1.189, 1.305] | no change (intervals overlap) |
+| disk.fsync | 0.240 [0.174, 0.329] | 0.217 [0.162, 0.290] | no change (intervals overlap) |
+
+Breenix medians over the 40 samples, before and after: create 10.62 and 6.17 us per file, unlink
+3.14 and 2.48 us, stat 0.826 and 0.783 us, fsync 0.1186 and 0.1205 ms. Linux's: create 4.45 and
+4.33 us, unlink 3.12 and 3.10 us, stat 0.632 and 0.628 us, fsync 0.548 and 0.541 ms.
+
+Per sample (`receipts.py`), creates at or below 6.8 us, 6.8-15 us and above 15 us: before 11, 23
+and 6 of 40; after 27, 6 and 7 of 40. The after half's 7 samples above 15 us are 7, 16, 29 and 38
+at 16.5-17.6 us with 94-99 device writes during the sample, 23 at 20.4 us with 527, and 22 and 28
+at 27.2 and 27.9 us with 656 and 678.
+
+### Prediction errors
+
+| Row | Predicted | Rig | Predicted verdict | Rig verdict |
+|---|---|---|---|---|
+| disk.create | after: no sample above 15 us, at least 32 of 40 at or below 6.8 us, paired median 1.25-1.50 with the upper end at or below 1.65; before 2.0-2.9 with 5-13 fast, low end 1.55-1.9 | after: 7 above 15 us, 27 at or below 6.8 us, 1.410 with upper end 1.590; before 2.428 with 11 fast, low end 1.859 | moved down | moved down |
+| disk.unlink | after 0.80-0.95, no change | 0.816, interval below the before half's | no change | moved down |
+| disk.stat | no change | 1.285 -> 1.245 | no change | no change |
+| disk.fsync | no change | 0.240 -> 0.217 | no change | no change |
+
+The create verdict matches, but its basis does not. **The rig's tail is not gone**: 7 of 40 after
+samples are above 15 us, against 4 of 24 in rig check 4 and 0 of 96 in the simulator with fix 2.
+The paired median and its interval moved because fix 1 removed most of the slow group (27 fast
+samples against the before half's 11), and the tail samples fell in different rounds. Fix 2
+removes a real over-charge (a tree edit charged up to 1.5 million blocks of the frozen
+generation's debt; its host test fails on the old code), and in the simulator that over-charge
+was the tail's whole cause, but on the rig it is not, or not the only one. The rig's tail has two
+shapes: a checkpoint writing 527-678 blocks during the creates (20-28 us), as before, and a
+smaller one with about 95 writes (16-18 us), which rig check 4 showed once (sample 23, 93 writes,
+18.2 us). Neither is attributed yet; the next step is a profile sitting at this head with the
+per-sample BreenFS spans and the freeze trigger sites, the instrument that named the simulator's
+cause.
+
+Unlink moved down against the prediction of no change: its after samples are 2.2-3.0 us in 30 of
+40 and 5.4-17.7 us in 10 (each with 272-527 device writes during the sample: a checkpoint), against
+the before half's 2.4-3.7 us in 35 and 7.7-15.4 us in 5. The paired median follows the fast samples,
+which are faster in the after half; that the fixes cause it (fix 1 removed the setattr settles in the
+unlink phase) is not attributed, and the after half has twice the slow unlinks.
+
+## Decision (DEV-307(4))
+
+Create moved and no row moved up, so fix 1, the simulator fix and fix 2 are carved into a ready
+PR to main (`fs/breenfs-front-3-20261208`). Deviation from the brief, in one sentence: fix 2 is
+carved as an accounting fix with its own failing test, not as the tail's fix, because the rig shows
+the tail remaining.
