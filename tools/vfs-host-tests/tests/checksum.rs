@@ -180,6 +180,27 @@ fn corrupt_descendant_mounts_writable_until_first_observation() {
     fs.shutdown("checksum-preexisting-node", u64::MAX).unwrap();
 }
 
+// A latched mount resets its pathname cache view, so an O_CREAT open's probe
+// reads an uncached final name absent and reaches create_open. Defect caught: a
+// create that refused with EROFS before looking the name up made
+// open(existing, O_RDONLY|O_CREAT) fail where a plain lookup opens the file.
+#[test]
+fn a_latched_mount_reports_an_existing_name_before_erofs() {
+    let image = image_target(150, 360);
+    image.disk.bytes.lock().unwrap()[image.leaf * BLOCK_SIZE + NODE_SIZE - 1] ^= 1;
+    let fs = mount(&image);
+    assert_eq!(fs.getattr(image.target), Err(Errno(EIO)));
+    assert_eq!(fs.read_only(), Ok(true));
+    let root = fs.root().unwrap();
+    let existing = fs.create_open(root, b"good", NodeKind::Regular,
+        &|_| panic!("an existing name is not checked"), &mut |_| panic!("an existing name is not prepared"));
+    assert_eq!(existing, Err(Errno(EEXIST)), "the name before EROFS");
+    let absent = fs.create_open(root, b"absent", NodeKind::Regular,
+        &|_| Ok(InodeAttrs::new(0o100600, 0, 0)), &mut |_| panic!("a latched mount prepares nothing"));
+    assert_eq!(absent, Err(Errno(EROFS)), "an absent name is still refused");
+    fs.shutdown("checksum-create-open-latched", u64::MAX).unwrap();
+}
+
 #[test]
 fn unlink_in_healthy_directory_with_an_unrelated_corrupt_leaf() {
     let image = image_target(150, 360);

@@ -279,6 +279,34 @@ fn a_lazy_private_mmap_uses_the_open_inode_after_journal_recovery() {
     assert_eq!(binding.load(PAGE), Ok(2));
 }
 
+// #3624: a mount charges its inode cache to a budget. When that budget was
+// the process's, a mount on another test thread that filled it left this
+// mount's inode uncached, and the lazy publication declined (Ok(false)).
+#[test]
+fn a_lazy_private_mmap_publishes_while_another_thread_fills_the_inode_budget() {
+    use crate::breenfs::vfs::measurement::with_inode_budget_full;
+    use crate::memory::file_map::bind_unpopulated;
+    use std::sync::mpsc::channel;
+
+    let (filled, full) = channel();
+    let (release, released) = channel::<()>();
+    let holder = std::thread::spawn(move || with_inode_budget_full(|| {
+        filled.send(()).unwrap();
+        released.recv().unwrap();
+    }));
+    full.recv().unwrap();
+    let (fs, _disk, node) = fixture(&numbered(2, 0));
+    let mut binding = None;
+    let published = fs.try_publish_lazy_private(&node, &mut |_| {
+        binding = Some(bind_unpopulated(node.clone(), 2 * PAGE));
+        Ok(())
+    });
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(published, Ok(true), "another thread's mounts took this mount's inode cache");
+    assert!(binding.is_some());
+}
+
 // E3-11 (9.2, 9.4): a fault on an absent page below EOF fills it, with the
 // aligned 16-page cluster around it, and maps the file's bytes. Before E3-11
 // the fault was absent_bound's SIGBUS, which is red.

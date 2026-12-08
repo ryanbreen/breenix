@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -11,6 +12,9 @@ from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# The driver asks scripts/breenix-cc for its tool directory; mocks of
+# subprocess.run hand that one call to the real run.
+REAL_RUN = subprocess.run
 RUNNER = ROOT / "scripts/host-checks.py"
 
 
@@ -313,6 +317,127 @@ class Arm64InputTests(unittest.TestCase):
                 driver.arm64_test_programs(programs)
 
             self.assertEqual(cargo_archives, [str(archive)])
+
+    def test_the_checkout_libc_is_built_and_cleaned_under_the_userspace_lock(self):
+        # boot-interactive.sh hands build-toolchain.sh the checkout's own libc.a, which
+        # it copies under build.sh's lock; the driver's writes there must hold it too.
+        import fcntl
+        path = ROOT / "toolchain/tests/host-check.py"
+        spec = importlib.util.spec_from_file_location("host_input_driver_lock", path)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "userspace-build.lock"
+            held = []
+
+            def run(command, **kwargs):
+                if Path(str(command[0])).name == "breenix-cc":
+                    return REAL_RUN(command, **kwargs)
+                probe = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append((Path(str(command[0])).name, False))
+                except BlockingIOError:
+                    held.append((Path(str(command[0])).name, True))
+                finally:
+                    os.close(probe)
+                return driver.subprocess.CompletedProcess(command, 0)
+
+            env = {k: v for k, v in os.environ.items() if k != "BREENIX_USERSPACE_BUILD_LOCK"}
+            env["BREENIX_CC_CLANG"] = "/bin/sh"
+            with (
+                patch.object(driver, "USERSPACE_BUILD_LOCK", lock),
+                patch.object(driver, "llvm_tools", return_value=(Path(directory) / "clang", None)),
+                patch.object(driver.subprocess, "run", side_effect=run),
+                patch.dict(os.environ, env, clear=True),
+            ):
+                driver.build_libc("aarch64-breenix")
+                driver.build_libc("aarch64-breenix", target_dir=Path(directory) / "private")
+
+        python = Path(sys.executable).name
+        self.assertEqual(held, [("cargo", True), (python, True), ("cargo", False)])
+
+    def test_a_lock_inherited_through_a_symlinked_checkout_is_not_taken_again(self):
+        # build-lock.py exports the path as given; the driver resolves its checkout.
+        # A second flock on the same file from this process would wait on itself.
+        import fcntl
+        path = ROOT / "toolchain/tests/host-check.py"
+        spec = importlib.util.spec_from_file_location("host_input_driver_alias", path)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+
+        with tempfile.TemporaryDirectory() as directory:
+            real = Path(directory) / "repo"
+            (real / "target").mkdir(parents=True)
+            alias = Path(directory) / "alias"
+            alias.symlink_to(real)
+            lock = real / "target/userspace-build.lock"
+            holder = os.open(alias / "target/userspace-build.lock", os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            real_flock = fcntl.flock
+            commands = []
+
+            def run(command, **kwargs):
+                if Path(str(command[0])).name == "breenix-cc":
+                    return REAL_RUN(command, **kwargs)
+                commands.append(Path(str(command[0])).name)
+                return driver.subprocess.CompletedProcess(command, 0)
+
+            try:
+                with (
+                    patch.object(driver, "USERSPACE_BUILD_LOCK", lock),
+                    patch.object(driver, "llvm_tools",
+                                 return_value=(Path(directory) / "clang", Path(directory) / "ld.lld")),
+                    patch.object(driver.subprocess, "run", side_effect=run),
+                    # A wait here is the deadlock: fail instead of blocking.
+                    patch.object(driver.fcntl, "flock",
+                                 side_effect=lambda fd, op: real_flock(fd, op | fcntl.LOCK_NB)),
+                    patch.dict(os.environ, {"BREENIX_CC_CLANG": "/bin/sh",
+                                            "BREENIX_USERSPACE_BUILD_LOCK":
+                                            str(alias / "target/userspace-build.lock")}),
+                ):
+                    driver.build_libc("aarch64-breenix")
+            finally:
+                os.close(holder)
+
+        self.assertEqual(commands, ["cargo", Path(sys.executable).name])
+
+    def test_the_checkout_libc_is_cleaned_with_build_sh_tools_not_llvm_clang(self):
+        # LLVM_CLANG may name a Clang with no llvm-ar beside it (Apple's /usr/bin/clang);
+        # build.sh cleans this archive with breenix-cc's tool directory.
+        path = ROOT / "toolchain/tests/host-check.py"
+        spec = importlib.util.spec_from_file_location("host_input_driver_tools", path)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+
+        with tempfile.TemporaryDirectory() as directory:
+            tools = Path(directory) / "llvm/bin"
+            tools.mkdir(parents=True)
+            shim = tools / "clang"
+            shim.write_text("#!/bin/sh\n[ \"$1\" = -print-resource-dir ] && echo /nonexistent\n")
+            shim.chmod(0o755)
+            cleaned = []
+
+            def run(command, **kwargs):
+                if Path(str(command[0])).name == "breenix-cc":
+                    return REAL_RUN(command, **kwargs)
+                if Path(str(command[0])).name != "cargo":
+                    cleaned.append(Path(command[command.index("--tool-dir") + 1]))
+                return driver.subprocess.CompletedProcess(command, 0)
+
+            with (
+                patch.object(driver, "USERSPACE_BUILD_LOCK", Path(directory) / "u.lock"),
+                patch.object(driver, "llvm_tools",
+                             return_value=(Path("/usr/bin/clang"), Path(directory) / "ld.lld")),
+                patch.object(driver.subprocess, "run", side_effect=run),
+                patch.dict(os.environ, {"BREENIX_CC_CLANG": str(shim),
+                                        "LLVM_CLANG": "/usr/bin/clang"}),
+            ):
+                os.environ.pop("BREENIX_USERSPACE_BUILD_LOCK", None)
+                driver.build_libc("aarch64-breenix")
+
+        self.assertEqual(cleaned, [tools])
 
 
 class CoverageTests(unittest.TestCase):
