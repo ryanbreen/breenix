@@ -164,8 +164,9 @@ struct Install<'a> {
 impl super::address_space::PageInstall for Install<'_> {
     type Frame = PhysFrame<Size4KiB>;
 
-    /// The fault installs under the mapping lock shared, so it reads without
-    /// waiting for a fork's claim (`leaf_under_mapping_lock`).
+    /// The fault installs under the mapping lock shared, which excludes a
+    /// fork's copy, so it reads without the copy wait
+    /// (`leaf_under_mapping_lock`).
     fn mapped(&self, address: u64) -> bool {
         self.table.leaf_under_mapping_lock(Page::containing_address(VirtAddr::new(address))).is_some()
     }
@@ -209,8 +210,8 @@ pub(crate) fn reserved_page_absent(
 /// Whether `address` lies in a VMA whose pages `map_prepared_frames` is still
 /// installing, in a page it has not installed yet: the access is retried until
 /// it has. The caller holds the mapping lock (a fault shared, a populating
-/// madvise exclusive), so the lookup does not wait for a fork's claim
-/// (`leaf_under_mapping_lock`).
+/// madvise exclusive), which excludes a fork's copy, so the lookup skips
+/// the copy wait (`leaf_under_mapping_lock`).
 pub(crate) fn reserved_and_absent(
     table: &super::process_memory::ProcessPageTable,
     vma: Option<&super::vma::Vma>,
