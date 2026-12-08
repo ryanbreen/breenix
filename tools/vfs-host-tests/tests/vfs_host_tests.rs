@@ -1196,6 +1196,40 @@ fn getcwd_walk_names_each_ancestor() {
 }
 
 #[test]
+fn parent_name_scans_a_parent_once_and_rescans_when_the_name_moves() {
+    use crate::vfs::names::{parent_name, scan_test::count};
+    let disk = Fixture::new();
+    let fs = Ext2Adapter::new(disk.pin());
+    let root = fs.root().unwrap();
+    let a = fs.create(root, b"first", NewNode::Directory { attrs: attrs(0o755) }).unwrap();
+    // The directories a run leaves beside the one being named.
+    for n in 0..40 {
+        let name = format!("artifacts-{n:02}");
+        fs.create(a, name.as_bytes(), NewNode::Directory { attrs: attrs(0o755) }).unwrap();
+    }
+    let b = fs.create(a, b"second", NewNode::Directory { attrs: attrs(0o755) }).unwrap();
+    let node = fs.open(b).unwrap();
+    let named = |expected: &[u8]| {
+        let mut found = None;
+        let scans = count(|| found = Some(parent_name(&node).unwrap()));
+        let (parent, name) = found.unwrap();
+        assert_eq!((parent.ino, name.as_slice()), (a, expected));
+        scans
+    };
+    assert_eq!(named(b"second"), 1, "the first call scans the parent");
+    assert_eq!(named(b"second"), 0, "the next call takes the confirmed hint");
+    // The hint's name moves away, and another directory takes it: the lookup
+    // finds that directory, so the hint is refused and the parent is scanned.
+    let rename = |from: &[u8], to: &[u8]| {
+        fs.rename(a, from, a, to, RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    };
+    rename(b"second", b"moved");
+    rename(b"artifacts-00", b"second");
+    assert_eq!(named(b"moved"), 1, "a stale hint costs one scan");
+    assert_eq!(named(b"moved"), 0);
+}
+
+#[test]
 fn live_check_reads_metadata_and_propagates_device_errors() {
     use crate::block::{BlockDevice, BlockError};
     use std::sync::{Arc, Mutex};
