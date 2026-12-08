@@ -10382,6 +10382,36 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         };
         Ok(Box::try_new(transfer).map_err(|_| Errno(ENOMEM))?)
     }
+    fn try_publish_lazy_private(
+        &self,
+        node: &Arc<VNode>,
+        bind: &mut dyn FnMut(bool) -> Result<(), Errno>,
+    ) -> Result<bool, Errno> {
+        if !self.inner.writable || self.inner.overlay.get().is_some() {
+            return Ok(false);
+        }
+        self.check_node(node)?;
+        #[cfg(not(test))]
+        let _gate = node.map.allow_mapping_binding().map_err(Errno)?;
+        let mut state = self.foreground_lock_raw()?;
+        // A front-end inode overrides the materialized inode cache.
+        if state.refresh.contains(&node.ino) || state.files.front_inode(node.ino).is_some() {
+            return Ok(false);
+        }
+        let Some(inode) = state.inodes.get(node.ino) else { return Ok(false) };
+        if inode.created_generation != node.incarnation || kind(inode.mode)? != NodeKind::Regular {
+            return Ok(false);
+        }
+        state.writable()?;
+        let Some(entry) = state.nodes.get_mut(&node.ino) else { return Ok(false) };
+        if entry.node.as_ptr() != Arc::as_ptr(node) {
+            return Ok(false);
+        }
+        node.map.resync_unbound(inode.size);
+        bind(false)?;
+        self.pin_mapping(entry, node);
+        Ok(true)
+    }
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Setattr, CostPhase::Operation);
@@ -11616,6 +11646,19 @@ struct Mapping<W: Wait + 'static> {
     writable: bool,
     staged_generation: Cell<Option<u64>>,
 }
+impl<W: Wait + 'static> BreenFs<W> {
+    fn pin_mapping(&self, entry: &mut NodeState, node: &Arc<VNode>) {
+        if entry.links != 0 {
+            entry.mapped = Some(node.clone());
+        }
+        // A store or unbind wakes the worker for new work. Wake it here
+        // only if work was already pending (DEV-286 6).
+        self.inner.signal.mappings.store(true, Ordering::Release);
+        if node.map.writeback_pending() || node.map.eviction_pending() {
+            self.inner.signal.worker.wake();
+        }
+    }
+}
 impl<W: Wait + 'static> MappingIo for Mapping<W> {
     fn as_any(&self) -> &dyn core::any::Any {
         self
@@ -11661,17 +11704,7 @@ impl<W: Wait + 'static> MappingIo for Mapping<W> {
         bind(false)?;
         if self.writable {
             let entry = state.nodes.get_mut(&self.node.ino).ok_or(Errno(EIO))?;
-            if entry.links != 0 {
-                entry.mapped = Some(self.node.clone());
-            }
-            // The worker's next pass services the new binding. Wake it only
-            // for work already waiting: a store or an unbind wakes it for
-            // the work it makes, and a wake with nothing to do switches the
-            // sleeping worker in beside every mmap (DEV-286 6).
-            self.fs.inner.signal.mappings.store(true, Ordering::Release);
-            if self.node.map.writeback_pending() || self.node.map.eviction_pending() {
-                self.fs.inner.signal.worker.wake();
-            }
+            self.fs.pin_mapping(entry, &self.node);
         }
         Ok(())
     }

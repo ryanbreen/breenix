@@ -72,6 +72,9 @@ deferred admission.
   vary the hard limit and background trigger independently for attribution.
   `BREENFS_SIM_OVERLAP=0` runs the worker serially, charging publication delay
   elsewhere on the same foreground timeline, so compare whole-row latency in that control.
+- `BREENFS_SIM_MMAP_TRANSFER=1`: in `sitting --cases file-map`, measure the
+  transfer path for comparison with direct lazy mapping publication. The
+  simulator reports the filesystem cost and counts direct publications.
 
 Calibration results and their explanations are in `calibration.json`; design notes and
 deviations are in `docs/plans/breenfs-v2/NOTES.md`.

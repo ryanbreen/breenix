@@ -123,6 +123,16 @@ pub fn sys_mmap(
         return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
     };
 
+    if !fixed && flags.bits() & 3 == 2 && !crate::memory::file_map::mmap_populates(flags.bits(), false) {
+        if let Some((_, handle, may_write)) = &file {
+            match map_lazy_private(handle, &address_space, addr, length, prot, flags, offset / PAGE_SIZE, *may_write) {
+                Ok(Some(start)) => return SyscallResult::Ok(start),
+                Ok(None) => {}
+                Err(errno) => return SyscallResult::Err(errno),
+            }
+        }
+    }
+
     // Choose the region under the mapping lock, then release it: the frames
     // are allocated and zeroed with no lock held, and map_prepared_frames maps
     // them under the lock a chunk at a time, re-checking the region and the
@@ -398,6 +408,70 @@ fn free_hint(space: &crate::memory::address_space::SpaceMut<'_>, addr: u64, leng
         && !range_is_mapped(space, start, end)
         && !super::memory_common::placement_pending(space, start, end))
     .then_some(start)
+}
+
+/// The filesystem can publish this binding from the open node, with no
+/// transfer or eager population. Choose and install its address under one
+/// mapping guard, while the filesystem still excludes changes to the file.
+#[allow(clippy::too_many_arguments)]
+fn map_lazy_private(
+    handle: &Arc<VNode>,
+    address_space: &crate::memory::address_space::AddressSpace,
+    addr: u64,
+    length: u64,
+    prot: Protection,
+    flags: MmapFlags,
+    pgoff: u64,
+    may_write: bool,
+) -> Result<Option<u64>, u64> {
+    use crate::memory::file_map;
+    use crate::syscall::errno::{EAGAIN, ENOMEM};
+
+    let mut placed = None;
+    let mut has_future_locks = false;
+    let result = handle.filesystem.try_publish_lazy_private(handle, &mut |append_only| {
+        let space = &mut address_space.change_current();
+        if space.tables.memory_locks.future {
+            has_future_locks = true;
+            return Err(Errno(EAGAIN));
+        }
+        if !within_limits(space, length, (0, 0), prot, flags) {
+            return Err(Errno(ENOMEM));
+        }
+        space.mapping.vmas.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+        let hint = space.mapping.mmap_hint;
+        let start = free_hint(space, addr, length)
+            .or_else(|| place_below_hint(space, length))
+            .ok_or(Errno(ENOMEM))?;
+        let end = start + length;
+        super::memory_common::release_placement(space, start, end);
+        let mut vma = Vma::new(VirtAddr::new(start), VirtAddr::new(end), prot, flags);
+        let binding = space.tables.table.as_deref().and_then(|table| {
+            file_map::bind(
+                handle.clone(),
+                crate::process::ProcessId::new(crate::memory::address_space::current_pid()),
+                table,
+                &vma,
+                pgoff,
+                may_write && !append_only,
+                None,
+                false,
+            ).ok()
+        });
+        let Some(binding) = binding else {
+            space.mapping.mmap_hint = hint;
+            return Err(Errno(ENOMEM));
+        };
+        vma.backing = Some(binding);
+        space.push_vma(vma);
+        placed = Some(start);
+        Ok(())
+    });
+    if has_future_locks {
+        return Ok(None);
+    }
+    result.map_err(u64::from)?;
+    Ok(placed)
 }
 
 /// What `unmap_range` does with the page tables the removed range leaves

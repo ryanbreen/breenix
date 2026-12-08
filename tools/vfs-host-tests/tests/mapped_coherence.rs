@@ -13,6 +13,10 @@ use std::sync::{Arc, Mutex};
 const PAGE: u64 = 4096;
 
 fn fixture(bytes: &[u8]) -> (Arc<BreenFs<NoWait>>, Arc<Disk>, Arc<VNode>) {
+    fixture_with_journal(bytes, false)
+}
+
+fn fixture_with_journal(bytes: &[u8], journal: bool) -> (Arc<BreenFs<NoWait>>, Arc<Disk>, Arc<VNode>) {
     let disk = Arc::new(Disk { bytes: Mutex::new(vec![0; 64 * 1024 * 1024]), writable: true });
     let sb = Superblock { fs_uuid: [0x48; 16], generation: 1, slot: 1,
         total_blocks: 16384, global_reserve: 4096, next_root_id: 2,
@@ -22,6 +26,10 @@ fn fixture(bytes: &[u8]) -> (Arc<BreenFs<NoWait>>, Arc<Disk>, Arc<VNode>) {
     if !bytes.is_empty() { files.write(disk.as_ref(), ino, 0, bytes, Time::default()).unwrap(); }
     files.fsync(disk.as_ref(), &mut Committer::format(sb)).unwrap();
     drop(files);
+    if journal {
+        let chosen = crate::breenfs::recover::recover(disk.as_ref(), true).unwrap();
+        crate::breenfs::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    }
     let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), 71, 1).unwrap();
     let node = fs.open(ino).unwrap();
     (fs, disk, node)
@@ -252,6 +260,23 @@ fn a_lazy_mmap_populates_no_page() {
     assert_eq!(node.map.cache_counts().0, 64, "an eager mmap left pages absent");
     assert_eq!(node.map.population_claims(), 1, "eager mmap lost its claim before publication");
     drop(population);
+}
+
+#[test]
+fn a_lazy_private_mmap_uses_the_open_inode_after_journal_recovery() {
+    use crate::memory::file_map::{bind_unpopulated, HostTable};
+
+    let (fs, _disk, node) = fixture_with_journal(&numbered(2, 0), true);
+    let mut binding = None;
+    assert_eq!(fs.try_publish_lazy_private(&node, &mut |append_only| {
+        assert!(!append_only);
+        binding = Some(bind_unpopulated(node.clone(), 2 * PAGE));
+        Ok(())
+    }), Ok(true));
+    assert_eq!(node.map.cache_counts().0, 0);
+    let binding = binding.unwrap();
+    assert!(binding.fault(&mut HostTable::default(), PAGE, read_only(), 2).is_ok());
+    assert_eq!(binding.load(PAGE), Ok(2));
 }
 
 // E3-11 (9.2, 9.4): a fault on an absent page below EOF fills it, with the
