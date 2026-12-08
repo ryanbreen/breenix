@@ -91,6 +91,9 @@ pub struct Counters {
     pub fg_lock_attempts: u64,
     pub fg_lock_waits: u64,
     pub fg_lock_wait_ns: u64,
+    /// Foreground mount-lock waits longer than `LONG_WAIT_NS`, and their time.
+    pub fg_lock_long_waits: u64,
+    pub fg_lock_long_wait_ns: u64,
     pub worker_holds: u64,
     pub worker_hold_ns: u64,
     /// Foreground mount-lock holds and their virtual time, device waits
@@ -155,6 +158,11 @@ pub struct Engine {
     pub epoch: u64,
     /// Reads the mounted filesystem's worker epoch.
     pub epoch_probe: Option<Box<dyn Fn() -> u64>>,
+    /// The mounted filesystem's commit signal (the address its
+    /// `CommitWait` events carry) and its waiters' epoch.
+    pub waiter_probe: Option<(usize, Box<dyn Fn() -> u64>)>,
+    /// Overlap mode: the waiters' epoch the parked foreground waits past.
+    fg_waiting: Option<u64>,
 }
 
 impl Engine {
@@ -189,7 +197,24 @@ impl Engine {
             timer: u64::MAX,
             epoch: 0,
             epoch_probe: None,
+            waiter_probe: None,
+            fg_waiting: None,
         }
+    }
+    /// On the worker thread, holding no lock: whether the parked
+    /// foreground's wait has been woken (its signal's epoch moved).
+    fn waiter_woken(&mut self) -> bool {
+        if self.hold_start.is_some() || !self.private_holds.is_empty() || overlap::this_thread() != Line::Wk {
+            return false;
+        }
+        let moved = match (self.fg_waiting, self.waiter_probe.as_ref()) {
+            (Some(epoch), Some((_, probe))) => probe() != epoch,
+            _ => false,
+        };
+        if moved {
+            self.fg_waiting = None;
+        }
+        moved
     }
     fn base(&mut self) -> &mut u64 {
         match self.line {
@@ -355,6 +380,11 @@ pub mod overlap {
     pub fn worker() -> Worker {
         STATE.lock().unwrap().worker
     }
+    /// Baton handoffs so far, readable without the baton's mutex.
+    static HANDOFFS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    pub fn handoffs() -> u64 {
+        HANDOFFS.load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn set_worker(worker: Worker) {
         STATE.lock().unwrap().worker = worker;
     }
@@ -390,6 +420,7 @@ pub mod overlap {
             let mut state = STATE.lock().unwrap();
             state.turn = other;
             state.handoffs += 1;
+            HANDOFFS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             state.stood = stood.unwrap_or(at);
             if blocked {
                 state.blocked_run += 1;
@@ -465,6 +496,7 @@ pub mod overlap {
         let mut state = STATE.lock().unwrap();
         state.turn = Line::Fg;
         state.handoffs += 1;
+        HANDOFFS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         state.stood = at;
         state.blocked_run = 0;
         CV.notify_all();
@@ -531,12 +563,22 @@ pub fn install() {
     });
 }
 
+/// A foreground mount-lock wait longer than this is counted apart: a wait
+/// behind a worker's long hold rather than behind another short one.
+const LONG_WAIT_NS: u64 = 100_000;
+
 fn observe(event: Event) {
     let parked = matches!(event, Event::CommitWait { .. });
+    let mut wake_fg = false;
     ENGINE.with(|engine| {
         let mut engine = engine.borrow_mut();
         engine.charge_event();
         match event {
+            Event::CommitWait { signal, epoch } if engine.line == Line::Fg && overlap::this_thread() == Line::Fg => {
+                if engine.waiter_probe.as_ref().is_some_and(|&(waited, _)| waited == signal) {
+                    engine.fg_waiting = Some(epoch);
+                }
+            }
             Event::MountAttempt(_) if engine.line == Line::Fg => {
                 engine.c.fg_lock_attempts += 1;
                 let at = engine.now();
@@ -545,6 +587,10 @@ fn observe(event: Event) {
                     engine.fg += wait;
                     engine.c.fg_lock_waits += 1;
                     engine.c.fg_lock_wait_ns += wait;
+                    if wait > LONG_WAIT_NS {
+                        engine.c.fg_lock_long_waits += 1;
+                        engine.c.fg_lock_long_wait_ns += wait;
+                    }
                 }
             }
             Event::Acquire(_) if engine.line == Line::Fg => {
@@ -566,6 +612,7 @@ fn observe(event: Event) {
                     slot.0 += 1;
                     slot.1 += end - start;
                 }
+                wake_fg = engine.waiter_woken();
             }
             Event::Acquire(_) if engine.line == Line::Wk => {
                 if engine.hold_start.is_none() {
@@ -605,6 +652,7 @@ fn observe(event: Event) {
                     }
                     engine.holds.push((start, end));
                 }
+                wake_fg = engine.waiter_woken();
             }
             // The foreground's wake of the worker is stamped at the first
             // mount-lock release after it: the worker's pass starts from there.
@@ -632,6 +680,15 @@ fn observe(event: Event) {
     // A commit wait: crash mode runs the commit worker here (world::on_park).
     if parked {
         super::world::park();
+        with(|engine| engine.fg_waiting = None);
+    }
+    // The worker woke the parked foreground: in the kernel it runs from the
+    // wake on its own CPU, so the turn goes to it here rather than at the
+    // worker's next device call or the end of its pass.
+    if wake_fg {
+        let at = with(|engine| engine.now());
+        overlap::set_worker(overlap::Worker::Suspended(at));
+        overlap::hand(false);
     }
 }
 

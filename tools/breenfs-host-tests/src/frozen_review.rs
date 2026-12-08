@@ -661,10 +661,32 @@ fn e1_15b_parking_leaves_the_worker_to_its_retry_delay() {
 // with N+1's record attached and the mount writable.
 #[test]
 fn e1_15b_refused_replay_copy_restarts_the_replay() {
+    refused_replay_copy_restarts(super::measurement::ReplayMode::Shares);
+}
+
+// Design 6.1: the same refusals in the worker's replay without the mount
+// lock. A refused round parks its segments; the next pass restarts from N's
+// installed view and applies the parked segments again, then the log.
+#[test]
+fn refused_off_lock_replay_restarts_the_replay() {
+    refused_replay_copy_restarts(super::measurement::ReplayMode::Deferred);
+}
+
+/// One replay step in `mode`: a holder's share, or the worker's replay
+/// without the lock. Whether the replay completed.
+fn replay_step(fs: &Fs, mode: super::measurement::ReplayMode) -> bool {
+    match mode {
+        super::measurement::ReplayMode::Shares => fs.inner.state.lock().materialize(),
+        _ => super::measurement::replay_away(fs).is_ok() && !fs.inner.state.lock().replaying(),
+    }
+}
+
+fn refused_replay_copy_restarts(mode: super::measurement::ReplayMode) {
     use super::dirty_heap_bound::{refuse_allocation, sweep_allocation};
     // Ordinal 0 counts the second share's allocations without refusing one.
     let case = |ordinal: usize| -> usize {
         let (disk, fs) = mount(image(16384, 64, &[(b"file", 2, b'A')]), true, 2_415_156_096);
+        super::measurement::set_replay_mode(&fs, mode);
         let node = open(&fs, b"file");
         assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
         let (live, handle) = (fs.clone(), node.clone());
@@ -673,11 +695,10 @@ fn e1_15b_refused_replay_copy_restarts_the_replay() {
             live.create(ROOT_DIR, b"next-file", regular()).unwrap();
         });
         // Replay starts by reading the stored inode for the accepted write.
-        let (done, refused) = refuse_allocation(Inode::default().encode().len(), 1,
-            || fs.inner.state.lock().materialize());
+        let (done, refused) = refuse_allocation(Inode::default().encode().len(), 1, || replay_step(&fs, mode));
         assert!(refused && !done, "the first replay share was not refused");
         assert!(fs.inner.state.lock().next_files.is_none(), "the refused share kept its copy");
-        let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
+        let (done, points) = sweep_allocation(ordinal, || replay_step(&fs, mode));
         // Read before any foreground call, which helps the replay along.
         let attached = fs.inner.state.lock().files.log.is_some();
         let context = (ordinal, points, done, fs.failure());
@@ -910,6 +931,10 @@ enum Sweep {
     // Review C6 on #3362: N+1 opens and closes an inode, whose records
     // replay onto N's installed view.
     ReplayOpen,
+    // Design 6.1: `Replay` and `ReplayOpen` in the worker's replay without
+    // the mount lock (they sweep holders' shares).
+    ReplayAway,
+    ReplayAwayOpen,
     // Review C6: retention moves a touched inode's times into the open
     // generation's touch map.
     RetainTouch,
@@ -931,6 +956,8 @@ const SWEEPS: &[Sweep] = &[
     Sweep::Publish,
     Sweep::Replay,
     Sweep::ReplayOpen,
+    Sweep::ReplayAway,
+    Sweep::ReplayAwayOpen,
     Sweep::RetainTouch,
     Sweep::Catalogue,
     Sweep::ExtendingWrite,
@@ -953,6 +980,12 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
     const NEXT: &[u8] = b"later write";
     let base = image(16384, 64, &[(b"file", 2, b'A'), (b"victim", 0, 0)]);
     let (disk, fs) = mount(base, true, 2_415_156_090);
+    let mode = match case {
+        Sweep::Replay | Sweep::ReplayOpen => super::measurement::ReplayMode::Shares,
+        Sweep::ReplayAway | Sweep::ReplayAwayOpen => super::measurement::ReplayMode::Deferred,
+        _ => super::measurement::ReplayMode::Away,
+    };
+    super::measurement::set_replay_mode(&fs, mode);
     if matches!(case, Sweep::Edit(NamespaceEdit::DeleteRoot)) {
         fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
     }
@@ -1003,7 +1036,7 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
             }
             points
         }
-        Sweep::Replay => {
+        Sweep::Replay | Sweep::ReplayAway => {
             let (live, handle) = (fs.clone(), node.clone());
             commit_with(&fs, "publication", true, move || {
                 assert!(live.inner.state.lock().pending.is_some());
@@ -1012,13 +1045,13 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
             });
             next = true;
             edited = Some((NamespaceEdit::Create, true));
-            let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
+            let (done, points) = sweep_allocation(ordinal, || replay_step(&fs, mode));
             // A refused share drops its copy; the replay restarts from N's
             // installed view (DEV-88(3)), and the publication below finishes it.
             assert!(done || (1..=points).contains(&ordinal), "the write and create fit in one replay share");
             points
         }
-        Sweep::ReplayOpen => {
+        Sweep::ReplayOpen | Sweep::ReplayAwayOpen => {
             let (live, handle) = (fs.clone(), node.clone());
             commit_with(&fs, "publication", true, move || {
                 assert!(live.inner.state.lock().pending.is_some());
@@ -1029,7 +1062,7 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
                 assert!(live.inner.state.lock().files.log.as_ref().is_some_and(|log| !log.is_empty()));
             });
             next = true;
-            let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
+            let (done, points) = sweep_allocation(ordinal, || replay_step(&fs, mode));
             assert!(done || (1..=points).contains(&ordinal), "the write, open and close fit in one replay share");
             points
         }
@@ -1157,7 +1190,7 @@ fn e1_15b_allocation_point_sweep() {
     let mut failures = Vec::new();
     for (index, case) in SWEEPS.iter().enumerate() {
         let points = child(index, 0).unwrap_or_else(|error| panic!("{case:?} baseline: {error}"));
-        assert!(points != 0 || matches!(case, Sweep::Replay), "{case:?} made no allocations");
+        assert!(points != 0 || matches!(case, Sweep::Replay | Sweep::ReplayAway), "{case:?} made no allocations");
         println!("{case:?} has {points} allocation points");
         // Each ordinal is a process launch (about 4,100 across the 17 cases, a
         // minute). The default run refuses a deterministic sample of each

@@ -325,7 +325,14 @@ impl World {
             engine.epoch = measurement::worker_epoch(&probe);
             engine.state_lock = Some(measurement::state_lock(&fs));
             engine.epoch_probe = Some(Box::new(move || measurement::worker_epoch(&probe)));
+            let waiters = fs.clone();
+            engine.waiter_probe = Some((measurement::waiter_signal(&fs), Box::new(move || measurement::waiter_epoch(&waiters))));
         });
+        // `BREENFS_SIM_REPLAY_SHARES=1`: N+1's replay in holders' shares
+        // under the mount lock, as before design 6.1 (the A/B switch).
+        if std::env::var("BREENFS_SIM_REPLAY_SHARES").is_ok_and(|value| value == "1") {
+            measurement::set_replay_mode(&fs, measurement::ReplayMode::Shares);
+        }
         let overlap = overlap_mode().then(|| OverlapWorker::start(fs.clone()));
         Ok(Self {
             fs,
@@ -346,6 +353,7 @@ impl World {
         drop(self.overlap.take());
         engine::with(|engine| {
             engine.epoch_probe = None;
+            engine.waiter_probe = None;
             engine.state_lock = None;
         });
         let _ = mount::unmount(self.mount_id, true);
@@ -386,10 +394,12 @@ impl World {
         self.service();
         self.syscalls += 1;
         reset_parks();
+        super::counters::syscall_start();
         let start = engine::fg_now();
         engine::charge(costs::SYSCALL_NS);
         let result = engine::foreground(|| body(self));
         super::counters::add_syscall(label, engine::fg_now() - start);
+        super::counters::settle_handoffs();
         self.service();
         result
     }

@@ -433,6 +433,61 @@ or below 6 us. Iterations 79-93.
   4.96, stat 0.946, fsync 0.104 ms, walk 2.039 ms per 10,000; crash full 10,314/0; ENOSPC and
   faults 0 failures (`verify-a42855f3c/summary.txt`).
 
+## DEV-303 round (2026-12-07, evening)
+
+Brief: DEV-303(3), the checkpoint's apply and publication without the mount lock the
+foreground takes (Q16's answer), designed in design 6.1, built and measured in the
+simulator; then cancellation coverage at full scale; rig check 2 only when the summed pieces
+predict a create at or below 6 us. Iterations 94-106.
+
+- **Merge.** origin/main at 6070a2b14 (#3610, #3612, #3613: the orphan backlog asks for a
+  checkpoint), main's version of their files; commit_thread 5/5 and frozen_generation 18 pass
+  at the merge (3bdc846db).
+- **What the 0.3 us per acquisition was.** A per-call phase split (`sys.X.p0`/`.p1`/`.p2` in
+  the simulator) shows no per-call cost of a checkpoint beside the foreground. The rise was
+  one foreground call per install waiting 3.6-4.4 ms while the worker replayed N+1's record
+  (about 8,000 records, 98% of the time) in 8-record shares under the lock, retaking it at
+  once from its freeze loop.
+- **Design 6.1, built.** The worker takes the log's records in up to 4 rounds without the
+  lock (`ReplayLog::take_records` moves pages), applies the rest from a cursor at most 8
+  records a hold, swaps in the hold that applies the last record, then clears N's refresh
+  list in shares. A refusal parks the segments in `MountState` and the next pass restarts
+  from the seed (DEV-88(3)). A D8 funded mount keeps the shares path. Holds over 100 us that
+  remain: freeze and install (100-334 us) and the overlay prune at landing (0-174 us, Q18).
+- **Defects found on the way, fixed.** Two installs in three had no replay copy and fell
+  back to shares (the worker now makes it from the seed). A freeze that moved a full
+  front-end list did not wake the creates waiting on it, which slept 88-113 ms to the
+  preparation's grant settlement. The completion dropped N's front-end list (up to 16,225
+  records, 42-324 us) under the lock; the worker now holds a reference and drops it after.
+- **Simulator fidelity.** A foreground parked in a commit wait resumed only at the worker's
+  next device call or pass end; it now resumes when the worker, holding no lock, has moved
+  the wait's epoch. Without it a long CPU-only worker pass held the parked foreground until the pass ended (95.6 ms in one trace, iteration 99).
+  `locks.fg_mount_long_waits` counts foreground lock waits over 100 us.
+- **Switches.** `BREENFS_SIM_REPLAY_SHARES=1` runs the shares path in the simulator (the
+  A/B); host checks pick `measurement::ReplayMode` per mount (`Away`, `Shares`, `Deferred`).
+- **Pieces (final A/B, 3 alternating pairs, 24 samples each, load 15 -> 11).** Pooled sitting
+  medians off-lock against shares: namei 1.61 against 1.77 us, front create 3.09 against
+  2.95, write 3.65 against 3.55, front unlink 3.49 against 3.89, stat 1.31 against 1.27,
+  stat.cached 0.38 against 0.36. Off-lock by phase (no checkpoint, frozen, replay pending): namei
+  1.66, 1.66, 1.49; front create 2.98, 3.22, 2.92; write 3.67, 3.76, 3.55. Worker lock time
+  per sample 1.45 ms against 3.25 (max 2.94 against 47.2). The pairs do not separate any
+  piece at this host noise (stat.cached moves 0.30-0.38 us between sittings).
+- **Rig check 2 not taken.** The create's sum in the final A/B is 10.4 us (open 6.48: namei
+  1.61, front create 3.09, descriptor and syscall 1.78; write 3.65; close 0.31).
+- **Tools** (cache `dev303/`): `sit.sh NAME PAIRS ROUNDS side=bin[:ENV]`, `abs.py DIR SIDE...`
+  (pieces by phase and lock figures), `persit.py` (per sitting), `longwaits.py` (samples
+  with lock waits over 100 us and their holds), `bld.sh NAME [DIAG.py]`.
+- **Checks at the round's code state.** breenfs-host-tests 500 and vfs-host-tests 711 pass
+  (each with the 4 off-lock checks added); the simulator builds with 0 warnings; six kernel
+  builds exit 0 with no new warnings (`verify-dev303b/summary.txt`).
+- **Claim discipline.**
+
+  ```
+  claim-lint: scripts/claim-lint.py                          -> exit 1 (26 wording findings, reworded)
+  claim-lint: scripts/claim-lint.py                          -> exit 0
+  claim-lint: scripts/claim-lint.py --commit-msg <msg>       -> exit 0
+  ```
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

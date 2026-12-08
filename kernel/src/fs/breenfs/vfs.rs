@@ -218,6 +218,40 @@ pub mod measurement {
     }
     /// Replayed changes and refreshed inodes since the last take (x11c M2).
     pub fn take_materialized() -> u64 { MATERIALIZED.with(|n| n.replace(0)) }
+    /// The checkpoint's phase, for the simulator's per-call split (design
+    /// 6.1): 0 no checkpoint, 1 frozen (freeze to install), 2 installed with its
+    /// replay or refresh pending.
+    static PHASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    pub(super) fn phase(phase: u64) { PHASE.store(phase, core::sync::atomic::Ordering::Relaxed); }
+    pub fn checkpoint_phase() -> u64 { PHASE.load(core::sync::atomic::Ordering::Relaxed) }
+    /// Who replays N+1's record after an install, per mount (design 6.1).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u8)]
+    pub enum ReplayMode {
+        /// The worker, without the mount lock, at the end of the publication.
+        Away = 0,
+        /// Holders' shares under the mount lock, as before 6.1 and as a D8
+        /// funded mount still does: the simulator's A/B baseline.
+        Shares = 1,
+        /// The worker's replay, left to a later `replay_away` call, so a
+        /// check can act inside the window or refuse its allocations.
+        Deferred = 2,
+    }
+    pub fn set_replay_mode<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, mode: ReplayMode) {
+        fs.inner.replay_mode.store(mode as u8, core::sync::atomic::Ordering::Release);
+    }
+    pub(super) fn replay_mode<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> ReplayMode {
+        match fs.inner.replay_mode.load(core::sync::atomic::Ordering::Acquire) {
+            1 => ReplayMode::Shares,
+            2 => ReplayMode::Deferred,
+            _ => ReplayMode::Away,
+        }
+    }
+    /// The worker's off-lock replay (`replay_off_lock`), as its freeze loop
+    /// runs it.
+    pub fn replay_away<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> Result<(), crate::fs::errno::Errno> {
+        fs.replay_off_lock()
+    }
     pub(super) fn materialized() { MATERIALIZED.with(|n| n.set(n.get() + 1)); }
     // Host-only observations for coordinator E24 ledger 544. Disabled unless
     // the cost replay explicitly takes events; no guest code is generated.
@@ -398,6 +432,15 @@ pub mod measurement {
     /// kernel worker's wait sees it (tools/breenfs-sim schedules passes).
     pub fn worker_epoch<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
         fs.inner.signal.worker.epoch()
+    }
+    /// The mount's commit signal, by the address its `CommitWait` events
+    /// carry, and its waiters' epoch: a parked caller's wake, as the kernel's
+    /// wait sees it (tools/breenfs-sim resumes the parked foreground there).
+    pub fn waiter_signal<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> usize {
+        alloc::sync::Arc::as_ptr(&fs.inner.signal) as usize
+    }
+    pub fn waiter_epoch<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
+        fs.inner.signal.epoch()
     }
     /// The reservation ledger as an admission refusal reports it: blocks
     /// charged, the open generation's grant blocks, durable free blocks and
@@ -954,6 +997,10 @@ struct Mount<W: Wait + 'static> {
     // (`measurement::sync_waits_for_worker`).
     #[cfg(test)]
     host_sync_waits: AtomicBool,
+    // Host checks and the simulator: who replays after an install
+    // (`measurement::ReplayMode`).
+    #[cfg(test)]
+    replay_mode: core::sync::atomic::AtomicU8,
     mapping_passes: AtomicU64,
     mapping_pages_evicted: AtomicU64,
     mapping_requests_dropped: AtomicU64,
@@ -1100,6 +1147,14 @@ struct MountState<W: Wait + 'static> {
     publication_trim: Option<u64>,
     // The next record of the log the replay applies to `next_files`.
     replay_cursor: ReplayCursor,
+    // The commit worker owns the replay (design 6.1): it takes `next_files`
+    // and N+1's records and replays them without this lock, so holders do
+    // no replay share. Set at install, cleared at the swap or a failure.
+    replay_away: bool,
+    // N+1's records the worker took out of the log, oldest first, parked
+    // here after a refusal: a restart applies them again before the log
+    // (DEV-88(3)). Empty while the worker holds them, or with no refusal.
+    replay_segments: [ReplayLog; REPLAY_ROUNDS],
     // Frozen N whose preparation the heap refused, unchanged since its
     // freeze, until memory frees (DEV-88(3)). Its receipts keep waiting.
     parked: Option<Box<FrozenGeneration<W>>>,
@@ -1496,6 +1551,13 @@ type StaleViews<W> = (FilesView<W>, Option<Arc<FrozenPages>>, Option<FilesView<W
 /// install (x11c M2). A holder's own call records at most a few changes, so
 /// the replay still gains on the record.
 const MATERIALIZE_STEPS: usize = 8;
+/// Segments of N+1's record the commit worker takes and replays without the
+/// mount lock before the swap (design 6.1).
+const REPLAY_ROUNDS: usize = 4;
+/// Records the worker replays under one hold once its rounds end: a log at
+/// most this long is not taken for another round. The holders' shares had
+/// the same bound (`MATERIALIZE_STEPS`).
+const REPLAY_TAIL: usize = MATERIALIZE_STEPS;
 /// Orphans past the floor at which an fsync's journal entry asks the worker
 /// for a checkpoint (DEV-302(4)). Only checkpoint preparation reclaims an
 /// orphan; until then its ORPHAN and INODE items stay in the FS tree that
@@ -1707,6 +1769,15 @@ impl ReplayLog {
     fn watched(recorded: Arc<AtomicBool>) -> Self { Self { recorded: Some(recorded), ..Self::new() } }
     fn len(&self) -> usize { self.len }
     fn is_empty(&self) -> bool { self.len == 0 }
+    /// The records logged so far, as a log of their own, oldest first. The
+    /// page table moves and no memory is allocated; this log keeps its watch
+    /// and takes its next record into a new page (design 6.1).
+    fn take_records(&mut self) -> ReplayLog {
+        ReplayLog { pages: core::mem::take(&mut self.pages), len: core::mem::replace(&mut self.len, 0), recorded: None }
+    }
+    fn iter(&self) -> impl Iterator<Item = &Change> {
+        self.pages.iter().flatten()
+    }
     /// Room for `additional` (at most one page) more records in the last page.
     fn make_room(&mut self, additional: usize) -> Result<(), ops::Error> {
         debug_assert!(additional <= REPLAY_PAGE_RECORDS);
@@ -3083,6 +3154,11 @@ impl<W: Wait> MountState<W> {
         };
         let mut steps = 0;
         if self.replay_seed.is_some() {
+            // The worker replays without this lock (design 6.1); the refresh
+            // follows its swap.
+            if self.replay_away {
+                return false;
+            }
             let _replay = i7::exception("replay");
             match self.replay_share(&mut steps) {
                 Replayed::Done => {
@@ -3103,20 +3179,7 @@ impl<W: Wait> MountState<W> {
                     }
                 }
                 Replayed::More => return false,
-                Replayed::Failed(error) => {
-                    self.publication_trim = None;
-                    // The next view contains only the replay prefix that succeeded.
-                    if let Some(next) = self.next_files.take().or_else(|| self.replay_seed.take()) {
-                        self.path_cache.invalidate_view();
-                        let scratch = core::mem::replace(&mut self.files.files, next);
-                        self.files.log = None;
-                        self.files.replay_bounds = None;
-                        self.stale_views = Some((scratch, self.installed.take(), self.replay_seed.take()));
-                    }
-                    self.inodes.clear();
-                    self.record_metadata(error);
-                    self.fail("replay-open-generation", Errno(EIO));
-                }
+                Replayed::Failed(error) => self.replay_failed(error),
             }
             // Installed N's pages leave the charge with the replay (11.5).
             self.settle_dirty(true);
@@ -3141,6 +3204,21 @@ impl<W: Wait> MountState<W> {
     /// Whether N+1's record still awaits replay onto installed N.
     fn replaying(&self) -> bool {
         self.replay_seed.is_some()
+    }
+    /// A replay that failed other than for memory fails the mount. The next
+    /// view contains only the replay prefix that succeeded.
+    fn replay_failed(&mut self, error: ops::Error) {
+        self.publication_trim = None;
+        if let Some(next) = self.next_files.take().or_else(|| self.replay_seed.take()) {
+            self.path_cache.invalidate_view();
+            let scratch = core::mem::replace(&mut self.files.files, next);
+            self.files.log = None;
+            self.files.replay_bounds = None;
+            self.stale_views = Some((scratch, self.installed.take(), self.replay_seed.take()));
+        }
+        self.inodes.clear();
+        self.record_metadata(error);
+        self.fail("replay-open-generation", Errno(EIO));
     }
     /// Replay up to the rest of `MATERIALIZE_STEPS` records onto the seed's
     /// copy, making the copy first if a refusal dropped it.
@@ -5368,6 +5446,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 next_files: None,
                 publication_trim: None,
                 replay_cursor: ReplayCursor::default(),
+                replay_away: false,
+                replay_segments: [const { ReplayLog::new() }; REPLAY_ROUNDS],
                 parked: None,
                 write_join: Vec::new(),
                 memory_wait: None,
@@ -5454,6 +5534,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             host_worker: AtomicBool::new(false),
             #[cfg(test)]
             host_sync_waits: AtomicBool::new(false),
+            #[cfg(test)]
+            replay_mode: core::sync::atomic::AtomicU8::new(0),
             mapping_passes: AtomicU64::new(0),
             mapping_pages_evicted: AtomicU64::new(0),
             mapping_requests_dropped: AtomicU64::new(0),
@@ -5893,6 +5975,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     fn materialized<'a>(&self, mut state: MountGuard<'a, MountState<W>>) -> MountGuard<'a, MountState<W>> {
         if self.inner.materialize.load(Ordering::Acquire) && state.materialize() {
             self.inner.materialize.store(false, Ordering::Release);
+            #[cfg(test)] measurement::phase(0);
         }
         state
     }
@@ -6588,7 +6671,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                     // dirty data, then revalidate the whole operation.
                     let observed = self.inner.signal.epoch();
                     let pending = state.pending.is_some();
-                    let can_replay = state.replaying() && memory::ready(state.memory_wait);
+                    // A replay the worker holds is not a holder's to help
+                    // with (design 6.1): wait for its swap instead.
+                    let can_replay = state.replaying() && !state.replay_away && memory::ready(state.memory_wait);
                     drop(state);
                     if self.is_worker() {
                         self.inner.worker_deferred.store(true, Ordering::Release);
@@ -7431,6 +7516,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             if state.committer.is_none() {
                 return Ok(false);
             }
+            if state.replay_away {
+                // This worker's own replay, parked by a refusal (design 6.1).
+                drop(_excluded);
+                drop(guard);
+                self.replay_off_lock()?;
+                continue;
+            }
             if state.replaying() || !state.refresh.is_empty() {
                 // Finish one share per hold before freezing. Account for it
                 // separately from the two publication sections.
@@ -7517,6 +7609,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     if empty_freeze.is_some() {
                         self.inner.overlay.get().expect("empty deferred freeze").live.lock().empty_frozen = true;
                     }
+                    #[cfg(test)] measurement::phase(1);
                     break frozen;
                 }
                 // freeze refuses memory only before any map moves (review C3):
@@ -7534,6 +7627,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         drop(empty_freeze);
+        // A create or unlink refused by a full front-end list waits for this
+        // move of the list (`front_await_freeze`), not for N's install.
+        if !frozen.front.is_empty() {
+            self.inner.signal.wake_waiters();
+        }
         self.finish_publication(frozen, group, prepared_slot, protected)
     }
 
@@ -7772,6 +7870,14 @@ impl<W: Wait + 'static> BreenFs<W> {
                     state.replay_seed = Some(next);
                     state.next_files = replay_copy;
                     state.replay_cursor = ReplayCursor::default();
+                    // The worker replays the record without this lock once
+                    // the install's hold ends (design 6.1); a funded
+                    // checkpoint's holders keep their shares. With no copy
+                    // (N+1 recorded its first change after the preparation)
+                    // the worker makes it from the seed at its first hold.
+                    state.replay_away = state.deferred.is_none();
+                    #[cfg(test)]
+                    { state.replay_away &= measurement::replay_mode(self) != measurement::ReplayMode::Shares; }
                     None
                 } else {
                     // N+1 made no change while N was frozen: N's next view is
@@ -7786,6 +7892,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     Some((core::mem::replace(&mut state.files.files, next), replay_copy))
                 };
                 self.inner.materialize.store(true, Ordering::Release);
+                #[cfg(test)] measurement::phase(2);
                 // N is durable: with no replay pending its pages leave the
                 // charge now, and wake the writers it throttled (11.5).
                 state.settle_dirty(false);
@@ -7843,7 +7950,231 @@ impl<W: Wait + 'static> BreenFs<W> {
         } else {
             self.inner.decoded.finish_adoption(&prepared);
         }
+        // N+1's record, replayed by this worker without the mount lock
+        // (design 6.1). A refusal parks it for the next pass's freeze loop.
+        #[cfg(test)]
+        let deferred = measurement::replay_mode(self) == measurement::ReplayMode::Deferred;
+        #[cfg(not(test))]
+        let deferred = false;
+        if result.is_ok() && !deferred && self.replay_off_lock() == Err(Errno(ENOMEM)) {
+            self.inner.signal.worker.wake();
+        }
         result.map(|_| true).map_err(|_| Errno(EIO))
+    }
+    /// The commit worker's replay of N+1's record onto installed N (design
+    /// 6.1): take the copy and the records logged so far in a short hold,
+    /// replay them with no lock, again while the log grew past
+    /// `REPLAY_TAIL`, then apply the rest and swap the copy in under one
+    /// hold, and refresh in `MATERIALIZE_STEPS` shares. Ok when the replay
+    /// is not the worker's or is done; ENOMEM when a refusal parked it.
+    fn replay_off_lock(&self) -> Result<(), Errno> {
+        let mut segments = [const { ReplayLog::new() }; REPLAY_ROUNDS];
+        let (mut copy, mut used, front) = {
+            let mut guard = self.inner.state.lock();
+            let state = &mut *guard;
+            if !state.replay_away {
+                return Ok(());
+            }
+            if state.failed {
+                self.fail_away(guard, None, segments, None);
+                return Ok(());
+            }
+            let copy = match state.next_files.take() {
+                Some(copy) => copy,
+                // No copy (a refusal dropped it, or N+1's first change came
+                // after the preparation): start from N's installed view once
+                // memory frees, as a holder's share does.
+                None => {
+                    if !memory::ready(state.memory_wait) {
+                        return Err(Errno(ENOMEM));
+                    }
+                    let restarted = match state.replay_seed.as_ref() {
+                        Some(seed) => seed.restart_copy(seed.store().sibling()),
+                        None => Err(ops::Error::EIO),
+                    };
+                    match restarted {
+                        Ok(copy) => copy,
+                        Err(error) if errno(error) == Errno(ENOMEM) => {
+                            state.wait_for_memory();
+                            return Err(Errno(ENOMEM));
+                        }
+                        Err(error) => {
+                            self.fail_away(guard, None, segments, Some(error));
+                            return Ok(());
+                        }
+                    }
+                }
+            };
+            core::mem::swap(&mut segments, &mut state.replay_segments);
+            // N's front-end list (thousands of records): the completion
+            // drops the mount's reference under the lock, and this one goes
+            // after the lock is released.
+            let front = state.files.front_frozen.clone();
+            (copy, segments.iter().take_while(|segment| !segment.is_empty()).count(), front)
+        };
+        // Segments a refused attempt parked are applied again first.
+        for index in 0..used {
+            if let Err(error) = Self::replay_records(&segments[index], &mut copy) {
+                return self.replay_refused(copy, segments, error);
+            }
+        }
+        // After the rounds, the rest is applied from a cursor into the log,
+        // at most REPLAY_TAIL records a hold. It stays in the log, so a
+        // refused attempt still restarts from the seed and the log's first record.
+        let mut cursor: Option<ReplayCursor> = None;
+        loop {
+            let mut guard = self.inner.state.lock();
+            let state = &mut *guard;
+            if state.failed {
+                self.fail_away(guard, Some(copy), segments, None);
+                return Ok(());
+            }
+            let pending = state.files.log.as_ref().map_or(0, ReplayLog::len);
+            if cursor.is_none() && pending > REPLAY_TAIL && used < REPLAY_ROUNDS {
+                // Another round without the lock.
+                if let Some(log) = state.files.log.as_mut() {
+                    segments[used] = log.take_records();
+                }
+                drop(guard);
+                used += 1;
+                if let Err(error) = Self::replay_records(&segments[used - 1], &mut copy) {
+                    return self.replay_refused(copy, segments, error);
+                }
+                continue;
+            }
+            let (tail, more) = {
+                let _replay = i7::exception("replay");
+                let mut at = cursor.unwrap_or_default();
+                let mut result = Ok(());
+                let mut more = false;
+                if let Some(log) = state.files.log.as_ref() {
+                    for _ in 0..REPLAY_TAIL {
+                        let Some(change) = log.get(at) else { break };
+                        preemption_point();
+                        #[cfg(test)] measurement::materialized();
+                        if let Err(error) = change.replay(&mut copy) {
+                            result = Err(error);
+                            break;
+                        }
+                        at = log.next(at);
+                    }
+                    more = log.get(at).is_some();
+                }
+                cursor = Some(at);
+                (result, more)
+            };
+            if let Err(error) = tail {
+                if errno(error) == Errno(ENOMEM) {
+                    // The rest stays in the log; the segments are parked.
+                    state.replay_segments = segments;
+                    state.wait_for_memory();
+                    drop(guard);
+                    drop(copy);
+                    return Err(Errno(ENOMEM));
+                }
+                self.fail_away(guard, Some(copy), segments, Some(error));
+                return Ok(());
+            }
+            if more {
+                drop(guard);
+                continue;
+            }
+            // The swap, in the hold that applied the last record: the
+            // completion's constant moves (`materialize`'s Done branch).
+            let tail = state.files.log.as_mut().map(ReplayLog::take_records);
+            state.next_files = Some(copy);
+            state.replay_away = false;
+            state.replay_cursor = ReplayCursor::default();
+            let mut guard = self.materialized(guard);
+            let stale = guard.stale_views.take();
+            drop(guard);
+            drop(tail);
+            drop(segments);
+            drop(front);
+            self.drop_stale(stale);
+            self.inner.signal.wake_waiters();
+            break;
+        }
+        // N's refresh in bounded shares, on this worker rather than at the
+        // foreground's next acquisitions.
+        loop {
+            preemption_point();
+            let guard = self.materialized(self.inner.state.lock());
+            if guard.failed || !self.inner.materialize.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        }
+    }
+    /// Apply `log`'s records to `copy`, oldest first.
+    fn replay_records(log: &ReplayLog, copy: &mut FilesView<W>) -> Result<(), ops::Error> {
+        for change in log.iter() {
+            preemption_point();
+            #[cfg(test)] measurement::materialized();
+            change.replay(copy)?;
+        }
+        Ok(())
+    }
+    /// An off-lock round failed. For memory: drop the copy and park the
+    /// segments, so the next pass restarts from N's installed view and
+    /// applies the record again from its start (DEV-88(3)). Otherwise as `fail_away`.
+    fn replay_refused(&self, copy: FilesView<W>, segments: [ReplayLog; REPLAY_ROUNDS], error: ops::Error) -> Result<(), Errno> {
+        if errno(error) != Errno(ENOMEM) {
+            self.fail_away(self.inner.state.lock(), Some(copy), segments, Some(error));
+            return Ok(());
+        }
+        drop(copy);
+        let mut state = self.inner.state.lock();
+        if state.failed {
+            self.fail_away(state, None, segments, None);
+            return Ok(());
+        }
+        state.replay_segments = segments;
+        state.wait_for_memory();
+        Err(Errno(ENOMEM))
+    }
+    /// End a worker-held replay that cannot finish. With `error` on a
+    /// healthy mount, the replayed prefix (or N's view) becomes the open
+    /// view and the mount fails, as a holder's failed share does. On a
+    /// mount that failed meanwhile, the replay is abandoned and the scratch
+    /// view keeps serving reads, as when an install fails (764 k2).
+    /// Everything replaced is dropped outside the lock.
+    fn fail_away(
+        &self,
+        mut guard: MountGuard<'_, MountState<W>>,
+        copy: Option<FilesView<W>>,
+        segments: [ReplayLog; REPLAY_ROUNDS],
+        error: Option<ops::Error>,
+    ) {
+        let state = &mut *guard;
+        state.replay_away = false;
+        let parked = core::mem::replace(&mut state.replay_segments, [const { ReplayLog::new() }; REPLAY_ROUNDS]);
+        let mut abandoned = None;
+        let mut copy = copy;
+        match error {
+            Some(error) if !state.failed => {
+                if let Some(copy) = copy.take() {
+                    state.next_files = Some(copy);
+                }
+                state.replay_failed(error);
+                state.settle_dirty(true);
+            }
+            _ => abandoned = Some((state.next_files.take(), state.replay_seed.take(), state.files.detach_replay())),
+        }
+        let stale = state.stale_views.take();
+        drop(guard);
+        drop((copy, segments, parked, abandoned));
+        self.drop_stale(stale);
+        self.inner.signal.wake_all();
+    }
+    /// Drop replaced views outside the exclusion; installed N's cache pages
+    /// become clean (`drop_stale_views`).
+    fn drop_stale(&self, stale: Option<StaleViews<W>>) {
+        if let Some(stale) = stale {
+            if let Some(installed) = stale.1.as_ref() {
+                installed.adopt();
+            }
+            drop(stale);
+        }
     }
     /// The write group with its pressure callback and the shared slot of the
     /// prepared commit: one publication attempt's fixed-size allocations.

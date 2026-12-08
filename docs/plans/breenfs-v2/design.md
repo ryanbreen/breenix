@@ -540,6 +540,126 @@ Rules:
   checkpoint replays the records from that number on. The ring is reused only behind the
   durable checkpoint's entries.
 
+### 6.1 Publication without the foreground's lock (DEV-303(3))
+
+**What the foreground waits on (iterations 94-97).** Splitting each small-files call by the
+checkpoint's phase when it starts (a temporary phase flag set at freeze, install and the
+replay's end) shows no per-call cost of a checkpoint running beside the foreground: in the
+frozen window namei is 1.29 us against 1.39 with no checkpoint, the write 3.24 against 3.32.
+The rise is one call per checkpoint. The first foreground call that wants the mount lock after
+N installs waits 3.6-4.4 ms, which adds 0.35-0.40 us to the mean of whichever piece it lands
+in (namei in some samples, the write in others). In that window the commit worker replays N+1's
+record onto N's installed view under the mount lock, `MATERIALIZE_STEPS` (8) records per
+hold, and takes the lock again at once from its freeze loop, so the waiter gets it only when
+the replay is done. One sitting (8 samples, 24 installs): 8,082 records per install (130,131
+`Open`, 63,124 `Remove`, 707 `Create`; the removes and creates are the front end's list that
+the sample's `remove_all` settled while N was frozen), replayed in 34,256 holds, 614 ms of
+host time in total, against 11 ms for the 80,000 inode refreshes. Waits for the lock itself, the
+iteration 85 figure of about 0.3 us per acquisition, are this stall spread over a sample's
+acquisitions. Without it they are a few microseconds per sample.
+
+**Design.** The replay becomes the worker's own work, done without the mount lock, as the
+preparation's front-end apply already is (`prepare_attempt` replays `frozen.front` onto its
+copy with no lock). Under the mount lock stay only constant-time moves:
+
+1. *Install* (unchanged hold): N's next view becomes `replay_seed`, the replay copy built in
+   preparation becomes `next_files`, the materialize flag is set, as today, and the replay is
+   marked as the worker's (`replay_away`) unless the mount is D8 funded.
+2. *Take* (a short hold): the worker moves the copy out of `next_files` (when N+1 logged its
+   first record only after the preparation, there is no copy, and the worker makes one from
+   the seed here with `restart_copy`, which copies only the unfrozen state, as a holder's
+   share does after a refusal; that was two installs in three in the sittings), and moves the records logged so far out of N+1's log into a
+   segment it owns (`ReplayLog::take_records`: the page table moves, no record is copied and
+   no memory is allocated; the log stays in place and takes the next record into a new page).
+3. *Replay* (no lock): the worker applies the segment's records to the copy, oldest first,
+   with a preemption point per record. Meanwhile the foreground works on N+1's scratch view,
+   which reads N's pages, and keeps appending records to the log, as it does today while the
+   replay is pending.
+4. Steps 2 and 3 repeat while the log holds more than `REPLAY_TAIL` records
+   (`MATERIALIZE_STEPS`, 8), up to `REPLAY_ROUNDS` (4) segments. Each round's segment is
+   what the foreground logged during the previous round's replay, so the rounds shrink when
+   the worker replays faster than the foreground logs. They need not: one trace had rounds of
+   8,253 and then 7,806 records.
+5. *Tail* (short holds): the worker applies the rest from a cursor into the log, at most
+   `REPLAY_TAIL` records a hold, the bound the holders' shares had. The records stay in the
+   log, so a refusal here restarts from the seed and the log's first record, as in step 3.
+6. *Swap* (the hold that applies the last record): the worker puts the copy back as
+   `next_files` and runs the existing completion (`materialize`'s Done branch: constant
+   moves, the scratch view and N's pages go to `stale_views` and are dropped outside the
+   lock). The worker took a reference to N's front-end list at its first hold, so the
+   completion drops a count and the worker drops the list (up to 16,000 records) after the
+   lock. It wakes waiters.
+7. *Refresh* (short holds): the worker clears N's refresh list in shares of
+   `MATERIALIZE_STEPS` (about 1.1 us a hold at 0.14 us a step) right after the swap, rather
+   than leaving them to foreground acquisitions.
+
+**Rules while the replay is the worker's.** `materialize` does no replay share (a foreground
+holder skips it and does not restart a copy), and a caller refused with `ReleaseViewBusy`
+waits for the swap's wake instead of looping to help. The freeze loop runs the worker's replay
+instead of shares. The segments are N+1's record as much as the log is: the replay is whole
+only with the segments and the log applied in order.
+
+**Failure and memory.** A refused allocation during an off-lock round drops the copy outside
+the lock, records the memory wait and parks the segments in `MountState` (fixed slots, moved
+whole); the replay stays the worker's, and its next pass restarts from N's installed view
+(`restart_copy` of the seed, as the shares path does after a refusal) and applies the parked
+segments again, then the log, so a refused replay still starts from its first record
+(DEV-88(3)). Any other replay error fails the mount as `replay-open-generation`, as today. A
+mount that fails while the worker is away is seen at the next hold; the worker drops the copy
+and its segments outside the lock. A D8 funded mount (`deferred` set) keeps the shares path
+unchanged. The unfunded shares path stays as the baseline: the simulator runs it with
+`BREENFS_SIM_REPLAY_SHARES=1` and host checks with `measurement::ReplayMode::Shares`, which
+also cover the share checks the off-lock path has its own variants of.
+
+**What still takes the lock.** Freeze, install, take, the tail holds, swap and the refresh
+shares: each a constant number of moves, at most `REPLAY_TAIL` records or at most
+`MATERIALIZE_STEPS` inode refreshes, independent of the record's length, except the front
+end's landing in the swap (`Namespace::installed`, a pass over the overlay: 0-174 us at up
+to 20,100 entries; Q18). The foreground's operations still serialize among themselves on the
+mount lock, so a swap the foreground reads without the lock would save only the swap's own
+hold; that is the deviation from the ruling's example, stated in section 11.
+
+**Predictions (written before the build).** In a small-files sitting: (P1) no foreground
+call waits more than 100 us for the mount lock after an install (today one per install
+waits 3.6-4.4 ms); (P2) each piece's mean falls by the stall it carried, so the write and
+namei means each drop by 0.15-0.40 us in the samples the stall hit and the phase split shows
+no call above 1 ms in the replay phase; (P3) calls in the frozen window cost what they cost
+with no checkpoint, within 0.1 us, as today; (P4) the worker's mount-lock hold time per
+sample falls from tens of milliseconds of host time to under 2 ms.
+
+**Result (iterations 97-106).** Three defects surfaced on the way, each fixed: two installs
+in three had no replay copy (N+1's first record came after the preparation) and fell back to
+holders' shares; a freeze that moved a full front-end list did not wake the creates waiting
+on it (`front_await_freeze`), which slept to the preparation's grant settlement, 88-113 ms
+later; and the simulator resumed a parked foreground only at the worker's next device call,
+so a long CPU-only pass held the parked foreground until it ended. In the final A/B (3 alternating pairs, 24 samples
+each, load 15 falling to 11), off-lock against the shares path at the same build
+(`BREENFS_SIM_REPLAY_SHARES=1`), pooled sitting medians:
+
+| Piece | Off-lock | Shares | Off-lock by phase: no checkpoint, frozen, replay pending |
+|---|---|---|---|
+| namei | 1.61 us | 1.77 us | 1.66, 1.66, 1.49 |
+| front create | 3.09 us | 2.95 us | 2.98, 3.22, 2.92 |
+| write | 3.65 us | 3.55 us | 3.67, 3.76, 3.55 |
+| front unlink | 3.49 us | 3.89 us | (frozen only) 3.83 |
+| stat | 1.31 us | 1.27 us | (frozen only) 1.32 |
+| stat.cached | 0.38 us | 0.36 us | (frozen only) 0.38 |
+
+The replay-pending window now holds about 2,400 calls a sample, costed as calls with no
+checkpoint; under shares it held 0.3 calls a sample, the stalled one (3.9 ms for namei).
+Unlink and stat run entirely while a checkpoint is frozen in small-files, so the case has no
+"without" for them. P1: foreground waits over 100 us per sample, median 0 (max 3) against 1
+(max 18); the ones left are the freeze and install holds (100-334 us) and the landing above,
+and the largest (2.1-8.8 ms in a sample) fall on the first sample after a sitting's remount.
+P2 is not shown at this noise: off-lock is lower for namei in 2 of 3 pairs, for the front
+unlink in 2 of 3, for the write in 1 of 3 and for the front create in 1 of 3, while the host
+alone moves stat.cached 0.30-0.38 us between sittings; what did move is where the time goes,
+the replay-pending window costing what a call with no checkpoint costs. P3: frozen-window calls are within 0.1 us of no-checkpoint calls for namei and
+write; the front create's frozen mean includes its full-list waits. P4: worker lock time per
+sample 1.45 ms (max 2.94) against 3.25 ms (max 47.2). One shares sitting waited 27.4 ms per
+sample on the lock, against 0.77-0.88 ms off-lock: once the foreground runs from the install
+wake, it contends with each 8-record share.
+
 ## 7. The authoritative namespace (M2)
 
 Today's path cache is dropped on each mutation and install (70,000 invalidations in the
@@ -1064,6 +1184,10 @@ host tests run in vfs-host-tests (recovery_step.rs).
 - The 735 invalidations were attributed mostly off the rig (DEV-299(3f)): the simulator's
   whole-case window and sitting 2's captures account for 606 (9.5); the sitting only splits the
   remainder by site.
+- DEV-303(3): the checkpoint's replay moved off the mount lock, but freeze, install, take,
+  swap and the refresh shares still take it as short constant-time holds (6.1), because the
+  foreground's own operations serialize on that lock and a lock-free swap would save only one
+  hold per install.
 
 ## 12. Open questions for design review
 
@@ -1167,6 +1291,16 @@ constants are confirmed against btree.rs before D10 retires.
    namei, write and stat.cached rise with it. The 1.5 us create is below the sum of its
    remaining parts in this simulator: lock 0.3-0.5, name check 0.25, the overlay and new
    node 0.74, publish 0.41, the share 0.3, the rest 0.1-0.2 each (diag 4).
+
+   Result of the DEV-303 round (iterations 94-106). DEV-303(3) answered the 0.3 us per
+   acquisition: it was one stall per install (3.6-4.4 ms, the replay of N+1's record in
+   8-record shares under the lock) spread over a sample's acquisitions, not a per-call cost of
+   a checkpoint beside the foreground. The replay now runs on the worker without the lock
+   (6.1); calls while it is pending cost what calls with no checkpoint cost. Pooled over the
+   final A/B's off-lock sittings: open 6.48 us (namei 1.61, front create 3.09, descriptor and
+   syscall 1.78), write 3.65, close 0.31, so the create's sum is 10.4 us and rig check 2 was
+   not taken. Neither piece target is met (front create 3.09 against 1.5 us, front unlink
+   3.49 against 2.33 us).
 17. **The walk with the front end.** Decided in the lane (iterations 66-67): neither option.
    The settle came from `parent()` (a listing's `..`) and applied the open generation's list,
    not a frozen one. `parent()` now reads through the overlay, and the walk is 1.878 ms per
@@ -1176,3 +1310,11 @@ constants are confirmed against btree.rs before D10 retires.
    node writes in the timed walk). Should readdir read through the frozen list as it reads
    the open overlay (no settle), or should a frozen list be applied by the worker before the
    next foreground settle needs it?
+18. **The front end's landing under the lock.** The install of a generation with no replay,
+   and the completion of one with a replay, prune the overlay of the entries the installed
+   generation holds (`Namespace::installed`: a `retain` over its names and inodes), 0-174 us
+   at up to 20,100 entries, under the mount lock (6.1). The entries it removes describe
+   changes the installed tree now holds, so the worker could prune them in bounded shares after the swap, the
+   overlay holding them (memory, and a larger map for each lookup) until it does. Should the
+   landing become a worker prune in shares, or is a pass of this size under the lock
+   acceptable until M2's namespace cache replaces the overlay (7)?
