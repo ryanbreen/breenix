@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use super::journal::{self, tag, Reader, Writer};
 use super::ops::{self, Files, SetAttr};
 use crate::block::BlockDevice;
+use crate::sync::SpinLock;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// The simulator can measure checkpoint-only fsync on the same image.
@@ -673,16 +674,18 @@ pub fn replay(device: &dyn BlockDevice, chosen: Superblock) -> Result<(Superbloc
 /// a block the overlay still reads through to).
 pub struct MemoryOverlay {
     inner: alloc::sync::Arc<dyn BlockDevice>,
-    sectors: spin::Mutex<super::ordered::OrderedMap<u64, alloc::boxed::Box<[u8]>>>,
-    hold: spin::Mutex<Option<alloc::boxed::Box<dyn Send + Sync>>>,
+    sectors: SpinLock<super::ordered::OrderedMap<u64, alloc::boxed::Box<[u8]>>>,
+    hold: SpinLock<Option<alloc::boxed::Box<dyn Send + Sync>>>,
 }
 
 impl MemoryOverlay {
     pub fn new(inner: alloc::sync::Arc<dyn BlockDevice>) -> Self {
-        Self { inner, sectors: spin::Mutex::new(super::ordered::OrderedMap::new()), hold: spin::Mutex::new(None) }
+        Self { inner, sectors: SpinLock::new(super::ordered::OrderedMap::new()), hold: SpinLock::new(None) }
     }
     pub fn hold(&self, keep: alloc::boxed::Box<dyn Send + Sync>) {
-        *self.hold.lock() = Some(keep);
+        // A replaced hold is dropped after the guard: a pin takes its registry lock.
+        let replaced = self.hold.lock().replace(keep);
+        drop(replaced);
     }
     /// Sectors held in memory.
     pub fn sectors(&self) -> usize {

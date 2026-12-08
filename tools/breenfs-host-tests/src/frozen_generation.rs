@@ -2044,3 +2044,59 @@ fn a_reply_across_batches_holds_no_front_end_unlink_and_create_together() {
     assert!(!(got.contains(&name(0)) && got.iter().any(|n| n == b"tail")),
         "one reply held a front-end unlink's name and a later create's name");
 }
+
+/// #3625 review Minor: a warm readdir at a directory's end finds no entry,
+/// so it reserves no batch and a refused batch-sized request cannot fail it
+/// with ENOMEM. The batch and its names were reserved before the walk.
+#[test]
+fn a_warm_readdir_at_the_end_reserves_no_batch() {
+    let fs = mount(Arc::new(Disk::new(crate::test_image::image())), true, 362_502);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    for name in [b"a", b"b"] {
+        fs.create(dir, name, NewNode::Regular { attrs }).unwrap();
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let mut end = None;
+    fs.readdir(dir, 0, &mut |_, next| { end = Some(next); Ok(true) }).unwrap();
+    let end = end.expect("the directory lists its two entries");
+    let batch = super::READDIR_BATCH_START * core::mem::size_of::<(u64, NodeKind, u64, usize)>();
+    for size in [batch, super::READDIR_BATCH_START * 16] {
+        let (listed, requested) = super::dirty_heap_bound::refuse_allocation(size, 1, || {
+            let mut entries = 0;
+            let result = fs.readdir(dir, end, &mut |_, _| { entries += 1; Ok(true) });
+            (result, entries)
+        });
+        assert_eq!(listed, (Ok(end), 0), "refusing a {size}-byte request failed a readdir at the end");
+        assert!(!requested, "a readdir that found no entry asked for a {size}-byte batch buffer");
+    }
+}
+
+/// #3626 review Minor: the front end's create reports an existing name
+/// before EROFS, as the tree path does (vfs-host-tests checksum's
+/// a_latched_mount_reports_an_existing_name_before_erofs). The committer
+/// refuses commits while the mount has not latched yet, so the front end
+/// still admits the create and its own order decides. Defect caught: a
+/// front step that checks writability first fails open(existing, O_CREAT).
+#[test]
+fn the_front_end_reports_an_existing_name_before_erofs() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 362_503);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    fs.create(2, b"kept", NewNode::Regular { attrs }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    {
+        let mut state = fs.inner.state.lock();
+        state.committer.as_mut().unwrap().fail();
+        assert_eq!(state.front_admits(), Some(Ok(())), "the create takes the front end");
+        assert_eq!(state.writable(), Err(Errno(EROFS)));
+    }
+    let existing = fs.create_open(2, b"kept", NodeKind::Regular,
+        &|_| panic!("an existing name is not checked"), &mut |_| panic!("an existing name is not prepared"));
+    assert_eq!(existing, Err(Errno(EEXIST)), "the name before EROFS");
+    let absent = fs.create_open(2, b"absent", NodeKind::Regular,
+        &|_| Ok(attrs), &mut |_| panic!("a read-only mount prepares nothing"));
+    assert_eq!(absent, Err(Errno(EROFS)), "an absent name is still refused");
+}

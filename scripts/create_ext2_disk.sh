@@ -858,7 +858,10 @@ if [[ -f "$OUTPUT_FILE" ]]; then
     echo ""
     echo "ext2 disk created:"
     echo "  $SEED_FILE"
-    [[ -z "$STALE_TESTDATA" ]] || rm -f "$STALE_TESTDATA"
+    if [[ -n "$STALE_TESTDATA" ]]; then
+        # With the partial copy an interrupted earlier publisher left beside it.
+        rm -f "$STALE_TESTDATA" "$(dirname "$STALE_TESTDATA")/.$(basename "$STALE_TESTDATA").partial"
+    fi
     if [[ -n "$TESTDATA_FILE" ]]; then
         # metal-build packs from testdata/: copy beside it, then rename, so an
         # interrupted copy leaves the previous seed in place.

@@ -6046,12 +6046,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let start = cookie;
             let mut pass = Plain {
                 run: |_: &Self, state: &mut MountState<W>| {
-                // Room for a typical directory's batch at the start, so it
-                // and its names grow a few times at most.
                 let mut batch: Vec<(u64, NodeKind, u64, usize)> = Vec::new();
-                batch.try_reserve(READDIR_BATCH_START).map_err(|_| Errno(ENOMEM))?;
                 let mut names = Vec::new();
-                names.try_reserve(READDIR_BATCH_START * 16).map_err(|_| Errno(ENOMEM))?;
                 let mut bytes = 0;
                 let mut more = false;
                 let end = walk(state, start, &mut |entry, next| {
@@ -6061,6 +6057,14 @@ impl<W: Wait + 'static> BreenFs<W> {
                         return Ok(false);
                     }
                     bytes += size;
+                    // The first entry reserves room for a typical directory's
+                    // batch, so it and its names grow a few times at most. A
+                    // pass that finds no entry (an empty directory or EOF)
+                    // reserves no batch.
+                    if batch.capacity() == 0 {
+                        batch.try_reserve(READDIR_BATCH_START).map_err(|_| Errno(ENOMEM))?;
+                        names.try_reserve(READDIR_BATCH_START * 16).map_err(|_| Errno(ENOMEM))?;
+                    }
                     batch.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
                     names.try_reserve(entry.name.len()).map_err(|_| Errno(ENOMEM))?;
                     names.extend_from_slice(entry.name);
