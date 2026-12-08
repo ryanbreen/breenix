@@ -841,26 +841,23 @@ impl ProcessPageTable {
     }
 
     /// Refuse to change a table a fork is copying (`memory::fork_copy`). The
-    /// paths that can reach one wait for the copy before they get here, so
-    /// reaching this with the claim in force is a missed wait, not a race to
-    /// lose quietly.
+    /// copy holds this table's page-table lock, which the other callers
+    /// hold too, so reaching this during a copy is the copying CPU changing
+    /// its own parent or a path without the lock, not a race to lose
+    /// quietly. A claim that is only waiting for the locks does not refuse
+    /// (docs/plans/fork-claim-20261208.md).
     fn assert_unclaimed(&self) {
-        assert!(
-            !crate::memory::fork_copy::copying(self.level_4_frame.start_address().as_u64()),
-            "page table changed while a fork copies it"
-        );
+        crate::memory::fork_copy::assert_no_copy(self.level_4_frame.start_address().as_u64());
     }
 
-    /// Wait out a fork another CPU is making of this table before reading its
-    /// descriptors in software, since the copy lowers them in place
-    /// (`memory::fork_copy`). Callers hold PROCESS_MANAGER, under which no
-    /// copy can start, and the copying CPU ends its claim without the lock,
-    /// so the wait ends with the copy. The paths that can meet a copy wait
-    /// for it before they take the lock; this is for the ones that cannot.
-    /// A holder of the mapping lock reads with `leaf_under_mapping_lock`
-    /// instead, since the copy waits for that lock with its claim set.
+    /// Wait out a fork another CPU is copying this table in before reading
+    /// its descriptors in software, since the copy lowers them in place
+    /// (`memory::fork_copy`). A caller holding the page-table lock does not
+    /// find one, so this waits only for a path without the lock. A holder
+    /// of the mapping lock reads with `leaf_under_mapping_lock` and
+    /// `next_mapped_page_under_mapping_lock`, which do not wait at all.
     fn await_copy(&self) {
-        crate::memory::fork_copy::wait(self.level_4_frame.start_address().as_u64());
+        crate::memory::fork_copy::wait_for_copy(self.level_4_frame.start_address().as_u64());
     }
 
     /// Create a new page table for a process (ARM64 version)
@@ -1361,13 +1358,14 @@ impl ProcessPageTable {
     /// leave it as it is.
     ///
     /// A fork shares its parent's pages with this while it holds the parent's
-    /// copy claim (`memory::fork_copy`) instead of PROCESS_MANAGER, so other
-    /// CPUs may be translating through the table. Each descriptor is read and
-    /// changed in one access (`descriptors`) and keeps its frame: a hardware
-    /// walker sees the page before or after, never unmapped, and a software
-    /// reader waits for the claim to end. Neither the tables nor their custody
-    /// records change, which is why this takes `&self`. Every lowered
-    /// page's translations are flushed from every CPU, once, before this
+    /// mapping lock exclusive and its page-table lock, marked copying
+    /// (`memory::fork_copy`), instead of PROCESS_MANAGER, so other CPUs may be
+    /// translating through the table. Each descriptor is read and changed in
+    /// one access (`descriptors`) and keeps its frame: a hardware walker sees
+    /// the page before or after, not unmapped, and a software reader waits
+    /// for the page-table lock. Neither the tables nor their custody
+    /// records change, which is why this takes `&self`. Each lowered
+    /// page's translations are flushed from each CPU, once, before this
     /// returns, whether it returns an error or not.
     pub(crate) fn share_user_leaves<F>(&self, mut f: F) -> Result<(), &'static str>
     where
@@ -1382,12 +1380,12 @@ impl ProcessPageTable {
         let l4_range = 0..256u64;
         #[cfg(target_arch = "aarch64")]
         let l4_range = 0..512u64;
-        // SAFETY: every table reached is a page-table page of this address
+        // SAFETY: each table reached is a page-table page of this address
         // space, found from its root through present table entries, and the
         // physical-memory window maps it. Each descriptor is read and stored
-        // in one access (`descriptors`): the claim keeps every other writer
-        // out and every software reader waiting, and a hardware walker reads
-        // each descriptor whole.
+        // in one access (`descriptors`): the copy's locks keep other
+        // writers out and software readers waiting, and a hardware walker
+        // reads each descriptor whole.
         'walk: for l4_idx in l4_range {
             let l4 = unsafe { descriptors(self.level_4_frame.start_address()) };
             let l4_entry = descriptor_entry(l4[l4_idx as usize].load(Ordering::Relaxed));
@@ -1774,9 +1772,11 @@ impl ProcessPageTable {
     }
 
     /// Check leaf custody before a range removal starts, while its table is locked.
+    /// Its callers (munmap, and mprotect's file part) hold the mapping lock
+    /// exclusive, so it walks without waiting out a fork's copy.
     pub(crate) fn can_unmap_range(&self, start: u64, end: u64) -> bool {
         let mut from = start;
-        while let Some(page) = self.next_mapped_page(from, end) {
+        while let Some(page) = self.next_mapped_page_under_mapping_lock(from, end) {
             from = page.start_address().as_u64() + 4096;
             if self.leaves.search(page.start_address().as_u64()).is_none() {
                 return false;
@@ -1838,12 +1838,19 @@ impl ProcessPageTable {
     /// Absent intermediate tables are skipped whole, so the cost follows the
     /// mapped part of the range rather than its length.
     pub(crate) fn next_mapped_page(&self, start: u64, end: u64) -> Option<Page<Size4KiB>> {
+        self.await_copy();
+        self.next_mapped_page_under_mapping_lock(start, end)
+    }
+
+    /// `next_mapped_page` without waiting out a fork's copy, for a caller
+    /// that holds this address space's mapping lock, as for
+    /// `leaf_under_mapping_lock`.
+    pub(crate) fn next_mapped_page_under_mapping_lock(&self, start: u64, end: u64) -> Option<Page<Size4KiB>> {
         fn skip(address: u64, shift: u32) -> u64 {
             ((address >> shift) + 1)
                 .checked_shl(shift)
                 .unwrap_or(u64::MAX)
         }
-        self.await_copy();
         let phys_offset = crate::memory::physical_memory_offset();
         let mut address = start & !0xfff;
         while address < end {

@@ -192,12 +192,12 @@ fn worker_forks_through_its_shared_address_space_with_its_own_context() {
     assert!(Arc::ptr_eq(&fork.parent_space, &space));
     assert!(fork.child_mapping.is_none());
     assert_eq!(fork.child_set_tid, Some(0x7000));
-    assert!(memory::fork_copy::copying(root));
+    assert!(memory::fork_copy::claimed(root));
     assert!(memory::fork_copy::forming(fork.child_page_table.0));
     assert_eq!(fork.child_pid, ProcessId(20));
     assert!(fork.undo.0.is_none());
     drop(fork.claim);
-    assert!(!memory::fork_copy::copying(root));
+    assert!(!memory::fork_copy::claimed(root));
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn single_owner_forks_its_own_address_space() {
     assert_eq!(fork.child_process.fd_table.0, 0);
     assert!(Arc::ptr_eq(&fork.parent_space, &space));
     assert_eq!(fork.child_set_tid, None);
-    assert!(memory::fork_copy::copying(root));
+    assert!(memory::fork_copy::claimed(root));
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn a_refused_thread_copy_fails_the_fork_before_a_pid_or_claim() {
     );
     assert_eq!(result.err(), Some("fork allocation failed"));
     assert_eq!(manager.allocated, 0);
-    assert!(!memory::fork_copy::copying(root));
+    assert!(!memory::fork_copy::claimed(root));
     assert!(!memory::fork_copy::forming(child_root));
 }
 '''

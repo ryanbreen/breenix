@@ -252,6 +252,10 @@ impl ForkCopy {
     pub(crate) fn copy(&mut self) -> Result<(), &'static str> {
         let parent_space = self.parent_space.clone();
         let parent = parent_space.change(false);
+        // Copying from here until before the locks are released: no other
+        // CPU's reader or writer of the parent's tables sees this, since each
+        // holds the page-table lock (docs/plans/fork-claim-20261208.md).
+        self.claim.begin_copy();
         let copied = (|| {
             let vmas = crate::memory::file_map::fork_vmas(
                 &parent.mapping.vmas,
@@ -281,6 +285,7 @@ impl ForkCopy {
             self.child_stack = (parent.tables.stack_bottom, parent.tables.stack_top);
             Ok(())
         })();
+        self.claim.finish_copy();
         drop(parent);
         self.claim.end_copy();
         copied

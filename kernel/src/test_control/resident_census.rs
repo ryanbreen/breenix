@@ -55,7 +55,7 @@ fn sample(manager: &ProcessManager) -> Census {
         }
         let tables = table.table_frames();
         if tables > table_budget
-            || crate::memory::fork_copy::copying(table.level_4_frame().start_address().as_u64())
+            || crate::memory::fork_copy::claimed(table.level_4_frame().start_address().as_u64())
         {
             census.incomplete = true;
             continue;

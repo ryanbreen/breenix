@@ -1,4 +1,6 @@
-//! Shm first-touch and private CoW resolution; called with PM held.
+//! Shm first-touch and private CoW resolution, called with the address
+//! space's mapping lock held (a fault shared, a populating madvise
+//! exclusive) and its page-table lock.
 use crate::memory::anon_map::page_flags;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{Page, PageTableFlags, Size4KiB, VirtAddr};
@@ -34,7 +36,8 @@ pub(crate) fn resolve_page(
     if offset / PAGE_SIZE >= mapping.object().size().div_ceil(PAGE_SIZE) {
         return FaultOutcome::Signal(crate::signal::constants::SIGBUS);
     }
-    if let Some((_, flags)) = table.get_page_info(page) {
+    // Under the mapping lock: no wait for a fork's claim (`leaf_under_mapping_lock`).
+    if let Some((_, flags)) = table.leaf_under_mapping_lock(page) {
         if vma.flags.contains(MmapFlags::PRIVATE)
             && matches!(access, Access::Write)
             && crate::memory::process_memory::is_cow_page(flags)

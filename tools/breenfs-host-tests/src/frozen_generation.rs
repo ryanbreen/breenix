@@ -1763,3 +1763,29 @@ fn write_past_a_pending_trim_settles_the_front_end_first() {
     assert!(state.files.pending_trim(node.ino).is_none(), "the write left the trim pending");
     assert!(state.files.files.lookup(2, b"g").is_ok(), "the settle did not put the create in the tree");
 }
+
+/// #3618 review Minor: a tree-path create (here a mkdir) that waits for
+/// space retries under the raw lock (`reserve_with_pressure`). A front-end
+/// create made while it waited unlocked leaves a deferred change, and the
+/// mkdir's tree edit needs the front end settled first; without that,
+/// `front_guard` refused the edit with EIO and the mount latched failed.
+#[test]
+fn a_create_retry_settles_a_front_end_create_made_while_it_waited() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 361_801);
+    assert!(fs.inner.state.lock().files.front.is_some());
+    let other = fs.clone();
+    measurement::busy_create(Box::new(move || {
+        let attrs = InodeAttrs::new(0o100644, 0, 0);
+        other.create_open(2, b"g", NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+        assert!(other.inner.state.lock().files.front_live() > 0, "the front end did not take the create");
+    }));
+    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) });
+    assert!(!measurement::create_busy(), "the mkdir did not retry");
+    let state = fs.inner.state.lock();
+    assert!(made.is_ok() && !state.failed, "mkdir {made:?}, mount failed {}", state.failed);
+    assert!(state.files.files.lookup(2, b"g").is_ok(), "the retry did not settle the front-end create");
+    assert!(state.files.files.lookup(2, b"d").is_ok());
+}
