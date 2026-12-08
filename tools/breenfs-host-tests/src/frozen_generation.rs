@@ -2131,10 +2131,26 @@ fn the_front_end_reports_an_existing_name_before_erofs() {
         assert_eq!(state.front_admits(), Some(Ok(())), "the create takes the front end");
         assert_eq!(state.writable(), Err(Errno(EROFS)));
     }
-    let existing = fs.create_open(2, b"kept", NodeKind::Regular,
-        &|_| panic!("an existing name is not checked"), &mut |_| panic!("an existing name is not prepared"));
+    // `kept` is in the tree, so the tree path would give the same answers:
+    // each create must enter the front step and not decline to the tree.
+    let front = |name: &'static [u8], check: &dyn Fn(NodeAttrs) -> Result<InodeAttrs, Errno>| {
+        let seen = Rc::new(RefCell::new((0, 0)));
+        let observed = seen.clone();
+        context::observer(Some(Box::new(move |event| match event {
+            Event::Phase { op: "create", phase: "front-check", begin: true } => observed.borrow_mut().0 += 1,
+            Event::FrontDeclined => observed.borrow_mut().1 += 1,
+            _ => (),
+        })));
+        let result = fs.create_open(2, name, NodeKind::Regular, check,
+            &mut |_| panic!("a read-only mount prepares nothing"));
+        context::observer(None);
+        let (entered, declined) = *seen.borrow();
+        assert_eq!((entered, declined), (1, 0), "{}: the front step decides the result",
+            core::str::from_utf8(name).unwrap());
+        result
+    };
+    let existing = front(b"kept", &|_| panic!("an existing name is not checked"));
     assert_eq!(existing, Err(Errno(EEXIST)), "the name before EROFS");
-    let absent = fs.create_open(2, b"absent", NodeKind::Regular,
-        &|_| Ok(attrs), &mut |_| panic!("a read-only mount prepares nothing"));
+    let absent = front(b"absent", &|_| Ok(attrs));
     assert_eq!(absent, Err(Errno(EROFS)), "an absent name is still refused");
 }

@@ -124,10 +124,16 @@ def stage_hosted(cache, stage, arch):
         driver.name: record['hosted_driver_sha256'],
         **hosted['maps_sha256'],
     }
+    # The link maps are diagnostics (DEV-309(6)): the guest image stager,
+    # scripts/rust_host_stage.py, takes only the compiler and driver from
+    # this stage. A present map must still be the pinned one; an absent
+    # map is skipped, and a staged copy left from an earlier run is removed.
+    present = [item for item in maps if item.exists()]
+    absent = [item for item in maps if not item.exists()]
     stage.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=stage.parent) as scratch:
         pending = Path(scratch)
-        for source in (compiler, driver, *maps):
+        for source in (compiler, driver, *present):
             artifact = pending / source.name
             shutil.copy2(source, artifact)
             if sha256(artifact) != expected[artifact.name]:
@@ -135,11 +141,17 @@ def stage_hosted(cache, stage, arch):
         stage.mkdir(exist_ok=True)
         for artifact in pending.iterdir():
             artifact.replace(stage / artifact.name)
+        for item in absent:
+            (stage / item.name).unlink(missing_ok=True)
         for previous in stage.glob('librustc_driver-*.so'):
             if previous.name != driver.name and DRIVER_NAME.fullmatch(previous.name):
                 previous.unlink()
                 previous.with_suffix('.so.map').unlink(missing_ok=True)
-    print(f'Staged the K5 compiler, driver and link maps in {stage}')
+    if absent:
+        names = ', '.join(item.name for item in absent)
+        print(f'Staged the K5 compiler and driver in {stage}; diagnostic link maps not in the cache: {names}')
+    else:
+        print(f'Staged the K5 compiler, driver and link maps in {stage}')
 
 
 def stage_sysroot(source, sysroot, rustc, targets=TARGETS):
