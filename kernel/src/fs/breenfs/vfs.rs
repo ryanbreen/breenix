@@ -6042,10 +6042,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             -> Result<u64, Errno>,
     ) -> Result<u64, Errno> {
         let mut first = None;
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::Lap::start();
         loop {
             let start = cookie;
             let mut pass = Plain {
                 run: |_: &Self, state: &mut MountState<W>| {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::WORK_DENTS_W_ENTER);
                 let mut batch: Vec<(u64, NodeKind, u64, usize)> = Vec::new();
                 let mut names = Vec::new();
                 let mut bytes = 0;
@@ -6071,12 +6075,16 @@ impl<W: Wait + 'static> BreenFs<W> {
                     batch.push((entry.ino, entry.kind, next, entry.name.len()));
                     Ok(true)
                 })?;
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::WORK_DENTS_W_WALK);
                 Ok((batch, names, end, more, state.metadata_edits))
                 },
                 reflects_touches: false,
                 front_aware,
             };
             let (batch, names, end, more, edits) = self.passes(&mut pass)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_DENTS_W_LEAVE);
             if first.is_some_and(|first| first != edits) {
                 return Ok(cookie);
             }
@@ -6090,6 +6098,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 cookie = next;
             }
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_DENTS_W_SINK);
             if !more {
                 return Ok(end);
             }

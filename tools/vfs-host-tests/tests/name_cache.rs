@@ -1037,7 +1037,7 @@ fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
             assert_eq!(resolved.handle().unwrap().ino, ino);
         })
     };
-    let check_probes = |events: Vec<_>, path| {
+    let check_probes = |events: Vec<_>, path, lookups: &[usize]| {
         let mut slots = Vec::new();
         let mut fills = 0;
         for event in events {
@@ -1048,11 +1048,13 @@ fn dev163_directory_open_uses_no_attribute_searches_or_cache_fills() {
                 _ => {}
             }
         }
-        assert_eq!(slots, [1, 1, 1], "{path}: slots examined per attribute lookup");
+        assert_eq!(slots, lookups, "{path}: slots examined per attribute lookup");
         assert_eq!(fills, 0, "{path}: cache fills");
     };
-    check_probes(resolve(b"/d/warm", warm), "warm directory");
-    check_probes(resolve(b"/d/cold", cold), "cold directory");
+    // The first open builds the cached prefix `d` (`/`'s search check), then
+    // reads `d` and the leaf; the second reuses the prefix.
+    check_probes(resolve(b"/d/warm", warm), "warm directory", &[1, 1, 1]);
+    check_probes(resolve(b"/d/cold", cold), "cold directory", &[1, 1]);
     assert_eq!(held.handle().unwrap().ino, warm);
 }
 
@@ -1118,8 +1120,12 @@ fn directory_open_keeps_a_warm_ancestor_after_a_same_set_fill() {
         "after a directory fill in the ancestor's set at a different bucket",
     );
 
-    // The ancestor was read most recently. A third directory gets a pin
-    // even in the same bucket, and evicts the unrefreshed directory.
+    // A warm open of `path` reaches the ancestor through the cached prefix,
+    // which revalidates its binding without probing it, so the ancestor's
+    // own open refreshes its pin. It was then read most recently. A third
+    // directory gets a pin even in the same bucket, and evicts the
+    // unrefreshed directory.
+    assert_eq!(open_lookups(&format!("/{ancestor_name}"), ancestor), 0);
     let aliased_path = format!("/{alias}");
     drop(walk(aliased_path.as_bytes(), &cred).unwrap());
     assert_eq!(open_lookups(&path, leaf), 0);
@@ -1653,4 +1659,144 @@ fn probe_open_reads_a_missed_name_absent_and_create_reports_it_existing() {
     assert_eq!(walk(b"/d/kept", &cred).unwrap().handle().map(|node| node.ino), Some(kept));
     let hit = resolve_open_create_from(b"/d/kept", true, None, &cred).unwrap();
     assert_eq!(hit.handle().map(|node| node.ino), Some(kept), "a cached name resolves as a lookup does");
+}
+
+// disk.walk's directory opens (docs/plans/walk-stat-2-20261208.md): a warm
+// absolute directory open takes the cached prefix and probes the final name
+// only, however deep the path, and a miss still leaves the cache unfilled.
+#[test]
+fn a_warm_directory_open_probes_only_its_final_name() {
+    use crate::fs::native_namei::resolve_directory_open_from;
+    use crate::vfs::path_cache::cost_test::{self, Event};
+    let (_registry, root) = fixture();
+    let mut dir = root.root;
+    let mut path = String::new();
+    for name in ["home", "sshtest", "bench", "walk", "target", "release", "deps", "pkg-0000"] {
+        dir = root.dir(dir, name.as_bytes());
+        path.push('/');
+        path.push_str(name);
+    }
+    let cred = Credentials::kernel();
+    drop(walk(path.as_bytes(), &cred).unwrap());
+    let open = |path: &str| {
+        let mut ino = None;
+        let events = cost_test::capture(|| {
+            let resolved = resolve_directory_open_from(path.as_bytes(), true, None, &cred).unwrap();
+            ino = resolved.handle().map(|node| node.ino);
+        });
+        let count = |wanted: Event| events.iter().filter(|&&event| event == wanted).count();
+        (ino, count(Event::NameLookupProbe), count(Event::BackendLookup), count(Event::Fill))
+    };
+    let _warm = open(&path);
+    assert_eq!(open(&path), (Some(dir), 1, 0, 0), "warm open: one name probe, no backend lookup, no fill");
+
+    // A name the cache has not seen is looked up and left unfilled.
+    let cold = root.dir(dir, b"cold");
+    let cold_path = format!("{path}/cold");
+    for _ in 0..2 {
+        let (ino, _, lookups, fills) = open(&cold_path);
+        assert_eq!((ino, lookups, fills), (Some(cold), 1, 0), "cold final name stays unfilled");
+    }
+}
+
+// The stat tail (docs/plans/walk-stat-2-20261208.md): two files whose names
+// share a set and bucket both stay cached while the set has a free way, and
+// unlinking the one in the bucket's second way retires that binding.
+#[test]
+fn a_file_name_fill_keeps_a_colliding_file_name_in_a_free_way() {
+    use crate::vfs::path_cache::cost_test;
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cache = root.fs.pathname_cache(dir).unwrap();
+    let location = |name: &str| cost_test::name_location(cache, dir, name.as_bytes());
+    let first = String::from("file-0");
+    let second = (1..4_000_000)
+        .map(|i| format!("file-{i}"))
+        .find(|name| location(name) == location(&first))
+        .unwrap();
+    let inos = [root.file(dir, first.as_bytes()), root.file(dir, second.as_bytes())];
+    let cred = Credentials::kernel();
+    drop(walk(b"/d", &cred).unwrap());
+    for name in [&first, &second] {
+        drop(walk(format!("/d/{name}").as_bytes(), &cred).unwrap());
+    }
+    for (name, ino) in [&first, &second].into_iter().zip(inos) {
+        let hit = cached_stat(format!("/d/{name}").as_bytes(), &cred);
+        assert_eq!(hit.map(|(_, attrs)| attrs.ino), Some(ino), "{name} after both fills");
+    }
+
+    // A handle keeps the unlinked inode, and a getattr refills its
+    // attributes: a binding the unlink left would now answer a stat.
+    let held = walk(format!("/d/{second}").as_bytes(), &cred).unwrap();
+    root.remove(dir, second.as_bytes(), inos[1], false);
+    assert_eq!(root.fs.getattr(inos[1]).unwrap().nlink, 0);
+    assert!(cached_stat(format!("/d/{second}").as_bytes(), &cred).is_none(), "unlinked name");
+    assert_eq!(stat(format!("/d/{second}").as_bytes(), &cred), Err(ENOENT as u64));
+    assert_eq!(cached_stat(format!("/d/{first}").as_bytes(), &cred).map(|(_, attrs)| attrs.ino), Some(inos[0]));
+    drop(held);
+}
+
+// #3632 review: a file kept in a bucket's second way (above) must not be
+// overwritten by a later directory fill in that bucket. Files A, B and C and
+// directories D and E share one bucket; X is a directory elsewhere in the
+// set. After X, A, B, D and C fill, the bucket holds D in its first way and
+// C in its second, so E's fill must reuse C's way, or C's index entry is
+// lost and a later reuse of C's way unindexes E's pin: rmdir then counts
+// the cache's own pin and returns EBUSY.
+#[test]
+fn a_directory_fill_reuses_a_file_in_its_bucket_second_way() {
+    use crate::vfs::path_cache::cost_test;
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let cache = root.fs.pathname_cache(dir).unwrap();
+    let location = |name: &str| cost_test::name_location(cache, dir, name.as_bytes());
+    let root_cache = root.fs.pathname_cache(root.root).unwrap();
+    let dir_set = cost_test::name_location(root_cache, root.root, b"d").0;
+
+    let target = location("n-0");
+    assert_ne!(target.0, dir_set, "choose another directory name");
+    let mut same = Vec::new();
+    let mut others = Vec::new();
+    let mut buckets = vec![target.1];
+    for i in 1..20_000_000u64 {
+        let name = format!("n-{i}");
+        let (set, bucket) = location(&name);
+        if set != target.0 {
+            continue;
+        }
+        if bucket == target.1 && same.len() < 4 {
+            same.push(name);
+        } else if !buckets.contains(&bucket) && others.len() < 26 {
+            buckets.push(bucket);
+            others.push(name);
+        }
+        if same.len() == 4 && others.len() == 26 {
+            break;
+        }
+    }
+    let a = String::from("n-0");
+    let [b, c, dir_d, dir_e] = <[String; 4]>::try_from(same).unwrap();
+    let dir_x = others.remove(0);
+
+    root.dir(dir, dir_x.as_bytes());
+    for name in [&a, &b, &c] {
+        root.file(dir, name.as_bytes());
+    }
+    root.dir(dir, dir_d.as_bytes());
+    let e = root.dir(dir, dir_e.as_bytes());
+    for name in &others {
+        root.file(dir, name.as_bytes());
+    }
+
+    let cred = Credentials::kernel();
+    let fill = |name: &str| drop(walk(format!("/d/{name}").as_bytes(), &cred).unwrap());
+    drop(walk(b"/d", &cred).unwrap());
+    for name in [&dir_x, &a, &b, &dir_d, &c, &dir_e] {
+        fill(name);
+    }
+    // Files elsewhere in the set until the round-robin reuses C's way.
+    for name in &others {
+        fill(name);
+    }
+    root.remove(dir, dir_e.as_bytes(), e, true);
 }
