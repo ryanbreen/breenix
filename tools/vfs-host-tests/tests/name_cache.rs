@@ -9,7 +9,7 @@ use crate::{
     permissions::Credentials,
     read_conformance::{Disk, NoWait},
     statfs_support::{mount, TEST_MOUNTS},
-    syscall_errno::{EACCES, EBUSY, ENOENT},
+    syscall_errno::{EACCES, EBUSY, EEXIST, ENOENT, EROFS},
     vfs::{
         FileSystem, NewNode, NodeAttrs, Remove, RenameMode, SetAttr, Timestamp, WriteAt, WriteReq,
     },
@@ -1608,6 +1608,29 @@ fn topology_retries_leave_main_its_create_race_attempts() {
     let mut retries = OpenRetries::new();
     let races = (0..64).take_while(|_| retries.retry_race()).count();
     assert_eq!(races, 15, "main's 16 attempts, then EAGAIN");
+}
+
+// #3626 review Minor: after a probe read the final name absent, sys_open_from
+// resolves it again once when the create reports EEXIST, or EROFS from a mount
+// that went read-only while the create waited (an existing file still opens).
+// Defect caught: dropping EROFS from the retry, or sys_open not asking it.
+#[test]
+fn a_probe_open_resolves_again_once_after_eexist_or_erofs() {
+    use crate::vfs::open_retries::OpenRetries;
+    for errno in [EEXIST, EROFS] {
+        let mut probe = true;
+        assert!(OpenRetries::retry_probe(&mut probe, Errno(errno)), "errno {errno} resolves again");
+        assert!(!OpenRetries::retry_probe(&mut probe, Errno(errno)), "errno {errno} again ends the open");
+    }
+    let mut probe = true;
+    assert!(!OpenRetries::retry_probe(&mut probe, Errno(EACCES)));
+    assert!(probe, "another error leaves the probe's retry");
+    let open = include_str!("../../../kernel/src/syscall/fs.rs");
+    let create = open.split_once("match sys_open_create(&resolved").expect("sys_open_from's create").1;
+    let arm = create.find("Ok(entry) => entry,").expect("the create's success arm");
+    let next = &create[arm..][..create[arm..].find("Err(").map_or(0, |at| at + 80)];
+    assert!(next.contains("Err(error) if OpenRetries::retry_probe(&mut probe, error) => continue,"),
+        "the create's first error arm is the probe's retry:\n{next}");
 }
 
 // An O_CREAT open resolves its final name with `OpenCache::Probe`: a name the

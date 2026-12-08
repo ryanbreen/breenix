@@ -1,6 +1,9 @@
 //! `sys_open_from`'s bound on its own retries, so the syscall returns to
 //! signal delivery under namespace contention.
 
+use crate::fs::errno::Errno;
+use crate::syscall::errno::{EEXIST, EROFS};
+
 /// The retries an open makes, in two budgets that do not spend each other.
 /// A lost create race (`EEXIST` without `O_EXCL`) retries as main did: 16
 /// attempts, then EAGAIN. A topology change between the walk and `flags_at`
@@ -40,5 +43,15 @@ impl OpenRetries {
         }
         self.races += 1;
         true
+    }
+
+    /// The create after an O_CREAT open's probe (`OpenCache::Probe`, which
+    /// read the final name absent without asking the filesystem) failed with
+    /// `error`: whether to resolve the name again with a full lookup. EEXIST
+    /// says the name exists. EROFS can come from a mount that went read-only
+    /// while the create waited, before it looked the name up; an existing
+    /// file still opens. Once per open: a retry ends the probe.
+    pub fn retry_probe(probe: &mut bool, error: Errno) -> bool {
+        matches!(error, Errno(EEXIST | EROFS)) && core::mem::take(probe)
     }
 }

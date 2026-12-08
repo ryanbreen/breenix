@@ -486,7 +486,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     piece(crate::profile::WORK_OD_COPY);
     // Bound namespace contention so the syscall returns to signal delivery.
-    let mut retries = crate::fs::vfs::open_retries::OpenRetries::new();
+    use crate::fs::vfs::open_retries::OpenRetries;
+    let mut retries = OpenRetries::new();
     // An O_CREAT open first lets a final name the pathname cache misses
     // resolve as absent, so the create checks the name once, under the
     // filesystem's exclusion; after an EEXIST it resolves with a full lookup.
@@ -582,10 +583,9 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             if flags & O_DIRECTORY != 0 { return SyscallResult::Err(ENOTDIR as u64); }
             let entry = match sys_open_create(&resolved, flags, mode, &cred, mount_flags) {
                 Ok(entry) => entry,
-                // The probe's absent name exists: look it up. A mount that
-                // went read-only while the create waited reports EROFS
-                // before the name; an existing file still opens.
-                Err(Errno(EEXIST | super::errno::EROFS)) if core::mem::take(&mut probe) => continue,
+                // The probe's absent name may exist: look it up
+                // (OpenRetries::retry_probe says when).
+                Err(error) if OpenRetries::retry_probe(&mut probe, error) => continue,
                 Err(Errno(EEXIST)) if !want_excl && retries.retry_race() => continue,
                 Err(Errno(EEXIST)) if !want_excl => {
                     return SyscallResult::Err(super::errno::EAGAIN as u64);

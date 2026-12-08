@@ -3,7 +3,7 @@
 
   build-lock.py LOCK_FILE ENV_NAME COMMAND [ARGUMENT ...]
 
-The command runs with ENV_NAME set to LOCK_FILE and the lock's descriptor inherited, so the
+The command runs with ENV_NAME set to LOCK_FILE (made absolute) and the lock's descriptor inherited, so the
 lock lasts as long as the command and its children, and ends when the last of them exits,
 however it exits. A script re-runs itself through this when ENV_NAME does not already name
 LOCK_FILE, so a nested run of the same script does not wait for its own parent.
@@ -31,7 +31,8 @@ def main():
         print(f'build-lock: waiting for another build holding {path}', file=sys.stderr, flush=True)
         fcntl.flock(fd, fcntl.LOCK_EX)
     os.set_inheritable(fd, True)
-    os.environ[name] = path
+    # Absolute, so a child that changes directory still names this file.
+    os.environ[name] = os.path.abspath(path)
     os.execvp(command[0], command)
 
 

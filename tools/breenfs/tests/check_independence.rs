@@ -59,7 +59,13 @@ fn checker_sources_use_only_shared_primitives() {
                 let target = code.split('"').nth(1).unwrap_or("");
                 let inside_check = target == "../check/mod.rs"
                     || (!target.contains("..") && !target.starts_with('/'));
-                if !inside_check {
+                // RS1 and RS2 are by design the writer's recovery-service verdict
+                // (src/recovery_space.rs, DEV-225(4a) and DEV-246(4)); the binary
+                // may name that one module, and the format checks under src/check
+                // still may not.
+                let recovery_verdict = file.ends_with("src/bin/breenfs-check.rs")
+                    && target == "../recovery_space.rs";
+                if !inside_check && !recovery_verdict {
                     violations.push(format!("{at}: module path leaves src/check: {line}"));
                 }
             }
