@@ -16,6 +16,7 @@ use super::{
 use crate::block::BlockDevice;
 use core::cell::{Cell, RefCell};
 use alloc::{
+    borrow::Cow,
     collections::BTreeSet,
     sync::Arc,
     vec::Vec,
@@ -2847,7 +2848,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     // Logical runs are bounded to 1 MiB (design 1.2); fragmented FREE space
     // can require several physical extents for one such run.
-    fn replace_extent(&mut self, ino: u64, off: u64, bytes: &[u8]) -> Result<(), Error> {
+    fn replace_extent(&mut self, ino: u64, off: u64, mut bytes: Cow<'_, [u8]>) -> Result<(), Error> {
         let mut crcs = Vec::new();
         crcs.try_reserve_exact(bytes.len() / BLOCK_SIZE).map_err(|_| Error::ENOMEM)?;
         crc32c::for_each_block(bytes.as_chunks::<BLOCK_SIZE>().0, |crc| {
@@ -2861,10 +2862,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let (addr, blocks) = self.txn.allocate_data_run(&crcs[done..], goal)?;
             goal = addr.checked_add(blocks);
             let next = done + blocks as usize;
-            // Publication's data copy: a refusal drops the preparation's
-            // copy of frozen N, which restarts from its seed (DEV-88(3)).
-            self.data.put(addr, format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?)
-                .map_err(|_| Error::ENOMEM)?;
+            // A whole owned run is already the publication's private copy.
+            // Fragmented space needs a separate buffer for each extent.
+            let data = if done == 0 && next == crcs.len() {
+                match core::mem::take(&mut bytes) {
+                    Cow::Owned(run) => run,
+                    Cow::Borrowed(run) => format::copied(run)?,
+                }
+            } else {
+                format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?
+            };
+            self.data.put(addr, data).map_err(|_| Error::ENOMEM)?;
             self.insert(
                 ino,
                 self.inode_key(ino, format::EXTENT, off + (done * BLOCK_SIZE) as u64),
@@ -2937,14 +2945,27 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         bytes: &[u8],
         at: Time,
     ) -> Result<usize, Error> {
-        self.whole(|files| files.write_edits(device, ino, offset, bytes, at))
+        self.whole(|files| files.write_edits(device, ino, offset, Cow::Borrowed(bytes), at))
+    }
+
+    #[cfg(any(test, target_os = "none", target_os = "breenix"))]
+    pub(super) fn write_frozen_run(
+        &mut self,
+        device: &dyn BlockDevice,
+        ino: u64,
+        offset: u64,
+        bytes: Vec<u8>,
+        at: Time,
+    ) -> Result<(), Error> {
+        self.whole(|files| files.write_edits(device, ino, offset, Cow::Owned(bytes), at))?;
+        Ok(())
     }
     fn write_edits(
         &mut self,
         device: &dyn BlockDevice,
         ino: u64,
         offset: u64,
-        bytes: &[u8],
+        bytes: Cow<'_, [u8]>,
         at: Time,
     ) -> Result<usize, Error> {
         self.require_writable()?;
@@ -2965,11 +2986,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if self.pending_trim(ino).is_some_and(|recorded| rounded > recorded.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64) {
             return Err(Error::EIO);
         }
-        let mut scratch;
+        let length = bytes.len();
         let blocks = if offset == start && end == rounded {
             bytes
         } else {
-            scratch = format::zeroed((rounded - start) as usize)?;
+            let mut scratch = format::zeroed((rounded - start) as usize)?;
             // Preserve the bytes outside an unaligned overwrite. Replaced
             // blocks can be corrupt and must never be read back.
             if offset != start {
@@ -2980,13 +3001,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 self.read(device, ino, start + tail as u64, &mut scratch[tail..])?;
             }
             let lo = (offset - start) as usize;
-            scratch[lo..lo + bytes.len()].copy_from_slice(bytes);
-            &scratch
+            scratch[lo..lo + length].copy_from_slice(&bytes);
+            Cow::Owned(scratch)
         };
         let removed = self.remove_range(ino, start, rounded)?;
-        for (n, run) in blocks.chunks(256 * BLOCK_SIZE).enumerate() {
-            preemption_point();
-            self.replace_extent(ino, start + (n * 256 * BLOCK_SIZE) as u64, run)?;
+        if blocks.len() <= 256 * BLOCK_SIZE {
+            self.replace_extent(ino, start, blocks)?;
+        } else {
+            for (n, run) in blocks.chunks(256 * BLOCK_SIZE).enumerate() {
+                preemption_point();
+                self.replace_extent(ino, start + (n * 256 * BLOCK_SIZE) as u64, Cow::Borrowed(run))?;
+            }
         }
         inode.size = inode.size.max(end);
         inode.mtime = at;
@@ -2998,7 +3023,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             .and_then(|kept| kept.checked_add((rounded - start) / BLOCK_SIZE as u64))
             .ok_or(Error::EIO)?;
         self.put_inode(ino, inode)?;
-        Ok(bytes.len())
+        Ok(length)
     }
     /// Drop mappings beyond a VNode's new EOF without allocating data, in
     /// bounded batches (DEV-97(3)). The adapter retains and zeroes a partial
@@ -3024,7 +3049,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let block = BLOCK_SIZE as u64;
             let offset = inode.size / block * block;
             let removed = self.remove_range(ino, offset, offset + block)?;
-            self.replace_extent(ino, offset, &format::zeroed(BLOCK_SIZE)?)?;
+            self.replace_extent(ino, offset, Cow::Owned(format::zeroed(BLOCK_SIZE)?))?;
             inode.nblocks = inode.nblocks.checked_sub(removed)
                 .and_then(|left| left.checked_add(1)).ok_or(Error::EIO)?;
             self.put_inode(ino, inode)?;
@@ -3351,7 +3376,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             };
             self.remove_range(ino, floor, u64::MAX)?;
             if let Some(b) = tail {
-                self.replace_extent(ino, floor, &b)?;
+                self.replace_extent(ino, floor, Cow::Borrowed(&b))?;
             }
         }
         inode.size = size;
