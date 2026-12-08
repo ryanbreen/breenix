@@ -1575,3 +1575,31 @@ fn topology_retries_leave_main_its_create_race_attempts() {
     let races = (0..64).take_while(|_| retries.retry_race()).count();
     assert_eq!(races, 15, "main's 16 attempts, then EAGAIN");
 }
+
+// An O_CREAT open resolves its final name with `OpenCache::Probe`: a name the
+// pathname cache missed reads absent with no filesystem pass, so the open
+// relies on create_open returning EEXIST for an existing name before its
+// permission check refuses, and then resolves again. Defect caught: a create
+// that checks permission first would fail an O_CREAT open of an existing
+// file in a directory the caller cannot write.
+#[test]
+fn probe_open_reads_a_missed_name_absent_and_create_reports_it_existing() {
+    use crate::fs::native_namei::resolve_open_create_from;
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let kept = root.file(dir, b"kept");
+    let cred = Credentials::kernel();
+    // The directory's own name is cached; the file's is not (created
+    // through the filesystem, not a walk).
+    let _dir = walk(b"/d", &cred).unwrap();
+    let before = root.passes();
+    let probed = resolve_open_create_from(b"/d/kept", true, None, &cred).unwrap();
+    assert!(matches!(probed.target, Target::Absent { .. }), "a missed final name reads absent");
+    assert_eq!(root.passes(), before, "the probe asked the filesystem nothing");
+    let refused = root.fs.create_open(dir, b"kept", crate::vfs::NodeKind::Regular,
+        &|_| Err(Errno(EACCES as i32)), &mut |_| panic!("an existing name is not prepared"));
+    assert_eq!(refused, Err(Errno(17)), "EEXIST before the permission check");
+    assert_eq!(walk(b"/d/kept", &cred).unwrap().handle().map(|node| node.ino), Some(kept));
+    let hit = resolve_open_create_from(b"/d/kept", true, None, &cred).unwrap();
+    assert_eq!(hit.handle().map(|node| node.ino), Some(kept), "a cached name resolves as a lookup does");
+}

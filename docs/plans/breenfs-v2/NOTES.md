@@ -533,7 +533,7 @@ front end if create or unlink moves and no row moves up. Iterations 107-112; the
   front end on by default, the test-build switch removed, and the simulator's
   `BREENFS_SIM_FRONT=0` to turn it off. Opened ready as #3618 at 787d78759; merged to main as
   71da810d7 (DEV-305(1)), with the review's `finish_trim` fix (72064f369). Merged into this draft
-  on Dec 8 keeping main's version of every carved file, so the draft's code now equals main's and
+  on Dec 8 keeping main's version of the 6 carved files, so the draft's code now equals main's and
   the front end is on by default here too.
 - **Orphan backlog with the front end on (found by the carve's host tests).** #3613's test
   failed with the front end on: 0 tree orphans where it expected 1,025. A front-end unlink of a
@@ -559,6 +559,38 @@ front end if create or unlink moves and no row moves up. Iterations 107-112; the
   `gate.sh SECS` (the start gate), `sitting.sh` (RC2_LETTER), `paired_boot.py`, `samples.py RUN`
   (per-sample create, unlink and stat), `deepest.py KERNEL NAME` (heaviest direct-call chain
   below a function), `verify-carve.sh REPO TAG`.
+
+## DEV-305 round (2026-12-08)
+
+Brief: DEV-305(4), attribute create and unlink per piece in the simulator at main, fix the
+largest piece and then the next (one commit each), then rig check 3 after headline d releases
+the rig. Iterations 114 onward; the rig record is `rig-check-3.md`.
+
+- **Merge.** origin/main 71da810d7 (#3618 and its `finish_trim` fix) merged as 4012f907a,
+  keeping main's version of the 6 carved files.
+- **Simulator fidelity.** A part's syscall record (`open.namei`, `unlink.fs`) was made on the
+  foreground clock inside the syscall holding it; now off the clock (iteration 115).
+- **Attribution at main** (d76381108, 48 samples, `scripts/attr.py`): create 9.54 us per file,
+  2.28x Linux's 4.18 us: write data path 3.03 (pages 0.95, reservation 0.55, admit 0.47, copy
+  0.44, inode 0.37), namei 1.43, open state and path-cache publish 1.06, descriptor work 0.92,
+  mount lock 0.72, front checks 0.62, overlay 0.46, signal 0.26, journal 0.11. Unlink 5.26 us,
+  1.86x Linux's 2.82 us: walk and path copy 1.40, front checks 1.15, finish 0.72, overlay and
+  path-cache invalidation 0.72, mount lock 0.43, signal 0.36, journal 0.02. The checkpoint's
+  share is 0.19 us per file.
+- **Deviation from the brief.** The largest create piece by span, the write data path, has no
+  single cause above about 0.3 us, so the fixes take the largest single cause in each row: the
+  create's negative terminal lookup (65% of its namei) and the unlink's walk.
+- **Fix 1: create's negative lookup** (iteration 117). An `O_CREAT` open without `O_EXCL`
+  probes its last component in the path cache and does not ask the filesystem on a miss;
+  `create_open` reports EEXIST for an existing name, and the open retries once as a plain
+  lookup. Create 9.33 -> 8.24 us per file in the simulator.
+- **Host-test interference (pre-existing).** `d8_accepted_prefix_retries_while_the_normal_heap_is_refusing`
+  can fail with ENOMEM at `Deferred::new` when breenfs-host-tests run in parallel: `Workspace::new`
+  takes from the process-wide `WORKSPACE_BYTES` budget (ram/8, about 8 MiB per workspace), which
+  other tests' workspaces share. It passes alone, and the code under test is unchanged here.
+- **Tools** (cache `2026-12-08/breenfs-v2/`): `bld.sh NAME`, `sit.sh NAME PAIRS ROUNDS side=bin`
+  (alternating sittings and `abs.py`), `attr.py`, `perfile.py`, `sample.sh` and `tree.py` (host
+  profiles without observer frames), `verify.sh REPO TAG`.
 
 ## Findings carried from closed issues
 

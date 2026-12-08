@@ -25,8 +25,8 @@ pub fn dirty_limit_counts() -> [u64; 4] {
     [pool.count.charged(), limits.limit, limits.background, pool.throttle_waits()]
 }
 use mutation_cost::{Costs, Op as CostOp, Phase as CostPhase};
-/// A profile-only cost span (`mutation_cost`'s profile phases): nothing in a
-/// kernel built without the `profile` feature.
+/// A profile-only cost span (`mutation_cost`'s profile phases): an empty
+/// guard in a kernel built without the `profile` feature.
 #[cfg(any(test, feature = "profile"))]
 macro_rules! piece {
     ($fs:expr, $op:ident, $phase:ident) => {
