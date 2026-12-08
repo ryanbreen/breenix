@@ -112,7 +112,8 @@ fn main() {
         "impl Transfer<'_>",
         // The read through the cache (E3-7) is production.
         "pub(crate) fn read_cached(",
-        "fn copy_cached(",
+        "pub(crate) fn read_cached_into<",
+        "fn copy_cached<",
         "fn read_ahead_from(",
         "fn claim_pages(",
         "#[derive(Clone, Copy, PartialEq, Eq)]\nenum Others",

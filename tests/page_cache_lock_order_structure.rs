@@ -376,7 +376,7 @@ fn io_is_the_outermost_lock_and_is_never_taken_under_process_manager() {
             "kernel/src/fs/breenfs/overlay.rs write_deferred_birth",
             "kernel/src/fs/breenfs/vfs.rs resize",
             "kernel/src/fs/breenfs/vfs.rs write",
-            "kernel/src/memory/file_map.rs read_cached",
+            "kernel/src/memory/file_map.rs read_cached_into",
         ],
         "the paths that take a file's I/O lock"
     );

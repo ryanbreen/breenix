@@ -65,7 +65,7 @@
 #[cfg(not(target_arch = "x86_64"))]
 use super::arch_stub::{Page, PageTableFlags, PhysAddr, PhysFrame, Size4KiB, VirtAddr};
 use crate::fs::errno::Errno;
-use crate::fs::vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode};
+use crate::fs::vfs::{CachePolicy, DirectRead, FileSystem, MappingIo, MappingRead, ReadTarget, VNode};
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}};
 use crate::memory::{
     lru::{self, PageLinks},
@@ -4265,26 +4265,46 @@ pub(crate) fn read_cached(
     buf: &mut [u8],
     retain: impl Fn(&VNode) -> Option<Arc<VNode>>,
 ) -> Result<usize, Errno> {
+    read_cached_into(node, offset, buf, retain).map(|read| read.bytes)
+}
+
+/// `read_cached` into `target`, whose hooks bound each run of copies
+/// (`ReadTarget`; docs/plans/seq-read-zero-copy-20261207.md): a run starts
+/// holding only the I/O lock and ends before a fill or a wait. A file page
+/// whose bytes the target cannot take now stops the read before it, with
+/// `blocked` set and the bytes before it delivered; no byte reaches that page
+/// or a later one.
+/// claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs a_direct_read_stops_before_a_page_its_target_refuses.
+pub(crate) fn read_cached_into<T: ReadTarget + ?Sized>(
+    node: &VNode,
+    offset: u64,
+    target: &mut T,
+    retain: impl Fn(&VNode) -> Option<Arc<VNode>>,
+) -> Result<DirectRead, Errno> {
     let map = &node.map;
     let _io = map.io_shared();
     let size = map.state.inner.lock().mapped_size;
-    if buf.is_empty() || offset >= size {
-        return Ok(0);
+    let wanted = target.wanted();
+    if wanted == 0 || offset >= size {
+        return Ok(DirectRead { bytes: 0, blocked: false });
     }
-    let length = (size - offset).min(buf.len() as u64) as usize;
-    let buf = &mut buf[..length];
+    let length = (size - offset).min(wanted as u64) as usize;
     let last = pages(offset + length as u64);
     // The bytes of the pages before `index`.
     let copied = |index: u64| (index.saturating_mul(PAGE_SIZE).saturating_sub(offset) as usize).min(length);
+    let blocked_at = |index: u64| -> Result<DirectRead, Errno> { Ok(DirectRead { bytes: copied(index), blocked: true }) };
     let mut transfer = Transfer::Lazy(None);
     let mut index = offset / PAGE_SIZE;
     loop {
-        let (miss, trigger) = copy_cached(map, offset, buf, index, last, None);
+        let (miss, trigger, blocked) = copy_cached(map, offset, length, target, index, last, None);
         if let Some(at) = trigger {
             read_ahead_from(node, at, &retain);
         }
+        if blocked {
+            return blocked_at(miss);
+        }
         if miss >= last {
-            return Ok(length);
+            return Ok(DirectRead { bytes: length, blocked: false });
         }
         let window = map.state.stream.lock().on_miss(miss, last - miss, readahead_max());
         let claim = claim_pages(map, window.start, window.end(), false).map_err(|error| Errno(error.errno()))?;
@@ -4295,40 +4315,54 @@ pub(crate) fn read_cached(
             }
         }
         // The claim keeps the window's pages from reclaim until they are copied.
-        let (reached, _) = copy_cached(map, offset, buf, miss, last, Some((window.start, window.end())));
+        let (reached, _, blocked) = copy_cached(map, offset, length, target, miss, last, Some((window.start, window.end())));
         drop(claim);
         map.drop_unheld_holes();
+        // A target that stopped the copy is the caller's to resume; the
+        // bytes from `reached` on, and any error among them, are read again.
+        if blocked {
+            return blocked_at(reached);
+        }
         match filled {
             Ok(()) if reached > miss => index = reached,
             // A fill that published no page for the page it was claimed for
             // is a fault of the cache, not 00 bytes (5.1).
-            Ok(()) => return if copied(miss) != 0 { Ok(copied(miss)) } else { Err(Errno(crate::syscall::errno::EIO)) },
-            Err(error) => return if copied(reached) != 0 { Ok(copied(reached)) } else { Err(Errno(error.errno())) },
+            Ok(()) => return if copied(miss) != 0 { Ok(DirectRead { bytes: copied(miss), blocked: false }) } else { Err(Errno(crate::syscall::errno::EIO)) },
+            Err(error) => return if copied(reached) != 0 { Ok(DirectRead { bytes: copied(reached), blocked: false }) } else { Err(Errno(error.errno())) },
         }
     }
 }
 
-/// Copy pages `[from, last)` of `map` into `buf`, which holds the file's
-/// bytes from `offset`, while each is a cache page or a Hole (whose bytes are
-/// 00), one page per map lock hold. Returns the first page it did not copy,
-/// and the first copied page marked READAHEAD (8.2). A copied page is
-/// referenced (12.1) unless `fresh` holds it: the read's own fill, whose copy
-/// is the page's first use, as a population's own pages are (E3-6).
-fn copy_cached(
+/// Copy pages `[from, last)` of `map` into `target`, whose first `length`
+/// bytes are the file's bytes from `offset`, while each is a cache page or a
+/// Hole (whose bytes are 00), one page per map lock hold, in one run of the
+/// target (`begin` to `end`). Returns the first page it did not copy, the
+/// first copied page marked READAHEAD (8.2), and whether the target refused
+/// that page. A copied page is referenced (12.1) unless `fresh` holds it: the
+/// read's own fill, whose copy is the page's first use, as a population's own
+/// pages are (E3-6).
+fn copy_cached<T: ReadTarget + ?Sized>(
     map: &MapState,
     offset: u64,
-    buf: &mut [u8],
+    length: usize,
+    target: &mut T,
     from: u64,
     last: u64,
     fresh: Option<(u64, u64)>,
-) -> (u64, Option<u64>) {
-    let end = offset + buf.len() as u64;
+) -> (u64, Option<u64>, bool) {
+    let end = offset + length as u64;
     let mut trigger = None;
+    let mut blocked = false;
     let mut index = from;
+    target.begin();
     while index < last {
         let start = offset.max(index * PAGE_SIZE);
         let stop = end.min((index + 1) * PAGE_SIZE);
-        let target = &mut buf[(start - offset) as usize..(stop - offset) as usize];
+        let (at, count) = ((start - offset) as usize, (stop - start) as usize);
+        if !target.ready(at, count) {
+            blocked = true;
+            break;
+        }
         let inner = map.state.inner.lock();
         if inner.poisoned.contains(index) {
             // Its bytes are unknown: Absent, to be read again (5.1).
@@ -4336,14 +4370,8 @@ fn copy_cached(
         }
         if let Some(page) = inner.pages.get(index) {
             // SAFETY: the map lock keeps the frame in the tree; the range
-            // lies within the page and within `buf`.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    page.ptr().add((start % PAGE_SIZE) as usize),
-                    target.as_mut_ptr(),
-                    target.len(),
-                );
-            }
+            // lies within the page, and `ready` accepted it in the target.
+            unsafe { target.put(at, page.ptr().add((start % PAGE_SIZE) as usize), count) };
             if !fresh.is_some_and(|(low, high)| low <= index && index < high) {
                 mark_referenced(page.frame);
             }
@@ -4351,14 +4379,15 @@ fn copy_cached(
                 trigger = Some(index);
             }
         } else if inner.holes.contains(index) {
-            target.fill(0);
+            target.zero(at, count);
         } else {
             break;
         }
         drop(inner);
         index += 1;
     }
-    (index, trigger)
+    target.end();
+    (index, trigger, blocked)
 }
 
 /// A read reached the READAHEAD page `at` (8.2): queue the stream's next
