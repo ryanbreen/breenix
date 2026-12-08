@@ -2008,6 +2008,44 @@ fn a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks() {
     assert!(inos.iter().all(|&ino| state.files.files.stored_inode(ino).is_err()), "an unlinked file was not reclaimed");
 }
 
+/// #3633 review Major: a topology read refused while N lands must not leave
+/// the per-orphan estimate recorded as the orphans' price (`OrphanReach.priced`),
+/// which a later successful walk keeps, so the next mkdir after the fault
+/// clears is refused space and waits for a checkpoint it does not need.
+#[test]
+fn a_refused_landing_walk_does_not_price_the_next_admission() {
+    let (fs, names, inos, _node) = orphan_backlog_mount(36_330_002, true);
+    fs.create(2, b"n", NewNode::Regular { attrs: InodeAttrs::new(0o100644, 0, 0) }).unwrap();
+    measurement::set_replay_mode(&fs, measurement::ReplayMode::Deferred);
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    let parent = fs.getattr(2).unwrap().attrs;
+    assert_eq!(fs.remove(2, b"missing", Remove { directory: true, expected: 0, owner: 0, parent }), Err(Errno(ENOENT)));
+    assert!(fs.inner.state.lock().fork_reserved > 0, "the open list was not settled onto the fork");
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    assert!(fs.inner.state.lock().replaying());
+    btree::measurement::refuse_earlier_walks(true);
+    let landed = fs.replay_off_lock();
+    btree::measurement::refuse_earlier_walks(false);
+    landed.unwrap();
+    let generation = fs.inner.state.lock().durable.generation;
+    let admitted = {
+        let mut state = fs.inner.state.lock();
+        let admission = state.reserve_create(2, false);
+        let admitted = admission.is_ok();
+        if let Ok(grant) = admission { state.reservations.release(grant.grant); }
+        admitted
+    };
+    fs.create(2, b"next", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    let after = fs.inner.state.lock().durable.generation;
+    assert_eq!((admitted, after), (true, generation), "the next mkdir paid for the refused walk's fallback price");
+}
+
 /// #3625 review Major 1: the front end's unlink and create are namespace
 /// edits a readdir reply spanning batches must see. An unlink of an entry
 /// in the first batch and a create at a fresh cookie between the batches

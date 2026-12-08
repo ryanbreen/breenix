@@ -3811,7 +3811,10 @@ impl<W: Wait> MountState<W> {
     /// The landed debt is priced as an admission prices it, with the
     /// orphans' cleanup under N's installed trees' topology bound, since
     /// the share holds the open list's orphans at the fork's per-orphan
-    /// estimate; when that walk's read is refused, at the settled estimate.
+    /// estimate. When that walk's read is refused, landing charges no grant:
+    /// the settled estimate would record the per-orphan price as the
+    /// orphans' (`OrphanReach.priced`), which a later walk keeps, and the
+    /// next admission would be refused space for it (#3633 review).
     fn front_landed(&mut self) {
         self.files.front_landed();
         let share = core::mem::take(&mut self.fork_reserved);
@@ -3819,8 +3822,7 @@ impl<W: Wait> MountState<W> {
         if share == 0 {
             return;
         }
-        let debt = self.metadata_debt(self.replay_space, false).or_else(|_| self.metadata_debt(self.replay_space, true));
-        let Ok(debt) = debt else { return; };
+        let Ok(debt) = self.metadata_debt(self.replay_space, false) else { return; };
         let short = debt.saturating_sub(self.metadata_reserved).min(share);
         if short == 0 || self.grants.try_reserve(1).is_err() {
             return;
