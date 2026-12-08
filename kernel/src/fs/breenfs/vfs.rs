@@ -1311,8 +1311,10 @@ struct MountState<W: Wait + 'static> {
     // from memory (design 7.3a): that view's superblock. The pass's misses
     // are that view's reads, so its pin is of that generation.
     observing: Option<Superblock>,
-    // Metadata edits made on this mount (finish_metadata), so a readdir
-    // reply that spans passes can tell an edit landed between them.
+    // Namespace changes this mount's readers can see: metadata edits
+    // (finish_metadata), the front end's creates and unlinks, and a
+    // read-only mount's adopted publications. A readdir reply that spans
+    // passes tells by it that one landed between them (#3625 review M1).
     metadata_edits: u64,
     // Roots a queued delete or rename changes, with the generation that
     // carries the change (design 7.3a). Each mark lives until that
@@ -5966,6 +5968,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.files.files = state.edited(&[], Ok(files))?;
             state.durable = sb;
             state.durable_units = units;
+            // The new view is a namespace change for this mount's readers.
+            state.metadata_edits = state.metadata_edits.wrapping_add(1);
             // A population that filled from the old view merges after this:
             // mark its claim so it fills again from the new one (E3 plan 6.1a).
             for entry in state.nodes.values() {
@@ -6446,6 +6450,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         let signal_piece = piece!(self, Create, FrontSignal);
         state.grants.push(grant);
+        state.metadata_edits = state.metadata_edits.wrapping_add(1);
         // The new number is above each number handed out before (the
         // counter only rises), so no cache holds it: only the directory is
         // refreshed.
@@ -6569,6 +6574,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let namespace_piece = piece!(self, Unlink, FrontNamespace);
             state.path_cache.invalidate_name(dir, name, false);
             state.files.front_cancel(dir, name, victim, inode, parent_inode, now()).map_err(errno)?;
+            state.metadata_edits = state.metadata_edits.wrapping_add(1);
             drop(namespace_piece);
             let signal_piece = piece!(self, Unlink, FrontSignal);
             state.edited(&[dir, victim], Ok(()))?;
@@ -6597,6 +6603,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.reservations.release(grant);
             return Err(errno(error));
         }
+        state.metadata_edits = state.metadata_edits.wrapping_add(1);
         drop(namespace_piece);
         let signal_piece = piece!(self, Unlink, FrontSignal);
         state.grants.push(grant);
