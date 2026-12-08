@@ -669,7 +669,10 @@ impl World {
     pub fn unlink(&mut self, path: &[u8]) -> Result<(), u64> {
         self.sys_l("unlink", |world| {
             let path = &copy_in(path)?;
+            let walk = engine::fg_now();
             let resolved = namei::unlink_from(path, None, &world.cred, &|parent, name| {
+                // The walk to the terminal entry: the prefix's lookups.
+                super::counters::add_syscall("unlink.walk", engine::fg_now() - walk);
                 Self::part("unlink.fs", || parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(())))
             })?;
             let Some(resolved) = resolved else { return Ok(()) };
