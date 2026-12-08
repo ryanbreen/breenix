@@ -6,6 +6,9 @@ extern crate alloc;
 #[path = "../../../libs/libbreenix/src/crypto/sha256.rs"]
 pub mod sha256;
 
+// Under cfg(test) these kernel sources compile hooks that the host-test crates
+// call (tools/breenfs-host-tests, tools/vfs-host-tests); this crate's own tests do not.
+#[cfg_attr(test, allow(dead_code))]
 #[path = "../../../kernel/src/fs/breenfs/btree.rs"]
 pub mod btree;
 
@@ -19,8 +22,10 @@ pub mod deferred;
 #[path = "../../../kernel/src/random/siphash.rs"]
 pub mod siphash;
 
+#[cfg_attr(test, allow(dead_code))]
 #[path = "../../../kernel/src/fs/breenfs/commit.rs"]
 pub mod commit;
+#[cfg_attr(test, allow(dead_code))]
 #[path = "../../../kernel/src/fs/breenfs/ops.rs"]
 pub mod ops;
 #[path = "../../../kernel/src/fs/breenfs/ordered.rs"]
@@ -39,6 +44,7 @@ pub mod journal;
 pub mod journal_apply;
 #[path = "../../../kernel/src/fs/breenfs/front.rs"]
 pub mod front;
+#[cfg_attr(test, allow(dead_code))]
 #[path = "../../../kernel/src/fs/breenfs/txn.rs"]
 pub mod txn;
 
@@ -141,3 +147,20 @@ pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
 
 #[path = "../../../kernel/src/fs/breenfs/preempt.rs"]
 pub mod preempt;
+
+/// Under `cfg(test)` commit.rs and space.rs ask the kernel's checkpoint
+/// workspace whether one is active. This crate does not compile the workspace
+/// (kernel/src/memory/checkpoint.rs), so the answers are the kernel's own for an
+/// idle workspace (`ACTIVE == 0`) and the same as the tool's non-test build.
+#[cfg(test)]
+mod checkpoint {
+    pub(crate) fn using_scratch() -> bool {
+        false
+    }
+    pub(crate) fn persistent<T>(run: impl FnOnce() -> T) -> T {
+        run()
+    }
+    pub(crate) fn using_credit() -> bool {
+        false
+    }
+}
