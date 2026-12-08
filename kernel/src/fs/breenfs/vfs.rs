@@ -2853,16 +2853,12 @@ impl InodeCache {
     }
 
     fn get(&self, ino: u64) -> Option<Inode> {
-        self.get_ref(ino).copied()
-    }
-
-    fn get_ref(&self, ino: u64) -> Option<&Inode> {
         if self.pages.is_empty() {
             return None;
         }
         let (page, slot) = self.index(ino);
-        self.pages[page].as_ref()?.slots[slot].as_ref()
-            .filter(|(cached, _)| *cached == ino)
+        self.pages[page].as_ref()?.slots[slot]
+            .filter(|&(cached, _)| cached == ino)
             .map(|(_, inode)| inode)
     }
 
@@ -10872,32 +10868,23 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         if !self.inner.writable || self.inner.overlay.get().is_some() {
             return Ok(false);
         }
-        // A mount's registered VNode below proves its provenance. Check
-        // other callers the same way as the normal transfer path.
-        if node.mount != self.inner.id {
-            return Err(Errno(EXDEV));
-        }
-        // The exec binding gate keeps new shared write authority out while
-        // exec copies the image. A private binding can only write a COW
-        // page, so publication needs only filesystem exclusion.
+        self.check_node(node)?;
+        #[cfg(not(test))]
+        let _gate = node.map.allow_mapping_binding().map_err(Errno)?;
         let mut state = self.foreground_lock_raw()?;
-        let writable = state.writable();
-        let state = &mut *state;
-        let canonical = state.nodes.get_mut(&node.ino)
-            .filter(|entry| entry.node.as_ptr() == Arc::as_ptr(node));
-        let Some(entry) = canonical else {
-            self.check_node(node)?;
-            return Ok(false);
-        };
         // A front-end inode overrides the materialized inode cache.
         if state.refresh.contains(&node.ino) || state.files.front_inode(node.ino).is_some() {
             return Ok(false);
         }
-        let Some(inode) = state.inodes.get_ref(node.ino) else { return Ok(false) };
+        let Some(inode) = state.inodes.get(node.ino) else { return Ok(false) };
         if inode.created_generation != node.incarnation || kind(inode.mode)? != NodeKind::Regular {
             return Ok(false);
         }
-        writable?;
+        state.writable()?;
+        let Some(entry) = state.nodes.get_mut(&node.ino) else { return Ok(false) };
+        if entry.node.as_ptr() != Arc::as_ptr(node) {
+            return Ok(false);
+        }
         node.map.resync_unbound(inode.size);
         bind(false)?;
         self.pin_mapping(entry, node);
@@ -12178,7 +12165,7 @@ struct Mapping<W: Wait + 'static> {
 }
 impl<W: Wait + 'static> BreenFs<W> {
     fn pin_mapping(&self, entry: &mut NodeState, node: &Arc<VNode>) {
-        if entry.links != 0 && entry.mapped.as_ref().is_none_or(|pin| !Arc::ptr_eq(pin, node)) {
+        if entry.links != 0 {
             entry.mapped = Some(node.clone());
         }
         // A store or unbind wakes the worker for new work. Wake it here

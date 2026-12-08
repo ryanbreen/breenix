@@ -7,8 +7,6 @@
 //! both x86_64 and ARM64.
 
 use crate::fs::{errno::Errno, vfs::VNode};
-use crate::ipc::fd::{FdKind, OpenFileDescription, RegularFile};
-use crate::ipc::shmem::ShmMmapFile;
 use alloc::sync::Arc;
 use crate::memory::vma::{MmapFlags, Protection, Vma};
 use crate::syscall::{ErrorCode, SyscallResult};
@@ -28,15 +26,16 @@ use crate::syscall::memory_common::{
 
 extern crate alloc;
 
-enum MmapFile {
-    Regular(RegularMmapFile),
-    Shm(ShmMmapFile),
-}
-
-struct RegularMmapFile {
-    description: Arc<OpenFileDescription>,
-    file: Arc<RegularFile>,
-    may_write: bool,
+/// Whether `fd` is an open descriptor of the calling process.
+fn descriptor_is_open(fd: i32) -> bool {
+    let Some(thread_id) = get_current_thread_id() else {
+        return false;
+    };
+    let manager_guard = crate::process::manager();
+    manager_guard
+        .as_ref()
+        .and_then(|manager| manager.find_process_by_thread(thread_id))
+        .map_or(false, |(_pid, process)| process.fd_table.get(fd).is_some())
 }
 
 /// Syscall 9: mmap - Map memory into process address space
@@ -73,16 +72,27 @@ pub fn sys_mmap(
         offset
     );
 
+    // A file mapping names a descriptor, which is looked up before any other
+    // argument is checked: one that is not open is EBADF. Argument errors
+    // (EINVAL) come next, and then the descriptor's kind and access mode.
+    if !flags.contains(MmapFlags::ANONYMOUS) && !descriptor_is_open(fd as i32) {
+        return SyscallResult::Err(crate::syscall::errno::EBADF as u64);
+    }
+
+    // Validate length
+    if length == 0 {
+        log::warn!("sys_mmap: length is 0");
+        return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
+    }
+
     let file = if flags.contains(MmapFlags::ANONYMOUS) {
-        if length == 0 {
-            log::warn!("sys_mmap: length is 0");
-            return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
-        }
         None
     } else {
+        if let Some(r) = crate::ipc::shmem::mmap_fd(fd as i32, addr, length, prot, flags, offset) {
+            return r;
+        }
         match file_mapping(fd as i32, length, prot, flags, offset) {
-            Ok(MmapFile::Regular(file)) => Some(file),
-            Ok(MmapFile::Shm(file)) => return file.map(addr, length, prot, flags, offset),
+            Ok(handle) => Some(handle),
             Err(errno) => return SyscallResult::Err(errno),
         }
     };
@@ -114,8 +124,7 @@ pub fn sys_mmap(
     };
 
     if !fixed && flags.bits() & 3 == 2 && !crate::memory::file_map::mmap_populates(flags.bits(), false) {
-        if let Some(RegularMmapFile { file, may_write, .. }) = &file {
-            let handle = &file.open.node;
+        if let Some((_, handle, may_write)) = &file {
             match map_lazy_private(handle, &address_space, addr, length, prot, flags, offset / PAGE_SIZE, *may_write) {
                 Ok(Some(start)) => return SyscallResult::Ok(start),
                 Ok(None) => {}
@@ -251,9 +260,10 @@ pub fn sys_mmap(
         SyscallResult::Err(errno)
     };
 
-    if let Some(file) = file {
+    if let Some((description, handle, may_write)) = file {
         return match map_file(
-            file,
+            description,
+            handle,
             &address_space,
             root,
             Vma::new(
@@ -263,6 +273,7 @@ pub fn sys_mmap(
                 flags,
             ),
             offset / PAGE_SIZE,
+            may_write,
             locks_future,
         ) {
             Ok((start, eager)) => {
@@ -531,33 +542,17 @@ pub(crate) fn clear_for_mapping(
     unmap_range(space, start, end, tables)
 }
 
-/// Resolve a file-backed mmap against one open descriptor, so the kind, access
-/// mode and retained object all come from the same table entry.
+/// The descriptor, file handle and write access for a file-backed mmap
+/// request, or its errno. The descriptor is known to be open and `length`
+/// nonzero.
 fn file_mapping(
     fd: i32,
     length: u64,
     prot: Protection,
     flags: MmapFlags,
     offset: u64,
-) -> Result<MmapFile, u64> {
-    use crate::ipc::fd::status_flags::{O_ACCMODE, O_RDONLY, O_RDWR};
-    use crate::syscall::errno::{EACCES, EBADF, EINVAL, ENODEV, ENOMEM, EOVERFLOW};
-
-    // A missing descriptor takes precedence over any argument error.
-    let thread_id = get_current_thread_id().ok_or(EBADF as u64)?;
-    let manager_guard = crate::process::manager();
-    let descriptor = manager_guard
-        .as_ref()
-        .and_then(|manager| manager.find_process_by_thread(thread_id))
-        .and_then(|(_, process)| process.fd_table.get(fd))
-        .ok_or(EBADF as u64)?;
-    if length == 0 {
-        return Err(EINVAL as u64);
-    }
-    if let Some(file) = ShmMmapFile::from_descriptor(descriptor, prot, flags) {
-        return file.map(MmapFile::Shm);
-    }
-
+) -> Result<(crate::ipc::fd::FileDescriptor, Arc<VNode>, bool), u64> {
+    use crate::syscall::errno::{EACCES, EINVAL, ENODEV, ENOMEM, EOVERFLOW};
     let kind = flags.bits() & 3;
     if kind == 0 || !is_page_aligned(offset) {
         return Err(EINVAL as u64);
@@ -576,22 +571,28 @@ fn file_mapping(
     if length.checked_add(PAGE_SIZE - 1).is_none() {
         return Err(ENOMEM as u64);
     }
-    let FdKind::RegularFile(file) = &descriptor.kind else {
+    let thread_id = get_current_thread_id().ok_or(ErrorCode::NoSuchProcess as u64)?;
+    let manager_guard = crate::process::manager();
+    let (_pid, process) = manager_guard
+        .as_ref()
+        .and_then(|manager| manager.find_process_by_thread(thread_id))
+        .ok_or(ErrorCode::NoSuchProcess as u64)?;
+    let descriptor = process
+        .fd_table
+        .get(fd)
+        .ok_or(crate::syscall::errno::EBADF as u64)?;
+    let crate::ipc::FdKind::RegularFile(file) = &descriptor.kind else {
         return Err(ENODEV as u64);
     };
-    let access = descriptor.status_flags() & O_ACCMODE;
-    if !matches!(access, O_RDONLY | O_RDWR) {
+    if !descriptor.readable() {
         return Err(EACCES as u64);
     }
-    let may_write = access == O_RDWR;
+    let may_write = descriptor.writable();
     if kind != 2 && prot.contains(Protection::WRITE) && !may_write {
         return Err(EACCES as u64);
     }
-    Ok(MmapFile::Regular(RegularMmapFile {
-        description: descriptor.open_description(),
-        file: file.clone(),
-        may_write,
-    }))
+    let snapshot = descriptor.try_snapshot().map_err(|error| error as u64)?;
+    Ok((snapshot, file.open.node.clone(), may_write))
 }
 
 /// Populate through a transfer lease, then register under filesystem exclusion
@@ -599,34 +600,39 @@ fn file_mapping(
 /// faults, not here. If registration fails, the pages population read are
 /// left for the filesystem service to retire.
 ///
-/// The request owns the open description until the binding is published or
-/// refused: its write access counts in the file's writers, so a
+/// `_description` is the request's descriptor, held until the binding is
+/// published or refused: its write access counts in the file's writers, so a
 /// close meanwhile cannot let an exec start sharing the file's pages
 /// (ETXTBSY, docs/plans/e3-page-cache.md 10.3). `locks_future` is whether
 /// mlockall(MCL_FUTURE), without MCL_ONFAULT, held when mmap placed the
 /// mapping (`file_map::mmap_populates`).
+#[allow(clippy::too_many_arguments)]
 fn map_file(
-    request: RegularMmapFile,
+    _description: crate::ipc::fd::FileDescriptor,
+    handle: Arc<VNode>,
     address_space: &Arc<crate::memory::address_space::AddressSpace>,
     root: u64,
     vma: Vma,
     pgoff: u64,
+    may_write: bool,
     locks_future: bool,
 ) -> Result<(u64, bool), u64> {
     use crate::memory::file_map::{self, MapError};
-    let RegularMmapFile { description: _description, file, may_write } = request;
-    let handle = &file.open.node;
+    let object = handle.clone();
     let abandon = |errno: u64| {
-        handle.map.abandon_population();
+        object.map.abandon_population();
         errno
     };
     // The descriptor's readahead state is the mapping's stream until the VMA
     // carries its own (docs/plans/e3-page-cache.md 8.1).
-    let stream = Some(&file.readahead);
+    let stream = match &_description.kind {
+        crate::ipc::FdKind::RegularFile(file) => Some(&file.readahead),
+        _ => None,
+    };
     // Faults fill, so mmap creates the VMA only, unless the mapping asks for
     // its pages now (docs/plans/e3-page-cache.md 9.1).
     let eager = file_map::mmap_populates(vma.flags.bits(), locks_future);
-    let population = file_map::populate_for_mmap(handle, pgoff, vma.size() / PAGE_SIZE, stream, eager);
+    let population = file_map::populate_for_mmap(&handle, pgoff, vma.size() / PAGE_SIZE, stream, eager);
     let _population = population.map_err(|error: MapError| error.errno() as u64)?;
     // The set-ID clear changes the inode, so the refusals that can come
     // before it do: the population above, and room for the binding (the
@@ -638,7 +644,7 @@ fn map_file(
         .reserve_binding()
         .map_err(|_| abandon(ErrorCode::OutOfMemory as u64))?;
     if vma.flags.bits() & 3 != 2 && vma.prot.contains(Protection::WRITE) {
-        drop_writer_privilege(handle).map_err(|errno| abandon(errno))?;
+        drop_writer_privilege(&handle).map_err(|errno| abandon(errno))?;
     }
     let _binding = handle.map.allow_mapping_binding().map_err(|errno| abandon(errno as u64))?;
     let mut vma = Some(vma);
@@ -680,7 +686,7 @@ fn map_file(
                 // Claimed before the range is cleared, so a frozen root's
                 // refusal leaves the mapping a MAP_FIXED request would replace.
                 let claim = if vma.flags.bits() & 3 != 2 && vma.prot.contains(Protection::WRITE) {
-                    match file_map::claim_shared_write(handle) {
+                    match file_map::claim_shared_write(&handle) {
                         Ok(claim) => Some(claim),
                         Err(error) => return Err(abandon(bind_errno(error))),
                     }
@@ -729,7 +735,7 @@ fn map_file(
         })
         .map_err(|errno| abandon(errno.into()));
     if result == Err(crate::syscall::errno::ETXTBSY as u64) {
-        log::warn!("ETXTBSY: shared write mapping of a running image refused (ino {})", handle.ino);
+        log::warn!("ETXTBSY: shared write mapping of a running image refused (ino {})", object.ino);
     }
     published?;
     result
