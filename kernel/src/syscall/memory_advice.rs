@@ -43,6 +43,8 @@ fn range(addr: u64, length: u64, aligned: bool) -> Result<(u64, u64), u64> {
 
 /// VMA reservations count as mapped even before their first touch; elsewhere
 /// only present user leaves count. Do not resurrect holes in an ELF or heap.
+/// The mapping lock is held, so leaves are read without waiting for a fork's
+/// copy (`ProcessPageTable::leaf_under_mapping_lock`).
 fn covered(space_mut: &crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) -> bool {
     let mut cursor = start;
     while cursor < end {
@@ -53,7 +55,7 @@ fn covered(space_mut: &crate::memory::address_space::SpaceMut<'_>, start: u64, e
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(cursor));
             if !space_mut.tables.table
                 .as_ref()
-                .and_then(|t| t.get_page_info(page))
+                .and_then(|t| t.leaf_under_mapping_lock(page))
                 .is_some_and(|(_, flags)| flags.contains(PageTableFlags::USER_ACCESSIBLE))
             {
                 return false;
@@ -506,7 +508,11 @@ pub fn sys_mincore(addr: u64, length: u64, vector: u64) -> SyscallResult {
                     return Err(ENOMEM as u64);
                 }
                 let table = p.tables.table.as_deref().ok_or(ENOMEM as u64)?;
-                let resident = table.translate(VirtAddr::new(cursor)).is_some()
+                // User leaves are 4 KiB and installed present, so a leaf here
+                // is a translation; read under the mapping lock, without
+                // waiting for a fork's copy.
+                let page = Page::<Size4KiB>::containing_address(VirtAddr::new(cursor));
+                let resident = table.leaf_under_mapping_lock(page).is_some()
                     || p.mapping.vmas
                         .iter()
                         .find(|v| v.contains(VirtAddr::new(cursor)))

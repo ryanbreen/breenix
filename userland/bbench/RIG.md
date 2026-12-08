@@ -38,16 +38,24 @@ from a committed tree, with the hosted toolchain's build caches named the way
 the rustc and cargo suite boots name them:
 
 ```sh
-BREENIX_RUSTC_PORT_BUILDS=$HOME/Library/Caches/breenix-e25/ak5-gnuhash-20261130 \
+BREENIX_RUSTC_PORT_BUILDS=<K5 cache holding the pinned PGO build> \
 BREENIX_K7_STAGE=$HOME/Library/Caches/breenix-e25/ak7-gnuhash-20261130/stage \
     scripts/bench-qemu-arm64.sh build-breenix
 ```
 
-These two stage inputs were relinked with both hash tables for F8 under DEV-128; the old stage (`breenix-e25/ak5` and the earlier K7 stage) serves only trees before F8.
-
 `BREENIX_RUSTC_PORT_BUILDS` is the ARM K5 cache. Its `hosted/` supplies the
-compiler and driver, and `shared-libc/libc.so` supplies the ABI reference for
-the locally built `libc.so`. `BREENIX_K7_STAGE` holds the ARM K7 Cargo whose digest
+compiler, driver and link maps, and `shared-libc/libc.so` supplies the ABI
+reference for the locally built `libc.so`. They must be the ones
+`toolchain/rust-host/k5/aarch64.json` pins: since #3605 that record pins the
+PGO build (its `hosted_release` entry, mode `pgo`), and `--rustc` staging
+(`scripts/rust-host/rustc_port.py`) refuses a compiler, driver or link map
+whose digest differs. The K5 stage relinked with both hash tables for F8 under
+DEV-128 (`breenix-e25/ak5-gnuhash-20261130`) holds the control build and
+serves only trees before #3605; the stage before it (`breenix-e25/ak5`) serves
+only trees before F8. The K7 stage above was relinked for F8 under DEV-128 too,
+and the earlier K7 stage serves only trees before F8.
+
+`BREENIX_K7_STAGE` holds the ARM K7 Cargo whose digest
 `toolchain/rust-host/k7/aarch64.json` pins. The tool target's E6 sysroot and link
 inputs come from the capture `scripts/rust-host/e6_toolchain.py` makes with the
 K5 Mac twin (`BREENIX_E6_TOOLCHAIN`, by default
