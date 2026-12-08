@@ -70,3 +70,28 @@ misses the rig's absolute value.
 If stat or walk moves up on the rig, DEV-304(4)'s condition for carving ("no row moves up") is
 not met. The simulator's head walk rises within a round (2.2 to 3.1 ms over head sitting 1's first
 16 samples) and its stat is 0.43 us higher per call; neither cause is attributed yet.
+
+## Sitting a (21:58-22:06 ET): the after half lost its guest
+
+The before half (`bfs2-rc2-base-a0e9ae9-20261207-a`, recorded) completed. The after half's Breenix
+guest stopped answering SSH at its first sample (fsync-1), and the rig aborted the paired sitting.
+Its serial shows a data abort in the `breenfs-commit` kthread 2.6 s after boot: ESR 0x96000047
+at FAR = SP = the thread's stack top less 0x21000, the guard page below its 128 KiB stack, with
+the link register in `BreenFs::materialized`. The kernel's heartbeats continued for 390 s after
+it; the first sample's SSH session ended with exit 255, and what it waited on was not traced.
+
+Cause (code first): `tests/arm64_breenfs_boot_stack_test.py`, the repository's static budget for
+this worker, fails on the head's kernel (publication freeze: 166,128 of 131,072 bytes) and passes
+on main's (92,960). The heaviest chain is `commit_due` -> `finish_publication` (20,032) ->
+`write_and_install` (35,808) -> `replay_off_lock` (40,464) -> `materialized` (34,672) -> the
+replay below it. DEV-303's off-lock replay (design 6.1) runs from the tail of `write_and_install`,
+so its frames stacked on the publication's, and that round did not run the budget. The chain
+does not go through the front end's switch: a front-end-off build of this branch has the same
+functions. The simulator and host tests run on host threads with stacks of a megabyte or more and
+cannot see it.
+
+Fix: the worker replays after `finish_publication` returns (in `commit_generation_attempt`), and
+`replay_off_lock` keeps its copy and segments in an out-of-line `replay_rounds`, so the swap's
+`materialized` runs in a sibling frame. The before half's paired medians (create 5.301 [3.211,
+5.404], unlink 5.658 [5.455, 6.264], stat 1.190 [1.121, 1.295], fsync 0.214 [0.122, 0.269], walk
+1.911 [1.823, 2.362]) are kept for the record; sitting b repeats both halves.

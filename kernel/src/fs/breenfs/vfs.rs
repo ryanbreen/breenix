@@ -1750,6 +1750,16 @@ impl Change {
 /// Records per replay page: 15 × 272 bytes is one 4,080-byte heap block.
 const REPLAY_PAGE_RECORDS: usize = 15;
 const _: () = assert!(REPLAY_PAGE_RECORDS * core::mem::size_of::<Change>() <= 4096 - 8);
+/// What `replay_rounds` hands back at its swap: the hold that applied the
+/// last record, and the log's tail, the segments and N's front-end list,
+/// dropped after that hold is released.
+struct ReplaySwap<'a, W: Wait + 'static> {
+    guard: MountGuard<'a, MountState<W>>,
+    tail: Option<ReplayLog>,
+    segments: [ReplayLog; REPLAY_ROUNDS],
+    front: Option<Arc<Vec<Change>>>,
+}
+
 /// N+1's recorded changes, oldest first (E24 coordinator 764, k2). Records
 /// live in fixed pages, each its own fallible allocation, so a long frozen
 /// window asks the heap for one page at a time instead of doubling a single
@@ -5972,6 +5982,9 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     // Install sets the flag and the last share clears it, both under the
     // exclusion: the flag is set while replay or refresh remains (x11c M2).
+    // Out of line: its frame (the replay's constant moves) would otherwise
+    // sit under the worker's replay rounds (`replay_off_lock`).
+    #[inline(never)]
     fn materialized<'a>(&self, mut state: MountGuard<'a, MountState<W>>) -> MountGuard<'a, MountState<W>> {
         if self.inner.materialize.load(Ordering::Acquire) && state.materialize() {
             self.inner.materialize.store(false, Ordering::Release);
@@ -7640,7 +7653,20 @@ impl<W: Wait + 'static> BreenFs<W> {
         if !frozen.front.is_empty() {
             self.inner.signal.wake_waiters();
         }
-        self.finish_publication(frozen, group, prepared_slot, protected)
+        let published = self.finish_publication(frozen, group, prepared_slot, protected);
+        // N+1's record, replayed by this worker without the mount lock
+        // (design 6.1), once the publication's frames have returned: under
+        // write_and_install they stacked past the worker's 128 KiB
+        // (tests/arm64_breenfs_boot_stack_test.py). A refusal parks it for
+        // the next pass's freeze loop.
+        #[cfg(test)]
+        let deferred = measurement::replay_mode(self) == measurement::ReplayMode::Deferred;
+        #[cfg(not(test))]
+        let deferred = false;
+        if published.is_ok() && !deferred && self.replay_off_lock() == Err(Errno(ENOMEM)) {
+            self.inner.signal.worker.wake();
+        }
+        published
     }
 
     // The views a completed replay replaced have large values of their own.
@@ -7958,15 +7984,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         } else {
             self.inner.decoded.finish_adoption(&prepared);
         }
-        // N+1's record, replayed by this worker without the mount lock
-        // (design 6.1). A refusal parks it for the next pass's freeze loop.
-        #[cfg(test)]
-        let deferred = measurement::replay_mode(self) == measurement::ReplayMode::Deferred;
-        #[cfg(not(test))]
-        let deferred = false;
-        if result.is_ok() && !deferred && self.replay_off_lock() == Err(Errno(ENOMEM)) {
-            self.inner.signal.worker.wake();
-        }
         result.map(|_| true).map_err(|_| Errno(EIO))
     }
     /// The commit worker's replay of N+1's record onto installed N (design
@@ -7975,17 +7992,54 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// `REPLAY_TAIL`, then apply the rest and swap the copy in under one
     /// hold, and refresh in `MATERIALIZE_STEPS` shares. Ok when the replay
     /// is not the worker's or is done; ENOMEM when a refusal parked it.
+    #[inline(never)]
     fn replay_off_lock(&self) -> Result<(), Errno> {
+        let Some(swap) = self.replay_rounds()? else {
+            return Ok(());
+        };
+        self.swap_replayed(swap);
+        // N's refresh in bounded shares, on this worker rather than at the
+        // foreground's next acquisitions.
+        loop {
+            preemption_point();
+            let guard = self.materialized(self.inner.state.lock());
+            if guard.failed || !self.inner.materialize.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        }
+    }
+    /// The completion's constant moves in the hold that applied the last
+    /// record, then the replaced views dropped outside it. Out of line, so
+    /// the views it takes are not in `replay_off_lock`'s frame.
+    #[inline(never)]
+    fn swap_replayed(&self, swap: ReplaySwap<'_, W>) {
+        let ReplaySwap { guard, tail, segments, front } = swap;
+        let mut guard = self.materialized(guard);
+        let stale = guard.stale_views.take();
+        drop(guard);
+        drop(tail);
+        drop(segments);
+        drop(front);
+        self.drop_stale(stale);
+        self.inner.signal.wake_waiters();
+    }
+    /// `replay_off_lock`'s rounds: the copy and the segments live in this
+    /// frame, apart from the swap's `materialized` (the worker's stack,
+    /// tests/arm64_breenfs_boot_stack_test.py). It returns the hold that
+    /// applied the last record when the replay is done, and no hold when the
+    /// replay was not the worker's or the mount failed.
+    #[inline(never)]
+    fn replay_rounds(&self) -> Result<Option<ReplaySwap<'_, W>>, Errno> {
         let mut segments = [const { ReplayLog::new() }; REPLAY_ROUNDS];
         let (mut copy, mut used, front) = {
             let mut guard = self.inner.state.lock();
             let state = &mut *guard;
             if !state.replay_away {
-                return Ok(());
+                return Ok(None);
             }
             if state.failed {
                 self.fail_away(guard, None, segments, None);
-                return Ok(());
+                return Ok(None);
             }
             let copy = match state.next_files.take() {
                 Some(copy) => copy,
@@ -8008,7 +8062,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                         }
                         Err(error) => {
                             self.fail_away(guard, None, segments, Some(error));
-                            return Ok(());
+                            return Ok(None);
                         }
                     }
                 }
@@ -8023,7 +8077,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // Segments a refused attempt parked are applied again first.
         for index in 0..used {
             if let Err(error) = Self::replay_records(&segments[index], &mut copy) {
-                return self.replay_refused(copy, segments, error);
+                return self.replay_refused(copy, segments, error).map(|()| None);
             }
         }
         // After the rounds, the rest is applied from a cursor into the log,
@@ -8035,7 +8089,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let state = &mut *guard;
             if state.failed {
                 self.fail_away(guard, Some(copy), segments, None);
-                return Ok(());
+                return Ok(None);
             }
             let pending = state.files.log.as_ref().map_or(0, ReplayLog::len);
             if cursor.is_none() && pending > REPLAY_TAIL && used < REPLAY_ROUNDS {
@@ -8046,7 +8100,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 drop(guard);
                 used += 1;
                 if let Err(error) = Self::replay_records(&segments[used - 1], &mut copy) {
-                    return self.replay_refused(copy, segments, error);
+                    return self.replay_refused(copy, segments, error).map(|()| None);
                 }
                 continue;
             }
@@ -8081,36 +8135,20 @@ impl<W: Wait + 'static> BreenFs<W> {
                     return Err(Errno(ENOMEM));
                 }
                 self.fail_away(guard, Some(copy), segments, Some(error));
-                return Ok(());
+                return Ok(None);
             }
             if more {
                 drop(guard);
                 continue;
             }
             // The swap, in the hold that applied the last record: the
-            // completion's constant moves (`materialize`'s Done branch).
+            // completion's constant moves (`materialize`'s Done branch), which
+            // the caller makes in this hold.
             let tail = state.files.log.as_mut().map(ReplayLog::take_records);
             state.next_files = Some(copy);
             state.replay_away = false;
             state.replay_cursor = ReplayCursor::default();
-            let mut guard = self.materialized(guard);
-            let stale = guard.stale_views.take();
-            drop(guard);
-            drop(tail);
-            drop(segments);
-            drop(front);
-            self.drop_stale(stale);
-            self.inner.signal.wake_waiters();
-            break;
-        }
-        // N's refresh in bounded shares, on this worker rather than at the
-        // foreground's next acquisitions.
-        loop {
-            preemption_point();
-            let guard = self.materialized(self.inner.state.lock());
-            if guard.failed || !self.inner.materialize.load(Ordering::Acquire) {
-                return Ok(());
-            }
+            return Ok(Some(ReplaySwap { guard, tail, segments, front }));
         }
     }
     /// Apply `log`'s records to `copy`, oldest first.
@@ -8176,6 +8214,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     /// Drop replaced views outside the exclusion; installed N's cache pages
     /// become clean (`drop_stale_views`).
+    #[inline(never)]
     fn drop_stale(&self, stale: Option<StaleViews<W>>) {
         if let Some(stale) = stale {
             if let Some(installed) = stale.1.as_ref() {
