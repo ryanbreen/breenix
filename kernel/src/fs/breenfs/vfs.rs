@@ -1630,6 +1630,11 @@ const FRONT_REQUEST: usize = FRONT_MAX / 2;
 /// INODE) and an unlink (those, the victim's INODE and its ORPHAN item).
 const FRONT_CREATE_KEYS: u64 = 4;
 const FRONT_UNLINK_KEYS: u64 = 5;
+/// Tree items a rename changes (DEV-306): each directory's DIR_ENTRY
+/// bucket, DIR_INDEX item and INODE, and the file's INODE; and a replaced
+/// file's INODE and ORPHAN item.
+const FRONT_RENAME_KEYS: u64 = 7;
+const FRONT_REPLACED_KEYS: u64 = 2;
 // New inode numbers a front-end create prices together (`front_grant`).
 const FRONT_INODE_RUN: u64 = 64;
 /// New keys per split of a node at one level, at worst: a 16 KiB node
@@ -2139,6 +2144,10 @@ impl<W: Wait + 'static> OpenFiles<W> {
         };
         self.files.front_vacant(dir, name, removed)
     }
+    /// A front-end rename's room check in the destination name's bucket.
+    fn front_rename_room(&self, from: (u64, &[u8]), to: (u64, &[u8])) -> Result<(), ops::Error> {
+        self.files.front_rename_room(from, to)
+    }
     /// A regular file's create through the front end, after `front_vacant`
     /// under the same mount lock: the checks the tree edit makes, then the
     /// overlay takes the name, the inode and the parent's new size and
@@ -2280,6 +2289,84 @@ impl<W: Wait + 'static> OpenFiles<W> {
             Some(Change::Inode { ino, after: last, .. }) if *ino == dir => *last = times(*last),
             _ => self.front_deferred.push(Change::Inode { ino: dir, before, after: times(before) }),
         }
+        Ok(())
+    }
+    /// An inode's attribute change through the front end (DEV-306): the
+    /// overlay takes the changed inode and the deferred list an inode edit,
+    /// as for an inode the overlay already holds, so the change leaves the
+    /// deferred list deferred. The caller checked the inode under the same
+    /// lock.
+    fn front_setattr(&mut self, ino: u64, attrs: &ops::SetAttr, at: Time) -> Result<(), ops::Error> {
+        let before = self.stored_inode(ino)?;
+        let mut after = before;
+        super::ops::apply_attrs(&mut after, attrs, at)?;
+        self.front_put_inode(ino, before, after)
+    }
+    /// A non-directory's rename through the front end (DEV-306), after the
+    /// caller's checks under the same lock: the overlay takes both names,
+    /// both directories' sizes, index and times, the file's ctime and a
+    /// replaced file's last link, as `ops::rename` changes them; the tree
+    /// edit waits for the checkpoint. `victim` is a replaced name's closed,
+    /// singly linked file. Neither file's create can be cancelled after
+    /// this: the rename's change follows the create in the list.
+    #[allow(clippy::too_many_arguments)]
+    fn front_rename(
+        &mut self,
+        (from_dir, from): (u64, &[u8]),
+        (to_dir, to): (u64, &[u8]),
+        source: u64,
+        mut inode: Inode,
+        mut from_parent: Inode,
+        to_parent: Inode,
+        victim: Option<(u64, Inode)>,
+        at: Time,
+    ) -> Result<(), ops::Error> {
+        if inode.mode & 0o170000 == 0o040000 || victim.is_some_and(|(ino, _)| ino == source) {
+            return Err(ops::Error::EINVAL);
+        }
+        super::ops::valid_name(from)?;
+        super::ops::valid_name(to)?;
+        from_parent.size = from_parent.size.checked_sub(1).ok_or(ops::Error::EIO)?;
+        from_parent.mtime = at;
+        from_parent.ctime = at;
+        let mut to_parent = if to_dir == from_dir { from_parent } else { to_parent };
+        let victim = match victim {
+            Some((ino, mut replaced)) => {
+                if replaced.nlink != 1 || replaced.mode & 0o170000 == 0o040000 {
+                    return Err(ops::Error::EINVAL);
+                }
+                replaced.nlink = 0;
+                replaced.ctime = at;
+                to_parent.size = to_parent.size.checked_sub(1).ok_or(ops::Error::EIO)?;
+                Some((ino, replaced))
+            }
+            None => None,
+        };
+        let index = to_parent.next_index;
+        to_parent.next_index = to_parent.next_index.checked_add(1).ok_or(ops::Error::EMLINK)?;
+        to_parent.size = to_parent.size.checked_add(1).ok_or(ops::Error::EIO)?;
+        to_parent.mtime = at;
+        to_parent.ctime = at;
+        inode.ctime = at;
+        let from_key = super::front::Namespace::name_key(from_dir, from).map_err(|_| ops::Error::ENOMEM)?;
+        let to_key = super::front::Namespace::name_key(to_dir, to).map_err(|_| ops::Error::ENOMEM)?;
+        let (from_copy, to_copy) = (self.copy(from)?, self.copy(to)?);
+        self.front_reserve(2, 4)?;
+        let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+        front.set_name(from_key, None, 0);
+        front.set_name(to_key, Some(source), index);
+        front.set_inode(source, inode);
+        front.end_birth(source);
+        if let Some((ino, replaced)) = victim {
+            front.set_inode(ino, replaced);
+            front.end_birth(ino);
+        }
+        if to_dir != from_dir {
+            front.set_inode(from_dir, from_parent);
+        }
+        front.set_inode(to_dir, to_parent);
+        super::front::counters::add(&super::front::counters::RENAMES, 1);
+        self.front_defer(Change::Rename { from_dir, from: from_copy, to_dir, to: to_copy, at });
         Ok(())
     }
     /// A directory listing through the overlay (design 7): the tree's
@@ -6557,6 +6644,185 @@ impl<W: Wait + 'static> BreenFs<W> {
         drop(orphan);
         Ok(FrontStep::Done(Ok(())))
     }
+    /// An attribute change through the front end (DEV-306): the overlay
+    /// takes the changed inode, so a chmod or chown of a file the open
+    /// generation did not touch does not first apply the deferred list
+    /// under the mount lock. Declined, with the exclusion, as `front_unlink`
+    /// is, and for a pending trim.
+    fn front_setattr<'a>(
+        &'a self,
+        mut state: MountGuard<'a, MountState<W>>,
+        ino: u64,
+        attrs: &SetAttr,
+    ) -> Result<FrontStep<'a, W>, Errno> {
+        match state.front_admits() {
+            Some(Ok(())) => (),
+            Some(Err(cause)) => {
+                super::front::counters::decline(cause);
+                return Ok(FrontStep::Declined(state));
+            }
+            None => return Ok(FrontStep::Declined(state)),
+        }
+        if state.front_full() {
+            return Ok(FrontStep::Full(state));
+        }
+        state.writable()?;
+        let current = state.attrs(ino)?;
+        if attrs.expected.is_some_and(|expected| current.attrs != expected) {
+            return Err(Errno(EAGAIN));
+        }
+        if state.files.pending_trim(ino).is_some() {
+            super::front::counters::decline(2);
+            return Ok(FrontStep::Declined(state));
+        }
+        state.root_change(ino, &self.inner.root_frozen)?;
+        let grant = {
+            let _reservation = self.inner.costs.span(CostOp::Setattr, CostPhase::Reservation);
+            match state.front_grant(1, &[ino], None, Operation::Allocate) {
+                Ok(grant) => grant,
+                Err(_) => {
+                    super::front::counters::decline(1);
+                    return Ok(FrontStep::Declined(state));
+                }
+            }
+        };
+        let _edit = self.inner.costs.span(CostOp::Setattr, CostPhase::Edit);
+        if let Err(error) = state.files.front_setattr(ino, &inode_changes(*attrs), now()) {
+            state.reservations.release(grant);
+            return Err(errno(error));
+        }
+        state.grants.push(grant);
+        state.edited(&[ino], Ok(()))?;
+        state.front_requests_publication();
+        Ok(FrontStep::Done(Ok(())))
+    }
+    /// A non-directory's rename through the front end (DEV-306): the overlay
+    /// takes both names and the journal its record, so a rename in a quiet
+    /// directory does not apply the deferred list under the mount lock.
+    /// Declined, with the exclusion, for a directory, an exchange, a rename
+    /// onto the same file, a replaced file that is open, linked twice or
+    /// trimming, and as `front_unlink` is.
+    fn front_rename<'a>(
+        &'a self,
+        mut state: MountGuard<'a, MountState<W>>,
+        (from_dir, from): (u64, &[u8]),
+        (to_dir, to): (u64, &[u8]),
+        mode: RenameMode,
+        check: &RenameCheck<'_>,
+    ) -> Result<FrontStep<'a, W>, Errno> {
+        match state.front_admits() {
+            Some(Ok(())) => (),
+            Some(Err(cause)) => {
+                super::front::counters::decline(cause);
+                return Ok(FrontStep::Declined(state));
+            }
+            None => return Ok(FrontStep::Declined(state)),
+        }
+        if mode == RenameMode::Exchange || staged(from_dir) || staged(to_dir) {
+            return Ok(FrontStep::Declined(state));
+        }
+        if state.front_full() {
+            return Ok(FrontStep::Full(state));
+        }
+        state.writable()?;
+        let from_inode = state.directory_inode(from_dir)?;
+        let to_inode = state.directory_inode(to_dir)?;
+        let parent = attributes(from_dir, from_inode)?;
+        let dest_parent = attributes(to_dir, to_inode)?;
+        if parent.kind != NodeKind::Directory || dest_parent.kind != NodeKind::Directory {
+            return Err(Errno(ENOTDIR));
+        }
+        let source = match state.files.front_lookup(from_dir, from) {
+            Ok(ino) => ino,
+            Err(ops::Error::ENOENT) => return Err(Errno(ENOENT)),
+            Err(_) => {
+                super::front::counters::decline(0);
+                return Ok(FrontStep::Declined(state));
+            }
+        };
+        let dest = match state.files.front_lookup(to_dir, to) {
+            Ok(ino) => Some(ino),
+            Err(ops::Error::ENOENT) => None,
+            Err(_) => {
+                super::front::counters::decline(0);
+                return Ok(FrontStep::Declined(state));
+            }
+        };
+        // The operation's one share of the node notifications, before the
+        // replaced file's open check reads the open set.
+        let inode = state.inode(source)?;
+        let source_attrs = state.attrs(source)?;
+        let victim = match dest {
+            Some(ino) => Some((ino, state.inode(ino)?, state.attrs(ino)?)),
+            None => None,
+        };
+        check(parent, dest_parent, source_attrs, victim.map(|(_, _, attrs)| attrs))?;
+        if mode == RenameMode::NoReplace && victim.is_some() {
+            return Err(Errno(EEXIST));
+        }
+        let declined = source_attrs.kind == NodeKind::Directory || victim.is_some_and(|(ino, replaced, attrs)| {
+            ino == source || attrs.kind == NodeKind::Directory || replaced.nlink != 1
+                || state.files.inode_open(ino)
+                || state.nodes.get(&ino).is_some_and(|entry| entry.vnode_count(None) != 0)
+                || state.files.pending_trim(ino).is_some()
+        });
+        if declined || state.files.front_rename_room((from_dir, from), (to_dir, to)).is_err() {
+            super::front::counters::decline(2);
+            return Ok(FrontStep::Declined(state));
+        }
+        state.root_change(from_dir, &self.inner.root_frozen)?;
+        let mut objects = [from_dir, to_dir, source, ops::ORPHAN_OBJECT, 0];
+        let count = match victim {
+            Some((ino, ..)) => {
+                objects[4] = ino;
+                5
+            }
+            None => 3,
+        };
+        let (operation, keys) = if victim.is_some() {
+            (Operation::Rename, FRONT_RENAME_KEYS + FRONT_REPLACED_KEYS)
+        } else {
+            (Operation::Allocate, FRONT_RENAME_KEYS)
+        };
+        let grant = {
+            let _reservation = self.inner.costs.span(CostOp::Rename, CostPhase::Reservation);
+            match state.front_grant(keys, &objects[..count], None, operation) {
+                Ok(grant) => grant,
+                Err(_) => {
+                    super::front::counters::decline(1);
+                    return Ok(FrontStep::Declined(state));
+                }
+            }
+        };
+        let _edit = self.inner.costs.span(CostOp::Rename, CostPhase::Edit);
+        state.path_cache.invalidate_name(from_dir, from, true);
+        state.path_cache.invalidate_name(to_dir, to, true);
+        let replaced = victim.map(|(ino, replaced, _)| (ino, replaced));
+        if let Err(error) = state.files.front_rename(
+            (from_dir, from), (to_dir, to), source, inode, from_inode, to_inode, replaced, now(),
+        ) {
+            state.reservations.release(grant);
+            return Err(errno(error));
+        }
+        state.grants.push(grant);
+        let mut edited = [from_dir, to_dir, source, 0];
+        let edited_count = match replaced {
+            Some((ino, _)) => {
+                edited[3] = ino;
+                4
+            }
+            None => 3,
+        };
+        state.edited(&edited[..edited_count], Ok(()))?;
+        state.front_requests_publication();
+        let orphan = replaced.and_then(|(ino, _)| Self::take_orphan_cache_pin(&mut state, ino));
+        if let Some((ino, _)) = replaced {
+            state.forget_unlinked_cache(ino);
+        }
+        drop(state);
+        drop(orphan);
+        Ok(FrontStep::Done(Ok(())))
+    }
     /// Release the namespace's cache pin after a successful last-link edit.
     /// The returned pin drops outside mount exclusion, where it may free the
     /// entire file cache. Descriptors and bindings retain the orphan until
@@ -10478,6 +10744,18 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 Err(gate) => _exact = gate,
             }
             self.drain_deferred()?
+        } else if !staged(ino) {
+            loop {
+                let state = {
+                    let _wait = self.inner.costs.span(CostOp::Setattr, CostPhase::Wait);
+                    self.foreground_lock_raw()?
+                };
+                match self.front_setattr(state, ino, &attrs)? {
+                    FrontStep::Done(result) => return result,
+                    FrontStep::Declined(state) => break self.front_settled(state)?,
+                    FrontStep::Full(state) => self.front_await_freeze(state, CostOp::Setattr)?,
+                }
+            }
         } else {
             self.mutation_admission_lock(CostOp::Setattr)?
         };
@@ -10723,6 +11001,18 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 Err(gate) => _exact = gate,
             }
             self.drain_deferred()?
+        } else if !staged(from_dir) && !staged(to_dir) {
+            loop {
+                let state = {
+                    let _wait = self.inner.costs.span(CostOp::Rename, CostPhase::Wait);
+                    self.foreground_lock_raw()?
+                };
+                match self.front_rename(state, (from_dir, from), (to_dir, to), mode, check)? {
+                    FrontStep::Done(result) => return result,
+                    FrontStep::Declined(state) => break self.front_settled(state)?,
+                    FrontStep::Full(state) => self.front_await_freeze(state, CostOp::Rename)?,
+                }
+            }
         } else {
             self.mutation_admission_lock(CostOp::Rename)?
         };

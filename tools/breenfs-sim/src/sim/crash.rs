@@ -25,7 +25,7 @@ use crate::block::cache::{bound_for_memory, BufferCache};
 use crate::breenfs::vfs::measurement;
 use crate::fs::attrs::InodeAttrs;
 use crate::fs::errno::Errno;
-use crate::fs::vfs::{mount, FileSystem, NewNode, NodeKind, Remove, RenameMode, WriteAt, WriteReq};
+use crate::fs::vfs::{mount, FileSystem, NewNode, NodeKind, Remove, RenameMode, SetAttr, WriteAt, WriteReq};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -76,6 +76,7 @@ pub enum Op {
     Link(&'static str, &'static str),
     Unlink(&'static str),
     Truncate(&'static str, u64),
+    Chmod(&'static str, u16),
     /// The commit worker's deadline pass: a publication nobody waits for.
     Background,
 }
@@ -84,7 +85,7 @@ impl Op {
     /// The file a following fsync targets (its name after the operation).
     fn target(self) -> Option<&'static str> {
         match self {
-            Op::Create(p) | Op::Append(p, _) | Op::Overwrite(p, _, _) | Op::Truncate(p, _) => Some(p),
+            Op::Create(p) | Op::Append(p, _) | Op::Overwrite(p, _, _) | Op::Truncate(p, _) | Op::Chmod(p, _) => Some(p),
             Op::Rename(_, to) | Op::Link(_, to) => Some(to),
             _ => None,
         }
@@ -150,6 +151,10 @@ pub fn apply(fs: &Arc<Fs>, op: Op, seq: usize) -> Result<(), Errno> {
             let node = dynfs.open(walk(dynfs, path)?)?;
             dynfs.resize(&node, size, false, &|_| Ok(()))
         }
+        Op::Chmod(path, mode) => {
+            let ino = walk(dynfs, path)?;
+            dynfs.setattr(ino, SetAttr { mode: Some(mode), ..SetAttr::default() })
+        }
         Op::Background => measurement::service_at(fs, u64::MAX / 4).map(drop),
     }
 }
@@ -158,6 +163,7 @@ pub fn apply(fs: &Arc<Fs>, op: Op, seq: usize) -> Result<(), Errno> {
 struct Entry {
     ino: u64,
     kind: u8,
+    mode: u32,
     nlink: u64,
     size: u64,
     data: u64,
@@ -218,7 +224,7 @@ fn snapshot_full(fs: &dyn FileSystem) -> Result<(State, Contents), Errno> {
                 }
                 _ => {}
             }
-            state.insert(child, Entry { ino, kind: attrs.kind as u8, nlink: attrs.nlink, size: attrs.size, data });
+            state.insert(child, Entry { ino, kind: attrs.kind as u8, mode: attrs.attrs.mode, nlink: attrs.nlink, size: attrs.size, data });
         }
     }
     Ok((state, contents))
@@ -353,7 +359,7 @@ fn base_volume() -> Result<SimDisk, String> {
 }
 
 /// Each core operation of the workloads.
-const CORE: [Op; 16] = [
+const CORE: [Op; 17] = [
     Op::Create("c"),
     Op::Create("d/c"),
     Op::Append("a", 4096),
@@ -368,6 +374,7 @@ const CORE: [Op; 16] = [
     Op::Truncate("a", 0),
     Op::Truncate("a", 6000),
     Op::Truncate("b", 20000),
+    Op::Chmod("a", 0o600),
     // Above the inline limit: an fsync of it writes its pages out of line,
     // in the entry's run area (M2 5a).
     Op::Append("a", 400_000),
@@ -378,7 +385,7 @@ const CORE: [Op; 16] = [
 /// beside kept creates, data and fsyncs of other files after them, a name
 /// re-created, and the cases that must not cancel (the file's own fsync,
 /// another file's fsync, a checkpoint between).
-const CANCEL: [&[Op]; 10] = [
+const CANCEL: [&[Op]; 12] = [
     &[Op::Create("c"), Op::Unlink("c"), Op::Fsync("d/x")],
     &[Op::Create("c"), Op::Append("c", 4096), Op::Unlink("c"), Op::Create("e"), Op::Fsync("e")],
     &[Op::Create("c"), Op::Create("e"), Op::Append("e", 4096), Op::Unlink("c"), Op::Fsync("e")],
@@ -389,6 +396,10 @@ const CANCEL: [&[Op]; 10] = [
     &[Op::Create("c"), Op::Append("c", 4096), Op::Fsync("c"), Op::Unlink("c"), Op::Fsync("d/x")],
     &[Op::Create("c"), Op::Fsync("d/x"), Op::Unlink("c"), Op::Fsync("d/x")],
     &[Op::Create("c"), Op::Background, Op::Unlink("c"), Op::Create("e"), Op::Fsync("e")],
+    // A front-end rename and chmod of a file whose create the list holds
+    // (DEV-306): the renamed file is not cancelled, the chmod is an edit.
+    &[Op::Create("c"), Op::Rename("c", "e"), Op::Unlink("e"), Op::Fsync("d/x")],
+    &[Op::Create("c"), Op::Chmod("c", 0o600), Op::Unlink("c"), Op::Create("e"), Op::Fsync("e")],
 ];
 
 /// A core operation followed by an fsync of its file, of an unrelated file, or no fsync.
@@ -610,6 +621,8 @@ pub fn run(set: &str) -> Value {
     let every_subset = if set == "full" { 8 } else { 5 };
     let cancelled_before = crate::breenfs::front::counters::CANCELLED.load(std::sync::atomic::Ordering::Relaxed);
     let front_before = crate::breenfs::front::counters::CREATES.load(std::sync::atomic::Ordering::Relaxed);
+    let renames_before = crate::breenfs::front::counters::RENAMES.load(std::sync::atomic::Ordering::Relaxed);
+    let inode_edits_before = crate::breenfs::front::counters::INODE_EDITS.load(std::sync::atomic::Ordering::Relaxed);
     let base = match base_volume() {
         Ok(base) => base,
         Err(error) => return json!({"set": set, "run": 0, "failed": 1, "failures": [error]}),
@@ -745,6 +758,8 @@ pub fn run(set: &str) -> Value {
         "workloads": workloads_run,
         "front_cancelled": crate::breenfs::front::counters::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) - cancelled_before,
         "front_creates": crate::breenfs::front::counters::CREATES.load(std::sync::atomic::Ordering::Relaxed) - front_before,
+        "front_renames": crate::breenfs::front::counters::RENAMES.load(std::sync::atomic::Ordering::Relaxed) - renames_before,
+        "front_inode_edits": crate::breenfs::front::counters::INODE_EDITS.load(std::sync::atomic::Ordering::Relaxed) - inode_edits_before,
         "run": images,
         "rename_cases": renames,
         "recovered_past_start": advanced,
@@ -903,7 +918,7 @@ fn entry_of(fs: &dyn FileSystem, path: &str) -> Result<Entry, Errno> {
     if n as u64 != attrs.size {
         data ^= 0xdead;
     }
-    Ok(Entry { ino, kind: attrs.kind as u8, nlink: attrs.nlink, size: attrs.size, data })
+    Ok(Entry { ino, kind: attrs.kind as u8, mode: attrs.attrs.mode, nlink: attrs.nlink, size: attrs.size, data })
 }
 
 /// The journal's ENOSPC site (design 4.3): small files, each fsynced through
