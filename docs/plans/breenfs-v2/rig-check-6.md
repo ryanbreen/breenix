@@ -102,7 +102,7 @@ The simulator has the cause but not its consequence: its frozen generations hold
 (at most 1.25 M blocks against 1.95 M free), so no create is refused. It is not recalibrated in
 this round; the host test below pins the mechanism.
 
-## Fix 3
+## Fix 4
 
 e4e78272b. `MountState::front_materialize` measures the fork's settled debt before and after
 applying the open list on a scratch fork, and counts the rise as reserved and as the fork's
@@ -122,9 +122,10 @@ walk's read is refused; it charges the shortfall up to the share, as fix 2 does.
 ## Paired sitting: prediction (written before it)
 
 One hold of `breenix-bench-sitting`, rig check 5's method: before is origin/main ac99988ff
-(fix 1 and fix 2) in a detached worktree, after is this branch's head (the commit adding these
-predictions, whose code is b478010a4's: fix 3 merged with ac99988ff), each half one paired run with its own Linux guest, `--paired --count 5
---round-size 8 --cases fsync,small-files`, built with RIG.md's inputs. Each half reports the
+(fixes 1-3) in a detached worktree, after is this branch's head (the commit adding these
+predictions, whose code is b478010a4's: fix 4 merged with ac99988ff), each half one paired
+run with its own Linux guest, `--paired --count 5 --round-size 8 --cases fsync,small-files`,
+built with RIG.md's inputs. Each half reports the
 rig's paired median and its 95% two-level bootstrap interval; a row moved only if the intervals
 do not overlap. Each series is recorded with `vigil-cli breenix bench record`.
 
@@ -134,7 +135,7 @@ do not overlap. Each series is recorded with `vigil-cli breenix bench record`.
   round's ratio is the median of its 8 samples, which 1-3 tail samples barely move, so the
   predicted verdict is **no change**; moved down only if the before half's tail lands in enough
   rounds to lift their medians.
-- **disk.unlink.** Fix 3 changes no work in the unlink. No change.
+- **disk.unlink.** Fix 4 changes no work in the unlink. No change.
 - **disk.stat.** Unchanged path. No change.
 - **disk.fsync.** The fsync case makes no tree edit while a list is frozen. No change.
 
