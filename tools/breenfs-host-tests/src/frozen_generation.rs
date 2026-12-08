@@ -2007,3 +2007,32 @@ fn a_warm_readdir_at_the_end_reserves_no_batch() {
         assert!(!requested, "a readdir that found no entry asked for a {size}-byte batch buffer");
     }
 }
+
+/// #3626 review Minor: the front end's create reports an existing name
+/// before EROFS, as the tree path does (vfs-host-tests checksum's
+/// a_latched_mount_reports_an_existing_name_before_erofs). The committer
+/// refuses commits while the mount has not latched yet, so the front end
+/// still admits the create and its own order decides. Defect caught: a
+/// front step that checks writability first fails open(existing, O_CREAT).
+#[test]
+fn the_front_end_reports_an_existing_name_before_erofs() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 362_503);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    fs.create(2, b"kept", NewNode::Regular { attrs }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    {
+        let mut state = fs.inner.state.lock();
+        state.committer.as_mut().unwrap().fail();
+        assert_eq!(state.front_admits(), Some(Ok(())), "the create takes the front end");
+        assert_eq!(state.writable(), Err(Errno(EROFS)));
+    }
+    let existing = fs.create_open(2, b"kept", NodeKind::Regular,
+        &|_| panic!("an existing name is not checked"), &mut |_| panic!("an existing name is not prepared"));
+    assert_eq!(existing, Err(Errno(EEXIST)), "the name before EROFS");
+    let absent = fs.create_open(2, b"absent", NodeKind::Regular,
+        &|_| Ok(attrs), &mut |_| panic!("a read-only mount prepares nothing"));
+    assert_eq!(absent, Err(Errno(EROFS)), "an absent name is still refused");
+}
