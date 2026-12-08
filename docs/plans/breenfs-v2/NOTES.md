@@ -730,7 +730,8 @@ tail's fix with 5 pairs (`rig-check-5.md`), and carve both if create moves.
   `PreparedCommit::write_direct`; it passed at c5953c12c. Filed as #3627; the three budgets it
   checks before that pass.
 - **Carve 3.** `fs/breenfs-front-3-20261208` from origin/main 45e2dd5f9: fix 1, the simulator
-  fix and fix 2 cherry-picked, with rig-check-4.md, rig-check-5.md and this file.
+  fix and fix 2 cherry-picked, with rig-check-4.md, rig-check-5.md and this file: ready PR #3628
+  at bca02038f.
 
 ## Findings carried from closed issues
 
