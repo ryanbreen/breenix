@@ -5922,7 +5922,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         super::front::counters::add(&super::front::counters::WAITS, 1);
         let observed = self.inner.signal.epoch();
         drop(state);
-        #[cfg(any(test, feature = "profile"))]
+        #[cfg(feature = "profile")]
         let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::FrontFull);
         self.await_publication(cost, observed)
     }
@@ -7056,7 +7056,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
             }
             let _wait = self.inner.costs.span(cost, CostPhase::Wait);
-            #[cfg(any(test, feature = "profile"))]
+            #[cfg(feature = "profile")]
             let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Dirty);
             pool.progress.wait(progress, None)?;
         }
@@ -7209,14 +7209,14 @@ impl<W: Wait + 'static> BreenFs<W> {
                         self.inner.worker_deferred.store(true, Ordering::Release);
                         return Err(Errno(EAGAIN));
                     }
-                    #[cfg(any(test, feature = "profile"))]
+                    #[cfg(feature = "profile")]
                     let site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::ReleaseBusy);
                     if pending {
                         self.mutation_wait(cost, observed, None)?;
                     } else if !can_replay {
                         self.await_publication(cost, observed)?;
                     }
-                    #[cfg(any(test, feature = "profile"))]
+                    #[cfg(feature = "profile")]
                     drop(site);
                     state = readmit()?;
                     continue;
@@ -7235,7 +7235,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let observed = self.inner.signal.epoch();
                 drop(state);
                 {
-                    #[cfg(any(test, feature = "profile"))]
+                    #[cfg(feature = "profile")]
                     let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Space);
                     self.mutation_wait(cost, observed, None)?;
                 }
@@ -7288,7 +7288,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 drop(state);
                 let signal = &self.inner.signal;
                 signal.worker.wake();
-                #[cfg(any(test, feature = "profile"))]
+                #[cfg(feature = "profile")]
                 let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Space);
                 loop {
                     let observed = signal.epoch();
@@ -7316,7 +7316,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 state.reservation_pressure = true;
                 drop(state);
                 {
-                    #[cfg(any(test, feature = "profile"))]
+                    #[cfg(feature = "profile")]
                     let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Space);
                     self.await_publication(cost, observed)?;
                 }
@@ -8145,7 +8145,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Err(error) => return refused(state, error),
             }
             _publication = self.inner.costs.span(CostOp::Commit, CostPhase::Publication);
-            #[cfg(any(test, feature = "profile"))]
+            #[cfg(feature = "profile")]
             mutation_cost::freeze(mutation_cost::Freeze {
                 deadline: now_ns >= state.policy.deadline(),
                 background,

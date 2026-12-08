@@ -20,6 +20,12 @@ bytes it took. The existing per-sample spans give the mount-lock wait
 (`foreground-lock-wait`), the write path's admission and pages, and the checkpoint's phases;
 the PC samples give what each thread ran in the stretches where bbench took no sample.
 
+The wait sites and the freeze counts are statics (1618bd602, below), summed over the process's
+mounts. Under `cfg(test)` that made a host test's mount report change between two reads while
+other tests' mounts froze (`metadata_verification_cause_and_node_are_recorded` failed once at
+b478010a4), so they are built only into profile kernels now, not the host tests or the
+simulator.
+
 ## Profile sitting: prediction (written before it)
 
 One hold of `breenix-bench-sitting`; the profile kernel at 59111efc3 (main 9ddcc6680 plus the

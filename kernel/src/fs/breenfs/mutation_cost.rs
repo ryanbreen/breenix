@@ -88,8 +88,10 @@ pub(super) enum Phase {
 /// throttle. Their slots and the freeze reasons are statics, not fields of
 /// `Costs`: a mount builds `Costs` in `mount_recovered`'s frame on the
 /// ARM64 boot stack, and 2.7 KB more there hung the profile kernel's root
-/// mount (rig check 6). With more than one mount they sum over mounts.
-#[cfg(any(test, feature = "profile"))]
+/// mount (rig check 6). With more than one mount they sum over mounts, so
+/// only profile kernels have them: host tests and the simulator run many
+/// mounts in one process, and a mount's report must not change under it.
+#[cfg(feature = "profile")]
 #[derive(Clone, Copy)]
 pub(super) enum WaitSite {
     FrontFull,
@@ -97,13 +99,13 @@ pub(super) enum WaitSite {
     ReleaseBusy,
     Dirty,
 }
-#[cfg(any(test, feature = "profile"))]
+#[cfg(feature = "profile")]
 const WAIT_SITES: &[&str] = &["wait-front-full", "wait-space", "wait-release-busy", "wait-dirty"];
-#[cfg(any(test, feature = "profile"))]
+#[cfg(feature = "profile")]
 static SITE_SLOTS: [Slot; OPS.len() * WAIT_SITES.len()] = [const { Slot::new() }; OPS.len() * WAIT_SITES.len()];
-#[cfg(any(test, feature = "profile"))]
+#[cfg(feature = "profile")]
 static FREEZES: Freezes = Freezes::new();
-#[cfg(any(test, feature = "profile"))]
+#[cfg(feature = "profile")]
 pub(super) fn wait_site(op: Op, site: WaitSite) -> Span<'static> {
     let slot = &SITE_SLOTS[op as usize * WAIT_SITES.len() + site as usize];
     let start = now();
@@ -111,7 +113,7 @@ pub(super) fn wait_site(op: Op, site: WaitSite) -> Span<'static> {
     slot.started.fetch_add(1, Ordering::Release);
     Span { slot, start, #[cfg(test)] names: (OPS[op as usize], WAIT_SITES[site as usize]) }
 }
-#[cfg(any(test, feature = "profile"))]
+#[cfg(feature = "profile")]
 pub(super) fn freeze(freeze: Freeze) {
     FREEZES.record(freeze);
 }
@@ -177,21 +179,21 @@ const PHASES: &[&str] = &[
     #[cfg(any(test, feature = "profile"))]
     "front-finish",
 ];
-/// Why each checkpoint froze (profile kernels and the simulator): each
+/// Why each checkpoint froze (profile kernels): each
 /// condition true at the freeze is counted, so one freeze can count under
 /// several; with the changes the freeze moved off the front-end list and the
 /// dirty bytes it took.
-#[cfg(any(test, feature = "profile"))]
+#[cfg(feature = "profile")]
 pub(super) struct Freezes {
     counts: [AtomicU64; FREEZE_FIELDS.len()],
     last_ns: AtomicU64,
 }
-#[cfg(any(test, feature = "profile"))]
+#[cfg(feature = "profile")]
 const FREEZE_FIELDS: &[&str] = &[
     "n", "deadline", "background", "requested", "front_request", "grants_due", "reservation_pressure",
     "pressure", "orphans", "moved", "dirty_bytes",
 ];
-#[cfg(any(test, feature = "profile"))]
+#[cfg(feature = "profile")]
 pub(super) struct Freeze {
     pub deadline: bool,
     pub background: bool,
@@ -204,7 +206,7 @@ pub(super) struct Freeze {
     pub moved: u64,
     pub dirty_bytes: u64,
 }
-#[cfg(any(test, feature = "profile"))]
+#[cfg(feature = "profile")]
 impl Freezes {
     const fn new() -> Self {
         Self { counts: [const { AtomicU64::new(0) }; FREEZE_FIELDS.len()], last_ns: AtomicU64::new(0) }
@@ -395,7 +397,7 @@ impl Costs {
         for (i, slot) in self.slots.iter().enumerate() {
             report_slot(slot, mount, root, OPS[i / PHASES.len()], PHASES[i % PHASES.len()], text)?;
         }
-        #[cfg(any(test, feature = "profile"))]
+        #[cfg(feature = "profile")]
         {
             for (i, slot) in SITE_SLOTS.iter().enumerate() {
                 report_slot(slot, mount, root, OPS[i / WAIT_SITES.len()], WAIT_SITES[i % WAIT_SITES.len()], text)?;
