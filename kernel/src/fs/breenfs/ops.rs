@@ -712,6 +712,9 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // extents are served from data until the next Files view is opened.
     space_root: BlockPtr,
     data: OrderedMap<u64, StagedRun>,
+    // While a checkpoint's drain records them (DEV-312(3)): the addresses
+    // of the data runs placed since its last `take_placed`.
+    placed: Option<Vec<u64>>,
     open_inodes: Inodes,
     orphans: OrderedMap<u64, Orphan>,
     // Cleanup newly deferred by this transaction, funded by its namespace grants.
@@ -887,6 +890,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             cookies: None,
             space_root: sb.space_root,
             data: OrderedMap::new(),
+            placed: None,
             open_inodes: Inodes::default(),
             orphans: OrderedMap::new(),
             orphan_count: 0,
@@ -973,6 +977,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             cookies: None,
             space_root: sb.space_root,
             data: OrderedMap::new(),
+            placed: None,
             open_inodes: Inodes::default(),
             orphans,
             orphan_count: 0,
@@ -1496,6 +1501,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             space_root: state.space_root,
             // N's private data is written only by preparation.
             data: OrderedMap::new(),
+            placed: None,
             open_inodes: state.open_inodes,
             orphans: state.orphans,
             orphan_count: state.orphan_count,
@@ -3086,6 +3092,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 _ => StagedRun::copy(&source.bytes()[done * BLOCK_SIZE..next * BLOCK_SIZE], checkpoint)?,
             };
             self.data.put(addr, staged).map_err(|_| Error::ENOMEM)?;
+            // A run not recorded (no room) is written by `write_cached`.
+            if let Some(placed) = self.placed.as_mut() {
+                if placed.try_reserve(1).is_ok() {
+                    placed.push(addr);
+                }
+            }
             #[cfg(test)]
             super::preempt::context::observe(super::preempt::context::Event::CheckpointDataCopy((next - done) * BLOCK_SIZE));
             self.insert(
@@ -3199,6 +3211,22 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         let run = StagedRun::filled(length, !funded, fill)?;
         self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), at, !funded))
+    }
+    /// Record the data runs placed from now on (`take_placed`), or stop
+    /// recording (DEV-312(3)): a checkpoint's drain starts their writes.
+    pub fn record_placed(&mut self, on: bool) {
+        self.placed = on.then(Vec::new);
+    }
+    /// Each data run placed since the last call, as its address and its
+    /// staged bytes, then forget them.
+    pub fn take_placed(&mut self, mut each: impl FnMut(u64, &[u8])) {
+        let Some(placed) = self.placed.as_mut() else { return };
+        for &addr in placed.iter() {
+            if let Some(run) = self.data.get(&addr) {
+                each(addr, run);
+            }
+        }
+        placed.clear();
     }
     fn write_edits(
         &mut self,

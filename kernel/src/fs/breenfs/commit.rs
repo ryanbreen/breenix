@@ -506,6 +506,142 @@ impl FrozenCommit {
     }
 }
 
+/// Chains a publication keeps outstanding (DEV-312(3)): half of the MMIO
+/// virtio-blk driver's 16 chain slots, so foreground requests (a journal
+/// fsync) keep the other half.
+pub const STREAM_CHAINS: usize = 8;
+
+/// A publication's data writes, kept in flight while the worker drains and
+/// prepares (DEV-312(3); NOTES.md, "The commit worker's pipeline"). At most
+/// `STREAM_CHAINS` chains are outstanding, and a full stream waits for its
+/// oldest. A failure is kept for `finish`, which waits for each chain and
+/// runs before the data FLUSH; dropping the stream waits for each chain
+/// too, so no chain outlives the publication that started it.
+pub struct WriteStream<'a, W: Wait> {
+    cache: &'a BufferCache<W>,
+    device: &'a dyn BlockDevice,
+    chains: [Option<crate::block::WriteTicket>; STREAM_CHAINS],
+    oldest: usize,
+    outstanding: usize,
+    failed: Option<BlockError>,
+    // The runs `start_run` started: address, bytes' address, length.
+    started: Vec<(u64, usize, usize)>,
+    sorted: bool,
+}
+
+impl<'a, W: Wait> WriteStream<'a, W> {
+    pub fn new(cache: &'a BufferCache<W>, device: &'a dyn BlockDevice) -> Self {
+        Self {
+            cache,
+            device,
+            chains: [const { None }; STREAM_CHAINS],
+            oldest: 0,
+            outstanding: 0,
+            failed: None,
+            started: Vec::new(),
+            sorted: true,
+        }
+    }
+
+    /// Start a drained run's write at block `addr` and remember it, so
+    /// `write_cached` does not write the same bytes again. A run shorter than
+    /// `RUN_BYTES` is left to `write_cached`, which joins adjacent short runs
+    /// into one request; so is a run with no room to be remembered, or one
+    /// after a failure. A device that writes synchronously
+    /// (`max_started_write_bytes` 0) starts no run early: the drain would
+    /// wait for each write, and `write_cached` keeps its windowed writes.
+    pub fn start_run(&mut self, addr: u64, bytes: &[u8]) {
+        if bytes.len() < RUN_BYTES
+            || self.device.max_started_write_bytes() == 0
+            || self.failed.is_some()
+            || self.started.try_reserve(1).is_err()
+        {
+            return;
+        }
+        if self.write(addr, bytes).is_ok() {
+            self.started.push((addr, bytes.as_ptr() as usize, bytes.len()));
+            self.sorted = false;
+        }
+    }
+
+    /// Whether `start_run` started exactly these bytes at `addr`. A
+    /// transaction hands out an address once: a block it releases is
+    /// quarantined to PENDING until G+2 (design 2.5), so `addr` names one run
+    /// and a recycled buffer address cannot alias a different run there.
+    fn was_started(&mut self, addr: u64, bytes: &[u8]) -> bool {
+        if !self.sorted {
+            self.started.sort_unstable();
+            self.sorted = true;
+        }
+        self.started.binary_search(&(addr, bytes.as_ptr() as usize, bytes.len())).is_ok()
+    }
+
+    /// Start writing `bytes`, whole blocks, at block `addr`, a started chain
+    /// at a time, through the cache's ordering (`start_uncached`). A device
+    /// that writes synchronously is written as before the stream: a write
+    /// window (or `RUN_BYTES`) per `write_uncached` call.
+    fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        let sector = self.device.block_size();
+        if sector == 0 || BLOCK_SIZE % sector != 0 || bytes.len() % sector != 0 {
+            return Err(*self.failed.get_or_insert(BlockError::IoError));
+        }
+        let mut block = addr * (BLOCK_SIZE / sector) as u64;
+        let chain = self.device.max_started_write_bytes() / sector * sector;
+        if chain == 0 {
+            let window = self.device.max_write_window_bytes() / sector * sector;
+            for run in bytes.chunks(if window == 0 { RUN_BYTES } else { window }) {
+                preemption_point();
+                self.cache.write_uncached(self.device, block, run)
+                    .map_err(|error| *self.failed.get_or_insert(error))?;
+                block += (run.len() / sector) as u64;
+            }
+            return Ok(());
+        }
+        for piece in bytes.chunks(chain) {
+            preemption_point();
+            if self.outstanding == STREAM_CHAINS {
+                self.finish_oldest();
+            }
+            match self.cache.start_uncached(self.device, block, piece) {
+                Ok(Some(ticket)) => {
+                    self.chains[(self.oldest + self.outstanding) % STREAM_CHAINS] = Some(ticket);
+                    self.outstanding += 1;
+                }
+                Ok(None) => {}
+                Err(error) => return Err(*self.failed.get_or_insert(error)),
+            }
+            block += (piece.len() / sector) as u64;
+        }
+        Ok(())
+    }
+
+    fn finish_oldest(&mut self) {
+        let Some(ticket) = self.chains[self.oldest].take() else { return };
+        self.oldest = (self.oldest + 1) % STREAM_CHAINS;
+        self.outstanding -= 1;
+        if let Err(error) = self.cache.finish_uncached(self.device, ticket) {
+            self.failed.get_or_insert(error);
+        }
+    }
+
+    /// Wait for each chain; the first failure since the stream began.
+    pub fn finish(&mut self) -> Result<(), BlockError> {
+        while self.outstanding > 0 {
+            preemption_point();
+            self.finish_oldest();
+        }
+        self.failed.take().map_or(Ok(()), Err)
+    }
+}
+
+impl<W: Wait> Drop for WriteStream<'_, W> {
+    fn drop(&mut self) {
+        while self.outstanding > 0 {
+            self.finish_oldest();
+        }
+    }
+}
+
 /// Prepared G: immutable nodes and data, also the backing view from which the
 /// publication builds G's next Files view. Receipts stay with FrozenCommit.
 pub struct PreparedCommit {
@@ -650,6 +786,31 @@ impl PreparedCommit {
         #[cfg(feature = "breenfs_corrupt_inject")]
         injection: Option<(&faults::Injection, u64)>,
     ) -> Result<(), PublicationError> {
+        let mut stream = WriteStream::new(cache, device);
+        self.write_streamed(
+            cache, device, group, joined, &mut stream,
+            #[cfg(feature = "breenfs_commit_window")]
+            window,
+            #[cfg(feature = "breenfs_corrupt_inject")]
+            injection,
+        )
+    }
+    /// `write_cached` with the data runs `stream` already started (the
+    /// drain's, DEV-312(3)) not written again; the stream's chains, and the
+    /// runs started here through it, complete before the data FLUSH.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_streamed<W: Wait>(
+        &self,
+        cache: &BufferCache<W>,
+        device: &dyn BlockDevice,
+        group: &WriteGroup,
+        joined: &mut Vec<u8>,
+        stream: &mut WriteStream<'_, W>,
+        #[cfg(feature = "breenfs_commit_window")]
+        window: Option<faults::Window>,
+        #[cfg(feature = "breenfs_corrupt_inject")]
+        injection: Option<(&faults::Injection, u64)>,
+    ) -> Result<(), PublicationError> {
         use PublicationStep::*;
         let at = |step| move |block_error| PublicationError { step, block_error };
         let sector = device.block_size();
@@ -714,7 +875,9 @@ impl PreparedCommit {
         // stale copy of its blocks; the group's submit and the data flush
         // below still precede the superblock writes. Join adjacent short
         // extents up to RUN_BYTES. Large extents use their prepared bytes
-        // directly and can fill the device's write window.
+        // directly. Each goes through `stream`, a chain at a time with
+        // several chains in flight, unless the drain already started it.
+        #[cfg(feature = "breenfs_corrupt_inject")]
         let write_data = |start: u64, bytes: &[u8]| {
             let mut block = start;
             for run in bytes.chunks(run_bytes) {
@@ -728,12 +891,12 @@ impl PreparedCommit {
         let join = joined.capacity() >= RUN_BYTES
             || (self.data.iter().any(|(_, bytes)| bytes.len() < RUN_BYTES)
                 && joined.try_reserve_exact(RUN_BYTES).is_ok());
-        let mut joined_start = 0;
+        let mut joined_addr = 0;
         for (&addr, bytes) in self.data.iter() {
             preemption_point();
-            let start = addr * (BLOCK_SIZE / sector) as u64;
             #[cfg(feature = "breenfs_corrupt_inject")]
             if let Some((injection, target)) = injection {
+                let start = addr * (BLOCK_SIZE / sector) as u64;
                 injection.write_selected(target, start, sector, bytes, &write_data, |flip| {
                     crate::serial_println!(
                         "\n[breenfs] corrupt-inject block={} offset={} bit={}",
@@ -742,31 +905,37 @@ impl PreparedCommit {
                 })?;
                 continue;
             }
+            if stream.was_started(addr, bytes) {
+                continue;
+            }
             if !join {
-                write_data(start, bytes)?;
+                stream.write(addr, bytes).map_err(at(DataWrite))?;
                 continue;
             }
             if !joined.is_empty() {
-                let follows = joined_start + (joined.len() / sector) as u64 == start;
+                let follows = joined_addr + (joined.len() / BLOCK_SIZE) as u64 == addr;
                 if follows && joined.len() + bytes.len() <= RUN_BYTES {
                     joined.extend_from_slice(bytes);
                     continue;
                 }
-                write_data(joined_start, joined)?;
+                stream.write(joined_addr, joined).map_err(at(DataWrite))?;
                 joined.clear();
             }
             if bytes.len() >= RUN_BYTES {
-                write_data(start, bytes)?;
+                stream.write(addr, bytes).map_err(at(DataWrite))?;
             } else {
-                joined_start = start;
+                joined_addr = addr;
                 joined.extend_from_slice(bytes);
             }
         }
         if !joined.is_empty() {
-            write_data(joined_start, joined)?;
+            stream.write(joined_addr, joined).map_err(at(DataWrite))?;
             joined.clear();
         }
         cache.submit(device, group).wait().map_err(at(DataWrite))?;
+        // Each data chain, early or late, completes and is checked before
+        // the FLUSH below is submitted (NOTES.md, ordering argument (a)).
+        stream.finish().map_err(at(DataWrite))?;
         #[cfg(feature = "breenfs_commit_window")]
         if let Some(selected) = window {
             faults::Faults::window(selected, faults::Window::NodeWrites);
