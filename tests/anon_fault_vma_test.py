@@ -12,6 +12,8 @@ FIXTURE = """
 use std::cell::Cell;
 use std::cmp::Ordering;
 
+const PAGE: u64 = 4096;
+
 thread_local! { static PROBES: Cell<usize> = const { Cell::new(0) }; }
 
 fn probe() {
@@ -20,7 +22,7 @@ fn probe() {
 
 mod memory {
     pub mod vma {
-        use super::super::{probe, Ordering};
+        use super::super::{probe, Ordering, PAGE};
 
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub struct VirtAddr(u64);
@@ -42,6 +44,15 @@ mod memory {
         impl PartialOrd for VirtAddr {
             fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
                 Some(self.cmp(other))
+            }
+        }
+
+        #[derive(PartialEq, Eq)]
+        pub struct Page(VirtAddr);
+
+        impl Page {
+            pub fn containing_address(addr: VirtAddr) -> Self {
+                Self(VirtAddr::new(addr.0 & !(PAGE - 1)))
             }
         }
 
@@ -85,27 +96,45 @@ mod memory {
     }
 
     pub mod process_memory {
-        use super::vma::VirtAddr;
+        use super::vma::Page;
 
-        pub struct ProcessPageTable(pub Option<VirtAddr>);
+        pub struct ProcessPageTable(pub Option<Page>);
 
         impl ProcessPageTable {
-            pub fn translate(&self, addr: VirtAddr) -> Option<()> {
-                (self.0 == Some(addr)).then_some(())
+            pub fn leaf_under_mapping_lock(&self, page: Page) -> Option<()> {
+                (self.0 == Some(page)).then_some(())
             }
         }
     }
 
     mod anon_map {
         use super::process_memory::ProcessPageTable;
-        use super::vma::{MmapFlags, Protection, Reservation, VirtAddr, Vma};
-        use crate::PROBES;
+        use super::vma::{MmapFlags, Page, Protection, Reservation, VirtAddr, Vma};
+        use crate::{PAGE, PROBES};
 
-        LOOKUP_SOURCE
+        // Model the index's point lookup over disjoint VMAs in descending order.
+        struct VmaIndex(Vec<Vma>);
 
-        fn lookup_probes(count: u64) -> [usize; 2] {
-            const PAGE: u64 = 4096;
-            let mut vmas: Vec<_> = (0..count).rev().map(|index| {
+        impl VmaIndex {
+            fn find(&self, address: u64) -> Option<&Vma> {
+                let index = self.0.partition_point(|vma| vma.start.as_u64() > address);
+                self.0.get(index).filter(|vma| vma.contains(VirtAddr::new(address)))
+            }
+        }
+
+        struct Mapping {
+            vmas: VmaIndex,
+        }
+
+        fn lookup_vma(mapping: &Mapping, address: u64) -> Option<&Vma> {
+            FAULT_LOOKUP
+            Some(vma)
+        }
+
+        FAULT_HELPERS
+
+        fn lookup_probes(count: u64) -> [usize; 3] {
+            let vmas = (0..count).rev().map(|index| {
                 let start = (index * 2 + 1) * PAGE;
                 Vma {
                     start: VirtAddr::new(start),
@@ -115,30 +144,38 @@ mod memory {
                     flags: MmapFlags(MmapFlags::ANONYMOUS.0 | MmapFlags::PRIVATE.0),
                 }
             }).collect();
+            let mut mapping = Mapping { vmas: VmaIndex(vmas) };
             let table = ProcessPageTable(None);
 
             PROBES.with(|probes| probes.set(0));
-            assert!(!reserved_and_absent(&table, &vmas, PAGE));
+            let vma = lookup_vma(&mapping, PAGE).unwrap();
+            let lookup = PROBES.with(|probes| probes.replace(0));
+            assert!(!reserved_and_absent(&table, Some(vma), PAGE));
             let reservation = PROBES.with(|probes| probes.replace(0));
-            assert_eq!(anonymous_protection(&vmas, PAGE), Some(Protection::ReadWrite));
+            assert_eq!(anonymous_protection(vma), Some(Protection::ReadWrite));
             let protection = PROBES.with(|probes| probes.get());
 
-            assert_eq!(anonymous_protection(&vmas, PAGE * 2), None);
-            vmas.last_mut().unwrap().reservation = Reservation(1);
-            assert!(reserved_and_absent(&table, &vmas, PAGE));
-            let present = ProcessPageTable(Some(VirtAddr::new(PAGE)));
-            assert!(!reserved_and_absent(&present, &vmas, PAGE));
-            [reservation, protection]
+            assert!(lookup_vma(&mapping, PAGE * 2).is_none());
+            mapping.vmas.0.last_mut().unwrap().reservation = Reservation(1);
+            let vma = lookup_vma(&mapping, PAGE);
+            assert!(reserved_and_absent(&table, vma, PAGE));
+            let present = ProcessPageTable(Some(Page::containing_address(VirtAddr::new(PAGE))));
+            assert!(!reserved_and_absent(&present, vma, PAGE));
+            [lookup, reservation, protection]
         }
 
         #[test]
         fn a_private_first_touch_does_not_scan_unrelated_mappings() {
             let small = lookup_probes(64);
             let large = lookup_probes(4096);
+            let probes = format!(
+                "lookup, reservation and protection probes with 64 VMAs: {small:?}; with 4096: {large:?}",
+            );
             assert!(
                 large.iter().zip(small).all(|(&large, small)| large <= small + 32),
-                "reservation and protection probes with 64 VMAs: {small:?}; with 4096: {large:?}",
+                "unrelated VMA scan: {probes}",
             );
+            println!("{probes}");
         }
     }
 }
@@ -146,20 +183,52 @@ mod memory {
 
 
 class AnonymousFaultVmas(unittest.TestCase):
-    def test_first_touch_lookup_cost(self):
+    def run_fixture(self, *, full_scan=False):
         source = (ROOT / "kernel/src/memory/anon_map.rs").read_text()
+        # Keep the fault handler's VMA selection while omitting later fault handling.
+        handler = source.index("pub(crate) fn handle_fault(")
+        body = ") -> FaultOutcome {\n"
+        lookup_start = source.index(body, handler) + len(body)
+        lookup_end = source.index("    let one =", lookup_start)
+        lookup = source[lookup_start:lookup_end].replace("FaultOutcome::NotFile", "None")
+        if full_scan:
+            # The faulting VMA is last, so a linear lookup visits every VMA.
+            lookup = (
+                "let _ = mapping.vmas.0.iter().find(|vma| vma.contains(VirtAddr::new(address)));\n"
+                + lookup
+            )
+
         start = source.index("pub(crate) fn reserved_and_absent(")
-        end = source.index("pub(crate) use crate::ipc::shmem::resolve_page")
+        end = source.index("pub(crate) use crate::ipc::shmem::resolve_page", start)
         with tempfile.TemporaryDirectory(prefix="breenix-anon-fault-") as directory:
             fixture = Path(directory) / "anon_fault.rs"
             binary = fixture.with_suffix("")
-            fixture.write_text(FIXTURE.replace("LOOKUP_SOURCE", source[start:end]))
+            fixture.write_text(
+                FIXTURE.replace("FAULT_LOOKUP", lookup).replace("FAULT_HELPERS", source[start:end])
+            )
             subprocess.run(
                 ["rustc", "--edition=2021", "-Dwarnings", "--test", str(fixture), "-o", str(binary)],
                 check=True,
                 timeout=30,
             )
-            subprocess.run([binary], check=True, timeout=10)
+            return subprocess.run(
+                [binary, "--test-threads=1", "--nocapture"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+    def test_first_touch_lookup_cost(self):
+        result = self.run_fixture()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        print(result.stdout.strip())
+
+    def test_first_touch_rejects_full_scan(self):
+        result = self.run_fixture(full_scan=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        diagnostic = "unrelated VMA scan: lookup, reservation and protection probes"
+        self.assertIn(diagnostic, result.stderr)
+        print("Rejected planted scan:", result.stderr.split("unrelated VMA scan: ", 1)[1].splitlines()[0])
 
 
 if __name__ == "__main__":
