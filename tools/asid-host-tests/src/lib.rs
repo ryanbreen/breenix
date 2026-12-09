@@ -202,7 +202,7 @@ impl Model {
 
     /// The registry's record of the CPUs that bound a root covers every CPU
     /// that names it: in its register, in either shadow word, or in a bind not
-    /// yet published. Exit-time retirement (`ttbr0::root_bound_only_on`)
+    /// yet published. Exit-time retirement (`ttbr0::root_bound_cpus`)
     /// rests on this: a root only its own CPU bound is walked by no other.
     /// claim-lint:ok: kernel/src/arch_impl/aarch64/ttbr0.rs `bind_process_root` is the only TTBR0 install of a process root.
     fn check_bound_cpus(&self) {
