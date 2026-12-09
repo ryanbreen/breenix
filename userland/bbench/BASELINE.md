@@ -232,18 +232,25 @@ bdev --host "$BOX_LOGIN" --source "$BOX_SOURCE" --cache "$BOX_CACHE" sync --dele
 Run the build in a script on the box from the synced `userland/`
 directory. Set `BOX_BUILD` to a build directory under `BOX_DATA`. The
 `bcargo` launcher uses CURRENT and builds with warnings denied.
-Copy the two release binaries next to each other in the login's
-home. The runner locates `bbench-exit` relative to `BOX_PROBE`.
+Install the probe and the freestanding x86-64 child next to each other in the
+login's home. The runner locates `bbench-exit` relative to `BOX_PROBE`.
 [bcargo launcher](../btest/bootstrap/bcargo)
 
 ```sh
 cd "$BOX_SOURCE/userland"
-"$BOX_BCARGO" build --offline --frozen --release -p bbench --target-dir "$BOX_BUILD"
+"$BOX_BCARGO" build --offline --frozen --release -p bbench --bin bbench --target-dir "$BOX_BUILD"
 /bin/mkdir -p "$HOME/bin"
-for exe in bbench bbench-exit; do
-    /bin/cp "$BOX_BUILD/x86_64-breenix/release/$exe" "$HOME/bin/$exe"
-    /bin/sha256sum "$HOME/bin/$exe"
-done
+/bin/cp "$BOX_BUILD/x86_64-breenix/release/bbench" "$HOME/bin/bbench"
+/bin/sha256sum "$HOME/bin/bbench"
+```
+
+Generate and copy the child from the Mac:
+
+```sh
+mkdir -p "$BOX_RECEIPTS"
+python3 userland/bbench/build_exit.py x86_64 "$BOX_RECEIPTS/bbench-exit"
+scp "$BOX_RECEIPTS/bbench-exit" "$BOX_LOGIN:bin/bbench-exit"
+ssh "$BOX_LOGIN" /bin/chmod 755 bin/bbench-exit
 ```
 
 Run the default R240 series from the Mac with Python 3.11 or later and

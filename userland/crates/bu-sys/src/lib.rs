@@ -159,4 +159,7 @@ pub fn cap_child_resources(command: &mut std::process::Command, caps: &'static [
     }
 }
 
+#[cfg(feature = "bench")]
 pub mod bench;
+#[cfg(feature = "bench")]
+mod bench_dir;

@@ -1,7 +1,7 @@
 """Kernel counters read from bbench receipts, for the series' provenance.
 
 bbench snapshots /proc files before and after each workload, and /proc/stat
-before and after each phase of the disk workloads (`phases`). This module turns
+before and after each phase of disk and fork-exec workloads (`phases`). This module turns
 those snapshots into the per-row facts the OS table needs beside its times:
 
 - CPU over all vCPUs per phase. Linux's per-CPU lines count USER_HZ ticks (100 per

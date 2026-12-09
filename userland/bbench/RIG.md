@@ -147,13 +147,12 @@ debug assertions off (`test_rig.CryptoOptLevels`). `bbench-oz` keeps libbreenix
 (the crypto) at opt-level z and `bbench-o3` builds everything at 3. Each side
 still links its own standard library and libc: Breenix builds its std from the
 fork with the profile and links libbreenix-libc statically; Linux links the
-distribution's prebuilt std and glibc. On Linux, `bbench-exit` (the fork-exec
-row's child) is built a second time with `-C target-feature=+crt-static -C
-relocation-model=static`, so it is a static, non-PIE executable like Breenix's
-and both systems exec the same kind of image (DEV-311(4c)). The rig copies each
-Linux binary back into the run directory (`linux-probes/`), and the sidecar's
-`probes` records each system's four binaries: SHA-256, size, ELF type and
-program interpreter.
+distribution's prebuilt std and glibc. `build_exit.py` emits `bbench-exit`,
+the fork-exec child, as a freestanding ELF with one executable segment and a
+direct exit syscall. The rig installs the same stamped ELF on both guests,
+checks both copies against its digest, and copies the Linux binaries back into
+the run directory (`linux-probes/`). The sidecar's `probes` records the
+SHA-256, size, ELF type and program interpreter for each guest's four binaries.
 
 The shared `breenix-arm64/test-ssh/` directory keeps the image's test-only SSH
 key, which the rig creates once under its own lock. The rig logs in as
@@ -270,6 +269,9 @@ samples cover lead-order noise (DEV-273(3)). Round size 1 is for quick checks
 only: with one sample per round, lead order shows in the pair ratios.
 
 For each row and pair, both medians use the same successful sample ordinals.
+If either guest lacks a row's metric, the rig skips that ordinal on both and
+reports it. A sitting with mixed probe versions is refused. Historical receipts
+without a version field are version 1.
 The round ratio is Breenix divided by Linux for times and Linux divided by
 Breenix for throughput. The table gives the median, minimum, maximum and count
 of these ratios. A round with no matched successes contributes no ratio.
@@ -408,18 +410,27 @@ Rows added by DEV-311(4):
   own fault: it measures the cost of a fault. The sidecar's `receiptCounters` gives
   each case's page faults: Linux's `/proc/vmstat` pgfault and the probe's own minflt,
   Breenix's `/proc/stat` `mapping_faults`.
-- `disk.small-files-sync` times create, stat and unlink of 10,000 files and then
-  `sync(2)`, each in its own timer, summed: the sequence to the end of the work it
-  causes, on whatever CPU each kernel does it. The directories are synced before the
-  timers start. `disk.walk-teardown` removes the walk's tree and syncs, inside one
-  timer; the walk's tree is synced before the walk, so the walk and the teardown each
-  time only their own work. Both use `sync(2)` where DEV-311 names syncfs, because
+- `disk.small-files-sync` times create, stat and unlink of 10,000 files through
+  the return from `sync(2)` in one wall timer, with phase marks for attribution.
+  The directories are synced before the timer starts. `disk.walk` and
+  `disk.walk-teardown` share a raw `getdents64` walker. Teardown unlinks files
+  and removes directories with `unlinkat` in postorder, then syncs. The walk's
+  tree is synced before the walk. Both quiescence rows use `sync(2)` because
   Breenix has no syncfs; each guest has one writable storage filesystem, its root,
   and BreenFS's sync waits for its deferred commit work as syncfs would.
-- Each phase of those two cases (populate, walk and teardown; create, stat, unlink
-  and sync) reads `/proc/stat` just before and after it, outside its timer, into the
-  receipt's `phases`. The sidecar's `receiptCounters` turns them into each phase's
-  busy and total CPU over the guest's four vCPUs, in milliseconds.
+- `process.fork-exec` runs 100 children with raw clone (fork semantics),
+  execve and wait4 on both guests. After the batch, Breenix can still have
+  address-space retirement receipts. The timer includes the drain, observed via
+  `/proc/breenix/frames` until it reports `reclaim outstanding=0`. Linux reaps
+  the exited child at [wait4](https://man7.org/linux/man-pages/man2/waitpid.2.html)
+  and has no such proc entry. The `reclaim` phase includes the observer's reads
+  and poll sleeps. The receipt reports `reclaim_read_ns` because the existing
+  Breenix proc entry also scans physical frames.
+- Phase marks retain `/proc/stat` in the receipt's `phases`. Adjacent phases
+  of small-files and fork-exec share a boundary snapshot, and the wall clock
+  includes time spent taking intermediate snapshots. The sidecar's
+  `receiptCounters` reports busy and total CPU summed across the four vCPUs
+  for each phase, in milliseconds.
 - Each receipt also keeps `/proc/diskstats` and `/proc/vmstat` before and after
   (Linux has them; Breenix does not), and the sidecar gives the root disk's reads,
   writes, sectors and flushes per case.
@@ -431,13 +442,12 @@ hardening and preemption options.
 
 ## Tables
 
-The rows report in six tables (ruling DEV-311(3)); `tables.TABLE_OF` assigns each
-row, and `test_geomean` fails when a row has no table.
+The tables follow DEV-311(3). `tables.TABLE_OF` assigns each current row.
 
 | Table | Rows | In the headline |
 | --- | --- | --- |
-| OS | process: getpid; memory: anonymous-touch, anonymous-touch-descending, driver-map-touch; disk: sequential-write, sequential-read, small-files-sync, walk-teardown, fsync; network: tcp-guest-to-host, tcp-host-to-guest | Yes: its geomean is the headline |
-| OS work with unmatched user code | process.fork-exec, disk.walk | No |
+| OS | process: getpid, fork-exec; memory: anonymous-touch, anonymous-touch-descending, driver-map-touch; disk: sequential-write, sequential-read, small-files-sync, walk, walk-teardown, fsync; network: tcp-guest-to-host, tcp-host-to-guest | Yes: its geomean is the headline |
+| OS work with unmatched user code (historical) | process.fork-exec, disk.walk from version 1 | No |
 | User-space compute | ssh.aes256-gcm-oz, -o3, ssh.hmac-sha256-oz, -o3; memory.copy-bytes, memory.malloc-1t, memory.malloc-4t | No |
 | Toolchain | the nine compile rows, process.rustc-first-output | No |
 | SSH stack | ssh.round-trip, network.scp-upload, network.scp-download | No |
@@ -456,18 +466,11 @@ report in their own tables. `memory.copy` (retired) and
 `network.bsync-upload` (R240 only) report in no table. driver-map-touch times
 `mmap`, the touches and the `munmap` that releases the mapping (`unmap_ns`).
 
-Two OS rows run different user code inside their timers and report beside the
-headline until they don't. fork-exec's child, `bbench-exit`, is an empty Rust
-`main` that starts through glibc's static runtime on Linux and libbreenix-libc's
-on Breenix, and Breenix reclaims the child's address space after `waitpid` can
-return; it needs an identical freestanding child and a timer that covers the
-reclamation. The walk reads its directories through std's `read_dir`, which calls
-glibc's `readdir64` on Linux and libbreenix-libc's `readdir_r` on Breenix, and the
-walk is short enough (about 1.5-2 ms for 10,000 entries) for that per-entry code
-to matter; it needs one directory-entry loop shared by both systems. walk-teardown
-stays in the headline: both systems' std remove the tree with the same
-openat, fdopendir and unlinkat sequence, and the per-entry user-space difference
-is two orders of magnitude below the row's 33 µs-per-entry gap.
+The series sidecar records `probeVersion`. Version 2 moves fork-exec and walk
+into the OS table. Older fork-exec and walk results keep their historical table,
+and the older walk-teardown results used each guest's own iterator. Version 1
+small-files-sync results used the sum of the four phase timers. Comparisons
+across these versions measure changes to the instrument.
 
 ```sh
 python3 userland/bbench/geomean.py LINUX_SERIES BREENIX_SERIES \

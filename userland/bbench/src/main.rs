@@ -1,5 +1,6 @@
 mod attr_work;
 mod io_work;
+mod process_work;
 
 use bu_sys::bench;
 
@@ -9,26 +10,51 @@ use std::hint::black_box;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
+use std::rc::Rc;
 use std::time::Instant;
 
 type Metrics = BTreeMap<&'static str, u64>;
 
 const MIB: usize = 1024 * 1024;
+const PROBE_VERSION: u32 = 2;
 
 /// /proc/stat as it read just before and just after each named phase of a
 /// workload, so each phase's CPU over the guest's vCPUs is known on both systems,
-/// including work the kernel does on other CPUs meanwhile. The reads fall
-/// outside each phase's timer.
+/// including work the kernel does on other CPUs meanwhile.
 #[derive(Default)]
-pub struct Phases(Vec<(&'static str, String, String)>);
+pub struct Phases(Vec<(&'static str, Rc<String>, Rc<String>)>);
+
+struct PhaseMark(Instant, Rc<String>);
 
 impl Phases {
-    pub fn run<T>(&mut self, name: &'static str, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        let before = fs::read_to_string("/proc/stat").unwrap_or_default();
+    pub fn run<T>(
+        &mut self,
+        name: &'static str,
+        work: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut mark = Self::mark();
         let result = work();
-        let after = fs::read_to_string("/proc/stat").unwrap_or_default();
-        self.0.push((name, before, after));
+        self.advance(name, &mut mark);
         result
+    }
+
+    fn cpu_snapshot() -> Rc<String> {
+        Rc::new(fs::read_to_string("/proc/stat").unwrap_or_default())
+    }
+
+    fn mark() -> PhaseMark {
+        let cpu = Self::cpu_snapshot();
+        PhaseMark(Instant::now(), cpu)
+    }
+
+    // Adjacent phases share one boundary snapshot and one timestamp.
+    fn advance(&mut self, name: &'static str, mark: &mut PhaseMark) -> u64 {
+        let end = Instant::now();
+        let elapsed = end.duration_since(mark.0).as_nanos() as u64;
+        let after = Self::cpu_snapshot();
+        self.0.push((name, Rc::clone(&mark.1), Rc::clone(&after)));
+        *mark = PhaseMark(end, after);
+        elapsed
     }
 
     fn json(&self) -> String {
@@ -36,8 +62,12 @@ impl Phases {
             .0
             .iter()
             .map(|(name, before, after)| {
-                format!("{}:{{\"before\":{},\"after\":{}}}", json_string(name),
-                        json_string(before), json_string(after))
+                format!(
+                    "{}:{{\"before\":{},\"after\":{}}}",
+                    json_string(name),
+                    json_string(before),
+                    json_string(after)
+                )
             })
             .collect::<Vec<_>>();
         format!("{{{}}}", fields.join(","))
@@ -132,7 +162,12 @@ fn count(value: &str, max: usize) -> io::Result<usize> {
         .ok_or_else(|| invalid("count outside allowed range"))
 }
 
-fn workload(dir: &Path, args: &[String], metrics: &mut Metrics, phases: &mut Phases) -> io::Result<()> {
+fn workload(
+    dir: &Path,
+    args: &[String],
+    metrics: &mut Metrics,
+    phases: &mut Phases,
+) -> io::Result<()> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     match words.as_slice() {
         ["command", ..] => command(&args[1..], metrics),
@@ -141,9 +176,7 @@ fn workload(dir: &Path, args: &[String], metrics: &mut Metrics, phases: &mut Pha
             if !Path::new(binary).is_absolute() {
                 return Err(invalid("fork-exec expects an absolute executable path"));
             }
-            bench::fork_exec_wait(Path::new(binary), loops)?;
-            metrics.insert("children", loops as u64);
-            Ok(())
+            process_work::fork_exec(Path::new(binary), loops, metrics, phases)
         }
         // Ascending first touch, which fault-ahead policies batch, and descending,
         // which no fault lands just past the previous one and so takes a fault per page.
@@ -263,7 +296,7 @@ fn run(args: &[String]) -> io::Result<bool> {
         .map(|arg| json_string(arg))
         .collect::<Vec<_>>();
     let report = format!(
-        "{{\"sample\":{},\"argv\":[{}],\"wall_ns\":{wall},\"metrics\":{},\"error\":{error},\"before\":{},\"after\":{},\"phases\":{}}}\n",
+        "{{\"sample\":{},\"argv\":[{}],\"probe_version\":{PROBE_VERSION},\"wall_ns\":{wall},\"metrics\":{},\"error\":{error},\"before\":{},\"after\":{},\"phases\":{}}}\n",
         json_string(sample), argv.join(","), object(&metrics, u64::to_string),
         object(&before, |s| json_string(s)), object(&after, |s| json_string(s)),
         phases.json(),
