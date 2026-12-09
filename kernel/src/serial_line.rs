@@ -210,9 +210,10 @@ fn in_thread_context() -> bool {
 /// (the idle loop calls this when no other record comes).
 pub fn write_notices() {
     let notices = crate::log_notice::pending();
-    // A notice is a record, which a due census precedes; without one, the
-    // census waits for a record a while first (`census_overdue`).
-    let census = if notices { census_pending() } else { census_overdue() };
+    // A notice is a record, which a due census precedes, so with one the
+    // census is looked for again under the UART (`write_due_census`); without
+    // one, the census waits for a record a while first (`census_overdue`).
+    let census = notices || census_overdue();
     if notices || census || exit_lines_pending() {
         let mut ownership = if in_thread_context() { Ownership::acquire_ordered() } else { Ownership::acquire() };
         capture_exit_lines(&mut ownership);
@@ -746,6 +747,11 @@ fn write_due_census<const TEE: bool>(ownership: &mut Ownership) {
         uart_owner::write::<Uart, TEE>(Writer::Kernel, record, Kind::Line, ownership);
     }
     CENSUS_WRITTEN.fetch_max(asked, Ordering::AcqRel);
+    // An ask made while this line was written found a census due already
+    // and left `CENSUS_DUE_SINCE` at the older ask's tick: its wait starts now.
+    if CENSUS_ASKED.load(Ordering::Acquire) > asked {
+        CENSUS_DUE_SINCE.store(crate::time::get_ticks(), Ordering::Release);
+    }
 }
 
 
