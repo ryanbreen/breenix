@@ -5163,8 +5163,26 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
     }
     // Readers keep the frozen pages until install (597): drain them in place
     // into the preparation's private extents.
-    fn drain_dirty(&self, files: &mut FilesView<W>, device: &dyn BlockDevice) -> Result<(), Errno> {
+    // Each run's device write starts as soon as the run is placed
+    // (DEV-312(3)); `stream` keeps it in flight through preparation.
+    fn drain_dirty(
+        &self,
+        files: &mut FilesView<W>,
+        device: &dyn BlockDevice,
+        stream: &mut super::commit::WriteStream<'_, W>,
+    ) -> Result<(), Errno> {
         #[cfg(test)] let _phase = publication_phases::Phase::new("drain_dirty");
+        files.record_placed(true);
+        let drained = self.drain_each(files, device, stream);
+        files.record_placed(false);
+        drained
+    }
+    fn drain_each(
+        &self,
+        files: &mut FilesView<W>,
+        device: &dyn BlockDevice,
+        stream: &mut super::commit::WriteStream<'_, W>,
+    ) -> Result<(), Errno> {
         for &ino in &self.dirty_nodes {
             preemption_point();
             #[cfg(test)] publication_phases::visit(0);
@@ -5179,6 +5197,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
             node.pages.stage_runs_shared(inode.size, |offset, length, fill| {
                 files.write_checkpoint_filled(device, ino, offset, length, fill, inode.mtime, self.credits.is_some())
                     .map_err(errno)?;
+                files.take_placed(|addr, bytes| stream.start_run(addr, bytes));
                 Ok(())
             })?;
             inode.nblocks = files.inode(ino).map_err(errno)?.nblocks;
@@ -6613,19 +6632,33 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.drain_deferred()?
         } else if !directory && !staged(dir) {
             loop {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let mut lap = crate::profile::Lap::start();
                 let state = {
                     let _wait = self.inner.costs.span(cost, CostPhase::Wait);
                     self.foreground_lock_raw()?
                 };
-                match self.front_unlink(state, dir, name, &check)? {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::WORK_RE_LOCK);
+                let step = self.front_unlink(state, dir, name, &check)?;
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::WORK_RE_FRONT);
+                match step {
                     FrontStep::Done(result) => return result,
                     FrontStep::Declined(state) => break self.front_settled(state)?,
                     FrontStep::Full(state) => self.front_await_freeze(state, cost)?,
                 }
             }
         } else {
-            self.mutation_admission_lock(cost)?
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let mut lap = crate::profile::Lap::start();
+            let state = self.mutation_admission_lock(cost)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_RE_LOCK);
+            state
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::Lap::start();
         state.writable()?;
         let (mut state, (grant, victim, pin)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
             let parent = state.directory(dir)?;
@@ -6665,6 +6698,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             };
             Ok((grant, victim, pin))
         })?;
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_RE_RESERVE);
         let _edit = self.inner.costs.span(cost, CostPhase::Edit);
         if !directory {
             state.path_cache.invalidate_name(dir, name, false);
@@ -6684,9 +6719,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_RE_EDIT);
         drop(state);
         drop(orphan);
         drop(pin);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_RE_RELEASE);
         Ok(())
     }
     /// A regular file's create and open through the front end (design 7):
@@ -8411,14 +8450,23 @@ impl<W: Wait + 'static> BreenFs<W> {
         // PREPARE frozen N without mount exclusion; its steps may yield (488).
         // Foreground callers keep running on N+1 and read frozen N's pages.
         preemption_point();
-        let prepared = match self.prepare_frozen(&mut frozen, prepared_slot) {
+        // The drain starts N's data writes as it stages each run; they stay
+        // in flight through preparation (DEV-312(3)). A refused preparation
+        // waits for each chain it started before it parks or abandons N.
+        let mut stream = super::commit::WriteStream::new(self.inner.cache.buffers(), self.inner.device.as_ref());
+        let prepared = self.prepare_frozen(&mut frozen, prepared_slot, &mut stream);
+        if prepared.is_err() {
+            // Its result does not matter: N is parked or abandoned anyway.
+            let _ = stream.finish();
+        }
+        let prepared = match prepared {
             Ok(prepared) => prepared,
             // DEV-88(3): only the preparation's copy is lost.
             Err((_, Errno(ENOMEM))) if !protected => return self.park(frozen),
             Err((branch, error)) => return self.abandon(frozen, branch, error),
         };
         self.settle_prepared(&mut frozen, prepared.prepared.superblock());
-        self.write_and_install(frozen, group, prepared, protected)
+        self.write_and_install(frozen, group, prepared, protected, &mut stream)
     }
 
     /// BreenFS v2 (DEV-299(3b)): once N is prepared, its allocation is known.
@@ -8457,6 +8505,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         group: WriteGroup,
         preparation: Preparation<W>,
         protected: bool,
+        stream: &mut super::commit::WriteStream<'_, W>,
     ) -> Result<bool, Errno> {
         let mut next = frozen.files.take().expect("successful preparation has a next view");
         let trims_remaining = next.has_service_work();
@@ -8512,11 +8561,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut temporary_join = Vec::new();
         let result = {
             let _write = self.inner.costs.span(CostOp::Commit, CostPhase::WriteCached);
-            prepared.write_cached(
+            prepared.write_streamed(
                 self.inner.cache.buffers(),
                 &self.inner.costs.device(self.inner.device.as_ref()),
                 &group,
                 if frozen.credits.is_some() { &mut temporary_join } else { &mut frozen.write_join },
+                stream,
                 #[cfg(feature = "breenfs_commit_window")]
                 armed.and_then(|(faults, _)| faults.selected_window()),
                 #[cfg(feature = "breenfs_corrupt_inject")]
@@ -8963,6 +9013,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         &self,
         frozen: &mut FrozenGeneration<W>,
         slot: Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>>,
+        stream: &mut super::commit::WriteStream<'_, W>,
     ) -> Result<Preparation<W>, PreparationError> {
         let funded = frozen.credits.is_some();
         let mut files = match frozen.files.take() {
@@ -8973,7 +9024,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 attempt.map_err(|error| ("restart-preparation", errno(error)))?
             }
         };
-        let result = self.prepare_attempt(frozen, &mut files, slot);
+        let result = self.prepare_attempt(frozen, &mut files, slot, stream);
         match result {
             Ok(prepared) => {
                 frozen.files = Some(files);
@@ -8996,6 +9047,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         frozen: &mut FrozenGeneration<W>,
         files: &mut FilesView<W>,
         slot: Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>>,
+        stream: &mut super::commit::WriteStream<'_, W>,
     ) -> Result<Preparation<W>, PreparationError> {
         files.begin_preparation();
         {
@@ -9017,7 +9069,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         checkpoint::persistent(|| frozen.dirty_nodes.reserve_inserts(touched.len())).map_err(|_| ("apply-touches", Errno(ENOMEM)))?;
         {
             let _drain = self.inner.costs.span(CostOp::Commit, CostPhase::DrainDirty);
-            frozen.drain_dirty(files, self.inner.data.as_ref()).map_err(|error| ("drain-dirty", error))?;
+            frozen.drain_dirty(files, self.inner.data.as_ref(), stream).map_err(|error| ("drain-dirty", error))?;
         }
         // ROOT removal is its own durable operation. The next policy-due
         // generation starts reaping, with at most REAP_PER_COMMIT nodes.
@@ -11101,25 +11153,44 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             return Ok(false);
         }
         self.check_node(node)?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(11);
         #[cfg(not(test))]
         let _gate = node.map.allow_mapping_binding().map_err(Errno)?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(12);
         let mut state = self.foreground_lock_raw()?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(13);
         // A front-end inode overrides the materialized inode cache.
         if state.refresh.contains(&node.ino) || state.files.front_inode(node.ino).is_some() {
             return Ok(false);
         }
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(14);
         let Some(inode) = state.inodes.get(node.ino) else { return Ok(false) };
         if inode.created_generation != node.incarnation || kind(inode.mode)? != NodeKind::Regular {
             return Ok(false);
         }
         state.writable()?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(15);
         let Some(entry) = state.nodes.get_mut(&node.ino) else { return Ok(false) };
         if entry.node.as_ptr() != Arc::as_ptr(node) {
             return Ok(false);
         }
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(16);
         node.map.resync_unbound(inode.size);
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(17);
         bind(false)?;
         self.pin_mapping(entry, node);
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(18);
+        drop(state);
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(19);
         Ok(true)
     }
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno> {

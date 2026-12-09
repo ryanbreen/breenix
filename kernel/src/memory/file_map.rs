@@ -751,13 +751,17 @@ impl GenFrame {
 
     /// Copy the page's first `out.len()` bytes, at most a page, into `out`
     /// under the slot lock, initializing them: a frozen generation's drain,
-    /// which holds no filesystem lock, staging a run in place.
-    pub(crate) fn copy_to_uninit(&self, out: &mut [core::mem::MaybeUninit<u8>]) {
+    /// which holds no filesystem lock, staging a run in place. Returns the
+    /// bytes it initialized.
+    pub(crate) fn copy_to_uninit<'o>(&self, out: &'o mut [core::mem::MaybeUninit<u8>]) -> &'o mut [u8] {
         let page = self.page.lock();
         let length = out.len().min(PAGE_SIZE as usize);
+        let to = out.as_mut_ptr().cast::<u8>();
         // SAFETY: the slot lock keeps this reference to the frame; `length`
-        // is at most a page.
-        unsafe { core::ptr::copy_nonoverlapping(page.ptr(), out.as_mut_ptr().cast::<u8>(), length) };
+        // is at most a page, and `out` holds at least `length` bytes.
+        unsafe { core::ptr::copy_nonoverlapping(page.ptr(), to, length) };
+        // SAFETY: the copy above initialized these `length` bytes of `out`.
+        unsafe { core::slice::from_raw_parts_mut(to, length) }
     }
 
     /// Whether this slot holds the cache frame `CacheWrite::frame_of` named.

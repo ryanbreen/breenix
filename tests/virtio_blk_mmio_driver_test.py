@@ -23,6 +23,14 @@ memory, then drives three interleavings in a fixed order:
   writer reserves its buffer and before it submits the write.
 - notify_batches: publishing a batch writes QueueNotify once without reading
   the device identity registers.
+- started_write_returns, started_write_drain_left: a read waits behind a
+  started write (DEV-312(3)), and the write's chain returns between the
+  read's first attempt and the check its wait makes under the read wait
+  queue's lock; the check releases the write's range, or drains the chain
+  an interrupt left to the engine lock's holder. No wake from inside that
+  check may take the queue's lock again (it is not reentrant).
+- started_write_reset: a chain is drained between a wait slice and reset
+  detection, while another started chain is still on the device.
 
 Write admission runs the production drivers/block_wait.rs over
 tests/fixtures/block_wait_host.rs, whose sleep fails unless a wake arrived.
@@ -76,8 +84,9 @@ ITEMS = [
     'fn report_queue_state(', 'pub fn handle_interrupt(',
 ]
 # Present on some heads only.
-OPTIONAL = ['fn owner_tags(', 'fn drain_after_release(', 'fn complete_token(', 'fn wake_all_slots(']
-CONSTANTS = r'^(?:pub )?const (?:BLOCK_MMIO_WEDGED_ERROR|BLOCK_MMIO_WAIT_SLICE_NS|BLOCK_MMIO_BOOTSTRAP_WAIT_LIMIT_NS|MAX_ADMITTED|CHAIN_FRAMES|DMA_DATA_SIZE|READ_CHAIN_BYTES|SECTOR_SIZE|NOT_SLEEPABLE_ERROR|EARLY_BOOT_BUSY_ERROR|PUBLICATION_REFUSED_ERROR|COMPLETION_NOT_READY_ERROR):[^;]+;'
+OPTIONAL = ['fn owner_tags(', 'fn drain_after_release(', 'fn complete_token(', 'fn wake_all_slots(',
+            'fn release_returned_writes(', 'pub fn start_write(', 'pub fn finish_write(']
+CONSTANTS = r'^(?:pub )?const (?:STARTED_WRITES|STARTED_WRITE_TOKEN|BLOCK_MMIO_WEDGED_ERROR|BLOCK_MMIO_WAIT_SLICE_NS|BLOCK_MMIO_BOOTSTRAP_WAIT_LIMIT_NS|MAX_ADMITTED|CHAIN_FRAMES|DMA_DATA_SIZE|READ_CHAIN_BYTES|SECTOR_SIZE|NOT_SLEEPABLE_ERROR|EARLY_BOOT_BUSY_ERROR|PUBLICATION_REFUSED_ERROR|COMPLETION_NOT_READY_ERROR):[^;]+;'
 
 HARNESS = r'''
 #![allow(dead_code, unused_imports, unused_variables, unused_mut, unused_unsafe, static_mut_refs)]
@@ -142,6 +151,7 @@ mod memory {
 static CAN_SLEEP: AtomicBool = AtomicBool::new(true);
 static AUTO_DEVICE: AtomicBool = AtomicBool::new(false);
 static ABORT: AtomicBool = AtomicBool::new(false);
+static BEFORE_DEVICE_FAILURE_CHECK: StdMutex<Option<fn()>> = StdMutex::new(None);
 static IRQ_IN_BARRIER: AtomicBool = AtomicBool::new(false);
 static REFUSE_WAITER_ALLOCATION: AtomicBool = AtomicBool::new(false);
 static WAITING: AtomicUsize = AtomicUsize::new(0);
@@ -215,9 +225,22 @@ mod task {
             _: Option<u64>,
             _: WaitMode,
         ) -> Result<WaitEnd, ParkError> {
+            let hook = crate::BEFORE_WAIT_CHECK.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
             let generation = *crate::WAIT_GEN.lock().unwrap();
             crate::SEEN.with(|seen| seen.set(generation));
-            if done() {
+            // The kernel checks the condition holding the queue's lock
+            // (event_queue::prepare_checked); its unlock pays a wake an
+            // interrupt-context waker left owed.
+            crate::IN_WAIT_CHECK.with(|held| held.set(true));
+            let ready = done();
+            crate::IN_WAIT_CHECK.with(|held| held.set(false));
+            if crate::WAKE_OWED.with(|owed| owed.replace(false)) {
+                crate::WaitQueueHead.wake_up();
+            }
+            if ready {
                 return Ok(WaitEnd::Condition);
             }
             if crate::REFUSE_WAITER_ALLOCATION.load(crate::Ordering::SeqCst) {
@@ -289,14 +312,35 @@ static WAIT_GEN: StdMutex<u64> = StdMutex::new(0);
 static WAIT_CV: Condvar = Condvar::new();
 static PARK_HOOK: StdMutex<Option<fn()>> = StdMutex::new(None);
 
+thread_local! {
+    static IN_WAIT_CHECK: Cell<bool> = Cell::new(false);
+    static WAKE_OWED: Cell<bool> = Cell::new(false);
+}
+static BEFORE_WAIT_CHECK: StdMutex<Option<fn()>> = StdMutex::new(None);
+
 pub struct WaitQueueHead;
 impl WaitQueueHead {
     pub const fn new() -> Self { Self }
     pub fn wake_up(&self) {
+        assert!(!IN_WAIT_CHECK.with(|held| held.get()),
+            "a wake took the read wait queue's lock inside the check that holds it");
         *WAIT_GEN.lock().unwrap() += 1;
         WAIT_CV.notify_all();
     }
     pub fn wake_up_one(&self) { self.wake_up() }
+    /// Never spins on the queue's lock: a busy lock leaves the wake owed.
+    pub fn try_wake_up_n_from_irq(&self, _max: u32) -> u32 {
+        if IN_WAIT_CHECK.with(|held| held.get()) {
+            WAKE_OWED.with(|owed| owed.set(true));
+            return 0;
+        }
+        self.wake_up();
+        1
+    }
+}
+
+mod block {
+    pub struct WriteTicket { pub slot: usize, pub token: u64, pub record: usize }
 }
 
 /// A parked caller: a scenario's hook stands in for the rest of the system,
@@ -350,7 +394,13 @@ impl Completion {
     }
 }
 
-fn device_has_failed(_: &BlockDeviceState) -> bool { ABORT.load(Ordering::SeqCst) }
+fn device_has_failed(_: &BlockDeviceState) -> bool {
+    let hook = BEFORE_DEVICE_FAILURE_CHECK.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook();
+    }
+    ABORT.load(Ordering::SeqCst)
+}
 fn monotonic_now_ns() -> u64 { CLOCK.fetch_add(1, Ordering::SeqCst) }
 fn report_slow_request(_: u32, _: u64) {}
 fn device_count() -> usize { 1 }
@@ -688,8 +738,88 @@ fn late_clear() {
     assert_eq!(device_log(), [(request_type::OUT, 0), (request_type::OUT, 64)]);
 }
 
+/// The started write's chain returns and its interrupt drains it, after the
+/// read's first admission attempt and before the check its wait makes.
+fn started_write_returns() {
+    device_complete_all();
+    handle_interrupt(0);
+    AUTO_DEVICE.store(true, Ordering::SeqCst);
+}
+
+/// As started_write_returns, but the interrupt finds the engine lock held
+/// and leaves its drain to the holder: the read's check drains the chain.
+fn started_write_drain_left() {
+    device_complete_all();
+    {
+        let _held = QUEUES[0].engine.lock();
+        handle_interrupt(0);
+    }
+    assert!(QUEUES[0].drain_pending.load(Ordering::SeqCst), "the interrupt drained the chain itself");
+    AUTO_DEVICE.store(true, Ordering::SeqCst);
+}
+
+fn read_behind_started_write(returned: fn()) {
+    setup(features::FLUSH);
+    let ticket = start_write(0, 0, &[0x33; 512]).expect("start_write").expect("a started write");
+    device_take();
+    *BEFORE_WAIT_CHECK.lock().unwrap() = Some(returned);
+    let guard = REQUEST_GATES[0].admit(0, 1, false).expect("the read is admitted once the write returns");
+    assert!(BEFORE_WAIT_CHECK.lock().unwrap().is_none(), "the read never waited for the started write");
+    let mut bytes = [0u8; 512];
+    let read = transfer(0, block_device_state(0).unwrap(), guard, 0, Data::Read(&mut bytes));
+    assert!(read.is_ok(), "the read failed");
+    assert_eq!(bytes, [0x33; 512], "the read did not see the started write");
+    assert_eq!(finish_write(0, ticket), Ok(()));
+    assert!(!REQUEST_GATES[0].is_busy(), "a range stayed held");
+}
+
+fn started_write_reset() {
+    setup(features::FLUSH);
+    let returned = start_write(0, 0, &[0x33; 512]).unwrap().unwrap();
+    let lost = start_write(0, 1, &[0x44; 512]).unwrap().unwrap();
+    let heads = DEVICE.lock().unwrap().as_ref().unwrap().taken.clone();
+    let returned_slot = returned.slot;
+    let returned_record = returned.record;
+    let lost_slot = lost.slot;
+    let lost_record = lost.record;
+
+    // The wait slice misses the completion. The interrupt drains the first
+    // chain just before the status check sees that the device needs reset.
+    ABORT.store(true, Ordering::SeqCst);
+    *BEFORE_DEVICE_FAILURE_CHECK.lock().unwrap() = Some(|| {
+        let head = DEVICE.lock().unwrap().as_ref().unwrap().taken[0];
+        device_complete(head);
+        handle_interrupt(0);
+    });
+    assert_eq!(finish_write(0, returned), Err("Block MMIO device failed with a request outstanding"));
+    assert!(STARTED[0].lock()[returned_record].is_none(), "returned write kept its record");
+    let gate = &REQUEST_GATES[0];
+    // Inspect the ranges directly, independent of the wedged admission gate.
+    let recycled = gate.try_admit(0, 1, true).expect("returned write kept its range");
+    assert!(gate.try_admit(1, 2, true).is_none(), "lost write released its range");
+    assert_eq!(gate.admit(0, 1, true).err(), Some(BLOCK_MMIO_WEDGED_ERROR));
+
+    // A late used entry still names the lost chain. It must have no effect
+    // on the quarantined range, DMA descriptors, or the recycled range.
+    let descriptors = with_engine(0, |engine| engine.free_descriptors()).unwrap();
+    device_complete(heads[1]);
+    handle_interrupt(0);
+    assert_eq!(finish_write(0, lost), Err(BLOCK_MMIO_WEDGED_ERROR));
+    with_engine(0, |engine| {
+        assert_eq!(engine.slot_state(returned_slot), 'F');
+        assert_eq!(engine.slot_state(lost_slot), 'L');
+        assert_eq!(engine.free_descriptors(), descriptors);
+    }).unwrap();
+    assert!(STARTED[0].lock()[lost_record].as_ref().unwrap().entry.is_some());
+    assert!(gate.try_admit(0, 1, true).is_none(), "recycled range was released twice");
+    gate.release(recycled);
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("started_write_reset") => started_write_reset(),
+        Some("started_write_returns") => read_behind_started_write(started_write_returns),
+        Some("started_write_drain_left") => read_behind_started_write(started_write_drain_left),
         Some("report") => report(),
         Some("flush_turn") => flush_turn(),
         Some("late_clear") => late_clear(),
@@ -710,10 +840,13 @@ class VirtioBlkMmioDriver(unittest.TestCase):
         source = (ROOT / 'kernel/src/drivers/virtio/block_mmio.rs').read_text()
         parts = [('#[repr(C)]\n#[derive(Clone, Copy)]\n' if head == 'struct VirtqDesc' else '') + item(source, head) for head in ITEMS]
         parts += [item(source, head, optional=True) for head in OPTIONAL]
-        for name in ('REQUEST_GATES', 'COMPLETIONS', 'QUEUES'):
+        if 'struct StartedWrite' in source:
+            parts.append('#[derive(Clone, Copy)]\n' + item(source, 'struct StartedWrite'))
+        for name in ('REQUEST_GATES', 'COMPLETIONS', 'QUEUES', 'STARTED'):
             match = re.search(r'^static ' + name + r':.*?;\n', source, re.M | re.S)
-            assert match, name
-            parts.append(match.group(0))
+            assert match or name == 'STARTED', name
+            if match:
+                parts.append(match.group(0))
         constants = '\n'.join(re.findall(CONSTANTS, source, re.M))
         read_failure = (ROOT / 'kernel/src/block/read_failure.rs').read_text()
         parts += re.findall(r'^pub const WAITER_NO_MEMORY:[^;]+;', read_failure, re.M)
@@ -773,6 +906,15 @@ class VirtioBlkMmioDriver(unittest.TestCase):
 
     def test_each_published_batch_notifies_once_without_probing(self):
         self.run_case('notify_batches')
+
+    def test_a_read_waits_out_a_returned_started_write(self):
+        self.run_case('started_write_returns')
+
+    def test_a_read_drains_a_started_write_left_by_its_interrupt(self):
+        self.run_case('started_write_drain_left')
+
+    def test_reset_retires_a_returned_write_but_quarantines_a_lost_write(self):
+        self.run_case('started_write_reset')
 
 
 if __name__ == '__main__':

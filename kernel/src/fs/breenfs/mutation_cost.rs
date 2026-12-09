@@ -452,6 +452,13 @@ impl BlockDevice for PublicationDevice<'_> {
     fn write_blocks(&self, block: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         self.device.write_blocks(block, count, bytes)
     }
+    fn start_write(&self, block: u64, bytes: &[u8]) -> Result<Option<crate::block::WriteTicket>, BlockError> {
+        self.device.start_write(block, bytes)
+    }
+    fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
+        self.device.finish_write(ticket)
+    }
+    fn max_started_write_bytes(&self) -> usize { self.device.max_started_write_bytes() }
     fn flush(&self) -> Result<(), BlockError> {
         let _flush = self.costs.span(Op::Commit, Phase::DeviceFlush);
         self.device.flush()

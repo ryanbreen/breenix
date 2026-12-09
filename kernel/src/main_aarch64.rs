@@ -766,6 +766,7 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     // Initialize RTC for wall-clock time (PL031 on QEMU virt)
     serial_println!("[boot] Initializing PL031 RTC...");
     kernel::time::rtc::init();
+    kernel::time::init_user_clock();
 
     // Read current timestamp
     let ts = timer::rdtsc();

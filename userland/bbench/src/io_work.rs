@@ -1,4 +1,5 @@
 use crate::{ns, Metrics, Phases};
+use bu_sys::bench::visit_tree;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -74,42 +75,40 @@ fn settle() {
     bu_sys::bench::sync_filesystems();
 }
 
-/// Create, stat and unlink `count` small files, each phase timed on its own,
-/// then sync inside a fourth timer. The four together time the sequence to
-/// the end of the work it causes, on whichever CPU the kernel does it.
-pub fn small_files(dir: &Path, count: usize, metrics: &mut Metrics, phases: &mut Phases) -> io::Result<()> {
+/// Time from the first create through the final sync, with phase boundaries
+/// for elapsed time and CPU attribution.
+pub fn small_files(
+    dir: &Path,
+    count: usize,
+    metrics: &mut Metrics,
+    phases: &mut Phases,
+) -> io::Result<()> {
     let paths = make_paths(dir, count, false)?;
     // The directories' own work is not the sequence's.
     settle();
-    let create_ns = phases.run("create", || {
-        let start = Instant::now();
-        for path in &paths {
-            fs::write(path, [0xa5; 128])?;
+    let mut phase = Phases::mark();
+    let start = phase.0;
+    for path in &paths {
+        fs::write(path, [0xa5; 128])?;
+    }
+    let create_ns = phases.advance("create", &mut phase);
+    for path in &paths {
+        if fs::metadata(path)?.len() != 128 {
+            return Err(io::Error::other("small-file size mismatch"));
         }
-        Ok(ns(start))
-    })?;
-    let stat_ns = phases.run("stat", || {
-        let start = Instant::now();
-        for path in &paths {
-            if fs::metadata(path)?.len() != 128 {
-                return Err(io::Error::other("small-file size mismatch"));
-            }
-        }
-        Ok(ns(start))
-    })?;
-    let unlink_ns = phases.run("unlink", || {
-        let start = Instant::now();
-        for path in &paths {
-            fs::remove_file(path)?;
-        }
-        Ok(ns(start))
-    })?;
-    let sync_ns = phases.run("sync", || {
-        let start = Instant::now();
-        settle();
-        Ok(ns(start))
-    })?;
+    }
+    let stat_ns = phases.advance("stat", &mut phase);
+    for path in &paths {
+        fs::remove_file(path)?;
+    }
+    let unlink_ns = phases.advance("unlink", &mut phase);
+    settle();
+    let sync_ns = phases.advance("sync", &mut phase);
     metrics.extend([
+        (
+            "small_files_sync_ns",
+            phase.0.duration_since(start).as_nanos() as u64,
+        ),
         ("create_ns", create_ns),
         ("stat_ns", stat_ns),
         ("unlink_ns", unlink_ns),
@@ -121,7 +120,12 @@ pub fn small_files(dir: &Path, count: usize, metrics: &mut Metrics, phases: &mut
 
 /// Populate a target tree of `count` empty files and settle it, walk it, then
 /// remove it and sync inside the teardown's timer.
-pub fn walk(dir: &Path, count: usize, metrics: &mut Metrics, phases: &mut Phases) -> io::Result<()> {
+pub fn walk(
+    dir: &Path,
+    count: usize,
+    metrics: &mut Metrics,
+    phases: &mut Phases,
+) -> io::Result<()> {
     let target = dir.join("target");
     phases.run("populate", || {
         for path in make_paths(dir, count, true)? {
@@ -132,19 +136,8 @@ pub fn walk(dir: &Path, count: usize, metrics: &mut Metrics, phases: &mut Phases
         Ok(())
     })?;
     let (walk_ns, files) = phases.run("walk", || {
-        let mut dirs = vec![target.clone()];
-        let mut files = 0;
         let start = Instant::now();
-        while let Some(dir) = dirs.pop() {
-            for entry in fs::read_dir(dir)? {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    dirs.push(entry.path());
-                } else {
-                    files += 1;
-                }
-            }
-        }
+        let files = visit_tree(&target, false)?;
         Ok((ns(start), files))
     })?;
     metrics.insert("walk_ns", walk_ns);
@@ -155,7 +148,12 @@ pub fn walk(dir: &Path, count: usize, metrics: &mut Metrics, phases: &mut Phases
     }
     let (teardown_ns, teardown_sync_ns) = phases.run("teardown", || {
         let start = Instant::now();
-        fs::remove_dir_all(&target)?;
+        let removed = visit_tree(&target, true)?;
+        if removed != count {
+            return Err(io::Error::other(format!(
+                "teardown removed {removed} of {count} files"
+            )));
+        }
         let sync = Instant::now();
         settle();
         Ok((ns(start), ns(sync)))

@@ -23,7 +23,8 @@ MAX_WORK_ITEMS_PER_POINT = 256
 LOOPS = {
     'vfs.rs': {
         'mapped_nodes': ('for entry in state.nodes.values()',),
-        'drain_dirty': ('for &ino in &self.dirty_nodes',),
+        # drain_dirty's walk (DEV-312(3) moved it into drain_each).
+        'drain_each': ('for &ino in &self.dirty_nodes',),
         'commit_generation_up_to': ('for ino in touched',
                                     'for grant in grants'),
         'abandon': ('for grant in frozen.grants',),

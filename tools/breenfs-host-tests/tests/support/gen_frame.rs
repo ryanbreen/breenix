@@ -15,10 +15,13 @@ pub mod file_map {
         pub fn bytes_mut(&mut self) -> &mut [u8] {
             &mut self.0[..]
         }
-        pub fn copy_to_uninit(&self, out: &mut [core::mem::MaybeUninit<u8>]) {
-            for (slot, &byte) in out.iter_mut().zip(self.0.iter()) {
+        pub fn copy_to_uninit<'o>(&self, out: &'o mut [core::mem::MaybeUninit<u8>]) -> &'o mut [u8] {
+            let length = out.len().min(self.0.len());
+            for (slot, &byte) in out[..length].iter_mut().zip(self.0.iter()) {
                 slot.write(byte);
             }
+            // SAFETY: the loop above initialized the first `length` bytes.
+            unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), length) }
         }
     }
 }

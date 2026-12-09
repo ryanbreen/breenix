@@ -461,6 +461,18 @@ pub fn frequency_hz() -> u64 {
     TSC_FREQUENCY_HZ.load(Ordering::SeqCst)
 }
 
+pub(crate) fn user_clock_calibration() -> Option<(u64, u64)> {
+    use core::arch::x86_64::__cpuid;
+
+    // Intel SDM vol. 3, Time Stamp Counter: invariant TSC is enumerated
+    // by CPUID.80000007H:EDX[8].
+    let invariant = unsafe {
+        __cpuid(0x8000_0000).eax >= 0x8000_0007
+            && __cpuid(0x8000_0007).edx & (1 << 8) != 0
+    };
+    (is_calibrated() && invariant).then(|| (frequency_hz(), TSC_BASE.load(Ordering::Relaxed)))
+}
+
 /// Calculate nanoseconds from TSC ticks.
 #[inline(always)]
 pub fn tsc_to_nanos(ticks: u64) -> u64 {

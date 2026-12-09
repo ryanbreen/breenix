@@ -48,6 +48,7 @@ use crate::arch_impl::aarch64::constants::MAX_CPUS;
 use crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame;
 use crate::syscall::SyscallResult;
 
+pub(crate) mod calltrace;
 pub(crate) mod futex;
 mod gate;
 mod images;
@@ -106,7 +107,8 @@ const DUMP_MAGIC: &[u8; 8] = b"BXPROF1\0";
 /// Version 2: 64-byte image records with a change window (`images`).
 /// Version 3: the named work counters (`WORK_NAMES`) after the block table.
 /// Version 4: futex syscall entries and outcomes after the PC samples.
-const DUMP_VERSION: u32 = 4;
+/// Version 5: the whole-call trace (`calltrace`) after the futex entries.
+const DUMP_VERSION: u32 = 5;
 
 /// Named work counters, in dump order: a count and a time in counter ticks
 /// each (`Lap`, `work_count`). The copy-on-write fault's stages
@@ -224,7 +226,48 @@ pub const WORK_DENTS_W_ENTER: usize = WORK_CAL_PREEMPT + 46;
 pub const WORK_DENTS_W_WALK: usize = WORK_CAL_PREEMPT + 47;
 pub const WORK_DENTS_W_LEAVE: usize = WORK_CAL_PREEMPT + 48;
 pub const WORK_DENTS_W_SINK: usize = WORK_CAL_PREEMPT + 49;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 50;
+/// unlinkat without AT_REMOVEDIR, by stage (DEV-314(3)): the syscall's own
+/// steps, then its walk's, then the backend's.
+pub const WORK_UNL_COPY_IN: usize = WORK_CAL_PREEMPT + 50;
+pub const WORK_UNL_DIRFD: usize = WORK_CAL_PREEMPT + 51;
+pub const WORK_UNL_CREDS: usize = WORK_CAL_PREEMPT + 52;
+pub const WORK_UNL_WALK: usize = WORK_CAL_PREEMPT + 53;
+pub const WORK_UNL_TAIL: usize = WORK_CAL_PREEMPT + 54;
+/// unlinkat with AT_REMOVEDIR, by stage.
+pub const WORK_RMD_RESOLVE: usize = WORK_CAL_PREEMPT + 55;
+pub const WORK_RMD_CHECKS: usize = WORK_CAL_PREEMPT + 56;
+pub const WORK_RMD_REMOVE: usize = WORK_CAL_PREEMPT + 57;
+pub const WORK_RMD_TAIL: usize = WORK_CAL_PREEMPT + 58;
+/// An unlink walk (`uw`) and a plain entry walk (`ew`): the namespace
+/// view, the start's frames, the search of each directory, the terminal
+/// step, and for unlink the frames' release after the edit.
+pub const WORK_UW_VIEW: usize = WORK_CAL_PREEMPT + 59;
+pub const WORK_UW_FRAMES: usize = WORK_CAL_PREEMPT + 60;
+pub const WORK_UW_SEARCH: usize = WORK_CAL_PREEMPT + 61;
+pub const WORK_UW_LENGTH: usize = WORK_CAL_PREEMPT + 62;
+pub const WORK_UW_BACKEND: usize = WORK_CAL_PREEMPT + 63;
+pub const WORK_UW_RELEASE: usize = WORK_CAL_PREEMPT + 64;
+pub const WORK_EW_FRAMES: usize = WORK_CAL_PREEMPT + 65;
+pub const WORK_EW_SEARCH: usize = WORK_CAL_PREEMPT + 66;
+pub const WORK_EW_LOOKUP: usize = WORK_CAL_PREEMPT + 67;
+/// Directory ancestry (any walk from a held directory): bind-cover scans,
+/// each parent's number and open, the name scan in the parent, the parent
+/// recheck, the frame push, and a mount's attachment.
+pub const WORK_ANC_COVER: usize = WORK_CAL_PREEMPT + 68;
+pub const WORK_ANC_PARENT: usize = WORK_CAL_PREEMPT + 69;
+pub const WORK_ANC_OPEN: usize = WORK_CAL_PREEMPT + 70;
+pub const WORK_ANC_SCAN: usize = WORK_CAL_PREEMPT + 71;
+pub const WORK_ANC_RECHECK: usize = WORK_CAL_PREEMPT + 72;
+pub const WORK_ANC_FRAME: usize = WORK_CAL_PREEMPT + 73;
+pub const WORK_ANC_ATTACH: usize = WORK_CAL_PREEMPT + 74;
+/// BreenFS remove_entry: the mount lock (for rmdir, with the front end's
+/// settlement), the front-end unlink, rmdir's reservation, edit and release.
+pub const WORK_RE_LOCK: usize = WORK_CAL_PREEMPT + 75;
+pub const WORK_RE_FRONT: usize = WORK_CAL_PREEMPT + 76;
+pub const WORK_RE_RESERVE: usize = WORK_CAL_PREEMPT + 77;
+pub const WORK_RE_EDIT: usize = WORK_CAL_PREEMPT + 78;
+pub const WORK_RE_RELEASE: usize = WORK_CAL_PREEMPT + 79;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 80;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -368,6 +411,36 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "dents.w.walk",
     "dents.w.leave",
     "dents.w.sink",
+    "unl.copy-in",
+    "unl.dirfd",
+    "unl.creds",
+    "unl.walk",
+    "unl.tail",
+    "rmd.resolve",
+    "rmd.checks",
+    "rmd.remove",
+    "rmd.tail",
+    "uw.view",
+    "uw.frames",
+    "uw.search",
+    "uw.length",
+    "uw.backend",
+    "uw.release",
+    "ew.frames",
+    "ew.search",
+    "ew.lookup",
+    "anc.cover",
+    "anc.parent",
+    "anc.open",
+    "anc.scan",
+    "anc.recheck",
+    "anc.frame",
+    "anc.attach",
+    "re.lock",
+    "re.front",
+    "re.reserve",
+    "re.edit",
+    "re.release",
 ];
 const _: () = {
     let mut slot = 0;
@@ -769,6 +842,7 @@ pub fn note_return(frame: &Aarch64ExceptionFrame) {
         state.return_pc.store(frame.elr, Ordering::Relaxed);
         state.return_at.store(now(), Ordering::Relaxed);
     }
+    calltrace::record(calltrace::RETURN, 0, frame.elr);
 }
 
 /// An IRQ handler's time, from entry to the end of `handle_irq`. One that
@@ -788,6 +862,7 @@ impl IrqScope {
         }
         // SAFETY: the assembly entry passes the frame it just saved.
         let from_el0 = unsafe { frame.as_ref() }.is_some_and(|frame| frame.spsr & 0xF == 0);
+        calltrace::record(calltrace::IRQ_ENTER, from_el0 as u32, 0);
         Self { start: now(), generation, from_el0 }
     }
 }
@@ -799,6 +874,7 @@ impl Drop for IrqScope {
             return;
         }
         let elapsed = now().wrapping_sub(self.start);
+        calltrace::record(calltrace::IRQ_EXIT, self.from_el0 as u32, elapsed);
         write(self.generation, |state| {
             state.irq_time.fetch_add(elapsed, Ordering::Relaxed);
         });
@@ -922,7 +998,9 @@ impl SyscallScope {
                 base: tallies(cpu),
             }
         });
-        Self { start: now(), generation, slot, tid, previous, ctx, tally }
+        let start = now();
+        calltrace::record(calltrace::SCOPE_ENTER, number as u32, 0);
+        Self { start, generation, slot, tid, previous, ctx, tally }
     }
 }
 
@@ -968,6 +1046,7 @@ impl Drop for SyscallScope {
         });
         context_slot(self.tid).store(self.previous, Ordering::Relaxed);
         note_last(self.tid, self.ctx);
+        calltrace::record(calltrace::SCOPE_EXIT, slot as u32, elapsed);
     }
 }
 
@@ -1004,6 +1083,7 @@ impl FaultScope {
         if generation == 0 {
             return Self { start: 0, generation: 0, tid: 0, previous: 0, io: 0 };
         }
+        calltrace::record(calltrace::FAULT_ENTER, 0, 0);
         let (tid, _) = current_ids();
         let previous = context_slot(tid).swap(context_word(tid, CTX_FAULT | FAULT_PENDING), Ordering::Relaxed);
         let io = IO_MARKS[(tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
@@ -1034,6 +1114,7 @@ impl Drop for FaultScope {
         if self.previous as u32 == 0 || self.previous >> 32 != self.tid & 0xFFFF_FFFF {
             note_last(self.tid, CTX_FAULT | kind as u32);
         }
+        calltrace::record(calltrace::FAULT_EXIT, kind as u32, elapsed);
     }
 }
 
@@ -1503,6 +1584,7 @@ fn refused(refusal: gate::DumpRefusal) -> u64 {
 /// holds the control token, so no writer is inside.
 fn reset_state() {
     futex::reset();
+    calltrace::reset();
     for cpu in CPUS.iter() {
         for field in [
             &cpu.dropped, &cpu.idle_samples, &cpu.ticks, &cpu.irq_time, &cpu.idle_time,
@@ -1752,6 +1834,9 @@ impl Window<'_> {
 ///          u64 entry time, u64 SVC PC, u64 LR call site, i64 result,
 ///          u32 pid, u32 raw op, u32 flags (bit 0 queued, bit 1 completed),
 ///          u32 reserved
+/// calls    u64 records kept, u64 records dropped, then per record
+///          (`calltrace`; version 5): u64 time, u64 value, u32 tid, u32 pid,
+///          u16 point, u16 cpu, u32 syscall number or fault kind
 /// ```
 ///
 /// The caller holds the control token with no capture live, so the samples
@@ -1841,6 +1926,7 @@ fn dump_into(window: &mut Window<'_>) {
         unsafe { window.raw(ring.cast(), len * core::mem::size_of::<Sample>()) };
     }
     futex::dump(window);
+    calltrace::dump(window);
 }
 
 fn dump_size() -> usize {

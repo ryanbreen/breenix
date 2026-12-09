@@ -38,7 +38,7 @@ noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = 
 bgl = { path = "../../libs/bgl" }
 libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 # bbench's process and memory probes (the bbench bins below).
-bu-sys = { path = "../../userland/crates/bu-sys" }
+bu-sys = { path = "../../userland/crates/bu-sys", features = ["bench"] }
 breenix-suite = { path = "../../libs/libbreenix/suite" }
 breengel = { path = "../../libs/breengel" }
 libfont = { path = "../../libs/libfont" }
@@ -694,10 +694,6 @@ path = "src/bssh.rs"
 [[bin]]
 name = "bbench"
 path = "../../userland/bbench/src/main.rs"
-
-[[bin]]
-name = "bbench-exit"
-path = "../../userland/bbench/src/bin/bbench-exit.rs"
 
 [[bin]]
 name = "usb_pointer_check"

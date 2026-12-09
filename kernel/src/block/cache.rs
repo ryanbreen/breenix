@@ -229,15 +229,22 @@ pub(crate) mod frames {
 
         /// A direct-map block without reclaim, as `try_copy_no_reclaim`,
         /// whose `len` bytes `fill` writes in place: the caller's one copy
-        /// of its source. `fill` must initialize each of the `len` bytes.
+        /// of its source. `fill` returns the bytes it initialized; when they
+        /// are not the `len` bytes it was given, the block is cleared to 0,
+        /// so a byte nobody wrote cannot be read through it.
         #[track_caller]
-        pub(crate) fn try_fill_no_reclaim(len: usize, fill: impl FnOnce(&mut [core::mem::MaybeUninit<u8>]))
-            -> Option<Self>
-        {
+        pub(crate) fn try_fill_no_reclaim(
+            len: usize,
+            fill: impl for<'x> FnOnce(&'x mut [core::mem::MaybeUninit<u8>]) -> &'x mut [u8],
+        ) -> Option<Self> {
             let mut block = Self::try_new_in(order(len), crate::memory::kmem::Ctx::NoReclaim)?;
             // SAFETY: the new block owns at least `len` bytes at `bytes`, which
             // no other reference reaches; MaybeUninit admits their contents.
-            fill(unsafe { core::slice::from_raw_parts_mut(block.bytes.cast(), len) });
+            let back = fill(unsafe { core::slice::from_raw_parts_mut(block.bytes.cast(), len) });
+            if !core::ptr::eq(back.as_ptr(), block.bytes) || back.len() != len {
+                // SAFETY: as above; this initializes the `len` bytes.
+                unsafe { core::ptr::write_bytes(block.bytes, 0, len) };
+            }
             block.len = len;
             Some(block)
         }
@@ -1222,6 +1229,12 @@ impl<W: Wait> BufferCache<W> {
         } else {
             device.write_blocks(start, count, bytes)
         };
+        self.device_done();
+        result
+    }
+
+    /// A device write counted pending has ended.
+    fn device_done(&self) {
         self.with(|state| {
             state.sequence = state
                 .sequence
@@ -1232,7 +1245,6 @@ impl<W: Wait> BufferCache<W> {
             state.counters.pending_writes.count -= 1;
             state.counters.pending_writes.sequence = state.sequence;
         });
-        result
     }
 
     fn size(device: &dyn BlockDevice, block: u64, len: usize) -> Result<usize, BlockError> {
@@ -1800,6 +1812,35 @@ impl<W: Wait> BufferCache<W> {
         self.write_direct(device, start, bytes, true)
     }
 
+    /// `write_uncached`, returning before the device completes the write
+    /// when it can start one (`BlockDevice::start_write`): admitted in the
+    /// device's order and with its stale cached copies retired before it
+    /// starts, as `write_uncached`. `bytes`, at most the device's
+    /// `max_single_write_bytes`, is not read after the call returns. A
+    /// ticket goes to `finish_uncached`.
+    pub fn start_uncached(
+        &self,
+        device: &dyn BlockDevice,
+        start: u64,
+        bytes: &[u8],
+    ) -> Result<Option<crate::block::WriteTicket>, BlockError> {
+        let (admission, _) = self.admit_direct(device, start, bytes)?;
+        self.count(|c| &mut c.pending_writes);
+        let started = device.start_write(start, bytes);
+        if !matches!(started, Ok(Some(_))) {
+            self.device_done();
+        }
+        drop(admission);
+        started
+    }
+
+    /// Wait for a write `start_uncached` started; its result.
+    pub fn finish_uncached(&self, device: &dyn BlockDevice, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
+        let result = device.finish_write(ticket);
+        self.device_done();
+        result
+    }
+
     fn write_direct(
         &self,
         device: &dyn BlockDevice,
@@ -1807,6 +1848,34 @@ impl<W: Wait> BufferCache<W> {
         bytes: &[u8],
         retain: bool,
     ) -> Result<(), BlockError> {
+        let (admission, count) = self.admit_direct(device, start, bytes)?;
+        let size = device.block_size();
+        let identity = device.identity();
+        self.device_write(device, start, count, bytes)?;
+        let mut pressure = false;
+        if retain {
+            for (i, sector) in bytes.chunks_exact(size).enumerate() {
+                let key = (identity, start + i as u64);
+                let charge = self.begin(key, size).unwrap_or(None);
+                pressure |= charge.is_none();
+                let _ = self.finish(key, sector, charge, Ok(()));
+            }
+        }
+        drop(admission);
+        if pressure {
+            self.request_commits();
+        }
+        Ok(())
+    }
+
+    /// The device's admission for a direct write of `bytes` at `start`, with
+    /// the cache's copies of its sectors retired; the sectors it covers.
+    fn admit_direct(
+        &self,
+        device: &dyn BlockDevice,
+        start: u64,
+        bytes: &[u8],
+    ) -> Result<(Admission<'_, W>, usize), BlockError> {
         let size = device.block_size();
         if size == 0 || bytes.is_empty() || bytes.len() % size != 0 {
             return Err(BlockError::IoError);
@@ -1838,21 +1907,7 @@ impl<W: Wait> BufferCache<W> {
             }
             Ok(())
         })?;
-        self.device_write(device, start, count, bytes)?;
-        let mut pressure = false;
-        if retain {
-            for (i, sector) in bytes.chunks_exact(size).enumerate() {
-                let key = (identity, start + i as u64);
-                let charge = self.begin(key, size).unwrap_or(None);
-                pressure |= charge.is_none();
-                let _ = self.finish(key, sector, charge, Ok(()));
-            }
-        }
-        drop(admission);
-        if pressure {
-            self.request_commits();
-        }
-        Ok(())
+        Ok((admission, count))
     }
 
     /// Reserve the barrier before draining earlier requests, then wait for the

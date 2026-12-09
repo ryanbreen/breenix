@@ -91,6 +91,15 @@ impl BlockMmioRequestGate {
         }
     }
 
+    /// This gate's place in `REQUEST_GATES`, absent for a gate outside it
+    /// (a boot test's).
+    fn device_index(&self) -> Option<usize> {
+        let base = REQUEST_GATES.as_ptr() as usize;
+        let offset = (self as *const Self as usize).checked_sub(base)?;
+        let index = offset / core::mem::size_of::<Self>();
+        (index < MAX_BLOCK_DEVICES && offset % core::mem::size_of::<Self>() == 0).then_some(index)
+    }
+
     /// Admit the sectors `[start, end)` now if they are free, behind any
     /// flush that holds its turn.
     fn try_admit(&self, start: u64, end: u64, write: bool) -> Option<usize> {
@@ -101,6 +110,12 @@ impl BlockMmioRequestGate {
     /// holds its turn; a caller that cannot sleep tries once, ahead of
     /// waiting flushes, because it cannot wait its turn.
     fn attempt(&self, start: u64, end: u64, write: bool, flush: Option<&mut bool>, can_sleep: bool) -> Option<usize> {
+        // A started write's range ends when the device returns its chain,
+        // whichever thread sees that first (DEV-312(3)): a waiter does
+        // not wait for the writer's own thread.
+        if let Some(device_index) = self.device_index() {
+            release_returned_writes(device_index);
+        }
         match flush {
             _ if !can_sleep => self.with_table(|table| table.try_admit_ahead(start, end, write)),
             Some(queued) => self.with_table(|table| table.try_admit_flush(queued)),
@@ -201,6 +216,15 @@ impl BlockMmioRequestGate {
         // One range can unblock several disjoint requests or a flush.
         self.write_ranges.wake_all();
         self.waiters.wake_up();
+    }
+
+    /// `release` from an admission check, which a read runs holding
+    /// `waiters`' lock (park::wait): that wake does not take the lock again.
+    /// When the lock is busy its holder pays the wake as it unlocks.
+    fn release_from_check(&self, entry: usize) {
+        crate::arch_without_interrupts(|| self.ranges.lock().release(entry));
+        self.write_ranges.wake_all();
+        self.waiters.try_wake_up_n_from_irq(u32::MAX);
     }
 
     fn is_busy(&self) -> bool {
@@ -728,16 +752,27 @@ fn drain_device(device_index: usize) {
             }
             continue;
         }
+        let mut started_write = false;
         for &(slot, tag) in &woken[..count] {
             if tag != 0 {
                 completions.slots[slot].completion.complete(tag);
+                started_write |= tag & STARTED_WRITE_TOKEN != 0;
             }
+        }
+        // A thread can run this drain (drain_after_release) inside a read's
+        // admission check, which holds `waiters`' lock: wake it with the
+        // try-lock variant, which leaves the wake to the holder.
+        if started_write && !broken {
+            // A started write's range waits for whoever sees its chain back
+            // (`release_returned_writes`): wake the requests that may wait on it.
+            REQUEST_GATES[device_index].write_ranges.wake_all_from_irq();
+            REQUEST_GATES[device_index].waiters.try_wake_up_n_from_irq(u32::MAX);
         }
         if broken {
             REQUEST_GATES[device_index].wedged.store(true, Ordering::Release);
             REQUEST_GATES[device_index].write_ranges.wake_all_from_irq();
             REQUEST_GATES[device_index].write_chains.wake_all_from_irq();
-            REQUEST_GATES[device_index].waiters.wake_up();
+            REQUEST_GATES[device_index].waiters.try_wake_up_n_from_irq(u32::MAX);
         }
         fence(Ordering::SeqCst);
         if !queue.drain_pending.load(Ordering::SeqCst) {
@@ -1457,6 +1492,223 @@ pub fn write_sectors(
         return Err(COMPLETION_NOT_READY_ERROR);
     }
     transfer(device_index, state, guard, start_sector, Data::Write(buffer)).map_err(|failure| failure.reason)
+}
+
+/// Writes started and not yet finished per device (DEV-312(3)): at most this
+/// many chains, half of `MAX_CHAINS`, so other callers keep slots.
+const STARTED_WRITES: usize = MAX_CHAINS / 2;
+/// Marks a started write's completion token, so the interrupt's drain wakes
+/// the requests that may wait for its range.
+const STARTED_WRITE_TOKEN: u32 = 1 << 31;
+
+/// A write `start_write` started: its chain slot and admitted range. The
+/// range entry is empty before the chain is submitted and once released, by
+/// whichever thread first saw the chain back.
+#[derive(Clone, Copy)]
+struct StartedWrite {
+    slot: usize,
+    entry: Option<usize>,
+}
+
+/// Each device's started writes, locked with interrupts masked. A record's
+/// slot and range change only under the device's engine lock as well
+/// (`with_engine`), which orders them with the slot's state.
+static STARTED: [spin::Mutex<[Option<StartedWrite>; STARTED_WRITES]>; MAX_BLOCK_DEVICES] =
+    [const { spin::Mutex::new([None; STARTED_WRITES]) }; MAX_BLOCK_DEVICES];
+
+/// Release the admitted range of each started write whose chain the device
+/// has returned. Called by any thread before it tries an admission, so a
+/// flush or an overlapping request waits for the device, not for the
+/// thread that started the write.
+fn release_returned_writes(device_index: usize) {
+    let mut released = [0usize; STARTED_WRITES];
+    let mut count = 0;
+    with_engine(device_index, |engine| {
+        for started in STARTED[device_index].lock().iter_mut().flatten() {
+            if started.entry.is_some() && engine.is_returned(started.slot) {
+                released[count] = started.entry.take().unwrap_or_default();
+                count += 1;
+            }
+        }
+    });
+    for &entry in &released[..count] {
+        REQUEST_GATES[device_index].release_from_check(entry);
+    }
+}
+
+/// Start writing `buffer`, whole sectors of at most one chain, at
+/// `start_sector`, and return once the chain is on the device (virtio 1.2
+/// 5.2.6: several requests outstanding, completed in the device's order).
+/// The bytes are copied into the chain's DMA storage before the call
+/// returns. Returns the write's ticket for `finish_write`, or no ticket when
+/// the write was made synchronously instead (a caller that cannot sleep, or
+/// no free started-write record).
+pub fn start_write(
+    device_index: usize,
+    start_sector: u64,
+    buffer: &[u8],
+) -> Result<Option<crate::block::WriteTicket>, &'static str> {
+    let state = block_device_state(device_index)?;
+    if state.device_features & features::RO != 0 { return Err("Read-only filesystem"); }
+    if buffer.is_empty() || buffer.len() % SECTOR_SIZE != 0 || buffer.len() > state.chain_bytes {
+        return Err("Started write must be whole sectors of at most one chain");
+    }
+    let end = start_sector
+        .checked_add((buffer.len() / SECTOR_SIZE) as u64)
+        .filter(|end| *end <= state.capacity)
+        .ok_or("Sector out of range")?;
+    // A record first: it bounds the chains this path holds.
+    let record = crate::arch_without_interrupts(|| {
+        let mut table = STARTED[device_index].lock();
+        let free = table.iter().position(Option::is_none)?;
+        table[free] = Some(StartedWrite { slot: usize::MAX, entry: None });
+        Some(free)
+    });
+    let Some(record) = record else {
+        return write_sectors(device_index, start_sector, buffer).map(|()| None);
+    };
+    let unrecord = || crate::arch_without_interrupts(|| STARTED[device_index].lock()[record] = None);
+    let mut guard = match REQUEST_GATES[device_index].admit(start_sector, end, true) {
+        Ok(guard) => guard,
+        Err(reason) => {
+            unrecord();
+            return Err(reason);
+        }
+    };
+    if guard.io != IoContext::Sleepable || !completion_ready(device_index, guard.io) {
+        drop(guard);
+        unrecord();
+        return write_sectors(device_index, start_sector, buffer).map(|()| None);
+    }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let _profile_io = crate::profile::BlockScope::enter(crate::profile::BLOCK_WRITE, buffer.len());
+    let completions = &COMPLETIONS[device_index];
+    let pooled = state.write_window_bytes != 0;
+    let len = buffer.len();
+    let (slot, token, copied) = loop {
+        let token = completions.next_completion_token() | STARTED_WRITE_TOKEN;
+        let reserved = with_engine(device_index, |engine| {
+            if engine.is_stopped() {
+                return Err(Some(SubmitError::Stopped));
+            }
+            let slot = BlkQueue::reserve(engine, token).ok_or(None)?;
+            completions.slots[slot].completion.reset();
+            let addr = if pooled { engine.reserved_write_buffer(slot, len) } else { None };
+            Ok((slot, addr))
+        });
+        match reserved {
+            Some(Ok((slot, addr))) => {
+                // The slot stays reserved through the copy (as `transfer`).
+                if let Some(addr) = addr {
+                    DirectMap.write_bytes(addr, buffer);
+                }
+                break (slot, token, addr.is_some());
+            }
+            Some(Err(None)) => {
+                // Each slot belongs to another caller: wait for one.
+                if let Err(reason) = wait_for_slot(device_index, guard.io, true, false) {
+                    drop(guard);
+                    unrecord();
+                    return Err(reason);
+                }
+            }
+            Some(Err(Some(_))) | None => {
+                drop(guard);
+                unrecord();
+                return Err(BLOCK_MMIO_WEDGED_ERROR);
+            }
+        }
+    };
+    let submitted = with_engine(device_index, |engine| {
+        let submitted = if copied {
+            engine.submit_copied_write(&mut DirectMap, slot, start_sector, len)
+        } else {
+            engine.submit(&mut DirectMap, slot, request_type::OUT, start_sector, Some(buffer), len)
+        };
+        match submitted {
+            Ok(_) => {
+                // Transfer the range under the engine lock before publishing.
+                // The first observer of the returned chain takes the entry.
+                STARTED[device_index].lock()[record] = Some(StartedWrite { slot, entry: Some(guard.entry) });
+                guard.release_on_drop = false;
+                Ok(engine.publish())
+            }
+            Err(error) => {
+                engine.unreserve(slot);
+                Err(error)
+            }
+        }
+    });
+    match submitted {
+        Some(Ok(notify)) => {
+            drop(guard);
+            if notify {
+                state.device.notify_queue(0);
+            }
+            Ok(Some(crate::block::WriteTicket { slot, token: u64::from(token), record }))
+        }
+        failed => {
+            drop(guard);
+            unrecord();
+            REQUEST_GATES[device_index].write_chains.wake_one();
+            REQUEST_GATES[device_index].waiters.wake_up();
+            match failed {
+                Some(Err(SubmitError::Stopped)) | None => Err(BLOCK_MMIO_WEDGED_ERROR),
+                _ => Err("Block MMIO request does not fit its chain"),
+            }
+        }
+    }
+}
+
+/// Wait for a write `start_write` started, give back its chain slot and,
+/// unless another thread already did, its range; the write's result. Only a
+/// chain the device returned gives them back: one lost to a stop keeps both,
+/// with the device wedged.
+pub fn finish_write(device_index: usize, ticket: crate::block::WriteTicket) -> Result<(), &'static str> {
+    let state = block_device_state(device_index)?;
+    let crate::block::WriteTicket { slot, token, record } = ticket;
+    let completions = &COMPLETIONS[device_index];
+    let gate = &REQUEST_GATES[device_index];
+    let waited = completions.slots.get(slot).ok_or("Invalid started write")?
+        .wait_for_completion(token as u32, state, request_type::OUT, IoContext::Sleepable);
+    if waited.is_err() {
+        // As `stop_device`: quarantine chains still on the device and
+        // refuse later callers. A chain already drained can still be retired.
+        let mut owners = [(0usize, 0u32); MAX_CHAINS];
+        let count = with_engine(device_index, |engine| {
+            engine.stop();
+            owner_tags(engine, &mut owners)
+        })
+        .unwrap_or(0);
+        gate.wedged.store(true, Ordering::Release);
+        for &(slot, tag) in &owners[..count] {
+            completions.slots[slot].completion.complete(tag);
+        }
+        gate.write_ranges.wake_all();
+        gate.write_chains.wake_all();
+        gate.waiters.wake_up();
+    }
+    let retired = with_engine(device_index, |engine| {
+        // A stop can wake the owner of a lost chain. Only a used-ring
+        // receipt lets us give back the slot and take its range entry.
+        if !engine.is_returned(slot) {
+            return None;
+        }
+        let result = engine.finish(&mut DirectMap, slot, None);
+        let entry = STARTED[device_index].lock()[record].take().and_then(|started| started.entry);
+        Some((result, entry))
+    }).flatten();
+    let Some((result, entry)) = retired else {
+        waited?;
+        return Err(BLOCK_MMIO_WEDGED_ERROR);
+    };
+    if let Some(entry) = entry {
+        gate.release(entry);
+    }
+    gate.write_chains.wake_one();
+    gate.waiters.wake_up();
+    waited?;
+    result.map_err(|error| request_error_reason(error).0)
 }
 
 /// Persist prior writes before reporting a filesystem durability barrier.

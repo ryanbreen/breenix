@@ -33,7 +33,7 @@ from pathlib import Path
 import random
 from statistics import median
 
-from tables import ROWS, TABLE_OF, TABLE_TITLES
+from tables import LEGACY_UNMATCHED, ROWS, TABLE_OF, TABLE_TITLES, UNMATCHED
 
 ITERATIONS = 10_000
 SEED = 311
@@ -56,14 +56,24 @@ def load(linux_path, breenix_path):
     """{row id: {"ratio", "rounds"}} for the measured rows of one series pair, where
     "rounds" maps each paired round to its ratio (None for an unpaired run)."""
     linux, breenix = (json.loads(Path(path).read_text()) for path in (linux_path, breenix_path))
-    path = Path(breenix_path)
-    sidecar = path.with_name(path.name.removesuffix(".series.json") + ".provenance.json")
-    pairing = None
-    if sidecar.is_file():
-        pairing = json.loads(sidecar.read_text())["provenance"].get("paired")
+    def provenance(path):
+        path = Path(path)
+        sidecar = path.with_name(path.name.removesuffix(".series.json") + ".provenance.json")
+        return json.loads(sidecar.read_text())["provenance"] if sidecar.is_file() else {}
+
+    breenix_provenance = provenance(breenix_path)
+    version = breenix_provenance.get("probeVersion", 1)
+    if version != provenance(linux_path).get("probeVersion", 1):
+        raise ValueError("Linux and Breenix series use different bbench probe versions")
+    pairing = breenix_provenance.get("paired")
     if pairing is None and any(note in (breenix.get("note") or "") for note in PAIRED_NOTES):
-        raise ValueError(f"{breenix['id']}: paired sitting without paired provenance ({sidecar})")
+        raise ValueError(f"{breenix['id']}: paired sitting without paired provenance")
     rows = {}
+
+    def measured(row_id, ratio, rounds):
+        table = UNMATCHED if version == 1 and row_id in LEGACY_UNMATCHED else TABLE_OF.get(row_id)
+        rows[row_id] = {"ratio": ratio, "rounds": rounds, "table": table}
+
     if pairing is not None:
         if pairing["linuxSeries"] != linux["id"]:
             raise ValueError(f"{breenix['id']}: paired with {pairing['linuxSeries']}, not {linux['id']}")
@@ -79,7 +89,7 @@ def load(linux_path, breenix_path):
                 stated = float(reason[len(prefix):].split(";", 1)[0])
                 if not math.isclose(stated, entry["median"], rel_tol=1e-12):
                     raise ValueError(f"{row_id}: reason says {stated}, sidecar {entry['median']}")
-            rows[row_id] = {"ratio": entry["median"], "rounds": dict(entry["pairs"])}
+            measured(row_id, entry["median"], dict(entry["pairs"]))
         return rows
     reference = {row["id"]: row for row in linux["rows"]}
     for row in breenix["rows"]:
@@ -89,7 +99,7 @@ def load(linux_path, breenix_path):
             continue
         ratio = (other["median"] / row["median"] if row.get("better") == "higher"
                  else row["median"] / other["median"])
-        rows[row["id"]] = {"ratio": ratio, "rounds": None}
+        measured(row["id"], ratio, None)
     return rows
 
 
@@ -97,8 +107,10 @@ def tables(rows):
     """{table: [row id, ...]} in ROWS order, for the rows measured."""
     grouped = {table: [] for table in TABLE_TITLES}
     for row in ROWS:
-        table = TABLE_OF.get(row.id)
-        if table is not None and row.id in rows:
+        if row.id not in rows:
+            continue
+        table = rows[row.id].get("table", TABLE_OF[row.id])
+        if table is not None:
             grouped[table].append(row.id)
     return grouped
 
@@ -163,6 +175,8 @@ def text(after, before=None):
     def span(interval):
         return f" [{interval[0]:.3f}, {interval[1]:.3f}]" if interval else ""
 
+    earlier_rows = {row_id: row for entry in (before or {}).values()
+                    for row_id, row in entry["rows"].items()}
     lines = []
     for table, entry in after.items():
         lines.append(f"{TABLE_TITLES[table]}: geomean {entry['geomean']:.3f}"
@@ -170,7 +184,7 @@ def text(after, before=None):
                      f"{len(entry['rows'])} rows")
         for row_id, row in entry["rows"].items():
             line = f"  {row_id} {row['ratio']:.3f}{span(row['interval'])} ({row['rounds']} rounds)"
-            earlier = (before or {}).get(table, {}).get("rows", {}).get(row_id)
+            earlier = earlier_rows.get(row_id)
             if before is not None:
                 if earlier is None:
                     line += "; before: not measured"
