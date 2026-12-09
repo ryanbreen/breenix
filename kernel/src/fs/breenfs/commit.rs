@@ -846,24 +846,96 @@ fn fill(
     generation: u64,
     uuid: [u8; 16],
 ) -> Result<BlockPtr, Error> {
+    let mut failed = None;
+    let filled = fill_in(ptr, pending, done, visiting, generation, uuid, &mut failed);
+    // `fill_in` stores its error in the slot before it returns early.
+    filled.ok_or_else(|| failed.unwrap_or(Error::EIO))
+}
+
+/// `fill`'s recursion: one call per level of the SPACE tree and then of an
+/// FS tree below a SPACE leaf's ROOT item, so up to sixteen frames, on the
+/// boot stack during mount recovery's commits. This frame holds the node
+/// and its loop, not an error value: a failure is stored once in the
+/// caller's slot and the call returns early.
+/// The node's own work runs out of line.
+#[allow(clippy::too_many_arguments)]
+fn fill_in(
+    ptr: BlockPtr,
+    pending: &mut OrderedMap<u64, Arc<btree::Node>>,
+    done: &mut OrderedMap<u64, EncodedNode>,
+    visiting: &mut OrderedSet<u64>,
+    generation: u64,
+    uuid: [u8; 16],
+    failed: &mut Option<Error>,
+) -> Option<BlockPtr> {
     preemption_point();
-    if let Some(encoded) = done.get(&ptr.addr) {
-        if ptr != (BlockPtr { csum: 0, ..encoded.ptr }) { return Err(Error::EIO); }
-        return Ok(encoded.ptr);
-    }
-    if !visiting.insert_reserved(ptr.addr) { return Err(Error::EIO); }
-    let Some(mut node) = pending.remove(&ptr.addr) else {
-        visiting.remove(&ptr.addr);
-        return Ok(ptr);
+    let mut node = match fill_start(ptr, pending, done, visiting, generation, uuid, failed)? {
+        FillStart::Filled(filled) => return Some(filled),
+        FillStart::Node(node) => node,
     };
     let h = node.header;
-    if node.private_ptr() != ptr || h.generation != generation || h.fs_uuid != uuid
-        || h.level >= 8 || !(1..=2).contains(&h.tree)
-    {
-        return Err(Error::EIO);
-    }
     if h.level > 0 || h.tree == 2 {
-        if Arc::get_mut(&mut node).is_none() {
+        let Some(node) = Arc::get_mut(&mut node) else {
+            *failed = Some(Error::EIO);
+            return None;
+        };
+        if h.level > 0 {
+            for entry in &mut node.children {
+                let child = BlockPtr {
+                    addr: entry.child_addr, generation: entry.child_generation,
+                    csum: entry.child_csum, level: h.level - 1,
+                };
+                entry.child_csum = fill_in(child, pending, done, visiting, generation, uuid, failed)?.csum;
+            }
+        } else {
+            for i in 0..node.items.len() {
+                preemption_point();
+                #[cfg(test)] btree::measurement::edit_cost(|c| c.slots += 1);
+                let Some(root) = root_item(node, i, failed)? else { continue };
+                let filled = fill_in(root, pending, done, visiting, generation, uuid, failed)?;
+                set_root_item(node, i, filled, failed)?;
+            }
+        }
+    }
+    fill_finish(&node, h.addr, done, visiting, failed)
+}
+
+enum FillStart {
+    /// The pointer to use: an encoded node's, or the pointer itself for a
+    /// node not pending.
+    Filled(BlockPtr),
+    /// A pending node to fill, private when it has pointers to fill.
+    Node(Arc<btree::Node>),
+}
+
+/// A node's lookup and checks before `fill_in` fills its pointers.
+#[inline(never)]
+fn fill_start(
+    ptr: BlockPtr,
+    pending: &mut OrderedMap<u64, Arc<btree::Node>>,
+    done: &mut OrderedMap<u64, EncodedNode>,
+    visiting: &mut OrderedSet<u64>,
+    generation: u64,
+    uuid: [u8; 16],
+    failed: &mut Option<Error>,
+) -> Option<FillStart> {
+    let start = (|| -> Result<FillStart, Error> {
+        if let Some(encoded) = done.get(&ptr.addr) {
+            if ptr != (BlockPtr { csum: 0, ..encoded.ptr }) { return Err(Error::EIO); }
+            return Ok(FillStart::Filled(encoded.ptr));
+        }
+        if !visiting.insert_reserved(ptr.addr) { return Err(Error::EIO); }
+        let Some(mut node) = pending.remove(&ptr.addr) else {
+            visiting.remove(&ptr.addr);
+            return Ok(FillStart::Filled(ptr));
+        };
+        let h = node.header;
+        if node.private_ptr() != ptr || h.generation != generation || h.fs_uuid != uuid
+            || h.level >= 8 || !(1..=2).contains(&h.tree)
+        {
+            return Err(Error::EIO);
+        }
+        if (h.level > 0 || h.tree == 2) && Arc::get_mut(&mut node).is_none() {
             #[cfg(test)]
             btree::measurement::edit_cost(|c| {
                 c.copies += 1;
@@ -873,32 +945,54 @@ fn fill(
             // the copy is fallible (DEV-88(3)).
             node = Arc::try_new(node.try_clone()?).map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
         }
-        let node = Arc::get_mut(&mut node).ok_or(Error::EIO)?;
-        if h.level > 0 {
-            for entry in &mut node.children {
-                let child = BlockPtr {
-                    addr: entry.child_addr, generation: entry.child_generation,
-                    csum: entry.child_csum, level: h.level - 1,
-                };
-                entry.child_csum = fill(child, pending, done, visiting, generation, uuid)?.csum;
-            }
-        } else {
-            for i in 0..node.items.len() {
-                preemption_point();
-                #[cfg(test)] btree::measurement::edit_cost(|c| c.slots += 1);
-                let (key, bytes) = &node.items[i];
-                if key.item_type == format::ROOT {
-                    let mut root = Root::decode(bytes)?;
-                    root.root = fill(root.root, pending, done, visiting, generation, uuid)?;
-                    node.replace_payload(i, btree::Value::copy(&root.encode()?)?);
-                }
-            }
+        Ok(FillStart::Node(node))
+    })();
+    start.map_err(|error| *failed = Some(error)).ok()
+}
+
+/// The FS root pointer item `i` of a SPACE leaf holds, when it is a ROOT item.
+#[inline(never)]
+fn root_item(node: &btree::Node, i: usize, failed: &mut Option<Error>) -> Option<Option<BlockPtr>> {
+    let (key, bytes) = &node.items[i];
+    if key.item_type != format::ROOT {
+        return Some(None);
+    }
+    Root::decode(bytes).map(|root| Some(root.root)).map_err(|error| *failed = Some(error.into())).ok()
+}
+
+/// Store the filled FS root pointer in ROOT item `i`.
+#[inline(never)]
+fn set_root_item(node: &mut btree::Node, i: usize, filled: BlockPtr, failed: &mut Option<Error>) -> Option<()> {
+    let set = (|| -> Result<(), Error> {
+        let (_, bytes) = &node.items[i];
+        let mut root = Root::decode(bytes)?;
+        root.root = filled;
+        node.replace_payload(i, btree::Value::copy(&root.encode()?)?);
+        Ok(())
+    })();
+    set.map_err(|error| *failed = Some(error)).ok()
+}
+
+/// Encode the filled node and record it as done.
+#[inline(never)]
+fn fill_finish(
+    node: &btree::Node,
+    addr: u64,
+    done: &mut OrderedMap<u64, EncodedNode>,
+    visiting: &mut OrderedSet<u64>,
+    failed: &mut Option<Error>,
+) -> Option<BlockPtr> {
+    match node.encode() {
+        Ok((filled, bytes)) => {
+            done.insert_reserved(addr, EncodedNode::new(filled, bytes));
+            visiting.remove(&addr);
+            Some(filled)
+        }
+        Err(error) => {
+            *failed = Some(error.into());
+            None
         }
     }
-    let (filled, bytes) = node.encode()?;
-    done.insert_reserved(h.addr, EncodedNode::new(filled, bytes));
-    visiting.remove(&h.addr);
-    Ok(filled)
 }
 /// A generation's private data runs by starting block, as `prepare` reads
 /// them: the publication's reservable map, or a caller's BTreeMap.
