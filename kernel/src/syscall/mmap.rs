@@ -1143,6 +1143,10 @@ pub(crate) fn unmap_range(
 ) -> Result<(), u64> {
     use crate::memory::file_map;
 
+    if crate::time::user_clock::intersects(addr, end_addr) {
+        return Err(super::errno::EINVAL as u64);
+    }
+
     // Reserve anonymous VMA splits before removing any pages.
     space.mapping.vmas
         .try_reserve(2)

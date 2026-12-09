@@ -43,6 +43,7 @@ pub(crate) unsafe fn initialize(envp: *const *const u8) {
         Ordering::Release,
         Ordering::Relaxed,
     );
+    unsafe { libbreenix::time::init_clock_from_auxv(auxv) };
     #[cfg(feature = "e6")]
     crate::string::initialize();
 }

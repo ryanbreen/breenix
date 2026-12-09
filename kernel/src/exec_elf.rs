@@ -665,7 +665,7 @@ mod test_auxv;
 
 impl ExecPlan {
     const PREFIX_PAIRS: usize = 5;
-    const SUFFIX_PAIRS: usize = 10;
+    const SUFFIX_PAIRS: usize = 11;
     const PAIR_SIZE: usize = size_of::<(u64, u64)>();
     pub(crate) const STATIC_AUXV_SIZE: usize =
         (Self::PREFIX_PAIRS + Self::SUFFIX_PAIRS) * Self::PAIR_SIZE;
@@ -720,6 +720,10 @@ impl ExecPlan {
         let [hwcap, hwcap2] = crate::arch_impl::aarch64::user_cpu::hwcap();
         #[cfg(not(test))]
         let minimum = crate::signal::minimum_alt_stack() as u64;
+        #[cfg(test)]
+        let clock_page = 0;
+        #[cfg(not(test))]
+        let clock_page = crate::time::user_clock::address();
         let suffix: [_; Self::SUFFIX_PAIRS] = [
             (25, random_addr), // AT_RANDOM
             (11, uid),         // AT_UID
@@ -730,6 +734,7 @@ impl ExecPlan {
             (AT_HWCAP, hwcap),
             (AT_HWCAP2, hwcap2),
             (AT_MINSIGSTKSZ, minimum),
+            (AT_BREENIX_CLOCK, clock_page),
             (0, 0),            // AT_NULL
         ];
         let program_bias = self.program_bias;
