@@ -45,7 +45,12 @@ pub mod measurement {
         static HEIGHT: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
         static TREE_EDITS: core::cell::Cell<[u64; 2]> = const { core::cell::Cell::new([0; 2]) };
         static RECORDING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        static HALVINGS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
     }
+    /// Batches this thread retried as their first half because a plan found
+    /// a full leaf group (`Files::batches`).
+    pub fn take_halvings() -> u64 { HALVINGS.with(|n| n.replace(0)) }
+    pub(crate) fn halving() { HALVINGS.with(|n| n.set(n.get() + 1)); }
     /// Whether this thread is inside measurement bookkeeping that allocates.
     /// Heap checks that count or refuse the filesystem's allocations skip
     /// these: they are the harness's, not the code under test.

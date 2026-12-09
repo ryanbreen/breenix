@@ -2651,32 +2651,66 @@ fn plain_front_end_creates_settle_in_leaf_batches() {
     check(&fs);
 }
 
-/// #3661 review Minor 4: 64 deferred creates of 255-byte names, more than
-/// one planned leaf group holds, settle through `Files::batches`' halving
-/// while N is frozen. Each name lands under the inode number the front end
-/// gave it, N+1's replay log takes the 64 creates in order, and the mount is
-/// not latched: a later create and checkpoint succeed and a remount finds
-/// every name.
+/// #3661 review Minor 4, and #3671 review Minor: 64 deferred creates of
+/// 255-byte names settle in the foreground while N is frozen, so N+1's replay
+/// log takes each one. The foreground hands `Files::batches` at most one
+/// replay page (`REPLAY_PAGE_RECORDS`, 15) at a time. `PREFILL` committed
+/// long names leave the leaf the creates land in nearly full, so one
+/// page's leaf group is full and the foreground itself halves that batch
+/// (`btree::measurement::take_halvings` counts this thread's halvings; the
+/// publisher's replay runs on its own thread). Then each name lands under
+/// the inode number the front end gave it, the log holds the 64 creates in
+/// order, the mount is not latched (a later create and checkpoint succeed),
+/// and a remount finds each of the 64 names.
 #[test]
 fn deferred_creates_of_long_names_settle_in_halved_batches_and_log_in_order() {
     const FILES: usize = 64;
+    let LongNameSettle { halvings, walks } = settle_long_names(LONG_NAME_PREFILL, FILES);
+    println!("LONG_NAME_BATCH prefill={LONG_NAME_PREFILL} creates={FILES} mkdir_walks={walks} halvings={halvings}");
+    assert!(halvings > 0, "no foreground page met a full leaf group: re-ground LONG_NAME_PREFILL");
+    // Halved batches, not one create at a time after the first refusal.
+    assert!(walks * 2 < FILES, "the creates' settlement took {walks} tree walks for {FILES} creates");
+}
+
+/// Committed long names in the creates' directory before the test freezes N
+/// (`deferred_creates_of_long_names_settle_in_halved_batches_and_log_in_order`).
+/// Of 61 prefills probed (0 to 60), 2 made the foreground halve a batch: 6
+/// and 21. At 0, the earlier fixture, the foreground halved 0 batches and
+/// the halving ran on the publisher's replay (#3671 review).
+const LONG_NAME_PREFILL: usize = 6;
+
+struct LongNameSettle {
+    /// Batches the foreground settlement halved.
+    halvings: u64,
+    /// Tree walks the settlement made.
+    walks: usize,
+}
+
+fn long_name(prefix: &str, i: usize) -> Vec<u8> {
+    let mut name = alloc::format!("{prefix}{i:03}-").into_bytes();
+    name.resize(255, b'n');
+    name
+}
+
+/// `prefill` committed names, then `files` front-end creates (each with a
+/// one-byte write) while N is frozen, settled by a mkdir on this thread.
+fn settle_long_names(prefill: usize, files: usize) -> LongNameSettle {
     let disk = Arc::new(Disk::new(crate::test_image::image()));
     let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
     super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
     let fs = mount(disk.clone(), true, 3_661_004_001);
     let attrs = InodeAttrs::new(0o100644, 0, 0);
     let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    for i in 0..prefill {
+        fs.create(dir, &long_name("p", i), NewNode::Regular { attrs }).unwrap();
+    }
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     // Something for N to hold, then N frozen and paused, so N+1 keeps a
     // replay log of each change it settles.
     fs.create(2, b"seed", NewNode::Regular { attrs }).unwrap();
     fs.inner.signal.requested.store(true, Ordering::Release);
     let publisher = start_publisher(&fs);
-    let names: Vec<Vec<u8>> = (0..FILES).map(|i| {
-        let mut name = alloc::format!("{i:02}-").into_bytes();
-        name.resize(255, b'n');
-        name
-    }).collect();
+    let names: Vec<Vec<u8>> = (0..files).map(|i| long_name("c", i)).collect();
     let inos: Vec<u64> = names.iter().map(|name| {
         let mut node = None;
         fs.create_open(dir, name, NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) })
@@ -2688,12 +2722,14 @@ fn deferred_creates_of_long_names_settle_in_halved_batches_and_log_in_order() {
     }).collect();
     let logged = {
         let state = fs.inner.state.lock();
-        assert_eq!(state.files.front_live(), FILES, "the front end did not take the creates");
+        assert_eq!(state.files.front_live(), files, "the front end did not take the creates");
         state.files.log.as_ref().expect("N+1 keeps a replay log while N is frozen").len()
     };
     btree::measurement::take_changes();
-    // A mkdir's tree edit settles the front end first.
+    btree::measurement::take_halvings();
+    // A mkdir's tree edit settles the front end first, on this thread.
     let e = fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let halvings = btree::measurement::take_halvings();
     let walks = btree::measurement::take_changes().len();
     {
         let state = fs.inner.state.lock();
@@ -2706,14 +2742,11 @@ fn deferred_creates_of_long_names_settle_in_halved_batches_and_log_in_order() {
             })
             .collect();
         let expected: Vec<(&[u8], u64)> = names.iter().map(|name| &name[..]).zip(inos.iter().copied()).collect();
-        assert_eq!(born, expected, "the replay log does not hold the 64 creates in order");
+        assert_eq!(born, expected, "the replay log does not hold the creates in order");
         for (name, &ino) in names.iter().zip(&inos) {
             assert_eq!(state.files.files.lookup(dir, name), Ok(ino));
         }
     }
-    println!("LONG_NAME_BATCH creates={FILES} mkdir_walks={walks}");
-    // Halved batches, not one create at a time after the first refusal.
-    assert!(walks * 2 < FILES, "the creates' settlement took {walks} tree walks for {FILES} creates");
     publisher.paused.install();
     publisher.thread.join().unwrap();
     let after = fs.create(dir, b"after", NewNode::Regular { attrs }).unwrap();
@@ -2725,6 +2758,7 @@ fn deferred_creates_of_long_names_settle_in_halved_batches_and_log_in_order() {
     for (name, &ino) in names.iter().zip(&inos) {
         assert_eq!(state.files.files.lookup(dir, name), Ok(ino));
     }
+    LongNameSettle { halvings, walks }
 }
 
 /// #3653 review Major: a batch's later removals look up their cookies
