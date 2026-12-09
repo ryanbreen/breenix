@@ -20,6 +20,32 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+class GrowExt2Test(unittest.TestCase):
+    def test_an_image_mounted_after_its_last_check_still_grows(self):
+        mke2fs, debugfs, resize2fs, dumpe2fs = STAGE.require_e2fsprogs(
+            'mke2fs', 'debugfs', 'resize2fs', 'dumpe2fs')
+        with tempfile.TemporaryDirectory() as temp:
+            image = Path(temp) / 'root.img'
+            subprocess.run([mke2fs, '-q', '-t', 'ext2', '-F', image, '16M'],
+                           check=True, capture_output=True)
+            # create_ext2_disk.sh's mount, a second after mke2fs made the image.
+            subprocess.run([debugfs, '-w', '-R', 'ssv mtime 20300101000000', image],
+                           check=True, capture_output=True)
+            with image.open('r+b') as disk:
+                disk.truncate(32 * 1024 * 1024)
+            refused = subprocess.run([resize2fs, image], capture_output=True)
+            self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+
+            STAGE.grow_ext2(image)
+            header = subprocess.run([dumpe2fs, '-h', image], check=True, capture_output=True,
+                                    text=True).stdout
+            count = int(next(line for line in header.splitlines()
+                             if line.startswith('Block count:')).split(':')[1])
+            size = int(next(line for line in header.splitlines()
+                            if line.startswith('Block size:')).split(':')[1])
+            self.assertEqual(count * size, 32 * 1024 * 1024)
+
+
 class RustcImageStageTest(unittest.TestCase):
     def test_rustc_stage_digests_match_build_record(self):
         mke2fs, debugfs = STAGE.require_e2fsprogs('mke2fs', 'debugfs')

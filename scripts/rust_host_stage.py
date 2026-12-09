@@ -55,6 +55,23 @@ def write_mmap_fixture(path):
             words.tofile(output)
 
 
+def grow_ext2(image, blocks=None):
+    """Resize the ext2 filesystem in `image` to its backing length, or to `blocks`.
+
+    resize2fs refuses a filesystem whose last check is older than its last
+    mount. create_ext2_disk.sh mounts a fresh image to fill it, so whenever the
+    mount lands in a later second than mke2fs the image is in that state though
+    clean. A forced preen check first records the check; it exits 1 when it
+    corrected something, and anything higher is an error.
+    """
+    e2fsck, resize2fs = require_e2fsprogs('e2fsck', 'resize2fs')
+    check = subprocess.run([e2fsck, '-f', '-p', image], capture_output=True)
+    if check.returncode not in (0, 1):
+        raise subprocess.CalledProcessError(check.returncode, check.args, check.stdout, check.stderr)
+    command = [resize2fs, image] + ([str(blocks)] if blocks is not None else [])
+    subprocess.run(command, check=True, capture_output=True)
+
+
 def stage(image, selection, suite, probe, process_probe, unwind_probe):
     probe = probe_for_suite(selection, probe)
     if probe is None:
@@ -65,10 +82,10 @@ def stage(image, selection, suite, probe, process_probe, unwind_probe):
             if source.read(4) != b'\x7fELF':
                 raise ValueError(f'hosted Rust binary is not an ELF: {elf}')
 
-    debugfs, resize2fs = require_e2fsprogs('debugfs', 'resize2fs')
+    debugfs, = require_e2fsprogs('debugfs')
     with image.open('r+b') as disk:
         disk.truncate(image.stat().st_size + SCRATCH_HEADROOM)
-    subprocess.run([resize2fs, image], check=True, capture_output=True)
+    grow_ext2(image)
     with tempfile.TemporaryDirectory(prefix='rust-host-stage-') as temporary:
         directory = Path(temporary)
         fixture = directory / 'mmap-fixture'
@@ -290,22 +307,22 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
         if recorded is not None and path in recorded and expected[path] != recorded[path]:
             raise ValueError(f'{path} differs from its build record')
         total_size += source.stat().st_size
-    debugfs, resize2fs = require_e2fsprogs('debugfs', 'resize2fs')
+    debugfs, = require_e2fsprogs('debugfs')
     growth = (total_size + scratch_headroom if scratch_headroom is not None
               else total_size * 2 + 16 * 1024 * 1024 + extra_headroom)
     target_size = image.stat().st_size + growth
-    resize_command = [resize2fs, image]
+    blocks = None
     if align_to_block or scratch_headroom is not None:
         block_size = int(ext2_stats(image, debugfs).get('Block size', '0'))
         if block_size <= 0:
             raise ValueError(f'cannot read ext2 block size for {image}')
         blocks = (target_size + block_size - 1) // block_size
         target_size = blocks * block_size
-        # Automatic sizing can round down even when the backing length is aligned.
-        resize_command.append(str(blocks))
+        # Automatic sizing can round down even when the backing length is aligned,
+        # so the block count is given.
     with image.open('r+b') as disk:
         disk.truncate(target_size)
-    subprocess.run(resize_command, check=True, capture_output=True)
+    grow_ext2(image, blocks)
     with tempfile.TemporaryDirectory(prefix='hosted-suite-stage-') as temporary:
         commands = Path(temporary) / 'commands'
         parents = ['/sbin', '/usr', '/usr/libexec', '/usr/libexec/breenix']
@@ -338,7 +355,7 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
             target_size = blocks * block_size
             with image.open('r+b') as disk:
                 disk.truncate(target_size)
-            subprocess.run([resize2fs, image, str(blocks)], check=True, capture_output=True)
+            grow_ext2(image, blocks)
             free = int(ext2_stats(image, debugfs)['Free blocks']) * block_size
         if image.stat().st_size != target_size or free < scratch_headroom:
             raise ValueError(f'{image}: unexpected backing size or insufficient scratch space '

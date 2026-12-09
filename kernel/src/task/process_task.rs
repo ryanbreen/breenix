@@ -374,6 +374,21 @@ static PENDING_PROCESS_RECLAIMS: crate::irq_safe_mutex::IrqSafeMutex<
 static PARKED_PROCESS_RECLAIMS: crate::irq_safe_mutex::IrqSafeMutex<
     alloc::vec::Vec<PendingProcessReclaim>,
 > = crate::irq_safe_mutex::IrqSafeMutex::new(alloc::vec::Vec::new());
+/// Receipts pushed onto PENDING_PROCESS_RECLAIMS since boot, counting a
+/// drain's requeue and an unpark again (`reclaim_queued` in /proc/stat).
+/// Raised under the queue's lock, before the drain can take the receipt, so a
+/// reader that sees the same count at both ends of an interval knows no
+/// receipt entered the queue in it: a space given up in that interval was
+/// retired where it was given up (`retire_now_or_queue`), is still being
+/// retired there, or was abandoned. An exiting child's is retired before its
+/// parent can reap it (`retire_own_space`).
+static RECLAIM_QUEUED_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// The cumulative count of receipts pushed onto the reclaim queue.
+pub(crate) fn reclaim_queued_total() -> u64 {
+    RECLAIM_QUEUED_TOTAL.load(Ordering::Acquire)
+}
+
 static RECLAIM_PASS_ID: AtomicU32 = AtomicU32::new(0);
 static ROW_REMOVAL_EPOCH: AtomicU64 = AtomicU64::new(0);
 
@@ -1095,6 +1110,7 @@ fn push_pending_or_abandon(mut reclaim: PendingProcessReclaim, room: Option<Recl
                 room.spend();
             }
             pending.push(reclaim);
+            RECLAIM_QUEUED_TOTAL.fetch_add(1, Ordering::Release);
             true
         }
     });

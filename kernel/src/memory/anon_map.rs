@@ -10,6 +10,51 @@ use x86_64::{
     VirtAddr,
 };
 
+/// The profiling instrument's anonymous fault stages (`profile::anon_mark`,
+/// DEV-323(3)). Without the ARM64 `profile` feature the calls are inline and
+/// empty.
+pub(crate) mod stage {
+    pub(crate) const ENTRY: usize = 0;
+    pub(crate) const LOCK: usize = 1;
+    pub(crate) const LOOKUP: usize = 2;
+    pub(crate) const CHECK: usize = 3;
+    pub(crate) const ALLOC: usize = 4;
+    pub(crate) const ZERO: usize = 5;
+    pub(crate) const INSTALL: usize = 6;
+    pub(crate) const TABLE: usize = 7;
+    pub(crate) const TLB: usize = 8;
+    pub(crate) const RELEASE: usize = 9;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    const PAGES: usize = 11;
+
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    const _: () = {
+        use crate::profile as p;
+        assert!(ENTRY == p::ANON_ENTRY && LOCK == p::ANON_LOCK && LOOKUP == p::ANON_LOOKUP);
+        assert!(CHECK == p::ANON_CHECK && ALLOC == p::ANON_ALLOC && ZERO == p::ANON_ZERO);
+        assert!(INSTALL == p::ANON_INSTALL && TABLE == p::ANON_TABLE && TLB == p::ANON_TLB);
+        assert!(RELEASE == p::ANON_RELEASE && PAGES == p::ANON_PAGES);
+    };
+
+    /// Charge the time since the last mark to `stage`.
+    #[inline(always)]
+    pub(crate) fn mark(stage: usize) {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        crate::profile::anon_mark(stage);
+        #[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
+        let _ = stage;
+    }
+
+    /// Count `count` pages mapped.
+    #[inline(always)]
+    pub(crate) fn pages(count: usize) {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        crate::profile::anon_count(PAGES, count as u64);
+        #[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
+        let _ = count;
+    }
+}
+
 /// Resolve a first touch of a private anonymous or shared-memory VMA of
 /// `space`, whose mapping lock the caller holds shared
 /// (`AddressSpace::fault_mapping`, E2.8), so the VMA cannot change meanwhile.
@@ -53,6 +98,7 @@ pub(crate) fn handle_fault(
     let Some(prot) = anonymous_protection(vma) else {
         return FaultOutcome::NotFile;
     };
+    stage::mark(stage::LOOKUP);
     // A reserved VMA's fill ends before it plans a run (`fault_ahead::fill`).
     let region = super::fault_ahead::Region {
         end: vma.end.as_u64(),
@@ -61,7 +107,9 @@ pub(crate) fn handle_fault(
             .then_some(&vma.ahead),
     };
     let anon = Anon { space, flags: page_flags(prot) };
-    match super::fault_ahead::fill(&anon, &region, address, permitted(prot, access), absent) {
+    let filled = super::fault_ahead::fill(&anon, &region, address, permitted(prot, access), absent);
+    stage::mark(stage::RELEASE);
+    match filled {
         super::fault_ahead::Fill::Resolved => FaultOutcome::Resolved,
         super::fault_ahead::Fill::NotFile => FaultOutcome::NotFile,
         super::fault_ahead::Fill::Denied => FaultOutcome::Signal(crate::signal::constants::SIGSEGV),
@@ -91,10 +139,14 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
     }
 
     fn zeroed_frame(&self) -> Option<Self::Frame> {
-        let frame = zeroed_frame()?;
+        stage::mark(stage::CHECK);
+        let frame = super::frame_allocator::allocate_frame()?;
+        stage::mark(stage::ALLOC);
+        zero_frame(frame);
         if !self.flags.contains(PageTableFlags::NO_EXECUTE) {
             sync_for_execution([frame]);
         }
+        stage::mark(stage::ZERO);
         Some(frame)
     }
 
@@ -103,7 +155,9 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
     }
 
     fn ahead_frames(&self, frames: &mut [Option<Self::Frame>]) -> usize {
-        super::frame_allocator::allocate_frames_ahead(frames)
+        let taken = super::frame_allocator::allocate_frames_ahead(frames);
+        stage::mark(stage::ALLOC);
+        taken
     }
 
     fn zero(&self, frame: Self::Frame) {
@@ -121,6 +175,7 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
         unsafe {
             core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
         }
+        stage::mark(stage::ZERO);
     }
 
     fn free(&self, frame: Self::Frame) {
@@ -128,28 +183,46 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
     }
 
     fn flush(&self, first: u64, pages: usize) {
-        if pages == 1 {
-            crate::syscall::memory_common::flush_new_mapping(VirtAddr::new(first));
-        } else {
-            flush_new_run(first, pages);
-        }
+        stage::mark(stage::INSTALL);
+        publish_new_entries(first, pages);
+        stage::mark(stage::TLB);
+        stage::pages(pages);
     }
 }
 
-/// Flush a run of newly mapped pages from `first`: one broadcast with shared
-/// barriers on ARM64 (`tlb::flush_pages`), each page on x86, where
-/// `flush_new_mapping` drops only this CPU's entry.
-fn flush_new_run(first: u64, pages: usize) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        let mut run = [0u64; super::fault_ahead::MAX_RUN];
-        let pages = pages.min(run.len());
-        for (index, page) in run[..pages].iter_mut().enumerate() {
-            *page = first + index as u64 * super::fault_ahead::PAGE;
-        }
-        super::arch_stub::tlb::flush_pages(&run[..pages]);
+/// Make the entries of `pages` pages from `first`, each just installed over
+/// an invalid descriptor (`install_absent`), visible to the access that
+/// faulted (DEV-323(3)).
+///
+/// ARM64: the Arm ARM ("Translation Lookaside Buffers") permits a TLB to
+/// cache only translations that do not generate a Translation, Address size
+/// or Access flag fault, so the invalid descriptor each entry replaced was
+/// held in no TLB and walk cache, and a broadcast invalidation has no entry
+/// of the page to drop. `dsb ishst` orders the descriptor stores before the table walks
+/// of the CPUs in the inner shareable domain, and `isb` synchronizes this CPU,
+/// the barriers the copy-on-write break uses to publish its new entry
+/// (`resolve_cow_write`). A walk that runs before the store is seen takes a
+/// Translation fault again, which `fault_ahead::fill` finds mapped and
+/// resolves (`absent`). A translation of an earlier mapping of the page is
+/// already gone: each ARM64 path that clears a user leaf invalidates it
+/// before it releases the page-table lock or the exclusive mapping lock
+/// (`LeafBatch`, `ReleasedLeaf::flush`), and a fault installs holding the
+/// mapping lock shared and the page-table lock. Main broadcast `tlbi vaae1is` for each
+/// page and waited with `dsb ish`: 242 to 366 ns of a single-page fault's
+/// 619 to 762 ns on the profile kernel (desc-attr-before-b5e91f5fc, three
+/// samples).
+///
+/// x86: each page's entry on this CPU, as `flush_new_mapping` drops it.
+#[cfg(target_arch = "aarch64")]
+fn publish_new_entries(_first: u64, _pages: usize) {
+    // SAFETY: barriers only.
+    unsafe {
+        core::arch::asm!("dsb ishst", "isb", options(nostack, preserves_flags));
     }
-    #[cfg(target_arch = "x86_64")]
+}
+
+#[cfg(target_arch = "x86_64")]
+fn publish_new_entries(first: u64, pages: usize) {
     for index in 0..pages as u64 {
         crate::syscall::memory_common::flush_new_mapping(VirtAddr::new(first + index * super::fault_ahead::PAGE));
     }
@@ -244,8 +317,9 @@ pub(crate) fn user_frame() -> Option<PhysFrame<Size4KiB>> {
     super::frame_allocator::allocate_frame()
 }
 
-fn zeroed_frame() -> Option<PhysFrame<Size4KiB>> {
-    let frame = super::frame_allocator::allocate_frame()?;
+/// Clear `frame`, which the caller alone holds, and order the stores before
+/// the page-table write that maps it.
+fn zero_frame(frame: PhysFrame<Size4KiB>) {
     let offset = super::physical_memory_offset();
     // SAFETY: the frame is exclusively owned and accessible through the direct map.
     unsafe {
@@ -257,7 +331,6 @@ fn zeroed_frame() -> Option<PhysFrame<Size4KiB>> {
         #[cfg(target_arch = "aarch64")]
         core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
     }
-    Some(frame)
 }
 
 /// Make frames the kernel zeroed or copied safe to map executable, before
