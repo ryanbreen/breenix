@@ -381,10 +381,13 @@ fn create_during_publication(
         let state = fs.inner.state.lock();
         let free = state.durable.free_blocks;
         // A refusal on this one-ROOT volume reports D10-1R's allowance
-        // (DEV-225(4e)): main's, or less where FREE units bind.
-        let available = state.single_root(Operation::Allocate)
-            .map(|contract| state.reservations.available_single_root(free, contract))
-            .expect("one ROOT");
+        // (DEV-225(4e)): main's, or less where FREE units bind. The
+        // expected value is d10_allowance's, from the definition.
+        assert_eq!(state.roots.len(), 1, "the fixture holds one ROOT");
+        let stock = state.files.live_free().unwrap_or((free, state.durable_units));
+        let floor_units = state.files.single_root_floor().expect("a priceable geometry").units;
+        let available = d10_allowance(free, state.durable.global_reserve, state.reservations.charged(),
+            stock, floor_units);
         (state.durable.generation, free, state.durable.global_reserve,
             if state.pending.is_some() { frozen_grants } else { 0 }, state.grants.blocks, available)
     };
@@ -678,8 +681,25 @@ struct ShortageWait {
     outstanding: u64,
     grants_next: u64,
     pending: (u64, u64),
-    /// D10-1R's allowance at the wait (DEV-225(4e)).
-    allowance: u64,
+    /// D10-1R's inputs at the wait: the ledger's charged blocks, the open
+    /// view's live FREE stock (blocks, units) and the floor R's units.
+    charged: u64,
+    live: (u64, u64),
+    floor_units: u64,
+}
+
+/// D10-1R's ordinary allowance on a one-ROOT volume (DEV-225(4e),
+/// DEV-250(2a)), written out from its definition rather than read from the
+/// ledger: main's block formula `free - G - charged`, bounded by the FREE
+/// units above the hold H = max(G/4, R) at four blocks a unit, less the
+/// charged blocks the live stock has not yet spent.
+fn d10_allowance(free: u64, reserve: u64, charged: u64, live: (u64, u64), floor_units: u64) -> u64 {
+    let main = free.saturating_sub(reserve).saturating_sub(charged);
+    let hold = (reserve / 4).max(floor_units);
+    let spent = free.saturating_sub(live.0);
+    let unspent = charged.saturating_sub(spent);
+    let units = live.1.saturating_sub(hold).saturating_mul(4).saturating_sub(unspent);
+    main.min(units)
 }
 
 fn report_receipts(fs: &Fs) -> Vec<(u64, Receipt)> {
@@ -719,6 +739,8 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
     let mut expected = Vec::new();
     let mut in_window = (0, 0);
     let (mut publications, mut refusals, mut write_refusals, mut retries) = (0, 0, 0, 0);
+    // Refusals where FREE units, not main's block formula, set the allowance.
+    let mut units_bound = 0;
     let (mut peak_pending, mut max_replay, mut since_publication) = (0, 0, 0);
     let mut files_per_publication = Vec::new();
     let (mut create_requests, mut create_retained, mut write_grants) = (Vec::new(), Vec::new(), Vec::new());
@@ -737,21 +759,22 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
             context::observer(Some(Box::new(move |event| {
                 let Event::CommitWait { signal, .. } = event else { return };
                 if signal != signal_id { return; }
-                let (generation, free, reserve, outstanding, grants_next, pending, allowance) = {
+                let (generation, free, reserve, outstanding, grants_next, pending, charged, stock, floor_units) = {
                     let state = live.inner.state.try_lock().expect("admission waited with mount exclusion held");
                     let free = state.durable.free_blocks;
-                    let allowance = state.single_root(Operation::Allocate)
-                        .map(|contract| state.reservations.available_single_root(free, contract))
-                        .expect("one ROOT");
+                    assert_eq!(state.roots.len(), 1, "the fixture holds one ROOT");
+                    let stock = state.files.live_free().unwrap_or((free, state.durable_units));
+                    let floor_units = state.files.single_root_floor().expect("a priceable geometry").units;
                     (state.durable.generation, free, state.durable.global_reserve,
-                        state.reservations.outstanding(), state.grants.blocks, state.pending.is_some(), allowance)
+                        state.reservations.outstanding(), state.grants.blocks, state.pending.is_some(),
+                        state.reservations.charged(), stock, floor_units)
                 };
                 assert!(pending, "{op} waited with no publication in flight");
                 let census = pending_census(&live);
                 let Publisher { paused, thread, generation: named, .. } =
                     owner.borrow_mut().take().expect("wait without the worker's publication");
                 observed.borrow_mut().push(ShortageWait { generation, named, free, reserve,
-                    outstanding, grants_next, pending: census, allowance });
+                    outstanding, grants_next, pending: census, charged, live: stock, floor_units });
                 // The install this refusal named: resume the worker and let it finish.
                 paused.install();
                 thread.join().unwrap();
@@ -803,9 +826,15 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
                 // outstanding equals frozen N's grants plus open N+1's.
                 assert_eq!(outstanding, frozen + wait.grants_next, "{op} {i}");
                 // A refusal on this one-ROOT volume reports D10-1R's allowance
-                // (DEV-225(4e)): main's, or less where FREE units bind.
-                assert_eq!(available, wait.allowance, "{op} {i}");
-                assert!(available <= free.saturating_sub(reserve).saturating_sub(frozen + wait.grants_next));
+                // (DEV-225(4e)): main's, or less where FREE units bind. The
+                // expected value is d10_allowance's, from the definition.
+                assert_eq!(wait.charged, frozen + wait.grants_next, "{op} {i}: nothing retired mid-publication");
+                let main_formula = free.saturating_sub(reserve).saturating_sub(wait.charged);
+                let expected_allowance = d10_allowance(free, reserve, wait.charged, wait.live, wait.floor_units);
+                assert_eq!(available, expected_allowance, "{op} {i}");
+                if expected_allowance < main_formula {
+                    units_bound += 1;
+                }
                 assert!(available < request, "{op} {i} waited with {available} for {request}");
                 assert_eq!(Some(wait.named), named);
                 assert_eq!(wait.named, wait.generation + 1);
@@ -839,6 +868,10 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
         files_per_publication.get(1..).unwrap_or(&[]), range(&create_requests), range(&create_retained), range(&write_grants),
         started.elapsed().as_secs_f64());
     assert!(publications > 1 && refusals + write_refusals > 0, "the replay reached no real shortage");
+    // At least one refusal separates D10-1R's allowance from main's formula,
+    // so the exact-value check above tests the unit guard.
+    println!("SHORTAGE_UNITS_BOUND {units_bound} of {}", refusals + write_refusals);
+    assert!(units_bound > 0, "no refusal had FREE units binding below main's block formula");
 
     // 621(y2) receipt: the first eight refusals per installed generation,
     // emitted with the x10 mutation_cost records, newest RECEIPT_RING kept.
