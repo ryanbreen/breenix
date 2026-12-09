@@ -614,7 +614,9 @@ fn sys_exit_aarch64(
         }
         lap.lap(stage::EXIT_ROOT);
 
-        crate::task::process_task::ProcessScheduler::handle_thread_exit(thread_id, exit_code);
+        // This thread has left its root above and keeps preemption disabled,
+        // so its address space can be retired before its parent can reap it.
+        crate::task::process_task::ProcessScheduler::handle_own_exit(thread_id, exit_code);
         lap.lap(stage::EXIT_THREAD);
 
         let has_other_userspace_threads =
@@ -1615,6 +1617,8 @@ fn sys_exec_aarch64(
         Ok(room) => Some(room),
         Err(_) => return (-12_i64) as u64, // -ENOMEM
     });
+    // The roots the commit supersedes, retired after the masked window.
+    let superseded_roots = core::cell::Cell::new(None);
     lap.lap(stage::EXEC_PREPARE);
     // `attempt` gives back `GroupRunning` while another thread of the process
     // still runs (`ProcessManager::exec_blocked_by_group`); `exec_point::run`
@@ -1692,10 +1696,9 @@ fn sys_exec_aarch64(
         crate::arch_impl::aarch64::ttbr0::adopt_process_ttbr0(new_ttbr0);
         // Trace: TTBR0 page table switched
         super::trace::trace_exec(b'P');
-        // The roots exec superseded retire once no CPU can still walk them.
-        if let Some(reclaim) = superseded.and_then(|mut receipt| receipt.take_contents()) {
-            crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
-        }
+        // The roots exec superseded retire once no CPU can still walk them:
+        // after this masked window, on this CPU when `exit_root_proof` holds.
+        superseded_roots.set(superseded.and_then(|mut receipt| receipt.take_contents()));
 
         // The prepared image chooses the EL0 entry, including PT_INTERP handoff.
         frame.elr = new_entry_point;
@@ -1761,14 +1764,23 @@ fn sys_exec_aarch64(
     });
     // The room the commit takes is made before the other threads are ended;
     // past that kill a refusal ends the process (DEV-98(2)).
-    let result = match crate::syscall::exec_point::run(
+    let result = crate::syscall::exec_point::run(
         current_pid,
         |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
         |pid, room| crate::syscall::exec::kill_other_threads(pid, room),
         |pid| crate::syscall::exec::wait_for_other_threads(pid),
         attempt,
         |pid| crate::syscall::exec::end_exec_past_point_of_no_return(pid, reclaim_room.take()),
-    ) {
+    );
+    // Only a commit sets the superseded roots, so whatever `run` returns
+    // they are retired or queued here.
+    if let Some(reclaim) = superseded_roots
+        .take()
+        .and_then(|reclaim| crate::task::process_task::retire_now_or_queue(reclaim, current_thread_id))
+    {
+        crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
+    }
+    let result = match result {
         Ok(result) => result,
         Err(errno) => return (-(errno as i64)) as u64,
     };

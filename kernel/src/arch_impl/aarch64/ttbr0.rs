@@ -27,7 +27,7 @@ const TCR_A1: u64 = 1 << 22;
 /// The ASID allocator and the registry of live process roots. It is an
 /// `IrqSafeMutex`, so a holder has local interrupts masked, and it is a leaf:
 /// its holders take no other lock.
-/// claim-lint:ok: 7 of 7 `ASIDS.lock()` sites are in this file and call only `AsidSpace` methods under it
+/// claim-lint:ok: 8 of 8 `ASIDS.lock()` sites are in this file and call only `AsidSpace` methods under it
 static ASIDS: crate::irq_safe_mutex::IrqSafeMutex<Option<AsidSpace>> =
     crate::irq_safe_mutex::IrqSafeMutex::new(None);
 
@@ -145,6 +145,20 @@ pub fn user_asid(root: u64) -> Option<u16> {
         core::arch::asm!("dsb ish", options(nostack));
     }
     ASIDS.lock().as_ref()?.current_asid(root & TTBR0_ROOT_MASK)
+}
+
+/// Whether `cpu` is the only CPU that has bound `root` since it was
+/// registered. A CPU installs a process root only from its own bind, so no
+/// other CPU has held this root in TTBR0, and none can walk it, in flight or
+/// later. False for a root that is not registered, whose binds are not
+/// recorded.
+/// claim-lint:ok: tools/asid-host-tests/src/lib.rs `Model::check_bound_cpus`, run on every step of the model's 6 tests.
+pub(crate) fn root_bound_only_on(root: u64, cpu: usize) -> bool {
+    ASIDS
+        .lock()
+        .as_ref()
+        .and_then(|space| space.bound_cpus(root & TTBR0_ROOT_MASK))
+        .is_some_and(|cpus| cpus & !(1u64 << cpu) == 0)
 }
 
 /// The ASIDs `cpu`'s two TTBR0 shadow words carry: the return corridor may

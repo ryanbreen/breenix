@@ -78,6 +78,18 @@ pub struct NeedsCapacity {
     pub capacity: usize,
 }
 
+/// One registered address space: its root, its context, and one bit for each
+/// CPU that has bound it since it was registered. A CPU installs a process
+/// root only from a bind it made itself (`ttbr0::bind_process_root`), so a
+/// CPU outside `cpus` has never held this root in TTBR0 and cannot walk it.
+/// claim-lint:ok: tools/asid-host-tests/src/lib.rs `Model::check_bound_cpus`, run on every step of the model's 6 tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    root: u64,
+    context: u64,
+    cpus: u64,
+}
+
 /// The allocator and the registry of live address spaces, keyed by root.
 pub struct AsidSpace {
     /// Number of ASIDs, including the kernel's: 256 or 65536.
@@ -92,8 +104,8 @@ pub struct AsidSpace {
     /// Per CPU: the context of its last bind, in the current generation (a
     /// rollover moves it), or 0 before the CPU's first bind.
     active: Vec<u64>,
-    /// Live address spaces: (root, context), sorted by root.
-    spaces: Vec<(u64, u64)>,
+    /// Live address spaces, sorted by root.
+    spaces: Vec<Space>,
     rollovers: u64,
     unregistered_binds: u64,
 }
@@ -155,7 +167,7 @@ impl AsidSpace {
     }
 
     fn find(&self, root: u64) -> Result<usize, usize> {
-        self.spaces.binary_search_by_key(&root, |&(r, _)| r)
+        self.spaces.binary_search_by_key(&root, |space| space.root)
     }
 
     /// Whether one more [`register`](Self::register) fits without growing.
@@ -174,13 +186,14 @@ impl AsidSpace {
             Ok(index) => {
                 // A root frame is registered again only after it was
                 // retired and reissued; the new space must not inherit the
-                // old one's ASID.
-                self.spaces[index].1 = 0;
+                // old one's ASID or the CPUs that bound the old one.
+                self.spaces[index].context = 0;
+                self.spaces[index].cpus = 0;
                 Ok(())
             }
             Err(index) => {
                 self.has_room()?;
-                self.spaces.insert(index, (root, 0));
+                self.spaces.insert(index, Space { root, context: 0, cpus: 0 });
                 Ok(())
             }
         }
@@ -188,7 +201,7 @@ impl AsidSpace {
 
     /// Move the registry into `storage` if it is larger. Returns whichever
     /// vector the caller should drop, outside the lock.
-    pub fn grow(&mut self, mut storage: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    pub fn grow(&mut self, mut storage: Vec<Space>) -> Vec<Space> {
         if storage.capacity() <= self.spaces.capacity() {
             return storage;
         }
@@ -211,8 +224,16 @@ impl AsidSpace {
     /// maintenance targeted at that one space. A space with no current ASID
     /// gets no target, and the caller invalidates across ASIDs instead.
     pub fn current_asid(&self, root: u64) -> Option<u16> {
-        let ctx = self.spaces[self.find(root).ok()?].1;
+        let ctx = self.spaces[self.find(root).ok()?].context;
         (ctx != 0 && generation_of(ctx) == self.generation).then_some(asid_of(ctx))
+    }
+
+    /// The CPUs that have bound `root` since it was registered, one bit per
+    /// CPU; `None` for a root that is not registered, whose binds are not
+    /// recorded.
+    /// claim-lint:ok: tools/asid-host-tests/src/lib.rs `Model::check_bound_cpus`, run on every step of the model's 6 tests.
+    pub fn bound_cpus(&self, root: u64) -> Option<u64> {
+        Some(self.spaces[self.find(root).ok()?].cpus)
     }
 
     fn mark(&mut self, asid: u16) {
@@ -245,8 +266,8 @@ impl AsidSpace {
         self.mark(asid);
         let stale = context(old, asid);
         let current = context(self.generation, asid);
-        if let Some(entry) = self.spaces.iter_mut().find(|(_, ctx)| *ctx == stale) {
-            entry.1 = current;
+        if let Some(entry) = self.spaces.iter_mut().find(|space| space.context == stale) {
+            entry.context = current;
         }
     }
 
@@ -279,7 +300,7 @@ impl AsidSpace {
         let index = self.find(root).ok();
         let current = |space: &Self| {
             index
-                .map(|i| space.spaces[i].1)
+                .map(|i| space.spaces[i].context)
                 .filter(|&ctx| ctx != 0 && generation_of(ctx) == space.generation)
         };
         let ctx = match current(self) {
@@ -296,7 +317,7 @@ impl AsidSpace {
                 match (asid, index) {
                     (Some(asid), Some(i)) => {
                         let ctx = context(self.generation, asid);
-                        self.spaces[i].1 = ctx;
+                        self.spaces[i].context = ctx;
                         ctx
                     }
                     (Some(asid), None) => {
@@ -307,6 +328,9 @@ impl AsidSpace {
                 }
             }
         };
+        if let Some(i) = index {
+            self.spaces[i].cpus |= 1 << cpu;
+        }
         let flush_local = core::mem::replace(&mut self.pending_flush[cpu], false);
         self.active[cpu] = ctx;
         Binding { asid: asid_of(ctx), flush_local }
