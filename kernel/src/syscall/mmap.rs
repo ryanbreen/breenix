@@ -1143,10 +1143,6 @@ pub(crate) fn unmap_range(
 ) -> Result<(), u64> {
     use crate::memory::file_map;
 
-    if crate::time::user_clock::intersects(addr, end_addr) {
-        return Err(super::errno::EINVAL as u64);
-    }
-
     // Reserve anonymous VMA splits before removing any pages.
     space.mapping.vmas
         .try_reserve(2)
@@ -1194,9 +1190,15 @@ pub(crate) fn unmap_range(
         }
     }
 
+    let clock_page = crate::time::user_clock::address();
     let mut from = addr;
     while let Some(page) = page_table.next_mapped_page(from, end_addr) {
-        from = page.start_address().as_u64() + PAGE_SIZE;
+        let page_addr = page.start_address().as_u64();
+        from = page_addr + PAGE_SIZE;
+        // The clock page has no VMA and remains mapped until space teardown.
+        if clock_page != 0 && page_addr == clock_page {
+            continue;
+        }
         match page_table.unmap_page_deferred(page) {
             Ok(leaf) => leaves.push(leaf),
             Err(_) => return Err(ErrorCode::OutOfMemory as u64),

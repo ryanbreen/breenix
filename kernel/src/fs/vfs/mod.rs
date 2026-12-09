@@ -613,7 +613,7 @@ pub trait FileSystem: core::any::Any + Send + Sync {
         Err(Errno(EOPNOTSUPP))
     }
     /// Publish a lazy private mapping using the descriptor's open node.
-    /// The callback installs a private binding under filesystem exclusion.
+    /// The backend takes the mapping binding gate before filesystem exclusion.
     /// `Ok(false)` leaves `bind` uncalled for the normal transfer path.
     fn try_publish_lazy_private(
         &self,

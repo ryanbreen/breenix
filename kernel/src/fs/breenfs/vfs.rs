@@ -11135,9 +11135,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.check_node(node)?;
         #[cfg(feature = "profile")]
         crate::profile::calltrace::mark(11);
-        // Only MAP_PRIVATE reaches this path. Such a binding neither blocks
-        // exec nor grants writes to the file image: private faults copy before
-        // writing. The mount lock still serializes publication with mutation.
+        #[cfg(not(test))]
+        let _gate = node.map.allow_mapping_binding().map_err(Errno)?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(12);
         let mut state = self.foreground_lock_raw()?;
         #[cfg(feature = "profile")]
         crate::profile::calltrace::mark(13);

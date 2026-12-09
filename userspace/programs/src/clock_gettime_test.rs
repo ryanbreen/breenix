@@ -1,14 +1,18 @@
 //! clock_gettime syscall test program
 //!
-//! Tests POSIX-compliant clock_gettime with CLOCK_MONOTONIC.
-//! Validates TSC-based high-resolution timing from userspace.
+//! Tests high-resolution monotonic and realtime clocks from userspace.
 
+use libbreenix::auxv::AT_BREENIX_CLOCK;
+use libbreenix::memory::munmap;
 use libbreenix::syscall::{nr, raw};
-use libbreenix::time::{clock_gettime, try_clock_gettime, CLOCK_MONOTONIC, CLOCK_REALTIME};
+use libbreenix::time::{
+    clock_gettime, clock_settime, try_clock_gettime, CLOCK_MONOTONIC, CLOCK_REALTIME,
+};
 use libbreenix::Timespec;
 use std::time::Instant;
 
 unsafe extern "C" {
+    fn getauxval(kind: u64) -> u64;
     fn sched_getaffinity(pid: i32, len: usize, mask: *mut u64) -> i32;
     fn sched_setaffinity(pid: i32, len: usize, mask: *const u64) -> i32;
     #[link_name = "clock_gettime"]
@@ -27,6 +31,43 @@ fn syscall_time(id: u32) -> Result<Timespec, String> {
         return Err(format!("clock_gettime syscall returned {}", rc as i64));
     }
     Ok(time)
+}
+
+fn compare_after_clock_set() -> Result<(), String> {
+    const NS_PER_SEC: i128 = 1_000_000_000;
+    let original = syscall_time(CLOCK_REALTIME)?;
+    let start = Instant::now();
+    let target = Timespec {
+        tv_sec: original.tv_sec + 1000,
+        tv_nsec: 500_000_000,
+    };
+    clock_settime(CLOCK_REALTIME, &target).map_err(|err| format!("set realtime: {err:?}"))?;
+
+    let result = (|| {
+        let before = syscall_time(CLOCK_REALTIME)?.as_nanos();
+        let fast = try_clock_gettime(CLOCK_REALTIME).ok_or("realtime has no user path after set")?;
+        let after = syscall_time(CLOCK_REALTIME)?.as_nanos();
+        if before < target.as_nanos()
+            || !(before..=after).contains(&fast.as_nanos())
+            || !(0..1_000_000_000).contains(&fast.tv_nsec)
+        {
+            return Err(format!(
+                "after set: syscall {before}, user {}, syscall {after}",
+                fast.as_nanos()
+            ));
+        }
+        Ok(())
+    })();
+
+    let restored = original.as_nanos() + start.elapsed().as_nanos() as i128;
+    let restored = Timespec {
+        tv_sec: (restored / NS_PER_SEC) as i64,
+        tv_nsec: (restored % NS_PER_SEC) as i64,
+    };
+    clock_settime(CLOCK_REALTIME, &restored).map_err(|err| format!("restore realtime: {err:?}"))?;
+    result?;
+    println!("User and syscall realtime clocks agree after clock_settime");
+    Ok(())
 }
 
 fn compare_clock_paths() -> Result<(), String> {
@@ -110,11 +151,22 @@ fn compare_clock_paths() -> Result<(), String> {
     }
     println!("Clock read cost on one CPU: libc {libc_ns} ns, syscall {syscall_ns} ns");
 
+    println!("User and syscall clocks agree across {} CPUs", mask.count_ones());
+
+    let result = (|| {
+        let page = unsafe { getauxval(AT_BREENIX_CLOCK) } as *mut u8;
+        if page.is_null() {
+            return Err("clock page missing from auxv".into());
+        }
+        // Include the unmapped page above the clock. Reading the updated clock
+        // after munmap checks that the kernel kept the clock page accessible.
+        munmap(page, 2 * 4096).map_err(|err| format!("munmap across clock page: {err:?}"))?;
+        compare_after_clock_set()
+    })();
     if unsafe { sched_setaffinity(0, mask_size, &mask) } != 0 {
         return Err("cannot restore the CPU affinity mask".into());
     }
-    println!("User and syscall clocks agree across {} CPUs", mask.count_ones());
-    Ok(())
+    result
 }
 
 fn main() {
