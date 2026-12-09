@@ -393,8 +393,9 @@ const CORE: [Op; 17] = [
 
 /// Creates and unlinks in one open generation (design 7.2): cancelled ones
 /// beside kept creates, data and fsyncs of other files after them, a name
-/// re-created, and the cases that must not cancel (the file's own fsync,
-/// another file's fsync, a checkpoint between).
+/// re-created, a create the file's own fsync or another file's fsync took
+/// into an entry before its unlink cancelled it (DEV-330(2)), and a
+/// checkpoint between, which must not cancel.
 const CANCEL: [&[Op]; 12] = [
     &[Op::Create("c"), Op::Unlink("c"), Op::Fsync("d/x")],
     &[Op::Create("c"), Op::Append("c", 4096), Op::Unlink("c"), Op::Create("e"), Op::Fsync("e")],
@@ -1279,9 +1280,9 @@ fn front_readdir() -> Result<Value, String> {
 }
 
 /// Cancelled creates (design 7.2). A create whose unlink follows in the
-/// same open generation, with no journal entry taking its record, is
-/// cancelled; an fsynced create, a create another file's fsync logged and a
-/// create a checkpoint took are unlinked the usual way. A file's writes fold
+/// same open generation is cancelled, also when a journal entry took its
+/// record: an fsynced create and a create another file's fsync logged
+/// (DEV-330(2)). A create a checkpoint took is unlinked the usual way. A file's writes fold
 /// into its create (design 7.3), so eight of them still cancel. The creates after cancelled ones keep
 /// their inode numbers through the checkpoint, whose apply checks each,
 /// and a remount lists exactly the live files with those numbers.
@@ -1310,10 +1311,10 @@ fn front_cancel() -> Result<Value, String> {
         if got != want { Err(format!("{label}: {got} cancellations, want {want}")) } else { Ok(()) }
     };
     run("written then unlinked", &[Op::Create("c"), Op::Append("c", 4096), Op::Append("c", 100), Op::Unlink("c")], 1)?;
-    run("fsynced", &[Op::Create("c"), Op::Append("c", 4096), Op::Fsync("c"), Op::Unlink("c")], 0)?;
+    run("fsynced", &[Op::Create("c"), Op::Append("c", 4096), Op::Fsync("c"), Op::Unlink("c")], 1)?;
     // An fsync of a clean file writes no entry, so it does not count.
     run("a clean file's fsync", &[Op::Create("c"), Op::Fsync("d/x"), Op::Unlink("c")], 1)?;
-    run("another file's fsync", &[Op::Create("c"), Op::Append("d/x", 100), Op::Fsync("d/x"), Op::Unlink("c")], 0)?;
+    run("another file's fsync", &[Op::Create("c"), Op::Append("d/x", 100), Op::Fsync("d/x"), Op::Unlink("c")], 1)?;
     run("a checkpoint between", &[Op::Create("c"), Op::Background, Op::Unlink("c")], 0)?;
     let appends = || (0..8).map(|_| Op::Append("c", 512));
     let edits: Vec<Op> = std::iter::once(Op::Create("c")).chain(appends()).chain([Op::Unlink("c")]).collect();

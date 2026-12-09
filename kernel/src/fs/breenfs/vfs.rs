@@ -2468,11 +2468,6 @@ impl<W: Wait + 'static> OpenFiles<W> {
             _ => None,
         }
     }
-    /// Whether `victim`'s last unlink cancels its create (design 7.2): the
-    /// open generation's front end created it, its create and inode edits
-    /// are still in the deferred list at the indices the overlay noted, and
-    /// no journal entry has taken its create's record, so no fsync (of it
-    /// or of any other file) made the create durable.
     /// Whether a journal entry took the record of `victim`'s current birth
     /// (the profile kernel's `SF_TAKEN` count, DEV-330(2)).
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -2480,10 +2475,18 @@ impl<W: Wait + 'static> OpenFiles<W> {
         let Some(birth) = self.front.as_ref().and_then(|front| front.birth(victim)) else { return false };
         birth.edits().is_some() && self.journal.as_ref().is_some_and(|records| birth.record < records.first)
     }
+    /// Whether `victim`'s last unlink cancels its create (design 7.2): the
+    /// open generation's front end created it, its create and inode edits
+    /// are still in the deferred list at the indices the overlay noted, and
+    /// the record buffer was not refused. A journal entry that took the
+    /// create's record does not prevent it (DEV-330(2)): the journal keeps
+    /// the create, its edits and the unlink's Remove in order, so a
+    /// recovery from any prefix of the entries reaches that prefix's state,
+    /// and the checkpoint that applies `Vanished` contains every one of
+    /// those records, so no replay after it runs them.
     fn front_cancellable(&self, victim: u64) -> bool {
         let Some(birth) = self.front.as_ref().and_then(|front| front.birth(victim)) else { return false };
-        birth.edits().is_some()
-            && self.journal.as_ref().is_some_and(|records| !records.refused && birth.record >= records.first)
+        birth.edits().is_some() && self.journal.as_ref().is_some_and(|records| !records.refused)
     }
     /// A last unlink that cancels the file's create (`front_cancellable`):
     /// the create's place in the deferred list takes `Vanished` (the
@@ -7216,8 +7219,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         if state.files.front_create_taken(victim) {
             cause_count(cause::TAKEN, 1);
         }
-        // A file this open generation created, with its create not yet in an
-        // entry: the unlink cancels the create and needs no grant (design 7.2).
+        // A file this open generation's front end created, with its birth
+        // current: the unlink cancels the create and needs no grant (design
+        // 7.2), whether or not an entry took the create's record.
         if state.files.front_cancellable(victim) {
             cause_count(cause::CANCEL, 1);
             let _edit = self.inner.costs.span(CostOp::Unlink, CostPhase::Edit);

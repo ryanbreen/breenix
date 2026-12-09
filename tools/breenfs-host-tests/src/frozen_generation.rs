@@ -1976,6 +1976,76 @@ fn a_written_files_inode_edit_is_folded_into_its_deferred_create() {
     }
 }
 
+/// DEV-330(2): a service's log fsync in the middle of a create burst writes
+/// an entry that takes every buffered record, the burst's creates among them
+/// (`JournalRecords::taken`). The burst's unlinks after it still cancel those
+/// creates (design 7.2): the journal keeps each create, its edits and the
+/// unlink's Remove in order, so recovery from the entries written so far
+/// reaches the state of that prefix, and the checkpoint writes nothing of
+/// the files and leaves no orphan.
+#[test]
+fn another_files_fsync_leaves_a_burst_of_creates_cancellable() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 373_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let entries = |fs: &Fs| fs.inner.state.lock().journal.as_ref().map(|journal| journal.entries).unwrap();
+    let mut log = None;
+    fs.create_open(2, b"log", NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { log = Some(opened); Ok(()) }).unwrap();
+    let log = log.unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let names = [&b"s0"[..], b"s1", b"s2"];
+    let mut inos = Vec::new();
+    for name in names {
+        let mut node = None;
+        fs.create_open(2, name, NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) }).unwrap();
+        let node = node.unwrap();
+        assert_eq!(fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false }, &[0xa5; 128])
+            .unwrap().bytes, 128);
+        inos.push(node.ino);
+    }
+    let first = entries(&fs);
+    write(&fs, &log, b'L');
+    fs.fsync(&log, false).unwrap();
+    assert_eq!(entries(&fs), first + 1, "the log's fsync wrote no entry");
+    let after_creates = disk.image();
+    for (name, &ino) in names.into_iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    {
+        let state = fs.inner.state.lock();
+        let vanished = state.files.front_deferred.iter().filter(|change| matches!(change, Change::Vanished { .. })).count();
+        assert_eq!(vanished, 3, "an unlink after another file's fsync did not cancel its create");
+    }
+    write(&fs, &log, b'M');
+    fs.fsync(&log, false).unwrap();
+    assert_eq!(entries(&fs), first + 2);
+    let after_removes = disk.image();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    {
+        let state = fs.inner.state.lock();
+        assert!(!state.failed);
+        assert_eq!(state.files.orphans_held(), 0);
+        for (name, &ino) in names.into_iter().zip(&inos) {
+            assert!(state.files.files.lookup(2, name).is_err());
+            assert!(state.files.files.stored_inode(ino).is_err(), "the checkpoint wrote a cancelled file's inode");
+        }
+    }
+    let after_checkpoint = disk.image();
+    for (label, image, present, byte) in [("after the creates' entry", after_creates, true, b'L'),
+        ("after the removes' entry", after_removes, false, b'M'), ("after the checkpoint", after_checkpoint, false, b'M')]
+    {
+        let recovered = mount(Arc::new(Disk::new(image)), true, 373_002);
+        for name in names {
+            assert_eq!(recovered.lookup(2, name).is_ok(), present, "{label}: {}", String::from_utf8_lossy(name));
+        }
+        let file = recovered.open(recovered.lookup(2, b"log").unwrap()).unwrap();
+        assert!(read(&recovered, &file, byte), "{label}: the log did not recover as its fsynced {}", byte as char);
+    }
+}
+
 /// Rig check 8: until the next freeze, the writes to a file the front end
 /// created are priced against the generation's deferred-key bound
 /// (`front_data_grant`, design 7.1). Each write added the file's whole open

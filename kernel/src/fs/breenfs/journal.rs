@@ -51,16 +51,25 @@ pub const DEFAULT_REGION_BLOCKS: u64 = 2048;
 pub const INLINE_DATA_MAX: usize = 256 * 1024;
 /// File data one entry carries out of line, in its run area (M2 5a, design
 /// 3.3), when it is more than `INLINE_DATA_MAX`. Larger fsyncs take a
-/// checkpoint. A quarter of the default region, so an entry with a full run
-/// area still fits beside the half of the region T1 lets fill (design 6).
+/// checkpoint. A quarter of the default region; T1 keeps room for an entry
+/// with a full run area (`CHECKPOINT_ROOM_BLOCKS`, design 6).
 pub const OUT_OF_LINE_MAX: usize = 2 * 1024 * 1024;
 /// A flush between an entry's run area and the entry itself: the published
 /// fallback to the CRC-checked tail (design 3.4). Off: the extended crash
 /// mode (DEV-298(3b)) finds no failure with one flush.
 pub const DATA_FLUSH: bool = false;
-/// A checkpoint is requested once the region's used and pending blocks
-/// reach this share of it (design 6).
+/// T1 (design 6): a checkpoint is requested once the region's used and
+/// pending blocks reach this share of it and leave fewer than
+/// `CHECKPOINT_ROOM_BLOCKS` free, whichever comes later.
 pub const CHECKPOINT_AT_PERMILLE: u64 = 500;
+/// The room T1 keeps free in a region that has it (DEV-330(2)): one entry
+/// with a full run area and a full inline payload, so the entries written
+/// while the requested checkpoint runs still fit. On the default region T1
+/// asks at 1,472 of 2,048 blocks rather than at half: at half, the records
+/// of one 10,000-file create burst that another process's fsync carried
+/// (1,105 to 1,214 blocks on the rig) asked for a checkpoint in the middle
+/// of the burst, whose freeze ended the births its unlinks would cancel.
+pub const CHECKPOINT_ROOM_BLOCKS: u64 = ((OUT_OF_LINE_MAX + INLINE_DATA_MAX) / BLOCK_SIZE) as u64;
 
 /// Why an fsync took a checkpoint instead of an entry, counted per reason
 /// for the simulator (design 11).
@@ -428,7 +437,9 @@ impl JournalState {
     /// Whether the ring, with `pending` more bytes of records, has reached
     /// the checkpoint threshold.
     pub fn wants_checkpoint(&self, pending: usize) -> bool {
-        (self.head - self.tail + entry_blocks(pending)) * 1000 >= self.blocks * CHECKPOINT_AT_PERMILLE
+        let used = self.head - self.tail + entry_blocks(pending);
+        let half = self.blocks * CHECKPOINT_AT_PERMILLE / 1000;
+        used >= half.max(self.blocks.saturating_sub(CHECKPOINT_ROOM_BLOCKS))
     }
     /// Whether an entry is in flight: an fsync with changes waits for it and
     /// then writes the next entry, which holds the changes made meanwhile.
