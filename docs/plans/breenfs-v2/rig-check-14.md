@@ -168,6 +168,67 @@ Against origin/main be82db09d, head with fixes 1-3:
 - disk.create, disk.stat, disk.unlink and disk.walk: no change.
 - No row moves up.
 
-## Sitting b
+## Sitting b: fixes 1-3 (head 5bac4a693)
 
-Pending.
+One hold of the lock, starting 08:01 ET. Before: origin/main be82db09d (detached worktree, its own
+`build-breenix`), run `dev323-td4-before-be82db09d-20261209-b`. After: 5bac4a693 (fixes 1-3 and
+main be82db09d merged), kernel staged on the before tree's image and probes, run
+`dev323-td4-after-5bac4a693-20261209-b`. Each half one paired run with its own Linux guest, cases
+walk and small-files, 6 pairs at round size 4, 24 matched samples per row, both series recorded
+with `vigil-cli breenix bench record`.
+
+| row | before | after | verdict |
+|---|---|---|---|
+| disk.small-files-sync | 2.131 [2.057, 2.252] | 1.680 [1.374, 1.872] | moved down |
+| disk.walk-teardown | 2.342 [2.141, 2.668] | 2.394 [2.259, 2.670] | no change |
+| disk.walk | 1.046 [0.972, 1.109] | 2.908 [2.429, 3.015] | moved up |
+| disk.create | 1.214 [1.185, 1.332] | 1.263 [1.169, 1.318] | no change |
+| disk.stat | 1.017 [0.969, 1.058] | 1.051 [0.961, 1.099] | no change |
+| disk.unlink | 0.810 [0.786, 0.853] | 0.768 [0.726, 0.804] | no change |
+
+Guest CPU over the 4 vCPUs, median of 24 (ms):
+
+| phase | Breenix before | Breenix after | Linux before | Linux after |
+|---|---:|---:|---:|---:|
+| small-files create | 66.0 | 54.0 | 40.0 | 40.0 |
+| small-files stat | 13.0 | 6.0 | 10.0 | 10.0 |
+| small-files unlink | 50.0 | 22.0 | 30.0 | 30.0 |
+| small-files sync | 89.0 | 39.5 | 0.0 | 0.0 |
+| walk populate (not a row) | 117.0 | 62.0 | 40.0 | 40.0 |
+| walk | 2.0 | 5.0 | 0.0 | 0.0 |
+| walk teardown | 72.0 | 67.0 | 30.0 | 30.0 |
+
+Prediction against result: small-files-sync moved down, to 1.680, inside the predicted 1.3-1.7,
+with its phases' CPU as in sitting a. disk.walk-teardown shows no change, as one of the two
+predicted outcomes, but the prediction of no sample above 100 ms failed: 2 of 24 were (100.4 and
+101.1 ms) and 7 of 24 were 95.7-101.1 ms. The prediction that disk.walk holds failed: it moved up.
+
+The walk and the teardown share one cost. Per sample, the walk took 1.0-1.2 ms in 7 of 24 and
+3.1-3.8 ms in 17 of 24; the 7 fast walks are exactly the 7 teardowns of 95.7-101.1 ms. The
+teardown's share is the landing that sitting a's profile showed, by code reading: the walk
+fixture's sync freezes its 10,000 creates, N+1 records changes while N is frozen, so the worker
+replays N+1's record onto N's view without the mount lock (`replay_away`), and until that view
+swaps in, the open view is N+1's scratch fork without N's front-end list. A teardown whose first
+rmdir settles the front end before the swap applies the frozen list itself
+(`front_apply_frozen`), now as batches (fix 3), about 25 ms more. The walk's 2.3 ms is not
+attributed: the profile boot captured teardowns only, and this round did not boot again. The
+pairing says a sample pays in one place or the other. Before fix 1 the frozen list at the
+fixture's sync was smaller, and the walk paid in 0 of 24 samples.
+
+Next step, not in this round: when the worker is replaying away and the frozen list is
+unapplied, the foreground settlement duplicates the worker's work on the scratch fork. Waiting
+for the swap, or applying the frozen list where it is cheaper, would remove both the walk's and
+the teardown's share; it touches the install and replay protocol (design 6.1), so it needs its
+own reading of the worker's swap and wake-ups before any change.
+
+## Gate and checks
+
+- ARM64 service-sequence gate, one boot on the max profile at 5bac4a693: structure preflight
+  110/110, BOOT_TEST_FAIL 0, gate passed.
+- Default runs at 1661e31c5 (the code of 5bac4a693): vfs-host-tests 756 passed; breenfs-host-tests
+  424 in its library and its integration tests passed; tools/breenfs and breenfs-sim passed.
+- The x86-64, aarch64 and aarch64 profile kernels add no warning. breenfs-host-tests prints one
+  warning (three `OpenCache` variants unused) from kernel/src/fs/vfs/path_cache.rs, which this
+  round does not touch.
+- `breenfs-sim crash --set full`: 11,113 checks, 0 failures, after fix 1, after fix 2 and the
+  Minors, and after fix 3.
