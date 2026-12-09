@@ -141,7 +141,12 @@ pub fn sys_mmap(
     if !fixed && flags.bits() & 3 == 2 && !crate::memory::file_map::mmap_populates(flags.bits(), false) {
         if let Some((_, handle, may_write)) = &file {
             match map_lazy_private(handle, &address_space, addr, length, prot, flags, offset / PAGE_SIZE, *may_write) {
-                Ok(Some(start)) => return SyscallResult::Ok(start),
+                Ok(Some(start)) => {
+                    mark(20);
+                    drop(file);
+                    mark(21);
+                    return SyscallResult::Ok(start);
+                }
                 Ok(None) => {}
                 Err(errno) => return SyscallResult::Err(errno),
             }

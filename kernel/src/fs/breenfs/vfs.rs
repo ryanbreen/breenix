@@ -10999,25 +10999,44 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             return Ok(false);
         }
         self.check_node(node)?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(11);
         #[cfg(not(test))]
         let _gate = node.map.allow_mapping_binding().map_err(Errno)?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(12);
         let mut state = self.foreground_lock_raw()?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(13);
         // A front-end inode overrides the materialized inode cache.
         if state.refresh.contains(&node.ino) || state.files.front_inode(node.ino).is_some() {
             return Ok(false);
         }
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(14);
         let Some(inode) = state.inodes.get(node.ino) else { return Ok(false) };
         if inode.created_generation != node.incarnation || kind(inode.mode)? != NodeKind::Regular {
             return Ok(false);
         }
         state.writable()?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(15);
         let Some(entry) = state.nodes.get_mut(&node.ino) else { return Ok(false) };
         if entry.node.as_ptr() != Arc::as_ptr(node) {
             return Ok(false);
         }
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(16);
         node.map.resync_unbound(inode.size);
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(17);
         bind(false)?;
         self.pin_mapping(entry, node);
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(18);
+        drop(state);
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(19);
         Ok(true)
     }
     fn setattr(&self, ino: u64, attrs: SetAttr) -> Result<(), Errno> {

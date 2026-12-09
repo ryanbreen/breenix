@@ -38,21 +38,40 @@ NR_CLOCK_GETTIME = 113
 SYSCALL_POINTS = {HANDLER_ENTER, SCOPE_ENTER, BODY_ENTER, BODY_EXIT, SCOPE_EXIT, HANDLER_EXIT,
                   CAL_A, CAL_B} | {MARK + stage for stage in range(1, 64)}
 
-# What runs between consecutive points of a syscall, by (from, to). The mmap body's
-# marks are in kernel/src/syscall/mmap.rs.
-BODY_STAGES = [
-    (BODY_ENTER, MARK + 1, "descriptor check (process manager, descriptor table)"),
-    (MARK + 1, MARK + 2, "length check, POSIX shared-memory check"),
-    (MARK + 2, MARK + 3, "file_mapping (process manager, descriptor snapshot)"),
-    (MARK + 3, MARK + 4, "flag checks, address-space reference"),
-    (MARK + 4, MARK + 5, "filesystem publication guard taken"),
-    (MARK + 5, MARK + 6, "mapping lock taken"),
-    (MARK + 6, MARK + 7, "limits, VMA room, placement"),
-    (MARK + 7, MARK + 8, "file binding registration (file_map::bind)"),
-    (MARK + 8, MARK + 9, "VMA insertion"),
-    (MARK + 9, MARK + 10, "mapping lock and publication guard released"),
-    (MARK + 10, BODY_EXIT, "return, request references released"),
-]
+# What runs between consecutive points of the mmap body, by (from, to). The marks
+# are in kernel/src/syscall/mmap.rs (1-10, 20-21) and in BreenFS's
+# try_publish_lazy_private (11-19, kernel/src/fs/breenfs/vfs.rs). A dump whose
+# kernel lacks some marks splits by the ones it has.
+BODY_ORDER = [BODY_ENTER, MARK + 1, MARK + 2, MARK + 3, MARK + 4, *(MARK + s for s in range(11, 18)),
+              MARK + 5, MARK + 6, MARK + 7, MARK + 8, MARK + 9, MARK + 18, MARK + 19, MARK + 10,
+              MARK + 20, MARK + 21, BODY_EXIT]
+BODY_LABELS = {
+    (BODY_ENTER, MARK + 1): "descriptor check (process manager, descriptor table)",
+    (MARK + 1, MARK + 2): "length check, POSIX shared-memory check",
+    (MARK + 2, MARK + 3): "file_mapping (process manager, descriptor snapshot)",
+    (MARK + 3, MARK + 4): "flag checks, address-space reference",
+    (MARK + 4, MARK + 5): "filesystem publication guard taken",
+    (MARK + 4, MARK + 11): "publication: writable and node checks",
+    (MARK + 11, MARK + 12): "publication: mapping binding gate taken",
+    (MARK + 12, MARK + 13): "publication: filesystem state lock taken",
+    (MARK + 13, MARK + 14): "publication: front-end and refresh lookups",
+    (MARK + 14, MARK + 15): "publication: inode lookup and checks",
+    (MARK + 15, MARK + 16): "publication: node lookup",
+    (MARK + 16, MARK + 17): "publication: resync_unbound",
+    (MARK + 17, MARK + 5): "publication: bind closure called",
+    (MARK + 5, MARK + 6): "mapping lock taken",
+    (MARK + 6, MARK + 7): "limits, VMA room, placement",
+    (MARK + 7, MARK + 8): "file binding registration (file_map::bind)",
+    (MARK + 8, MARK + 9): "VMA insertion",
+    (MARK + 9, MARK + 10): "mapping lock and publication guard released",
+    (MARK + 9, MARK + 18): "mapping lock released, pin_mapping",
+    (MARK + 18, MARK + 19): "publication: filesystem state lock released",
+    (MARK + 19, MARK + 10): "publication: binding gate released",
+    (MARK + 10, BODY_EXIT): "return, request references released",
+    (MARK + 10, MARK + 20): "return to sys_mmap",
+    (MARK + 20, MARK + 21): "descriptor snapshot and node reference released",
+    (MARK + 21, BODY_EXIT): "address-space reference released, return",
+}
 ENTRY_STAGES = [
     (HANDLER_ENTER, CAL_B, "instrument calibration records (2)"),
     (CAL_B, SCOPE_ENTER, "entry: preempt count, in-syscall flag, trace, profile scope"),
@@ -128,8 +147,14 @@ def split_sample(dump, length):
         if begin == HANDLER_ENTER and end == SCOPE_ENTER:
             continue
         segment(f"mmap {label}", at(mmap, begin, "mmap"), at(mmap, end, "mmap"))
-    for begin, end, label in BODY_STAGES:
-        segment(f"mmap body: {label}", at(mmap, begin, "mmap"), at(mmap, end, "mmap"))
+    body_start, body_end = at(mmap, BODY_ENTER, "mmap"), at(mmap, BODY_EXIT, "mmap")
+    order = {point: rank for rank, point in enumerate(BODY_ORDER)}
+    chain = sorted((point for point, ts in mmap["points"].items()
+                    if point in order and body_start <= ts <= body_end),
+                   key=lambda point: (mmap["points"][point], order[point]))
+    for begin, end in zip(chain, chain[1:]):
+        label = BODY_LABELS.get((begin, end), f"point {begin} to point {end}")
+        segment(f"mmap body: {label}", mmap["points"][begin], mmap["points"][end])
     for begin, end, label in EXIT_STAGES:
         segment(f"mmap {label}", at(mmap, begin, "mmap"), at(mmap, end, "mmap"))
     segment("ERET, EL0 to the clock SVC, frame save", at(mmap, RETURN, "mmap"),
@@ -198,15 +223,15 @@ def render(results, problems, hz):
         return "No sample had a complete trace.\n" + "".join(f"- {p}\n" for p in problems)
     clean = [r for r in results if not r["irqs"] and not r["faults"] and not r["migrated"]]
     use = clean or results
-    labels = [label for label, _ in use[0]["rows"]]
+    labels = list(dict.fromkeys(label for r in use for label, _ in r["rows"]))
     lines.append(f"{len(results)} samples traced, {len(clean)} with no IRQ, fault or migration "
                  f"in the window; the table uses {'those' if clean else 'all of them'} "
                  f"({len(use)}). Counter {hz} Hz ({1e9 / hz:.1f} ns a tick). Values in ns.\n")
     lines.append("| Segment | Median | Mean | Share of mean window |")
     lines.append("|---|---:|---:|---:|")
     mean_window = statistics.mean(ns(r["window"], hz) for r in use)
-    for i, label in enumerate(labels):
-        values = [ns(r["rows"][i][1], hz) for r in use]
+    for label in labels:
+        values = [ns(dict(r["rows"]).get(label, 0), hz) for r in use]
         lines.append(f"| {label} | {statistics.median(values):.0f} | {statistics.mean(values):.0f} | "
                      f"{100 * statistics.mean(values) / mean_window:.1f}% |")
     windows = [ns(r["window"], hz) for r in use]
