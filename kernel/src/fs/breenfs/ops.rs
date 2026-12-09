@@ -2417,6 +2417,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             },
         )).map(|_| ())
     }
+    /// A front-end create with its inode edits folded in (BreenFS v2 design
+    /// 7.3): the regular file's create at `at`, storing `after`, the inode
+    /// its edits left, with the created inode's generation and block count.
+    /// The create and then each edit, applied in turn, store the same inode:
+    /// each edit sets the fields it changed from the inode before it, which
+    /// starts as the created inode.
+    pub fn create_born(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, after: Inode) -> Result<(), Error> {
+        let template = Inode { mode: after.mode, uid: after.uid, gid: after.gid, ..Inode::default() };
+        self.staged_whole(|files| files.create_node_prepared_edits(dir, name, template, None, at, |assigned, created| {
+            if assigned != ino {
+                return Err(Error::EIO);
+            }
+            Ok(Inode { nblocks: created.nblocks, created_generation: created.created_generation, ..after })
+        })).map(|_| ())
+    }
     fn create_node_prepared_edits(
         &mut self,
         dir: u64,

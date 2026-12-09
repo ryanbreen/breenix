@@ -38,6 +38,8 @@ pub mod counters {
     /// Unlinks that cancelled their file's create in the open generation.
     pub static CANCELLED: AtomicU64 = AtomicU64::new(0);
     pub static INODE_EDITS: AtomicU64 = AtomicU64::new(0);
+    /// Inode edits folded into their file's deferred create (design 7.3).
+    pub static FOLDED_EDITS: AtomicU64 = AtomicU64::new(0);
     pub static MATERIALIZED: AtomicU64 = AtomicU64::new(0);
     pub static MATERIALIZED_CHANGES: AtomicU64 = AtomicU64::new(0);
     pub static APPLIED_CHANGES: AtomicU64 = AtomicU64::new(0);

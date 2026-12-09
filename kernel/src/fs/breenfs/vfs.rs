@@ -1807,7 +1807,8 @@ impl Change {
         use super::journal_apply::Record;
         let record = match *self {
             Self::Inode { ino, before, after } => Record::Inode { ino, before, after },
-            Self::Touch { .. } | Self::Open { .. } | Self::Retain(_) | Self::Vanished { .. } | Self::Cancelled => return,
+            Self::Touch { .. } | Self::Open { .. } | Self::Retain(_) | Self::Vanished { .. } | Self::Cancelled
+                | Self::Born { .. } => return,
             Self::Snapshot { ref name, read_only, id } => Record::Snapshot { name, read_only, id },
             Self::CreateRoot { ref name, at, id } => Record::CreateRoot { name, at, id },
             Self::RenameRoot { ref from, ref to } => Record::RenameRoot { from, to },
@@ -1963,6 +1964,11 @@ enum Change {
     // and the unlink's records, which replay to the same state.
     Vanished { dir: u64, ino: u64, at: Time },
     Cancelled,
+    // A front-end create whose inode edits were folded into it (design 7.3):
+    // the create, storing the inode the edits left (`after`). Only in
+    // deferred lists and the replay log: the journal keeps the create's and
+    // each edit's records.
+    Born { dir: u64, name: Vec<u8>, at: Time, ino: u64, after: Inode },
 }
 impl Change {
     // Read in place: a refused replay starts again from the log's first
@@ -2017,6 +2023,7 @@ impl Change {
             Self::Xattr { ino, ref name, ref value, at } => files.xattr(ino, name, value.as_deref(), at),
             Self::Vanished { dir, ino, at } => files.front_vanished(dir, ino, at),
             Self::Cancelled => Ok(()),
+            Self::Born { dir, ref name, at, ino, after } => files.create_born(dir, name, ino, at, after),
         }
     }
 }
@@ -2063,6 +2070,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
                 Change::Create { target, .. } => {
                     bounds.growing_edits = bounds.growing_edits.saturating_add(3 + u64::from(target.is_some()));
                 }
+                Change::Born { .. } => bounds.growing_edits = bounds.growing_edits.saturating_add(3),
                 Change::Inode { .. } | Change::Open { .. } | Change::Retain(_) | Change::Vanished { .. } | Change::Cancelled => (),
                 // The tighter bound covers simple creates and first writes.
                 // Other mutations can alter their replay paths and debt.
@@ -2242,6 +2250,22 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.front_defer(Change::Remove { dir, name: copy, directory: false, at });
         Ok(())
     }
+    /// Where `ino`'s create sits in the deferred list, when an edit of it
+    /// can be folded into that create (design 7.3): the overlay's birth is
+    /// current, so the list keeps its indices, and no edit of the file was
+    /// deferred after the create. A rename ends the birth, so no later
+    /// change in the list touches the file's inode.
+    fn front_born_alone(&self, ino: u64) -> Option<usize> {
+        let birth = self.front.as_ref()?.birth(ino)?;
+        if birth.edits() != Some(&[]) {
+            return None;
+        }
+        match self.front_deferred.get(birth.create)? {
+            Change::Create { ino: created, target: None, .. } | Change::Born { ino: created, .. } if *created == ino =>
+                Some(birth.create),
+            _ => None,
+        }
+    }
     /// Whether `victim`'s last unlink cancels its create (design 7.2): the
     /// open generation's front end created it, its create and inode edits
     /// are still in the deferred list at the indices the overlay noted, and
@@ -2278,7 +2302,8 @@ impl<W: Wait + 'static> OpenFiles<W> {
         let birth = self.front.as_ref().and_then(|front| front.birth(victim)).ok_or(ops::Error::EIO)?;
         let edits = birth.edits().ok_or(ops::Error::EIO)?;
         let created_at = match self.front_deferred.get(birth.create) {
-            Some(Change::Create { dir: created_in, name: created, ino, at, target: None, .. })
+            Some(Change::Create { dir: created_in, name: created, ino, at, target: None, .. }
+                | Change::Born { dir: created_in, name: created, ino, at, .. })
                 if *ino == victim && *created_in == dir && created[..] == *name => *at,
             _ => return Err(ops::Error::EIO),
         };
@@ -2445,9 +2470,31 @@ impl<W: Wait + 'static> OpenFiles<W> {
         }
         Ok(Ok(cookie))
     }
-    /// An inode the overlay holds is stored there, with its record.
+    /// An inode the overlay holds is stored there, with its record. An edit
+    /// of a file whose create the deferred list still holds, with no edit of
+    /// it deferred since, is folded into that create (design 7.3): the list
+    /// keeps one change per file a create, a write and a close make, rather
+    /// than two, and the journal still takes the edit's own record.
     fn front_put_inode(&mut self, ino: u64, before: Inode, inode: Inode) -> Result<(), ops::Error> {
         self.front_reserve(0, 1)?;
+        if let Some(index) = self.front_born_alone(ino) {
+            let entry = &mut self.front_deferred[index];
+            match entry {
+                Change::Born { after, .. } => *after = inode,
+                Change::Create { dir, name, at, .. } => {
+                    let born = Change::Born { dir: *dir, name: core::mem::take(name), at: *at, ino, after: inode };
+                    *entry = born;
+                }
+                _ => return Err(ops::Error::EIO),
+            }
+            self.front.as_mut().ok_or(ops::Error::EINVAL)?.set_inode(ino, inode);
+            super::front::counters::add(&super::front::counters::INODE_EDITS, 1);
+            super::front::counters::add(&super::front::counters::FOLDED_EDITS, 1);
+            if let Some(journal) = self.journal.as_mut() {
+                Change::Inode { ino, before, after: inode }.journal(journal);
+            }
+            return Ok(());
+        }
         let position = self.front_deferred.len();
         let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
         front.set_inode(ino, inode);
