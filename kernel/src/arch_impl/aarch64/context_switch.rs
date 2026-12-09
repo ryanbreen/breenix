@@ -6786,6 +6786,8 @@ fn lock_dispatch_from_task() -> Option<Dispatch> {
         if !Dispatch::available() {
             return None;
         }
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::record(crate::profile::calltrace::DISPATCH_BUSY, 0, 0);
         unsafe {
             core::arch::asm!(
                 "msr daifclr, #3", "isb", "yield", "msr daifset, #3", "isb",
@@ -6871,6 +6873,8 @@ pub fn schedule_from_kernel() {
     let schedule_result = sched.schedule_deferred_requeue();
     cpu0_breadcrumb(cpu_id, 4); // after schedule_deferred_requeue
     let Some((old_id, new_id, should_requeue_old)) = schedule_result else {
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::record(crate::profile::calltrace::SCHED_STAYED, 0, 0);
         drop(guard);
         super::irq_mask_account::closing();
         unsafe {
@@ -7298,6 +7302,8 @@ fn idle_enter_scheduler_if_needed() -> bool {
     if need_resched {
         let _ = crate::task::scheduler::check_and_clear_need_resched();
     }
+    #[cfg(feature = "profile")]
+    crate::profile::calltrace::record(crate::profile::calltrace::IDLE_SCHED, 0, need_resched as u64);
     schedule_from_kernel();
     true
 }
@@ -7339,6 +7345,8 @@ pub extern "C" fn idle_loop_arm64() -> ! {
     // thread; a wake that found no thread to run does not poll again.
     let mut poll = true;
     loop {
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::record(crate::profile::calltrace::IDLE_TOP, 0, 0);
         run_deferred_reclamation();
         // Lines posted on paths that may not log are written out from thread
         // context, so an idle CPU writes them (`log_notice`).
@@ -7346,10 +7354,14 @@ pub extern "C" fn idle_loop_arm64() -> ! {
 
         // With interrupts enabled, poll the gate for a while before waiting.
         if poll {
-            crate::task::scheduler::idle_poll_for_work(cpu_id, || {
+            let seen = crate::task::scheduler::idle_poll_for_work(cpu_id, || {
                 let (need, isr) = idle_gate_state();
                 need || isr
             });
+            #[cfg(feature = "profile")]
+            crate::profile::calltrace::record(crate::profile::calltrace::IDLE_POLL_END, 0, seen as u64);
+            #[cfg(not(feature = "profile"))]
+            let _ = seen;
         }
 
         unsafe {

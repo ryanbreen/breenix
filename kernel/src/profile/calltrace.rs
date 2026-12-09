@@ -58,6 +58,15 @@ pub(crate) const IRQ_ID: u16 = 17;
 pub(crate) const SWITCH: u16 = 18;
 pub(crate) const IDLE_WFI: u16 = 19;
 pub(crate) const IDLE_WAKE: u16 = 20;
+/// The idle loop's own steps: the top of each pass, the end of a poll
+/// (`value` whether it saw work), a scheduling pass it starts (`value` 1
+/// when a reschedule was asked for), and a pass that chose to stay idle; and
+/// a task-context scheduling pass that found its run-queue lock busy.
+pub(crate) const IDLE_TOP: u16 = 21;
+pub(crate) const IDLE_POLL_END: u16 = 22;
+pub(crate) const IDLE_SCHED: u16 = 23;
+pub(crate) const SCHED_STAYED: u16 = 24;
+pub(crate) const DISPATCH_BUSY: u16 = 25;
 /// `MARK + stage` for a stage inside a syscall body.
 pub(crate) const MARK: u16 = 32;
 
