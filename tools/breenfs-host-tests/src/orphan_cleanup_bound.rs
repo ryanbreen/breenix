@@ -62,8 +62,11 @@ fn ten_thousand_orphans_do_not_reserve_all_of_free() {
     let sb = superblock(0x86, disk.blocks);
     let mut committer = Committer::format(sb.clone());
     let mut files = Files::format(DeviceStore(&disk), &sb).unwrap();
+    // A data block each: an unlinked closed file without data is deleted in
+    // place and queues no orphan (DEV-329(2)).
     for n in 0..FILES {
-        files.create(2, format!("o{n:05}").as_bytes(), 0o100644, at(1)).unwrap();
+        let ino = files.create(2, format!("o{n:05}").as_bytes(), 0o100644, at(1)).unwrap();
+        files.write(&disk, ino, 0, &[0x6f; 64], at(1)).unwrap();
     }
     let created = files.fsync(&disk, &mut committer).unwrap();
     let mut files = Files::new(DeviceStore(&disk), &created, 1, true).unwrap();
@@ -193,8 +196,10 @@ fn refused_topology_count_never_splits_unlink_from_its_result() {
     let sb = superblock(0x88, disk.blocks);
     {
         let mut files = Files::format(DeviceStore(&*disk), &sb).unwrap();
+        // With data, so their unlinks queue orphans (DEV-329(2)).
         for n in 0..64 {
-            files.create(2, format!("u{n:02}").as_bytes(), 0o100644, at(1)).unwrap();
+            let ino = files.create(2, format!("u{n:02}").as_bytes(), 0o100644, at(1)).unwrap();
+            files.write(&*disk, ino, 0, &[0x75; 64], at(1)).unwrap();
         }
         files.fsync(&*disk, &mut Committer::format(sb.clone())).unwrap();
     }

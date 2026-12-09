@@ -1712,6 +1712,13 @@ fn orphan_backlog_mount(seed: usize, front: bool) -> (Arc<Fs>, Vec<Vec<u8>>, Vec
     let attrs = InodeAttrs::new(0o100644, 0, 0);
     let names: Vec<Vec<u8>> = (0..=ORPHAN_BACKLOG).map(|i| alloc::format!("o-{i:05}").into_bytes()).collect();
     let inos: Vec<u64> = names.iter().map(|name| fs.create(2, name, NewNode::Regular { attrs }).unwrap()).collect();
+    if !front {
+        // A tree unlink of a closed file without data deletes it in place and
+        // leaves no orphan (DEV-329(2)): give each file a data block.
+        for &ino in &inos {
+            write(&fs, &fs.open(ino).unwrap(), b'o');
+        }
+    }
     let mut node = None;
     fs.create_open(2, b"j", NodeKind::Regular, &|_| Ok(attrs), &mut |prepared| { node = Some(prepared); Ok(()) })
         .unwrap();
@@ -2499,8 +2506,9 @@ fn the_front_end_reports_an_existing_name_before_erofs() {
 /// DEV-316(3): the rmdir that settles a directory's front-end unlinks
 /// replays them as batches, one tree walk per leaf group of their sorted
 /// keys rather than five walks per unlink, and the tree they leave holds no
-/// name, entry or index of the directory, only the files' orphans until the
-/// next checkpoint reclaims them.
+/// name, entry or index of the directory. DEV-329(2): the files are closed
+/// and hold no data, so each unlink deletes its file's items itself; no
+/// orphan is left for the next checkpoint to reclaim.
 #[test]
 fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
     const FILES: usize = 300;
@@ -2538,15 +2546,14 @@ fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
     };
     let held = objects(&fs);
     assert!(!held.iter().any(|&(object, _)| object == dir), "the directory's items survived its rmdir");
-    for &ino in &inos {
-        assert!(held.contains(&(ino, format::INODE)), "an unlinked file's inode went before its orphan's reclaim");
-    }
-    assert_eq!(fs.inner.state.lock().files.orphans_held(), FILES, "each unlinked file is an orphan");
+    let left = inos.iter().filter(|&&ino| held.iter().any(|&(object, _)| object == ino)).count();
+    let orphans = fs.inner.state.lock().files.orphans_held();
+    println!("REMOVAL_DIRECT unlinks={FILES} files_left={left} orphans={orphans}");
+    assert_eq!((left, orphans), (0, 0), "the settled unlinks of closed, empty files left (files, orphans)");
     assert_eq!(fs.lookup(2, b"d").err(), Some(Errno(ENOENT)));
+    let visits = btree::measurement::orphan_visits();
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
-    let held = objects(&fs);
-    assert!(inos.iter().all(|ino| !held.iter().any(|&(object, _)| object == *ino)),
-        "the checkpoint left an unlinked file's items");
+    assert_eq!(btree::measurement::orphan_visits() - visits, 0, "the checkpoint visited an orphan");
     assert_eq!(fs.inner.state.lock().files.orphans_held(), 0);
 }
 
