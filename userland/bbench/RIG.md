@@ -494,6 +494,10 @@ Rows added by DEV-311(4):
   read took a median 514 µs and the median wait was one read, so most of that
   `reclaim` phase timed the observer's own scan, and a sample that needed a
   second read added a 1 ms sleep and another scan: costs only Breenix paid.
+  In the 43 deferred samples of version 4's first sitting (`wf-head-4fb1e6f8b`)
+  a read of `/proc/breenix/reclaim` took a median 3.0 µs, and the timed wait a
+  median 4 µs (3 µs to 3.6 ms; the long waits are receipts still behind their
+  retirement fence, read up to 2,189 times).
   The reads and yields stay inside the timer, since they are how the wait
   observes Breenix's work (`reclaim_polls`, `reclaim_read_ns`). The boundary `/proc/stat` read stays outside the timer on
   both guests, as in version 3. Linux's timed wait is unchanged: one failed
