@@ -146,4 +146,60 @@ disk.create.
 
 ## Paired sitting: result
 
+One hold of the lock, starting 04:04 ET. Before: b05313e85 (detached worktree), run
+`dev318-sync-before-b05313e85-20261209-a`. After: b484287fc, run
+`dev318-sync-after-b484287fc-20261209-a`. Each half is one paired run with its own Linux guest,
+6 pairs at round size 4, 24 matched samples per row. Both halves' series are recorded with
+`vigil-cli breenix bench record`. Both halves boot the image and bbench probes that
+`build-breenix` built at ebaf9df03 with RIG.md's pinned stage inputs, and each boots its own
+tree's kernel. The commits since ebaf9df03 change only kernel, test, tool and plan paths.
+
+Rig paired medians (Breenix over Linux, times) with their 95% bootstrap intervals, from
+`geomean.py --before`:
+
+| row | before | after | verdict |
+|---|---|---|---|
+| disk.small-files-sync | 3.052 [2.985, 3.093] | 2.515 [2.292, 2.577] | moved down |
+| disk.fsync | 0.254 [0.183, 0.280] | 0.259 [0.190, 0.272] | no change |
+| disk.sequential-write | 0.998 [0.934, 1.474] | 1.018 [0.964, 1.054] | no change |
+| disk.walk-teardown | 2.694 [2.581, 2.757] | 2.783 [2.644, 2.935] | no change |
+| disk.create | 1.196 [1.182, 1.211] | 1.214 [1.154, 1.239] | no change |
+
+The run's other rows: disk.sequential-read, disk.walk, disk.stat and disk.unlink show no change.
+OS headline geomean (its six rows), after: 1.265 [1.166, 1.306].
+
+Guest CPU summed over the four vCPUs, median per phase over the 24 samples (ms), from the runs'
+receipt counters:
+
+| phase | Breenix before | Breenix after | Linux before | Linux after |
+|---|---:|---:|---:|---:|
+| small-files create | 60.0 | 60.0 | 40.0 | 40.0 |
+| small-files stat | 11.0 | 11.0 | 5.0 | 10.0 |
+| small-files unlink | 44.5 | 44.0 | 30.0 | 30.0 |
+| small-files sync | 155.0 | 112.5 | 0.0 | 0.0 |
+| walk teardown | 78.0 | 78.0 | 30.0 | 30.0 |
+
+Prediction against result: small-files-sync moved down, and the other four judged rows held, as
+predicted; no row moved up. The paired median, 2.515, is at the low edge of the predicted
+2.5-2.9. The sync's guest CPU fell by 42.5 ms to 112.5 ms, below the predicted 120-145 ms.
+The prediction started from rig check 11's after half (165.5 ms), but main's sync measured
+155.0 ms in this sitting. The 42.5 ms drop is close to the simulator's 46 ms.
+
 ## Gate
+
+The ARM64 service-sequence gate ran one boot on the max profile at 10f115253, which is the head
+with main a8d7ce057 merged; that main includes #3659, the F4 custody fix for #3652. The
+structure preflight passed 109/109, the boot had 0 boot-test failures, and the gate passed.
+The sitting's head, b484287fc, differs from 10f115253 only by that merge, which touches
+process memory, the user clock and teardown tracing, none of them BreenFS paths.
+
+## Tests and checks
+
+- New: `a_drain_of_a_partial_block_keeps_size_and_stamps_and_zeroes_the_tail` and
+  `front_end_creates_settle_in_leaf_batches`.
+- Default runs, once at the fixes' code: vfs-host-tests 747 passed; breenfs-host-tests 420 in
+  its library and its integration tests passed; tools/breenfs passed. breenfs-sim has no unit
+  tests; its crash set is above.
+- Builds: the x86-64 kernel, the aarch64 kernel and the aarch64 profile kernel add no warning.
+  breenfs-host-tests prints one warning (three `OpenCache` variants unused) from
+  kernel/src/fs/vfs/path_cache.rs, which this branch does not touch.
