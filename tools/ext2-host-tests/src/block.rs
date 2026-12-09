@@ -2,6 +2,14 @@
 pub mod read_failure;
 use read_failure::VirtioReadFailure;
 use core::fmt;
+/// Mirrors kernel/src/block/mod.rs `WriteTicket`.
+#[must_use]
+#[derive(Debug)]
+pub struct WriteTicket {
+    pub slot: usize,
+    pub token: u64,
+    pub record: usize,
+}
 /// Generic block device interface
 ///
 /// This trait provides a uniform interface for block-based storage devices.
@@ -100,6 +108,21 @@ pub trait BlockDevice: Send + Sync {
     /// Request persistence of cached writes.
     /// Implementations that don't cache writes may return Ok(()) immediately.
     fn flush(&self) -> Result<(), BlockError>;
+    /// Mirrors kernel/src/block/mod.rs: the default writes synchronously.
+    fn start_write(&self, start_block: u64, buf: &[u8]) -> Result<Option<WriteTicket>, BlockError> {
+        let size = self.block_size();
+        if size == 0 || buf.len() % size != 0 { return Err(BlockError::IoError); }
+        self.write_blocks(start_block, buf.len() / size, buf).map(|()| None)
+    }
+    fn finish_write(&self, ticket: WriteTicket) -> Result<(), BlockError> {
+        let _ = ticket;
+        Err(BlockError::IoError)
+    }
+
+    /// Largest write `start_write` leaves on the device after it returns; 0
+    /// when it writes synchronously (the default), so a caller keeps its own
+    /// windowed writes instead of splitting them into started chains.
+    fn max_started_write_bytes(&self) -> usize { 0 }
 }
 
 /// Errors that can occur during block device operations

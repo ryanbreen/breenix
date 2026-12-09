@@ -426,6 +426,13 @@ impl<R: RingMemory> BlkQueue<R> {
         self.stopped
     }
 
+    /// Whether the device has returned the slot's chain and its result waits
+    /// to be taken. A chain lost when the queue stopped is not returned: the
+    /// device may still use its buffers.
+    pub fn is_returned(&self, slot: usize) -> bool {
+        matches!(self.slots.get(slot), Some(Slot::Done { .. }))
+    }
+
     pub fn last_used(&self) -> u16 {
         self.last_used
     }

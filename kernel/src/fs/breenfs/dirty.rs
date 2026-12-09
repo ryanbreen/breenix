@@ -4,7 +4,7 @@
 //! (`insert_shared`); a mapped admission copies into frames of the map's own
 //! (`write`). The mount serializes this per-VNode state.
 use super::preempt::preemption_point;
-use super::format::BLOCK_SIZE;
+use super::format::{RunFill, BLOCK_SIZE};
 use crate::{
     fs::errno::Errno,
     memory::file_map::GenFrame,
@@ -223,24 +223,19 @@ impl DirtyPages {
     ) -> Result<(), Errno> {
         let mut run: Vec<u8> = Vec::new();
         self.stage_runs_shared(size, |offset, length, fill| {
-            if length > run.len() {
-                run.try_reserve_exact(length - run.len()).map_err(|_| Errno(ENOMEM))?;
-                run.resize(length, 0);
-            }
-            // SAFETY: `u8` and `MaybeUninit<u8>` share a layout, and `fill`
-            // writes only initialized bytes.
-            fill(unsafe { &mut *(&mut run[..length] as *mut [u8] as *mut [core::mem::MaybeUninit<u8>]) });
-            write(offset, &run[..length])
+            super::format::filled_into(&mut run, length, fill).map_err(|_| Errno(ENOMEM))?;
+            write(offset, &run)
         })
     }
     // `write_runs_shared`'s runs, each handed to `write` as its offset, its
     // length and a `fill` that copies the run's frames under their slot locks
-    // into the `length` bytes it is given: the caller stages the run where
-    // its device writes and CRCs read it, with no copy between (rig check 8).
+    // into the `length` bytes of the `RunFill` it is given: the caller stages
+    // the run where its device writes and CRCs read it, with no copy between
+    // (rig check 8).
     pub fn stage_runs_shared(
         &self,
         size: u64,
-        mut write: impl FnMut(u64, usize, &dyn Fn(&mut [core::mem::MaybeUninit<u8>])) -> Result<(), Errno>,
+        mut write: impl FnMut(u64, usize, &dyn Fn(&mut RunFill<'_>)) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let mut pages = self.pages.iter();
         while let Some((&first, _)) = pages.next() {
@@ -269,10 +264,13 @@ impl DirtyPages {
             let length = remaining.min(bytes as u64) as usize;
             let map = &self.pages;
             write(offset, length, &|out| {
-                // The run's pages are consecutive from `first`; `out` has a
-                // chunk for each, the last cut at EOF.
-                for ((_, page), chunk) in map.range(first..).zip(out.chunks_mut(BLOCK_SIZE)) {
-                    page.copy_to_uninit(chunk);
+                // The run's pages are consecutive from `first`; `out` takes
+                // a page from each, the last cut at EOF.
+                for (_, page) in map.range(first..) {
+                    if out.remaining() == 0 {
+                        break;
+                    }
+                    out.put_with(BLOCK_SIZE, |chunk| page.copy_to_uninit(chunk));
                 }
             })?;
         }

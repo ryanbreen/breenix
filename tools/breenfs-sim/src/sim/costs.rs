@@ -54,6 +54,14 @@ pub const WRITER_MOUNTS: usize = 2;
 pub const CHAIN_BYTES: usize = 512 << 10;
 pub const WINDOW_BYTES: usize = 16 * CHAIN_BYTES;
 
+/// The guest kernel's memcpy per MiB: rig check 8's sample 4 CPU profile
+/// (profile kernel of 00e8d0eaa) put 546 samples at 4000 Hz in
+/// `breenix_kmem_memcpy` while three kernel copies of the 1,027 MiB stream
+/// ran (the drain's two and the virtio driver's copy into its DMA chains).
+/// A started write (`device_start`) pays the driver's copy on the CPU that
+/// submits it; the device's own time is the rest of the write's cost.
+pub const GUEST_MEMCPY_NS_PER_MIB: u64 = 546 * 250_000 / (3 * 1_027);
+
 /// The device model, per block-layer call (the profile's Block I/O
 /// "requests": one write_blocks, read_blocks or flush call each, of up to
 /// one window, whose chains are in flight together).
