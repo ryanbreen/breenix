@@ -716,12 +716,38 @@ opt-level = 3
 [profile.release.package.libbreenix]
 opt-level = 3
 
-# The QEMU bench rig's opt-level z crypto rows: release, with libbreenix kept at z.
-[profile.bench-oz]
+# bbench's build recipe for the QEMU bench rig, the same tables as userland/Cargo.toml's
+# bbench profiles, where the Linux guest builds it, so both systems run one recipe
+# (DEV-311(4b); userland/bbench/test_rig.py checks they match). Every setting is
+# named, so nothing comes from either release profile. bbench-oz keeps libbreenix (the
+# crypto) at opt-level z, and bbench-o3 builds everything at 3, for the crypto rows.
+[profile.bbench]
 inherits = "release"
-
-[profile.bench-oz.package.libbreenix]
+panic = "abort"
 opt-level = "z"
+lto = "thin"
+codegen-units = 16
+debug = false
+debug-assertions = false
+overflow-checks = false
+incremental = false
+strip = "none"
+
+[profile.bbench.package.libbreenix]
+opt-level = 3
+
+[profile.bbench-oz]
+inherits = "bbench"
+
+[profile.bbench-oz.package.libbreenix]
+opt-level = "z"
+
+[profile.bbench-o3]
+inherits = "bbench"
+opt-level = 3
+
+[profile.bbench-o3.package.libbreenix]
+opt-level = 3
 
 [workspace]
 

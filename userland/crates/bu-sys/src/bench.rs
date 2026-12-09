@@ -54,6 +54,45 @@ pub fn fork_exec_wait(path: &Path, count: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// getpid through the system-call instruction itself, with no libc wrapper in
+/// between, so Breenix and Linux run the same instructions to the kernel. Both
+/// use the Linux syscall numbers: 172 on AArch64 (the asm-generic table) and 39
+/// on x86-64, as libbreenix's `syscall::nr::GETPID` records.
+#[cfg(any(target_os = "linux", target_os = "breenix"))]
+pub fn getpid_syscall() -> u64 {
+    let pid: u64;
+    // SAFETY: getpid takes no arguments, reads and writes no user memory and
+    // cannot fail. Only the result register (and on x86-64 the two registers
+    // SYSCALL overwrites) changes.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("svc #0", in("x8") 172u64, lateout("x0") pid, options(nostack));
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("syscall", inlateout("rax") 39u64 => pid, lateout("rcx") _,
+                         lateout("r11") _, options(nostack));
+    }
+    pid
+}
+
+/// Elsewhere (the macOS column of the R240 report) the syscall ABI is
+/// private, so the probe goes through libc.
+#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
+pub fn getpid_syscall() -> u64 {
+    u64::from(std::process::id())
+}
+
+/// sync(2): returns once the filesystems' dirty data and metadata, including
+/// work a filesystem deferred to a background thread, is on its device.
+pub fn sync_filesystems() {
+    extern "C" {
+        fn sync();
+    }
+    // SAFETY: sync takes no arguments and cannot fail.
+    unsafe { sync() }
+}
+
 pub fn page_size() -> usize {
     // SAFETY: getpagesize takes no arguments.
     unsafe { getpagesize() as usize }
@@ -98,11 +137,19 @@ impl Mapping {
     }
 }
 
-pub fn touch_anonymous(len: usize, stride: usize) -> io::Result<()> {
+/// Map `len` bytes of private anonymous memory and write one byte per
+/// `stride` bytes: from the start up (`descending` false), or from the last
+/// stride down, so that no fault lands just past the previous one.
+pub fn touch_anonymous(len: usize, stride: usize, descending: bool) -> io::Result<()> {
     let mapping = Mapping::new(len, None)?;
-    for offset in (0..len).step_by(stride) {
+    let touch = |offset: usize| {
         // SAFETY: This is a writable anonymous mapping and offset < len.
-        unsafe { mapping.address.as_ptr().add(offset).write_volatile(0xa5) };
+        unsafe { mapping.address.as_ptr().add(offset).write_volatile(0xa5) }
+    };
+    if descending {
+        (0..len).step_by(stride).rev().for_each(touch);
+    } else {
+        (0..len).step_by(stride).for_each(touch);
     }
     Ok(())
 }

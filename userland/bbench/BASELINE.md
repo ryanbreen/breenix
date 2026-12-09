@@ -37,7 +37,8 @@ median was 1.171 s with 7,931–7,986 device reads.
 | Cold bcc, selfhost | — | 7.554 | 0/1 | Cold target, uncontrolled file cache / cold target, warm toolchain |
 | Fork/exec/wait, per child (ms) | 2.176 [1.688, 2.215] | 1.838 [1.771, 1.959] | 5/5 | Repeated child, uncontrolled executable cache / repeated child, warm executable |
 | rustc exec to first output | 23.126 [4.623, 24.385] | 0.0067 [0.0065, 0.0072] | 5/5 | Mixed driver residency / warm compiler |
-| Touch 256 MiB anonymous | 0.091 [0.091, 0.099] | 0.012 [0.011, 0.014] | 5/5 | Fresh zero pages on both |
+| Touch 256 MiB anonymous, ascending (fault-batching policy) | 0.091 [0.091, 0.099] | 0.012 [0.011, 0.014] | 5/5 | Fresh zero pages on both |
+| Touch 256 MiB anonymous, descending (a fault per page) | — | — | — | Fresh pages on both, last page first |
 | Driver mmap | 23.895 [20.443, 24.696] | 0.0006 [0.0002, 0.0007] | 5/5 | Device reads on eager map / lazy map, no eviction |
 | Driver first touch | 0.068 [0.067, 0.068] | 0.0073 [0.0069, 0.2449] | 5/5 | Resident after map / first and warm touches |
 | Driver map + touch | 23.962 [20.511, 24.764] | 0.0079 [0.0074, 0.2451] | 5/5 | Device reads on map / first and warm touches |
@@ -48,7 +49,9 @@ median was 1.171 s with 7,931–7,986 device reads.
 | Create 10,000 files | 2.392 [1.919, 2.462] | 0.392 [0.374, 0.404] | 5/5 | Fresh files in newly made directories on both |
 | Stat 10,000 files | 0.719 [0.655, 0.736] | 0.016 [0.014, 0.017] | 5/5 | Warm from create on both |
 | Unlink 10,000 files | 0.964 [0.907, 0.977] | 0.337 [0.334, 0.337] | 5/5 | Warm from stat on both |
+| Create, stat and unlink 10,000 files, then sync | — | — | 0/5 | Fresh files in synced directories on both |
 | Walk target tree | Deferred to #3226 | 0.0047 [0.0046, 0.0051] | — | Deferred / warm from fixture creation |
+| Remove the walk tree, then sync | Deferred to #3226 | — | — | Synced tree, just walked, on both |
 | Fsync 4 KiB append, per call (ms) | Deferred to #3226 | 3.764 [3.464, 4.181] | — | Deferred / recently dirtied file |
 | 8 MB upload, bsync | 8.947 [8.670, 9.421] | — | 5/5 | Warm source, empty destination / — |
 | SCP upload (Mac 100 MB, QEMU 8 MB) | — | 0.280 [0.274, 0.308] | — | — / warm source, empty destination |

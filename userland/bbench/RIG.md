@@ -138,12 +138,29 @@ snapshot. Both the initial boot and any restart use those private inputs, and th
 sidecar records the verified stamp (`test_rig.BuildIdentity`).
 Linux builds bbench from the same commit (`git archive` of the stamped commit).
 
+Both systems build bbench with one recipe (DEV-311(4b)): the `bbench`,
+`bbench-oz` and `bbench-o3` profiles, which `userland/Cargo.toml` (where the
+Linux guest builds) and `userspace/programs/Cargo.toml` (Breenix's build) define
+as the same tables, naming each setting: opt-level z with libbreenix at 3, thin
+LTO, panic abort, 16 codegen units, no debug information, and overflow checks and
+debug assertions off (`test_rig.CryptoOptLevels`). `bbench-oz` keeps libbreenix
+(the crypto) at opt-level z and `bbench-o3` builds everything at 3. Each side
+still links its own standard library and libc: Breenix builds its std from the
+fork with the profile and links libbreenix-libc statically; Linux links the
+distribution's prebuilt std and glibc. On Linux, `bbench-exit` (the fork-exec
+row's child) is built a second time with `-C target-feature=+crt-static -C
+relocation-model=static`, so it is a static, non-PIE executable like Breenix's
+and both systems exec the same kind of image (DEV-311(4c)). The rig copies each
+Linux binary back into the run directory (`linux-probes/`), and the sidecar's
+`probes` records each system's four binaries: SHA-256, size, ELF type and
+program interpreter.
+
 The shared `breenix-arm64/test-ssh/` directory keeps the image's test-only SSH
 key, which the rig creates once under its own lock. The rig logs in as
-`sshtest`. `--bbench` builds `bbench` and `bbench-exit` as shipped (opt-level z,
-with libbreenix at 3), and for the crypto rows `bbench` twice more: with
-libbreenix at opt-level z (profile `bench-oz`), and at opt-level 3 throughout.
-The rig uploads those four binaries over SSH.
+`sshtest`. `--bbench` builds `bbench` and `bbench-exit` with profile `bbench`,
+and `bbench` again with `bbench-oz` and `bbench-o3`, into
+`userspace/programs/target/aarch64-breenix/<profile>/`. The rig uploads those
+four binaries over SSH.
 
 `linux-arm64.json` pins Linux: the Ubuntu 24.04 LTS arm64 cloud image from a
 dated release directory and its SHA-256 from that release's `SHA256SUMS`.
@@ -373,11 +390,83 @@ systems map the same number of bytes. The SCP rows move 8 MB.
 
 The audit's attribution rows (step 0.5) run on both systems:
 
-- getpid ×1M;
+- getpid ×1M, each call the `svc #0` instruction itself (`bu_sys::bench::getpid_syscall`),
+  so no libc wrapper stands between the loop and either kernel;
 - 64-byte malloc/free ×1M on 1 and 4 threads;
 - raw TCP of 32 MB in each direction between guest and host;
 - AES-256-GCM and HMAC-SHA256 from libbreenix's crypto, built at opt-level z
-  and at opt-level 3.
+  and at opt-level 3. libbreenix picks its ARMv8 AES and PMULL backend at run
+  time on Breenix and Linux alike (AT_HWCAP on Breenix, std's feature detection
+  elsewhere), and each AES receipt's `cpu_aes_pmull` metric says which one ran.
+
+Rows added by DEV-311(4):
+
+- `memory.anonymous-touch` touches 256 MiB of fresh anonymous memory a page at a
+  time from the bottom up, the order fault-ahead policies batch: it measures the
+  fault-batching policy. `memory.anonymous-touch-descending` touches the same pages
+  from the top down, so no fault lands just past the last one and each page takes its
+  own fault: it measures the cost of a fault. The sidecar's `receiptCounters` gives
+  each case's page faults: Linux's `/proc/vmstat` pgfault and the probe's own minflt,
+  Breenix's `/proc/stat` `mapping_faults`.
+- `disk.small-files-sync` times create, stat and unlink of 10,000 files and then
+  `sync(2)`, each in its own timer, summed: the sequence to the end of the work it
+  causes, on whatever CPU each kernel does it. The directories are synced before the
+  timers start. `disk.walk-teardown` removes the walk's tree and syncs, inside one
+  timer; the walk's tree is synced before the walk, so the walk and the teardown each
+  time only their own work. Both use `sync(2)` where DEV-311 names syncfs, because
+  Breenix has no syncfs; each guest has one writable storage filesystem, its root,
+  and BreenFS's sync waits for its deferred commit work as syncfs would.
+- Each phase of those two cases (populate, walk and teardown; create, stat, unlink
+  and sync) reads `/proc/stat` just before and after it, outside its timer, into the
+  receipt's `phases`. The sidecar's `receiptCounters` turns them into each phase's
+  busy and total CPU over the guest's four vCPUs, in milliseconds.
+- Each receipt also keeps `/proc/diskstats` and `/proc/vmstat` before and after
+  (Linux has them; Breenix does not), and the sidecar gives the root disk's reads,
+  writes, sectors and flushes per case.
+
+The Linux sidecar's `facts` record what its kernel does that Breenix's does not:
+`uname -r`, the command line, each `/sys/devices/system/cpu/vulnerabilities`
+entry, the transparent huge page setting, and the kernel config's digest and its
+hardening and preemption options.
+
+## Tables
+
+The rows report in five tables (ruling DEV-311(3)); `tables.TABLE_OF` assigns each
+row, and `test_geomean` fails when a row has no table.
+
+| Table | Rows | In the headline |
+| --- | --- | --- |
+| OS | process: fork-exec, getpid; memory: anonymous-touch, anonymous-touch-descending, driver-map-touch, copy-bytes, malloc-1t, malloc-4t; disk: sequential-write, sequential-read, small-files-sync, walk, walk-teardown, fsync; network: tcp-guest-to-host, tcp-host-to-guest | Yes: its geomean is the headline |
+| User-space compute | ssh.aes256-gcm-oz, -o3, ssh.hmac-sha256-oz, -o3 | No |
+| Toolchain | the nine compile rows, process.rustc-first-output | No |
+| SSH stack | ssh.round-trip, network.scp-upload, network.scp-download | No |
+| Phases | disk.create, disk.stat, disk.unlink, memory.driver-mmap, memory.driver-touch | No |
+
+The rule: a row is in the OS table when both systems run the same user code, only
+the kernel differs, and its timer runs to the end of the work the row causes. One
+row per distinct measurement: a row whose timed window lies inside another OS row's
+window is reported among the phases, not counted again (driver-mmap and driver-touch
+lie inside driver-map-touch; create, stat and unlink inside small-files-sync, and
+they end before the work they cause). Rows that compare toolchains (each system's
+own compiler, std and linker), user-space crypto, or the SSH servers (OpenSSH with
+PAM against bsshd) report in their own tables. `memory.copy` (retired) and
+`network.bsync-upload` (R240 only) report in no table.
+
+```sh
+python3 userland/bbench/geomean.py LINUX_SERIES BREENIX_SERIES \
+    [--before LINUX_SERIES BREENIX_SERIES]
+```
+
+prints the OS table's geomean as the headline, then each other table's. Each row's
+ratio is the one `breenix-pair-geomean.py` uses: a paired sitting's paired median
+(the median of its round ratios, Breenix over Linux for times and Linux over Breenix
+for throughput, from the sidecar's `paired.rows`), or for an unpaired run the ratio
+of the pooled medians, inverted for throughput. A table's geomean is
+exp(mean(log ratio)) over its rows. A paired sitting's 95% intervals are percentile
+bootstraps over its rounds: each of 10,000 iterations draws the rounds with
+replacement, one draw shared by the rows, and takes each row's median of the drawn
+ratios and each table's geomean of those. With `--before`, a row moved only when
+its two intervals do not overlap; otherwise it prints "no change".
 
 ## Series and provenance
 

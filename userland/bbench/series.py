@@ -67,9 +67,12 @@ def series_rows(groups, system, target, deferred=None, cache=None):
                 # A partly measured row says why its other attempts gave no time.
                 reason = (f"{len(samples) - len(times)} of {len(samples)} attempts failed: "
                           + ", ".join(errors))
-        elif samples:
+        elif samples and failures(samples):
             state = "failed"
             reason = ", ".join(failures(samples))
+        elif samples:
+            state = "deferred"
+            reason = "The receipts predate this row"
         elif row.case == "cargo-noop" and seed_failure:
             state = "failed"
             reason = f"Cargo no-op setup: {seed_failure}"
@@ -118,9 +121,12 @@ def paired_rows(linux, breenix, round_size):
             if not matched:
                 continue
             left, right = (
-                median(values((samples[name] for name in matched), row.fields, scale))
+                values((samples[name] for name in matched), row.fields, scale)
                 for samples in (reference, measured)
             )
+            if not left or not right:
+                continue
+            left, right = median(left), median(right)
             if left > 0 and right > 0 and math.isfinite(left) and math.isfinite(right):
                 pairs[str(number)] = right / left if direction == "lower" else left / right
 

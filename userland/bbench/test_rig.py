@@ -577,13 +577,27 @@ class CryptoOptLevels(unittest.TestCase):
         self.assertEqual(rig.probe_binary("aes-gcm-o3"), "bbench-o3")
         self.assertEqual(rig.probe_binary("getpid"), "bbench")
 
-    def test_both_workspaces_build_libbreenix_at_z_for_the_oz_rows(self):
+    def test_both_systems_build_bbench_with_one_recipe(self):
+        """DEV-311(4b): Linux builds bbench in userland/, Breenix in userspace/programs/.
+        Their bbench profiles must be the same tables and name every setting, so neither
+        release profile (userland's keeps overflow checks on) reaches bbench, and no
+        release override for one of bbench's crates rides in through `inherits`."""
         import tomllib
+        names = ("bbench", "bbench-oz", "bbench-o3")
+        crates = {"bbench", "bu-sys", "libbreenix", "gpu-abi", "input-abi", "breengel-abi"}
+        recipes = []
         for manifest in ("userland/Cargo.toml", "userspace/programs/Cargo.toml"):
             profiles = tomllib.loads((rig.ROOT / manifest).read_text())["profile"]
-            self.assertEqual(profiles["bench-oz"]["inherits"], "release", manifest)
-            self.assertEqual(profiles["bench-oz"]["package"]["libbreenix"]["opt-level"], "z",
-                             manifest)
+            recipes.append({name: profiles[name] for name in names})
+            leaked = (set(profiles["release"].get("package", {})) & crates
+                      - set(profiles["bbench"].get("package", {})))
+            self.assertEqual(leaked, set(), manifest)
+        self.assertEqual(recipes[0], recipes[1])
+        bbench = recipes[0]["bbench"]
+        for setting in ("opt-level", "lto", "panic", "codegen-units", "debug", "debug-assertions",
+                        "overflow-checks", "incremental"):
+            self.assertIn(setting, bbench)
+        self.assertEqual(recipes[0]["bbench-oz"]["package"]["libbreenix"]["opt-level"], "z")
         self.assertIn(rig.BREENIX_OZ / "bbench", rig.BREENIX_ARTIFACTS)
 
 
