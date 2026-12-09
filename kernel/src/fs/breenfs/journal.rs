@@ -82,6 +82,8 @@ pub mod fallback {
     pub static COUNTS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
     pub fn note(reason: usize) {
         COUNTS[reason].fetch_add(1, Ordering::Relaxed);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        crate::profile::work_count(crate::profile::WORK_SF + crate::profile::SF_FB + reason);
     }
 }
 
