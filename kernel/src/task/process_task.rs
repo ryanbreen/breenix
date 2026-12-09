@@ -322,6 +322,28 @@ impl PendingProcessReclaim {
         })
     }
 
+    /// `reclaim_bounded`, timed and its outcome counted for the profiling
+    /// instrument (`process::stage`) on ARM64.
+    fn reclaim_step(&mut self, frame_budget: u32) -> crate::memory::process_memory::RetireProgress {
+        #[cfg(target_arch = "aarch64")]
+        {
+            use crate::process::stage;
+            let mut lap = stage::Lap::start();
+            let progress = self.reclaim_bounded(frame_budget);
+            lap.lap(stage::RECLAIM_STEP);
+            stage::work_count(
+                if progress == crate::memory::process_memory::RetireProgress::Complete {
+                    stage::RECLAIM_DONE
+                } else {
+                    stage::RECLAIM_REQUEUE
+                },
+            );
+            progress
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        self.reclaim_bounded(frame_budget)
+    }
+
     fn reclaim_bounded(&mut self, frame_budget: u32) -> crate::memory::process_memory::RetireProgress {
         use crate::memory::process_memory::RetireProgress;
 
@@ -1918,6 +1940,17 @@ fn boot_note_watched_reclaim(pid: u64) {
 }
 
 fn record_root_blocker(blocker: RootBlocker) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::process::stage;
+        stage::work_count(match blocker {
+            RootBlocker::Epoch => stage::RECLAIM_EPOCH,
+            RootBlocker::Hardware => stage::RECLAIM_HARDWARE,
+            RootBlocker::Shadow => stage::RECLAIM_SHADOW,
+            RootBlocker::Cached => stage::RECLAIM_CACHED,
+            RootBlocker::LiveRow => stage::RECLAIM_LIVE_ROW,
+        });
+    }
     match blocker {
         RootBlocker::Epoch => {
             crate::trace_count!(crate::tracing::providers::teardown::ROOT_PROOF_BLOCKED_EPOCH);
@@ -2188,7 +2221,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                     } else {
                         push_pending_or_abandon(reclaim, None);
                     }
-                } else if reclaim.reclaim_bounded(if boot_test_owned {
+                } else if reclaim.reclaim_step(if boot_test_owned {
                     crate::memory::process_memory::RETIRE_FRAME_BUDGET
                 } else if pressured {
                     u32::MAX

@@ -224,7 +224,39 @@ pub const WORK_DENTS_W_ENTER: usize = WORK_CAL_PREEMPT + 46;
 pub const WORK_DENTS_W_WALK: usize = WORK_CAL_PREEMPT + 47;
 pub const WORK_DENTS_W_LEAVE: usize = WORK_CAL_PREEMPT + 48;
 pub const WORK_DENTS_W_SINK: usize = WORK_CAL_PREEMPT + 49;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 50;
+/// A fork's stages in `sys_fork_aarch64`, in order (`process::stage`).
+pub const WORK_FORK_LOOKUP: usize = WORK_CAL_PREEMPT + 50;
+pub const WORK_FORK_DRAIN: usize = WORK_CAL_PREEMPT + 51;
+pub const WORK_FORK_TABLE: usize = WORK_CAL_PREEMPT + 52;
+pub const WORK_FORK_ADMIT: usize = WORK_CAL_PREEMPT + 53;
+pub const WORK_FORK_BEGIN: usize = WORK_CAL_PREEMPT + 54;
+pub const WORK_FORK_COPY: usize = WORK_CAL_PREEMPT + 55;
+pub const WORK_FORK_FINISH: usize = WORK_CAL_PREEMPT + 56;
+pub const WORK_FORK_SPAWN: usize = WORK_CAL_PREEMPT + 57;
+/// An exec's stages in `sys_exec_aarch64`: path and argument copies, the
+/// image read, the new image's preparation, the commit, and the rest.
+pub const WORK_EXEC_ARGS: usize = WORK_CAL_PREEMPT + 58;
+pub const WORK_EXEC_IMAGE: usize = WORK_CAL_PREEMPT + 59;
+pub const WORK_EXEC_PREPARE: usize = WORK_CAL_PREEMPT + 60;
+pub const WORK_EXEC_COMMIT: usize = WORK_CAL_PREEMPT + 61;
+pub const WORK_EXEC_TAIL: usize = WORK_CAL_PREEMPT + 62;
+/// An exit's stages in `sys_exit_aarch64` up to its switch away.
+pub const WORK_EXIT_ROW: usize = WORK_CAL_PREEMPT + 63;
+pub const WORK_EXIT_ROOT: usize = WORK_CAL_PREEMPT + 64;
+pub const WORK_EXIT_THREAD: usize = WORK_CAL_PREEMPT + 65;
+pub const WORK_EXIT_LAST: usize = WORK_CAL_PREEMPT + 66;
+/// Process reclamation: a selected receipt's bounded step (timed), receipts
+/// completed and requeued on their budget (counts), and proofs blocked by
+/// each root blocker (counts).
+pub const WORK_RECLAIM_STEP: usize = WORK_CAL_PREEMPT + 67;
+pub const WORK_RECLAIM_DONE: usize = WORK_CAL_PREEMPT + 68;
+pub const WORK_RECLAIM_REQUEUE: usize = WORK_CAL_PREEMPT + 69;
+pub const WORK_RECLAIM_EPOCH: usize = WORK_CAL_PREEMPT + 70;
+pub const WORK_RECLAIM_HARDWARE: usize = WORK_CAL_PREEMPT + 71;
+pub const WORK_RECLAIM_SHADOW: usize = WORK_CAL_PREEMPT + 72;
+pub const WORK_RECLAIM_CACHED: usize = WORK_CAL_PREEMPT + 73;
+pub const WORK_RECLAIM_LIVE_ROW: usize = WORK_CAL_PREEMPT + 74;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 75;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -368,6 +400,31 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "dents.w.walk",
     "dents.w.leave",
     "dents.w.sink",
+    "fork.lookup",
+    "fork.drain",
+    "fork.table",
+    "fork.admit",
+    "fork.begin",
+    "fork.copy",
+    "fork.finish",
+    "fork.spawn",
+    "exec.args",
+    "exec.image",
+    "exec.prepare",
+    "exec.commit",
+    "exec.tail",
+    "exit.row",
+    "exit.root",
+    "exit.thread",
+    "exit.last",
+    "reclaim.step",
+    "reclaim.done",
+    "reclaim.requeue",
+    "reclaim.epoch",
+    "reclaim.hardware",
+    "reclaim.shadow",
+    "reclaim.cached",
+    "reclaim.live-row",
 ];
 const _: () = {
     let mut slot = 0;
