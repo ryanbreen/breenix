@@ -471,35 +471,36 @@ pub fn stat_path(path: &str, statbuf: u64) -> Option<SyscallResult> {
         Ok(0)
     })()))
 }
-pub fn mmap_fd(
-    fd: i32,
+pub(crate) fn mmap_source(
+    descriptor: &FileDescriptor,
+    prot: Protection,
+    flags: MmapFlags,
+) -> Option<Result<Arc<dyn IpcFile>, u64>> {
+    let FdKind::Ipc(file) = &descriptor.kind else {
+        return None;
+    };
+    if !file.as_any().is::<ShmFile>() {
+        return None;
+    }
+    if !descriptor.readable()
+        || (prot.contains(Protection::WRITE)
+            && flags.contains(MmapFlags::SHARED)
+            && !descriptor.writable())
+    {
+        return Some(Err(errno::EACCES as u64));
+    }
+    Some(Ok(file.clone()))
+}
+
+pub(crate) fn mmap_shm(
+    file: Arc<dyn IpcFile>,
     addr: u64,
     len: u64,
     prot: Protection,
     flags: MmapFlags,
     offset: u64,
-) -> Option<SyscallResult> {
-    let tid = super::memory_common::get_current_thread_id()?;
-    let file = {
-        let guard = crate::process::manager();
-        let (_, process) = guard.as_ref()?.find_process_by_thread(tid)?;
-        let descriptor = process.fd_table.get(fd)?;
-        let FdKind::Ipc(file) = &descriptor.kind else {
-            return None;
-        };
-        if !file.as_any().is::<ShmFile>() {
-            return None;
-        }
-        if !descriptor.readable()
-            || (prot.contains(Protection::WRITE)
-                && flags.contains(MmapFlags::SHARED)
-                && !descriptor.writable())
-        {
-            return Some(SyscallResult::Err(errno::EACCES as u64));
-        }
-        file.clone()
-    };
-    Some(result((|| {
+) -> SyscallResult {
+    result((|| {
         let kind = flags.bits() & 3;
         if kind == 0 {
             return Err(errno::EINVAL as u64);
@@ -548,7 +549,7 @@ pub fn mmap_fd(
             MappingOrigin::Mmap,
             flags.contains(MmapFlags::PRIVATE) || file.writable,
         )
-    })()))
+    })())
 }
 
 pub fn access_path(

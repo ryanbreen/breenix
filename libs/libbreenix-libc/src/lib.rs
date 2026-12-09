@@ -1571,6 +1571,12 @@ pub unsafe extern "C" fn clock_gettime(clk_id: i32, tp: *mut u8) -> i32 {
         return -1;
     }
 
+    if let Some(time) = libbreenix::time::try_clock_gettime(clk_id as u32) {
+        // The C contract requires a writable struct timespec at tp.
+        tp.cast::<libbreenix::Timespec>().write(time);
+        return 0;
+    }
+
     // The timespec struct matches between C and kernel (tv_sec: i64, tv_nsec: i64)
     let result = libbreenix::raw::syscall2(
         libbreenix::syscall::nr::CLOCK_GETTIME,

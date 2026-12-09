@@ -36,6 +36,14 @@ pub extern "C" fn _start() -> ! {
 extern "C" fn runtime_entry(stack_ptr: *const u64) -> ! {
     let argc = unsafe { *stack_ptr as usize };
     let argv = unsafe { stack_ptr.add(1) as *const *const u8 };
+    #[cfg(target_os = "breenix")]
+    unsafe {
+        let mut envp = argv.add(argc + 1);
+        while !envp.read().is_null() {
+            envp = envp.add(1);
+        }
+        crate::time::init_clock_from_auxv(envp.add(1).cast());
+    }
     let exit_code = unsafe { main(argc, argv) };
     exit(exit_code);
 }
