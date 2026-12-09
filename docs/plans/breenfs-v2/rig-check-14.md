@@ -221,6 +221,37 @@ for the swap, or applying the frozen list where it is cheaper, would remove both
 the teardown's share; it touches the install and replay protocol (design 6.1), so it needs its
 own reading of the worker's swap and wake-ups before any change.
 
+## Round c: the walk times the walk (DEV-325(2))
+
+Ruling DEV-325(2): the walk does not cause its fixture's creates, so disk.walk times the walk and
+the work the walk causes, with the fixture synced, untimed, before the timed walk on both
+systems. The instrument is its own commit (528df3d30, probe version 6), and RIG.md records the
+argument under disk.walk.
+
+Deviation from the ruling: the fixture already ended with one untimed sync(2) (`settle` in
+`io_work::walk`), so the instrument adds a second. By code reading, one sync does not land the
+fixture on Breenix. `finish_publication` wakes N's sync receipts once N is installed. When
+N+1 logged records while N was frozen, the worker then replays them onto N's next view
+without the mount lock and swaps that view in (`replay_off_lock`). Until the swap, the open
+view is N+1's scratch fork, which lacks N's front-end list. The second sync asks for N+1, and
+`commit_generation`'s freeze loop finishes a pending replay (`replay_away`) before it freezes
+N+1, so the walk starts after the swap. On Linux the second sync follows a sync that already
+wrote the fixture.
+
+### Predictions for sitting c (written before it)
+
+Before: origin/main 429506d58 plus the instrument commit alone. After: this branch's head.
+Both halves run probe version 6.
+
+- disk.walk: no change, both halves at about 1.0-1.1, with each of the after half's 24 walks
+  under 2 ms. Breenix's walk CPU about 2 ms in both halves (sitting b: 5.0 after).
+- disk.walk-teardown: down or no change. 0 of the after half's 24 teardowns apply the
+  fixture's frozen list, so 0 fall in sitting b's 95-101 ms band, and the after half's teardown
+  CPU is at or below the before half's (sitting b: 72 before, 67 after).
+- disk.small-files-sync: down, to 1.3-1.8, as in sitting b; the instrument does not touch it.
+- disk.create and disk.unlink: no change.
+- No row moves up.
+
 ## Gate and checks
 
 - ARM64 service-sequence gate, one boot on the max profile at 5bac4a693: structure preflight
