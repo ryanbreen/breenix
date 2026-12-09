@@ -1277,21 +1277,39 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let Some(staged) = self.staged.as_ref().filter(|staged| staged.touches(tag, lower, upper)) else {
             return btree::visit_range(&self.txn.view(), self.tree(ino).root, lower, upper, visit);
         };
-        let mut items = btree::range(&self.txn.view(), self.tree(ino).root, lower, upper)?;
-        for edit in staged.edits.iter().filter(|edit| edit.tag == tag && (lower..=upper).contains(&edit.key)) {
-            let at = items.binary_search_by_key(&edit.key, |(key, _)| *key);
-            match (&edit.value, at) {
-                (Some(value), Ok(i)) => items[i].1 = format::copied(value)?,
-                (Some(value), Err(i)) => {
-                    items.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-                    items.insert(i, (edit.key, format::copied(value)?));
+        // Merge each staged key's last edit into the stored range as it
+        // streams, so a visitor that stops early (a cookie lookup in a
+        // directory over the cookie cache) reads no further and copies no
+        // stored item (#3653 review).
+        let in_range = |edit: &&StagedEdit| edit.tag == tag && (lower..=upper).contains(&edit.key);
+        let mut edits: Vec<(Key, usize, Option<&[u8]>)> = Vec::new();
+        edits.try_reserve_exact(staged.edits.iter().filter(in_range).count()).map_err(|_| Error::ENOMEM)?;
+        edits.extend(staged.edits.iter().enumerate().filter(|(_, edit)| in_range(edit))
+            .map(|(at, edit)| (edit.key, at, edit.value.as_deref())));
+        edits.sort_unstable_by_key(|&(key, at, _)| (key, core::cmp::Reverse(at)));
+        edits.dedup_by_key(|&mut (key, _, _)| key);
+        let mut next = 0;
+        let mut open = true;
+        btree::visit_range(&self.txn.view(), self.tree(ino).root, lower, upper, &mut |key, bytes| {
+            while let Some(&(staged_key, _, value)) = edits.get(next).filter(|edit| edit.0 < key) {
+                next += 1;
+                if let Some(value) = value {
+                    if !visit(staged_key, value)? { open = false; return Ok(false); }
                 }
-                (None, Ok(i)) => { items.remove(i); }
-                (None, Err(_)) => {}
             }
-        }
-        for (key, value) in &items {
-            if !visit(*key, value)? { break; }
+            let value = match edits.get(next) {
+                Some(&(staged_key, _, value)) if staged_key == key => { next += 1; value }
+                _ => Some(bytes),
+            };
+            match value {
+                Some(value) if !visit(key, value)? => { open = false; Ok(false) }
+                _ => Ok::<_, Error>(true),
+            }
+        })?;
+        for &(key, _, value) in edits[next..].iter().filter(|_| open) {
+            if let Some(value) = value {
+                if !visit(key, value)? { break; }
+            }
         }
         Ok(())
     }
