@@ -367,6 +367,7 @@ const FLOOR_ANCHORS: &[(&str, &str, usize)] = &[
 // surviving x86-64 fbmmap producer stays pinned alongside ordinary mmap.
 const DESCENT_ANCHORS: &[(&str, &str, usize)] = &[
     ("kernel/src/syscall/mmap.rs", "sys_mmap", 1),
+    ("kernel/src/syscall/mmap.rs", "map_lazy_private", 1),
     ("kernel/src/syscall/graphics.rs", "fbmmap", 1),
 ];
 const PRODUCER_FILES: &[&str] = &[
