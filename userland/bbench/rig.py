@@ -41,6 +41,7 @@ import tomllib
 import urllib.request
 from zoneinfo import ZoneInfo
 
+import receipt_counters
 from series import atomic_write, paired_rows, series_id_problems, write_series
 from tables import collect_receipts
 from workloads import SELFHOST, cargo_build, samples_for, selfhost_build
@@ -122,13 +123,23 @@ BREENIX_TARGET = f"{BREENIX_TOOLCHAIN}/targets/aarch64-breenix.json"
 FORK = json.loads((ROOT / "toolchain/rust-host/k5/aarch64.json").read_text())["fork_commit"]
 FORK_AHEAD = 16  # commits of FORK past FORK_BASE (see FORK_BASE)
 BREENIX_RELEASE = ROOT / "userspace/programs/target/aarch64-breenix/release"
-BREENIX_O3 = ROOT / "userspace/programs/target/bench-o3/aarch64-breenix/release"
+# bbench's three builds, with the profiles Linux builds it with (userland/Cargo.toml):
+# as shipped, with libbreenix (the crypto) at opt-level z, and at opt-level 3 throughout.
+BREENIX_BBENCH = ROOT / "userspace/programs/target/aarch64-breenix/bbench"
+BREENIX_OZ = ROOT / "userspace/programs/target/aarch64-breenix/bbench-oz"
+BREENIX_O3 = ROOT / "userspace/programs/target/aarch64-breenix/bbench-o3"
 BREENIX_KEY = BREENIX_CACHE / "test-ssh/id_ed25519"
-# bbench with libbreenix (the crypto) at opt-level z, for the -oz crypto rows.
-BREENIX_OZ = ROOT / "userspace/programs/target/aarch64-breenix/bench-oz"
-BREENIX_ARTIFACTS = (BREENIX_KERNEL, BREENIX_IMAGE, BREENIX_RELEASE / "bbench",
-                     BREENIX_RELEASE / "bbench-exit", BREENIX_OZ / "bbench",
-                     BREENIX_O3 / "bbench")
+# Each probe binary by the name the rig uploads it under, on both systems.
+BREENIX_PROBES = {"bbench": BREENIX_BBENCH / "bbench", "bbench-exit": BREENIX_BBENCH / "bbench-exit",
+                  "bbench-oz": BREENIX_OZ / "bbench", "bbench-o3": BREENIX_O3 / "bbench"}
+BREENIX_ARTIFACTS = (BREENIX_KERNEL, BREENIX_IMAGE, *BREENIX_PROBES.values())
+# The Linux guest's builds: target directory, then each probe's path in it. bbench-exit
+# links statically and without PIE, as Breenix's does, so fork-exec execs the same kind
+# of image on both systems (DEV-311(4c)).
+LINUX_TRIPLE = "aarch64-unknown-linux-gnu"
+LINUX_STATIC_FLAGS = "-C target-feature=+crt-static -C relocation-model=static"
+LINUX_PROBES = {"bbench": "bbench/bbench", "bbench-exit": f"static/{LINUX_TRIPLE}/bbench/bbench-exit",
+                "bbench-oz": "bbench-oz/bbench", "bbench-o3": "bbench-o3/bbench"}
 # build-breenix records the commit and each artifact's SHA-256; run refuses anything else.
 BUILD_STAMP = WORKTREE_CACHE / "build.json"
 # The rustc,cargo suite boot's builds (scripts/boot-interactive.sh) before the image.
@@ -151,7 +162,8 @@ LINUX_KEY = CACHE / "rig-ssh/id_ed25519"
 
 COMPILE = ("rustc-version", "hello-object", "cargo-noop", "yes-dev-box", "yes-release")
 # Riskiest last: a guest that falls over in the disk rows has run everything else.
-CASES = (*COMPILE, *SELFHOST, "fork-exec", "getpid", "malloc-1t", "malloc-4t", "anonymous", "file-map",
+CASES = (*COMPILE, *SELFHOST, "fork-exec", "getpid", "malloc-1t", "malloc-4t", "anonymous",
+         "anonymous-descending", "file-map",
          "copy-bytes", "aes-gcm-oz", "aes-gcm-o3", "hmac-sha256-oz", "hmac-sha256-o3", "network",
          "tcp-send", "tcp-recv", "fsync", "small-files", "walk", "sequential")
 SKIP = {"breenix": set(), "linux": set()}
@@ -186,6 +198,33 @@ def schedule(cases, count, systems, skip):
 def sha256(path):
     with open(path, "rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+ELF_TYPES = {1: "REL", 2: "EXEC", 3: "DYN", 4: "CORE"}
+
+
+def probe_identity(path):
+    """A probe binary's SHA-256, size, ELF type (EXEC: not position-independent) and
+    program interpreter (None: linked statically), from its ELF64 little-endian
+    header and program headers (System V ABI, ELF-64 Object File Format)."""
+    data = Path(path).read_bytes()
+    identity = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        identity["elf"] = None
+        return identity
+    e_type = int.from_bytes(data[16:18], "little")
+    phoff = int.from_bytes(data[32:40], "little")
+    phentsize = int.from_bytes(data[54:56], "little")
+    phnum = int.from_bytes(data[56:58], "little")
+    interpreter = None
+    for index in range(phnum):
+        header = data[phoff + index * phentsize:phoff + (index + 1) * phentsize]
+        if int.from_bytes(header[0:4], "little") == 3:  # PT_INTERP
+            offset = int.from_bytes(header[8:16], "little")
+            size = int.from_bytes(header[32:40], "little")
+            interpreter = data[offset:offset + size].rstrip(b"\0").decode(errors="replace")
+    identity["elf"] = {"type": ELF_TYPES.get(e_type, str(e_type)), "interpreter": interpreter}
+    return identity
 
 
 def download(url, destination):
@@ -649,6 +688,8 @@ class Rig:
         # The verified build record and the run's clones of its artifacts (boot()).
         self.build = None
         self.inputs = {}
+        # Each system's probe binaries by upload name: digest, size and ELF kind.
+        self.probes = {system: {} for system in SYSTEMS}
         self.started = datetime.now(timezone.utc).replace(microsecond=0)
 
     def bin(self, system, name):
@@ -667,6 +708,9 @@ class Rig:
             self.build, self.inputs = snapshot_inputs(BUILD_STAMP, commit, BREENIX_ARTIFACTS,
                                                       self.run_dir / "inputs")
             self.inputs.pop(BREENIX_IMAGE).rename(disk)
+        self.probes["breenix"] = {name: probe_identity(self.inputs[artifact])
+                                  for name, artifact in BREENIX_PROBES.items()
+                                  if artifact in self.inputs}
         self.guests["breenix"] = Guest("breenix", self.run_dir, disk, self.args.headed,
                                         kernel=self.inputs[BREENIX_KERNEL])
         linux_disk = self.run_dir / "linux-disk.raw"
@@ -707,10 +751,7 @@ class Rig:
         root = self.check_root(system)
         guest.ssh(["/bin/mkdir", "-p", f"{home}/bbench/bin", data, reports, f"{home}/bbench/net"])
         if system == "breenix":
-            for artifact, name in ((BREENIX_RELEASE / "bbench", "bbench"),
-                                   (BREENIX_RELEASE / "bbench-exit", "bbench-exit"),
-                                   (BREENIX_OZ / "bbench", "bbench-oz"),
-                                   (BREENIX_O3 / "bbench", "bbench-o3")):
+            for name, artifact in BREENIX_PROBES.items():
                 # The run's verified clone, on the first boot and each restart.
                 source = self.inputs[artifact]
                 result = guest.scp(source, guest.remote(f"{home}/bbench/bin/{name}"))
@@ -719,26 +760,44 @@ class Rig:
                 if sha256(source) != guest.ssh(["/bin/sha256sum", f"{home}/bbench/bin/{name}"]
                                                ).stdout.decode().split()[0]:
                     raise RuntimeError(f"breenix: {name} arrived damaged")
-            guest.ssh(["/bin/chmod", "755", *(f"{home}/bbench/bin/{name}"
-                                              for name in ("bbench", "bbench-exit", "bbench-oz",
-                                                           "bbench-o3"))])
+            guest.ssh(["/bin/chmod", "755", *(f"{home}/bbench/bin/{name}" for name in BREENIX_PROBES)])
         self.sync_source(guest)
         if system == "linux":
-            cargo = (f"cd {home}/src/userland && PATH={LINUX_TOOLCHAIN}:/usr/bin:/bin "
-                     f"{LINUX_TOOLCHAIN}/cargo build -q --offline --frozen -p bbench")
-            guest.ssh(f"{cargo} --profile release --target-dir {home}/bbench/target", timeout=1800)
-            guest.ssh(f"{cargo} --profile bench-oz --target-dir {home}/bbench/target", timeout=1800)
-            guest.ssh(f"{cargo} --profile bench-o3 --target-dir {home}/bbench/target", timeout=1800)
-            guest.ssh(f"cp {home}/bbench/target/release/bbench {home}/bbench/target/release/bbench-exit "
-                      f"{home}/bbench/bin/ && cp {home}/bbench/target/bench-oz/bbench "
-                      f"{home}/bbench/bin/bbench-oz && cp {home}/bbench/target/bench-o3/bbench "
-                      f"{home}/bbench/bin/bbench-o3")
+            self.build_linux_probes(guest)
         fixture = f"{home}/bbench/fixture.bin"
         made = self.bbench(system, f"{self.args.run}-fixture-boot{guest.boots}",
                            ["fixture", fixture, FIXTURE_BYTES])
         if made["error"]:
             raise RuntimeError(f"{system}: fixture: {made['error']}")
         self.roots[system][guest.boots] = root
+
+    def build_linux_probes(self, guest):
+        """Build bbench in the Linux guest with the bbench profiles Breenix's build uses
+        (userland/Cargo.toml), and bbench-exit linked statically without PIE; install
+        each under the name the rig runs, and copy it back for its digest and ELF kind."""
+        home = guest.home
+        target = f"{home}/bbench/target"
+
+        def cargo(*words, env=""):
+            return (f"cd {home}/src/userland && {env} PATH={LINUX_TOOLCHAIN}:/usr/bin:/bin "
+                    f"{LINUX_TOOLCHAIN}/cargo build -q --offline --frozen -p bbench "
+                    + " ".join(words))
+
+        for profile in ("bbench", "bbench-oz", "bbench-o3"):
+            guest.ssh(cargo("--profile", profile, "--target-dir", target), timeout=1800)
+        guest.ssh(cargo("--profile", "bbench", "--bin", "bbench-exit", "--target", LINUX_TRIPLE,
+                        "--target-dir", f"{target}/static",
+                        env=f"RUSTFLAGS={shlex.quote(LINUX_STATIC_FLAGS)}"), timeout=1800)
+        guest.ssh(" && ".join(f"cp {target}/{path} {home}/bbench/bin/{name}"
+                              for name, path in LINUX_PROBES.items()))
+        copies = self.run_dir / "linux-probes"
+        copies.mkdir(exist_ok=True)
+        for name in LINUX_PROBES:
+            local = copies / name
+            result = guest.scp(guest.remote(f"{home}/bbench/bin/{name}"), local)
+            if result.returncode:
+                raise RuntimeError(f"linux: copying {name} back failed: {result.stderr!r}")
+            self.probes["linux"][name] = probe_identity(local)
 
     def sync_source(self, guest):
         manifest = tomllib.loads((ROOT / "libs/libbreenix/Cargo.toml").read_text())
@@ -839,6 +898,7 @@ class Rig:
             "malloc-1t": lambda: ["malloc", 1, 1_000_000],
             "malloc-4t": lambda: ["malloc", 4, 1_000_000],
             "anonymous": lambda: ["anonymous"],
+            "anonymous-descending": lambda: ["anonymous", "descending"],
             "file-map": lambda: ["file-map", f"{home}/bbench/fixture.bin"],
             "copy-bytes": lambda: ["copy-bytes"],
             "aes-gcm-oz": lambda: ["aes-gcm", CRYPTO_BYTES],
@@ -1074,9 +1134,25 @@ class Rig:
         if not guest.alive():
             return {}
         if system == "linux":
-            kernel = guest.ssh("uname -srv", check=False).stdout.decode().strip()
-            toolchain = guest.ssh(f"{LINUX_TOOLCHAIN}/rustc -V", check=False).stdout.decode().strip()
-            return {"kernel": kernel, "toolchain": toolchain}
+            def read(command):
+                return guest.ssh(command, check=False).stdout.decode(errors="replace").strip()
+
+            kernel = read("uname -srv")
+            toolchain = read(f"{LINUX_TOOLCHAIN}/rustc -V")
+            # What the guest kernel does on each entry and exit that Breenix's does not
+            # (DEV-311(4f)): its mitigations, its command line and its build options.
+            vulnerabilities = dict(line.split(":", 1) for line in read(
+                "grep -H . /sys/devices/system/cpu/vulnerabilities/*").splitlines() if ":" in line)
+            return {"kernel": kernel, "toolchain": toolchain, "release": read("uname -r"),
+                    "commandLine": read("cat /proc/cmdline"),
+                    "vulnerabilities": {path.rsplit("/", 1)[-1]: state.strip()
+                                        for path, state in vulnerabilities.items()},
+                    "transparentHugepages": read(
+                        "cat /sys/kernel/mm/transparent_hugepage/enabled"),
+                    "configSha256": read("sha256sum /boot/config-$(uname -r)").split(" ")[0],
+                    "config": read("grep -E '^CONFIG_(ARM64_PTR_AUTH|ARM64_BTI|INIT_STACK|"
+                                   "MITIGATE|PREEMPT|HZ|RANDOMIZE|ARM64_E0PD|HARDENED)' "
+                                   "/boot/config-$(uname -r)").splitlines()}
         identity = guest.ssh([f"{BREENIX_TOOLCHAIN}/bin/rustc", "-vV"], check=False)
         return {"rustc": identity.stdout.decode(errors="replace").splitlines()}
 
@@ -1127,6 +1203,10 @@ class Rig:
             "notes": self.notes[system], "facts": facts,
             "rootFilesystem": {"filesystem": ROOT_CACHE[system],
                                "mounts": getattr(self, "roots", {}).get(system, {})},
+            # The probe binaries this system ran, each built with the bbench profiles.
+            "probes": getattr(self, "probes", {}).get(system, {}),
+            # Per case: CPU over the guest's vCPUs per phase, page faults and disk requests.
+            "receiptCounters": receipt_counters.summarize(groups),
         }
         if system == "linux":
             provenance["image"] = PIN

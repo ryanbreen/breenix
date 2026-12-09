@@ -1696,7 +1696,7 @@ fn generate_slabinfo() -> Result<String, i32> {
 /// Generate /proc/stat content (kernel activity counters)
 fn generate_stat() -> Result<String, i32> {
     use crate::tracing::providers::counters::{
-        COW_FAULT_TOTAL, CTX_SWITCH_TOTAL, EXEC_TOTAL, FORK_TOTAL, GPU_BYTES_UPLOADED,
+        COW_FAULT_TOTAL, CTX_SWITCH_TOTAL, MAPPING_FAULT_TOTAL, EXEC_TOTAL, FORK_TOTAL, GPU_BYTES_UPLOADED,
         GPU_FULL_UPLOADS, GPU_PARTIAL_UPLOADS, IDLE_TICK_TOTAL, IRQ_TOTAL, SYSCALL_TOTAL,
         TIMER_TICK_TOTAL,
     };
@@ -1730,6 +1730,7 @@ fn generate_stat() -> Result<String, i32> {
          forks {}\n\
          execs {}\n\
          cow_faults {}\n\
+         mapping_faults {}\n\
          gpu_bytes {}\n\
          gpu_full {}\n\
          gpu_partial {}\n",
@@ -1745,6 +1746,7 @@ fn generate_stat() -> Result<String, i32> {
         FORK_TOTAL.aggregate(),
         EXEC_TOTAL.aggregate(),
         COW_FAULT_TOTAL.aggregate(),
+        MAPPING_FAULT_TOTAL.aggregate(),
         GPU_BYTES_UPLOADED.aggregate(),
         GPU_FULL_UPLOADS.aggregate(),
         GPU_PARTIAL_UPLOADS.aggregate(),

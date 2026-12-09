@@ -15,6 +15,35 @@ type Metrics = BTreeMap<&'static str, u64>;
 
 const MIB: usize = 1024 * 1024;
 
+/// /proc/stat as it read just before and just after each named phase of a
+/// workload, so each phase's CPU over the guest's vCPUs is known on both systems,
+/// including work the kernel does on other CPUs meanwhile. The reads fall
+/// outside each phase's timer.
+#[derive(Default)]
+pub struct Phases(Vec<(&'static str, String, String)>);
+
+impl Phases {
+    pub fn run<T>(&mut self, name: &'static str, work: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let before = fs::read_to_string("/proc/stat").unwrap_or_default();
+        let result = work();
+        let after = fs::read_to_string("/proc/stat").unwrap_or_default();
+        self.0.push((name, before, after));
+        result
+    }
+
+    fn json(&self) -> String {
+        let fields = self
+            .0
+            .iter()
+            .map(|(name, before, after)| {
+                format!("{}:{{\"before\":{},\"after\":{}}}", json_string(name),
+                        json_string(before), json_string(after))
+            })
+            .collect::<Vec<_>>();
+        format!("{{{}}}", fields.join(","))
+    }
+}
+
 fn ns(start: Instant) -> u64 {
     start.elapsed().as_nanos() as u64
 }
@@ -47,6 +76,9 @@ fn counters() -> BTreeMap<&'static str, String> {
         "/proc/net/snmp",
         "/proc/net/netstat",
         "/proc/net/tcp_stats",
+        // Linux: the device's requests, sectors and flushes; system-wide page faults.
+        "/proc/diskstats",
+        "/proc/vmstat",
     ]
     .into_iter()
     .filter_map(|path| fs::read_to_string(path).ok().map(|value| (path, value)))
@@ -100,7 +132,7 @@ fn count(value: &str, max: usize) -> io::Result<usize> {
         .ok_or_else(|| invalid("count outside allowed range"))
 }
 
-fn workload(dir: &Path, args: &[String], metrics: &mut Metrics) -> io::Result<()> {
+fn workload(dir: &Path, args: &[String], metrics: &mut Metrics, phases: &mut Phases) -> io::Result<()> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     match words.as_slice() {
         ["command", ..] => command(&args[1..], metrics),
@@ -113,11 +145,19 @@ fn workload(dir: &Path, args: &[String], metrics: &mut Metrics) -> io::Result<()
             metrics.insert("children", loops as u64);
             Ok(())
         }
-        ["anonymous"] => {
+        // Ascending first touch, which fault-ahead policies batch, and descending,
+        // which no fault lands just past the previous one and so takes a fault per page.
+        ["anonymous", order @ ..] => {
+            let descending = match order {
+                [] => false,
+                ["descending"] => true,
+                _ => return Err(invalid("anonymous [descending]")),
+            };
             let size = 256 * MIB;
             let page = bench::page_size();
-            bench::touch_anonymous(size, page)?;
+            bench::touch_anonymous(size, page, descending)?;
             metrics.extend([
+                ("descending", u64::from(descending)),
                 ("bytes", size as u64),
                 ("pages_touched", (size / page) as u64),
                 ("page_bytes", page as u64),
@@ -134,6 +174,10 @@ fn workload(dir: &Path, args: &[String], metrics: &mut Metrics) -> io::Result<()
             let stride = 4096;
             metrics.insert("checksum", mapping.touch_read(stride));
             metrics.insert("touch_ns", ns(start));
+            // The row ends when the mapping is released, not when the last load lands.
+            let start = Instant::now();
+            drop(mapping);
+            metrics.insert("unmap_ns", ns(start));
             metrics.extend([
                 ("bytes", len as u64),
                 ("stride_bytes", stride as u64),
@@ -158,8 +202,8 @@ fn workload(dir: &Path, args: &[String], metrics: &mut Metrics) -> io::Result<()
             Ok(())
         }
         ["sequential", bytes] => io_work::sequential(dir, count(bytes, 1024 * MIB)?, metrics),
-        ["small-files", files] => io_work::small_files(dir, count(files, 10_000)?, metrics),
-        ["walk", files] => io_work::walk(dir, count(files, 10_000)?, metrics),
+        ["small-files", files] => io_work::small_files(dir, count(files, 10_000)?, metrics, phases),
+        ["walk", files] => io_work::walk(dir, count(files, 10_000)?, metrics, phases),
         ["fsync", calls] => io_work::sync_latency(dir, count(calls, 1000)?, metrics),
         ["getpid", loops] => attr_work::getpid(count(loops, 100_000_000)?, metrics),
         ["malloc", threads, loops] => {
@@ -204,7 +248,8 @@ fn run(args: &[String]) -> io::Result<bool> {
     let before = counters();
     let start = Instant::now();
     let mut metrics = Metrics::new();
-    let result = workload(&dir, workload_args, &mut metrics);
+    let mut phases = Phases::default();
+    let result = workload(&dir, workload_args, &mut metrics, &mut phases);
     let wall = ns(start);
     let after = counters();
     let cleanup = fs::remove_dir_all(dir);
@@ -218,9 +263,10 @@ fn run(args: &[String]) -> io::Result<bool> {
         .map(|arg| json_string(arg))
         .collect::<Vec<_>>();
     let report = format!(
-        "{{\"sample\":{},\"argv\":[{}],\"wall_ns\":{wall},\"metrics\":{},\"error\":{error},\"before\":{},\"after\":{}}}\n",
+        "{{\"sample\":{},\"argv\":[{}],\"wall_ns\":{wall},\"metrics\":{},\"error\":{error},\"before\":{},\"after\":{},\"phases\":{}}}\n",
         json_string(sample), argv.join(","), object(&metrics, u64::to_string),
         object(&before, |s| json_string(s)), object(&after, |s| json_string(s)),
+        phases.json(),
     );
     let mut file = File::options()
         .create_new(true)

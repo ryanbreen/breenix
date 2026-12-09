@@ -6,13 +6,13 @@
 use super::ct::ct_eq;
 use super::aes::{Aes128, Aes256};
 
-#[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+#[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
 mod arm;
 
 enum BlockCipher {
     Aes128(Aes128),
     Aes256(Aes256),
-    #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+    #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
     ArmAes256(arm::Aes256),
 }
 
@@ -21,7 +21,7 @@ impl BlockCipher {
         match self {
             Self::Aes128(cipher) => cipher.encrypt_blocks(blocks),
             Self::Aes256(cipher) => cipher.encrypt_blocks(blocks),
-            #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+            #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
             Self::ArmAes256(cipher) => cipher.encrypt_blocks(blocks),
         }
     }
@@ -137,19 +137,29 @@ impl AesGcm {
 
     /// Create AES-256-GCM with a 32-byte key (NIST SP 800-38D).
     pub fn new256(key: &[u8; 32]) -> Self {
-        #[cfg(all(target_arch = "aarch64", target_os = "breenix", feature = "std"))]
+        #[cfg(all(target_arch = "aarch64", feature = "std"))]
         if arm::available() {
-            // SAFETY: the kernel reports both AES and PMULL in AT_HWCAP.
+            // SAFETY: run-time detection reported both AES and PMULL.
             return unsafe { Self::new256_arm(key) };
         }
         Self::new256_software(key)
+    }
+
+    /// Whether this instance runs the ARMv8 AES and PMULL instructions rather
+    /// than the portable software path.
+    pub fn uses_cpu_instructions(&self) -> bool {
+        match self.cipher {
+            #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
+            BlockCipher::ArmAes256(_) => true,
+            _ => false,
+        }
     }
 
     fn new256_software(key: &[u8; 32]) -> Self {
         Self { cipher: BlockCipher::Aes256(Aes256::new(key)) }
     }
 
-    #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+    #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
     unsafe fn new256_arm(key: &[u8; 32]) -> Self {
         Self { cipher: BlockCipher::ArmAes256(unsafe { arm::Aes256::new(key) }) }
     }
@@ -166,7 +176,7 @@ impl AesGcm {
 
     /// CTR keystream from inc32(J0), four counter blocks per AES pass.
     fn apply_ctr(&self, j0: &[u8; 16], data: &mut [u8]) {
-        #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+        #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
         if let BlockCipher::ArmAes256(cipher) = &self.cipher {
             cipher.apply_ctr(j0, data);
             return;
@@ -188,7 +198,7 @@ impl AesGcm {
     }
 
     fn ghash(&self, h: &[u8; 16], aad: &[u8], data: &[u8]) -> [u8; 16] {
-        #[cfg(all(target_arch = "aarch64", any(test, all(target_os = "breenix", feature = "std"))))]
+        #[cfg(all(target_arch = "aarch64", any(test, feature = "std")))]
         if let BlockCipher::ArmAes256(cipher) = &self.cipher {
             return cipher.ghash(h, aad, data);
         }
@@ -293,6 +303,16 @@ mod tests {
         let mut plain = [1; 16];
         assert!(cipher.decrypt(&[0; 12], &[], &encrypted, &tag, &mut plain));
         assert_eq!(plain, [0; 16]);
+    }
+
+    // DEV-311(4a): the backend follows the CPU, not the target OS, so this host
+    // (not Breenix) takes the AES/PMULL path when it has them.
+    #[cfg(all(target_arch = "aarch64", feature = "std"))]
+    #[test]
+    fn new256_picks_the_cpu_backend_wherever_the_cpu_has_it() {
+        let detected = std::arch::is_aarch64_feature_detected!("aes")
+            && std::arch::is_aarch64_feature_detected!("pmull");
+        assert_eq!(AesGcm::new256(&[7; 32]).uses_cpu_instructions(), detected);
     }
 
     #[cfg(target_arch = "aarch64")]

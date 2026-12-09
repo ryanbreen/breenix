@@ -118,6 +118,7 @@ pub(crate) fn mapping_fault(
     absent: bool,
     from_user: bool,
 ) -> Resolution {
+    crate::tracing::providers::counters::MAPPING_FAULT_TOTAL.increment();
     let may_fill = regime.mode == FaultMode::Sleepable;
     let mut fill = None;
     let resolution = resolve(regime, space, from_user, |mapping| {
