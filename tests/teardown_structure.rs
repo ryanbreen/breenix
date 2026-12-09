@@ -7898,10 +7898,15 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
     let reserve = map.find(".try_reserve_page(page_addr)").ok_or(())?;
     // The reservation makes every level of the page's record path, each by a
     // fallible allocation, so the insert after the frame reference cannot fail.
+    //
+    // DEV-315: below the root each level is `LeafNode::child`, which makes
+    // its slot by the same `leaf_slot` and marks it in the node's occupancy.
     let reserve_page = function_body(process_memory, "try_reserve_page");
     let slot = function_body(process_memory, "leaf_slot");
-    if !reserve_page.contains("leaf_slot(&mut leaf_slot(&mut self.root)?.slots[root])?")
-        || !reserve_page.contains("leaf_slot(&mut leaf_slot(&mut gigs.slots[gig])?.slots[span])?")
+    let child = function_body(process_memory, "child");
+    if !reserve_page.contains("leaf_slot(&mut self.root)?.child(root)?.child(gig)?.child(span)?;")
+        || !child.contains("let child = leaf_slot(&mut slots[index])?;")
+        || !child.contains("occupied.set(index);")
         || !slot.contains("Box::<T>::try_new_zeroed().map_err(")
         || !slot.contains("slot.insert(node)")
     {
@@ -13341,16 +13346,25 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     );
     assert!(validate_leaf_custody(&no_leaf_reserve).is_err());
     let hollow_leaf_reserve = process_memory.replacen(
-        "leaf_slot(&mut leaf_slot(&mut gigs.slots[gig])?.slots[span])?;",
-        "",
+        "leaf_slot(&mut self.root)?.child(root)?.child(gig)?.child(span)?;",
+        "leaf_slot(&mut self.root)?.child(root)?;",
         1,
     );
+    assert_ne!(hollow_leaf_reserve, process_memory, "hollow leaf reserve mutation must apply");
     let hollow_leaf_reserve = with_replaced_source(
         &sources,
         "kernel/src/memory/process_memory.rs",
         hollow_leaf_reserve,
     );
     assert!(validate_leaf_custody(&hollow_leaf_reserve).is_err());
+    let unmarked_leaf_child = process_memory.replacen("        occupied.set(index);\n", "", 1);
+    assert_ne!(unmarked_leaf_child, process_memory, "unmarked leaf child mutation must apply");
+    let unmarked_leaf_child = with_replaced_source(
+        &sources,
+        "kernel/src/memory/process_memory.rs",
+        unmarked_leaf_child,
+    );
+    assert!(validate_leaf_custody(&unmarked_leaf_child).is_err());
     let infallible_leaf_slot = process_memory.replacen(
         "Box::<T>::try_new_zeroed().map_err(",
         "Ok::<_, ()>(Box::<T>::new_zeroed()).map_err(",
