@@ -124,7 +124,7 @@ global_asm!(
     ".global kernel_main, secondary_cpu_entry_rust, handle_sync_exception, handle_irq",
     ".global rust_syscall_handler_aarch64, check_need_resched_and_switch_arm64",
     ".global aarch64_complete_exception_switch, aarch64_resume_user_time",
-    ".global aarch64_resume_pc_refused_el0, idle_loop_arm64",
+    ".global aarch64_resume_pc_refused_el0, aarch64_user_work, idle_loop_arm64",
     "kernel_main:",
     "secondary_cpu_entry_rust:",
     "handle_sync_exception:",
@@ -134,6 +134,7 @@ global_asm!(
     "aarch64_complete_exception_switch:",
     "aarch64_resume_user_time:",
     "aarch64_resume_pc_refused_el0:",
+    "aarch64_user_work:",
     "idle_loop_arm64:",
     "ret",
 );
