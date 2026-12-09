@@ -2696,21 +2696,6 @@ impl ProcessPageTable {
         if self.release_mapped_leaves_bounded(budget) != RetireProgress::Complete {
             return RetireProgress::Budgeted;
         }
-        self.retire_bounded_timed(pid, budget)
-    }
-
-    /// `retire_bounded`, timed for the profiling instrument
-    /// (`process::stage`) on ARM64.
-    pub(crate) fn retire_bounded_timed(&mut self, pid: u64, budget: &mut u32) -> RetireProgress {
-        #[cfg(target_arch = "aarch64")]
-        {
-            use crate::process::stage;
-            let mut lap = stage::Lap::start();
-            let progress = self.retire_bounded(pid, budget);
-            lap.lap(stage::RETIRE_TABLES);
-            progress
-        }
-        #[cfg(not(target_arch = "aarch64"))]
         self.retire_bounded(pid, budget)
     }
 }

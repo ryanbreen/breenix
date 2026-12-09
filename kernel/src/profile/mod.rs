@@ -288,40 +288,34 @@ pub const WORK_EXIT_ROW: usize = WORK_CAL_PREEMPT + 93;
 pub const WORK_EXIT_ROOT: usize = WORK_CAL_PREEMPT + 94;
 pub const WORK_EXIT_THREAD: usize = WORK_CAL_PREEMPT + 95;
 pub const WORK_EXIT_LAST: usize = WORK_CAL_PREEMPT + 96;
-/// Process reclamation: a selected receipt's bounded step (timed), receipts
-/// completed and requeued on their budget (counts), and proofs blocked by
-/// each root blocker (counts).
-pub const WORK_RECLAIM_STEP: usize = WORK_CAL_PREEMPT + 97;
-pub const WORK_RECLAIM_DONE: usize = WORK_CAL_PREEMPT + 98;
-pub const WORK_RECLAIM_REQUEUE: usize = WORK_CAL_PREEMPT + 99;
-pub const WORK_RECLAIM_EPOCH: usize = WORK_CAL_PREEMPT + 100;
-pub const WORK_RECLAIM_HARDWARE: usize = WORK_CAL_PREEMPT + 101;
-pub const WORK_RECLAIM_SHADOW: usize = WORK_CAL_PREEMPT + 102;
-pub const WORK_RECLAIM_CACHED: usize = WORK_CAL_PREEMPT + 103;
-pub const WORK_RECLAIM_LIVE_ROW: usize = WORK_CAL_PREEMPT + 104;
-/// Inside a reclaim step: the leaf audit's time, the descriptors it read
-/// and the leaves it released (counts), and the table frames' return.
-pub const WORK_RETIRE_LEAVES: usize = WORK_CAL_PREEMPT + 105;
-pub const WORK_RETIRE_ENTRIES: usize = WORK_CAL_PREEMPT + 106;
-pub const WORK_RETIRE_LEAF: usize = WORK_CAL_PREEMPT + 107;
-pub const WORK_RETIRE_TABLES: usize = WORK_CAL_PREEMPT + 108;
+/// Process reclamation: proofs blocked by each root blocker (counts).
+pub const WORK_RECLAIM_EPOCH: usize = WORK_CAL_PREEMPT + 97;
+pub const WORK_RECLAIM_HARDWARE: usize = WORK_CAL_PREEMPT + 98;
+pub const WORK_RECLAIM_SHADOW: usize = WORK_CAL_PREEMPT + 99;
+pub const WORK_RECLAIM_CACHED: usize = WORK_CAL_PREEMPT + 100;
+pub const WORK_RECLAIM_LIVE_ROW: usize = WORK_CAL_PREEMPT + 101;
+/// Inside a reclaim step: the leaf audit's time, and the descriptors it read
+/// and the leaves it released (counts).
+pub const WORK_RETIRE_LEAVES: usize = WORK_CAL_PREEMPT + 102;
+pub const WORK_RETIRE_ENTRIES: usize = WORK_CAL_PREEMPT + 103;
+pub const WORK_RETIRE_LEAF: usize = WORK_CAL_PREEMPT + 104;
 /// A fork's copy: the pages it shared and the child's table frames (counts).
-pub const WORK_FORK_PAGES: usize = WORK_CAL_PREEMPT + 109;
+pub const WORK_FORK_PAGES: usize = WORK_CAL_PREEMPT + 105;
 /// Inside the leaf audit: the descriptor scan, then the custody tree's drain.
-pub const WORK_RETIRE_SCAN: usize = WORK_CAL_PREEMPT + 110;
-pub const WORK_RETIRE_CLEAR: usize = WORK_CAL_PREEMPT + 111;
+pub const WORK_RETIRE_SCAN: usize = WORK_CAL_PREEMPT + 106;
+pub const WORK_RETIRE_CLEAR: usize = WORK_CAL_PREEMPT + 107;
 /// Inside a fork's copy: the VMA and file-binding copy, then the page share
 /// with its flush.
-pub const WORK_COPY_VMAS: usize = WORK_CAL_PREEMPT + 112;
-pub const WORK_COPY_PAGES: usize = WORK_CAL_PREEMPT + 113;
+pub const WORK_COPY_VMAS: usize = WORK_CAL_PREEMPT + 108;
+pub const WORK_COPY_PAGES: usize = WORK_CAL_PREEMPT + 109;
 /// Inside a fork's publication (`complete_fork_aarch64`): up to the private
 /// descriptor table, the kernel stack, the thread, and the process state,
 /// scheduler copy and insertion.
-pub const WORK_FIN_FDS: usize = WORK_CAL_PREEMPT + 114;
-pub const WORK_FIN_KSTACK: usize = WORK_CAL_PREEMPT + 115;
-pub const WORK_FIN_THREAD: usize = WORK_CAL_PREEMPT + 116;
-pub const WORK_FIN_PUBLISH: usize = WORK_CAL_PREEMPT + 117;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 118;
+pub const WORK_FIN_FDS: usize = WORK_CAL_PREEMPT + 110;
+pub const WORK_FIN_KSTACK: usize = WORK_CAL_PREEMPT + 111;
+pub const WORK_FIN_THREAD: usize = WORK_CAL_PREEMPT + 112;
+pub const WORK_FIN_PUBLISH: usize = WORK_CAL_PREEMPT + 113;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 114;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -512,9 +506,6 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "exit.root",
     "exit.thread",
     "exit.last",
-    "reclaim.step",
-    "reclaim.done",
-    "reclaim.requeue",
     "reclaim.epoch",
     "reclaim.hardware",
     "reclaim.shadow",
@@ -523,7 +514,6 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "retire.leaves",
     "retire.entries",
     "retire.leaf",
-    "retire.tables",
     "fork.pages",
     "retire.scan",
     "retire.clear",
