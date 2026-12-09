@@ -1000,6 +1000,23 @@ Breenix side's median fell about 9%, short of the simulator's third.
 
 Delivered as ready PR #3644.
 
+## DEV-316(3) round, rig check 11 (2026-12-09)
+
+Brief: attribute where the rmdirs' deferred unlink edits and small-files' sync spend their
+time, fix the largest part by planning a directory's removals as one B-tree batch, and measure
+it. Measurements in `rig-check-11.md`. Lane `fs/breenfs-teardown-3-20261209`.
+
+The deferred unlinks replayed one change at a time, five edits each with their own plan and
+apply walk: planning 51.9 ms and applying 44.0 ms of the teardown's 117.0 ms settlement; space
+frees (0.1 ms) and the journal (0.4 ms) were small. `Files::remove_batch` replays runs of up to
+64 removals with one staged pass, keeps each key's last edit, sorts by tree and key, and plans
+and applies one group per leaf. Rig check 11 (6 pairs): disk.walk-teardown 4.707 to 2.859 and
+disk.small-files-sync 3.525 to 3.113, both moved down; unlink, create, walk and stat no change.
+What remains in the sync is the worker's drain, orphan reclaim and reap and fence (about 85 ms
+profiled). The gate boot's F4 failure is main's (#3652).
+
+Delivered as ready PR #3653.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
