@@ -24,6 +24,18 @@ fn reclamation_deferred(before: Option<u64>, after: Option<u64>) -> bool {
     }
 }
 
+/// The sample's headline. Without deferral it ends at the last wait4. With it,
+/// the clock runs on from the mark to the end of the reclaim wait without a
+/// gap: a drain on another CPU during the boundary's /proc/stat read is
+/// reclamation the sample must still pay for.
+fn headline_ns(fork_wait_ns: u64, boundary_read_ns: u64, reclaim_ns: u64, deferred: bool) -> u64 {
+    if deferred {
+        fork_wait_ns + boundary_read_ns + reclaim_ns
+    } else {
+        fork_wait_ns
+    }
+}
+
 pub fn fork_exec(
     path: &Path,
     count: usize,
@@ -37,8 +49,9 @@ pub fn fork_exec(
     let mut phase = Phases::mark();
     let queued_before = reclaim_queued(&phase.1);
     fork_exec_wait(path, count)?;
-    // The boundary's /proc/stat read follows its timestamp; the reclaim phase
-    // starts after it, so the second read is outside the timed window too.
+    // The boundary's /proc/stat read follows its timestamp. It is outside the
+    // headline when the sample ends at the last wait4, and inside it when the
+    // sample waits on reclamation (`headline_ns`); census_read_ns reports it.
     let fork_wait_ns = phases.advance("fork_wait", &mut phase);
     let queued_after = reclaim_queued(&phase.1);
     let read_start = phase.0;
@@ -57,7 +70,7 @@ pub fn fork_exec(
         (ReclaimObservation::default(), 0)
     };
     metrics.extend([
-        ("fork_exec_ns", fork_wait_ns + reclaim_ns),
+        ("fork_exec_ns", headline_ns(fork_wait_ns, census_read_ns, reclaim_ns, deferred)),
         ("fork_wait_ns", fork_wait_ns),
         ("reclaim_ns", reclaim_ns),
         ("reclaim_polls", observation.polls),
@@ -87,5 +100,14 @@ mod tests {
         assert_eq!(reclaim_queued(linux), None);
         assert!(reclamation_deferred(reclaim_queued(linux), reclaim_queued(linux)));
         assert!(reclamation_deferred(Some(1), None));
+    }
+
+    #[test]
+    fn a_deferred_sample_times_the_boundary_read_between_its_phases() {
+        // Review of #3667, sample 2 of wf-head-4fb1e6f8b: fork/wait, the boundary
+        // read, and the reclaim wait, against the 9,690,625 ns continuous interval.
+        assert_eq!(headline_ns(8_277_209, 16_083, 1_397_333, true), 9_690_625);
+        // Without deferral the sample ends at the last wait4, before the read.
+        assert_eq!(headline_ns(8_277_209, 16_083, 0, false), 8_277_209);
     }
 }

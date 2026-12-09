@@ -466,19 +466,18 @@ Rows added by DEV-311(4):
   execve and wait4 on both guests, and its timer runs to the end of the
   children's reclamation on both. Linux reaps the exited child at
   [wait4](https://man7.org/linux/man-pages/man2/waitpid.2.html), so its
-  sample ends at the last wait4 (then a failed open of `/proc/breenix/reclaim`,
-  which Linux lacks). On ARM64 Breenix, an exit or exec retires the space it
+  sample ends at the last wait4 (then the boundary `/proc/stat` read and a
+  failed open of `/proc/breenix/reclaim`, which Linux lacks). On ARM64 Breenix, an exit or exec retires the space it
   gives up on its own CPU, and an exit does so before the row is a zombie its
   parent can reap (`retire_own_space`); a space it cannot retire there goes to
   the deferred-reclaim queue as a receipt. Each push onto that queue (`push_pending_or_abandon`), a drain's
   requeue and an unpark included, raises `reclaim_queued` in `/proc/stat` under
   the queue's lock. The probe reads `/proc/stat` before the timer starts and
-  again right after the last wait4, outside the timer on both guests
-  (`census_read_ns`). If the count did not move, no child's space reached the
-  queue, each was retired before its parent reaped it, and the sample ends at
-  the last wait4. If it moved (`reclaim_deferred` 1, `reclaim_queued` the
-  difference), the timer resumes after the read and runs until no retirement
-  receipt is outstanding. A cumulative count is needed because a receipt the
+  again right after the last wait4 (`census_read_ns`). If the count did not
+  move, no child's space reached the queue, each was retired before its parent
+  reaped it, and the sample ends at the last wait4, before that read. If it
+  moved (`reclaim_deferred` 1, `reclaim_queued` the difference), the timer runs
+  on through the read until no retirement receipt is outstanding. A cumulative count is needed because a receipt the
   drain retires between the last wait4 and a census read would leave
   `outstanding=0` at the read with its reclamation after the timer's end.
 
@@ -503,9 +502,19 @@ Rows added by DEV-311(4):
   median 4 µs (3 µs to 3.6 ms; the long waits are receipts still behind their
   retirement fence, read up to 2,189 times).
   The reads and yields stay inside the timer, since they are how the wait
-  observes Breenix's work (`reclaim_polls`, `reclaim_read_ns`). The boundary `/proc/stat` read stays outside the timer on
-  both guests, as in version 3. Linux's timed wait is unchanged: one failed
-  open in a `/proc/breenix` it lacks, after its last wait4. x86-64 Breenix still queues
+  observes Breenix's work (`reclaim_polls`, `reclaim_read_ns`).
+
+  **A waiting sample's clock has no gap (version 5).** Versions 3 and 4 left
+  the boundary `/proc/stat` read out of the headline, so reclamation that a
+  drain on another CPU finished during that read went untimed. In
+  sample 2 of `wf-head-4fb1e6f8b` the headline was 9,674,542 ns against a
+  9,690,625 ns continuous interval, the 16,083 ns read missing
+  (`process_work::tests`). From version 5 a sample that waits on reclamation
+  times the read too (`headline_ns`), and `census_read_ns` still reports its
+  cost; a sample that ends at the last wait4 ends before it. Linux has no
+  queued count, which `reclamation_deferred` reads as a wait, so its samples
+  include the read as well, then
+  one failed open in a `/proc/breenix` it lacks. x86-64 Breenix still queues
   each exit's space, so its samples keep the timed wait. Both guests settle
   untimed before the sample, so earlier work stays out of it.
 - Phase marks retain `/proc/stat` in the receipt's `phases`. Adjacent phases
@@ -557,7 +566,8 @@ and ends a Breenix sample at the last wait4 when `reclaim_queued` did not move;
 version 2 timed that read and waited on `/proc/breenix/frames` in each sample.
 Version 4 ends a deferred Breenix sample's wait at the last settle, polling
 `/proc/breenix/reclaim` without a sleep, where version 3 polled the frame census
-once a millisecond.
+once a millisecond. Version 5 times the boundary `/proc/stat` read in each
+fork-exec sample that waits on reclamation, on both guests.
 Comparisons across these versions measure changes to the instrument.
 
 ```sh
