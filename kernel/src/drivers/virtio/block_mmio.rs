@@ -218,6 +218,15 @@ impl BlockMmioRequestGate {
         self.waiters.wake_up();
     }
 
+    /// `release` from an admission check, which a read runs holding
+    /// `waiters`' lock (park::wait): that wake does not take the lock again.
+    /// When the lock is busy its holder pays the wake as it unlocks.
+    fn release_from_check(&self, entry: usize) {
+        crate::arch_without_interrupts(|| self.ranges.lock().release(entry));
+        self.write_ranges.wake_all();
+        self.waiters.try_wake_up_n_from_irq(u32::MAX);
+    }
+
     fn is_busy(&self) -> bool {
         !crate::arch_without_interrupts(|| self.ranges.lock().is_empty())
     }
@@ -750,17 +759,20 @@ fn drain_device(device_index: usize) {
                 started_write |= tag & STARTED_WRITE_TOKEN != 0;
             }
         }
+        // A thread can run this drain (drain_after_release) inside a read's
+        // admission check, which holds `waiters`' lock: wake it with the
+        // try-lock variant, which leaves the wake to the holder.
         if started_write && !broken {
             // A started write's range waits for whoever sees its chain back
             // (`release_returned_writes`): wake the requests that may wait on it.
             REQUEST_GATES[device_index].write_ranges.wake_all_from_irq();
-            REQUEST_GATES[device_index].waiters.wake_up();
+            REQUEST_GATES[device_index].waiters.try_wake_up_n_from_irq(u32::MAX);
         }
         if broken {
             REQUEST_GATES[device_index].wedged.store(true, Ordering::Release);
             REQUEST_GATES[device_index].write_ranges.wake_all_from_irq();
             REQUEST_GATES[device_index].write_chains.wake_all_from_irq();
-            REQUEST_GATES[device_index].waiters.wake_up();
+            REQUEST_GATES[device_index].waiters.try_wake_up_n_from_irq(u32::MAX);
         }
         fence(Ordering::SeqCst);
         if !queue.drain_pending.load(Ordering::SeqCst) {
@@ -1520,7 +1532,7 @@ fn release_returned_writes(device_index: usize) {
         }
     });
     for &entry in &released[..count] {
-        REQUEST_GATES[device_index].release(entry);
+        REQUEST_GATES[device_index].release_from_check(entry);
     }
 }
 
