@@ -5,11 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-const USAGE: &str = "usage: breenfs-sim <run|quick|full|sitting|crash|enospc|diff|fault|calibration|calibrate-sequential> [options]
+const USAGE: &str = "usage: breenfs-sim <run|quick|full|sitting|crash|land-once|enospc|diff|fault|calibration|calibrate-sequential> [options]
   run   [--scale full|reduced] [--rounds N] [--image PATH] [--json OUT] [--no-crash]
   quick [--json OUT]        every row at reduced scale and a small crash set
   full  [--json OUT]        full-scale rows, 21-round aging, the bounded crash set, ENOSPC
   crash [--set small|full]  the crash cases only
+  land-once [--files N] [--rounds R]  design 6.1: no frozen list applied twice
   enospc [CASE]             the ENOSPC cases (BREENFS_SIM_JOURNAL=0 skips the journal cases)
   fault SITE                one named fault site (child process of `full`)
   diff  A.json B.json
@@ -120,6 +121,13 @@ pub fn main() -> i32 {
             println!("{result}");
             if result["failed"].as_u64() == Some(0) { Ok(()) } else { Err("crash cases failed".into()) }
         }
+        "land-once" => {
+            let files = args.value("--files").map_or(2_000, |n| n.parse().unwrap());
+            let rounds = args.value("--rounds").map_or(3, |n| n.parse().unwrap());
+            let result = land_once(files, rounds, args.value("--image").map(PathBuf::from));
+            println!("{result}");
+            if result["passed"].as_bool() == Some(true) { Ok(()) } else { Err("a frozen list was applied twice, or no landing window was seen".into()) }
+        }
         "enospc" => {
             let result = super::crash::enospc(args.rest.first().map(String::as_str));
             println!("{result}");
@@ -207,6 +215,60 @@ pub fn default_image() -> Result<PathBuf, String> {
     }
     found.sort();
     found.pop().map(|(_, path)| path).ok_or_else(|| format!("no rig root image for commit {want}; set BREENFS_SIM_IMAGE"))
+}
+
+/// Design 6.1, land once: `rounds` walk fixtures on one fresh volume (or a
+/// copy of `image`), each frozen in the background with N+1 logging while N
+/// is frozen, then settled by an rmdir between N's install and the replay's
+/// swap (`rows::land_once`). A frozen generation's list is applied by its
+/// checkpoint, and by a foreground settle before N's install when the
+/// scratch fork needs it; a settle after the install (`front.frozen_landing`)
+/// applies it a second time. Passes when no list was applied that second
+/// time and each round's rmdir met the window open, so the case is not
+/// vacuous.
+fn land_once(files: usize, rounds: usize, image: Option<PathBuf>) -> Value {
+    let disk = match image {
+        Some(path) => SimDisk::from_sparse_file(&path).map_err(|e| format!("{}: {e}", path.display())),
+        None => super::image::mkfs(1 << 30).map(|image| SimDisk::from_bytes(&image)),
+    };
+    let disk = match disk {
+        Ok(disk) => disk,
+        Err(error) => return json!({ "passed": false, "error": error }),
+    };
+    engine::reset_time(1_000_000_000);
+    let mut world = match World::mount(Arc::new(disk)) {
+        Ok(world) => world,
+        Err(error) => return json!({ "passed": false, "error": format!("mount: errno {}", error.0) }),
+    };
+    let keys = ["front.frozen_lists", "front.checkpoint_lists", "front.frozen_early", "front.frozen_landing", "front.landing_waits"];
+    let mut each = Vec::new();
+    let mut total = std::collections::BTreeMap::<&str, u64>::new();
+    let mut windows = 0u64;
+    for round in 1..=rounds {
+        let (before, after, records, open) = rows::land_once(&mut world, &format!("land-once-{round}"), files);
+        windows += u64::from(open);
+        let delta = after.delta(&before);
+        let mut row: serde_json::Map<String, Value> = keys
+            .iter()
+            .map(|key| {
+                let value = delta.get(*key).copied().unwrap_or(0);
+                *total.entry(key).or_default() += value;
+                (key.to_string(), json!(value))
+            })
+            .collect();
+        row.insert("replay_records_while_frozen".into(), json!(records));
+        row.insert("window_open_at_rmdir".into(), json!(open));
+        each.push(Value::Object(row));
+    }
+    world.unmount();
+    let landing = total.get("front.frozen_landing").copied().unwrap_or(0);
+    json!({
+        "files": files,
+        "rounds": each,
+        "total": total,
+        "windows": windows,
+        "passed": landing == 0 && windows == rounds as u64,
+    })
 }
 
 /// One mount of a fresh copy of `base`, one round of the cases.
