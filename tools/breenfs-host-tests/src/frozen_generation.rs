@@ -2521,11 +2521,17 @@ fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
     }
     assert_eq!(fs.inner.state.lock().files.front_live(), FILES, "the front end did not take the unlinks");
     btree::measurement::take_changes();
+    btree::measurement::take_publication();
     let parent = fs.getattr(2).unwrap().attrs;
     fs.remove(2, b"d", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
     let walks = btree::measurement::take_changes().len();
-    println!("REMOVAL_BATCH unlinks={FILES} rmdir_walks={walks}");
+    // Stored items each unlink's replay found by point lookup: the name's
+    // bucket, its DIR_INDEX item and the victim's inode, read once each
+    // (rig check 14; the parent's inode comes from the staged edits).
+    let found = btree::measurement::take_publication()[0][0];
+    println!("REMOVAL_BATCH unlinks={FILES} rmdir_walks={walks} point_finds={found}");
     assert!(walks * 8 < FILES, "the rmdir's settlement took {walks} tree walks for {FILES} unlinks");
+    assert!(found <= 3 * FILES as u64 + 16, "the settlement found {found} stored items for {FILES} unlinks");
     let objects = |state: &Fs| -> std::collections::BTreeSet<(u64, u8)> {
         state.inner.state.lock().files.files.items().unwrap().into_iter()
             .map(|(key, _)| (key.object, key.item_type)).collect()

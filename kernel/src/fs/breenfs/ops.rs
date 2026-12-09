@@ -2596,8 +2596,20 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
 
     fn remove_entry(&mut self, dir: u64, name: &[u8], at: Time) -> Result<DirRecord, Error> {
-        let mut parent = self.directory(dir)?;
-        let (k, mut records) = self.bucket(dir, name)?;
+        let parent = self.directory(dir)?;
+        let (k, records) = self.bucket(dir, name)?;
+        self.remove_found(dir, parent, name, (k, records), at)
+    }
+    /// `remove_entry` with the directory's inode and the name's bucket
+    /// already read, as `unlink_edits`'s lookup read them.
+    fn remove_found(
+        &mut self,
+        dir: u64,
+        mut parent: Inode,
+        name: &[u8],
+        (k, mut records): (Key, Vec<DirRecord>),
+        at: Time,
+    ) -> Result<DirRecord, Error> {
         let pos = records
             .iter()
             .position(|r| r.name == name)
@@ -2814,7 +2826,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(())
     }
     fn drop_link(&mut self, ino: u64, at: Time) -> Result<(), Error> {
-        let mut inode = self.inode(ino)?;
+        let inode = self.inode(ino)?;
+        self.drop_inode_link(ino, inode, at)
+    }
+    /// `drop_link` with `ino`'s inode already read.
+    fn drop_inode_link(&mut self, ino: u64, mut inode: Inode, at: Time) -> Result<(), Error> {
         if inode_kind(inode.mode)? == 2 {
             return self.delete_inode(ino);
         }
@@ -2830,15 +2846,25 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn unlink(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.staged_whole(|files| files.unlink_edits(dir, name, at))
     }
+    /// An unlink's edits. It reads the directory's inode, the name's bucket
+    /// and the victim's inode once each, as `lookup`, `remove_entry` and
+    /// `drop_link` would read them in turn: removing the entry changes only
+    /// the directory's inode and the bucket, and the victim is not a
+    /// directory, so the victim's inode is the one `drop_link` would read.
     fn unlink_edits(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
-        let ino = self.lookup(dir, name)?;
-        if inode_kind(self.inode(ino)?.mode)? == 2 {
+        valid_name(name)?;
+        let parent = self.directory(dir)?;
+        let bucket = self.bucket(dir, name)?;
+        let local = bucket.1.iter().find(|r| r.name == name).ok_or(Error::ENOENT)?.ino;
+        let ino = self.namespace_ino(dir, local)?;
+        let inode = self.inode(ino)?;
+        if inode_kind(inode.mode)? == 2 {
             return Err(Error::EISDIR);
         }
         valid_time(at)?;
-        self.remove_entry(dir, name, at)?;
-        self.drop_link(ino, at)
+        self.remove_found(dir, parent, name, bucket, at)?;
+        self.drop_inode_link(ino, inode, at)
     }
     pub fn rmdir(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.staged_whole(|files| files.rmdir_edits(dir, name, at))
