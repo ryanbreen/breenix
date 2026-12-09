@@ -191,7 +191,7 @@ impl Committer {
     ) -> Result<Superblock, Error> {
         self.committing(|mount| {
             // A bare transaction edits no file tree: it keeps no trim.
-            let prepared = mount.prepare(device, txn, data, super::ops::TrimMark::default())?;
+            let prepared = mount.prepare(device, txn, data, super::ops::TrimMark::default(), &mut |_, _| false)?;
             prepared.write_direct(device, data)?;
             Ok(prepared.sb)
         })
@@ -236,7 +236,7 @@ impl Committer {
     ) -> Result<Superblock, Error> {
         let trims = files.trim_mark();
         let (txn, data) = files.commit_buffers();
-        let prepared = mount.prepare(device, txn, data, trims)?;
+        let prepared = mount.prepare(device, txn, data, trims, &mut |_, _| false)?;
         prepared.write_direct(device, data)?;
         Ok(prepared.sb)
     }
@@ -359,10 +359,11 @@ impl FrozenCommit {
         &self,
         device: &dyn BlockDevice,
         files: &mut super::ops::Files<'_, S>,
+        submitted: &mut dyn FnMut(u64, &[u8]) -> bool,
     ) -> Result<PreparedCommit, Error> {
         let trims = files.trim_mark();
         let (txn, data) = files.commit_buffers();
-        let mut prepared = self.prepare(device, txn, data, trims)?;
+        let mut prepared = self.prepare(device, txn, data, trims, submitted)?;
         prepared.data = core::mem::take(data);
         Ok(prepared)
     }
@@ -375,12 +376,18 @@ impl FrozenCommit {
             waiter.status.store(status, Ordering::Release);
         }
     }
+    /// Prepare N's nodes and superblock. A private data run must match its
+    /// REF's kind, generation and length. `submitted(start, bytes)` names the
+    /// runs a `WriteStream` already started from exactly those bytes, whose
+    /// CRCs are not computed a second time; a run it does not name is
+    /// checksummed again against the REF's CRCs.
     pub(super) fn prepare<S: NodeStore, D: DataRuns>(
         &self,
         device: &dyn BlockDevice,
         txn: &mut Transaction<'_, S>,
         data: &D,
         trims: super::ops::TrimMark,
+        submitted: &mut dyn FnMut(u64, &[u8]) -> bool,
     ) -> Result<PreparedCommit, Error> {
         let generation = self.generation;
         if txn.generation() != generation || self.durable.total_blocks > partition_blocks(device)? {
@@ -439,10 +446,19 @@ impl FrozenCommit {
                 || length != r.crcs.len() as u64 || bytes.len() != r.crcs.len() * BLOCK_SIZE {
                 return Err(Error::EIO);
             }
-            let mut expected = r.crcs.into_iter();
-            crc32c::for_each_block(bytes.as_chunks::<BLOCK_SIZE>().0, |crc| {
-                if expected.next() == Some(crc) { Ok(()) } else { Err(Error::EIO) }
-            })?;
+            // The drain computed a started run's CRCs from these bytes, or from
+            // the run they were copied from when FREE space split it
+            // (`place_extent`), and copied them to the device in the same
+            // exclusive hold (`WriteStream::start_run`), with no code between
+            // that writes them. The device's copy is the checksummed bytes, and
+            // this buffer is not what it writes, so it is not checksummed again
+            // (DEV-329(3)).
+            if !submitted(start, bytes) {
+                let mut expected = r.crcs.into_iter();
+                crc32c::for_each_block(bytes.as_chunks::<BLOCK_SIZE>().0, |crc| {
+                    if expected.next() == Some(crc) { Ok(()) } else { Err(Error::EIO) }
+                })?;
+            }
             expected_data += 1;
         }
         if expected_data != data.count() {
@@ -578,7 +594,7 @@ impl<'a, W: Wait> WriteStream<'a, W> {
     /// transaction hands out an address once: a block it releases is
     /// quarantined to PENDING until G+2 (design 2.5), so `addr` names one run
     /// and a recycled buffer address cannot alias a different run there.
-    fn was_started(&mut self, addr: u64, bytes: &[u8]) -> bool {
+    pub(super) fn was_started(&mut self, addr: u64, bytes: &[u8]) -> bool {
         if !self.sorted {
             self.started.sort_unstable();
             self.sorted = true;

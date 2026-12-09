@@ -1205,6 +1205,27 @@ ran in the same hold after the pairs; its column is in the table above. What is 
 teardown's Breenix-only cost is the rmdirs' settle of the deferred unlinks (21.5 ms), whose sampled
 CPU is the replay's B-tree searches and leaf copies, and the front-end unlinks (21 ms).
 
+## DEV-329(3) round, sequential-write (2026-12-09)
+
+Measurements in `rig-check-15.md`. Lane `fs/breenfs-seq-write-20261209`.
+
+- **Attribution** (profile kernel of main 72a7e5d2a, 12 samples, one hold). The writer waits
+  93 ms per GiB on the dirty limit, which releases at each install; the worker publishes at
+  318 ms per GiB against the writer's own 111 ms. Data writes already overlap the drain
+  (`ck.data_wait` 0). The worker's time is the drain (158 ms: two copies, one CRC32C pass, the
+  allocator), the data FLUSH (64 ms, the device's, with stalls of 364-384 ms in 3 of 13
+  samples) and preparation's data check (70.7 ms), a second CRC32C pass over each data byte.
+- **Fix** (65ffd3ca9). Preparation skips the byte pass for a run the drain's `WriteStream`
+  started from exactly those bytes: the drain computed its CRCs from them and copied them to
+  the device in the same hold. Each run's REF kind, generation and length are still checked,
+  and a run the stream did not start is still checksummed. Host test
+  `a_checkpoint_checksums_each_started_data_block_once` (4 MiB checksummed once; 8 MiB before).
+- **Result.** Publication 318 -> 262 ms per GiB, CRC32C 115 -> 46 ms, dirty wait 93 -> 58 ms.
+  Paired, 6 pairs: sequential-write 1.108 [0.995, 1.148] -> 0.918 [0.799, 0.939], moved down;
+  sequential-read, fsync and small-files-sync no change. Crash full 0 failures in 11,113.
+- **Next.** The drain is now most of the publication: the copy into staging, the driver's copy
+  into DMA storage, and `large::deallocate`/`allocate_claimed` (about 49 ms each by samples).
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

@@ -265,6 +265,12 @@ pub fn checksum(bytes: &[u8]) -> u32 {
     crc.finish()
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Host checks: the data bytes `for_each_block` checksummed on this thread.
+    pub static DATA_BYTES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 /// Visit each data block's CRC in file order. Independent blocks can share
 /// the hardware loop without changing the checksum stored for any block.
 pub fn for_each_block<const BLOCK: usize, E>(
@@ -273,6 +279,8 @@ pub fn for_each_block<const BLOCK: usize, E>(
 ) -> Result<(), E> {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let _step = crate::profile::Step::enter(crate::profile::CK_CHECKSUM);
+    #[cfg(test)]
+    DATA_BYTES.with(|bytes| bytes.set(bytes.get() + core::mem::size_of_val(blocks) as u64));
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     let blocks = if BLOCK % 8 == 0 && blocks.as_ptr().cast::<u64>().is_aligned() && hardware_available() {
         let (groups, tail) = blocks.as_chunks::<4>();
