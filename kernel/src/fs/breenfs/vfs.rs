@@ -2484,6 +2484,12 @@ impl<W: Wait + 'static> OpenFiles<W> {
             Ok(false) => return Ok(Ok(cookie)),
             Err(error) => return Ok(Err(error)),
         }
+        // The base walk has checked the directory. At or beyond the visible
+        // parent's next index there are no front names to collect. Recheck
+        // the index on each call so a create after EOF is visible.
+        if start > 2 && front.inode(dir).is_some_and(|inode| start >= inode.next_index) {
+            return Ok(Ok(cookie));
+        }
         let mut added = Vec::new();
         added.try_reserve_exact(front.entries(dir).count()).map_err(|_| ops::Error::ENOMEM)?;
         added.extend(front.entries(dir).filter(|&(_, _, index, _)| index >= start.max(2)));
