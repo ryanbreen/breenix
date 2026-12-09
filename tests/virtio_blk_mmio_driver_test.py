@@ -29,6 +29,8 @@ memory, then drives three interleavings in a fixed order:
   queue's lock; the check releases the write's range, or drains the chain
   an interrupt left to the engine lock's holder. No wake from inside that
   check may take the queue's lock again (it is not reentrant).
+- started_write_reset: a chain is drained between a wait slice and reset
+  detection, while another started chain is still on the device.
 
 Write admission runs the production drivers/block_wait.rs over
 tests/fixtures/block_wait_host.rs, whose sleep fails unless a wake arrived.
@@ -149,6 +151,7 @@ mod memory {
 static CAN_SLEEP: AtomicBool = AtomicBool::new(true);
 static AUTO_DEVICE: AtomicBool = AtomicBool::new(false);
 static ABORT: AtomicBool = AtomicBool::new(false);
+static BEFORE_DEVICE_FAILURE_CHECK: StdMutex<Option<fn()>> = StdMutex::new(None);
 static IRQ_IN_BARRIER: AtomicBool = AtomicBool::new(false);
 static REFUSE_WAITER_ALLOCATION: AtomicBool = AtomicBool::new(false);
 static WAITING: AtomicUsize = AtomicUsize::new(0);
@@ -391,7 +394,13 @@ impl Completion {
     }
 }
 
-fn device_has_failed(_: &BlockDeviceState) -> bool { ABORT.load(Ordering::SeqCst) }
+fn device_has_failed(_: &BlockDeviceState) -> bool {
+    let hook = BEFORE_DEVICE_FAILURE_CHECK.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook();
+    }
+    ABORT.load(Ordering::SeqCst)
+}
 fn monotonic_now_ns() -> u64 { CLOCK.fetch_add(1, Ordering::SeqCst) }
 fn report_slow_request(_: u32, _: u64) {}
 fn device_count() -> usize { 1 }
@@ -764,8 +773,51 @@ fn read_behind_started_write(returned: fn()) {
     assert!(!REQUEST_GATES[0].is_busy(), "a range stayed held");
 }
 
+fn started_write_reset() {
+    setup(features::FLUSH);
+    let returned = start_write(0, 0, &[0x33; 512]).unwrap().unwrap();
+    let lost = start_write(0, 1, &[0x44; 512]).unwrap().unwrap();
+    let heads = DEVICE.lock().unwrap().as_ref().unwrap().taken.clone();
+    let returned_slot = returned.slot;
+    let returned_record = returned.record;
+    let lost_slot = lost.slot;
+    let lost_record = lost.record;
+
+    // The wait slice misses the completion. The interrupt drains the first
+    // chain just before the status check sees that the device needs reset.
+    ABORT.store(true, Ordering::SeqCst);
+    *BEFORE_DEVICE_FAILURE_CHECK.lock().unwrap() = Some(|| {
+        let head = DEVICE.lock().unwrap().as_ref().unwrap().taken[0];
+        device_complete(head);
+        handle_interrupt(0);
+    });
+    assert_eq!(finish_write(0, returned), Err("Block MMIO device failed with a request outstanding"));
+    assert!(STARTED[0].lock()[returned_record].is_none(), "returned write kept its record");
+    let gate = &REQUEST_GATES[0];
+    // Inspect the ranges directly, independent of the wedged admission gate.
+    let recycled = gate.try_admit(0, 1, true).expect("returned write kept its range");
+    assert!(gate.try_admit(1, 2, true).is_none(), "lost write released its range");
+    assert_eq!(gate.admit(0, 1, true).err(), Some(BLOCK_MMIO_WEDGED_ERROR));
+
+    // A late used entry still names the lost chain. It must have no effect
+    // on the quarantined range, DMA descriptors, or the recycled range.
+    let descriptors = with_engine(0, |engine| engine.free_descriptors()).unwrap();
+    device_complete(heads[1]);
+    handle_interrupt(0);
+    assert_eq!(finish_write(0, lost), Err(BLOCK_MMIO_WEDGED_ERROR));
+    with_engine(0, |engine| {
+        assert_eq!(engine.slot_state(returned_slot), 'F');
+        assert_eq!(engine.slot_state(lost_slot), 'L');
+        assert_eq!(engine.free_descriptors(), descriptors);
+    }).unwrap();
+    assert!(STARTED[0].lock()[lost_record].as_ref().unwrap().entry.is_some());
+    assert!(gate.try_admit(0, 1, true).is_none(), "recycled range was released twice");
+    gate.release(recycled);
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("started_write_reset") => started_write_reset(),
         Some("started_write_returns") => read_behind_started_write(started_write_returns),
         Some("started_write_drain_left") => read_behind_started_write(started_write_drain_left),
         Some("report") => report(),
@@ -860,6 +912,9 @@ class VirtioBlkMmioDriver(unittest.TestCase):
 
     def test_a_read_drains_a_started_write_left_by_its_interrupt(self):
         self.run_case('started_write_drain_left')
+
+    def test_reset_retires_a_returned_write_but_quarantines_a_lost_write(self):
+        self.run_case('started_write_reset')
 
 
 if __name__ == '__main__':
