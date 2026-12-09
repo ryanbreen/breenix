@@ -12,7 +12,7 @@ use super::{
     txn::{SpaceState, Transaction},
 };
 use crate::block::BlockDevice;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::cell::Cell;
 
 const ROOT_OBJECT: u64 = 0xffff_ffff_ffff_ff10;
@@ -594,18 +594,47 @@ fn prepare(
     price: &impl Price,
     ledger: &Ledger,
 ) -> Result<Candidate, Error> {
+    let mut slot = None;
+    prepare_into(store, sb, census, action, price, ledger, &mut slot)?;
+    slot.ok_or(Error::Invalid)
+}
+
+/// `prepare`, with the candidate stored in the caller's slot on success; a refusal
+/// leaves `slot` as it was. The trial builds the candidate there, so a
+/// producer on the boot stack holds no second copy of it in its frame.
+fn prepare_into(
+    store: Store<'_>,
+    sb: &Superblock,
+    census: &mut Census,
+    action: Action,
+    price: &impl Price,
+    ledger: &Ledger,
+    slot: &mut Option<Candidate>,
+) -> Result<(), Error> {
     store.meter.trial()?;
     let state = census.state.recovery_seed()?;
-    let mut txn = Transaction::new_owned_continuing(store, sb.space_root, generation(sb)?, state)?;
+    let mut txn = trial_transaction(store, sb, state)?;
     txn.begin_recovery(sb.global_reserve / 4)?;
     txn.borrow_recovery_free(&mut census.state);
-    let result = prepare_trial(store, sb, census, action, price, ledger, &mut txn);
+    let result = prepare_trial(store, sb, census, action, price, ledger, &mut txn, slot);
     if result.is_err() {
         txn.restore_recovery_free(&mut census.state)?;
     }
     result
 }
 
+/// A trial's transaction, on the heap. Out of line: built in place, it
+/// would stay in `prepare`'s frame while the trial's commit preparation
+/// runs below it, on the boot stack under the root mount's evaluation.
+#[inline(never)]
+fn trial_transaction<'s>(store: Store<'s>, sb: &Superblock, state: SpaceState)
+    -> Result<Box<Transaction<'s, Store<'s>>>, Error>
+{
+    let txn = Transaction::new_owned_continuing(store, sb.space_root, generation(sb)?, state)?;
+    Box::try_new(txn).map_err(|_| Error::Memory)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prepare_trial(
     store: Store<'_>,
     sb: &Superblock,
@@ -614,7 +643,8 @@ fn prepare_trial(
     price: &impl Price,
     ledger: &Ledger,
     txn: &mut Transaction<'_, Store<'_>>,
-) -> Result<Candidate, Error> {
+    slot: &mut Option<Candidate>,
+) -> Result<(), Error> {
     let fs_height = fs_height(&txn.view(), sb, census)?;
     let geometry = |generation, space_root, space_nodes| Geometry {
         generation,
@@ -767,14 +797,15 @@ fn prepare_trial(
     };
     let index_bytes = txn.recovery_index_bytes().ok_or(Error::Limit)?;
     let state = txn.take_recovery_space()?;
-    Ok(Candidate {
+    *slot = Some(Candidate {
         prepared,
         state,
         pending,
         index_bytes,
         released,
         receipt,
-    })
+    });
+    Ok(())
 }
 
 /// Install the candidate in `slot`. Out of line, like the producers below,
@@ -863,12 +894,12 @@ fn retry(
     price: &impl Price,
 ) -> Result<(), Error> {
     let ledger = Ledger::new(sb.global_reserve);
-    *slot = match prepare(store, sb, census, action, price, &ledger) {
-        Ok(candidate) => Some(candidate),
+    match prepare_into(store, sb, census, action, price, &ledger, slot) {
+        Ok(()) => {}
         Err(_) if store.meter.limited.get() => return Err(Error::Limit),
-        Err(Error::RecoverySpace) => None,
+        Err(Error::RecoverySpace) => *slot = None,
         Err(error) => return Err(error),
-    };
+    }
     Ok(())
 }
 
@@ -881,8 +912,7 @@ fn fence(
     price: &impl Price,
     ledger: &Ledger,
 ) -> Result<(), Error> {
-    *slot = Some(prepare(store, sb, census, Action::Fence, price, ledger)?);
-    Ok(())
+    prepare_into(store, sb, census, Action::Fence, price, ledger, slot)
 }
 
 #[inline(never)]
