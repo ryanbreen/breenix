@@ -49,6 +49,35 @@ impl LeafAudit {
         None
     }
 
+    /// Pass over the entries of the current table that `vacant(table, index)`
+    /// reports empty, one unit of `budget` each, as `next_entry` followed by
+    /// the caller's skip of an empty entry would. Stops at the first entry
+    /// that is not vacant, at the table's end, or when `budget` runs out; the
+    /// cursor then resumes exactly where that loop would have.
+    pub(super) fn skip_vacant(
+        &mut self,
+        root: u64,
+        budget: &mut u32,
+        vacant: impl Fn(u64, usize) -> bool,
+    ) {
+        self.frames[0] = root;
+        if self.done {
+            return;
+        }
+        let limit = if self.depth == 0 {
+            self.root_entries
+        } else {
+            512
+        };
+        let table = self.frames[self.depth];
+        let mut index = self.next[self.depth];
+        while index < limit && *budget > 0 && vacant(table, index) {
+            index += 1;
+            *budget -= 1;
+        }
+        self.next[self.depth] = index;
+    }
+
     pub(super) fn finished(&mut self) -> bool {
         while !self.done {
             let limit = if self.depth == 0 {
@@ -80,6 +109,62 @@ impl LeafAudit {
 #[cfg(test)]
 mod tests {
     use super::LeafAudit;
+
+    /// A sparse tree: entry `index` of table `frame` is present when this says
+    /// so; a present entry above the last level is a table whose frame is
+    /// derived from its parent's.
+    fn present(frame: u64, index: usize) -> bool {
+        (frame.wrapping_mul(31).wrapping_add(index as u64 * 7)) % 97 == 0 || index == 511
+    }
+
+    /// One budgeted pass in the release loop's shape: each entry costs one
+    /// unit, empty entries are passed over, present ones are reported and an
+    /// intermediate one is descended into. With `skip`, runs of empty entries
+    /// go through `skip_vacant` first.
+    fn pass(cursor: &mut LeafAudit, budget: u32, skip: bool, seen: &mut Vec<(u64, usize)>) -> u32 {
+        let mut budget = budget;
+        while budget > 0 {
+            if skip {
+                cursor.skip_vacant(1, &mut budget, |frame, index| !present(frame, index));
+                if budget == 0 {
+                    break;
+                }
+            }
+            let Some((frame, index, address, shift)) = cursor.next_entry(1) else {
+                break;
+            };
+            budget -= 1;
+            if !present(frame, index) {
+                continue;
+            }
+            seen.push((frame, index));
+            if shift > 12 {
+                cursor.descend(frame * 1000 + index as u64 + 2, address);
+            }
+        }
+        budget
+    }
+
+    #[test]
+    fn skipping_vacant_entries_charges_and_resumes_as_stepping_does() {
+        for root_entries in [256, 512] {
+            for budget in [1, 2, 7, 511, 512, 513, 4096] {
+                let mut stepped = LeafAudit::new(root_entries);
+                let mut skipped = LeafAudit::new(root_entries);
+                let (mut by_step, mut by_skip) = (Vec::new(), Vec::new());
+                let mut passes = 0;
+                while !stepped.finished() {
+                    let left = pass(&mut stepped, budget, false, &mut by_step);
+                    assert_eq!(pass(&mut skipped, budget, true, &mut by_skip), left);
+                    assert_eq!(by_skip, by_step, "pass {passes} reported different entries");
+                    assert_eq!(skipped.finished(), stepped.finished());
+                    passes += 1;
+                }
+                assert!(skipped.finished());
+                assert!(by_step.iter().any(|&(frame, _)| frame != 1), "the tree has depth");
+            }
+        }
+    }
 
     #[test]
     fn resumes_at_every_entry_without_revisiting_ancestors() {

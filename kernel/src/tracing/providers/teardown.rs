@@ -1894,7 +1894,8 @@ fn map_retire_sentinels(
     let sentinels = page_table
         .gate_sentinels(RETIRE_SENTINEL_SUBTREES)
         .ok_or("table offered too few unshared root slots")?;
-    for sentinel in sentinels {
+    let last = sentinels.len().saturating_sub(1);
+    for (index, sentinel) in sentinels.into_iter().enumerate() {
         expected += sentinel.table_frames as u64;
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(sentinel.address));
         if !page_table.gate_page_is_unmapped(page) {
@@ -1904,6 +1905,15 @@ fn map_retire_sentinels(
         if page_table.map_page(page, frame, flags).is_err() {
             deallocate_frame(frame);
             return Err("sentinel mapping failed");
+        }
+        // The last sentinel is protected PROT_NONE as mprotect does it: still
+        // present, user access removed, custody unchanged. Its release must
+        // still return its frame (#3654 review).
+        if index == last {
+            let none = crate::memory::anon_map::page_flags(crate::memory::vma::Protection::NONE);
+            page_table
+                .update_page_flags(page, none)
+                .map_err(|_| "PROT_NONE sentinel remap failed")?;
         }
     }
     Ok(expected)

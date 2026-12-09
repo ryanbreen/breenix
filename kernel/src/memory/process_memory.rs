@@ -28,6 +28,9 @@ use x86_64::{
 #[path = "leaf_audit.rs"]
 mod leaf_audit;
 use leaf_audit::LeafAudit;
+#[path = "leaf_occupancy.rs"]
+mod leaf_occupancy;
+use leaf_occupancy::Occupancy;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -325,7 +328,7 @@ impl Drop for LeafBatch {
 const LEAF_CHUNK_PAGES: u64 = 512;
 const LEAF_CHUNK_WORDS: usize = (LEAF_CHUNK_PAGES / 64) as usize;
 /// Children per node of the record tree, as per page-table level.
-const LEAF_FANOUT: usize = 512;
+const LEAF_FANOUT: usize = leaf_occupancy::SLOTS;
 
 /// The custody records of the user pages in one 2 MiB-aligned span: which
 /// pages are recorded, and which of those own their frame.
@@ -342,10 +345,24 @@ impl LeafChunk {
 }
 
 /// One level of the record tree, indexed by the same address bits as the
-/// page-table level it shadows. `next` is the teardown cursor.
+/// page-table level it shadows. `occupied` marks the slots holding a child
+/// (`child` sets it, the teardown clears it), and `next` is the teardown
+/// cursor.
 struct LeafNode<T> {
     slots: [Option<Box<T>>; LEAF_FANOUT],
+    occupied: Occupancy,
     next: usize,
+}
+
+impl<T: LeafZeroed> LeafNode<T> {
+    /// The child in slot `index`, made (empty) first if the slot lacks one,
+    /// with the slot marked occupied.
+    fn child(&mut self, index: usize) -> Result<&mut T, &'static str> {
+        let Self { slots, occupied, .. } = self;
+        let child = leaf_slot(&mut slots[index])?;
+        occupied.set(index);
+        Ok(child)
+    }
 }
 
 /// Record-tree types whose all-zero bit pattern is a valid empty value.
@@ -404,8 +421,9 @@ fn leaf_slot<T: LeafZeroed>(slot: &mut Option<Box<T>>) -> Result<&mut T, &'stati
     Ok(&mut **slot.insert(node))
 }
 
-/// Resumable custody-tree audit. Each slot and terminal chunk is charged
-/// once; dropping a finished node needs no recursive scan or allocation.
+/// Resumable custody-tree audit. Each child and terminal chunk is charged
+/// once, and each word of a node's empty slots once; dropping a finished node
+/// needs no recursive scan or allocation.
 trait LeafDrain {
     fn drain_bounded(&mut self, budget: &mut u32) -> bool;
 }
@@ -422,22 +440,25 @@ impl LeafDrain for LeafChunk {
 
 impl<T: LeafDrain> LeafDrain for LeafNode<T> {
     fn drain_bounded(&mut self, budget: &mut u32) -> bool {
-        while self.next < LEAF_FANOUT && *budget > 0 {
-            if let Some(child) = self.slots[self.next].as_deref_mut() {
+        loop {
+            let Some(index) = self.occupied.seek(&mut self.next, budget) else {
+                return self.next == LEAF_FANOUT;
+            };
+            if let Some(child) = self.slots[index].as_deref_mut() {
                 if !child.drain_bounded(budget) {
                     return false;
                 }
-                self.slots[self.next] = None;
-                // The child may consume the last unit. The empty parent slot
-                // remains at `next` until a later pass can charge its audit.
-                if *budget == 0 {
-                    return false;
-                }
+                self.slots[index] = None;
             }
-            self.next += 1;
+            self.occupied.clear(index);
+            // The child may consume the last unit. The cleared slot remains
+            // at `next` until a later pass's seek passes over it.
+            if *budget == 0 {
+                return false;
+            }
+            self.next = index + 1;
             *budget -= 1;
         }
-        self.next == LEAF_FANOUT
     }
 }
 
@@ -508,8 +529,7 @@ impl OwnedLeafFrames {
     /// Make sure `page`'s span has a chunk, so that `insert` cannot fail.
     fn try_reserve_page(&mut self, page: u64) -> Result<(), &'static str> {
         let [root, gig, span] = Self::path(page).ok_or("User page outside leaf custody")?;
-        let gigs = leaf_slot(&mut leaf_slot(&mut self.root)?.slots[root])?;
-        leaf_slot(&mut leaf_slot(&mut gigs.slots[gig])?.slots[span])?;
+        leaf_slot(&mut self.root)?.child(root)?.child(gig)?.child(span)?;
         Ok(())
     }
 
@@ -1964,14 +1984,19 @@ impl ProcessPageTable {
             return;
         }
         let leaves = &self.leaves;
+        let owned_root_slots = &self.owned_root_slots;
         let _ = self.walk_mapped_pages(|virt_addr, phys_addr, flags| {
-            if !flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+            let page = virt_addr.as_u64() & !0xfff;
+            // As in the bounded walk: a PROT_NONE leaf keeps its record, and
+            // a supervisor leaf with no record is not this table's to refuse.
+            let user = flags.contains(PageTableFlags::USER_ACCESSIBLE);
+            if !user && !owned_root_slots.contains(((page >> 39) & 0x1ff) as usize) {
                 return;
             }
-            let page = virt_addr.as_u64() & !0xfff;
             let frame = PhysFrame::containing_address(phys_addr);
             match leaves.search(page) {
                 Some(record) => Self::release_leaf_record(record, frame),
+                None if !user => {}
                 None => {
                     crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
                 }
@@ -1992,13 +2017,35 @@ impl ProcessPageTable {
         if self.leaves.released {
             return RetireProgress::Complete;
         }
+        #[cfg(target_arch = "aarch64")]
+        let mut lap = crate::process::stage::Lap::start();
+        #[cfg(target_arch = "aarch64")]
+        let mut part = crate::process::stage::Lap::start();
+        #[cfg(target_arch = "aarch64")]
+        let frames_before = *budget;
         let frame_budget = budget;
         let mut audit_budget = (*frame_budget).min(RETIRE_FRAME_BUDGET)
             * AUDIT_ENTRIES_PER_FRAME;
+        #[cfg(target_arch = "aarch64")]
+        let audit_before = audit_budget;
         let budget = &mut audit_budget;
         let offset = crate::memory::physical_memory_offset();
         let root = self.level_4_frame.start_address().as_u64();
         while *budget > 0 && *frame_budget > 0 {
+            // Most of a dead table's descriptors are empty: pass over a run of
+            // them in one tight scan, one unit each, as the step below would
+            // one entry at a time (a fork-exec child's two tables have about
+            // 9,900 descriptors to its 130 leaves; DEV-315 profile).
+            self.leaves.audit.skip_vacant(root, budget, |table_phys, index| {
+                // SAFETY: the audit's tables remain owned until it completes,
+                // as for the read below.
+                let table = unsafe { &*((offset + table_phys).as_ptr() as *const PageTable) };
+                let entry = &table[index];
+                entry.is_unused() || !entry.flags().contains(PageTableFlags::PRESENT)
+            });
+            if *budget == 0 {
+                break;
+            }
             let Some((table_phys, index, address, shift)) = self.leaves.audit.next_entry(root) else {
                 break;
             };
@@ -2024,31 +2071,52 @@ impl ProcessPageTable {
                 continue;
             }
             if shift == 12 || flags.contains(PageTableFlags::HUGE_PAGE) {
-                if flags.contains(PageTableFlags::USER_ACCESSIBLE) {
-                    *frame_budget -= 1;
-                    match self.leaves.search(address) {
-                        Some(record) if shift == 12 => Self::release_leaf_record(
-                            record, PhysFrame::containing_address(entry.addr()),
-                        ),
-                        // Only a matching 4 KiB custody record authorizes
-                        // release; huge descriptors are counted as refusals.
-                        _ => {
-                            crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
-                        },
-                    }
+                // mprotect(PROT_NONE) leaves a leaf present with user access
+                // removed and its custody record intact: the record, not the
+                // permission, authorizes release. A supervisor leaf is looked
+                // up only under a root slot this table owns, and one with no
+                // record is neither released nor refused.
+                let user = flags.contains(PageTableFlags::USER_ACCESSIBLE);
+                if !user && !self.owned_root_slots.contains(((address >> 39) & 0x1ff) as usize) {
+                    continue;
+                }
+                *frame_budget -= 1;
+                match self.leaves.search(address) {
+                    Some(record) if shift == 12 => Self::release_leaf_record(
+                        record, PhysFrame::containing_address(entry.addr()),
+                    ),
+                    _ if !user => {}
+                    // Only a matching 4 KiB custody record authorizes
+                    // release; huge descriptors are counted as refusals.
+                    _ => {
+                        crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
+                    },
                 }
             } else {
                 self.leaves.audit.descend(entry.addr().as_u64(), address);
             }
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            use crate::process::stage;
+            stage::work_add(stage::RETIRE_ENTRIES, u64::from(audit_before - *budget));
+            stage::work_add(stage::RETIRE_LEAF, u64::from(frames_before - *frame_budget));
+            part.lap(stage::RETIRE_SCAN);
+        }
         // Finish ascending even when the last entry used the last unit;
         // no descriptor is read here and retirement retains its own budget.
-        if self.leaves.audit.finished() && self.leaves.clear_bounded(budget) {
+        let progress = if self.leaves.audit.finished() && self.leaves.clear_bounded(budget) {
             self.leaves.released = true;
             RetireProgress::Complete
         } else {
             RetireProgress::Budgeted
+        };
+        #[cfg(target_arch = "aarch64")]
+        {
+            part.lap(crate::process::stage::RETIRE_CLEAR);
+            lap.lap(crate::process::stage::RETIRE_LEAVES);
         }
+        progress
     }
 
     /// Update the flags of an already-mapped page
