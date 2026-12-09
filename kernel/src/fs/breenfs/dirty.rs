@@ -221,9 +221,29 @@ impl DirtyPages {
         size: u64,
         mut write: impl FnMut(u64, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
+        let mut run: Vec<u8> = Vec::new();
+        self.stage_runs_shared(size, |offset, length, fill| {
+            if length > run.len() {
+                run.try_reserve_exact(length - run.len()).map_err(|_| Errno(ENOMEM))?;
+                run.resize(length, 0);
+            }
+            // SAFETY: `u8` and `MaybeUninit<u8>` share a layout, and `fill`
+            // writes only initialized bytes.
+            fill(unsafe { &mut *(&mut run[..length] as *mut [u8] as *mut [core::mem::MaybeUninit<u8>]) });
+            write(offset, &run[..length])
+        })
+    }
+    // `write_runs_shared`'s runs, each handed to `write` as its offset, its
+    // length and a `fill` that copies the run's frames under their slot locks
+    // into the `length` bytes it is given: the caller stages the run where
+    // its device writes and CRCs read it, with no copy between (rig check 8).
+    pub fn stage_runs_shared(
+        &self,
+        size: u64,
+        mut write: impl FnMut(u64, usize, &dyn Fn(&mut [core::mem::MaybeUninit<u8>])) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
         let mut pages = self.pages.iter();
-        let mut run = Vec::new();
-        while let Some((&first, page)) = pages.next() {
+        while let Some((&first, _)) = pages.next() {
             preemption_point();
             #[cfg(test)]
             measurement::drained();
@@ -238,22 +258,23 @@ impl DirtyPages {
                 .take(limit - 1)
                 .take_while(|(index, next)| index == next)
                 .count();
-            let bytes = (following + 1) * BLOCK_SIZE;
-            if bytes > run.len() {
-                run.try_reserve_exact(bytes - run.len()).map_err(|_| Errno(ENOMEM))?;
-                run.resize(bytes, 0);
-            }
-            page.copy_to(&mut run[..BLOCK_SIZE]);
-            for n in 1..=following {
-                let Some((_, page)) = pages.next() else {
+            for _ in 0..following {
+                if pages.next().is_none() {
                     return Err(Errno(EIO));
-                };
+                }
                 #[cfg(test)]
                 measurement::drained();
-                page.copy_to(&mut run[n * BLOCK_SIZE..(n + 1) * BLOCK_SIZE]);
             }
+            let bytes = (following + 1) * BLOCK_SIZE;
             let length = remaining.min(bytes as u64) as usize;
-            write(offset, &run[..length])?;
+            let map = &self.pages;
+            write(offset, length, &|out| {
+                // The run's pages are consecutive from `first`; `out` has a
+                // chunk for each, the last cut at EOF.
+                for ((_, page), chunk) in map.range(first..).zip(out.chunks_mut(BLOCK_SIZE)) {
+                    page.copy_to_uninit(chunk);
+                }
+            })?;
         }
         Ok(())
     }

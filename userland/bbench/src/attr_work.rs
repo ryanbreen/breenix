@@ -14,11 +14,13 @@ use std::time::Instant;
 const PACKET: usize = 32 * 1024;
 const TCP_CHUNK: usize = 64 * 1024;
 
+/// getpid through the SVC (or SYSCALL) instruction itself, so no libc wrapper
+/// stands between the loop and the kernel on either system.
 pub fn getpid(loops: usize, metrics: &mut Metrics) -> io::Result<()> {
     let start = Instant::now();
     let mut sum = 0u64;
     for _ in 0..loops {
-        sum = sum.wrapping_add(u64::from(black_box(std::process::id())));
+        sum = sum.wrapping_add(black_box(bu_sys::bench::getpid_syscall()));
     }
     metrics.insert("getpid_ns", ns(start));
     metrics.insert("calls", loops as u64);
@@ -128,6 +130,7 @@ pub fn aes_gcm(bytes: usize, metrics: &mut Metrics) -> io::Result<()> {
     metrics.insert("crypto_ns", ns(start));
     metrics.insert("bytes", bytes as u64);
     metrics.insert("tag_fold", u64::from(folded));
+    metrics.insert("cpu_aes_pmull", u64::from(cipher.uses_cpu_instructions()));
     Ok(())
 }
 

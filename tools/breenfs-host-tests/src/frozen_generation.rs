@@ -1884,6 +1884,37 @@ fn a_written_files_inode_edit_is_folded_into_its_deferred_create() {
     }
 }
 
+/// Rig check 8: until the next freeze, the writes to a file the front end
+/// created are priced against the generation's deferred-key bound
+/// (`front_data_grant`, design 7.1). Each write added the file's whole open
+/// page count to that bound rather than the pages it adds, so a stream's
+/// k-th write was charged for k writes' keys. A 1 GiB stream's grants reached
+/// the volume's free space after about 140 MiB and its writer waited for a
+/// publication. A write that adds as many pages as the one before it is
+/// charged as much.
+#[test]
+fn a_front_created_files_stream_is_charged_for_the_pages_each_write_adds() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 380_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let mut node = None;
+    fs.create_open(2, b"stream", NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    let data = vec![0x5a; 64 * 1024];
+    let mut charges = Vec::new();
+    for _ in 0..12 {
+        let before = fs.inner.state.lock().grants.blocks;
+        assert_eq!(fs.write(&node, WriteReq { at: WriteAt::Append, limit: u64::MAX, clear_setid: false }, &data)
+            .unwrap().bytes, data.len());
+        let state = fs.inner.state.lock();
+        assert!(state.files.front_priced(node.ino), "the write left the front end's pricing");
+        charges.push(state.grants.blocks - before);
+    }
+    assert!(charges[11] <= charges[1], "later writes of the stream were charged more: {charges:?}");
+}
+
 /// #3635 review: once a touch has ended a file's fold, a write's inode edit
 /// takes a deferred-list slot. The write reserves it before its page edit,
 /// so a refused allocation returns ENOMEM with the mount writable; reserved
@@ -2341,6 +2372,36 @@ fn a_warm_readdir_at_the_end_reserves_no_batch() {
         assert_eq!(listed, (Ok(end), 0), "refusing a {size}-byte request failed a readdir at the end");
         assert!(!requested, "a readdir that found no entry asked for a {size}-byte batch buffer");
     }
+}
+
+#[test]
+fn front_readdir_at_eof_does_not_allocate_and_sees_a_later_create() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap();
+    let fs = mount(disk, true, 362_504);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory {
+        attrs: InodeAttrs::new(0o040755, 0, 0),
+    }).unwrap();
+    fs.create(dir, b"base", NewNode::Regular { attrs }).unwrap();
+    fs.create_open(dir, b"front", NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+    assert_eq!(fs.inner.state.lock().files.front_live(), 1);
+
+    let mut names = Vec::new();
+    let eof = fs.readdir(dir, 2, &mut |entry, _| { names.push(entry.name); Ok(true) }).unwrap();
+    assert_eq!(names, [b"base".to_vec(), b"front".to_vec()]);
+    let overlay_entry = core::mem::size_of::<(&[u8], u64, u64, u32)>();
+    let (read, _) = super::dirty_heap_bound::refuse_allocation(overlay_entry, 1, || {
+        fs.readdir_names(dir, eof, &mut |_, _| panic!("entry after EOF"))
+    });
+    assert_eq!(read, Ok(eof));
+
+    fs.create_open(dir, b"later", NodeKind::Regular, &|_| Ok(attrs), &mut |_| Ok(())).unwrap();
+    let mut names = Vec::new();
+    let next = fs.readdir(dir, eof, &mut |entry, _| { names.push(entry.name); Ok(true) }).unwrap();
+    assert_eq!(names, [b"later".to_vec()]);
+    assert_eq!(next, eof + 1);
 }
 
 /// #3626 review Minor: the front end's create reports an existing name

@@ -15,9 +15,10 @@ pub mod file_map {
         pub fn bytes_mut(&mut self) -> &mut [u8] {
             &mut self.0[..]
         }
-        pub fn copy_to(&self, out: &mut [u8]) {
-            let length = out.len();
-            out.copy_from_slice(&self.0[..length]);
+        pub fn copy_to_uninit(&self, out: &mut [core::mem::MaybeUninit<u8>]) {
+            for (slot, &byte) in out.iter_mut().zip(self.0.iter()) {
+                slot.write(byte);
+            }
         }
     }
 }
