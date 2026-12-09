@@ -257,6 +257,8 @@ impl ForkCopy {
         // holds the page-table lock (docs/plans/fork-claim-20261208.md).
         self.claim.begin_copy();
         let copied = (|| {
+            #[cfg(target_arch = "aarch64")]
+            let mut lap = super::stage::Lap::start();
             let vmas = crate::memory::file_map::fork_vmas(
                 &parent.mapping.vmas,
                 self.child_pid,
@@ -264,7 +266,17 @@ impl ForkCopy {
             )?;
             let skip = crate::memory::file_map::dontcopy_ranges(&parent.mapping.vmas)?;
             let table = parent.tables.table.as_deref().ok_or("Parent process has no page table")?;
-            super::fork::setup_cow_pages_with_vmas(table, &mut self.child_page_table, &vmas, &skip)?;
+            #[cfg(target_arch = "aarch64")]
+            lap.lap(super::stage::COPY_VMAS);
+            let shared =
+                super::fork::setup_cow_pages_with_vmas(table, &mut self.child_page_table, &vmas, &skip)?;
+            #[cfg(target_arch = "aarch64")]
+            lap.lap(super::stage::COPY_PAGES);
+            // The pages shared, for the profiling instrument's fork.pages.
+            #[cfg(target_arch = "aarch64")]
+            super::stage::work_add(super::stage::FORK_PAGES, shared as u64);
+            #[cfg(not(target_arch = "aarch64"))]
+            let _ = shared;
             // The child starts with the parent's heap, mmap state, memory
             // usage and stack bounds: its table shares the parent's pages,
             // grown stack pages included.
@@ -3797,6 +3809,7 @@ impl ProcessManager {
         memory: &mut Option<ForkChildMemory>,
         scheduler_copy: bool,
     ) -> Result<(ProcessId, Option<Thread>), &'static str> {
+        let mut lap = super::stage::Lap::start();
         // The child's address space allocation, before anything is published.
         let space_slot = crate::memory::address_space::reserve()?;
         use crate::memory::arch_stub::VirtAddr;
@@ -3813,6 +3826,7 @@ impl ProcessManager {
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
         let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
+        lap.lap(super::stage::FIN_FDS);
 
         let child_stack_top = parent_thread.stack_top;
         crate::tracing::providers::process::trace_stack_map(child_pid.as_u64() as u32);
@@ -3839,6 +3853,7 @@ impl ProcessManager {
                     None,
                 )
             };
+        lap.lap(super::stage::FIN_KSTACK);
 
         // Create the child's main thread
         fn dummy_entry() {}
@@ -3913,6 +3928,7 @@ impl ProcessManager {
 
         // Set the child process's main thread (also transitions Creating → Ready)
         child_process.set_main_thread(child_thread);
+        lap.lap(super::stage::FIN_THREAD);
 
         super::fork::copy_process_state(parent, &mut child_process)?;
         Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
@@ -3928,6 +3944,7 @@ impl ProcessManager {
 
         // Lock-free trace: fork exit with child PID
         crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
+        lap.lap(super::stage::FIN_PUBLISH);
 
         Ok((child_pid, copy))
     }

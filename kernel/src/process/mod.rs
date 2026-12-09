@@ -14,6 +14,8 @@ pub mod limits;
 pub mod manager;
 pub mod privilege;
 pub mod process;
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod stage;
 pub(crate) mod unpublished;
 mod wait_epoch;
 

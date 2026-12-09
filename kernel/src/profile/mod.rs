@@ -266,6 +266,54 @@ pub const WORK_RE_FRONT: usize = WORK_CAL_PREEMPT + 76;
 pub const WORK_RE_RESERVE: usize = WORK_CAL_PREEMPT + 77;
 pub const WORK_RE_EDIT: usize = WORK_CAL_PREEMPT + 78;
 pub const WORK_RE_RELEASE: usize = WORK_CAL_PREEMPT + 79;
+/// A fork's stages in `sys_fork_aarch64`, in order (`process::stage`).
+pub const WORK_FORK_LOOKUP: usize = WORK_CAL_PREEMPT + 80;
+pub const WORK_FORK_DRAIN: usize = WORK_CAL_PREEMPT + 81;
+pub const WORK_FORK_TABLE: usize = WORK_CAL_PREEMPT + 82;
+pub const WORK_FORK_ADMIT: usize = WORK_CAL_PREEMPT + 83;
+pub const WORK_FORK_BEGIN: usize = WORK_CAL_PREEMPT + 84;
+pub const WORK_FORK_COPY: usize = WORK_CAL_PREEMPT + 85;
+pub const WORK_FORK_FINISH: usize = WORK_CAL_PREEMPT + 86;
+pub const WORK_FORK_SPAWN: usize = WORK_CAL_PREEMPT + 87;
+/// An exec's stages in `sys_exec_aarch64`: path and argument copies, the
+/// image read, the new image's preparation, the commit, and the rest.
+pub const WORK_EXEC_ARGS: usize = WORK_CAL_PREEMPT + 88;
+pub const WORK_EXEC_IMAGE: usize = WORK_CAL_PREEMPT + 89;
+pub const WORK_EXEC_PREPARE: usize = WORK_CAL_PREEMPT + 90;
+pub const WORK_EXEC_COMMIT: usize = WORK_CAL_PREEMPT + 91;
+pub const WORK_EXEC_TAIL: usize = WORK_CAL_PREEMPT + 92;
+/// An exit's stages in `sys_exit_aarch64` up to its switch away.
+pub const WORK_EXIT_ROW: usize = WORK_CAL_PREEMPT + 93;
+pub const WORK_EXIT_ROOT: usize = WORK_CAL_PREEMPT + 94;
+pub const WORK_EXIT_THREAD: usize = WORK_CAL_PREEMPT + 95;
+pub const WORK_EXIT_LAST: usize = WORK_CAL_PREEMPT + 96;
+/// Process reclamation: proofs blocked by each root blocker (counts).
+pub const WORK_RECLAIM_EPOCH: usize = WORK_CAL_PREEMPT + 97;
+pub const WORK_RECLAIM_HARDWARE: usize = WORK_CAL_PREEMPT + 98;
+pub const WORK_RECLAIM_SHADOW: usize = WORK_CAL_PREEMPT + 99;
+pub const WORK_RECLAIM_CACHED: usize = WORK_CAL_PREEMPT + 100;
+pub const WORK_RECLAIM_LIVE_ROW: usize = WORK_CAL_PREEMPT + 101;
+/// Inside a reclaim step: the leaf audit's time, and the descriptors it read
+/// and the leaves it released (counts).
+pub const WORK_RETIRE_LEAVES: usize = WORK_CAL_PREEMPT + 102;
+pub const WORK_RETIRE_ENTRIES: usize = WORK_CAL_PREEMPT + 103;
+pub const WORK_RETIRE_LEAF: usize = WORK_CAL_PREEMPT + 104;
+/// A fork's copy: the pages it shared and the child's table frames (counts).
+pub const WORK_FORK_PAGES: usize = WORK_CAL_PREEMPT + 105;
+/// Inside the leaf audit: the descriptor scan, then the custody tree's drain.
+pub const WORK_RETIRE_SCAN: usize = WORK_CAL_PREEMPT + 106;
+pub const WORK_RETIRE_CLEAR: usize = WORK_CAL_PREEMPT + 107;
+/// Inside a fork's copy: the VMA and file-binding copy, then the page share
+/// with its flush.
+pub const WORK_COPY_VMAS: usize = WORK_CAL_PREEMPT + 108;
+pub const WORK_COPY_PAGES: usize = WORK_CAL_PREEMPT + 109;
+/// Inside a fork's publication (`complete_fork_aarch64`): up to the private
+/// descriptor table, the kernel stack, the thread, and the process state,
+/// scheduler copy and insertion.
+pub const WORK_FIN_FDS: usize = WORK_CAL_PREEMPT + 110;
+pub const WORK_FIN_KSTACK: usize = WORK_CAL_PREEMPT + 111;
+pub const WORK_FIN_THREAD: usize = WORK_CAL_PREEMPT + 112;
+pub const WORK_FIN_PUBLISH: usize = WORK_CAL_PREEMPT + 113;
 /// BreenFS deferred-change replay (DEV-316(3)), by the change's kind (file
 /// unlink, rmdir, create, other: `TAG_REPLAY_*`) and stage (`DR_*`): the
 /// operation's staged pass, its planning, its reservation, the applied edits
@@ -273,7 +321,7 @@ pub const WORK_RE_RELEASE: usize = WORK_CAL_PREEMPT + 79;
 /// growth, the node copies planning makes, the space frees the edits make,
 /// and the copies an applied edit makes of a node it does not own. `DR_EDITS`
 /// counts the tree edits planned, with no time.
-pub const WORK_DR: usize = WORK_CAL_PREEMPT + 80;
+pub const WORK_DR: usize = WORK_CAL_PREEMPT + 114;
 pub const DR_OP: usize = 0;
 pub const DR_PLAN: usize = 1;
 pub const DR_RESERVE: usize = 2;
@@ -497,6 +545,40 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "re.reserve",
     "re.edit",
     "re.release",
+    "fork.lookup",
+    "fork.drain",
+    "fork.table",
+    "fork.admit",
+    "fork.begin",
+    "fork.copy",
+    "fork.finish",
+    "fork.spawn",
+    "exec.args",
+    "exec.image",
+    "exec.prepare",
+    "exec.commit",
+    "exec.tail",
+    "exit.row",
+    "exit.root",
+    "exit.thread",
+    "exit.last",
+    "reclaim.epoch",
+    "reclaim.hardware",
+    "reclaim.shadow",
+    "reclaim.cached",
+    "reclaim.live-row",
+    "retire.leaves",
+    "retire.entries",
+    "retire.leaf",
+    "fork.pages",
+    "retire.scan",
+    "retire.clear",
+    "copy.vmas",
+    "copy.pages",
+    "fin.fds",
+    "fin.kstack",
+    "fin.thread",
+    "fin.publish",
     "dr.unl.op",
     "dr.unl.plan",
     "dr.unl.reserve",
@@ -1508,6 +1590,16 @@ pub fn work_count(slot: usize) {
     let slot = slot.min(WORK_SLOTS - 1);
     write(generation, |_| {
         WORK_COUNT[slot].fetch_add(1, Ordering::Relaxed);
+    });
+}
+
+/// Count `count` events in `slot`, with no time.
+#[inline(always)]
+pub fn work_add(slot: usize, count: u64) {
+    let generation = GATE.live();
+    let slot = slot.min(WORK_SLOTS - 1);
+    write(generation, |_| {
+        WORK_COUNT[slot].fetch_add(count, Ordering::Relaxed);
     });
 }
 
