@@ -84,7 +84,25 @@ pub fn getpid_syscall() -> u64 {
 }
 
 /// sync(2): returns once the filesystems' dirty data and metadata, including
-/// work a filesystem deferred to a background thread, is on its device.
+/// work a filesystem deferred to a background thread, is on its device. Issued
+/// through the system-call instruction, as getpid is: 81 on AArch64 and 162 on
+/// x86-64 (libbreenix's `syscall::nr::SYNC`), since Breenix's static libc
+/// carries no sync wrapper.
+#[cfg(any(target_os = "linux", target_os = "breenix"))]
+pub fn sync_filesystems() {
+    // SAFETY: sync takes no arguments, touches no user memory and cannot fail.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("svc #0", in("x8") 81u64, lateout("x0") _, options(nostack));
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        core::arch::asm!("syscall", inlateout("rax") 162u64 => _, lateout("rcx") _,
+                         lateout("r11") _, options(nostack));
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
 pub fn sync_filesystems() {
     extern "C" {
         fn sync();
