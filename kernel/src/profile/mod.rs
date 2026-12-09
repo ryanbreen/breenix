@@ -250,10 +250,9 @@ pub const WORK_UW_RELEASE: usize = WORK_CAL_PREEMPT + 64;
 pub const WORK_EW_FRAMES: usize = WORK_CAL_PREEMPT + 65;
 pub const WORK_EW_SEARCH: usize = WORK_CAL_PREEMPT + 66;
 pub const WORK_EW_LOOKUP: usize = WORK_CAL_PREEMPT + 67;
-/// Directory ancestry (any walk from a held directory): bind-cover scans,
-/// each parent's number and open, the name scan in the parent, the parent
-/// recheck, the frame push, and a mount's attachment.
-pub const WORK_ANC_COVER: usize = WORK_CAL_PREEMPT + 68;
+/// Directory ancestry (any walk from a held directory): each parent's number
+/// and open, the name scan in the parent, the parent recheck, the frame push,
+/// and a mount's attachment. Slot 68 retains the former bind scan's name.
 pub const WORK_ANC_PARENT: usize = WORK_CAL_PREEMPT + 69;
 pub const WORK_ANC_OPEN: usize = WORK_CAL_PREEMPT + 70;
 pub const WORK_ANC_SCAN: usize = WORK_CAL_PREEMPT + 71;
