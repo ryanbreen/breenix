@@ -459,12 +459,11 @@ const KEEP_LOCKED_IDENTIFIER: &str = "keep_locked";
 // recovery and quarantines the failed port instead of wedging a guard.
 const DRIVER_GUARD_WEDGE_CALL_POPULATION: usize = 8;
 
-/// Every `release_on_drop = false` assignment marks an arm that intentionally keeps a driver
-/// gate locked past guard drop. Each such arm MUST also latch `wedged` in the same method body
-/// (via a `.wedged.store(` call) so a future locker is refused rather than hanging silently.
-/// Pinning this population forces explicit review of any new such arm, regardless of what the
-/// enclosing method is named.
-const DRIVER_RELEASE_ON_DROP_FALSE_POPULATION: usize = 5;
+/// An abandoned request keeps its gate locked past guard drop and must also
+/// latch `wedged` so later lockers are refused. The started-write transfer
+/// has a separately pinned owner and must precede queue publication.
+const DRIVER_ABANDONED_RANGE_POPULATION: usize = 5;
+const BLOCK_MMIO_SOURCE: &str = "kernel/src/drivers/virtio/block_mmio.rs";
 const RELEASE_ON_DROP_FALSE_ASSIGNMENT: &str = "release_on_drop = false";
 const WEDGED_STORE_CALL: &str = ".wedged.store(";
 
@@ -758,6 +757,30 @@ fn validate_gate_poison_source(label: &str, source: &str) -> Result<(), String> 
     Ok(())
 }
 
+fn is_started_write_handoff(label: &str, masked: &str, offset: usize) -> bool {
+    if label != BLOCK_MMIO_SOURCE {
+        return false;
+    }
+    let Some((start, end)) = enclosing_fn_body(masked, offset) else {
+        return false;
+    };
+    if fn_name_for_body(masked, start) != Some("start_write") {
+        return false;
+    }
+    let before = compact_code(&masked[start..offset]);
+    let after = compact_code(&masked[offset..end]);
+    before.contains("letsubmitted=with_engine(device_index,|engine|{")
+        && before.ends_with(concat!(
+            "matchsubmitted{Ok(_)=>{",
+            "STARTED[device_index].lock()[record]=Some(StartedWrite{slot,entry:Some(guard.entry)});",
+            "guard.",
+        ))
+        && after.starts_with(concat!(
+            "release_on_drop=false;Ok(engine.publish())}",
+            "Err(error)=>{engine.unreserve(slot);Err(error)}}});",
+        ))
+}
+
 fn validate_release_on_drop_pairing(label: &str, source: &str) -> Result<(), String> {
     let masked = masked_code(source);
     for offset in code_occurrences(&masked, RELEASE_ON_DROP_FALSE_ASSIGNMENT) {
@@ -767,7 +790,9 @@ fn validate_release_on_drop_pairing(label: &str, source: &str) -> Result<(), Str
                 "{label}:{line}: `{RELEASE_ON_DROP_FALSE_ASSIGNMENT}` assignment has no enclosing method body"
             ));
         };
-        if compact_code(&masked[body_start..body_end]).contains(WEDGED_STORE_CALL) {
+        if is_started_write_handoff(label, &masked, offset)
+            || compact_code(&masked[body_start..body_end]).contains(WEDGED_STORE_CALL)
+        {
             continue;
         }
 
@@ -834,14 +859,22 @@ fn driver_guard_wedge_call_population_is_pinned() {
 #[test]
 fn driver_release_on_drop_false_population_is_pinned() {
     let sources = driver_rust_sources();
-    let assignments: usize = sources
-        .iter()
-        .map(|(_, source)| code_occurrences(source, RELEASE_ON_DROP_FALSE_ASSIGNMENT).len())
-        .sum();
+    let (mut abandonments, mut handoffs) = (0, 0);
+    for (label, source) in &sources {
+        let masked = masked_code(source);
+        for offset in code_occurrences(&masked, RELEASE_ON_DROP_FALSE_ASSIGNMENT) {
+            if is_started_write_handoff(label, &masked, offset) {
+                handoffs += 1;
+            } else {
+                abandonments += 1;
+            }
+        }
+    }
+    assert_eq!(handoffs, 1, "expected one recorded range handoff before publication");
     assert_eq!(
-        assignments,
-        DRIVER_RELEASE_ON_DROP_FALSE_POPULATION,
-        "release_on_drop-false census changed across {} discovered driver Rust files",
+        abandonments,
+        DRIVER_ABANDONED_RANGE_POPULATION,
+        "abandoned range census changed across {} discovered driver Rust files",
         sources.len()
     );
 }
@@ -861,7 +894,7 @@ fn every_wedged_driver_gate_refuses_inside_lock() {
 }
 
 #[test]
-fn every_release_on_drop_false_arm_latches_wedged() {
+fn every_range_retained_at_guard_drop_is_transferred_or_wedged() {
     let sources = driver_rust_sources();
     let violations: Vec<String> = sources
         .iter()
@@ -934,6 +967,34 @@ fn gate_poison_validator_rejects_synthetic_regressions() {
     "#;
     validate_release_on_drop_pairing("paired.rs", paired_retain)
         .expect("a release_on_drop assignment paired with wedged.store must be accepted");
+}
+
+/// The started-write exemption accepts only the transfer that gives the
+/// range to its record under the engine lock before the chain is published.
+#[test]
+fn started_write_handoff_recognizer_rejects_other_transfers() {
+    let source = repo_text(BLOCK_MMIO_SOURCE);
+    validate_release_on_drop_pairing(BLOCK_MMIO_SOURCE, &source)
+        .expect("the production started-write handoff must be recognised");
+    let record = "STARTED[device_index].lock()[record] = Some(StartedWrite { slot, entry: Some(guard.entry) });";
+    let cleared = "                guard.release_on_drop = false;\n";
+    let published = "drop(guard);\n            if notify {";
+    assert!(source.contains(record) && source.contains(cleared) && source.contains(published));
+    let mutations = [
+        ("the guard keeps the range after publication", source.replacen(cleared, "", 1).replacen(
+            published,
+            "guard.release_on_drop = false;\n            drop(guard);\n            if notify {",
+            1,
+        )),
+        ("the record never receives the range", source.replacen(record, &record.replace("Some(guard.entry)", "None"), 1)),
+        ("the label is another driver's", source.clone()),
+    ];
+    for (index, (what, mutated)) in mutations.iter().enumerate() {
+        let label = if index == 2 { "kernel/src/drivers/virtio/block.rs" } else { BLOCK_MMIO_SOURCE };
+        let error = validate_release_on_drop_pairing(label, mutated)
+            .expect_err(&format!("handoff accepted when {what}"));
+        assert!(error.contains("start_write"), "{what}: wrong diagnostic: {error}");
+    }
 }
 
 #[test]
