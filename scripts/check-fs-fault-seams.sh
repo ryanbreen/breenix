@@ -67,7 +67,7 @@ MODULE_REL="kernel/src/fs/vfs/fault.rs"
 # the unrelated, pre-existing `ec0_fault_inject` feature contains it as a
 # substring, and a needle that swept that in would make this ratchet a
 # permanent red rather than a check.
-NEEDLE='fs_fault_inject|fs::fault_inject|fs::vfs::fault|super::fault::|run_fs_fault_leg|mod fault_inject|pub mod fault'
+NEEDLE='fs_fault_inject|fs::fault_inject|fs::vfs::fault|super::fault::|run_fs_fault_leg|mod fault_inject'
 CFG_ATTR='#\[cfg\(feature = "fs_fault_inject"\)\]'
 
 scan() {
@@ -79,7 +79,7 @@ scan() {
     # cfg attribute, so a guarded reference on the following line is accepted.
     local unguarded
     unguarded="$(find "$root/kernel/src" -name '*.rs' -type f ! -path "*/fs/vfs/fault.rs" ! -path "*/fs/ext2/fault.rs" -print0 \
-        | xargs -0 awk '
+        | xargs -0 awk -v needle="$NEEDLE" '
             FNR == 1 { guarded = 0 }
             {
                 line = $0
@@ -87,7 +87,10 @@ scan() {
                 sub(/^[ \t]*/, "", trimmed)
                 if (trimmed == "") next
                 if (line ~ /#\[cfg\(feature = "fs_fault_inject"\)\]/) { guarded = 1; next }
-                if (line ~ /fs_fault_inject|fs::fault_inject|fs::vfs::fault|super::fault::|run_fs_fault_leg|mod fault_inject|pub mod fault/) {
+                # A bare module name belongs to this leg only in the two filesystem modules.
+                fault_module = (FILENAME ~ /\/kernel\/src\/fs\/(ext2|vfs)\/mod\.rs$/ &&
+                    line ~ /(^|[^[:alnum:]_])mod[[:space:]]+fault([[:space:];{]|$)/)
+                if (line ~ needle || fault_module) {
                     is_comment = (trimmed ~ /^\/\// || trimmed ~ /^\/\*/ || trimmed ~ /^\*/)
                     if (!is_comment && !guarded) printf "  UNGUARDED: %s:%d: %s\n", FILENAME, FNR, trimmed
                 }
@@ -104,9 +107,9 @@ scan() {
     for prohibited in "${PROHIBITED[@]}"; do
         local path="$root/$prohibited"
         [ -f "$path" ] || continue
-        if grep -qnE "$NEEDLE" "$path"; then
+        if grep -qnE "$NEEDLE|pub mod fault" "$path"; then
             echo "  PROHIBITED FILE: $prohibited references the fault-injection leg"
-            grep -nE "$NEEDLE" "$path" | head -5 | sed 's/^/    /'
+            grep -nE "$NEEDLE|pub mod fault" "$path" | head -5 | sed 's/^/    /'
             violations=$((violations + 1))
         fi
     done
