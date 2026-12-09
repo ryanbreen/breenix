@@ -3158,6 +3158,7 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     let leaf_mappings_recorded_before = LEAF_MAPPINGS_RECORDED.aggregate();
     let leaf_mappings_released_before = LEAF_MAPPINGS_RELEASED.aggregate();
     let leaf_frames_returned_before = LEAF_FRAMES_RETURNED.aggregate();
+    let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
     let dropped_undecided_before = PT_ROOT_DROPPED_UNDECIDED.aggregate();
     let dropped_mid_retire_before = PT_ROOT_DROPPED_MID_RETIRE.aggregate();
     let no_arch_before = PT_ROOT_ABANDONED_NO_ARCH.aggregate();
@@ -3288,10 +3289,14 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
 
         let expected_exec_drained_leaves =
             (EXEC_COHORT_DRAINED_AT_EXEC * RETIRE_SENTINEL_SUBTREES) as u64;
+        // Each drained table also releases its clock leaf (#3642), whose
+        // shared frame is not returned.
+        let expected_exec_drained_clock_leaves =
+            EXEC_COHORT_DRAINED_AT_EXEC as u64 * crate::time::user_clock::leaves_per_table();
         if LEAF_MAPPINGS_RELEASED
             .aggregate()
             .saturating_sub(child_leaf_released_before)
-            != expected_exec_drained_leaves
+            != expected_exec_drained_leaves + expected_exec_drained_clock_leaves
             && first_failure.is_none()
         {
             first_failure = Some("exec cohort per-child leaf release equality failed");
@@ -3451,8 +3456,14 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     let expected_cohort_leaves = (EXEC_COHORT_CHILDREN
         * (EXEC_COHORT_SUPERSEDED_PER_CHILD + 1)
         * RETIRE_SENTINEL_SUBTREES) as u64;
-    if leaf_mappings_recorded_delta != expected_cohort_leaves
-        || leaf_mappings_released_delta != expected_cohort_leaves
+    // Each of the cohort's tables maps the clock page (#3642): one external
+    // leaf, recorded and released with it, its shared frame not returned.
+    let cohort_clock_leaves = crate::time::user_clock::mapped_for_gate() - clock_mapped_before;
+    if cohort_clock_leaves
+        != (EXEC_COHORT_CHILDREN * (EXEC_COHORT_SUPERSEDED_PER_CHILD + 1)) as u64
+            * crate::time::user_clock::leaves_per_table()
+        || leaf_mappings_recorded_delta != expected_cohort_leaves + cohort_clock_leaves
+        || leaf_mappings_released_delta != expected_cohort_leaves + cohort_clock_leaves
         || leaf_frames_returned_delta != expected_cohort_leaves
     {
         return TestResult::Fail("exec cohort leaf committed-effect accounting was not exact");

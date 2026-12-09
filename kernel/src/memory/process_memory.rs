@@ -890,6 +890,24 @@ impl ProcessPageTable {
         1 + self.tables.leases.len()
     }
 
+    /// Give a table `new` just built its initial mappings (the clock page,
+    /// #3642). `new` has not yet handed the table out, so if `map` fails it is
+    /// retired here, its root and any table `map` took returned, rather
+    /// than dropped Undecided with them kept (#3652 review, Major 4).
+    fn map_initial(
+        mut page_table: Self,
+        map: impl FnOnce(&mut Self) -> Result<(), &'static str>,
+    ) -> Result<Self, &'static str> {
+        if let Err(error) = map(&mut page_table) {
+            page_table.release_mapped_leaves();
+            let mut budget = u32::MAX;
+            // No process owns the table yet; the per-PID boot counts skip pid 0.
+            let _ = page_table.retire_bounded(0, &mut budget);
+            return Err(error);
+        }
+        Ok(page_table)
+    }
+
     /// Create a new page table for a process (ARM64 version)
     ///
     /// On ARM64, this is much simpler than x86_64 because:
@@ -954,7 +972,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(l0_table_ptr, phys_offset)
         };
 
-        let mut page_table = ProcessPageTable {
+        let page_table = ProcessPageTable {
             level_4_frame: l0_frame,
             mapper,
             root_lease,
@@ -965,7 +983,7 @@ impl ProcessPageTable {
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
-        crate::time::user_clock::map(&mut page_table)?;
+        let page_table = Self::map_initial(page_table, crate::time::user_clock::map)?;
         log::debug!("ARM64: ProcessPageTable created successfully");
         Ok(page_table)
     }
@@ -1103,7 +1121,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(level_4_table_ptr, phys_offset)
         };
 
-        let mut new_page_table = ProcessPageTable {
+        let new_page_table = ProcessPageTable {
             level_4_frame,
             mapper,
             root_lease,
@@ -1114,7 +1132,7 @@ impl ProcessPageTable {
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
-        crate::time::user_clock::map(&mut new_page_table)?;
+        let new_page_table = Self::map_initial(new_page_table, crate::time::user_clock::map)?;
         log::debug!("ProcessPageTable created with global kernel page tables");
 
         Ok(new_page_table)
@@ -3156,6 +3174,78 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             if nodes_made != nodes_made_before + tables || nodes_freed != nodes_freed_before + tables {
                 return TestResult::Fail("F4: failed exec did not free the leaf records it made");
             }
+        }
+
+        // F5: a table whose initial mapping fails in `new` is retired by
+        // `map_initial`: its root and the tables the mapping took go back,
+        // and it is not dropped Undecided with them kept. The injected
+        // mapping maps one owned sentinel page beside the clock page, then
+        // fails.
+        let undecided_before = teardown::PT_ROOT_DROPPED_UNDECIDED.aggregate();
+        let roots_retired_before = teardown::PT_ROOTS_RETIRED.aggregate();
+        let tables_returned_before = teardown::PT_TABLE_FRAMES_RETURNED.aggregate();
+        let leaf_released_before = teardown::LEAF_MAPPINGS_RELEASED.aggregate();
+        let leaf_returned_before = teardown::LEAF_FRAMES_RETURNED.aggregate();
+        let window = match crate::memory::frame_tally::OracleWindow::open() {
+            Ok(window) => window,
+            Err(reason) => return TestResult::Fail(reason),
+        };
+        let page_table = match ProcessPageTable::new() {
+            Ok(page_table) => page_table,
+            Err(_) => return TestResult::Fail("F5: page-table construction failed"),
+        };
+        let mut recorded = 0u64;
+        let injected = ProcessPageTable::map_initial(page_table, |table| {
+            let sentinel = table
+                .gate_sentinels(1)
+                .and_then(|sentinels| sentinels.into_iter().next())
+                .ok_or("F5: no unshared root slot")?;
+            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(sentinel.address));
+            let frame = crate::memory::frame_allocator::allocate_frame()
+                .ok_or("F5: sentinel frame allocation failed")?;
+            let flags = PageTableFlags::PRESENT
+                | PageTableFlags::WRITABLE
+                | PageTableFlags::USER_ACCESSIBLE;
+            let clock_tables = table.recorded_table_frames_for_gate();
+            if let Err(error) = table.map_page(page, frame, flags) {
+                crate::memory::frame_allocator::deallocate_frame(frame);
+                return Err(error);
+            }
+            recorded = table.recorded_table_frames_for_gate() as u64;
+            // The clock page's tables (in a fresh ARM64 root, the clock's
+            // whole 3-table path), then the sentinel's own.
+            if clock_tables as u64 != 3 * crate::time::user_clock::leaves_per_table()
+                || recorded != (clock_tables + sentinel.table_frames) as u64
+            {
+                return Err("F5: the fixture's hierarchy was not the derived one");
+            }
+            Err("F5: injected initial-mapping failure")
+        });
+        if !matches!(injected, Err("F5: injected initial-mapping failure")) {
+            return TestResult::Fail("F5: the injected initial mapping did not fail as injected");
+        }
+        let window = window.close();
+        window.print("F5");
+        crate::serial_println!(
+            "[INITIAL_MAP_FAILURE_ORACLE:aarch64:recorded={}:tables_returned={}:roots_retired={}:undecided={}:leaf_released={}:leaf_returned={}]",
+            recorded,
+            teardown::PT_TABLE_FRAMES_RETURNED.aggregate() - tables_returned_before,
+            teardown::PT_ROOTS_RETIRED.aggregate() - roots_retired_before,
+            teardown::PT_ROOT_DROPPED_UNDECIDED.aggregate() - undecided_before,
+            teardown::LEAF_MAPPINGS_RELEASED.aggregate() - leaf_released_before,
+            teardown::LEAF_FRAMES_RETURNED.aggregate() - leaf_returned_before,
+        );
+        if !window.kept_nothing()
+            || window.reading.foreign.iter().sum::<u64>() != 0
+            || teardown::PT_ROOT_DROPPED_UNDECIDED.aggregate() != undecided_before
+            || teardown::PT_ROOTS_RETIRED.aggregate() != roots_retired_before + 1
+            || teardown::PT_TABLE_FRAMES_RETURNED.aggregate()
+                != tables_returned_before + recorded + 1
+            || teardown::LEAF_MAPPINGS_RELEASED.aggregate()
+                != leaf_released_before + 1 + clock_leaves
+            || teardown::LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1
+        {
+            return TestResult::Fail("F5: a failed initial mapping did not retire its table");
         }
     }
 
