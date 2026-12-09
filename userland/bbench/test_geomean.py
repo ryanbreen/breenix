@@ -13,15 +13,16 @@ import tempfile
 import unittest
 
 import geomean
-from tables import COMPUTE, OS, PHASES, ROWS, TABLE_OF
+from tables import COMPUTE, OS, PHASES, ROWS, TABLE_OF, UNMATCHED
 
 
-def write_pair(directory, rows, paired=True):
+def write_pair(directory, rows, paired=True, version=1):
     """Write a series pair. `rows` maps a row id to its round ratios (paired) or to
     (linux median, breenix median, better) (unpaired)."""
     linux = {"id": "s-linux", "rows": []}
     breenix = {"id": "s-breenix", "note": "", "rows": []}
     sidecar_rows = {}
+    provenance = {"probeVersion": version}
     for row_id, value in rows.items():
         if paired:
             ratio = geomean.median(value)
@@ -34,8 +35,11 @@ def write_pair(directory, rows, paired=True):
             breenix["rows"].append({"id": row_id, "state": "measured", "median": right, "better": better})
     if paired:
         breenix["note"] = "Paired rounds alternate which guest leads. Rest of note."
+        provenance["paired"] = {"linuxSeries": "s-linux", "rows": sidecar_rows}
         (directory / "s-breenix.provenance.json").write_text(json.dumps(
-            {"provenance": {"paired": {"linuxSeries": "s-linux", "rows": sidecar_rows}}}))
+            {"provenance": provenance}))
+        (directory / "s-linux.provenance.json").write_text(json.dumps(
+            {"provenance": {"probeVersion": version}}))
     (directory / "s-linux.series.json").write_text(json.dumps(linux))
     (directory / "s-breenix.series.json").write_text(json.dumps(breenix))
     return directory / "s-linux.series.json", directory / "s-breenix.series.json"
@@ -71,11 +75,17 @@ class GeomeanTest(unittest.TestCase):
                       geomean.text(first, {OS: {"rows": {"process.getpid": os_table["rows"]["disk.fsync"]}}}))
 
     def test_headline_rows_run_matched_user_code_to_the_end_of_their_work(self):
-        # #3640 review: fork-exec's child runtimes and the walk's readdir loops differ
-        # between the systems, so neither is in the headline; map-and-touch times
-        # through the munmap that releases its mapping.
-        self.assertNotEqual(TABLE_OF["process.fork-exec"], OS)
-        self.assertNotEqual(TABLE_OF["disk.walk"], OS)
+        # Reclassify the matched measurements, preserving old headlines and
+        # allowing a before/after comparison across the changed table assignment.
+        rounds = {"process.fork-exec": [2.0], "disk.walk": [2.0]}
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            before = geomean.summary(geomean.load(*write_pair(directory, rounds)), iterations=10)
+            after = geomean.summary(geomean.load(*write_pair(directory, rounds, version=2)), iterations=10)
+        self.assertEqual(set(before[UNMATCHED]["rows"]), set(rounds))
+        self.assertEqual(set(after[OS]["rows"]), set(rounds))
+        self.assertIn("disk.walk 2.000 [2.000, 2.000] (1 rounds); before 2.000 "
+                      "[2.000, 2.000]: no change", geomean.text(after, before))
         self.assertEqual(TABLE_OF["disk.walk-teardown"], OS)
         fields = {row.id: row.fields for row in ROWS}
         self.assertEqual(fields["memory.driver-map-touch"], ("map_ns", "touch_ns", "unmap_ns"))

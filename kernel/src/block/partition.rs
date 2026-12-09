@@ -102,6 +102,20 @@ impl BlockDevice for Partition {
         self.disk.max_write_window_bytes()
     }
 
+    fn start_write(&self, start: u64, buf: &[u8]) -> Result<Option<crate::block::WriteTicket>, BlockError> {
+        let size = self.disk.block_size();
+        if size == 0 || buf.len() % size != 0 { return Err(BlockError::IoError); }
+        self.disk.start_write(self.span(start, buf.len() / size)?, buf)
+    }
+
+    fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
+        self.disk.finish_write(ticket)
+    }
+
+    fn max_started_write_bytes(&self) -> usize {
+        self.disk.max_started_write_bytes()
+    }
+
     fn block_size(&self) -> usize {
         self.disk.block_size()
     }

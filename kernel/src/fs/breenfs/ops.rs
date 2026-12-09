@@ -635,19 +635,21 @@ impl StagedRun {
     }
     /// A staged run of `len` bytes that `fill` writes in place, chosen as
     /// `copy` chooses: a checkpoint's whole run goes to a direct-map block
-    /// when one is free without reclaim. `fill` must initialize each byte.
-    fn filled(len: usize, checkpoint: bool, fill: &dyn Fn(&mut [core::mem::MaybeUninit<u8>])) -> Result<Self, Error> {
+    /// when one is free without reclaim. A byte `fill` does not reach reads
+    /// as 0 (`format::RunFill::finish`).
+    fn filled(len: usize, checkpoint: bool, fill: &dyn Fn(&mut format::RunFill<'_>)) -> Result<Self, Error> {
         if checkpoint && len == EXTENT_RUN_BYTES {
             #[cfg(any(target_os = "none", target_os = "breenix"))]
-            if let Some(block) = crate::block::cache::frames::Block::try_fill_no_reclaim(len, fill) {
+            if let Some(block) = crate::block::cache::frames::Block::try_fill_no_reclaim(len, |out| {
+                let mut run = format::RunFill::new(out);
+                fill(&mut run);
+                run.finish()
+            }) {
                 return Ok(Self::Direct(block));
             }
         }
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(len).map_err(|_| Error::ENOMEM)?;
-        fill(&mut bytes.spare_capacity_mut()[..len]);
-        // SAFETY: `fill` initialized the first `len` bytes of the reserved capacity.
-        unsafe { bytes.set_len(len) };
+        format::filled_into(&mut bytes, len, fill)?;
         Ok(Self::Heap(bytes))
     }
 }
@@ -710,6 +712,9 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // extents are served from data until the next Files view is opened.
     space_root: BlockPtr,
     data: OrderedMap<u64, StagedRun>,
+    // While a checkpoint's drain records them (DEV-312(3)): the addresses
+    // of the data runs placed since its last `take_placed`.
+    placed: Option<Vec<u64>>,
     open_inodes: Inodes,
     orphans: OrderedMap<u64, Orphan>,
     // Cleanup newly deferred by this transaction, funded by its namespace grants.
@@ -885,6 +890,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             cookies: None,
             space_root: sb.space_root,
             data: OrderedMap::new(),
+            placed: None,
             open_inodes: Inodes::default(),
             orphans: OrderedMap::new(),
             orphan_count: 0,
@@ -971,6 +977,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             cookies: None,
             space_root: sb.space_root,
             data: OrderedMap::new(),
+            placed: None,
             open_inodes: Inodes::default(),
             orphans,
             orphan_count: 0,
@@ -1494,6 +1501,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             space_root: state.space_root,
             // N's private data is written only by preparation.
             data: OrderedMap::new(),
+            placed: None,
             open_inodes: state.open_inodes,
             orphans: state.orphans,
             orphan_count: state.orphan_count,
@@ -3084,6 +3092,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 _ => StagedRun::copy(&source.bytes()[done * BLOCK_SIZE..next * BLOCK_SIZE], checkpoint)?,
             };
             self.data.put(addr, staged).map_err(|_| Error::ENOMEM)?;
+            // A run not recorded (no room) is written by `write_cached`.
+            if let Some(placed) = self.placed.as_mut() {
+                if placed.try_reserve(1).is_ok() {
+                    placed.push(addr);
+                }
+            }
             #[cfg(test)]
             super::preempt::context::observe(super::preempt::context::Event::CheckpointDataCopy((next - done) * BLOCK_SIZE));
             self.insert(
@@ -3178,28 +3192,41 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// that `fill` writes: a run of whole blocks is staged once, in place,
     /// and its checksums and device writes come from that copy; another run
     /// is filled into a buffer and written as `write_checkpoint` writes it.
-    /// `fill` must initialize each byte it is given.
+    /// A byte `fill` does not reach is written as 0 (`format::RunFill`).
     pub fn write_checkpoint_filled(
         &mut self,
         device: &dyn BlockDevice,
         ino: u64,
         offset: u64,
         length: usize,
-        fill: &dyn Fn(&mut [core::mem::MaybeUninit<u8>]),
+        fill: &dyn Fn(&mut format::RunFill<'_>),
         at: Time,
         funded: bool,
     ) -> Result<usize, Error> {
         let block = BLOCK_SIZE as u64;
         if offset % block != 0 || length % BLOCK_SIZE != 0 || length > EXTENT_RUN_BYTES {
             let mut bytes = Vec::new();
-            bytes.try_reserve_exact(length).map_err(|_| Error::ENOMEM)?;
-            fill(&mut bytes.spare_capacity_mut()[..length]);
-            // SAFETY: `fill` initialized the first `length` bytes of the reserved capacity.
-            unsafe { bytes.set_len(length) };
+            format::filled_into(&mut bytes, length, fill)?;
             return self.write_checkpoint(device, ino, offset, &bytes, at, funded);
         }
         let run = StagedRun::filled(length, !funded, fill)?;
         self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), at, !funded))
+    }
+    /// Record the data runs placed from now on (`take_placed`), or stop
+    /// recording (DEV-312(3)): a checkpoint's drain starts their writes.
+    pub fn record_placed(&mut self, on: bool) {
+        self.placed = on.then(Vec::new);
+    }
+    /// Each data run placed since the last call, as its address and its
+    /// staged bytes, then forget them.
+    pub fn take_placed(&mut self, mut each: impl FnMut(u64, &[u8])) {
+        let Some(placed) = self.placed.as_mut() else { return };
+        for &addr in placed.iter() {
+            if let Some(run) = self.data.get(&addr) {
+                each(addr, run);
+            }
+        }
+        placed.clear();
     }
     fn write_edits(
         &mut self,

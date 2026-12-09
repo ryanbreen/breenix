@@ -220,6 +220,28 @@ fn an_abandoned_chain_keeps_its_memory_and_a_stale_used_entry_completes_nothing(
     assert_eq!(mem.borrow().bus.driver_writes.len(), writes_at_stop, "the driver wrote no chain memory");
     assert_eq!(queue.finish(&mut dma, a, None), Err(RequestError::Lost), "still lost");
     assert_eq!(queue.slot_state(a), 'L');
+    // A started write's range is released when its chain is returned
+    // (block_mmio `release_returned_writes`): a lost chain is not.
+    assert!(!queue.is_returned(a) && !queue.is_returned(b) && !queue.is_returned(c));
+}
+
+#[test]
+fn a_chain_is_returned_from_its_completion_until_it_is_finished() {
+    let (_mem, mut dev, mut queue, mut dma) = setup(MODERN);
+    let slot = queue.reserve(7).unwrap();
+    assert!(!queue.is_returned(slot), "reserved");
+    let data = pattern(2, slot, 4096);
+    let head = queue.submit(&mut dma, slot, request_type::OUT, 16, Some(&data), 4096).unwrap();
+    assert!(!queue.is_returned(slot), "staged");
+    queue.publish();
+    assert!(!queue.is_returned(slot), "on the device");
+    let taken = dev.take();
+    dev.complete(by_head(&taken, head), status::OK, None);
+    assert!(!queue.is_returned(slot), "used but not drained");
+    assert_eq!(queue.drain(&mut dma, |_, _| {}), Drain::Completed(1));
+    assert!(queue.is_returned(slot), "drained");
+    assert_eq!(queue.finish(&mut dma, slot, None), Ok(()));
+    assert!(!queue.is_returned(slot), "finished: the slot is free");
 }
 
 #[test]

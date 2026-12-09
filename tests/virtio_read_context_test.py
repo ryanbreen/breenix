@@ -115,7 +115,12 @@ struct WaitQueueHead;
 impl WaitQueueHead {
     const fn new() -> Self { Self }
     fn wake_up(&self) {}
+    fn try_wake_up_n_from_irq(&self, _: u32) -> u32 { 0 }
 }
+// The model's gate is not one of REQUEST_GATES, so it has no started writes.
+const MAX_BLOCK_DEVICES: usize = 1;
+static REQUEST_GATES: [BlockMmioRequestGate; MAX_BLOCK_DEVICES] = [const { BlockMmioRequestGate::new() }; MAX_BLOCK_DEVICES];
+fn release_returned_writes(_: usize) { unreachable!("the model's gate has no device") }
 static PARKS: AtomicU32 = AtomicU32::new(0);
 static OWNER: AtomicUsize = AtomicUsize::new(0);
 static GATE: BlockMmioRequestGate = BlockMmioRequestGate::new();

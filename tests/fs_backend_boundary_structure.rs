@@ -888,7 +888,8 @@ fn getdents_collects_a_batch_in_one_backend_traversal() {
             self.loops -= 1;
         }
         fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
-            if expr.method == "dirents" {
+            // Both OpenFile entry points count as a directory traversal.
+            if expr.method == "dirents" || expr.method == "dirent_names" {
                 self.calls += 1;
                 assert_eq!(self.loops, 0, "getdents must not restart traversal per entry");
                 let Some(syn::Expr::Reference(r)) = expr.args.last() else { panic!("missing sink") };

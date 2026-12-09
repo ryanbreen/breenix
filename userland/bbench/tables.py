@@ -49,7 +49,8 @@ ROWS = (
     Row("compile.bld", "bld", "Cold bld, selfhost", ("wall_ns",), SECOND, COLD_TARGET, COLD_BUILD),
     Row("compile.bmake", "bmake", "Cold bmake, selfhost", ("wall_ns",), SECOND, COLD_TARGET, COLD_BUILD),
     Row("compile.bcc", "bcc", "Cold bcc, selfhost", ("wall_ns",), SECOND, COLD_TARGET, COLD_BUILD),
-    Row("process.fork-exec", "fork-exec", "Fork/exec/wait, per child (ms)", ("wall_ns",), MILLISECOND * 100,
+    Row("process.fork-exec", "fork-exec", "Fork/exec/wait, per child (ms)",
+        ("fork_exec_ns",), MILLISECOND * 100,
         "Repeated child, natural executable cache",
         "Repeated child, uncontrolled executable cache / repeated child, warm executable"),
     Row("process.rustc-first-output", "rustc-version", "rustc exec to first output", ("first_output_ns",), SECOND,
@@ -85,9 +86,9 @@ ROWS = (
         "Warm from create", "Warm from create on both"),
     Row("disk.unlink", "small-files", "Unlink 10,000 files", ("unlink_ns",), SECOND,
         "Warm from stat", "Warm from stat on both"),
-    # The sequence to quiescence: the three phases above, then sync(2) in its own timer.
+    # One timer through create, stat, unlink and sync(2).
     Row("disk.small-files-sync", "small-files", "Create, stat and unlink 10,000 files, then sync",
-        ("create_ns", "stat_ns", "unlink_ns", "sync_ns"), SECOND,
+        ("small_files_sync_ns",), SECOND,
         "Fresh files in newly made, synced directories", "Fresh files in synced directories on both"),
     Row("disk.walk", "walk", "Walk target tree", ("walk_ns",), SECOND,
         "Warm from fixture creation, then sync", "Deferred / warm from fixture creation"),
@@ -141,18 +142,11 @@ TABLE_TITLES = {
     PHASES: "Phases of OS rows (not distinct measurements)",
 }
 TABLE_OF = {
-    **dict.fromkeys(("process.getpid", "memory.anonymous-touch",
+    **dict.fromkeys(("process.getpid", "process.fork-exec", "memory.anonymous-touch",
                      "memory.anonymous-touch-descending", "memory.driver-map-touch",
                      "disk.sequential-write", "disk.sequential-read", "disk.small-files-sync",
-                     "disk.walk-teardown", "disk.fsync",
+                     "disk.walk", "disk.walk-teardown", "disk.fsync",
                      "network.tcp-guest-to-host", "network.tcp-host-to-guest"), OS),
-    # OS work whose timed loop also runs different user code on each system (#3640
-    # review): fork-exec's child starts through glibc's static runtime on Linux and
-    # libbreenix-libc's on Breenix, and Breenix reclaims the child's address space
-    # after waitpid can return; the walk's read_dir reads through glibc's readdir64
-    # on Linux and libbreenix-libc's readdir_r on Breenix, and the 10,000-entry walk
-    # is short enough (about 1.5-2 ms) for that per-entry code to matter.
-    **dict.fromkeys(("process.fork-exec", "disk.walk"), UNMATCHED),
     **dict.fromkeys((row.id for row in ROWS if row.id.startswith("ssh.")
                      and row.id != "ssh.round-trip"), COMPUTE),
     # Each system's own libc does this work in user space: glibc's malloc and memcpy
@@ -169,6 +163,14 @@ TABLE_OF = {
     "memory.copy": None,
     "network.bsync-upload": None,
 }
+
+# Only legacy receipts use these measurements. A newer receipt requires
+# the replacement timer.
+LEGACY_FIELDS = {
+    ("fork_exec_ns",): ("wall_ns",),
+    ("small_files_sync_ns",): ("create_ns", "stat_ns", "unlink_ns", "sync_ns"),
+}
+LEGACY_UNMATCHED = {"process.fork-exec", "disk.walk"}
 
 
 def collect_receipts(directory, prefixes, upload_case):
@@ -203,18 +205,24 @@ def collect(prefix, directory, upload_case):
     return groups
 
 
-def values(samples, fields, scale):
-    def elapsed(sample):
-        return sum(sample["wall_ns"] if field == "wall_ns" else sample["metrics"][field]
-                   for field in fields)
-
-    # A receipt from before a row existed lacks its fields and gives it no time.
-    samples = [sample for sample in samples if sample["error"] is None
-               and all(field == "wall_ns" or field in sample["metrics"] for field in fields)]
+def value(sample, fields, scale):
+    if sample["error"] is not None:
+        return None
+    if sample.get("probe_version", 1) == 1:
+        fields = LEGACY_FIELDS.get(fields, fields)
+    metrics = sample["metrics"]
+    elapsed = [sample.get(field) if field == "wall_ns" else metrics.get(field) for field in fields]
+    # A receipt from before a row existed may lack its fields.
+    if None in elapsed or (scale == THROUGHPUT and ("bytes" not in metrics or not sum(elapsed))):
+        return None
     if scale == THROUGHPUT:
         # Bytes per microsecond is MB/s (10^6 bytes per second).
-        return [sample["metrics"]["bytes"] * 1000 / elapsed(sample) for sample in samples]
-    return [elapsed(sample) / scale for sample in samples]
+        return metrics["bytes"] * 1000 / sum(elapsed)
+    return sum(elapsed) / scale
+
+
+def values(samples, fields, scale):
+    return [time for sample in samples if (time := value(sample, fields, scale)) is not None]
 
 
 def unit(row):
