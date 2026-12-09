@@ -6768,23 +6768,11 @@ fn cpu0_breadcrumb(cpu_id: usize, id: u64) {
 /// drain the deferred work. `schedule_from_kernel` contains no reclamation.
 #[inline]
 pub fn run_deferred_reclamation() {
-    #[cfg(feature = "profile")]
-    let step = |n: u64| crate::profile::calltrace::record(crate::profile::calltrace::IDLE_STEP, 0, n);
     drain_asm_resume_pc_refusals();
-    #[cfg(feature = "profile")]
-    step(1);
     emit_resume_pc_census_if_due();
-    #[cfg(feature = "profile")]
-    step(2);
     crate::task::process_task::drain_deferred_fault_sigsegv_exits();
-    #[cfg(feature = "profile")]
-    step(3);
     crate::task::process_task::reclaim_deferred_process_resources();
-    #[cfg(feature = "profile")]
-    step(4);
     crate::task::scheduler::reclaim_terminated_threads();
-    #[cfg(feature = "profile")]
-    step(5);
 }
 
 /// Task-context switches may have already committed a park or exit. Retry
@@ -6798,8 +6786,6 @@ fn lock_dispatch_from_task() -> Option<Dispatch> {
         if !Dispatch::available() {
             return None;
         }
-        #[cfg(feature = "profile")]
-        crate::profile::calltrace::record(crate::profile::calltrace::DISPATCH_BUSY, 0, 0);
         unsafe {
             core::arch::asm!(
                 "msr daifclr, #3", "isb", "yield", "msr daifset, #3", "isb",
@@ -6885,8 +6871,6 @@ pub fn schedule_from_kernel() {
     let schedule_result = sched.schedule_deferred_requeue();
     cpu0_breadcrumb(cpu_id, 4); // after schedule_deferred_requeue
     let Some((old_id, new_id, should_requeue_old)) = schedule_result else {
-        #[cfg(feature = "profile")]
-        crate::profile::calltrace::record(crate::profile::calltrace::SCHED_STAYED, 0, 0);
         drop(guard);
         super::irq_mask_account::closing();
         unsafe {
@@ -7314,8 +7298,6 @@ fn idle_enter_scheduler_if_needed() -> bool {
     if need_resched {
         let _ = crate::task::scheduler::check_and_clear_need_resched();
     }
-    #[cfg(feature = "profile")]
-    crate::profile::calltrace::record(crate::profile::calltrace::IDLE_SCHED, 0, need_resched as u64);
     schedule_from_kernel();
     true
 }
@@ -7357,25 +7339,17 @@ pub extern "C" fn idle_loop_arm64() -> ! {
     // thread; a wake that found no thread to run does not poll again.
     let mut poll = true;
     loop {
-        #[cfg(feature = "profile")]
-        crate::profile::calltrace::record(crate::profile::calltrace::IDLE_TOP, 0, 0);
         run_deferred_reclamation();
         // Lines posted on paths that may not log are written out from thread
         // context, so an idle CPU writes them (`log_notice`).
         crate::serial_line::write_notices_from_thread();
-        #[cfg(feature = "profile")]
-        crate::profile::calltrace::record(crate::profile::calltrace::IDLE_STEP, 0, 6);
 
         // With interrupts enabled, poll the gate for a while before waiting.
         if poll {
-            let seen = crate::task::scheduler::idle_poll_for_work(cpu_id, || {
+            crate::task::scheduler::idle_poll_for_work(cpu_id, || {
                 let (need, isr) = idle_gate_state();
                 need || isr
             });
-            #[cfg(feature = "profile")]
-            crate::profile::calltrace::record(crate::profile::calltrace::IDLE_POLL_END, 0, seen as u64);
-            #[cfg(not(feature = "profile"))]
-            let _ = seen;
         }
 
         unsafe {
@@ -7428,8 +7402,6 @@ pub extern "C" fn idle_loop_arm64() -> ! {
         // A pending interrupt wakes the masked WFI, and the unmask after it
         // takes the interrupt.
         super::irq_mask_account::closing();
-        #[cfg(feature = "profile")]
-        crate::profile::calltrace::record(crate::profile::calltrace::IDLE_WFI, 0, 0);
         unsafe {
             core::arch::asm!(
                 "dsb sy", // Match Linux cpu_do_idle() before WFI
@@ -7439,8 +7411,6 @@ pub extern "C" fn idle_loop_arm64() -> ! {
                 options(nomem, nostack)
             );
         }
-        #[cfg(feature = "profile")]
-        crate::profile::calltrace::record(crate::profile::calltrace::IDLE_WAKE, 0, 0);
         crate::task::scheduler::idle_mark_awake(cpu_id);
 
         poll = idle_enter_scheduler_if_needed();
