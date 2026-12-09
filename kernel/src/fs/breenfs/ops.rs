@@ -3246,7 +3246,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 } else {
                     scratch = format::zeroed((rounded - start) as usize)?;
                     // Preserve the bytes outside an unaligned overwrite. Replaced
-                    // blocks can be corrupt and must never be read back.
+                    // blocks can be corrupt, so only the edge blocks are read.
                     if offset != start {
                         self.read(device, ino, start, &mut scratch[..BLOCK_SIZE])?;
                     }
