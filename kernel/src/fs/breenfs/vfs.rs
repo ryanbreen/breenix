@@ -2061,6 +2061,7 @@ const REMOVAL_BATCH: usize = 64;
 /// as one batch (`Files::remove_batch`, DEV-316(3)), and return how many it
 /// replayed. 0 means the caller replays the next change on its own: the
 /// run is shorter than two, or the batch refused with the view unchanged.
+/// A refusal after smaller batches made a leading part returns that part.
 fn replay_removals<'c, W: Wait + 'static>(
     files: &mut FilesView<W>,
     changes: impl Iterator<Item = &'c Change>,
@@ -2078,7 +2079,7 @@ fn replay_removals<'c, W: Wait + 'static>(
     }
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let _stage = crate::profile::Stage::enter(crate::profile::TAG_REPLAY_UNLINK);
-    Ok(if files.remove_batch(&removals)? { removals.len() } else { 0 })
+    files.remove_batch(&removals)
 }
 /// Replay the run of front-end creates (`Born`) that starts `changes`, at
 /// most REMOVAL_BATCH, as one batch (`Files::create_batch`, DEV-318(2)), and
@@ -2100,7 +2101,7 @@ fn replay_births<'c, W: Wait + 'static>(
     }
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let _stage = crate::profile::Stage::enter(crate::profile::TAG_REPLAY_CREATE);
-    Ok(if files.create_batch(&births)? { births.len() } else { 0 })
+    files.create_batch(&births)
 }
 /// Replay the run of removals or creates that starts `changes` as one batch
 /// (`replay_removals`, `replay_births`), and return how many it replayed:
