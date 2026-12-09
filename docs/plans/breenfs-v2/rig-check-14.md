@@ -302,7 +302,128 @@ Prediction against result:
 Decision by DEV-325(2): small-files-sync and walk-teardown did not move down, so #3671 stays a
 draft.
 
+## Round d: the small-files slow mode (DEV-326(2))
+
+Sitting c's after half split in small-files-sync: 17 of 24 samples at 80.0-131.0 ms and 7 of 24
+at 156.0-195.4 ms. Ruling DEV-326(2) asked which phase grows in the slow samples, whether main
+shows the same mode, and whether the doubled FRONT_MAX makes an occasional flush larger.
+
+### What the receipts already showed
+
+Sitting c's receipts carry each phase's wall time and guest CPU. In 7 of 7 slow after-half
+samples the extra time is in the sync phase: sync 80.1-114.4 ms against 11.3-15.5 ms in the
+fastest 7. Create wall is 49.0-52.6 ms (24 of 24: 44.8-58.3 ms), and the slow samples' unlink CPU is 28-45 ms
+(fast: 18-20) and their stat CPU 5-12. That is the before half's shape: 22 of its 24 samples have
+sync 79.3-107.9 ms, stat CPU 10-15 and unlink CPU 43-56, and the slow after-half totals
+(156.0-195.4 ms) lie inside the before half's (134.0-197.4 ms).
+
+### Attribution (profile kernel, one hold of the lock, 09:11 ET)
+
+Main 170619693 merged into this branch first (a1e12f9b0). Two profile boots, main's kernel (the
+before tree a00640b1d: main plus the userland-only walk instrument) and then this branch's, each on
+the same stamped image. Each boot ran the rig's round shape four times: 3 warm-up and 4 walk
+samples, 3 warm-up and 4 small-files samples, then a 2.5 s QMP pause. The 28 small-files runs per kernel were
+profiled whole, from the first create through the sync, and each phase
+boundary kept the profile kernel's freeze counters, so each freeze is placed in a phase with its
+trigger.
+
+| | main | this branch |
+|---|---|---|
+| captures with a freeze inside the create burst | 28 of 28 | 1 of 28 |
+| its trigger | front request at 8,193-8,198 changes (27); a plain request at 6,940 (1) | a plain request at 9,051 (front_request 0, grants_due 0) |
+| small-files total, those captures | 166.9-206.1 ms | 210.1 ms |
+| sync, those captures | 42.0-85.9 ms | 92.0 ms |
+| device writes, those captures | 33.3-40.6 MiB in 503-601 writes | 43.5 MiB in 661 writes |
+| other captures | 0 of 28 | 25 mid (sync 29.5-46.9 ms), 2 fast (12.1, 13.4 ms) |
+
+The slow mode is main's mode. A generation freezes part-way through the 10,000 creates. The
+unlinks cannot cancel the frozen creates, so the sync replays them and reclaims their orphans
+(replay 38.6-54.8 ms and orphan reclaim 11.2-14.7 ms on main, 43.1 and 13.7 on the branch). Main
+enters it in 27 of 28 captures through its front request at 8,192. This branch's front request
+(16,384) is not reached by a 10,000-file cycle, so it enters only when another request freezes
+the open generation during the burst. That request is not FRONT_MAX's: it is a plain commit
+request, and main shows the same kind once (its sample 50, at 6,940 changes). Its setter is not
+attributed by the instrument. By code reading the leading candidate is the follow-up checkpoint
+the worker asks for after an install while DEAD nodes remain (`reap && state.dead_remaining != 0`
+in the install path, 16 reaped per checkpoint), which a slow sample's orphan reclaim can extend
+into the next sample's burst.
+
+On the flush: the slow capture's freeze took 9,051 changes against main's 8,193-8,198, and it
+wrote 43.5 MiB against main's 33.3-40.6 MiB. A freeze from a plain request lands anywhere in the
+burst, so the frozen set is bounded by the cycle's 10,000 files, not by FRONT_MAX; main's
+front request fixes it at 8,192. A front bound lower than the burst would freeze the cycle at that bound, as main's 8,192 does
+(24 of 24 sitting-d before samples), rather than bound it.
+
+The mid mode has no freeze in the cycle, yet its sync moves 13,019-16,096 changes against
+10,100-10,221 in the 2 fast captures, including foreground-settled creates and unlinks (`dr.cre`, `dr.unl`)
+and orphans. By code reading, a settle of the front end during the cycle (`front_apply_frozen`
+via `front_settled`) calls `forget_births`, after which no unlink in that generation cancels its
+create. Main's freeze at 8,192 hides this mode. It is the install and replay protocol
+NOTES.md already names as the next design item (6.1).
+
+The simulator did not reproduce either mode. Its small-files and walk rows skipped bbench's
+untimed settles; with them added (commit 6c245f237), a 3-round sitting at round size 7 gives main
+66.7-80.4 ms syncs with the 8,192 freeze's 35.7 MiB written in each of 21 samples, and this branch
+10.5-14.1 ms in 21 of 21. Its worker does not run concurrently with the burst, which both rig
+modes need.
+
+### Predictions for sitting d (written before it)
+
+- disk.small-files-sync: the after half below 145 ms in at least 16 of 24 samples, the before
+  half above 145 ms in at least 20 of 24; the row moves down or shows no change.
+- disk.walk-teardown, disk.walk, disk.create, disk.unlink: no change. No row moves up.
+
+### Sitting d (head 6c245f237)
+
+One hold of the lock, 09:17-09:19 ET. Before: main 170619693 plus the walk instrument (detached
+tree, local commit a00640b1d, its own `build-breenix`), run `dev326-td4-before-a00640b1d-20261209-d`.
+After: 6c245f237, kernel staged on the before tree's image and probes (`stage-kernel-only.py`; the
+trees differ only in kernel, tools and docs paths), run `dev326-td4-after-6c245f237-20261209-d`.
+Each half one paired run with its own Linux guest, cases walk and small-files, 6 pairs at round
+size 4, 24 matched samples per row, both probe version 6, both series recorded with `vigil-cli
+breenix bench record`.
+
+| row | before | after | verdict |
+|---|---|---|---|
+| disk.small-files-sync | 2.173 [1.972, 2.215] | 1.557 [1.340, 2.083] | no change |
+| disk.walk-teardown | 2.542 [2.309, 2.687] | 2.247 [2.070, 2.370] | no change |
+| disk.walk | 0.752 [0.702, 0.796] | 0.738 [0.703, 0.782] | no change |
+| disk.create | 1.221 [1.160, 1.282] | 1.210 [1.169, 1.254] | no change |
+| disk.unlink | 0.809 [0.773, 0.850] | 0.752 [0.732, 0.814] | no change |
+| disk.stat (not asked for) | 1.062 [0.956, 1.090] | 1.035 [1.010, 1.084] | no change |
+
+Breenix small-files samples, each half's 24:
+
+| | before | after |
+|---|---|---|
+| total above 145 ms | 24 of 24, 150.9-174.8 ms | 9 of 24, 151.8-188.4 ms |
+| total below 145 ms | 0 of 24 | 15 of 24, 82.4-139.1 ms |
+| sync phase | 79.1-95.6 ms (24) | 11.5-11.8 (4), 19.1-62.5 (11), 72.3-113.9 (9) |
+| stat CPU 10 ms or more and unlink CPU 40 ms or more (in-burst freeze shape) | 24 of 24 | 6 of 24 |
+
+Prediction against result: no row moved in either direction, as predicted. The before half was
+above 145 ms in 24 of 24, as predicted; the after half was below it in 15 of 24, short of the
+predicted 16. Two after-half samples (187.7 and 188.4 ms, sync 113.9 and 111.1 ms) exceed the
+before half's slowest (174.8 ms, sync 95.6 ms), as a freeze later in the burst than 8,192 predicts.
+
+Decision by DEV-326(2): the slow mode predates #3671 (main is in it in 24 of 24 sitting-d samples
+and 28 of 28 profile captures), and no row moved up, so #3671 is marked ready. Neither residual
+trigger (the plain request in the burst, the settle that forgets births) is introduced by this
+branch; both are recorded for design item 6.1.
+
 ## Gate and checks
+
+Round d (code state 6c245f237: main 170619693 merged, the simulator's rows changed, no kernel or
+host-test change of this branch since 0b8ba8a88):
+
+- `breenfs-sim crash --set full`: 11,113 checks, 0 failures. The simulator builds without
+  warnings; the crate has no unit tests, and its changed rows ran in the sittings above.
+- The aarch64 profile kernels of main (a00640b1d) and of a1e12f9b0, the staged release kernel and
+  the boot_tests kernel built with no warning.
+- ARM64 service-sequence gate, one boot on the max profile at 6c245f237: structure preflight
+  110/110, BOOT_TEST_FAIL 0, gate passed. Its image build first refused the tree, because the
+  kernel-only staging had copied in the before tree's libc.a; `userspace/programs/build.sh --arch
+  aarch64` rebuilt it.
 
 Round c (code state 0b8ba8a88, the same code as head 2aa4e0828):
 
