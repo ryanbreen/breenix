@@ -759,6 +759,16 @@ impl GenFrame {
         unsafe { core::ptr::copy_nonoverlapping(page.ptr(), out.as_mut_ptr(), length) };
     }
 
+    /// `copy_to` into storage not yet initialized: it initializes the
+    /// first `out.len()` bytes, at most a page.
+    pub(crate) fn copy_to_uninit(&self, out: &mut [core::mem::MaybeUninit<u8>]) {
+        let page = self.page.lock();
+        let length = out.len().min(PAGE_SIZE as usize);
+        // SAFETY: the slot lock keeps this reference to the frame; `length`
+        // is at most a page.
+        unsafe { core::ptr::copy_nonoverlapping(page.ptr(), out.as_mut_ptr().cast::<u8>(), length) };
+    }
+
     /// Whether this slot holds the cache frame `CacheWrite::frame_of` named.
     pub(crate) fn is(&self, frame: u64) -> bool {
         frame_pfn(self.frame()) == frame

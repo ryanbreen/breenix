@@ -5082,8 +5082,9 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
                 Err(ops::Error::ENOENT) => continue,
                 Err(e) => return Err(errno(e)),
             };
-            node.pages.write_runs_shared(inode.size, |offset, bytes| {
-                files.write_checkpoint(device, ino, offset, bytes, inode.mtime, self.credits.is_some()).map_err(errno)?;
+            node.pages.stage_runs_shared(inode.size, |offset, length, fill| {
+                files.write_checkpoint_filled(device, ino, offset, length, fill, inode.mtime, self.credits.is_some())
+                    .map_err(errno)?;
                 Ok(())
             })?;
             inode.nblocks = files.inode(ino).map_err(errno)?.nblocks;

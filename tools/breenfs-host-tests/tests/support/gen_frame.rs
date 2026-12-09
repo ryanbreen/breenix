@@ -19,5 +19,10 @@ pub mod file_map {
             let length = out.len();
             out.copy_from_slice(&self.0[..length]);
         }
+        pub fn copy_to_uninit(&self, out: &mut [core::mem::MaybeUninit<u8>]) {
+            for (slot, &byte) in out.iter_mut().zip(self.0.iter()) {
+                slot.write(byte);
+            }
+        }
     }
 }
