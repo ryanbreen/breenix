@@ -67,6 +67,10 @@ pub(crate) const IDLE_POLL_END: u16 = 22;
 pub(crate) const IDLE_SCHED: u16 = 23;
 pub(crate) const SCHED_STAYED: u16 = 24;
 pub(crate) const DISPATCH_BUSY: u16 = 25;
+/// The end of each step of the idle loop's deferred reclamation (`value` the
+/// step, 1 to 5 in `run_deferred_reclamation`'s order) and of its notice
+/// writes (6).
+pub(crate) const IDLE_STEP: u16 = 26;
 /// `MARK + stage` for a stage inside a syscall body.
 pub(crate) const MARK: u16 = 32;
 

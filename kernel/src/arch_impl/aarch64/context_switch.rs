@@ -6768,11 +6768,23 @@ fn cpu0_breadcrumb(cpu_id: usize, id: u64) {
 /// drain the deferred work. `schedule_from_kernel` contains no reclamation.
 #[inline]
 pub fn run_deferred_reclamation() {
+    #[cfg(feature = "profile")]
+    let step = |n: u64| crate::profile::calltrace::record(crate::profile::calltrace::IDLE_STEP, 0, n);
     drain_asm_resume_pc_refusals();
+    #[cfg(feature = "profile")]
+    step(1);
     emit_resume_pc_census_if_due();
+    #[cfg(feature = "profile")]
+    step(2);
     crate::task::process_task::drain_deferred_fault_sigsegv_exits();
+    #[cfg(feature = "profile")]
+    step(3);
     crate::task::process_task::reclaim_deferred_process_resources();
+    #[cfg(feature = "profile")]
+    step(4);
     crate::task::scheduler::reclaim_terminated_threads();
+    #[cfg(feature = "profile")]
+    step(5);
 }
 
 /// Task-context switches may have already committed a park or exit. Retry
@@ -7351,6 +7363,8 @@ pub extern "C" fn idle_loop_arm64() -> ! {
         // Lines posted on paths that may not log are written out from thread
         // context, so an idle CPU writes them (`log_notice`).
         crate::serial_line::write_notices_from_thread();
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::record(crate::profile::calltrace::IDLE_STEP, 0, 6);
 
         // With interrupts enabled, poll the gate for a while before waiting.
         if poll {
