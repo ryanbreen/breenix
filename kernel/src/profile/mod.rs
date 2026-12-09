@@ -1668,6 +1668,7 @@ impl Lap {
             WORK_COUNT[slot].fetch_add(1, Ordering::Relaxed);
             WORK_TIME[slot].fetch_add(elapsed, Ordering::Relaxed);
         });
+        calltrace::record(calltrace::LAP, slot as u32, elapsed);
         self.at = ordered_now();
     }
 

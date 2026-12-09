@@ -58,6 +58,9 @@ pub(crate) const WAKE: u16 = 15;
 pub(crate) const SGI: u16 = 16;
 pub(crate) const IRQ_ID: u16 = 17;
 pub(crate) const SWITCH: u16 = 18;
+/// A work stopwatch's lap (`profile::Lap::lap`), recorded on the thread
+/// that runs it: `number` the work slot, `value` the lap's ticks.
+pub(crate) const LAP: u16 = 21;
 /// `MARK + stage` for a stage inside a syscall body.
 pub(crate) const MARK: u16 = 32;
 
