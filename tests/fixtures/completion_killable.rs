@@ -44,6 +44,10 @@ mod time {
         let now=crate::NOW.fetch_add(1_000_000, std::sync::atomic::Ordering::Relaxed);
         (now/1_000_000_000, now%1_000_000_000)
     }
+    pub mod tsc {
+        pub fn read_tsc() -> u64 { crate::NOW.load(crate::Ordering::Relaxed) }
+        pub fn frequency_hz() -> u64 { 1_000_000_000 }
+    }
 }
 mod signal {
     #[path = "@ROOT@/kernel/src/signal/constants.rs"] pub mod constants;
