@@ -1,5 +1,5 @@
-//! Process and memory operations for the benchmark probe.
-use std::ffi::{c_char, c_void, CString};
+//! Process, directory and memory operations for the benchmark probe.
+use std::ffi::{c_void, CString};
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
@@ -7,17 +7,33 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 
+pub use crate::bench_dir::visit as visit_tree;
+
+#[cfg(any(target_os = "linux", target_os = "breenix"))]
+pub(crate) fn syscall_result(value: u64) -> io::Result<u64> {
+    let signed = value as i64;
+    if signed < 0 {
+        return Err(io::Error::from_raw_os_error(-signed as i32));
+    }
+    Ok(value)
+}
+
 extern "C" {
-    fn fork() -> i32;
-    fn execv(path: *const c_char, argv: *const *const c_char) -> i32;
-    fn _exit(status: i32) -> !;
-    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn getpagesize() -> i32;
     fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
         -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
+extern "C" {
+    fn fork() -> i32;
+    fn execv(path: *const std::ffi::c_char, argv: *const *const std::ffi::c_char) -> i32;
+    fn _exit(status: i32) -> !;
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "breenix")))]
 pub fn fork_exec_wait(path: &Path, count: usize) -> io::Result<()> {
     let binary = CString::new(path.as_os_str().as_bytes())?;
     let argv = [binary.as_ptr(), ptr::null()];
@@ -52,6 +68,106 @@ pub fn fork_exec_wait(path: &Path, count: usize) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "breenix"))]
+pub fn fork_exec_wait(path: &Path, count: usize) -> io::Result<()> {
+    use libbreenix::syscall::{nr, raw};
+
+    const SIGCHLD: u64 = 17;
+    let binary = CString::new(path.as_os_str().as_bytes())?;
+    let argv = [binary.as_ptr(), ptr::null()];
+    let envp = [ptr::null::<std::ffi::c_char>()];
+    for _ in 0..count {
+        // SAFETY: Single-threaded probe. A clone with only SIGCHLD is a fork;
+        // the child uses its copy of the parent stack and only calls exec/exit.
+        let pid = syscall_result(unsafe { raw::syscall5(nr::CLONE, SIGCHLD, 0, 0, 0, 0) })?;
+        if pid == 0 {
+            // SAFETY: The pathname, argv and envp are valid and NUL-terminated.
+            unsafe {
+                raw::syscall3(
+                    nr::EXEC,
+                    binary.as_ptr() as u64,
+                    argv.as_ptr() as u64,
+                    envp.as_ptr() as u64,
+                );
+                raw::syscall1(nr::EXIT, 127);
+            }
+            unreachable!("exit returned in fork-exec child");
+        }
+        let mut status = 0i32;
+        loop {
+            // SAFETY: The status pointer is writable, and no rusage was requested.
+            let result = syscall_result(unsafe {
+                raw::syscall4(nr::WAIT4, pid, (&mut status as *mut i32) as u64, 0, 0)
+            });
+            match result {
+                Ok(reaped) if reaped == pid => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+                Ok(other) => {
+                    return Err(io::Error::other(format!(
+                        "wait4 returned {other}, expected {pid}"
+                    )))
+                }
+            }
+        }
+        if status != 0 {
+            return Err(io::Error::other(format!(
+                "tiny child wait status {status:#x}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct ReclaimObservation {
+    pub polls: u64,
+    pub read_ns: u64,
+}
+
+pub fn settle_reclamation() -> io::Result<ReclaimObservation> {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let mut observation = ReclaimObservation::default();
+    loop {
+        let read = Instant::now();
+        let result = std::fs::read_to_string("/proc/breenix/frames");
+        observation.read_ns += read.elapsed().as_nanos() as u64;
+        let report = match result {
+            Ok(report) => report,
+            // Linux has already released the exiting address space by the
+            // time wait4 returns. The Mac reference also has no Breenix queue.
+            Err(error)
+                if !cfg!(target_os = "breenix") && error.kind() == io::ErrorKind::NotFound =>
+            {
+                return Ok(observation);
+            }
+            Err(error) => return Err(error),
+        };
+        observation.polls += 1;
+        // The manager's outstanding count covers queued, parked and in-flight
+        // receipts. A queue-only census can miss an active drain.
+        let outstanding = report
+            .lines()
+            .find_map(|line| line.strip_prefix("reclaim outstanding="))
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| {
+                io::Error::other("missing reclaim outstanding count in /proc/breenix/frames")
+            })?;
+        if outstanding == 0 {
+            return Ok(observation);
+        }
+        if start.elapsed() >= Duration::from_secs(5) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("child reclamation did not settle ({outstanding} outstanding)"),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// getpid through the system-call instruction itself, with no libc wrapper in

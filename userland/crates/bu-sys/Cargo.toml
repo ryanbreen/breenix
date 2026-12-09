@@ -4,6 +4,12 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
+[target.'cfg(any(target_os = "linux", target_os = "breenix"))'.dependencies]
+libbreenix = { path = "../../../libs/libbreenix", optional = true }
+
+[features]
+bench = ["dep:libbreenix"]
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
