@@ -2879,16 +2879,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         self.put_inode(ino, inode)
     }
-    /// Delete the items of a file whose last link goes, in the same edits,
-    /// when nothing needs its orphan (DEV-329(2)): it is closed, no trim is
-    /// pending on it and it holds no EXTENT item, so its deletion frees no
-    /// data and is at most DIRECT_DELETE items next to its inode, as rmdir's
-    /// `delete_inode` deletes a directory's. Returns false, with nothing
-    /// changed, for a file that keeps the ORPHAN path: an open file's
-    /// deletion waits for its last close (DEV-261(3)), and data extents are
-    /// freed by the checkpoint's reclaim. A scratch fork keeps it too: its
-    /// unlinks replay on N's installed trees, where N's drain can have given
-    /// the file EXTENT items, so it prices the orphan (#3586 review).
+    /// Delete the items of a file whose last link goes in the unlink's own
+    /// edits, rather than queue an orphan for the checkpoint (DEV-329(2)),
+    /// when the file is closed, has no pending trim and holds no EXTENT item:
+    /// its deletion frees no data and is at most DIRECT_DELETE items next to
+    /// its inode, as rmdir's `delete_inode` deletes a directory's. Returns
+    /// false, before any edit, for a file that keeps the ORPHAN path: an open
+    /// file's deletion waits for its last close (DEV-261(3)), and data
+    /// extents are freed by the checkpoint's reclaim. A scratch fork keeps it
+    /// too: its unlinks replay on N's installed trees, where N's drain can
+    /// have given the file EXTENT items, so it prices the orphan (#3586
+    /// review).
     fn delete_closed_file(&mut self, ino: u64) -> Result<bool, Error> {
         if self.txn.is_scratch() || self.open_inodes.contains(&ino) || self.trims.contains_key(&ino) {
             return Ok(false);
