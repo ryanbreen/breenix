@@ -83,8 +83,10 @@ class AttributionRows(unittest.TestCase):
     def test_small_files_sync_uses_continuous_wall_time(self):
         sample = receipt("run-small-files-1", create_ns=10, stat_ns=20, unlink_ns=30, sync_ns=40,
                          small_files_sync_ns=110)
-        rows = self.write({"small-files": [{**sample, "probe_version": 2}]})
+        rows = self.write({"small-files": [{**sample, "probe_version": 2}],
+                           "ssh": [receipt("run-ssh-1")]})
         self.assertEqual(rows["disk.small-files-sync"]["median"], 110 / tables.SECOND)
+        self.assertEqual(rows["ssh.round-trip"]["state"], "measured")
 
     def test_crypto_rows_keep_each_opt_level_apart(self):
         rows = self.write({

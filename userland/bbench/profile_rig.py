@@ -363,13 +363,7 @@ def timed_seconds(directory):
     except (OSError, ValueError):
         return None
     row = next((row for row in tables.ROWS if row.id == info["row"]), None)
-    if row is None or receipt.get("error"):
-        return None
-    try:
-        return sum(receipt["wall_ns"] if field == "wall_ns" else receipt["metrics"][field]
-                   for field in row.fields) / 1e9
-    except KeyError:
-        return None
+    return tables.value(receipt, row.fields, tables.SECOND) if row is not None else None
 
 
 RUN_ELVES = "elves.json"

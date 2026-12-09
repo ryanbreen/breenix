@@ -20,6 +20,8 @@ from tables import DEFERRED_DISK, RETIRED, ROWS, better, unit, value, values
 import vigil_rules
 
 ELLIPSIS = "…"
+# SCP, bsync and SSH are timed by the drivers, independently of the guest probe.
+HOST_CASES = {"scp-upload", "bsync-upload", "download", "ssh"}
 # What to remove for each kind of text vigil_rules.CREDENTIALS detects. Detection only
 # needs a credential's start; removal takes the whole of it: a private key through its END
 # marker (or the end of the text), an assigned value to its closing quote or the next
@@ -100,7 +102,8 @@ def series_rows(groups, system, target, deferred=None, cache=None):
 
 def probe_version(*sittings):
     versions = {sample.get("probe_version", 1)
-                for groups in sittings for samples in groups.values() for sample in samples
+                for groups in sittings for case, samples in groups.items() if case not in HOST_CASES
+                for sample in samples
                 if sample["error"] is None}
     if len(versions) > 1:
         raise ValueError(f"mixed bbench probe versions in receipts: {sorted(versions)}")
