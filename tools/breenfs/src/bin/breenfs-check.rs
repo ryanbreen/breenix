@@ -42,8 +42,9 @@ fn main() {
     };
     let mut outcome = check::check(&image, full);
     if full && outcome.code != check::EXIT_UNREADABLE {
-        // With a format error already named, an evaluator that could not read
-        // a tree restates it, and recovery_space::finding adds no RS2 for it.
+        // With a format error already named, an evaluator that could not
+        // decode or verify a tree node restates it, and recovery_space::finding
+        // adds no RS2 for it.
         if let Some((id, detail)) = recovery_space::finding(&image, outcome.code == 4) {
             outcome.lines.push(format!("error {id} {detail}"));
             outcome.code = 4;
