@@ -1880,7 +1880,7 @@ impl ReplayLog {
     fn take_records(&mut self) -> ReplayLog {
         ReplayLog { pages: core::mem::take(&mut self.pages), len: core::mem::replace(&mut self.len, 0), recorded: None }
     }
-    fn iter(&self) -> impl Iterator<Item = &Change> {
+    fn iter(&self) -> impl Iterator<Item = &Change> + Clone {
         self.pages.iter().flatten()
     }
     /// Room for `additional` (at most one page) more records in the last page.
@@ -1921,6 +1921,16 @@ impl ReplayLog {
     fn next(&self, cursor: ReplayCursor) -> ReplayCursor {
         let (page, record) = self.skip_spent(cursor);
         ReplayCursor { page, record: record + 1 }
+    }
+    /// The records from `cursor` on, oldest first.
+    fn iter_from(&self, cursor: ReplayCursor) -> impl Iterator<Item = &Change> + Clone {
+        let (page, record) = self.skip_spent(cursor);
+        self.pages.range(page.min(self.pages.len())..).enumerate()
+            .flat_map(move |(i, records)| records.range(if i == 0 { record.min(records.len()) } else { 0 }..))
+    }
+    /// The cursor `count` records after `cursor`.
+    fn advance(&self, cursor: ReplayCursor, count: usize) -> ReplayCursor {
+        (0..count).fold(cursor, |cursor, _| self.next(cursor))
     }
     fn skip_spent(&self, ReplayCursor { mut page, mut record }: ReplayCursor) -> (usize, usize) {
         while self.pages.get(page).is_some_and(|records| record >= records.len()) && page + 1 < self.pages.len() {
@@ -2043,6 +2053,46 @@ impl Change {
             Self::Born { dir, ref name, at, ino, after } => files.create_born(dir, name, ino, at, after),
         }
     }
+}
+/// The most removals `replay_removals` replays as one batch: its staged
+/// list (about five edits each) is searched linearly by the batch's reads.
+const REMOVAL_BATCH: usize = 64;
+/// Replay the run of removals that starts `changes` (at most REMOVAL_BATCH)
+/// as one batch (`Files::remove_batch`, DEV-316(3)), and return how many it
+/// replayed. 0 means the caller replays the next change on its own: the
+/// run is shorter than two, or the batch refused with the view unchanged.
+fn replay_removals<'c, W: Wait + 'static>(
+    files: &mut FilesView<W>,
+    changes: impl Iterator<Item = &'c Change>,
+) -> Result<usize, ops::Error> {
+    let mut removals = Vec::new();
+    for change in changes.take(REMOVAL_BATCH) {
+        let Change::Remove { dir, ref name, directory, at } = *change else { break };
+        if removals.try_reserve(1).is_err() {
+            break;
+        }
+        removals.push(ops::Removal { dir, name, directory, at });
+    }
+    if removals.len() < 2 {
+        return Ok(0);
+    }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let _stage = crate::profile::Stage::enter(crate::profile::TAG_REPLAY_UNLINK);
+    Ok(if files.remove_batch(&removals)? { removals.len() } else { 0 })
+}
+/// Replay the first of `changes`, or the run of removals it starts as one
+/// batch (`replay_removals`), and return how many it replayed: 0 only when
+/// `changes` is empty.
+fn replay_next<'c, W: Wait + 'static>(
+    files: &mut FilesView<W>,
+    changes: impl Iterator<Item = &'c Change> + Clone,
+) -> Result<usize, ops::Error> {
+    let Some(first) = changes.clone().next() else { return Ok(0) };
+    let batched = replay_removals(files, changes)?;
+    if batched == 0 {
+        first.replay(files)?;
+    }
+    Ok(batched.max(1))
 }
 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
 impl Change {
@@ -2561,10 +2611,10 @@ impl<W: Wait + 'static> OpenFiles<W> {
         if let Some(front) = self.front.as_mut() { front.forget_births(); }
         if let Some(frozen) = self.front_frozen.clone() {
             if self.front_in_flight {
-                for change in &frozen[self.front_frozen_applied..] {
+                while self.front_frozen_applied < frozen.len() {
                     preemption_point();
-                    change.replay(&mut self.files)?;
-                    self.front_frozen_applied += 1;
+                    // A run of removals goes as one batch.
+                    self.front_frozen_applied += replay_next(&mut self.files, frozen[self.front_frozen_applied..].iter())?;
                 }
             }
         }
@@ -2594,12 +2644,31 @@ impl<W: Wait + 'static> OpenFiles<W> {
         let mut applied = 0;
         let mut result = Ok(());
         while !list.is_empty() && result.is_ok() {
-            let page = list.len().min(REPLAY_PAGE_RECORDS);
+            // With no replay log the list needs no room: one pass takes it.
+            let page = if self.log.is_some() { list.len().min(REPLAY_PAGE_RECORDS) } else { list.len() };
             if let Err(error) = self.make_room(page) {
                 result = Err(error);
                 break;
             }
-            for _ in 0..page {
+            let mut left = page;
+            while left > 0 {
+                // A run of removals goes as one batch, then is logged in order.
+                match replay_removals(&mut self.files, list.iter().take(left)) {
+                    Ok(0) => {}
+                    Ok(batched) => {
+                        for change in list.drain(..batched) {
+                            self.log_change(change);
+                        }
+                        applied += batched;
+                        left -= batched;
+                        continue;
+                    }
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
+                }
+                left -= 1;
                 let Some(change) = list.pop_front() else { break; };
                 preemption_point();
                 if let Err(error) = change.replay(&mut self.files) {
@@ -3586,11 +3655,14 @@ impl<W: Wait> MountState<W> {
         };
         while *steps < MATERIALIZE_STEPS {
             preemption_point();
-            let Some(change) = log.get(self.replay_cursor) else { return Replayed::Done; };
-            *steps += 1;
-            #[cfg(test)] measurement::materialized();
-            match change.replay(next) {
-                Ok(()) => self.replay_cursor = log.next(self.replay_cursor),
+            if log.get(self.replay_cursor).is_none() { return Replayed::Done; }
+            // A run of removals goes as one batch, within the share's steps.
+            match replay_next(next, log.iter_from(self.replay_cursor).take(MATERIALIZE_STEPS - *steps)) {
+                Ok(replayed) => {
+                    *steps += replayed;
+                    #[cfg(test)] for _ in 0..replayed { measurement::materialized(); }
+                    self.replay_cursor = log.advance(self.replay_cursor, replayed);
+                }
                 // DEV-88(3): the copy holds a prefix of the replay and perhaps
                 // part of a change. N's installed view and N+1's record are
                 // unchanged: drop the copy outside the exclusion and replay
@@ -3618,18 +3690,23 @@ impl<W: Wait> MountState<W> {
             },
         };
         let Some(log) = self.files.log.as_ref() else { return Replayed::Done };
-        while let Some(change) = log.get(self.replay_cursor) {
+        while log.get(self.replay_cursor).is_some() {
             if *steps == MATERIALIZE_STEPS {
                 self.next_files = Some(attempt);
                 return Replayed::More;
             }
-            *steps += 1;
             preemption_point();
-            if let Err(error) = change.replay(&mut attempt) {
-                if let Err(restore) = seed.restore_journal(&mut attempt) { return Replayed::Failed(restore); }
-                return Replayed::Failed(error);
+            // A run of removals goes as one batch, within the share's steps.
+            match replay_next(&mut attempt, log.iter_from(self.replay_cursor).take(MATERIALIZE_STEPS - *steps)) {
+                Ok(replayed) => {
+                    *steps += replayed;
+                    self.replay_cursor = log.advance(self.replay_cursor, replayed);
+                }
+                Err(error) => {
+                    if let Err(restore) = seed.restore_journal(&mut attempt) { return Replayed::Failed(restore); }
+                    return Replayed::Failed(error);
+                }
             }
-            self.replay_cursor = log.next(self.replay_cursor);
         }
         attempt.finish_journal();
         self.next_files = Some(attempt);
@@ -8910,15 +8987,21 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let mut result = Ok(());
                 let mut more = false;
                 if let Some(log) = state.files.log.as_ref() {
-                    for _ in 0..REPLAY_TAIL {
-                        let Some(change) = log.get(at) else { break };
+                    let mut steps = 0;
+                    while steps < REPLAY_TAIL && log.get(at).is_some() {
                         preemption_point();
-                        #[cfg(test)] measurement::materialized();
-                        if let Err(error) = change.replay(&mut copy) {
-                            result = Err(error);
-                            break;
+                        // A run of removals goes as one batch, within the tail.
+                        match replay_next(&mut copy, log.iter_from(at).take(REPLAY_TAIL - steps)) {
+                            Ok(replayed) => {
+                                steps += replayed;
+                                #[cfg(test)] for _ in 0..replayed { measurement::materialized(); }
+                                at = log.advance(at, replayed);
+                            }
+                            Err(error) => {
+                                result = Err(error);
+                                break;
+                            }
                         }
-                        at = log.next(at);
                     }
                     more = log.get(at).is_some();
                 }
@@ -8953,12 +9036,17 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     /// Apply `log`'s records to `copy`, oldest first.
     fn replay_records(log: &ReplayLog, copy: &mut FilesView<W>) -> Result<(), ops::Error> {
-        for change in log.iter() {
+        let mut records = log.iter();
+        loop {
             preemption_point();
-            #[cfg(test)] measurement::materialized();
-            change.replay(copy)?;
+            // A run of removals goes as one batch.
+            let replayed = replay_next(copy, records.clone())?;
+            if replayed == 0 {
+                return Ok(());
+            }
+            #[cfg(test)] for _ in 0..replayed { measurement::materialized(); }
+            records.nth(replayed - 1);
         }
-        Ok(())
     }
     /// An off-lock round failed. For memory: drop the copy and park the
     /// segments, so the next pass restarts from N's installed view and
@@ -9091,9 +9179,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             let _front = (!frozen.front.is_empty()).then(|| self.inner.costs.span(CostOp::Commit, CostPhase::ApplyTouches));
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             let mut lap = crate::profile::Lap::start();
-            for change in frozen.front.iter() {
+            let mut next = 0;
+            while next < frozen.front.len() {
                 preemption_point();
-                change.replay(files).map_err(|error| ("front-apply", errno(error)))?;
+                // A run of removals goes as one batch.
+                next += replay_next(files, frozen.front[next..].iter()).map_err(|error| ("front-apply", errno(error)))?;
             }
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             lap.lap(crate::profile::WORK_CK_REPLAY);

@@ -804,7 +804,7 @@ impl Drop for Stage {
 
 /// A stopwatch over the edit path's stages (`DR_*`) for the deferred-change
 /// replay the current thread runs, charged to that change's kind. Outside a
-/// replay, or with no capture live, it charges nothing.
+/// replay, or with no capture live, it charges no stage.
 pub struct ReplayLap {
     lap: Lap,
     base: usize,

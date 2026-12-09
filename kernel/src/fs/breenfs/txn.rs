@@ -1374,6 +1374,34 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         self.pool = Some(pool);
         result.map_err(Error::from)
     }
+    /// Plan a batch of FS-tree changes of one operation, in ascending key
+    /// order with no EXTENT item, as `change_batch` makes them (DEV-316(3)).
+    pub fn plan_batch(&mut self, root: BlockPtr, batch: &dyn btree::Batch) -> Result<(), Error> {
+        self.healthy()?;
+        if (0..batch.len()).any(|i| batch.key(i).item_type == format::EXTENT) {
+            return Err(Error::Invalid);
+        }
+        let mut pool = self.pool.take().unwrap_or_default();
+        let result = btree::plan_batch(&mut EditStore { txn: self, tree: 1 }, &mut pool, root, batch);
+        self.pool = Some(pool);
+        result.map_err(Error::from)
+    }
+    /// Make a planned batch of FS-tree changes, one walk per leaf group. It
+    /// counts as one change per item, as each `insert` or `delete` would.
+    pub fn change_batch(&mut self, root: &mut BlockPtr, batch: &dyn btree::Batch) -> Result<(), Error> {
+        self.healthy()?;
+        let result = (|| {
+            if (0..batch.len()).any(|i| batch.key(i).item_type == format::EXTENT) {
+                return Err(Error::Invalid);
+            }
+            btree::change_batch(&mut EditStore { txn: self, tree: 1 }, root, batch).map_err(Error::from)
+        })();
+        let result = self.result(result);
+        if result.is_ok() {
+            self.changes += (batch.len() as u64).saturating_sub(1);
+        }
+        result
+    }
     /// Plan an operation's own `increment` or `release` of the data
     /// allocation at `start`: read its count now, and count the head and
     /// count entry it can open for `reserve_planned` (review C2).
