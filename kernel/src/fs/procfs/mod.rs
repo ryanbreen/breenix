@@ -1767,6 +1767,7 @@ fn generate_stat() -> Result<String, i32> {
         GPU_PARTIAL_UPLOADS.aggregate(),
         crate::task::process_task::reclaim_queued_total(),
     ).map_err(oom)?;
+    crate::task::process_task::write_retire_outcomes(&mut out).map_err(oom)?;
     #[cfg(target_arch = "aarch64")]
     {
         write!(
