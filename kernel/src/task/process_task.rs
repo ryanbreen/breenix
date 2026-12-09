@@ -851,6 +851,7 @@ const EXIT_FENCE_WAIT_NS: u64 = 200_000;
 fn await_fence_on(fence: &scheduler::RetirementFence, cpus: u64, origin: RetireOrigin) -> bool {
     let start = crate::arch_read_timestamp();
     let mut kicked_at = [None; scheduler::MAX_CPUS];
+    let first = scheduler::RetirementSnapshot::capture().epochs;
     let (passed, outcome) = loop {
         let snapshot = scheduler::RetirementSnapshot::capture();
         let short = snapshot.short_of_on(fence, cpus);
@@ -867,6 +868,11 @@ fn await_fence_on(fence: &scheduler::RetirementFence, cpus: u64, origin: RetireO
             }
         }
         if crate::arch_ticks_to_nanos(crate::arch_read_timestamp().wrapping_sub(start)) >= EXIT_FENCE_WAIT_NS {
+            for cpu in (0..scheduler::MAX_CPUS).filter(|cpu| short & (1 << cpu) != 0) {
+                let state = usize::from(!scheduler::is_cpu_idle(cpu)) * 2
+                    + usize::from(snapshot.epochs[cpu] != first[cpu]);
+                FENCE_TIMEOUT_SHORT[state].fetch_add(1, Ordering::Relaxed);
+            }
             break (false, Some(FENCE_TIMED_OUT));
         }
         core::hint::spin_loop();
@@ -885,6 +891,12 @@ fn await_fence_on(fence: &scheduler::RetirementFence, cpus: u64, origin: RetireO
 /// and `exec_retire` lines give them after `RETIRE_OUTCOMES`.
 #[cfg(target_arch = "aarch64")]
 static FENCE_WAITS: [[AtomicU64; 3]; 2] = [const { [const { AtomicU64::new(0) }; 3] }; 2];
+/// The CPUs still short of the fence when a wait reached its bound, by what
+/// they were then: idle with its epoch where the wait found it, idle with
+/// it moved, busy with it unmoved, busy with it moved (`/proc/stat`'s
+/// `retire_fence_short`).
+#[cfg(target_arch = "aarch64")]
+static FENCE_TIMEOUT_SHORT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 #[cfg(target_arch = "aarch64")]
 const FENCE_WAIT_NS: usize = 0;
 #[cfg(target_arch = "aarch64")]
@@ -927,6 +939,14 @@ pub(crate) fn write_retire_outcomes(out: &mut impl core::fmt::Write) -> core::fm
                 EXIT_LEFT_TERMINATED.load(Ordering::Relaxed),
                 EXIT_LEFT_SHARED_SPACE.load(Ordering::Relaxed)
             )?;
+        }
+        out.write_str("\n")?;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        out.write_str("retire_fence_short")?;
+        for count in &FENCE_TIMEOUT_SHORT {
+            write!(out, " {}", count.load(Ordering::Relaxed))?;
         }
         out.write_str("\n")?;
     }
