@@ -26,6 +26,16 @@ use crate::syscall::memory_common::{
 
 extern crate alloc;
 
+/// The whole-call trace's mark for stage `stage` of an mmap (`profile::calltrace`;
+/// profile kernels only).
+#[inline(always)]
+fn mark(stage: u16) {
+    #[cfg(all(feature = "profile", target_arch = "aarch64"))]
+    crate::profile::calltrace::mark(stage);
+    #[cfg(not(all(feature = "profile", target_arch = "aarch64")))]
+    let _ = stage;
+}
+
 /// Whether `fd` is an open descriptor of the calling process.
 fn descriptor_is_open(fd: i32) -> bool {
     let Some(thread_id) = get_current_thread_id() else {
@@ -78,6 +88,7 @@ pub fn sys_mmap(
     if !flags.contains(MmapFlags::ANONYMOUS) && !descriptor_is_open(fd as i32) {
         return SyscallResult::Err(crate::syscall::errno::EBADF as u64);
     }
+    mark(1);
 
     // Validate length
     if length == 0 {
@@ -91,10 +102,13 @@ pub fn sys_mmap(
         if let Some(r) = crate::ipc::shmem::mmap_fd(fd as i32, addr, length, prot, flags, offset) {
             return r;
         }
-        match file_mapping(fd as i32, length, prot, flags, offset) {
+        mark(2);
+        let file = match file_mapping(fd as i32, length, prot, flags, offset) {
             Ok(handle) => Some(handle),
             Err(errno) => return SyscallResult::Err(errno),
-        }
+        };
+        mark(3);
+        file
     };
 
     // Round length up to page size
@@ -122,6 +136,7 @@ pub fn sys_mmap(
     let Some(address_space) = crate::memory::address_space::current() else {
         return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
     };
+    mark(4);
 
     if !fixed && flags.bits() & 3 == 2 && !crate::memory::file_map::mmap_populates(flags.bits(), false) {
         if let Some((_, handle, may_write)) = &file {
@@ -430,7 +445,9 @@ fn map_lazy_private(
     let mut placed = None;
     let mut has_future_locks = false;
     let result = handle.filesystem.try_publish_lazy_private(handle, &mut |append_only| {
+        mark(5);
         let space = &mut address_space.change_current();
+        mark(6);
         if space.tables.memory_locks.future {
             has_future_locks = true;
             return Err(Errno(EAGAIN));
@@ -446,6 +463,7 @@ fn map_lazy_private(
         let end = start + length;
         super::memory_common::release_placement(space, start, end);
         let mut vma = Vma::new(VirtAddr::new(start), VirtAddr::new(end), prot, flags);
+        mark(7);
         let binding = space.tables.table.as_deref().and_then(|table| {
             file_map::bind(
                 handle.clone(),
@@ -462,11 +480,14 @@ fn map_lazy_private(
             space.mapping.mmap_hint = hint;
             return Err(Errno(ENOMEM));
         };
+        mark(8);
         vma.backing = Some(binding);
         space.push_vma(vma);
         placed = Some(start);
+        mark(9);
         Ok(())
     });
+    mark(10);
     if has_future_locks {
         return Ok(None);
     }

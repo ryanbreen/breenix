@@ -22,10 +22,13 @@ NAME_BYTES = 200
 
 
 def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop,
-              work=None, futex=None, futex_dropped=0):
-    """A v2 dump, v3 with `work` counters or v4 with `futex` records."""
+              work=None, futex=None, futex_dropped=0, calls=None):
+    """A v2 dump, v3 with `work` counters, v4 with `futex` records or v5 with
+    whole-call trace records (`calls`: ts, value, tid, pid, point, cpu, number)."""
     out = bytearray(b"BXPROF1\0")
-    version = 4 if futex is not None else 3 if work is not None else 2
+    if calls is not None and futex is None:
+        futex = []
+    version = 5 if calls is not None else 4 if futex is not None else 3 if work is not None else 2
     out += struct.pack("<II", version, CPUS)
     out += struct.pack("<QQQQ", FREQ, 4000, start, stop)
     out += struct.pack("<8I", SLOTS, KINDS, 1 << 16, 32, len(images), len(names), NAME_BYTES, 12)
@@ -57,6 +60,10 @@ def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop
         out += struct.pack("<QQ", len(futex), futex_dropped)
         for event in futex:
             out += struct.pack("<QQQqIIII", *event, 0)
+    if calls is not None:
+        out += struct.pack("<QQ", len(calls), 0)
+        for record in calls:
+            out += struct.pack("<QQIIHHI", *record)
     return bytes(out)
 
 
