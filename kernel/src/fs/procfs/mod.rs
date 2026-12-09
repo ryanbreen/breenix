@@ -1733,7 +1733,8 @@ fn generate_stat() -> Result<String, i32> {
          mapping_faults {}\n\
          gpu_bytes {}\n\
          gpu_full {}\n\
-         gpu_partial {}\n",
+         gpu_partial {}\n\
+         reclaim_queued {}\n",
         SYSCALL_TOTAL.aggregate(),
         IRQ_TOTAL.aggregate(),
         CTX_SWITCH_TOTAL.aggregate(),
@@ -1750,6 +1751,7 @@ fn generate_stat() -> Result<String, i32> {
         GPU_BYTES_UPLOADED.aggregate(),
         GPU_FULL_UPLOADS.aggregate(),
         GPU_PARTIAL_UPLOADS.aggregate(),
+        crate::task::process_task::reclaim_queued_total(),
     ).map_err(oom)?;
     #[cfg(target_arch = "aarch64")]
     {

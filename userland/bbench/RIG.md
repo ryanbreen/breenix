@@ -459,13 +459,29 @@ Rows added by DEV-311(4):
   Breenix has no syncfs; each guest has one writable storage filesystem, its root,
   and BreenFS's sync waits for its deferred commit work as syncfs would.
 - `process.fork-exec` runs 100 children with raw clone (fork semantics),
-  execve and wait4 on both guests. After the batch, Breenix can still have
-  address-space retirement receipts. The timer includes the drain, observed via
-  `/proc/breenix/frames` until it reports `reclaim outstanding=0`. Linux reaps
-  the exited child at [wait4](https://man7.org/linux/man-pages/man2/waitpid.2.html)
-  and has no such proc entry. The `reclaim` phase includes the observer's reads
-  and poll sleeps. The receipt reports `reclaim_read_ns` because the existing
-  Breenix proc entry also scans physical frames.
+  execve and wait4 on both guests, and its timer runs to the end of the
+  children's reclamation on both. Linux reaps the exited child at
+  [wait4](https://man7.org/linux/man-pages/man2/waitpid.2.html), so its
+  sample ends at the last wait4 (then a failed open of `/proc/breenix/frames`,
+  which Linux lacks). On ARM64 Breenix, an exit or exec retires the space it
+  gives up on its own CPU, and an exit does so before the row is a zombie its
+  parent can reap (`retire_own_space`); a space it cannot retire there goes to
+  the deferred-reclaim queue as a receipt. Each push onto that queue (`push_pending_or_abandon`), a drain's
+  requeue and an unpark included, raises `reclaim_queued` in `/proc/stat` under
+  the queue's lock. The probe reads `/proc/stat` before the timer starts and
+  again right after the last wait4, outside the timer on both guests
+  (`census_read_ns`). If the count did not move, no child's space reached the
+  queue, each was retired before its parent reaped it, and the sample ends at
+  the last wait4. If it moved (`reclaim_deferred` 1, `reclaim_queued` the
+  difference), the timer resumes after the read and runs, as before, until
+  `/proc/breenix/frames` reports `reclaim outstanding=0`. That `reclaim` phase
+  includes the observer's reads and poll sleeps: the drain runs on other CPUs
+  while a read scans physical frames (`reclaim_read_ns`), so the reads stay
+  timed. A cumulative count is needed because a receipt the drain retires
+  between the last wait4 and a census read would leave `outstanding=0` at the
+  read with its reclamation after the timer's end. x86-64 Breenix still queues
+  each exit's space, so its samples keep the timed wait. Both guests settle
+  untimed before the sample, so earlier work stays out of it.
 - Phase marks retain `/proc/stat` in the receipt's `phases`. Adjacent phases
   of small-files and fork-exec share a boundary snapshot, and the wall clock
   includes time spent taking intermediate snapshots. The sidecar's
@@ -509,8 +525,11 @@ report in their own tables. `memory.copy` (retired) and
 The series sidecar records `probeVersion`. Version 2 moves fork-exec and walk
 into the OS table. Older fork-exec and walk results keep their historical table,
 and the older walk-teardown results used each guest's own iterator. Version 1
-small-files-sync results used the sum of the four phase timers. Comparisons
-across these versions measure changes to the instrument.
+small-files-sync results used the sum of the four phase timers. Version 3
+takes fork-exec's boundary `/proc/stat` read out of the timer on both guests
+and ends a Breenix sample at the last wait4 when `reclaim_queued` did not move;
+version 2 timed that read and waited on `/proc/breenix/frames` in each sample.
+Comparisons across these versions measure changes to the instrument.
 
 ```sh
 python3 userland/bbench/geomean.py LINUX_SERIES BREENIX_SERIES \
