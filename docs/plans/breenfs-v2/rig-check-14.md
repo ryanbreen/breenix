@@ -100,6 +100,74 @@ Paired medians, Breenix over Linux, against origin/main in a detached worktree:
   overlay costs namei, as iteration 86 found at 65,536.
 - No row moves up.
 
-## Sitting
+## Sitting a: fixes 1 and 2 (head 48ae07fd6)
+
+One hold of the lock, starting 07:25 ET. Before: origin/main 1c2c57941 (detached worktree, its
+own `build-breenix`), run `dev323-td4-before-1c2c57941-20261209-a`. After: 48ae07fd6, kernel
+staged on the before tree's image and probes (`stage-kernel-only.py`; the diff changes only
+kernel, tools and docs paths), run `dev323-td4-after-48ae07fd6-20261209-a`. Each half is one
+paired run with its own Linux guest, cases walk and small-files, 6 pairs at round size 4, 24
+matched samples per row; both series recorded with `vigil-cli breenix bench record`.
+
+| row | before | after | verdict |
+|---|---|---|---|
+| disk.small-files-sync | 2.141 [1.954, 2.209] | 1.649 [1.072, 2.020] | no change |
+| disk.walk-teardown | 2.343 [2.139, 2.559] | 3.721 [2.110, 4.440] | no change |
+| disk.walk | 1.019 [0.991, 1.040] | 1.501 [0.956, 3.437] | no change |
+| disk.create | 1.244 [1.157, 1.270] | 1.203 [1.173, 1.240] | no change |
+| disk.stat | 1.035 [0.995, 1.076] | 1.049 [0.999, 1.078] | no change |
+| disk.unlink | 0.793 [0.789, 0.811] | 0.775 [0.723, 0.802] | no change |
+
+Guest CPU over the 4 vCPUs, median of 24 (ms), and the Breenix wall medians:
+
+| phase | Breenix before | Breenix after | Linux before | Linux after |
+|---|---:|---:|---:|---:|
+| small-files create | 60.0 | 51.0 | 40.0 | 40.0 |
+| small-files stat | 12.0 | 6.0 | 10.0 | 10.0 |
+| small-files unlink | 44.0 | 21.5 | 30.0 | 30.0 |
+| small-files sync | 80.5 | 36.0 | 0.0 | 0.0 |
+| walk teardown | 64.5 | 135.5 | 30.0 | 30.0 |
+
+small-files-sync's Breenix median fell from 165.5 to 112.4 ms (Linux 77.5 both halves), and
+each phase's CPU fell as predicted, but its interval widened to [1.072, 2.020] and overlaps, so
+by the rule it shows no change. The walk-teardown prediction failed: its Breenix samples split
+in two, 10 of 24 at 60.6-73.7 ms (each below the before half's 67.4-85.5) and 14 of 24 at
+132.9-144.4 ms, with CPU equal to wall and the teardown's sync at about 18 ms in both modes.
+
+### The slow teardowns
+
+A profile boot of 8 back-to-back walk teardowns (profile kernel at cf9bb4bf1, the same code;
+prediction recorded before the boot: the extra time is in the rmdirs' settlement, by a batch
+fallback or a frozen checkpoint) caught 5 slow captures (149-157 ms busy) and 3 fast (71-91).
+Each slow capture replayed 10,002 creates as 10,002 one-create batches (`dr.cre.op`, about
+42 ms with apply) and waited 98-102 ms for the mount lock in `unlinkat` (`re.lock`); the fast
+captures replayed 2 and waited 26-28 ms. The prediction's second branch held: the walk fixture's
+sync froze its 10,000 creates, and when the teardown's first rmdir settled the front end before
+the worker had landed that list in the open view, the foreground applied the 10,000 itself.
+
+The fixture makes its files with an O_CREAT open and no write, which the front end defers as
+`Change::Create`; only removals and creates with a write folded in (`Change::Born`) were
+replayed as batches. Before fix 1, the request at 8,192 deferred changes froze part of the
+fixture before its sync, so that sync froze fewer creates; with fix 1 it freezes the 10,000.
+
+3. **Plain creates replay in leaf batches.** `replay_births` takes `Change::Create` of an empty
+   regular file into the run, and `Files::create_batch` makes it with
+   `create_node_prepared_edits`, refusing the batch when the tree assigns another inode number.
+   Test: `plain_front_end_creates_settle_in_leaf_batches` settles 300 such creates in 16 tree
+   walks; on the previous code, 1,204. Simulator, 3 rounds against fixes 1 and 2: walk teardown
+   159.6 to 109.1 ms, small-files no change.
+
+## Predictions for sitting b (written before it)
+
+Against origin/main be82db09d, head with fixes 1-3:
+
+- disk.walk-teardown: one mode near the fast samples above; its CPU from about 65 ms (before)
+  to 50-65 ms, and the row down or no change. No sample above 100 ms.
+- disk.small-files-sync: down, to 1.3-1.7 (as sitting a's medians); its phases' CPU as in
+  sitting a's after half.
+- disk.create, disk.stat, disk.unlink and disk.walk: no change.
+- No row moves up.
+
+## Sitting b
 
 Pending.
