@@ -3688,6 +3688,17 @@ impl<W: Wait> MountState<W> {
     fn replaying(&self) -> bool {
         self.replay_seed.is_some()
     }
+    /// The worker holds N+1's replay onto installed N (design 6.1) and N's
+    /// front-end list is not in the open view, which its swap brings: a
+    /// settle waits for that swap. The worker runs that replay right after
+    /// the install, holding nothing a settle's caller holds. A replay a
+    /// refusal parked (`memory_wait`) runs again only at a later pass, which
+    /// a reader's publication hold can delay, so it is not waited on: the
+    /// settle applies the list to the fork, as before.
+    fn landing_away(&self) -> bool {
+        self.replay_away && self.replaying() && self.memory_wait.is_none()
+            && self.files.front_installed.is_some() && self.files.front_frozen_unapplied()
+    }
     /// A replay that failed other than for memory fails the mount. The next
     /// view contains only the replay prefix that succeeded.
     fn replay_failed(&mut self, error: ops::Error) {
@@ -6268,9 +6279,30 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// Settle the front end (design 7) before a tree edit or read that needs
     /// the tree to hold the deferred changes: apply a frozen generation's changes to
     /// the scratch fork, then the open generation's own (`front_materialize`).
+    /// Between N's install and the worker's swap (design 6.1, land once),
+    /// N's next view holds N's list already: wait for the swap's wake, as a
+    /// `ReleaseViewBusy` caller does, rather than apply the list to the fork
+    /// the swap discards.
     fn front_settled<'a>(&'a self, mut state: MountGuard<'a, MountState<W>>) -> Result<MountGuard<'a, MountState<W>>, Errno> {
-        if !state.files.front_pending() || state.failed || self.is_worker() {
-            return Ok(state);
+        loop {
+            if !state.files.front_pending() || state.failed || self.is_worker() {
+                return Ok(state);
+            }
+            if !state.landing_away() {
+                break;
+            }
+            let observed = self.inner.signal.epoch();
+            drop(state);
+            super::front::counters::add(&super::front::counters::LANDING_WAITS, 1);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let mut lap = crate::profile::Lap::start();
+            // The swap wakes the waiters; a refusal that parks the replay
+            // wakes them too (`replay_off_lock`), and the next pass here
+            // applies the list instead.
+            self.mutation_wait(CostOp::Foreground, observed, None)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_FM + crate::profile::FM_WAIT);
+            state = self.foreground_lock_raw()?;
         }
         let result = state.front_materialize();
         state.edited(&[], result)?;
@@ -8955,8 +8987,15 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// is not the worker's or is done; ENOMEM when a refusal parked it.
     #[inline(never)]
     fn replay_off_lock(&self) -> Result<(), Errno> {
-        let Some(swap) = self.replay_rounds()? else {
-            return Ok(());
+        let swap = match self.replay_rounds() {
+            Ok(Some(swap)) => swap,
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                // Parked until memory frees: a settle waiting for the swap
+                // (`landing_away`) applies N's list to the fork instead.
+                self.inner.signal.wake_waiters();
+                return Err(error);
+            }
         };
         self.swap_replayed(swap);
         // N's refresh in bounded shares, on this worker rather than at the
