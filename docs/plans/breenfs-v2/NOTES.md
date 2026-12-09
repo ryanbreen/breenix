@@ -935,7 +935,7 @@ Rig check 9 (`rig-check-9.md`, 6 pairs): disk.sequential-write 1.096 [1.054, 1.1
 0.984 [0.948, 1.050] after, moved down; sequential-read, fsync and create no change. The
 Breenix side's median fell about 9%, short of the simulator's third.
 
-## Next design item: land a frozen generation once (design 6.1, DEV-325(2))
+## Design item: land a frozen generation once (design 6.1, DEV-325(2), built under DEV-328(2))
 
 Rig check 14 (`rig-check-14.md`) found a cost in the install and replay protocol of design
 6.1. It is the next design item.
@@ -978,6 +978,56 @@ of the worker's swap and wake-ups, with the simulator's crash set before any boo
 
 Shape 1 keeps the worker's replay off the lock and removes the duplicate. Shape 3 changes what
 a sync waits for and needs its own measurement on the fsync row.
+
+### Choice: shape 1 (DEV-328(2))
+
+From a reading of the install (`finish_publication`'s completion), `commit_generation_attempt`,
+`replay_off_lock`, `swap_replayed`, `front_apply_frozen` and the wake-ups:
+
+- The worker runs `replay_off_lock` as soon as `finish_publication` returns, in the same pass. What
+  lies between the install's hold and the replay is the receipts' wake, the release of N's grants,
+  the adoption of N's cache pages and decodings, and `wake_all`. By code reading those steps take
+  the grant ledger's and the decoding cache's own locks, and the replay takes the mount lock,
+  which a waiting settle has dropped. The swap (`swap_replayed`) wakes the waiters after the
+  hold that applied the last record. A settle reads the waiters' epoch under the mount lock
+  before it drops it, so a swap after that read moves the epoch it waits on.
+- What a settle waits for is the replay of N+1's record, which is what N+1 logged while N was
+  frozen: 2 records in the walk fixture's fast teardowns (rig-check-14, sitting a). The list it
+  would otherwise apply is N's whole deferred list, 10,000 creates in the walk fixture. The
+  wait is therefore the worker's post-install tail plus the replay of that record, against
+  about 25 ms of foreground replay into a fork the swap discards.
+- Shape 2 (apply a record of at most `REPLAY_TAIL` in the install's hold) closes the window
+  only when N+1's record is short, adds that replay to the install's hold, and leaves the
+  duplicate wherever the record is longer. Shape 3 (sync wakes at the swap) changes sync(2)'s
+  meaning, adds the replay to a sync's wait whether or not a settle meets the window, and does not
+  cover a settle after a background checkpoint's install, which no sync waits for.
+
+So the settle waits (`MountState::landing_away`, `BreenFs::front_settled`): when the worker holds
+N+1's replay (`replay_away`), the replay is pending, N's list was installed with it
+(`front_installed`) and is not yet applied to the open view, it drops the lock, waits for the
+next wake and checks again. Two exceptions keep it from waiting on something that may not come:
+
+- A replay a refusal parked (`memory_wait` set) runs again only at a later worker pass, which the
+  freeze loop skips while a reader holds publication (`publication_held`) or a sync retains its
+  generation. A settle that finds the replay parked applies the list to the fork, as before.
+  `replay_off_lock` wakes the waiters when it parks, so a settle already waiting takes that path.
+- A D8 funded mount keeps the holders' shares (`replay_away` is false there), unchanged.
+
+A settle during N's frozen window, before the install, still applies N's list to the fork: the
+fork is the only view the foreground has until N installs, and waiting there would wait for N's
+writes and flushes. The counters tell the two apart (`front::counters::FROZEN_EARLY`,
+`FROZEN_LANDING`; profile slots `fm.frozen.early`, `fm.frozen.landing`, `fm.landing.wait`).
+
+**Simulator case** (`breenfs-sim land-once`, three walk fixtures of 2,000 files on a fresh
+volume): the worker freezes the fixture's creates in the background; while N is frozen a read of
+a landed file stamps a touch, which `apply_touches` logs in N+1 (4 records); an rmdir then runs
+between N's install and the replay's swap. The serial engine gives the worker's off-lock replay
+its whole turn once the foreground's clock has passed it, so the case holds the window open with
+`ReplayMode::Deferred` (the worker leaves the replay to its next pass, which the install's wake
+schedules). Deviation from the brief: the rmdir is an empty directory's, made before the freeze,
+rather than bbench's remove_all, whose unlinks wake the worker (orphans) before its first rmdir in
+the engine. On the instrument commit (main's behaviour) 3 of 3 rounds applied each list twice
+(checkpoint 1, foreground landing 1); with shape 1, 3 of 3 applied it once and waited once.
 
 ## Findings carried from closed issues
 

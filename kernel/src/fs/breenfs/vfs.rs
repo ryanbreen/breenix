@@ -3691,7 +3691,7 @@ impl<W: Wait> MountState<W> {
     /// The worker holds N+1's replay onto installed N (design 6.1) and N's
     /// front-end list is not in the open view, which its swap brings: a
     /// settle waits for that swap. The worker runs that replay right after
-    /// the install, holding nothing a settle's caller holds. A replay a
+    /// the install, under the mount lock the waiting settle dropped. A replay a
     /// refusal parked (`memory_wait`) runs again only at a later pass, which
     /// a reader's publication hold can delay, so it is not waited on: the
     /// settle applies the list to the fork, as before.

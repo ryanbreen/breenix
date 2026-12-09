@@ -595,8 +595,11 @@ copy with no lock). Under the mount lock stay only constant-time moves:
 
 **Rules while the replay is the worker's.** `materialize` does no replay share (a foreground
 holder skips it and does not restart a copy), and a caller refused with `ReleaseViewBusy`
-waits for the swap's wake instead of looping to help. The freeze loop runs the worker's replay
-instead of shares. The segments are N+1's record as much as the log is: the replay is whole
+waits for the swap's wake instead of looping to help. A front-end settle that finds N's list
+installed with the replay and not yet in the open view waits for that wake too, rather than
+apply the list to the scratch fork the swap discards (land once, DEV-328(2); NOTES.md); when a
+refusal has parked the replay (`memory_wait`), it applies the list to the fork as before. The
+freeze loop runs the worker's replay instead of shares. The segments are N+1's record as much as the log is: the replay is whole
 only with the segments and the log applied in order.
 
 **Failure and memory.** A refused allocation during an off-lock round drops the copy outside
