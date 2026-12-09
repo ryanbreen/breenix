@@ -22,15 +22,16 @@ fn a_cache_page_of_a_read_only_private_file_mapping_is_left_for_the_childs_fault
 
 #[test]
 fn every_page_the_childs_fault_would_not_map_back_keeps_its_entry() {
-    // A private copy, in no cache: its bytes exist nowhere else.
+    // A private copy, whose frame metadata names no cache.
     assert!(!leave_for_fault(Some(&TEXT), at(5), false, (0, 0)));
     // Another file's page, or this file's page for another offset.
     assert!(!leave_for_fault(Some(&TEXT), at(5), false, (OWNER + PAGE, 5)));
     assert!(!leave_for_fault(Some(&TEXT), at(5), false, (OWNER, 6)));
     // A writable descriptor.
     assert!(!leave_for_fault(Some(&TEXT), at(5), true, (OWNER, 5)));
-    // A mapping that is writable, shared, anonymous, or whose binding parks
-    // private copies (`file` is None), or no VMA at all.
+    // A mapping that is writable or shared, an anonymous mapping or one
+    // whose binding parks private copies (no file view), and an address in
+    // no VMA.
     let writable = LeafVma { writable: true, ..TEXT };
     let shared = LeafVma { shared: true, ..TEXT };
     let unbound = LeafVma { file: None, ..TEXT };

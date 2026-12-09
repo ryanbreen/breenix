@@ -5538,9 +5538,9 @@ impl Binding {
     }
 
     /// This binding as a fork's share sees it (`memory::fork_share`): its
-    /// cache's owner word, first address and first page index, for a private
-    /// binding with no parked private copy, whose cache has its owner set;
-    /// None otherwise.
+    /// cache's owner word, first address and first page index, when the
+    /// binding is private, parks no private copy and its cache has its owner
+    /// set.
     pub(crate) fn fork_view(&self) -> Option<super::fork_share::FileView> {
         let inner = self.handle.map.state.inner.lock();
         let rec = inner.bindings.iter().find(|rec| rec.id == self.id)?;

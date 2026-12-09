@@ -130,8 +130,9 @@ pub fn copy_user_pages(
 
 /// The VMA of `vmas` containing `address`, as a fork's share sees it
 /// (`memory::fork_share`), with the VMA's range. On ARM64 a private file
-/// mapping without PROT_WRITE carries its binding's view; other mappings
-/// and x86-64 carry none, so every one of their pages keeps its entry.
+/// mapping without PROT_WRITE carries its binding's view, which
+/// `leave_for_fault` needs before it leaves a page out; the VMAs of other
+/// mappings, and of x86-64, carry no view.
 fn leaf_vma(vmas: &VmaIndex, address: u64) -> Option<(u64, u64, LeafVma)> {
     let vma = vmas.find(address)?;
     let shared = vma.flags.contains(MmapFlags::SHARED);
@@ -176,8 +177,8 @@ pub fn setup_cow_pages(
 /// writable in both processes). Pages in the parent ranges `skip` (window
 /// mappings, which fork does not copy) are left out, and so are the file
 /// cache's own pages of a read-only private file mapping, which the child's
-/// first access faults in again (`memory::fork_share`). All other pages use
-/// CoW.
+/// first access faults in again (`memory::fork_share`). The remaining
+/// pages use CoW.
 ///
 /// Called from both architectures' production fork path, `ForkCopy::copy`
 /// under `sys_fork`, so it is dead on no build configuration (#745).

@@ -3,9 +3,9 @@
 //! asks `leave_for_fault` for each leaf, and
 //! `tools/pagetable-host-tests` checks the same decision.
 //!
-//! A page of a private file mapping that has never been writable, whose
-//! entry maps the file cache's own page for that offset, holds nothing the
-//! file does not: the child's first access to it faults and maps the same
+//! A page of a private file mapping without PROT_WRITE, whose entry maps
+//! the file cache's own page for that offset, holds the file's bytes for
+//! that offset: the child's first access to it faults and maps the same
 //! cache page (`file_map::resolve_file_page`). Leaving that entry out of the
 //! child's table saves the fork its share of the page (a child-table walk,
 //! a leaf custody record and a frame reference) and saves the child's exec
@@ -13,9 +13,10 @@
 //! the parent's text pages before its exec, and a parent's text is most of
 //! its resident pages.
 //!
-//! Every other page keeps its entry: a private copy (whose frame is in no
-//! file cache), a page of a writable or shared mapping, anonymous memory,
-//! and a page of a mapping whose binding holds parked private copies.
+//! The child's table keeps the entry of a private copy (whose frame metadata
+//! names no file cache), a page of a writable or shared mapping, anonymous
+//! memory, and a page of a mapping whose binding holds parked private
+//! copies.
 
 /// A file binding as the fork sees it: the file cache's owner word (the
 /// value the frame metadata records for its pages), and the binding's
