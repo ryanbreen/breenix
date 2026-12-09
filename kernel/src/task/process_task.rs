@@ -3448,10 +3448,11 @@ pub fn reclaim_progress_gate_test() -> crate::test_framework::registry::TestResu
     }
 
     // O2/F: the fixture derives a hierarchy larger than the production budget.
-    // The first pass returns exactly the budget, then re-proves and completes.
+    // The first pass spends exactly the budget; the second completes.
     let oversized_pid = BOOT_RECLAIM_PID_BASE + 100;
     let mut oversized = boot_test_reclaim(oversized_pid);
     let oversized_recorded;
+    let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
     match boot_oversized_page_table() {
         Ok((page_table, recorded)) => {
             oversized.page_table = Some(page_table);
@@ -3459,6 +3460,14 @@ pub fn reclaim_progress_gate_test() -> crate::test_framework::registry::TestResu
         }
         Err(message) => return TestResult::Fail(message),
     }
+    // The fixture's only leaf is the clock page's (#3642; its sentinels are
+    // unmapped). The first pass spends one unit of the budget releasing it,
+    // which returns no frame, and the rest on table frames.
+    let oversized_leaves = crate::time::user_clock::mapped_for_gate() - clock_mapped_before;
+    if oversized_leaves != crate::time::user_clock::leaves_per_table() {
+        return TestResult::Fail("F: oversized fixture did not map the clock page once");
+    }
+    let leaves_released_before = trace::LEAF_MAPPINGS_RELEASED.aggregate();
     let budget_before = trace::PT_RETIRE_BUDGET_REQUEUED.aggregate();
     let returned_before = trace::PT_TABLE_FRAMES_RETURNED.aggregate();
     let roots_before = trace::PT_ROOTS_RETIRED.aggregate();
@@ -3497,13 +3506,19 @@ pub fn reclaim_progress_gate_test() -> crate::test_framework::registry::TestResu
     let first_returned_delta = trace::PT_TABLE_FRAMES_RETURNED
         .aggregate()
         .saturating_sub(returned_before);
-    if first_returned_delta != crate::memory::process_memory::RETIRE_FRAME_BUDGET as u64 {
+    let first_leaves_released = trace::LEAF_MAPPINGS_RELEASED
+        .aggregate()
+        .saturating_sub(leaves_released_before);
+    if first_leaves_released != oversized_leaves
+        || first_returned_delta
+            != crate::memory::process_memory::RETIRE_FRAME_BUDGET as u64 - oversized_leaves
+    {
         fail_oversized_value!(
             "F2",
             "pt_table_frames_returned_delta",
             first_returned_delta,
-            crate::memory::process_memory::RETIRE_FRAME_BUDGET as u64,
-            "F2: oversized first pass returned-frame delta did not equal the budget",
+            crate::memory::process_memory::RETIRE_FRAME_BUDGET as u64 - oversized_leaves,
+            "F2: oversized first pass returned-frame delta did not equal the budget less its leaves",
             first_blockers_before,
             first_blockers_after,
             first_locations

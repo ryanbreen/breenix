@@ -357,6 +357,36 @@ unsafe trait LeafZeroed: Sized {}
 unsafe impl LeafZeroed for LeafChunk {}
 unsafe impl<T> LeafZeroed for LeafNode<T> {}
 
+/// Record-tree nodes and chunks made (`leaf_slot`) and freed since boot: the
+/// heap the leaf records of an address space hold. The tree mirrors the page
+/// tables above the last level, one node or chunk per table, so an oracle
+/// derives both counts from the tables its fixture maps (F4).
+#[cfg(feature = "boot_tests")]
+static LEAF_TREE_MADE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "boot_tests")]
+static LEAF_TREE_FREED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The record-tree nodes and chunks made and freed since boot.
+#[cfg(feature = "boot_tests")]
+fn leaf_tree_counts_for_gate() -> (u64, u64) {
+    use core::sync::atomic::Ordering;
+    (LEAF_TREE_MADE.load(Ordering::Relaxed), LEAF_TREE_FREED.load(Ordering::Relaxed))
+}
+
+#[cfg(feature = "boot_tests")]
+impl<T> Drop for LeafNode<T> {
+    fn drop(&mut self) {
+        LEAF_TREE_FREED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(feature = "boot_tests")]
+impl Drop for LeafChunk {
+    fn drop(&mut self) {
+        LEAF_TREE_FREED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The value in `slot`, made empty first if there is none. The only step of
 /// the record tree that allocates, and it can fail.
 fn leaf_slot<T: LeafZeroed>(slot: &mut Option<Box<T>>) -> Result<&mut T, &'static str> {
@@ -365,6 +395,8 @@ fn leaf_slot<T: LeafZeroed>(slot: &mut Option<Box<T>>) -> Result<&mut T, &'stati
         None => {
             let node =
                 Box::<T>::try_new_zeroed().map_err(|_| "Failed to reserve leaf custody")?;
+            #[cfg(feature = "boot_tests")]
+            LEAF_TREE_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             // SAFETY: `LeafZeroed` makes all-zero bits a valid empty `T`.
             unsafe { node.assume_init() }
         }
@@ -858,6 +890,24 @@ impl ProcessPageTable {
         1 + self.tables.leases.len()
     }
 
+    /// Give a table `new` just built its initial mappings (the clock page,
+    /// #3642). `new` has not yet handed the table out, so if `map` fails it is
+    /// retired here, its root and any table `map` took returned, rather
+    /// than dropped Undecided with them kept (#3652 review, Major 4).
+    fn map_initial(
+        mut page_table: Self,
+        map: impl FnOnce(&mut Self) -> Result<(), &'static str>,
+    ) -> Result<Self, &'static str> {
+        if let Err(error) = map(&mut page_table) {
+            page_table.release_mapped_leaves();
+            let mut budget = u32::MAX;
+            // No process owns the table yet; the per-PID boot counts skip pid 0.
+            let _ = page_table.retire_bounded(0, &mut budget);
+            return Err(error);
+        }
+        Ok(page_table)
+    }
+
     /// Create a new page table for a process (ARM64 version)
     ///
     /// On ARM64, this is much simpler than x86_64 because:
@@ -922,7 +972,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(l0_table_ptr, phys_offset)
         };
 
-        let mut page_table = ProcessPageTable {
+        let page_table = ProcessPageTable {
             level_4_frame: l0_frame,
             mapper,
             root_lease,
@@ -933,7 +983,7 @@ impl ProcessPageTable {
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
-        crate::time::user_clock::map(&mut page_table)?;
+        let page_table = Self::map_initial(page_table, crate::time::user_clock::map)?;
         log::debug!("ARM64: ProcessPageTable created successfully");
         Ok(page_table)
     }
@@ -1071,7 +1121,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(level_4_table_ptr, phys_offset)
         };
 
-        let mut new_page_table = ProcessPageTable {
+        let new_page_table = ProcessPageTable {
             level_4_frame,
             mapper,
             root_lease,
@@ -1082,7 +1132,7 @@ impl ProcessPageTable {
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
-        crate::time::user_clock::map(&mut new_page_table)?;
+        let new_page_table = Self::map_initial(new_page_table, crate::time::user_clock::map)?;
         log::debug!("ProcessPageTable created with global kernel page tables");
 
         Ok(new_page_table)
@@ -2696,6 +2746,11 @@ fn disposition_gate_counters() -> [u64; 9] {
 #[cfg(all(feature = "boot_tests", target_arch = "x86_64"))]
 const X86_CUSTODY_SENTINEL_COUNT: usize = 3;
 
+/// The page `corrupt_executable_fixture`'s first segment maps before its
+/// second segment fails the load.
+#[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
+const CORRUPT_EXECUTABLE_FIRST_PAGE: u64 = 0x20_0000;
+
 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
 pub(crate) fn corrupt_executable_fixture() -> [u8; 180] {
     use crate::arch_impl::aarch64::elf::{
@@ -2729,7 +2784,7 @@ pub(crate) fn corrupt_executable_fixture() -> [u8; 180] {
         p_type: SegmentType::Load as u32,
         p_flags: flags::PF_R | flags::PF_X,
         p_offset: 176,
-        p_vaddr: 0x20_0000,
+        p_vaddr: CORRUPT_EXECUTABLE_FIRST_PAGE,
         p_paddr: 0,
         p_filesz: 4,
         p_memsz: 4096,
@@ -3006,92 +3061,191 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
     {
         use crate::tracing::providers::teardown;
 
-        let used_before = {
-            let stats = crate::memory::frame_allocator::memory_stats();
-            stats.managed_frames.saturating_sub(
-                crate::memory::frame_allocator::free_list_len_for_gate(),
-            )
-        };
-        let leaf_recorded_before = teardown::LEAF_MAPPINGS_RECORDED.aggregate();
+        // The fixture maps one owned page: a root and its 3 tables below it.
+        // `ProcessPageTable::new` also maps the clock page (#3642): one
+        // external leaf, recorded and released with the table, whose shared
+        // frame the release does not return, and the tables on its path that
+        // the fixture's page does not share. The leaf-record tree has one
+        // node or chunk per table.
+        let clock_leaves = crate::time::user_clock::leaves_per_table();
+        let tables = 4 + crate::time::user_clock::tables_beside(CORRUPT_EXECUTABLE_FIRST_PAGE);
+        // Two failed execs in a row. Whatever the path makes for each page
+        // table and keeps (a frame, a record node) shows in each pass; heap
+        // capacity the first pass grows and the second reuses is not custody
+        // (the global used count below, printed only, moves with it).
+        for label in ["F4", "F4/2"] {
+            let used_before = {
+                let stats = crate::memory::frame_allocator::memory_stats();
+                stats.managed_frames.saturating_sub(
+                    crate::memory::frame_allocator::free_list_len_for_gate(),
+                )
+            };
+            let leaf_recorded_before = teardown::LEAF_MAPPINGS_RECORDED.aggregate();
+            let leaf_released_before = teardown::LEAF_MAPPINGS_RELEASED.aggregate();
+            let leaf_returned_before = teardown::LEAF_FRAMES_RETURNED.aggregate();
+            let tables_returned_before = teardown::PT_TABLE_FRAMES_RETURNED.aggregate();
+            let roots_retired_before = teardown::PT_ROOTS_RETIRED.aggregate();
+            let live_refusals_before = teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate();
+            let custody_refusals_before = teardown::LEAF_CUSTODY_REFUSED.aggregate();
+            let unregistered_before = teardown::LEAF_DECREF_UNREGISTERED.aggregate();
+            let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
+            let (nodes_made_before, nodes_freed_before) = leaf_tree_counts_for_gate();
+            // DEV-242(3a): the verdict counts the frames this thread claims in the
+            // window (`frame_tally`), not the global used count, which heap
+            // growth (#3302) and the VA windows' tables also move.
+            let window = match crate::memory::frame_tally::OracleWindow::open() {
+                Ok(window) => window,
+                Err(reason) => return TestResult::Fail(reason),
+            };
+
+            let page_table = match ProcessPageTable::new() {
+                Ok(page_table) => page_table,
+                Err(_) => return TestResult::Fail("F4: unpublished page-table construction failed"),
+            };
+            let unpublished_pid = u64::MAX - 2;
+            let mut unpublished = match UnpublishedPageTable::new(page_table, unpublished_pid) {
+                Ok(unpublished) => unpublished,
+                Err(_) => return TestResult::Fail("F4: unpublished page-table custody refused"),
+            };
+            let corrupt_elf = corrupt_executable_fixture();
+            let failed_load = crate::arch_impl::aarch64::elf::load_elf_into_page_table(
+                &corrupt_elf,
+                unpublished.as_mut(),
+            );
+            match failed_load {
+                Err("Segment data out of bounds") => {}
+                _ => {
+                    return TestResult::Fail(
+                        "F4: corrupt executable did not fail after its first mapping",
+                    )
+                }
+            }
+            drop(unpublished);
+            let window = window.close();
+            window.print(label);
+
+            let used_after = {
+                let stats = crate::memory::frame_allocator::memory_stats();
+                stats.managed_frames.saturating_sub(
+                    crate::memory::frame_allocator::free_list_len_for_gate(),
+                )
+            };
+            let (nodes_made, nodes_freed) = leaf_tree_counts_for_gate();
+            let custody_frames = (teardown::PT_TABLE_FRAMES_RETURNED.aggregate() - tables_returned_before)
+                + (teardown::LEAF_FRAMES_RETURNED.aggregate() - leaf_returned_before);
+            crate::serial_println!(
+                "[EXEC_FAILED_RELEASE_ORACLE:aarch64:pass={}:used_before={}:used_after={}:clock_leaves={}:leaf_recorded={}:leaf_released={}:leaf_returned={}:tables_returned={}:roots_retired={}:record_nodes_made={}:record_nodes_freed={}:live_refused={}]",
+                label,
+                used_before,
+                used_after,
+                crate::time::user_clock::mapped_for_gate() - clock_mapped_before,
+                teardown::LEAF_MAPPINGS_RECORDED.aggregate() - leaf_recorded_before,
+                teardown::LEAF_MAPPINGS_RELEASED.aggregate() - leaf_released_before,
+                teardown::LEAF_FRAMES_RETURNED.aggregate() - leaf_returned_before,
+                teardown::PT_TABLE_FRAMES_RETURNED.aggregate() - tables_returned_before,
+                teardown::PT_ROOTS_RETIRED.aggregate() - roots_retired_before,
+                nodes_made - nodes_made_before,
+                nodes_freed - nodes_freed_before,
+                teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate() - live_refusals_before,
+            );
+            // The tally saw at least the frames the custody counters returned
+            // (anti-vacuity), the window kept 0 of the frames it claimed, and it
+            // returned 0 frames it did not claim.
+            if !window.kept_nothing()
+                || window.reading.foreign.iter().sum::<u64>() != 0
+                || window.reading.taken.iter().sum::<u64>() < custody_frames
+            {
+                return TestResult::Fail("F4: failed exec kept a frame it claimed");
+            }
+            if crate::time::user_clock::mapped_for_gate() != clock_mapped_before + clock_leaves
+                || teardown::LEAF_MAPPINGS_RECORDED.aggregate()
+                    != leaf_recorded_before + 1 + clock_leaves
+                || teardown::LEAF_MAPPINGS_RELEASED.aggregate()
+                    != leaf_released_before + 1 + clock_leaves
+                || teardown::LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1
+                || teardown::PT_TABLE_FRAMES_RETURNED.aggregate() != tables_returned_before + tables
+                || teardown::PT_ROOTS_RETIRED.aggregate() != roots_retired_before + 1
+                || teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate() != live_refusals_before
+                || teardown::LEAF_CUSTODY_REFUSED.aggregate() != custody_refusals_before
+                || teardown::LEAF_DECREF_UNREGISTERED.aggregate() != unregistered_before
+            {
+                return TestResult::Fail("F4: failed exec did not release unpublished custody exactly");
+            }
+            if nodes_made != nodes_made_before + tables || nodes_freed != nodes_freed_before + tables {
+                return TestResult::Fail("F4: failed exec did not free the leaf records it made");
+            }
+        }
+
+        // F5: a table whose initial mapping fails in `new` is retired by
+        // `map_initial`: its root and the tables the mapping took go back,
+        // and it is not dropped Undecided with them kept. The injected
+        // mapping maps one owned sentinel page beside the clock page, then
+        // fails.
+        let undecided_before = teardown::PT_ROOT_DROPPED_UNDECIDED.aggregate();
+        let roots_retired_before = teardown::PT_ROOTS_RETIRED.aggregate();
+        let tables_returned_before = teardown::PT_TABLE_FRAMES_RETURNED.aggregate();
         let leaf_released_before = teardown::LEAF_MAPPINGS_RELEASED.aggregate();
         let leaf_returned_before = teardown::LEAF_FRAMES_RETURNED.aggregate();
-        let tables_returned_before = teardown::PT_TABLE_FRAMES_RETURNED.aggregate();
-        let roots_retired_before = teardown::PT_ROOTS_RETIRED.aggregate();
-        let live_refusals_before = teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate();
-        let custody_refusals_before = teardown::LEAF_CUSTODY_REFUSED.aggregate();
-        let unregistered_before = teardown::LEAF_DECREF_UNREGISTERED.aggregate();
-        // DEV-242(3a): the verdict counts the frames this thread claims in the
-        // window (`frame_tally`), not the global used count, which heap
-        // growth (#3302) and the VA windows' tables also move.
         let window = match crate::memory::frame_tally::OracleWindow::open() {
             Ok(window) => window,
             Err(reason) => return TestResult::Fail(reason),
         };
-
         let page_table = match ProcessPageTable::new() {
             Ok(page_table) => page_table,
-            Err(_) => return TestResult::Fail("F4: unpublished page-table construction failed"),
+            Err(_) => return TestResult::Fail("F5: page-table construction failed"),
         };
-        let unpublished_pid = u64::MAX - 2;
-        let mut unpublished = match UnpublishedPageTable::new(page_table, unpublished_pid) {
-            Ok(unpublished) => unpublished,
-            Err(_) => return TestResult::Fail("F4: unpublished page-table custody refused"),
-        };
-        let corrupt_elf = corrupt_executable_fixture();
-        let failed_load = crate::arch_impl::aarch64::elf::load_elf_into_page_table(
-            &corrupt_elf,
-            unpublished.as_mut(),
-        );
-        match failed_load {
-            Err("Segment data out of bounds") => {}
-            _ => {
-                return TestResult::Fail(
-                    "F4: corrupt executable did not fail after its first mapping",
-                )
+        let mut recorded = 0u64;
+        let injected = ProcessPageTable::map_initial(page_table, |table| {
+            let sentinel = table
+                .gate_sentinels(1)
+                .and_then(|sentinels| sentinels.into_iter().next())
+                .ok_or("F5: no unshared root slot")?;
+            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(sentinel.address));
+            let frame = crate::memory::frame_allocator::allocate_frame()
+                .ok_or("F5: sentinel frame allocation failed")?;
+            let flags = PageTableFlags::PRESENT
+                | PageTableFlags::WRITABLE
+                | PageTableFlags::USER_ACCESSIBLE;
+            let clock_tables = table.recorded_table_frames_for_gate();
+            if let Err(error) = table.map_page(page, frame, flags) {
+                crate::memory::frame_allocator::deallocate_frame(frame);
+                return Err(error);
             }
+            recorded = table.recorded_table_frames_for_gate() as u64;
+            // The clock page's tables (in a fresh ARM64 root, the clock's
+            // whole 3-table path), then the sentinel's own.
+            if clock_tables as u64 != 3 * crate::time::user_clock::leaves_per_table()
+                || recorded != (clock_tables + sentinel.table_frames) as u64
+            {
+                return Err("F5: the fixture's hierarchy was not the derived one");
+            }
+            Err("F5: injected initial-mapping failure")
+        });
+        if !matches!(injected, Err("F5: injected initial-mapping failure")) {
+            return TestResult::Fail("F5: the injected initial mapping did not fail as injected");
         }
-        drop(unpublished);
         let window = window.close();
-        window.print("F4");
-
-        let used_after = {
-            let stats = crate::memory::frame_allocator::memory_stats();
-            stats.managed_frames.saturating_sub(
-                crate::memory::frame_allocator::free_list_len_for_gate(),
-            )
-        };
-        let custody_frames = (teardown::PT_TABLE_FRAMES_RETURNED.aggregate() - tables_returned_before)
-            + (teardown::LEAF_FRAMES_RETURNED.aggregate() - leaf_returned_before);
+        window.print("F5");
         crate::serial_println!(
-            "[EXEC_FAILED_RELEASE_ORACLE:aarch64:used_before={}:used_after={}:leaf_recorded={}:leaf_released={}:leaf_returned={}:tables_returned={}:roots_retired={}:live_refused={}]",
-            used_before,
-            used_after,
-            teardown::LEAF_MAPPINGS_RECORDED.aggregate() - leaf_recorded_before,
-            teardown::LEAF_MAPPINGS_RELEASED.aggregate() - leaf_released_before,
-            teardown::LEAF_FRAMES_RETURNED.aggregate() - leaf_returned_before,
+            "[INITIAL_MAP_FAILURE_ORACLE:aarch64:recorded={}:tables_returned={}:roots_retired={}:undecided={}:leaf_released={}:leaf_returned={}]",
+            recorded,
             teardown::PT_TABLE_FRAMES_RETURNED.aggregate() - tables_returned_before,
             teardown::PT_ROOTS_RETIRED.aggregate() - roots_retired_before,
-            teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate() - live_refusals_before,
+            teardown::PT_ROOT_DROPPED_UNDECIDED.aggregate() - undecided_before,
+            teardown::LEAF_MAPPINGS_RELEASED.aggregate() - leaf_released_before,
+            teardown::LEAF_FRAMES_RETURNED.aggregate() - leaf_returned_before,
         );
-        // The tally saw at least the frames the custody counters returned
-        // (anti-vacuity), the window kept 0 of the frames it claimed, and it
-        // returned 0 frames it did not claim.
         if !window.kept_nothing()
             || window.reading.foreign.iter().sum::<u64>() != 0
-            || window.reading.taken.iter().sum::<u64>() < custody_frames
-        {
-            return TestResult::Fail("F4: failed exec kept a frame it claimed");
-        }
-        if teardown::LEAF_MAPPINGS_RECORDED.aggregate() != leaf_recorded_before + 1
-            || teardown::LEAF_MAPPINGS_RELEASED.aggregate() != leaf_released_before + 1
-            || teardown::LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1
-            || teardown::PT_TABLE_FRAMES_RETURNED.aggregate() != tables_returned_before + 4
+            || teardown::PT_ROOT_DROPPED_UNDECIDED.aggregate() != undecided_before
             || teardown::PT_ROOTS_RETIRED.aggregate() != roots_retired_before + 1
-            || teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate() != live_refusals_before
-            || teardown::LEAF_CUSTODY_REFUSED.aggregate() != custody_refusals_before
-            || teardown::LEAF_DECREF_UNREGISTERED.aggregate() != unregistered_before
+            || teardown::PT_TABLE_FRAMES_RETURNED.aggregate()
+                != tables_returned_before + recorded + 1
+            || teardown::LEAF_MAPPINGS_RELEASED.aggregate()
+                != leaf_released_before + 1 + clock_leaves
+            || teardown::LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1
         {
-            return TestResult::Fail("F4: failed exec did not release unpublished custody exactly");
+            return TestResult::Fail("F5: a failed initial mapping did not retire its table");
         }
     }
 
@@ -3120,6 +3274,13 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
         let double_before = teardown::FRAME_RETURN_REFUSED_DOUBLE.aggregate();
         let stale_before = teardown::FRAME_RETURN_REFUSED_STALE.aggregate();
         let untracked_before = teardown::FRAME_RETURN_REFUSED_UNTRACKED.aggregate();
+        // `ProcessPageTable::new` also maps the clock page (#3642): one
+        // external leaf, recorded and released with the table, whose shared
+        // frame the release does not return; its tables are in the recorded
+        // custody below.
+        let clock_leaves = crate::time::user_clock::leaves_per_table();
+        let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
+        let (nodes_made_before, nodes_freed_before) = leaf_tree_counts_for_gate();
 
         let page_table = match ProcessPageTable::new() {
             Ok(page_table) => page_table,
@@ -3142,7 +3303,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
                 )
             }
         }
-        if teardown::LEAF_MAPPINGS_RECORDED.aggregate() != leaf_recorded_before + 1 {
+        if teardown::LEAF_MAPPINGS_RECORDED.aggregate() != leaf_recorded_before + 1 + clock_leaves {
             return TestResult::Fail("F4/x86: corrupt executable failed before it mapped a leaf");
         }
         let recorded_pre = unpublished.recorded_table_frames_for_gate() as u64;
@@ -3154,6 +3315,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
                 .managed_frames
                 .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate())
         };
+        let (nodes_made, nodes_freed) = leaf_tree_counts_for_gate();
         crate::serial_println!(
             "[EXEC_FAILED_RELEASE_ORACLE:x86:used_before={}:used_after={}:recorded_pre={}:leaf_recorded={}:leaf_released={}:leaf_returned={}:tables_returned={}:roots_retired={}:undecided={}:live_refused={}]",
             used_before,
@@ -3167,9 +3329,19 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             teardown::PT_ROOT_DROPPED_UNDECIDED.aggregate() - undecided_before,
             teardown::FRAME_RETURN_REFUSED_LIVE_LEAF.aggregate() - live_refused_before,
         );
+        // The leaf-record tree has one node or chunk per table, its root's
+        // included.
+        if nodes_made != nodes_made_before + recorded_pre + 1
+            || nodes_freed != nodes_freed_before + recorded_pre + 1
+        {
+            return TestResult::Fail("F4/x86: failed exec did not free the leaf records it made");
+        }
         if used_after != used_before
-            || teardown::LEAF_MAPPINGS_RECORDED.aggregate() != leaf_recorded_before + 1
-            || teardown::LEAF_MAPPINGS_RELEASED.aggregate() != leaf_released_before + 1
+            || crate::time::user_clock::mapped_for_gate() != clock_mapped_before + clock_leaves
+            || teardown::LEAF_MAPPINGS_RECORDED.aggregate()
+                != leaf_recorded_before + 1 + clock_leaves
+            || teardown::LEAF_MAPPINGS_RELEASED.aggregate()
+                != leaf_released_before + 1 + clock_leaves
             || teardown::LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1
             || teardown::PT_TABLE_FRAMES_RETURNED.aggregate()
                 != tables_returned_before + recorded_pre + 1
@@ -3244,8 +3416,12 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             | PageTableFlags::WRITABLE
             | PageTableFlags::USER_ACCESSIBLE;
         let base_recorded = retiring.recorded_table_frames_for_gate();
-        if base_recorded != 1 {
-            return TestResult::Fail("O3: fresh x86 table did not record exactly its PML4[0] PDPT");
+        // Its PML4[0] PDPT, and the clock page's tables (#3642) that do not
+        // also cover address 0.
+        if base_recorded as u64 != 1 + crate::time::user_clock::tables_beside(0) {
+            return TestResult::Fail(
+                "O3: fresh x86 table did not record exactly its PML4[0] PDPT and clock tables",
+            );
         }
         let Some(sentinels) = retiring.gate_sentinels(X86_CUSTODY_SENTINEL_COUNT) else {
             return TestResult::Fail("O3: table offered too few unshared root slots");
