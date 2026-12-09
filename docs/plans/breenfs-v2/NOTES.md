@@ -1293,6 +1293,68 @@ and 7.01 ms, unlink 2.83 and 2.82 ms. An earlier run in the other order showed c
 order did not repeat, so it is attributed to run order and host load. Its non-timing counters matched
 except `front_cancelled` 9 to 11.
 
+### Result (9 December, sitting b, 15:40-15:43 ET)
+
+One hold of the sitting lock. Before is origin/main 8c85c0f4f in its own tree with its own
+build-breenix; after is c1904f5f1's kernel staged on that tree's image and probes. Each half is one
+paired run with its own Linux guest, cases walk, small-files and fsync, 6 pairs of round size 4 (24
+samples a guest). Deviation from the brief's 3 pairs: 6 pairs, the count its item 3 names. Sitting a
+ran the before half only (recorded): the after half refused to start because the gate's boot_tests
+build had replaced the staged kernel, so the kernel was staged again and both halves ran again as b.
+Paired medians (Breenix over Linux) with the rig's 95% bootstrap intervals (`geomean.py --before`):
+
+| Row | before | after | verdict |
+| --- | ---: | ---: | --- |
+| disk.small-files-sync | 1.779 [1.121, 1.907] | 1.123 [1.078, 1.185] | no change |
+| disk.walk-teardown | 1.435 [1.382, 1.517] | 1.482 [1.339, 1.565] | no change |
+| disk.walk | 0.720 [0.710, 0.758] | 0.743 [0.726, 0.758] | no change |
+| disk.fsync | 0.284 [0.257, 0.319] | 0.257 [0.250, 0.277] | no change |
+| disk.create | 1.209 [1.146, 1.232] | 1.201 [1.147, 1.243] | no change |
+| disk.stat | 1.027 [0.967, 1.037] | 0.997 [0.919, 1.080] | no change |
+| disk.unlink | 0.769 [0.719, 0.782] | 0.722 [0.690, 0.775] | no change |
+
+Breenix samples per half, min / first quartile / median / third quartile / max of 24:
+
+| Row | before | after |
+| --- | --- | --- |
+| disk.small-files-sync, ms | 80.8 / 95.8 / 136 / 149 / 187 | 81.4 / 84.5 / 85.6 / 89.3 / 152 |
+| disk.walk-teardown, ms | 41.2 / 42.1 / 42.6 / 44.0 / 45.9 | 41.6 / 42.7 / 43.6 / 44.7 / 47.0 |
+| disk.walk, ms | 0.766 / 0.791 / 0.809 / 0.838 / 0.896 | 0.774 / 0.811 / 0.821 / 0.850 / 0.912 |
+| disk.fsync, us a call | 70.2 / 77.3 / 83.3 / 91.0 / 121 | 70.6 / 79.3 / 81.7 / 89.2 / 122 |
+| disk.create, ms | 45.6 / 47.8 / 48.7 / 49.6 / 51.3 | 45.0 / 47.5 / 48.5 / 50.0 / 53.5 |
+| disk.unlink, ms | 18.6 / 19.6 / 20.4 / 21.2 / 28.9 | 18.8 / 19.3 / 19.6 / 20.9 / 25.2 |
+
+Small-files-sync's round ratios were 1.148, 1.093, 1.959, 1.856, 1.725 and 1.833 before and 1.042 to
+1.203 after. The two fast rounds of the before half set its interval's lower bound below the after
+half's upper bound, so the row reads "no change". Linux's small-files-sync medians were 76.0 ms
+(before) and 76.6 ms (after).
+
+**Attribution after** (head c1904f5f1's profile kernel, 14 captures after 1 warm-up, 15:42-15:43 ET in
+the same hold). In 9 of 14 captures a service fsync wrote entries in the window, against 7 of 14 on
+main. Medians:
+
+| | main, foreign entry (7) | head, foreign entry (9) | head, no foreign entry (5) |
+| --- | ---: | ---: | ---: |
+| wall, ms | 139.7 | 117.1 | 113.2 |
+| final sync, ms | 32.8 | 12.8 | 12.5 |
+| cancelled unlinks (of 10,000) | 4,419 | 10,000 | 10,000 |
+| unlinks of a taken create | 2,455 | 2,493 | 0 |
+| T1 requests after an entry | 4 | 0 | 0 |
+| freezes / changes moved | 3 / 15,632 | 2 / 10,106 | 2 / 10,100 |
+| checkpoint replay, ms | 25.2 | 6.3 | 6.2 |
+
+In 12 of 14 captures on the head, all 10,000 unlinks cancelled, the final sync took 11.9-13.2 ms
+and the wall time was 110.6-117.6 ms. In one of them an entry had taken all 10,000 creates. Two
+captures stayed slow, for causes this change does not reach:
+
+- Sample 10 (sync 112 ms): entries of 20,007 records and 1,103 blocks, 4 T1 requests, 3 freezes, 0
+  cancellations. The entries wrote fewer blocks than the new trigger. The code reading gives one way
+  to reach it, not yet confirmed by a counter: `place` moves an entry that does not fit before the
+  region's end to its start, and `head - tail` counts the skipped blocks as used. T1 measuring written
+  blocks, or an entry that does not skip, is the next item.
+- Sample 11 (sync 99 ms): 16 entries and 18 fsyncs, 2 entries that did not fit (`sf.rq.full`), 2
+  fsyncs that fell back to a generation sync for `records`, 2,850 cancellations.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
