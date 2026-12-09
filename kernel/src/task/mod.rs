@@ -98,6 +98,9 @@ pub mod process_context;
 pub mod process_task;
 // What each deferred-reclaim receipt waits on, for /proc/breenix/frames
 pub(crate) mod receipt_census;
+// The retirement fence's epoch arithmetic on a set of CPUs (exit-time retirement)
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod retire_fence;
 // spawn.rs provides thread spawning functionality for both architectures
 // Uses architecture-specific cfg guards internally for VirtAddr, ELF loading, and TLS
 pub mod spawn;

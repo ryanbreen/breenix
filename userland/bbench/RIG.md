@@ -492,7 +492,10 @@ Rows added by DEV-311(4):
   parent can reap (`retire_own_space`); a space it cannot retire there goes to
   the deferred-reclaim queue as a receipt. Each push onto that queue (`push_pending_or_abandon`), a drain's
   requeue and an unpark included, raises `reclaim_queued` in `/proc/stat` under
-  the queue's lock. The probe reads `/proc/stat` before the timer starts and
+  the queue's lock, so one deferred receipt can raise it several times.
+  `reclaim_first_queued` counts first pushes only, and the `exit_retire` and
+  `exec_retire` lines give each exit-time retirement's outcome by cause (the
+  field order is in `RETIRE_OUTCOMES`, kernel/src/task/process_task.rs). The probe reads `/proc/stat` before the timer starts and
   again right after the last wait4 (`census_read_ns`). If the count did not
   move, no child's space reached the queue, each was retired before its parent
   reaped it, and the sample ends at the last wait4, before that read. If it

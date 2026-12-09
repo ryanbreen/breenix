@@ -1776,7 +1776,13 @@ fn sys_exec_aarch64(
     // they are retired or queued here.
     if let Some(reclaim) = superseded_roots
         .take()
-        .and_then(|reclaim| crate::task::process_task::retire_now_or_queue(reclaim, current_thread_id))
+        .and_then(|reclaim| {
+            crate::task::process_task::retire_now_or_queue(
+                reclaim,
+                current_thread_id,
+                crate::task::process_task::RetireOrigin::Exec,
+            )
+        })
     {
         crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
     }

@@ -791,6 +791,16 @@ fn deliver_resched_sgi(target: usize, elidable: bool) {
     );
 }
 
+/// aarch64: make `target` take an interrupt, whose return enters the scheduler
+/// and advances `target`'s scheduling epoch (`note_scheduling_epoch`). For
+/// exit-time retirement, which waits for the retirement fence on the CPUs that
+/// bound a root (`process_task::retire_now_or_queue`); an idle CPU in WFI
+/// would otherwise pass no entry until its next interrupt.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn kick_scheduling_epoch(target: usize) {
+    send_sgi_outside_scheduler_lock(crate::arch_impl::aarch64::constants::SGI_RESCHEDULE, target);
+}
+
 /// aarch64: `set_cpu_idle` saw `cpu` leave idle for another thread. A wake
 /// inbox entry published to it while it was idle and awake may have had its
 /// SGI elided after this CPU's scheduling pass drained the inbox. The fence
@@ -2238,6 +2248,14 @@ impl RetirementSnapshot {
                 fence.online_mask & (1 << cpu_id) == 0
                     || epoch_advanced(self.epochs[cpu_id], fence.epochs[cpu_id])
             })
+    }
+
+    /// The CPUs of `cpus` (one bit per CPU) that `fence` has not been reached
+    /// on. A CPU of `cpus` that has no target in the fence (outside its online
+    /// mask, or beyond `MAX_CPUS`) is reported short, so no caller passes it.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn short_of_on(&self, fence: &RetirementFence, cpus: u64) -> u64 {
+        super::retire_fence::short_of(&self.epochs, &fence.epochs, fence.online_mask, cpus)
     }
 
     pub(crate) fn epoch_sum(&self, online_mask: u64) -> u64 {

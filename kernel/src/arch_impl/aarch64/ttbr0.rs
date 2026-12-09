@@ -147,18 +147,17 @@ pub fn user_asid(root: u64) -> Option<u16> {
     ASIDS.lock().as_ref()?.current_asid(root & TTBR0_ROOT_MASK)
 }
 
-/// Whether `cpu` is the only CPU that has bound `root` since it was
-/// registered. A CPU installs a process root only from its own bind, so no
-/// other CPU has held this root in TTBR0, and none can walk it, in flight or
-/// later. False for a root that is not registered, whose binds are not
+/// The CPUs that have bound `root` since it was registered, one bit per CPU.
+/// A CPU installs a process root only from its own bind, so a CPU outside the
+/// mask has never held this root in TTBR0, and cannot walk it, in flight or
+/// later. `None` for a root that is not registered, whose binds are not
 /// recorded.
 /// claim-lint:ok: tools/asid-host-tests/src/lib.rs `Model::check_bound_cpus`, run on every step of the model's 6 tests.
-pub(crate) fn root_bound_only_on(root: u64, cpu: usize) -> bool {
+pub(crate) fn root_bound_cpus(root: u64) -> Option<u64> {
     ASIDS
         .lock()
         .as_ref()
         .and_then(|space| space.bound_cpus(root & TTBR0_ROOT_MASK))
-        .is_some_and(|cpus| cpus & !(1u64 << cpu) == 0)
 }
 
 /// The ASIDs `cpu`'s two TTBR0 shadow words carry: the return corridor may
