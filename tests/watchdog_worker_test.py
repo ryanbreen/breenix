@@ -151,7 +151,7 @@ fn an_expired_timer_is_reported_before_set_clears_the_flag() {
         self.assertLess(launch.index(call), launch.index('kernel::task::scheduler::spawn(init_thread);'))
 
     def test_timer_wait_switches_inline_and_health_io_can_sleep(self):
-        fixture = (ROOT / "tests/fixtures/watchdog_worker_arm.rs").read_text()
+        fixture = (ROOT / "tests/fixtures/watchdog_worker_arm.rs.in").read_text()
         with tempfile.TemporaryDirectory() as scratch:
             source = Path(scratch) / "worker.rs"
             binary = source.with_suffix("")
