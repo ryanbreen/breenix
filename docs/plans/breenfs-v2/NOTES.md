@@ -1083,6 +1083,128 @@ head), not by the rig's windows; the profile counts only timed windows, not the 
 them. The settle's change therefore has no foreground cost to remove from these rows, and the table
 agrees.
 
+## DEV-329(2): walk-teardown attribution, and an unlink that deletes in place
+
+### Attribution on main 72a7e5d2a (9 December, 13:18-13:19 ET)
+
+One boot of main's profile kernel with the phase probe, in one hold of the sitting lock: 3 warm-up
+rounds of each case, then 14 captures each of walk's teardown (the 10,000 unlinks, 100 rmdirs and
+the sync) and of the small-files row (create, stat, unlink, sync). Each capture starts and stops the
+profiler around the phase and reads `/proc/breenix/fs-mutation-costs` and the work counters on both
+sides. Medians of the 14:
+
+| walk teardown part | main, ms | head 696fa51ca, ms |
+| --- | ---: | ---: |
+| wall (the row's sample) | 82.2 | 58.7 |
+| busy CPU in the window | 79.0 | 58.5 |
+| unlinkat syscalls (files and directories) | 59.4 | 54.1 |
+| file unlinks (front end, `unl.walk`) | 20.9 | 21.2 |
+| rmdirs (`rmd.remove`) | 29.9 | 23.8 |
+| of which the settle of deferred unlinks (`fm.total`) | 27.0 | 21.5 |
+| replayed unlink edits (`dr.unl.edits`, 200 batches) | 50,000 | 40,000 |
+| the final sync | 21.4 | 1.5 |
+| of which orphan reclaim (`ck.orphans`, 10,000 orphans on main) | 9.0 | 0.0 |
+| of which node writes, node wait, data flush | 2.5 + 5.1 + 3.4 | 0.1 + 0.3 + 0.4 |
+| foreground mount-lock wait | 1.0 | 0.4 |
+| allocator functions, sampled | 9.1 | 5.5 |
+
+Linux's own teardown in the same paired sitting has a median of 32.9 ms (24 samples). On main the
+Breenix-only costs are the settle of the deferred unlinks inside the rmdirs (27 ms) and the sync's
+checkpoint, which reclaims the 10,000 orphans those unlinks queued and writes their deletions (21
+ms).
+
+The settle's sampled functions on main: memcpy 23%, `Files::search` 11%, `btree::search` 10%,
+`leaf_group` 9%, memcmp 6%, `__rust_alloc` 6%, `change_leaf` 5%. Allocator functions are 12% of the
+teardown's busy CPU. `checkpoint::allocate` takes the ROUTING lock only while a funded D8 checkpoint
+is active; on main `DEFERRED_ADMISSION` is false and no funded checkpoint runs, so it is one atomic
+load, 1.8% of kernel samples. It is not the global lock fork-exec's lane saw.
+
+**small-files-sync on main.** The 14 captures fall in three groups: 6 at 111-122 ms whose
+checkpoints replayed at most 207 unlinks, 3 at 130-149 ms, and 5 at 183-264 ms with 3 checkpoints
+that moved 17,800-20,000 changes and replayed 7,800-10,000 creates and as many unlinks in the worker
+(orphan reclaim 12-17 ms of those). 36 of the 36 checkpoints in these windows are `requested`, 0 of
+36 a full front end (`front_request`). The slow captures hold syscalls of other processes inside the
+window: mkdirat, linkat, renameat, fchmod, fchown and up to 7 fsyncs, opens of `/var/log/*.log`, the
+service-log appender (`libbreenix::service_logs`) of blogd and bsshd. Those are tree operations the
+front end does not take and journalled fsyncs, and a checkpoint they bring forward in the middle of
+the burst settles the front end, after which an unlink no longer cancels its create. This lane does
+not change that path; the request site inside the burst is not pinned to one setter.
+
+**DEV-328(2)'s climbing samples.** In DEV-328's after half the Linux guest climbed with Breenix: at
+pair 4 Linux's teardown went from 30 to 34.5 ms and its create from 41 to 47 ms while Breenix's
+teardown went from 68 to 82 ms. The 21-pair headline sitting on main does not climb (Breenix
+teardown 83-97 ms with rounds 11, 12 and 21 high on both guests), nor does DEV-328's before half,
+nor do the 14 teardown captures of either attribution boot here (main 78-91 ms, head 56-61 ms in no
+order). Heap live bytes stay at 101 MB through each boot. Slab objects grow in steps of about 23,000
+(317,000 to 388,000 over main's 14 captures) without a matching heap or wall-time rise. The climb is
+the host's, not state a sitting grows.
+
+### The change
+
+An unlink that drops a file's last link queued an ORPHAN item and a Files orphan, and the next
+checkpoint searched that item, read the inode and its items again and deleted them in a batch
+(`reclaim_orphans`). For a file that is closed, has no pending trim and holds no EXTENT item, that
+deletion frees no data, so `Files::delete_closed_file` deletes the file's items (at most
+`DIRECT_DELETE` = 4: INODE, INLINE, XATTR) in the unlink's own staged edits, as rmdir's
+`delete_inode` deletes a directory's. Walk's empty files take this path, so each settled unlink
+makes 4 edits instead of 5 and leaves the checkpoint no orphan to reclaim. Kept on the ORPHAN path:
+
+- an open file, whose deletion waits for its last close and is priced then (DEV-261(3));
+- a file with an EXTENT item or a pending trim, whose data the checkpoint frees;
+- any unlink on N+1's scratch fork: its unlinks replay on N's installed trees, where N's drain can
+  have given the file EXTENT items, so the scratch prices the orphan (#3586 review; the host test
+  `scratch_unlink_prices_the_cleanup_of_the_installed_trees` failed until this case was added).
+
+A file deleted this way has no inode, so `Files::inode` returns ENOENT for it exactly as it did for
+a closed orphan, and the drain skips its dirty pages as before. A tree hands out inode numbers from
+its `next_inode`, which only grows, so the deleted number does not return to a new file.
+
+**Check first.** `rmdir_settles_front_end_unlinks_in_leaf_batches` (300 front-end unlinks settled by
+an rmdir) now requires no item of any file and no orphan after the settle, and no orphan visit at
+the checkpoint. On main's ops.rs it fails with 300 files left and 300 orphans; on the head it
+passes, with 20 tree walks for the settle instead of 26. The tests whose subject is queued orphan
+cleanup (`orphan_cleanup_bound`, `orphan_growth`, the fsync orphan-backlog test) now give their
+files a data block so they still queue orphans. `d2_publication`'s generation-3 image hash is the
+new layout's (generation 3 removes 96 closed symlinks); its recovery check runs as before.
+
+**Simulator before the rig.** The same rig root image, 3 rounds of 4 samples a case on each tree:
+walk teardown 73.9 ms (median of 12) on main and 54.4 on the head; small-files sync 10.8 and 11.0;
+walk 2.19 and 2.23. Full crash set on the head: 11,113 checks, 0 failures.
+
+### Result (9 December, sitting a, 13:57-14:02 ET)
+
+One hold of the sitting lock. Before is origin/main 72a7e5d2a in its own tree with its own
+build-breenix; after is 696fa51ca's kernel staged on that tree's image and probes. Each half is one
+paired run with its own Linux guest, cases walk, small-files and fsync, 6 pairs of round size 4 (24
+samples a guest). Deviation from the brief's 3 pairs in the rig's paired mode: 6 pairs, the count
+its item 3 names. Paired medians (Breenix over Linux) with the rig's 95% bootstrap intervals
+(`geomean.py --before`):
+
+| Row | before | after | verdict |
+| --- | ---: | ---: | --- |
+| disk.walk-teardown | 2.406 [2.349, 2.852] | 1.422 [1.282, 1.480] | moved down |
+| disk.small-files-sync | 1.726 [1.238, 2.136] | 1.454 [1.157, 1.673] | no change |
+| disk.walk | 0.768 [0.746, 0.777] | 0.746 [0.725, 0.771] | no change |
+| disk.fsync | 0.298 [0.257, 0.337] | 0.263 [0.246, 0.292] | no change |
+| disk.create | 1.260 [1.186, 1.287] | 1.213 [1.197, 1.252] | no change |
+| disk.unlink | 0.775 [0.743, 0.828] | 0.741 [0.721, 0.784] | no change |
+
+Breenix samples per half, min / first quartile / median / third quartile / max of 24:
+
+| Row | before | after |
+| --- | --- | --- |
+| disk.walk-teardown, ms | 67.0 / 75.2 / 78.9 / 81.0 / 131 | 45.6 / 46.8 / 47.4 / 48.3 / 49.7 |
+| disk.small-files-sync, ms | 89.8 / 105 / 164 / 180 / 212 | 91.2 / 97.0 / 115 / 160 / 209 |
+| disk.walk, ms | 0.855 / 0.916 / 0.931 / 0.960 / 0.989 | 0.885 / 0.900 / 0.911 / 0.933 / 0.988 |
+| disk.fsync, us a call | 89.0 / 109 / 120 / 138 / 163 | 82.0 / 90.5 / 94.7 / 99.3 / 130 |
+| disk.create, ms | 49.7 / 53.6 / 55.0 / 56.7 / 59.1 | 51.1 / 53.4 / 53.8 / 55.4 / 79.7 |
+| disk.unlink, ms | 21.1 / 23.0 / 23.9 / 24.7 / 29.4 | 21.5 / 22.4 / 22.8 / 24.4 / 29.7 |
+
+Linux's walk-teardown medians are 32.9 ms (before) and 33.5 ms (after). The head's attribution boot
+ran in the same hold after the pairs; its column is in the table above. What is left of the
+teardown's Breenix-only cost is the rmdirs' settle of the deferred unlinks (21.5 ms), whose sampled
+CPU is the replay's B-tree searches and leaf copies, and the front-end unlinks (21 ms).
+
 ## DEV-329(3) round, sequential-write (2026-12-09)
 
 Measurements in `rig-check-15.md`. Lane `fs/breenfs-seq-write-20261209`.

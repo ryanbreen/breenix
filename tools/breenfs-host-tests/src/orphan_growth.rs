@@ -33,8 +33,10 @@ fn volume(tag: u8, id: usize) -> (Arc<Fs>, u64) {
     let sb = superblock(tag);
     let mut files = Files::format(DeviceStore(disk.as_ref()), &sb).unwrap();
     let target = files.create(ROOT_DIR, b"t", 0o100644, at(1)).unwrap();
+    // With data, so their unlinks queue orphans (DEV-329(2)).
     for i in 0..ORPHANS {
-        files.create(ROOT_DIR, alloc::format!("o-{i:04}").as_bytes(), 0o100644, at(1)).unwrap();
+        let ino = files.create(ROOT_DIR, alloc::format!("o-{i:04}").as_bytes(), 0o100644, at(1)).unwrap();
+        files.write(disk.as_ref(), ino, 0, &[0x6f; 64], at(1)).unwrap();
     }
     files.fsync(disk.as_ref(), &mut Committer::format(sb)).unwrap();
     drop(files);
