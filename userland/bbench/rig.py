@@ -133,12 +133,7 @@ BREENIX_KEY = BREENIX_CACHE / "test-ssh/id_ed25519"
 BREENIX_PROBES = {"bbench": BREENIX_BBENCH / "bbench", "bbench-exit": BREENIX_BBENCH / "bbench-exit",
                   "bbench-oz": BREENIX_OZ / "bbench", "bbench-o3": BREENIX_O3 / "bbench"}
 BREENIX_ARTIFACTS = (BREENIX_KERNEL, BREENIX_IMAGE, *BREENIX_PROBES.values())
-# The Linux guest's builds: target directory, then each probe's path in it. bbench-exit
-# links statically and without PIE, as Breenix's does, so fork-exec execs the same kind
-# of image on both systems (DEV-311(4c)).
-LINUX_TRIPLE = "aarch64-unknown-linux-gnu"
-LINUX_STATIC_FLAGS = "-C target-feature=+crt-static -C relocation-model=static"
-LINUX_PROBES = {"bbench": "bbench/bbench", "bbench-exit": f"static/{LINUX_TRIPLE}/bbench/bbench-exit",
+LINUX_PROBES = {"bbench": "bbench/bbench",
                 "bbench-oz": "bbench-oz/bbench", "bbench-o3": "bbench-o3/bbench"}
 # build-breenix records the commit and each artifact's SHA-256; run refuses anything else.
 BUILD_STAMP = WORKTREE_CACHE / "build.json"
@@ -773,31 +768,34 @@ class Rig:
 
     def build_linux_probes(self, guest):
         """Build bbench in the Linux guest with the bbench profiles Breenix's build uses
-        (userland/Cargo.toml), and bbench-exit linked statically without PIE; install
-        each under the name the rig runs, and copy it back for its digest and ELF kind."""
+        (userland/Cargo.toml). Install the verified Breenix build's bare exit ELF on Linux
+        as well. Copy every probe back for its digest and ELF kind."""
         home = guest.home
         target = f"{home}/bbench/target"
 
-        def cargo(*words, env=""):
-            return (f"cd {home}/src/userland && {env} PATH={LINUX_TOOLCHAIN}:/usr/bin:/bin "
-                    f"{LINUX_TOOLCHAIN}/cargo build -q --offline --frozen -p bbench "
-                    + " ".join(words))
-
         for profile in ("bbench", "bbench-oz", "bbench-o3"):
-            guest.ssh(cargo("--profile", profile, "--target-dir", target), timeout=1800)
-        guest.ssh(cargo("--profile", "bbench", "--bin", "bbench-exit", "--target", LINUX_TRIPLE,
-                        "--target-dir", f"{target}/static",
-                        env=f"RUSTFLAGS={shlex.quote(LINUX_STATIC_FLAGS)}"), timeout=1800)
+            guest.ssh(f"cd {home}/src/userland && PATH={LINUX_TOOLCHAIN}:/usr/bin:/bin "
+                      f"nice -n 15 {LINUX_TOOLCHAIN}/cargo build -j {CPUS} -q --offline --frozen "
+                      f"-p bbench --bin bbench --profile {profile} --target-dir {target}",
+                      timeout=1800)
         guest.ssh(" && ".join(f"cp {target}/{path} {home}/bbench/bin/{name}"
                               for name, path in LINUX_PROBES.items()))
+        child = self.inputs[BREENIX_PROBES["bbench-exit"]]
+        child_path = f"{home}/bbench/bin/bbench-exit"
+        result = guest.scp(child, guest.remote(child_path))
+        if result.returncode:
+            raise RuntimeError(f"linux: upload of bbench-exit failed: {result.stderr!r}")
+        guest.ssh(["/bin/chmod", "755", child_path])
         copies = self.run_dir / "linux-probes"
         copies.mkdir(exist_ok=True)
-        for name in LINUX_PROBES:
+        for name in BREENIX_PROBES:
             local = copies / name
             result = guest.scp(guest.remote(f"{home}/bbench/bin/{name}"), local)
             if result.returncode:
                 raise RuntimeError(f"linux: copying {name} back failed: {result.stderr!r}")
             self.probes["linux"][name] = probe_identity(local)
+        if sha256(copies / "bbench-exit") != sha256(child):
+            raise RuntimeError("linux: bbench-exit differs from the Breenix copy")
 
     def sync_source(self, guest):
         manifest = tomllib.loads((ROOT / "libs/libbreenix/Cargo.toml").read_text())

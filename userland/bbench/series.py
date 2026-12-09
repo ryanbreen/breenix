@@ -12,10 +12,11 @@ import math
 from pathlib import Path
 import re
 from statistics import median
+import sys
 from tempfile import NamedTemporaryFile
 import unicodedata
 
-from tables import DEFERRED_DISK, RETIRED, ROWS, better, unit, values
+from tables import DEFERRED_DISK, RETIRED, ROWS, better, unit, value, values
 import vigil_rules
 
 ELLIPSIS = "…"
@@ -97,8 +98,18 @@ def series_rows(groups, system, target, deferred=None, cache=None):
         }
 
 
+def probe_version(*sittings):
+    versions = {sample.get("probe_version", 1)
+                for groups in sittings for samples in groups.values() for sample in samples
+                if sample["error"] is None}
+    if len(versions) > 1:
+        raise ValueError(f"mixed bbench probe versions in receipts: {sorted(versions)}")
+    return next(iter(versions), 1)
+
+
 def paired_rows(linux, breenix, round_size):
     """Summarize adjacent rounds, using the same successful sample ordinals on both guests."""
+    probe_version(linux, breenix)
     results = {}
     for row in ROWS:
         direction = better(row)
@@ -115,18 +126,21 @@ def paired_rows(linux, breenix, round_size):
 
         pairs = {}
         for number, names in sorted(rounds.items()):
-            matched = [name for name in names
-                       if name in reference and name in measured
-                       and reference[name]["error"] is None and measured[name]["error"] is None]
+            matched = []
+            for name in names:
+                if (name not in reference or name not in measured
+                        or reference[name]["error"] is not None or measured[name]["error"] is not None):
+                    continue
+                left = value(reference[name], row.fields, scale)
+                right = value(measured[name], row.fields, scale)
+                if left is None or right is None:
+                    print(f"{row.id}: skipping {name}, missing a measurement on at least one guest",
+                          file=sys.stderr)
+                else:
+                    matched.append((left, right))
             if not matched:
                 continue
-            left, right = (
-                values((samples[name] for name in matched), row.fields, scale)
-                for samples in (reference, measured)
-            )
-            if not left or not right:
-                continue
-            left, right = median(left), median(right)
+            left, right = map(median, zip(*matched))
             if left > 0 and right > 0 and math.isfinite(left) and math.isfinite(right):
                 pairs[str(number)] = right / left if direction == "lower" else left / right
 
@@ -226,6 +240,9 @@ def write_series(directory, series_id, at, metadata, groups, deferred=None, prov
     """Write `<series_id>.series.json`, and its provenance sidecar when there is
     provenance, a failed attempt or a field that had to be shortened. Refuses to
     write a series Vigil would refuse."""
+    version = probe_version(groups)
+    if version != 1:
+        provenance = {**(provenance or {}), "probeVersion": version}
     series = {
         "version": 1, "id": series_id, "at": at, **metadata,
         "rows": list(series_rows(groups, metadata["system"], metadata["target"], deferred,

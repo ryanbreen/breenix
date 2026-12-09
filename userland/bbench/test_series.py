@@ -1,4 +1,6 @@
 """The series writer's attribution rows: units, direction and per-row reasons."""
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from pathlib import Path
 import tempfile
@@ -36,6 +38,25 @@ class PairedRows(unittest.TestCase):
         rows = series.paired_rows(linux, breenix, round_size=5)
         self.assertEqual(rows["network.tcp-guest-to-host"]["median"], 4.0)
 
+    def test_missing_fields_skip_the_same_ordinal_on_both_guests(self):
+        first, second = "run-walk-1", "run-walk-2"
+        linux = {"walk": [receipt(first, walk_ns=1, teardown_ns=100),
+                          receipt(second, walk_ns=1, teardown_ns=200)]}
+        breenix = {"walk": [receipt(first, walk_ns=1),
+                            receipt(second, walk_ns=1, teardown_ns=200)]}
+        message = StringIO()
+        with redirect_stderr(message):
+            rows = series.paired_rows(linux, breenix, round_size=2)
+        self.assertEqual(rows["disk.walk-teardown"]["median"], 1.0)
+        self.assertIn("disk.walk-teardown: skipping run-walk-1", message.getvalue())
+
+    def test_mixed_versions_are_refused_even_with_the_same_fields(self):
+        sample = "run-walk-1"
+        linux = {"walk": [receipt(sample, walk_ns=1)]}
+        breenix = {"walk": [{**receipt(sample, walk_ns=1), "probe_version": 2}]}
+        with self.assertRaisesRegex(ValueError, "mixed bbench probe versions"):
+            series.paired_rows(linux, breenix, round_size=1)
+
 
 class AttributionRows(unittest.TestCase):
     def write(self, groups, **kwargs):
@@ -58,6 +79,12 @@ class AttributionRows(unittest.TestCase):
         self.assertEqual((row["unit"], row["better"], row["area"]), ("MB/s", "higher", "network"))
         self.assertEqual((row["median"], row["min"], row["max"]), (24.0, 16.0, 32.0))
         self.assertEqual((row["completed"], row["attempts"]), (2, 3))
+
+    def test_small_files_sync_uses_continuous_wall_time(self):
+        sample = receipt("run-small-files-1", create_ns=10, stat_ns=20, unlink_ns=30, sync_ns=40,
+                         small_files_sync_ns=110)
+        rows = self.write({"small-files": [{**sample, "probe_version": 2}]})
+        self.assertEqual(rows["disk.small-files-sync"]["median"], 110 / tables.SECOND)
 
     def test_crypto_rows_keep_each_opt_level_apart(self):
         rows = self.write({
