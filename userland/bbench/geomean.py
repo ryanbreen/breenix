@@ -17,9 +17,10 @@ geomean is exp(mean(log ratio)) over its rows, one row per distinct measurement.
 
 Intervals are 95% percentile bootstraps over a paired sitting's rounds: each
 iteration draws the sitting's rounds with replacement, one draw for every row
-(a round is one Linux/Breenix pair over the whole case set), takes each row's
-median over the drawn rounds' ratios, and each table's geomean of those. An
-unpaired run has no rounds and so no interval.
+of a table (a round is one Linux/Breenix pair over the whole case set), takes
+each row's median over the drawn rounds' ratios, and the table's geomean of
+those. Each table draws separately, so rows of one table never change another
+table's interval. An unpaired run has no rounds and so no interval.
 
 With --before, each row also shows the earlier pair's ratio and whether it moved:
 it moved only if the two 95% intervals do not overlap, otherwise "no change".
@@ -105,36 +106,36 @@ def tables(rows):
 def bootstrap(rows, iterations=ITERATIONS, seed=SEED):
     """95% percentile intervals: {"rows": {id: (low, high)}, "tables": {table: (low, high)}},
     empty when the rows have no rounds."""
-    paired = {row_id: row["rounds"] for row_id, row in rows.items() if row["rounds"]}
-    rounds = sorted({key for ratios in paired.values() for key in ratios}, key=int)
-    if not rounds:
-        return {"rows": {}, "tables": {}}
-    grouped = tables(rows)
-    generator = random.Random(seed)
-    row_draws = {row_id: [] for row_id in paired}
-    table_draws = {table: [] for table, ids in grouped.items() if ids}
-    while len(next(iter(row_draws.values()))) < iterations:
-        draw = generator.choices(rounds, k=len(rounds))
-        medians = {}
-        for row_id, ratios in paired.items():
-            drawn = [ratios[key] for key in draw if key in ratios]
-            if not drawn:
-                break
-            medians[row_id] = median(drawn)
-        else:
-            for row_id, value in medians.items():
-                row_draws[row_id].append(value)
-            for table in table_draws:
-                table_draws[table].append(geomean(medians[row_id] for row_id in grouped[table]))
-            continue
-        # A row with no ratio in this draw: draw the iteration again.
-
     def interval(values):
         ordered = sorted(values)
         return percentile(ordered, 0.025), percentile(ordered, 0.975)
 
-    return {"rows": {row_id: interval(values) for row_id, values in row_draws.items()},
-            "tables": {table: interval(values) for table, values in table_draws.items()}}
+    result = {"rows": {}, "tables": {}}
+    # Each table draws on its own, so a row missing from rounds in one table does
+    # not condition another table's draws (#3640 review).
+    for table, ids in tables(rows).items():
+        paired = {row_id: rows[row_id]["rounds"] for row_id in ids if rows[row_id]["rounds"]}
+        rounds = sorted({key for ratios in paired.values() for key in ratios}, key=int)
+        if not rounds or len(paired) != len(ids):
+            continue
+        generator = random.Random(seed)
+        row_draws = {row_id: [] for row_id in paired}
+        table_draws = []
+        while len(table_draws) < iterations:
+            draw = generator.choices(rounds, k=len(rounds))
+            medians = {}
+            for row_id, ratios in paired.items():
+                drawn = [ratios[key] for key in draw if key in ratios]
+                if not drawn:
+                    break  # A row with no ratio in this draw: draw the iteration again.
+                medians[row_id] = median(drawn)
+            else:
+                for row_id, value in medians.items():
+                    row_draws[row_id].append(value)
+                table_draws.append(geomean(medians.values()))
+        result["rows"].update((row_id, interval(values)) for row_id, values in row_draws.items())
+        result["tables"][table] = interval(table_draws)
+    return result
 
 
 def summary(rows, iterations=ITERATIONS, seed=SEED):

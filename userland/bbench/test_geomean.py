@@ -70,6 +70,18 @@ class GeomeanTest(unittest.TestCase):
                       "[0.300, 0.350]: moved",
                       geomean.text(first, {OS: {"rows": {"process.getpid": os_table["rows"]["disk.fsync"]}}}))
 
+    def test_a_sparse_row_in_another_table_leaves_the_headline_interval_alone(self):
+        # #3640 review: three rows of another table, measured in rounds 1, 2 and 3
+        # respectively, made the bootstrap redraw until a draw held rounds 1, 2 and 3,
+        # collapsing the OS interval from [1, 4] to [2, 2].
+        alone = {"process.getpid": {"ratio": 2, "rounds": {"1": 1, "2": 2, "3": 4}}}
+        sparse = {**alone, **{row_id: {"ratio": 0.1, "rounds": {str(number): 0.1}}
+                              for number, row_id in enumerate(
+                                  ("ssh.aes256-gcm-oz", "ssh.aes256-gcm-o3", "ssh.hmac-sha256-oz"), 1)}}
+        expected = geomean.summary(alone, iterations=2000)[OS]
+        self.assertEqual(expected["interval"], (1, 4))
+        self.assertEqual(geomean.summary(sparse, iterations=2000)[OS], expected)
+
     def test_unpaired_ratios_invert_throughput(self):
         rows = {"process.getpid": (100.0, 80.0, "lower"),
                 "network.tcp-guest-to-host": (900.0, 1000.0, "higher")}

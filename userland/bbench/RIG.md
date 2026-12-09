@@ -466,9 +466,11 @@ for throughput, from the sidecar's `paired.rows`), or for an unpaired run the ra
 of the pooled medians, inverted for throughput. A table's geomean is
 exp(mean(log ratio)) over its rows. A paired sitting's 95% intervals are percentile
 bootstraps over its rounds: each of 10,000 iterations draws the rounds with
-replacement, one draw shared by the rows, and takes each row's median of the drawn
-ratios and each table's geomean of those. With `--before`, a row moved only when
-its two intervals do not overlap; otherwise it prints "no change".
+replacement, one draw shared by a table's rows, and takes each row's median of the
+drawn ratios and the table's geomean of those. Each table draws separately, so a
+row with missing rounds in one table does not enter another table's draws. With
+`--before`, a row moved only when its two intervals do not overlap; otherwise it
+prints "no change".
 
 ## Series and provenance
 
