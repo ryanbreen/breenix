@@ -8,6 +8,7 @@ edition = "2021"
 [lib]
 doctest = false
 
-[features]
-# The kernel feature the extracted scheduler code names (`cfg(feature = "profile")`).
-profile = []
+# The extracted scheduler code names the kernel's `profile` feature; the
+# fixture never enables it (the profile module is not part of the fixture).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("profile"))'] }
