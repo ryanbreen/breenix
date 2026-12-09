@@ -458,10 +458,30 @@ Rows added by DEV-311(4):
   the return from `sync(2)` in one wall timer, with phase marks for attribution.
   The directories are synced before the timer starts. `disk.walk` and
   `disk.walk-teardown` share a raw `getdents64` walker. Teardown unlinks files
-  and removes directories with `unlinkat` in postorder, then syncs. The walk's
-  tree is synced before the walk. Both quiescence rows use `sync(2)` because
-  Breenix has no syncfs; each guest has one writable storage filesystem, its root,
-  and BreenFS's sync waits for its deferred commit work as syncfs would.
+  and removes directories with `unlinkat` in postorder, then syncs. Both
+  quiescence rows use `sync(2)` because Breenix has no syncfs; each guest has one
+  writable storage filesystem, its root, and BreenFS's sync waits until the
+  generation it asked for is durable and installed.
+
+  **The walk times the walk (version 6).** The walk does not cause its
+  fixture's 10,000 creates, so `disk.walk` times the `getdents64` walk and the
+  work the walk itself causes, not work left over from building the tree. The
+  fixture ends with two `sync(2)` calls, untimed, on both guests. One is not
+  enough on Breenix. The sync's receipt wakes when the generation holding the
+  creates is installed (`finish_publication` in
+  `kernel/src/fs/breenfs/vfs.rs`). When the next generation recorded changes
+  while that one was frozen, the commit worker then replays them onto the
+  installed view and swaps that view in (`replay_off_lock`, design 6.1). Until
+  the swap, the open view is a scratch fork that lacks the frozen creates. The
+  walk ran beside that landing, and a teardown that started before the swap
+  applied the 10,000 creates itself. In the 24 paired samples of rig check 14's
+  sitting b, the walk took 3.1-3.8 ms in 17 and the teardown took 95.7-101.1 ms
+  in the other 7. The second sync asks for the next generation, and the
+  worker's freeze loop finishes a pending replay before it freezes that
+  generation (`commit_generation`), so the walk starts with the fixture landed.
+  On Linux the second sync starts after the first has written the fixture. The teardown keeps one
+  sync at its end, so the work the teardown causes is still timed through its
+  durability. Version 5 and earlier walk results ran the walk after one sync.
 - `process.fork-exec` runs 100 children with raw clone (fork semantics),
   execve and wait4 on both guests, and its timer runs to the end of the
   children's reclamation on both. Linux reaps the exited child at
@@ -567,7 +587,8 @@ version 2 timed that read and waited on `/proc/breenix/frames` in each sample.
 Version 4 ends a deferred Breenix sample's wait at the last settle, polling
 `/proc/breenix/reclaim` without a sleep, where version 3 polled the frame census
 once a millisecond. Version 5 times the boundary `/proc/stat` read in each
-fork-exec sample that waits on reclamation, on both guests.
+fork-exec sample that waits on reclamation, on both guests. Version 6 ends the
+walk fixture with a second untimed `sync(2)` on both guests (`disk.walk`).
 Comparisons across these versions measure changes to the instrument.
 
 ```sh
