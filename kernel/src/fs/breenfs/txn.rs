@@ -1065,6 +1065,14 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// `children` retains outgoing FS references as DEAD for the later reaper.
     /// A COW copy/structural transfer passes false: its replacement owns them.
     pub fn release(&mut self, start: u64, length: u64, children: bool) -> Result<(), Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::ReplayLap::start();
+        let released = self.release_counted(start, length, children);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::DR_FREE);
+        released
+    }
+    fn release_counted(&mut self, start: u64, length: u64, children: bool) -> Result<(), Error> {
         self.healthy()?;
         let result = (|| {
             let before = self.count(start, length)?;

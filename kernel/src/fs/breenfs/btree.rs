@@ -1437,7 +1437,12 @@ impl<S: NodeStore> Edit<'_, S> {
         node.payload_bytes();
         Arc::try_unwrap(node).or_else(|node| {
             #[cfg(test)] measurement::edit_cost(|c| { c.copies += 1; c.slots += node.len() as u64; });
-            node.try_clone()
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let mut lap = crate::profile::ReplayLap::start();
+            let copy = node.try_clone();
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::DR_CLONES);
+            copy
         })
     }
     fn value(&mut self, value: &[u8]) -> Result<Value, Error> {
@@ -2096,7 +2101,11 @@ pub fn plan<S: NodeStore>(
     let writes = 3 * height + 4;
     // The staged-write list is emptied after each change; shells are used up.
     pool.writes.try_reserve(writes).map_err(|_| refused)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::ReplayLap::start();
     pool.want_shells(writes, refused)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::DR_SPARES);
     pool.demand.writes += writes as u64;
     if let Some(value) = value {
         pool.values.try_reserve(1).map_err(|_| refused)?;
@@ -2168,8 +2177,12 @@ pub fn plan<S: NodeStore>(
     }
     // Spares: a leaf split and a re-split after a leaf merge, and per internal
     // level a split and a re-split, plus a new root.
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.skip();
     pool.want_spares(0, 2, spare_leaf + 1, refused)?;
     pool.want_spares(1, 2 * height + 1, spare_internal + 1, refused)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::DR_SPARES);
     // Split halves (two per level after a merge) and a new root take new
     // addresses; an emptied node and each collapsed root level release one.
     pool.demand.addresses += 2 * (height as u64 + 1) + 1;
@@ -2220,6 +2233,14 @@ fn reserve_node<S: NodeStore>(
 }
 
 fn copy_into(pool: &mut EditPool, node: &Node, room: usize) -> Result<(), ()> {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::ReplayLap::start();
+    let copied = copy_node_into(pool, node, room);
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::DR_COPY);
+    copied
+}
+fn copy_node_into(pool: &mut EditPool, node: &Node, room: usize) -> Result<(), ()> {
     #[cfg(test)] measurement::edit_cost(|c| { c.copies += 1; c.slots += node.len() as u64; });
     let (items, children) = if node.header.level == 0 { (room, 0) } else { (0, room) };
     let mut copy = Node::empty(node.header);

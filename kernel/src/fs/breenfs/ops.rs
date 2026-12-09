@@ -1300,12 +1300,19 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if self.staged.is_some() {
             return Err(Error::EIO);
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::ReplayLap::start();
         self.txn.end_planned();
         self.staged = Some(Staged::default());
         let before = self.txn.changes();
         let result = op(self);
         let staged = self.staged.take().unwrap_or_default();
         debug_assert_eq!(self.txn.changes(), before, "a staged pass changed the transaction");
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        {
+            lap.lap(crate::profile::DR_OP);
+            lap.add(crate::profile::DR_EDITS, staged.edits.len() as u64);
+        }
         let planned = result.and_then(|value| {
             for edit in &staged.edits {
                 preemption_point();
@@ -1315,9 +1322,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for count in &staged.counts {
                 self.txn.plan_count_change(count.start, count.length)?;
             }
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::DR_PLAN);
             self.txn.reserve_planned()?;
             let orphans = staged.follow.iter().filter(|follow| matches!(follow, Follow::Orphan { .. })).count();
             self.orphans.reserve_inserts(orphans).map_err(|_| Error::ENOMEM)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::DR_RESERVE);
             Ok(value)
         });
         match planned {
@@ -1332,6 +1343,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// Apply what `prepare` planned and reserved, as one unit.
     pub(super) fn apply_prepared(&mut self, Prepared(staged): Prepared) -> Result<(), Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::ReplayLap::start();
+        let applied = self.apply_staged(staged);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::DR_APPLY);
+        applied
+    }
+    fn apply_staged(&mut self, staged: Staged) -> Result<(), Error> {
         let applied = self.whole(|files| {
             // Each count change runs where the operation made it, between
             // its edits, so an EXTENT edit sees the counts it saw.
@@ -2699,6 +2718,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.put_inode(ino, inode)
     }
     fn reclaim_orphans(&mut self) -> Result<(), Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _stage = crate::profile::Stage::enter(crate::profile::TAG_ORPHANS);
         // Walk the orphans by cursor: a copy of them would be one allocation
         // proportional to the unlinked inodes, at commit. Each entry, with or
         // without work, is one item between points.

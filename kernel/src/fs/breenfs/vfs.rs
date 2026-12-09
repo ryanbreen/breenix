@@ -1989,6 +1989,8 @@ impl Change {
     // Read in place: a refused replay starts again from the log's first
     // record on a fresh copy of N's installed view (DEV-88(3)).
     fn replay<W: Wait + 'static>(&self, files: &mut FilesView<W>) -> Result<(), ops::Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _stage = crate::profile::Stage::enter(self.profile_tag());
         match *self {
             Self::Inode { ino, ref before, ref after } => {
                 // N's drain can map pages past a size N+1 shrank to, so N+1's
@@ -2039,6 +2041,19 @@ impl Change {
             Self::Vanished { dir, ino, at } => files.front_vanished(dir, ino, at),
             Self::Cancelled => Ok(()),
             Self::Born { dir, ref name, at, ino, after } => files.create_born(dir, name, ino, at, after),
+        }
+    }
+}
+#[cfg(all(target_arch = "aarch64", feature = "profile"))]
+impl Change {
+    /// The profile's stage tag for this change's replay (DEV-316(3)).
+    fn profile_tag(&self) -> u32 {
+        use crate::profile::{TAG_REPLAY_CREATE, TAG_REPLAY_OTHER, TAG_REPLAY_RMDIR, TAG_REPLAY_UNLINK};
+        match self {
+            Self::Remove { directory: true, .. } => TAG_REPLAY_RMDIR,
+            Self::Remove { .. } => TAG_REPLAY_UNLINK,
+            Self::Create { .. } | Self::Born { .. } | Self::Vanished { .. } => TAG_REPLAY_CREATE,
+            _ => TAG_REPLAY_OTHER,
         }
     }
 }
@@ -2561,6 +2576,14 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// applied and dropped from the list; the overlay still describes the
     /// rest, so a later call continues.
     fn front_materialize(&mut self) -> Result<(), ops::Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut total = crate::profile::Lap::start();
+        let result = self.front_materialize_timed();
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        total.lap(crate::profile::WORK_FM_TOTAL);
+        result
+    }
+    fn front_materialize_timed(&mut self) -> Result<(), ops::Error> {
         self.front_apply_frozen()?;
         // While N is frozen, N+1's replay record takes each change, as a tree
         // edit's own record would; its journal record is written already.
@@ -2584,7 +2607,13 @@ impl<W: Wait + 'static> OpenFiles<W> {
                     result = Err(error);
                     break;
                 }
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let _stage = crate::profile::Stage::enter(change.profile_tag());
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let mut lap = crate::profile::ReplayLap::start();
                 self.log_change(change);
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::DR_LOG);
                 applied += 1;
             }
         }
@@ -4290,6 +4319,8 @@ impl<W: Wait> MountState<W> {
     fn front_grant(&mut self, keys: u64, objects: &[u64], born: Option<u64>, operation: Operation)
         -> Result<Grant, AdmissionError>
     {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _stage = crate::profile::Stage::enter(crate::profile::TAG_FRONT_GRANT);
         let mut fresh = Vec::new();
         let (run, single) = match born {
             Some(ino) if self.files.front_priced(ino) => (None, None),
@@ -7912,6 +7943,8 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// One commit-worker pass. Preparation and opening G+1 are serialized;
     /// device publication and completion waits hold no mount lock.
     fn commit_due(&self, now_ns: u64) -> Result<bool, Errno> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _stage = crate::profile::Stage::enter(crate::profile::TAG_CHECKPOINT);
         preemption_point();
         // A VNode's last release left its cache dirty (`NodePin`): take the
         // queued node notifications, so its cache can leave the index. A
@@ -8160,6 +8193,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         self.commit_generation_up_to(now_ns, u64::MAX, false)
     }
     fn commit_generation_up_to(&self, now_ns: u64, last: u64, force: bool) -> Result<bool, Errno> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _stage = crate::profile::Stage::enter(crate::profile::TAG_CHECKPOINT);
         if !self.inner.deferred_admission.load(Ordering::Acquire) {
             return self.commit_generation_attempt(now_ns, last, force, false, None);
         }
@@ -9054,10 +9089,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             // Timed as apply-touches only when there is a list: tests key on that
             // phase marking the touch drain.
             let _front = (!frozen.front.is_empty()).then(|| self.inner.costs.span(CostOp::Commit, CostPhase::ApplyTouches));
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let mut lap = crate::profile::Lap::start();
             for change in frozen.front.iter() {
                 preemption_point();
                 change.replay(files).map_err(|error| ("front-apply", errno(error)))?;
             }
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_CK_REPLAY);
             super::front::counters::add(&super::front::counters::APPLIED_CHANGES, frozen.front.len() as u64);
         }
         let mut touched = {
@@ -9069,6 +9108,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         checkpoint::persistent(|| frozen.dirty_nodes.reserve_inserts(touched.len())).map_err(|_| ("apply-touches", Errno(ENOMEM)))?;
         {
             let _drain = self.inner.costs.span(CostOp::Commit, CostPhase::DrainDirty);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _stage = crate::profile::Stage::enter(crate::profile::TAG_DRAIN);
             frozen.drain_dirty(files, self.inner.data.as_ref(), stream).map_err(|error| ("drain-dirty", error))?;
         }
         // ROOT removal is its own durable operation. The next policy-due
@@ -9093,6 +9134,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut reclaim = None;
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _stage = crate::profile::Stage::enter(crate::profile::TAG_REAP);
             #[cfg(test)] let _phase = publication_phases::Phase::new("prepare_reap");
             // Releases a pinned reader can still reach stay PENDING (design 7.1).
             let bound = self.inner.mounted_root.device.reuse_bound();
@@ -9153,6 +9196,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let rest = reaped.map_err(|error| ("prepare-reap", errno(error))).and_then(|dead_remaining| {
             let prepared = {
                 let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareFiles);
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let _stage = crate::profile::Stage::enter(crate::profile::TAG_PREPARE_FILES);
                 frozen.commit.prepare_settled_files(self.inner.device.as_ref(), files)
             };
             let prepared = match prepared {
