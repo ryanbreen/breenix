@@ -83,7 +83,7 @@
 # own total stdout line count -- the same "N lines of grep output" framing
 # tests/critical_path_logging_census_structure.rs's own header comment uses.
 # It is printed for a human reading gate output and is NOT itself a gate: that
-# script exits 1 on purpose today (135 real call sites the census suite pins,
+# script exits 1 on purpose today (there are still call sites the suite pins,
 # per the drain plan) and will keep doing so until the drain reaches 0, so
 # treating its exit code as a second gate would make each of these four
 # gates' runs permanently red. The actual enforcement -- a per-(file,item-path)
@@ -92,16 +92,9 @@
 # -- is tests/critical_path_logging_census_structure.rs's own job, and it is
 # one of the suites step (a) already runs and gates on.
 #
-# pinned=<n> is read from that same suite's source text -- the WIDER
-# census's total (CRITICAL_PATH_LOG_ANCHORS' summed third field, plus
-# ESCAPED_SITE's own count; 136 at the time this preflight was written) --
-# parsed out of the file rather than hardcoded here, so this number moves
-# with the suite instead of drifting from it if a future PR's drain edits
-# the table. The WIDER total, not the narrower 135-only one, is the
-# comparable figure: check-critical-path-violations.sh's PROHIBITED_PATTERNS
-# already carries the three spellings the wider census adds (both were
-# widened together by the PR-0 round that added this suite), so
-# critical_path_lines is counting against that same widened pattern set.
+# pinned=<n> comes from CRITICAL_PATH_LOG_TOTAL in the census suite. The
+# suite checks that the anchor table and both censuses agree with that total.
+# The shell checker scans for the same spellings as the wider census.
 
 # Lexical bound avoids arithmetic on oversized inputs (#890 P-12a).
 _gsp_valid_positive_int() {
@@ -216,16 +209,13 @@ gate_structure_preflight() {
         critical_path_lines="$(bash "$checker" >"$log_dir/check-critical-path-violations.log" 2>&1; wc -l <"$log_dir/check-critical-path-violations.log" | tr -d ' ')"
     fi
 
-    local pinned=0
+    local pinned=""
     local census_file="$tests_dir/critical_path_logging_census_structure.rs"
     if [ -f "$census_file" ]; then
-        local narrow escaped
-        narrow="$(awk '/^const CRITICAL_PATH_LOG_ANCHORS/,/^\];$/' "$census_file" | grep -oE '[0-9]+\),$' | grep -oE '^[0-9]+' | awk '{s+=$1} END{print s+0}')"
-        escaped="$(awk '/^const ESCAPED_SITE/,/^\);$/' "$census_file" | grep -oE '^[[:space:]]*[0-9]+,$' | grep -oE '[0-9]+')"
-        pinned=$((narrow + ${escaped:-0}))
+        pinned="$(sed -nE 's/^const CRITICAL_PATH_LOG_TOTAL: usize = ([0-9]+);$/\1/p' "$census_file")"
     fi
 
-    echo "[GATE_PREFLIGHT:structure_suites=$green/$total:critical_path_lines=$critical_path_lines:pinned=$pinned]"
+    echo "[GATE_PREFLIGHT:structure_suites=$green/$total:critical_path_lines=$critical_path_lines:pinned=${pinned:-0}]"
 
     if [ "$total" -eq 0 ]; then
         echo "GATE_PREFLIGHT: FAIL (found 0 tests/*_structure.rs files under $tests_dir -- discovery itself is broken, not just red)" >&2

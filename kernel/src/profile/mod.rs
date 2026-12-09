@@ -315,7 +315,31 @@ pub const WORK_FIN_FDS: usize = WORK_CAL_PREEMPT + 110;
 pub const WORK_FIN_KSTACK: usize = WORK_CAL_PREEMPT + 111;
 pub const WORK_FIN_THREAD: usize = WORK_CAL_PREEMPT + 112;
 pub const WORK_FIN_PUBLISH: usize = WORK_CAL_PREEMPT + 113;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 114;
+/// BreenFS deferred-change replay (DEV-316(3)), by the change's kind (file
+/// unlink, rmdir, create, other: `TAG_REPLAY_*`) and stage (`DR_*`): the
+/// operation's staged pass, its planning, its reservation, the applied edits
+/// and the replay record. Nested inside those: planning's spare and shell
+/// growth, the node copies planning makes, the space frees the edits make,
+/// and the copies an applied edit makes of a node it does not own. `DR_EDITS`
+/// counts the tree edits planned, with no time.
+pub const WORK_DR: usize = WORK_CAL_PREEMPT + 114;
+pub const DR_OP: usize = 0;
+pub const DR_PLAN: usize = 1;
+pub const DR_RESERVE: usize = 2;
+pub const DR_APPLY: usize = 3;
+pub const DR_LOG: usize = 4;
+pub const DR_SPARES: usize = 5;
+pub const DR_COPY: usize = 6;
+pub const DR_FREE: usize = 7;
+pub const DR_EDITS: usize = 8;
+pub const DR_CLONES: usize = 9;
+pub const DR_STAGES: usize = 10;
+const REPLAY_KINDS: usize = 4;
+/// A foreground settlement of the front end (`front_materialize`), and the
+/// checkpoint's replay of a frozen generation's deferred changes, whole.
+pub const WORK_FM_TOTAL: usize = WORK_DR + REPLAY_KINDS * DR_STAGES;
+pub const WORK_CK_REPLAY: usize = WORK_FM_TOTAL + 1;
+const WORK_SLOTS: usize = WORK_CK_REPLAY + 1;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -523,6 +547,48 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "fin.kstack",
     "fin.thread",
     "fin.publish",
+    "dr.unl.op",
+    "dr.unl.plan",
+    "dr.unl.reserve",
+    "dr.unl.apply",
+    "dr.unl.log",
+    "dr.unl.spares",
+    "dr.unl.copy",
+    "dr.unl.free",
+    "dr.unl.edits",
+    "dr.unl.clones",
+    "dr.rmd.op",
+    "dr.rmd.plan",
+    "dr.rmd.reserve",
+    "dr.rmd.apply",
+    "dr.rmd.log",
+    "dr.rmd.spares",
+    "dr.rmd.copy",
+    "dr.rmd.free",
+    "dr.rmd.edits",
+    "dr.rmd.clones",
+    "dr.cre.op",
+    "dr.cre.plan",
+    "dr.cre.reserve",
+    "dr.cre.apply",
+    "dr.cre.log",
+    "dr.cre.spares",
+    "dr.cre.copy",
+    "dr.cre.free",
+    "dr.cre.edits",
+    "dr.cre.clones",
+    "dr.oth.op",
+    "dr.oth.plan",
+    "dr.oth.reserve",
+    "dr.oth.apply",
+    "dr.oth.log",
+    "dr.oth.spares",
+    "dr.oth.copy",
+    "dr.oth.free",
+    "dr.oth.edits",
+    "dr.oth.clones",
+    "fm.total",
+    "ck.replay",
 ];
 const _: () = {
     let mut slot = 0;
@@ -766,6 +832,108 @@ fn context_word(tid: u64, ctx: u32) -> u64 {
     (tid << 32) | u64::from(ctx)
 }
 
+/// Stage tags (DEV-316(3)): a thread's samples carry its innermost tag in
+/// `Sample::flags` bits 8 and up, so a capture splits kernel work by the
+/// filesystem stage that ran it on any CPU.
+pub const TAG_CHECKPOINT: u32 = 1;
+pub const TAG_REPLAY_UNLINK: u32 = 2;
+pub const TAG_REPLAY_RMDIR: u32 = 3;
+pub const TAG_DEVICE: u32 = 4;
+pub const TAG_REAP: u32 = 5;
+pub const TAG_FRONT_GRANT: u32 = 6;
+pub const TAG_ORPHANS: u32 = 7;
+pub const TAG_REPLAY_CREATE: u32 = 8;
+pub const TAG_PREPARE_FILES: u32 = 9;
+pub const TAG_DRAIN: u32 = 10;
+pub const TAG_REPLAY_OTHER: u32 = 11;
+
+/// Each thread's stage tag, `(tid << 32) | tag`, by tid modulo `TID_SLOTS`.
+static STAGE: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS];
+
+/// `tid`'s stage tag, or 0 when its slot holds another thread's.
+#[inline(always)]
+fn stage_of(tid: u64) -> u32 {
+    let word = STAGE[(tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
+    if word >> 32 == tid & 0xFFFF_FFFF { word as u32 } else { 0 }
+}
+
+/// The current thread runs stage `tag` until this is dropped, which restores
+/// the outer tag. Idle (no capture live), it costs one load.
+pub struct Stage {
+    slot: Option<&'static AtomicU64>,
+    previous: u64,
+}
+
+impl Stage {
+    #[inline(always)]
+    pub fn enter(tag: u32) -> Self {
+        if GATE.live() == 0 {
+            return Self { slot: None, previous: 0 };
+        }
+        let (tid, _) = current_ids();
+        let slot = &STAGE[(tid as usize) & (TID_SLOTS - 1)];
+        let previous = slot.swap(context_word(tid, tag), Ordering::Relaxed);
+        Self { slot: Some(slot), previous }
+    }
+}
+
+impl Drop for Stage {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot {
+            slot.store(self.previous, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A stopwatch over the edit path's stages (`DR_*`) for the deferred-change
+/// replay the current thread runs, charged to that change's kind. Outside a
+/// replay, or with no capture live, it charges no stage.
+pub struct ReplayLap {
+    lap: Lap,
+    base: usize,
+}
+
+impl ReplayLap {
+    #[inline(always)]
+    pub fn start() -> Self {
+        let inactive = Self { lap: Lap { generation: 0, at: 0 }, base: 0 };
+        let generation = GATE.live();
+        if generation == 0 {
+            return inactive;
+        }
+        let kind = match stage_of(current_ids().0) {
+            TAG_REPLAY_UNLINK => 0,
+            TAG_REPLAY_RMDIR => 1,
+            TAG_REPLAY_CREATE => 2,
+            TAG_REPLAY_OTHER => 3,
+            _ => return inactive,
+        };
+        Self { lap: Lap { generation, at: ordered_now() }, base: WORK_DR + kind * DR_STAGES }
+    }
+
+    /// Charge the time since the last lap to `stage`, and count it.
+    #[inline(always)]
+    pub fn lap(&mut self, stage: usize) {
+        self.lap.lap(self.base + stage.min(DR_STAGES - 1));
+    }
+
+    /// Restart the stopwatch without charging anything.
+    #[inline(always)]
+    pub fn skip(&mut self) {
+        self.lap.skip();
+    }
+
+    /// Add `n` to `stage`'s count, with no time.
+    #[inline(always)]
+    pub fn add(&self, stage: usize, n: u64) {
+        let slot = self.base + stage.min(DR_STAGES - 1);
+        write(self.lap.generation, |_| {
+            WORK_COUNT[slot].fetch_add(n, Ordering::Relaxed);
+        });
+    }
+}
+
 /// `tid`'s kernel context, or 0 when its slot holds another thread's.
 #[inline(always)]
 fn context_of(tid: u64) -> u32 {
@@ -870,6 +1038,9 @@ pub fn sample(frame: &Aarch64ExceptionFrame, cpu: usize) {
     let mut flags = if el1 { FLAG_EL1 } else { 0 };
     if pid == 0 {
         flags |= FLAG_KTHREAD;
+    }
+    if el1 {
+        flags |= stage_of(tid) << 8;
     }
     let mut ctx = if el1 { context_of(tid) } else { 0 };
     if gate::masked_return(
@@ -1220,18 +1391,20 @@ pub struct BlockScope {
     generation: u64,
     kind: usize,
     bytes: u64,
+    _stage: Stage,
 }
 
 impl BlockScope {
     #[inline(always)]
     pub fn enter(kind: usize, bytes: usize) -> Self {
+        let _stage = Stage::enter(TAG_DEVICE);
         let generation = GATE.live();
         if generation == 0 {
-            return Self { start: 0, generation: 0, kind, bytes: 0 };
+            return Self { start: 0, generation: 0, kind, bytes: 0, _stage };
         }
         let (tid, _) = current_ids();
         IO_MARKS[(tid as usize) & (TID_SLOTS - 1)].fetch_add(1, Ordering::Relaxed);
-        Self { start: now(), generation, kind: kind.min(2), bytes: bytes as u64 }
+        Self { start: now(), generation, kind: kind.min(2), bytes: bytes as u64, _stage }
     }
 }
 

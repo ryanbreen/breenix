@@ -4462,7 +4462,9 @@ const RAW_SCHEDULER_LOCK_SITES: &[(&str, &str, usize)] = &[
 ];
 #[rustfmt::skip]
 const PROCESS_MEMORY_FRAME_RETURNS: &[(&str, &str, usize)] = &[
-    ("kernel/src/memory/process_memory.rs", "#[cfg(feature=boot_tests)] fn page_table_custody_disposition_gate_test", 2),
+    // #3652: F5 returns the sentinel frame its injected-failure fixture took
+    // when mapping it fails.
+    ("kernel/src/memory/process_memory.rs", "#[cfg(feature=boot_tests)] fn page_table_custody_disposition_gate_test", 3),
 ];
 #[rustfmt::skip]
 const RETURN_LEASE_DEFINITION: &[(&str, &str, usize)] = &[
@@ -4522,6 +4524,10 @@ const PROCESS_PAGE_TABLE_RETIRE_SITES: &[(&str, &str, usize)] = &[
     // E1-12: a refused custody box retires the never-installed table it was
     // handed, as the Drop above does.
     ("kernel/src/memory/process_memory.rs", "impl UnpublishedPageTable::fn new", 1),
+    // #3652: a table whose initial mappings (the clock page) fail inside
+    // ProcessPageTable::new has not been returned to any caller, so it is
+    // retired there rather than dropped Undecided.
+    ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn map_initial", 1),
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn cleanup_for_exec", 1),
     ("kernel/src/task/process_task.rs", "#[cfg(feature=boot_tests)] fn reclaim_progress_gate_test", 4),
     ("kernel/src/task/process_task.rs", "impl PendingProcessReclaim::fn reclaim_bounded", 1),
@@ -4546,7 +4552,8 @@ const PROCESS_PAGE_TABLE_CONSTRUCTORS: &[(&str, &str, usize)] = &[
     // builds that table while the file lease is held; constructors take it over.
     ("kernel/src/exec_elf.rs", "#[cfg(not(test))] impl MappedElf::fn load", 1),
     // E1-3 removes the root built for the free-list contention oracle.
-    ("kernel/src/memory/process_memory.rs", "#[cfg(feature=boot_tests)] fn page_table_custody_disposition_gate_test", 5),
+    // #3652 adds F5's table, whose initial mapping is made to fail.
+    ("kernel/src/memory/process_memory.rs", "#[cfg(feature=boot_tests)] fn page_table_custody_disposition_gate_test", 6),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn create_process", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn build_process_with_argv_at", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn exec_process", 1),
@@ -7236,8 +7243,8 @@ fn validate_no_vacuous_test_conditions(sources: &[(String, String)]) -> Result<(
 fn validate_x86_frame_custody_harness(script: &str) -> Result<(), ()> {
     const FRAME_VECTOR: &str = "FRAME_CUSTODY_PATTERN='\\[FRAME_CUSTODY_COUNTERS:x86:double=1:stale=1:never=1:untracked=1:duplicate=3\\]'";
     const PT_CUSTODY_VECTOR: &str = "PT_CUSTODY_LITERAL='[PT_CUSTODY_COUNTERS:x86:recorded=14:no_proof=0:no_arch=0:terminated=1:undecided=1:retired=2:returned=14:lost=0:requeued=0]'";
-    const PT_COHORT_VECTOR: &str = "PT_COHORT_LITERAL='[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=642:recorded=577:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]'";
-    const PT_EXEC_COHORT_VECTOR: &str = "PT_EXEC_COHORT_LITERAL='[PT_EXEC_COHORT:x86:children=16:superseded=3:roots=64:returned=640:recorded=576:lost=0:leaf_recorded=192:leaf_released=192:leaf_returned=192:custody_refused=0:decref_unregistered=0:undecided=0:mid_retire=0:no_arch=0:balance=0]' # The returned and recorded table-frame fields are pinned from the measured run.";
+    const PT_COHORT_VECTOR: &str = "PT_COHORT_LITERAL='[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=837:recorded=772:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]'";
+    const PT_EXEC_COHORT_VECTOR: &str = "PT_EXEC_COHORT_LITERAL='[PT_EXEC_COHORT:x86:children=16:superseded=3:roots=64:returned=832:recorded=768:lost=0:leaf_recorded=256:leaf_released=256:leaf_returned=192:custody_refused=0:decref_unregistered=0:undecided=0:mid_retire=0:no_arch=0:balance=0]' # The returned and recorded table-frame fields are pinned from the measured run plus 3 clock-page tables per root (#3652).";
     const EXEC_DETACH_ORACLE_VECTOR: &str = "EXEC_DETACH_ORACLE_LITERAL='[EXEC_DETACH_ORACLE:x86:bodies=2:fail_preserved=2:group_waited=2:took_over=2:fresh_root=2:sharer_kept=2:custody_balance=0:leaf_residual=0:stack_residual=0:kstack_frames_released=128:old_group_reached_pre=2:group_reached_post=2:member_id_unused_post=2]'";
     const CLONE_ADMISSION_ORACLE_VECTOR: &str = "CLONE_ADMISSION_ORACLE_LITERAL='[CLONE_ADMISSION_ORACLE:x86:admitted=1:refused=2:creating_refused=1:published_admitted=2:balance=0]'";
     const EXEC_FAILED_RELEASE_ORACLE_VECTOR: &str = "EXEC_FAILED_RELEASE_ORACLE_PATTERN='\\[EXEC_FAILED_RELEASE_ORACLE:x86:used_before=[0-9]+:used_after=[0-9]+:recorded_pre=3:leaf_recorded=1:leaf_released=1:leaf_returned=1:tables_returned=4:roots_retired=1:undecided=0:live_refused=0\\]'";
@@ -8101,10 +8108,14 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         "Err(\"Segment data out of bounds\")",
         "drop(unpublished);",
         "used_after != used_before",
-        "LEAF_MAPPINGS_RECORDED.aggregate() != leaf_recorded_before + 1",
-        "LEAF_MAPPINGS_RELEASED.aggregate() != leaf_released_before + 1",
+        "let clock_leaves = crate::time::user_clock::leaves_per_table();",
+        "let tables = 4 + crate::time::user_clock::tables_beside(CORRUPT_EXECUTABLE_FIRST_PAGE);",
+        "!= leaf_recorded_before + 1 + clock_leaves",
+        "!= leaf_released_before + 1 + clock_leaves",
         "LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1",
-        "PT_TABLE_FRAMES_RETURNED.aggregate() != tables_returned_before + 4",
+        "PT_TABLE_FRAMES_RETURNED.aggregate() != tables_returned_before + tables",
+        "crate::time::user_clock::mapped_for_gate() != clock_mapped_before + clock_leaves",
+        "nodes_made != nodes_made_before + tables || nodes_freed != nodes_freed_before + tables",
         "PT_ROOTS_RETIRED.aggregate() != roots_retired_before + 1",
         "[EXEC_FAILED_RELEASE_ORACLE:aarch64:",
         "x86_corrupt_executable_fixture()",
@@ -8376,8 +8387,9 @@ fn validate_pr1c_retirement_oracles(sources: &[(String, String)]) -> Result<(), 
         "[PT_RETIRE_ORACLE:aarch64:cycles=64:",
         "[PT_LEAF_ORACLE:aarch64:cycles=64:",
         "let expected_leaves = (RETIRE_SENTINEL_SUBTREES * pairing_child_pids.len()) as u64;",
-        "leaf_mappings_recorded_delta != expected_leaves",
-        "leaf_mappings_released_delta != expected_leaves",
+        "if clock_leaves != tables_made * crate::time::user_clock::leaves_per_table()",
+        "leaf_mappings_recorded_delta != expected_leaves + clock_leaves",
+        "leaf_mappings_released_delta != expected_leaves + clock_leaves",
         "leaf_frames_returned_delta != expected_leaves",
         "leaf leak oracle committed-effect accounting was not exact",
         "let fork_result = manager.fork_process_with_page_table(",
@@ -9458,7 +9470,7 @@ fn validate_process_page_table_runtime_oracle(sources: &[(String, String)]) -> R
         || !gate.contains("!= returned_before + recorded as u64 + 1")
         || !gate.contains("PT_RETIRE_FRAMES_LOST.aggregate() != lost_before")
         || !gate.contains("PT_RETIRE_BUDGET_REQUEUED.aggregate() != requeued_before")
-        // The aarch64 F4 stays fixed at +4; x86 intentionally computes recorded custody plus its root.
+        // The aarch64 F4 derives its tables from the fixture's page and the clock page's path; x86 intentionally computes recorded custody plus its root.
         || !gate.contains("x86_corrupt_executable_fixture()")
         || !gate.contains("[EXEC_FAILED_RELEASE_ORACLE:x86:")
         || !gate.contains("drop(unpublished);")
@@ -9641,8 +9653,8 @@ fn validate_process_page_table_runtime_oracle(sources: &[(String, String)]) -> R
         && harness.contains("exec_detach_oracle:PASS")
         && harness.contains("clone_admission_oracle:PASS")
         && harness.contains("[PT_CUSTODY_COUNTERS:x86:recorded=14:no_proof=0:no_arch=0:terminated=1:undecided=1:retired=2:returned=14:lost=0:requeued=0]")
-        && harness.contains("[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=642:recorded=577:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]")
-        && harness.contains("[PT_EXEC_COHORT:x86:children=16:superseded=3:roots=64:returned=640:recorded=576:lost=0:leaf_recorded=192:leaf_released=192:leaf_returned=192:custody_refused=0:decref_unregistered=0:undecided=0:mid_retire=0:no_arch=0:balance=0]")
+        && harness.contains("[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=837:recorded=772:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]")
+        && harness.contains("[PT_EXEC_COHORT:x86:children=16:superseded=3:roots=64:returned=832:recorded=768:lost=0:leaf_recorded=256:leaf_released=256:leaf_returned=192:custody_refused=0:decref_unregistered=0:undecided=0:mid_retire=0:no_arch=0:balance=0]")
         && harness.contains("[EXEC_DETACH_ORACLE:x86:bodies=2:fail_preserved=2:group_waited=2:took_over=2:fresh_root=2:sharer_kept=2:custody_balance=0:leaf_residual=0:stack_residual=0:kstack_frames_released=128:old_group_reached_pre=2:group_reached_post=2:member_id_unused_post=2]")
         && harness.contains("[CLONE_ADMISSION_ORACLE:x86:admitted=1:refused=2:creating_refused=1:published_admitted=2:balance=0]")
         && harness
@@ -13533,8 +13545,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
             "!= tables_returned_before + recorded_pre + 1 && false",
         ),
         (
-            "!= leaf_recorded_before + 1 {",
-            "!= leaf_recorded_before + 1 && false {",
+            "!= leaf_recorded_before + 1 + clock_leaves {",
+            "!= leaf_recorded_before + 1 + clock_leaves && false {",
         ),
     ] {
         let weakened = process_memory.replacen(needle, replacement, 1);
@@ -13844,7 +13856,7 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     .is_err());
     assert!(validate_x86_frame_custody_harness(
         &harness.replace(
-            "[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=642:recorded=577:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]",
+            "[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=837:recorded=772:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]",
             "[PT_RETIRE_COHORT:x86:.*]",
         )
     )
@@ -14790,7 +14802,7 @@ fn validate_x86_leaf_timing_oracle_is_live(
         || !cohort.contains("TEARDOWN_MASKED_FRAMES_WALKED")
         || !cohort.contains("!= 0")
         || !harness.contains(
-            "PT_COHORT_LITERAL='[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=642:recorded=577:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]'",
+            "PT_COHORT_LITERAL='[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=837:recorded=772:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]'",
         )
     {
         return Err(());
@@ -14824,7 +14836,7 @@ fn leaf_timing_oracle_validator_rejects_an_empty_old_root_fixture() {
             if TEARDOWN_MASKED_FRAMES_WALKED.aggregate() != 0 { fail(); }
         }
     "#;
-    let harness = "PT_COHORT_LITERAL='[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=642:recorded=577:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]'";
+    let harness = "PT_COHORT_LITERAL='[PT_RETIRE_COHORT:x86:children=64:retired=65:returned=837:recorded=772:lost=0:no_arch=0:undecided=0:mid_retire=0:kstack_returns=64:balance=0]'";
     assert!(validate_x86_leaf_timing_oracle_is_live(process, teardown, harness).is_err());
 }
 

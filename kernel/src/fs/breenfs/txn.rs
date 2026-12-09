@@ -1065,6 +1065,14 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// `children` retains outgoing FS references as DEAD for the later reaper.
     /// A COW copy/structural transfer passes false: its replacement owns them.
     pub fn release(&mut self, start: u64, length: u64, children: bool) -> Result<(), Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::ReplayLap::start();
+        let released = self.release_counted(start, length, children);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::DR_FREE);
+        released
+    }
+    fn release_counted(&mut self, start: u64, length: u64, children: bool) -> Result<(), Error> {
         self.healthy()?;
         let result = (|| {
             let before = self.count(start, length)?;
@@ -1365,6 +1373,34 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let result = btree::plan(&mut EditStore { txn: self, tree: 1 }, &mut pool, root, key, value);
         self.pool = Some(pool);
         result.map_err(Error::from)
+    }
+    /// Plan a batch of FS-tree changes of one operation, in ascending key
+    /// order with no EXTENT item, as `change_batch` makes them (DEV-316(3)).
+    pub fn plan_batch(&mut self, root: BlockPtr, batch: &dyn btree::Batch) -> Result<(), Error> {
+        self.healthy()?;
+        if (0..batch.len()).any(|i| batch.key(i).item_type == format::EXTENT) {
+            return Err(Error::Invalid);
+        }
+        let mut pool = self.pool.take().unwrap_or_default();
+        let result = btree::plan_batch(&mut EditStore { txn: self, tree: 1 }, &mut pool, root, batch);
+        self.pool = Some(pool);
+        result.map_err(Error::from)
+    }
+    /// Make a planned batch of FS-tree changes, one walk per leaf group. It
+    /// counts as one change per item, as each `insert` or `delete` would.
+    pub fn change_batch(&mut self, root: &mut BlockPtr, batch: &dyn btree::Batch) -> Result<(), Error> {
+        self.healthy()?;
+        let result = (|| {
+            if (0..batch.len()).any(|i| batch.key(i).item_type == format::EXTENT) {
+                return Err(Error::Invalid);
+            }
+            btree::change_batch(&mut EditStore { txn: self, tree: 1 }, root, batch).map_err(Error::from)
+        })();
+        let result = self.result(result);
+        if result.is_ok() {
+            self.changes += (batch.len() as u64).saturating_sub(1);
+        }
+        result
     }
     /// Plan an operation's own `increment` or `release` of the data
     /// allocation at `start`: read its count now, and count the head and

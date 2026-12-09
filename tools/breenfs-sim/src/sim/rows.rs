@@ -37,6 +37,11 @@ pub struct Sample {
     pub seq_read: Timed,
     pub mmap: Timed,
     pub mmap_direct: usize,
+    /// walk: bbench's teardown (remove and sync); small-files: its final sync.
+    pub teardown: Timed,
+    pub sync: Timed,
+    /// The counters around those phases, by phase name.
+    pub phases: Vec<(String, super::counters::Snapshot, super::counters::Snapshot)>,
     /// Kernel spin-lock acquisitions in the stat loop.
     pub stat_locks: u64,
     pub vfs_pieces: Option<VfsPieces>,
@@ -135,6 +140,10 @@ pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample
     });
     let after = super::counters::Snapshot::take(world);
     out.counters.push(("small-files".into(), before, after));
+    // bbench's final settle: sync(2), timed as the case's last phase.
+    let before = super::counters::Snapshot::take(world);
+    out.sync = timed(world, 1, |world| world.sync().expect("sync"));
+    out.phases.push(("sync".into(), before, super::counters::Snapshot::take(world)));
     world.remove_all(dir.as_bytes()).expect("remove sample");
     out.whole = Some((whole, super::counters::Snapshot::take(world)));
 }
@@ -187,6 +196,14 @@ pub fn walk(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     assert_eq!(files, count, "walk saw {files} of {count} files");
     let after = super::counters::Snapshot::take(world);
     out.counters.push(("walk".into(), before, after));
+    // bbench's teardown: remove the target tree, then sync, in one timer.
+    let before = super::counters::Snapshot::take(world);
+    let target = format!("{dir}/target");
+    out.teardown = timed(world, count as u64, |world| {
+        world.remove_all(target.as_bytes()).expect("teardown");
+        world.sync().expect("teardown sync");
+    });
+    out.phases.push(("teardown".into(), before, super::counters::Snapshot::take(world)));
     world.remove_all(dir.as_bytes()).expect("remove sample");
 }
 

@@ -2448,3 +2448,90 @@ fn the_front_end_reports_an_existing_name_before_erofs() {
     let absent = front(b"absent", &|_| Ok(attrs));
     assert_eq!(absent, Err(Errno(EROFS)), "an absent name is still refused");
 }
+
+/// DEV-316(3): the rmdir that settles a directory's front-end unlinks
+/// replays them as batches, one tree walk per leaf group of their sorted
+/// keys rather than five walks per unlink, and the tree they leave holds no
+/// name, entry or index of the directory, only the files' orphans until the
+/// next checkpoint reclaims them.
+#[test]
+fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
+    const FILES: usize = 300;
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 316_003_001);
+    assert!(fs.inner.state.lock().files.front.is_some(), "a journalled writable mount has the front end");
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let names: Vec<Vec<u8>> = (0..FILES).map(|i| alloc::format!("f-{i:04}").into_bytes()).collect();
+    let inos: Vec<u64> = names.iter().map(|name| fs.create(dir, name, NewNode::Regular { attrs }).unwrap()).collect();
+    // Checkpointed, so the unlinks remove stored names.
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(dir).unwrap().attrs;
+        fs.remove(dir, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    assert_eq!(fs.inner.state.lock().files.front_live(), FILES, "the front end did not take the unlinks");
+    btree::measurement::take_changes();
+    let parent = fs.getattr(2).unwrap().attrs;
+    fs.remove(2, b"d", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
+    let walks = btree::measurement::take_changes().len();
+    println!("REMOVAL_BATCH unlinks={FILES} rmdir_walks={walks}");
+    assert!(walks * 8 < FILES, "the rmdir's settlement took {walks} tree walks for {FILES} unlinks");
+    let objects = |state: &Fs| -> std::collections::BTreeSet<(u64, u8)> {
+        state.inner.state.lock().files.files.items().unwrap().into_iter()
+            .map(|(key, _)| (key.object, key.item_type)).collect()
+    };
+    let held = objects(&fs);
+    assert!(!held.iter().any(|&(object, _)| object == dir), "the directory's items survived its rmdir");
+    for &ino in &inos {
+        assert!(held.contains(&(ino, format::INODE)), "an unlinked file's inode went before its orphan's reclaim");
+    }
+    assert_eq!(fs.inner.state.lock().files.orphans_held(), FILES, "each unlinked file is an orphan");
+    assert_eq!(fs.lookup(2, b"d").err(), Some(Errno(ENOENT)));
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let held = objects(&fs);
+    assert!(inos.iter().all(|ino| !held.iter().any(|&(object, _)| object == *ino)),
+        "the checkpoint left an unlinked file's items");
+    assert_eq!(fs.inner.state.lock().files.orphans_held(), 0);
+}
+
+/// #3653 review Major: a batch's later removals look up their cookies
+/// against the staged list. In a directory over the cookie cache's 512
+/// names, that lookup must stream the index and stop at the name, as an
+/// unbatched removal does, not copy the whole index per removal.
+#[test]
+fn a_removal_batch_in_a_large_directory_streams_its_cookie_lookups() {
+    const FILES: usize = 600;
+    const REMOVED: usize = 64;
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 3_653_000_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let names: Vec<Vec<u8>> = (0..FILES).map(|i| alloc::format!("f-{i:04}").into_bytes()).collect();
+    let inos: Vec<u64> = names.iter().map(|name| fs.create(dir, name, NewNode::Regular { attrs }).unwrap()).collect();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos).take(REMOVED) {
+        let parent = fs.getattr(dir).unwrap().attrs;
+        fs.remove(dir, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    assert_eq!(fs.inner.state.lock().files.front_live(), REMOVED, "the front end did not take the unlinks");
+    btree::measurement::take_publication();
+    btree::measurement::take_changes();
+    // A mkdir's tree edit settles the front end first.
+    fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let copied = btree::measurement::take_publication()[0][0];
+    let walks = btree::measurement::take_changes().len();
+    println!("REMOVAL_BATCH_LOOKUP files={FILES} removed={REMOVED} copied={copied} walks={walks}");
+    let state = fs.inner.state.lock();
+    assert_eq!(state.files.front_live(), 0, "the mkdir did not settle the unlinks");
+    assert!(walks * 4 < REMOVED, "the unlinks did not settle as a batch ({walks} walks)");
+    assert!(copied < FILES as u64, "the batch's cookie lookups copied {copied} index records");
+    for name in &names[..REMOVED] {
+        assert!(state.files.files.lookup(dir, name).is_err(), "a removed name survived the batch");
+    }
+    assert!(state.files.files.lookup(dir, &names[REMOVED]).is_ok());
+}

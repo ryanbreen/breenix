@@ -803,6 +803,21 @@ struct Staged {
 }
 /// Edits `Files::prepare` planned and reserved, for `apply_prepared`.
 pub(super) struct Prepared(Staged);
+/// One tree's run of a sorted staged list, as a B-tree batch.
+struct SortedRun<'a>(&'a [StagedEdit]);
+impl btree::Batch for SortedRun<'_> {
+    fn len(&self) -> usize { self.0.len() }
+    fn key(&self, i: usize) -> Key { self.0[i].key }
+    fn value(&self, i: usize) -> Option<&[u8]> { self.0[i].value.as_deref() }
+}
+/// One name `Files::remove_batch` removes: a file's (`unlink`) or an empty
+/// directory's (`rmdir`).
+pub struct Removal<'a> {
+    pub dir: u64,
+    pub name: &'a [u8],
+    pub directory: bool,
+    pub at: Time,
+}
 impl Staged {
     fn latest(&self, tag: u64, key: Key) -> Option<Option<&[u8]>> {
         self.edits.iter().rev().find(|edit| edit.tag == tag && edit.key == key)
@@ -1262,21 +1277,39 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let Some(staged) = self.staged.as_ref().filter(|staged| staged.touches(tag, lower, upper)) else {
             return btree::visit_range(&self.txn.view(), self.tree(ino).root, lower, upper, visit);
         };
-        let mut items = btree::range(&self.txn.view(), self.tree(ino).root, lower, upper)?;
-        for edit in staged.edits.iter().filter(|edit| edit.tag == tag && (lower..=upper).contains(&edit.key)) {
-            let at = items.binary_search_by_key(&edit.key, |(key, _)| *key);
-            match (&edit.value, at) {
-                (Some(value), Ok(i)) => items[i].1 = format::copied(value)?,
-                (Some(value), Err(i)) => {
-                    items.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-                    items.insert(i, (edit.key, format::copied(value)?));
+        // Merge each staged key's last edit into the stored range as it
+        // streams, so a visitor that stops early (a cookie lookup in a
+        // directory over the cookie cache) reads no further and copies no
+        // stored item (#3653 review).
+        let in_range = |edit: &&StagedEdit| edit.tag == tag && (lower..=upper).contains(&edit.key);
+        let mut edits: Vec<(Key, usize, Option<&[u8]>)> = Vec::new();
+        edits.try_reserve_exact(staged.edits.iter().filter(in_range).count()).map_err(|_| Error::ENOMEM)?;
+        edits.extend(staged.edits.iter().enumerate().filter(|(_, edit)| in_range(edit))
+            .map(|(at, edit)| (edit.key, at, edit.value.as_deref())));
+        edits.sort_unstable_by_key(|&(key, at, _)| (key, core::cmp::Reverse(at)));
+        edits.dedup_by_key(|&mut (key, _, _)| key);
+        let mut next = 0;
+        let mut open = true;
+        btree::visit_range(&self.txn.view(), self.tree(ino).root, lower, upper, &mut |key, bytes| {
+            while let Some(&(staged_key, _, value)) = edits.get(next).filter(|edit| edit.0 < key) {
+                next += 1;
+                if let Some(value) = value {
+                    if !visit(staged_key, value)? { open = false; return Ok(false); }
                 }
-                (None, Ok(i)) => { items.remove(i); }
-                (None, Err(_)) => {}
             }
-        }
-        for (key, value) in &items {
-            if !visit(*key, value)? { break; }
+            let value = match edits.get(next) {
+                Some(&(staged_key, _, value)) if staged_key == key => { next += 1; value }
+                _ => Some(bytes),
+            };
+            match value {
+                Some(value) if !visit(key, value)? => { open = false; Ok(false) }
+                _ => Ok::<_, Error>(true),
+            }
+        })?;
+        for &(key, _, value) in edits[next..].iter().filter(|_| open) {
+            if let Some(value) = value {
+                if !visit(key, value)? { break; }
+            }
         }
         Ok(())
     }
@@ -1297,17 +1330,110 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// plan stays in the transaction's pool for `apply_prepared`; the next
     /// `prepare` drops a plan left unapplied.
     pub(super) fn prepare<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<(T, Prepared), Error> {
+        self.prepare_with(op, false)
+    }
+    /// Remove each name in turn, as one operation whose edits are planned
+    /// and made as B-tree batches: the staged list keeps each key's last
+    /// edit, in key order, and each leaf takes its group of them in one walk
+    /// (DEV-316(3)). The tree ends as the removals one at a time leave it.
+    /// Returns false, with the transaction unchanged, when the first pass or
+    /// the plan refuses (a failed removal, a refused allocation, or a count
+    /// or EXTENT edit a batch does not take); the caller then removes them
+    /// one at a time, which meets the same refusal at the same removal.
+    pub fn remove_batch(&mut self, removals: &[Removal<'_>]) -> Result<bool, Error> {
+        let prepared = self.prepare_with(|files| {
+            for removal in removals {
+                preemption_point();
+                if removal.directory {
+                    files.rmdir_edits(removal.dir, removal.name, removal.at)?;
+                } else {
+                    files.unlink_edits(removal.dir, removal.name, removal.at)?;
+                }
+            }
+            Ok(())
+        }, true);
+        let Ok(((), Prepared(staged))) = prepared else { return Ok(false) };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::ReplayLap::start();
+        let applied = self.whole(|files| {
+            let mut start = 0;
+            while start < staged.edits.len() {
+                let tag = staged.edits[start].tag;
+                let end = start + staged.edits[start..].iter().take_while(|edit| edit.tag == tag).count();
+                let (txn, root) = files.tree_mut(staged.edits[start].ino);
+                txn.change_batch(&mut root.root, &SortedRun(&staged.edits[start..end]))?;
+                start = end;
+            }
+            for follow in staged.follow {
+                files.apply_follow(follow)?;
+            }
+            Ok(())
+        });
+        self.txn.end_planned();
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::DR_APPLY);
+        applied.map(|()| true)
+    }
+    /// The staged list in (tree, key) order with each key's last edit only,
+    /// for `remove_batch`'s plan. Refused when the operation staged a count
+    /// change or an EXTENT edit, which a batch does not take.
+    fn sort_staged(edits: Vec<StagedEdit>) -> Result<Vec<StagedEdit>, Error> {
+        if edits.iter().any(|edit| edit.key.item_type == format::EXTENT) {
+            return Err(Error::EIO);
+        }
+        let mut order: Vec<(u64, Key, usize)> = Vec::new();
+        order.try_reserve_exact(edits.len()).map_err(|_| Error::ENOMEM)?;
+        order.extend(edits.iter().enumerate().map(|(i, edit)| (edit.tag, edit.key, i)));
+        order.sort_unstable();
+        let mut sorted = Vec::new();
+        sorted.try_reserve_exact(edits.len()).map_err(|_| Error::ENOMEM)?;
+        let mut slots: Vec<Option<StagedEdit>> = Vec::new();
+        slots.try_reserve_exact(edits.len()).map_err(|_| Error::ENOMEM)?;
+        slots.extend(edits.into_iter().map(Some));
+        for (n, &(tag, key, i)) in order.iter().enumerate() {
+            // The last staged edit of a key is the one the tree keeps.
+            if order.get(n + 1).is_some_and(|&(next_tag, next_key, _)| next_tag == tag && next_key == key) {
+                continue;
+            }
+            sorted.push(slots[i].take().ok_or(Error::EIO)?);
+        }
+        Ok(sorted)
+    }
+    fn prepare_with<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>, batch: bool)
+        -> Result<(T, Prepared), Error>
+    {
         if self.staged.is_some() {
             return Err(Error::EIO);
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::ReplayLap::start();
         self.txn.end_planned();
         self.staged = Some(Staged::default());
         let before = self.txn.changes();
         let result = op(self);
-        let staged = self.staged.take().unwrap_or_default();
+        let mut staged = self.staged.take().unwrap_or_default();
         debug_assert_eq!(self.txn.changes(), before, "a staged pass changed the transaction");
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        {
+            lap.lap(crate::profile::DR_OP);
+            lap.add(crate::profile::DR_EDITS, staged.edits.len() as u64);
+        }
         let planned = result.and_then(|value| {
-            for edit in &staged.edits {
+            if batch {
+                if !staged.counts.is_empty() {
+                    return Err(Error::EIO);
+                }
+                staged.edits = Self::sort_staged(core::mem::take(&mut staged.edits))?;
+                let mut start = 0;
+                while start < staged.edits.len() {
+                    let tag = staged.edits[start].tag;
+                    let end = start + staged.edits[start..].iter().take_while(|edit| edit.tag == tag).count();
+                    let root = self.tree(staged.edits[start].ino).root;
+                    self.txn.plan_batch(root, &SortedRun(&staged.edits[start..end]))?;
+                    start = end;
+                }
+            }
+            for edit in staged.edits.iter().filter(|_| !batch) {
                 preemption_point();
                 let root = self.tree(edit.ino).root;
                 self.txn.plan_change(root, edit.key, edit.value.as_deref())?;
@@ -1315,9 +1441,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for count in &staged.counts {
                 self.txn.plan_count_change(count.start, count.length)?;
             }
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::DR_PLAN);
             self.txn.reserve_planned()?;
             let orphans = staged.follow.iter().filter(|follow| matches!(follow, Follow::Orphan { .. })).count();
             self.orphans.reserve_inserts(orphans).map_err(|_| Error::ENOMEM)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::DR_RESERVE);
             Ok(value)
         });
         match planned {
@@ -1332,6 +1462,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// Apply what `prepare` planned and reserved, as one unit.
     pub(super) fn apply_prepared(&mut self, Prepared(staged): Prepared) -> Result<(), Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::ReplayLap::start();
+        let applied = self.apply_staged(staged);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::DR_APPLY);
+        applied
+    }
+    fn apply_staged(&mut self, staged: Staged) -> Result<(), Error> {
         let applied = self.whole(|files| {
             // Each count change runs where the operation made it, between
             // its edits, so an EXTENT edit sees the counts it saw.
@@ -2699,6 +2837,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.put_inode(ino, inode)
     }
     fn reclaim_orphans(&mut self) -> Result<(), Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _stage = crate::profile::Stage::enter(crate::profile::TAG_ORPHANS);
         // Walk the orphans by cursor: a copy of them would be one allocation
         // proportional to the unlinked inodes, at commit. Each entry, with or
         // without work, is one item between points.
