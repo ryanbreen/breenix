@@ -594,7 +594,11 @@ fn walk_with_unlink(
         return Err(ENAMETOOLONG as u64);
     }
     for _ in 0..=MAX_VIEW_RESTARTS {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::Lap::start();
         let view = mounts::namespace_view();
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        if unlink.is_some() { lap.lap(crate::profile::WORK_UW_VIEW); }
         let mut edited = false;
         let result = walk_in(&view, &mut edited, path, mode, start.as_ref(), cred, unlink);
         // An unlink callback that answered checked the view just before it.
@@ -624,6 +628,13 @@ fn walk_in(
     let mut lap = crate::profile::Lap::start();
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     let mut piece = |slot: usize| if profiled { lap.lap(slot) };
+    // An entry walk (unlink, rmdir), timed by piece.
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut entry_lap = crate::profile::Lap::start();
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut entry_piece = |unlinking: usize, plain: usize| if mode == Mode::Entry {
+        entry_lap.lap(if unlink.is_some() { unlinking } else { plain })
+    };
     let confined = ROOT_CHANGED.load(Ordering::Acquire);
     if absolute && !confined && unlink.is_none()
         && matches!(mode, Mode::Lookup { .. } | Mode::OpenDirectory { .. } | Mode::Attributes { .. })
@@ -677,6 +688,8 @@ fn walk_in(
     let mut component_attrs = None;
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     piece(crate::profile::WORK_ODW_START);
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    entry_piece(crate::profile::WORK_UW_FRAMES, crate::profile::WORK_EW_FRAMES);
 
     while let Some(name) = pending.pop() {
         let is_final = pending.is_empty();
@@ -731,6 +744,8 @@ fn walk_in(
         };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         piece(crate::profile::WORK_ODW_SEARCH);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        entry_piece(crate::profile::WORK_UW_SEARCH, crate::profile::WORK_EW_SEARCH);
         match name.as_ref() {
             b"." => {
                 last = Last::Dot;
@@ -839,8 +854,17 @@ fn walk_in(
                     if view.stale() {
                         return Err(crate::syscall::errno::EAGAIN as u64);
                     }
-                    if let Some(result) = unlink(&parent_node, &name) {
+                    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                    entry_piece(crate::profile::WORK_UW_LENGTH, crate::profile::WORK_UW_LENGTH);
+                    let answered = unlink(&parent_node, &name);
+                    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                    entry_piece(crate::profile::WORK_UW_BACKEND, crate::profile::WORK_UW_BACKEND);
+                    if let Some(result) = answered {
                         *edited = true;
+                        drop(parent_node);
+                        drop(stack);
+                        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                        entry_piece(crate::profile::WORK_UW_RELEASE, crate::profile::WORK_UW_RELEASE);
                         result?;
                         return Ok(None);
                     }
@@ -860,6 +884,8 @@ fn walk_in(
                 };
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 piece(crate::profile::WORK_ODW_LOOKUP);
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                entry_piece(crate::profile::WORK_EW_LOOKUP, crate::profile::WORK_EW_LOOKUP);
                 let Some((node, inode)) = found else {
                     if !is_final {
                         return Err(ENOENT as u64);
