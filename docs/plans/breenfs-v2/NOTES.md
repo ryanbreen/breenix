@@ -1029,6 +1029,60 @@ rather than bbench's remove_all, whose unlinks wake the worker (orphans) before 
 the engine. On the instrument commit (main's behaviour) 3 of 3 rounds applied each list twice
 (checkpoint 1, foreground landing 1); with shape 1, 3 of 3 applied it once and waited once.
 
+### Result (DEV-328(2), sitting a, 9 December 12:04-12:07 ET)
+
+One hold of the sitting lock. Before is origin/main c74a9a8de in its own tree with its own
+build-breenix; after is 9d9abb846's kernel staged on that tree's image and probes. Each half is one
+paired run with its own Linux guest, cases walk, small-files and fsync, 6 pairs of round size 4 (24
+samples a guest). Deviation from the brief's 3 pairs: 6 pairs, the count DEV-328 names. Paired
+medians (Breenix over Linux) with the rig's 95% bootstrap intervals (`geomean.py --before`):
+
+| Row | before | after | verdict |
+| --- | ---: | ---: | --- |
+| disk.walk-teardown | 2.168 [2.048, 2.302] | 2.320 [2.150, 2.626] | no change |
+| disk.small-files-sync | 1.484 [1.217, 1.970] | 1.750 [1.280, 1.952] | no change |
+| disk.walk | 0.736 [0.704, 0.748] | 0.759 [0.717, 0.848] | no change |
+| disk.fsync | 0.287 [0.233, 0.362] | 0.281 [0.245, 0.378] | no change |
+| disk.create | 1.198 [1.176, 1.215] | 1.230 [1.188, 1.331] | no change |
+| disk.unlink | 0.742 [0.720, 0.775] | 0.759 [0.734, 0.839] | no change |
+
+Breenix samples per half, min / first quartile / median / third quartile / max of 24:
+
+| Row | before | after |
+| --- | --- | --- |
+| disk.walk-teardown, ms | 65.8 / 68.3 / 70.7 / 73.4 / 84.8 | 64.5 / 68.3 / 70.8 / 82.2 / 89.2 |
+| disk.small-files-sync, ms | 88.6 / 102 / 120 / 155 / 198 | 80.4 / 90.6 / 129 / 192 / 224 |
+| disk.walk, ms | 0.784 / 0.857 / 0.896 / 0.932 / 0.982 | 0.806 / 0.854 / 0.877 / 1.01 / 1.06 |
+| disk.fsync, us a call | 83.6 / 92.5 / 96.7 / 123 / 216 | 81.0 / 85.0 / 107 / 129 / 148 |
+| disk.create, ms | 47.6 / 50.1 / 51.3 / 52.4 / 54.9 | 46.8 / 49.4 / 54.0 / 60.0 / 62.6 |
+| disk.unlink, ms | 19.7 / 21.0 / 21.4 / 22.0 / 23.6 | 19.4 / 21.3 / 23.1 / 26.0 / 28.1 |
+
+The after half's walk-teardown, create and unlink samples split into two clusters (the lower one
+matches the before half; the upper 11 of 24 sit 10-20% higher), and its round ratios climb
+through the sitting (walk-teardown 2.02 to 2.83, create 1.19 to 1.37). The profile below finds no
+landing wait in any timed window, so the change's only work in those windows is the settle's
+`landing_away` test; this sitting does not attribute the upper cluster. The intervals overlap and
+the rows read "no change".
+
+**Frozen-list applications on the profile kernel.** Profile boots in the same hold, walk and
+small-files, 8 samples a case, each half's kernel staged on main's image. The before half is the
+instrument commit ebc57a187 (main with the counters and slots, no behaviour change), since main
+itself has no counters. Counts summed over the 8 timed windows of each case:
+
+| Half | fm.frozen.early | fm.frozen.landing | fm.landing.wait |
+| --- | ---: | ---: | ---: |
+| instrument (main), walk | 1 | 0 | 0 |
+| instrument (main), small-files | 0 | 0 | 0 |
+| head, walk | 3 | 0 | 0 |
+| head, small-files | 0 | 0 | 0 |
+
+No timed window on either half applied a list in the landing window, so in these windows main
+never applied a list twice and the head never waited. The duplicate application this item removes
+is shown by the simulator case (3 of 3 rounds twice on the instrument commit, 3 of 3 once on the
+head), not by the rig's windows; the profile counts only timed windows, not the setup between
+them. The settle's change therefore has no foreground cost to remove from these rows, and the table
+agrees.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
