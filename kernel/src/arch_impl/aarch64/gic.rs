@@ -928,6 +928,8 @@ pub fn send_sgi(sgi_id: u8, target_cpu: u8) {
     if sgi_id > 15 {
         return;
     }
+    #[cfg(feature = "profile")]
+    crate::profile::calltrace::record(crate::profile::calltrace::SGI, sgi_id as u32, target_cpu as u64);
 
     let version = ACTIVE_GIC_VERSION.load(Ordering::Relaxed);
     if version >= 3 {

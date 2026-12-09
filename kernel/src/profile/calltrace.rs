@@ -18,7 +18,8 @@
 //!
 //! Faults (`FAULT_ENTER`, `FAULT_EXIT`) and IRQs (`IRQ_ENTER`, `IRQ_EXIT`)
 //! are recorded on each CPU, so a window that one of them interrupts can say
-//! so. Each record's timestamp is read before the record is made, so a record's
+//! so. The scheduler's hand-offs (`SPAWN` to `IDLE_WAKE`) are recorded too, so
+//! a thread's time between two CPUs can be split. Each record's timestamp is read before the record is made, so a record's
 //! own cost lands in the segment after its point. `CAL_A` and `CAL_B` follow
 //! an mmap's `HANDLER_ENTER` back to back: their gaps are what one record
 //! costs, for the report to take out.
@@ -44,6 +45,19 @@ pub(crate) const IRQ_ENTER: u16 = 10;
 pub(crate) const IRQ_EXIT: u16 = 11;
 pub(crate) const CAL_A: u16 = 12;
 pub(crate) const CAL_B: u16 = 13;
+/// Scheduler hand-offs (DEV-328(3)), recorded on the CPU that does each:
+/// a new thread queued (`number` its tid, `value` the CPU whose queue took
+/// it); a woken thread queued (the same);
+/// an SGI sent (`number` the SGI, `value` the target CPU); an IRQ taken
+/// (`number` its INTID); a switch (`number` the incoming tid, `value` the
+/// outgoing tid); the idle loop's WFI entered and left.
+pub(crate) const SPAWN: u16 = 14;
+pub(crate) const WAKE: u16 = 15;
+pub(crate) const SGI: u16 = 16;
+pub(crate) const IRQ_ID: u16 = 17;
+pub(crate) const SWITCH: u16 = 18;
+pub(crate) const IDLE_WFI: u16 = 19;
+pub(crate) const IDLE_WAKE: u16 = 20;
 /// `MARK + stage` for a stage inside a syscall body.
 pub(crate) const MARK: u16 = 32;
 

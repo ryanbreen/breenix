@@ -371,6 +371,8 @@ impl Held {
         } else {
             self.queue().push_back(tid);
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        crate::profile::calltrace::record(crate::profile::calltrace::WAKE, tid as u32, self.cpu as u64);
     }
 
     /// Publish the summaries placement reads, before the lock is released.

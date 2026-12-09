@@ -8782,7 +8782,15 @@ fn publish_locked(thread: Box<Thread>, room: AdmissionRoom, placement: Placement
         };
         match placement {
             Placement::Back | Placement::Front => {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let spawned = thread.id();
                 let target = scheduler.add_thread_inner(thread, room, matches!(placement, Placement::Front));
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                crate::profile::calltrace::record(
+                    crate::profile::calltrace::SPAWN,
+                    spawned as u32,
+                    target as u64,
+                );
                 // Reschedule this CPU only if the thread was queued here; a
                 // thread queued on another CPU is that CPU's to run, and asking
                 // this one to reschedule would only preempt whatever it is

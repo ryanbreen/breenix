@@ -7402,6 +7402,8 @@ pub extern "C" fn idle_loop_arm64() -> ! {
         // A pending interrupt wakes the masked WFI, and the unmask after it
         // takes the interrupt.
         super::irq_mask_account::closing();
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::record(crate::profile::calltrace::IDLE_WFI, 0, 0);
         unsafe {
             core::arch::asm!(
                 "dsb sy", // Match Linux cpu_do_idle() before WFI
@@ -7411,6 +7413,8 @@ pub extern "C" fn idle_loop_arm64() -> ! {
                 options(nomem, nostack)
             );
         }
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::record(crate::profile::calltrace::IDLE_WAKE, 0, 0);
         crate::task::scheduler::idle_mark_awake(cpu_id);
 
         poll = idle_enter_scheduler_if_needed();

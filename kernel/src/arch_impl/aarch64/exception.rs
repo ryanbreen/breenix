@@ -2733,6 +2733,8 @@ pub extern "C" fn handle_irq(frame: *mut Aarch64ExceptionFrame) {
 
     // Acknowledge the interrupt from GIC
     if let Some(irq_id) = gic::acknowledge_irq() {
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::record(crate::profile::calltrace::IRQ_ID, irq_id, 0);
         if have_percpu {
             // IRQs stay masked until the handler below, so this CPU's row
             // has one writer.
