@@ -136,7 +136,7 @@ One hold of the lock, starting 05:26 ET. Before: e4dc743c6 (detached worktree), 
 6 pairs at round size 4, 24 matched samples per row. Both halves' series are recorded with
 `vigil-cli breenix bench record`. Both halves boot the image and bbench probes that
 `build-breenix` built at d6c882be4 with RIG.md's pinned stage inputs, and each boots its own
-tree's kernel. The brief's rig rules name 3 pairs and its proof line names 6; this round ran 6,
+tree's kernel. The brief's rig rules name 3 pairs and its measurement step names 6; this round ran 6,
 as rig check 12 did.
 
 Rig paired medians (Breenix over Linux, times) with their 95% bootstrap intervals, from
