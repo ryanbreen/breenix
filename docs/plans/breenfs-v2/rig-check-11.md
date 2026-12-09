@@ -124,7 +124,9 @@ Crash set (`breenfs-sim.sh crash --set full`): 11,113 checks over 1,520 workload
 
 ## Paired sitting: prediction (written before the sitting)
 
-One hold of the lock. Before: origin/main (0983527bc, merged into the head) in a detached worktree. After: the head. Each half
+One hold of the lock. Before: origin/main (79aac665d, merged into the head) in a detached worktree. After: the head. (The
+predictions above were written against 0983527bc; main then took #3651, a virtio-blk change, and
+the head merged it, so both halves carry it and the predictions stand.) Each half
 is one paired run with its own Linux guest, cases walk and small-files, 6 pairs (`--count 6`),
 round size 4: disk.walk-teardown, disk.small-files-sync, disk.unlink, disk.create and
 disk.walk (disk.stat comes with them). Deviation, in one sentence: the brief's "6 pairs" and
