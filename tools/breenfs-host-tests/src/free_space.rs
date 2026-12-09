@@ -352,3 +352,51 @@ fn frozen_orphan_reclaim_copies_no_orphan_set() {
     println!("R13_FROZEN_ORPHANS dropped={dropped} alive={alive}");
     assert!(alive <= dropped + 4096, "scratch view alive: {alive} bytes, dropped: {dropped}");
 }
+
+/// A SPACE tree in memory, nodes encoded as on disk.
+struct SpaceNodes {
+    nodes: std::collections::BTreeMap<u64, Vec<u8>>,
+    next: u64,
+}
+impl btree::NodeStore for SpaceNodes {
+    fn get(&self, addr: u64) -> core::result::Result<Vec<u8>, btree::Error> {
+        self.nodes.get(&addr).cloned().ok_or(btree::Error::Store)
+    }
+    fn put(&mut self, addr: u64, bytes: Vec<u8>) -> core::result::Result<(), btree::Error> {
+        self.nodes.insert(addr, bytes);
+        Ok(())
+    }
+    fn alloc(&mut self) -> core::result::Result<u64, btree::Error> {
+        self.next += 4;
+        Ok(self.next)
+    }
+}
+
+/// DEV-319(3): settlement claims a batch of new allocations with
+/// `space::claim_all`. Adjacent claims inside one FREE item are one edit of
+/// it; a gap starts a new lookup; a claim that leaves its FREE item, or that
+/// overlaps the one before it, is refused as `claim` refuses it.
+#[test]
+fn claim_all_takes_adjacent_claims_from_their_free_item() {
+    use super::super::space::{self, add_free, claim_all};
+    let fresh = || {
+        let mut store = SpaceNodes { nodes: Default::default(), next: 1 << 20 };
+        let mut root = btree::create(&mut store, 2, [7; 16], 1).unwrap();
+        add_free(&mut store, &mut root, 100, 10).unwrap();
+        add_free(&mut store, &mut root, 120, 10).unwrap();
+        (store, root)
+    };
+    let free = |store: &SpaceNodes, root| -> Vec<(u64, u64)> {
+        let key = |offset| Key { object: FREE_OBJECT, item_type: format::FREE, offset };
+        btree::range(store, root, key(0), key(u64::MAX)).unwrap().into_iter()
+            .map(|(key, bytes)| (key.offset, Free::decode(&bytes).unwrap().length)).collect()
+    };
+    let (mut store, mut root) = fresh();
+    claim_all(&mut store, &mut root, &[(100, 2), (102, 3), (106, 1), (120, 10)]).unwrap();
+    assert_eq!(free(&store, root), [(105, 1), (107, 3)]);
+    for refused in [&[(108, 4)][..], &[(100, 4), (102, 1)], &[(103, 2), (100, 1)]] {
+        let (mut store, mut root) = fresh();
+        assert!(matches!(claim_all(&mut store, &mut root, refused), Err(space::Error::Invalid)),
+            "claims {refused:?} were taken");
+    }
+}
