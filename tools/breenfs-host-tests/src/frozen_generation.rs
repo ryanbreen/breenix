@@ -2496,3 +2496,42 @@ fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
         "the checkpoint left an unlinked file's items");
     assert_eq!(fs.inner.state.lock().files.orphans_held(), 0);
 }
+
+/// #3653 review Major: a batch's later removals look up their cookies
+/// against the staged list. In a directory over the cookie cache's 512
+/// names, that lookup must stream the index and stop at the name, as an
+/// unbatched removal does, not copy every index record per removal.
+#[test]
+fn a_removal_batch_in_a_large_directory_streams_its_cookie_lookups() {
+    const FILES: usize = 600;
+    const REMOVED: usize = 64;
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 3_653_000_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let names: Vec<Vec<u8>> = (0..FILES).map(|i| alloc::format!("f-{i:04}").into_bytes()).collect();
+    let inos: Vec<u64> = names.iter().map(|name| fs.create(dir, name, NewNode::Regular { attrs }).unwrap()).collect();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos).take(REMOVED) {
+        let parent = fs.getattr(dir).unwrap().attrs;
+        fs.remove(dir, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    assert_eq!(fs.inner.state.lock().files.front_live(), REMOVED, "the front end did not take the unlinks");
+    btree::measurement::take_publication();
+    btree::measurement::take_changes();
+    // A mkdir's tree edit settles the front end first.
+    fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let copied = btree::measurement::take_publication()[0][0];
+    let walks = btree::measurement::take_changes().len();
+    println!("REMOVAL_BATCH_LOOKUP files={FILES} removed={REMOVED} copied={copied} walks={walks}");
+    let state = fs.inner.state.lock();
+    assert_eq!(state.files.front_live(), 0, "the mkdir did not settle the unlinks");
+    assert!(walks * 4 < REMOVED, "the unlinks did not settle as a batch ({walks} walks)");
+    assert!(copied < FILES as u64, "the batch's cookie lookups copied {copied} index records");
+    for name in &names[..REMOVED] {
+        assert!(state.files.files.lookup(dir, name).is_err(), "a removed name survived the batch");
+    }
+    assert!(state.files.files.lookup(dir, &names[REMOVED]).is_ok());
+}
