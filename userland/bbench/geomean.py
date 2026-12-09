@@ -32,7 +32,7 @@ from pathlib import Path
 import random
 from statistics import median
 
-from tables import OS, ROWS, TABLE_OF, TABLE_TITLES
+from tables import ROWS, TABLE_OF, TABLE_TITLES
 
 ITERATIONS = 10_000
 SEED = 311
@@ -164,8 +164,7 @@ def text(after, before=None):
 
     lines = []
     for table, entry in after.items():
-        heading = "Headline: " if table == OS else ""
-        lines.append(f"{heading}{TABLE_TITLES[table]}: geomean {entry['geomean']:.3f}"
+        lines.append(f"{TABLE_TITLES[table]}: geomean {entry['geomean']:.3f}"
                      f"{span(entry['interval'])}, median {entry['median']:.3f}, "
                      f"{len(entry['rows'])} rows")
         for row_id, row in entry["rows"].items():

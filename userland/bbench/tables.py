@@ -139,12 +139,15 @@ TABLE_TITLES = {
 TABLE_OF = {
     **dict.fromkeys(("process.fork-exec", "process.getpid", "memory.anonymous-touch",
                      "memory.anonymous-touch-descending", "memory.driver-map-touch",
-                     "memory.copy-bytes", "memory.malloc-1t", "memory.malloc-4t",
                      "disk.sequential-write", "disk.sequential-read", "disk.small-files-sync",
                      "disk.walk", "disk.walk-teardown", "disk.fsync",
                      "network.tcp-guest-to-host", "network.tcp-host-to-guest"), OS),
     **dict.fromkeys((row.id for row in ROWS if row.id.startswith("ssh.")
                      and row.id != "ssh.round-trip"), COMPUTE),
+    # Each system's own libc does this work in user space: glibc's malloc and memcpy
+    # on Linux, libbreenix-libc's on Breenix. Their pages are faulted in before the
+    # timer starts.
+    **dict.fromkeys(("memory.copy-bytes", "memory.malloc-1t", "memory.malloc-4t"), COMPUTE),
     **dict.fromkeys((row.id for row in ROWS if row.id.startswith("compile.")), TOOLCHAIN),
     "process.rustc-first-output": TOOLCHAIN,
     **dict.fromkeys(("ssh.round-trip", "network.scp-upload", "network.scp-download"), SSH),

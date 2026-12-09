@@ -436,8 +436,8 @@ row, and `test_geomean` fails when a row has no table.
 
 | Table | Rows | In the headline |
 | --- | --- | --- |
-| OS | process: fork-exec, getpid; memory: anonymous-touch, anonymous-touch-descending, driver-map-touch, copy-bytes, malloc-1t, malloc-4t; disk: sequential-write, sequential-read, small-files-sync, walk, walk-teardown, fsync; network: tcp-guest-to-host, tcp-host-to-guest | Yes: its geomean is the headline |
-| User-space compute | ssh.aes256-gcm-oz, -o3, ssh.hmac-sha256-oz, -o3 | No |
+| OS | process: fork-exec, getpid; memory: anonymous-touch, anonymous-touch-descending, driver-map-touch; disk: sequential-write, sequential-read, small-files-sync, walk, walk-teardown, fsync; network: tcp-guest-to-host, tcp-host-to-guest | Yes: its geomean is the headline |
+| User-space compute | ssh.aes256-gcm-oz, -o3, ssh.hmac-sha256-oz, -o3; memory.copy-bytes, memory.malloc-1t, memory.malloc-4t | No |
 | Toolchain | the nine compile rows, process.rustc-first-output | No |
 | SSH stack | ssh.round-trip, network.scp-upload, network.scp-download | No |
 | Phases | disk.create, disk.stat, disk.unlink, memory.driver-mmap, memory.driver-touch | No |
@@ -448,8 +448,10 @@ row per distinct measurement: a row whose timed window lies inside another OS ro
 window is reported among the phases, not counted again (driver-mmap and driver-touch
 lie inside driver-map-touch; create, stat and unlink inside small-files-sync, and
 they end before the work they cause). Rows that compare toolchains (each system's
-own compiler, std and linker), user-space crypto, or the SSH servers (OpenSSH with
-PAM against bsshd) report in their own tables. `memory.copy` (retired) and
+own compiler, std and linker), user-space code (the crypto, and the libc's malloc
+and memcpy that copy-bytes and the malloc rows time: glibc's on Linux,
+libbreenix-libc's on Breenix), or the SSH servers (OpenSSH with PAM against bsshd)
+report in their own tables. `memory.copy` (retired) and
 `network.bsync-upload` (R240 only) report in no table.
 
 ```sh
