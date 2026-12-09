@@ -836,6 +836,40 @@ with 5 pairs (`rig-check-7.md`). Lane: `fs/breenfs-front-5-20261208`, ready PR #
   6.8-15 us: 25 of 40 before, 0 of 40 after (slowest 6.63 us). Left in create's ratio: the fast
   samples' own cost, 5.75 us against Linux's 4.18, in the create's stages and the write.
 
+## DEV-310(4) round, rig check 8 (2026-12-08)
+
+Brief: attribute what the 1 GiB sequential writer and its final fsync wait for, fix the largest
+cause, and measure with paired rows (`rig-check-8.md`). Lane: `fs/breenfs-front-6-20261208`,
+draft PR #3639 at 23e768aa9.
+
+- **Attribution** (rc8 cache: `deltas8.py`; profile kernel of main 00e8d0eaa, 4 samples, one
+  hold). The writer waits for the dirty limit (82-293 ms of 101-313 ms), which waits for the
+  commit worker: 8 serial publications at 336-584 ms per GiB, 2.8-5.0 times the writer's own
+  time. The worker's largest phase is the device (`write-cached` 147-368 ms); then
+  `drain-dirty` 104-154 and `prepare-files` 61-67. Space waits (18.0-19.3 ms, 2 per sample) are
+  a `front_data_grant` pricing defect. The final fsync (40-78 ms) waits for the install of the
+  generation holding the file's last pages, because 1 GiB is past the journal's 2 MiB limit.
+  My predictions that the drain outweighs the device, and of one space wait per sample, were
+  wrong.
+- **Fix 8** (7af1a8a83): `front_data_grant` prices the write's `new_pages`. **Fix 7**
+  (43babf0dc, bac0abd4c): the drain stages each run once, filling the staging block from the
+  frames (`stage_runs_shared`, `write_checkpoint_filled`). Host tests: the stream pricing test
+  fails on the old code; a staged run splits across fragmented free space and reads back.
+- **Simulator A/B** (4 pairs, loaded host): drain about a tenth shorter, writer wait -40 ms,
+  final fsync +50 ms; the row does not move.
+- **Rig check 8** (sitting a, 20:56 ET, 00e8d0eaa against bac0abd4c, 6 pairs). Paired medians
+  [95%]: sequential-write 1.179 [1.114, 1.350] -> 1.170 [1.027, 1.224], sequential-read 0.991
+  -> 0.987, fsync 0.262 -> 0.265, no change; create 1.402 [1.353, 1.516] -> 1.286 [1.220,
+  1.321], moved down, mostly on the Linux side (Linux 44.84 -> 49.49 ms, Breenix 65.36 ->
+  63.34 ms), not attributed to these fixes.
+- **Next decision:** the stream is bound by the worker's serial device phase. Overlapping its
+  device writes with drain and preparation (asynchronous virtio submission, or a writing stage)
+  is a structural change beyond the round's brief.
+- **Checks at the merge of main (79500c2ab).** breenfs-host-tests 522, 0 failed; six builds 0
+  warnings; stack budgets pass; crash full 0 failed of 11,113. vfs-host-tests had 3 failures
+  from one race between test threads (the op 6 test asserted a release another thread
+  declined), fixed in 80551c1f9: 741 passed, 0 failed.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
