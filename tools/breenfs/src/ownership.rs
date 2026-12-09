@@ -266,6 +266,10 @@ pub(super) fn owners(
         writeln!(out, "space-node")?;
         return Ok(());
     }
+    if allocation_kind == format::REF_KIND_JOURNAL {
+        writeln!(out, "journal")?;
+        return Ok(());
+    }
     let mut lines = BTreeSet::new();
     let mut level = None;
     let mut corrupt = false;

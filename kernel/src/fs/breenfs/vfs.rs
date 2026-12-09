@@ -1298,12 +1298,15 @@ struct MountState<W: Wait + 'static> {
     reservations: SharedLedger,
     grants: Grants,
     metadata_reserved: u64,
-    // The share of `metadata_reserved` that is the frozen generation's: the
-    // debt its front-end list added to the scratch fork when a settle
-    // applied it there (`front_materialize`). N's publication does that
-    // work and N's grants carry it, so the open generation's edits are not
-    // charged it; it leaves the reserved count when N's changes land.
-    front_frozen_reserved: u64,
+    // The share of `metadata_reserved` that is the scratch fork's estimate
+    // of the front-end lists a settle applied there (`front_materialize`):
+    // the frozen list's debt, which N's publication does and N's grants
+    // carry, and the open list's at the fork's per-orphan estimate, whose
+    // work the open list's front-end grants priced. The open generation's
+    // edits are not charged it; it leaves the reserved count when N's
+    // changes land, and `front_landed` charges what N's installed trees
+    // still say is owed.
+    fork_reserved: u64,
     first_write_space: u64,
     // SPACE funded independently of the FS allocations the scratch log owes.
     replay_space: u64,
@@ -2478,23 +2481,32 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.front_apply_frozen()?;
         // While N is frozen, N+1's replay record takes each change, as a tree
         // edit's own record would; its journal record is written already.
-        self.make_room(self.front_deferred.len())?;
-        let mut list = core::mem::take(&mut self.front_deferred);
+        // The log reserves at most a page at a time (`ReplayLog::make_room`),
+        // so the list goes a page at a time: room, then the page's changes.
+        // Neither conversion of the list allocates.
+        let mut list = VecDeque::from(core::mem::take(&mut self.front_deferred));
         let mut applied = 0;
         let mut result = Ok(());
-        for change in &list {
-            preemption_point();
-            if let Err(error) = change.replay(&mut self.files) {
+        while !list.is_empty() && result.is_ok() {
+            let page = list.len().min(REPLAY_PAGE_RECORDS);
+            if let Err(error) = self.make_room(page) {
                 result = Err(error);
                 break;
             }
-            applied += 1;
-        }
-        for change in list.drain(..applied) {
-            self.log_change(change);
+            for _ in 0..page {
+                let Some(change) = list.pop_front() else { break; };
+                preemption_point();
+                if let Err(error) = change.replay(&mut self.files) {
+                    list.push_front(change);
+                    result = Err(error);
+                    break;
+                }
+                self.log_change(change);
+                applied += 1;
+            }
         }
         self.front_cancelled = list.iter().filter(|change| matches!(change, Change::Cancelled)).count();
-        self.front_deferred = list;
+        self.front_deferred = Vec::from(list);
         super::front::counters::add(&super::front::counters::MATERIALIZED_CHANGES, applied as u64);
         result?;
         super::front::counters::add(&super::front::counters::MATERIALIZED, 1);
@@ -3755,36 +3767,62 @@ impl<W: Wait> MountState<W> {
     }
     /// Settle the front end (`OpenFiles::front_materialize`). The debt the
     /// frozen generation's list adds to the scratch fork is N's: it counts
-    /// as reserved until N's changes land (`front_frozen_reserved`), so the
+    /// as reserved until N's changes land (`fork_reserved`), so the
     /// open generation's next tree edit is not charged it (DEV-307(4)).
+    ///
+    /// The open list's own changes, applied on the fork, are counted the
+    /// same way (DEV-308(3)). The fork prices each of their orphans at the
+    /// per-orphan estimate, 72 blocks a level-one unlink, because N's
+    /// preparation can still add nodes to the trees the cleanup will run
+    /// on; the front end's grants, which stay retained, priced that work on
+    /// the nodes it can copy. Charged to the tree edit that settled (bbench's
+    /// rmdir of its sample directory), it held 0.9-1.0 M blocks of grant
+    /// while N prepared, and creates were refused space until N installed.
     fn front_materialize(&mut self) -> Result<(), ops::Error> {
         if self.files.front_frozen_unapplied() {
             let before = self.metadata_debt(self.replay_space, true);
             let applied = self.files.front_apply_frozen();
-            if let (Ok(before), Ok(after)) = (before, self.metadata_debt(self.replay_space, true)) {
-                let owed = after.saturating_sub(before);
-                self.metadata_reserved = self.metadata_reserved.saturating_add(owed);
-                self.front_frozen_reserved = self.front_frozen_reserved.saturating_add(owed);
-            }
+            self.fork_owes(before);
             applied?;
         }
-        self.files.front_materialize()
+        let before = self.files.files.is_scratch().then(|| self.metadata_debt(self.replay_space, true));
+        let applied = self.files.front_materialize();
+        if let Some(before) = before {
+            self.fork_owes(before);
+        }
+        applied
+    }
+    /// Count the rise of the fork's debt since `before` as reserved and as
+    /// the fork's share (`fork_reserved`).
+    fn fork_owes(&mut self, before: Result<u64, ops::Error>) {
+        if let (Ok(before), Ok(after)) = (before, self.metadata_debt(self.replay_space, true)) {
+            let owed = after.saturating_sub(before);
+            self.metadata_reserved = self.metadata_reserved.saturating_add(owed);
+            self.fork_reserved = self.fork_reserved.saturating_add(owed);
+        }
     }
     /// N's front-end changes are in the open view's tree, which is N's next
-    /// view now: N's share leaves the reserved count. An open-generation
+    /// view now: the fork's share leaves the reserved count. An open-generation
     /// edit of a node N's list had already copied on the fork was priced
     /// without that node, and N+1's replay copied it in N+1's own
     /// transaction (#3628 review Minor), so the shortfall against the
-    /// landed debt, up to N's share, is charged here; N+1 does not freeze
+    /// landed debt, up to the share, is charged here; N+1 does not freeze
     /// with grants short of it. Refused, the next admission collects it.
+    /// The landed debt is priced as an admission prices it, with the
+    /// orphans' cleanup under N's installed trees' topology bound, since
+    /// the share holds the open list's orphans at the fork's per-orphan
+    /// estimate. When that walk's read is refused, landing charges no grant:
+    /// the settled estimate would record the per-orphan price as the
+    /// orphans' (`OrphanReach.priced`), which a later walk keeps, and the
+    /// next admission would be refused space for it (#3633 review).
     fn front_landed(&mut self) {
         self.files.front_landed();
-        let share = core::mem::take(&mut self.front_frozen_reserved);
+        let share = core::mem::take(&mut self.fork_reserved);
         self.metadata_reserved = self.metadata_reserved.saturating_sub(share);
         if share == 0 {
             return;
         }
-        let Ok(debt) = self.metadata_debt(self.replay_space, true) else { return; };
+        let Ok(debt) = self.metadata_debt(self.replay_space, false) else { return; };
         let short = debt.saturating_sub(self.metadata_reserved).min(share);
         if short == 0 || self.grants.try_reserve(1).is_err() {
             return;
@@ -5713,7 +5751,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 reservations: SharedLedger(ledger),
                 grants: Grants::default(),
                 metadata_reserved: 0,
-                front_frozen_reserved: 0,
+                fork_reserved: 0,
                 first_write_space: 0,
                 replay_space: 0,
                 drain_growth: 0,
@@ -5895,6 +5933,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         super::front::counters::add(&super::front::counters::WAITS, 1);
         let observed = self.inner.signal.epoch();
         drop(state);
+        #[cfg(feature = "profile")]
+        let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::FrontFull);
         self.await_publication(cost, observed)
     }
     fn foreground_lock_raw(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
@@ -6013,10 +6053,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             -> Result<u64, Errno>,
     ) -> Result<u64, Errno> {
         let mut first = None;
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::Lap::start();
         loop {
             let start = cookie;
             let mut pass = Plain {
                 run: |_: &Self, state: &mut MountState<W>| {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::WORK_DENTS_W_ENTER);
                 let mut batch: Vec<(u64, NodeKind, u64, usize)> = Vec::new();
                 let mut names = Vec::new();
                 let mut bytes = 0;
@@ -6042,12 +6086,16 @@ impl<W: Wait + 'static> BreenFs<W> {
                     batch.push((entry.ino, entry.kind, next, entry.name.len()));
                     Ok(true)
                 })?;
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::WORK_DENTS_W_WALK);
                 Ok((batch, names, end, more, state.metadata_edits))
                 },
                 reflects_touches: false,
                 front_aware,
             };
             let (batch, names, end, more, edits) = self.passes(&mut pass)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_DENTS_W_LEAVE);
             if first.is_some_and(|first| first != edits) {
                 return Ok(cookie);
             }
@@ -6061,6 +6109,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 cookie = next;
             }
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_DENTS_W_SINK);
             if !more {
                 return Ok(end);
             }
@@ -7027,6 +7077,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
             }
             let _wait = self.inner.costs.span(cost, CostPhase::Wait);
+            #[cfg(feature = "profile")]
+            let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Dirty);
             pool.progress.wait(progress, None)?;
         }
     }
@@ -7178,11 +7230,15 @@ impl<W: Wait + 'static> BreenFs<W> {
                         self.inner.worker_deferred.store(true, Ordering::Release);
                         return Err(Errno(EAGAIN));
                     }
+                    #[cfg(feature = "profile")]
+                    let site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::ReleaseBusy);
                     if pending {
                         self.mutation_wait(cost, observed, None)?;
                     } else if !can_replay {
                         self.await_publication(cost, observed)?;
                     }
+                    #[cfg(feature = "profile")]
+                    drop(site);
                     state = readmit()?;
                     continue;
                 }
@@ -7199,7 +7255,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 self.note_refusal(&state, cost, state.durable.generation.saturating_add(1), Some(denial));
                 let observed = self.inner.signal.epoch();
                 drop(state);
-                self.mutation_wait(cost, observed, None)?;
+                {
+                    #[cfg(feature = "profile")]
+                    let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Space);
+                    self.mutation_wait(cost, observed, None)?;
+                }
                 state = readmit()?;
                 continue;
             }
@@ -7249,6 +7309,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 drop(state);
                 let signal = &self.inner.signal;
                 signal.worker.wake();
+                #[cfg(feature = "profile")]
+                let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Space);
                 loop {
                     let observed = signal.epoch();
                     if let Some(result) = waiter.result() {
@@ -7274,7 +7336,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let requested = !state.reservation_pressure;
                 state.reservation_pressure = true;
                 drop(state);
-                self.await_publication(cost, observed)?;
+                {
+                    #[cfg(feature = "profile")]
+                    let _site = mutation_cost::wait_site(cost, mutation_cost::WaitSite::Space);
+                    self.await_publication(cost, observed)?;
+                }
                 #[cfg(test)]
                 admission.pressure(requested);
                 state = readmit()?;
@@ -8100,6 +8166,19 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Err(error) => return refused(state, error),
             }
             _publication = self.inner.costs.span(CostOp::Commit, CostPhase::Publication);
+            #[cfg(feature = "profile")]
+            mutation_cost::freeze(mutation_cost::Freeze {
+                deadline: now_ns >= state.policy.deadline(),
+                background,
+                requested: fsync,
+                front_request: state.files.front_live() >= FRONT_REQUEST,
+                grants_due: state.open_grants_due(),
+                reservation_pressure,
+                pressure,
+                orphans,
+                moved: state.files.front_live() as u64,
+                dirty_bytes: state.dirty_bytes,
+            });
             #[cfg(test)] { _cache_cleanup = publication_phases::CacheCleanup::new(); }
             #[cfg(test)]
             measurement::prepared(force || reservation_pressure, pressure);
@@ -9211,7 +9290,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     space_growth_bytes: node_bytes + dirty_blocks * 41 + 341 }
             });
         state.metadata_reserved = 0;
-        state.front_frozen_reserved = 0;
+        state.fork_reserved = 0;
         state.first_write_space = 0;
         state.replay_space = 0;
         let unchanged = state.fresh && dirty_blocks == 0;
@@ -11011,7 +11090,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 };
                 match self.front_create_open(state, dir, name, check, prepare)? {
                     FrontStep::Done(result) => return result,
-                    FrontStep::Declined(state) => break self.front_settled(state)?,
+                    FrontStep::Declined(state) => {
+                        #[cfg(test)]
+                        super::preempt::context::observe(super::preempt::context::Event::FrontDeclined);
+                        break self.front_settled(state)?;
+                    }
                     FrontStep::Full(state) => self.front_await_freeze(state, CostOp::Create)?,
                 }
             }

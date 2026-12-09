@@ -194,8 +194,14 @@ struct NameSet {
     revision: AtomicU64,
     // Each bucket's ways. It lives beside the lock rather than in the page,
     // so a probe loads it with the lock instead of after the page pointer.
-    // Only written under `state`. Only two directory pins can share a
-    // bucket. Files use its first way.
+    // Only written under `state`. Each entry packs a bucket's first way
+    // (low nibble) and second way (high nibble); the second is vacant
+    // whenever the first is. Either way can hold a file or a directory, in
+    // either order: a colliding file's fill keeps a file in the first way
+    // and takes a free way as the second (`file_fill_way`), a directory fill
+    // can replace a file in either way (`directory_fill_way`), and retiring
+    // the first way moves the second up (`Ways::remove`). A bucket holds at
+    // most two directories, since a set has two directory pins.
     index: [AtomicU8; NAME_INDEX],
 }
 
@@ -325,11 +331,13 @@ impl Ways<'_> {
         if self.bindings[way].as_ref().is_some_and(&mut matches) {
             return Some(way);
         }
-        if allow_alias {
-            let alternate = self.alternate_way(bucket)?;
-            if self.bindings[alternate].as_ref().is_some_and(matches) {
-                return Some(alternate);
-            }
+        // The second way holds a directory or, since a file fill keeps a
+        // colliding file there (`file_fill_way`), a file. A caller that
+        // cannot name a directory skips only a directory there.
+        let alternate = self.alternate_way(bucket)?;
+        let binding = self.bindings[alternate].as_ref()?;
+        if (allow_alias || matches!(binding.child, Handle::File(_))) && matches(binding) {
+            return Some(alternate);
         }
         None
     }
@@ -396,8 +404,15 @@ impl Ways<'_> {
                 return way;
             }
         }
-        // Reuse a file's bucket when different name types collide.
-        let file = self.way(bucket).filter(|&way| !self.directory_ways.contains(&(way as u8)));
+        // Reuse a file's bucket when different name types collide. A file can
+        // hold the second way behind a directory (`file_fill_way` keeps a
+        // colliding file there, and `remove` moves the second way up), and
+        // `insert` needs that way vacant.
+        let pins = *self.directory_ways;
+        let file = [self.way(bucket), self.alternate_way(bucket)]
+            .into_iter()
+            .flatten()
+            .find(|&way| !pins.contains(&(way as u8)));
         if let Some(lru) = Self::decode_way(self.directory_ways[1]) {
             if let Some(file) = file {
                 self.remove(lru);
@@ -420,6 +435,21 @@ impl Ways<'_> {
             return Some(self.file_or_free_way(next_way));
         };
         if !self.directory_ways.contains(&(way as u8)) {
+            // The name's own file binding, current or not, is replaced in place.
+            let own = self.find_way(bucket, true, |entry| entry.names(parent, name))
+                .filter(|&own| !self.directory_ways.contains(&(own as u8)));
+            if let Some(own) = own {
+                return Some(own);
+            }
+            // Another file of this view holds the bucket's first way. Keep it
+            // and take a free way as the bucket's second, if both are free:
+            // a full set still replaces the first way's file.
+            let other_file = self.bindings[way].as_ref().is_some_and(|entry| entry.view == view);
+            if other_file && self.alternate_way(bucket).is_none() {
+                if let Some(free) = self.bindings.iter().position(Option::is_none) {
+                    return Some(free);
+                }
+            }
             return Some(way);
         }
         if self.find_way(bucket, true, |entry| {
@@ -702,8 +732,8 @@ impl PathCache {
 
     /// Called under backend exclusion before an entry can cease to name its
     /// old child. For rmdir, release the cache's own pin before counting the
-    /// application's directory references. File unlink can skip the second
-    /// index position, which can only contain a directory.
+    /// application's directory references. File unlink skips a directory in
+    /// the second index position, not a file.
     pub(crate) fn invalidate_name(&self, dir: u64, name: &[u8], allow_directory_alias: bool) {
         #[cfg(test)]
         work_test::record(work_test::Work::RetireName(dir));
@@ -1375,16 +1405,23 @@ fn fill_name(
     work_test::record(work_test::Work::FillName(node.ino));
     #[cfg(test)]
     cost_test::record(cost_test::Event::Fill);
+    // A profile kernel counts the fills dropped and the bindings replaced.
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    use crate::profile::{work_count as note, WORK_NAME_EVICT_BUCKET, WORK_NAME_EVICT_SET, WORK_NAME_FILL_SKIP};
     let (slot, bucket) = parent.name(name);
     let mut state = slot.lock(bucket);
     if state.page.is_none() {
         drop(state);
         let Some(_allocating) = Allocating::begin() else {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            note(WORK_NAME_FILL_SKIP);
             return;
         };
         let Ok(page) = Page::try_new(NamePage {
             bindings: [const { None }; NAME_WAYS],
         }) else {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            note(WORK_NAME_FILL_SKIP);
             return;
         };
         state = slot.lock(bucket);
@@ -1400,16 +1437,24 @@ fn fill_name(
         let directory = kind == NodeKind::Directory;
         let next_way = state.next_way;
         let Some(mut ways) = state.ways() else {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            note(WORK_NAME_FILL_SKIP);
             return;
         };
         let way = if directory {
             ways.directory_fill_way(bucket, parent, name, next_way)
         } else {
             let Some(way) = ways.file_fill_way(bucket, parent, name, view, next_way) else {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                note(WORK_NAME_FILL_SKIP);
                 return;
             };
             way
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        if let Some(old) = ways.bindings[way].as_ref().filter(|old| !old.names(parent, name)) {
+            note(if usize::from(old.bucket) == bucket { WORK_NAME_EVICT_BUCKET } else { WORK_NAME_EVICT_SET });
+        }
         ways.remove(way);
         let child = if directory {
             Handle::Directory(node.clone())
@@ -1429,5 +1474,8 @@ fn fill_name(
             child,
         });
         state.next_way = (way + 1) % NAME_WAYS;
+    } else {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        note(WORK_NAME_FILL_SKIP);
     }
 }

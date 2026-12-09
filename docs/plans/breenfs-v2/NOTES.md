@@ -797,6 +797,44 @@ draft PR #3633 at 23fd59656.
   of 40 before (24.7-25.6 us with about 680 device writes), 0 of 40 after (slowest 8.38 us).
   The tail is gone but a round's median does not see it, so the PR is a draft. Left: a 6.8-15
   us group (10 of 40 after, 5 before) with no checkpoint write in the sample, not attributed.
+- **DEV-309(4).** Fix 4 was built to move the tail, so the tail count (6 of 40 above 15 us before, 0 of 40 after) is its proof: origin/main
+  (#3632) merged in without conflicts and the PR marked ready for an independent review of the
+  space accounting and ENOSPC. Next: attribute the 6.8-15 us group, which now sets create's
+  median.
+- **Replay room for a long open list (found by fix 4's host test).** The default host run
+  (debug assertions on) failed `a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks`
+  at `ReplayLog::make_room`'s one-page assertion: `OpenFiles::front_materialize` asked for room
+  for the whole open list (1,025 unlinks) while N was frozen. In a release kernel the records
+  past the first page were pushed without a reservation, so a refused page allocation there
+  panicked instead of refusing before the view changed (E1-15). The settle now reserves and
+  applies a page at a time. The merge of main did not touch these lines.
+
+## DEV-309(4) round, rig check 7 (2026-12-08)
+
+Brief: attribute the 6.8-15 us middle group of creates, fix its largest cause, and measure the fix
+with 5 pairs (`rig-check-7.md`). Lane: `fs/breenfs-front-5-20261208`, ready PR #3635 at 4b1c6238a.
+
+- **Attribution** (rc7 cache: `ana7.py`, `full7.py`). Two scratch kernels in one hold: the
+  production kernel with `attr7_*` counters (run A) and the profile-feature kernel (run B). In
+  run A, 20 of 40 samples carry two full-list waits each and 20 carry none (medians 7.52 and
+  5.57 us per create); the wait holds 101% of the middle group's 1,950 ns excess, the create's
+  stages 3%, the lock wait -6%. Run B's `create.wait-front-full` holds 93%. My prediction (a
+  pending frozen generation, at least 60% in the create's stages) was wrong: N+1's replay onto
+  installed N runs for 82% of the group's creates, holds off the freeze, and two deferred
+  changes per file reach FRONT_MAX at file 8,192.
+- **Fix 6** (e068f2fd4). An inode edit of a file whose birth holds no edits rewrites its deferred
+  create as `Change::Born`, applied by `Files::create_born`; the journal keeps each edit's own
+  record (design 7.3). Host test `a_written_files_inode_edit_is_folded_into_its_deferred_create`
+  fails with folding off. The ENOSPC case `front-cancel` now expects a create with eight appends
+  to cancel (a9953a6c0).
+- **Checks at e068f2fd4.** breenfs-host-tests 516 passed, 0 failed; vfs-host-tests 736, 0; six
+  kernel builds 0 warnings; stack budgets pass; crash full 0 failed in 11,113, faults 0, ENOSPC 0
+  after the case change.
+- **Rig check 7** (sitting p, 18:55 ET, origin/main d0926f0a8 against a9953a6c0, 5 pairs).
+  Paired medians [95%]: create 1.869 [1.526, 1.964] -> 1.379 [1.275, 1.428], moved down;
+  unlink 0.848 -> 0.857, stat 1.064 -> 1.119, fsync 0.163 -> 0.267, no change. Creates at
+  6.8-15 us: 25 of 40 before, 0 of 40 after (slowest 6.63 us). Left in create's ratio: the fast
+  samples' own cost, 5.75 us against Linux's 4.18, in the create's stages and the write.
 
 ## Findings carried from closed issues
 

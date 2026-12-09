@@ -53,6 +53,11 @@ PREPARE_RESERVE = 20 * 1024
 # runs (OrderedMap<u64, StagedRun>), LLVM inlines this path's instance, with
 # FrozenCommit::prepare, into write_prepared, whose frame then holds both
 # (issue #3627). commit_prepared_files is the next caller out.
+# The leaf's own direct calls run while its frame is live, so this budget
+# also walks the heaviest direct-call chain below the leaf (`below=True`),
+# panics left out; the page covers only the indirect calls. #3631 review:
+# write_prepared's 7,088-byte frame calls Superblock::encode (4,144 bytes)
+# directly, which the page alone did not cover.
 ORPHAN_RECOVERY = "kernel::fs::breenfs::recover::reclaim_orphans::"
 ORPHAN_WRITE_LEAF = (
     "kernel::fs::breenfs::commit::PreparedCommit::write_direct::",
@@ -173,6 +178,41 @@ def chain_to(prologues, calls, root, leaf):
     return walk(root)
 
 
+def heaviest_below(graph, function):
+    """The direct-call chain below `function` (excluding it) whose prologue frames sum highest.
+
+    Panic functions are left out, and a call back into a function already on
+    the chain ends that branch. Returns (total, [(frame, function), ...]);
+    (0, []) for a function with no direct callees.
+    """
+    prologues, calls = graph
+    frames, best = {}, {}
+
+    def frame(name):
+        if name not in frames:
+            frames[name] = frame_size("\n".join(prologues[name]), required=False)
+        return frames[name]
+
+    def walk(name, open_calls):
+        if name in best:
+            return best[name]
+        open_calls.add(name)
+        heaviest = (0, [])
+        # Sorted: with cycles cut, the memoized sums depend on visit order.
+        for callee in sorted(calls[name]):
+            if callee in prologues and callee not in open_calls and "panic" not in callee:
+                found = walk(callee, open_calls)
+                if found[0] > heaviest[0]:
+                    heaviest = found
+        open_calls.discard(name)
+        best[name] = (frame(name) + heaviest[0], [(frame(name), name)] + heaviest[1])
+        return best[name]
+
+    sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
+    total, chain = walk(function, set())
+    return total - frame(function), chain[1:]
+
+
 def check(kernel, objdump, path):
     def dump(*args):
         return subprocess.check_output([objdump, *args, str(kernel)], text=True)
@@ -189,7 +229,7 @@ def check(kernel, objdump, path):
 
     over = []
 
-    def budget(name, stack_size, root, leaves, reserve, *, via=None, min_free=0):
+    def budget(name, stack_size, root, leaves, reserve, *, via=None, min_free=0, below=False):
         if via is not None:
             _, prefix = heaviest_chain(graph, root, (via,))
             root = via
@@ -198,6 +238,10 @@ def check(kernel, objdump, path):
         total, chain = heaviest_chain(graph, root, leaves)
         total += sum(size for size, _ in prefix[:-1])
         chain = prefix[:-1] + chain
+        if below:
+            extra, tail = heaviest_below(graph, chain[-1][1])
+            total += extra
+            chain += tail
         used = total + reserve
         free = stack_size - used
         report = (f"{name}: {used} bytes of {stack_size} used, {free} bytes free "
@@ -216,7 +260,7 @@ def check(kernel, objdump, path):
         budget("early BreenFS single-root recovery", boot_size, BOOT_ROOT, SINGLE_ROOT_LEAF, 272 + 16384)
         budget("early BreenFS orphan preparation", boot_size, BOOT_ROOT, PREPARE_LEAF, 272 + PREPARE_RESERVE)
         budget("early BreenFS multi-ROOT orphan write", boot_size, BOOT_ROOT, ORPHAN_WRITE_LEAF,
-               272 + 4096, via=ORPHAN_RECOVERY)
+               272 + 4096, via=ORPHAN_RECOVERY, below=True)
     if path in ("both", "publication"):
         # ARM64 kernel_stack.rs gives the worker 128 KiB. Leave a page for
         # the allocator below the space copy, the thread entry and its trap
