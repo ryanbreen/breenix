@@ -269,7 +269,11 @@ and compare timestamps for the same case and sample ordinal.
 After each QMP resume, a guest runs `--warmup` untimed samples (default 3) of
 each row before that row's timed samples in the round, the same count on both
 guests and in each pair (`test_rig.ResumeWarmup`). Their receipts go to `<system>/warmup/` in the run
-directory, which no series or paired ratio reads. The self-host builds, the
+directory, which no series or paired ratio reads. When a warm-up fails, the
+guest runs no further warm-ups of that row in the round, and each of the row's
+timed samples in the round records the warm-up error in place of a run, so
+`paired_rows` drops those ordinals on both guests rather than pairing samples
+with different warm-up histories. The self-host builds, the
 Cargo no-op row (whose seed build is already its warm-up) and the host-driven
 network case take no warm-up samples. The sidecars record the count
 (`resumeWarmup` on both, `paired.warmupSamples` on Breenix's), and the series

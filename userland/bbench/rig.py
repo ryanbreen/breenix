@@ -922,7 +922,7 @@ class Rig:
             "fsync": lambda: ["fsync", 32],
         }[case]()
 
-    def sample(self, case, number, system):
+    def sample(self, case, number, system, warmup=None):
         guest = self.guests[system]
         name = f"{self.args.run}-{case}-{number}"
         timing = f" dispatch_ns={time.monotonic_ns()}" if getattr(self.args, "paired", False) else ""
@@ -948,7 +948,6 @@ class Rig:
                                                   check=False).returncode != 0:
                     self.restart(system)
             return
-        warmup = None
         if case == "cargo-noop":
             seed = f"{self.args.run}-noop-seed"
             if number == 1:
@@ -976,7 +975,9 @@ class Rig:
 
     def warm_up(self, case, pair, system):
         """Run the round's untimed warm-up samples of `case` on `system`, just resumed.
-        Their receipts go to `warmup/`, which no series reads."""
+        Their receipts go to `warmup/`, which no series reads. Returns why a warm-up
+        failed, or None: after a failure the round's timed samples would start from a
+        different warm-up history than the other guest's, so none of them is timed."""
         count = 0 if case in NO_WARMUP else getattr(self.args, "warmup", 0)
         for index in range(1, count + 1):
             name = f"{self.args.run}-{case}-warmup-{pair}-{index}"
@@ -988,6 +989,8 @@ class Rig:
             (directory / f"{name}.json").write_text(json.dumps(receipt) + "\n")
             if receipt["error"]:
                 print(f"{system} {name} warm-up failed: {receipt['error']}", flush=True)
+                return f"resume warm-up {index} of {count} failed: {receipt['error']}"
+        return None
 
     def warmup_failure(self, system, seed):
         """Why the Cargo no-op warm-up gave no built target, from its saved receipt, or
@@ -1140,10 +1143,9 @@ class Rig:
                             last = first
                         else:
                             last = min(end, samples_for(case, count * size))
-                        if last >= first:
-                            self.warm_up(case, pair, system)
+                        warmup = self.warm_up(case, pair, system) if last >= first else None
                         for number in range(first, last + 1):
-                            self.sample(case, number, system)
+                            self.sample(case, number, system, warmup=warmup)
                     if case in NETWORK:
                         after[system] = self.tcp_counters(system)
                 if pair == count:

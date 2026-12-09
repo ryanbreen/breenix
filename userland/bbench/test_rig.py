@@ -41,10 +41,10 @@ class AlternatingSchedule(unittest.TestCase):
         bench.guests = {system: mock.Mock() for system in rig.SYSTEMS}
         bench.sample = mock.Mock()
         bench.run_paired(["bcc"])
-        self.assertEqual(bench.sample.call_args_list, [
-            mock.call("bcc", 1, "linux"), mock.call("bcc", 1, "breenix"),
-            mock.call("bcc", 6, "breenix"), mock.call("bcc", 6, "linux"),
-            mock.call("bcc", 11, "linux"), mock.call("bcc", 11, "breenix"),
+        self.assertEqual([call.args for call in bench.sample.call_args_list], [
+            ("bcc", 1, "linux"), ("bcc", 1, "breenix"),
+            ("bcc", 6, "breenix"), ("bcc", 6, "linux"),
+            ("bcc", 11, "linux"), ("bcc", 11, "breenix"),
         ])
 
     def test_samples_alternate_systems_within_every_case(self):
@@ -79,7 +79,7 @@ class AlternatingSchedule(unittest.TestCase):
                 active.remove(system)
             events.append((system, running))
 
-        def sample(case, number, system):
+        def sample(case, number, system, **_):
             self.assertEqual(active, {system})
             events.append((case, number, system))
 
@@ -109,7 +109,7 @@ class ResumeWarmup(unittest.TestCase):
         bench.tcp_counters = bench.facts = mock.Mock()
         bench.guests = {system: mock.Mock() for system in rig.SYSTEMS}
         events = []
-        bench.sample = lambda case, number, system: events.append((case, number, system))
+        bench.sample = lambda case, number, system, **_: events.append((case, number, system))
         bench.bbench = lambda system, name, words, **_: (
             events.append((name, system)) or {"sample": name, "error": None})
         bench.workload = mock.Mock(return_value=["getpid"])
@@ -134,6 +134,37 @@ class ResumeWarmup(unittest.TestCase):
             for system in rig.SYSTEMS:
                 self.assertEqual(len(list((bench.out[system] / "warmup").iterdir())), 4)
                 self.assertEqual(rig.collect_receipts(bench.out[system], ["sit"], "scp-upload"), {})
+
+    def test_a_failed_warmup_records_that_rounds_timed_samples_as_failed(self):
+        # Defect: Breenix entered a timed sample after two warm-ups and Linux after three,
+        # and paired_rows still paired them.
+        bench = rig.Rig.__new__(rig.Rig)
+        bench.args = SimpleNamespace(count=2, round_size=1, warmup=3, run="sit", paired=True)
+        bench.tcp_counters = bench.facts = mock.Mock()
+        bench.restart = mock.Mock()
+        bench.guests = {system: mock.Mock() for system in rig.SYSTEMS}
+        for guest in bench.guests.values():
+            guest.ssh.return_value.returncode = 0
+        dispatched = []
+
+        def bbench(system, name, words, **_):
+            dispatched.append((system, name))
+            failed = (system, name) == ("breenix", "sit-getpid-warmup-1-2")
+            return {"sample": name, "error": "exit status: 124" if failed else None}
+
+        bench.bbench = bbench
+        bench.workload = mock.Mock(return_value=["getpid"])
+        with tempfile.TemporaryDirectory() as temp:
+            bench.out = {system: Path(temp) / system for system in rig.SYSTEMS}
+            for directory in bench.out.values():
+                directory.mkdir()
+            bench.run_paired(["getpid"])
+            self.assertNotIn(("breenix", "sit-getpid-1"), dispatched)
+            self.assertNotIn(("breenix", "sit-getpid-warmup-1-3"), dispatched)
+            self.assertIn(("breenix", "sit-getpid-2"), dispatched)
+            receipt = json.loads((bench.out["breenix"] / "sit-getpid-1.json").read_text())
+            self.assertIn("warm-up", receipt["error"])
+            self.assertIn("exit status: 124", receipt["error"])
 
 
 class MemoryShape(unittest.TestCase):
