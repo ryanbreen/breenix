@@ -1305,27 +1305,44 @@ fn sys_unlink_from(dirfd: i32, pathname: u64) -> SyscallResult {
     use super::errno::{EISDIR, ENOENT, EPERM};
     use crate::fs::{errno::Errno, namei::{self, Last, Target}};
 
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
     let raw = match super::userptr::copy_path_bytes_from_user(pathname) {
         Ok(path) => path,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_UNL_COPY_IN);
     let start = match super::at_path::directory_start(dirfd, raw.starts_with(b"/"), super::metadata::directory) {
         Ok(start) => start,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_UNL_DIRFD);
     let cred = match current_file_credentials() {
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    let resolved = match namei::unlink_from(&raw, start, &cred, &|parent, name| {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_UNL_CREDS);
+    let walked = namei::unlink_from(&raw, start, &cred, &|parent, name| {
         parent.filesystem.unlink_file(parent.ino, name, &|attrs, owner| {
             super::fifo_policy::check_parent_access(attrs.attrs, attrs.nlink, &cred, Some(owner))
                 .map(|_| ())
                 .map_err(|errno| Errno(errno as i32))
         })
-    }) {
+    });
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_UNL_WALK);
+    let resolved = match walked {
         Ok(Some(resolved)) => resolved,
-        Ok(None) => return SyscallResult::Ok(0),
+        Ok(None) => {
+            drop(raw);
+            drop(cred);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_UNL_TAIL);
+            return SyscallResult::Ok(0);
+        }
         Err(errno) => return SyscallResult::Err(errno),
     };
     let path = resolved.virtual_path().unwrap_or("");
@@ -1543,11 +1560,15 @@ fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
     use super::errno::{EBUSY, EINVAL, ENOENT, ENOTDIR, ENOTEMPTY};
     use crate::fs::namei::{Last, Target};
 
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
     // rmdir removes the name itself: a final symlink is not followed.
     let resolved = match resolve_user_entry_at(dirfd, pathname) {
         Ok(r) => r,
         Err(e) => return e,
     };
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_RMD_RESOLVE);
 
     log::debug!("sys_rmdir: path={}", String::from_utf8_lossy(&resolved.path));
 
@@ -1574,7 +1595,11 @@ fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
         Ok(cred) => cred,
         Err(errno) => return SyscallResult::Err(errno),
     };
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_RMD_CHECKS);
     let rmdir_result = remove_entry(&resolved, true, &cred);
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_RMD_REMOVE);
 
     match rmdir_result {
         Ok(()) => {
@@ -1582,6 +1607,9 @@ fn sys_rmdir_from(dirfd: i32, pathname: u64) -> SyscallResult {
                 "sys_rmdir: successfully removed directory {}",
                 String::from_utf8_lossy(&resolved.path)
             );
+            drop(resolved);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_RMD_TAIL);
             SyscallResult::Ok(0)
         }
         Err(e) => {

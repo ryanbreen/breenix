@@ -224,47 +224,88 @@ pub const WORK_DENTS_W_ENTER: usize = WORK_CAL_PREEMPT + 46;
 pub const WORK_DENTS_W_WALK: usize = WORK_CAL_PREEMPT + 47;
 pub const WORK_DENTS_W_LEAVE: usize = WORK_CAL_PREEMPT + 48;
 pub const WORK_DENTS_W_SINK: usize = WORK_CAL_PREEMPT + 49;
+/// unlinkat without AT_REMOVEDIR, by stage (DEV-314(3)): the syscall's own
+/// steps, then its walk's, then the backend's.
+pub const WORK_UNL_COPY_IN: usize = WORK_CAL_PREEMPT + 50;
+pub const WORK_UNL_DIRFD: usize = WORK_CAL_PREEMPT + 51;
+pub const WORK_UNL_CREDS: usize = WORK_CAL_PREEMPT + 52;
+pub const WORK_UNL_WALK: usize = WORK_CAL_PREEMPT + 53;
+pub const WORK_UNL_TAIL: usize = WORK_CAL_PREEMPT + 54;
+/// unlinkat with AT_REMOVEDIR, by stage.
+pub const WORK_RMD_RESOLVE: usize = WORK_CAL_PREEMPT + 55;
+pub const WORK_RMD_CHECKS: usize = WORK_CAL_PREEMPT + 56;
+pub const WORK_RMD_REMOVE: usize = WORK_CAL_PREEMPT + 57;
+pub const WORK_RMD_TAIL: usize = WORK_CAL_PREEMPT + 58;
+/// An unlink walk (`uw`) and a plain entry walk (`ew`): the namespace
+/// view, the start's frames, the search of each directory, the terminal
+/// step, and for unlink the frames' release after the edit.
+pub const WORK_UW_VIEW: usize = WORK_CAL_PREEMPT + 59;
+pub const WORK_UW_FRAMES: usize = WORK_CAL_PREEMPT + 60;
+pub const WORK_UW_SEARCH: usize = WORK_CAL_PREEMPT + 61;
+pub const WORK_UW_LENGTH: usize = WORK_CAL_PREEMPT + 62;
+pub const WORK_UW_BACKEND: usize = WORK_CAL_PREEMPT + 63;
+pub const WORK_UW_RELEASE: usize = WORK_CAL_PREEMPT + 64;
+pub const WORK_EW_FRAMES: usize = WORK_CAL_PREEMPT + 65;
+pub const WORK_EW_SEARCH: usize = WORK_CAL_PREEMPT + 66;
+pub const WORK_EW_LOOKUP: usize = WORK_CAL_PREEMPT + 67;
+/// Directory ancestry (any walk from a held directory): bind-cover scans,
+/// each parent's number and open, the name scan in the parent, the parent
+/// recheck, the frame push, and a mount's attachment.
+pub const WORK_ANC_COVER: usize = WORK_CAL_PREEMPT + 68;
+pub const WORK_ANC_PARENT: usize = WORK_CAL_PREEMPT + 69;
+pub const WORK_ANC_OPEN: usize = WORK_CAL_PREEMPT + 70;
+pub const WORK_ANC_SCAN: usize = WORK_CAL_PREEMPT + 71;
+pub const WORK_ANC_RECHECK: usize = WORK_CAL_PREEMPT + 72;
+pub const WORK_ANC_FRAME: usize = WORK_CAL_PREEMPT + 73;
+pub const WORK_ANC_ATTACH: usize = WORK_CAL_PREEMPT + 74;
+/// BreenFS remove_entry: the mount lock (for rmdir, with the front end's
+/// settlement), the front-end unlink, rmdir's reservation, edit and release.
+pub const WORK_RE_LOCK: usize = WORK_CAL_PREEMPT + 75;
+pub const WORK_RE_FRONT: usize = WORK_CAL_PREEMPT + 76;
+pub const WORK_RE_RESERVE: usize = WORK_CAL_PREEMPT + 77;
+pub const WORK_RE_EDIT: usize = WORK_CAL_PREEMPT + 78;
+pub const WORK_RE_RELEASE: usize = WORK_CAL_PREEMPT + 79;
 /// A fork's stages in `sys_fork_aarch64`, in order (`process::stage`).
-pub const WORK_FORK_LOOKUP: usize = WORK_CAL_PREEMPT + 50;
-pub const WORK_FORK_DRAIN: usize = WORK_CAL_PREEMPT + 51;
-pub const WORK_FORK_TABLE: usize = WORK_CAL_PREEMPT + 52;
-pub const WORK_FORK_ADMIT: usize = WORK_CAL_PREEMPT + 53;
-pub const WORK_FORK_BEGIN: usize = WORK_CAL_PREEMPT + 54;
-pub const WORK_FORK_COPY: usize = WORK_CAL_PREEMPT + 55;
-pub const WORK_FORK_FINISH: usize = WORK_CAL_PREEMPT + 56;
-pub const WORK_FORK_SPAWN: usize = WORK_CAL_PREEMPT + 57;
+pub const WORK_FORK_LOOKUP: usize = WORK_CAL_PREEMPT + 80;
+pub const WORK_FORK_DRAIN: usize = WORK_CAL_PREEMPT + 81;
+pub const WORK_FORK_TABLE: usize = WORK_CAL_PREEMPT + 82;
+pub const WORK_FORK_ADMIT: usize = WORK_CAL_PREEMPT + 83;
+pub const WORK_FORK_BEGIN: usize = WORK_CAL_PREEMPT + 84;
+pub const WORK_FORK_COPY: usize = WORK_CAL_PREEMPT + 85;
+pub const WORK_FORK_FINISH: usize = WORK_CAL_PREEMPT + 86;
+pub const WORK_FORK_SPAWN: usize = WORK_CAL_PREEMPT + 87;
 /// An exec's stages in `sys_exec_aarch64`: path and argument copies, the
 /// image read, the new image's preparation, the commit, and the rest.
-pub const WORK_EXEC_ARGS: usize = WORK_CAL_PREEMPT + 58;
-pub const WORK_EXEC_IMAGE: usize = WORK_CAL_PREEMPT + 59;
-pub const WORK_EXEC_PREPARE: usize = WORK_CAL_PREEMPT + 60;
-pub const WORK_EXEC_COMMIT: usize = WORK_CAL_PREEMPT + 61;
-pub const WORK_EXEC_TAIL: usize = WORK_CAL_PREEMPT + 62;
+pub const WORK_EXEC_ARGS: usize = WORK_CAL_PREEMPT + 88;
+pub const WORK_EXEC_IMAGE: usize = WORK_CAL_PREEMPT + 89;
+pub const WORK_EXEC_PREPARE: usize = WORK_CAL_PREEMPT + 90;
+pub const WORK_EXEC_COMMIT: usize = WORK_CAL_PREEMPT + 91;
+pub const WORK_EXEC_TAIL: usize = WORK_CAL_PREEMPT + 92;
 /// An exit's stages in `sys_exit_aarch64` up to its switch away.
-pub const WORK_EXIT_ROW: usize = WORK_CAL_PREEMPT + 63;
-pub const WORK_EXIT_ROOT: usize = WORK_CAL_PREEMPT + 64;
-pub const WORK_EXIT_THREAD: usize = WORK_CAL_PREEMPT + 65;
-pub const WORK_EXIT_LAST: usize = WORK_CAL_PREEMPT + 66;
+pub const WORK_EXIT_ROW: usize = WORK_CAL_PREEMPT + 93;
+pub const WORK_EXIT_ROOT: usize = WORK_CAL_PREEMPT + 94;
+pub const WORK_EXIT_THREAD: usize = WORK_CAL_PREEMPT + 95;
+pub const WORK_EXIT_LAST: usize = WORK_CAL_PREEMPT + 96;
 /// Process reclamation: a selected receipt's bounded step (timed), receipts
 /// completed and requeued on their budget (counts), and proofs blocked by
 /// each root blocker (counts).
-pub const WORK_RECLAIM_STEP: usize = WORK_CAL_PREEMPT + 67;
-pub const WORK_RECLAIM_DONE: usize = WORK_CAL_PREEMPT + 68;
-pub const WORK_RECLAIM_REQUEUE: usize = WORK_CAL_PREEMPT + 69;
-pub const WORK_RECLAIM_EPOCH: usize = WORK_CAL_PREEMPT + 70;
-pub const WORK_RECLAIM_HARDWARE: usize = WORK_CAL_PREEMPT + 71;
-pub const WORK_RECLAIM_SHADOW: usize = WORK_CAL_PREEMPT + 72;
-pub const WORK_RECLAIM_CACHED: usize = WORK_CAL_PREEMPT + 73;
-pub const WORK_RECLAIM_LIVE_ROW: usize = WORK_CAL_PREEMPT + 74;
+pub const WORK_RECLAIM_STEP: usize = WORK_CAL_PREEMPT + 97;
+pub const WORK_RECLAIM_DONE: usize = WORK_CAL_PREEMPT + 98;
+pub const WORK_RECLAIM_REQUEUE: usize = WORK_CAL_PREEMPT + 99;
+pub const WORK_RECLAIM_EPOCH: usize = WORK_CAL_PREEMPT + 100;
+pub const WORK_RECLAIM_HARDWARE: usize = WORK_CAL_PREEMPT + 101;
+pub const WORK_RECLAIM_SHADOW: usize = WORK_CAL_PREEMPT + 102;
+pub const WORK_RECLAIM_CACHED: usize = WORK_CAL_PREEMPT + 103;
+pub const WORK_RECLAIM_LIVE_ROW: usize = WORK_CAL_PREEMPT + 104;
 /// Inside a reclaim step: the leaf audit's time, the descriptors it read
 /// and the leaves it released (counts), and the table frames' return.
-pub const WORK_RETIRE_LEAVES: usize = WORK_CAL_PREEMPT + 75;
-pub const WORK_RETIRE_ENTRIES: usize = WORK_CAL_PREEMPT + 76;
-pub const WORK_RETIRE_LEAF: usize = WORK_CAL_PREEMPT + 77;
-pub const WORK_RETIRE_TABLES: usize = WORK_CAL_PREEMPT + 78;
+pub const WORK_RETIRE_LEAVES: usize = WORK_CAL_PREEMPT + 105;
+pub const WORK_RETIRE_ENTRIES: usize = WORK_CAL_PREEMPT + 106;
+pub const WORK_RETIRE_LEAF: usize = WORK_CAL_PREEMPT + 107;
+pub const WORK_RETIRE_TABLES: usize = WORK_CAL_PREEMPT + 108;
 /// A fork's copy: the pages it shared and the child's table frames (counts).
-pub const WORK_FORK_PAGES: usize = WORK_CAL_PREEMPT + 79;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 80;
+pub const WORK_FORK_PAGES: usize = WORK_CAL_PREEMPT + 109;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 110;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -408,6 +449,36 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "dents.w.walk",
     "dents.w.leave",
     "dents.w.sink",
+    "unl.copy-in",
+    "unl.dirfd",
+    "unl.creds",
+    "unl.walk",
+    "unl.tail",
+    "rmd.resolve",
+    "rmd.checks",
+    "rmd.remove",
+    "rmd.tail",
+    "uw.view",
+    "uw.frames",
+    "uw.search",
+    "uw.length",
+    "uw.backend",
+    "uw.release",
+    "ew.frames",
+    "ew.search",
+    "ew.lookup",
+    "anc.cover",
+    "anc.parent",
+    "anc.open",
+    "anc.scan",
+    "anc.recheck",
+    "anc.frame",
+    "anc.attach",
+    "re.lock",
+    "re.front",
+    "re.reserve",
+    "re.edit",
+    "re.release",
     "fork.lookup",
     "fork.drain",
     "fork.table",

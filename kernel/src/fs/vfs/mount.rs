@@ -407,6 +407,14 @@ impl NamespaceView {
             .then_some(Entered::Virtual)
     }
 
+    /// Whether a virtual filesystem may be mounted on a name in directory
+    /// `ino` under any mount id: a copied virtual mount point in that
+    /// directory, or any table this view did not copy whole.
+    pub fn virtual_parent(&self, ino: u64) -> bool {
+        !self.complete
+            || self.virtuals[..self.virtual_count].iter().any(|((_, at), _, _)| *at == ino)
+    }
+
     /// As `covered_parent(id)`, from the live table.
     pub fn covered_parent(&self, id: usize) -> Option<InodeKey> {
         covered_parent(id)
