@@ -6,6 +6,10 @@ use core::arch::aarch64::*;
 use super::length_block;
 use crate::crypto::aes::aes256_expand_key;
 
+/// Whether this process may run AESE and PMULL, decided at run time on Breenix
+/// and Linux alike, so the same source picks the same backend on the same CPU.
+/// Breenix: its AT_HWCAP word, whose AES and PMULL bits follow the Linux
+/// ARM64 assignment (`auxv::arm`). Elsewhere: std's run-time detection.
 #[cfg(all(target_os = "breenix", feature = "std"))]
 pub(super) fn available() -> bool {
     use crate::auxv::{
@@ -21,6 +25,12 @@ pub(super) fn available() -> bool {
     let capabilities = unsafe { getauxval(AT_HWCAP) };
     let required = HWCAP_AES | HWCAP_PMULL;
     capabilities & required == required
+}
+
+#[cfg(all(not(target_os = "breenix"), feature = "std"))]
+pub(super) fn available() -> bool {
+    std::arch::is_aarch64_feature_detected!("aes")
+        && std::arch::is_aarch64_feature_detected!("pmull")
 }
 
 pub(super) struct Aes256 {

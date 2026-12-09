@@ -70,11 +70,8 @@ def guest_elves(home=rig.BREENIX_HOME, inputs=None):
     guest path they run from: the run's verified clones when `inputs` has them, else
     the build's files. The report looks these up by guest path before file name."""
     inputs = inputs or {}
-    uploads = {"bbench": rig.BREENIX_RELEASE / "bbench",
-               "bbench-exit": rig.BREENIX_RELEASE / "bbench-exit",
-               "bbench-oz": rig.BREENIX_OZ / "bbench",
-               "bbench-o3": rig.BREENIX_O3 / "bbench"}
-    return {f"{home}/bbench/bin/{name}": inputs.get(source, source) for name, source in uploads.items()}
+    return {f"{home}/bbench/bin/{name}": inputs.get(source, source)
+            for name, source in rig.BREENIX_PROBES.items()}
 
 
 def guest_paths(guest, bprof, dump):

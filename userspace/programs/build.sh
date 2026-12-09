@@ -46,8 +46,9 @@
 #   ./userspace/programs/build.sh --arch x86_64|aarch64 --kd-loader
 #     Link the ELF interpreter into target/kd (x86-64) or target/kd/aarch64.
 #   ./userspace/programs/build.sh --arch x86_64|aarch64 --bbench
-#     After an ordinary build: bbench and bbench-exit, and bbench at opt-level 3
-#     in target/bench-o3, for the QEMU bench rig (userland/bbench/RIG.md).
+#     After an ordinary build: bbench and bbench-exit (profile bbench), and bbench
+#     again with profiles bbench-oz and bbench-o3, for the QEMU bench rig
+#     (userland/bbench/RIG.md).
 
 set -e
 
@@ -642,10 +643,11 @@ build_rust_programs() (
     fi 2>&1 | sed 's/^/  /'
 )
 
-# The QEMU bench rig's binaries: bbench and bbench-exit as shipped (opt-level z, with
-# libbreenix at 3), and for the crypto rows bbench again with libbreenix at opt-level z
-# (profile bench-oz) and at opt-level 3 throughout in target/bench-o3. It reuses the
-# libc.a of an earlier ordinary build.
+# The QEMU bench rig's binaries, built with the bbench profiles the Linux guest also
+# builds with (userland/Cargo.toml): bbench and bbench-exit (opt-level z, libbreenix
+# at 3), and for the crypto rows bbench again with libbreenix at opt-level z (bbench-oz)
+# and at opt-level 3 throughout (bbench-o3). It reuses the libc.a of an earlier
+# ordinary build.
 if [[ "$BBENCH" == 1 ]]; then
     if [ ! -f "$LIBC_RELEASE_DIR/libc.a" ]; then
         echo "  ERROR: --bbench needs $LIBC_RELEASE_DIR/libc.a from an ordinary build" >&2
@@ -659,10 +661,9 @@ if [[ "$BBENCH" == 1 ]]; then
         STD_METADATA_SEED="${BREENIX_STD_METADATA_SEED:-$FORK_COMMIT}"
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS -C metadata=breenix_std_$STD_METADATA_SEED"
-        cargo build --release --target "$TARGET_JSON" --bin bbench --bin bbench-exit || exit 1
-        cargo build --profile bench-oz --target "$TARGET_JSON" --bin bbench || exit 1
-        CARGO_PROFILE_RELEASE_OPT_LEVEL=3 cargo build --release --target "$TARGET_JSON" \
-            --target-dir "$SCRIPT_DIR/target/bench-o3" --bin bbench
+        cargo build --profile bbench --target "$TARGET_JSON" --bin bbench --bin bbench-exit || exit 1
+        cargo build --profile bbench-oz --target "$TARGET_JSON" --bin bbench || exit 1
+        cargo build --profile bbench-o3 --target "$TARGET_JSON" --bin bbench
     ) 2>&1 | sed 's/^/  /'
     exit "${PIPESTATUS[0]}"
 fi

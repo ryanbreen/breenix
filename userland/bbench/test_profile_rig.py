@@ -20,8 +20,8 @@ import test_bprof_report  # scripts/profile, on the path profile_rig sets
 class GuestElvesTest(unittest.TestCase):
     def test_each_uploaded_bbench_is_named_by_its_guest_path(self):
         elves = profile_rig.guest_elves("/h")
-        self.assertEqual(elves["/h/bbench/bin/bbench"], rig.BREENIX_RELEASE / "bbench")
-        self.assertEqual(elves["/h/bbench/bin/bbench-exit"], rig.BREENIX_RELEASE / "bbench-exit")
+        self.assertEqual(elves["/h/bbench/bin/bbench"], rig.BREENIX_BBENCH / "bbench")
+        self.assertEqual(elves["/h/bbench/bin/bbench-exit"], rig.BREENIX_BBENCH / "bbench-exit")
         self.assertEqual(elves["/h/bbench/bin/bbench-oz"], rig.BREENIX_OZ / "bbench")
         self.assertEqual(elves["/h/bbench/bin/bbench-o3"], rig.BREENIX_O3 / "bbench")
 

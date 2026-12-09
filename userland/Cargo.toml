@@ -26,18 +26,39 @@ incremental = false
 [profile.release.package.libbreenix]
 opt-level = 3
 
-# bbench built twice more for the crypto rows: everything at opt-level 3, and with
-# libbreenix (the crypto) at opt-level z, the level the release profile used before
-# libbreenix moved to 3.
-[profile.bench-o3]
+# bbench's build recipe. The Linux guest builds bbench in this workspace; Breenix
+# builds it in userspace/programs, whose bbench profiles are these same tables, so
+# both systems run one recipe (DEV-311(4b); userland/bbench/test_rig.py checks
+# they match). Every setting is named, so nothing comes from either release profile.
+# bbench-oz keeps libbreenix (the crypto) at opt-level z, and bbench-o3 builds
+# everything at 3, for the crypto rows.
+[profile.bbench]
 inherits = "release"
+panic = "abort"
+opt-level = "z"
+lto = "thin"
+codegen-units = 16
+debug = false
+debug-assertions = false
+overflow-checks = false
+incremental = false
+strip = "none"
+
+[profile.bbench.package.libbreenix]
 opt-level = 3
 
-[profile.bench-oz]
-inherits = "release"
+[profile.bbench-oz]
+inherits = "bbench"
 
-[profile.bench-oz.package.libbreenix]
+[profile.bbench-oz.package.libbreenix]
 opt-level = "z"
+
+[profile.bbench-o3]
+inherits = "bbench"
+opt-level = 3
+
+[profile.bbench-o3.package.libbreenix]
+opt-level = 3
 
 [profile.dev-box]
 inherits = "release"

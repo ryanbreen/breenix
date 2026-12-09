@@ -116,6 +116,15 @@ pub static EXEC_TOTAL: TraceCounter = TraceCounter::new("EXEC_TOTAL", "Total exe
 pub static COW_FAULT_TOTAL: TraceCounter =
     TraceCounter::new("COW_FAULT_TOTAL", "Total CoW fault operations");
 
+/// Page faults that reached the mapping step (`memory::fault::mapping_fault`:
+/// private anonymous, shared-memory and file mappings), one per fault taken,
+/// whatever its outcome. A fault that maps pages ahead counts once.
+///
+/// GDB: `print MAPPING_FAULT_TOTAL`
+#[no_mangle]
+pub static MAPPING_FAULT_TOTAL: TraceCounter =
+    TraceCounter::new("MAPPING_FAULT_TOTAL", "Page faults resolved through the mapping step");
+
 /// Total idle timer ticks across all CPUs.
 ///
 /// Incremented in the timer interrupt handler when the CPU is running
