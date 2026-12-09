@@ -1017,6 +1017,32 @@ profiled). The gate boot's F4 failure is main's (#3652).
 
 Delivered as ready PR #3653.
 
+## DEV-318(2) round, rig check 12 (2026-12-09)
+
+Brief: attribute small-files' sync phase per checkpoint step, fix the largest step, and
+measure it. Measurements in `rig-check-12.md`. Lane `fs/breenfs-sync-phase-20261209`.
+
+Profile-only step timers attribute the sync to within 1.7% of `/proc/stat` busy. Of about
+155 ms, about 140 ms grows with the dirty files: drain 30.3, the unlink replay 23.9, orphan
+reclaim 23.4, allocation settle 23.0, replay of cancelled creates 9.5 and checksums 8.1. The
+freeze and the commit record take under 0.4 ms together, and device wait is about 15.6 ms of
+wall time. The sync covers the end of N, which was frozen during the creates, and N+1.
+The commit worker is busy from N's freeze to the end of the sync, so N's create replay (about
+47 ms, one staged operation per file) delays the sync too.
+
+Fixes:
+- `Files::drain_filled` drains a run as whole blocks, with the bytes past EOF written as 0, and
+  makes one inode edit (nblocks) with no read.
+- `Files::create_batch` replays runs of up to 64 deferred creates through #3653's leaf batches,
+  with the inode counter read through the staged list.
+
+Rig check 12 (6 pairs): disk.small-files-sync moved down, 3.052 to 2.515. fsync,
+sequential-write, walk-teardown and create show no change. The sync's guest CPU fell from
+155.0 to 112.5 ms. Next in size are orphan reclaim and allocation settle (about 23 ms each).
+The gate passed with main's F4 fix (#3659) merged.
+
+Delivered as ready PR #3660.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
