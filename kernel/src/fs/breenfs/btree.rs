@@ -1535,7 +1535,9 @@ impl<S: NodeStore> Edit<'_, S> {
         }
         Ok(links)
     }
-    fn rebalance(&mut self, parent: &mut Node, i: usize, upper: Option<Key>) -> Result<(), Error> {
+    /// Merge or re-split the child at `i` with a neighbour if it is under a
+    /// quarter full. `next` is the key of the batch's next change, if any.
+    fn rebalance(&mut self, parent: &mut Node, i: usize, upper: Option<Key>, next: Option<Key>) -> Result<(), Error> {
         if parent.len() < 2 {
             return Ok(());
         }
@@ -1559,6 +1561,14 @@ impl<S: NodeStore> Edit<'_, S> {
         // shrinking deletes leave a node.
         let sibling_ptr = parent.child(sibling_i);
         let sibling_upper = parent.children.get(sibling_i + 1).map(|e| e.key).or(upper);
+        // A batch's later group was sized against its leaf as the tree stood
+        // before the batch (`leaf_group`): a leaf does not merge with the
+        // right neighbour that the batch's next change lands in.
+        if child.header.level == 0 && i == 0
+            && next.is_some_and(|key| sibling_upper.is_none_or(|upper| key < upper))
+        {
+            return Ok(());
+        }
         let mut items_room = Vec::new();
         let mut children_room = Vec::new();
         let mut copied = None;
@@ -1701,7 +1711,7 @@ impl<S: NodeStore> Edit<'_, S> {
             let Some(child) = self.take_child(node, i, next, &mut want.failed) else { return false };
             let mut below = Links::EMPTY;
             if !self.descend(child, false, next, want, &mut below)
-                || !self.relink(node, i, &below, upper, want.shrinking, &mut want.failed)
+                || !self.relink(node, i, &below, upper, want)
             {
                 return false;
             }
@@ -1795,17 +1805,17 @@ impl<S: NodeStore> Edit<'_, S> {
     /// Replace the child at `i` with the links its change returned, then
     /// rebalance a child that was not split or emptied.
     #[inline(never)]
-    fn relink(&mut self, node: &mut Node, i: usize, links: &Links, upper: Option<Key>, shrinking: bool,
-        failed: &mut Option<Error>) -> bool
-    {
+    fn relink(&mut self, node: &mut Node, i: usize, links: &Links, upper: Option<Key>, want: &mut Want<'_>) -> bool {
         let replaced = links.len;
+        let done = want.start + want.applied;
+        let next = (done < want.batch.len()).then(|| want.batch.key(done));
         let relinked = node.children.try_reserve(replaced.saturating_sub(1))
             .map_err(|_| Error::allocation(node.header.addr))
             .and_then(|()| {
                 node.children.splice(i..i + 1, links.iter());
-                if replaced == 1 && !shrinking { self.rebalance(node, i, upper) } else { Ok(()) }
+                if replaced == 1 && !want.shrinking { self.rebalance(node, i, upper, next) } else { Ok(()) }
             });
-        noted(relinked, failed).is_some()
+        noted(relinked, &mut want.failed).is_some()
     }
 }
 
@@ -1845,6 +1855,9 @@ struct LeafGroup {
     end: usize,
     /// Item bytes the group's deletes and smaller values free.
     shrink: usize,
+    /// The leaf's size, not its bound, ended the group: later changes of
+    /// the batch land in the same leaf.
+    full: bool,
 }
 /// The group of `batch` that starts at `start` and lands in `leaf`, whose
 /// upper bound is `upper`: the following changes whose keys stay below it,
@@ -1853,9 +1866,11 @@ struct LeafGroup {
 /// `2 * CAPACITY - (21 + MAX_PAYLOAD)` bytes has a cut with both halves
 /// within CAPACITY. The first change belongs to it, as a single change
 /// does. Planning computes it on the tree before the batch and the change
-/// on the tree as the earlier groups left it; they agree unless an earlier
-/// group's merge moved this leaf's bound, and a group that then differs is
-/// still made correctly, drawing on the heap for what its plan did not hold.
+/// on the tree as the earlier groups left it. They agree for a planned
+/// batch: a plan refuses a full group (`plan_batch`), so no group lands in a
+/// leaf an earlier group split, and a leaf does not merge with a right
+/// neighbour that holds the batch's next change (`Edit::rebalance`), so no
+/// group lands in a leaf an earlier group merged (#3660 review).
 fn leaf_group(leaf: &Node, batch: &dyn Batch, start: usize, upper: Option<Key>) -> LeafGroup {
     let weight = |i: usize| batch.value(i).map_or(0, |value| 21 + value.len());
     let old = |key: Key| leaf.items.binary_search_by_key(&key, |e| e.0).ok().map(|i| leaf.weight(i));
@@ -1863,6 +1878,7 @@ fn leaf_group(leaf: &Node, batch: &dyn Batch, start: usize, upper: Option<Key>) 
     let mut group = LeafGroup {
         end: start + 1,
         shrink: first.map_or(0, |old| old.saturating_sub(weight(start))),
+        full: false,
     };
     if batch.len() == start + 1 {
         return group;
@@ -1877,6 +1893,7 @@ fn leaf_group(leaf: &Node, batch: &dyn Batch, start: usize, upper: Option<Key>) 
         let (old, new) = (old(key), weight(i));
         let grown = used + new.saturating_sub(old.unwrap_or(0));
         if grown > limit {
+            group.full = true;
             break;
         }
         used = grown;
@@ -2232,30 +2249,38 @@ pub fn plan<S: NodeStore>(
 /// `plan` for a batch `change_batch` makes (DEV-316(3)): one plan per leaf
 /// group, each a single change's reservation with the group's growth and
 /// shrink at its leaf, against the tree as it stands before the batch.
+/// Returns false, with the pool to be dropped, when a group is full
+/// (`LeafGroup::full`): the next group would land in a leaf the full one
+/// split, which no plan against the tree before the batch can size, so the
+/// caller makes the batch as smaller ones (#3660 review).
 pub fn plan_batch<S: NodeStore>(
     store: &mut S,
     pool: &mut EditPool,
     root: BlockPtr,
     batch: &dyn Batch,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     if (0..batch.len()).any(|i| batch.value(i).is_some_and(|value| value.len() > MAX_PAYLOAD)) {
         return Err(Error::PayloadTooLarge);
     }
     let mut done = 0;
     while done < batch.len() {
         preemption_point();
-        done = plan_group(store, pool, root, batch, done)?;
+        match plan_group(store, pool, root, batch, done)? {
+            Some(end) => done = end,
+            None => return Ok(false),
+        }
     }
-    Ok(())
+    Ok(true)
 }
-/// Plan the leaf group of `batch` that starts at `start`; returns its end.
+/// Plan the leaf group of `batch` that starts at `start`; returns its end,
+/// or no end when the group is full.
 fn plan_group<S: NodeStore>(
     store: &mut S,
     pool: &mut EditPool,
     root: BlockPtr,
     batch: &dyn Batch,
     start: usize,
-) -> Result<usize, Error> {
+) -> Result<Option<usize>, Error> {
     let key = batch.key(start);
     let refused = Error::allocation(root.addr);
     let height = usize::from(root.level);
@@ -2282,6 +2307,9 @@ fn plan_group<S: NodeStore>(
         if level == 0 {
             // A batch's group adds at most one item per change.
             let group = leaf_group(&node, batch, start, upper);
+            if group.full {
+                return Ok(None);
+            }
             let room = group.end - start;
             pool.add_shrink(node.header.addr, group.shrink)?;
             spare_leaf = spare_leaf.max(node.len() + room + merge_room);
@@ -2346,7 +2374,7 @@ fn plan_group<S: NodeStore>(
     // addresses; an emptied node and each collapsed root level release one.
     pool.demand.addresses += 2 * (height as u64 + 1) + 1;
     pool.demand.releases += height as u64 + 2;
-    Ok(end)
+    Ok(Some(end))
 }
 
 // Make one node changeable without a heap request. An owned node gains `room`

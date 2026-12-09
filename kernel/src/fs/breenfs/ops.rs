@@ -803,6 +803,15 @@ struct Staged {
 }
 /// Edits `Files::prepare` planned and reserved, for `apply_prepared`.
 pub(super) struct Prepared(Staged);
+/// How one `Files::batch` ended.
+enum Batched {
+    /// Its edits were made.
+    Made,
+    /// Its plan found a full leaf group; the transaction is as it was.
+    Full,
+    /// Its first pass or plan refused; the transaction is as it was.
+    Refused,
+}
 /// One tree's run of a sorted staged list, as a B-tree batch.
 struct SortedRun<'a>(&'a [StagedEdit]);
 impl btree::Batch for SortedRun<'_> {
@@ -1338,19 +1347,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// plan stays in the transaction's pool for `apply_prepared`; the next
     /// `prepare` drops a plan left unapplied.
     pub(super) fn prepare<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<(T, Prepared), Error> {
-        self.prepare_with(op, false)
+        self.prepare_with(op, None)
     }
     /// Remove each name in turn, as one operation whose edits are planned
     /// and made as B-tree batches: the staged list keeps each key's last
     /// edit, in key order, and each leaf takes its group of them in one walk
     /// (DEV-316(3)). The tree ends as the removals one at a time leave it.
-    /// Returns false, with the transaction unchanged, when the first pass or
-    /// the plan refuses (a failed removal, a refused allocation, or a count
-    /// or EXTENT edit a batch does not take); the caller then removes them
-    /// one at a time, which meets the same refusal at the same removal.
-    pub fn remove_batch(&mut self, removals: &[Removal<'_>]) -> Result<bool, Error> {
-        self.batch(|files| {
-            for removal in removals {
+    /// Returns how many of the leading removals it made, each batch with the
+    /// transaction unchanged when its first pass or plan refuses (a failed
+    /// removal, a refused allocation, or a count or EXTENT edit a batch does
+    /// not take); the caller then removes the next one on its own, which
+    /// meets the same refusal at the same removal. A batch whose plan finds
+    /// a full leaf group is made as two halves (`batches`).
+    pub fn remove_batch(&mut self, removals: &[Removal<'_>]) -> Result<usize, Error> {
+        self.batches(removals.len(), |files, range| {
+            for removal in &removals[range] {
                 preemption_point();
                 if removal.directory {
                     files.rmdir_edits(removal.dir, removal.name, removal.at)?;
@@ -1364,22 +1375,44 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Create each file in turn, as `create_born` does, as one batch
     /// (`remove_batch`; DEV-318(2)). Each create's first pass reads the
     /// inode number the creates before it staged (`next_inode`), so the
-    /// batch assigns the numbers one at a time would. Returns false, with
-    /// the transaction unchanged, when `remove_batch` would; the caller then
-    /// creates them one at a time.
-    pub fn create_batch(&mut self, births: &[Birth<'_>]) -> Result<bool, Error> {
-        self.batch(|files| {
-            for birth in births {
+    /// batch assigns the numbers one at a time would. Returns how many of
+    /// the leading creates it made, as `remove_batch` does.
+    pub fn create_batch(&mut self, births: &[Birth<'_>]) -> Result<usize, Error> {
+        self.batches(births.len(), |files, range| {
+            for birth in &births[range] {
                 preemption_point();
                 files.born_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
             }
             Ok(())
         })
     }
+    /// Make `op` over `0..len` as batches (`batch`), and return how many
+    /// leading entries were made. A batch whose plan has a full leaf group
+    /// is retried as its first half, and the rest follow in batches of that
+    /// size (#3660 review: one plan cannot size a leaf an earlier group of
+    /// the same batch split). Another refusal ends it.
+    fn batches(&mut self, len: usize, op: impl Fn(&mut Self, core::ops::Range<usize>) -> Result<(), Error>)
+        -> Result<usize, Error>
+    {
+        let (mut done, mut size) = (0, len);
+        while done < len {
+            let range = done..len.min(done + size);
+            let count = range.len();
+            match self.batch(|files| op(files, range))? {
+                Batched::Made => done += count,
+                Batched::Full if count > 1 => size = count.div_ceil(2),
+                Batched::Full | Batched::Refused => break,
+            }
+        }
+        Ok(done)
+    }
     /// `op`'s edits, staged, sorted, planned and made as B-tree batches.
-    fn batch(&mut self, op: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<bool, Error> {
-        let prepared = self.prepare_with(op, true);
-        let Ok(((), Prepared(staged))) = prepared else { return Ok(false) };
+    fn batch(&mut self, op: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<Batched, Error> {
+        let mut full = false;
+        let prepared = self.prepare_with(op, Some(&mut full));
+        let Ok(((), Prepared(staged))) = prepared else {
+            return Ok(if full { Batched::Full } else { Batched::Refused });
+        };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::ReplayLap::start();
         let applied = self.whole(|files| {
@@ -1399,7 +1432,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.txn.end_planned();
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::DR_APPLY);
-        applied.map(|()| true)
+        applied.map(|()| Batched::Made)
     }
     /// The staged list in (tree, key) order with each key's last edit only,
     /// for `remove_batch`'s plan. Refused when the operation staged a count
@@ -1426,9 +1459,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(sorted)
     }
-    fn prepare_with<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>, batch: bool)
+    /// `prepare`, or with `full` given, its batch form (`batch`): the edits
+    /// planned as B-tree batches, and `full` set when a plan refuses because
+    /// a leaf group is full.
+    fn prepare_with<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>, mut full: Option<&mut bool>)
         -> Result<(T, Prepared), Error>
     {
+        let batch = full.is_some();
         if self.staged.is_some() {
             return Err(Error::EIO);
         }
@@ -1456,7 +1493,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                     let tag = staged.edits[start].tag;
                     let end = start + staged.edits[start..].iter().take_while(|edit| edit.tag == tag).count();
                     let root = self.tree(staged.edits[start].ino).root;
-                    self.txn.plan_batch(root, &SortedRun(&staged.edits[start..end]))?;
+                    if !self.txn.plan_batch(root, &SortedRun(&staged.edits[start..end]))? {
+                        if let Some(full) = full.as_deref_mut() {
+                            *full = true;
+                        }
+                        return Err(Error::ENOMEM);
+                    }
                     start = end;
                 }
             }

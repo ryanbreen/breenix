@@ -1376,7 +1376,9 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     /// Plan a batch of FS-tree changes of one operation, in ascending key
     /// order with no EXTENT item, as `change_batch` makes them (DEV-316(3)).
-    pub fn plan_batch(&mut self, root: BlockPtr, batch: &dyn btree::Batch) -> Result<(), Error> {
+    /// False when a leaf group is full (`btree::plan_batch`): the caller
+    /// drops the plan and makes the operation as smaller batches.
+    pub fn plan_batch(&mut self, root: BlockPtr, batch: &dyn btree::Batch) -> Result<bool, Error> {
         self.healthy()?;
         if (0..batch.len()).any(|i| batch.key(i).item_type == format::EXTENT) {
             return Err(Error::Invalid);
