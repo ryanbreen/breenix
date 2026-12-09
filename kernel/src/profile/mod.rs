@@ -386,7 +386,35 @@ pub const CK_SET_READ: usize = 29;
 pub const CK_SET_REF: usize = 30;
 pub const CK_SET_RUNS: usize = 31;
 const CK_STEPS: usize = 32;
-const WORK_SLOTS: usize = WORK_CK_STEP + CK_STEPS;
+/// A private anonymous zero-fill fault's stages (DEV-323(3)), each the time
+/// from the previous mark on the faulting CPU to this one (`anon_mark`),
+/// charged only when the fault resolves as `FAULT_ANON` on the CPU it entered
+/// on (`FaultScope`): the handler from the scope's entry to the mapping
+/// resolution (`ANON_ENTRY`); taking the mapping lock; the VMA lookups; the
+/// first page-table pass and the run's plan (`ANON_CHECK`); frame allocation;
+/// zeroing; the second pass's lock, walks and custody (`ANON_INSTALL`); the
+/// walk to the leaf table, allocating any table missing (`ANON_TABLE`,
+/// `prepare_user_range`); TLB maintenance; the page-table release and the
+/// run's record (`ANON_RELEASE`); and the handler's rest to the scope's exit.
+/// A stage marked twice in a fault counts twice. `ANON_PAGES` counts the pages
+/// the faults mapped, and `ANON_MIGRATED` the anonymous faults not charged
+/// because they ended on another CPU.
+pub const WORK_ANON: usize = WORK_CK_STEP + CK_STEPS;
+pub const ANON_ENTRY: usize = 0;
+pub const ANON_LOCK: usize = 1;
+pub const ANON_LOOKUP: usize = 2;
+pub const ANON_CHECK: usize = 3;
+pub const ANON_ALLOC: usize = 4;
+pub const ANON_ZERO: usize = 5;
+pub const ANON_INSTALL: usize = 6;
+pub const ANON_TABLE: usize = 7;
+pub const ANON_TLB: usize = 8;
+pub const ANON_RELEASE: usize = 9;
+pub const ANON_EXIT: usize = 10;
+pub const ANON_PAGES: usize = 11;
+pub const ANON_MIGRATED: usize = 12;
+const ANON_STAGES: usize = 13;
+const WORK_SLOTS: usize = WORK_ANON + ANON_STAGES;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -668,6 +696,19 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "ck.set.read",
     "ck.set.ref",
     "ck.set.runs",
+    "anon.entry",
+    "anon.lock",
+    "anon.lookup",
+    "anon.check",
+    "anon.alloc",
+    "anon.zero",
+    "anon.install",
+    "anon.table",
+    "anon.tlb",
+    "anon.release",
+    "anon.exit",
+    "anon.pages",
+    "anon.migrated",
 ];
 const _: () = {
     let mut slot = 0;
@@ -788,6 +829,25 @@ static STAT_MARK: [[AtomicU64; STAT_MARKS]; MAX_CPUS] =
 /// (`note_cow_page`).
 static LAST_COW_PAGE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 static LAST_COW_ROOT: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// Each CPU's open fault's anonymous stage marks (`anon_mark`): whether a
+/// fault scope is open, the last mark's CNTVCT, and each stage's time and
+/// count so far. Only the faulting CPU writes them, between its scope's entry
+/// and exit, so relaxed loads and stores suffice.
+struct AnonMarks {
+    open: AtomicU64,
+    last: AtomicU64,
+    time: [AtomicU64; ANON_STAGES],
+    count: [AtomicU64; ANON_STAGES],
+}
+static ANON_MARKS: [AnonMarks; MAX_CPUS] = [const {
+    AnonMarks {
+        open: AtomicU64::new(0),
+        last: AtomicU64::new(0),
+        time: [const { AtomicU64::new(0) }; ANON_STAGES],
+        count: [const { AtomicU64::new(0) }; ANON_STAGES],
+    }
+}; MAX_CPUS];
 
 /// Each thread's kernel context, `(tid << 32) | ctx`, by tid modulo `TID_SLOTS`.
 /// A slot another tid holds reads as no context.
@@ -1408,6 +1468,7 @@ pub struct FaultScope {
     tid: u64,
     previous: u64,
     io: u32,
+    cpu: usize,
 }
 
 impl FaultScope {
@@ -1415,13 +1476,22 @@ impl FaultScope {
     pub fn enter() -> Self {
         let generation = GATE.live();
         if generation == 0 {
-            return Self { start: 0, generation: 0, tid: 0, previous: 0, io: 0 };
+            return Self { start: 0, generation: 0, tid: 0, previous: 0, io: 0, cpu: 0 };
         }
         calltrace::record(calltrace::FAULT_ENTER, 0, 0);
         let (tid, _) = current_ids();
         let previous = context_slot(tid).swap(context_word(tid, CTX_FAULT | FAULT_PENDING), Ordering::Relaxed);
         let io = IO_MARKS[(tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
-        Self { start: now(), generation, tid, previous, io }
+        let start = now();
+        let cpu = this_cpu().min(MAX_CPUS - 1);
+        let marks = &ANON_MARKS[cpu];
+        for stage in 0..ANON_STAGES {
+            marks.time[stage].store(0, Ordering::Relaxed);
+            marks.count[stage].store(0, Ordering::Relaxed);
+        }
+        marks.open.store(1, Ordering::Relaxed);
+        marks.last.store(ordered_now(), Ordering::Relaxed);
+        Self { start, generation, tid, previous, io, cpu }
     }
 }
 
@@ -1431,6 +1501,7 @@ impl Drop for FaultScope {
         if self.generation == 0 {
             return;
         }
+        anon_mark(ANON_EXIT);
         let elapsed = now().wrapping_sub(self.start);
         let ctx = context_of(self.tid);
         let mut kind = if ctx & 0xFFFF_0000 == CTX_FAULT { ctx & 0xFFFF } else { FAULT_OTHER };
@@ -1439,9 +1510,20 @@ impl Drop for FaultScope {
             kind = FAULT_FILE_IO;
         }
         let kind = (kind as usize).min(FAULT_KINDS - 1);
+        let marks = &ANON_MARKS[self.cpu];
+        marks.open.store(0, Ordering::Relaxed);
+        let same_cpu = this_cpu() == self.cpu;
         write(self.generation, |_| {
             FAULT_COUNT[kind].fetch_add(1, Ordering::Relaxed);
             FAULT_TIME[kind].fetch_add(elapsed, Ordering::Relaxed);
+            if kind == FAULT_ANON as usize && same_cpu {
+                for stage in 0..ANON_STAGES {
+                    WORK_COUNT[WORK_ANON + stage].fetch_add(marks.count[stage].load(Ordering::Relaxed), Ordering::Relaxed);
+                    WORK_TIME[WORK_ANON + stage].fetch_add(marks.time[stage].load(Ordering::Relaxed), Ordering::Relaxed);
+                }
+            } else if kind == FAULT_ANON as usize {
+                WORK_COUNT[WORK_ANON + ANON_MIGRATED].fetch_add(1, Ordering::Relaxed);
+            }
         });
         context_slot(self.tid).store(self.previous, Ordering::Relaxed);
         // A fault inside a syscall returns to it, not to EL0.
@@ -1449,6 +1531,37 @@ impl Drop for FaultScope {
             note_last(self.tid, CTX_FAULT | kind as u32);
         }
         calltrace::record(calltrace::FAULT_EXIT, kind as u32, elapsed);
+    }
+}
+
+/// Charge the time since this CPU's last anonymous stage mark to `stage`
+/// (`ANON_*`) while a fault scope is open here. The mark's own bookkeeping
+/// lands in no stage: the clock is read again after recording.
+#[inline(always)]
+pub fn anon_mark(stage: usize) {
+    if GATE.live() == 0 {
+        return;
+    }
+    let marks = &ANON_MARKS[this_cpu().min(MAX_CPUS - 1)];
+    if marks.open.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let elapsed = ordered_now().wrapping_sub(marks.last.load(Ordering::Relaxed));
+    let stage = stage.min(ANON_STAGES - 1);
+    marks.time[stage].fetch_add(elapsed, Ordering::Relaxed);
+    marks.count[stage].fetch_add(1, Ordering::Relaxed);
+    marks.last.store(ordered_now(), Ordering::Relaxed);
+}
+
+/// Count `count` in anonymous stage `stage` of this CPU's open fault, with no time.
+#[inline(always)]
+pub fn anon_count(stage: usize, count: u64) {
+    if GATE.live() == 0 {
+        return;
+    }
+    let marks = &ANON_MARKS[this_cpu().min(MAX_CPUS - 1)];
+    if marks.open.load(Ordering::Relaxed) != 0 {
+        marks.count[stage.min(ANON_STAGES - 1)].fetch_add(count, Ordering::Relaxed);
     }
 }
 

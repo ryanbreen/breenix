@@ -88,6 +88,9 @@ name = "ahci_identify_write_cache"
 name = "anon_fault_ahead"
 
 [[test]]
+name = "anon_new_entry_publish_structure"
+
+[[test]]
 name = "arm64_asid_structure"
 
 [[test]]

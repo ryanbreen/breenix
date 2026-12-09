@@ -118,15 +118,18 @@ pub(crate) fn mapping_fault(
     absent: bool,
     from_user: bool,
 ) -> Resolution {
+    super::anon_map::stage::mark(super::anon_map::stage::ENTRY);
     crate::tracing::providers::counters::MAPPING_FAULT_TOTAL.increment();
     let may_fill = regime.mode == FaultMode::Sleepable;
     let mut fill = None;
     let resolution = resolve(regime, space, from_user, |mapping| {
+        super::anon_map::stage::mark(super::anon_map::stage::LOCK);
         // A restarted lookup decides afresh.
         fill = None;
         if super::anon_map::reserved_page_absent(space, mapping.vmas.find(address), address) {
             return Lookup::WaitMapping;
         }
+        super::anon_map::stage::mark(super::anon_map::stage::LOOKUP);
         lookup_of(match super::anon_map::handle_fault(space, mapping, address, access, absent) {
             FaultOutcome::NotFile => {
                 let slot = if may_fill { Some(&mut fill) } else { None };
