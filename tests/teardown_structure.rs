@@ -7240,7 +7240,7 @@ fn validate_x86_frame_custody_harness(script: &str) -> Result<(), ()> {
     const PT_EXEC_COHORT_VECTOR: &str = "PT_EXEC_COHORT_LITERAL='[PT_EXEC_COHORT:x86:children=16:superseded=3:roots=64:returned=640:recorded=576:lost=0:leaf_recorded=192:leaf_released=192:leaf_returned=192:custody_refused=0:decref_unregistered=0:undecided=0:mid_retire=0:no_arch=0:balance=0]' # The returned and recorded table-frame fields are pinned from the measured run.";
     const EXEC_DETACH_ORACLE_VECTOR: &str = "EXEC_DETACH_ORACLE_LITERAL='[EXEC_DETACH_ORACLE:x86:bodies=2:fail_preserved=2:group_waited=2:took_over=2:fresh_root=2:sharer_kept=2:custody_balance=0:leaf_residual=0:stack_residual=0:kstack_frames_released=128:old_group_reached_pre=2:group_reached_post=2:member_id_unused_post=2]'";
     const CLONE_ADMISSION_ORACLE_VECTOR: &str = "CLONE_ADMISSION_ORACLE_LITERAL='[CLONE_ADMISSION_ORACLE:x86:admitted=1:refused=2:creating_refused=1:published_admitted=2:balance=0]'";
-    const EXEC_FAILED_RELEASE_ORACLE_VECTOR: &str = "EXEC_FAILED_RELEASE_ORACLE_PATTERN='\\[EXEC_FAILED_RELEASE_ORACLE:x86:used_before=[0-9]+:used_after=[0-9]+:recorded_pre=3:leaf_recorded=1:leaf_released=1:leaf_returned=1:tables_returned=4:roots_retired=1:undecided=0:live_refused=0\\]'";
+    const EXEC_FAILED_RELEASE_ORACLE_VECTOR: &str = "EXEC_FAILED_RELEASE_ORACLE_PATTERN='\\[EXEC_FAILED_RELEASE_ORACLE:x86:used_before=[0-9]+:used_after=[0-9]+:recorded_pre=6:leaf_recorded=2:leaf_released=2:leaf_returned=1:tables_returned=7:roots_retired=1:undecided=0:live_refused=0\\]'";
     const EXEC_FAILED_RELEASE_PROD_VECTOR: &str = "EXEC_FAILED_RELEASE_PROD_LITERAL='[EXEC_FAILED_RELEASE_PROD:x86:plain_err=true:plain_kept=true:argv_err=true:argv_kept=true:name_kept=true:balance=0:undecided=0:mid_retire=0:lost=0:custody_refused=0:decref_unregistered=0:double=0:stale=0:untracked=0:root_slot_refused=0]'";
     const BXTEST_DISK_REBUILD: &str =
         "rm -f target/test_binaries.img\ncargo run -p xtask -- create-test-disk";
@@ -8096,10 +8096,14 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         "Err(\"Segment data out of bounds\")",
         "drop(unpublished);",
         "used_after != used_before",
-        "LEAF_MAPPINGS_RECORDED.aggregate() != leaf_recorded_before + 1",
-        "LEAF_MAPPINGS_RELEASED.aggregate() != leaf_released_before + 1",
+        "let clock_leaves = crate::time::user_clock::leaves_per_table();",
+        "let tables = 4 + crate::time::user_clock::tables_beside(CORRUPT_EXECUTABLE_FIRST_PAGE);",
+        "!= leaf_recorded_before + 1 + clock_leaves",
+        "!= leaf_released_before + 1 + clock_leaves",
         "LEAF_FRAMES_RETURNED.aggregate() != leaf_returned_before + 1",
-        "PT_TABLE_FRAMES_RETURNED.aggregate() != tables_returned_before + 4",
+        "PT_TABLE_FRAMES_RETURNED.aggregate() != tables_returned_before + tables",
+        "crate::time::user_clock::mapped_for_gate() != clock_mapped_before + clock_leaves",
+        "nodes_made != nodes_made_before + tables || nodes_freed != nodes_freed_before + tables",
         "PT_ROOTS_RETIRED.aggregate() != roots_retired_before + 1",
         "[EXEC_FAILED_RELEASE_ORACLE:aarch64:",
         "x86_corrupt_executable_fixture()",
@@ -8371,8 +8375,9 @@ fn validate_pr1c_retirement_oracles(sources: &[(String, String)]) -> Result<(), 
         "[PT_RETIRE_ORACLE:aarch64:cycles=64:",
         "[PT_LEAF_ORACLE:aarch64:cycles=64:",
         "let expected_leaves = (RETIRE_SENTINEL_SUBTREES * pairing_child_pids.len()) as u64;",
-        "leaf_mappings_recorded_delta != expected_leaves",
-        "leaf_mappings_released_delta != expected_leaves",
+        "if clock_leaves != tables_made * crate::time::user_clock::leaves_per_table()",
+        "leaf_mappings_recorded_delta != expected_leaves + clock_leaves",
+        "leaf_mappings_released_delta != expected_leaves + clock_leaves",
         "leaf_frames_returned_delta != expected_leaves",
         "leaf leak oracle committed-effect accounting was not exact",
         "let fork_result = manager.fork_process_with_page_table(",
@@ -9453,7 +9458,7 @@ fn validate_process_page_table_runtime_oracle(sources: &[(String, String)]) -> R
         || !gate.contains("!= returned_before + recorded as u64 + 1")
         || !gate.contains("PT_RETIRE_FRAMES_LOST.aggregate() != lost_before")
         || !gate.contains("PT_RETIRE_BUDGET_REQUEUED.aggregate() != requeued_before")
-        // The aarch64 F4 stays fixed at +4; x86 intentionally computes recorded custody plus its root.
+        // The aarch64 F4 derives its tables from the fixture's page and the clock page's path; x86 intentionally computes recorded custody plus its root.
         || !gate.contains("x86_corrupt_executable_fixture()")
         || !gate.contains("[EXEC_FAILED_RELEASE_ORACLE:x86:")
         || !gate.contains("drop(unpublished);")
@@ -13519,8 +13524,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
             "!= tables_returned_before + recorded_pre + 1 && false",
         ),
         (
-            "!= leaf_recorded_before + 1 {",
-            "!= leaf_recorded_before + 1 && false {",
+            "!= leaf_recorded_before + 1 + clock_leaves {",
+            "!= leaf_recorded_before + 1 + clock_leaves && false {",
         ),
     ] {
         let weakened = process_memory.replacen(needle, replacement, 1);

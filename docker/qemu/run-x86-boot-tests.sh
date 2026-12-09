@@ -198,7 +198,7 @@ FUTEX_HANDOFF_ORACLE_PATTERN='\[FUTEX_HANDOFF_ORACLE:x86:driven=2:stage1_ret=EAG
 # Absolute frame counts are boot-state dependent, so pin every delta exactly,
 # including the three-table recorded_pre hierarchy cost and computed tables_returned=4;
 # the in-kernel oracle asserts used_after == used_before, and a skipped/cfg'd-out block fails this gate.
-EXEC_FAILED_RELEASE_ORACLE_PATTERN='\[EXEC_FAILED_RELEASE_ORACLE:x86:used_before=[0-9]+:used_after=[0-9]+:recorded_pre=3:leaf_recorded=1:leaf_released=1:leaf_returned=1:tables_returned=4:roots_retired=1:undecided=0:live_refused=0\]'
+EXEC_FAILED_RELEASE_ORACLE_PATTERN='\[EXEC_FAILED_RELEASE_ORACLE:x86:used_before=[0-9]+:used_after=[0-9]+:recorded_pre=6:leaf_recorded=2:leaf_released=2:leaf_returned=1:tables_returned=7:roots_retired=1:undecided=0:live_refused=0\]'
 EXEC_FAILED_RELEASE_PROD_LITERAL='[EXEC_FAILED_RELEASE_PROD:x86:plain_err=true:plain_kept=true:argv_err=true:argv_kept=true:name_kept=true:balance=0:undecided=0:mid_retire=0:lost=0:custody_refused=0:decref_unregistered=0:double=0:stale=0:untracked=0:root_slot_refused=0]'
 # Creation/fork/slot/frame/refusal/classifier/balance fields are oracle-driven and exact.
 # claim-lint:ok: kernel/src/memory/kernel_stack.rs allocate_kernel_stack adds to KSTACK_LIVE_SLOT_CHECKS on each allocation, before it can return.
