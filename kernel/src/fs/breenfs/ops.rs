@@ -818,6 +818,14 @@ pub struct Removal<'a> {
     pub directory: bool,
     pub at: Time,
 }
+/// One file `Files::create_batch` creates: `create_born`'s arguments.
+pub struct Birth<'a> {
+    pub dir: u64,
+    pub name: &'a [u8],
+    pub ino: u64,
+    pub at: Time,
+    pub after: Inode,
+}
 impl Staged {
     fn latest(&self, tag: u64, key: Key) -> Option<Option<&[u8]>> {
         self.edits.iter().rev().find(|edit| edit.tag == tag && edit.key == key)
@@ -1341,7 +1349,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// or EXTENT edit a batch does not take); the caller then removes them
     /// one at a time, which meets the same refusal at the same removal.
     pub fn remove_batch(&mut self, removals: &[Removal<'_>]) -> Result<bool, Error> {
-        let prepared = self.prepare_with(|files| {
+        self.batch(|files| {
             for removal in removals {
                 preemption_point();
                 if removal.directory {
@@ -1351,7 +1359,26 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 }
             }
             Ok(())
-        }, true);
+        })
+    }
+    /// Create each file in turn, as `create_born` does, as one batch
+    /// (`remove_batch`; DEV-318(2)). Each create's first pass reads the
+    /// inode number the creates before it staged (`next_inode`), so the
+    /// batch assigns the numbers one at a time would. Returns false, with
+    /// the transaction unchanged, when `remove_batch` would; the caller then
+    /// creates them one at a time.
+    pub fn create_batch(&mut self, births: &[Birth<'_>]) -> Result<bool, Error> {
+        self.batch(|files| {
+            for birth in births {
+                preemption_point();
+                files.born_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
+            }
+            Ok(())
+        })
+    }
+    /// `op`'s edits, staged, sorted, planned and made as B-tree batches.
+    fn batch(&mut self, op: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<bool, Error> {
+        let prepared = self.prepare_with(op, true);
         let Ok(((), Prepared(staged))) = prepared else { return Ok(false) };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::ReplayLap::start();
@@ -2603,13 +2630,27 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// each edit sets the fields it changed from the inode before it, which
     /// starts as the created inode.
     pub fn create_born(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, after: Inode) -> Result<(), Error> {
+        self.staged_whole(|files| files.born_edits(dir, name, ino, at, after))
+    }
+    fn born_edits(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, after: Inode) -> Result<(), Error> {
         let template = Inode { mode: after.mode, uid: after.uid, gid: after.gid, ..Inode::default() };
-        self.staged_whole(|files| files.create_node_prepared_edits(dir, name, template, None, at, |assigned, created| {
+        self.create_node_prepared_edits(dir, name, template, None, at, |assigned, created| {
             if assigned != ino {
                 return Err(Error::EIO);
             }
             Ok(Inode { nblocks: created.nblocks, created_generation: created.created_generation, ..after })
-        })).map(|_| ())
+        }).map(|_| ())
+    }
+    /// `dir`'s tree's next inode number as a first pass sees it: the last
+    /// one the pass staged for that tree, or the tree's own.
+    fn next_inode(&self, dir: u64) -> u64 {
+        let tag = self.tag(dir);
+        self.staged.as_ref()
+            .and_then(|staged| staged.follow.iter().rev().find_map(|follow| match *follow {
+                Follow::NextInode { dir: staged_dir, next } if self.tag(staged_dir) == tag => Some(next),
+                _ => None,
+            }))
+            .unwrap_or(self.tree(dir).next_inode)
     }
     fn create_node_prepared_edits(
         &mut self,
@@ -2633,7 +2674,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             _ => (),
         }
         self.vacant(dir, name, kind)?;
-        let local = self.tree(dir).next_inode;
+        let local = self.next_inode(dir);
         let ino = local | self.tag(dir);
         let next = local
             .checked_add(1)

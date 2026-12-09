@@ -2080,15 +2080,48 @@ fn replay_removals<'c, W: Wait + 'static>(
     let _stage = crate::profile::Stage::enter(crate::profile::TAG_REPLAY_UNLINK);
     Ok(if files.remove_batch(&removals)? { removals.len() } else { 0 })
 }
-/// Replay the first of `changes`, or the run of removals it starts as one
-/// batch (`replay_removals`), and return how many it replayed: 0 only when
-/// `changes` is empty.
+/// Replay the run of front-end creates (`Born`) that starts `changes`, at
+/// most REMOVAL_BATCH, as one batch (`Files::create_batch`, DEV-318(2)), and
+/// return how many it replayed, 0 as `replay_removals` returns it.
+fn replay_births<'c, W: Wait + 'static>(
+    files: &mut FilesView<W>,
+    changes: impl Iterator<Item = &'c Change>,
+) -> Result<usize, ops::Error> {
+    let mut births = Vec::new();
+    for change in changes.take(REMOVAL_BATCH) {
+        let Change::Born { dir, ref name, at, ino, after } = *change else { break };
+        if births.try_reserve(1).is_err() {
+            break;
+        }
+        births.push(ops::Birth { dir, name, ino, at, after });
+    }
+    if births.len() < 2 {
+        return Ok(0);
+    }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let _stage = crate::profile::Stage::enter(crate::profile::TAG_REPLAY_CREATE);
+    Ok(if files.create_batch(&births)? { births.len() } else { 0 })
+}
+/// Replay the run of removals or creates that starts `changes` as one batch
+/// (`replay_removals`, `replay_births`), and return how many it replayed:
+/// 0 when the caller replays the next change on its own.
+fn replay_batch<'c, W: Wait + 'static>(
+    files: &mut FilesView<W>,
+    changes: impl Iterator<Item = &'c Change> + Clone,
+) -> Result<usize, ops::Error> {
+    match replay_removals(files, changes.clone())? {
+        0 => replay_births(files, changes),
+        batched => Ok(batched),
+    }
+}
+/// Replay the first of `changes`, or the batch it starts (`replay_batch`),
+/// and return how many it replayed: 0 only when `changes` is empty.
 fn replay_next<'c, W: Wait + 'static>(
     files: &mut FilesView<W>,
     changes: impl Iterator<Item = &'c Change> + Clone,
 ) -> Result<usize, ops::Error> {
     let Some(first) = changes.clone().next() else { return Ok(0) };
-    let batched = replay_removals(files, changes)?;
+    let batched = replay_batch(files, changes)?;
     if batched == 0 {
         first.replay(files)?;
     }
@@ -2652,8 +2685,9 @@ impl<W: Wait + 'static> OpenFiles<W> {
             }
             let mut left = page;
             while left > 0 {
-                // A run of removals goes as one batch, then is logged in order.
-                match replay_removals(&mut self.files, list.iter().take(left)) {
+                // A run of removals or creates goes as one batch, then is
+                // logged in order.
+                match replay_batch(&mut self.files, list.iter().take(left)) {
                     Ok(0) => {}
                     Ok(batched) => {
                         for change in list.drain(..batched) {

@@ -2497,6 +2497,55 @@ fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
     assert_eq!(fs.inner.state.lock().files.orphans_held(), 0);
 }
 
+/// DEV-318(2): front-end creates settle in batches of one tree walk per
+/// leaf, each file under the inode number the front end gave it, and the
+/// next inode number the tree hands out comes after all of them.
+#[test]
+fn front_end_creates_settle_in_leaf_batches() {
+    const FILES: usize = 300;
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 318_002_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let names: Vec<Vec<u8>> = (0..FILES).map(|i| alloc::format!("f-{i:04}").into_bytes()).collect();
+    // Each file's create, write and close fold into one deferred create.
+    let inos: Vec<u64> = names.iter().map(|name| {
+        let mut node = None;
+        fs.create_open(dir, name, NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) })
+            .unwrap();
+        let node = node.unwrap();
+        assert_eq!(fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: true }, b"x")
+            .unwrap().bytes, 1);
+        node.ino
+    }).collect();
+    assert_eq!(fs.inner.state.lock().files.front_live(), FILES, "the front end did not take the creates");
+    btree::measurement::take_changes();
+    // A mkdir's tree edit settles the front end first.
+    let e = fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let walks = btree::measurement::take_changes().len();
+    println!("CREATE_BATCH creates={FILES} mkdir_walks={walks}");
+    assert_eq!(fs.inner.state.lock().files.front_live(), 0, "the mkdir did not settle the creates");
+    assert!(walks * 8 < FILES, "the creates' settlement took {walks} tree walks for {FILES} creates");
+    assert!(inos.iter().all(|&ino| ino < e), "the mkdir reused an inode number a batch created");
+    let check = |fs: &Fs| {
+        let state = fs.inner.state.lock();
+        for (name, &ino) in names.iter().zip(&inos) {
+            assert_eq!(state.files.files.lookup(dir, name), Ok(ino));
+            assert_eq!(state.files.files.inode(ino).map(|i| i.nlink), Ok(1));
+        }
+    };
+    check(&fs);
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    drop(fs);
+    let fs = mount(disk, true, 318_002_002);
+    check(&fs);
+    let f = fs.create(dir, b"after", NewNode::Regular { attrs }).unwrap();
+    assert!(f > e, "a create after remount reused inode {f}");
+}
+
 /// #3653 review Major: a batch's later removals look up their cookies
 /// against the staged list. In a directory over the cookie cache's 512
 /// names, that lookup must stream the index and stop at the name, as an
