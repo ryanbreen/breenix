@@ -22,6 +22,8 @@
 #   scripts/check-xhci-fault-production-clean.sh --prove  # anti-vacuity: an
 #                                                         # xhci_fault_inject build
 #                                                         # must redden both legs
+#   scripts/check-xhci-fault-production-clean.sh --prove --artifacts ELF IMAGE
+#                                                         # use supplied inputs
 #
 # The builds use the repository's own target directory: the bootloader's build
 # script runs a nested cargo that waits forever on an outer CARGO_TARGET_DIR's lock.
@@ -32,11 +34,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 MODE="scan"
-case "${1:-}" in
-    "") ;;
-    --prove) MODE="prove" ;;
-    *) echo "unknown argument: $1" >&2; exit 2 ;;
-esac
+ELF=""
+IMAGE=""
+if [ "${1:-}" = "--prove" ]; then
+    MODE="prove"
+    shift
+fi
+if [ "$#" -ne 0 ]; then
+    if [ "$MODE" != "prove" ] || [ "$#" -ne 3 ] || [ "$1" != "--artifacts" ] \
+        || [ -z "$2" ] || [ -z "$3" ]; then
+        echo "usage: $0 [--prove [--artifacts ELF IMAGE]]" >&2
+        exit 2
+    fi
+    ELF="$2"
+    IMAGE="$3"
+fi
 
 find_llvm_tool() {
     local name="$1" sysroot cand
@@ -114,23 +126,25 @@ leg2_strings() {
 }
 
 if [ "$MODE" = "prove" ]; then
-    echo "Building an xhci_fault_inject kernel to prove the scan can go red..."
-    if ! OUTPUT="$(build --features xhci_fault_inject)"; then
-        echo "XHCI-FAULT PRODUCTION RATCHET ANTI-VACUITY: FAILED (xhci_fault_inject build failed)"
-        exit 1
+    if [ -z "$ELF" ]; then
+        echo "Building an xhci_fault_inject kernel to prove the scan can go red..."
+        if ! OUTPUT="$(build --features xhci_fault_inject)"; then
+            echo "XHCI-FAULT PRODUCTION RATCHET ANTI-VACUITY: FAILED (xhci_fault_inject build failed)"
+            exit 1
+        fi
+        read -r ELF IMAGE <<< "$OUTPUT"
     fi
-    read -r ELF IMAGE <<< "$OUTPUT"
     if ! S="$(leg1_symbols "$ELF")" || ! M="$(leg2_strings "$IMAGE")"; then
         echo "XHCI-FAULT PRODUCTION RATCHET ANTI-VACUITY: FAILED (scan error)"
         exit 1
     fi
-    echo "  xhci_fault_inject build: symbols=$S image-markers=$M"
+    echo "  proof artifacts: symbols=$S image-markers=$M"
     if [ "$S" = 0 ] || [ "$M" = 0 ]; then
         echo "XHCI-FAULT PRODUCTION RATCHET ANTI-VACUITY: FAILED"
-        echo "A build that does carry the exercise was not detected (symbols=$S image-markers=$M)."
+        echo "The scan did not find both exercise traces (symbols=$S image-markers=$M)."
         exit 1
     fi
-    echo "XHCI-FAULT PRODUCTION RATCHET ANTI-VACUITY: PASSED (an xhci_fault_inject build reddens both legs)"
+    echo "XHCI-FAULT PRODUCTION RATCHET ANTI-VACUITY: PASSED (the proof artifacts redden both legs)"
     exit 0
 fi
 
