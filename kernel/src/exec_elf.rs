@@ -655,6 +655,7 @@ pub(crate) struct ExecPlan {
     interpreter_bias: Option<u64>,
     program_bias: u64,
     initial_pc: u64,
+    clock_page: Option<core::num::NonZeroU64>,
     #[cfg(test)]
     test_machine: u16,
 }
@@ -665,12 +666,19 @@ mod test_auxv;
 
 impl ExecPlan {
     const PREFIX_PAIRS: usize = 5;
-    const SUFFIX_PAIRS: usize = 10;
+    const SUFFIX_PAIRS: usize = 9;
     const PAIR_SIZE: usize = size_of::<(u64, u64)>();
-    pub(crate) const STATIC_AUXV_SIZE: usize =
-        (Self::PREFIX_PAIRS + Self::SUFFIX_PAIRS) * Self::PAIR_SIZE;
+    const BASE_AUXV_SIZE: usize =
+        (Self::PREFIX_PAIRS + Self::SUFFIX_PAIRS + 1) * Self::PAIR_SIZE; // Includes AT_NULL.
+    /// Upper bound for the static-image stack estimate, including the optional clock.
+    #[cfg(not(test))]
+    pub(crate) const STATIC_AUXV_SIZE: usize = Self::BASE_AUXV_SIZE + Self::PAIR_SIZE;
 
     pub(crate) fn static_image(phdr_vaddr: u64, phnum: u16, phentsize: u16, entry: u64) -> Self {
+        #[cfg(test)]
+        let clock_page = None;
+        #[cfg(not(test))]
+        let clock_page = core::num::NonZeroU64::new(crate::time::user_clock::address());
         Self {
             phdr_vaddr,
             phnum,
@@ -679,6 +687,7 @@ impl ExecPlan {
             interpreter_bias: None,
             program_bias: 0,
             initial_pc: entry,
+            clock_page,
             #[cfg(test)]
             test_machine: EM_X86_64,
         }
@@ -693,7 +702,9 @@ impl ExecPlan {
     }
 
     pub(crate) fn auxv_size(&self) -> usize {
-        Self::STATIC_AUXV_SIZE + usize::from(self.interpreter_bias().is_some()) * 2 * Self::PAIR_SIZE
+        let extra_pairs =
+            2 * usize::from(self.interpreter_bias().is_some()) + usize::from(self.clock_page.is_some());
+        Self::BASE_AUXV_SIZE + extra_pairs * Self::PAIR_SIZE
     }
 
     pub(crate) fn auxv(
@@ -730,7 +741,6 @@ impl ExecPlan {
             (AT_HWCAP, hwcap),
             (AT_HWCAP2, hwcap2),
             (AT_MINSIGSTKSZ, minimum),
-            (0, 0),            // AT_NULL
         ];
         let program_bias = self.program_bias;
         prefix.into_iter()
@@ -739,6 +749,8 @@ impl ExecPlan {
                 (AT_BREENIX_LOAD_BIAS, program_bias),
             ]))
             .chain(suffix)
+            .chain(self.clock_page.map(|page| (AT_BREENIX_CLOCK, page.get())))
+            .chain(core::iter::once((0, 0))) // AT_NULL
     }
 }
 

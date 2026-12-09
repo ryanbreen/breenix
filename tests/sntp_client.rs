@@ -1,4 +1,4 @@
-#[path = "../kernel/src/time/slew.rs"]
+#[path = "../libs/libbreenix/src/clock_slew.rs"]
 mod slew;
 #[path = "../userspace/programs/src/sntp.rs"]
 mod sntp;
