@@ -12,11 +12,11 @@ use crate::fs::{
 };
 #[cfg(not(test))]
 use crate::ipc::fd::DirectoryFile;
+use crate::sync::SpinLock;
 #[cfg(test)]
 use crate::DirectoryFile;
 use crate::syscall::errno::{EACCES, ENOMEM};
 use namei::{Mount, Resolved, WorkingDir};
-use spin::Mutex;
 
 pub const O_RDONLY: u32 = 0;
 pub const O_WRONLY: u32 = 1;
@@ -41,9 +41,9 @@ pub(crate) enum DirectoryOpen {
 pub(crate) fn prepare(
     open: OpenFile,
     namespace_mount: usize,
-) -> Result<Arc<Mutex<DirectoryFile>>, Errno> {
+) -> Result<Arc<SpinLock<DirectoryFile>>, Errno> {
     let mount_pin = mount::pin(namespace_mount)?;
-    Arc::try_new(Mutex::new(DirectoryFile {
+    Arc::try_new(SpinLock::new(DirectoryFile {
         inode_num: open.node.ino,
         open,
         namespace_mount,
