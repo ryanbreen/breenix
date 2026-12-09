@@ -7,7 +7,7 @@ fn pi_unlock_hands_off_with_heap_exhausted() {
     let (_, pi) = futex.split_once("/// A priority-inheritance futex word:").unwrap();
     let (pi, _) = pi.split_once("    fn prepare_queue(").unwrap();
     let staging = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/src/syscall/staging.rs");
-    let fixture = include_str!("fixtures/futex_pi_unlock.rs")
+    let fixture = include_str!("fixtures/futex_pi_unlock.rs.in")
         .replace("STAGING_PATH", &format!("{staging:?}"))
         .replace("// PI_TABLE", &format!("/// A priority-inheritance futex word:{pi}}}"));
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

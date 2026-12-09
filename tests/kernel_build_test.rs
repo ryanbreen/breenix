@@ -1,37 +1,43 @@
 use std::env;
 use std::process::Command;
 
-/// Build the same x86 target artifact as the UEFI launcher.
-fn build_x86_kernel(features: Option<&str>) {
+/// Check or link the same x86 target artifact as the UEFI launcher.
+fn run_x86_kernel_cargo(subcommand: &str, features: Option<&str>) {
     let root = env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory");
     let mut cargo = Command::new("cargo");
     cargo.current_dir(root).args([
-        "build", "-p", "kernel", "--bin", "kernel", "--target", "x86_64-unknown-none",
+        subcommand, "-p", "kernel", "--bin", "kernel", "--target", "x86_64-unknown-none",
     ]);
     if let Some(features) = features {
         cargo.args(["--features", features]);
     }
-    let result = cargo.output().expect("run the x86 kernel build");
+    let result = cargo.output().expect("run Cargo for the x86 kernel");
     assert!(
         result.status.success(),
-        "x86 kernel build ({features:?}) failed:\n{}",
+        "x86 kernel cargo {subcommand} ({features:?}) failed:\n{}",
         String::from_utf8_lossy(&result.stderr)
     );
 }
 
 #[test]
 fn test_kernel_builds() {
-    build_x86_kernel(None);
+    run_x86_kernel_cargo("build", None);
 }
 
 #[test]
+fn test_kernel_typechecks_with_testing_feature() {
+    run_x86_kernel_cargo("check", Some("testing"));
+}
+
+#[test]
+#[ignore = "pre-merge tier (DEV-300): link the full testing kernel"]
 fn test_kernel_builds_with_testing_feature() {
-    build_x86_kernel(Some("testing"));
+    run_x86_kernel_cargo("build", Some("testing"));
 }
 
 #[test]
 fn test_kernel_builds_with_boot_tests_feature() {
-    build_x86_kernel(Some("boot_tests"));
+    run_x86_kernel_cargo("build", Some("boot_tests"));
 }
 
 mod kernel_build {
@@ -124,7 +130,7 @@ global_asm!(
     ".global kernel_main, secondary_cpu_entry_rust, handle_sync_exception, handle_irq",
     ".global rust_syscall_handler_aarch64, check_need_resched_and_switch_arm64",
     ".global aarch64_complete_exception_switch, aarch64_resume_user_time",
-    ".global aarch64_resume_pc_refused_el0, idle_loop_arm64",
+    ".global aarch64_resume_pc_refused_el0, aarch64_user_work, idle_loop_arm64",
     "kernel_main:",
     "secondary_cpu_entry_rust:",
     "handle_sync_exception:",
@@ -134,6 +140,7 @@ global_asm!(
     "aarch64_complete_exception_switch:",
     "aarch64_resume_user_time:",
     "aarch64_resume_pc_refused_el0:",
+    "aarch64_user_work:",
     "idle_loop_arm64:",
     "ret",
 );

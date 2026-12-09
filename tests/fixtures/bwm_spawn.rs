@@ -39,7 +39,13 @@ impl<T> Mutex<T> {
     pub fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, T>> { self.0.try_lock().ok() }
 }
 mod ipc { pub mod fd { pub struct FdTableRef; } }
-mod time { pub fn get_monotonic_time_ns() -> (u64, u64) { (0, 0) } }
+mod time {
+    pub fn get_monotonic_time_ns() -> (u64, u64) { (0, 0) }
+    pub mod tsc {
+        pub fn read_tsc() -> u64 { 0 }
+        pub fn frequency_hz() -> u64 { 1_000_000_000 }
+    }
+}
 mod task {
     #[cfg(target_arch = "aarch64")]
     pub mod lockup {

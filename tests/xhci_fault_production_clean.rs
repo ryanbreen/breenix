@@ -8,11 +8,16 @@
 //! * `production_metal_kernel_carries_no_fault_exercise` builds the x86 kernel
 //!   the way the metal build does and fails on any symbol from the exercise's
 //!   module or any `xhci-fault` bytes in the UEFI image.
-//! * `the_scan_reddens_on_a_fault_test_build` requires both legs to fire on an
-//!   `xhci_fault_inject` build, so a scan that stopped matching cannot pass.
+//! * `the_scan_requires_both_fault_traces` drives both detectors with small
+//!   artifacts. The pre-merge check requires both legs to fire on a full
+//!   `xhci_fault_inject` build.
 
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+
+#[path = "support/scan_elf.rs"]
+mod scan_elf;
 
 fn run(args: &[&str]) -> (bool, String) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -36,6 +41,23 @@ fn production_metal_kernel_carries_no_fault_exercise() {
 }
 
 #[test]
+fn the_scan_requires_both_fault_traces() {
+    let fixture = scan_elf::ScanElf::new("xhci-fault-scan");
+    for (symbol, marker, proves_both) in [
+        ("fault_exercise", "xhci-fault", true),
+        ("unrelated", "xhci-fault", false),
+        ("fault_exercise", "unrelated", false),
+    ] {
+        let elf = fixture.assemble("x86_64-none-elf", symbol, "");
+        let image = elf.with_file_name("disk.img");
+        fs::write(&image, marker).unwrap();
+        let (ok, output) = run(&["--prove", "--artifacts", elf.to_str().unwrap(), image.to_str().unwrap()]);
+        assert_eq!(ok, proves_both, "{symbol} / {marker}:\n{output}");
+    }
+}
+
+#[test]
+#[ignore = "pre-merge tier (DEV-300): build a full xHCI fault-test kernel"]
 fn the_scan_reddens_on_a_fault_test_build() {
     let (ok, output) = run(&["--prove"]);
     assert!(
