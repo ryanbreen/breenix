@@ -252,7 +252,71 @@ Both halves run probe version 6.
 - disk.create and disk.unlink: no change.
 - No row moves up.
 
+### Sitting c (head 2aa4e0828)
+
+One hold of the lock, starting 08:38 ET. Before: origin/main 429506d58 plus the instrument commit
+(detached tree, local commit b5086a5e9, its own `build-breenix`), run
+`dev325-td4-before-b5086a5e9-20261209-c`. After: 2aa4e0828, kernel staged on the before tree's
+image and probes (`stage-kernel-only.py`; the two trees differ only in kernel, tools and docs
+paths), run `dev325-td4-after-2aa4e0828-20261209-c`. Each half one paired run with its own Linux
+guest, cases walk and small-files, 6 pairs at round size 4, 24 matched samples per row, both
+series recorded with `vigil-cli breenix bench record`.
+
+| row | before | after | verdict |
+|---|---|---|---|
+| disk.small-files-sync | 2.038 [1.904, 2.220] | 1.507 [1.208, 2.019] | no change |
+| disk.walk-teardown | 2.454 [2.269, 2.603] | 2.250 [2.061, 2.330] | no change |
+| disk.walk | 0.806 [0.741, 0.858] | 0.759 [0.718, 0.761] | no change |
+| disk.create | 1.249 [1.166, 1.304] | 1.218 [1.178, 1.251] | no change |
+| disk.unlink | 0.767 [0.711, 0.831] | 0.750 [0.719, 0.788] | no change |
+| disk.stat (not asked for) | 1.002 [0.947, 1.101] | 1.023 [0.970, 1.084] | no change |
+
+Guest CPU over the 4 vCPUs, median of 24 (ms):
+
+| phase | Breenix before | Breenix after | Linux before | Linux after |
+|---|---:|---:|---:|---:|
+| small-files create | 66.0 | 50.0 | 40.0 | 40.0 |
+| small-files stat | 13.0 | 6.0 | 10.0 | 10.0 |
+| small-files unlink | 48.5 | 20.0 | 30.0 | 30.0 |
+| small-files sync | 83.0 | 34.0 | 0.0 | 0.0 |
+| walk populate (not a row) | 119.5 | 61.5 | 40.0 | 40.0 |
+| walk | 1.0 | 1.0 | 0.0 | 0.0 |
+| walk teardown | 76.0 | 60.0 | 30.0 | 30.0 |
+
+Prediction against result:
+
+- disk.walk held, as predicted: 24 of 24 after-half walks took 0.8-1.0 ms (before 0.8-1.8), and
+  the walk's CPU is 1.0 ms in both halves. With the fixture landed, the walk's paired median is
+  below 1 in both halves (Linux's wall medians 1.2 and 1.1 ms).
+- disk.walk-teardown: no change, one of the two predicted outcomes. 0 of 24 after-half teardowns
+  fell in sitting b's 95-101 ms band (after 60.7-75.0 ms, before 69.1-96.5), and its CPU fell
+  from 76.0 to 60.0 ms, as predicted. The intervals overlap by 0.061.
+- disk.small-files-sync: the prediction failed. The median, 1.507, lies in the predicted
+  1.3-1.8, and each phase's CPU fell as in sittings a and b. But the after half's Breenix
+  samples split: 17 of 24 at 80.0-131.0 ms and 7 of 24 at 156.0-195.4 ms. Its interval reaches
+  2.019, past the before half's lower bound of 1.904, so by the rule it shows no change. This
+  round did not attribute the slow 7; sitting b's after half showed the same row at
+  [1.374, 1.872].
+- disk.create and disk.unlink: no change, as predicted. No row moved up.
+
+Decision by DEV-325(2): small-files-sync and walk-teardown did not move down, so #3671 stays a
+draft.
+
 ## Gate and checks
+
+Round c (code state 0b8ba8a88, the same code as head 2aa4e0828):
+
+- Default runs: vfs-host-tests 756 passed; breenfs-host-tests 424 in its library and its
+  integration tests passed; tools/breenfs and breenfs-sim passed. The reworked long-name test
+  ran once at its final content: `LONG_NAME_BATCH prefill=6 creates=64 mkdir_walks=17 halvings=1`.
+- The x86-64, aarch64 and aarch64 profile kernels add no warning; breenfs-host-tests prints the
+  same single `OpenCache` warning as before.
+- `breenfs-sim crash --set full` was not run again: round c changes kernel source only under
+  `cfg(test)` and in one comment, so the crash set's code is that of 5bac4a693.
+- ARM64 service-sequence gate, one boot on
+  the max profile at 2aa4e0828: structure preflight 110/110, BOOT_TEST_FAIL 0, gate passed.
+
+Earlier rounds:
 
 - ARM64 service-sequence gate, one boot on the max profile at 5bac4a693: structure preflight
   110/110, BOOT_TEST_FAIL 0, gate passed.
