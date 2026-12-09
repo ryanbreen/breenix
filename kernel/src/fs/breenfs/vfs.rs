@@ -2084,7 +2084,8 @@ fn replay_removals<'c, W: Wait + 'static>(
     let _stage = crate::profile::Stage::enter(crate::profile::TAG_REPLAY_UNLINK);
     files.remove_batch(&removals)
 }
-/// Replay the run of front-end creates (`Born`) that starts `changes`, at
+/// Replay the run of front-end creates (`Born`, and `Create` of an empty
+/// regular file) that starts `changes`, at
 /// most REMOVAL_BATCH, as one batch (`Files::create_batch`, DEV-318(2)), and
 /// return how many it replayed, 0 as `replay_removals` returns it.
 fn replay_births<'c, W: Wait + 'static>(
@@ -2093,11 +2094,18 @@ fn replay_births<'c, W: Wait + 'static>(
 ) -> Result<usize, ops::Error> {
     let mut births = Vec::new();
     for change in changes.take(REMOVAL_BATCH) {
-        let Change::Born { dir, ref name, at, ino, after } = *change else { break };
+        // A plain create of an empty regular file (an open with O_CREAT and
+        // no write) joins the run as well (rig check 14).
+        let birth = match *change {
+            Change::Born { dir, ref name, at, ino, after } => ops::Birth { dir, name, ino, at, after, plain: false },
+            Change::Create { dir, ref name, inode, target: None, at, ino } if inode.mode & 0o170000 == 0o100000 =>
+                ops::Birth { dir, name, ino, at, after: inode, plain: true },
+            _ => break,
+        };
         if births.try_reserve(1).is_err() {
             break;
         }
-        births.push(ops::Birth { dir, name, ino, at, after });
+        births.push(birth);
     }
     if births.len() < 2 {
         return Ok(0);

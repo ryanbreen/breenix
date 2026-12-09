@@ -2599,6 +2599,58 @@ fn front_end_creates_settle_in_leaf_batches() {
     assert!(f > e, "a create after remount reused inode {f}");
 }
 
+/// Rig check 14: front-end creates of empty regular files (`Change::Create`,
+/// no write to fold into a `Born`) settle in leaf batches too, each under
+/// the inode number the front end gave it. The walk case's tree is such a
+/// list; replayed one create per tree walk, its 10,000 creates cost the
+/// rig's teardown about 70 ms whenever it had to apply them itself.
+#[test]
+fn plain_front_end_creates_settle_in_leaf_batches() {
+    const FILES: usize = 300;
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 3_662_014_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let names: Vec<Vec<u8>> = (0..FILES).map(|i| alloc::format!("p-{i:04}").into_bytes()).collect();
+    // An open with O_CREAT and no write, as the walk's fixture makes them.
+    let inos: Vec<u64> = names.iter().map(|name| {
+        let mut node = None;
+        fs.create_open(dir, name, NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) })
+            .unwrap();
+        node.unwrap().ino
+    }).collect();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), FILES, "the front end did not take the creates");
+        assert!(state.files.front_deferred.iter().all(|change| matches!(change, Change::Create { .. })),
+            "the creates were not deferred as plain creates");
+    }
+    btree::measurement::take_changes();
+    // A mkdir's tree edit settles the front end first.
+    let e = fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let walks = btree::measurement::take_changes().len();
+    println!("PLAIN_CREATE_BATCH creates={FILES} mkdir_walks={walks}");
+    assert_eq!(fs.inner.state.lock().files.front_live(), 0, "the mkdir did not settle the creates");
+    assert!(walks * 8 < FILES, "the creates' settlement took {walks} tree walks for {FILES} creates");
+    assert!(inos.iter().all(|&ino| ino < e), "the mkdir reused an inode number a batch created");
+    let check = |fs: &Fs| {
+        let state = fs.inner.state.lock();
+        for (name, &ino) in names.iter().zip(&inos) {
+            assert_eq!(state.files.files.lookup(dir, name), Ok(ino));
+            let inode = state.files.files.inode(ino).unwrap();
+            assert_eq!((inode.nlink, inode.mode, inode.size), (1, 0o100644, 0));
+        }
+    };
+    check(&fs);
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    drop(fs);
+    let fs = mount(disk, true, 3_662_014_002);
+    check(&fs);
+}
+
 /// #3661 review Minor 4: 64 deferred creates of 255-byte names, more than
 /// one planned leaf group holds, settle through `Files::batches`' halving
 /// while N is frozen. Each name lands under the inode number the front end

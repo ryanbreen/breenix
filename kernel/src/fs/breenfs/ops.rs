@@ -842,13 +842,16 @@ pub struct Removal<'a> {
     pub directory: bool,
     pub at: Time,
 }
-/// One file `Files::create_batch` creates: `create_born`'s arguments.
+/// One file `Files::create_batch` creates: `create_born`'s arguments, or
+/// with `plain`, a regular file's `create_node_prepared` arguments with no
+/// symlink target, `after` being the inode given to the create.
 pub struct Birth<'a> {
     pub dir: u64,
     pub name: &'a [u8],
     pub ino: u64,
     pub at: Time,
     pub after: Inode,
+    pub plain: bool,
 }
 impl Staged {
     fn latest(&self, tag: u64, key: Key) -> Option<Option<&[u8]>> {
@@ -1387,16 +1390,22 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             Ok(())
         })
     }
-    /// Create each file in turn, as `create_born` does, as one batch
-    /// (`remove_batch`; DEV-318(2)). Each create's first pass reads the
-    /// inode number the creates before it staged (`next_inode`), so the
-    /// batch assigns the numbers one at a time would. Returns how many of
+    /// Create each file in turn, as `create_born` (or for a plain birth,
+    /// `create_node_prepared`) does, as one batch (`remove_batch`;
+    /// DEV-318(2)). Each create's first pass reads the inode number the
+    /// creates before it staged (`next_inode`), so the batch assigns the
+    /// numbers one at a time would; a number other than the birth's refuses
+    /// the batch, as the one-at-a-time replay refuses it. Returns how many of
     /// the leading creates it made, as `remove_batch` does.
     pub fn create_batch(&mut self, births: &[Birth<'_>]) -> Result<usize, Error> {
         self.batches(births.len(), |files, range| {
             for birth in &births[range] {
                 preemption_point();
-                files.born_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
+                if birth.plain {
+                    files.plain_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
+                } else {
+                    files.born_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
+                }
             }
             Ok(())
         })
@@ -2704,6 +2713,19 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// starts as the created inode.
     pub fn create_born(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, after: Inode) -> Result<(), Error> {
         self.staged_whole(|files| files.born_edits(dir, name, ino, at, after))
+    }
+    /// A regular file's create with no target, as `create_node_prepared`
+    /// makes it from `inode`, under the inode number `ino`.
+    fn plain_edits(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, inode: Inode) -> Result<(), Error> {
+        if inode.mode & 0o170000 != 0o100000 {
+            return Err(Error::EINVAL);
+        }
+        self.create_node_prepared_edits(dir, name, inode, None, at, |assigned, created| {
+            if assigned != ino {
+                return Err(Error::EIO);
+            }
+            Ok(created)
+        }).map(|_| ())
     }
     fn born_edits(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, after: Inode) -> Result<(), Error> {
         let template = Inode { mode: after.mode, uid: after.uid, gid: after.gid, ..Inode::default() };
