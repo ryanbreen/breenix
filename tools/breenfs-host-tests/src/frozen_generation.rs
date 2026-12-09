@@ -1977,11 +1977,11 @@ fn a_written_files_inode_edit_is_folded_into_its_deferred_create() {
 }
 
 /// DEV-330(2): a service's log fsync in the middle of a create burst writes
-/// an entry that takes every buffered record, the burst's creates among them
+/// an entry that takes the whole record buffer, the burst's creates among them
 /// (`JournalRecords::taken`). The burst's unlinks after it still cancel those
 /// creates (design 7.2): the journal keeps each create, its edits and the
 /// unlink's Remove in order, so recovery from the entries written so far
-/// reaches the state of that prefix, and the checkpoint writes nothing of
+/// reaches the state of that prefix, and the checkpoint writes no item of
 /// the files and leaves no orphan.
 #[test]
 fn another_files_fsync_leaves_a_burst_of_creates_cancellable() {

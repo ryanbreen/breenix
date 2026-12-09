@@ -864,7 +864,7 @@ fn journal_checkpoint_threshold_keeps_room_for_one_full_entry() {
     use super::super::journal::{entry_blocks, JournalState, CHECKPOINT_ROOM_BLOCKS};
     assert_eq!(CHECKPOINT_ROOM_BLOCKS, 576);
     let mut journal = JournalState::new(8, 2048, 1, 0);
-    journal.reserve(1214).unwrap();
+    assert_eq!(journal.reserve(1214).map(|slot| slot.seq()), Some(1));
     assert!(!journal.wants_checkpoint(0), "one burst's entry asked for a checkpoint");
     let below = (2048 - 576 - 1214 - 1) * BLOCK_SIZE as u64;
     assert_eq!(entry_blocks(below as usize - 72), 2048 - 576 - 1214 - 1);
@@ -873,7 +873,7 @@ fn journal_checkpoint_threshold_keeps_room_for_one_full_entry() {
         "T1 left fewer than CHECKPOINT_ROOM_BLOCKS free");
     let mut small = JournalState::new(8, 16, 1, 0);
     // Pending bytes count with an entry's header: 0 bytes is one block.
-    small.reserve(6).unwrap();
+    assert_eq!(small.reserve(6).map(|slot| slot.seq()), Some(1));
     assert!(!small.wants_checkpoint(0));
     assert!(small.wants_checkpoint(BLOCK_SIZE), "a small region did not keep T1 at half");
 }

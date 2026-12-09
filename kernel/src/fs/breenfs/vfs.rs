@@ -1671,7 +1671,7 @@ const REPLAY_ROUNDS: usize = 4;
 /// the same bound (`MATERIALIZE_STEPS`).
 const REPLAY_TAIL: usize = MATERIALIZE_STEPS;
 /// Count `n` in the profile kernel's checkpoint-cause slot `slot`
-/// (`profile::SF_*`, DEV-330(2)); nothing in other builds.
+/// (`profile::SF_*`, DEV-330(2)); a no-op in other builds.
 #[inline(always)]
 fn cause_count(slot: usize, n: u64) {
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -2482,8 +2482,8 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// create's record does not prevent it (DEV-330(2)): the journal keeps
     /// the create, its edits and the unlink's Remove in order, so a
     /// recovery from any prefix of the entries reaches that prefix's state,
-    /// and the checkpoint that applies `Vanished` contains every one of
-    /// those records, so no replay after it runs them.
+    /// and the checkpoint that applies `Vanished` contains the create, its
+    /// edits and the Remove, so no replay after it runs them.
     fn front_cancellable(&self, victim: u64) -> bool {
         let Some(birth) = self.front.as_ref().and_then(|front| front.birth(victim)) else { return false };
         birth.edits().is_some() && self.journal.as_ref().is_some_and(|records| !records.refused)

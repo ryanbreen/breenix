@@ -1226,6 +1226,73 @@ Measurements in `rig-check-15.md`. Lane `fs/breenfs-seq-write-20261209`.
 - **Next.** The drain is now most of the publication: the copy into staging, the driver's copy
   into DMA storage, and `large::deallocate`/`allocate_claimed` (about 49 ms each by samples).
 
+## DEV-330(2): small-files-sync attribution, and a burst another file's fsync does not checkpoint
+
+### Attribution on main 8c85c0f4f (9 December, 15:11 ET)
+
+Instrument commit 20b4dfe32 adds `sf.*` work counters to the profile kernel: one per site that requests a
+checkpoint (`sf.rq.*`), one per fsync that falls back to a generation sync (`sf.fsync.gen`) and one per
+fallback reason (`sf.fb.*`); it also counts journal entries with their records and blocks, cancelled
+unlinks, and unlinks of a create whose record an entry took (`sf.taken`). One boot of that kernel ran
+the small-files probe (settle, then 10,000 creates of 128 bytes, stats and unlinks, then `sync`), taking 1
+warm-up and 14 captures in one hold of the sitting lock. In 7 of the 14 captures another process's
+fsync, the service-log appender of blogd and bsshd, wrote journal entries inside the timed window.
+Medians:
+
+| | no foreign entry (7) | foreign entry (7) |
+| --- | ---: | ---: |
+| wall, ms | 115.2 | 139.7 |
+| create / stat / unlink, ms | 61.3 / 13.1 / 28.3 | 64.2 / 13.0 / 29.6 |
+| final sync, ms | 12.6 | 32.8 |
+| journal entries / records / blocks | 0 / 0 / 0 | 5 / 20,010 / 1,105 |
+| cancelled unlinks (of 10,000) | 10,000 | 4,419 |
+| unlinks of a create an entry took (`sf.taken`) | 0 | 2,455 |
+| T1 requests after an entry (`sf.rq.ring`) | 0 | 4 |
+| freezes / changes moved | 2 / 10,100 | 3 / 15,632 |
+| checkpoint replay (`ck.replay`), ms | 6.2 | 25.2 |
+| fsync syscalls in the window | 0 | 7 |
+
+Each fsync entry takes the whole logical record buffer (design 3.1), and so the foreground's
+creates with it. That cost the burst in two ways:
+
+- `front_cancellable` refused to cancel a create whose record an entry had taken, so its unlink became a
+  Remove that the checkpoint replayed with the create. Three captures (sync 22.6-32.8 ms) lost
+  cancellations this way and no other way.
+- One entry held 20,010 to 30,010 of the burst's records, 1,105 to 1,214 of the region's 2,048 blocks.
+  That is past T1's half, so T1 asked for a checkpoint in the middle of the burst (4 of 14 captures).
+  Its freeze ended the births the later unlinks would cancel. Final sync was 114-116 ms in two of these
+  captures (0 cancellations, 3 freezes), 75 ms in one and 17 ms in the fourth.
+
+No fsync fell back to a generation sync (`sf.fsync.gen` 0 in 14 of 14 captures), and the 11 `sf.fb.*` counts were 0 in 14 of 14. The burst's create, stat and
+unlink phases cost the same with or without a foreign entry. The difference is the checkpoint the final
+sync waits for.
+
+### The change
+
+- **Cancellation survives an entry** (design 7.2). `front_cancellable` no longer requires that the
+  create's record be in the buffer. The journal keeps the create, its edits and the unlink's Remove in
+  order, so a recovery from any prefix of the entries reaches that prefix's state. A checkpoint that
+  applies the `Vanished` change contains the create, its edits and the Remove, so it subsumes them. A refused
+  buffer still blocks cancellation, as before.
+- **T1 keeps room for one full entry** (design 6). `wants_checkpoint` now asks once fewer than
+  `CHECKPOINT_ROOM_BLOCKS` stay free, or at half the region, whichever comes later.
+  `CHECKPOINT_ROOM_BLOCKS` is one entry with a full run area and a full inline payload, 576 blocks, so the
+  trigger is 1,472 of 2,048 blocks. Deviation from the brief: this changes the T1 trigger parameter (half
+  the region before).
+
+**Check first.** `another_files_fsync_leaves_a_burst_of_creates_cancellable` creates three files, fsyncs
+another file, unlinks the three and fsyncs again. It requires three `Vanished` changes and no orphans,
+and recovers the image after each entry and after the checkpoint. On the instrument commit it fails
+(0 of 3 unlinks cancel). `journal_checkpoint_threshold_keeps_room_for_one_full_entry` fails with the old
+rule. The simulator's front-cancel case now expects the fsynced create, and the create another file's
+fsync logged, to cancel.
+
+**Simulator before the rig** (head 6ab59729b, main's rig root image). Full crash set: 11,113 checks, 0
+failures, 11 front-end cancellations. ENOSPC set: 0 failures. Quick rows head then main: create 7.00
+and 7.01 ms, unlink 2.83 and 2.82 ms. An earlier run in the other order showed create +60%, which this
+order did not repeat, so it is attributed to run order and host load. Its non-timing counters matched
+except `front_cancelled` 9 to 11.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
