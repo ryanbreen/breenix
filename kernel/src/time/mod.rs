@@ -10,12 +10,14 @@ use core::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 #[cfg(target_arch = "aarch64")]
 pub mod firmware_rtc;
 pub mod rtc;
+#[path = "../../../libs/libbreenix/src/clock_slew.rs"]
 mod slew;
 pub mod time;
 pub mod timer;
 pub(crate) mod wakeup;
 pub(crate) mod deadlines;
 pub mod tsc;
+pub(crate) mod user_clock;
 
 #[cfg(test)]
 mod rtc_tests;
@@ -42,11 +44,18 @@ pub fn init() {
 
     // Initialize PIT for periodic interrupts (channel 0)
     timer::init();
+    user_clock::init();
 }
 
 #[cfg(not(target_arch = "x86_64"))]
 pub fn init() {
     timer::init();
+}
+
+/// Publish the user clock after the boot RTC and counter are ready.
+#[cfg(target_arch = "aarch64")]
+pub fn init_user_clock() {
+    user_clock::init();
 }
 
 /// Get the current real (wall clock) time
@@ -153,6 +162,7 @@ pub fn set_real_time_ns(secs: i64, nanos: i64) {
         SLEW_DELTA.store(0, Ordering::Relaxed);
         WALL_OFFSET_SECS.store(offset_secs as i64, Ordering::Relaxed);
         WALL_OFFSET_NANOS.store(offset_nanos, Ordering::Relaxed);
+        user_clock::publish_wall(offset_secs as i64, offset_nanos, 0, 0);
         WALL_SEQUENCE.store(seq.wrapping_add(2), Ordering::Release);
     });
 }
@@ -174,10 +184,13 @@ pub fn adjust_real_time_ns(delta: i64) {
             mono.saturating_sub(SLEW_START.load(Ordering::Relaxed)));
         let base = i128::from(WALL_OFFSET_SECS.load(Ordering::Relaxed)) * 1_000_000_000
             + i128::from(WALL_OFFSET_NANOS.load(Ordering::Relaxed)) + i128::from(done);
-        WALL_OFFSET_SECS.store(base.div_euclid(1_000_000_000) as i64, Ordering::Relaxed);
-        WALL_OFFSET_NANOS.store(base.rem_euclid(1_000_000_000) as u64, Ordering::Relaxed);
+        let offset_secs = base.div_euclid(1_000_000_000) as i64;
+        let offset_nanos = base.rem_euclid(1_000_000_000) as u64;
+        WALL_OFFSET_SECS.store(offset_secs, Ordering::Relaxed);
+        WALL_OFFSET_NANOS.store(offset_nanos, Ordering::Relaxed);
         SLEW_START.store(mono, Ordering::Relaxed);
         SLEW_DELTA.store(delta, Ordering::Relaxed);
+        user_clock::publish_wall(offset_secs, offset_nanos, mono, delta);
         WALL_SEQUENCE.store(seq.wrapping_add(2), Ordering::Release);
     });
 }

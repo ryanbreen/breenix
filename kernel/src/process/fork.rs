@@ -63,6 +63,12 @@ pub fn copy_user_pages(
             return;
         }
 
+        // The child's constructor already installed the shared clock frame.
+        let addr = virt_addr.as_u64();
+        if crate::time::user_clock::intersects(addr, addr + 4096) {
+            return;
+        }
+
         // Allocate a new physical frame for the child
         let child_frame = match allocate_frame() {
             Some(frame) => frame,

@@ -922,7 +922,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(l0_table_ptr, phys_offset)
         };
 
-        let page_table = ProcessPageTable {
+        let mut page_table = ProcessPageTable {
             level_4_frame: l0_frame,
             mapper,
             root_lease,
@@ -933,6 +933,7 @@ impl ProcessPageTable {
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
+        crate::time::user_clock::map(&mut page_table)?;
         log::debug!("ARM64: ProcessPageTable created successfully");
         Ok(page_table)
     }
@@ -1070,7 +1071,7 @@ impl ProcessPageTable {
             OffsetPageTable::new(level_4_table_ptr, phys_offset)
         };
 
-        let new_page_table = ProcessPageTable {
+        let mut new_page_table = ProcessPageTable {
             level_4_frame,
             mapper,
             root_lease,
@@ -1081,6 +1082,7 @@ impl ProcessPageTable {
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
+        crate::time::user_clock::map(&mut new_page_table)?;
         log::debug!("ProcessPageTable created with global kernel page tables");
 
         Ok(new_page_table)

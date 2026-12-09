@@ -95,6 +95,10 @@ impl Drop for SyscallScope {
 /// The frame must be properly aligned and contain saved register state.
 #[no_mangle]
 pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame) {
+    // The whole-call trace's first point (`profile::calltrace`).
+    #[cfg(feature = "profile")]
+    crate::profile::calltrace::handler_enter(frame.syscall_number(), frame.x0, frame.x1);
+
     // Increment preempt count FIRST (prevents scheduling during syscall)
     // CRITICAL: No logging before this point - timer interrupt + logger lock = deadlock
     Aarch64PerCpu::preempt_disable();
@@ -121,6 +125,8 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
     }
 
     handle_el0_syscall(frame);
+    #[cfg(feature = "profile")]
+    crate::profile::calltrace::record(crate::profile::calltrace::HANDLER_EXIT, 0, frame.x0);
 }
 
 /// The syscall in `frame`, from kill custody through the return path, with
@@ -178,6 +184,8 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
         _ => None,
     };
 
+    #[cfg(feature = "profile")]
+    crate::profile::calltrace::record(crate::profile::calltrace::BODY_ENTER, syscall_num as u32, 0);
     let result = match resolved_num {
         Some(SyscallNumber::Exit) => sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true),
         Some(SyscallNumber::ExitGroup) => {
@@ -262,6 +270,8 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
             }
         },
     };
+    #[cfg(feature = "profile")]
+    crate::profile::calltrace::record(crate::profile::calltrace::BODY_EXIT, syscall_num as u32, result);
     #[cfg(feature = "profile")]
     if let Some(change) = profile_mapping_change {
         change.finish();
