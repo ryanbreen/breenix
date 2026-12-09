@@ -9416,7 +9416,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareFiles);
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let _stage = crate::profile::Step::tagged(crate::profile::TAG_PREPARE_FILES, crate::profile::CK_FILES);
-                frozen.commit.prepare_settled_files(self.inner.device.as_ref(), files)
+                frozen.commit.prepare_settled_files(self.inner.device.as_ref(), files,
+                    &mut |addr, bytes| stream.was_started(addr, bytes))
             };
             let prepared = match prepared {
                 Ok(prepared) => {

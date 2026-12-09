@@ -195,5 +195,62 @@ fn fsync_drains_the_pooled_write_window_before_both_publication_flushes() {
     assert_eq!(fs.inner.state.lock().durable.generation, initial + 1);
 }
 
+/// DEV-329(3): a checkpoint's drain computes each data run's CRCs from its
+/// staged bytes and starts the run's write from those bytes in the same
+/// hold, so preparation does not checksum a started run a second time. On
+/// the rig that second pass was 70.7 ms of the commit worker's 318 ms per GiB
+/// (`ck.data_check`). Red before the fix: preparation checksummed each
+/// started byte again, 8 MiB for this 4 MiB file. A run the drain did not
+/// start is still checked (`a_staged_block_changed_after_checksumming_is_refused_before_any_write`).
+#[test]
+fn a_checkpoint_checksums_each_started_data_block_once() {
+    const BYTES: usize = 4 << 20;
+    struct StartedDisk {
+        disk: Disk,
+        started: AtomicU64,
+    }
+    impl BlockDevice for StartedDisk {
+        fn block_size(&self) -> usize { BLOCK_SIZE }
+        fn num_blocks(&self) -> u64 { self.disk.num_blocks() }
+        fn read_block(&self, n: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+            self.disk.read_block(n, bytes)
+        }
+        fn write_block(&self, n: u64, bytes: &[u8]) -> Result<(), BlockError> {
+            self.disk.write_block(n, bytes)
+        }
+        fn flush(&self) -> Result<(), BlockError> { Ok(()) }
+        fn max_started_write_bytes(&self) -> usize { 128 * BLOCK_SIZE }
+        // The bytes land at the call, and the ticket keeps the run started.
+        fn start_write(&self, start: u64, bytes: &[u8]) -> Result<Option<crate::block::WriteTicket>, BlockError> {
+            for (i, block) in bytes.chunks_exact(BLOCK_SIZE).enumerate() {
+                self.disk.write_block(start + i as u64, block)?;
+            }
+            self.started.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            Ok(Some(crate::block::WriteTicket { slot: 0, token: 0, record: 0 }))
+        }
+        fn finish_write(&self, _: crate::block::WriteTicket) -> Result<(), BlockError> { Ok(()) }
+    }
+    let disk = Arc::new(StartedDisk { disk: Disk::new(), started: AtomicU64::new(0) });
+    let sb = superblock(175);
+    let mut formatted = Files::format(DeviceStore(disk.as_ref()), &sb).unwrap();
+    formatted.fsync(disk.as_ref(), &mut Committer::format(sb)).unwrap();
+    drop(formatted);
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 3_329_301, 1).unwrap();
+    measurement::fix_dirtyable(&fs, 65_536);
+    let ino = fs.create(ROOT_DIR, b"stream", regular()).unwrap();
+    let node = fs.open(ino).unwrap();
+    let payload: Vec<u8> = (0..BYTES).map(|i| (i as u32).wrapping_mul(2_654_435_761).to_le_bytes()[3]).collect();
+    write_at(&fs, &node, 0, &payload);
+    let initial = fs.inner.state.lock().durable.generation;
+    let checksummed = super::super::crc32c::DATA_BYTES.with(core::cell::Cell::get);
+    fs.fsync(&node, false).unwrap();
+    let checksummed = super::super::crc32c::DATA_BYTES.with(core::cell::Cell::get) - checksummed;
+    assert!(fs.inner.state.lock().durable.generation > initial, "the fsync published no checkpoint");
+    assert_eq!(disk.started.load(Ordering::Relaxed), BYTES as u64,
+        "the drain did not start each data run of the file");
+    assert_eq!(checksummed, BYTES as u64,
+        "the publication checksummed {checksummed} data bytes for a {BYTES}-byte file");
+}
+
 #[path = "small_file_writeback.rs"]
 mod small_file_writeback;
