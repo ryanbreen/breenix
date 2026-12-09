@@ -1663,7 +1663,10 @@ pub(crate) const RETAIN_OPEN_STEPS: usize = 8;
 /// The front end's bound on one generation's deferred changes (design 7,
 /// 4.2): at it, a create or unlink waits for the next freeze, which moves
 /// the list to the frozen generation, and then takes the front path again.
-const FRONT_MAX: usize = 16384;
+/// 32,768 (rig check 14): at 16,384 the request at half froze a 10,000-file
+/// create burst at file 8,192, and the checkpoint wrote and then replayed
+/// the deletion of files an unlink in the same burst would have cancelled.
+const FRONT_MAX: usize = 32768;
 /// Deferred changes at which the front end asks for a checkpoint: half the
 /// bound, so the list rarely reaches it while a checkpoint runs.
 const FRONT_REQUEST: usize = FRONT_MAX / 2;

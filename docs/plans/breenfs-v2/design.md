@@ -731,8 +731,11 @@ simulator with `BREENFS_SIM_FRONT=1` beside `BREENFS_SIM_JOURNAL=1`.
   pricing its own uncopied path (777 blocks a write while a checkpoint was frozen). Full scale:
   about 1,100 priced nodes for 60,000 creates and 60,000 unlinks, against a bound that had
   reached 1.63 M blocks for one generation.
-- **Bound.** At 16,384 deferred changes (`FRONT_MAX`) a create or unlink waits for the next
+- **Bound.** At 32,768 deferred changes (`FRONT_MAX`) a create or unlink waits for the next
   freeze and then takes the front path again; the front end asks for a checkpoint at half that.
+  (Raised from 16,384 in rig check 14: a request at 8,192 froze small-files' 10,000-file create
+  burst part-way, so the checkpoint wrote and then deleted files the burst's unlinks would have
+  cancelled in memory.)
 
 Results of the first cut (iteration 50, superseded by the attribution below), full scale,
 journal on, small-files per call (10,000 each), journal only against journal plus front end:
