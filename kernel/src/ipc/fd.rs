@@ -86,6 +86,8 @@ pub struct DirectoryFile {
     /// The namespace mount entered by the walk. A bind shares its backing VNode.
     pub namespace_mount: usize,
     pub position: u64, // getdents64 cookie: byte offset of the next record
+    /// Keep the namespace mount busy until the last reference to this description closes.
+    pub(crate) _mount_pin: Arc<()>,
 }
 
 /// Types of file descriptors

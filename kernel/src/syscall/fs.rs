@@ -310,9 +310,8 @@ fn prepare_open_descriptor(
     mount_flags: crate::fs::attrs::MountFlags,
 ) -> Result<crate::ipc::fd::FileDescriptor, crate::fs::errno::Errno> {
     use crate::fs::errno::Errno;
-    use crate::ipc::fd::{DirectoryFile, FileDescriptor, RegularFile};
+    use crate::ipc::fd::{FileDescriptor, RegularFile};
     use alloc::sync::Arc;
-    use spin::Mutex;
     let inode_num = open.node.ino;
     let mount_id = open.node.mount;
     // Write access to a running image is refused (ETXTBSY, docs/plans/
@@ -325,9 +324,7 @@ fn prepare_open_descriptor(
         false => None,
     };
     let kind = if let Some(namespace_mount) = directory_mount {
-        FdKind::Directory(Arc::try_new(Mutex::new(DirectoryFile {
-            open, inode_num, namespace_mount, position: 0,
-        })).map_err(|_| Errno(super::errno::ENOMEM))?)
+        FdKind::Directory(open_directory::prepare(open, namespace_mount)?)
     } else {
         FdKind::RegularFile(Arc::try_new(RegularFile {
             open,

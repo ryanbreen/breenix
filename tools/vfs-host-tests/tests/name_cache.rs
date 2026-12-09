@@ -1886,6 +1886,42 @@ fn held_directory_open_checks_covers_beyond_the_snapshot_capacity() {
 }
 
 #[test]
+fn open_directory_keeps_its_bind_busy_until_last_close() {
+    use crate::vfs::file::OpenFile;
+    let (_registry, root) = fixture();
+    let home = root.dir(root.root, b"home");
+    let child = root.dir(home, b"user");
+    mount::bind_home_if_unmounted();
+    let bind = mount::find_mount("/home").unwrap();
+    let cred = Credentials::kernel();
+    let resolved = walk(b"/home", &cred).unwrap();
+    let node = resolved.handle().unwrap().clone();
+    let id = resolved.mount().unwrap().0;
+    assert_eq!(id, bind);
+    assert_eq!(node.mount, root.id);
+    let fd = crate::open_directory::prepare(OpenFile::new(node.filesystem.clone(), node), id).unwrap();
+    drop(resolved);
+
+    let duplicate = fd.clone();
+    drop(fd);
+    assert_eq!(mount::unmount(bind, false), Err(Errno(EBUSY)));
+    let start = {
+        let directory = duplicate.lock();
+        assert_eq!((directory.inode_num, directory.position), (home, 0));
+        WorkingDir::Fs {
+            mount: crate::fs::native_namei::Mount(directory.namespace_mount),
+            dir: directory.open.node.clone(),
+        }
+    };
+    assert!(mount::fsid(bind).is_some());
+    let got = resolve_from(b"user", true, Some(start), &cred).unwrap();
+    assert_eq!(got.handle().unwrap().ino, child);
+    drop(got);
+    drop(duplicate);
+    mount::unmount(bind, false).unwrap();
+}
+
+#[test]
 fn held_directory_open_dispatch_keeps_access_flags_and_topology_checks() {
     use crate::fs::native_namei::Mount as MountId;
     use crate::open_directory::{self, DirectoryOpen, O_NOFOLLOW, O_RDONLY, O_RDWR, O_TRUNC};

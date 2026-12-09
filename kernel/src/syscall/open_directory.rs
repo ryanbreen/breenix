@@ -6,11 +6,17 @@ use crate::fs::namei;
 use crate::fs::native_namei as namei;
 use crate::fs::{
     attrs::{InodeAttrs, MountFlags},
+    errno::Errno,
     permissions::Credentials,
-    vfs::{mount, path_cache, VNode},
+    vfs::{file::OpenFile, mount, path_cache, VNode},
 };
-use crate::syscall::errno::EACCES;
+#[cfg(not(test))]
+use crate::ipc::fd::DirectoryFile;
+#[cfg(test)]
+use crate::DirectoryFile;
+use crate::syscall::errno::{EACCES, ENOMEM};
 use namei::{Mount, Resolved, WorkingDir};
+use spin::Mutex;
 
 pub const O_RDONLY: u32 = 0;
 pub const O_WRONLY: u32 = 1;
@@ -30,6 +36,21 @@ pub(crate) fn follows_final(flags: u32) -> bool {
 pub(crate) enum DirectoryOpen {
     FromDescriptor { node: Arc<VNode>, mount: Mount, flags: MountFlags },
     Walked(Resolved<Vec<u8>>),
+}
+
+pub(crate) fn prepare(
+    open: OpenFile,
+    namespace_mount: usize,
+) -> Result<Arc<Mutex<DirectoryFile>>, Errno> {
+    let mount_pin = mount::pin(namespace_mount)?;
+    Arc::try_new(Mutex::new(DirectoryFile {
+        inode_num: open.node.ino,
+        open,
+        namespace_mount,
+        position: 0,
+        _mount_pin: mount_pin,
+    }))
+    .map_err(|_| Errno(ENOMEM))
 }
 
 pub(crate) fn resolve(
