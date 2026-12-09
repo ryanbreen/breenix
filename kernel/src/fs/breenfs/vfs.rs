@@ -2139,6 +2139,13 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// A change the overlay already shows: its journal record now, its tree
     /// edit at the checkpoint (or at materialization). The room was reserved.
     fn front_defer(&mut self, change: Change) {
+        self.front_journal(&change);
+        self.front_deferred.push(change);
+    }
+    /// A front-end change's journal record, timed and counted by kind for
+    /// the simulator's attribution, whether the change is deferred or
+    /// folded into a deferred create (#3635 review).
+    fn front_journal(&mut self, change: &Change) {
         #[cfg(test)]
         let (start, kind) = (mutation_cost::now(), match change {
             Change::Create { .. } => 0,
@@ -2153,7 +2160,17 @@ impl<W: Wait + 'static> OpenFiles<W> {
             add(&JOURNAL_NS[kind], mutation_cost::now().saturating_sub(start));
             add(&JOURNAL_N[kind], 1);
         }
-        self.front_deferred.push(change);
+    }
+    /// Room for an inode edit of `ino`, which the overlay holds, taken
+    /// before anything changes: the overlay's entry, and a deferred-list
+    /// slot unless the edit folds into the file's create (#3635 review).
+    /// A write takes it before its page edit, which no step undoes.
+    fn front_reserve_edit(&mut self, ino: u64) -> Result<(), ops::Error> {
+        self.front.as_mut().ok_or(ops::Error::EINVAL)?.reserve(0, 1).map_err(|_| ops::Error::ENOMEM)?;
+        if self.front_born_alone(ino).is_none() {
+            self.front_deferred.try_reserve(1).map_err(|_| ops::Error::ENOMEM)?;
+        }
+        Ok(())
     }
     /// A name's inode number for a front-end operation that checked the
     /// directory under the same lock: the overlay, then the tree's bucket.
@@ -2476,7 +2493,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// keeps one change per file a create, a write and a close make, rather
     /// than two, and the journal still takes the edit's own record.
     fn front_put_inode(&mut self, ino: u64, before: Inode, inode: Inode) -> Result<(), ops::Error> {
-        self.front_reserve(0, 1)?;
+        self.front_reserve_edit(ino)?;
         if let Some(index) = self.front_born_alone(ino) {
             let entry = &mut self.front_deferred[index];
             match entry {
@@ -2490,9 +2507,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
             self.front.as_mut().ok_or(ops::Error::EINVAL)?.set_inode(ino, inode);
             super::front::counters::add(&super::front::counters::INODE_EDITS, 1);
             super::front::counters::add(&super::front::counters::FOLDED_EDITS, 1);
-            if let Some(journal) = self.journal.as_mut() {
-                Change::Inode { ino, before, after: inode }.journal(journal);
-            }
+            self.front_journal(&Change::Inode { ino, before, after: inode });
             return Ok(());
         }
         let position = self.front_deferred.len();
@@ -2612,7 +2627,9 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// The stored bytes are planned exactly, so the edit draws its value from the plan.
     fn prepare_inode(&mut self, ino: u64, inode: Inode) -> Result<ops::Prepared, ops::Error> {
         if self.front_inode(ino).is_some() {
-            // The overlay stores it (`put_prepared_inode`): an empty plan.
+            // The overlay stores it (`put_prepared_inode`): an empty plan,
+            // and the overlay's room for it.
+            self.front_reserve_edit(ino)?;
             return self.files.prepare(|_| Ok(())).map(|((), prepared)| prepared);
         }
         self.files.prepare(|files| files.put_inode(ino, inode)).map(|((), prepared)| prepared)

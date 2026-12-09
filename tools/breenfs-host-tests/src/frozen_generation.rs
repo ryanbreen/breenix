@@ -1884,6 +1884,48 @@ fn a_written_files_inode_edit_is_folded_into_its_deferred_create() {
     }
 }
 
+/// #3635 review: once a touch has ended a file's fold, a write's inode edit
+/// takes a deferred-list slot. The write reserves it before its page edit,
+/// so a refused allocation returns ENOMEM with the mount writable; reserved
+/// after the page edit, the same refusal failed the mount.
+#[test]
+fn a_write_reserves_its_deferred_slot_before_its_page_edit() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 370_002);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let mut node = None;
+    fs.create_open(2, b"t", NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    let request = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(&node, request, &[b'a'; 128]).unwrap().bytes, 128);
+    crate::time::with_unix_time(4_000_000_000, || fs.touch(&node, false));
+    fs.getattr(node.ino).unwrap();
+    let grown = {
+        let mut state = fs.inner.state.lock();
+        assert!(matches!(state.files.front_deferred[..], [Change::Born { .. }, Change::Touch { .. }]),
+            "the touch was not deferred after the folded create");
+        state.files.front_deferred.shrink_to_fit();
+        let len = state.files.front_deferred.len();
+        assert_eq!(state.files.front_deferred.capacity(), len);
+        (2 * len).max(4) * core::mem::size_of::<Change>()
+    };
+    let (refused, reached) = measurement::refuse_allocation(grown, 1, || fs.write(&node, request, &[b'b'; 256]));
+    assert!(reached, "the write did not grow the deferred list");
+    assert!(refused.is_err(), "the write succeeded without its deferred slot");
+    {
+        let state = fs.inner.state.lock();
+        assert!(!state.failed, "the refused deferred slot failed the mount");
+        assert_eq!(state.files.front_inode(node.ino).unwrap().size, 128, "the refused write changed the file");
+    }
+    assert_eq!(fs.write(&node, request, &[b'b'; 256]).unwrap().bytes, 256);
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert_eq!(state.files.files.stored_inode(node.ino).unwrap().size, 256);
+}
+
 /// DEV-307: while N is frozen with front-end unlinks, a tree edit of the open
 /// generation (bbench's rmdir of its sample directory) first settles N's list
 /// onto the scratch fork. The debt that list adds there, each unlink's orphan
