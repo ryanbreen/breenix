@@ -1833,6 +1833,57 @@ fn chmod_and_rename_leave_the_deferred_creates_deferred() {
     assert_eq!(state.files.orphans_held(), 0);
 }
 
+/// Rig check 7: a file's create and its write took two changes of the
+/// deferred list, so a sample's 10,000 files reached FRONT_MAX (16,384) at
+/// 8,192 files while N+1's replay held off the next freeze, and the rest of
+/// its creates waited for that freeze. The write's inode edit is folded into
+/// the file's deferred create (design 7.3): one change per file, the edit's
+/// journal record kept, and the checkpoint stores the inode the overlay
+/// showed. A folded create is still cancelled by its unlink.
+#[test]
+fn a_written_files_inode_edit_is_folded_into_its_deferred_create() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 370_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let mut inos = Vec::new();
+    for (i, name) in [&b"w0"[..], b"w1", b"w2"].into_iter().enumerate() {
+        let mut node = None;
+        fs.create_open(2, name, NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) }).unwrap();
+        let node = node.unwrap();
+        let data = vec![b'a' + i as u8; 128 + i];
+        assert_eq!(fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false }, &data)
+            .unwrap().bytes, data.len());
+        inos.push(node.ino);
+        drop(node);
+    }
+    let shown: Vec<Inode> = {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), 3, "each file took more than one deferred change");
+        assert!(state.files.front_deferred.iter().all(|change| matches!(change, Change::Born { .. })));
+        inos.iter().map(|&ino| state.files.front_inode(ino).unwrap()).collect()
+    };
+    let parent = fs.getattr(2).unwrap().attrs;
+    fs.remove(2, b"w1", Remove { directory: false, expected: inos[1], owner: 0, parent }).unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert!(matches!(state.files.front_deferred[1], Change::Vanished { .. }), "the unlink did not cancel the folded create");
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert!(state.files.files.lookup(2, b"w1").is_err());
+    for i in [0, 2] {
+        assert_eq!(state.files.files.lookup(2, [&b"w0"[..], b"w1", b"w2"][i]), Ok(inos[i]));
+        let stored = state.files.files.stored_inode(inos[i]).unwrap();
+        let mut expected = shown[i];
+        expected.nblocks = stored.nblocks;
+        assert_eq!(stored.size, 128 + i as u64);
+        assert_eq!(stored, expected, "the checkpoint stored another inode than the overlay showed");
+    }
+}
+
 /// DEV-307: while N is frozen with front-end unlinks, a tree edit of the open
 /// generation (bbench's rmdir of its sample directory) first settles N's list
 /// onto the scratch fork. The debt that list adds there, each unlink's orphan

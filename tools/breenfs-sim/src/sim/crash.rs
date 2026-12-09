@@ -1270,9 +1270,9 @@ fn front_readdir() -> Result<Value, String> {
 
 /// Cancelled creates (design 7.2). A create whose unlink follows in the
 /// same open generation, with no journal entry taking its record, is
-/// cancelled; an fsynced create, a create another file's fsync logged, a
-/// create a checkpoint took and a file with more inode edits than a birth
-/// tracks are unlinked the usual way. The creates after cancelled ones keep
+/// cancelled; an fsynced create, a create another file's fsync logged and a
+/// create a checkpoint took are unlinked the usual way. A file's writes fold
+/// into its create (design 7.3), so eight of them still cancel. The creates after cancelled ones keep
 /// their inode numbers through the checkpoint, whose apply checks each,
 /// and a remount lists exactly the live files with those numbers.
 fn front_cancel() -> Result<Value, String> {
@@ -1306,7 +1306,9 @@ fn front_cancel() -> Result<Value, String> {
     run("another file's fsync", &[Op::Create("c"), Op::Append("d/x", 100), Op::Fsync("d/x"), Op::Unlink("c")], 0)?;
     run("a checkpoint between", &[Op::Create("c"), Op::Background, Op::Unlink("c")], 0)?;
     let edits: Vec<Op> = std::iter::once(Op::Create("c")).chain((0..8).map(|_| Op::Append("c", 512))).chain([Op::Unlink("c")]).collect();
-    run("more edits than a birth tracks", &edits, 0)?;
+    // Eight writes' inode edits fold into the create (design 7.3), so the
+    // birth tracks 0 of the 8 and the unlink cancels.
+    run("writes folded into the create", &edits, 1)?;
     // Alternate files cancelled among kept ones, then a checkpoint.
     let names: Vec<&'static str> = (0..12).map(|i| path(format!("f{i}"))).collect();
     let mut ops = Vec::new();

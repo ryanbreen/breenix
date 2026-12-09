@@ -852,6 +852,30 @@ after the create.
   FRONT_MAX fourfold so a sample fits in one generation made namei and the write slower
   (iteration 86).
 
+### 7.3 Folded inode edits (DEV-309(4), rig check 7)
+
+An inode edit of a file whose birth is current and holds no edits yet does not join the deferred
+list. It rewrites the file's create in place as `Change::Born { dir, name, at, ino, after }`
+(`front_born_alone`, `front_put_inode`), and the next such edit replaces `after` again. A
+file's create, write and close are then one deferred change instead of two.
+
+- **Why.** In rig check 7's attribution sitting, 20 of 40 samples had two waits for a full list:
+  after N installs, N+1's replay holds off the freeze, and 10,000 files at two changes each pass
+  FRONT_MAX (16,384) at file 8,192. That wait holds 101% of the middle group's excess per create
+  (`rig-check-7.md`).
+- **Apply.** `Files::create_born` runs the create with the edited inode's mode, uid and gid,
+  checks that it hands out the same inode number, and stores the edited inode with the tree's
+  own block count and generation. It stores what the create and then each edit would store, since
+  each edit sets the fields it changed from the inode before it (`ops::create_born`'s comment).
+- **Journal.** Each folded edit still appends its own `Inode` record, so a recovery that replays
+  the journal runs the create and each edit, as before. `Born` writes no record of its own.
+- **Cancellation.** An unlink cancels a `Born` as it cancels a `Create` (7.2). A file each of whose
+  edits was folded has no edit indices, so its births no longer reach the six-edit limit
+  through writes; a first edit that is a time-stamp touch (`Change::Touch`) is not folded, and
+  the inode edits after it join the list and count as before.
+- **Checks.** Host test `a_written_files_inode_edit_is_folded_into_its_deferred_create`; the
+  ENOSPC case `front-cancel` now expects a create with eight appends to cancel.
+
 ## 8. Memory interface (FS and memory sub-lanes)
 
 The contract between the FS sub-lane and the memory sub-lane. Names are the proposed Rust
