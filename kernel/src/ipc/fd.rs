@@ -115,8 +115,9 @@ pub enum FdKind {
     Socket(Arc<crate::socket::object::Socket>),
     /// Regular file descriptor
     RegularFile(Arc<RegularFile>),
-    /// Directory file descriptor (for getdents)
-    Directory(Arc<Mutex<DirectoryFile>>),
+    /// Directory file descriptor. Snapshot metadata or update the cursor under
+    /// the lock, then release it before filesystem I/O.
+    Directory(Arc<crate::sync::SpinLock<DirectoryFile>>),
     /// Device file (/dev/null, /dev/zero, /dev/console, /dev/tty)
     Device(crate::fs::devfs::DeviceType),
     /// /dev directory (virtual directory for listing devices)
