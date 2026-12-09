@@ -77,7 +77,7 @@ pub mod acquisition_test {
         static AFTER_VIEW: RefCell<Option<(u64, Box<dyn FnMut()>)>> = const { RefCell::new(None) };
     }
 
-    /// `namespace_view` has copied the table and released it.
+    /// A namespace or held-directory view has released the table.
     pub(super) fn viewed() {
         let due = AFTER_VIEW.with(|after| {
             let mut after = after.borrow_mut();
@@ -216,11 +216,6 @@ pub fn attachment(id: usize) -> Option<(InodeKey, Vec<u8>)> {
     Some((entry.parent?, entry.path.rsplit(|b| *b == b'/').next()?.to_vec()))
 }
 
-/// Recover a namespace bind from a legacy descriptor's storage identity.
-pub fn bind_cover(key: InodeKey) -> Option<usize> {
-    mount_table().iter().find(|m| m.bind == Some(key)).map(|m| m.id)
-}
-
 /// Virtual filesystems retain their boot registration order and ids.
 pub fn mount(path: &str, kind: &'static str) -> usize {
     let mut table = mount_table();
@@ -322,7 +317,8 @@ const VIEW_NAME: usize = 16;
 /// register, register_with, mount, bind_home_if_unmounted and unmount (5 of 5
 /// entry edits here) advance it holding the table. A walk that finds its view
 /// not stale answered from the table as it still is, including any live read
-/// it made, so the syscall acts on the mounts that table selects.
+/// it made, so the syscall acts on the mounts that table selects. Remounting
+/// read-only also advances the generation to invalidate open options.
 ///
 /// The `live` view (`NamespaceView::live`) copies no entry: it reads each
 /// question, the namespace root included, from the table when it is asked,
@@ -543,36 +539,60 @@ pub fn flags_at(path: &[u8]) -> MountFlags {
     mount_table().flags_at(path)
 }
 
-/// Mount options for an ordinary name in a held root-filesystem directory.
-/// A bind of this filesystem can supply an ancestor's namespace identity.
-/// Uniform options let the caller use the root's flags without naming any
-/// ancestor. Copy native covers so the caller can reject a covered child.
+pub(crate) fn flags_on(mount: usize) -> Option<MountFlags> {
+    Some(mount_table().get(mount)?.flags)
+}
+
+pub(crate) struct HeldDirectoryMount {
+    pub flags: MountFlags,
+    covers: Option<[Option<u64>; VIEW_COVERS]>,
+}
+
+impl HeldDirectoryMount {
+    pub fn covers_child(&self, child: InodeKey) -> bool {
+        match &self.covers {
+            Some(covers) => covers.contains(&Some(child.1)),
+            None => mount_table().enter(child).is_some(),
+        }
+    }
+}
+
+/// Snapshot the held namespace mount's options and possible child covers.
+/// A native cover follows its inode, including a rename through a bind alias.
+/// The caller rechecks topology after looking up the child.
 pub(crate) fn held_directory_mount(
     parent: InodeKey,
     name: &[u8],
-) -> Option<(MountFlags, [Option<u64>; VIEW_COVERS])> {
+) -> Option<HeldDirectoryMount> {
     let table = mount_table();
-    let root = table.get(parent.0)?;
-    if root.path != b"/" || root.bind.is_some() || !matches!(root.backend, Backend::Fs(_)) {
+    let held = table.get(parent.0)?;
+    if !matches!(held.backend, Backend::Fs(_)) {
         return None;
     }
     let mut covers = [None; VIEW_COVERS];
     let mut next_cover = covers.iter_mut();
+    let mut complete = true;
     for entry in table.iter() {
-        if entry.flags != root.flags
-            || entry.bind.is_some_and(|(mount, _)| mount == parent.0)
-            || matches!(entry.backend, Backend::Virtual) && entry.parent == Some(parent)
-                && entry.path.rsplit(|byte| *byte == b'/').next() == Some(name)
+        if matches!(entry.backend, Backend::Virtual) && entry.parent == Some(parent)
+            && entry.path.rsplit(|byte| *byte == b'/').next() == Some(name)
         {
             return None;
         }
         if let Some((mount, ino)) = entry.cover {
             if mount == parent.0 {
-                *next_cover.next()? = Some(ino);
+                if let Some(slot) = next_cover.next() {
+                    *slot = Some(ino);
+                } else {
+                    complete = false;
+                }
             }
         }
     }
-    Some((root.flags, covers))
+    let flags = held.flags;
+    drop(table);
+    #[cfg(test)]
+    acquisition_test::viewed();
+    Some(HeldDirectoryMount { flags, covers: complete.then_some(covers) })
 }
 
 pub fn find_mount(path: &str) -> Option<usize> {
@@ -662,10 +682,10 @@ pub fn mounts_text() -> Vec<u8> {
 }
 pub fn remount_read_only(id: usize) -> Result<(), &'static str> {
     let mut table = mount_table();
-    table
-        .get_mut(id)
-        .ok_or("Mount disappeared")?
-        .flags
-        .read_only = true;
+    let flags = &mut table.get_mut(id).ok_or("Mount disappeared")?.flags;
+    if !flags.read_only {
+        flags.read_only = true;
+        path_cache::topology_changed();
+    }
     Ok(())
 }

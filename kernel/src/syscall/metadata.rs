@@ -44,8 +44,10 @@ fn directory_with_cache(kind: FdKind, cache: vfs::path_cache::OpenCache) -> Resu
     let FdKind::Directory(dir) = kind else {
         return Err(ENOTDIR as u64);
     };
-    let dir = dir.lock().open.node.clone();
-    let mount = namei::Mount(dir.mount);
+    let (mount, dir) = {
+        let dir = dir.lock();
+        (namei::Mount(dir.namespace_mount), dir.open.node.clone())
+    };
     if cache.attrs(dir.filesystem.as_ref(), dir.ino)?.kind != vfs::NodeKind::Directory {
         return Err(ENOTDIR as u64);
     }

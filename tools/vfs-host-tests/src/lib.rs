@@ -43,6 +43,8 @@ pub mod errno;
 pub mod syscall_errno;
 #[path = "userptr.rs"]
 pub mod host_userptr;
+#[path = "../../../kernel/src/syscall/open_directory.rs"]
+mod open_directory;
 pub mod syscall {
     pub use crate::host_userptr as userptr;
     pub use crate::syscall_errno as errno;

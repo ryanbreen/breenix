@@ -385,26 +385,26 @@ pub(crate) fn lookup_held_directory(
     name: &[u8],
     start: &WorkingDir,
     cred: &super::permissions::Credentials,
-) -> Option<(Arc<VNode>, NodeAttrs, mounts::MountFlags)> {
+) -> Option<(Arc<VNode>, Mount, NodeAttrs, mounts::MountFlags)> {
     let WorkingDir::Fs { mount, dir } = start else { return None };
     if ROOT_CHANGED.load(Ordering::Acquire) || name.is_empty() || name.len() > NAME_MAX
         || name.contains(&b'/') || matches!(name, b"." | b"..")
     {
         return None;
     }
-    let (flags, covers) = mounts::held_directory_mount((mount.0, dir.ino), name)?;
+    let mount_view = mounts::held_directory_mount((mount.0, dir.ino), name)?;
     let policy = path_cache::OpenCache::ExistingOnly;
     let parent = live_directory(policy.attrs(dir.filesystem.as_ref(), dir.ino).ok()?).ok()?;
     if !cred.may(parent.attrs, 1) {
         return None;
     }
     let (node, attrs) = path_cache::lookup_open_with(dir, name, policy).ok()??;
-    if attrs.kind != NodeKind::Directory || covers.contains(&Some(node.ino))
+    if attrs.kind != NodeKind::Directory || mount_view.covers_child((mount.0, node.ino))
         || ROOT_CHANGED.load(Ordering::Acquire)
     {
         return None;
     }
-    Some((node, attrs, flags))
+    Some((node, *mount, attrs, mount_view.flags))
 }
 
 pub(crate) fn resolve_attrs_from(
