@@ -16,6 +16,14 @@ use std::sync::Mutex;
 pub const SECTOR: usize = 512;
 const CHUNK: usize = 64 << 10;
 
+/// Whether started writes stay in flight (the default, as the ARM64 MMIO
+/// driver keeps them, DEV-312(3)); `BREENFS_SIM_ASYNC_WRITES=0` writes each
+/// one synchronously, as the driver did before, for an A/B in one tree.
+fn async_writes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BREENFS_SIM_ASYNC_WRITES").is_none_or(|value| value != "0"))
+}
+
 #[derive(Clone)]
 pub struct Write {
     pub sector: u64,
@@ -202,6 +210,29 @@ impl SimDisk {
         Ok(())
     }
 
+    /// A write the caller does not wait for (DEV-312(3)): the image and the
+    /// crash track take its bytes at submission, as the driver copies them
+    /// then; whether it reached the media before a crash is the track's
+    /// choice, as for any write after the last completed flush. The ticket
+    /// carries the completion time.
+    fn start_at(&self, sector: u64, bytes: &[u8]) -> Result<crate::block::WriteTicket, BlockError> {
+        if sector + (bytes.len() / SECTOR) as u64 > self.sectors || bytes.len() % SECTOR != 0 {
+            return Err(BlockError::OutOfBounds);
+        }
+        let end = sector + (bytes.len() / SECTOR) as u64;
+        if self.inner.lock().unwrap().fail.as_ref().is_some_and(|fail| sector < fail.end && fail.start < end) {
+            return Err(BlockError::IoError);
+        }
+        let done = engine::device_start(sector * SECTOR as u64, bytes.len() as u64, || {
+            let mut inner = self.inner.lock().unwrap();
+            Self::put(&mut inner.chunks, sector * SECTOR as u64, bytes, false);
+            if let Some(track) = inner.track.as_mut() {
+                track.writes.push(Write { sector, data: bytes.to_vec() });
+            }
+        });
+        Ok(crate::block::WriteTicket { slot: 0, token: done, record: 0 })
+    }
+
     fn read_at(&self, sector: u64, out: &mut [u8]) -> Result<(), BlockError> {
         if sector + (out.len() / SECTOR) as u64 > self.sectors || out.len() % SECTOR != 0 {
             return Err(BlockError::OutOfBounds);
@@ -239,6 +270,19 @@ impl BlockDevice for SimDisk {
     }
     fn write_blocks(&self, first: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
         self.write_at(first, &bytes[..count * SECTOR])
+    }
+    fn start_write(&self, first: u64, bytes: &[u8]) -> Result<Option<crate::block::WriteTicket>, BlockError> {
+        if !async_writes() {
+            return self.write_at(first, bytes).map(|()| None);
+        }
+        self.start_at(first, bytes).map(Some)
+    }
+    fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
+        engine::device_await(ticket.token);
+        Ok(())
+    }
+    fn max_started_write_bytes(&self) -> usize {
+        if async_writes() { costs::CHAIN_BYTES } else { 0 }
     }
     fn flush(&self) -> Result<(), BlockError> {
         engine::device_calls(&[(engine::Kind::Flush, 0, 0)], || {

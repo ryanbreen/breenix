@@ -969,6 +969,72 @@ fn device_call(kind: Kind, offset: u64, bytes: u64) {
     });
 }
 
+/// A write started without waiting (`BlockDevice::start_write`, DEV-312(3)),
+/// with the clock paused: the caller's line pays the driver's copy into its
+/// DMA buffers (`costs::GUEST_MEMCPY_NS_PER_MIB`), and the device books the
+/// rest of the write's cost after its earlier work, with the per-call base
+/// only when it is idle then (a queued request's latency hides behind the
+/// one in service). Returns the write's completion time; `work` runs once
+/// (the host's copy into the image).
+pub fn device_start(offset: u64, bytes: u64, work: impl FnOnce()) -> u64 {
+    let running = with(|engine| {
+        let running = engine.seg.is_some();
+        engine.pause();
+        running
+    });
+    let done = with(|engine| {
+        let at = engine.now();
+        let d = engine.device;
+        let mib = bytes as f64 / (1u64 << 20) as f64;
+        let copy = (costs::GUEST_MEMCPY_NS_PER_MIB as f64 * mib) as u64;
+        let submitted = at + copy;
+        *engine.base() = submitted;
+        let idle = !engine.busy.iter().any(|&(a, b)| a <= submitted && submitted < b);
+        let full = d.write_base_ns + d.write_ns_per_mib * mib;
+        let cost = (full - copy as f64 - if idle { 0.0 } else { d.write_base_ns }).max(0.0) as u64;
+        engine.c.write_calls += 1;
+        engine.c.write_bytes += bytes;
+        engine.c.write_chains += bytes.div_ceil(costs::CHAIN_BYTES as u64).max(1);
+        engine.since_flush_bytes += bytes;
+        engine.since_flush_calls += 1;
+        let (_, end) = engine.book(submitted, cost);
+        let worker = engine.line == Line::Wk;
+        if engine.log_on && engine.log.len() < 4_000_000 {
+            engine.log.push(Request { at_ns: at, done_ns: end, kind: Kind::Write, offset, len: bytes, worker });
+        }
+        end
+    });
+    work();
+    if running {
+        with(|engine| engine.resume());
+    }
+    done
+}
+
+/// Wait for a write `device_start` started, which completes at `done`.
+pub fn device_await(done: u64) {
+    let (running, issued, waited) = with(|engine| {
+        let running = engine.seg.is_some();
+        engine.pause();
+        let now = engine.now();
+        if done > now {
+            if engine.line == Line::Wk {
+                engine.c.device_wait_wk_ns += done - now;
+            } else {
+                engine.c.device_wait_fg_ns += done - now;
+            }
+            *engine.base() = done;
+        }
+        (running, now, done > now)
+    });
+    if waited && overlap::active() {
+        after_device_wait(issued);
+    }
+    if running {
+        with(|engine| engine.resume());
+    }
+}
+
 /// Time `run` as foreground work, natively.
 pub fn foreground<R>(run: impl FnOnce() -> R) -> R {
     with(|engine| {
