@@ -174,6 +174,10 @@ fn workload(dir: &Path, args: &[String], metrics: &mut Metrics, phases: &mut Pha
             let stride = 4096;
             metrics.insert("checksum", mapping.touch_read(stride));
             metrics.insert("touch_ns", ns(start));
+            // The row ends when the mapping is released, not when the last load lands.
+            let start = Instant::now();
+            drop(mapping);
+            metrics.insert("unmap_ns", ns(start));
             metrics.extend([
                 ("bytes", len as u64),
                 ("stride_bytes", stride as u64),

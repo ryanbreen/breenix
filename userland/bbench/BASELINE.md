@@ -41,7 +41,7 @@ median was 1.171 s with 7,931–7,986 device reads.
 | Touch 256 MiB anonymous, descending (a fault per page) | — | — | — | Fresh pages on both, last page first |
 | Driver mmap | 23.895 [20.443, 24.696] | 0.0006 [0.0002, 0.0007] | 5/5 | Device reads on eager map / lazy map, no eviction |
 | Driver first touch | 0.068 [0.067, 0.068] | 0.0073 [0.0069, 0.2449] | 5/5 | Resident after map / first and warm touches |
-| Driver map + touch | 23.962 [20.511, 24.764] | 0.0079 [0.0074, 0.2451] | 5/5 | Device reads on map / first and warm touches |
+| Driver map + touch | — | — | 0/5 | Device reads on map / first and warm touches |
 | Copy 4 GiB total (i32 buffers) | 0.773 [0.767, 0.774] | 0.073 [0.068, 0.078] | 5/5 | Resident buffers on both |
 | Copy 1 GiB of bytes | — | — | — | Resident buffers on both |
 | Write 1 GiB and fsync | Deferred to #3226 | 0.110 [0.100, 0.360] | — | Deferred / new file, buffered write followed by fsync |
@@ -87,7 +87,10 @@ also varied with reads. The fast pair took 3.72–6.37 s
 (12,063–25,673 reads), the slow pair took 21.17–25.92 s
 (67,163–79,496 reads), and one sample took 13.99 s (45,998 reads).
 
-The R240 median for driver map plus touch was 23.962 s, about 98×
+The map-plus-touch row now times through the `munmap` that releases the
+mapping (`unmap_ns`); these receipts predate that timer, so the table gives
+it no value, and the sentences below sum their two phases. The R240 median
+for driver map plus touch was 23.962 s, about 98×
 the Mac's first pass (0.245 s) and 3,091× its warm-repeat median
 (0.00775 s). The R240's eager population reads the driver during
 `mmap`. The Mac's lazy mapping leaves most of that work until touch.

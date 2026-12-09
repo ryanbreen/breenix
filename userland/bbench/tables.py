@@ -65,7 +65,9 @@ ROWS = (
         "No eviction before map, touch follows map", "Device reads on eager map / lazy map, no eviction"),
     Row("memory.driver-touch", "file-map", "Driver first touch", ("touch_ns",), SECOND,
         "No eviction before map, touch follows map", "Resident after map / first and warm touches"),
-    Row("memory.driver-map-touch", "file-map", "Driver map + touch", ("map_ns", "touch_ns"), SECOND,
+    # Through the munmap that releases the mapping: the end of the work the row causes.
+    Row("memory.driver-map-touch", "file-map", "Driver map + touch",
+        ("map_ns", "touch_ns", "unmap_ns"), SECOND,
         "No eviction before map, touch follows map", "Device reads on map / first and warm touches"),
     # Retired: the probe's buffers held i32 values, so this row copied 4 GiB (RETIRED).
     Row("memory.copy", "copy", "Copy 4 GiB total (i32 buffers)", ("copy_ns",), SECOND,
@@ -128,20 +130,29 @@ ROWS = (
 # row is timed to the end of the work it causes. A row whose timed window lies
 # inside another row's window is not a distinct measurement and reports among the
 # phases. The retired row and the R240-only row map to no table.
-OS, COMPUTE, TOOLCHAIN, SSH, PHASES = "os", "compute", "toolchain", "ssh", "phases"
+OS, UNMATCHED, COMPUTE, TOOLCHAIN, SSH, PHASES = (
+    "os", "unmatched", "compute", "toolchain", "ssh", "phases")
 TABLE_TITLES = {
     OS: "OS (headline)",
+    UNMATCHED: "OS work with unmatched user code",
     COMPUTE: "User-space compute",
     TOOLCHAIN: "Toolchain",
     SSH: "SSH stack",
     PHASES: "Phases of OS rows (not distinct measurements)",
 }
 TABLE_OF = {
-    **dict.fromkeys(("process.fork-exec", "process.getpid", "memory.anonymous-touch",
+    **dict.fromkeys(("process.getpid", "memory.anonymous-touch",
                      "memory.anonymous-touch-descending", "memory.driver-map-touch",
                      "disk.sequential-write", "disk.sequential-read", "disk.small-files-sync",
-                     "disk.walk", "disk.walk-teardown", "disk.fsync",
+                     "disk.walk-teardown", "disk.fsync",
                      "network.tcp-guest-to-host", "network.tcp-host-to-guest"), OS),
+    # OS work whose timed loop also runs different user code on each system (#3640
+    # review): fork-exec's child starts through glibc's static runtime on Linux and
+    # libbreenix-libc's on Breenix, and Breenix reclaims the child's address space
+    # after waitpid can return; the walk's read_dir reads through glibc's readdir64
+    # on Linux and libbreenix-libc's readdir_r on Breenix, and the 10,000-entry walk
+    # is short enough (about 1.5-2 ms) for that per-entry code to matter.
+    **dict.fromkeys(("process.fork-exec", "disk.walk"), UNMATCHED),
     **dict.fromkeys((row.id for row in ROWS if row.id.startswith("ssh.")
                      and row.id != "ssh.round-trip"), COMPUTE),
     # Each system's own libc does this work in user space: glibc's malloc and memcpy

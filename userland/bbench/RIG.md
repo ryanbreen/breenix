@@ -431,12 +431,13 @@ hardening and preemption options.
 
 ## Tables
 
-The rows report in five tables (ruling DEV-311(3)); `tables.TABLE_OF` assigns each
+The rows report in six tables (ruling DEV-311(3)); `tables.TABLE_OF` assigns each
 row, and `test_geomean` fails when a row has no table.
 
 | Table | Rows | In the headline |
 | --- | --- | --- |
-| OS | process: fork-exec, getpid; memory: anonymous-touch, anonymous-touch-descending, driver-map-touch; disk: sequential-write, sequential-read, small-files-sync, walk, walk-teardown, fsync; network: tcp-guest-to-host, tcp-host-to-guest | Yes: its geomean is the headline |
+| OS | process: getpid; memory: anonymous-touch, anonymous-touch-descending, driver-map-touch; disk: sequential-write, sequential-read, small-files-sync, walk-teardown, fsync; network: tcp-guest-to-host, tcp-host-to-guest | Yes: its geomean is the headline |
+| OS work with unmatched user code | process.fork-exec, disk.walk | No |
 | User-space compute | ssh.aes256-gcm-oz, -o3, ssh.hmac-sha256-oz, -o3; memory.copy-bytes, memory.malloc-1t, memory.malloc-4t | No |
 | Toolchain | the nine compile rows, process.rustc-first-output | No |
 | SSH stack | ssh.round-trip, network.scp-upload, network.scp-download | No |
@@ -452,7 +453,21 @@ own compiler, std and linker), user-space code (the crypto, and the libc's mallo
 and memcpy that copy-bytes and the malloc rows time: glibc's on Linux,
 libbreenix-libc's on Breenix), or the SSH servers (OpenSSH with PAM against bsshd)
 report in their own tables. `memory.copy` (retired) and
-`network.bsync-upload` (R240 only) report in no table.
+`network.bsync-upload` (R240 only) report in no table. driver-map-touch times
+`mmap`, the touches and the `munmap` that releases the mapping (`unmap_ns`).
+
+Two OS rows run different user code inside their timers and report beside the
+headline until they don't. fork-exec's child, `bbench-exit`, is an empty Rust
+`main` that starts through glibc's static runtime on Linux and libbreenix-libc's
+on Breenix, and Breenix reclaims the child's address space after `waitpid` can
+return; it needs an identical freestanding child and a timer that covers the
+reclamation. The walk reads its directories through std's `read_dir`, which calls
+glibc's `readdir64` on Linux and libbreenix-libc's `readdir_r` on Breenix, and the
+walk is short enough (about 1.5-2 ms for 10,000 entries) for that per-entry code
+to matter; it needs one directory-entry loop shared by both systems. walk-teardown
+stays in the headline: both systems' std remove the tree with the same
+openat, fdopendir and unlinkat sequence, and the per-entry user-space difference
+is two orders of magnitude below the row's 33 µs-per-entry gap.
 
 ```sh
 python3 userland/bbench/geomean.py LINUX_SERIES BREENIX_SERIES \

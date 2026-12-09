@@ -70,6 +70,16 @@ class GeomeanTest(unittest.TestCase):
                       "[0.300, 0.350]: moved",
                       geomean.text(first, {OS: {"rows": {"process.getpid": os_table["rows"]["disk.fsync"]}}}))
 
+    def test_headline_rows_run_matched_user_code_to_the_end_of_their_work(self):
+        # #3640 review: fork-exec's child runtimes and the walk's readdir loops differ
+        # between the systems, so neither is in the headline; map-and-touch times
+        # through the munmap that releases its mapping.
+        self.assertNotEqual(TABLE_OF["process.fork-exec"], OS)
+        self.assertNotEqual(TABLE_OF["disk.walk"], OS)
+        self.assertEqual(TABLE_OF["disk.walk-teardown"], OS)
+        fields = {row.id: row.fields for row in ROWS}
+        self.assertEqual(fields["memory.driver-map-touch"], ("map_ns", "touch_ns", "unmap_ns"))
+
     def test_a_sparse_row_in_another_table_leaves_the_headline_interval_alone(self):
         # #3640 review: three rows of another table, measured in rounds 1, 2 and 3
         # respectively, made the bootstrap redraw until a draw held rounds 1, 2 and 3,
