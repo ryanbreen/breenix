@@ -1747,9 +1747,17 @@ impl<S: NodeStore> Edit<'_, S> {
         } else {
             leaf_group(node, want.batch, want.start, upper).end
         };
+        // A batch of one reports its change after the walk (`edit_tree`).
+        let report = want.batch.len() > 1;
         for i in want.start..end {
             let (key, value) = (want.batch.key(i), want.batch.value(i));
-            match self.change_item(node, key, value, want.shrinking) {
+            let changed = self.change_item(node, key, value, want.shrinking).and_then(|old| {
+                if report {
+                    self.store.item_changed(key, old.as_deref(), value)?;
+                }
+                Ok(old)
+            });
+            match changed {
                 Ok(old) if i == want.start => want.old = old,
                 Ok(_) => {}
                 Err(error) => {
@@ -1956,9 +1964,9 @@ fn change<S: NodeStore>(
 }
 
 /// Make `batch`'s changes, one walk per leaf group (`leaf_group`), and
-/// return the first change's old value. Only an FS tree (tree 1) takes a
-/// batch of more than one: its changes keep no per-item record
-/// (`NodeStore::item_changed`), so a group's need not be kept.
+/// return the first change's old value. An FS tree (tree 1) or the space
+/// tree (tree 2) takes a batch of more than one; each of its changes is
+/// reported (`NodeStore::item_changed`) as the leaf makes it (DEV-319(3)).
 fn edit_batch<S: NodeStore>(
     store: &mut S,
     root: &mut BlockPtr,
@@ -2005,7 +2013,7 @@ fn edit_tree<S: NodeStore>(
 ) -> Result<(Option<Value>, usize), Error> {
     let original = edit.take(*root, true, None, None)?;
     let header = original.header;
-    if batch.len() > 1 && header.tree != 1 {
+    if batch.len() > 1 && header.tree != 1 && header.tree != 2 {
         return Err(Error::InvalidNode);
     }
     edit.store.edit_work(header.tree)?;

@@ -1406,6 +1406,29 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         }
         result
     }
+    /// Delete items of one FS tree, `keys` strictly ascending, one walk per
+    /// leaf group, then release `extents`, the data references of the EXTENT
+    /// items among them, as `delete` releases each. It counts the changes
+    /// the deletes and releases one at a time would count. Unplanned, as
+    /// `delete` is: commit reclaims orphans with it (DEV-319(3)).
+    pub fn delete_batch(&mut self, root: &mut BlockPtr, keys: &[Key], extents: &[(u64, u64)]) -> Result<(), Error> {
+        self.healthy()?;
+        let result = (|| {
+            if keys.windows(2).any(|pair| pair[0] >= pair[1]) {
+                return Err(Error::Invalid);
+            }
+            btree::change_batch(&mut EditStore { txn: self, tree: 1 }, root, &Deletes(keys))?;
+            for &(start, length) in extents {
+                self.release(start, length, false)?;
+            }
+            Ok(())
+        })();
+        let result = self.result(result);
+        if result.is_ok() {
+            self.changes += (keys.len() as u64).saturating_sub(1);
+        }
+        result
+    }
     /// Plan an operation's own `increment` or `release` of the data
     /// allocation at `start`: read its count now, and count the head and
     /// count entry it can open for `reserve_planned` (review C2).
@@ -1728,9 +1751,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                         btree::insert(&mut store, &mut root, key(id), &value.encode()?)?;
                     }
                 }
-            } else if let Some((extent, head)) = self.heads.pop_first() {
-                self.base.get().item_work(1)?;
-                self.apply_head(&mut root, extent, head)?;
+            } else if !self.heads.is_empty() {
+                self.settle_heads(&mut root)?;
             } else if !self.staged.is_empty() {
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let _step = crate::profile::Step::enter(crate::profile::CK_SET_RUNS);
@@ -1747,6 +1769,110 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             }
             self.space_root = root;
         }
+    }
+    /// Settle the next heads, up to HEAD_BATCH of them in address order, as
+    /// `apply_head` settles each (DEV-319(3)): first their FREE claims, a run
+    /// of adjacent new allocations inside one FREE item claimed as one edit
+    /// (`space::claim_all`), then their REF and
+    /// DEAD edits as one space-tree batch, one walk per leaf. Each head's
+    /// count and REF are read before the batch, as `apply_head` reads them
+    /// before its own edits; an edit that then changes a count opens a new
+    /// head, which a later pass settles, as after `apply_head`. Recovery,
+    /// which bounds its space edits per walk, and a refused list take one
+    /// head at a time.
+    fn settle_heads(&mut self, root: &mut BlockPtr) -> Result<(), Error> {
+        let mut heads = Vec::new();
+        let mut edits: Vec<(Key, Option<Vec<u8>>)> = Vec::new();
+        let mut claims: Vec<(u64, u64)> = Vec::new();
+        let mut quarantined: Vec<(u64, u64)> = Vec::new();
+        let listed = heads.try_reserve_exact(HEAD_BATCH).is_ok()
+            && edits.try_reserve_exact(2 * HEAD_BATCH).is_ok()
+            && claims.try_reserve_exact(HEAD_BATCH).is_ok()
+            && quarantined.try_reserve_exact(HEAD_BATCH).is_ok();
+        if !listed || self.recovery.is_some() {
+            let (extent, head) = self.heads.pop_first().ok_or(Error::Invalid)?;
+            self.base.get().item_work(1)?;
+            return self.apply_head(root, extent, head);
+        }
+        while heads.len() < HEAD_BATCH {
+            let Some(next) = self.heads.pop_first() else { break };
+            heads.push(next);
+        }
+        let generation = self.generation;
+        for ((start, length), head) in heads {
+            preemption_point();
+            self.base.get().item_work(1)?;
+            let count = self.known_count(start, length).ok_or(Error::Invalid)?;
+            let end = start.checked_add(length).ok_or(Error::Invalid)?;
+            let quarantine = match head.new {
+                Some((kind, crcs)) => {
+                    claims.push((start, length));
+                    if count > 0 {
+                        let r = Ref { refcount: count, kind: kind as u8, alloc_generation: generation, crcs };
+                        edits.push((space::ref_key(start, length), Some(space::encoded_reference(length, &r)?)));
+                        false
+                    } else if head.children {
+                        if kind != Kind::FsNode {
+                            return Err(Error::Invalid);
+                        }
+                        edits.push((space::dead_key(start), Some(Vec::new())));
+                        false
+                    } else {
+                        true
+                    }
+                }
+                None => {
+                    if count == head.before {
+                        continue;
+                    }
+                    let mut r = {
+                        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                        let _step = crate::profile::Step::enter(crate::profile::CK_SET_READ);
+                        let store = EditStore { txn: self, tree: 2 };
+                        space::reference(&store, *root, start, length)?.ok_or(Error::Invalid)?
+                    };
+                    if r.refcount != head.before
+                        || (count > r.refcount && r.kind == Kind::SpaceNode as u8)
+                        || (count < r.refcount && generation < r.alloc_generation)
+                        || (head.children && r.kind != Kind::FsNode as u8)
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    if count == 0 {
+                        edits.push((space::ref_key(start, length), None));
+                        if head.children {
+                            edits.push((space::dead_key(start), Some(Vec::new())));
+                        }
+                        !head.children
+                    } else {
+                        r.refcount = count;
+                        edits.push((space::ref_key(start, length), Some(space::encoded_reference(length, &r)?)));
+                        false
+                    }
+                }
+            };
+            if quarantine {
+                quarantined.push((start, end - start));
+            }
+        }
+        let mut store = EditStore { txn: self, tree: 2 };
+        {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _step = crate::profile::Step::enter(crate::profile::CK_SET_CLAIM);
+            space::claim_all(&mut store, root, &claims)?;
+        }
+        {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _step = crate::profile::Step::enter(crate::profile::CK_SET_REF);
+            if edits.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
+                return Err(Error::Invalid);
+            }
+            btree::change_batch(&mut store, root, &SpaceEdits(&edits))?;
+        }
+        for (start, length) in quarantined {
+            self.stage(start, length)?;
+        }
+        Ok(())
     }
     /// One REF edit for the count changes this transaction made to an
     /// allocation, skipped when they cancel; a FREE claim for a new allocation;
@@ -1853,7 +1979,23 @@ fn node_kind(tree: u8) -> Result<Kind, Error> {
         _ => Err(Error::Invalid),
     }
 }
-fn extent_ref(bytes: &[u8]) -> Result<(u64, u64), Error> {
+/// The most heads `settle_heads` settles in one pass.
+const HEAD_BATCH: usize = 512;
+/// Space-tree edits in ascending key order, as one B-tree batch.
+struct SpaceEdits<'a>(&'a [(Key, Option<Vec<u8>>)]);
+impl btree::Batch for SpaceEdits<'_> {
+    fn len(&self) -> usize { self.0.len() }
+    fn key(&self, i: usize) -> Key { self.0[i].0 }
+    fn value(&self, i: usize) -> Option<&[u8]> { self.0[i].1.as_deref() }
+}
+/// Deletes of keys in ascending order, as one B-tree batch.
+struct Deletes<'a>(&'a [Key]);
+impl btree::Batch for Deletes<'_> {
+    fn len(&self) -> usize { self.0.len() }
+    fn key(&self, i: usize) -> Key { self.0[i] }
+    fn value(&self, _: usize) -> Option<&[u8]> { None }
+}
+pub(super) fn extent_ref(bytes: &[u8]) -> Result<(u64, u64), Error> {
     if bytes.len() != 24 {
         return Err(Error::Invalid);
     }

@@ -581,8 +581,9 @@ fn create_during_frozen_preparation(mode: measurement::ReplayMode) {
 // The stopped ARM root of run 20261119T051835Z-qemu-44689 (generation 889)
 // had 19,092 FREE blocks, global_reserve 4,096 and 156 PENDING blocks.
 const SHORTAGE_FREE: u64 = 19_092;
-// outstanding_grants::populated_image(80_000) leaves 16,084 FREE blocks.
-const X1_FREE: u64 = 16_084;
+// outstanding_grants::populated_image(80_000) leaves 16,136 FREE blocks
+// (16,084 before its settlement batched SPACE edits, DEV-319(3)).
+const X1_FREE: u64 = 16_136;
 // A refused admission records its first eight receipts per installed
 // generation; the report keeps the newest RECEIPT_RING of them.
 const RECEIPTS_PER_PUBLICATION: usize = 8;
@@ -677,6 +678,8 @@ struct ShortageWait {
     outstanding: u64,
     grants_next: u64,
     pending: (u64, u64),
+    /// D10-1R's allowance at the wait (DEV-225(4e)).
+    allowance: u64,
 }
 
 fn report_receipts(fs: &Fs) -> Vec<(u64, Receipt)> {
@@ -734,17 +737,21 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
             context::observer(Some(Box::new(move |event| {
                 let Event::CommitWait { signal, .. } = event else { return };
                 if signal != signal_id { return; }
-                let (generation, free, reserve, outstanding, grants_next, pending) = {
+                let (generation, free, reserve, outstanding, grants_next, pending, allowance) = {
                     let state = live.inner.state.try_lock().expect("admission waited with mount exclusion held");
-                    (state.durable.generation, state.durable.free_blocks, state.durable.global_reserve,
-                        state.reservations.outstanding(), state.grants.blocks, state.pending.is_some())
+                    let free = state.durable.free_blocks;
+                    let allowance = state.single_root(Operation::Allocate)
+                        .map(|contract| state.reservations.available_single_root(free, contract))
+                        .expect("one ROOT");
+                    (state.durable.generation, free, state.durable.global_reserve,
+                        state.reservations.outstanding(), state.grants.blocks, state.pending.is_some(), allowance)
                 };
                 assert!(pending, "{op} waited with no publication in flight");
                 let census = pending_census(&live);
                 let Publisher { paused, thread, generation: named, .. } =
                     owner.borrow_mut().take().expect("wait without the worker's publication");
                 observed.borrow_mut().push(ShortageWait { generation, named, free, reserve,
-                    outstanding, grants_next, pending: census });
+                    outstanding, grants_next, pending: census, allowance });
                 // The install this refusal named: resume the worker and let it finish.
                 paused.install();
                 thread.join().unwrap();
@@ -795,7 +802,10 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
                 // The worker is paused between its freeze and install, so
                 // outstanding equals frozen N's grants plus open N+1's.
                 assert_eq!(outstanding, frozen + wait.grants_next, "{op} {i}");
-                assert_eq!(available, free.saturating_sub(reserve).saturating_sub(frozen + wait.grants_next));
+                // A refusal on this one-ROOT volume reports D10-1R's allowance
+                // (DEV-225(4e)): main's, or less where FREE units bind.
+                assert_eq!(available, wait.allowance, "{op} {i}");
+                assert!(available <= free.saturating_sub(reserve).saturating_sub(frozen + wait.grants_next));
                 assert!(available < request, "{op} {i} waited with {available} for {request}");
                 assert_eq!(Some(wait.named), named);
                 assert_eq!(wait.named, wait.generation + 1);
@@ -1224,11 +1234,15 @@ fn review_fixes_create_covers_earlier_inode_copies_and_publishes() {
     let fs = mount(disk.clone(), true, 630_501);
     let dir = fs.lookup(2, b"tmp").unwrap();
     let before = fs.inner.state.lock().durable.generation;
+    let clean = fs.inner.state.lock().files.metadata_debt().unwrap();
     apply_atime_to_durable_leaves(&fs);
     {
         let state = fs.inner.state.lock();
         assert_eq!(state.files.reservation_paths(dir).unwrap().fs_height, 1);
-        assert!(state.files.metadata_debt().unwrap() > 300);
+        // The copies' debt is priced under the SPACE tree's own size, so it
+        // is compared with the clean mount's, not with a fixed count.
+        let debt = state.files.metadata_debt().unwrap();
+        assert!(debt > 10 * clean, "metadata debt after the atime copies: {debt}, before them: {clean}");
         assert!(state.grants.is_empty());
     }
     let ino = fs.create(dir, b"after-atime", NewNode::Regular {

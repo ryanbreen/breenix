@@ -56,6 +56,21 @@ struct Orphan {
     service: bool,
     deferred: bool,
 }
+/// The most items one `reclaim_run` batch deletes, which bounds the run's
+/// key and extent lists.
+const ORPHAN_BATCH: usize = 1024;
+/// Checked orphans of one tree whose deletions wait for one batch.
+#[derive(Default)]
+struct OrphanRun {
+    /// The tree's tag (`Files::tag`).
+    tag: u64,
+    /// Each orphan, and whether it has a TRIM item.
+    inos: Vec<(u64, bool)>,
+    /// Their items, ORPHAN records and TRIM items.
+    keys: Vec<Key>,
+    /// The data references of their EXTENT items.
+    extents: Vec<(u64, u64)>,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     EIO,
@@ -2925,6 +2940,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // Walk the orphans by cursor: a copy of them would be one allocation
         // proportional to the unlinked inodes, at commit. Each entry, with or
         // without work, is one item between points.
+        // The deletions go as runs of one tree's orphans, each one batch of
+        // at most ORPHAN_BATCH items (`reclaim_run`), so a sync's deletes
+        // walk each leaf once rather than once per item (DEV-319(3)).
+        let mut run = OrphanRun::default();
         let mut cursor = 0;
         while let Some((&ino, &Orphan { work, service, deferred, .. })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
@@ -2963,18 +2982,61 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 let _step = crate::profile::Step::enter(crate::profile::CK_OR_ITEMS);
                 self.range(ino, self.inode_key(ino, 0, 0), self.inode_key(ino, u8::MAX, u64::MAX))?
             };
-            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-            let _edit = crate::profile::Step::enter(crate::profile::CK_OR_EDIT);
-            // The inode's items, as delete_inode deletes them.
-            for (item, _) in items {
-                preemption_point();
-                self.delete(ino, item)?;
+            // The inode's items, as delete_inode deletes them, its ORPHAN
+            // record and a trim still pending on the file, as set_trim
+            // deletes it.
+            let trim = self.trims.contains_key(&ino);
+            let tag = self.tag(ino);
+            let more = items.len() + 1 + usize::from(trim);
+            if !run.inos.is_empty() && (run.tag != tag || run.keys.len() + more > ORPHAN_BATCH) {
+                self.reclaim_run(&mut run)?;
             }
-            self.delete(ino, k)?;
-            // A trim still pending on the file goes with it.
-            self.set_trim(ino, None)?;
+            run.tag = tag;
+            run.keys.try_reserve(more).map_err(|_| Error::ENOMEM)?;
+            run.inos.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            for (item, value) in items {
+                if item.item_type == format::EXTENT {
+                    run.extents.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                    run.extents.push(txn::extent_ref(&value)?);
+                }
+                run.keys.push(item);
+            }
+            run.keys.push(k);
+            if trim {
+                run.keys.push(key(ORPHAN_OBJECT, format::TRIM, ino ^ tag));
+            }
+            run.inos.push((ino, trim));
+        }
+        if !run.inos.is_empty() {
+            self.reclaim_run(&mut run)?;
+        }
+        Ok(())
+    }
+    /// Delete a run of one tree's checked orphans (`reclaim_orphans`): their
+    /// items in key order as one batch, then their Files records. The run is
+    /// left empty, its buffers kept.
+    fn reclaim_run(&mut self, run: &mut OrphanRun) -> Result<(), Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _edit = crate::profile::Step::enter(crate::profile::CK_OR_EDIT);
+        if self.staged.is_some() {
+            return Err(Error::EIO);
+        }
+        let &(first, _) = run.inos.first().ok_or(Error::EIO)?;
+        run.keys.sort_unstable();
+        for &(ino, _) in &run.inos {
+            self.extent_maps.get_mut().invalidate(ino);
+        }
+        let (txn, root) = self.tree_mut(first);
+        txn.delete_batch(&mut root.root, &run.keys, &run.extents)?;
+        for &(ino, trim) in &run.inos {
+            if trim {
+                self.follow(Follow::Trim { ino, end: None })?;
+            }
             self.orphans.remove(&ino);
         }
+        run.inos.clear();
+        run.keys.clear();
+        run.extents.clear();
         Ok(())
     }
     fn range(&self, ino: u64, lower: Key, upper: Key) -> Result<Vec<(Key, Vec<u8>)>, Error> {
