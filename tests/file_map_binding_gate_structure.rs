@@ -124,3 +124,37 @@ fn gate_waits_end_only_for_a_fatal_signal() {
         "exec must not fail with EINTR for a handled signal while it waits for the gate"
     );
 }
+
+/// The lazy private publication binds without exec's binding gate. That is
+/// sound only while the path binds private mappings and only shared bindings
+/// with write authority can change an image exec copies: exec's set-ID check
+/// reads those bindings and dirty pages, and only a shared writable fault
+/// dirties a cache page.
+#[test]
+fn lazy_publication_outside_the_gate_binds_private_only() {
+    let mmap = fs::read_to_string(root().join("kernel/src/syscall/mmap.rs")).unwrap();
+    let calls: Vec<_> = mmap.match_indices("map_lazy_private(handle").map(|(at, _)| at).collect();
+    let [call] = calls.as_slice() else { panic!("expected one map_lazy_private call, found {}", calls.len()) };
+    let guard = mmap[..*call].rfind("if !fixed && flags.bits() & 3 == 2").expect("private guard");
+    assert!(
+        !mmap[guard..*call].contains("\n    }\n"),
+        "map_lazy_private must be called under sys_mmap's MAP_PRIVATE check"
+    );
+    let file_map = fs::read_to_string(root().join("kernel/src/memory/file_map.rs")).unwrap();
+    let check = bodies_containing(&file_map, "fn may_change_exec_image(");
+    let [(_, body)] = check.as_slice() else { panic!("expected one may_change_exec_image") };
+    assert!(
+        compact(body).contains(&compact("inner.bindings.iter().any(|rec| rec.shared && rec.may_write)")),
+        "exec's image check must count only shared bindings with write authority"
+    );
+    let dirtiers = bodies_containing(&file_map, "inner.pages.set_dirty(index, true)");
+    assert_eq!(dirtiers.len(), 1, "one fault path dirties cache pages");
+    let (_, body) = dirtiers[0];
+    let dirty_at = body.find("inner.pages.set_dirty(index, true)").unwrap();
+    assert!(
+        body[..dirty_at].trim_end().rsplit_once("if shared && prot.contains(Protection::WRITE) {").is_some_and(
+            |(_, between)| !between.contains('}')
+        ),
+        "only a shared writable binding may dirty a cache page"
+    );
+}
