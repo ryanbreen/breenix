@@ -108,6 +108,11 @@ pub fn small_files(world: &mut World, name: &str, count: usize, out: &mut Sample
     let whole = super::counters::Snapshot::take(world);
     let dir = sample_dir(world, name);
     let paths = make_paths(world, &dir, count, false);
+    // bbench settles the directories before the timed creates (`settle` in
+    // io_work::small_files): on Breenix that sync returns at the install, and
+    // the worker can still be landing the next generation's record while the
+    // creates run.
+    world.sync().expect("small-files settle");
     let before = super::counters::Snapshot::take(world);
     if std::env::var_os("BREENFS_SIM_VFS_PIECES").is_some() {
         world.vfs_pieces = Some(VfsPieces::default());
@@ -190,6 +195,9 @@ pub fn walk(world: &mut World, name: &str, count: usize, out: &mut Sample) {
         let fd = world.open(&path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o666).expect("create");
         world.close(fd).expect("close");
     }
+    // bbench's fixture ends with two untimed syncs (probe 6, RIG.md disk.walk).
+    world.sync().expect("walk settle");
+    world.sync().expect("walk settle");
     let before = super::counters::Snapshot::take(world);
     let mut files = 0;
     out.walk = timed(world, count as u64, |world| files = walk_tree(world, &dir));
