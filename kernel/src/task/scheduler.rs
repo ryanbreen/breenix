@@ -362,6 +362,7 @@ static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);
 
 mod deadline_heap;
 use deadline_heap::DeadlineHeap;
+mod placement;
 mod rq;
 #[cfg(target_arch = "aarch64")]
 pub(crate) use rq::{Dispatch, PivotToken};
@@ -3709,7 +3710,7 @@ impl Scheduler {
     /// test form, which reserves the thread's room as it admits it.
     pub fn add_thread(&mut self, mut thread: Box<Thread>) -> usize {
         give_boot_wake(&mut thread);
-        self.add_thread_inner(thread, AdmissionRoom::unreserved(), false)
+        self.add_thread_inner(thread, AdmissionRoom::unreserved(), false).cpu
     }
 
     #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
@@ -3722,8 +3723,9 @@ impl Scheduler {
     }
 
     /// Admit `thread` into `room` and queue it, at the front of its queue for
-    /// a fork child (`front`). Returns the CPU whose queue it went to.
-    fn add_thread_inner(&mut self, thread: Box<Thread>, room: AdmissionRoom, front: bool) -> usize {
+    /// a fork child (`front`). Returns the CPU whose queue it went to, and
+    /// whether a CPU is to be interrupted for it (`placement::Spot`).
+    fn add_thread_inner(&mut self, thread: Box<Thread>, room: AdmissionRoom, front: bool) -> placement::Spot {
         let thread_id = thread.id();
         let is_user = thread.privilege == super::thread::ThreadPrivilege::User;
         let cpu_affinity = thread.cpu_affinity;
@@ -3738,8 +3740,9 @@ impl Scheduler {
         }
         // A thread that carries a CPU pin is queued to the CPU that pin names.
         // A thread without one routes to the least-loaded CPU (an idle one if
-        // there is one, the current CPU if tied), which is the path taken
-        // today: `spawn_on_cpu`
+        // there is one, the current CPU if tied), except that on aarch64 a
+        // fork child stays on a CPU running only its parent
+        // (`placement::fork_child`). That is the path taken today: `spawn_on_cpu`
         // is the 1 function that stamps a pin and it has 0 callers, so
         // `cpu_affinity` reads `None` here and the fall-through is the whole
         // behaviour.
@@ -3750,7 +3753,23 @@ impl Scheduler {
         let target = cpu_affinity
             .map(|pin| pin.cpu)
             .filter(|cpu| *cpu < self.online_cpu_count())
-            .unwrap_or_else(|| self.least_loaded_cpu());
+            .map(|cpu| placement::Spot { cpu, announce: true })
+            .unwrap_or_else(|| {
+                if front && cfg!(target_arch = "aarch64") {
+                    placement::fork_child(
+                        Self::current_cpu_id(),
+                        self.cpu_load(Self::current_cpu_id()),
+                        self.cpu_accepts_wakeups(Self::current_cpu_id()),
+                        POLICIES_IN_USE.load(Ordering::Acquire)
+                            && self.cpu_state[Self::current_cpu_id()]
+                                .current_thread
+                                .is_some_and(|parent| self.sched_rank(parent) > SchedPolicy::DEFAULT.rank()),
+                        || self.least_loaded_cpu(),
+                    )
+                } else {
+                    placement::Spot { cpu: self.least_loaded_cpu(), announce: true }
+                }
+            });
         // Slice 3c left an out-of-range pin discarded in silence: the thread
         // was queued where `least_loaded_cpu()` put it while its row went on
         // naming a CPU it is not on, with no counter and no marker. It is
@@ -3761,16 +3780,16 @@ impl Scheduler {
         // claim-lint:ok: 1 of 1 mutating writer of the field is `spawn_on_cpu`
         // and both child-creation literals carry `None`, counted by grep over
         // kernel/src this round
-        if cpu_affinity.is_some_and(|pin| pin.cpu != target) {
+        if cpu_affinity.is_some_and(|pin| pin.cpu != target.cpu) {
             PINNED_PUBLISH_DISCARDED.fetch_add(1, Ordering::Relaxed);
             if let Some(thread) = self.get_thread_mut(thread_id) {
                 thread.cpu_affinity = None;
             }
         }
         if front {
-            self.per_cpu_queues[target].push_front(thread_id);
+            self.per_cpu_queues[target.cpu].push_front(thread_id);
         } else {
-            self.per_cpu_queues[target].push_back(thread_id);
+            self.per_cpu_queues[target.cpu].push_back(thread_id);
         }
         // CRITICAL: Only log on x86_64. On ARM64, log_serial_println! uses the same
         // SERIAL1 lock as serial_println!, causing deadlock if timer fires while
@@ -3786,7 +3805,7 @@ impl Scheduler {
                 thread_id,
                 name,
                 is_user,
-                target
+                target.cpu
             );
         }
         #[cfg(not(target_arch = "x86_64"))]
@@ -8782,17 +8801,30 @@ fn publish_locked(thread: Box<Thread>, room: AdmissionRoom, placement: Placement
         };
         match placement {
             Placement::Back | Placement::Front => {
-                let target = scheduler.add_thread_inner(thread, room, matches!(placement, Placement::Front));
-                // Reschedule this CPU only if the thread was queued here; a
-                // thread queued on another CPU is that CPU's to run, and asking
-                // this one to reschedule would only preempt whatever it is
-                // running (#1172).
-                if target == Scheduler::current_cpu_id() {
-                    set_need_resched();
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let spawned = thread.id();
+                let spot = scheduler.add_thread_inner(thread, room, matches!(placement, Placement::Front));
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                crate::profile::calltrace::record(
+                    crate::profile::calltrace::SPAWN,
+                    spawned as u32,
+                    spot.cpu as u64 | (spot.announce as u64) << 8,
+                );
+                // A fork child left behind its parent is not announced: it
+                // runs when the parent blocks or gives up this CPU
+                // (`placement::fork_child`).
+                if spot.announce {
+                    // Reschedule this CPU only if the thread was queued here;
+                    // a thread queued on another CPU is that CPU's to run, and
+                    // asking this one to reschedule would only preempt whatever
+                    // it is running (#1172).
+                    if spot.cpu == Scheduler::current_cpu_id() {
+                        set_need_resched();
+                    }
+                    // Wake a CPU to pick up the new thread immediately rather
+                    // than at its next timer tick.
+                    scheduler.announce_queued(spot.cpu);
                 }
-                // Wake a CPU to pick up the new thread (a fork child too)
-                // immediately rather than at its next timer tick.
-                scheduler.announce_queued(target);
             }
             Placement::Cpu(cpu) => {
                 assert!(

@@ -68,6 +68,13 @@ mod preempt_window_witness;
 mod preempt_window_witness_check;
 
 #[cfg(test)]
+#[path = "../../../kernel/src/task/scheduler/placement.rs"]
+mod placement;
+
+#[cfg(test)]
+mod placement_check;
+
+#[cfg(test)]
 use queue::current_cpu_id_raw;
 
 #[cfg(test)]

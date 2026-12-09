@@ -184,6 +184,16 @@ fn request_resched(cpu: usize) {
     request_resched_arm64(cpu);
 }
 
+/// The fixture sends an elidable reschedule (`kick_queued`, `kick_wake_inbox`)
+/// as it sends any other: the elision reads idle-loop state it does not model.
+fn request_resched_queued(cpu: usize) {
+    request_resched_arm64(cpu);
+}
+
+fn send_elidable_resched_outside_scheduler_lock(cpu: usize) {
+    send_sgi_outside_scheduler_lock(crate::arch_impl::aarch64::constants::SGI_RESCHEDULE, cpu);
+}
+
 fn online_cpus() -> usize {
     MAX_CPUS
 }

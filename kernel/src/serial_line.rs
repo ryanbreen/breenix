@@ -204,15 +204,22 @@ fn in_thread_context() -> bool {
 /// first, each a whole line of its own. Output paths call
 /// [`write_notices_from_thread`] to drain from thread context.
 ///
-/// The same drain points write a due ASID census and capture the exit lines
-/// posted for the kernel log, so neither waits for a record that may not come
+/// The same drain points capture the exit lines posted for the kernel log, and
+/// write a due ASID census ahead of a notice, or once it is overdue
+/// (`census_overdue`), so neither waits for good on a record that may not come
 /// (the idle loop calls this when no other record comes).
 pub fn write_notices() {
     let notices = crate::log_notice::pending();
-    if notices || census_pending() || exit_lines_pending() {
+    // A notice is a record, which a due census precedes, so with one the
+    // census is looked for again under the UART (`write_due_census`); without
+    // one, the census waits for a record a while first (`census_overdue`).
+    let census = notices || census_overdue();
+    if notices || census || exit_lines_pending() {
         let mut ownership = if in_thread_context() { Ownership::acquire_ordered() } else { Ownership::acquire() };
         capture_exit_lines(&mut ownership);
-        write_due_census::<true>(&mut ownership);
+        if census {
+            write_due_census::<true>(&mut ownership);
+        }
         if notices {
             crate::log_notice::take(|line| {
                 uart_owner::write::<Uart, true>(Writer::Kernel, line, Kind::Line, &mut ownership);
@@ -682,19 +689,42 @@ fn capture_exit_lines(ownership: &mut Ownership) {
 /// on the wire already answers. A census is due while they differ.
 static CENSUS_ASKED: AtomicU64 = AtomicU64::new(0);
 static CENSUS_WRITTEN: AtomicU64 = AtomicU64::new(0);
+/// The tick (`time::get_ticks`) of the ask that made a census due that was
+/// not due before it.
+static CENSUS_DUE_SINCE: AtomicU64 = AtomicU64::new(0);
+
+/// How long a due census waits for a record before the idle loop writes it
+/// (20 ms at ARM64's 1 ms tick). The UART is emulated: on ARM64 QEMU each byte
+/// traps to the host, and the line's 77 bytes held an idle CPU with interrupts
+/// masked for up to 2 ms. Written after each exit, it did that once per
+/// fork-exec child, and a thread queued on that CPU meanwhile, its SGI elided
+/// because the CPU's idle loop was awake, waited for the CPU's next timer
+/// interrupt (DEV-328(3)). Exits within the wait share one line.
+const CENSUS_IDLE_WAIT_TICKS: u64 = 20;
 
 /// Ask for the ASID census (`ttbr0::asid_census_due`). The line is written,
 /// with the counters' values at that time, ahead of the next record any writer
 /// puts on the UART (a logged, raw, emergency or terminal record, or a
-/// breadcrumb), and by the idle loop if no record comes. Asks made before it is
+/// breadcrumb), and by the idle loop if no record comes within
+/// `CENSUS_IDLE_WAIT_TICKS` of the ask that made it due. Asks made before it is
 /// written share one line. So a record on the wire after an exit follows a
 /// census at least as recent as that exit, and the exit itself does not write it.
 pub fn census_due() {
-    CENSUS_ASKED.fetch_add(1, Ordering::Release);
+    let asked = CENSUS_ASKED.fetch_add(1, Ordering::AcqRel);
+    if asked <= CENSUS_WRITTEN.load(Ordering::Acquire) {
+        CENSUS_DUE_SINCE.store(crate::time::get_ticks(), Ordering::Release);
+    }
 }
 
 fn census_pending() -> bool {
     CENSUS_WRITTEN.load(Ordering::Acquire) < CENSUS_ASKED.load(Ordering::Acquire)
+}
+
+/// A due census that has waited `CENSUS_IDLE_WAIT_TICKS` for a record.
+fn census_overdue() -> bool {
+    census_pending()
+        && crate::time::get_ticks().wrapping_sub(CENSUS_DUE_SINCE.load(Ordering::Acquire))
+            >= CENSUS_IDLE_WAIT_TICKS
 }
 
 /// Longest census line: its text and four 20-digit counters.
@@ -717,6 +747,11 @@ fn write_due_census<const TEE: bool>(ownership: &mut Ownership) {
         uart_owner::write::<Uart, TEE>(Writer::Kernel, record, Kind::Line, ownership);
     }
     CENSUS_WRITTEN.fetch_max(asked, Ordering::AcqRel);
+    // An ask made while this line was written found a census due already
+    // and left `CENSUS_DUE_SINCE` at the older ask's tick: its wait starts now.
+    if CENSUS_ASKED.load(Ordering::Acquire) > asked {
+        CENSUS_DUE_SINCE.store(crate::time::get_ticks(), Ordering::Release);
+    }
 }
 
 

@@ -388,6 +388,8 @@ impl Dispatch {
             state.promoted_wake = None;
         }
         set_cpu_idle(cpu, next == idle);
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::record(crate::profile::calltrace::SWITCH, next as u32, old);
         #[cfg(feature = "coreproof_component_h")]
         crate::proof_point!(IncomingHandoffCommit);
         #[cfg(feature = "coreproof_component_a")]
