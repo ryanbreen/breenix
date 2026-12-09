@@ -184,30 +184,45 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
 
     fn flush(&self, first: u64, pages: usize) {
         stage::mark(stage::INSTALL);
-        if pages == 1 {
-            crate::syscall::memory_common::flush_new_mapping(VirtAddr::new(first));
-        } else {
-            flush_new_run(first, pages);
-        }
+        publish_new_entries(first, pages);
         stage::mark(stage::TLB);
         stage::pages(pages);
     }
 }
 
-/// Flush a run of newly mapped pages from `first`: one broadcast with shared
-/// barriers on ARM64 (`tlb::flush_pages`), each page on x86, where
-/// `flush_new_mapping` drops only this CPU's entry.
-fn flush_new_run(first: u64, pages: usize) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        let mut run = [0u64; super::fault_ahead::MAX_RUN];
-        let pages = pages.min(run.len());
-        for (index, page) in run[..pages].iter_mut().enumerate() {
-            *page = first + index as u64 * super::fault_ahead::PAGE;
-        }
-        super::arch_stub::tlb::flush_pages(&run[..pages]);
+/// Make the entries of `pages` pages from `first`, each just installed over
+/// an invalid descriptor (`install_absent`), visible to the access that
+/// faulted (DEV-323(3)).
+///
+/// ARM64: the Arm ARM ("Translation Lookaside Buffers") permits a TLB to
+/// cache only translations that do not generate a Translation, Address size
+/// or Access flag fault, so the invalid descriptor each entry replaced was
+/// held in no TLB and walk cache, and a broadcast invalidation has no entry
+/// of the page to drop. `dsb ishst` orders the descriptor stores before the table walks
+/// of the CPUs in the inner shareable domain, and `isb` synchronizes this CPU,
+/// the barriers the copy-on-write break uses to publish its new entry
+/// (`resolve_cow_write`). A walk that runs before the store is seen takes a
+/// Translation fault again, which `fault_ahead::fill` finds mapped and
+/// resolves (`absent`). A translation of an earlier mapping of the page is
+/// already gone: each ARM64 path that clears a user leaf invalidates it
+/// before it releases the page-table lock or the exclusive mapping lock
+/// (`LeafBatch`, `ReleasedLeaf::flush`), and a fault installs holding the
+/// mapping lock shared and the page-table lock. Main broadcast `tlbi vaae1is` for each
+/// page and waited with `dsb ish`: 242 to 366 ns of a single-page fault's
+/// 619 to 762 ns on the profile kernel (desc-attr-before-b5e91f5fc, three
+/// samples).
+///
+/// x86: each page's entry on this CPU, as `flush_new_mapping` drops it.
+#[cfg(target_arch = "aarch64")]
+fn publish_new_entries(_first: u64, _pages: usize) {
+    // SAFETY: barriers only.
+    unsafe {
+        core::arch::asm!("dsb ishst", "isb", options(nostack, preserves_flags));
     }
-    #[cfg(target_arch = "x86_64")]
+}
+
+#[cfg(target_arch = "x86_64")]
+fn publish_new_entries(first: u64, pages: usize) {
     for index in 0..pages as u64 {
         crate::syscall::memory_common::flush_new_mapping(VirtAddr::new(first + index * super::fault_ahead::PAGE));
     }
