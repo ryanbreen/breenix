@@ -848,17 +848,17 @@ const EXIT_FENCE_WAIT_NS: u64 = 200_000;
 /// in the fence never passes.
 /// claim-lint:ok: tools/asid-host-tests/tests/retire_fence.rs `a_bound_cpu_with_no_target_is_never_passed` and `only_the_bound_cpus_are_waited_for_and_each_until_its_target` (3 of 3 tests pass).
 #[cfg(target_arch = "aarch64")]
-fn await_fence_on(fence: &scheduler::RetirementFence, cpus: u64) -> bool {
+fn await_fence_on(fence: &scheduler::RetirementFence, cpus: u64, origin: RetireOrigin) -> bool {
     let start = crate::arch_read_timestamp();
     let mut kicked_at = [None; scheduler::MAX_CPUS];
-    loop {
+    let (passed, outcome) = loop {
         let snapshot = scheduler::RetirementSnapshot::capture();
         let short = snapshot.short_of_on(fence, cpus);
         if short == 0 {
-            return true;
+            break (true, None);
         }
         if short & !fence.online_mask != 0 {
-            return false;
+            break (false, Some(FENCE_NO_TARGET));
         }
         for (cpu, kicked) in kicked_at.iter_mut().enumerate() {
             if short & (1 << cpu) != 0 && *kicked != Some(snapshot.epochs[cpu]) {
@@ -867,11 +867,30 @@ fn await_fence_on(fence: &scheduler::RetirementFence, cpus: u64) -> bool {
             }
         }
         if crate::arch_ticks_to_nanos(crate::arch_read_timestamp().wrapping_sub(start)) >= EXIT_FENCE_WAIT_NS {
-            return false;
+            break (false, Some(FENCE_TIMED_OUT));
         }
         core::hint::spin_loop();
+    };
+    let waited = crate::arch_ticks_to_nanos(crate::arch_read_timestamp().wrapping_sub(start));
+    FENCE_WAITS[origin as usize][FENCE_WAIT_NS].fetch_add(waited, Ordering::Relaxed);
+    if let Some(outcome) = outcome {
+        FENCE_WAITS[origin as usize][outcome].fetch_add(1, Ordering::Relaxed);
     }
+    passed
 }
+
+/// Per origin, the fence waits of `await_fence_on`: the nanoseconds spent
+/// waiting, the waits that reached `EXIT_FENCE_WAIT_NS`, and those refused at
+/// once for a CPU with no target in the fence. `/proc/stat`'s `exit_retire`
+/// and `exec_retire` lines give them after `RETIRE_OUTCOMES`.
+#[cfg(target_arch = "aarch64")]
+static FENCE_WAITS: [[AtomicU64; 3]; 2] = [const { [const { AtomicU64::new(0) }; 3] }; 2];
+#[cfg(target_arch = "aarch64")]
+const FENCE_WAIT_NS: usize = 0;
+#[cfg(target_arch = "aarch64")]
+const FENCE_TIMED_OUT: usize = 1;
+#[cfg(target_arch = "aarch64")]
+const FENCE_NO_TARGET: usize = 2;
 
 /// Exits whose own space Phase 0 left to Phase 1's receipt, which is queued:
 /// the row had already terminated, or another row shares its space.
@@ -892,13 +911,13 @@ fn note_retire_outcome(origin: RetireOrigin, outcome: usize) {
 }
 
 /// The `/proc/stat` lines of exit-time retirement: `exit_retire`,
-/// `exec_retire` (fields as `RETIRE_OUTCOMES` lists them; `exit_retire`
+/// `exec_retire` (the fields `RETIRE_OUTCOMES` lists, then `FENCE_WAITS`; `exit_retire`
 /// adds the two `EXIT_LEFT_*` counts) and `reclaim_first_queued`.
 pub(crate) fn write_retire_outcomes(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     #[cfg(target_arch = "aarch64")]
     for (name, origin) in [("exit_retire", RetireOrigin::Exit), ("exec_retire", RetireOrigin::Exec)] {
         out.write_str(name)?;
-        for count in &RETIRE_OUTCOMES[origin as usize] {
+        for count in RETIRE_OUTCOMES[origin as usize].iter().chain(&FENCE_WAITS[origin as usize]) {
             write!(out, " {}", count.load(Ordering::Relaxed))?;
         }
         if matches!(origin, RetireOrigin::Exit) {
@@ -938,10 +957,10 @@ impl PendingProcessReclaim {
     /// are read again after those legs, so a CPU that bound a root while they
     /// ran, which the fence did not cover, sends the receipt to the queue.
     /// claim-lint:ok: 6 of 6 legs are one check each in the body below; tests/teardown_structure.rs `exit_retirement_fences_the_other_cpus_that_bound_a_root` pins the fence and the second mask read, and tools/asid-host-tests/src/lib.rs `Model::check_bound_cpus` checks the mask record.
-    fn exit_root_proof(&self, thread_id: u64) -> Result<bool, ExitDefer> {
+    fn exit_root_proof(&self, thread_id: u64, origin: RetireOrigin) -> Result<bool, ExitDefer> {
         let cpu = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
         let others = self.cpus_bound_besides(cpu)?;
-        if others != 0 && !await_fence_on(&self.after_epoch, others) {
+        if others != 0 && !await_fence_on(&self.after_epoch, others, origin) {
             return Err(ExitDefer::OtherCpu);
         }
         let online = scheduler::RetirementSnapshot::capture().online_mask;
@@ -1023,7 +1042,7 @@ pub(crate) fn retire_now_or_queue(
     {
         Err(ExitDefer::Context)
     } else {
-        reclaim.exit_root_proof(thread_id)
+        reclaim.exit_root_proof(thread_id, origin)
     };
     let fenced = match proof {
         Ok(fenced) => fenced,

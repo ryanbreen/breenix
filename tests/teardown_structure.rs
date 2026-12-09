@@ -19385,7 +19385,7 @@ fn exit_retirement_fences_the_other_cpus_that_bound_a_root() {
     let task = repo_text("kernel/src/task/process_task.rs");
     let proof = function_body(&task, "exit_root_proof");
     let position = |needle: &str| proof.find(needle).unwrap_or_else(|| panic!("exit_root_proof lost {needle}"));
-    let fence = position("await_fence_on(&self.after_epoch, others)");
+    let fence = position("await_fence_on(&self.after_epoch, others, origin)");
     assert!(fence < position("local_hardware_root()"), "fence after the register leg");
     assert!(position("self.live_row_names_root()") < proof.rfind("self.cpus_bound_besides(cpu)?").unwrap());
     assert_eq!(proof.matches("self.cpus_bound_besides(cpu)?").count(), 2);
