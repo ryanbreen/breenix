@@ -264,6 +264,50 @@ had median matched dispatch gaps of 5.71 s and 5.55 s when Linux led and
 3.37 s to 7.42 s. Use smaller rounds or fewer cases when a shorter gap matters,
 and compare timestamps for the same case and sample ordinal.
 
+### Resume warm-up
+
+After each QMP resume, a guest runs `--warmup` untimed samples (default 3) of
+each row before that row's timed samples in the round, the same count on both
+guests and in each pair (`test_rig.ResumeWarmup`). Their receipts go to `<system>/warmup/` in the run
+directory, which no series or paired ratio reads. When a warm-up fails, the
+guest runs no further warm-ups of that row in the round, and each of the row's
+timed samples in the round records the warm-up error in place of a run, so
+`paired_rows` drops those ordinals on both guests rather than pairing samples
+with different warm-up histories. The self-host builds, the
+Cargo no-op row (whose seed build is already its warm-up) and the host-driven
+network case take no warm-up samples. The sidecars record the count
+(`resumeWarmup` on both, `paired.warmupSamples` on Breenix's), and the series
+note gives it after the paired note.
+
+The count comes from where each sample sits in its round
+(`python3 userland/bbench/resume_warmup.py RUN ...`): each successful sample
+over its round's median for the case's row, by position from the case's first
+sample in the round. A guest that goes second in a pair was paused through the
+other guest's round; one that leads ran the round before it (except in pair 1,
+where both resume from the pause that follows setup). Over 21 paired
+sittings of 9 December before this change (fork-exec, file-map, fsync and
+sequential among their first rows), the medians were:
+
+| Rounds | Row, first in its round | Position 1 | 2 | 3 | 4 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Breenix second (14) | `process.fork-exec` | 1.62 | 1.26 | 1.01 | 1.03 |
+| Breenix in pair 1 (8) | `process.fork-exec` | 1.54 | 1.26 | 1.12 | 0.97 |
+| Breenix second (6) | `memory.driver-map-touch` | 1.33 | 1.19 | 1.32 | 1.12 |
+| Breenix in pair 1 (7) | `disk.sequential-write` | 1.15 (max 2.15) | 1.02 (max 1.88) | 1.02 (max 1.77) | 0.99 |
+| Linux second (20) | `process.fork-exec` | 1.05 (max 1.71) | 1.00 (max 1.44) | 1.02 | 1.00 |
+| Linux in pair 1 (7) | `disk.sequential-write` | 1.23 | 0.99 | 1.02 (max 2.02) | 1.01 |
+| Either guest leading, each first row | | 0.94 to 1.04 | 0.97 to 1.02 | 0.98 to 1.00 | 0.99 to 1.02 |
+
+A row that is not first in its round sits close to its median after position
+1 on a guest that already ran a row since the resume: memory.anonymous-touch-descending
+runs 1.01 to 1.09 at position 1 and 1.00 to 1.03 at position 2 in pairs after
+the first, and getpid 1.00 to 1.01. Pair 1 is slower for longer (Breenix's
+anonymous-touch-descending 1.53 and 1.09 at positions 1 and 2, Linux's 1.09, 1.08
+and 1.06 at 1 to 3). Three warm-up samples cover the first three positions,
+where the fork-exec rows sit above their round medians.
+`memory.driver-map-touch` stays above 1.1 one position longer in 6 rounds; the
+rig keeps a single count rather than fit one to each row (`RESUME_WARMUP` in `rig.py`).
+
 An all-rows paired headline uses a round size of at least 5, so a round's
 samples cover lead-order noise (DEV-273(3)). Round size 1 is for quick checks
 only: with one sample per round, lead order shows in the pair ratios.
@@ -419,13 +463,60 @@ Rows added by DEV-311(4):
   Breenix has no syncfs; each guest has one writable storage filesystem, its root,
   and BreenFS's sync waits for its deferred commit work as syncfs would.
 - `process.fork-exec` runs 100 children with raw clone (fork semantics),
-  execve and wait4 on both guests. After the batch, Breenix can still have
-  address-space retirement receipts. The timer includes the drain, observed via
-  `/proc/breenix/frames` until it reports `reclaim outstanding=0`. Linux reaps
-  the exited child at [wait4](https://man7.org/linux/man-pages/man2/waitpid.2.html)
-  and has no such proc entry. The `reclaim` phase includes the observer's reads
-  and poll sleeps. The receipt reports `reclaim_read_ns` because the existing
-  Breenix proc entry also scans physical frames.
+  execve and wait4 on both guests, and its timer runs to the end of the
+  children's reclamation on both. Linux reaps the exited child at
+  [wait4](https://man7.org/linux/man-pages/man2/waitpid.2.html), so its
+  sample ends at the last wait4 (then the boundary `/proc/stat` read and a
+  failed open of `/proc/breenix/reclaim`, which Linux lacks). On ARM64 Breenix, an exit or exec retires the space it
+  gives up on its own CPU, and an exit does so before the row is a zombie its
+  parent can reap (`retire_own_space`); a space it cannot retire there goes to
+  the deferred-reclaim queue as a receipt. Each push onto that queue (`push_pending_or_abandon`), a drain's
+  requeue and an unpark included, raises `reclaim_queued` in `/proc/stat` under
+  the queue's lock. The probe reads `/proc/stat` before the timer starts and
+  again right after the last wait4 (`census_read_ns`). If the count did not
+  move, no child's space reached the queue, each was retired before its parent
+  reaped it, and the sample ends at the last wait4, before that read. If it
+  moved (`reclaim_deferred` 1, `reclaim_queued` the difference), the timer runs
+  on through the read until no retirement receipt is outstanding. A cumulative count is needed because a receipt the
+  drain retires between the last wait4 and a census read would leave
+  `outstanding=0` at the read with its reclamation after the timer's end.
+
+  **The timed wait ends at the last settle (version 4).** The kernel keeps the
+  receipts not yet settled as one count, changed beside each row's own count
+  (`note_receipt_created`, `settle_retirement_receipt`, and a row dropped while
+  still counting), so it equals the `reclaim outstanding` sum that
+  `/proc/breenix/frames` takes under the process lock. A settle follows the
+  drain's freeing of that receipt's frames and stores with Release, so a read
+  of 0 means the frames are free. `/proc/breenix/reclaim` prints the count
+  from one atomic load. The probe reads it in a loop with no sleep and yields
+  between reads (`await_reclamation`), so a drain queued on the probe's CPU
+  runs there, and the yield returns at once when no thread is queued. The window
+  therefore ends within one read and yield of the settle that emptied the
+  queue. Version 3 read the frame census and slept 1 ms between reads. In the
+  42 deferred samples of the warm-up sitting (`wu-head-411fb305f`) a census
+  read took a median 514 µs and the median wait was one read, so most of that
+  `reclaim` phase timed the observer's own scan, and a sample that needed a
+  second read added a 1 ms sleep and another scan: costs only Breenix paid.
+  In the 43 deferred samples of version 4's first sitting (`wf-head-4fb1e6f8b`)
+  a read of `/proc/breenix/reclaim` took a median 3.0 µs, and the timed wait a
+  median 4 µs (3 µs to 3.6 ms; the long waits are receipts still behind their
+  retirement fence, read up to 2,189 times).
+  The reads and yields stay inside the timer, since they are how the wait
+  observes Breenix's work (`reclaim_polls`, `reclaim_read_ns`).
+
+  **A waiting sample's clock has no gap (version 5).** Versions 3 and 4 left
+  the boundary `/proc/stat` read out of the headline, so reclamation that a
+  drain on another CPU finished during that read went untimed. In
+  sample 2 of `wf-head-4fb1e6f8b` the headline was 9,674,542 ns against a
+  9,690,625 ns continuous interval, the 16,083 ns read missing
+  (`process_work::tests`). From version 5 a sample that waits on reclamation
+  times the read too (`headline_ns`), and `census_read_ns` still reports its
+  cost; a sample that ends at the last wait4 ends before it. Linux has no
+  queued count, which `reclamation_deferred` reads as a wait, so its samples
+  include the read as well, then
+  one failed open in a `/proc/breenix` it lacks. x86-64 Breenix still queues
+  each exit's space, so its samples keep the timed wait. Both guests settle
+  untimed before the sample, so earlier work stays out of it.
 - Phase marks retain `/proc/stat` in the receipt's `phases`. Adjacent phases
   of small-files and fork-exec share a boundary snapshot, and the wall clock
   includes time spent taking intermediate snapshots. The sidecar's
@@ -469,8 +560,15 @@ report in their own tables. `memory.copy` (retired) and
 The series sidecar records `probeVersion`. Version 2 moves fork-exec and walk
 into the OS table. Older fork-exec and walk results keep their historical table,
 and the older walk-teardown results used each guest's own iterator. Version 1
-small-files-sync results used the sum of the four phase timers. Comparisons
-across these versions measure changes to the instrument.
+small-files-sync results used the sum of the four phase timers. Version 3
+takes fork-exec's boundary `/proc/stat` read out of the timer on both guests
+and ends a Breenix sample at the last wait4 when `reclaim_queued` did not move;
+version 2 timed that read and waited on `/proc/breenix/frames` in each sample.
+Version 4 ends a deferred Breenix sample's wait at the last settle, polling
+`/proc/breenix/reclaim` without a sleep, where version 3 polled the frame census
+once a millisecond. Version 5 times the boundary `/proc/stat` read in each
+fork-exec sample that waits on reclamation, on both guests.
+Comparisons across these versions measure changes to the instrument.
 
 ```sh
 python3 userland/bbench/geomean.py LINUX_SERIES BREENIX_SERIES \

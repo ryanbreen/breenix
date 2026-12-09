@@ -170,6 +170,55 @@ pub fn settle_reclamation() -> io::Result<ReclaimObservation> {
     }
 }
 
+/// The `outstanding` count of `/proc/breenix/reclaim`.
+fn outstanding_receipts(report: &str) -> io::Result<u64> {
+    report
+        .lines()
+        .find_map(|line| line.strip_prefix("outstanding "))
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .ok_or_else(|| io::Error::other("missing outstanding count in /proc/breenix/reclaim"))
+}
+
+/// Wait inside a timed window until no retirement receipt is outstanding,
+/// with no sleep, so the window ends within one read of the last settle rather
+/// than at the next poll period (RIG.md, fork-exec). `/proc/breenix/reclaim`
+/// is one atomic load, read without PM or the frame census. Between reads the
+/// probe yields, so a drain thread queued on its CPU runs there; with no thread
+/// queued on any CPU, the yield returns at once. Linux has no such file: its
+/// wait is the one failed open, as with `settle_reclamation`.
+pub fn await_reclamation() -> io::Result<ReclaimObservation> {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let mut observation = ReclaimObservation::default();
+    loop {
+        let read = Instant::now();
+        let result = std::fs::read_to_string("/proc/breenix/reclaim");
+        observation.read_ns += read.elapsed().as_nanos() as u64;
+        let report = match result {
+            Ok(report) => report,
+            Err(error)
+                if !cfg!(target_os = "breenix") && error.kind() == io::ErrorKind::NotFound =>
+            {
+                return Ok(observation);
+            }
+            Err(error) => return Err(error),
+        };
+        observation.polls += 1;
+        let outstanding = outstanding_receipts(&report)?;
+        if outstanding == 0 {
+            return Ok(observation);
+        }
+        if start.elapsed() >= Duration::from_secs(5) {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("child reclamation did not settle ({outstanding} outstanding)"),
+            ));
+        }
+        std::thread::yield_now();
+    }
+}
+
 /// getpid through the system-call instruction itself, with no libc wrapper in
 /// between, so Breenix and Linux run the same instructions to the kernel. Both
 /// use the Linux syscall numbers: 172 on AArch64 (the asm-generic table) and 39
