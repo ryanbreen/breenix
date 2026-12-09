@@ -15,7 +15,7 @@ pub fn fork_exec(
     let start = phase.0;
     fork_exec_wait(path, count)?;
     let fork_wait_ns = phases.advance("fork_wait", &mut phase);
-    let polls = settle_reclamation()?;
+    let observation = settle_reclamation()?;
     let reclaim_ns = phases.advance("reclaim", &mut phase);
     metrics.extend([
         (
@@ -24,7 +24,8 @@ pub fn fork_exec(
         ),
         ("fork_wait_ns", fork_wait_ns),
         ("reclaim_ns", reclaim_ns),
-        ("reclaim_polls", polls),
+        ("reclaim_polls", observation.polls),
+        ("reclaim_read_ns", observation.read_ns),
         ("children", count as u64),
     ]);
     Ok(())

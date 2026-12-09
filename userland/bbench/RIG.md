@@ -421,11 +421,14 @@ Rows added by DEV-311(4):
 - `process.fork-exec` runs 100 children with raw clone (fork semantics),
   execve and wait4 on both guests. After the batch, Breenix can still have
   address-space retirement receipts. The timer includes the drain, observed via
-  `/proc/breenix/frames` until the outstanding count reaches zero. Linux has
-  already released the exiting address space by wait4 and has no such proc
-  entry. The `reclaim` phase includes the observer's reads and poll sleeps.
+  `/proc/breenix/frames` until the outstanding count reaches zero. Linux reaps
+  the exited child at [wait4](https://man7.org/linux/man-pages/man2/waitpid.2.html)
+  and has no such proc entry. The `reclaim` phase includes the observer's reads
+  and poll sleeps. The receipt reports `reclaim_read_ns` because the existing
+  Breenix proc entry also scans physical frames.
 - Phase marks retain `/proc/stat` in the receipt's `phases`. Adjacent phases
-  of small-files and fork-exec share a boundary snapshot. The sidecar's
+  of small-files and fork-exec share a boundary snapshot, and the wall clock
+  includes time spent taking intermediate snapshots. The sidecar's
   `receiptCounters` reports busy and total CPU summed across the four vCPUs
   for each phase, in milliseconds.
 - Each receipt also keeps `/proc/diskstats` and `/proc/vmstat` before and after

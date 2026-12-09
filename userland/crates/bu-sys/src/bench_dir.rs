@@ -53,6 +53,8 @@ mod linux_abi {
     }
 
     fn entries(fd: u64, remove: bool) -> io::Result<usize> {
+        // Each fixture directory (at most 100 files) fits in this buffer.
+        // Teardown reads that batch before unlinking any of its entries.
         let mut buffer = [0u8; 8192];
         let mut count = 0;
         loop {

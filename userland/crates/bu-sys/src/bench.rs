@@ -121,24 +121,33 @@ pub fn fork_exec_wait(path: &Path, count: usize) -> io::Result<()> {
     Ok(())
 }
 
-pub fn settle_reclamation() -> io::Result<u64> {
+#[derive(Default)]
+pub struct ReclaimObservation {
+    pub polls: u64,
+    pub read_ns: u64,
+}
+
+pub fn settle_reclamation() -> io::Result<ReclaimObservation> {
     use std::time::{Duration, Instant};
 
     let start = Instant::now();
-    let mut polls = 0;
+    let mut observation = ReclaimObservation::default();
     loop {
-        let report = match std::fs::read_to_string("/proc/breenix/frames") {
+        let read = Instant::now();
+        let result = std::fs::read_to_string("/proc/breenix/frames");
+        observation.read_ns += read.elapsed().as_nanos() as u64;
+        let report = match result {
             Ok(report) => report,
             // Linux has already released the exiting address space by the
             // time wait4 returns. The Mac reference also has no Breenix queue.
             Err(error)
                 if !cfg!(target_os = "breenix") && error.kind() == io::ErrorKind::NotFound =>
             {
-                return Ok(polls);
+                return Ok(observation);
             }
             Err(error) => return Err(error),
         };
-        polls += 1;
+        observation.polls += 1;
         // The manager's outstanding count covers queued, parked and in-flight
         // receipts. A queue census by itself could mistake an active drain for zero.
         let outstanding = report
@@ -149,7 +158,7 @@ pub fn settle_reclamation() -> io::Result<u64> {
                 io::Error::other("missing reclaim outstanding count in /proc/breenix/frames")
             })?;
         if outstanding == 0 {
-            return Ok(polls);
+            return Ok(observation);
         }
         if start.elapsed() >= Duration::from_secs(5) {
             return Err(io::Error::new(
