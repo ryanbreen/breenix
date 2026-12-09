@@ -1769,6 +1769,47 @@ fn a_warm_directory_open_probes_only_its_final_name() {
     }
 }
 
+#[test]
+fn held_directory_open_skips_ancestry_and_checks_mount_covers() {
+    use crate::fs::native_namei::{lookup_held_directory, resolve_directory_open_from, Mount as MountId};
+    let (_registry, root) = fixture();
+    let mut parent = root.root;
+    for name in [b"one", b"two", b"tri", b"for", b"fiv", b"six"] {
+        parent = root.dir(parent, name);
+    }
+    let child = root.dir(parent, b"child");
+    let start = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(parent).unwrap() };
+    let cred = Credentials::kernel();
+    // Drive the same fallback as openat if the held lookup declines.
+    let (ino, acquisitions) = mount::acquisition_test::count(|| {
+        if let Some((node, attrs, flags)) = lookup_held_directory(b"child", &start, &cred) {
+            assert_eq!(attrs.ino, child);
+            assert_eq!(flags, MountFlags::default());
+            node.ino
+        } else {
+            resolve_directory_open_from(b"child", true, Some(start.clone()), &cred)
+                .unwrap().handle().unwrap().ino
+        }
+    });
+    assert_eq!(ino, child);
+    assert_eq!(acquisitions, 1, "a held-name open named its ancestors");
+
+    root.dir(root.root, b"proc");
+    let virtual_mount = mount::mount("/proc", "procfs");
+    let root_start = WorkingDir::Fs { mount: MountId(root.id), dir: root.fs.open(root.root).unwrap() };
+    let before = root.passes();
+    let declined = lookup_held_directory(b"proc", &root_start, &cred).is_none();
+    let after = root.passes();
+    mount::unmount(virtual_mount, true).unwrap();
+    assert!(declined);
+    assert_eq!(after, before, "a virtual cover should be checked before reading the backend");
+
+    let cover = Mount::new(b"/one/two/tri/for/fiv/six/child", Some((root.id, child)), Some((root.id, parent)));
+    assert!(lookup_held_directory(b"child", &start, &cred).is_none());
+    let got = resolve_directory_open_from(b"child", true, Some(start), &cred).unwrap();
+    assert_eq!(got.handle().unwrap().mount, cover.id);
+}
+
 // The stat tail (docs/plans/walk-stat-2-20261208.md): two files whose names
 // share a set and bucket both stay cached while the set has a free way, and
 // unlinking the one in the bucket's second way retires that binding.

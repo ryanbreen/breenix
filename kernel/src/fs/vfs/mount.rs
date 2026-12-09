@@ -542,6 +542,39 @@ pub fn bind_home_if_unmounted() {
 pub fn flags_at(path: &[u8]) -> MountFlags {
     mount_table().flags_at(path)
 }
+
+/// Mount options for an ordinary name in a held root-filesystem directory.
+/// A bind of this filesystem can supply an ancestor's namespace identity.
+/// Uniform options let the caller use the root's flags without naming any
+/// ancestor. Copy native covers so the caller can reject a covered child.
+pub(crate) fn held_directory_mount(
+    parent: InodeKey,
+    name: &[u8],
+) -> Option<(MountFlags, [Option<u64>; VIEW_COVERS])> {
+    let table = mount_table();
+    let root = table.get(parent.0)?;
+    if root.path != b"/" || root.bind.is_some() || !matches!(root.backend, Backend::Fs(_)) {
+        return None;
+    }
+    let mut covers = [None; VIEW_COVERS];
+    let mut next_cover = covers.iter_mut();
+    for entry in table.iter() {
+        if entry.flags != root.flags
+            || entry.bind.is_some_and(|(mount, _)| mount == parent.0)
+            || matches!(entry.backend, Backend::Virtual) && entry.parent == Some(parent)
+                && entry.path.rsplit(|byte| *byte == b'/').next() == Some(name)
+        {
+            return None;
+        }
+        if let Some((mount, ino)) = entry.cover {
+            if mount == parent.0 {
+                *next_cover.next()? = Some(ino);
+            }
+        }
+    }
+    Some((root.flags, covers))
+}
+
 pub fn find_mount(path: &str) -> Option<usize> {
     mount_table().find_mount(path.as_bytes())
 }

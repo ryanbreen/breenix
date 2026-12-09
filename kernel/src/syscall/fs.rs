@@ -495,16 +495,38 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
     loop {
         // The mount table this attempt's walk and flags_at must both see.
         let topology = crate::fs::vfs::path_cache::topology();
-        let resolve = if want_creat && want_excl {
-            super::metadata::resolve_attrs_at
-        } else if !want_creat && flags & O_DIRECTORY != 0 {
-            super::metadata::resolve_directory_open_at
-        } else if probe {
-            super::metadata::resolve_open_create_at
+        let resolved = if !want_creat && flags & O_DIRECTORY != 0 {
+            let start = match super::metadata::directory_open_start_at(dirfd, &raw) {
+                Ok(start) => start,
+                Err(error) => return SyscallResult::Err(error),
+            };
+            if flags & (3 | O_TRUNC) == O_RDONLY {
+                let held = start.as_ref().and_then(|start| {
+                    crate::fs::namei::lookup_held_directory(&raw, start, &cred)
+                });
+                if let Some((node, attrs, mount_flags)) = held {
+                    if crate::fs::vfs::path_cache::topology() == topology {
+                        if let Err(error) = check_open_access(attrs.attrs, flags, &cred) { return error; }
+                        let open = OpenFile::new(node.filesystem.clone(), node);
+                        return match prepare_open_descriptor(open, true, flags, mount_flags) {
+                            Ok(entry) => sys_open_install(None, entry),
+                            Err(error) => SyscallResult::Err(error.into()),
+                        };
+                    }
+                }
+            }
+            crate::fs::namei::resolve_directory_open_from(&raw, follow, start, &cred)
         } else {
-            super::metadata::resolve_at
+            let resolve = if want_creat && want_excl {
+                super::metadata::resolve_attrs_at
+            } else if probe {
+                super::metadata::resolve_open_create_at
+            } else {
+                super::metadata::resolve_at
+            };
+            resolve(dirfd, &raw, follow, &cred)
         };
-        let resolved = match resolve(dirfd, &raw, follow, &cred) {
+        let resolved = match resolved {
             Ok(r) => r,
             Err(e) => return SyscallResult::Err(e),
         };
