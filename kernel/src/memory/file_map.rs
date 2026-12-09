@@ -933,6 +933,21 @@ fn desc(frame: PhysFrame) -> &'static Desc {
     super::frame_allocator::frame_desc(frame).expect("a cache frame has frame metadata")
 }
 
+/// The owner word and page index the frame metadata records for `frame` as
+/// a page of a file cache, or (0, 0) for a frame in no cache (a fork's
+/// share, `memory::fork_share`). A frame a page table maps keeps its cache
+/// identity while it is mapped: a cache page leaves its tree only after its
+/// mappings are revoked.
+pub(crate) fn cache_identity(frame: PhysFrame) -> (u64, u64) {
+    match super::frame_allocator::frame_desc(frame) {
+        Some(desc) => match desc.cache() {
+            0 => (0, 0),
+            owner => (owner, desc.page_index()),
+        },
+        None => (0, 0),
+    }
+}
+
 fn frame_ptr(frame: PhysFrame) -> *mut u8 {
     (super::physical_memory_offset().as_u64() + frame.start_address().as_u64()) as *mut u8
 }
@@ -5520,6 +5535,23 @@ impl Binding {
         let index = rec.index(address);
         inner.pages.get(index).is_some()
             || rec.parked.binary_search_by_key(&index, |(index, _)| *index).is_ok()
+    }
+
+    /// This binding as a fork's share sees it (`memory::fork_share`): its
+    /// cache's owner word, first address and first page index, for a private
+    /// binding with no parked private copy, whose cache has its owner set;
+    /// None otherwise.
+    pub(crate) fn fork_view(&self) -> Option<super::fork_share::FileView> {
+        let inner = self.handle.map.state.inner.lock();
+        let rec = inner.bindings.iter().find(|rec| rec.id == self.id)?;
+        if rec.shared || !rec.parked.is_empty() || inner.pages.owner == 0 {
+            return None;
+        }
+        Some(super::fork_share::FileView {
+            owner: inner.pages.owner,
+            va: rec.va,
+            pgoff: rec.pgoff,
+        })
     }
 
     /// VMAs bound this virtual range before msync's filesystem work begins.

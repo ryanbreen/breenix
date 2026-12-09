@@ -27,6 +27,9 @@ pub mod fault_ahead;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/memory/fork_copy.rs"]
 pub mod fork_copy;
+// Which of the parent's leaves a fork gives the child, compiled unchanged.
+#[path = "../../../kernel/src/memory/fork_share.rs"]
+mod fork_share;
 
 pub mod sync {
     pub use crate::{lock_core, sleep_lock, validator};
@@ -59,6 +62,7 @@ pub mod task {
 
 mod address_space_checks;
 mod fork_claim_checks;
+mod fork_share_checks;
 mod fault_restart_checks;
 mod kernel_walk_checks;
 mod table_prepare_checks;

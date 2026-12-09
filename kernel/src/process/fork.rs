@@ -9,9 +9,10 @@
 //! 2. **Full Copy** - `copy_user_pages()`: Immediately copies all pages. Used
 //!    as fallback and for testing.
 
+use crate::memory::fork_share::{leave_for_fault, LeafVma};
 use crate::memory::frame_allocator::allocate_frame;
 use crate::memory::process_memory::{make_cow_flags, ProcessPageTable};
-use crate::memory::vma::MmapFlags;
+use crate::memory::vma::{MmapFlags, Protection};
 use crate::memory::vma_index::VmaIndex;
 use crate::process::Process;
 #[cfg(target_arch = "x86_64")]
@@ -26,7 +27,7 @@ use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 use x86_64::VirtAddr;
 
 #[cfg(not(target_arch = "x86_64"))]
-use crate::memory::arch_stub::{Page, PageTableFlags, PhysFrame, Size4KiB, VirtAddr};
+use crate::memory::arch_stub::{Page, PageTableFlags, PhysFrame, Size4KiB};
 
 /// Copy all mapped user pages from parent to child
 ///
@@ -127,9 +128,20 @@ pub fn copy_user_pages(
     Ok(pages_copied)
 }
 
-/// Check if a virtual address falls within a MAP_SHARED VMA.
-fn is_in_shared_vma(virt_addr: VirtAddr, vmas: &VmaIndex) -> bool {
-    vmas.find(virt_addr.as_u64()).is_some_and(|vma| vma.flags.contains(MmapFlags::SHARED))
+/// The VMA of `vmas` containing `address`, as a fork's share sees it
+/// (`memory::fork_share`), with the VMA's range. On ARM64 a private file
+/// mapping without PROT_WRITE carries its binding's view; other mappings
+/// and x86-64 carry none, so every one of their pages keeps its entry.
+fn leaf_vma(vmas: &VmaIndex, address: u64) -> Option<(u64, u64, LeafVma)> {
+    let vma = vmas.find(address)?;
+    let shared = vma.flags.contains(MmapFlags::SHARED);
+    let writable = vma.prot.contains(Protection::WRITE);
+    let file = if cfg!(target_arch = "aarch64") && !shared && !writable {
+        vma.backing.as_ref().and_then(|binding| binding.fork_view())
+    } else {
+        None
+    };
+    Some((vma.start.as_u64(), vma.end.as_u64(), LeafVma { shared, writable, file }))
 }
 
 /// Set up Copy-on-Write sharing between parent and child
@@ -162,7 +174,10 @@ pub fn setup_cow_pages(
 ///
 /// Pages in MAP_SHARED VMAs are shared directly (same physical frame,
 /// writable in both processes). Pages in the parent ranges `skip` (window
-/// mappings, which fork does not copy) are left out. All other pages use CoW.
+/// mappings, which fork does not copy) are left out, and so are the file
+/// cache's own pages of a read-only private file mapping, which the child's
+/// first access faults in again (`memory::fork_share`). All other pages use
+/// CoW.
 ///
 /// Called from both architectures' production fork path, `ForkCopy::copy`
 /// under `sys_fork`, so it is dead on no build configuration (#745).
@@ -178,6 +193,9 @@ pub fn setup_cow_pages_with_vmas(
     skip: &[(u64, u64)],
 ) -> Result<usize, &'static str> {
     let mut pages_shared = 0;
+    // The VMA of the last leaf, with its range: the walk visits each VMA's
+    // leaves in address order, so its binding is read once per VMA.
+    let mut current: Option<(u64, u64, LeafVma)> = None;
     parent_page_table.share_user_leaves(|virt_addr, phys_addr, flags| {
         // Only process user-accessible pages
         if !flags.contains(PageTableFlags::USER_ACCESSIBLE) {
@@ -201,10 +219,26 @@ pub fn setup_cow_pages_with_vmas(
 
         let page = Page::<Size4KiB>::containing_address(virt_addr);
         let frame = PhysFrame::containing_address(phys_addr);
+        if !current.is_some_and(|(start, end, _)| start <= addr && addr < end) {
+            current = leaf_vma(vmas, addr);
+        }
+        let vma = current.as_ref().map(|(_, _, vma)| vma);
+
+        // A file cache page the child's fault maps again gets no entry.
+        if vma.is_some_and(|vma| vma.file.is_some())
+            && leave_for_fault(
+                vma,
+                addr,
+                flags.contains(PageTableFlags::WRITABLE),
+                crate::memory::file_map::cache_identity(frame),
+            )
+        {
+            return Ok(None);
+        }
 
         // MAP_SHARED pages: share directly with full write permissions preserved.
         // Both parent and child write to the SAME physical frame — no CoW.
-        if is_in_shared_vma(virt_addr, vmas) {
+        if vma.is_some_and(|vma| vma.shared) {
             child_page_table
                 .map_page(page, frame, flags)
                 .map_err(|_| "Failed to share MAP_SHARED page")?;

@@ -13,6 +13,7 @@ pub mod dma;
 pub mod dirty_limit;
 pub mod file_map;
 pub mod fork_copy;
+pub(crate) mod fork_share;
 pub mod frame_allocator;
 pub mod frame_meta;
 pub mod frame_metadata;
