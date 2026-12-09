@@ -227,6 +227,21 @@ pub(crate) mod frames {
                 .map(|block| block.initialize(from))
         }
 
+        /// A direct-map block without reclaim, as `try_copy_no_reclaim`,
+        /// whose `len` bytes `fill` writes in place: the caller's one copy
+        /// of its source. `fill` must initialize each of the `len` bytes.
+        #[track_caller]
+        pub(crate) fn try_fill_no_reclaim(len: usize, fill: impl FnOnce(&mut [core::mem::MaybeUninit<u8>]))
+            -> Option<Self>
+        {
+            let mut block = Self::try_new_in(order(len), crate::memory::kmem::Ctx::NoReclaim)?;
+            // SAFETY: the new block owns at least `len` bytes at `bytes`, which
+            // no other reference reaches; MaybeUninit admits their contents.
+            fill(unsafe { core::slice::from_raw_parts_mut(block.bytes.cast(), len) });
+            block.len = len;
+            Some(block)
+        }
+
         /// The frames the block holds, which its drop returns.
         pub fn frames(&self) -> usize {
             1 << self.lease.as_ref().map_or(0, |lease| lease.order())
@@ -300,7 +315,7 @@ pub(crate) mod frames {
 
         pub fn as_slice(&self) -> &[u8] {
             // SAFETY: the block owns its first `len` bytes until it drops,
-            // and try_copy wrote them.
+            // and try_copy or try_fill_no_reclaim wrote them.
             unsafe { core::slice::from_raw_parts(self.bytes, self.len) }
         }
 
