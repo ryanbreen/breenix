@@ -734,6 +734,9 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // of the data runs placed since its last `take_placed`.
     placed: Option<Vec<u64>>,
     open_inodes: Inodes,
+    // A journal replay's view (`journal_apply::replay_view`): the journal
+    // records no opens, so `open_inodes` does not say which files were open.
+    journal_replay: bool,
     orphans: OrderedMap<u64, Orphan>,
     // Cleanup newly deferred by this transaction, funded by its namespace grants.
     orphan_count: u64,
@@ -778,6 +781,7 @@ struct CopiedState {
     hash_key: [u8; 16],
     space_root: BlockPtr,
     open_inodes: Inodes,
+    journal_replay: bool,
     orphans: OrderedMap<u64, Orphan>,
     orphan_count: u64,
     orphan_reach: Option<OrphanReach>,
@@ -945,6 +949,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             data: OrderedMap::new(),
             placed: None,
             open_inodes: Inodes::default(),
+            journal_replay: false,
             orphans: OrderedMap::new(),
             orphan_count: 0,
             orphan_reach: Cell::new(None),
@@ -1032,6 +1037,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             data: OrderedMap::new(),
             placed: None,
             open_inodes: Inodes::default(),
+            journal_replay: false,
             orphans,
             orphan_count: 0,
             orphan_reach: Cell::new(None),
@@ -1718,6 +1724,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             hash_key: self.hash_key,
             space_root: self.space_root,
             open_inodes: self.open_inodes.clone(),
+            journal_replay: self.journal_replay,
             orphans,
             orphan_count,
             orphan_reach,
@@ -1745,6 +1752,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             data: OrderedMap::new(),
             placed: None,
             open_inodes: state.open_inodes,
+            journal_replay: state.journal_replay,
             orphans: state.orphans,
             orphan_count: state.orphan_count,
             orphan_reach: Cell::new(state.orphan_reach),
@@ -2135,6 +2143,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Whether this view is N+1's scratch fork over frozen N (`fork`).
     #[cfg(any(test, target_os = "none", target_os = "breenix"))]
     pub(super) fn is_scratch(&self) -> bool { self.txn.is_scratch() }
+    /// Mark this view as a journal replay's (`journal_replay`).
+    pub(super) fn set_journal_replay(&mut self) { self.journal_replay = true; }
     /// The booted tree's nodes from earlier generations whose key ranges can
     /// hold the items of an object in `objects` (first and last), by address
     /// (`btree::object_nodes`): what a checkpoint's apply of the front end's
@@ -2889,9 +2899,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// extents are freed by the checkpoint's reclaim. A scratch fork keeps it
     /// too: its unlinks replay on N's installed trees, where N's drain can
     /// have given the file EXTENT items, so it prices the orphan (#3586
-    /// review).
+    /// review). A journal replay keeps it as well: its open set is empty, so
+    /// a later record can still name a file that was open at the unlink
+    /// (#3678 review); the checkpoint after recovery reclaims the orphan.
     fn delete_closed_file(&mut self, ino: u64) -> Result<bool, Error> {
-        if self.txn.is_scratch() || self.open_inodes.contains(&ino) || self.trims.contains_key(&ino) {
+        if self.txn.is_scratch() || self.journal_replay || self.open_inodes.contains(&ino)
+            || self.trims.contains_key(&ino)
+        {
             return Ok(false);
         }
         let mut items = [None; DIRECT_DELETE];

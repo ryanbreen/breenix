@@ -603,7 +603,8 @@ pub struct Replayed {
 fn heap_view<'d>(device: &'d dyn BlockDevice, chosen: &Superblock, root: u64)
     -> Result<Box<Files<'d, commit::DeviceStore<'d>>>, commit::Error>
 {
-    let files = Files::new(commit::DeviceStore(device), chosen, root, true).map_err(ops_error)?;
+    let mut files = Files::new(commit::DeviceStore(device), chosen, root, true).map_err(ops_error)?;
+    files.set_journal_replay();
     Box::try_new(files).map_err(|_| nomem())
 }
 

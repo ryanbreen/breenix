@@ -1573,6 +1573,44 @@ fn journal_fsync_during_a_frozen_checkpoint_survives_either_install_outcome() {
     }
 }
 
+// Review of #3678: the journal records no opens, so its replay of an unlink
+// cannot tell an open file from a closed one. An unlink of an open, data-less
+// file followed by a change to that file must still replay: the replay keeps
+// the ORPHAN path, so the later record finds the inode.
+#[test]
+fn journal_replays_a_change_to_an_open_file_after_its_unlink() {
+    let cases: [(&str, &dyn Fn(&Fs, &Arc<VNode>)); 3] = [
+        ("chmod", &|fs, t| { fs.setattr(t.ino, SetAttr { mode: Some(0o600), ..SetAttr::default() }).unwrap(); }),
+        ("write", &|fs, t| write(fs, t, b'T')),
+        ("fsync", &|fs, t| { write(fs, t, b'T'); fs.fsync(t, false).unwrap(); }),
+    ];
+    for (i, (name, after_unlink)) in cases.into_iter().enumerate() {
+        let seed = 367_800_001 + 10 * i;
+        let disk = Arc::new(Disk::new(crate::test_image::image()));
+        let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+        super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+        let fs = mount(disk.clone(), true, seed);
+        let attrs = InodeAttrs::new(0o100644, 0, 0);
+        let mut opened = Vec::new();
+        for file in [b"t", b"k"] {
+            fs.create_open(2, file, NodeKind::Regular, &|_| Ok(attrs), &mut |p| { opened.push(p); Ok(()) }).unwrap();
+        }
+        let (t, k) = (opened[0].clone(), opened[1].clone());
+        assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, b"t", Remove { directory: false, expected: t.ino, owner: 0, parent }).unwrap();
+        after_unlink(&fs, &t);
+        write(&fs, &k, b'K');
+        fs.fsync(&k, false).unwrap();
+        let cache = Arc::new(BufferCache::new(YieldWait));
+        let recovered = BreenFs::mount_writable(Arc::new(Disk::new(disk.image())), cache, seed + 1, 1)
+            .unwrap_or_else(|e| panic!("{name} after unlink: recovery mount failed: {e:?}"));
+        let file = recovered.open(recovered.lookup(2, b"k").unwrap()).unwrap();
+        assert!(read(&recovered, &file, b'K'), "{name} after unlink: k lost its fsynced block");
+        assert!(recovered.lookup(2, b"t").is_err(), "{name} after unlink: t is linked again");
+    }
+}
+
 // BreenFS v2 (DEV-299(3b)): once frozen N is prepared, its grants settle to
 // the FREE blocks its superblock consumes, before its writes and flush, so a
 // caller refused space while N is frozen retries then rather than at N's
