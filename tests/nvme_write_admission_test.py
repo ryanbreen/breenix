@@ -12,7 +12,7 @@ from virtio_blk_mmio_driver_test import item
 
 
 ROOT = Path(os.environ.get("NVME_DRIVER_ROOT") or Path(__file__).resolve().parents[1])
-FIXTURE = Path(__file__).with_name("fixtures") / "nvme_write_admission_host.rs"
+FIXTURE = Path(__file__).with_name("fixtures") / "nvme_write_admission_host.rs.in"
 
 
 class NvmeWriteAdmission(unittest.TestCase):
