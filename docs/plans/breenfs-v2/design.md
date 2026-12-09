@@ -496,7 +496,7 @@ through a fallback (4.3, 10). Triggers:
 
 | Trigger | Condition | State in M1 |
 |---|---|---|
-| T1 region | Used plus pending region blocks reach half the region | Implemented (`wants_checkpoint`, `CHECKPOINT_AT_PERMILLE = 500`) |
+| T1 region | Used plus pending region blocks reach half the region and leave less than one entry with a full run area and a full inline payload free (`CHECKPOINT_ROOM_BLOCKS`, 576 blocks; DEV-330(2)), whichever comes later: 1,472 of the default 2,048 blocks | Implemented (`wants_checkpoint`) |
 | T2 reservation and height | The open generation's grants reach half of free space; from M2 also the item count that could raise a tree's height by one (4.2) | v1's trigger unchanged |
 | T3 memory | The mount's pinned dirty metadata pages plus its record buffer exceed its share of dirtyable memory, or a reclaim callback (8.4) finds the journal's pinned pages are what it needs | Designed; M2 (the record buffer has no byte trigger in M1) |
 | T4 age | The worker's deadline pass, which bounds replay length and the window of unsynced work | v1's deadline pass unchanged |
@@ -815,13 +815,19 @@ after the create.
   the indices of up to six later inode edits of the file (`BIRTH_EDITS`). A freeze, which
   moves the list, and a settle, which applies it, bump the overlay's stamp and so end the
   births made before them. An unlink cancels when the birth is current, the file has at most
-  six edits, the journal is not refused, and no journal entry written so far holds the
-  create's record (`birth.record >= records.first`, `front_cancellable`).
-- **An fsynced create is not cancelled.** An fsync that writes an entry takes the whole
-  record buffer (`JournalRecords::taken`), so after the fsync of this file or of any other
-  dirty file the create's record is below `first` and the unlink takes the ordinary front
-  path. An fsync of a clean file writes no entry and leaves the create cancellable; the
-  ENOSPC case `front-cancel` checks both.
+  six edits and the journal is not refused (`front_cancellable`).
+- **An fsynced create is cancelled too (DEV-330(2)).** An fsync that writes an entry takes the
+  whole record buffer (`JournalRecords::taken`), so a service's log fsync in the middle of a
+  create burst takes the burst's creates. Until DEV-330(2) such a create was not cancelled,
+  and the checkpoint applied both it and its unlink: in the attribution of 9 December, 7 of
+  14 small-files samples on main had another process's entry in the window, and their
+  unlinks cancelled 4,419 of 10,000 creates (median). Cancelling it is safe because the
+  journal keeps the create, its edits and the unlink's Remove in order: a recovery that
+  replays the entries written so far reaches the state of that prefix (the file present if
+  the Remove is in no entry yet, absent once it is), and the checkpoint that applies
+  `Vanished` contains each of those records, so no replay after its install runs them. The
+  ENOSPC case `front-cancel` expects the fsynced create and the create another file's fsync
+  logged to cancel, and the crash corpus's workloads of both kinds check the recovered states.
 - **What changes.** The create becomes `Change::Vanished { dir, ino, at }` and the file's
   edits become `Change::Cancelled`. At the checkpoint, `Vanished` advances the tree's next
   inode number and the directory's next index and sets the directory's times

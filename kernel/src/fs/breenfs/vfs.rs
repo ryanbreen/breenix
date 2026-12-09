@@ -1670,6 +1670,43 @@ const REPLAY_ROUNDS: usize = 4;
 /// most this long is not taken for another round. The holders' shares had
 /// the same bound (`MATERIALIZE_STEPS`).
 const REPLAY_TAIL: usize = MATERIALIZE_STEPS;
+/// Count `n` in the profile kernel's checkpoint-cause slot `slot`
+/// (`profile::SF_*`, DEV-330(2)); a no-op in other builds.
+#[inline(always)]
+fn cause_count(slot: usize, n: u64) {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    crate::profile::work_add(crate::profile::WORK_SF + slot, n);
+    #[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
+    let _ = (slot, n);
+}
+/// The `SF_*` slot numbers, which only the profile kernel exports.
+mod cause {
+    pub const RQ_RING: usize = 0;
+    pub const RQ_FULL: usize = 1;
+    pub const RQ_FRONT: usize = 2;
+    pub const RQ_GRANTS: usize = 3;
+    pub const RQ_CLOSE: usize = 4;
+    pub const RQ_TRIM: usize = 5;
+    pub const RQ_PUBLISH: usize = 6;
+    pub const RQ_SYNC: usize = 7;
+    pub const FSYNC_GEN: usize = 8;
+    pub const ENTRY: usize = 9;
+    pub const ENTRY_RECORDS: usize = 10;
+    pub const ENTRY_BLOCKS: usize = 11;
+    pub const ORPHANS: usize = 12;
+    pub const CANCEL: usize = 13;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    pub const TAKEN: usize = 14;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    const _: () = {
+        use crate::profile as p;
+        assert!(RQ_RING == p::SF_RQ_RING && RQ_FULL == p::SF_RQ_FULL && RQ_FRONT == p::SF_RQ_FRONT
+            && RQ_GRANTS == p::SF_RQ_GRANTS && RQ_CLOSE == p::SF_RQ_CLOSE && RQ_TRIM == p::SF_RQ_TRIM
+            && RQ_PUBLISH == p::SF_RQ_PUBLISH && RQ_SYNC == p::SF_RQ_SYNC && FSYNC_GEN == p::SF_FSYNC_GEN
+            && ENTRY == p::SF_ENTRY && ENTRY_RECORDS == p::SF_ENTRY_RECORDS && ENTRY_BLOCKS == p::SF_ENTRY_BLOCKS
+            && ORPHANS == p::SF_ORPHANS && CANCEL == p::SF_CANCEL && TAKEN == p::SF_TAKEN);
+    };
+}
 /// Orphans past the floor at which an fsync's journal entry asks the worker
 /// for a checkpoint (DEV-302(4)). Only checkpoint preparation reclaims an
 /// orphan; until then its ORPHAN and INODE items stay in the FS tree that
@@ -2431,15 +2468,25 @@ impl<W: Wait + 'static> OpenFiles<W> {
             _ => None,
         }
     }
+    /// Whether a journal entry took the record of `victim`'s current birth
+    /// (the profile kernel's `SF_TAKEN` count, DEV-330(2)).
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    fn front_create_taken(&self, victim: u64) -> bool {
+        let Some(birth) = self.front.as_ref().and_then(|front| front.birth(victim)) else { return false };
+        birth.edits().is_some() && self.journal.as_ref().is_some_and(|records| birth.record < records.first)
+    }
     /// Whether `victim`'s last unlink cancels its create (design 7.2): the
     /// open generation's front end created it, its create and inode edits
     /// are still in the deferred list at the indices the overlay noted, and
-    /// no journal entry has taken its create's record, so no fsync (of it
-    /// or of any other file) made the create durable.
+    /// the record buffer was not refused. A journal entry that took the
+    /// create's record does not prevent it (DEV-330(2)): the journal keeps
+    /// the create, its edits and the unlink's Remove in order, so a
+    /// recovery from any prefix of the entries reaches that prefix's state,
+    /// and the checkpoint that applies `Vanished` contains the create, its
+    /// edits and the Remove, so no replay after it runs them.
     fn front_cancellable(&self, victim: u64) -> bool {
         let Some(birth) = self.front.as_ref().and_then(|front| front.birth(victim)) else { return false };
-        birth.edits().is_some()
-            && self.journal.as_ref().is_some_and(|records| !records.refused && birth.record >= records.first)
+        birth.edits().is_some() && self.journal.as_ref().is_some_and(|records| !records.refused)
     }
     /// A last unlink that cancels the file's create (`front_cancellable`):
     /// the create's place in the deferred list takes `Vanished` (the
@@ -3470,6 +3517,7 @@ impl<W: Wait> MountState<W> {
             return false;
         }
         self.orphans_asked = true;
+        cause_count(cause::ORPHANS, 1);
         self.signal.worker.wake();
         true
     }
@@ -3513,6 +3561,7 @@ impl<W: Wait> MountState<W> {
                 if self.overlay.is_some() {
                     node.close_settled = true;
                     if !open && node.links == 0 {
+                        cause_count(cause::RQ_CLOSE, 1);
                         self.signal.requested.store(true, Ordering::Release);
                         self.signal.worker.wake();
                     }
@@ -4604,6 +4653,7 @@ impl<W: Wait> MountState<W> {
     /// reserve (`open_grants_due`).
     fn front_requests_publication(&self) {
         if self.files.front_live() >= FRONT_REQUEST || self.open_grants_due() {
+            cause_count(cause::RQ_FRONT, 1);
             self.signal.requested.store(true, Ordering::Release);
         }
     }
@@ -4768,6 +4818,7 @@ impl<W: Wait> MountState<W> {
             // E24 coordinator ledger 558(x2): request background publication
             // before retained reservations force foreground admission to flush.
             if self.open_grants_due() {
+                cause_count(cause::RQ_GRANTS, 1);
                 self.signal.requested.store(true, Ordering::Release);
             }
         } else { self.reservations.release(grant); }
@@ -6210,6 +6261,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             *mounts.writer.lock() = Some(Arc::downgrade(&inner.signal));
         }
         if trims_pending {
+            cause_count(cause::RQ_TRIM, 1);
             inner.signal.requested.store(true, Ordering::Release);
         }
         Arc::try_new(Self { inner }).map_err(|_| Errno(ENOMEM))
@@ -7163,9 +7215,15 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         state.root_change(dir, &self.inner.root_frozen)?;
         drop(check_piece);
-        // A file this open generation created, with its create not yet in an
-        // entry: the unlink cancels the create and needs no grant (design 7.2).
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        if state.files.front_create_taken(victim) {
+            cause_count(cause::TAKEN, 1);
+        }
+        // A file this open generation's front end created, with its birth
+        // current: the unlink cancels the create and needs no grant (design
+        // 7.2), whether or not an entry took the create's record.
         if state.files.front_cancellable(victim) {
+            cause_count(cause::CANCEL, 1);
             let _edit = self.inner.costs.span(CostOp::Unlink, CostPhase::Edit);
             let namespace_piece = piece!(self, Unlink, FrontNamespace);
             state.path_cache.invalidate_name(dir, name, false);
@@ -7472,6 +7530,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             // in for it, as sync_generation does.
             #[cfg(test)]
             if !self.host_worker_runs() {
+                cause_count(cause::RQ_PUBLISH, 1);
                 self.inner.signal.requested.store(true, Ordering::Release);
                 let _publication = self.inner.costs.span(cost, CostPhase::Publication);
                 if measurement::as_worker(self, || self.commit_due(monotonic_ns()))? {
@@ -7492,6 +7551,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// might be the one to make; it stops staging, its pass keeps the
     /// remaining mappings dirty, and that publisher's completion wakes its loop.
     fn worker_publish(&self, cost: CostOp) -> Result<bool, Errno> {
+        cause_count(cause::RQ_PUBLISH, 1);
         self.inner.signal.requested.store(true, Ordering::Release);
         let published = {
             let _publication = self.inner.costs.span(cost, CostPhase::Publication);
@@ -7532,6 +7592,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// It does not publish the generation itself (docs/plans/e3-page-cache.md
     /// 11.4): like fsync, it waits for the mount's worker.
     fn await_publication(&self, cost: CostOp, observed: u64) -> Result<(), Errno> {
+        cause_count(cause::RQ_PUBLISH, 1);
         self.inner.signal.requested.store(true, Ordering::Release);
         self.inner.signal.worker.wake();
         // The host runs no worker thread unless a check runs one; stand in
@@ -8206,6 +8267,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     if let Some(generation) = generation {
                         let state = self.inner.state.lock();
                         if generation == state.open_generation() {
+                            cause_count(cause::RQ_PUBLISH, 1);
                             self.inner.signal.requested.store(true, Ordering::Release);
                         }
                     }
@@ -8924,12 +8986,14 @@ impl<W: Wait + 'static> BreenFs<W> {
                 // charge now, and wake the writers it throttled (11.5).
                 state.settle_dirty(false);
                 if reap && state.dead_remaining != 0 && !state.reap_shutdown {
+                    cause_count(cause::RQ_TRIM, 1);
                     self.inner.signal.requested.store(true, Ordering::Release);
                 }
                 // The worker runs the next trim batch in the next generation
                 // (DEV-97(3)). A refused grant waits for a later generation;
                 // a closed mount leaves the trim to the next mount.
                 if trimmed && trims_remaining && !state.closed {
+                    cause_count(cause::RQ_TRIM, 1);
                     self.inner.signal.requested.store(true, Ordering::Release);
                 }
                 // With no replay pending the open view is N's view now.
@@ -9869,6 +9933,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
             };
             if state.journal.as_ref().is_some_and(|journal| journal.wants_checkpoint(0)) {
+                cause_count(cause::RQ_RING, 1);
                 self.inner.signal.requested.store(true, Ordering::Release);
                 drop(guard);
                 self.inner.signal.worker.wake();
@@ -10007,6 +10072,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let run_blocks = (runs.len() / BLOCK_SIZE) as u64;
         if !journal.fits(journal::entry_blocks(payload.len()) + run_blocks) {
+            cause_count(cause::RQ_FULL, 1);
             self.inner.signal.requested.store(true, Ordering::Release);
             self.inner.signal.worker.wake();
             return fallback(state, reason::REGION_FULL);
@@ -10017,6 +10083,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             return fallback(state, reason::REGION_FULL);
         };
         if only.is_none() { journal.frozen_logged = true; }
+        cause_count(cause::ENTRY, 1);
+        cause_count(cause::ENTRY_RECORDS, u64::from(named));
+        cause_count(cause::ENTRY_BLOCKS, journal::entry_blocks(payload.len()) + run_blocks);
         if let Some(records) = files.journal.as_mut() { records.taken(); }
         match &only {
             None => for open in dirty.values_mut() { open.pages.logged(); },
@@ -10089,6 +10158,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if measurement::receipt_refused() { return None; }
                 Arc::try_new(receipt).ok()
             });
+            cause_count(cause::RQ_SYNC, 1);
             self.inner.signal.requested.store(true, Ordering::Release);
             // A refused receipt waits for the durable generation instead
             // (E1-15 review M4). A caller that changed the open generation
@@ -10134,6 +10204,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     return Some(Ok(()));
                 }
                 // An earlier publication may have taken the request.
+                cause_count(cause::RQ_SYNC, 1);
                 self.inner.signal.requested.store(true, Ordering::Release);
                 drop(state);
                 self.inner.signal.worker.wake();
@@ -10338,7 +10409,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             // The journal path succeeds only on its Flushed witness (design 3.5).
             Some(result) => result.map(super::journal::Flushed::acknowledge),
             None if node.map.has_dirty() => crate::memory::file_map::sync_range(node, 0, u64::MAX),
-            None => self.sync_generation(None, false),
+            None => {
+                cause_count(cause::FSYNC_GEN, 1);
+                self.sync_generation(None, false)
+            }
         };
         report(result.and_then(|()| {
             if let Some(target) = deferred_target {

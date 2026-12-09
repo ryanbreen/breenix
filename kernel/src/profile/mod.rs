@@ -424,7 +424,37 @@ pub const FM_EARLY: usize = 0;
 pub const FM_LANDING: usize = 1;
 pub const FM_WAIT: usize = 2;
 const FM_SLOTS: usize = 3;
-const WORK_SLOTS: usize = WORK_FM + FM_SLOTS;
+/// Why a checkpoint was asked for and what a front-end unlink could not
+/// cancel (DEV-330(2) attribution), counts only. The `RQ_*` slots count each
+/// store of the worker's request flag by site: an fsync's entry left the
+/// journal at its checkpoint threshold (`RQ_RING`) or did not fit
+/// (`RQ_FULL`), the front end's deferred changes or the open generation's
+/// grants reached their trigger, a last close of an unlinked file, trims and
+/// reaps, a foreground or worker publication, and a sync receipt. `FSYNC_GEN`
+/// counts fsyncs the journal did not serve (a generation sync instead),
+/// `ENTRY` the fsync entries written with the records and blocks they took,
+/// `ORPHANS` the orphan-backlog asks, `CANCEL` unlinks that cancelled their
+/// create, `TAKEN` unlinks of a file whose create an entry had taken, and
+/// `FB_*` the journal's fallback reasons (`journal::fallback`).
+pub const WORK_SF: usize = WORK_FM + FM_SLOTS;
+pub const SF_RQ_RING: usize = 0;
+pub const SF_RQ_FULL: usize = 1;
+pub const SF_RQ_FRONT: usize = 2;
+pub const SF_RQ_GRANTS: usize = 3;
+pub const SF_RQ_CLOSE: usize = 4;
+pub const SF_RQ_TRIM: usize = 5;
+pub const SF_RQ_PUBLISH: usize = 6;
+pub const SF_RQ_SYNC: usize = 7;
+pub const SF_FSYNC_GEN: usize = 8;
+pub const SF_ENTRY: usize = 9;
+pub const SF_ENTRY_RECORDS: usize = 10;
+pub const SF_ENTRY_BLOCKS: usize = 11;
+pub const SF_ORPHANS: usize = 12;
+pub const SF_CANCEL: usize = 13;
+pub const SF_TAKEN: usize = 14;
+pub const SF_FB: usize = 15;
+const SF_SLOTS: usize = SF_FB + 11;
+const WORK_SLOTS: usize = WORK_SF + SF_SLOTS;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -722,6 +752,32 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "fm.frozen.early",
     "fm.frozen.landing",
     "fm.landing.wait",
+    "sf.rq.ring",
+    "sf.rq.full",
+    "sf.rq.front",
+    "sf.rq.grants",
+    "sf.rq.close",
+    "sf.rq.trim",
+    "sf.rq.publish",
+    "sf.rq.sync",
+    "sf.fsync.gen",
+    "sf.entry",
+    "sf.entry.records",
+    "sf.entry.blocks",
+    "sf.orphans",
+    "sf.cancel",
+    "sf.taken",
+    "sf.fb.mapped-dirty",
+    "sf.fb.failed",
+    "sf.fb.frozen",
+    "sf.fb.overlay",
+    "sf.fb.stale-base",
+    "sf.fb.pending-times",
+    "sf.fb.committer",
+    "sf.fb.records",
+    "sf.fb.too-large",
+    "sf.fb.region-full",
+    "sf.fb.allocation",
 ];
 const _: () = {
     let mut slot = 0;
