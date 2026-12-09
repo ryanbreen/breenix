@@ -42,9 +42,10 @@ fn each_observation_sees_device_bytes_instead_of_cached_poison() {
 
 const CORE: &str = include_str!("../kernel/src/gpu/mod.rs");
 
-/// The source of the readback path: `op_readback` through `observe`.
-fn readback_path() -> &'static str {
-    CORE.split("fn op_readback(").nth(1).unwrap().split("fn op_counters(").next().unwrap()
+/// Top-level GPU functions end at an unindented closing brace.
+fn gpu_fn(signature: &str) -> &'static str {
+    let (_, body) = CORE.split_once(signature).expect(signature);
+    body.split_once("\n}").expect(signature).0
 }
 
 #[test]
@@ -62,17 +63,37 @@ fn readback_has_no_cpu_read_outside_the_observation_boundary() {
 
 #[test]
 fn readback_stages_through_charged_frames_not_heap() {
-    // Structural guard on direct pixel staging, excluding transitive allocations.
-    let path = readback_path();
+    let owner = gpu_fn("\nfn op_readback(");
+    let scanout = gpu_fn("\npub fn observe_scanout(");
+    let readback = gpu_fn("\nfn read_back(");
+    let implementation = gpu_fn("\nfn read_back_impl(");
+    assert!(owner.contains("read_back(") && scanout.contains("read_back("));
+    assert!(readback.contains("read_back_impl(tgid, a, observer, arg, None)"));
+
+    // Only checkpoint requests pass a CRC argument. That branch formats diagnostics;
+    // the shared pixel staging, observation and copyout are outside it.
+    let (before_crc, crc_and_copyout) = implementation
+        .split_once("\n        if let Some(request) = crc {")
+        .expect("checkpoint-only CRC branch");
+    let (_, copyout) = crc_and_copyout.split_once("\n        }\n").expect("end of CRC branch");
+    let path = [
+        owner, scanout, readback, before_crc, copyout,
+        gpu_fn("\nfn probe_writable("),
+        gpu_fn("\nfn device_frames("),
+        gpu_fn("\nfn wrong_resource("),
+        gpu_fn("\nfn observe("),
+        gpu_fn("\nfn device_reason("),
+        gpu_fn("\nfn release_other("),
+    ];
     let staging = include_str!("../kernel/src/gpu/staging.rs");
     let quota = include_str!("../kernel/src/gpu/quota.rs");
     let charge = quota.split("impl Charge {").nth(1).unwrap().split("impl Drop for Charge").next().unwrap();
     let quota_charge = quota.split("impl QuotaCharge {").nth(1).unwrap().split("impl Drop for QuotaCharge").next().unwrap();
     for heap in ["Vec", "vec!", "try_reserve", "Box::"] {
-        assert!(!path.contains(heap), "the readback path uses {heap}");
+        assert!(path.iter().all(|source| !source.contains(heap)), "the readback path uses {heap}");
         assert!(!staging.contains(heap), "readback staging uses {heap}");
     }
-    assert!(path.contains("Staging::new("));
+    assert!(before_crc.contains("Staging::new("));
     assert!(staging.contains("use super::quota::Charge;"));
     let charged = staging.find("Charge::new(tgid, (frames * PAGE) as u64, false)?").unwrap();
     let allocated = staging.find("Pages::new(frames)").unwrap();
@@ -85,8 +106,7 @@ fn readback_stages_through_charged_frames_not_heap() {
 
 #[test]
 fn readback_probe_never_stores_a_byte_it_did_not_read() {
-    let path = readback_path();
-    let probe = path.split("fn probe_writable(").nth(1).unwrap().split("const STAGING_CHUNK").next().unwrap();
+    let probe = gpu_fn("\nfn probe_writable(");
     assert!(!probe.contains("write_user_bytes"));
     assert!(probe.contains("cmpxchg_user_u32(word, seen, seen)"));
 }
