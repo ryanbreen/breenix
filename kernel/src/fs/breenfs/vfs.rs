@@ -512,6 +512,29 @@ pub mod measurement {
     pub fn waiter_epoch<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
         fs.inner.signal.epoch()
     }
+    /// tools/breenfs-sim `land-once`: ask the worker for a checkpoint
+    /// without waiting for it, as a front-end request does.
+    pub fn request_checkpoint<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) {
+        fs.inner.signal.requested.store(true, core::sync::atomic::Ordering::Release);
+        fs.inner.signal.worker.wake();
+    }
+    /// The durable generation, whether a generation is frozen, and the
+    /// records the open generation's replay log holds.
+    pub fn publication<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> (u64, bool, usize) {
+        let state = fs.inner.state.lock();
+        (state.durable.generation, state.pending.is_some(), state.files.log.as_ref().map_or(0, super::ReplayLog::len))
+    }
+    /// Whether N+1's replay onto installed N is pending with N's front-end
+    /// list not yet in the open view: the window a settle can meet.
+    pub fn landing_open<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> bool {
+        let state = fs.inner.state.lock();
+        state.replaying() && state.files.front_installed.is_some() && state.files.front_frozen_unapplied()
+    }
+    /// Park on the mount's commit signal until its waiters' epoch moves past
+    /// `observed`, as a caller waiting for a publication does.
+    pub fn await_waiters<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, observed: u64) -> Result<(), crate::fs::errno::Errno> {
+        fs.inner.signal.wait(observed, None)
+    }
     /// The reservation ledger as an admission refusal reports it: blocks
     /// charged, the open generation's grant blocks, durable free blocks and
     /// the global reserve.
@@ -2655,12 +2678,21 @@ impl<W: Wait + 'static> OpenFiles<W> {
     fn front_apply_frozen(&mut self) -> Result<(), ops::Error> {
         if let Some(front) = self.front.as_mut() { front.forget_births(); }
         if let Some(frozen) = self.front_frozen.clone() {
-            if self.front_in_flight {
+            if self.front_in_flight && self.front_frozen_applied < frozen.len() {
+                // Before N's install the fork needs the list; after it (a
+                // replay pending) N's next view holds it already.
+                let landing = self.front_installed.is_some();
+                use super::front::counters::{add, FROZEN_EARLY, FROZEN_LANDING};
+                add(if landing { &FROZEN_LANDING } else { &FROZEN_EARLY }, 1);
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let mut lap = crate::profile::Lap::start();
                 while self.front_frozen_applied < frozen.len() {
                     preemption_point();
                     // A run of removals goes as one batch.
                     self.front_frozen_applied += replay_next(&mut self.files, frozen[self.front_frozen_applied..].iter())?;
                 }
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::WORK_FM + if landing { crate::profile::FM_LANDING } else { crate::profile::FM_EARLY });
             }
         }
         Ok(())
@@ -9240,6 +9272,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             lap.lap(crate::profile::WORK_CK_REPLAY);
             super::front::counters::add(&super::front::counters::APPLIED_CHANGES, frozen.front.len() as u64);
+            if !frozen.front.is_empty() {
+                super::front::counters::add(&super::front::counters::CHECKPOINT_LISTS, 1);
+            }
         }
         let mut touched = {
             let _touches = self.inner.costs.span(CostOp::Commit, CostPhase::ApplyTouches);
@@ -9644,6 +9679,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         *Arc::get_mut(&mut front).ok_or(Errno(EIO))? = core::mem::take(&mut state.files.front_deferred);
         state.files.front_cancelled = 0;
         if !front.is_empty() {
+            super::front::counters::add(&super::front::counters::FROZEN_LISTS, 1);
             state.files.front_in_flight = true;
             state.files.front_frozen = Some(front.clone());
             state.files.front_frozen_applied = 0;

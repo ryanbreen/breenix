@@ -29,7 +29,7 @@ mode="${1:-}"
 shift || true
 case "$mode" in
 quick | full) ;;
-run | sitting | crash | enospc | diff | fault | calibration | calibrate-sequential)
+run | sitting | crash | land-once | enospc | diff | fault | calibration | calibrate-sequential)
     exec "$(build "$SIM" "$SIM/target")" "$mode" "$@"
     ;;
 *)

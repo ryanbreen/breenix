@@ -639,6 +639,60 @@ impl World {
         })
     }
 
+    /// `land-once`: ask the worker for a checkpoint without waiting, then
+    /// let it run until it has frozen the open generation. Returns the
+    /// durable generation the freeze started from.
+    pub fn freeze_in_background(&mut self) -> u64 {
+        let (durable, _, _) = measurement::publication(&self.fs);
+        // The serial engine runs the worker's off-lock replay in one turn
+        // once the foreground's clock has passed it, so the case holds the
+        // window open: the worker leaves N+1's replay to its next pass
+        // (`ReplayMode::Deferred`) and a later wake of the worker runs it.
+        measurement::set_replay_mode(&self.fs, measurement::ReplayMode::Deferred);
+        measurement::request_checkpoint(&self.fs);
+        for _ in 0..100_000 {
+            if measurement::publication(&self.fs).1 {
+                return durable;
+            }
+            engine::idle(10_000);
+            self.service();
+        }
+        panic!("the worker did not freeze the open generation");
+    }
+
+    /// `land-once`: park on the mount's commit signal, as sync(2) waiting
+    /// for N's receipt does, until the durable generation passes `durable`,
+    /// then remove the empty directory `path` at once, as the teardown's
+    /// first rmdir after that sync does. The install's wake also wakes the
+    /// worker, whose next pass runs the replay the case left (`Deferred`);
+    /// the rmdir runs before that pass, inside the window between the
+    /// install and the replay's swap. Returns whether the window was open
+    /// when the rmdir started.
+    pub fn rmdir_after_install(&mut self, durable: u64, path: &[u8]) -> bool {
+        self.sys_l("rmdir-after-install", |world| {
+            for _ in 0..100_000 {
+                let observed = measurement::waiter_epoch(&world.fs);
+                if measurement::publication(&world.fs).0 > durable {
+                    let open = measurement::landing_open(&world.fs);
+                    world.rmdir_body(path).expect("rmdir after install");
+                    return open;
+                }
+                measurement::await_waiters(&world.fs, observed).expect("commit wait");
+            }
+            panic!("the frozen generation did not install");
+        })
+    }
+
+    /// `land-once`: the open generation's replay records.
+    pub fn replay_records(&self) -> usize {
+        measurement::publication(&self.fs).2
+    }
+
+    /// `land-once`: later publications replay as the kernel's do.
+    pub fn replay_away_again(&self) {
+        measurement::set_replay_mode(&self.fs, measurement::ReplayMode::Away);
+    }
+
     /// sync(2): the mount's `FileSystem::sync`, as `sys_sync` calls it for
     /// each storage mount (bbench's `settle`).
     pub fn sync(&mut self) -> Result<(), u64> {
@@ -727,20 +781,22 @@ impl World {
     }
 
     pub fn rmdir(&mut self, path: &[u8]) -> Result<(), u64> {
-        self.sys_l("rmdir", |world| {
-            let path = &copy_in(path)?;
-            let resolved = namei::resolve_entry_from(path, None, &world.cred)?;
-            let (fs, parent, attrs) = entry_dir(&resolved)?;
-            let ino = fs.lookup(parent.ino, resolved.final_name()).map_err(errno)?;
-            let victim = fs.getattr(ino).map_err(errno)?;
-            fs.remove(parent.ino, resolved.final_name(), vfs::Remove {
-                directory: true,
-                expected: ino,
-                owner: victim.attrs.uid,
-                parent: attrs.attrs,
-            })
-            .map_err(errno)
+        self.sys_l("rmdir", |world| world.rmdir_body(path))
+    }
+
+    fn rmdir_body(&mut self, path: &[u8]) -> Result<(), u64> {
+        let path = &copy_in(path)?;
+        let resolved = namei::resolve_entry_from(path, None, &self.cred)?;
+        let (fs, parent, attrs) = entry_dir(&resolved)?;
+        let ino = fs.lookup(parent.ino, resolved.final_name()).map_err(errno)?;
+        let victim = fs.getattr(ino).map_err(errno)?;
+        fs.remove(parent.ino, resolved.final_name(), vfs::Remove {
+            directory: true,
+            expected: ino,
+            owner: victim.attrs.uid,
+            parent: attrs.attrs,
         })
+        .map_err(errno)
     }
 
     /// getdents64 into a buffer of `count` bytes; the entries it holds.

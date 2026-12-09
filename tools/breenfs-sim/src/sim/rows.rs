@@ -215,6 +215,50 @@ pub fn walk(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     world.remove_all(dir.as_bytes()).expect("remove sample");
 }
 
+/// Design 6.1, land once (`breenfs-sim land-once`): bbench's walk fixture,
+/// frozen as generation N by a checkpoint the worker runs in the
+/// background. While N is frozen, another reader's touch is a record in
+/// N+1's replay log, as on the rig (rig-check-14.md, sitting a: N+1 logged
+/// records while the fixture's sync waited). The caller then waits for N's
+/// install, which wakes it while the worker replays N+1's record onto N's
+/// next view without the mount lock, and removes an empty directory at
+/// once, as the teardown's first rmdir: it settles the front end inside
+/// that window. The worker leaves that replay to its next pass
+/// (`World::freeze_in_background`), so the window stays open until the
+/// worker runs again. Returns the counters before and after, N+1's replay
+/// records while N was frozen, and whether the window was open at the rmdir.
+pub fn land_once(world: &mut World, name: &str, count: usize)
+    -> (super::counters::Snapshot, super::counters::Snapshot, usize, bool)
+{
+    let dir = sample_dir(world, name);
+    let probe = format!("{dir}/probe");
+    fs_write(world, probe.as_bytes(), b"probe");
+    let empty = format!("{dir}/empty");
+    world.mkdir(empty.as_bytes(), 0o755).expect("empty directory");
+    world.sync().expect("probe settle");
+    let before = super::counters::Snapshot::take(world);
+    for path in make_paths(world, &dir, count, true) {
+        let fd = world.open(&path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o666).expect("create");
+        world.close(fd).expect("close");
+    }
+    let durable = world.freeze_in_background();
+    // The other reader: a read of the landed probe stamps its access time,
+    // which the pass applies as a touch record.
+    let fd = world.open(probe.as_bytes(), O_RDONLY | O_CLOEXEC, 0).expect("open probe");
+    let mut buffer = [0u8; 16];
+    world.read(fd, &mut buffer).expect("read probe");
+    world.close(fd).expect("close probe");
+    let _ = world.stat(probe.as_bytes());
+    let records = world.replay_records();
+    let open = world.rmdir_after_install(durable, empty.as_bytes());
+    world.replay_away_again();
+    world.remove_all(format!("{dir}/target").as_bytes()).expect("teardown");
+    world.sync().expect("teardown sync");
+    let after = super::counters::Snapshot::take(world);
+    world.remove_all(dir.as_bytes()).expect("remove sample");
+    (before, after, records, open)
+}
+
 pub fn fsync(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     let dir = sample_dir(world, name);
     let file = format!("{dir}/sync");
