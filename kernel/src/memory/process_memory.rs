@@ -28,6 +28,9 @@ use x86_64::{
 #[path = "leaf_audit.rs"]
 mod leaf_audit;
 use leaf_audit::LeafAudit;
+#[path = "leaf_occupancy.rs"]
+mod leaf_occupancy;
+use leaf_occupancy::Occupancy;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -325,7 +328,7 @@ impl Drop for LeafBatch {
 const LEAF_CHUNK_PAGES: u64 = 512;
 const LEAF_CHUNK_WORDS: usize = (LEAF_CHUNK_PAGES / 64) as usize;
 /// Children per node of the record tree, as per page-table level.
-const LEAF_FANOUT: usize = 512;
+const LEAF_FANOUT: usize = leaf_occupancy::SLOTS;
 
 /// The custody records of the user pages in one 2 MiB-aligned span: which
 /// pages are recorded, and which of those own their frame.
@@ -342,10 +345,24 @@ impl LeafChunk {
 }
 
 /// One level of the record tree, indexed by the same address bits as the
-/// page-table level it shadows. `next` is the teardown cursor.
+/// page-table level it shadows. `occupied` marks the slots holding a child
+/// (`child` sets it, the teardown clears it), and `next` is the teardown
+/// cursor.
 struct LeafNode<T> {
     slots: [Option<Box<T>>; LEAF_FANOUT],
+    occupied: Occupancy,
     next: usize,
+}
+
+impl<T: LeafZeroed> LeafNode<T> {
+    /// The child in slot `index`, made (empty) first if the slot lacks one,
+    /// with the slot marked occupied.
+    fn child(&mut self, index: usize) -> Result<&mut T, &'static str> {
+        let Self { slots, occupied, .. } = self;
+        let child = leaf_slot(&mut slots[index])?;
+        occupied.set(index);
+        Ok(child)
+    }
 }
 
 /// Record-tree types whose all-zero bit pattern is a valid empty value.
@@ -372,8 +389,9 @@ fn leaf_slot<T: LeafZeroed>(slot: &mut Option<Box<T>>) -> Result<&mut T, &'stati
     Ok(&mut **slot.insert(node))
 }
 
-/// Resumable custody-tree audit. Each slot and terminal chunk is charged
-/// once; dropping a finished node needs no recursive scan or allocation.
+/// Resumable custody-tree audit. Each child and terminal chunk is charged
+/// once, and each word of a node's empty slots once; dropping a finished node
+/// needs no recursive scan or allocation.
 trait LeafDrain {
     fn drain_bounded(&mut self, budget: &mut u32) -> bool;
 }
@@ -390,22 +408,25 @@ impl LeafDrain for LeafChunk {
 
 impl<T: LeafDrain> LeafDrain for LeafNode<T> {
     fn drain_bounded(&mut self, budget: &mut u32) -> bool {
-        while self.next < LEAF_FANOUT && *budget > 0 {
-            if let Some(child) = self.slots[self.next].as_deref_mut() {
+        loop {
+            let Some(index) = self.occupied.seek(&mut self.next, budget) else {
+                return self.next == LEAF_FANOUT;
+            };
+            if let Some(child) = self.slots[index].as_deref_mut() {
                 if !child.drain_bounded(budget) {
                     return false;
                 }
-                self.slots[self.next] = None;
-                // The child may consume the last unit. The empty parent slot
-                // remains at `next` until a later pass can charge its audit.
-                if *budget == 0 {
-                    return false;
-                }
+                self.slots[index] = None;
             }
-            self.next += 1;
+            self.occupied.clear(index);
+            // The child may consume the last unit. The cleared slot remains
+            // at `next` until a later pass's seek passes over it.
+            if *budget == 0 {
+                return false;
+            }
+            self.next = index + 1;
             *budget -= 1;
         }
-        self.next == LEAF_FANOUT
     }
 }
 
@@ -476,8 +497,7 @@ impl OwnedLeafFrames {
     /// Make sure `page`'s span has a chunk, so that `insert` cannot fail.
     fn try_reserve_page(&mut self, page: u64) -> Result<(), &'static str> {
         let [root, gig, span] = Self::path(page).ok_or("User page outside leaf custody")?;
-        let gigs = leaf_slot(&mut leaf_slot(&mut self.root)?.slots[root])?;
-        leaf_slot(&mut leaf_slot(&mut gigs.slots[gig])?.slots[span])?;
+        leaf_slot(&mut self.root)?.child(root)?.child(gig)?.child(span)?;
         Ok(())
     }
 
