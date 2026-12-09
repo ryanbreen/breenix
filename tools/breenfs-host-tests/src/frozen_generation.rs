@@ -2500,7 +2500,7 @@ fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
 /// #3653 review Major: a batch's later removals look up their cookies
 /// against the staged list. In a directory over the cookie cache's 512
 /// names, that lookup must stream the index and stop at the name, as an
-/// unbatched removal does, not copy every index record per removal.
+/// unbatched removal does, not copy the whole index per removal.
 #[test]
 fn a_removal_batch_in_a_large_directory_streams_its_cookie_lookups() {
     const FILES: usize = 600;
