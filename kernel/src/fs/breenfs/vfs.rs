@@ -8480,6 +8480,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             #[cfg(test)] { _cache_cleanup = publication_phases::CacheCleanup::new(); }
             #[cfg(test)]
             measurement::prepared(force || reservation_pressure, pressure);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _step = crate::profile::Step::enter(crate::profile::CK_FREEZE);
             if let Err(error) = self.apply_deferred_prefix(state, prefix) {
                 if error == Errno(ENOMEM) { return refused(state, error); }
                 self.latch_overlay();
@@ -8640,6 +8642,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             // The block cache holds no file data (docs/plans/e3-page-cache.md
             // 14), so N's data blocks have no stale copy to retire there.
             let _cleanup = self.inner.costs.span(CostOp::Commit, CostPhase::Cleanup);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _step = crate::profile::Step::enter(crate::profile::CK_RETIRE);
             // G+2 reuse cannot overlap a node reachable by the live N-1 view.
             // Retire older decodings that these writes can overwrite, including
             // nodes whose four-block range is only partially reused for data.
@@ -8652,6 +8656,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         preemption_point();
         let publication = {
             let _wait = self.inner.costs.span(CostOp::Commit, CostPhase::Wait);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _step = crate::profile::Step::enter(crate::profile::CK_PUBLISH);
             self.inner.mounted_root.device.publication.publish(self.inner.mounted_root.device.identity)
         };
         #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
@@ -8685,6 +8691,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 injection,
             )
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _install = crate::profile::Step::enter(crate::profile::CK_INSTALL);
         let sb = prepared.superblock().clone();
         let mut next_base = frozen.reader_base.take().map(|slot| {
             let live = self.inner.overlay.get().expect("deferred namespace mount").live.lock();
@@ -9192,6 +9200,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut touched = {
             let _touches = self.inner.costs.span(CostOp::Commit, CostPhase::ApplyTouches);
             #[cfg(test)] let _phase = publication_phases::Phase::new("apply_touches");
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _step = crate::profile::Step::enter(crate::profile::CK_TOUCHES);
             frozen.apply_touches(files)?
         };
         // Install refreshes the dirty inodes and these: room for them now.
@@ -9199,7 +9209,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         {
             let _drain = self.inner.costs.span(CostOp::Commit, CostPhase::DrainDirty);
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-            let _stage = crate::profile::Stage::enter(crate::profile::TAG_DRAIN);
+            let _stage = crate::profile::Step::tagged(crate::profile::TAG_DRAIN, crate::profile::CK_DRAIN);
             frozen.drain_dirty(files, self.inner.data.as_ref(), stream).map_err(|error| ("drain-dirty", error))?;
         }
         // ROOT removal is its own durable operation. The next policy-due
@@ -9225,7 +9235,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-            let _stage = crate::profile::Stage::enter(crate::profile::TAG_REAP);
+            let _stage = crate::profile::Step::tagged(crate::profile::TAG_REAP, crate::profile::CK_REAP);
             #[cfg(test)] let _phase = publication_phases::Phase::new("prepare_reap");
             // Releases a pinned reader can still reach stay PENDING (design 7.1).
             let bound = self.inner.mounted_root.device.reuse_bound();
@@ -9287,7 +9297,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let prepared = {
                 let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareFiles);
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-                let _stage = crate::profile::Stage::enter(crate::profile::TAG_PREPARE_FILES);
+                let _stage = crate::profile::Step::tagged(crate::profile::TAG_PREPARE_FILES, crate::profile::CK_FILES);
                 frozen.commit.prepare_settled_files(self.inner.device.as_ref(), files)
             };
             let prepared = match prepared {
@@ -9307,6 +9317,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 .cache
                 .store(self.inner.device.clone(), sb, &self.inner.decoded)
                 .with_pending(&prepared);
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let next_step = crate::profile::Step::enter(crate::profile::CK_NEXT_VIEW);
             {
                 let _next = self.inner.costs.span(CostOp::Commit, CostPhase::NextFilesView);
                 files.next_generation(store, sb).map_err(|error| ("open-next-generation", errno(error)))?;
@@ -9319,6 +9331,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Some(files.restart_copy(files.store().sibling())
                     .map_err(|error| ("open-next-generation", errno(error)))?)
             } else { None };
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            drop(next_step);
             Ok(Preparation {
                 prepared, durable_pending, dead_remaining, reap: reap.take(), trim: trim.take(),
                 reclaim: reclaim.take(), touched, trimmed, replay: replay_copy,

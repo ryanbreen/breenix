@@ -2838,7 +2838,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     fn reclaim_orphans(&mut self) -> Result<(), Error> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-        let _stage = crate::profile::Stage::enter(crate::profile::TAG_ORPHANS);
+        let _stage = crate::profile::Step::tagged(crate::profile::TAG_ORPHANS, crate::profile::CK_ORPHANS);
         // Walk the orphans by cursor: a copy of them would be one allocation
         // proportional to the unlinked inodes, at commit. Each entry, with or
         // without work, is one item between points.
