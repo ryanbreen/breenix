@@ -76,7 +76,7 @@ fn queue_operations(kernel: &Path, out: &Path) {
         "enum Target {",
         "fn wake_target(",
         "fn place_woken(",
-        "fn kick(",
+        "fn kick_queued(",
         "fn note_timer_pop(",
         "fn timer_entry_live(",
         "fn expire_heap(",
