@@ -368,7 +368,7 @@ fn completion_is_recorded_by_the_next_commit_and_survives_later_commit_and_recov
     let mut files = Files::new(DeviceStore(&remounted), &recovered, 1, true).unwrap();
     let frozen = committer.freeze().unwrap();
     files.prepare_commit(u64::MAX).unwrap();
-    let prepared = frozen.prepare_settled_files(&remounted, &mut files).unwrap();
+    let prepared = frozen.prepare_settled_files(&remounted, &mut files, &mut |_, _| false).unwrap();
     assert_eq!(
         (
             prepared.superblock().last_scrub_generation,

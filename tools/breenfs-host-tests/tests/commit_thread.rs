@@ -88,7 +88,7 @@ mod hold {
         files.create(2, b"new", 0o600, Time::default()).unwrap();
         let frozen = committer.freeze().unwrap();
         files.prepare_commit(u64::MAX).unwrap();
-        let prepared = frozen.prepare_settled_files(&device, &mut files).unwrap();
+        let prepared = frozen.prepare_settled_files(&device, &mut files, &mut |_, _| false).unwrap();
 
         assert_eq!(
             prepared.write_cached(&cache, &device, &group, &mut Vec::new()),
@@ -134,7 +134,7 @@ mod hold {
             let before = dev.events().len();
             let frozen = committer.freeze().unwrap();
             files.prepare_commit(u64::MAX).unwrap();
-            let prepared = frozen.prepare_settled_files(dev.as_ref(), &mut files).unwrap();
+            let prepared = frozen.prepare_settled_files(dev.as_ref(), &mut files, &mut |_, _| false).unwrap();
             assert_eq!(dev.events().len(), before, "preparation issued I/O");
             let asked = Arc::new(AtomicBool::new(false));
             let callback = {
@@ -225,7 +225,7 @@ fn fsync_waits_for_the_generation_it_joined() {
     let first = committer.waiter().unwrap();
     let frozen = committer.freeze().unwrap();
     files.prepare_commit(u64::MAX).unwrap();
-    let prepared = frozen.prepare_settled_files(&dev, &mut files).unwrap();
+    let prepared = frozen.prepare_settled_files(&dev, &mut files, &mut |_, _| false).unwrap();
     let second = committer.waiter().unwrap();
     assert_eq!(first.generation(), 2);
     assert_eq!(second.generation(), 3);
@@ -243,7 +243,7 @@ fn fsync_waits_for_the_generation_it_joined() {
     files.create(2, b"second", 0o600, Time::default()).unwrap();
     let frozen = committer.freeze().unwrap();
     files.prepare_commit(u64::MAX).unwrap();
-    let prepared = frozen.prepare_settled_files(&dev, &mut files).unwrap();
+    let prepared = frozen.prepare_settled_files(&dev, &mut files, &mut |_, _| false).unwrap();
     let third = committer.waiter().unwrap();
     dev.fail.store(true, Ordering::SeqCst);
     let result = prepared.write_cached(&cache, &dev, &group, &mut Vec::new());

@@ -712,6 +712,7 @@ fn prepare_trial(
                 pending: false,
                 seen: sb.ro_compat & format::RO_COMPAT_TRIM != 0,
             },
+            &mut |_, _| false,
         )
         .map_err(Error::Commit)?;
     let next = prepared.superblock();
