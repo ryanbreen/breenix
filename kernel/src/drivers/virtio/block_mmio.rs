@@ -1619,7 +1619,6 @@ pub fn start_write(
             }
         }
     };
-    let entry = guard.entry;
     let submitted = with_engine(device_index, |engine| {
         let submitted = if copied {
             engine.submit_copied_write(&mut DirectMap, slot, start_sector, len)
@@ -1628,9 +1627,10 @@ pub fn start_write(
         };
         match submitted {
             Ok(_) => {
-                // Recorded before the chain is published, so whoever sees
-                // it back finds its range.
-                STARTED[device_index].lock()[record] = Some(StartedWrite { slot, entry: Some(entry) });
+                // Transfer the range under the engine lock before publishing.
+                // The first observer of the returned chain takes the entry.
+                STARTED[device_index].lock()[record] = Some(StartedWrite { slot, entry: Some(guard.entry) });
+                guard.release_on_drop = false;
                 Ok(engine.publish())
             }
             Err(error) => {
@@ -1641,9 +1641,6 @@ pub fn start_write(
     });
     match submitted {
         Some(Ok(notify)) => {
-            // The range now belongs to the record: `finish_write`, or the
-            // first thread to see the chain back, releases it.
-            guard.release_on_drop = false;
             drop(guard);
             if notify {
                 state.device.notify_queue(0);
@@ -1664,7 +1661,9 @@ pub fn start_write(
 }
 
 /// Wait for a write `start_write` started, give back its chain slot and,
-/// unless another thread already did, its range; the write's result.
+/// unless another thread already did, its range; the write's result. Only a
+/// chain the device returned gives them back: one lost to a stop keeps both,
+/// with the device wedged.
 pub fn finish_write(device_index: usize, ticket: crate::block::WriteTicket) -> Result<(), &'static str> {
     let state = block_device_state(device_index)?;
     let crate::block::WriteTicket { slot, token, record } = ticket;
@@ -1672,50 +1671,44 @@ pub fn finish_write(device_index: usize, ticket: crate::block::WriteTicket) -> R
     let gate = &REQUEST_GATES[device_index];
     let waited = completions.slots.get(slot).ok_or("Invalid started write")?
         .wait_for_completion(token as u32, state, request_type::OUT, IoContext::Sleepable);
-    if let Err(reason) = waited {
-        // As `stop_device`: the chain stays the device's, its range stays
-        // held, and later callers are refused.
+    if waited.is_err() {
+        // As `stop_device`: quarantine chains still on the device and
+        // refuse later callers. A chain already drained can still be retired.
         let mut owners = [(0usize, 0u32); MAX_CHAINS];
         let count = with_engine(device_index, |engine| {
             engine.stop();
             owner_tags(engine, &mut owners)
         })
         .unwrap_or(0);
+        gate.wedged.store(true, Ordering::Release);
         for &(slot, tag) in &owners[..count] {
             completions.slots[slot].completion.complete(tag);
         }
-        gate.wedged.store(true, Ordering::Release);
         gate.write_ranges.wake_all();
         gate.write_chains.wake_all();
         gate.waiters.wake_up();
-        return Err(reason);
     }
-    let mut entry = None;
-    let result = with_engine(device_index, |engine| {
-        let result = engine.finish(&mut DirectMap, slot, None);
-        // A lost chain (another caller stopped the queue) stays the
-        // device's, and so does its range.
-        if !matches!(result, Err(RequestError::Lost)) {
-            if let Some(started) = STARTED[device_index].lock().get_mut(record).and_then(Option::take) {
-                entry = started.entry;
-            }
+    let retired = with_engine(device_index, |engine| {
+        // A stop can wake the owner of a lost chain. Only a used-ring
+        // receipt lets us give back the slot and take its range entry.
+        if !engine.is_returned(slot) {
+            return None;
         }
-        result
-    });
-    match result {
-        Some(Err(RequestError::Lost)) | None => return Err(BLOCK_MMIO_WEDGED_ERROR),
-        _ => {}
-    }
+        let result = engine.finish(&mut DirectMap, slot, None);
+        let entry = STARTED[device_index].lock()[record].take().and_then(|started| started.entry);
+        Some((result, entry))
+    }).flatten();
+    let Some((result, entry)) = retired else {
+        waited?;
+        return Err(BLOCK_MMIO_WEDGED_ERROR);
+    };
     if let Some(entry) = entry {
         gate.release(entry);
     }
     gate.write_chains.wake_one();
     gate.waiters.wake_up();
-    match result {
-        Some(Ok(())) => Ok(()),
-        Some(Err(error)) => Err(request_error_reason(error).0),
-        None => Err(BLOCK_MMIO_WEDGED_ERROR),
-    }
+    waited?;
+    result.map_err(|error| request_error_reason(error).0)
 }
 
 /// Persist prior writes before reporting a filesystem durability barrier.
