@@ -11093,12 +11093,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.check_node(node)?;
         #[cfg(feature = "profile")]
         crate::profile::calltrace::mark(11);
-        // No binding gate: exec's gate keeps out the bindings that can change
-        // the image it copies or let a text-busy refusal go stale, and those
-        // are shared bindings with write authority (`may_change_exec_image`,
-        // `refuse_text_busy`). This path binds private mappings only (sys_mmap
-        // calls it for MAP_PRIVATE), whose stores copy the page first, so the
-        // filesystem state lock alone covers publication.
+        #[cfg(not(test))]
+        let _gate = node.map.allow_mapping_binding().map_err(Errno)?;
+        #[cfg(feature = "profile")]
+        crate::profile::calltrace::mark(12);
         let mut state = self.foreground_lock_raw()?;
         #[cfg(feature = "profile")]
         crate::profile::calltrace::mark(13);

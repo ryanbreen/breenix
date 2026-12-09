@@ -302,9 +302,7 @@ struct MapShared {
     /// The readahead state of the reads through this cache (8.1, E3-7).
     stream: SpinLock<Readahead>,
     inner: Mutex<MapInner>,
-    /// Exec copies exclude new mmap publication through `map_file` without
-    /// holding the page-map lock. A lazy private publication
-    /// (`FileSystem::try_publish_lazy_private`) does not take it.
+    /// Exec copies exclude new mmap publication without holding the page-map lock.
     binding_gate: spin::RwLock<()>,
     /// Threads sleeping until `binding_gate` is released.
     binding_waiters: WaitQueueHead,
@@ -2619,8 +2617,8 @@ impl MapState {
     }
 
     /// Exec holds the gate as its writer while it copies an image, and can block
-    /// on disk reads while holding it; mmap's `map_file` holds it shared while
-    /// it publishes a binding. Both take it inside system calls, which run with preemption
+    /// on disk reads while holding it; mmap holds it shared while it publishes
+    /// a binding. Both take it inside system calls, which run with preemption
     /// disabled, so a retry loop there keeps its CPU from the holder that has
     /// to release the gate. A taker that finds the gate held sleeps on
     /// `binding_waiters` until the release wakes it. The gate is tried again
