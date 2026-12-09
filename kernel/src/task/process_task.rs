@@ -758,6 +758,189 @@ pub(crate) fn defer_process_resources(
     }
 }
 
+/// Frames an exit or exec retires on its own CPU before it leaves the rest to
+/// the reclaim queue. The work runs with the syscall's preemption disabled,
+/// as a pressured drain pass does; this bounds that window to about a
+/// thousand leaf and table frames (plus the leaf audit's own descriptor
+/// bound), well above a fork-exec child's 130 or so leaves.
+#[cfg(target_arch = "aarch64")]
+const EXIT_RETIRE_FRAME_BUDGET: u32 = 1024;
+
+/// Why an exit-time retirement went to the queue instead.
+#[cfg(target_arch = "aarch64")]
+#[derive(Clone, Copy)]
+enum ExitDefer {
+    /// Another CPU bound one of the roots, or one is not registered: only the
+    /// epoch fence shows that CPU has finished the exception return that
+    /// left it.
+    Shared,
+    /// A hardware register, a shadow word, a live thread or a live row still
+    /// names a root; or this is not a context the drain itself would run in.
+    Held,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl PendingProcessReclaim {
+    /// Whether every root of this receipt can be retired now, on this CPU,
+    /// by `thread_id`, the thread whose exit or exec superseded them. The
+    /// drain's proof (`lock_free_root_proof` and its scheduler and row legs)
+    /// with one leg replaced: instead of the epoch fence, the ASID registry
+    /// shows no CPU but this one ever bound a root.
+    /// claim-lint:ok: the registry leg's record is checked on every step of tools/asid-host-tests/src/lib.rs (`Model::check_bound_cpus`, 6 tests).
+    ///
+    /// Only this CPU has held each root in TTBR0 (`root_bound_only_on`), so
+    /// no other CPU can be in the exception return that leaves it, which is
+    /// what the fence waits out, or walk it at all. This CPU's register and
+    /// each online CPU's shadow words have left each root (exit and exec
+    /// install the kernel root before this). No thread that has not
+    /// terminated caches a root once `thread_id` forgets its own
+    /// (`forget_retiring_root`), and no live row names one, so no dispatch
+    /// can install it or bind it again.
+    /// claim-lint:ok: each of these legs is one check in the body below.
+    fn exit_root_proof(&self, thread_id: u64) -> Result<(), ExitDefer> {
+        let cpu = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
+        let shared = self
+            .page_table
+            .iter()
+            .chain(self.old_page_tables.iter())
+            .any(|page_table| {
+                !crate::arch_impl::aarch64::ttbr0::root_bound_only_on(
+                    page_table.level_4_frame().start_address().as_u64(),
+                    cpu,
+                )
+            });
+        if shared {
+            return Err(ExitDefer::Shared);
+        }
+        let online = scheduler::RetirementSnapshot::capture().online_mask;
+        if self.any_root_matches(local_hardware_root()) || shadow_root_is_live(self, online) {
+            return Err(ExitDefer::Held);
+        }
+        if scheduler::forget_retiring_root(thread_id, |cached| self.any_root_matches(cached)) {
+            return Err(ExitDefer::Held);
+        }
+        if self.live_row_names_root() {
+            return Err(ExitDefer::Held);
+        }
+        Ok(())
+    }
+
+    /// Drop every TLB entry any CPU holds for these roots' ASIDs, and wait
+    /// for it (`tlbi aside1is` and `dsb ish`): a walk of the old tables still
+    /// in flight anywhere completes before a table frame is freed. A root
+    /// with no ASID in the current generation is invalidated across ASIDs.
+    /// claim-lint:ok: kernel/src/memory/arch_stub.rs `tlb::flush_asid` and `tlb::flush_all` issue the broadcast forms with `dsb ish`.
+    fn invalidate_retiring_asids(&self) {
+        for page_table in self.page_table.iter().chain(self.old_page_tables.iter()) {
+            let root = page_table.level_4_frame().start_address().as_u64();
+            match crate::arch_impl::aarch64::ttbr0::user_asid(root) {
+                Some(asid) => crate::memory::arch_stub::tlb::flush_asid(asid),
+                None => crate::memory::arch_stub::tlb::flush_all(),
+            }
+        }
+    }
+}
+
+/// Retire `reclaim` here, on the CPU of `thread_id`'s exit or exec, when its
+/// proof holds now (`exit_root_proof`); otherwise, or past the exit's frame
+/// budget, give it back for the reclaim queue, with what was retired kept
+/// retired. On completion the receipt is settled as the drain's retire arm
+/// settles it (`record_reclaim`, then `retire_row`), so the row's join and the
+/// census see one receipt made and one retired.
+/// claim-lint:ok: tests/teardown_structure.rs pins this function among the join's retire-arm callers and the proof-gated `reclaim_bounded` sites.
+///
+/// The caller holds no PROCESS_MANAGER and no scheduler lock, has preemption
+/// disabled, and is `thread_id` itself (`sys_exit_aarch64` before its row
+/// turns Terminated, `sys_exec_aarch64` after its commit). A boot test that
+/// owns reclamation keeps every receipt on the queue.
+/// claim-lint:ok: kernel/src/arch_impl/aarch64/syscall_entry.rs holds its 2 call paths; `BOOT_RECLAIM_TEST_OWNER` is checked below.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn retire_now_or_queue(
+    mut reclaim: PendingProcessReclaim,
+    thread_id: u64,
+) -> Option<PendingProcessReclaim> {
+    use crate::tracing::providers::teardown;
+
+    #[cfg(feature = "boot_tests")]
+    let boot_owned = BOOT_RECLAIM_TEST_OWNER.load(Ordering::Acquire) != 0;
+    #[cfg(not(feature = "boot_tests"))]
+    let boot_owned = false;
+    let proof = if boot_owned
+        || crate::process::process_manager_held_on_current_cpu()
+        || teardown::scheduler_scope_active()
+    {
+        Err(ExitDefer::Held)
+    } else {
+        reclaim.exit_root_proof(thread_id)
+    };
+    match proof {
+        Err(ExitDefer::Shared) => {
+            crate::trace_count!(teardown::EXIT_RETIRE_DEFERRED_SHARED);
+            return Some(reclaim);
+        }
+        Err(ExitDefer::Held) => {
+            crate::trace_count!(teardown::EXIT_RETIRE_DEFERRED_HELD);
+            return Some(reclaim);
+        }
+        Ok(()) => {}
+    }
+    reclaim.invalidate_retiring_asids();
+    if reclaim.reclaim_bounded(EXIT_RETIRE_FRAME_BUDGET)
+        != crate::memory::process_memory::RetireProgress::Complete
+    {
+        crate::trace_count!(teardown::EXIT_RETIRE_DEFERRED_BUDGET);
+        return Some(reclaim);
+    }
+    crate::trace_count!(teardown::EXIT_RETIRE_COMPLETE);
+    teardown::record_reclaim(reclaim.pid);
+    let mut evicted = None;
+    {
+        let mut manager_guard = crate::process::manager();
+        if let Some(ref mut manager) = *manager_guard {
+            evicted = manager.retire_row(ProcessId::new(reclaim.pid));
+        }
+    }
+    drop(evicted);
+    None
+}
+
+/// `thread_id`'s own exit, before its row turns Terminated (Phase 1 of
+/// `handle_thread_exit`): when its row is the last on its address space, take
+/// the space into a receipt under PROCESS_MANAGER, as Phase 1 would, and
+/// retire it here (`retire_now_or_queue`), so a parent woken by this exit
+/// reaps a child whose frames are already back. What it cannot retire now is
+/// queued here, with PROCESS_MANAGER released.
+///
+/// A row that is already terminated (a signal death that released its
+/// leaves), or that shares its space with another row, is left to Phase 1.
+/// Otherwise Phase 1 finds no table on the row and makes no receipt. The
+/// row's retirement latches there when this one is settled; a queued
+/// remainder may be retired before the row terminates, which settles the
+/// count without latching (`settle_retirement_receipt`), and Phase 1 latches.
+#[cfg(target_arch = "aarch64")]
+fn retire_own_space(thread_id: u64) {
+    let reclaim = {
+        let mut manager_guard = crate::process::manager();
+        let Some(manager) = manager_guard.as_mut() else {
+            return;
+        };
+        let Some((_, process)) = manager.find_process_by_thread_mut(thread_id) else {
+            return;
+        };
+        let sole_row = process
+            .address_space
+            .as_ref()
+            .is_some_and(|space| space.rows() == 1 && space.tables().table.is_some());
+        if process.is_terminated() || !sole_row {
+            return;
+        }
+        defer_process_resources(process)
+    };
+    if let Some(left) = retire_now_or_queue(reclaim, thread_id) {
+        enqueue_process_reclaim(left);
+    }
+}
+
 fn abandon_unqueued_reclaim(mut reclaim: PendingProcessReclaim) {
     #[cfg(target_arch = "aarch64")]
     let reason = AbandonReason::NoProofPipeline;
@@ -1147,6 +1330,21 @@ impl ProcessScheduler {
     /// with interrupts disabled on all CPUs) combined with logging (which acquires
     /// SERIAL and framebuffer locks) creates an unbreakable deadlock.
     pub fn handle_thread_exit(thread_id: u64, exit_code: i32) {
+        Self::thread_exit(thread_id, exit_code, false);
+    }
+
+    /// `handle_thread_exit` for the calling thread's own exit on ARM64
+    /// (`sys_exit_aarch64`), which has already left its TTBR0 and holds
+    /// preemption disabled: when its row is the last on its address space,
+    /// the space is retired here, before the row turns Terminated and its
+    /// parent is woken (`retire_own_space`). Other callers exit a thread that
+    /// may not be the one running, and leave its space to the queue.
+    #[cfg(target_arch = "aarch64")]
+    pub fn handle_own_exit(thread_id: u64, exit_code: i32) {
+        Self::thread_exit(thread_id, exit_code, true);
+    }
+
+    fn thread_exit(thread_id: u64, exit_code: i32, own_exit: bool) {
         crate::trace_count!(crate::tracing::providers::teardown::TEARDOWN_ENTRY_EXIT);
         // The priority-inheritance futexes it owns pass to their waiters, and
         // one it is blocked on stops counting it. Before PM: the futex table
@@ -1175,6 +1373,14 @@ impl ProcessScheduler {
         if report_claimer == thread_id {
             scheduler::charge_current_cpu();
         }
+        // Phase 0 (ARM64, own exit): the address space, retired before the
+        // row is a zombie its parent can reap.
+        #[cfg(target_arch = "aarch64")]
+        if own_exit && report_claimer == thread_id {
+            retire_own_space(thread_id);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        let _ = own_exit;
         // Phase 1: Under PM lock — minimal work only
         let mut gpu_owner = None;
         let phase1_result = {

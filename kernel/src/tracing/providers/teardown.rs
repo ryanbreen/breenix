@@ -740,6 +740,22 @@ counter!(
     "Process table retirements requeued at the frame budget"
 );
 counter!(
+    EXIT_RETIRE_COMPLETE,
+    "Address spaces retired whole in their own exit or exec"
+);
+counter!(
+    EXIT_RETIRE_DEFERRED_SHARED,
+    "Exit-time retirements queued: another CPU bound a root"
+);
+counter!(
+    EXIT_RETIRE_DEFERRED_HELD,
+    "Exit-time retirements queued: a root was still named"
+);
+counter!(
+    EXIT_RETIRE_DEFERRED_BUDGET,
+    "Exit-time retirements queued at the exit frame budget"
+);
+counter!(
     PT_ROOT_SLOT_REFUSED,
     "Mappings refused into inherited root slots"
 );
@@ -810,7 +826,7 @@ counter!(
     "Fatal group signals dropped for init"
 );
 
-pub const COUNTER_COUNT: usize = 87;
+pub const COUNTER_COUNT: usize = 91;
 
 /// The registration and normal-context reader inventory. Keeping one inventory
 /// makes a write-only counter structurally impossible without changing the P0
@@ -873,6 +889,10 @@ pub static COUNTERS: [&TraceCounter; COUNTER_COUNT] = [
     &PT_RETIRE_FRAMES_LOST,
     &PT_ROOT_DROPPED_MID_RETIRE,
     &PT_RETIRE_BUDGET_REQUEUED,
+    &EXIT_RETIRE_COMPLETE,
+    &EXIT_RETIRE_DEFERRED_SHARED,
+    &EXIT_RETIRE_DEFERRED_HELD,
+    &EXIT_RETIRE_DEFERRED_BUDGET,
     &PT_ROOT_SLOT_REFUSED,
     &PT_SHADOW_ROOT_CLEARED,
     &CLONE_ADMISSION_ADMITTED,

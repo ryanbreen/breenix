@@ -35,7 +35,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ROOT / "libs/libbreenix-libc/src/stdlib"
-FIXTURE = ROOT / "tests/fixtures/libc_malloc_cost.rs"
+FIXTURE = ROOT / "tests/fixtures/libc_malloc_cost.rs.in"
 STEP_BOUND = 0
 # Head retires 121 instructions per warm pair on this host, the central path
 # about 270.

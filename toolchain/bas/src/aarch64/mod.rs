@@ -135,6 +135,7 @@ fn system_register(p: &Parser<'_, '_>, name: Token<'_>, write: bool) -> Result<u
         "spsr_el2" => (4, 4, 0, 0, true),          // C5.2.21
         "elr_el2" => (4, 4, 0, 1, true),           // C5.2.6
         "hcr_el2" => (4, 1, 1, 0, true),           // D24.2.61
+        "s3_4_c1_c2_2" => (4, 1, 2, 2, true),      // HCRX_EL2, architectural encoding used at boot
         "cpacr_el1" => (0, 1, 0, 2, true),         // D24.2.35
         "tpidr_el1" => (0, 13, 0, 4, true),        // D24.2.204
         "esr_el1" => (0, 5, 2, 0, true),           // D24.2.44
@@ -143,6 +144,7 @@ fn system_register(p: &Parser<'_, '_>, name: Token<'_>, write: bool) -> Result<u
         "currentel" => (0, 4, 2, 2, false),        // C5.2.2
         "mpidr_el1" => (0, 0, 0, 5, false),        // D24.2.137
         "ctr_el0" => (3, 0, 0, 1, false),          // D24.2.41
+        "id_aa64pfr0_el1" => (0, 0, 4, 0, false),  // S3_0_C0_C4_0
         "id_aa64mmfr0_el1" => (0, 0, 7, 0, false), // S3_0_C0_C7_0
         "id_aa64mmfr1_el1" => (0, 0, 7, 1, false), // D24.2.88
         "tpidr_el0" if !write => (3, 13, 0, 2, true), // D24.2.203

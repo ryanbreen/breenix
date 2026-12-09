@@ -37,6 +37,8 @@
     mrs x19, ctr_el0
     mrs x1, ID_AA64MMFR0_EL1
     mrs x20, ID_AA64MMFR1_EL1
+    mrs x0, ID_AA64PFR0_EL1
+    msr s3_4_c1_c2_2, x0
     msr DAIFSet, #15
     msr daifclr, #3
     eret

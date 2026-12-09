@@ -29,9 +29,8 @@
 # Usage:
 #   scripts/check-fs-fault-seams.sh             # scan this repository
 #   scripts/check-fs-fault-seams.sh --root DIR  # scan a copy (used by --prove)
-#   scripts/check-fs-fault-seams.sh --prove     # anti-vacuity: plant an
-#                                               # unguarded call in a throwaway
-#                                               # copy and require a red scan
+#   scripts/check-fs-fault-seams.sh --prove     # require rejection of a planted call
+#                                               # and unguarded module declarations
 
 set -uo pipefail
 
@@ -67,7 +66,7 @@ MODULE_REL="kernel/src/fs/vfs/fault.rs"
 # the unrelated, pre-existing `ec0_fault_inject` feature contains it as a
 # substring, and a needle that swept that in would make this ratchet a
 # permanent red rather than a check.
-NEEDLE='fs_fault_inject|fs::fault_inject|fs::vfs::fault|super::fault::|run_fs_fault_leg|mod fault_inject|pub mod fault'
+NEEDLE='fs_fault_inject|fs::fault_inject|fs::vfs::fault|super::fault::|run_fs_fault_leg|mod fault_inject'
 CFG_ATTR='#\[cfg\(feature = "fs_fault_inject"\)\]'
 
 scan() {
@@ -79,7 +78,7 @@ scan() {
     # cfg attribute, so a guarded reference on the following line is accepted.
     local unguarded
     unguarded="$(find "$root/kernel/src" -name '*.rs' -type f ! -path "*/fs/vfs/fault.rs" ! -path "*/fs/ext2/fault.rs" -print0 \
-        | xargs -0 awk '
+        | xargs -0 awk -v needle="$NEEDLE" '
             FNR == 1 { guarded = 0 }
             {
                 line = $0
@@ -87,7 +86,10 @@ scan() {
                 sub(/^[ \t]*/, "", trimmed)
                 if (trimmed == "") next
                 if (line ~ /#\[cfg\(feature = "fs_fault_inject"\)\]/) { guarded = 1; next }
-                if (line ~ /fs_fault_inject|fs::fault_inject|fs::vfs::fault|super::fault::|run_fs_fault_leg|mod fault_inject|pub mod fault/) {
+                # A bare module name belongs to this leg only in the two filesystem modules.
+                fault_module = (FILENAME ~ /\/kernel\/src\/fs\/(ext2|vfs)\/mod\.rs$/ &&
+                    line ~ /(^|[^[:alnum:]_])mod[[:space:]]+fault([[:space:];{]|$)/)
+                if (line ~ needle || fault_module) {
                     is_comment = (trimmed ~ /^\/\// || trimmed ~ /^\/\*/ || trimmed ~ /^\*/)
                     if (!is_comment && !guarded) printf "  UNGUARDED: %s:%d: %s\n", FILENAME, FNR, trimmed
                 }
@@ -104,9 +106,9 @@ scan() {
     for prohibited in "${PROHIBITED[@]}"; do
         local path="$root/$prohibited"
         [ -f "$path" ] || continue
-        if grep -qnE "$NEEDLE" "$path"; then
+        if grep -qnE "$NEEDLE|pub mod fault" "$path"; then
             echo "  PROHIBITED FILE: $prohibited references the fault-injection leg"
-            grep -nE "$NEEDLE" "$path" | head -5 | sed 's/^/    /'
+            grep -nE "$NEEDLE|pub mod fault" "$path" | head -5 | sed 's/^/    /'
             violations=$((violations + 1))
         fi
     done
@@ -116,25 +118,36 @@ scan() {
 }
 
 if [ "$PROVE" -eq 1 ]; then
-    WORK="$(mktemp -d)"
+    WORK="$(mktemp -d)" || exit 1
     trap 'rm -rf "$WORK"' EXIT
-    echo "Staging a copy and planting an unguarded call in an ordinary file..."
+    echo "Staging a copy and planting unguarded fault seams..."
     ( cd "$BREENIX_ROOT" && tar --exclude='./target' --exclude='./.git' -cf - kernel/src ) \
-        | ( cd "$WORK" && tar -xf - )
-    PLANT="$WORK/kernel/src/fs/vfs/mod.rs"
-    if [ ! -f "$PLANT" ]; then
-        echo "FS-FAULT SEAM RATCHET ANTI-VACUITY: FAILED (no file to plant into)"
+        | ( cd "$WORK" && tar -xf - ) || exit 1
+    for fs in ext2 vfs; do
+        if [ ! -f "$WORK/kernel/src/fs/$fs/mod.rs" ]; then
+            echo "FS-FAULT SEAM RATCHET ANTI-VACUITY: FAILED (missing $fs module file)"
+            exit 1
+        fi
+        printf '\nmod fault;\n' >> "$WORK/kernel/src/fs/$fs/mod.rs" || exit 1
+    done
+    printf '\nfn planted_unguarded_seam() { crate::fs::vfs::fault::run_fs_fault_leg(); }\n' \
+        >> "$WORK/kernel/src/fs/vfs/mod.rs" || exit 1
+
+    status=0
+    output="$("$BASH" "$0" --root "$WORK" 2>&1)" || status=$?
+    if [ "$status" -ne 1 ] || ! grep -Eq '^  UNGUARDED: kernel/src/fs/vfs/mod\.rs:[0-9]+: fn planted_unguarded_seam\(' <<< "$output"; then
+        echo "FS-FAULT SEAM RATCHET ANTI-VACUITY: FAILED (planted unguarded call missed)"
+        echo "$output"
         exit 1
     fi
-    printf '\nfn planted_unguarded_seam() { crate::fs::vfs::fault::run_fs_fault_leg(); }\n' >> "$PLANT"
-    scan "$WORK" >/dev/null
-    PLANTED_VIOLATIONS="$(cat "$WORK/.fs-fault-seam-violations")"
-    if [ "$PLANTED_VIOLATIONS" -lt 1 ]; then
-        echo "FS-FAULT SEAM RATCHET ANTI-VACUITY: FAILED"
-        echo "An unguarded call to the leg was not detected, so a clean verdict means nothing."
-        exit 1
-    fi
-    echo "FS-FAULT SEAM RATCHET ANTI-VACUITY: PASSED (planted unguarded call detected)"
+    for fs in ext2 vfs; do
+        if ! grep -Eq "^  UNGUARDED: kernel/src/fs/$fs/mod\.rs:[0-9]+: mod fault;\$" <<< "$output"; then
+            echo "FS-FAULT SEAM RATCHET ANTI-VACUITY: FAILED (planted $fs module declaration missed)"
+            echo "$output"
+            exit 1
+        fi
+    done
+    echo "FS-FAULT SEAM RATCHET ANTI-VACUITY: PASSED (planted call and both module declarations detected)"
     exit 0
 fi
 

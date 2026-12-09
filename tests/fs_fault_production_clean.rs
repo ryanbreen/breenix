@@ -13,7 +13,8 @@
 //!   fire, so a scan that had quietly stopped matching cannot pass forever.
 //! * The seam ratchet's two legs do the same for the source half: every
 //!   reference to the leg outside its own module is cfg-guarded, no hot-path
-//!   file references it at all, and a planted unguarded call is detected.
+//!   file references it at all, and a planted unguarded call and bare module
+//!   declarations are detected.
 //!
 //! What is deliberately NOT here: the `.text` byte-identity leg the core-proof
 //! harness needs. That leg exists to distinguish "the seam macro expands to
@@ -74,11 +75,10 @@ fn every_reference_to_the_leg_is_cfg_guarded() {
 }
 
 #[test]
-fn the_seam_ratchet_reddens_on_a_planted_unguarded_call() {
+fn the_seam_ratchet_reddens_on_planted_unguarded_seams() {
     let (ok, output) = run("scripts/check-fs-fault-seams.sh", &["--prove"]);
     assert!(
         ok,
-        "the seam ratchet did not detect a planted unguarded call to the leg, so a \
-         clean verdict from it means nothing:\n{output}"
+        "the seam ratchet did not detect every planted unguarded seam:\n{output}"
     );
 }

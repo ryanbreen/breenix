@@ -15,7 +15,7 @@ fn recvmsg_distinguishes_slot_oom_from_control_truncation() {
     };
     let staging = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../kernel/src/syscall/staging.rs");
-    let fixture = include_str!("fixtures/recvmsg_slots.rs")
+    let fixture = include_str!("fixtures/recvmsg_slots.rs.in")
         .replace("STAGING_PATH", &format!("{staging:?}"))
         .replace(
             "// HOLD_PREFIX",

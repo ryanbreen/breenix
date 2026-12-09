@@ -144,6 +144,7 @@ fn item<'a>(source: &'a str, signature: &str) -> &'a str {
 #[test]
 fn runner_conversion_uses_exact_missing_name_and_preserves_primary_failure() {
     let source = include_str!("../libs/libbreenix/src/suite.rs");
+    let outcome = include_str!("../libs/libbreenix/src/suite_outcome.rs");
     let path = std::env::current_dir().unwrap().join("libs/libbreenix/src/suite_result.rs");
     let code = format!(r#"
 #[path = {path:?}] pub mod result;
@@ -184,7 +185,7 @@ impl ResultPipe<'_> {{
     }}
 }}
 }}
-"#, item(source, "pub(super) enum Outcome"), item(source, "fn plain("),
+"#, item(outcome, "pub(crate) enum Outcome"), item(source, "fn plain("),
         item(source, "fn with_note("), item(source, "fn finish(&mut self, outcome:"));
     let dir = std::env::temp_dir().join(format!("e22-result-conversion-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -200,6 +201,7 @@ impl ResultPipe<'_> {{
 #[test]
 fn runner_waits_for_post_reap_eof_and_refuses_a_retained_writer() {
     let source = include_str!("../libs/libbreenix/src/suite.rs");
+    let outcome = include_str!("../libs/libbreenix/src/suite_outcome.rs");
     let path = std::env::current_dir().unwrap().join("libs/libbreenix/src/suite_result.rs");
     let code = format!(r#"
 #[path = {path:?}] pub mod result;
@@ -250,7 +252,7 @@ impl ResultPipe<'_> {{
     }}
 }}
 }}
-"#, item(source, "pub(super) enum Outcome"), item(source, "fn plain("),
+"#, item(outcome, "pub(crate) enum Outcome"), item(source, "fn plain("),
         item(source, "fn with_note("), item(source, "fn finish(&mut self, outcome:"));
     let dir = std::env::temp_dir().join(format!("e22-result-eof-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

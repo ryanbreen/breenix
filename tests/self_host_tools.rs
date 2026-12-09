@@ -85,12 +85,13 @@ fn aarch64_text_bytes_match_arm_encoding_fixture() {
     let fixture = Fixture(root);
     let object = fixture.0.join("encodings.o");
     let corpus = PathBuf::from("toolchain/corpus/assembler-aarch64");
-    let status = Command::new("toolchain/target/debug/bas")
+    let status = Command::new("cargo")
+        .args(["run", "--locked", "--manifest-path", "toolchain/Cargo.toml", "-p", "bas", "--"])
         .args(["--target", "aarch64", "-o"])
         .arg(&object)
         .arg(corpus.join("encodings.s"))
         .status()
-        .unwrap();
+        .expect("build and run the in-tree ARM assembler");
     assert!(status.success());
     let expected: Vec<u8> = fs::read_to_string(corpus.join("encodings.hex"))
         .unwrap()

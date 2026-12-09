@@ -353,6 +353,15 @@ mod planned_merge {
             let private = node.header.generation == self.generation;
             Ok(Planned { owned: private, increments: false, moves: !private })
         }
+        // An owned node's planned room is reserved in place, as a transaction does.
+        fn reserve_owned(&mut self, ptr: BlockPtr, room: usize) -> Result<bool, btree::Error> {
+            let Some(i) = self.find(ptr.addr).filter(|&i| self.nodes[i].header.generation == self.generation)
+            else { return Ok(false) };
+            let Some(node) = Arc::get_mut(&mut self.nodes[i]) else { return Ok(false) };
+            let reserved = if ptr.level == 0 { node.items.try_reserve(room) } else { node.children.try_reserve(room) };
+            reserved.map_err(|_| btree::Error::allocation(ptr.addr))?;
+            Ok(true)
+        }
     }
 
     const INODE_KEY: Key = Key { object: 10, item_type: INODE, offset: 0 };
@@ -428,6 +437,98 @@ mod planned_merge {
         for ordinal in 1..=points {
             let (result, ..) = remove_bucket(ordinal);
             assert!(result.is_ok(), "heap request {ordinal} of {points} after the plan was refused: {result:?}");
+        }
+    }
+
+    /// One tree's sorted changes, as `Files::batch` hands them to the tree.
+    struct Run<'a>(&'a [(Key, Vec<u8>)]);
+    impl btree::Batch for Run<'_> {
+        fn len(&self) -> usize { self.0.len() }
+        fn key(&self, i: usize) -> Key { self.0[i].0 }
+        fn value(&self, i: usize) -> Option<&[u8]> { Some(&self.0[i].1) }
+    }
+
+    /// The edits of `creates` deferred creates in directory 256 with distinct
+    /// 255-byte names: a name entry and an index entry each, and an inode.
+    fn create_edits(creates: core::ops::Range<u64>) -> Vec<(Key, Vec<u8>)> {
+        use super::super::super::format::{DIR_ENTRY, DIR_INDEX};
+        let mut edits = Vec::new();
+        for i in creates {
+            edits.push((Key { object: 256, item_type: DIR_ENTRY, offset: i.wrapping_mul(0x9e37_79b9_7f4a_7c15) }, vec![i as u8; 264]));
+            edits.push((Key { object: 256, item_type: DIR_INDEX, offset: 2 + i }, vec![i as u8; 264]));
+            edits.push((Key { object: 1000 + i, item_type: INODE, offset: 0 }, vec![i as u8; 160]));
+        }
+        edits.sort_by_key(|edit| edit.0);
+        edits
+    }
+
+    /// Plan `edits` against `root`, then make them with the `ordinal`th heap
+    /// request of the change refused (0 counts without refusing); no result when
+    /// the plan finds a full leaf group.
+    fn planned_batch(tree: &mut Tree, root: &mut BlockPtr, edits: &[(Key, Vec<u8>)], ordinal: usize)
+        -> Option<(Result<(), btree::Error>, usize)>
+    {
+        let mut pool = EditPool::default();
+        if !btree::plan_batch(tree, &mut pool, *root, &Run(edits)).unwrap() {
+            return None;
+        }
+        tree.pool = Some(pool);
+        let made = sweep_allocation(ordinal, || btree::change_batch(tree, root, &Run(edits)));
+        tree.pool = None;
+        Some(made)
+    }
+
+    /// #3660 review Minor: 64 deferred creates with 255-byte names in a
+    /// fresh directory, made as one batch on a single-leaf root. The plan's
+    /// groups are cut against the leaf before the batch; the first fills the
+    /// leaf and splits it, and the rest then lands in two leaves, which no
+    /// plan sized. A change that needs a node shell the plan did not hold
+    /// takes a heap request after the batch's first edits, and a refusal
+    /// there latches the mount. A plan that would leave a full group refuses
+    /// instead, and the creates are made as smaller batches
+    /// (`Files::batches`), each taking no heap request its plan did not hold.
+    #[test]
+    fn a_planned_batch_of_long_names_takes_no_heap_request() {
+        const CREATES: u64 = 64;
+        let fresh = || {
+            let mut tree = Tree { nodes: Vec::new(), next: 0, generation: 1, pool: None };
+            let root = btree::create(&mut tree, 1, [0x4d; 16], 1).unwrap();
+            tree.generation = 2;
+            tree.nodes.reserve(64);
+            (tree, root)
+        };
+        // Halve as `Files::batches` does until each part's plan holds.
+        let mut parts = Vec::new();
+        let (mut tree, mut root) = fresh();
+        let (mut done, mut size) = (0, CREATES);
+        while done < CREATES {
+            let part = done..CREATES.min(done + size);
+            match planned_batch(&mut tree, &mut root, &create_edits(part.clone()), 0) {
+                Some((made, points)) => {
+                    made.unwrap();
+                    parts.push((part.clone(), points));
+                    done = part.end;
+                }
+                None => {
+                    assert!(part.end - part.start > 1, "one create's plan found a full group");
+                    size = (part.end - part.start).div_ceil(2);
+                }
+            }
+        }
+        assert!(parts.len() > 1, "64 long-name creates were planned as one batch");
+        for edit in create_edits(0..CREATES) {
+            assert_eq!(btree::search(&tree, root, edit.0).unwrap(), Some(edit.1));
+        }
+        // Each part again after the parts before it, with each of its heap requests refused.
+        for (n, (part, points)) in parts.iter().enumerate() {
+            for ordinal in 1..=*points {
+                let (mut tree, mut root) = fresh();
+                for (before, _) in &parts[..n] {
+                    planned_batch(&mut tree, &mut root, &create_edits(before.clone()), 0).unwrap().0.unwrap();
+                }
+                let (made, _) = planned_batch(&mut tree, &mut root, &create_edits(part.clone()), ordinal).unwrap();
+                assert!(made.is_ok(), "creates {part:?}: heap request {ordinal} of {points} refused: {made:?}");
+            }
         }
     }
 }

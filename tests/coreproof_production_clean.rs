@@ -12,10 +12,9 @@
 //!   AArch64 kernel with no features at all and runs
 //!   `scripts/check-coreproof-production-clean.sh`, which fails on any harness
 //!   symbol or any occurrence of the harness's marker literal.
-//! * `the_scan_reddens_on_a_build_that_carries_the_harness` runs the same
-//!   script's `--prove` mode, which builds a `coreproof` kernel and requires
-//!   both legs to fire. Without this, a scan that had quietly stopped matching
-//!   anything would pass forever.
+//! * `the_scan_reddens_on_either_harness_trace` drives both detectors with
+//!   small objects. The pre-merge check builds a full `coreproof` kernel and
+//!   requires both legs to detect it.
 //!
 //! The third leg — production `.text` byte-identical with the seams present and
 //! with them textually stripped, which is the only leg that distinguishes
@@ -27,6 +26,9 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+
+#[path = "support/scan_elf.rs"]
+mod scan_elf;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -57,6 +59,21 @@ fn production_kernel_carries_no_harness() {
 }
 
 #[test]
+fn the_scan_reddens_on_either_harness_trace() {
+    let fixture = scan_elf::ScanElf::new("coreproof-scan");
+    for (symbol, contents, clean) in [
+        ("unrelated", "unrelated", true),
+        ("coreproof_fixture", "unrelated", false),
+        ("unrelated", "[COREPROOF:fixture]", false),
+    ] {
+        let elf = fixture.assemble("aarch64-none-elf", symbol, contents);
+        let (ok, output) = run_ratchet(&["--elf", elf.to_str().unwrap()]);
+        assert_eq!(ok, clean, "{symbol} / {contents}:\n{output}");
+    }
+}
+
+#[test]
+#[ignore = "pre-merge tier (DEV-300): build a full coreproof kernel"]
 fn the_scan_reddens_on_a_build_that_carries_the_harness() {
     let (ok, output) = run_ratchet(&["--prove"]);
     assert!(

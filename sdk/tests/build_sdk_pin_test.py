@@ -6,7 +6,7 @@ import tempfile
 import tomllib
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class BuildSdkPinTest(unittest.TestCase):
