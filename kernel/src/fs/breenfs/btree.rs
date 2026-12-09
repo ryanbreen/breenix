@@ -1437,7 +1437,12 @@ impl<S: NodeStore> Edit<'_, S> {
         node.payload_bytes();
         Arc::try_unwrap(node).or_else(|node| {
             #[cfg(test)] measurement::edit_cost(|c| { c.copies += 1; c.slots += node.len() as u64; });
-            node.try_clone()
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let mut lap = crate::profile::ReplayLap::start();
+            let copy = node.try_clone();
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::DR_CLONES);
+            copy
         })
     }
     fn value(&mut self, value: &[u8]) -> Result<Value, Error> {
@@ -1652,21 +1657,22 @@ impl<S: NodeStore> Edit<'_, S> {
             }
         }
     }
-    /// The change below `node`: the links that replace it in its parent,
-    /// and the key's old value.
+    /// The change below `node` of the group of `batch` that starts at
+    /// `start` (`leaf_group`): the links that replace it in its parent, the
+    /// first key's old value and how many of the batch's changes it made.
     fn change(
         &mut self,
         node: Arc<Node>,
         root: bool,
         upper: Option<Key>,
-        key: Key,
-        value: Option<&[u8]>,
+        batch: &dyn Batch,
+        start: usize,
         shrinking: bool,
-    ) -> Result<(Links, Option<Value>), Error> {
-        let mut want = Want { key, value, shrinking, old: None, failed: None };
+    ) -> Result<(Links, Option<Value>, usize), Error> {
+        let mut want = Want { batch, start, applied: 0, shrinking, old: None, failed: None };
         let mut links = Links::EMPTY;
         if self.descend(node, root, upper, &mut want, &mut links) {
-            return Ok((links, want.old));
+            return Ok((links, want.old, want.applied));
         }
         // `descend` returns false only with `want.failed` set.
         Err(want.failed.unwrap_or(Error::InvalidNode))
@@ -1686,11 +1692,11 @@ impl<S: NodeStore> Edit<'_, S> {
         }
         let Some(node) = slot.as_mut() else { return false };
         if node.header.level == 0 {
-            if !self.change_leaf(node, want) {
+            if !self.change_leaf(node, upper, want) {
                 return false;
             }
         } else {
-            let i = node.route(want.key);
+            let i = node.route(want.batch.key(want.start));
             let next = node.children.get(i + 1).map(|e| e.key).or(upper);
             let Some(child) = self.take_child(node, i, next, &mut want.failed) else { return false };
             let mut below = Links::EMPTY;
@@ -1720,14 +1726,39 @@ impl<S: NodeStore> Edit<'_, S> {
         let Some(node) = slot.take() else { return false };
         noted(self.pack(node, root), failed).map(|packed| *links = packed).is_some()
     }
-    /// The change in a leaf; the key's old value goes to `want.old`.
+    /// The changes in a leaf: the group of the batch that starts at
+    /// `want.start` (`leaf_group`, `upper` the leaf's bound). The first
+    /// key's old value goes to `want.old`, the group's length to `want.applied`.
     #[inline(never)]
-    fn change_leaf(&mut self, node: &mut Node, want: &mut Want<'_>) -> bool {
-        let (key, shrinking) = (want.key, want.shrinking);
-        let changed = match node.items.binary_search_by_key(&key, |e| e.0) {
+    fn change_leaf(&mut self, node: &mut Node, upper: Option<Key>, want: &mut Want<'_>) -> bool {
+        // A last change is a group of one, so it reads no slot weight.
+        let end = if want.batch.len() == want.start + 1 {
+            want.start + 1
+        } else {
+            leaf_group(node, want.batch, want.start, upper).end
+        };
+        for i in want.start..end {
+            let (key, value) = (want.batch.key(i), want.batch.value(i));
+            match self.change_item(node, key, value, want.shrinking) {
+                Ok(old) if i == want.start => want.old = old,
+                Ok(_) => {}
+                Err(error) => {
+                    want.failed = Some(error);
+                    return false;
+                }
+            }
+        }
+        want.applied = end - want.start;
+        true
+    }
+    /// One key's change in a leaf, returning its old value.
+    fn change_item(&mut self, node: &mut Node, key: Key, value: Option<&[u8]>, shrinking: bool)
+        -> Result<Option<Value>, Error>
+    {
+        match node.items.binary_search_by_key(&key, |e| e.0) {
             Ok(i) => {
                 let old = Some(node.items[i].1.clone());
-                if let Some(value) = want.value {
+                if let Some(value) = value {
                     if shrinking && value.len() > node.items[i].1.len() {
                         Err(Error::InvalidNode)
                     } else {
@@ -1739,7 +1770,7 @@ impl<S: NodeStore> Edit<'_, S> {
                     Ok(old)
                 }
             }
-            Err(i) => match want.value {
+            Err(i) => match value {
                 Some(_) if shrinking => Err(Error::InvalidNode),
                 Some(value) => node.items.try_reserve(1).map_err(|_| Error::allocation(node.header.addr))
                     .and_then(|()| self.value(value))
@@ -1750,8 +1781,7 @@ impl<S: NodeStore> Edit<'_, S> {
                     }),
                 None => Ok(None),
             },
-        };
-        noted(changed, &mut want.failed).map(|old| want.old = old).is_some()
+        }
     }
     /// The child at `i` of the internal node `node`, taken for the edit.
     #[inline(never)]
@@ -1779,14 +1809,81 @@ impl<S: NodeStore> Edit<'_, S> {
     }
 }
 
-/// One `Edit::change`: the key and value its recursion carries down, and
-/// where the leaf leaves the old value and any level its failure.
+/// One `Edit::change`: the batch and the first of its changes the recursion
+/// carries down (the key it routes by), and where the leaf leaves the first
+/// key's old value, how many changes it made, and any level its failure.
 struct Want<'v> {
-    key: Key,
-    value: Option<&'v [u8]>,
+    batch: &'v dyn Batch,
+    start: usize,
+    applied: usize,
     shrinking: bool,
     old: Option<Value>,
     failed: Option<Error>,
+}
+
+/// Changes of one tree in strictly ascending key order, each the key's new
+/// value, or no value to delete (DEV-316(3)). A single change is a batch of one.
+pub trait Batch {
+    fn len(&self) -> usize;
+    fn key(&self, i: usize) -> Key;
+    fn value(&self, i: usize) -> Option<&[u8]>;
+}
+/// One change as a batch.
+struct One<'v> {
+    key: Key,
+    value: Option<&'v [u8]>,
+}
+impl Batch for One<'_> {
+    fn len(&self) -> usize { 1 }
+    fn key(&self, _: usize) -> Key { self.key }
+    fn value(&self, _: usize) -> Option<&[u8]> { self.value }
+}
+
+/// The changes of a batch one walk makes in one leaf.
+struct LeafGroup {
+    /// One past the group's last change.
+    end: usize,
+    /// Item bytes the group's deletes and smaller values free.
+    shrink: usize,
+}
+/// The group of `batch` that starts at `start` and lands in `leaf`, whose
+/// upper bound is `upper`: the following changes whose keys stay below it,
+/// while the leaf the group leaves can still split into two nodes that fit:
+/// each item is at most `21 + MAX_PAYLOAD` bytes, so a leaf of at most
+/// `2 * CAPACITY - (21 + MAX_PAYLOAD)` bytes has a cut with both halves
+/// within CAPACITY. The first change belongs to it, as a single change
+/// does. Planning computes it on the tree before the batch and the change
+/// on the tree as the earlier groups left it; they agree unless an earlier
+/// group's merge moved this leaf's bound, and a group that then differs is
+/// still made correctly, drawing on the heap for what its plan did not hold.
+fn leaf_group(leaf: &Node, batch: &dyn Batch, start: usize, upper: Option<Key>) -> LeafGroup {
+    let weight = |i: usize| batch.value(i).map_or(0, |value| 21 + value.len());
+    let old = |key: Key| leaf.items.binary_search_by_key(&key, |e| e.0).ok().map(|i| leaf.weight(i));
+    let first = old(batch.key(start));
+    let mut group = LeafGroup {
+        end: start + 1,
+        shrink: first.map_or(0, |old| old.saturating_sub(weight(start))),
+    };
+    if batch.len() == start + 1 {
+        return group;
+    }
+    let limit = 2 * CAPACITY - (21 + MAX_PAYLOAD);
+    let mut used = leaf.used() + weight(start).saturating_sub(first.unwrap_or(0));
+    while group.end < batch.len() {
+        let (i, key) = (group.end, batch.key(group.end));
+        if key <= batch.key(i - 1) || upper.is_some_and(|upper| key >= upper) {
+            break;
+        }
+        let (old, new) = (old(key), weight(i));
+        let grown = used + new.saturating_sub(old.unwrap_or(0));
+        if grown > limit {
+            break;
+        }
+        used = grown;
+        group.shrink += old.map_or(0, |old| old.saturating_sub(new));
+        group.end += 1;
+    }
+    group
 }
 
 /// The value of `result`; an error is stored in the failure slot instead.
@@ -1838,6 +1935,19 @@ fn change<S: NodeStore>(
     value: Option<&[u8]>,
     shrinking: bool,
 ) -> Result<Option<Value>, Error> {
+    edit_batch(store, root, &One { key, value }, shrinking)
+}
+
+/// Make `batch`'s changes, one walk per leaf group (`leaf_group`), and
+/// return the first change's old value. Only an FS tree (tree 1) takes a
+/// batch of more than one: its changes keep no per-item record
+/// (`NodeStore::item_changed`), so a group's need not be kept.
+fn edit_batch<S: NodeStore>(
+    store: &mut S,
+    root: &mut BlockPtr,
+    batch: &dyn Batch,
+    shrinking: bool,
+) -> Result<Option<Value>, Error> {
     let mut pool = store.take_pool();
     let writes = pool.as_mut().map(|pool| core::mem::take(&mut pool.writes)).unwrap_or_default();
     let mut edit = Edit {
@@ -1850,7 +1960,14 @@ fn change<S: NodeStore>(
         #[cfg(test)]
         writes_count: 0,
     };
-    let result = edit_tree(&mut edit, root, key, value, shrinking);
+    let result = (|| {
+        let (old, mut done) = edit_tree(&mut edit, root, batch, 0, shrinking)?;
+        while done < batch.len() {
+            preemption_point();
+            done += edit_tree(&mut edit, root, batch, done, shrinking)?.1;
+        }
+        Ok(old)
+    })();
     let Edit { store, pool, mut writes, .. } = edit;
     if let Some(mut pool) = pool {
         writes.clear();
@@ -1860,17 +1977,22 @@ fn change<S: NodeStore>(
     result
 }
 
+/// One walk: the leaf group of `batch` that starts at `start`. Returns the
+/// first change's old value and the group's length.
 fn edit_tree<S: NodeStore>(
     edit: &mut Edit<'_, S>,
     root: &mut BlockPtr,
-    key: Key,
-    value: Option<&[u8]>,
+    batch: &dyn Batch,
+    start: usize,
     shrinking: bool,
-) -> Result<Option<Value>, Error> {
+) -> Result<(Option<Value>, usize), Error> {
     let original = edit.take(*root, true, None, None)?;
     let header = original.header;
+    if batch.len() > 1 && header.tree != 1 {
+        return Err(Error::InvalidNode);
+    }
     edit.store.edit_work(header.tree)?;
-    let (links, old) = edit.change(original, true, None, key, value, shrinking)?;
+    let (links, old, applied) = edit.change(original, true, None, batch, start, shrinking)?;
     let mut new_root = match links.len {
         0 => {
             let empty = Node::empty(NodeHeader {
@@ -1919,11 +2041,25 @@ fn edit_tree<S: NodeStore>(
             edit.store.put_decoded_arc(node)?;
         }
     }
-    edit.store.item_changed(key, old.as_deref(), value)?;
+    if batch.len() == 1 {
+        edit.store.item_changed(batch.key(start), old.as_deref(), batch.value(start))?;
+    }
     #[cfg(test)]
     measurement::tree_edit(header.tree);
     *root = new_root;
-    Ok(old)
+    Ok((old, applied))
+}
+
+/// Make a batch of FS-tree changes, one walk per leaf group (DEV-316(3)).
+/// Each value is at most MAX_PAYLOAD; `plan_batch` plans the same groups.
+pub fn change_batch<S: NodeStore>(store: &mut S, root: &mut BlockPtr, batch: &dyn Batch) -> Result<(), Error> {
+    if (0..batch.len()).any(|i| batch.value(i).is_some_and(|value| value.len() > MAX_PAYLOAD)) {
+        return Err(Error::PayloadTooLarge);
+    }
+    if batch.len() != 0 {
+        edit_batch(store, root, batch, false)?;
+    }
+    Ok(())
 }
 
 /// Insert or replace a payload, returning its previous value.
@@ -2091,17 +2227,47 @@ pub fn plan<S: NodeStore>(
     if value.is_some_and(|value| value.len() > MAX_PAYLOAD) {
         return Err(Error::PayloadTooLarge);
     }
+    plan_group(store, pool, root, &One { key, value }, 0).map(|_| ())
+}
+/// `plan` for a batch `change_batch` makes (DEV-316(3)): one plan per leaf
+/// group, each a single change's reservation with the group's growth and
+/// shrink at its leaf, against the tree as it stands before the batch.
+pub fn plan_batch<S: NodeStore>(
+    store: &mut S,
+    pool: &mut EditPool,
+    root: BlockPtr,
+    batch: &dyn Batch,
+) -> Result<(), Error> {
+    if (0..batch.len()).any(|i| batch.value(i).is_some_and(|value| value.len() > MAX_PAYLOAD)) {
+        return Err(Error::PayloadTooLarge);
+    }
+    let mut done = 0;
+    while done < batch.len() {
+        preemption_point();
+        done = plan_group(store, pool, root, batch, done)?;
+    }
+    Ok(())
+}
+/// Plan the leaf group of `batch` that starts at `start`; returns its end.
+fn plan_group<S: NodeStore>(
+    store: &mut S,
+    pool: &mut EditPool,
+    root: BlockPtr,
+    batch: &dyn Batch,
+    start: usize,
+) -> Result<usize, Error> {
+    let key = batch.key(start);
     let refused = Error::allocation(root.addr);
     let height = usize::from(root.level);
     let writes = 3 * height + 4;
     // The staged-write list is emptied after each change; shells are used up.
     pool.writes.try_reserve(writes).map_err(|_| refused)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::ReplayLap::start();
     pool.want_shells(writes, refused)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::DR_SPARES);
     pool.demand.writes += writes as u64;
-    if let Some(value) = value {
-        pool.values.try_reserve(1).map_err(|_| refused)?;
-        pool.values.push(Value::copy(value)?);
-    }
     let mut node = store.read_node(root)?;
     check_bounds(&node, true, None, None)?;
     let mut incremented = false;
@@ -2110,18 +2276,17 @@ pub fn plan<S: NodeStore>(
     let mut merge_room = 0;
     let mut spare_leaf = 1;
     let mut spare_internal = 2;
-    loop {
+    let end = loop {
         let level = node.header.level;
         let planned = store.plan_node(&node, incremented)?;
         if level == 0 {
-            let shrink = match node.items.binary_search_by_key(&key, |e| e.0) {
-                Ok(i) => node.weight(i).saturating_sub(value.map_or(0, |v| 21 + v.len())),
-                Err(_) => 0,
-            };
-            pool.add_shrink(node.header.addr, shrink)?;
-            spare_leaf = spare_leaf.max(node.len() + 1 + merge_room);
-            reserve_node(store, pool, node, planned, 1 + merge_room)?;
-            break;
+            // A batch's group adds at most one item per change.
+            let group = leaf_group(&node, batch, start, upper);
+            let room = group.end - start;
+            pool.add_shrink(node.header.addr, group.shrink)?;
+            spare_leaf = spare_leaf.max(node.len() + room + merge_room);
+            reserve_node(store, pool, node, planned, room + merge_room)?;
+            break group.end;
         }
         if root.addr != node.header.addr {
             pool.add_shrink(node.header.addr, 37)?;
@@ -2134,10 +2299,7 @@ pub fn plan<S: NodeStore>(
         check_bounds(&child, false, lower, child_upper)?;
         same_tree(&node, &child)?;
         let this_change = if child.header.level == 0 {
-            match child.items.binary_search_by_key(&key, |e| e.0) {
-                Ok(j) => child.weight(j).saturating_sub(value.map_or(0, |v| 21 + v.len())),
-                Err(_) => 0,
-            }
+            leaf_group(&child, batch, start, child_upper).shrink
         } else {
             37
         };
@@ -2165,16 +2327,26 @@ pub fn plan<S: NodeStore>(
         incremented = planned.increments;
         upper = child_upper;
         node = child;
+    };
+    pool.values.try_reserve(end - start).map_err(|_| refused)?;
+    for i in start..end {
+        if let Some(value) = batch.value(i) {
+            pool.values.push(Value::copy(value)?);
+        }
     }
     // Spares: a leaf split and a re-split after a leaf merge, and per internal
     // level a split and a re-split, plus a new root.
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.skip();
     pool.want_spares(0, 2, spare_leaf + 1, refused)?;
     pool.want_spares(1, 2 * height + 1, spare_internal + 1, refused)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::DR_SPARES);
     // Split halves (two per level after a merge) and a new root take new
     // addresses; an emptied node and each collapsed root level release one.
     pool.demand.addresses += 2 * (height as u64 + 1) + 1;
     pool.demand.releases += height as u64 + 2;
-    Ok(())
+    Ok(end)
 }
 
 // Make one node changeable without a heap request. An owned node gains `room`
@@ -2220,6 +2392,14 @@ fn reserve_node<S: NodeStore>(
 }
 
 fn copy_into(pool: &mut EditPool, node: &Node, room: usize) -> Result<(), ()> {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::ReplayLap::start();
+    let copied = copy_node_into(pool, node, room);
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::DR_COPY);
+    copied
+}
+fn copy_node_into(pool: &mut EditPool, node: &Node, room: usize) -> Result<(), ()> {
     #[cfg(test)] measurement::edit_cost(|c| { c.copies += 1; c.slots += node.len() as u64; });
     let (items, children) = if node.header.level == 0 { (room, 0) } else { (0, room) };
     let mut copy = Node::empty(node.header);

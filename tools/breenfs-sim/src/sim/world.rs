@@ -639,6 +639,12 @@ impl World {
         })
     }
 
+    /// sync(2): the mount's `FileSystem::sync`, as `sys_sync` calls it for
+    /// each storage mount (bbench's `settle`).
+    pub fn sync(&mut self) -> Result<(), u64> {
+        self.sys_l("sync", |world| FileSystem::sync(world.fs.as_ref()).map_err(errno))
+    }
+
     pub fn fsync(&mut self, fd: i32) -> Result<(), u64> {
         self.sys_l("fsync", |world| {
             let entry = world.fds.get(&fd).ok_or(EBADF)?;
