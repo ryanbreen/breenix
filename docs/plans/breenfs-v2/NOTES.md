@@ -1043,6 +1043,31 @@ The gate passed with main's F4 fix (#3659) merged.
 
 Delivered as ready PR #3660.
 
+## DEV-323(2) round, rig check 14 (2026-12-09)
+
+Brief: attribute disk.walk-teardown and disk.small-files-sync on main, fix the largest cost,
+answer #3661's review Minors, and measure. Measurements in `rig-check-14.md`. Lane
+`fs/breenfs-teardown-4-20261209`.
+
+Attribution on main (profile kernel, 15 captures reconciled within 4.5%): walk-teardown is
+87 ms busy against Linux's 30. The rmdirs' settlement of 10,000 deferred unlinks takes
+33.7 ms, file unlinkat 25.5 and sync 24.8. small-files' sync is 94 ms busy against Linux's 0.
+Its files reached disk only because the request at 8,192 deferred changes froze the create
+burst part-way, so the unlinks could not cancel their creates.
+
+Fixes:
+- `FRONT_MAX` 16,384 to 32,768 (deviation from design 7 4.2, recorded in design.md).
+- `Files::unlink_edits` reads the bucket, victim inode and parent inode once each.
+- Plain front-end creates of empty regular files replay in leaf batches.
+
+Rig check 14 (6 pairs): disk.small-files-sync moved down, 2.131 to 1.680. disk.walk moved up,
+1.046 to 2.908. walk-teardown, create, stat and unlink show no change. A fast walk paired with a
+95.7-101.1 ms teardown in 7 of 7 such samples: the walk and the first rmdir share the landing of
+the fixture's frozen create list. Fixing that touches the install and replay protocol (design
+6.1). The gate passed.
+
+Delivered as draft PR #3671.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
