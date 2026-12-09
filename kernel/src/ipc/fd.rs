@@ -83,8 +83,11 @@ pub struct RegularFile {
 pub struct DirectoryFile {
     pub open: crate::fs::vfs::file::OpenFile,
     pub inode_num: u64,
-    pub mount_id: usize,
+    /// The namespace mount entered by the walk. A bind shares its backing VNode.
+    pub namespace_mount: usize,
     pub position: u64, // getdents64 cookie: byte offset of the next record
+    /// Keep the namespace mount busy until the last reference to this description closes.
+    pub(crate) _mount_pin: Arc<()>,
 }
 
 /// Types of file descriptors

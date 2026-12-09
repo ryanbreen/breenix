@@ -30,21 +30,6 @@ pub(super) fn ancestry<'a>(mount: Mount, mut node: Arc<VNode>) -> Result<Vec<Fra
     while node.ino != root {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::Lap::start();
-        let cover = mounts::bind_cover((mount.0, node.ino));
-        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-        lap.lap(crate::profile::WORK_ANC_COVER);
-        if let Some(id) = cover {
-            let bound = Mount(id);
-            let mut prefix = ancestry(bound, node)?;
-            prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
-            for mut frame in frames.into_iter().rev() {
-                if let Node::Fs(ref mut native, _) = frame.node {
-                    *native = bound;
-                }
-                prefix.push(frame);
-            }
-            return Ok(prefix);
-        }
         let (parent, name) = crate::fs::vfs::names::parent_name(&node)?;
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.skip();

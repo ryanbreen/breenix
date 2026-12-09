@@ -378,6 +378,35 @@ pub(crate) fn resolve_directory_open_from(
     walk_bytes(path, Mode::OpenDirectory { follow }, start, cred)
 }
 
+/// Open a native directory by one ordinary name relative to a held directory.
+/// This lookup needs the parent for search permission, but no physical path.
+/// Links, mounts and names that need a full walk fall back to that walk.
+pub(crate) fn lookup_held_directory(
+    name: &[u8],
+    start: &WorkingDir,
+    cred: &super::permissions::Credentials,
+) -> Option<(Arc<VNode>, Mount, NodeAttrs, mounts::MountFlags)> {
+    let WorkingDir::Fs { mount, dir } = start else { return None };
+    if ROOT_CHANGED.load(Ordering::Acquire) || name.is_empty() || name.len() > NAME_MAX
+        || name.contains(&b'/') || matches!(name, b"." | b"..")
+    {
+        return None;
+    }
+    let mount_view = mounts::held_directory_mount((mount.0, dir.ino), name)?;
+    let policy = path_cache::OpenCache::ExistingOnly;
+    let parent = live_directory(policy.attrs(dir.filesystem.as_ref(), dir.ino).ok()?).ok()?;
+    if !cred.may(parent.attrs, 1) {
+        return None;
+    }
+    let (node, attrs) = path_cache::lookup_open_with(dir, name, policy).ok()??;
+    if attrs.kind != NodeKind::Directory || mount_view.covers_child((mount.0, node.ino))
+        || ROOT_CHANGED.load(Ordering::Acquire)
+    {
+        return None;
+    }
+    Some((node, *mount, attrs, mount_view.flags))
+}
+
 pub(crate) fn resolve_attrs_from(
     path: &[u8],
     follow: bool,
