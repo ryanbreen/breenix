@@ -77,6 +77,9 @@ pub enum Op {
     Unlink(&'static str),
     Truncate(&'static str, u64),
     Chmod(&'static str, u16),
+    /// A timestamp touch (a FIFO-style write's mtime) at a clock the
+    /// operation's sequence number sets, applied by the getattr after it.
+    Touch(&'static str),
     /// The commit worker's deadline pass: a publication nobody waits for.
     Background,
 }
@@ -85,7 +88,8 @@ impl Op {
     /// The file a following fsync targets (its name after the operation).
     fn target(self) -> Option<&'static str> {
         match self {
-            Op::Create(p) | Op::Append(p, _) | Op::Overwrite(p, _, _) | Op::Truncate(p, _) | Op::Chmod(p, _) => Some(p),
+            Op::Create(p) | Op::Append(p, _) | Op::Overwrite(p, _, _) | Op::Truncate(p, _) | Op::Chmod(p, _)
+                | Op::Touch(p) => Some(p),
             Op::Rename(_, to) | Op::Link(_, to) => Some(to),
             _ => None,
         }
@@ -154,6 +158,12 @@ pub fn apply(fs: &Arc<Fs>, op: Op, seq: usize) -> Result<(), Errno> {
         Op::Chmod(path, mode) => {
             let ino = walk(dynfs, path)?;
             dynfs.setattr(ino, SetAttr { mode: Some(mode), ..SetAttr::default() })
+        }
+        Op::Touch(path) => {
+            let ino = walk(dynfs, path)?;
+            let node = dynfs.open(ino)?;
+            crate::time::with_unix_time(1_000 + seq as u64, || dynfs.touch(&node, false));
+            dynfs.getattr(ino).map(drop)
         }
         Op::Background => measurement::service_at(fs, u64::MAX / 4).map(drop),
     }
@@ -1305,10 +1315,24 @@ fn front_cancel() -> Result<Value, String> {
     run("a clean file's fsync", &[Op::Create("c"), Op::Fsync("d/x"), Op::Unlink("c")], 1)?;
     run("another file's fsync", &[Op::Create("c"), Op::Append("d/x", 100), Op::Fsync("d/x"), Op::Unlink("c")], 0)?;
     run("a checkpoint between", &[Op::Create("c"), Op::Background, Op::Unlink("c")], 0)?;
-    let edits: Vec<Op> = std::iter::once(Op::Create("c")).chain((0..8).map(|_| Op::Append("c", 512))).chain([Op::Unlink("c")]).collect();
+    let appends = || (0..8).map(|_| Op::Append("c", 512));
+    let edits: Vec<Op> = std::iter::once(Op::Create("c")).chain(appends()).chain([Op::Unlink("c")]).collect();
     // Eight writes' inode edits fold into the create (design 7.3), so the
     // birth tracks 0 of the 8 and the unlink cancels.
+    let folded = counters::FOLDED_EDITS.load(Relaxed);
     run("writes folded into the create", &edits, 1)?;
+    if counters::FOLDED_EDITS.load(Relaxed) - folded != 8 {
+        return Err(format!("{} of 8 writes folded into the create", counters::FOLDED_EDITS.load(Relaxed) - folded));
+    }
+    // A touch is deferred on its own, which ends the fold: the eight writes
+    // after it are deferred inode edits, more than the birth's six, and the
+    // unlink keeps the create (#3635 review).
+    let folded = counters::FOLDED_EDITS.load(Relaxed);
+    let edits: Vec<Op> = [Op::Create("c"), Op::Touch("c")].into_iter().chain(appends()).chain([Op::Unlink("c")]).collect();
+    run("more edits than a birth tracks", &edits, 0)?;
+    if counters::FOLDED_EDITS.load(Relaxed) != folded {
+        return Err("a write after the touch folded into the create".to_string());
+    }
     // Alternate files cancelled among kept ones, then a checkpoint.
     let names: Vec<&'static str> = (0..12).map(|i| path(format!("f{i}"))).collect();
     let mut ops = Vec::new();

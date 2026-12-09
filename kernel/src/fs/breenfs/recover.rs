@@ -11,7 +11,7 @@ use super::{
     ordered::OrderedSet,
 };
 use crate::block::BlockDevice;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 /// Small failure receipt, kept out of the on-disk and syscall error formats.
 pub(crate) struct Failure {
@@ -297,20 +297,8 @@ fn recover_capped(
         }
         // A crash during publication can leave M in just one ring. Restore its
         // companion before orphan reclaim or the caller can publish a commit.
-        #[cfg(any(target_os = "none", target_os = "breenix"))]
-        let mut repaired = [false; 2];
-        for ring in 0..2 {
-            let mut copy = chosen.clone();
-            copy.ring = ring;
-            if !slots.iter().any(|(_, sb)| *sb == copy) {
-                write(commit::slot_block(total, ring, chosen.slot), &copy.encode())?;
-                changed = true;
-                #[cfg(any(target_os = "none", target_os = "breenix"))]
-                {
-                    repaired[ring as usize] = true;
-                }
-            }
-        }
+        let repaired = repair_rings(device, total, &chosen, &slots)?;
+        changed |= repaired.contains(&true);
         if changed {
             device.flush().map_err(|_| Failure::new(Error::EIO, "superblock-flush", None, "durable-repair"))?;
         }
@@ -363,6 +351,27 @@ fn recover_capped(
     Ok(Recovered { superblock: chosen, journal_rejected })
 }
 
+/// Write M's copy into each ring that lacks it; returns which rings were
+/// written. Out of line: the 4 KiB encoding stays off the recovery frame,
+/// which is live on the boot stack under journal replay and orphan reclaim.
+#[inline(never)]
+fn repair_rings(device: &dyn BlockDevice, total: u64, chosen: &Superblock, slots: &[(u64, Superblock)])
+    -> Result<[bool; 2], Failure>
+{
+    let mut repaired = [false; 2];
+    for ring in 0..2 {
+        let mut copy = chosen.clone();
+        copy.ring = ring;
+        if !slots.iter().any(|(_, sb)| *sb == copy) {
+            let block = commit::slot_block(total, ring, chosen.slot);
+            commit::write(device, block, &copy.encode())
+                .map_err(|e| Failure::new(e, "superblock-repair", block, "writable-slot"))?;
+            repaired[ring as usize] = true;
+        }
+    }
+    Ok(repaired)
+}
+
 /// Resume committed orphan work before exposing a writable mount, deleting a
 /// ROOT's orphans whole only when that fits; otherwise they stay recorded
 /// for the mounted writer, and the mount is exposed (DEV-268(1)). Out of
@@ -401,12 +410,11 @@ fn reclaim_orphans(
             1,
         ).map_err(|error| orphan_failure(error.into(), "orphan-scan", "readable-orphan-range"))?.is_empty()
         {
-            let mut files = super::ops::Files::new(DeviceStore(device), &chosen, id, true)
+            let (mut files, mut committer) = orphan_view(device, &chosen, id)
                 .map_err(|error| orphan_failure(orphan_error(error), "orphan-open", "valid-files-view"))?;
             if let Some(readers) = readers {
                 files.set_reuse_bound(readers.reuse_bound.clone());
             }
-            let mut committer = commit::Committer::new(chosen.clone());
             // DEV-268(1): a deletion that does not fit is not attempted. The
             // orphans stay recorded and owed, and the mount is exposed.
             let Some(reclaimed) = files
@@ -420,6 +428,20 @@ fn reclaim_orphans(
         }
     }
     Ok(chosen)
+}
+
+/// The files view and committer one ROOT's orphan deletion runs with, on
+/// the heap. Out of line: built in place, they would stay in
+/// `reclaim_orphans`' frame on the boot stack while the commit runs below.
+#[inline(never)]
+#[allow(clippy::type_complexity)]
+fn orphan_view<'d>(device: &'d dyn BlockDevice, chosen: &Superblock, id: u64)
+    -> Result<(Box<super::ops::Files<'d, DeviceStore<'d>>>, Box<commit::Committer>), super::ops::Error>
+{
+    let files = super::ops::Files::new(DeviceStore(device), chosen, id, true)?;
+    let files = Box::try_new(files).map_err(|_| super::ops::Error::ENOMEM)?;
+    let committer = Box::try_new(commit::Committer::new(chosen.clone())).map_err(|_| super::ops::Error::ENOMEM)?;
+    Ok((files, committer))
 }
 
 /// The evaluation's work and in-kernel heap high-water mark on the serial
