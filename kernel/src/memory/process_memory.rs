@@ -1984,14 +1984,19 @@ impl ProcessPageTable {
             return;
         }
         let leaves = &self.leaves;
+        let owned_root_slots = &self.owned_root_slots;
         let _ = self.walk_mapped_pages(|virt_addr, phys_addr, flags| {
-            if !flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+            let page = virt_addr.as_u64() & !0xfff;
+            // As in the bounded walk: a PROT_NONE leaf keeps its record, and
+            // a supervisor leaf with no record is not this table's to refuse.
+            let user = flags.contains(PageTableFlags::USER_ACCESSIBLE);
+            if !user && !owned_root_slots.contains(((page >> 39) & 0x1ff) as usize) {
                 return;
             }
-            let page = virt_addr.as_u64() & !0xfff;
             let frame = PhysFrame::containing_address(phys_addr);
             match leaves.search(page) {
                 Some(record) => Self::release_leaf_record(record, frame),
+                None if !user => {}
                 None => {
                     crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
                 }
@@ -2066,18 +2071,26 @@ impl ProcessPageTable {
                 continue;
             }
             if shift == 12 || flags.contains(PageTableFlags::HUGE_PAGE) {
-                if flags.contains(PageTableFlags::USER_ACCESSIBLE) {
-                    *frame_budget -= 1;
-                    match self.leaves.search(address) {
-                        Some(record) if shift == 12 => Self::release_leaf_record(
-                            record, PhysFrame::containing_address(entry.addr()),
-                        ),
-                        // Only a matching 4 KiB custody record authorizes
-                        // release; huge descriptors are counted as refusals.
-                        _ => {
-                            crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
-                        },
-                    }
+                // mprotect(PROT_NONE) leaves a leaf present with user access
+                // removed and its custody record intact: the record, not the
+                // permission, authorizes release. A supervisor leaf is looked
+                // up only under a root slot this table owns, and one with no
+                // record is neither released nor refused.
+                let user = flags.contains(PageTableFlags::USER_ACCESSIBLE);
+                if !user && !self.owned_root_slots.contains(((address >> 39) & 0x1ff) as usize) {
+                    continue;
+                }
+                *frame_budget -= 1;
+                match self.leaves.search(address) {
+                    Some(record) if shift == 12 => Self::release_leaf_record(
+                        record, PhysFrame::containing_address(entry.addr()),
+                    ),
+                    _ if !user => {}
+                    // Only a matching 4 KiB custody record authorizes
+                    // release; huge descriptors are counted as refusals.
+                    _ => {
+                        crate::trace_count!(crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED);
+                    },
                 }
             } else {
                 self.leaves.audit.descend(entry.addr().as_u64(), address);
