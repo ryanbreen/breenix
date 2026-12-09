@@ -4259,17 +4259,20 @@ impl<W: Wait> MountState<W> {
         Ok(grant)
     }
     /// A data write to `ino`, whose create this generation's front end holds
-    /// and priced (`front_grant`): `pages` new pages in `runs` runs. The
-    /// checkpoint inserts their EXTENTs in the same preparation as the
-    /// create, on nodes the create's grant priced, so the write adds its
-    /// keys and its allocation's SPACE changes to the generation's bound and
-    /// is granted that increase and its data blocks.
+    /// and priced (`front_grant`): `new_pages` pages the write adds to the
+    /// `pages` the generation holds for the file. The checkpoint inserts
+    /// their EXTENTs in the same preparation as the create, on nodes the
+    /// create's grant priced, so the write adds its keys and its
+    /// allocation's SPACE changes to the generation's bound and is granted
+    /// that increase and its data blocks. The pages the generation already
+    /// held are in the bound from their own writes: adding them again made a
+    /// stream's k-th write pay for k writes' keys (rig check 8).
     fn front_data_grant(&mut self, new_pages: u64, pages: u64, extra: u64, operation: Operation)
         -> Result<DataGrant, AdmissionError>
     {
-        // At most one EXTENT per page, and the two bookends a run keeps.
-        let keys = pages.saturating_add(2);
-        let space = pages.saturating_add(1).saturating_mul(3);
+        // At most one EXTENT per new page, and the two bookends a run keeps.
+        let keys = new_pages.saturating_add(2);
+        let space = new_pages.saturating_add(1).saturating_mul(3);
         let nodes = self.files.front_nodes.len() as u64;
         let (before_keys, before_space) = (self.files.front_keys, self.files.front_space);
         let (after_keys, after_space) = (before_keys.saturating_add(keys), before_space.saturating_add(space));

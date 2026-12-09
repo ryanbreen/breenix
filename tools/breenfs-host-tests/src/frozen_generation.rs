@@ -1884,6 +1884,37 @@ fn a_written_files_inode_edit_is_folded_into_its_deferred_create() {
     }
 }
 
+/// Rig check 8: until the next freeze, the writes to a file the front end
+/// created are priced against the generation's deferred-key bound
+/// (`front_data_grant`, design 7.1). Each write added the file's whole open
+/// page count to that bound rather than the pages it adds, so a stream's
+/// k-th write was charged for k writes' keys. A 1 GiB stream's grants reached
+/// the volume's free space after about 140 MiB and its writer waited for a
+/// publication. A write that adds as many pages as the one before it is
+/// charged as much.
+#[test]
+fn a_front_created_files_stream_is_charged_for_the_pages_each_write_adds() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 380_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let mut node = None;
+    fs.create_open(2, b"stream", NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    let data = vec![0x5a; 64 * 1024];
+    let mut charges = Vec::new();
+    for _ in 0..12 {
+        let before = fs.inner.state.lock().grants.blocks;
+        assert_eq!(fs.write(&node, WriteReq { at: WriteAt::Append, limit: u64::MAX, clear_setid: false }, &data)
+            .unwrap().bytes, data.len());
+        let state = fs.inner.state.lock();
+        assert!(state.files.front_priced(node.ino), "the write left the front end's pricing");
+        charges.push(state.grants.blocks - before);
+    }
+    assert!(charges[11] <= charges[1], "later writes of the stream were charged more: {charges:?}");
+}
+
 /// DEV-307: while N is frozen with front-end unlinks, a tree edit of the open
 /// generation (bbench's rmdir of its sample directory) first settles N's list
 /// onto the scratch fork. The debt that list adds there, each unlink's orphan
