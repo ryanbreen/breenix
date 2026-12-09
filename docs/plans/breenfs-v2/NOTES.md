@@ -931,6 +931,10 @@ against 54 ms. Crash corpus `crash --set full` with started writes on: 11113 che
 and after the two corrections above (rc9 `sim/crash-full-head.txt` and
 `sim/crash-full-head2.txt`, outside the repository).
 
+Rig check 9 (`rig-check-9.md`, 6 pairs): disk.sequential-write 1.096 [1.054, 1.136] before and
+0.984 [0.948, 1.050] after, moved down; sequential-read, fsync and create no change. The
+Breenix side's median fell about 9%, short of the simulator's third.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
