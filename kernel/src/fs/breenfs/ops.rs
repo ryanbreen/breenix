@@ -2939,6 +2939,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             // (DEV-266(2)).
             if service || deferred { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let check = crate::profile::Step::enter(crate::profile::CK_OR_CHECK);
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino));
             let value = btree::search(&self.txn.view(), self.tree(ino).root, k)?.ok_or(Error::EIO)?;
             if !value.is_empty() { return Err(Error::EIO); }
@@ -2954,7 +2956,20 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 }
                 continue;
             }
-            self.delete_inode(ino)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            drop(check);
+            let items = {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let _step = crate::profile::Step::enter(crate::profile::CK_OR_ITEMS);
+                self.range(ino, self.inode_key(ino, 0, 0), self.inode_key(ino, u8::MAX, u64::MAX))?
+            };
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _edit = crate::profile::Step::enter(crate::profile::CK_OR_EDIT);
+            // The inode's items, as delete_inode deletes them.
+            for (item, _) in items {
+                preemption_point();
+                self.delete(ino, item)?;
+            }
             self.delete(ino, k)?;
             // A trim still pending on the file goes with it.
             self.set_trim(ino, None)?;

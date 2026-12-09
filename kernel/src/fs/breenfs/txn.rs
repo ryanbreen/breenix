@@ -915,6 +915,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         }
         let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
             frozen: None, reads: &self.reads, pool: None };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _step = crate::profile::Step::enter(crate::profile::CK_COUNT);
         let r = space::reference(&original, self.original_space, start, length)?
             .ok_or(Error::Invalid)?;
         self.counts.put((start, length), r.refcount).map_err(no_memory)?;
@@ -1712,8 +1714,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             if let Some(promotion) = self.promotion.take() {
                 // First, so a range chosen from promoted space is FREE
                 // in SPACE before a head claims it.
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let _step = crate::profile::Step::enter(crate::profile::CK_SET_PROMOTE);
                 promotion.apply(&mut EditStore { txn: self, tree: 2 }, &mut root)?;
             } else if let Some(change) = self.root_changes.pop_front() {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let _step = crate::profile::Step::enter(crate::profile::CK_SET_ROOTS);
                 let key = |id| Key { object: ROOT_OBJECT, item_type: format::ROOT, offset: id };
                 let mut store = EditStore { txn: self, tree: 2 };
                 match change {
@@ -1726,6 +1732,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 self.base.get().item_work(1)?;
                 self.apply_head(&mut root, extent, head)?;
             } else if !self.staged.is_empty() {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let _step = crate::profile::Step::enter(crate::profile::CK_SET_RUNS);
                 // Promotion during these edits only touches older generations.
                 let mut runs = self.state.quarantine.take_generation(generation)?;
                 let mut staged = core::mem::take(&mut self.staged);
@@ -1749,7 +1757,13 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let mut store = EditStore { txn: self, tree: 2 };
         let quarantine = match head.new {
             Some((kind, crcs)) => {
-                space::claim(&mut store, root, start, length)?;
+                {
+                    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                    let _step = crate::profile::Step::enter(crate::profile::CK_SET_CLAIM);
+                    space::claim(&mut store, root, start, length)?;
+                }
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let _step = crate::profile::Step::enter(crate::profile::CK_SET_REF);
                 if count > 0 {
                     let r = Ref { refcount: count, kind: kind as u8, alloc_generation: generation, crcs };
                     space::put_reference(&mut store, root, start, length, &r)?;
@@ -1768,7 +1782,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 if count == head.before {
                     return Ok(());
                 }
-                let mut r = space::reference(&store, *root, start, length)?.ok_or(Error::Invalid)?;
+                let mut r = {
+                    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                    let _step = crate::profile::Step::enter(crate::profile::CK_SET_READ);
+                    space::reference(&store, *root, start, length)?.ok_or(Error::Invalid)?
+                };
                 if r.refcount != head.before
                     || (count > r.refcount && r.kind == Kind::SpaceNode as u8)
                     || (count < r.refcount && generation < r.alloc_generation)
@@ -1776,6 +1794,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 {
                     return Err(Error::Invalid);
                 }
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let _step = crate::profile::Step::enter(crate::profile::CK_SET_REF);
                 if count == 0 {
                     space::drop_reference(&mut store, root, start, length, head.children)?;
                     !head.children
