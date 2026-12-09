@@ -759,6 +759,17 @@ fn write_does_not_scan_unrelated_inodes() {
 
 #[test]
 fn drain_splits_a_run_across_fragmented_free_space() {
+    drain_fragmented(false);
+}
+
+// A checkpoint's drain stages each run once and places it from that copy
+// (rig check 8); fragmented free space splits the staged run into pieces.
+#[test]
+fn a_staged_checkpoint_run_splits_across_fragmented_free_space() {
+    drain_fragmented(true);
+}
+
+fn drain_fragmented(staged: bool) {
     use disk::{Free, Pending, Ref, BLOCK_SIZE};
     use ops::Files;
 
@@ -888,16 +899,24 @@ fn drain_splits_a_run_across_fragmented_free_space() {
     pages
         .write(0, &bytes, |_, _| unreachable!("whole-page write"))
         .unwrap();
-    // The mount's fsync drains DirtyPages through Files::write before commit.
-    let synced = pages.write_runs(bytes.len() as u64, |off, run| {
-        files
-            .write(&device, ino, off, run, at)
-            .map(|_| ())
-            .map_err(|e| {
-                assert_eq!(e, ops::Error::ENOSPC);
-                errno::Errno(syscall_errno::ENOSPC)
-            })
-    });
+    let refused = |e: ops::Error| {
+        assert_eq!(e, ops::Error::ENOSPC);
+        errno::Errno(syscall_errno::ENOSPC)
+    };
+    let synced = if staged {
+        // A frozen generation's drain stages each run in place.
+        pages.stage_runs_shared(bytes.len() as u64, |off, length, fill| {
+            files
+                .write_checkpoint_filled(&device, ino, off, length, fill, at, true)
+                .map(|_| ())
+                .map_err(refused)
+        })
+    } else {
+        // The mount's fsync drains DirtyPages through Files::write before commit.
+        pages.write_runs(bytes.len() as u64, |off, run| {
+            files.write(&device, ino, off, run, at).map(|_| ()).map_err(refused)
+        })
+    };
     assert_eq!(synced, Ok(()), "fsync drain must fit fragmented FREE space");
     let after = files.fsync(&device, &mut committer).unwrap();
     let extents: Vec<_> = files
@@ -932,5 +951,8 @@ fn drain_splits_a_run_across_fragmented_free_space() {
     read.fill(0);
     assert_eq!(files.read(&device, ino, 0, &mut read).unwrap(), bytes.len());
     assert_eq!(read, bytes);
-    test_image::check(&device.durable_image(), "fragmented-data-runs");
+    test_image::check(
+        &device.durable_image(),
+        if staged { "fragmented-staged-runs" } else { "fragmented-data-runs" },
+    );
 }

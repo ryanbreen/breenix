@@ -865,8 +865,19 @@ fn dev161_op6_drains_more_than_one_batch_of_directory_releases() {
         root.fs.open(ino).unwrap()
     }).collect();
     drop(pins);
-    assert!(crate::vfs::path_cache::release(|| root.fs.release_path_pins().is_ok()),
-        "one op 6 release must consume all queued close notifications");
+    // `release` declines without draining while another test thread
+    // allocates in or releases the process-wide cache; only a release that
+    // ran its drain answers the question.
+    let mut drained = None;
+    while drained.is_none() {
+        crate::vfs::path_cache::release(|| {
+            let complete = root.fs.release_path_pins().is_ok();
+            drained = Some(complete);
+            complete
+        });
+        std::thread::yield_now();
+    }
+    assert_eq!(drained, Some(true), "one op 6 release must consume all queued close notifications");
 }
 
 #[test]
@@ -1610,15 +1621,17 @@ fn topology_retries_leave_main_its_create_race_attempts() {
     assert_eq!(races, 15, "main's 16 attempts, then EAGAIN");
 }
 
-// #3626 review Minor: after a probe read the final name absent, sys_open_from
-// resolves it again once when the create reports EEXIST, or EROFS from a mount
-// that went read-only while the create waited (an existing file still opens).
-// Defect caught: dropping EROFS from the retry, or retrying more than once.
-// Whether sys_open_from asks it is not checked here: the syscall's loop has no
-// host harness, and a scan of its source text passed with the call commented
-// out (#3631 review).
+// #3626 review Minor: OpenRetries::retry_probe, which sys_open_from asks after
+// a probe's create fails, allows one retry for EEXIST, or EROFS from a mount
+// that went read-only while the create waited (an existing file still opens),
+// and the retry ends the probe. Defect caught: dropping EROFS from the retry,
+// or retrying more than once. This checks the helper's state transition only;
+// whether sys_open_from asks it and resolves again is not observed here: the
+// syscall's loop has no host harness, and a scan of its source text passed
+// with the call commented out (#3631 review). Named for what it checks
+// (#3634 review).
 #[test]
-fn a_probe_open_resolves_again_once_after_eexist_or_erofs() {
+fn retry_probe_allows_one_retry_after_eexist_or_erofs() {
     use crate::vfs::open_retries::OpenRetries;
     for errno in [EEXIST, EROFS] {
         let mut probe = true;

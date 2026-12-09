@@ -9,7 +9,7 @@
 use super::btree::NodeStore;
 use super::commit::{self, Committer};
 use super::format::{self, Inode, JournalFields, Superblock, Time, BLOCK_SIZE};
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use super::journal::{self, tag, Reader, Writer};
 use super::ops::{self, Files, SetAttr};
 use crate::block::BlockDevice;
@@ -596,18 +596,30 @@ pub struct Replayed {
     pub next: journal::Cursor,
 }
 
+/// A writable view of `chosen`'s ROOT `root`, on the heap. Out of line:
+/// built in place, the view would stay in the replay's frames, which run on
+/// the boot stack during mount recovery.
+#[inline(never)]
+fn heap_view<'d>(device: &'d dyn BlockDevice, chosen: &Superblock, root: u64)
+    -> Result<Box<Files<'d, commit::DeviceStore<'d>>>, commit::Error>
+{
+    let files = Files::new(commit::DeviceStore(device), chosen, root, true).map_err(ops_error)?;
+    Box::try_new(files).map_err(|_| nomem())
+}
+
 /// Apply the journal of the durable checkpoint `chosen` to a writable view
 /// of it, in memory. There is no view when no entry applies.
+#[allow(clippy::type_complexity)]
 pub fn replay_view<'d>(
     device: &'d dyn BlockDevice,
     chosen: &Superblock,
-) -> Result<(Option<Files<'d, commit::DeviceStore<'d>>>, Replayed), commit::Error> {
+) -> Result<(Option<Box<Files<'d, commit::DeviceStore<'d>>>>, Replayed), commit::Error> {
     let mut done = Replayed { next: cursor(chosen), ..Replayed::default() };
     if chosen.incompat & format::INCOMPAT_JOURNAL == 0 {
         return Ok((None, done));
     }
     let mut skip = supersede(device, chosen)?;
-    let mut files: Option<Files<'d, commit::DeviceStore<'d>>> = None;
+    let mut files: Option<Box<Files<'d, commit::DeviceStore<'d>>>> = None;
     let (end, next) = journal::scan(
         chosen.journal_blocks,
         chosen.fs_uuid,
@@ -620,7 +632,7 @@ pub fn replay_view<'d>(
                 return Ok(false);
             }
             if files.is_none() {
-                files = Some(Files::new(commit::DeviceStore(device), chosen, header.root, true).map_err(ops_error)?);
+                files = Some(heap_view(device, chosen, header.root)?);
             }
             let view = files.as_mut().ok_or(commit::Error::EIO)?;
             let applied = apply_payload(view, device, payload, &mut skip, contained, runs).map_err(ops_error)?;

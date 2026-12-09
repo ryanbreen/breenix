@@ -1884,6 +1884,79 @@ fn a_written_files_inode_edit_is_folded_into_its_deferred_create() {
     }
 }
 
+/// Rig check 8: until the next freeze, the writes to a file the front end
+/// created are priced against the generation's deferred-key bound
+/// (`front_data_grant`, design 7.1). Each write added the file's whole open
+/// page count to that bound rather than the pages it adds, so a stream's
+/// k-th write was charged for k writes' keys. A 1 GiB stream's grants reached
+/// the volume's free space after about 140 MiB and its writer waited for a
+/// publication. A write that adds as many pages as the one before it is
+/// charged as much.
+#[test]
+fn a_front_created_files_stream_is_charged_for_the_pages_each_write_adds() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 380_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let mut node = None;
+    fs.create_open(2, b"stream", NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    let data = vec![0x5a; 64 * 1024];
+    let mut charges = Vec::new();
+    for _ in 0..12 {
+        let before = fs.inner.state.lock().grants.blocks;
+        assert_eq!(fs.write(&node, WriteReq { at: WriteAt::Append, limit: u64::MAX, clear_setid: false }, &data)
+            .unwrap().bytes, data.len());
+        let state = fs.inner.state.lock();
+        assert!(state.files.front_priced(node.ino), "the write left the front end's pricing");
+        charges.push(state.grants.blocks - before);
+    }
+    assert!(charges[11] <= charges[1], "later writes of the stream were charged more: {charges:?}");
+}
+
+/// #3635 review: once a touch has ended a file's fold, a write's inode edit
+/// takes a deferred-list slot. The write reserves it before its page edit,
+/// so a refused allocation returns ENOMEM with the mount writable; reserved
+/// after the page edit, the same refusal failed the mount.
+#[test]
+fn a_write_reserves_its_deferred_slot_before_its_page_edit() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 370_002);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let mut node = None;
+    fs.create_open(2, b"t", NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) }).unwrap();
+    let node = node.unwrap();
+    let request = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(&node, request, &[b'a'; 128]).unwrap().bytes, 128);
+    crate::time::with_unix_time(4_000_000_000, || fs.touch(&node, false));
+    fs.getattr(node.ino).unwrap();
+    let grown = {
+        let mut state = fs.inner.state.lock();
+        assert!(matches!(state.files.front_deferred[..], [Change::Born { .. }, Change::Touch { .. }]),
+            "the touch was not deferred after the folded create");
+        state.files.front_deferred.shrink_to_fit();
+        let len = state.files.front_deferred.len();
+        assert_eq!(state.files.front_deferred.capacity(), len);
+        (2 * len).max(4) * core::mem::size_of::<Change>()
+    };
+    let (refused, reached) = measurement::refuse_allocation(grown, 1, || fs.write(&node, request, &[b'b'; 256]));
+    assert!(reached, "the write did not grow the deferred list");
+    assert!(refused.is_err(), "the write succeeded without its deferred slot");
+    {
+        let state = fs.inner.state.lock();
+        assert!(!state.failed, "the refused deferred slot failed the mount");
+        assert_eq!(state.files.front_inode(node.ino).unwrap().size, 128, "the refused write changed the file");
+    }
+    assert_eq!(fs.write(&node, request, &[b'b'; 256]).unwrap().bytes, 256);
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert_eq!(state.files.files.stored_inode(node.ino).unwrap().size, 256);
+}
+
 /// DEV-307: while N is frozen with front-end unlinks, a tree edit of the open
 /// generation (bbench's rmdir of its sample directory) first settles N's list
 /// onto the scratch fork. The debt that list adds there, each unlink's orphan
@@ -1993,6 +2066,112 @@ fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
     let state = fs.inner.state.lock();
     assert!(!state.failed);
     assert!(state.files.files.lookup(2, b"d").is_err());
+}
+
+/// The scenario above up to N's install: N frozen with front-end unlinks of
+/// directory 2's files, and an N+1 tree edit of directory 2 (`edit`), which
+/// settles N's list onto the fork, so N's share is reserved and N+1's
+/// replay will copy directory 2's node.
+fn frozen_list_settled<T: core::fmt::Debug + Send + 'static>(
+    seed: usize,
+    mode: measurement::ReplayMode,
+    edit: impl FnOnce(&Fs, u64) -> Result<T, Errno> + Send + 'static,
+) -> (Arc<Fs>, Publisher) {
+    let (fs, names, inos, _node) = orphan_backlog_mount(seed, true);
+    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(2).unwrap().attrs;
+        fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    measurement::set_replay_mode(&fs, mode);
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    let editor = fs.clone();
+    let done = on_thread(move || edit(&editor, made));
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the edit waited for N's publication").unwrap();
+    assert!(fs.inner.state.lock().fork_reserved > 0, "the edit did not settle N's list onto the fork");
+    (fs, publisher)
+}
+
+fn on_thread<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
+    let (done_tx, done) = mpsc::channel();
+    thread::spawn(move || { let _ = done_tx.send(run()); });
+    done
+}
+
+/// #3628 review Minor (fix 3): a mkdir while N is frozen takes a
+/// replay-priced grant, which `finish_metadata` keeps whole for its replay's
+/// copies on N's view (directory 2's path among them) while it adds only
+/// the fork's measured debt to the reserved count. Measured against the
+/// reserved count alone, N's landing found those copies short and granted
+/// them a second time.
+#[test]
+fn landing_does_not_charge_again_what_a_replay_priced_grant_holds() {
+    let (fs, publisher) = frozen_list_settled(3_628_000_002, measurement::ReplayMode::Away,
+        |fs, _| fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }));
+    let before = {
+        let state = fs.inner.state.lock();
+        assert!(state.replay_held > 0, "the mkdir's grant was not replay-priced");
+        state.grants.blocks
+    };
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert!(state.pending.is_none() && state.files.log.is_none(), "N's install did not land N+1 on N's view");
+        let debt = state.metadata_debt(state.replay_space, false).unwrap();
+        println!("REPLAY_PRICED debt={debt} reserved={} held={} granted={} before={before}",
+            state.metadata_reserved, state.replay_held, state.grants.blocks);
+        assert_eq!(state.grants.blocks, before, "N's landing charged again what the mkdir's grant holds");
+        assert!(state.grants.blocks >= debt, "N+1 holds {} blocks of grants for a debt of {debt}", state.grants.blocks);
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let state = fs.inner.state.lock();
+    assert!(!state.failed);
+    assert!(state.files.files.lookup(2, b"e").is_ok());
+}
+
+/// #3628 review Minor (fix 3): when N's landing is refused the grant for
+/// N+1's shortfall, a later tree edit's admission collects it, but an N+1
+/// with no tree edit after the landing froze short of it. The next
+/// front-end grant collects it instead.
+#[test]
+fn a_front_end_grant_collects_a_refused_landing_shortfall() {
+    let (fs, publisher) = frozen_list_settled(3_628_000_003, measurement::ReplayMode::Deferred, |fs, made| {
+        let parent = fs.getattr(2)?.attrs;
+        fs.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent })
+    });
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    assert!(fs.inner.state.lock().replaying(), "N's install did not leave N+1's replay to this thread");
+    measurement::refuse_landing_grant(true);
+    let landed = fs.replay_off_lock();
+    measurement::refuse_landing_grant(false);
+    landed.unwrap();
+    let short = {
+        let state = fs.inner.state.lock();
+        assert!(!state.failed && state.pending.is_none() && state.files.log.is_none());
+        let debt = state.metadata_debt(state.replay_space, false).unwrap();
+        println!("REFUSED_LANDING debt={debt} reserved={} granted={} short={}",
+            state.metadata_reserved, state.grants.blocks, state.landed_short);
+        assert!(state.grants.blocks < debt, "the refused landing left N+1 holding its debt");
+        state.landed_short
+    };
+    assert!(short > 0, "the refused landing recorded no shortfall");
+    let mut node = None;
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    fs.create_open(2, b"z", NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) }).unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), 1, "the create did not take the front end");
+        let debt = state.metadata_debt(state.replay_space, false).unwrap();
+        assert!(state.grants.blocks >= debt, "N+1 holds {} blocks of grants for a debt of {debt}", state.grants.blocks);
+        assert_eq!(state.landed_short, 0);
+    }
+    drop(node);
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    assert!(!fs.inner.state.lock().failed);
 }
 
 /// DEV-308(3): while N is frozen, the open generation's own front-end
@@ -2132,6 +2311,40 @@ fn a_reply_across_batches_holds_no_front_end_unlink_and_create_together() {
     assert!(edited && got.len() > 1, "the edits did not run during the listing");
     assert!(!(got.contains(&name(0)) && got.iter().any(|n| n == b"tail")),
         "one reply held a front-end unlink's name and a later create's name");
+}
+
+/// #3628 review Nit: a front-end rename is a namespace edit too. A rename of
+/// a first-batch entry to a fresh name between the batches would otherwise
+/// put both the old name and the new one into one reply.
+#[test]
+fn a_reply_across_batches_holds_no_front_end_rename_source_and_target_together() {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk, true, 362_503);
+    let dir = fs.create(2, b"long", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let name = |i: usize| alloc::format!("{i:04}-{}", "n".repeat(200)).into_bytes();
+    for i in 0..400 {
+        fs.create(dir, &name(i), NewNode::Regular { attrs }).unwrap();
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let editor = fs.clone();
+    let mut edited = false;
+    let mut got = Vec::new();
+    fs.readdir(dir, 0, &mut |entry, _| {
+        if !edited {
+            // The first batch is collected; the next pass has not run.
+            edited = true;
+            editor.rename(dir, &name(0), dir, b"tail", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+            assert_eq!(editor.inner.state.lock().files.front_live(), 1, "the front end did not take the rename");
+        }
+        got.push(entry.name);
+        Ok(true)
+    }).unwrap();
+    assert!(edited && got.len() > 1, "the rename did not run during the listing");
+    assert!(!(got.contains(&name(0)) && got.iter().any(|n| n == b"tail")),
+        "one reply held a front-end rename's old name and its new one");
 }
 
 /// #3625 review Minor: a warm readdir at a directory's end finds no entry,

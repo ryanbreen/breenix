@@ -123,6 +123,13 @@ pub mod measurement {
         })
     }
     std::thread_local! {
+        static LANDING_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    /// While set, `front_landed` on this thread is refused its grant, as
+    /// a full volume or a refused grant-list allocation refuses it.
+    pub fn refuse_landing_grant(refused: bool) { LANDING_REFUSED.with(|cell| cell.set(refused)); }
+    pub(super) fn landing_refused() -> bool { LANDING_REFUSED.with(core::cell::Cell::get) }
+    std::thread_local! {
         static WORKER_START_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     }
     /// While `refused`, `init_service` on this thread fails to start the
@@ -1307,6 +1314,14 @@ struct MountState<W: Wait + 'static> {
     // changes land, and `front_landed` charges what N's installed trees
     // still say is owed.
     fork_reserved: u64,
+    // The blocks of the open generation's replay-priced grants above what
+    // their edits added to `metadata_reserved`: `finish_metadata` keeps such
+    // a grant whole for the replay's copies on N's view, which `front_landed`
+    // then finds in the landed debt (#3628 review).
+    replay_held: u64,
+    // The shortfall `front_landed` was refused a grant for, which the open
+    // generation's next front-end grant collects (`front_owed`).
+    landed_short: u64,
     first_write_space: u64,
     // SPACE funded independently of the FS allocations the scratch log owes.
     replay_space: u64,
@@ -2139,6 +2154,13 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// A change the overlay already shows: its journal record now, its tree
     /// edit at the checkpoint (or at materialization). The room was reserved.
     fn front_defer(&mut self, change: Change) {
+        self.front_journal(&change);
+        self.front_deferred.push(change);
+    }
+    /// A front-end change's journal record, timed and counted by kind for
+    /// the simulator's attribution, whether the change is deferred or
+    /// folded into a deferred create (#3635 review).
+    fn front_journal(&mut self, change: &Change) {
         #[cfg(test)]
         let (start, kind) = (mutation_cost::now(), match change {
             Change::Create { .. } => 0,
@@ -2153,7 +2175,17 @@ impl<W: Wait + 'static> OpenFiles<W> {
             add(&JOURNAL_NS[kind], mutation_cost::now().saturating_sub(start));
             add(&JOURNAL_N[kind], 1);
         }
-        self.front_deferred.push(change);
+    }
+    /// Room for an inode edit of `ino`, which the overlay holds, taken
+    /// before anything changes: the overlay's entry, and a deferred-list
+    /// slot unless the edit folds into the file's create (#3635 review).
+    /// A write takes it before its page edit, which no step undoes.
+    fn front_reserve_edit(&mut self, ino: u64) -> Result<(), ops::Error> {
+        self.front.as_mut().ok_or(ops::Error::EINVAL)?.reserve(0, 1).map_err(|_| ops::Error::ENOMEM)?;
+        if self.front_born_alone(ino).is_none() {
+            self.front_deferred.try_reserve(1).map_err(|_| ops::Error::ENOMEM)?;
+        }
+        Ok(())
     }
     /// A name's inode number for a front-end operation that checked the
     /// directory under the same lock: the overlay, then the tree's bucket.
@@ -2482,7 +2514,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// keeps one change per file a create, a write and a close make, rather
     /// than two, and the journal still takes the edit's own record.
     fn front_put_inode(&mut self, ino: u64, before: Inode, inode: Inode) -> Result<(), ops::Error> {
-        self.front_reserve(0, 1)?;
+        self.front_reserve_edit(ino)?;
         if let Some(index) = self.front_born_alone(ino) {
             let entry = &mut self.front_deferred[index];
             match entry {
@@ -2496,9 +2528,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
             self.front.as_mut().ok_or(ops::Error::EINVAL)?.set_inode(ino, inode);
             super::front::counters::add(&super::front::counters::INODE_EDITS, 1);
             super::front::counters::add(&super::front::counters::FOLDED_EDITS, 1);
-            if let Some(journal) = self.journal.as_mut() {
-                Change::Inode { ino, before, after: inode }.journal(journal);
-            }
+            self.front_journal(&Change::Inode { ino, before, after: inode });
             return Ok(());
         }
         let position = self.front_deferred.len();
@@ -2618,7 +2648,9 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// The stored bytes are planned exactly, so the edit draws its value from the plan.
     fn prepare_inode(&mut self, ino: u64, inode: Inode) -> Result<ops::Prepared, ops::Error> {
         if self.front_inode(ino).is_some() {
-            // The overlay stores it (`put_prepared_inode`): an empty plan.
+            // The overlay stores it (`put_prepared_inode`): an empty plan,
+            // and the overlay's room for it.
+            self.front_reserve_edit(ino)?;
             return self.files.prepare(|_| Ok(())).map(|((), prepared)| prepared);
         }
         self.files.prepare(|files| files.put_inode(ino, inode)).map(|((), prepared)| prepared)
@@ -3860,7 +3892,12 @@ impl<W: Wait> MountState<W> {
     /// without that node, and N+1's replay copied it in N+1's own
     /// transaction (#3628 review Minor), so the shortfall against the
     /// landed debt, up to the share, is charged here; N+1 does not freeze
-    /// with grants short of it. Refused, the next admission collects it.
+    /// with grants short of it. The shortfall is measured against what N+1
+    /// holds for that debt: the reserved count and the replay-priced grants'
+    /// blocks above it (`replay_held`), which priced the replay's copies on
+    /// N's view (#3628 review). Refused, the shortfall is recorded
+    /// (`landed_short`) for N+1's next front-end grant to collect; a tree
+    /// edit's admission collects it through the reserved count.
     /// The landed debt is priced as an admission prices it, with the
     /// orphans' cleanup under N's installed trees' topology bound, since
     /// the share holds the open list's orphans at the fork's per-orphan
@@ -3876,13 +3913,48 @@ impl<W: Wait> MountState<W> {
             return;
         }
         let Ok(debt) = self.metadata_debt(self.replay_space, false) else { return; };
-        let short = debt.saturating_sub(self.metadata_reserved).min(share);
-        if short == 0 || self.grants.try_reserve(1).is_err() {
+        let short = self.uncovered(debt).min(share);
+        if short == 0 {
             return;
         }
-        if let Ok(grant) = self.reserve_blocks(short, Operation::Allocate) {
-            self.grants.push(grant);
-            self.metadata_reserved += short;
+        #[cfg(test)]
+        let refused = measurement::landing_refused();
+        #[cfg(not(test))]
+        let refused = false;
+        let grant = match self.grants.try_reserve(1) {
+            Ok(()) if !refused => self.reserve_blocks(short, Operation::Allocate).ok(),
+            _ => None,
+        };
+        match grant {
+            Some(grant) => {
+                self.grants.push(grant);
+                self.metadata_reserved += short;
+            }
+            None => self.landed_short = short,
+        }
+    }
+    /// The part of the open transaction's `debt` the open generation's grants
+    /// do not hold: neither the reserved count nor the replay-priced grants'
+    /// blocks above it.
+    fn uncovered(&self, debt: u64) -> u64 {
+        debt.saturating_sub(self.metadata_reserved.saturating_add(self.replay_held))
+    }
+    /// What a front-end grant adds for a landing shortfall `front_landed` was
+    /// refused (`landed_short`): what of it the open debt still leaves
+    /// uncovered, since a tree edit's admission since then may have
+    /// collected it. A refused read of the debt adds 0 blocks and leaves the
+    /// shortfall for the next grant.
+    fn front_owed(&mut self) -> u64 {
+        if self.landed_short == 0 {
+            return 0;
+        }
+        match self.metadata_debt(self.replay_space, false) {
+            Ok(debt) => {
+                let owed = self.uncovered(debt).min(self.landed_short);
+                if owed == 0 { self.landed_short = 0; }
+                owed
+            }
+            Err(_) => 0,
         }
     }
     fn metadata_blocks(estimate: Estimate, space: u64) -> Result<u64, Errno> {
@@ -4211,7 +4283,10 @@ impl<W: Wait> MountState<W> {
     /// `born`, a create's new inode number, is priced with the next
     /// FRONT_INODE_RUN numbers in one walk when the priced run does not hold
     /// it and ends where it starts (the numbers are handed out in order);
-    /// otherwise it is walked as one more object.
+    /// otherwise it is walked as one more object. A landing shortfall
+    /// `front_landed` was refused is collected first (`front_owed`), so a
+    /// generation with no tree edit after its landing does not freeze
+    /// short of it (#3628 review).
     fn front_grant(&mut self, keys: u64, objects: &[u64], born: Option<u64>, operation: Operation)
         -> Result<Grant, AdmissionError>
     {
@@ -4251,7 +4326,17 @@ impl<W: Wait> MountState<W> {
         let space = self.files.front_space;
         let blocks = self.front_budget(after_keys, after_nodes, space)?
             .saturating_sub(self.front_budget(before_keys, before_nodes, space)?);
-        self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+        // A landing shortfall is the generation's whatever this operation
+        // does, so it is a grant of its own, retained now; a refusal sends
+        // the operation to the full path, whose admission collects it.
+        let owed = self.front_owed();
+        self.grants.try_reserve(1 + usize::from(owed != 0)).map_err(|_| Errno(ENOMEM))?;
+        if owed != 0 {
+            let collected = self.reserve_blocks(owed, Operation::Allocate)?;
+            self.grants.push(collected);
+            self.metadata_reserved += owed;
+            self.landed_short = 0;
+        }
         let grant = self.reserve_blocks(blocks, operation)?;
         // The grant is given: the objects and nodes are this generation's.
         for addr in fresh { self.files.front_nodes.insert_reserved(addr); }
@@ -4265,17 +4350,20 @@ impl<W: Wait> MountState<W> {
         Ok(grant)
     }
     /// A data write to `ino`, whose create this generation's front end holds
-    /// and priced (`front_grant`): `pages` new pages in `runs` runs. The
-    /// checkpoint inserts their EXTENTs in the same preparation as the
-    /// create, on nodes the create's grant priced, so the write adds its
-    /// keys and its allocation's SPACE changes to the generation's bound and
-    /// is granted that increase and its data blocks.
+    /// and priced (`front_grant`): `new_pages` pages the write adds to the
+    /// `pages` the generation holds for the file. The checkpoint inserts
+    /// their EXTENTs in the same preparation as the create, on nodes the
+    /// create's grant priced, so the write adds its keys and its
+    /// allocation's SPACE changes to the generation's bound and is granted
+    /// that increase and its data blocks. The pages the generation already
+    /// held are in the bound from their own writes: adding them again made a
+    /// stream's k-th write pay for k writes' keys (rig check 8).
     fn front_data_grant(&mut self, new_pages: u64, pages: u64, extra: u64, operation: Operation)
         -> Result<DataGrant, AdmissionError>
     {
-        // At most one EXTENT per page, and the two bookends a run keeps.
-        let keys = pages.saturating_add(2);
-        let space = pages.saturating_add(1).saturating_mul(3);
+        // At most one EXTENT per new page, and the two bookends a run keeps.
+        let keys = new_pages.saturating_add(2);
+        let space = new_pages.saturating_add(1).saturating_mul(3);
         let nodes = self.files.front_nodes.len() as u64;
         let (before_keys, before_space) = (self.files.front_keys, self.files.front_space);
         let (after_keys, after_space) = (before_keys.saturating_add(keys), before_space.saturating_add(space));
@@ -4475,6 +4563,9 @@ impl<W: Wait> MountState<W> {
             self.replay_space = space;
             self.first_write_space = self.first_write_space.max(space);
             self.metadata_reserved += retained;
+            if replay_space.is_some() {
+                self.replay_held = self.replay_held.saturating_add(grant.blocks() - retained);
+            }
             if grant.blocks() != 0 { self.grants.push(grant); }
             else { self.reservations.release(grant); }
             // E24 coordinator ledger 558(x2): request background publication
@@ -5085,8 +5176,9 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
                 Err(ops::Error::ENOENT) => continue,
                 Err(e) => return Err(errno(e)),
             };
-            node.pages.write_runs_shared(inode.size, |offset, bytes| {
-                files.write_checkpoint(device, ino, offset, bytes, inode.mtime, self.credits.is_some()).map_err(errno)?;
+            node.pages.stage_runs_shared(inode.size, |offset, length, fill| {
+                files.write_checkpoint_filled(device, ino, offset, length, fill, inode.mtime, self.credits.is_some())
+                    .map_err(errno)?;
                 Ok(())
             })?;
             inode.nblocks = files.inode(ino).map_err(errno)?.nblocks;
@@ -5805,6 +5897,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 grants: Grants::default(),
                 metadata_reserved: 0,
                 fork_reserved: 0,
+                replay_held: 0,
+                landed_short: 0,
                 first_write_space: 0,
                 replay_space: 0,
                 drain_growth: 0,
@@ -9344,6 +9438,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             });
         state.metadata_reserved = 0;
         state.fork_reserved = 0;
+        state.replay_held = 0;
+        state.landed_short = 0;
         state.first_write_space = 0;
         state.replay_space = 0;
         let unchanged = state.fresh && dirty_blocks == 0;

@@ -54,11 +54,11 @@ fn line_violations(binary: bool, line: &str) -> Vec<String> {
     }
     // RS1 and RS2 are by design the writer's recovery-service verdict
     // (src/recovery_space.rs, DEV-225(4a) and DEV-246(4)). The binary may
-    // declare that one module and call it by path. It may not re-export it,
-    // and the format checks under src/check may not name it at all: the
-    // binary's declaration would otherwise let them reach the writer's code
-    // as `crate::recovery_space`.
-    if code.contains("recovery_space") && (!binary || code.contains("use ")) {
+    // declare that one module and call it by path. It may not re-export it
+    // (`use_violations`), and the format checks under src/check may not name
+    // it at all: the binary's declaration would otherwise let them reach the
+    // writer's code as `crate::recovery_space`.
+    if code.contains("recovery_space") && !binary {
         violations.push("names the writer's recovery_space module".to_string());
     }
     if code.contains("#[path") {
@@ -73,6 +73,48 @@ fn line_violations(binary: bool, line: &str) -> Vec<String> {
     violations
 }
 
+/// The `use` declarations in `text`, each from its keyword to its `;` across
+/// lines, with comments removed, and the line each starts on. A declaration
+/// split over lines (`pub(crate) use crate::{` then `recovery_space as
+/// verdict,`) is one declaration here (#3634 review).
+fn use_declarations(text: &str) -> Vec<(usize, String)> {
+    let code = text.lines().map(code_of).collect::<Vec<_>>().join("\n");
+    let bytes = code.as_bytes();
+    let mut declarations = Vec::new();
+    let mut from = 0;
+    while let Some(i) = code[from..].find("use") {
+        let at = from + i;
+        from = at + "use".len();
+        let word_start = at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+        let word_end = bytes.get(from).is_some_and(|b| b.is_ascii_whitespace());
+        if !(word_start && word_end) {
+            continue;
+        }
+        let end = code[at..].find(';').map_or(code.len(), |n| at + n + 1);
+        declarations.push((code[..at].matches('\n').count() + 1, code[at..end].to_string()));
+        from = end;
+    }
+    declarations
+}
+
+/// Why `text`, one checker source, reaches beyond the shared primitives:
+/// each line's violations, and in the binary a `use` declaration that
+/// re-exports the writer's recovery verdict.
+fn source_violations(binary: bool, text: &str) -> Vec<(usize, String)> {
+    let mut violations = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        violations.extend(line_violations(binary, line).into_iter().map(|why| (n + 1, format!("{why}: {line}"))));
+    }
+    if binary {
+        for (line, declaration) in use_declarations(text) {
+            if declaration.contains("recovery_space") {
+                violations.push((line, format!("re-exports the writer's recovery_space module: {declaration}")));
+            }
+        }
+    }
+    violations
+}
+
 #[test]
 fn checker_sources_use_only_shared_primitives() {
     let files = checker_sources();
@@ -81,10 +123,8 @@ fn checker_sources_use_only_shared_primitives() {
     for file in &files {
         let binary = file.ends_with(BINARY);
         let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
-        for (n, line) in text.lines().enumerate() {
-            for why in line_violations(binary, line) {
-                violations.push(format!("{}:{}: {why}: {line}", file.display(), n + 1));
-            }
+        for (line, why) in source_violations(binary, &text) {
+            violations.push(format!("{}:{line}: {why}", file.display()));
         }
     }
     assert!(violations.is_empty(), "checker reaches beyond the shared primitives:\n{}", violations.join("\n"));
@@ -96,10 +136,14 @@ fn checker_sources_use_only_shared_primitives() {
 fn recovery_verdict_exemption_stays_in_the_binary() {
     let declaration = "#[path = \"../recovery_space.rs\"]";
     let call = "        if let Some(f) = crate::recovery_space::finding(path) {";
-    assert!(line_violations(true, declaration).is_empty());
-    assert!(line_violations(true, "recovery_space::finding(&image)").is_empty());
-    assert!(!line_violations(true, "pub use recovery_space as verdict;").is_empty());
-    assert!(!line_violations(false, declaration).is_empty());
-    assert!(!line_violations(false, call).is_empty());
-    assert!(!line_violations(false, "use crate::recovery_space as verdict;").is_empty());
+    assert!(source_violations(true, declaration).is_empty());
+    assert!(source_violations(true, "recovery_space::finding(&image)").is_empty());
+    assert!(source_violations(true, "use crate::check; // recovery_space is called by path").is_empty());
+    assert!(!source_violations(true, "pub use recovery_space as verdict;").is_empty());
+    // #3634 review: the same re-export split over lines.
+    let split = "pub(crate) use crate::{\n    recovery_space as verdict,\n    check,\n};";
+    assert_eq!(source_violations(true, split).iter().map(|(line, _)| *line).collect::<Vec<_>>(), [1]);
+    assert!(!source_violations(false, declaration).is_empty());
+    assert!(!source_violations(false, call).is_empty());
+    assert!(!source_violations(false, "use crate::recovery_space as verdict;").is_empty());
 }
