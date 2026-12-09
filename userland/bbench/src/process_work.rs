@@ -1,5 +1,5 @@
 use crate::{Metrics, Phases};
-use bu_sys::bench::{fork_exec_wait, settle_reclamation, ReclaimObservation};
+use bu_sys::bench::{await_reclamation, fork_exec_wait, settle_reclamation, ReclaimObservation};
 use std::io;
 use std::path::Path;
 use std::time::Instant;
@@ -48,9 +48,10 @@ pub fn fork_exec(
     // When the count did not move, each child's spaces were retired in its own
     // exit or exec before wait4 could reap it (`retire_own_space` in the
     // kernel's process_task.rs), so the last wait4 ends the work. Otherwise
-    // the window runs on to `reclaim outstanding=0` (RIG.md, fork-exec).
+    // the window runs on until no receipt is outstanding, polled without a
+    // sleep so it ends at the last settle (RIG.md, fork-exec).
     let (observation, reclaim_ns) = if deferred {
-        let observation = settle_reclamation()?;
+        let observation = await_reclamation()?;
         (observation, phases.advance("reclaim", &mut phase))
     } else {
         (ReclaimObservation::default(), 0)

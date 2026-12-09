@@ -135,6 +135,9 @@ pub enum ProcEntryType {
     /// /proc/breenix/frames - allocated physical frames by allocation site
     Frames,
     Kmem,
+    /// /proc/breenix/reclaim - retirement receipts not yet settled, without
+    /// the frame census `frames` takes
+    Reclaim,
     /// /proc/breenix/waits - the profiling kernel's wait census
     #[cfg(all(target_arch = "aarch64", feature = "profile"))]
     Waits,
@@ -263,6 +266,7 @@ impl ProcEntryType {
             ProcEntryType::PageCache => "pagecache",
             ProcEntryType::Frames => "frames",
             ProcEntryType::Kmem => "kmem",
+            ProcEntryType::Reclaim => "reclaim",
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             ProcEntryType::Waits => "waits",
             ProcEntryType::WindowPipeline => "window-pipeline",
@@ -361,6 +365,7 @@ impl ProcEntryType {
             ProcEntryType::PageCache => "/proc/breenix/pagecache",
             ProcEntryType::Frames => "/proc/breenix/frames",
             ProcEntryType::Kmem => "/proc/breenix/kmem",
+            ProcEntryType::Reclaim => "/proc/breenix/reclaim",
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             ProcEntryType::Waits => "/proc/breenix/waits",
             ProcEntryType::WindowPipeline => "/proc/breenix/window-pipeline",
@@ -459,6 +464,7 @@ impl ProcEntryType {
             ProcEntryType::MappingCache => 225,
             ProcEntryType::Frames => 203,
             ProcEntryType::Kmem => 226,
+            ProcEntryType::Reclaim => 229,
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             ProcEntryType::Waits => 228,
             ProcEntryType::PageCache => 227,
@@ -629,6 +635,7 @@ pub fn init() {
         Ext2,
         Frames,
         Kmem,
+        Reclaim,
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         Waits,
         PageCache,
@@ -945,7 +952,7 @@ fn breenix_counter_file(entry: &ProcEntryType) -> bool {
     if matches!(entry, ProcEntryType::Waits) {
         return true;
     }
-    matches!(entry, ProcEntryType::Kmem | ProcEntryType::PageCache)
+    matches!(entry, ProcEntryType::Kmem | ProcEntryType::PageCache | ProcEntryType::Reclaim)
 }
 
 /// Whether `entry` lives inside a screen console directory rather than in
@@ -1173,6 +1180,13 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             Ok(report.into_bytes())
         }
         ProcEntryType::Frames => generate_frames().map(String::into_bytes),
+        // One atomic load: a waiter can poll it without PM or the frame
+        // census (bbench fork-exec, RIG.md).
+        ProcEntryType::Reclaim => render(format_args!(
+            "outstanding {}\n",
+            crate::process::process::retirement_receipts_outstanding()
+        ))
+        .map(String::into_bytes),
         ProcEntryType::PageCache => {
             use core::fmt::Write;
             let mut report = Text::with_capacity(32 * 40)?;

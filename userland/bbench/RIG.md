@@ -462,7 +462,7 @@ Rows added by DEV-311(4):
   execve and wait4 on both guests, and its timer runs to the end of the
   children's reclamation on both. Linux reaps the exited child at
   [wait4](https://man7.org/linux/man-pages/man2/waitpid.2.html), so its
-  sample ends at the last wait4 (then a failed open of `/proc/breenix/frames`,
+  sample ends at the last wait4 (then a failed open of `/proc/breenix/reclaim`,
   which Linux lacks). On ARM64 Breenix, an exit or exec retires the space it
   gives up on its own CPU, and an exit does so before the row is a zombie its
   parent can reap (`retire_own_space`); a space it cannot retire there goes to
@@ -473,13 +473,31 @@ Rows added by DEV-311(4):
   (`census_read_ns`). If the count did not move, no child's space reached the
   queue, each was retired before its parent reaped it, and the sample ends at
   the last wait4. If it moved (`reclaim_deferred` 1, `reclaim_queued` the
-  difference), the timer resumes after the read and runs, as before, until
-  `/proc/breenix/frames` reports `reclaim outstanding=0`. That `reclaim` phase
-  includes the observer's reads and poll sleeps: the drain runs on other CPUs
-  while a read scans physical frames (`reclaim_read_ns`), so the reads stay
-  timed. A cumulative count is needed because a receipt the drain retires
-  between the last wait4 and a census read would leave `outstanding=0` at the
-  read with its reclamation after the timer's end. x86-64 Breenix still queues
+  difference), the timer resumes after the read and runs until no retirement
+  receipt is outstanding. A cumulative count is needed because a receipt the
+  drain retires between the last wait4 and a census read would leave
+  `outstanding=0` at the read with its reclamation after the timer's end.
+
+  **The timed wait ends at the last settle (version 4).** The kernel keeps the
+  receipts not yet settled as one count, changed beside each row's own count
+  (`note_receipt_created`, `settle_retirement_receipt`, and a row dropped while
+  still counting), so it equals the `reclaim outstanding` sum that
+  `/proc/breenix/frames` takes under the process lock. A settle follows the
+  drain's freeing of that receipt's frames and stores with Release, so a read
+  of 0 means the frames are free. `/proc/breenix/reclaim` prints the count
+  from one atomic load. The probe reads it in a loop with no sleep and yields
+  between reads (`await_reclamation`), so a drain queued on the probe's CPU
+  runs there, and the yield returns at once when no thread is queued. The window
+  therefore ends within one read and yield of the settle that emptied the
+  queue. Version 3 read the frame census and slept 1 ms between reads. In the
+  42 deferred samples of the warm-up sitting (`wu-head-411fb305f`) a census
+  read took a median 514 µs and the median wait was one read, so most of that
+  `reclaim` phase timed the observer's own scan, and a sample that needed a
+  second read added a 1 ms sleep and another scan: costs only Breenix paid.
+  The reads and yields stay inside the timer, since they are how the wait
+  observes Breenix's work (`reclaim_polls`, `reclaim_read_ns`). The boundary `/proc/stat` read stays outside the timer on
+  both guests, as in version 3. Linux's timed wait is unchanged: one failed
+  open in a `/proc/breenix` it lacks, after its last wait4. x86-64 Breenix still queues
   each exit's space, so its samples keep the timed wait. Both guests settle
   untimed before the sample, so earlier work stays out of it.
 - Phase marks retain `/proc/stat` in the receipt's `phases`. Adjacent phases
@@ -529,6 +547,9 @@ small-files-sync results used the sum of the four phase timers. Version 3
 takes fork-exec's boundary `/proc/stat` read out of the timer on both guests
 and ends a Breenix sample at the last wait4 when `reclaim_queued` did not move;
 version 2 timed that read and waited on `/proc/breenix/frames` in each sample.
+Version 4 ends a deferred Breenix sample's wait at the last settle, polling
+`/proc/breenix/reclaim` without a sleep, where version 3 polled the frame census
+once a millisecond.
 Comparisons across these versions measure changes to the instrument.
 
 ```sh
