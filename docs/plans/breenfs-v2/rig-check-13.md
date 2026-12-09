@@ -174,6 +174,37 @@ disk.walk-teardown, predicted no change or down, shows no change: its teardown C
 and its intervals overlap at 2.692-2.697. disk.create, disk.fsync and disk.sequential-write held,
 as predicted. The prediction that no row moves up failed: disk.sequential-read moved up.
 
+## Re-measure after main's lock fix (DEV-321(4))
+
+Main's #3663 (`SpinLock` for directory descriptors, kernel only) was merged into the branch
+(65c13e1a9). One hold of the lock, starting 05:59 ET. Before: origin/main 1d6c63639
+(detached worktree), run `dev321-sync2-before-1d6c63639-20261209-a`. After: 65c13e1a9, run
+`dev321-sync2-after-65c13e1a9-20261209-a`. Each half is one paired run with its own Linux guest,
+cases sequential and small-files, 6 pairs at round size 4, 24 matched samples per row, both
+series recorded with `vigil-cli breenix bench record`. The image and bbench probes are the ones
+`build-breenix` built at d6c882be4 (the commits since change only kernel, docs and tests), and
+each half boots its own tree's kernel.
+
+| row | before | after | verdict |
+|---|---|---|---|
+| disk.sequential-read | 0.955 [0.863, 1.009] | 0.955 [0.924, 0.974] | no change |
+| disk.small-files-sync | 2.320 [2.115, 2.469] | 1.966 [1.762, 2.208] | no change |
+| disk.sequential-write | 1.097 [1.016, 1.175] | 1.063 [0.898, 1.176] | no change |
+| disk.create | 1.192 [1.163, 1.266] | 1.182 [1.125, 1.324] | no change |
+
+The sequential-read move of the first sitting did not reproduce. In this sitting both guests'
+reads were slower in the after half (Breenix median 41.07 to 46.86 ms, Linux 43.47 to 49.04 ms)
+and the paired median held at 0.955. By code reading, a writable mount's read goes through
+`file_map::read_cached` and the atime `touch`, which records atomics only; neither reaches
+orphan reclaim or settlement. With the second sitting's read times moving together on both
+guests and the paired median unchanged, the first sitting's move is not reproduced at this
+head; this sitting gives no sign of a cause in the diff.
+
+disk.small-files-sync fell by about the same amount as in the first sitting (0.354 against
+0.345), and the sync's guest CPU fell from 108.5 to 89.0 ms (median of 24), but the intervals
+overlap at 2.115-2.208, so by the rule this sitting shows no change. Its after-half round ratios
+are 1.921, 1.710, 1.814, 2.011, 2.380 and 2.037; round 5 widens the interval.
+
 ## Gate
 
 The ARM64 service-sequence gate at the merged head (d99890a6b, with main cf87bf0d0) stopped in
@@ -182,7 +213,8 @@ kernel/src/syscall/open_directory.rs, which main's #3656 added; origin/main hold
 check refuses it there too, and this branch does not touch that file. The gate then ran one boot on the max profile
 at d6c882be4, the sitting's head, before main's merge: the structure preflight passed 109/109,
 the boot had 0 boot-test failures, and the gate passed. The merge of cf87bf0d0 touches VFS,
-namei, syscall, descriptor and profile-slot paths, none of them BreenFS paths.
+namei, syscall, descriptor and profile-slot paths, none of them BreenFS paths. Main's #3663
+replaced that raw lock; the gate on this branch's head after merging it is reported in the PR.
 
 ## Tests and checks
 
