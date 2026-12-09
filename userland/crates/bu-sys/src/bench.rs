@@ -149,7 +149,7 @@ pub fn settle_reclamation() -> io::Result<ReclaimObservation> {
         };
         observation.polls += 1;
         // The manager's outstanding count covers queued, parked and in-flight
-        // receipts. A queue census by itself could mistake an active drain for zero.
+        // receipts. A queue-only census can miss an active drain.
         let outstanding = report
             .lines()
             .find_map(|line| line.strip_prefix("reclaim outstanding="))

@@ -421,7 +421,7 @@ Rows added by DEV-311(4):
 - `process.fork-exec` runs 100 children with raw clone (fork semantics),
   execve and wait4 on both guests. After the batch, Breenix can still have
   address-space retirement receipts. The timer includes the drain, observed via
-  `/proc/breenix/frames` until the outstanding count reaches zero. Linux reaps
+  `/proc/breenix/frames` until it reports `reclaim outstanding=0`. Linux reaps
   the exited child at [wait4](https://man7.org/linux/man-pages/man2/waitpid.2.html)
   and has no such proc entry. The `reclaim` phase includes the observer's reads
   and poll sleeps. The receipt reports `reclaim_read_ns` because the existing

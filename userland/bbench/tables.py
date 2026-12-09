@@ -164,8 +164,8 @@ TABLE_OF = {
     "network.bsync-upload": None,
 }
 
-# Only legacy receipts use these measurements. A versioned receipt missing
-# the replacement timer must never silently fall back to the old one.
+# Only legacy receipts use these measurements. A newer receipt requires
+# the replacement timer.
 LEGACY_FIELDS = {
     ("fork_exec_ns",): ("wall_ns",),
     ("small_files_sync_ns",): ("create_ns", "stat_ns", "unlink_ns", "sync_ns"),
