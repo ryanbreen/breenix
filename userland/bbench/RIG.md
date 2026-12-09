@@ -264,6 +264,46 @@ had median matched dispatch gaps of 5.71 s and 5.55 s when Linux led and
 3.37 s to 7.42 s. Use smaller rounds or fewer cases when a shorter gap matters,
 and compare timestamps for the same case and sample ordinal.
 
+### Resume warm-up
+
+After each QMP resume, a guest runs `--warmup` untimed samples (default 3) of
+each row before that row's timed samples in the round, the same count on both
+guests and in each pair (`test_rig.ResumeWarmup`). Their receipts go to `<system>/warmup/` in the run
+directory, which no series or paired ratio reads. The self-host builds, the
+Cargo no-op row (whose seed build is already its warm-up) and the host-driven
+network case take no warm-up samples. The sidecars record the count
+(`resumeWarmup` on both, `paired.warmupSamples` on Breenix's), and the series
+note gives it after the paired note.
+
+The count comes from where each sample sits in its round
+(`python3 userland/bbench/resume_warmup.py RUN ...`): each successful sample
+over its round's median for the case's row, by position from the case's first
+sample in the round. A guest that goes second in a pair was paused through the
+other guest's round; one that leads ran the round before it (except in pair 1,
+where both resume from the pause that follows setup). Over 21 paired
+sittings of 9 December before this change (fork-exec, file-map, fsync and
+sequential among their first rows), the medians were:
+
+| Rounds | Row, first in its round | Position 1 | 2 | 3 | 4 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Breenix second (14) | `process.fork-exec` | 1.62 | 1.26 | 1.01 | 1.03 |
+| Breenix in pair 1 (8) | `process.fork-exec` | 1.54 | 1.26 | 1.12 | 0.97 |
+| Breenix second (6) | `memory.driver-map-touch` | 1.33 | 1.19 | 1.32 | 1.12 |
+| Breenix in pair 1 (7) | `disk.sequential-write` | 1.15 (max 2.15) | 1.02 (max 1.88) | 1.02 (max 1.77) | 0.99 |
+| Linux second (20) | `process.fork-exec` | 1.05 (max 1.71) | 1.00 (max 1.44) | 1.02 | 1.00 |
+| Linux in pair 1 (7) | `disk.sequential-write` | 1.23 | 0.99 | 1.02 (max 2.02) | 1.01 |
+| Either guest leading, each first row | | 0.94 to 1.04 | 0.97 to 1.02 | 0.98 to 1.00 | 0.99 to 1.02 |
+
+A row that is not first in its round sits close to its median after position
+1 on a guest that already ran a row since the resume: memory.anonymous-touch-descending
+runs 1.01 to 1.09 at position 1 and 1.00 to 1.03 at position 2 in pairs after
+the first, and getpid 1.00 to 1.01. Pair 1 is slower for longer (Breenix's
+anonymous-touch-descending 1.53 and 1.09 at positions 1 and 2, Linux's 1.09, 1.08
+and 1.06 at 1 to 3). Three warm-up samples cover the first three positions,
+where the fork-exec rows sit above their round medians.
+`memory.driver-map-touch` stays above 1.1 one position longer in 6 rounds; the
+rig keeps a single count rather than fit one to each row (`RESUME_WARMUP` in `rig.py`).
+
 An all-rows paired headline uses a round size of at least 5, so a round's
 samples cover lead-order noise (DEV-273(3)). Round size 1 is for quick checks
 only: with one sample per round, lead order shows in the pair ratios.

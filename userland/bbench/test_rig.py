@@ -99,6 +99,43 @@ class AlternatingSchedule(unittest.TestCase):
         ])
 
 
+class ResumeWarmup(unittest.TestCase):
+    """After each resume, each guest runs the same untimed warm-up samples of a row
+    before that row's timed samples, and no series reads them (RIG.md, "Resume warm-up")."""
+
+    def test_each_resumed_guest_warms_each_row_before_its_timed_samples(self):
+        bench = rig.Rig.__new__(rig.Rig)
+        bench.args = SimpleNamespace(count=2, round_size=2, warmup=2, run="sit")
+        bench.tcp_counters = bench.facts = mock.Mock()
+        bench.guests = {system: mock.Mock() for system in rig.SYSTEMS}
+        events = []
+        bench.sample = lambda case, number, system: events.append((case, number, system))
+        bench.bbench = lambda system, name, words, **_: (
+            events.append((name, system)) or {"sample": name, "error": None})
+        bench.workload = mock.Mock(return_value=["getpid"])
+        with tempfile.TemporaryDirectory() as temp:
+            bench.out = {system: Path(temp) / system for system in rig.SYSTEMS}
+            for directory in bench.out.values():
+                directory.mkdir()
+            bench.run_paired(["getpid", "bld", "bcc"])
+
+            def round_of(system, pair, numbers):
+                return [(f"sit-getpid-warmup-{pair}-1", system), (f"sit-getpid-warmup-{pair}-2", system),
+                        *[("getpid", number, system) for number in numbers]]
+
+            self.assertEqual(events, [
+                *round_of("linux", 1, (1, 2)), ("bld", 1, "linux"), ("bld", 2, "linux"),
+                ("bcc", 1, "linux"),
+                *round_of("breenix", 1, (1, 2)), ("bld", 1, "breenix"), ("bld", 2, "breenix"),
+                ("bcc", 1, "breenix"),
+                *round_of("breenix", 2, (3, 4)), ("bld", 3, "breenix"), ("bld", 4, "breenix"),
+                *round_of("linux", 2, (3, 4)), ("bld", 3, "linux"), ("bld", 4, "linux"),
+            ])
+            for system in rig.SYSTEMS:
+                self.assertEqual(len(list((bench.out[system] / "warmup").iterdir())), 4)
+                self.assertEqual(rig.collect_receipts(bench.out[system], ["sit"], "scp-upload"), {})
+
+
 class MemoryShape(unittest.TestCase):
     """Both guests get the repository's standard memory for the work the rig runs: the
     compile rows need the rustc and cargo suites' declared minimum, and the toolchain
