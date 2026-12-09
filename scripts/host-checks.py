@@ -76,6 +76,9 @@ ARM64_TARGET = ["--target", "aarch64-breenix-kernel.json", "-Z", "build-std=core
                 "-Z", "build-std-features=compiler-builtins-mem", "-p", "kernel", "--bin", "kernel-aarch64"]
 X86_TARGET = ["--target", "x86_64-unknown-none", "-p", "kernel", "--bin", "kernel"]
 
+# The host inventory is the pre-merge runner for these full-kernel cases.
+ROOT_PREMERGE_TARGETS = {"coreproof_production_clean", "kernel_build_test", "xhci_fault_production_clean"}
+
 # The kernel profiles the gate, metal and launch scripts build, each with the script that builds
 # it. "" is the shipped profile with no features. uncovered_features() refuses a run when a kernel
 # feature those scripts name is neither built here nor listed in FEATURES_NOT_BUILT.
@@ -444,11 +447,18 @@ def discover(root=ROOT):
                        lock="cargo:root", counted=False,
                        note="builds the root package's test targets once; the target checks then report their own results")
     checks.append(root_build)
-    root_tests = _manifest(root / "Cargo.toml")["test"]
-    for name in sorted(target["name"] for target in root_tests):
+    root_tests = {target["name"] for target in _manifest(root / "Cargo.toml")["test"]}
+    missing_premerge = ROOT_PREMERGE_TARGETS - root_tests
+    if missing_premerge:
+        raise ValueError(f"Missing root pre-merge targets: {', '.join(sorted(missing_premerge))}")
+    for name in sorted(root_tests):
+        test_args = []
+        if name in ROOT_PREMERGE_TARGETS:
+            test_args = ["--", "--include-ignored"]
+        elif name == "exec_segments":
+            test_args = ["--", "--show-output"]
         checks.append(Check(id=f"rust-root-tests:{name}", group="rust-root-tests",
-                            argv=["cargo", "test", "-p", "breenix", "--test", name]
-                            + (["--", "--show-output"] if name == "exec_segments" else []), timeout=1800,
+                            argv=["cargo", "test", "-p", "breenix", "--test", name] + test_args, timeout=1800,
                             lock="cargo:root", after=[root_build.id]))
 
     # rust: root workspace members
