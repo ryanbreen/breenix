@@ -1686,7 +1686,9 @@ impl ProcessPageTable {
             // before any is linked, so the mapper below only walks them and a
             // refusal leaves the tree as it was.
             if user_mapping {
+                crate::memory::anon_map::stage::mark(crate::memory::anon_map::stage::INSTALL);
                 self.prepare_user_range(page_addr, page_addr + 4096)?;
+                crate::memory::anon_map::stage::mark(crate::memory::anon_map::stage::TABLE);
             }
 
             let leaf_insert = if user_mapping {
