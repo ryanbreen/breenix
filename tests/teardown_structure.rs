@@ -19375,3 +19375,22 @@ fn nested_state_fields_resolve_the_written_type_and_fail_closed() {
     let opaque = "fn change(receiver: Unknown) { receiver.state = snapshot; }";
     assert_eq!(opaque_thread_state_store_offsets(opaque, &code_mask(opaque)).len(), 1);
 }
+
+/// DEV-324(3): exit-time retirement on a root another CPU bound waits for the
+/// receipt's own epoch fence on exactly those CPUs before any other leg, and
+/// reads the bound masks again after the row leg, so a CPU the fence did not
+/// cover sends the receipt to the queue.
+#[test]
+fn exit_retirement_fences_the_other_cpus_that_bound_a_root() {
+    let task = repo_text("kernel/src/task/process_task.rs");
+    let proof = function_body(&task, "exit_root_proof");
+    let position = |needle: &str| proof.find(needle).unwrap_or_else(|| panic!("exit_root_proof lost {needle}"));
+    let fence = position("await_fence_on(&self.after_epoch, others)");
+    assert!(fence < position("local_hardware_root()"), "fence after the register leg");
+    assert!(position("self.live_row_names_root()") < proof.rfind("self.cpus_bound_besides(cpu)?").unwrap());
+    assert_eq!(proof.matches("self.cpus_bound_besides(cpu)?").count(), 2);
+    let wait = function_body(&task, "await_fence_on");
+    assert!(wait.contains("snapshot.short_of_on(fence, cpus)") && wait.contains("EXIT_FENCE_WAIT_NS"));
+    let scheduler = repo_text("kernel/src/task/scheduler.rs");
+    assert!(function_body(&scheduler, "short_of_on").contains("retire_fence::short_of("));
+}

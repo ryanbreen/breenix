@@ -788,8 +788,10 @@ const EXIT_RETIRE_FRAME_BUDGET: u32 = 1024;
 enum ExitDefer {
     /// A root is not registered, so the CPUs that bound it are not recorded.
     Unregistered,
-    /// Another CPU bound one of the roots: only the epoch fence shows that
-    /// CPU has finished the exception return that left it.
+    /// Another CPU bound one of the roots and did not reach the receipt's
+    /// epoch fence, which shows it has finished the exception return that
+    /// left the root, within `EXIT_FENCE_WAIT_NS`; or a CPU the fence did not
+    /// cover bound one while the other legs were checked.
     OtherCpu,
     /// This CPU's TTBR0 still holds a root.
     Register,
@@ -818,11 +820,58 @@ pub(crate) enum RetireOrigin {
 /// `exit_retire` and `exec_retire` lines, whose fields are in this order:
 /// retired, then queued because of a root not registered, another CPU's
 /// bind, this CPU's register, a shadow word, a thread's cached root, a live
-/// row, the context, and the frame budget. Plain counters on every kernel, so
-/// an account that cannot read `/proc/trace` sees why a receipt was queued.
+/// row, the context, and the frame budget; last, of those retired, the ones
+/// that first waited for the retirement fence on another CPU that bound a
+/// root (`await_fence_on`). Plain counters rather than trace counters, so an
+/// account that cannot read `/proc/trace` sees why a receipt was queued.
+/// claim-lint:ok: 10 of 10 fields are written by `note_retire_outcome` in `retire_now_or_queue` below.
 #[cfg(target_arch = "aarch64")]
-static RETIRE_OUTCOMES: [[AtomicU64; 9]; 2] =
-    [const { [const { AtomicU64::new(0) }; 9] }; 2];
+static RETIRE_OUTCOMES: [[AtomicU64; 10]; 2] =
+    [const { [const { AtomicU64::new(0) }; 10] }; 2];
+
+/// How long an exit or exec waits for the retirement fence on the other CPUs
+/// that bound its roots (`await_fence_on`) before it leaves them to the
+/// queue. A CPU needs at most two kicked entries; under HVF a reschedule SGI
+/// costs its sender about 2.3 us, plus the target's exit from WFI. The wait
+/// runs with the syscall's preemption disabled, as the frame budget's work
+/// does, and the bound keeps a CPU stalled with interrupts masked from
+/// holding this one.
+#[cfg(target_arch = "aarch64")]
+const EXIT_FENCE_WAIT_NS: u64 = 200_000;
+
+/// Whether `fence` (a receipt's `after_epoch`: two scheduler entries on each
+/// online CPU after the receipt was made) is reached on each CPU of `cpus`,
+/// waiting up to `EXIT_FENCE_WAIT_NS` for it. Each CPU short of it is sent a
+/// reschedule SGI (`kick_scheduling_epoch`), and again each time its epoch
+/// moves while it is still short, so an idle CPU in WFI passes its two
+/// entries without waiting for its next timer interrupt. A CPU with no target
+/// in the fence never passes.
+/// claim-lint:ok: tools/asid-host-tests/tests/retire_fence.rs `a_bound_cpu_with_no_target_is_never_passed` and `only_the_bound_cpus_are_waited_for_and_each_until_its_target` (3 of 3 tests pass).
+#[cfg(target_arch = "aarch64")]
+fn await_fence_on(fence: &scheduler::RetirementFence, cpus: u64) -> bool {
+    let start = crate::arch_read_timestamp();
+    let mut kicked_at = [None; scheduler::MAX_CPUS];
+    loop {
+        let snapshot = scheduler::RetirementSnapshot::capture();
+        let short = snapshot.short_of_on(fence, cpus);
+        if short == 0 {
+            return true;
+        }
+        if short & !fence.online_mask != 0 {
+            return false;
+        }
+        for (cpu, kicked) in kicked_at.iter_mut().enumerate() {
+            if short & (1 << cpu) != 0 && *kicked != Some(snapshot.epochs[cpu]) {
+                *kicked = Some(snapshot.epochs[cpu]);
+                scheduler::kick_scheduling_epoch(cpu);
+            }
+        }
+        if crate::arch_ticks_to_nanos(crate::arch_read_timestamp().wrapping_sub(start)) >= EXIT_FENCE_WAIT_NS {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+}
 
 /// Exits whose own space Phase 0 left to Phase 1's receipt, which is queued:
 /// the row had already terminated, or another row shares its space.
@@ -868,30 +917,32 @@ pub(crate) fn write_retire_outcomes(out: &mut impl core::fmt::Write) -> core::fm
 #[cfg(target_arch = "aarch64")]
 impl PendingProcessReclaim {
     /// Whether every root of this receipt can be retired now, on this CPU,
-    /// by `thread_id`, the thread whose exit or exec superseded them. The
-    /// drain's proof (`lock_free_root_proof` and its scheduler and row legs)
-    /// with one leg replaced: instead of the epoch fence, the ASID registry
-    /// shows no CPU but this one ever bound a root.
+    /// by `thread_id`, the thread whose exit or exec superseded them; with
+    /// `Ok(true)` when that took a wait for other CPUs. The drain's proof
+    /// (`lock_free_root_proof` and its scheduler and row legs) with its epoch
+    /// fence narrowed: the fence is required only on the other CPUs the ASID
+    /// registry shows bound a root, and waited for here.
     /// claim-lint:ok: the registry leg's record is checked on every step of tools/asid-host-tests/src/lib.rs (`Model::check_bound_cpus`, 6 tests).
     ///
-    /// Only this CPU has held each root in TTBR0 (`root_bound_cpus`), so
-    /// no other CPU can be in the exception return that leaves it, which is
-    /// what the fence waits out, or walk it at all. This CPU's register and
-    /// each online CPU's shadow words have left each root (exit and exec
-    /// install the kernel root before this). No thread that has not
-    /// terminated caches a root once `thread_id` forgets its own
-    /// (`forget_retiring_root`), and no live row names one, so no dispatch
-    /// can install it or bind it again.
-    /// claim-lint:ok: each of these legs is one check in the body below.
-    fn exit_root_proof(&self, thread_id: u64) -> Result<(), ExitDefer> {
+    /// A CPU outside a root's bound mask (`root_bound_cpus`) has never held
+    /// it in TTBR0, so it cannot be in the exception return that leaves it,
+    /// which is what the fence waits out, or walk it at all. A CPU in the mask
+    /// other than this one gave the root up when `thread_id` left it, before
+    /// this receipt was made; the receipt's fence (`after_epoch`) on that CPU
+    /// is the drain's proof that it has finished that exception return
+    /// (`await_fence_on`). This CPU's register and each online CPU's shadow
+    /// words have left each root (exit and exec install the kernel root
+    /// before this). No thread that has not terminated caches a root once
+    /// `thread_id` forgets its own (`forget_retiring_root`), and no live row
+    /// names one, so no dispatch can install it or bind it again. The masks
+    /// are read again after those legs, so a CPU that bound a root while they
+    /// ran, which the fence did not cover, sends the receipt to the queue.
+    /// claim-lint:ok: 6 of 6 legs are one check each in the body below; tests/teardown_structure.rs `exit_retirement_fences_the_other_cpus_that_bound_a_root` pins the fence and the second mask read, and tools/asid-host-tests/src/lib.rs `Model::check_bound_cpus` checks the mask record.
+    fn exit_root_proof(&self, thread_id: u64) -> Result<bool, ExitDefer> {
         let cpu = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
-        for page_table in self.page_table.iter().chain(self.old_page_tables.iter()) {
-            let root = page_table.level_4_frame().start_address().as_u64();
-            match crate::arch_impl::aarch64::ttbr0::root_bound_cpus(root) {
-                None => return Err(ExitDefer::Unregistered),
-                Some(cpus) if cpus & !(1u64 << cpu) != 0 => return Err(ExitDefer::OtherCpu),
-                Some(_) => {}
-            }
+        let others = self.cpus_bound_besides(cpu)?;
+        if others != 0 && !await_fence_on(&self.after_epoch, others) {
+            return Err(ExitDefer::OtherCpu);
         }
         let online = scheduler::RetirementSnapshot::capture().online_mask;
         if self.any_root_matches(local_hardware_root()) {
@@ -906,7 +957,23 @@ impl PendingProcessReclaim {
         if self.live_row_names_root() {
             return Err(ExitDefer::Row);
         }
-        Ok(())
+        if self.cpus_bound_besides(cpu)? & !others != 0 {
+            return Err(ExitDefer::OtherCpu);
+        }
+        Ok(others != 0)
+    }
+
+    /// The CPUs other than `cpu` that have bound any of these roots, one bit
+    /// per CPU; `Unregistered` for a root whose binds are not recorded.
+    fn cpus_bound_besides(&self, cpu: usize) -> Result<u64, ExitDefer> {
+        let mut others = 0;
+        for page_table in self.page_table.iter().chain(self.old_page_tables.iter()) {
+            let root = page_table.level_4_frame().start_address().as_u64();
+            others |= crate::arch_impl::aarch64::ttbr0::root_bound_cpus(root)
+                .ok_or(ExitDefer::Unregistered)?
+                & !(1u64 << cpu);
+        }
+        Ok(others)
     }
 
     /// Drop every TLB entry any CPU holds for these roots' ASIDs, and wait
@@ -958,15 +1025,18 @@ pub(crate) fn retire_now_or_queue(
     } else {
         reclaim.exit_root_proof(thread_id)
     };
-    if let Err(cause) = proof {
-        if matches!(cause, ExitDefer::Unregistered | ExitDefer::OtherCpu) {
-            crate::trace_count!(teardown::EXIT_RETIRE_DEFERRED_SHARED);
-        } else {
-            crate::trace_count!(teardown::EXIT_RETIRE_DEFERRED_HELD);
+    let fenced = match proof {
+        Ok(fenced) => fenced,
+        Err(cause) => {
+            if matches!(cause, ExitDefer::Unregistered | ExitDefer::OtherCpu) {
+                crate::trace_count!(teardown::EXIT_RETIRE_DEFERRED_SHARED);
+            } else {
+                crate::trace_count!(teardown::EXIT_RETIRE_DEFERRED_HELD);
+            }
+            note_retire_outcome(origin, 1 + cause as usize);
+            return Some(reclaim);
         }
-        note_retire_outcome(origin, 1 + cause as usize);
-        return Some(reclaim);
-    }
+    };
     reclaim.invalidate_retiring_asids();
     if reclaim.reclaim_bounded(EXIT_RETIRE_FRAME_BUDGET)
         != crate::memory::process_memory::RetireProgress::Complete
@@ -977,6 +1047,9 @@ pub(crate) fn retire_now_or_queue(
     }
     crate::trace_count!(teardown::EXIT_RETIRE_COMPLETE);
     note_retire_outcome(origin, 0);
+    if fenced {
+        note_retire_outcome(origin, 9);
+    }
     teardown::record_reclaim(reclaim.pid);
     let mut evicted = None;
     {
