@@ -68,6 +68,10 @@ pub mod services;
 #[cfg(feature = "std")]
 pub mod service_logs;
 pub mod auxv;
+#[cfg(target_os = "breenix")]
+mod clock_page;
+#[cfg(target_os = "breenix")]
+mod clock_slew;
 pub mod signal;
 pub mod socket;
 pub mod synth;

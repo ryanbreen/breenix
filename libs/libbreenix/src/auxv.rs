@@ -5,6 +5,8 @@ pub const AT_HWCAP2: u64 = 26;
 /// auxiliary-vector interface, used by Breenix on both architectures.
 /// https://docs.kernel.org/next/x86/elf_auxvec.html
 pub const AT_MINSIGSTKSZ: u64 = 51;
+/// Read-only Breenix clock data page (zero when unavailable).
+pub const AT_BREENIX_CLOCK: u64 = 0x6000_0001;
 
 /// Breenix assignments. These words have their own encoding.
 pub mod x86 {

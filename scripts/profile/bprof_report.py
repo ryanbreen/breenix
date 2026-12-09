@@ -65,8 +65,9 @@ FLAG_KTHREAD = 2
 # kernel's IRQ-masked entry or exit path; `ctx` is the work it returned from.
 FLAG_MASKED_RETURN = 4
 MASKED = "[entry/exit path, IRQs masked]"
-# Version 3 adds the named work counters after the block table.
-DUMP_VERSIONS = (2, 3, 4)
+# Version 3 adds the named work counters after the block table, version 4 the
+# futex entries, version 5 the whole-call trace (`kernel/src/profile/calltrace.rs`).
+DUMP_VERSIONS = (2, 3, 4, 5)
 FUTEX_OPS = {0: "WAIT", 1: "WAKE", 3: "REQUEUE", 4: "CMP_REQUEUE", 6: "LOCK_PI",
              7: "UNLOCK_PI", 8: "TRYLOCK_PI", 9: "WAIT_BITSET", 10: "WAKE_BITSET"}
 FUTEX_WRAPPERS = {"syscall", "__breenix_cancel_entry"}
@@ -159,11 +160,20 @@ def parse_dump(data):
             events.append({"ts": ts, "pc": pc, "lr": lr, "result": result,
                            "pid": pid, "op": op, "flags": flags})
         futex = {"events": events, "dropped": dropped}
+    calls = None
+    if version >= 5:
+        kept, dropped = take("<QQ")
+        records = []
+        for _ in range(kept):
+            ts, value, tid, pid, point, cpu, number = take("<QQIIHHI")
+            records.append({"ts": ts, "value": value, "tid": tid, "pid": pid, "point": point,
+                            "cpu": cpu, "number": number})
+        calls = {"records": records, "dropped": dropped}
     if at != len(data):
         raise DumpError(f"{len(data) - at} bytes after the last record")
     return {"frequency": frequency, "sample_hz": sample_hz, "start": start, "stop": stop,
             "cpus": cpu_rows, "syscalls": syscalls, "faults": faults, "block": block, "work": work,
-            "images": images, "names": names, "samples": samples, "futex": futex,
+            "images": images, "names": names, "samples": samples, "futex": futex, "calls": calls,
             "images_dropped": images_dropped, "names_dropped": names_dropped,
             "ring_samples": ring_samples}
 

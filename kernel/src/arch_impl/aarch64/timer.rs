@@ -95,8 +95,8 @@ fn counter_nanos(ticks: u64, frequency: u64) -> u64 {
 
 /// Read the virtual counter (CNTVCT_EL0)
 ///
-/// This register is always accessible from EL0 and provides a monotonically
-/// increasing 64-bit counter.
+/// This monotonically increasing counter is accessible from EL0 after
+/// `grant_el0_virtual_counter` has run on that CPU.
 #[inline(always)]
 fn read_cntvct() -> u64 {
     let val: u64;
@@ -183,6 +183,13 @@ pub fn calibrate() {
 #[inline]
 pub fn is_calibrated() -> bool {
     TIMER_INITIALIZED.load(Ordering::Acquire)
+}
+
+pub(crate) fn user_clock_calibration() -> Option<(u64, u64)> {
+    is_calibrated().then(|| (
+        COUNTER_FREQ.load(Ordering::Relaxed),
+        BASE_TIMESTAMP.load(Ordering::Relaxed),
+    ))
 }
 
 /// Get timer frequency in Hz
