@@ -1731,7 +1731,12 @@ impl<S: NodeStore> Edit<'_, S> {
     /// key's old value goes to `want.old`, the group's length to `want.applied`.
     #[inline(never)]
     fn change_leaf(&mut self, node: &mut Node, upper: Option<Key>, want: &mut Want<'_>) -> bool {
-        let end = leaf_group(node, want.batch, want.start, upper).end;
+        // A last change is a group of one, so it reads no slot weight.
+        let end = if want.batch.len() == want.start + 1 {
+            want.start + 1
+        } else {
+            leaf_group(node, want.batch, want.start, upper).end
+        };
         for i in want.start..end {
             let (key, value) = (want.batch.key(i), want.batch.value(i));
             match self.change_item(node, key, value, want.shrinking) {
