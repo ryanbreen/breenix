@@ -703,7 +703,7 @@ impl Drop for CachePage {
 /// frame; a mapped admission, or a write while a shared writable binding can
 /// store into the cache's frame, gives it a frame of its own.
 ///
-/// The slot lock orders a frozen generation's drain (`copy_to`) against the
+/// The slot lock orders a frozen generation's drain (`copy_to_uninit`) against the
 /// write that gives that generation a copy before changing the cache's frame
 /// in place (`CacheWrite::give_copy`), so the drain reads the generation's
 /// bytes whole. Every other access runs under the filesystem exclusion,
@@ -749,18 +749,9 @@ impl GenFrame {
         unsafe { core::slice::from_raw_parts_mut(ptr, PAGE_SIZE as usize) }
     }
 
-    /// Copy the page's first `out.len()` bytes into `out` under the slot
-    /// lock: a frozen generation's drain, which holds no filesystem lock.
-    pub(crate) fn copy_to(&self, out: &mut [u8]) {
-        let page = self.page.lock();
-        let length = out.len().min(PAGE_SIZE as usize);
-        // SAFETY: the slot lock keeps this reference to the frame; `length`
-        // is at most a page.
-        unsafe { core::ptr::copy_nonoverlapping(page.ptr(), out.as_mut_ptr(), length) };
-    }
-
-    /// `copy_to` into storage not yet initialized: it initializes the
-    /// first `out.len()` bytes, at most a page.
+    /// Copy the page's first `out.len()` bytes, at most a page, into `out`
+    /// under the slot lock, initializing them: a frozen generation's drain,
+    /// which holds no filesystem lock, staging a run in place.
     pub(crate) fn copy_to_uninit(&self, out: &mut [core::mem::MaybeUninit<u8>]) {
         let page = self.page.lock();
         let length = out.len().min(PAGE_SIZE as usize);
