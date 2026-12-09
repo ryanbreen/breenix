@@ -453,6 +453,18 @@ pub fn disk(index: usize) -> Option<alloc::boxed::Box<dyn BlockDevice>> {
     devices().into_iter().nth(index)
 }
 
+/// A write a device started and has not been waited for
+/// (`BlockDevice::start_write`); only that device's `finish_write` ends it.
+/// The fields are the device's own: a virtio chain's slot, completion token
+/// and admission record.
+#[must_use]
+#[derive(Debug)]
+pub struct WriteTicket {
+    pub slot: usize,
+    pub token: u64,
+    pub record: usize,
+}
+
 /// Generic block device interface
 ///
 /// This trait provides a uniform interface for block-based storage devices.
@@ -543,6 +555,31 @@ pub trait BlockDevice: Send + Sync {
     /// Consecutive bytes that can keep multiple preallocated write chains in
     /// flight in one call, or zero for the default buffered write path.
     fn max_write_window_bytes(&self) -> usize { 0 }
+
+    /// Start writing `buf`, whole blocks of at most `max_single_write_bytes`,
+    /// at `start_block`, returning before the device completes it when the
+    /// device can (virtio 1.2 5.2.6: a driver may keep several requests
+    /// outstanding, which the device completes in its own order). `buf` is not
+    /// read after the call returns. A ticket must go to `finish_write`;
+    /// no ticket means the write already completed, as the default, which
+    /// writes synchronously.
+    fn start_write(&self, start_block: u64, buf: &[u8]) -> Result<Option<WriteTicket>, BlockError> {
+        let size = self.block_size();
+        if size == 0 || buf.len() % size != 0 { return Err(BlockError::IoError); }
+        self.write_blocks(start_block, buf.len() / size, buf).map(|()| None)
+    }
+
+    /// Wait for a write `start_write` started and give back what it holds on
+    /// the device; the write's result.
+    fn finish_write(&self, ticket: WriteTicket) -> Result<(), BlockError> {
+        let _ = ticket;
+        Err(BlockError::IoError)
+    }
+
+    /// Largest write `start_write` leaves on the device after it returns; 0
+    /// when it writes synchronously (the default), so a caller keeps its own
+    /// windowed writes instead of splitting them into started chains.
+    fn max_started_write_bytes(&self) -> usize { 0 }
 
     /// Get the block size in bytes
     ///
