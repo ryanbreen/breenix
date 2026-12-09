@@ -6632,19 +6632,33 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.drain_deferred()?
         } else if !directory && !staged(dir) {
             loop {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let mut lap = crate::profile::Lap::start();
                 let state = {
                     let _wait = self.inner.costs.span(cost, CostPhase::Wait);
                     self.foreground_lock_raw()?
                 };
-                match self.front_unlink(state, dir, name, &check)? {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::WORK_RE_LOCK);
+                let step = self.front_unlink(state, dir, name, &check)?;
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                lap.lap(crate::profile::WORK_RE_FRONT);
+                match step {
                     FrontStep::Done(result) => return result,
                     FrontStep::Declined(state) => break self.front_settled(state)?,
                     FrontStep::Full(state) => self.front_await_freeze(state, cost)?,
                 }
             }
         } else {
-            self.mutation_admission_lock(cost)?
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let mut lap = crate::profile::Lap::start();
+            let state = self.mutation_admission_lock(cost)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            lap.lap(crate::profile::WORK_RE_LOCK);
+            state
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let mut lap = crate::profile::Lap::start();
         state.writable()?;
         let (mut state, (grant, victim, pin)) = self.reserve_with_pressure(cost, state, || self.mutation_admission_lock(cost), |state| {
             let parent = state.directory(dir)?;
@@ -6684,6 +6698,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             };
             Ok((grant, victim, pin))
         })?;
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_RE_RESERVE);
         let _edit = self.inner.costs.span(cost, CostPhase::Edit);
         if !directory {
             state.path_cache.invalidate_name(dir, name, false);
@@ -6703,9 +6719,13 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_RE_EDIT);
         drop(state);
         drop(orphan);
         drop(pin);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        lap.lap(crate::profile::WORK_RE_RELEASE);
         Ok(())
     }
     /// A regular file's create and open through the front end (design 7):

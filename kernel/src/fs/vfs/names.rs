@@ -12,7 +12,14 @@ use alloc::{sync::Arc, vec::Vec};
 /// Retain both incarnations across the separate parent and readdir operations.
 pub fn parent_name(node: &VNode) -> Result<(Arc<VNode>, Vec<u8>), Errno> {
     let fs = &node.filesystem;
-    let parent = fs.open(fs.parent(node.ino)?)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let mut lap = crate::profile::Lap::start();
+    let parent = fs.parent(node.ino)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_ANC_PARENT);
+    let parent = fs.open(parent)?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_ANC_OPEN);
     let mut name = None;
     // A readdir call may end early, as getdents64 replies do (BreenFS ends
     // one at a batch boundary after a concurrent edit): resume from its
@@ -34,9 +41,13 @@ pub fn parent_name(node: &VNode) -> Result<(Arc<VNode>, Vec<u8>), Errno> {
         cookie = next;
     }
     let name = name.ok_or(Errno(ENOENT))?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_ANC_SCAN);
     if fs.parent(node.ino)? != parent.ino {
         return Err(Errno(ENOENT));
     }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    lap.lap(crate::profile::WORK_ANC_RECHECK);
     Ok((parent, name))
 }
 
