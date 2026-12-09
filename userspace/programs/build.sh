@@ -15,7 +15,8 @@
 #                              (default: <repo>/build/cxx-runtime)
 #   BREENIX_LLVM_PORT_BUILDS    Parent of the per-arch K4 LLVM builds
 #                              (default: <repo>/build/llvm-port)
-#   BREENIX_RUSTC_PORT_BUILDS   K5 twin cache with hosted/{bin,lib,maps}
+#   BREENIX_RUSTC_PORT_BUILDS   K5 twin cache with hosted/{bin,lib} and an
+#                              optional hosted/maps (diagnostic link maps)
 #                              (default: <repo>/build/rustc-port)
 #
 # Usage:

@@ -1072,6 +1072,53 @@ fn visit_range_ordered<S: NodeStore, E: From<Error>>(
     reverse: bool,
     visit: &mut dyn FnMut(Key, &[u8]) -> Result<bool, E>,
 ) -> Result<(), E> {
+    // The walk recurses once per level, and each level's frame stays live
+    // below it: up to MAX_HEIGHT of them, on the boot stack during mount
+    // recovery. So the recursive frame holds no error value. A failure is
+    // written once to `failed` and the walk returns false; the child read
+    // and a leaf's visits run out of line.
+    #[inline(never)]
+    fn child<S: NodeStore, E: From<Error>>(
+        store: &S,
+        node: &Node,
+        i: usize,
+        next: Option<Key>,
+        failed: &mut Option<E>,
+    ) -> Option<Arc<Node>> {
+        let read = read_node(store, node.child(i), false, Some(node.children[i].key), next)
+            .and_then(|child| same_tree(node, &child).map(|()| child));
+        read.map_err(|error| *failed = Some(error.into())).ok()
+    }
+    #[inline(never)]
+    fn leaf<S: NodeStore, E: From<Error>>(
+        store: &S,
+        node: &Node,
+        lower: Key,
+        upper: Key,
+        reverse: bool,
+        visit: &mut dyn FnMut(Key, &[u8]) -> Result<bool, E>,
+        failed: &mut Option<E>,
+    ) -> bool {
+        let start = node.items.partition_point(|(key, _)| *key < lower);
+        let end = node.items.partition_point(|(key, _)| *key <= upper);
+        for step in 0..end - start {
+            preemption_point();
+            let i = if reverse { end - 1 - step } else { start + step };
+            #[cfg(test)] measurement::edit_cost(|c| c.slots += 1);
+            let (key, bytes) = &node.items[i];
+            let visited = store.item_work(1).map_err(E::from).and_then(|()| visit(*key, bytes));
+            match visited {
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(error) => {
+                    *failed = Some(error);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    #[allow(clippy::too_many_arguments)]
     fn walk<S: NodeStore, E: From<Error>>(
         store: &S,
         node: Arc<Node>,
@@ -1080,40 +1127,36 @@ fn visit_range_ordered<S: NodeStore, E: From<Error>>(
         upper: Key,
         reverse: bool,
         visit: &mut dyn FnMut(Key, &[u8]) -> Result<bool, E>,
-    ) -> Result<bool, E> {
+        failed: &mut Option<E>,
+    ) -> bool {
         preemption_point();
-        store.item_work(2 * (u64::from(node.len().max(1).ilog2()) + 1))?;
+        if let Err(error) = store.item_work(2 * (u64::from(node.len().max(1).ilog2()) + 1)) {
+            *failed = Some(error.into());
+            return false;
+        }
         if node.header.level == 0 {
-            let start = node.items.partition_point(|(key, _)| *key < lower);
-            let end = node.items.partition_point(|(key, _)| *key <= upper);
-            for step in 0..end - start {
-                preemption_point();
-                let i = if reverse { end - 1 - step } else { start + step };
-                #[cfg(test)] measurement::edit_cost(|c| c.slots += 1);
-                let (key, bytes) = &node.items[i];
-                store.item_work(1)?;
-                if !visit(*key, bytes)? { return Ok(false); }
-            }
-        } else {
-            let start = node.route(lower);
-            let end = node.children.partition_point(|entry| entry.key <= upper);
-            for step in 0..end.saturating_sub(start) {
-                preemption_point();
-                let i = if reverse { end - 1 - step } else { start + step };
-                let entry = node.children[i];
-                let next = node.children.get(i + 1).map(|e| e.key).or(bound);
-                let child = read_node(store, node.child(i), false, Some(entry.key), next)?;
-                same_tree(&node, &child)?;
-                if !walk(store, child, next, lower, upper, reverse, visit)? {
-                    return Ok(false);
-                }
+            return leaf(store, &node, lower, upper, reverse, visit, failed);
+        }
+        let start = node.route(lower);
+        let end = node.children.partition_point(|entry| entry.key <= upper);
+        for step in 0..end.saturating_sub(start) {
+            preemption_point();
+            let i = if reverse { end - 1 - step } else { start + step };
+            let next = node.children.get(i + 1).map(|e| e.key).or(bound);
+            let Some(child) = child(store, &node, i, next, failed) else { return false };
+            if !walk(store, child, next, lower, upper, reverse, visit, failed) {
+                return false;
             }
         }
-        Ok(true)
+        true
     }
     if lower <= upper {
         let node = read_node(store, root, true, None, None)?;
-        walk(store, node, None, lower, upper, reverse, visit)?;
+        let mut failed = None;
+        walk(store, node, None, lower, upper, reverse, visit, &mut failed);
+        if let Some(error) = failed {
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -1609,6 +1652,8 @@ impl<S: NodeStore> Edit<'_, S> {
             }
         }
     }
+    /// The change below `node`: the links that replace it in its parent,
+    /// and the key's old value.
     fn change(
         &mut self,
         node: Arc<Node>,
@@ -1618,61 +1663,135 @@ impl<S: NodeStore> Edit<'_, S> {
         value: Option<&[u8]>,
         shrinking: bool,
     ) -> Result<(Links, Option<Value>), Error> {
-        let mut node = Self::own(node)?;
-        self.store.item_work(u64::from(node.len().max(1).ilog2()) + 1)?;
-        self.store.prepare_node(&mut node)?;
-        let old;
+        let mut want = Want { key, value, shrinking, old: None, failed: None };
+        let mut links = Links::EMPTY;
+        if self.descend(node, root, upper, &mut want, &mut links) {
+            return Ok((links, want.old));
+        }
+        // `descend` returns false only with `want.failed` set.
+        Err(want.failed.unwrap_or(Error::InvalidNode))
+    }
+    /// `change`'s recursion, one call per level; writes `node`'s links in
+    /// its parent to `links`. Each level's frame stays live below it, up to
+    /// MAX_HEIGHT of them, on the boot stack during mount recovery, so this
+    /// frame holds the level's node and its child's links once, and no old
+    /// value or error: those go to `want`, and a failure returns false.
+    /// Each level's own work runs out of line.
+    fn descend(&mut self, node: Arc<Node>, root: bool, upper: Option<Key>, want: &mut Want<'_>,
+        links: &mut Links) -> bool
+    {
+        let mut slot = None;
+        if !self.enter(node, &mut slot, &mut want.failed) {
+            return false;
+        }
+        let Some(node) = slot.as_mut() else { return false };
         if node.header.level == 0 {
-            match node.items.binary_search_by_key(&key, |e| e.0) {
-                Ok(i) => {
-                    old = Some(node.items[i].1.clone());
-                    if let Some(value) = value {
-                        if shrinking && value.len() > node.items[i].1.len() { return Err(Error::InvalidNode); }
-                        node.replace_payload(i, self.value(value)?);
-                    } else {
-                        let (_, value) = node.items.remove(i);
-                        *node.payload_bytes.get_mut() -= value.len();
-                    }
-                }
-                Err(i) => {
-                    old = None;
-                    if let Some(value) = value {
-                        if shrinking { return Err(Error::InvalidNode); }
-                        node.items.try_reserve(1).map_err(|_| Error::allocation(node.header.addr))?;
-                        let value = self.value(value)?;
-                        *node.payload_bytes.get_mut() += value.len();
-                        node.items.insert(i, (key, value));
-                    }
-                }
+            if !self.change_leaf(node, want) {
+                return false;
             }
         } else {
-            let i = node.route(key);
-            let child = self.take(
-                node.child(i),
-                false,
-                Some(node.key(i)),
-                node.children.get(i + 1).map(|e| e.key).or(upper),
-            )?;
-            same_tree(&node, &child)?;
-            let (links, previous) = self.change(
-                child,
-                false,
-                node.children.get(i + 1).map(|e| e.key).or(upper),
-                key,
-                value,
-                shrinking,
-            )?;
-            old = previous;
-            let replaced = links.len;
-            node.children.try_reserve(replaced.saturating_sub(1))
-                .map_err(|_| Error::allocation(node.header.addr))?;
-            node.children.splice(i..i + 1, links.iter());
-            if replaced == 1 && !shrinking {
-                self.rebalance(&mut node, i, upper)?;
+            let i = node.route(want.key);
+            let next = node.children.get(i + 1).map(|e| e.key).or(upper);
+            let Some(child) = self.take_child(node, i, next, &mut want.failed) else { return false };
+            let mut below = Links::EMPTY;
+            if !self.descend(child, false, next, want, &mut below)
+                || !self.relink(node, i, &below, upper, want.shrinking, &mut want.failed)
+            {
+                return false;
             }
         }
-        Ok((self.pack(node, root)?, old))
+        self.leave(&mut slot, root, links, &mut want.failed)
     }
+    /// A level's own copy of `node` in `slot`, its work counted and its
+    /// edit prepared.
+    #[inline(never)]
+    fn enter(&mut self, node: Arc<Node>, slot: &mut Option<Node>, failed: &mut Option<Error>) -> bool {
+        let entered = Self::own(node).and_then(|mut node| {
+            self.store.item_work(u64::from(node.len().max(1).ilog2()) + 1)?;
+            self.store.prepare_node(&mut node)?;
+            Ok(node)
+        });
+        *slot = noted(entered, failed);
+        slot.is_some()
+    }
+    /// The changed node's links in its parent (`pack`).
+    #[inline(never)]
+    fn leave(&mut self, slot: &mut Option<Node>, root: bool, links: &mut Links, failed: &mut Option<Error>) -> bool {
+        let Some(node) = slot.take() else { return false };
+        noted(self.pack(node, root), failed).map(|packed| *links = packed).is_some()
+    }
+    /// The change in a leaf; the key's old value goes to `want.old`.
+    #[inline(never)]
+    fn change_leaf(&mut self, node: &mut Node, want: &mut Want<'_>) -> bool {
+        let (key, shrinking) = (want.key, want.shrinking);
+        let changed = match node.items.binary_search_by_key(&key, |e| e.0) {
+            Ok(i) => {
+                let old = Some(node.items[i].1.clone());
+                if let Some(value) = want.value {
+                    if shrinking && value.len() > node.items[i].1.len() {
+                        Err(Error::InvalidNode)
+                    } else {
+                        self.value(value).map(|value| { node.replace_payload(i, value); old })
+                    }
+                } else {
+                    let (_, value) = node.items.remove(i);
+                    *node.payload_bytes.get_mut() -= value.len();
+                    Ok(old)
+                }
+            }
+            Err(i) => match want.value {
+                Some(_) if shrinking => Err(Error::InvalidNode),
+                Some(value) => node.items.try_reserve(1).map_err(|_| Error::allocation(node.header.addr))
+                    .and_then(|()| self.value(value))
+                    .map(|value| {
+                        *node.payload_bytes.get_mut() += value.len();
+                        node.items.insert(i, (key, value));
+                        None
+                    }),
+                None => Ok(None),
+            },
+        };
+        noted(changed, &mut want.failed).map(|old| want.old = old).is_some()
+    }
+    /// The child at `i` of the internal node `node`, taken for the edit.
+    #[inline(never)]
+    fn take_child(&mut self, node: &Node, i: usize, next: Option<Key>, failed: &mut Option<Error>)
+        -> Option<Arc<Node>>
+    {
+        let child = self.take(node.child(i), false, Some(node.key(i)), next)
+            .and_then(|child| same_tree(node, &child).map(|()| child));
+        noted(child, failed)
+    }
+    /// Replace the child at `i` with the links its change returned, then
+    /// rebalance a child that was not split or emptied.
+    #[inline(never)]
+    fn relink(&mut self, node: &mut Node, i: usize, links: &Links, upper: Option<Key>, shrinking: bool,
+        failed: &mut Option<Error>) -> bool
+    {
+        let replaced = links.len;
+        let relinked = node.children.try_reserve(replaced.saturating_sub(1))
+            .map_err(|_| Error::allocation(node.header.addr))
+            .and_then(|()| {
+                node.children.splice(i..i + 1, links.iter());
+                if replaced == 1 && !shrinking { self.rebalance(node, i, upper) } else { Ok(()) }
+            });
+        noted(relinked, failed).is_some()
+    }
+}
+
+/// One `Edit::change`: the key and value its recursion carries down, and
+/// where the leaf leaves the old value and any level its failure.
+struct Want<'v> {
+    key: Key,
+    value: Option<&'v [u8]>,
+    shrinking: bool,
+    old: Option<Value>,
+    failed: Option<Error>,
+}
+
+/// The value of `result`; an error is stored in the failure slot instead.
+fn noted<T>(result: Result<T, Error>, failed: &mut Option<Error>) -> Option<T> {
+    result.map_err(|error| *failed = Some(error)).ok()
 }
 
 /// What merging `child` with `sibling` needs beyond what the plan reserved:
