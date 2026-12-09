@@ -1918,6 +1918,17 @@ fn boot_note_watched_reclaim(pid: u64) {
 }
 
 fn record_root_blocker(blocker: RootBlocker) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::process::stage;
+        stage::work_count(match blocker {
+            RootBlocker::Epoch => stage::RECLAIM_EPOCH,
+            RootBlocker::Hardware => stage::RECLAIM_HARDWARE,
+            RootBlocker::Shadow => stage::RECLAIM_SHADOW,
+            RootBlocker::Cached => stage::RECLAIM_CACHED,
+            RootBlocker::LiveRow => stage::RECLAIM_LIVE_ROW,
+        });
+    }
     match blocker {
         RootBlocker::Epoch => {
             crate::trace_count!(crate::tracing::providers::teardown::ROOT_PROOF_BLOCKED_EPOCH);

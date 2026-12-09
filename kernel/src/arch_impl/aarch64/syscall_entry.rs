@@ -530,6 +530,8 @@ fn sys_exit_aarch64(
     report_exit: bool,
 ) -> ! {
     if let Some(thread_id) = crate::task::scheduler::current_thread_id() {
+        use crate::process::stage;
+        let mut lap = stage::Lap::start();
         // Handle clear_child_tid for clone threads (CLONE_CHILD_CLEARTID).
         // Extract info under PM lock, but do NOT log while holding it.
         let (pid_for_log, name_for_log, clear_child_tid, thread_row) = {
@@ -577,6 +579,7 @@ fn sys_exit_aarch64(
             }
         }
 
+        lap.lap(stage::EXIT_ROW);
         // Leave the retiring userspace address space before process teardown
         // drops its page-table root. Clear both assembly return shadows so no
         // later return path can reinstall that retired root.
@@ -609,8 +612,10 @@ fn sys_exit_aarch64(
         if !thread_row {
             crate::arch_impl::aarch64::ttbr0::asid_census_due();
         }
+        lap.lap(stage::EXIT_ROOT);
 
         crate::task::process_task::ProcessScheduler::handle_thread_exit(thread_id, exit_code);
+        lap.lap(stage::EXIT_THREAD);
 
         let has_other_userspace_threads =
             crate::task::scheduler::with_scheduler(|sched| {
@@ -624,6 +629,7 @@ fn sys_exit_aarch64(
 
         // The row has exited: a kill now finds it terminated and does nothing.
         drop(custody);
+        lap.lap(stage::EXIT_LAST);
 
         // This call first pivots to the neutral per-CPU scheduler stack. Its
         // trampoline marks this thread Terminated only after that pivot and
@@ -1263,6 +1269,8 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             .store(ctl, core::sync::atomic::Ordering::Relaxed);
     }
     crate::serial_line::breadcrumb(b'F'); // Fork entry
+    use crate::process::stage;
+    let mut lap = stage::Lap::start();
 
     // Read SP_EL0 (user stack pointer) which isn't in the exception frame
     let user_sp: u64;
@@ -1304,11 +1312,13 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         }
     }; // PM lock dropped, interrupts restored
     crate::serial_line::breadcrumb(b'2'); // Fork phase 1 done, PM lock dropped
+    lap.lap(stage::FORK_LOOKUP);
 
     // Reclaim quiesced process frames and scheduler-owned kernel stacks before
     // consuming more of either finite allocator pool.
     crate::task::process_task::reclaim_deferred_process_resources();
     crate::task::scheduler::reclaim_terminated_threads();
+    lap.lap(stage::FORK_DRAIN);
 
     // Create child page table OUTSIDE PM lock (heap allocation safe — interrupts enabled)
     crate::serial_line::breadcrumb(b'3'); // Fork: allocating page table
@@ -1319,6 +1329,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         Err(_e) => return (-12_i64) as u64, // -ENOMEM
     };
     crate::serial_line::breadcrumb(b'4'); // Fork: page table allocated
+    lap.lap(stage::FORK_TABLE);
 
     // Everything admitting the child's thread allocates, before any of the
     // child is published (DEV-68(2)): a refusal returns ENOMEM or EAGAIN.
@@ -1335,6 +1346,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         Ok(room) => room,
         Err(_) => return (-(crate::syscall::errno::ENOMEM as i64)) as u64,
     };
+    lap.lap(stage::FORK_ADMIT);
 
     // Phase 2: take what the fork needs from the parent under the PM lock and
     // claim the parent's address space for the copy (NO logging inside —
@@ -1361,7 +1373,9 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     // lock, with interrupts enabled as in the rest of the syscall. Preemption
     // stays disabled, so this CPU holds the parent's claim until the copy
     // gives it up, before phase 4 takes the lock (`memory::fork_copy`).
+    lap.lap(stage::FORK_BEGIN);
     let copied = fork.copy();
+    lap.lap(stage::FORK_COPY);
 
     // Phase 4: publish the child under the PM lock (NO logging inside). An
     // abandoned child, declared before the guard, is released after the unlock.
@@ -1382,6 +1396,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             // row (`ProcessManager::store_child_set_tid`).
             // Drop PM lock BEFORE any logging or scheduler operations
             drop(manager_guard);
+            lap.lap(stage::FORK_FINISH);
             crate::serial_line::breadcrumb(b'9'); // Fork: PM lock dropped
 
             if let Some((child_thread_id, child_thread)) = child_info {
@@ -1404,6 +1419,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
                     crate::arch_impl::aarch64::timer_interrupt::CPU0_BREADCRUMB_CTL
                         .store(ctl, core::sync::atomic::Ordering::Relaxed);
                 }
+                lap.lap(stage::FORK_SPAWN);
                 child_pid.as_u64()
             } else {
                 (-12_i64) as u64 // -ENOMEM
@@ -1479,6 +1495,8 @@ fn sys_exec_aarch64(
     // The FD_CLOEXEC descriptors a committed exec closed, closed as the
     // last step, outside PROCESS_MANAGER.
     let mut closed: Option<crate::ipc::fd::DeferredFdCloses> = None;
+    use crate::process::stage;
+    let mut lap = stage::Lap::start();
     // Trace: exec syscall entered
     super::trace::trace_exec(b'E');
 
@@ -1526,6 +1544,7 @@ fn sys_exec_aarch64(
         Ok(arguments) => arguments,
         Err(errno) => return (-(errno as i64)) as u64,
     };
+    lap.lap(stage::EXEC_ARGS);
 
     let (process_image, (image_identity, exe_path)) = match crate::syscall::exec::read_image(&program_name, &mut arguments, |path| {
         load_elf_from_ext2(path, crate::exec_elf::Purpose::Exec).map(|(data, identity, path)| (data, (identity, path)))
@@ -1536,6 +1555,7 @@ fn sys_exec_aarch64(
 
     // Trace: ELF file loaded from filesystem
     super::trace::trace_exec(b'L');
+    lap.lap(stage::EXEC_IMAGE);
 
 
     // The new image's credentials are decided before its stack is built, so
@@ -1595,6 +1615,7 @@ fn sys_exec_aarch64(
         Ok(room) => Some(room),
         Err(_) => return (-12_i64) as u64, // -ENOMEM
     });
+    lap.lap(stage::EXEC_PREPARE);
     // `attempt` gives back `GroupRunning` while another thread of the process
     // still runs (`ProcessManager::exec_blocked_by_group`); `exec_point::run`
     // waits for that thread and tries again.
@@ -1751,6 +1772,7 @@ fn sys_exec_aarch64(
         Ok(result) => result,
         Err(errno) => return (-(errno as i64)) as u64,
     };
+    lap.lap(stage::EXEC_COMMIT);
 
     // The new image holds no GPU handles (docs/gui/gpu.md section 1.16); with no lock held.
     if result == 0 {
@@ -1768,6 +1790,7 @@ fn sys_exec_aarch64(
     }
 
     drop(closed);
+    lap.lap(stage::EXEC_TAIL);
     result
 }
 
