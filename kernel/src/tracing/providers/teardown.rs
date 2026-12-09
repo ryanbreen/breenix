@@ -5529,7 +5529,8 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     let construct_leaf_released =
         LEAF_MAPPINGS_RELEASED.aggregate() - construct_leaf_released_before;
     let construct_leaf_returned = LEAF_FRAMES_RETURNED.aggregate() - construct_leaf_returned_before;
-    let construct_clock_leaves = crate::time::user_clock::mapped_for_gate() - construct_clock_before;
+    let construct_clock_leaves =
+        crate::time::user_clock::mapped_for_gate() - construct_clock_before;
     let construct_tables_recorded =
         PT_TABLE_FRAMES_RECORDED.aggregate() - construct_tables_recorded_before;
     let construct_tables_returned =
