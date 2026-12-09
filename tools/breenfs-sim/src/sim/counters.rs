@@ -109,6 +109,16 @@ impl Snapshot {
                 values.insert(format!("journal.{kind}.n"), JOURNAL_N[i].load(Relaxed));
                 values.insert(format!("journal.{kind}.ns"), JOURNAL_NS[i].load(Relaxed));
             }
+            use crate::breenfs::front::counters as front;
+            for (name, counter) in [
+                ("front.frozen_lists", &front::FROZEN_LISTS),
+                ("front.checkpoint_lists", &front::CHECKPOINT_LISTS),
+                ("front.frozen_early", &front::FROZEN_EARLY),
+                ("front.frozen_landing", &front::FROZEN_LANDING),
+                ("front.landing_waits", &front::LANDING_WAITS),
+            ] {
+                values.insert(name.into(), counter.load(Relaxed));
+            }
         }
         values.insert("syscalls".into(), world.syscalls);
         let [charged, grants_next, free, reserve] = crate::breenfs::vfs::measurement::ledger(&world.fs);

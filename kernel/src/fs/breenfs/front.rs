@@ -45,6 +45,17 @@ pub mod counters {
     pub static APPLIED_CHANGES: AtomicU64 = AtomicU64::new(0);
     /// Create or unlink waits for a freeze with the deferred list full.
     pub static WAITS: AtomicU64 = AtomicU64::new(0);
+    /// A frozen generation's list (design 6.1, land once): freezes that
+    /// moved a non-empty list, checkpoint preparations that applied one,
+    /// and foreground settles that applied one to the scratch fork, before
+    /// N's install (`FROZEN_EARLY`, which the fork needs) or after it and
+    /// before the replay's swap (`FROZEN_LANDING`, which N's next view
+    /// holds already). `LANDING_WAITS`: settles that waited for the swap.
+    pub static FROZEN_LISTS: AtomicU64 = AtomicU64::new(0);
+    pub static CHECKPOINT_LISTS: AtomicU64 = AtomicU64::new(0);
+    pub static FROZEN_EARLY: AtomicU64 = AtomicU64::new(0);
+    pub static FROZEN_LANDING: AtomicU64 = AtomicU64::new(0);
+    pub static LANDING_WAITS: AtomicU64 = AtomicU64::new(0);
     /// Tree nodes the front-end grants priced, and frozen generations' grant
     /// blocks released at their preparation (`settle_prepared`).
     pub static PRICED_NODES: AtomicU64 = AtomicU64::new(0);

@@ -414,7 +414,17 @@ pub const ANON_EXIT: usize = 10;
 pub const ANON_PAGES: usize = 11;
 pub const ANON_MIGRATED: usize = 12;
 const ANON_STAGES: usize = 13;
-const WORK_SLOTS: usize = WORK_ANON + ANON_STAGES;
+/// A foreground settle's application of a frozen generation's front-end
+/// list to the scratch fork (design 6.1, land once), count and time: before
+/// N's install (`FM_EARLY`) or after it with N+1's replay pending
+/// (`FM_LANDING`, a second application of a list N's next view holds); and a
+/// settle's wait for the replay's swap instead (`FM_WAIT`).
+pub const WORK_FM: usize = WORK_ANON + ANON_STAGES;
+pub const FM_EARLY: usize = 0;
+pub const FM_LANDING: usize = 1;
+pub const FM_WAIT: usize = 2;
+const FM_SLOTS: usize = 3;
+const WORK_SLOTS: usize = WORK_FM + FM_SLOTS;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -709,6 +719,9 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "anon.exit",
     "anon.pages",
     "anon.migrated",
+    "fm.frozen.early",
+    "fm.frozen.landing",
+    "fm.landing.wait",
 ];
 const _: () = {
     let mut slot = 0;

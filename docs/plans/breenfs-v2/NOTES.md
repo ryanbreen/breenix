@@ -935,7 +935,7 @@ Rig check 9 (`rig-check-9.md`, 6 pairs): disk.sequential-write 1.096 [1.054, 1.1
 0.984 [0.948, 1.050] after, moved down; sequential-read, fsync and create no change. The
 Breenix side's median fell about 9%, short of the simulator's third.
 
-## Next design item: land a frozen generation once (design 6.1, DEV-325(2))
+## Design item: land a frozen generation once (design 6.1, DEV-325(2), built under DEV-328(2))
 
 Rig check 14 (`rig-check-14.md`) found a cost in the install and replay protocol of design
 6.1. It is the next design item.
@@ -978,6 +978,110 @@ of the worker's swap and wake-ups, with the simulator's crash set before any boo
 
 Shape 1 keeps the worker's replay off the lock and removes the duplicate. Shape 3 changes what
 a sync waits for and needs its own measurement on the fsync row.
+
+### Choice: shape 1 (DEV-328(2))
+
+From a reading of the install (`finish_publication`'s completion), `commit_generation_attempt`,
+`replay_off_lock`, `swap_replayed`, `front_apply_frozen` and the wake-ups:
+
+- The worker runs `replay_off_lock` as soon as `finish_publication` returns, in the same pass. What
+  lies between the install's hold and the replay is the receipts' wake, the release of N's grants,
+  the adoption of N's cache pages and decodings, and `wake_all`. By code reading those steps take
+  the grant ledger's and the decoding cache's own locks, and the replay takes the mount lock,
+  which a waiting settle has dropped. The swap (`swap_replayed`) wakes the waiters after the
+  hold that applied the last record. A settle reads the waiters' epoch under the mount lock
+  before it drops it, so a swap after that read moves the epoch it waits on.
+- What a settle waits for is the replay of N+1's record, which is what N+1 logged while N was
+  frozen: 2 records in the walk fixture's fast teardowns (rig-check-14, sitting a). The list it
+  would otherwise apply is N's whole deferred list, 10,000 creates in the walk fixture. The
+  wait is therefore the worker's post-install tail plus the replay of that record, against
+  about 25 ms of foreground replay into a fork the swap discards.
+- Shape 2 (apply a record of at most `REPLAY_TAIL` in the install's hold) closes the window
+  only when N+1's record is short, adds that replay to the install's hold, and leaves the
+  duplicate wherever the record is longer. Shape 3 (sync wakes at the swap) changes sync(2)'s
+  meaning, adds the replay to a sync's wait whether or not a settle meets the window, and does not
+  cover a settle after a background checkpoint's install, which no sync waits for.
+
+So the settle waits (`MountState::landing_away`, `BreenFs::front_settled`): when the worker holds
+N+1's replay (`replay_away`), the replay is pending, N's list was installed with it
+(`front_installed`) and is not yet applied to the open view, it drops the lock, waits for the
+next wake and checks again. Two exceptions keep it from waiting on something that may not come:
+
+- A replay a refusal parked (`memory_wait` set) runs again only at a later worker pass, which the
+  freeze loop skips while a reader holds publication (`publication_held`) or a sync retains its
+  generation. A settle that finds the replay parked applies the list to the fork, as before.
+  `replay_off_lock` wakes the waiters when it parks, so a settle already waiting takes that path.
+- A D8 funded mount keeps the holders' shares (`replay_away` is false there), unchanged.
+
+A settle during N's frozen window, before the install, still applies N's list to the fork: the
+fork is the only view the foreground has until N installs, and waiting there would wait for N's
+writes and flushes. The counters tell the two apart (`front::counters::FROZEN_EARLY`,
+`FROZEN_LANDING`; profile slots `fm.frozen.early`, `fm.frozen.landing`, `fm.landing.wait`).
+
+**Simulator case** (`breenfs-sim land-once`, three walk fixtures of 2,000 files on a fresh
+volume): the worker freezes the fixture's creates in the background; while N is frozen a read of
+a landed file stamps a touch, which `apply_touches` logs in N+1 (4 records); an rmdir then runs
+between N's install and the replay's swap. The serial engine gives the worker's off-lock replay
+its whole turn once the foreground's clock has passed it, so the case holds the window open with
+`ReplayMode::Deferred` (the worker leaves the replay to its next pass, which the install's wake
+schedules). Deviation from the brief: the rmdir is an empty directory's, made before the freeze,
+rather than bbench's remove_all, whose unlinks wake the worker (orphans) before its first rmdir in
+the engine. On the instrument commit (main's behaviour) 3 of 3 rounds applied each list twice
+(checkpoint 1, foreground landing 1); with shape 1, 3 of 3 applied it once and waited once.
+
+### Result (DEV-328(2), sitting a, 9 December 12:04-12:07 ET)
+
+One hold of the sitting lock. Before is origin/main c74a9a8de in its own tree with its own
+build-breenix; after is 9d9abb846's kernel staged on that tree's image and probes. Each half is one
+paired run with its own Linux guest, cases walk, small-files and fsync, 6 pairs of round size 4 (24
+samples a guest). Deviation from the brief's 3 pairs: 6 pairs, the count DEV-328 names. Paired
+medians (Breenix over Linux) with the rig's 95% bootstrap intervals (`geomean.py --before`):
+
+| Row | before | after | verdict |
+| --- | ---: | ---: | --- |
+| disk.walk-teardown | 2.168 [2.048, 2.302] | 2.320 [2.150, 2.626] | no change |
+| disk.small-files-sync | 1.484 [1.217, 1.970] | 1.750 [1.280, 1.952] | no change |
+| disk.walk | 0.736 [0.704, 0.748] | 0.759 [0.717, 0.848] | no change |
+| disk.fsync | 0.287 [0.233, 0.362] | 0.281 [0.245, 0.378] | no change |
+| disk.create | 1.198 [1.176, 1.215] | 1.230 [1.188, 1.331] | no change |
+| disk.unlink | 0.742 [0.720, 0.775] | 0.759 [0.734, 0.839] | no change |
+
+Breenix samples per half, min / first quartile / median / third quartile / max of 24:
+
+| Row | before | after |
+| --- | --- | --- |
+| disk.walk-teardown, ms | 65.8 / 68.3 / 70.7 / 73.4 / 84.8 | 64.5 / 68.3 / 70.8 / 82.2 / 89.2 |
+| disk.small-files-sync, ms | 88.6 / 102 / 120 / 155 / 198 | 80.4 / 90.6 / 129 / 192 / 224 |
+| disk.walk, ms | 0.784 / 0.857 / 0.896 / 0.932 / 0.982 | 0.806 / 0.854 / 0.877 / 1.01 / 1.06 |
+| disk.fsync, us a call | 83.6 / 92.5 / 96.7 / 123 / 216 | 81.0 / 85.0 / 107 / 129 / 148 |
+| disk.create, ms | 47.6 / 50.1 / 51.3 / 52.4 / 54.9 | 46.8 / 49.4 / 54.0 / 60.0 / 62.6 |
+| disk.unlink, ms | 19.7 / 21.0 / 21.4 / 22.0 / 23.6 | 19.4 / 21.3 / 23.1 / 26.0 / 28.1 |
+
+The after half's walk-teardown, create and unlink samples split into two clusters (the lower one
+matches the before half; the upper 11 of 24 sit 10-20% higher), and its round ratios climb
+through the sitting (walk-teardown 2.02 to 2.83, create 1.19 to 1.37). The profile below finds no
+landing wait in any timed window, so the change's only work in those windows is the settle's
+`landing_away` test; this sitting does not attribute the upper cluster. The intervals overlap and
+the rows read "no change".
+
+**Frozen-list applications on the profile kernel.** Profile boots in the same hold, walk and
+small-files, 8 samples a case, each half's kernel staged on main's image. The before half is the
+instrument commit ebc57a187 (main with the counters and slots, no behaviour change), since main
+itself has no counters. Counts summed over the 8 timed windows of each case:
+
+| Half | fm.frozen.early | fm.frozen.landing | fm.landing.wait |
+| --- | ---: | ---: | ---: |
+| instrument (main), walk | 1 | 0 | 0 |
+| instrument (main), small-files | 0 | 0 | 0 |
+| head, walk | 3 | 0 | 0 |
+| head, small-files | 0 | 0 | 0 |
+
+No timed window on either half applied a list in the landing window, so in these windows main
+never applied a list twice and the head never waited. The duplicate application this item removes
+is shown by the simulator case (3 of 3 rounds twice on the instrument commit, 3 of 3 once on the
+head), not by the rig's windows; the profile counts only timed windows, not the setup between
+them. The settle's change therefore has no foreground cost to remove from these rows, and the table
+agrees.
 
 ## Findings carried from closed issues
 
