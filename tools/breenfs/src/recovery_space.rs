@@ -39,9 +39,10 @@ impl BlockDevice for Image {
 
 /// The writable recovery finding for the selected single-root cut.
 /// `format_error`: a format check has already reported an error. Then an
-/// evaluator that could not read a tree (`Tree(_)`, an invalid node to it)
-/// restates that error and adds no RS2; a refusal for another reason, such
-/// as invalid FREE stock, still reports RS2 beside the format finding.
+/// evaluator that could not decode or verify a tree node
+/// (`restates_format_error`) restates that error and adds no RS2; a refusal
+/// for another reason, such as invalid FREE stock or the evaluator's work
+/// limit, still reports RS2 beside the format finding.
 pub fn finding(path: &Path, format_error: bool) -> Option<(&'static str, String)> {
     let file = File::open(path).ok()?;
     let blocks = file.metadata().ok()?.len() / BLOCK_SIZE as u64;
@@ -51,7 +52,7 @@ pub fn finding(path: &Path, format_error: bool) -> Option<(&'static str, String)
     let error = match service::evaluate(&image, &selected, &service::single_root_price) {
         Ok(_) => return None,
         Err(error @ service::Error::RecoverySpace) => error,
-        Err(service::Error::Tree(_)) if format_error => return None,
+        Err(error) if format_error && restates_format_error(&error) => return None,
         Err(error) => return Some(("RS2", format!(
             "recovery-evaluate generation {}: cannot certify writable recovery ({error:?})",
             selected.generation
@@ -64,4 +65,33 @@ pub fn finding(path: &Path, format_error: bool) -> Option<(&'static str, String)
         "recovery-space generation {}: B={} U={units}: no certified writable cleanup schedule ({error:?})",
         selected.generation, selected.free_blocks
     )))
+}
+
+/// Whether the evaluator's `error` restates a format error: a tree node it
+/// could not decode or verify, which the format checks name. A refusal of
+/// the store (the evaluator's metered store maps its work limit to
+/// `btree::Error::Store`) or a read that failed for another cause than
+/// verification is not explained by a format finding (#3634 review).
+fn restates_format_error(error: &service::Error) -> bool {
+    use breenfs::btree::{Error as Tree, ReadCause, ReadFailure};
+    matches!(error, service::Error::Tree(
+        Tree::Format(_) | Tree::InvalidNode | Tree::PayloadTooLarge | Tree::HeightLimit
+            | Tree::Read(ReadFailure { cause: ReadCause::Verification, .. })
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use breenfs::btree::{Error as Tree, ReadCause, ReadFailure};
+
+    #[test]
+    fn only_an_undecodable_or_unverified_node_restates_a_format_error() {
+        let read = |cause| service::Error::Tree(Tree::Read(ReadFailure { cause, addr: 9 }));
+        assert!(restates_format_error(&service::Error::Tree(Tree::InvalidNode)));
+        assert!(restates_format_error(&read(ReadCause::Verification)));
+        assert!(!restates_format_error(&service::Error::Tree(Tree::Store)), "a work-limit refusal");
+        assert!(!restates_format_error(&read(ReadCause::Device)));
+        assert!(!restates_format_error(&service::Error::RecoverySpace));
+    }
 }

@@ -279,7 +279,12 @@ pub fn scan<E>(
     // The first entry may start before `from.record` (it holds records the
     // checkpoint contains); each later one continues the record numbers.
     let mut first = true;
-    let mut block = [0u8; BLOCK_SIZE];
+    // On the heap: mount recovery scans on the boot stack.
+    let mut block = Vec::new();
+    if block.try_reserve_exact(BLOCK_SIZE).is_err() {
+        return Err(nomem());
+    }
+    block.resize(BLOCK_SIZE, 0u8);
     let mut entry = Vec::new();
     loop {
         if at.head - from.head >= blocks {
