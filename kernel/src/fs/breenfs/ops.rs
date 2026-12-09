@@ -633,6 +633,39 @@ impl StagedRun {
         }
         Ok(Self::Heap(format::copied(bytes)?))
     }
+    /// A staged run of `len` bytes that `fill` writes in place, chosen as
+    /// `copy` chooses: a checkpoint's whole run goes to a direct-map block
+    /// when one is free without reclaim. `fill` must initialize each byte.
+    fn filled(len: usize, checkpoint: bool, fill: &dyn Fn(&mut [core::mem::MaybeUninit<u8>])) -> Result<Self, Error> {
+        if checkpoint && len == EXTENT_RUN_BYTES {
+            #[cfg(any(target_os = "none", target_os = "breenix"))]
+            if let Some(block) = crate::block::cache::frames::Block::try_fill_no_reclaim(len, fill) {
+                return Ok(Self::Direct(block));
+            }
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(|_| Error::ENOMEM)?;
+        fill(&mut bytes.spare_capacity_mut()[..len]);
+        // SAFETY: `fill` initialized the first `len` bytes of the reserved capacity.
+        unsafe { bytes.set_len(len) };
+        Ok(Self::Heap(bytes))
+    }
+}
+
+/// An extent's data for `Files::place_extent`: bytes it copies into staged
+/// runs, or a run a checkpoint's drain already staged.
+enum Placed<'b> {
+    Copy(&'b [u8]),
+    Staged(StagedRun),
+}
+
+impl Placed<'_> {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Copy(bytes) => bytes,
+            Self::Staged(run) => run,
+        }
+    }
 }
 
 impl core::ops::Deref for StagedRun {
@@ -3017,12 +3050,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     // Logical runs are bounded to 1 MiB (design 1.2); fragmented FREE space
     // can require several physical extents for one such run.
     fn replace_extent(&mut self, ino: u64, off: u64, bytes: &[u8], checkpoint: bool) -> Result<(), Error> {
+        self.place_extent(ino, off, Placed::Copy(bytes), checkpoint)
+    }
+    /// `replace_extent` from bytes to copy, or from a run already staged:
+    /// the staged run becomes the extent's data when one allocation takes
+    /// it whole, and fragmented FREE space copies its pieces.
+    fn place_extent(&mut self, ino: u64, off: u64, mut source: Placed<'_>, checkpoint: bool) -> Result<(), Error> {
         let mut crcs = Vec::new();
-        crcs.try_reserve_exact(bytes.len() / BLOCK_SIZE).map_err(|_| Error::ENOMEM)?;
-        crc32c::for_each_block(bytes.as_chunks::<BLOCK_SIZE>().0, |crc| {
-            crcs.push(crc);
-            Ok::<_, Error>(())
-        })?;
+        {
+            let bytes = source.bytes();
+            crcs.try_reserve_exact(bytes.len() / BLOCK_SIZE).map_err(|_| Error::ENOMEM)?;
+            crc32c::for_each_block(bytes.as_chunks::<BLOCK_SIZE>().0, |crc| {
+                crcs.push(crc);
+                Ok::<_, Error>(())
+            })?;
+        }
         let mut done = 0;
         let mut goal = self.data_goal(ino, off)?;
         while done < crcs.len() {
@@ -3032,8 +3074,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let next = done + blocks as usize;
             // Publication's data copy: a refusal drops the preparation's
             // copy of frozen N, which restarts from its seed (DEV-88(3)).
-            self.data.put(addr, StagedRun::copy(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE], checkpoint)?)
-                .map_err(|_| Error::ENOMEM)?;
+            let staged = match source {
+                Placed::Staged(_) if done == 0 && next == crcs.len() => {
+                    match core::mem::replace(&mut source, Placed::Copy(&[])) {
+                        Placed::Staged(run) => run,
+                        Placed::Copy(_) => return Err(Error::EIO),
+                    }
+                }
+                _ => StagedRun::copy(&source.bytes()[done * BLOCK_SIZE..next * BLOCK_SIZE], checkpoint)?,
+            };
+            self.data.put(addr, staged).map_err(|_| Error::ENOMEM)?;
             #[cfg(test)]
             super::preempt::context::observe(super::preempt::context::Event::CheckpointDataCopy((next - done) * BLOCK_SIZE));
             self.insert(
@@ -3108,7 +3158,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         bytes: &[u8],
         at: Time,
     ) -> Result<usize, Error> {
-        self.whole(|files| files.write_edits(device, ino, offset, bytes, at, false))
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), at, false))
     }
 
     /// The frozen drain owns its private copies until publish or retry.
@@ -3122,25 +3172,53 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         at: Time,
         funded: bool,
     ) -> Result<usize, Error> {
-        self.whole(|files| files.write_edits(device, ino, offset, bytes, at, !funded))
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), at, !funded))
+    }
+    /// `write_checkpoint` for a drained run of `length` bytes at `offset`
+    /// that `fill` writes: a run of whole blocks is staged once, in place,
+    /// and its checksums and device writes come from that copy; another run
+    /// is filled into a buffer and written as `write_checkpoint` writes it.
+    /// `fill` must initialize each byte it is given.
+    pub fn write_checkpoint_filled(
+        &mut self,
+        device: &dyn BlockDevice,
+        ino: u64,
+        offset: u64,
+        length: usize,
+        fill: &dyn Fn(&mut [core::mem::MaybeUninit<u8>]),
+        at: Time,
+        funded: bool,
+    ) -> Result<usize, Error> {
+        let block = BLOCK_SIZE as u64;
+        if offset % block != 0 || length % BLOCK_SIZE != 0 || length > EXTENT_RUN_BYTES {
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(length).map_err(|_| Error::ENOMEM)?;
+            fill(&mut bytes.spare_capacity_mut()[..length]);
+            // SAFETY: `fill` initialized the first `length` bytes of the reserved capacity.
+            unsafe { bytes.set_len(length) };
+            return self.write_checkpoint(device, ino, offset, &bytes, at, funded);
+        }
+        let run = StagedRun::filled(length, !funded, fill)?;
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), at, !funded))
     }
     fn write_edits(
         &mut self,
         device: &dyn BlockDevice,
         ino: u64,
         offset: u64,
-        bytes: &[u8],
+        source: Placed<'_>,
         at: Time,
         checkpoint: bool,
     ) -> Result<usize, Error> {
         self.require_writable()?;
         let mut inode = self.regular(ino)?;
         valid_time(at)?;
-        if bytes.is_empty() {
+        let length = source.bytes().len();
+        if length == 0 {
             return Ok(0);
         }
         let end = offset
-            .checked_add(bytes.len() as u64)
+            .checked_add(length as u64)
             .filter(|n| *n <= MAX_FILE_SIZE)
             .ok_or(Error::EFBIG)?;
         let start = offset / BLOCK_SIZE as u64 * BLOCK_SIZE as u64;
@@ -3151,29 +3229,43 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if self.pending_trim(ino).is_some_and(|recorded| rounded > recorded.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64) {
             return Err(Error::EIO);
         }
-        let mut scratch;
-        let blocks = if offset == start && end == rounded {
-            bytes
-        } else {
-            scratch = format::zeroed((rounded - start) as usize)?;
-            // Preserve the bytes outside an unaligned overwrite. Replaced
-            // blocks can be corrupt and must never be read back.
-            if offset != start {
-                self.read(device, ino, start, &mut scratch[..BLOCK_SIZE])?;
+        let removed = match source {
+            // A drained run of whole blocks, staged by `write_checkpoint_filled`.
+            Placed::Staged(run) => {
+                if offset != start || end != rounded || length > EXTENT_RUN_BYTES {
+                    return Err(Error::EIO);
+                }
+                let removed = self.remove_range(ino, start, rounded)?;
+                self.place_extent(ino, start, Placed::Staged(run), checkpoint)?;
+                removed
             }
-            let tail = scratch.len() - BLOCK_SIZE;
-            if end != rounded && (tail != 0 || offset == start) {
-                self.read(device, ino, start + tail as u64, &mut scratch[tail..])?;
+            Placed::Copy(bytes) => {
+                let mut scratch;
+                let blocks = if offset == start && end == rounded {
+                    bytes
+                } else {
+                    scratch = format::zeroed((rounded - start) as usize)?;
+                    // Preserve the bytes outside an unaligned overwrite. Replaced
+                    // blocks can be corrupt, so only the edge blocks are read.
+                    if offset != start {
+                        self.read(device, ino, start, &mut scratch[..BLOCK_SIZE])?;
+                    }
+                    let tail = scratch.len() - BLOCK_SIZE;
+                    if end != rounded && (tail != 0 || offset == start) {
+                        self.read(device, ino, start + tail as u64, &mut scratch[tail..])?;
+                    }
+                    let lo = (offset - start) as usize;
+                    scratch[lo..lo + bytes.len()].copy_from_slice(bytes);
+                    &scratch
+                };
+                let removed = self.remove_range(ino, start, rounded)?;
+                for (n, run) in blocks.chunks(EXTENT_RUN_BYTES).enumerate() {
+                    preemption_point();
+                    self.replace_extent(ino, start + (n * EXTENT_RUN_BYTES) as u64, run, checkpoint)?;
+                }
+                removed
             }
-            let lo = (offset - start) as usize;
-            scratch[lo..lo + bytes.len()].copy_from_slice(bytes);
-            &scratch
         };
-        let removed = self.remove_range(ino, start, rounded)?;
-        for (n, run) in blocks.chunks(EXTENT_RUN_BYTES).enumerate() {
-            preemption_point();
-            self.replace_extent(ino, start + (n * EXTENT_RUN_BYTES) as u64, run, checkpoint)?;
-        }
         inode.size = inode.size.max(end);
         inode.mtime = at;
         inode.ctime = at;
@@ -3184,7 +3276,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             .and_then(|kept| kept.checked_add((rounded - start) / BLOCK_SIZE as u64))
             .ok_or(Error::EIO)?;
         self.put_inode(ino, inode)?;
-        Ok(bytes.len())
+        Ok(length)
     }
     /// Drop mappings beyond a VNode's new EOF without allocating data, in
     /// bounded batches (DEV-97(3)). The adapter retains and zeroes a partial

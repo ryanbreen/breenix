@@ -865,8 +865,19 @@ fn dev161_op6_drains_more_than_one_batch_of_directory_releases() {
         root.fs.open(ino).unwrap()
     }).collect();
     drop(pins);
-    assert!(crate::vfs::path_cache::release(|| root.fs.release_path_pins().is_ok()),
-        "one op 6 release must consume all queued close notifications");
+    // `release` declines without draining while another test thread
+    // allocates in or releases the process-wide cache; only a release that
+    // ran its drain answers the question.
+    let mut drained = None;
+    while drained.is_none() {
+        crate::vfs::path_cache::release(|| {
+            let complete = root.fs.release_path_pins().is_ok();
+            drained = Some(complete);
+            complete
+        });
+        std::thread::yield_now();
+    }
+    assert_eq!(drained, Some(true), "one op 6 release must consume all queued close notifications");
 }
 
 #[test]
