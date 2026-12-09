@@ -103,3 +103,55 @@ disk.stat and disk.unlink.
 
 Guest CPU summed over the four vCPUs for the teardown and small-files phases comes from the receipts'
 `phases` (the sidecar's `receiptCounters`).
+
+## Paired sitting: results
+
+Sitting a, started 01:13 ET on 9 Dec at load 8.14, one hold of the lock. Before: origin/main
+a708d4138 (detached worktree), run `dev314-td2-before-a708d4138-20261209-a`. After: 112d4eca3,
+run `dev314-td2-after-112d4eca3-20261209-a`. Each half is one paired run with its own Linux
+guest, 6 pairs, round size 4, 24 matched samples per row. Both halves' series are recorded with
+`vigil-cli breenix bench record`.
+
+Deviation, in one sentence: both halves boot the image and bbench probes that `build-breenix`
+built and stamped at 2804b2498 with RIG.md's pinned stage inputs, each with its own tree's
+kernel: the commits since then change only kernel, test, tool and plan paths (checked by
+digest and path before each boot).
+
+Rig paired medians (Breenix over Linux, times) with their 95% bootstrap intervals, from
+`geomean.py --before`:
+
+| row | before | after | verdict |
+|---|---|---|---|
+| disk.walk-teardown | 9.451 [8.558, 9.611] | 4.883 [4.349, 5.000] | moved down |
+| disk.small-files-sync | 3.602 [3.367, 3.687] | 3.636 [3.519, 3.712] | no change |
+| disk.unlink | 0.767 [0.735, 0.794] | 0.752 [0.730, 0.775] | no change |
+| disk.create | 1.197 [1.152, 1.212] | 1.200 [1.140, 1.229] | no change |
+| disk.walk | 2.131 [2.088, 2.286] | 2.193 [2.081, 2.274] | no change |
+| disk.stat | 1.002 [0.952, 1.067] | 0.975 [0.938, 1.013] | no change |
+
+Guest CPU summed over the four vCPUs, median per phase over the 24 samples (ms):
+
+| phase | Breenix before | Breenix after | Linux before | Linux after |
+|---|---:|---:|---:|---:|
+| walk teardown (remove and sync) | 297.0 | 160.5 | 30.0 | 30.0 |
+| small-files (create, stat, unlink, sync) | 311.0 | 316.5 | 70.0 | 70.0 |
+
+Prediction against result: walk-teardown moved down and the other five rows held, as
+predicted; no row moved up. The size fell short: the teardown's guest CPU fell by 136.5 ms, to
+0.54 of main's, against the predicted 0.35-0.45. The stage timers had put the ancestry at
+228.6 ms; their own cost on 122,298 ancestor steps inflated that figure.
+
+## Profile of the head
+
+The same profile boot at 112d4eca3 (one hold of the lock): `/proc/stat` 195 ms busy over the
+four vCPUs (70, 98, 26, 1 ms), window 156.8 ms, sampled split within 0.2%. unlinkat went from
+371.7 ms to 131.9 ms. The 10,000 file unlinks took 27.41 ms (2.7 us each, from 26.0): walk
+23.87 ms, of which the BreenFS front-end edit is 16.70 ms, and 3.54 ms of copy-in, descriptor,
+credentials and return. The ancestry ran 2,298 steps (the rmdirs' and opens' walks), 4.9 ms.
+
+What remains is the deferred unlink edits, 99.94 ms inside the 106 rmdirs' settlement, now the
+teardown's largest part. Each deferred unlink replays through `Files::unlink`, whose
+`staged_whole` plans each B-tree edit (copying its path), reserves, and applies; the samples
+there are led by `memcpy`, `large::span_allocate` and `large::deallocate`. Cutting it means
+planning a settlement's changes together rather than one change at a time, a change to the
+edit path this round leaves for its own (deviation from the brief's optional second fix).
