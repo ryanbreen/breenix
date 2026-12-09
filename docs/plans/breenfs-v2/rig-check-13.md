@@ -127,3 +127,49 @@ disk.create.
 - disk.fsync, disk.sequential-write: no change. A 4 KiB fsync settles a few heads and reclaims
   no orphans; a 1 GiB write settles few, large allocations.
 - No row moves up.
+
+## Paired sitting: result
+
+One hold of the lock, starting 05:26 ET. Before: e4dc743c6 (detached worktree), run
+`dev319-sync2-before-e4dc743c6-20261209-a`. After: d6c882be4, run
+`dev319-sync2-after-d6c882be4-20261209-a`. Each half is one paired run with its own Linux guest,
+6 pairs at round size 4, 24 matched samples per row. Both halves' series are recorded with
+`vigil-cli breenix bench record`. Both halves boot the image and bbench probes that
+`build-breenix` built at d6c882be4 with RIG.md's pinned stage inputs, and each boots its own
+tree's kernel. The brief's rig rules name 3 pairs and its proof line names 6; this round ran 6,
+as rig check 12 did.
+
+Rig paired medians (Breenix over Linux, times) with their 95% bootstrap intervals, from
+`geomean.py --before`:
+
+| row | before | after | verdict |
+|---|---|---|---|
+| disk.small-files-sync | 2.465 [2.346, 2.570] | 2.120 [1.949, 2.210] | moved down |
+| disk.fsync | 0.273 [0.168, 0.297] | 0.292 [0.176, 0.297] | no change |
+| disk.sequential-write | 1.003 [0.932, 1.034] | 1.074 [1.008, 1.167] | no change |
+| disk.walk-teardown | 2.821 [2.692, 2.946] | 2.664 [2.541, 2.697] | no change |
+| disk.create | 1.201 [1.148, 1.218] | 1.223 [1.157, 1.251] | no change |
+
+The run's other rows: disk.sequential-read moved up, 0.923 [0.906, 0.954] before against
+0.998 [0.967, 1.054] after. Its own medians: Breenix 41.56 ms before and 43.58 ms after, Linux
+44.40 ms and 42.73 ms, so both guests moved. The read is a warm 1 GiB read after the write's
+fsync; it runs no orphan reclaim and no settlement, and this round found no code path by which the
+change reaches it. That is a code reading, not a measurement. disk.walk, disk.stat and disk.unlink
+show no change. OS headline geomean (its six rows), after: 1.254 [1.158, 1.265].
+
+Guest CPU summed over the four vCPUs, median per phase over the 24 samples (ms), from the runs'
+receipt counters:
+
+| phase | Breenix before | Breenix after | Linux before | Linux after |
+|---|---:|---:|---:|---:|
+| small-files create | 64.0 | 64.0 | 50.0 | 40.0 |
+| small-files stat | 12.0 | 12.0 | 0.0 | 10.0 |
+| small-files unlink | 47.0 | 48.0 | 30.0 | 30.0 |
+| small-files sync | 119.0 | 88.5 | 0.0 | 0.0 |
+| walk teardown | 84.5 | 75.0 | 30.0 | 30.0 |
+
+Prediction against result: small-files-sync moved down, to 2.120, inside the predicted 1.9-2.3;
+its sync's guest CPU fell by 30.5 ms to 88.5 ms, inside the predicted 25-35 ms and 75-90 ms.
+disk.walk-teardown, predicted no change or down, shows no change: its teardown CPU fell 9.5 ms
+and its intervals overlap at 2.692-2.697. disk.create, disk.fsync and disk.sequential-write held,
+as predicted. The prediction that no row moves up failed: disk.sequential-read moved up.
