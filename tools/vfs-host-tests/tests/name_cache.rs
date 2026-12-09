@@ -1851,13 +1851,13 @@ fn held_directory_open_retains_the_bind_mount_across_renames() {
     let topology = crate::vfs::path_cache::topology();
     let result = open_directory::resolve(b"child", O_RDONLY, Some(start), &cred, topology);
     assert_eq!(mount::acquisition_test::views_left(), 0);
-    assert!(matches!(result, Ok(DirectoryOpen::Held { node, mount: MountId(id), flags: got })
+    assert!(matches!(result, Ok(DirectoryOpen::FromDescriptor { node, mount: MountId(id), flags: got })
         if node.ino == child && node.mount == root.id && id == bound.id && got == flags));
 
     // The source and bind share a VNode. Only the descriptor's mount selects flags.
     let start = working_dir(&walk(b"/source/parent", &cred).unwrap()).unwrap();
     let result = open_directory::resolve(b"child", O_RDONLY, Some(start), &cred, topology);
-    assert!(matches!(result, Ok(DirectoryOpen::Held { mount: MountId(id), flags, .. })
+    assert!(matches!(result, Ok(DirectoryOpen::FromDescriptor { mount: MountId(id), flags, .. })
         if id == root.id && flags == MountFlags::default()));
 }
 
@@ -1879,7 +1879,7 @@ fn held_directory_open_checks_covers_beyond_the_snapshot_capacity() {
     let cred = Credentials::kernel();
     let topology = crate::vfs::path_cache::topology();
     let open = |name: &[u8]| open_directory::resolve(name, O_RDONLY, Some(start.clone()), &cred, topology);
-    assert!(matches!(open(b"plain"), Ok(DirectoryOpen::Held { node, .. }) if node.ino == plain));
+    assert!(matches!(open(b"plain"), Ok(DirectoryOpen::FromDescriptor { node, .. }) if node.ino == plain));
     let Ok(DirectoryOpen::Walked(covered)) = open(b"child-16") else { panic!("missed the cover beyond the snapshot"); };
     assert_eq!(covered.mount().unwrap().0, covers[16].id);
     assert_eq!(open_directory::mount_flags(Some(covers[16].id), &covered.path), flags);
@@ -1905,7 +1905,7 @@ fn held_directory_open_dispatch_keeps_access_flags_and_topology_checks() {
         assert!(matches!(open(b"child", flags), Ok(DirectoryOpen::Walked(resolved))
             if resolved.handle().unwrap().ino == child));
     }
-    assert!(matches!(open(b"child", O_NOFOLLOW), Ok(DirectoryOpen::Held { node, .. }) if node.ino == child));
+    assert!(matches!(open(b"child", O_NOFOLLOW), Ok(DirectoryOpen::FromDescriptor { node, .. }) if node.ino == child));
     for (flags, ino) in [(O_RDONLY, child), (O_NOFOLLOW, link)] {
         assert!(matches!(open(b"link", flags), Ok(DirectoryOpen::Walked(resolved))
             if resolved.handle().unwrap().ino == ino));

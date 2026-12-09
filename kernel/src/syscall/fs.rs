@@ -461,7 +461,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 Err(error) => return SyscallResult::Err(error),
             };
             match open_directory::resolve(&raw, flags, start, &cred, topology) {
-                Ok(DirectoryOpen::Held { node, mount, flags: mount_flags }) => {
+                Ok(DirectoryOpen::FromDescriptor { node, mount, flags: mount_flags }) => {
                     let open = OpenFile::new(node.filesystem.clone(), node);
                     return match prepare_open_descriptor(open, Some(mount.0), flags, mount_flags) {
                         Ok(entry) => sys_open_install(None, entry),

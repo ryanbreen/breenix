@@ -28,7 +28,7 @@ pub(crate) fn follows_final(flags: u32) -> bool {
 }
 
 pub(crate) enum DirectoryOpen {
-    Held { node: Arc<VNode>, mount: Mount, flags: MountFlags },
+    FromDescriptor { node: Arc<VNode>, mount: Mount, flags: MountFlags },
     Walked(Resolved<Vec<u8>>),
 }
 
@@ -44,7 +44,7 @@ pub(crate) fn resolve(
         if let Some((node, mount, attrs, mount_flags)) = held {
             if path_cache::topology() == topology {
                 check_open_access(attrs.attrs, flags, cred)?;
-                return Ok(DirectoryOpen::Held { node, mount, flags: mount_flags });
+                return Ok(DirectoryOpen::FromDescriptor { node, mount, flags: mount_flags });
             }
         }
     }
