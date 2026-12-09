@@ -173,3 +173,26 @@ its sync's guest CPU fell by 30.5 ms to 88.5 ms, inside the predicted 25-35 ms a
 disk.walk-teardown, predicted no change or down, shows no change: its teardown CPU fell 9.5 ms
 and its intervals overlap at 2.692-2.697. disk.create, disk.fsync and disk.sequential-write held,
 as predicted. The prediction that no row moves up failed: disk.sequential-read moved up.
+
+## Gate
+
+The ARM64 service-sequence gate at the merged head (d99890a6b, with main cf87bf0d0) stopped in
+its structure preflight, 108/109: `sync_lock_types_structure` refuses the raw `spin::Mutex` in
+kernel/src/syscall/open_directory.rs, which main's #3656 added; origin/main holds the same file, so this source
+check refuses it there too, and this branch does not touch that file. The gate then ran one boot on the max profile
+at d6c882be4, the sitting's head, before main's merge: the structure preflight passed 109/109,
+the boot had 0 boot-test failures, and the gate passed. The merge of cf87bf0d0 touches VFS,
+namei, syscall, descriptor and profile-slot paths, none of them BreenFS paths.
+
+## Tests and checks
+
+- New: `a_planned_batch_of_long_names_takes_no_heap_request` (`nomem_latch.rs`) and
+  `claim_all_takes_adjacent_claims_from_their_free_item` (`free_space.rs`).
+- Changed: three `frozen_generation.rs` checks follow the fixture's smaller SPACE tree (the
+  `X1_FREE` count, the atime-copy debt precondition, and the shortage receipts' allowance), as
+  described in the PR.
+- Default runs at the merged head 687be38f2: vfs-host-tests 754 passed; breenfs-host-tests 422 in
+  its library and its integration tests passed; tools/breenfs and breenfs-sim passed.
+- Builds: the x86-64, aarch64 and aarch64 profile kernels add no warning. breenfs-host-tests
+  prints one warning (three `OpenCache` variants unused) from kernel/src/fs/vfs/path_cache.rs,
+  which this branch does not touch.
