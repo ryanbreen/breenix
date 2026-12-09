@@ -807,6 +807,130 @@ and measure the fix with 5 pairs (`rig-check-6.md`).
   panicked instead of refusing before the view changed (E1-15). The settle now reserves and
   applies a page at a time. The merge of main did not touch these lines.
 
+## DEV-312(3) round, the commit worker's pipeline (2026-12-08)
+
+Brief: the commit worker overlaps its device writes with its own CPU work, with several
+virtio-blk requests outstanding, keeping the order of data writes, journal commit and FLUSH
+that crash consistency requires. Measurements in `rig-check-9.md`. Lane `fs/breenfs-pipeline-20261208`.
+
+- **Item 0 (#3639's review Minor).** `write_checkpoint_filled` took a fill over
+  `MaybeUninit<u8>` and set the run's length whether or not the fill wrote it. The fill is now
+  a `format::RunFill`: it accepts the next bytes only when its closure hands them back as
+  `&mut [u8]` at the same address and length, and `finish` zeroes what no fill reached, so safe
+  code cannot expose an unwritten byte. `Block::try_fill_no_reclaim` checks the same way and
+  zeroes the block otherwise; `GenFrame::copy_to_uninit` returns the bytes it copied.
+
+### What the worker does today (main bc5ec8f74)
+
+A publication of frozen generation N runs on the worker (or a foreground driving a pass):
+
+1. `prepare_attempt`: front-end replay, touches, then `drain_dirty`, which stages each dirty run
+   of each file in place (`stage_runs_shared` -> `write_checkpoint_filled` -> `place_extent`):
+   the CRC of each block, a data run allocated from FREE, the run kept in `Files::data` under
+   its address. Then reap and trim, and `prepare_settled_files` encodes the trees.
+2. `write_and_install` -> `PreparedCommit::write_cached`: node encodings staged in the buffer
+   cache; each data run written by `write_uncached`, which returns only when the device has
+   completed it (the MMIO driver keeps at most one call's chains, 2 for a 1 MiB run, in
+   flight); the cache's staged nodes submitted and waited for; FLUSH; both superblock copies;
+   FLUSH; install.
+
+So the device is idle for the whole drain and preparation (rig check 8: drain 104-154 ms and
+prepare-files 61-67 ms per GiB) and the CPU is idle for the device phase (147-368 ms per GiB),
+and between two runs the device's queue empties.
+
+### The change
+
+Data writes are started as soon as their bytes and their address are final, and are waited for
+once, just before the data FLUSH:
+
+- the drain starts each run of at least `RUN_BYTES` (64 KiB) right after `place_extent` places
+  it (the run's chains are copied into the driver's DMA buffers at submission, so the staged run
+  is not borrowed by the device). Shorter runs stay with `write_cached`, which joins adjacent
+  short runs into one request up to `RUN_BYTES`, as main does; starting them one by one made 64
+  requests of 5 joined ones in `a_commit_joins_adjacent_small_files_into_one_request_per_run`;
+- `write_cached` starts any data run the drain did not (a run whose staged bytes changed after
+  the drain, or a run of a path that was not drained), then the node writes as before;
+- a bounded stream keeps at most 8 chains (4 MiB with the rig's 512 KiB chains) outstanding per
+  publication. A full stream waits for its oldest chain, so the device queue stays non-empty
+  while the drain copies and checksums the next runs, and half of the driver's 16 chain slots
+  stay free for foreground requests (a journal fsync must not wait behind a checkpoint's
+  whole queue);
+- the next generation is not prepared while N's writes run: N+1 takes FREE blocks only after N
+  installs (DEV-299(3b)), so preparing it early would need a second allocation domain, which is
+  beyond the brief.
+
+### Ordering argument (written before the code)
+
+What crash consistency needs, from the design (2.x and 3.7): (a) a superblock naming N is
+written only after each block N references is on stable media; (b) N does not overwrite a block
+that the durable superblock N-1, or a journal record recovery may replay onto N-1, can reach;
+(c) the journal's commit record and its FLUSH order an fsync's records before its
+acknowledgement, independently of checkpoints.
+
+- (a) holds unchanged. Each data write of N, early or late, is started before `write_cached`
+  issues the data FLUSH, and the stream is drained (each chain completed and its status
+  checked) before that FLUSH is submitted (`WriteStream::finish` in `write_streamed`); the
+  driver's flush admission also waits for each started write's range, which is released only
+  once the device has returned that chain. The superblock writes follow the FLUSH's
+  completion, as before, and the second FLUSH follows them. A failed early write fails the publication at the drain point,
+  before any superblock, as a failed write in `write_cached` does today.
+- (b) holds because an early write targets only blocks `allocate_data_run` handed to N's
+  transaction: FREE in durable N-1, not reusable from a live view until G+2, and outside
+  the JOURNAL region, which is a fixed extent outside FREE. A crash at any point before N's
+  superblock is durable therefore leaves N-1's tree and the journal unchanged; the early writes
+  only fill unreferenced blocks. A preparation that is refused after starting writes (memory,
+  space) finishes its stream, waiting for each chain, before it parks or abandons N, so a retried
+  preparation does not race its own earlier writes to a reused address.
+- (c) is untouched: the journal path issues its own writes and FLUSH through the same driver,
+  and a FLUSH is admitted only after each earlier write's range is released, including a
+  checkpoint's early ones, so a journal FLUSH still covers the writes completed before it.
+- Readers: an early write lands before `retire_overwritten` stamps the decoded-node cache. No
+  live view reaches those addresses (G+2), so no reader refills a node from them; the cache's
+  stale clean buffers in the range are removed when the write starts, as `write_uncached` does.
+
+What changes for the device: the driver lets a write's range and chain stay outstanding after
+its call returns. Its range is released when the device has completed the chain, by whichever
+thread next waits for admission (a flush or an overlapping request) or by its owner, so a flush
+waits for the device, not for the owner's CPU work, and the owner does not wait for an admission
+that waits for its own chains.
+
+### How it is built
+
+- `BlockDevice::start_write` / `finish_write` / `max_started_write_bytes` (block/mod.rs): the
+  default writes synchronously, returns no ticket and reports 0 started bytes. On such a
+  device the stream starts no write during the drain and writes each run as main does, a write
+  window per `write_uncached` call, so the driver's own window keeps its chains in flight
+  (the host test `fsync_drains_the_pooled_write_window_before_both_publication_flushes` pins
+  that call shape). The MMIO wrapper reports one chain, the simulator's disk its chain size. The MMIO
+  driver's `start_write` admits the range, copies the chain into its DMA storage, records
+  `(slot, range)` in a per-device table of 8 started writes, then publishes the chain; its token
+  carries `STARTED_WRITE_TOKEN`, so the interrupt's drain wakes range waiters when such a chain
+  returns. `attempt()` first releases the range of each recorded chain the engine reports
+  `Done`; a `Lost` chain (stopped queue) keeps its range, as `stop_device` does. A caller that
+  cannot sleep, or a full table, falls back to the synchronous write.
+- `BufferCache::start_uncached` / `finish_uncached` keep `write_uncached`'s admission and its
+  removal of stale clean buffers; the write counts as pending until finished.
+- `commit::WriteStream` holds at most `STREAM_CHAINS` (8) tickets, waits for the oldest when
+  full, remembers each run it started (address, staged bytes) so `write_streamed` skips it, and
+  its `Drop` finishes each ticket it still holds. The skip matches address, buffer address and
+  length; that cannot alias a different run, because a transaction hands an address out once
+  (a release is quarantined to PENDING until G+2, design 2.5). `Files::record_placed` collects
+  the addresses `place_extent` places during `drain_dirty`, and the drain starts each one after
+  its `write_checkpoint_filled` returns.
+- Simulator: `Disk::start_write` books the device asynchronously from the submission time (the
+  caller pays the copy at `GUEST_MEMCPY_NS_PER_MIB`) and the crash track records the write at
+  submission, so a crash cut can fall between a started write and its completion.
+  `BREENFS_SIM_ASYNC_WRITES=0` restores the synchronous model.
+
+### Simulator before the kernel
+
+Sequential profile with direct staging, 3 alternating pairs on the calibrated root image,
+main bc5ec8f74 against this head: row 0.561/0.552/0.572 s/GiB against 0.379/0.387/0.387;
+publication 519 against 339 ms per GiB; write wait 240 against 93 ms; final fsync wait 90
+against 54 ms. Crash corpus `crash --set full` with started writes on: 11113 checks, 0 failed, before
+and after the two corrections above (rc9 `sim/crash-full-head.txt` and
+`sim/crash-full-head2.txt`, outside the repository).
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
