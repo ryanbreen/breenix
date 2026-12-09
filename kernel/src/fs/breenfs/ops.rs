@@ -818,6 +818,14 @@ pub struct Removal<'a> {
     pub directory: bool,
     pub at: Time,
 }
+/// One file `Files::create_batch` creates: `create_born`'s arguments.
+pub struct Birth<'a> {
+    pub dir: u64,
+    pub name: &'a [u8],
+    pub ino: u64,
+    pub at: Time,
+    pub after: Inode,
+}
 impl Staged {
     fn latest(&self, tag: u64, key: Key) -> Option<Option<&[u8]>> {
         self.edits.iter().rev().find(|edit| edit.tag == tag && edit.key == key)
@@ -1341,7 +1349,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// or EXTENT edit a batch does not take); the caller then removes them
     /// one at a time, which meets the same refusal at the same removal.
     pub fn remove_batch(&mut self, removals: &[Removal<'_>]) -> Result<bool, Error> {
-        let prepared = self.prepare_with(|files| {
+        self.batch(|files| {
             for removal in removals {
                 preemption_point();
                 if removal.directory {
@@ -1351,7 +1359,26 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 }
             }
             Ok(())
-        }, true);
+        })
+    }
+    /// Create each file in turn, as `create_born` does, as one batch
+    /// (`remove_batch`; DEV-318(2)). Each create's first pass reads the
+    /// inode number the creates before it staged (`next_inode`), so the
+    /// batch assigns the numbers one at a time would. Returns false, with
+    /// the transaction unchanged, when `remove_batch` would; the caller then
+    /// creates them one at a time.
+    pub fn create_batch(&mut self, births: &[Birth<'_>]) -> Result<bool, Error> {
+        self.batch(|files| {
+            for birth in births {
+                preemption_point();
+                files.born_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
+            }
+            Ok(())
+        })
+    }
+    /// `op`'s edits, staged, sorted, planned and made as B-tree batches.
+    fn batch(&mut self, op: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<bool, Error> {
+        let prepared = self.prepare_with(op, true);
         let Ok(((), Prepared(staged))) = prepared else { return Ok(false) };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::ReplayLap::start();
@@ -2603,13 +2630,27 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// each edit sets the fields it changed from the inode before it, which
     /// starts as the created inode.
     pub fn create_born(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, after: Inode) -> Result<(), Error> {
+        self.staged_whole(|files| files.born_edits(dir, name, ino, at, after))
+    }
+    fn born_edits(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, after: Inode) -> Result<(), Error> {
         let template = Inode { mode: after.mode, uid: after.uid, gid: after.gid, ..Inode::default() };
-        self.staged_whole(|files| files.create_node_prepared_edits(dir, name, template, None, at, |assigned, created| {
+        self.create_node_prepared_edits(dir, name, template, None, at, |assigned, created| {
             if assigned != ino {
                 return Err(Error::EIO);
             }
             Ok(Inode { nblocks: created.nblocks, created_generation: created.created_generation, ..after })
-        })).map(|_| ())
+        }).map(|_| ())
+    }
+    /// `dir`'s tree's next inode number as a first pass sees it: the last
+    /// one the pass staged for that tree, or the tree's own.
+    fn next_inode(&self, dir: u64) -> u64 {
+        let tag = self.tag(dir);
+        self.staged.as_ref()
+            .and_then(|staged| staged.follow.iter().rev().find_map(|follow| match *follow {
+                Follow::NextInode { dir: staged_dir, next } if self.tag(staged_dir) == tag => Some(next),
+                _ => None,
+            }))
+            .unwrap_or(self.tree(dir).next_inode)
     }
     fn create_node_prepared_edits(
         &mut self,
@@ -2633,7 +2674,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             _ => (),
         }
         self.vacant(dir, name, kind)?;
-        let local = self.tree(dir).next_inode;
+        let local = self.next_inode(dir);
         let ino = local | self.tag(dir);
         let next = local
             .checked_add(1)
@@ -2838,7 +2879,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     fn reclaim_orphans(&mut self) -> Result<(), Error> {
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
-        let _stage = crate::profile::Stage::enter(crate::profile::TAG_ORPHANS);
+        let _stage = crate::profile::Step::tagged(crate::profile::TAG_ORPHANS, crate::profile::CK_ORPHANS);
         // Walk the orphans by cursor: a copy of them would be one allocation
         // proportional to the unlinked inodes, at commit. Each entry, with or
         // without work, is one item between points.
@@ -3312,7 +3353,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         bytes: &[u8],
         at: Time,
     ) -> Result<usize, Error> {
-        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), at, false))
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), Some(at), false))
     }
 
     /// The frozen drain owns its private copies until publish or retry.
@@ -3326,7 +3367,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         at: Time,
         funded: bool,
     ) -> Result<usize, Error> {
-        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), at, !funded))
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), Some(at), !funded))
     }
     /// `write_checkpoint` for a drained run of `length` bytes at `offset`
     /// that `fill` writes: a run of whole blocks is staged once, in place,
@@ -3350,7 +3391,31 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             return self.write_checkpoint(device, ino, offset, &bytes, at, funded);
         }
         let run = StagedRun::filled(length, !funded, fill)?;
-        self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), at, !funded))
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), Some(at), !funded))
+    }
+    /// A frozen generation's drain of one dirty run of `ino`: `length` bytes
+    /// at `offset` that `fill` writes, cut at EOF (`DirtyPages::stage_runs_shared`).
+    /// Only the inode's nblocks changes; its size and stamps stay as stored.
+    /// The run starts at a block boundary and spans at most 256 blocks, as
+    /// each run `stage_runs_shared` hands out does (EIO otherwise). It is
+    /// staged as whole blocks, the bytes past `length` in its last block
+    /// written as 0, so the drain neither reads the block it replaces nor
+    /// copies the run a second time, and makes one inode edit (DEV-318(2)).
+    pub fn drain_filled(
+        &mut self,
+        device: &dyn BlockDevice,
+        ino: u64,
+        offset: u64,
+        length: usize,
+        fill: &dyn Fn(&mut format::RunFill<'_>),
+        funded: bool,
+    ) -> Result<(), Error> {
+        let padded = length.div_ceil(BLOCK_SIZE) * BLOCK_SIZE;
+        if offset % BLOCK_SIZE as u64 != 0 || length == 0 || padded > EXTENT_RUN_BYTES {
+            return Err(Error::EIO);
+        }
+        let run = StagedRun::filled(padded, !funded, &|out| { out.put_fill(length, fill); })?;
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), None, !funded)).map(drop)
     }
     /// Record the data runs placed from now on (`take_placed`), or stop
     /// recording (DEV-312(3)): a checkpoint's drain starts their writes.
@@ -3374,12 +3439,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         ino: u64,
         offset: u64,
         source: Placed<'_>,
-        at: Time,
+        // The write's time, or None for a drain, which leaves the size and
+        // stamps as stored (`drain_filled`).
+        at: Option<Time>,
         checkpoint: bool,
     ) -> Result<usize, Error> {
         self.require_writable()?;
         let mut inode = self.regular(ino)?;
-        valid_time(at)?;
+        if let Some(at) = at {
+            valid_time(at)?;
+        }
         let length = source.bytes().len();
         if length == 0 {
             return Ok(0);
@@ -3433,9 +3502,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 removed
             }
         };
-        inode.size = inode.size.max(end);
-        inode.mtime = at;
-        inode.ctime = at;
+        if let Some(at) = at {
+            inode.size = inode.size.max(end);
+            inode.mtime = at;
+            inode.ctime = at;
+        }
         // nblocks is the extents' sum (F7): the write unmapped `removed` of
         // them and maps the blocks of [start, rounded), so the file's other
         // extents need not be read (review M4).

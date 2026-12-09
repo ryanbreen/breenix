@@ -258,6 +258,8 @@ impl Default for Crc32c {
 }
 
 pub fn checksum(bytes: &[u8]) -> u32 {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let _step = crate::profile::Step::enter(crate::profile::CK_CHECKSUM);
     let mut crc = Crc32c::new();
     crc.update(bytes);
     crc.finish()
@@ -269,6 +271,8 @@ pub fn for_each_block<const BLOCK: usize, E>(
     blocks: &[[u8; BLOCK]],
     mut visit: impl FnMut(u32) -> Result<(), E>,
 ) -> Result<(), E> {
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let _step = crate::profile::Step::enter(crate::profile::CK_CHECKSUM);
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     let blocks = if BLOCK % 8 == 0 && blocks.as_ptr().cast::<u64>().is_aligned() && hardware_available() {
         let (groups, tail) = blocks.as_chunks::<4>();

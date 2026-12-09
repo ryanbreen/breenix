@@ -426,6 +426,8 @@ impl FrozenCommit {
             })?);
         sb.ro_compat = sb.ro_compat & !format::RO_COMPAT_TRIM
             | if trimmed { format::RO_COMPAT_TRIM } else { 0 };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let check_step = crate::profile::Step::enter(crate::profile::CK_DATA_CHECK);
         // live_data names each allocation once.
         let mut expected_data = 0;
         for (start, length) in txn.live_data() {
@@ -446,6 +448,8 @@ impl FrozenCommit {
         if expected_data != data.count() {
             return Err(Error::EIO);
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        drop(check_step);
         if self.durable.generation == 0 && sb.free_blocks < sb.global_reserve {
             return Err(Error::EIO);
         }
@@ -455,6 +459,8 @@ impl FrozenCommit {
         // the transaction settled and no block written (DEV-88(3)).
         #[cfg(test)]
         publication_measurement::prepared(txn.writes().map(|(&addr, node)| (addr, node.header.tree)));
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let encode_step = crate::profile::Step::enter(crate::profile::CK_ENCODE);
         let refused = |_| Error::BlockRead(BlockError::OutOfMemory);
         let count = txn.writes().inspect(|_| preemption_point()).count();
         let mut nodes = OrderedMap::new();
@@ -475,6 +481,10 @@ impl FrozenCommit {
             fill(node.private_ptr(), &mut nodes, &mut filled, &mut visiting,
                 generation, self.durable.fs_uuid)?;
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        drop(encode_step);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _ranges = crate::profile::Step::enter(crate::profile::CK_RANGES);
         // Validate ranges before issuing step 3, including disjoint node/data
         // extents. Allocation/reuse itself is owned by txn.rs and space.rs.
         let mut end = 20;
@@ -865,10 +875,16 @@ impl PreparedCommit {
             }
             Ok::<(), PublicationError>(())
         };
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let nodes_step = crate::profile::Step::enter(crate::profile::CK_NODES);
         for (ptr, bytes) in self.encoded_nodes() {
             preemption_point();
             write_range(ptr.addr * (BLOCK_SIZE / sector) as u64, bytes)?;
         }
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        drop(nodes_step);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let data_step = crate::profile::Step::enter(crate::profile::CK_DATA);
         // File data does not enter the block cache (docs/plans/e3-page-cache.md
         // 11.3, 14). Each run of it goes to the device under the cache's
         // admission, which orders it with the staged nodes and retires any
@@ -932,22 +948,38 @@ impl PreparedCommit {
             stream.write(joined_addr, joined).map_err(at(DataWrite))?;
             joined.clear();
         }
-        cache.submit(device, group).wait().map_err(at(DataWrite))?;
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        drop(data_step);
+        {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _wait = crate::profile::Step::enter(crate::profile::CK_NODE_WAIT);
+            cache.submit(device, group).wait().map_err(at(DataWrite))?;
+        }
         // Each data chain, early or late, completes and is checked before
         // the FLUSH below is submitted (NOTES.md, ordering argument (a)).
-        stream.finish().map_err(at(DataWrite))?;
+        {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _wait = crate::profile::Step::enter(crate::profile::CK_DATA_WAIT);
+            stream.finish().map_err(at(DataWrite))?;
+        }
         #[cfg(feature = "breenfs_commit_window")]
         if let Some(selected) = window {
             faults::Faults::window(selected, faults::Window::NodeWrites);
         }
         preemption_point();
-        cache.flush(device).map_err(at(DataFlush))?;
+        {
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let _flush = crate::profile::Step::enter(crate::profile::CK_DATA_FLUSH);
+            cache.flush(device).map_err(at(DataFlush))?;
+        }
         #[cfg(feature = "breenfs_commit_window")]
         if let Some(selected) = window {
             faults::Faults::window(selected, faults::Window::FirstFlush);
         }
         preemption_point();
         let whole_slot = device.max_single_write_bytes() >= BLOCK_SIZE;
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let sb_step = crate::profile::Step::enter(crate::profile::CK_SB_WRITE);
         self.superblocks(|addr, bytes| {
             #[cfg(feature = "breenfs_commit_window")]
             if let Some(selected) = window {
@@ -976,6 +1008,10 @@ impl PreparedCommit {
             }
             Ok(())
         })?;
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        drop(sb_step);
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _flush = crate::profile::Step::enter(crate::profile::CK_SB_FLUSH);
         cache.flush(device).map_err(at(SuperblockFlush))
     }
     fn superblocks<E>(

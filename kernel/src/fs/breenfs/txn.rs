@@ -1667,6 +1667,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// Releases after `bound`, the device's oldest pinned generation, stay
     /// PENDING (E2 design 7.1); `u64::MAX` when no reader holds a pin.
     pub fn promote_pending(&mut self, bound: u64) -> Result<(), Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _step = crate::profile::Step::enter(crate::profile::CK_SETTLE);
         self.publishable()?;
         let result = self.promote_eligible(bound);
         self.result(result)
@@ -1690,6 +1692,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// Its copies/splits add heads; edited paths remain in T, so revisiting them
     /// does not recursively copy them again (design 2.5).
     pub fn settle(&mut self) -> Result<BlockPtr, Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _step = crate::profile::Step::enter(crate::profile::CK_SETTLE);
         self.publishable()?;
         let result = self.settle_changes();
         self.result(result)?;

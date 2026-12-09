@@ -339,7 +339,40 @@ const REPLAY_KINDS: usize = 4;
 /// checkpoint's replay of a frozen generation's deferred changes, whole.
 pub const WORK_FM_TOTAL: usize = WORK_DR + REPLAY_KINDS * DR_STAGES;
 pub const WORK_CK_REPLAY: usize = WORK_FM_TOTAL + 1;
-const WORK_SLOTS: usize = WORK_CK_REPLAY + 1;
+/// A checkpoint's steps (DEV-318(2)), each a wall-time slot (`Step`): the
+/// freeze section, the touch list, the dirty drain, the reap and fence, orphan
+/// reclaim, file preparation whole and, inside it, the space fixpoint (block
+/// allocation), the data checksum check, node encoding and the range check;
+/// then the next view, retiring overwritten decodings, the wait for the
+/// device's publication slot, staging node images, submitting data, the
+/// waits for the node and data writes to complete, the data FLUSH, the
+/// superblock writes and their FLUSH, and the install. `CK_CHECKSUM` is
+/// every CRC32C call the checkpoint makes, nested in the step that makes it.
+pub const WORK_CK_STEP: usize = WORK_CK_REPLAY + 1;
+pub const CK_FREEZE: usize = 0;
+pub const CK_TOUCHES: usize = 1;
+pub const CK_DRAIN: usize = 2;
+pub const CK_REAP: usize = 3;
+pub const CK_ORPHANS: usize = 4;
+pub const CK_FILES: usize = 5;
+pub const CK_SETTLE: usize = 6;
+pub const CK_DATA_CHECK: usize = 7;
+pub const CK_ENCODE: usize = 8;
+pub const CK_RANGES: usize = 9;
+pub const CK_NEXT_VIEW: usize = 10;
+pub const CK_RETIRE: usize = 11;
+pub const CK_PUBLISH: usize = 12;
+pub const CK_NODES: usize = 13;
+pub const CK_DATA: usize = 14;
+pub const CK_NODE_WAIT: usize = 15;
+pub const CK_DATA_WAIT: usize = 16;
+pub const CK_DATA_FLUSH: usize = 17;
+pub const CK_SB_WRITE: usize = 18;
+pub const CK_SB_FLUSH: usize = 19;
+pub const CK_INSTALL: usize = 20;
+pub const CK_CHECKSUM: usize = 21;
+const CK_STEPS: usize = 22;
+const WORK_SLOTS: usize = WORK_CK_STEP + CK_STEPS;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -589,6 +622,28 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "dr.oth.clones",
     "fm.total",
     "ck.replay",
+    "ck.freeze",
+    "ck.touches",
+    "ck.drain",
+    "ck.reap",
+    "ck.orphans",
+    "ck.files",
+    "ck.settle",
+    "ck.data_check",
+    "ck.encode",
+    "ck.ranges",
+    "ck.next_view",
+    "ck.retire",
+    "ck.publish",
+    "ck.nodes",
+    "ck.data",
+    "ck.node_wait",
+    "ck.data_wait",
+    "ck.data_flush",
+    "ck.sb_write",
+    "ck.sb_flush",
+    "ck.install",
+    "ck.checksum",
 ];
 const _: () = {
     let mut slot = 0;
@@ -846,6 +901,8 @@ pub const TAG_REPLAY_CREATE: u32 = 8;
 pub const TAG_PREPARE_FILES: u32 = 9;
 pub const TAG_DRAIN: u32 = 10;
 pub const TAG_REPLAY_OTHER: u32 = 11;
+/// A checkpoint step without one of the tags above: `TAG_STEP + CK_*`.
+pub const TAG_STEP: u32 = 12;
 
 /// Each thread's stage tag, `(tid << 32) | tag`, by tid modulo `TID_SLOTS`.
 static STAGE: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS];
@@ -1470,6 +1527,36 @@ impl Lap {
         if self.generation != 0 {
             self.at = ordered_now();
         }
+    }
+}
+
+/// A checkpoint step (`CK_*`): its samples carry `tag`, and its wall time
+/// from entry to drop is charged to the step's work slot. Idle (no capture
+/// live), it costs two loads.
+pub struct Step {
+    _stage: Stage,
+    lap: Lap,
+    slot: usize,
+}
+
+impl Step {
+    /// A step with its own tag, `TAG_STEP + step`.
+    #[inline(always)]
+    pub fn enter(step: usize) -> Self {
+        Self::tagged(TAG_STEP + step as u32, step)
+    }
+
+    /// A step whose samples carry an existing tag.
+    #[inline(always)]
+    pub fn tagged(tag: u32, step: usize) -> Self {
+        Self { _stage: Stage::enter(tag), lap: Lap::start(), slot: WORK_CK_STEP + step.min(CK_STEPS - 1) }
+    }
+}
+
+impl Drop for Step {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.lap.lap(self.slot);
     }
 }
 
