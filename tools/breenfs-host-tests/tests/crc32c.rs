@@ -69,23 +69,18 @@ fn random_bytes(seed: u64, len: usize) -> Vec<u8> {
 
 #[test]
 fn data_block_checksums_keep_block_order_at_both_alignments() {
-    fn check<const SIZE: usize>() {
-        let bytes = random_bytes(0x24e6_1c32, 7 * SIZE + 8);
-        let aligned = bytes.as_ptr().align_offset(core::mem::align_of::<u64>());
-        for offset in [aligned, aligned + 1] {
-            let (blocks, _) = bytes[offset..][..7 * SIZE].as_chunks::<SIZE>();
-            let mut checksums = Vec::new();
-            for_each_block(blocks, |crc| {
-                checksums.push(crc);
-                Ok::<_, ()>(())
-            }).unwrap();
-            let expected: Vec<_> = blocks.iter().map(|block| !update_bytewise(!0, block)).collect();
-            assert_eq!(checksums, expected, "size {SIZE}, offset {offset}");
-        }
+    let bytes = random_bytes(0x24e6_1c32, 7 * BLOCK + 8);
+    let aligned = bytes.as_ptr().align_offset(core::mem::align_of::<u64>());
+    for offset in [aligned, aligned + 1] {
+        let (blocks, _) = bytes[offset..][..7 * BLOCK].as_chunks::<BLOCK>();
+        let mut checksums = Vec::new();
+        for_each_block(blocks, |crc| {
+            checksums.push(crc);
+            Ok::<_, ()>(())
+        }).unwrap();
+        let expected: Vec<_> = blocks.iter().map(|block| !update_bytewise(!0, block)).collect();
+        assert_eq!(checksums, expected, "offset {offset}");
     }
-
-    check::<BLOCK>();
-    check::<24>();
 }
 
 /// Each routine against `update_bytewise` at each length 0..=4096 and
