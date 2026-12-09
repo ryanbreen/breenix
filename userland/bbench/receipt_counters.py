@@ -33,6 +33,8 @@ def cpu_ms(text):
     breenix_lines = []
     ms_per_tick = None
     for line in text.splitlines():
+        if not line.split():
+            continue
         name, *fields = line.split()
         if name == "ms_per_tick" and fields:
             ms_per_tick = int(fields[0])
