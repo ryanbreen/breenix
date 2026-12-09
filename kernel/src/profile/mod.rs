@@ -256,7 +256,15 @@ pub const WORK_RECLAIM_HARDWARE: usize = WORK_CAL_PREEMPT + 71;
 pub const WORK_RECLAIM_SHADOW: usize = WORK_CAL_PREEMPT + 72;
 pub const WORK_RECLAIM_CACHED: usize = WORK_CAL_PREEMPT + 73;
 pub const WORK_RECLAIM_LIVE_ROW: usize = WORK_CAL_PREEMPT + 74;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 75;
+/// Inside a reclaim step: the leaf audit's time, the descriptors it read
+/// and the leaves it released (counts), and the table frames' return.
+pub const WORK_RETIRE_LEAVES: usize = WORK_CAL_PREEMPT + 75;
+pub const WORK_RETIRE_ENTRIES: usize = WORK_CAL_PREEMPT + 76;
+pub const WORK_RETIRE_LEAF: usize = WORK_CAL_PREEMPT + 77;
+pub const WORK_RETIRE_TABLES: usize = WORK_CAL_PREEMPT + 78;
+/// A fork's copy: the pages it shared and the child's table frames (counts).
+pub const WORK_FORK_PAGES: usize = WORK_CAL_PREEMPT + 79;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 80;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -425,6 +433,11 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "reclaim.shadow",
     "reclaim.cached",
     "reclaim.live-row",
+    "retire.leaves",
+    "retire.entries",
+    "retire.leaf",
+    "retire.tables",
+    "fork.pages",
 ];
 const _: () = {
     let mut slot = 0;
@@ -1225,6 +1238,16 @@ pub fn work_count(slot: usize) {
     let slot = slot.min(WORK_SLOTS - 1);
     write(generation, |_| {
         WORK_COUNT[slot].fetch_add(1, Ordering::Relaxed);
+    });
+}
+
+/// Count `count` events in `slot`, with no time.
+#[inline(always)]
+pub fn work_add(slot: usize, count: u64) {
+    let generation = GATE.live();
+    let slot = slot.min(WORK_SLOTS - 1);
+    write(generation, |_| {
+        WORK_COUNT[slot].fetch_add(count, Ordering::Relaxed);
     });
 }
 

@@ -1940,9 +1940,15 @@ impl ProcessPageTable {
         if self.leaves.released {
             return RetireProgress::Complete;
         }
+        #[cfg(target_arch = "aarch64")]
+        let mut lap = crate::process::stage::Lap::start();
+        #[cfg(target_arch = "aarch64")]
+        let frames_before = *budget;
         let frame_budget = budget;
         let mut audit_budget = (*frame_budget).min(RETIRE_FRAME_BUDGET)
             * AUDIT_ENTRIES_PER_FRAME;
+        #[cfg(target_arch = "aarch64")]
+        let audit_before = audit_budget;
         let budget = &mut audit_budget;
         let offset = crate::memory::physical_memory_offset();
         let root = self.level_4_frame.start_address().as_u64();
@@ -1989,14 +1995,23 @@ impl ProcessPageTable {
                 self.leaves.audit.descend(entry.addr().as_u64(), address);
             }
         }
+        #[cfg(target_arch = "aarch64")]
+        {
+            use crate::process::stage;
+            stage::work_add(stage::RETIRE_ENTRIES, u64::from(audit_before - *budget));
+            stage::work_add(stage::RETIRE_LEAF, u64::from(frames_before - *frame_budget));
+        }
         // Finish ascending even when the last entry used the last unit;
         // no descriptor is read here and retirement retains its own budget.
-        if self.leaves.audit.finished() && self.leaves.clear_bounded(budget) {
+        let progress = if self.leaves.audit.finished() && self.leaves.clear_bounded(budget) {
             self.leaves.released = true;
             RetireProgress::Complete
         } else {
             RetireProgress::Budgeted
-        }
+        };
+        #[cfg(target_arch = "aarch64")]
+        lap.lap(crate::process::stage::RETIRE_LEAVES);
+        progress
     }
 
     /// Update the flags of an already-mapped page
@@ -2639,6 +2654,21 @@ impl ProcessPageTable {
         if self.release_mapped_leaves_bounded(budget) != RetireProgress::Complete {
             return RetireProgress::Budgeted;
         }
+        self.retire_bounded_timed(pid, budget)
+    }
+
+    /// `retire_bounded`, timed for the profiling instrument
+    /// (`process::stage`) on ARM64.
+    pub(crate) fn retire_bounded_timed(&mut self, pid: u64, budget: &mut u32) -> RetireProgress {
+        #[cfg(target_arch = "aarch64")]
+        {
+            use crate::process::stage;
+            let mut lap = stage::Lap::start();
+            let progress = self.retire_bounded(pid, budget);
+            lap.lap(stage::RETIRE_TABLES);
+            progress
+        }
+        #[cfg(not(target_arch = "aarch64"))]
         self.retire_bounded(pid, budget)
     }
 }

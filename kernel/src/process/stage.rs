@@ -17,7 +17,19 @@ pub(crate) use crate::profile::{
     WORK_RECLAIM_EPOCH as RECLAIM_EPOCH, WORK_RECLAIM_HARDWARE as RECLAIM_HARDWARE,
     WORK_RECLAIM_LIVE_ROW as RECLAIM_LIVE_ROW, WORK_RECLAIM_REQUEUE as RECLAIM_REQUEUE,
     WORK_RECLAIM_SHADOW as RECLAIM_SHADOW, WORK_RECLAIM_STEP as RECLAIM_STEP,
+    WORK_FORK_PAGES as FORK_PAGES, WORK_RETIRE_ENTRIES as RETIRE_ENTRIES,
+    WORK_RETIRE_LEAF as RETIRE_LEAF, WORK_RETIRE_LEAVES as RETIRE_LEAVES,
+    WORK_RETIRE_TABLES as RETIRE_TABLES,
 };
+
+/// Count `count` events in `slot`, with no time.
+#[cfg(all(target_arch = "aarch64", feature = "profile"))]
+pub(crate) use crate::profile::work_add;
+
+/// Without the instrument this drops the count.
+#[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
+#[inline(always)]
+pub(crate) fn work_add(_slot: usize, _count: u64) {}
 
 /// Without the instrument each slot is 0, which the empty stopwatch drops.
 #[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
@@ -47,6 +59,11 @@ mod unprofiled {
     pub(crate) const RECLAIM_SHADOW: usize = 0;
     pub(crate) const RECLAIM_CACHED: usize = 0;
     pub(crate) const RECLAIM_LIVE_ROW: usize = 0;
+    pub(crate) const RETIRE_LEAVES: usize = 0;
+    pub(crate) const RETIRE_ENTRIES: usize = 0;
+    pub(crate) const RETIRE_LEAF: usize = 0;
+    pub(crate) const RETIRE_TABLES: usize = 0;
+    pub(crate) const FORK_PAGES: usize = 0;
 }
 #[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
 pub(crate) use unprofiled::*;

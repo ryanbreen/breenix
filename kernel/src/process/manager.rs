@@ -264,7 +264,13 @@ impl ForkCopy {
             )?;
             let skip = crate::memory::file_map::dontcopy_ranges(&parent.mapping.vmas)?;
             let table = parent.tables.table.as_deref().ok_or("Parent process has no page table")?;
-            super::fork::setup_cow_pages_with_vmas(table, &mut self.child_page_table, &vmas, &skip)?;
+            let shared =
+                super::fork::setup_cow_pages_with_vmas(table, &mut self.child_page_table, &vmas, &skip)?;
+            // The pages shared, for the profiling instrument's fork.pages.
+            #[cfg(target_arch = "aarch64")]
+            super::stage::work_add(super::stage::FORK_PAGES, shared as u64);
+            #[cfg(not(target_arch = "aarch64"))]
+            let _ = shared;
             // The child starts with the parent's heap, mmap state, memory
             // usage and stack bounds: its table shares the parent's pages,
             // grown stack pages included.
