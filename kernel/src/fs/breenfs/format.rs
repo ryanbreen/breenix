@@ -108,6 +108,16 @@ impl<'a> RunFill<'a> {
         self.filled += len;
         len
     }
+    /// Offer the next `len` bytes (at most what remains) to `fill` as a run
+    /// of their own, whose bytes `fill` does not reach are 0. Returns the
+    /// bytes accepted.
+    pub fn put_fill(&mut self, len: usize, fill: &dyn Fn(&mut RunFill<'_>)) -> usize {
+        self.put_with(len, |chunk| {
+            let mut inner = RunFill::new(chunk);
+            fill(&mut inner);
+            inner.finish()
+        })
+    }
     /// Write 0 over the bytes no `put_with` accepted, then return the run.
     pub fn finish(self) -> &'a mut [u8] {
         for byte in &mut self.out[self.filled..] {

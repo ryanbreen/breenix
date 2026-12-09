@@ -7,6 +7,17 @@ mod mappings {
 
 fn main() {
     mappings::generate();
+    let fd = "../../kernel/src/ipc/fd.rs";
+    println!("cargo:rerun-if-changed={fd}");
+    let fd = fs::read_to_string(fd).unwrap();
+    let start = fd.find("pub struct DirectoryFile {").unwrap();
+    let end = start + fd[start..].find("\n}").unwrap() + 2;
+    // Use the production open description without the kernel's descriptor table.
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("directory_file.rs"),
+        &fd[start..end],
+    )
+    .unwrap();
     let block = "../../kernel/src/block/mod.rs";
     println!("cargo:rerun-if-changed={block}");
     let block = fs::read_to_string(block).unwrap();

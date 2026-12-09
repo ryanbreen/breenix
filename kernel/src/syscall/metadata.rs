@@ -44,8 +44,10 @@ fn directory_with_cache(kind: FdKind, cache: vfs::path_cache::OpenCache) -> Resu
     let FdKind::Directory(dir) = kind else {
         return Err(ENOTDIR as u64);
     };
-    let dir = dir.lock().open.node.clone();
-    let mount = namei::Mount(dir.mount);
+    let (mount, dir) = {
+        let dir = dir.lock();
+        (namei::Mount(dir.namespace_mount), dir.open.node.clone())
+    };
     if cache.attrs(dir.filesystem.as_ref(), dir.ino)?.kind != vfs::NodeKind::Directory {
         return Err(ENOTDIR as u64);
     }
@@ -84,16 +86,13 @@ pub(crate) fn resolve_attrs_at(
     namei::resolve_attrs_from(path, follow, start, cred)
 }
 
-pub(crate) fn resolve_directory_open_at(
+pub(crate) fn directory_open_start_at(
     fd: i32,
     path: &[u8],
-    follow: bool,
-    cred: &Credentials,
-) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
-    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), |fd| {
+) -> Result<Option<namei::WorkingDir>, u64> {
+    super::at_path::directory_start(fd, path.starts_with(b"/"), |fd| {
         directory_with_cache(descriptor(fd)?, vfs::path_cache::OpenCache::ExistingOnly)
-    })?;
-    namei::resolve_directory_open_from(path, follow, start, cred)
+    })
 }
 
 pub(crate) enum StatTarget {

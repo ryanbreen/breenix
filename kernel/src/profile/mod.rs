@@ -250,10 +250,9 @@ pub const WORK_UW_RELEASE: usize = WORK_CAL_PREEMPT + 64;
 pub const WORK_EW_FRAMES: usize = WORK_CAL_PREEMPT + 65;
 pub const WORK_EW_SEARCH: usize = WORK_CAL_PREEMPT + 66;
 pub const WORK_EW_LOOKUP: usize = WORK_CAL_PREEMPT + 67;
-/// Directory ancestry (any walk from a held directory): bind-cover scans,
-/// each parent's number and open, the name scan in the parent, the parent
-/// recheck, the frame push, and a mount's attachment.
-pub const WORK_ANC_COVER: usize = WORK_CAL_PREEMPT + 68;
+/// Directory ancestry (any walk from a held directory): each parent's number
+/// and open, the name scan in the parent, the parent recheck, the frame push,
+/// and a mount's attachment. Slot 68 retains the former bind scan's name.
 pub const WORK_ANC_PARENT: usize = WORK_CAL_PREEMPT + 69;
 pub const WORK_ANC_OPEN: usize = WORK_CAL_PREEMPT + 70;
 pub const WORK_ANC_SCAN: usize = WORK_CAL_PREEMPT + 71;
@@ -267,7 +266,112 @@ pub const WORK_RE_FRONT: usize = WORK_CAL_PREEMPT + 76;
 pub const WORK_RE_RESERVE: usize = WORK_CAL_PREEMPT + 77;
 pub const WORK_RE_EDIT: usize = WORK_CAL_PREEMPT + 78;
 pub const WORK_RE_RELEASE: usize = WORK_CAL_PREEMPT + 79;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 80;
+/// A fork's stages in `sys_fork_aarch64`, in order (`process::stage`).
+pub const WORK_FORK_LOOKUP: usize = WORK_CAL_PREEMPT + 80;
+pub const WORK_FORK_DRAIN: usize = WORK_CAL_PREEMPT + 81;
+pub const WORK_FORK_TABLE: usize = WORK_CAL_PREEMPT + 82;
+pub const WORK_FORK_ADMIT: usize = WORK_CAL_PREEMPT + 83;
+pub const WORK_FORK_BEGIN: usize = WORK_CAL_PREEMPT + 84;
+pub const WORK_FORK_COPY: usize = WORK_CAL_PREEMPT + 85;
+pub const WORK_FORK_FINISH: usize = WORK_CAL_PREEMPT + 86;
+pub const WORK_FORK_SPAWN: usize = WORK_CAL_PREEMPT + 87;
+/// An exec's stages in `sys_exec_aarch64`: path and argument copies, the
+/// image read, the new image's preparation, the commit, and the rest.
+pub const WORK_EXEC_ARGS: usize = WORK_CAL_PREEMPT + 88;
+pub const WORK_EXEC_IMAGE: usize = WORK_CAL_PREEMPT + 89;
+pub const WORK_EXEC_PREPARE: usize = WORK_CAL_PREEMPT + 90;
+pub const WORK_EXEC_COMMIT: usize = WORK_CAL_PREEMPT + 91;
+pub const WORK_EXEC_TAIL: usize = WORK_CAL_PREEMPT + 92;
+/// An exit's stages in `sys_exit_aarch64` up to its switch away.
+pub const WORK_EXIT_ROW: usize = WORK_CAL_PREEMPT + 93;
+pub const WORK_EXIT_ROOT: usize = WORK_CAL_PREEMPT + 94;
+pub const WORK_EXIT_THREAD: usize = WORK_CAL_PREEMPT + 95;
+pub const WORK_EXIT_LAST: usize = WORK_CAL_PREEMPT + 96;
+/// Process reclamation: proofs blocked by each root blocker (counts).
+pub const WORK_RECLAIM_EPOCH: usize = WORK_CAL_PREEMPT + 97;
+pub const WORK_RECLAIM_HARDWARE: usize = WORK_CAL_PREEMPT + 98;
+pub const WORK_RECLAIM_SHADOW: usize = WORK_CAL_PREEMPT + 99;
+pub const WORK_RECLAIM_CACHED: usize = WORK_CAL_PREEMPT + 100;
+pub const WORK_RECLAIM_LIVE_ROW: usize = WORK_CAL_PREEMPT + 101;
+/// Inside a reclaim step: the leaf audit's time, and the descriptors it read
+/// and the leaves it released (counts).
+pub const WORK_RETIRE_LEAVES: usize = WORK_CAL_PREEMPT + 102;
+pub const WORK_RETIRE_ENTRIES: usize = WORK_CAL_PREEMPT + 103;
+pub const WORK_RETIRE_LEAF: usize = WORK_CAL_PREEMPT + 104;
+/// A fork's copy: the pages it shared and the child's table frames (counts).
+pub const WORK_FORK_PAGES: usize = WORK_CAL_PREEMPT + 105;
+/// Inside the leaf audit: the descriptor scan, then the custody tree's drain.
+pub const WORK_RETIRE_SCAN: usize = WORK_CAL_PREEMPT + 106;
+pub const WORK_RETIRE_CLEAR: usize = WORK_CAL_PREEMPT + 107;
+/// Inside a fork's copy: the VMA and file-binding copy, then the page share
+/// with its flush.
+pub const WORK_COPY_VMAS: usize = WORK_CAL_PREEMPT + 108;
+pub const WORK_COPY_PAGES: usize = WORK_CAL_PREEMPT + 109;
+/// Inside a fork's publication (`complete_fork_aarch64`): up to the private
+/// descriptor table, the kernel stack, the thread, and the process state,
+/// scheduler copy and insertion.
+pub const WORK_FIN_FDS: usize = WORK_CAL_PREEMPT + 110;
+pub const WORK_FIN_KSTACK: usize = WORK_CAL_PREEMPT + 111;
+pub const WORK_FIN_THREAD: usize = WORK_CAL_PREEMPT + 112;
+pub const WORK_FIN_PUBLISH: usize = WORK_CAL_PREEMPT + 113;
+/// BreenFS deferred-change replay (DEV-316(3)), by the change's kind (file
+/// unlink, rmdir, create, other: `TAG_REPLAY_*`) and stage (`DR_*`): the
+/// operation's staged pass, its planning, its reservation, the applied edits
+/// and the replay record. Nested inside those: planning's spare and shell
+/// growth, the node copies planning makes, the space frees the edits make,
+/// and the copies an applied edit makes of a node it does not own. `DR_EDITS`
+/// counts the tree edits planned, with no time.
+pub const WORK_DR: usize = WORK_CAL_PREEMPT + 114;
+pub const DR_OP: usize = 0;
+pub const DR_PLAN: usize = 1;
+pub const DR_RESERVE: usize = 2;
+pub const DR_APPLY: usize = 3;
+pub const DR_LOG: usize = 4;
+pub const DR_SPARES: usize = 5;
+pub const DR_COPY: usize = 6;
+pub const DR_FREE: usize = 7;
+pub const DR_EDITS: usize = 8;
+pub const DR_CLONES: usize = 9;
+pub const DR_STAGES: usize = 10;
+const REPLAY_KINDS: usize = 4;
+/// A foreground settlement of the front end (`front_materialize`), and the
+/// checkpoint's replay of a frozen generation's deferred changes, whole.
+pub const WORK_FM_TOTAL: usize = WORK_DR + REPLAY_KINDS * DR_STAGES;
+pub const WORK_CK_REPLAY: usize = WORK_FM_TOTAL + 1;
+/// A checkpoint's steps (DEV-318(2)), each a wall-time slot (`Step`): the
+/// freeze section, the touch list, the dirty drain, the reap and fence, orphan
+/// reclaim, file preparation whole and, inside it, the space fixpoint (block
+/// allocation), the data checksum check, node encoding and the range check;
+/// then the next view, retiring overwritten decodings, the wait for the
+/// device's publication slot, staging node images, submitting data, the
+/// waits for the node and data writes to complete, the data FLUSH, the
+/// superblock writes and their FLUSH, and the install. `CK_CHECKSUM` is
+/// every CRC32C call the checkpoint makes, nested in the step that makes it.
+pub const WORK_CK_STEP: usize = WORK_CK_REPLAY + 1;
+pub const CK_FREEZE: usize = 0;
+pub const CK_TOUCHES: usize = 1;
+pub const CK_DRAIN: usize = 2;
+pub const CK_REAP: usize = 3;
+pub const CK_ORPHANS: usize = 4;
+pub const CK_FILES: usize = 5;
+pub const CK_SETTLE: usize = 6;
+pub const CK_DATA_CHECK: usize = 7;
+pub const CK_ENCODE: usize = 8;
+pub const CK_RANGES: usize = 9;
+pub const CK_NEXT_VIEW: usize = 10;
+pub const CK_RETIRE: usize = 11;
+pub const CK_PUBLISH: usize = 12;
+pub const CK_NODES: usize = 13;
+pub const CK_DATA: usize = 14;
+pub const CK_NODE_WAIT: usize = 15;
+pub const CK_DATA_WAIT: usize = 16;
+pub const CK_DATA_FLUSH: usize = 17;
+pub const CK_SB_WRITE: usize = 18;
+pub const CK_SB_FLUSH: usize = 19;
+pub const CK_INSTALL: usize = 20;
+pub const CK_CHECKSUM: usize = 21;
+const CK_STEPS: usize = 22;
+const WORK_SLOTS: usize = WORK_CK_STEP + CK_STEPS;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -441,6 +545,104 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "re.reserve",
     "re.edit",
     "re.release",
+    "fork.lookup",
+    "fork.drain",
+    "fork.table",
+    "fork.admit",
+    "fork.begin",
+    "fork.copy",
+    "fork.finish",
+    "fork.spawn",
+    "exec.args",
+    "exec.image",
+    "exec.prepare",
+    "exec.commit",
+    "exec.tail",
+    "exit.row",
+    "exit.root",
+    "exit.thread",
+    "exit.last",
+    "reclaim.epoch",
+    "reclaim.hardware",
+    "reclaim.shadow",
+    "reclaim.cached",
+    "reclaim.live-row",
+    "retire.leaves",
+    "retire.entries",
+    "retire.leaf",
+    "fork.pages",
+    "retire.scan",
+    "retire.clear",
+    "copy.vmas",
+    "copy.pages",
+    "fin.fds",
+    "fin.kstack",
+    "fin.thread",
+    "fin.publish",
+    "dr.unl.op",
+    "dr.unl.plan",
+    "dr.unl.reserve",
+    "dr.unl.apply",
+    "dr.unl.log",
+    "dr.unl.spares",
+    "dr.unl.copy",
+    "dr.unl.free",
+    "dr.unl.edits",
+    "dr.unl.clones",
+    "dr.rmd.op",
+    "dr.rmd.plan",
+    "dr.rmd.reserve",
+    "dr.rmd.apply",
+    "dr.rmd.log",
+    "dr.rmd.spares",
+    "dr.rmd.copy",
+    "dr.rmd.free",
+    "dr.rmd.edits",
+    "dr.rmd.clones",
+    "dr.cre.op",
+    "dr.cre.plan",
+    "dr.cre.reserve",
+    "dr.cre.apply",
+    "dr.cre.log",
+    "dr.cre.spares",
+    "dr.cre.copy",
+    "dr.cre.free",
+    "dr.cre.edits",
+    "dr.cre.clones",
+    "dr.oth.op",
+    "dr.oth.plan",
+    "dr.oth.reserve",
+    "dr.oth.apply",
+    "dr.oth.log",
+    "dr.oth.spares",
+    "dr.oth.copy",
+    "dr.oth.free",
+    "dr.oth.edits",
+    "dr.oth.clones",
+    "fm.total",
+    "ck.replay",
+    "ck.freeze",
+    "ck.touches",
+    "ck.drain",
+    "ck.reap",
+    "ck.orphans",
+    "ck.files",
+    "ck.settle",
+    "ck.data_check",
+    "ck.encode",
+    "ck.ranges",
+    "ck.next_view",
+    "ck.retire",
+    "ck.publish",
+    "ck.nodes",
+    "ck.data",
+    "ck.node_wait",
+    "ck.data_wait",
+    "ck.data_flush",
+    "ck.sb_write",
+    "ck.sb_flush",
+    "ck.install",
+    "ck.checksum",
 ];
 const _: () = {
     let mut slot = 0;
@@ -684,6 +886,110 @@ fn context_word(tid: u64, ctx: u32) -> u64 {
     (tid << 32) | u64::from(ctx)
 }
 
+/// Stage tags (DEV-316(3)): a thread's samples carry its innermost tag in
+/// `Sample::flags` bits 8 and up, so a capture splits kernel work by the
+/// filesystem stage that ran it on any CPU.
+pub const TAG_CHECKPOINT: u32 = 1;
+pub const TAG_REPLAY_UNLINK: u32 = 2;
+pub const TAG_REPLAY_RMDIR: u32 = 3;
+pub const TAG_DEVICE: u32 = 4;
+pub const TAG_REAP: u32 = 5;
+pub const TAG_FRONT_GRANT: u32 = 6;
+pub const TAG_ORPHANS: u32 = 7;
+pub const TAG_REPLAY_CREATE: u32 = 8;
+pub const TAG_PREPARE_FILES: u32 = 9;
+pub const TAG_DRAIN: u32 = 10;
+pub const TAG_REPLAY_OTHER: u32 = 11;
+/// A checkpoint step without one of the tags above: `TAG_STEP + CK_*`.
+pub const TAG_STEP: u32 = 12;
+
+/// Each thread's stage tag, `(tid << 32) | tag`, by tid modulo `TID_SLOTS`.
+static STAGE: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS];
+
+/// `tid`'s stage tag, or 0 when its slot holds another thread's.
+#[inline(always)]
+fn stage_of(tid: u64) -> u32 {
+    let word = STAGE[(tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
+    if word >> 32 == tid & 0xFFFF_FFFF { word as u32 } else { 0 }
+}
+
+/// The current thread runs stage `tag` until this is dropped, which restores
+/// the outer tag. Idle (no capture live), it costs one load.
+pub struct Stage {
+    slot: Option<&'static AtomicU64>,
+    previous: u64,
+}
+
+impl Stage {
+    #[inline(always)]
+    pub fn enter(tag: u32) -> Self {
+        if GATE.live() == 0 {
+            return Self { slot: None, previous: 0 };
+        }
+        let (tid, _) = current_ids();
+        let slot = &STAGE[(tid as usize) & (TID_SLOTS - 1)];
+        let previous = slot.swap(context_word(tid, tag), Ordering::Relaxed);
+        Self { slot: Some(slot), previous }
+    }
+}
+
+impl Drop for Stage {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot {
+            slot.store(self.previous, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A stopwatch over the edit path's stages (`DR_*`) for the deferred-change
+/// replay the current thread runs, charged to that change's kind. Outside a
+/// replay, or with no capture live, it charges no stage.
+pub struct ReplayLap {
+    lap: Lap,
+    base: usize,
+}
+
+impl ReplayLap {
+    #[inline(always)]
+    pub fn start() -> Self {
+        let inactive = Self { lap: Lap { generation: 0, at: 0 }, base: 0 };
+        let generation = GATE.live();
+        if generation == 0 {
+            return inactive;
+        }
+        let kind = match stage_of(current_ids().0) {
+            TAG_REPLAY_UNLINK => 0,
+            TAG_REPLAY_RMDIR => 1,
+            TAG_REPLAY_CREATE => 2,
+            TAG_REPLAY_OTHER => 3,
+            _ => return inactive,
+        };
+        Self { lap: Lap { generation, at: ordered_now() }, base: WORK_DR + kind * DR_STAGES }
+    }
+
+    /// Charge the time since the last lap to `stage`, and count it.
+    #[inline(always)]
+    pub fn lap(&mut self, stage: usize) {
+        self.lap.lap(self.base + stage.min(DR_STAGES - 1));
+    }
+
+    /// Restart the stopwatch without charging anything.
+    #[inline(always)]
+    pub fn skip(&mut self) {
+        self.lap.skip();
+    }
+
+    /// Add `n` to `stage`'s count, with no time.
+    #[inline(always)]
+    pub fn add(&self, stage: usize, n: u64) {
+        let slot = self.base + stage.min(DR_STAGES - 1);
+        write(self.lap.generation, |_| {
+            WORK_COUNT[slot].fetch_add(n, Ordering::Relaxed);
+        });
+    }
+}
+
 /// `tid`'s kernel context, or 0 when its slot holds another thread's.
 #[inline(always)]
 fn context_of(tid: u64) -> u32 {
@@ -788,6 +1094,9 @@ pub fn sample(frame: &Aarch64ExceptionFrame, cpu: usize) {
     let mut flags = if el1 { FLAG_EL1 } else { 0 };
     if pid == 0 {
         flags |= FLAG_KTHREAD;
+    }
+    if el1 {
+        flags |= stage_of(tid) << 8;
     }
     let mut ctx = if el1 { context_of(tid) } else { 0 };
     if gate::masked_return(
@@ -1138,18 +1447,20 @@ pub struct BlockScope {
     generation: u64,
     kind: usize,
     bytes: u64,
+    _stage: Stage,
 }
 
 impl BlockScope {
     #[inline(always)]
     pub fn enter(kind: usize, bytes: usize) -> Self {
+        let _stage = Stage::enter(TAG_DEVICE);
         let generation = GATE.live();
         if generation == 0 {
-            return Self { start: 0, generation: 0, kind, bytes: 0 };
+            return Self { start: 0, generation: 0, kind, bytes: 0, _stage };
         }
         let (tid, _) = current_ids();
         IO_MARKS[(tid as usize) & (TID_SLOTS - 1)].fetch_add(1, Ordering::Relaxed);
-        Self { start: now(), generation, kind: kind.min(2), bytes: bytes as u64 }
+        Self { start: now(), generation, kind: kind.min(2), bytes: bytes as u64, _stage }
     }
 }
 
@@ -1218,6 +1529,36 @@ impl Lap {
     }
 }
 
+/// A checkpoint step (`CK_*`): its samples carry `tag`, and its wall time
+/// from entry to drop is charged to the step's work slot. Idle (no capture
+/// live), it costs two loads.
+pub struct Step {
+    _stage: Stage,
+    lap: Lap,
+    slot: usize,
+}
+
+impl Step {
+    /// A step with its own tag, `TAG_STEP + step`.
+    #[inline(always)]
+    pub fn enter(step: usize) -> Self {
+        Self::tagged(TAG_STEP + step as u32, step)
+    }
+
+    /// A step whose samples carry an existing tag.
+    #[inline(always)]
+    pub fn tagged(tag: u32, step: usize) -> Self {
+        Self { _stage: Stage::enter(tag), lap: Lap::start(), slot: WORK_CK_STEP + step.min(CK_STEPS - 1) }
+    }
+}
+
+impl Drop for Step {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.lap.lap(self.slot);
+    }
+}
+
 /// Count one slab event (`WORK_SLAB_*`) on this CPU while a capture is
 /// live, without masking interrupts. A migration between reading the CPU
 /// and the add lands the count on the CPU left, where it is still summed.
@@ -1249,6 +1590,16 @@ pub fn work_count(slot: usize) {
     let slot = slot.min(WORK_SLOTS - 1);
     write(generation, |_| {
         WORK_COUNT[slot].fetch_add(1, Ordering::Relaxed);
+    });
+}
+
+/// Count `count` events in `slot`, with no time.
+#[inline(always)]
+pub fn work_add(slot: usize, count: u64) {
+    let generation = GATE.live();
+    let slot = slot.min(WORK_SLOTS - 1);
+    write(generation, |_| {
+        WORK_COUNT[slot].fetch_add(count, Ordering::Relaxed);
     });
 }
 

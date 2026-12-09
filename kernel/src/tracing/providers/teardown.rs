@@ -1894,7 +1894,8 @@ fn map_retire_sentinels(
     let sentinels = page_table
         .gate_sentinels(RETIRE_SENTINEL_SUBTREES)
         .ok_or("table offered too few unshared root slots")?;
-    for sentinel in sentinels {
+    let last = sentinels.len().saturating_sub(1);
+    for (index, sentinel) in sentinels.into_iter().enumerate() {
         expected += sentinel.table_frames as u64;
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(sentinel.address));
         if !page_table.gate_page_is_unmapped(page) {
@@ -1904,6 +1905,15 @@ fn map_retire_sentinels(
         if page_table.map_page(page, frame, flags).is_err() {
             deallocate_frame(frame);
             return Err("sentinel mapping failed");
+        }
+        // The last sentinel is protected PROT_NONE as mprotect does it: still
+        // present, user access removed, custody unchanged. Its release must
+        // still return its frame (#3654 review).
+        if index == last {
+            let none = crate::memory::anon_map::page_flags(crate::memory::vma::Protection::NONE);
+            page_table
+                .update_page_flags(page, none)
+                .map_err(|_| "PROT_NONE sentinel remap failed")?;
         }
     }
     Ok(expected)
@@ -2153,6 +2163,7 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
     let leaf_mappings_recorded_before = LEAF_MAPPINGS_RECORDED.aggregate();
     let leaf_mappings_released_before = LEAF_MAPPINGS_RELEASED.aggregate();
     let leaf_frames_returned_before = LEAF_FRAMES_RETURNED.aggregate();
+    let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
     let dropped_undecided_before = PT_ROOT_DROPPED_UNDECIDED.aggregate();
     let dropped_mid_retire_before = PT_ROOT_DROPPED_MID_RETIRE.aggregate();
     let budget_requeued_before = PT_RETIRE_BUDGET_REQUEUED.aggregate();
@@ -2383,8 +2394,14 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
             "retire leak oracle: the cohort returned a frame it did not claim",
         );
     }
-    if leaf_mappings_recorded_delta != expected_leaves
-        || leaf_mappings_released_delta != expected_leaves
+    // The page tables the cohort makes (the children's, and x86's pending
+    // old one) map the clock page (#3642): one external leaf each, recorded
+    // and released with its table, whose shared frame is not returned.
+    let tables_made = pairing_child_pids.len() as u64 + u64::from(cfg!(target_arch = "x86_64"));
+    let clock_leaves = crate::time::user_clock::mapped_for_gate() - clock_mapped_before;
+    if clock_leaves != tables_made * crate::time::user_clock::leaves_per_table()
+        || leaf_mappings_recorded_delta != expected_leaves + clock_leaves
+        || leaf_mappings_released_delta != expected_leaves + clock_leaves
         || leaf_frames_returned_delta != expected_leaves
     {
         return TestResult::Fail("leaf leak oracle committed-effect accounting was not exact");
@@ -3151,6 +3168,7 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     let leaf_mappings_recorded_before = LEAF_MAPPINGS_RECORDED.aggregate();
     let leaf_mappings_released_before = LEAF_MAPPINGS_RELEASED.aggregate();
     let leaf_frames_returned_before = LEAF_FRAMES_RETURNED.aggregate();
+    let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
     let dropped_undecided_before = PT_ROOT_DROPPED_UNDECIDED.aggregate();
     let dropped_mid_retire_before = PT_ROOT_DROPPED_MID_RETIRE.aggregate();
     let no_arch_before = PT_ROOT_ABANDONED_NO_ARCH.aggregate();
@@ -3281,10 +3299,14 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
 
         let expected_exec_drained_leaves =
             (EXEC_COHORT_DRAINED_AT_EXEC * RETIRE_SENTINEL_SUBTREES) as u64;
+        // Each drained table also releases its clock leaf (#3642), whose
+        // shared frame is not returned.
+        let expected_exec_drained_clock_leaves =
+            EXEC_COHORT_DRAINED_AT_EXEC as u64 * crate::time::user_clock::leaves_per_table();
         if LEAF_MAPPINGS_RELEASED
             .aggregate()
             .saturating_sub(child_leaf_released_before)
-            != expected_exec_drained_leaves
+            != expected_exec_drained_leaves + expected_exec_drained_clock_leaves
             && first_failure.is_none()
         {
             first_failure = Some("exec cohort per-child leaf release equality failed");
@@ -3444,8 +3466,14 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     let expected_cohort_leaves = (EXEC_COHORT_CHILDREN
         * (EXEC_COHORT_SUPERSEDED_PER_CHILD + 1)
         * RETIRE_SENTINEL_SUBTREES) as u64;
-    if leaf_mappings_recorded_delta != expected_cohort_leaves
-        || leaf_mappings_released_delta != expected_cohort_leaves
+    // Each of the cohort's tables maps the clock page (#3642): one external
+    // leaf, recorded and released with it, its shared frame not returned.
+    let cohort_clock_leaves = crate::time::user_clock::mapped_for_gate() - clock_mapped_before;
+    if cohort_clock_leaves
+        != (EXEC_COHORT_CHILDREN * (EXEC_COHORT_SUPERSEDED_PER_CHILD + 1)) as u64
+            * crate::time::user_clock::leaves_per_table()
+        || leaf_mappings_recorded_delta != expected_cohort_leaves + cohort_clock_leaves
+        || leaf_mappings_released_delta != expected_cohort_leaves + cohort_clock_leaves
         || leaf_frames_returned_delta != expected_cohort_leaves
     {
         return TestResult::Fail("exec cohort leaf committed-effect accounting was not exact");
@@ -3784,6 +3812,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
     let leaf_mappings_recorded_before = LEAF_MAPPINGS_RECORDED.aggregate();
     let leaf_mappings_released_before = LEAF_MAPPINGS_RELEASED.aggregate();
     let leaf_frames_returned_before = LEAF_FRAMES_RETURNED.aggregate();
+    let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
     let table_frames_lost_before = PT_RETIRE_FRAMES_LOST.aggregate();
     let dropped_undecided_before = PT_ROOT_DROPPED_UNDECIDED.aggregate();
     let dropped_mid_retire_before = PT_ROOT_DROPPED_MID_RETIRE.aggregate();
@@ -4297,7 +4326,14 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
         .aggregate()
         .saturating_sub(leaf_frames_returned_before);
     // Mapped leaves not returned by the end of the window.
-    let leaf_residual = leaf_mappings_recorded_delta.saturating_sub(leaf_frames_returned_delta);
+    // Less the clock leaf of the page tables made in the window (#3642):
+    // external, so recorded and released with its table, its shared frame
+    // not returned.
+    // Fewer leaves recorded than returned and clock leaves is a mismatch, not 0.
+    let clock_leaves = crate::time::user_clock::mapped_for_gate() - clock_mapped_before;
+    let leaf_residual = leaf_mappings_recorded_delta
+        .checked_sub(leaf_frames_returned_delta + clock_leaves)
+        .unwrap_or(u64::MAX);
     let table_frames_lost_delta = PT_RETIRE_FRAMES_LOST
         .aggregate()
         .saturating_sub(table_frames_lost_before);
@@ -4543,6 +4579,7 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
     let leaf_mappings_recorded_before = LEAF_MAPPINGS_RECORDED.aggregate();
     let leaf_mappings_released_before = LEAF_MAPPINGS_RELEASED.aggregate();
     let leaf_frames_returned_before = LEAF_FRAMES_RETURNED.aggregate();
+    let clock_mapped_before = crate::time::user_clock::mapped_for_gate();
     let table_frames_lost_before = PT_RETIRE_FRAMES_LOST.aggregate();
     let dropped_undecided_before = PT_ROOT_DROPPED_UNDECIDED.aggregate();
     let dropped_mid_retire_before = PT_ROOT_DROPPED_MID_RETIRE.aggregate();
@@ -4805,7 +4842,14 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
     let leaf_frames_returned_delta = LEAF_FRAMES_RETURNED
         .aggregate()
         .saturating_sub(leaf_frames_returned_before);
-    let leaf_residual = leaf_mappings_recorded_delta.saturating_sub(leaf_frames_returned_delta);
+    // Less the clock leaf of the page tables made in the window (#3642):
+    // external, so recorded and released with its table, its shared frame
+    // not returned.
+    // Fewer leaves recorded than returned and clock leaves is a mismatch, not 0.
+    let clock_leaves = crate::time::user_clock::mapped_for_gate() - clock_mapped_before;
+    let leaf_residual = leaf_mappings_recorded_delta
+        .checked_sub(leaf_frames_returned_delta + clock_leaves)
+        .unwrap_or(u64::MAX);
     let table_frames_lost_delta = PT_RETIRE_FRAMES_LOST
         .aggregate()
         .saturating_sub(table_frames_lost_before);
@@ -5336,6 +5380,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     let construct_leaf_recorded_before = LEAF_MAPPINGS_RECORDED.aggregate();
     let construct_leaf_released_before = LEAF_MAPPINGS_RELEASED.aggregate();
     let construct_leaf_returned_before = LEAF_FRAMES_RETURNED.aggregate();
+    let construct_clock_before = crate::time::user_clock::mapped_for_gate();
     let construct_tables_recorded_before = PT_TABLE_FRAMES_RECORDED.aggregate();
     let construct_tables_returned_before = PT_TABLE_FRAMES_RETURNED.aggregate();
     let construct_roots_retired_before = PT_ROOTS_RETIRED.aggregate();
@@ -5494,6 +5539,8 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     let construct_leaf_released =
         LEAF_MAPPINGS_RELEASED.aggregate() - construct_leaf_released_before;
     let construct_leaf_returned = LEAF_FRAMES_RETURNED.aggregate() - construct_leaf_returned_before;
+    let construct_clock_leaves =
+        crate::time::user_clock::mapped_for_gate() - construct_clock_before;
     let construct_tables_recorded =
         PT_TABLE_FRAMES_RECORDED.aggregate() - construct_tables_recorded_before;
     let construct_tables_returned =
@@ -6005,7 +6052,18 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     if construct_leaf_released != construct_leaf_recorded && first_failure.is_none() {
         first_failure = Some("failed construction did not release every leaf it recorded");
     }
-    if construct_leaf_returned != construct_leaf_recorded && first_failure.is_none() {
+    // A failed construction's table maps the clock page (#3642): one
+    // external leaf, released with the table, whose shared frame is not
+    // returned.
+    if construct_clock_leaves
+        != construct_roots_retired * crate::time::user_clock::leaves_per_table()
+        && first_failure.is_none()
+    {
+        first_failure = Some("failed construction did not map the clock page once per table");
+    }
+    if construct_leaf_returned + construct_clock_leaves != construct_leaf_recorded
+        && first_failure.is_none()
+    {
         first_failure = Some("failed construction did not return every leaf frame it took");
     }
     if construct_tables_returned != construct_tables_recorded + 2 && first_failure.is_none() {
@@ -6043,7 +6101,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         construct_undecided,
         construct_residual,
         construct_roots_retired,
-        construct_leaf_recorded as i64 - construct_leaf_returned as i64,
+        construct_leaf_recorded as i64 - construct_leaf_returned as i64 - construct_clock_leaves as i64,
         construct_commit_balance,
         refused,
         accepted,

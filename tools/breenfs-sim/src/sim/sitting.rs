@@ -69,6 +69,23 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
     if case == "file-map" {
         out["direct_publications"] = json!(sample.mmap_direct);
     }
+    if case == "walk" {
+        out["teardown_ms"] = json!(sample.teardown.ns as f64 / 1e6);
+    }
+    if case == "small-files" {
+        out["sync_ms"] = json!(sample.sync.ns as f64 / 1e6);
+    }
+    // Each extra phase's mount-lock holds by cost phase, commits and spans.
+    for (phase, before, after) in &sample.phases {
+        let d = after.delta(before);
+        let detail: serde_json::Map<String, Value> = d
+            .iter()
+            .filter(|(k, v)| **v > 0 && (k.starts_with("holds.") || k.starts_with("locks.")
+                || k.starts_with("commit.") || (k.starts_with("span.") && k.ends_with(".ns"))))
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect();
+        out[format!("{phase}_detail")] = Value::Object(detail);
+    }
     if case == "sequential" {
         out["mib"] = json!(sample.seq_write.ops);
         out["write_ns"] = json!(sample.seq_write.ns);
@@ -145,6 +162,12 @@ pub fn print(result: &Value) {
         if case == "small-files" {
             let waits: Vec<String> = rows.iter().map(|s| format!("{:.1}", s["create_wait_ms"].as_f64().unwrap_or(0.0))).collect();
             println!("{case} create wait ms: {}", waits.join(" "));
+        }
+        for (key, label) in [("teardown_ms", "teardown ms"), ("sync_ms", "sync ms")] {
+            let values: Vec<String> = rows.iter().filter_map(|s| s[key].as_f64()).map(|v| format!("{v:.2}")).collect();
+            if !values.is_empty() {
+                println!("{case} {label}: {}", values.join(" "));
+            }
         }
     }
 }

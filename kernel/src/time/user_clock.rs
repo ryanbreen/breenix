@@ -70,8 +70,43 @@ pub(crate) fn map(table: &mut ProcessPageTable) -> Result<(), &'static str> {
             *frame,
             PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE,
         )?;
+        #[cfg(feature = "boot_tests")]
+        MAPPED.fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
+}
+
+/// Page tables `map` gave the clock page. Each holds one more leaf: an
+/// external one, recorded and released with its table, whose shared frame
+/// the release does not return.
+#[cfg(feature = "boot_tests")]
+static MAPPED: AtomicU64 = AtomicU64::new(0);
+
+/// The clock leaves mapped since boot, for an oracle's before and after.
+#[cfg(feature = "boot_tests")]
+pub(crate) fn mapped_for_gate() -> u64 {
+    MAPPED.load(Ordering::Relaxed)
+}
+
+/// The leaves `map` adds to one page table: 1, or 0 when `init` found no frame.
+#[cfg(feature = "boot_tests")]
+pub(crate) fn leaves_per_table() -> u64 {
+    u64::from(SHARED.get().is_some())
+}
+
+/// The table frames `map` adds to a page table that maps only `page` besides:
+/// one for each of the three levels below the root (indexed by address bits
+/// 47:39, 47:30 and 47:21) whose table covering the clock page does not also
+/// cover `page`. 0 when `init` found no frame.
+#[cfg(feature = "boot_tests")]
+pub(crate) fn tables_beside(page: u64) -> u64 {
+    if SHARED.get().is_none() {
+        return 0;
+    }
+    [39u32, 30, 21]
+        .into_iter()
+        .map(|shift| u64::from(ADDRESS >> shift != page >> shift))
+        .sum()
 }
 
 /// Called by the serialized kernel wall-clock writer.
