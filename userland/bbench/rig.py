@@ -9,7 +9,7 @@ Each run writes one schema-v1 series per system.
   rig.py fetch-linux                  download and verify the pinned image, make the raw disk
   rig.py provision-linux              first boot: account, compiler, rustup toolchain
   rig.py build-breenix                build the Breenix inputs at HEAD and stamp their commit
-  rig.py run --run ID [--count N] [--cases a,b] [--paired [--round-size N]] [--headed]
+  rig.py run --run ID [--count N] [--cases a,b] [--paired [--round-size N] [--warmup N]] [--headed]
   rig.py prune                        remove guest disks from completed runs older than one hour
 
 Run it through scripts/bench-qemu-arm64.sh, which holds the host's QEMU slot.
@@ -57,6 +57,17 @@ SYSTEMS = ("linux", "breenix")
 RUNS = 5
 ROUND_SIZE = 8
 PAIRED_ROUNDS_NOTE = "Paired rounds alternate which guest leads."
+# Untimed samples of each row a guest runs after each QMP resume, before that row's
+# timed samples, the same count on both guests (RIG.md, "Resume warm-up"). Set from
+# the position of each sample in its round (resume_warmup.py): a guest resumed after
+# the other guest's round ran its first row's samples 1 to 3 at a median 1.62, 1.26
+# and 1.01 times the round median (Breenix fork-exec), and 1.54, 1.26, 1.12 and 0.97
+# in pair 1, whose guests both resume from the pause after setup.
+RESUME_WARMUP = 3
+# Cases whose samples are not repeatable untimed: each self-host build needs a fresh
+# target directory, the Cargo no-op row's warm-up build is its seed, and the host drives
+# the composite network case's scp and ssh rows.
+NO_WARMUP = (*SELFHOST, "cargo-noop", "network")
 MIB = 1024 * 1024
 GIB = 1024 * MIB
 
@@ -911,7 +922,7 @@ class Rig:
             "fsync": lambda: ["fsync", 32],
         }[case]()
 
-    def sample(self, case, number, system):
+    def sample(self, case, number, system, warmup=None):
         guest = self.guests[system]
         name = f"{self.args.run}-{case}-{number}"
         timing = f" dispatch_ns={time.monotonic_ns()}" if getattr(self.args, "paired", False) else ""
@@ -937,7 +948,6 @@ class Rig:
                                                   check=False).returncode != 0:
                     self.restart(system)
             return
-        warmup = None
         if case == "cargo-noop":
             seed = f"{self.args.run}-noop-seed"
             if number == 1:
@@ -962,6 +972,25 @@ class Rig:
             if not guest.alive() or guest.ssh(["/bin/true"], timeout=30,
                                               check=False).returncode != 0:
                 self.restart(system)
+
+    def warm_up(self, case, pair, system):
+        """Run the round's untimed warm-up samples of `case` on `system`, just resumed.
+        Their receipts go to `warmup/`, which no series reads. Returns why a warm-up
+        failed, or None: after a failure the round's timed samples would start from a
+        different warm-up history than the other guest's, so none of them is timed."""
+        count = 0 if case in NO_WARMUP else getattr(self.args, "warmup", 0)
+        for index in range(1, count + 1):
+            name = f"{self.args.run}-{case}-warmup-{pair}-{index}"
+            print(f"{system} {name} warm-up", flush=True)
+            receipt = self.bbench(system, name, self.workload(system, case, name),
+                                  binary=probe_binary(case), case=case)
+            directory = self.out[system] / "warmup"
+            directory.mkdir(exist_ok=True)
+            (directory / f"{name}.json").write_text(json.dumps(receipt) + "\n")
+            if receipt["error"]:
+                print(f"{system} {name} warm-up failed: {receipt['error']}", flush=True)
+                return f"resume warm-up {index} of {count} failed: {receipt['error']}"
+        return None
 
     def warmup_failure(self, system, seed):
         """Why the Cargo no-op warm-up gave no built target, from its saved receipt, or
@@ -1114,8 +1143,9 @@ class Rig:
                             last = first
                         else:
                             last = min(end, samples_for(case, count * size))
+                        warmup = self.warm_up(case, pair, system) if last >= first else None
                         for number in range(first, last + 1):
-                            self.sample(case, number, system)
+                            self.sample(case, number, system, warmup=warmup)
                     if case in NETWORK:
                         after[system] = self.tcp_counters(system)
                 if pair == count:
@@ -1179,8 +1209,10 @@ class Rig:
             note = (f"Production kernel and system image at {short} on a BreenFS root; bbench "
                     f"run as sshtest. Compile rows: the staged hosted fork {FORK[:9]} ({FORK_AHEAD} commits "
                     f"ahead of Linux's {FORK_BASE['channel']}).")
+        warmup = getattr(self.args, "warmup", 0) if paired else 0
         if paired:
-            note = f"{PAIRED_ROUNDS_NOTE} {note}"
+            note = (f"{PAIRED_ROUNDS_NOTE} {warmup} untimed warm-up samples per row after each "
+                    f"resume. {note}")
         else:
             note += " Samples alternate Linux then Breenix."
         note += f" {tcp_summary(system, before, after)}."
@@ -1206,6 +1238,10 @@ class Rig:
             # Per case: CPU over the guest's vCPUs per phase, page faults and disk requests.
             "receiptCounters": receipt_counters.summarize(groups),
         }
+        if paired:
+            # The same on both guests: untimed samples of each row after each resume,
+            # kept under warmup/ in the run directory and in no series.
+            provenance["resumeWarmup"] = {"samples": warmup, "casesWithout": list(NO_WARMUP)}
         if system == "linux":
             provenance["image"] = PIN
             provenance["toolchain"] = FORK_BASE
@@ -1220,6 +1256,7 @@ class Rig:
                     "linuxSeries": f"{self.args.run}-linux",
                     "roundSize": self.args.round_size,
                     "roundPairs": self.args.count,
+                    "warmupSamples": warmup,
                     "rows": paired_rows(linux, groups, self.args.round_size),
                 }
         metadata = {
@@ -1517,6 +1554,9 @@ def cli(argv):
                      help="alternate Linux/Breenix rounds, pausing the other guest")
     run.add_argument("--round-size", type=int,
                      help=f"samples per case per guest round with --paired (default {ROUND_SIZE})")
+    run.add_argument("--warmup", type=int,
+                     help="untimed samples of each row after each resume with --paired "
+                          f"(default {RESUME_WARMUP}; 0 for none)")
     run.add_argument("--bcc-each-pair", action="store_true",
                      help="take one bcc sample per guest in each paired round")
     run.add_argument("--cases", help="comma-separated subset of the rig's cases")
@@ -1544,7 +1584,10 @@ def cli(argv):
         parser.error("--round-size must be positive and requires --paired")
     if args.bcc_each_pair and not args.paired:
         parser.error("--bcc-each-pair requires --paired")
+    if args.warmup is not None and (not args.paired or args.warmup < 0):
+        parser.error("--warmup must be zero or more and requires --paired")
     args.round_size = args.round_size or ROUND_SIZE
+    args.warmup = (RESUME_WARMUP if args.warmup is None else args.warmup) if args.paired else 0
     if not args.run.replace("-", "").isalnum():
         parser.error("--run must contain only letters, digits or hyphens")
     problems = run_id_problems(args.run)

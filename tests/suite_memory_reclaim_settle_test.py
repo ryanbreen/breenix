@@ -47,6 +47,8 @@ mod time {
 mod fixture {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex};
+    // The kernel's total of receipts outstanding, which the methods keep.
+    static RETIREMENT_RECEIPTS_OUTSTANDING: AtomicU64 = AtomicU64::new(0);
     struct Process { retirement_receipts: u32 }
     impl Process {
         @METHODS@

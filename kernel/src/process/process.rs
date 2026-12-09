@@ -301,6 +301,21 @@ impl core::fmt::Display for LogName {
     }
 }
 
+/// Retirement receipts outstanding, summed over the rows: the sum that
+/// `ProcessManager::outstanding_retirement_receipts` takes under PM, kept as
+/// one count so `/proc/breenix/reclaim` reads it without PM or a census. It
+/// moves only beside a row's `retirement_receipts` and when a row still
+/// counting receipts is dropped, so it equals that sum over the `Process` values
+/// in existence. A settle stores after the drain freed the receipt's frames
+/// (Release), so a reader that loads 0 (Acquire) sees them freed.
+static RETIREMENT_RECEIPTS_OUTSTANDING: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// Retirement receipts not yet settled, summed over the rows (`reclaim outstanding`).
+pub(crate) fn retirement_receipts_outstanding() -> u64 {
+    RETIREMENT_RECEIPTS_OUTSTANDING.load(core::sync::atomic::Ordering::Acquire)
+}
+
 /// A process represents a running program and an address-space owner.
 pub struct Process {
     pub reaper: ReaperState,
@@ -535,6 +550,18 @@ pub fn cmdline_of(argv: &[&[u8]]) -> Result<alloc::sync::Arc<alloc::vec::Vec<u8>
 /// A new `Process::exec_id`, for an exec under PROCESS_MANAGER.
 pub fn next_exec_id() -> u64 {
     NEXT_EXEC_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+}
+
+impl Drop for Process {
+    /// A row removed unconditionally (`remove_process`: the creation-failure
+    /// retire and the boot-time teardown oracles) may still count receipts;
+    /// they leave the total with it, as they leave the manager's sum.
+    fn drop(&mut self) {
+        RETIREMENT_RECEIPTS_OUTSTANDING.fetch_sub(
+            u64::from(self.retirement_receipts),
+            core::sync::atomic::Ordering::Release,
+        );
+    }
 }
 
 impl Process {
@@ -1133,7 +1160,12 @@ impl Process {
     /// path that defers the row's resources, which is the sole production
     /// producer of a receipt.
     pub(crate) fn note_receipt_created(&mut self) {
-        self.retirement_receipts = self.retirement_receipts.saturating_add(1);
+        let counted = self.retirement_receipts.saturating_add(1);
+        RETIREMENT_RECEIPTS_OUTSTANDING.fetch_add(
+            u64::from(counted - self.retirement_receipts),
+            core::sync::atomic::Ordering::Release,
+        );
+        self.retirement_receipts = counted;
     }
 
     /// Resources still owed by this row, including receipts a drain has removed
@@ -1164,7 +1196,12 @@ impl Process {
     /// claim-lint:ok: this existing receipt contract is exercised for the
     /// ARM exit branch by tests/arm_exit_deferral_test.py (1 receipt, 0 on repeat).
     pub(crate) fn settle_retirement_receipt(&mut self) -> bool {
-        self.retirement_receipts = self.retirement_receipts.saturating_sub(1);
+        let counted = self.retirement_receipts.saturating_sub(1);
+        RETIREMENT_RECEIPTS_OUTSTANDING.fetch_sub(
+            u64::from(self.retirement_receipts - counted),
+            core::sync::atomic::Ordering::Release,
+        );
+        self.retirement_receipts = counted;
         self.latch_retired_if_settled()
     }
 
