@@ -129,6 +129,31 @@ fn fixture() -> (MutexGuard<'static, ()>, Mount) {
     (registry, root)
 }
 
+#[test]
+fn repeated_parent_name_avoids_the_directory_scan_and_follows_rename() {
+    use crate::{breenfs::btree::measurement, vfs::names::parent_name};
+
+    let (_registry, root) = fixture();
+    for sibling in 0..64 {
+        root.file(root.root, format!("sibling-{sibling:02}").as_bytes());
+    }
+    let ino = root.dir(root.root, b"old");
+    let held = root.fs.open(ino).unwrap();
+    assert_eq!(parent_name(&held).unwrap().1, b"old");
+
+    measurement::start_edit_cost();
+    let (parent, name) = parent_name(&held).unwrap();
+    let warm = measurement::take_edit_cost();
+    assert_eq!(parent.ino, root.root);
+    assert_eq!(name, b"old");
+    assert!(warm.slots < 64, "a repeated parent lookup visited {} slots", warm.slots);
+
+    root.fs.rename(root.root, b"old", root.root, b"new-\xff", RenameMode::Replace,
+        &|_, _, _, _| Ok(())).unwrap();
+    assert_ne!(root.dir(root.root, b"old"), held.ino);
+    assert_eq!(parent_name(&held).unwrap().1, b"new-\xff");
+}
+
 fn walk(path: &[u8], cred: &Credentials) -> Result<Resolved<Vec<u8>>, u64> {
     resolve_from(path, true, None, cred)
 }
