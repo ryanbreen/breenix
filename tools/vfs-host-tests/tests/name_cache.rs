@@ -129,6 +129,66 @@ fn fixture() -> (MutexGuard<'static, ()>, Mount) {
     (registry, root)
 }
 
+/// `unlinkat(dirfd, name, 0)` from a held directory: one unlink in `held`
+/// through the production walk and BreenFS's own unlink.
+fn unlink_held(root: &Mount, held: &Arc<crate::vfs::VNode>, name: &[u8], cred: &Credentials) -> Result<Option<Resolved<Vec<u8>>>, u64> {
+    use crate::fs::native_namei::{unlink_from, Mount as MountId};
+    let start = WorkingDir::Fs { mount: MountId(root.id), dir: held.clone() };
+    unlink_from(name, Some(start), cred, &|parent, name| {
+        parent.filesystem.unlink_file(parent.ino, name, &|_, _| Ok(()))
+    })
+}
+
+/// DEV-314(3): a held directory's unlink costs the same at any depth. The
+/// walk used to name each ancestor by opening its parent and reading its
+/// entries, four mount passes or more per level before the edit.
+#[test]
+fn held_directory_unlink_does_not_walk_the_ancestry() {
+    let (_registry, root) = fixture();
+    let cred = Credentials::kernel();
+    let mut dir = root.root;
+    for level in 0..8 {
+        for sibling in 0..16 {
+            root.file(dir, format!("sibling-{level}-{sibling:02}").as_bytes());
+        }
+        dir = root.dir(dir, format!("level-{level}").as_bytes());
+    }
+    let first = root.file(dir, b"first");
+    root.file(dir, b"second");
+    let held = root.fs.open(dir).unwrap();
+    assert!(matches!(unlink_held(&root, &held, b"first", &cred), Ok(None)));
+    assert_eq!(root.assert_entry(dir, b"first"), None);
+    assert_eq!(root.fs.getattr(first).map(|attrs| attrs.nlink), Err(Errno(ENOENT)));
+
+    let before = root.passes();
+    assert!(matches!(unlink_held(&root, &held, b"second", &cred), Ok(None)));
+    let passes = root.passes() - before;
+    assert!(passes <= 2, "an unlink eight levels down took {passes} mount passes");
+    assert_eq!(root.assert_entry(dir, b"second"), None);
+    // Names that are not one ordinary component keep the full walk.
+    assert!(matches!(unlink_held(&root, &held, b".", &cred), Ok(Some(_))));
+    assert!(matches!(unlink_held(&root, &held, b"absent", &cred), Err(e) if e == ENOENT as u64));
+}
+
+/// The edit needs no physical pathname, so a held directory whose own path
+/// is longer than PATH_MAX still unlinks a name: POSIX bounds ENAMETOOLONG
+/// by the pathname given.
+#[test]
+fn held_directory_beyond_path_max_unlinks_a_name() {
+    let (_registry, root) = fixture();
+    let cred = Credentials::kernel();
+    let mut dir = root.root;
+    for level in 0..17u8 {
+        let mut name = vec![b'a' + level; 255];
+        name[0] = b'd';
+        dir = root.dir(dir, &name);
+    }
+    root.file(dir, b"leaf");
+    let held = root.fs.open(dir).unwrap();
+    assert!(matches!(unlink_held(&root, &held, b"leaf", &cred), Ok(None)));
+    assert_eq!(root.assert_entry(dir, b"leaf"), None);
+}
+
 fn walk(path: &[u8], cred: &Credentials) -> Result<Resolved<Vec<u8>>, u64> {
     resolve_from(path, true, None, cred)
 }
