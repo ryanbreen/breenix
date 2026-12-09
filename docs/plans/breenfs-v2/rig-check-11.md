@@ -145,3 +145,61 @@ compare directly.
   simulator moved create down by removing a create's wait on the worker's replay; the rig's
   gap between cases may already hide that wait, so the prediction stays no change.)
 - No row moves up.
+
+## Paired sitting: result
+
+Before: 79aac665d (detached worktree), run `dev316-td3-before-79aac665d-20261209-a`. After:
+61fad3865, run `dev316-td3-after-61fad3865-20261209-b`. Each half is one paired run with its
+own Linux guest, 6 pairs, round size 4, 24 matched samples per row, and both halves' series
+are recorded with `vigil-cli breenix bench record`. Both boot the image and bbench probes that
+`build-breenix` built at 91163206c with RIG.md's pinned stage inputs, each with its own tree's
+kernel (the commits since change only kernel, test, tool and plan paths).
+
+Deviation, in one sentence: the after half ran in a second hold of the lock two minutes after
+the first, under a fresh run name, because the gate's boot_tests build had replaced the
+stamped kernel and the rig refused it (restamped, then run).
+
+Rig paired medians (Breenix over Linux, times) with their 95% bootstrap intervals, from
+`geomean.py --before`:
+
+| row | before | after | verdict |
+|---|---|---|---|
+| disk.walk-teardown | 4.707 [4.351, 5.175] | 2.859 [2.489, 2.910] | moved down |
+| disk.small-files-sync | 3.525 [3.308, 3.588] | 3.113 [2.931, 3.157] | moved down |
+| disk.unlink | 0.766 [0.729, 0.786] | 0.765 [0.731, 0.800] | no change |
+| disk.create | 1.197 [1.149, 1.263] | 1.218 [1.164, 1.250] | no change |
+| disk.walk | 2.228 [2.058, 2.288] | 2.176 [2.058, 2.256] | no change |
+| disk.stat | 1.052 [0.992, 1.061] | 1.011 [0.988, 1.064] | no change |
+
+OS headline geomean (its three rows): 2.685 [2.570, 2.711] after.
+
+Guest CPU summed over the four vCPUs, median per phase over the 24 samples (ms):
+
+| phase | Breenix before | Breenix after | Linux before | Linux after |
+|---|---:|---:|---:|---:|
+| walk teardown (remove and sync) | 184.0 | 83.0 | 40.0 | 30.0 |
+| small-files create | 68.0 | 64.0 | 50.0 | 40.0 |
+| small-files stat | 14.0 | 12.0 | 10.0 | 5.0 |
+| small-files unlink | 50.0 | 46.0 | 30.0 | 30.0 |
+| small-files sync | 217.5 | 165.5 | 0.0 | 0.0 |
+
+Prediction against result: walk-teardown and small-files-sync moved down and the other four
+rows held, as predicted; no row moved up. Both paired medians landed inside the predicted
+ranges (2.859 in 2.7-3.4, 3.113 in 2.9-3.3). The teardown's guest CPU fell by 101 ms to 83 ms,
+a little below the predicted 85-105; the sync's fell by 52 ms to 165.5 ms, above the predicted
+140-160: the worker's unlink replay shrank, and the sync's other stages (drain, orphan reclaim,
+reap and fence, about 85 ms profiled) stay.
+
+After the crash set ran, d2_edit_cost found that a single edit now read one leaf slot weight
+more than before (an unlink read 12 against its bound of 10); 7cbf7f3a3 gives a batch's last
+change its group of one without the lookup, which leaf_group returned already, so the crash
+set's result holds for the head.
+
+## Gate
+
+The ARM64 service-sequence gate, one boot on the max profile at 61fad3865: the structure
+preflight passed 109/109 (#3647 is closed). The boot failed one boot test,
+`process:page_table_custody_disposition_gate` F4, whose exact custody counts predate main's
+user clock page (#3642): every new page table now maps it, adding one leaf recorded and
+released and three table frames. Filed as #3652; this branch does not touch page tables or
+process memory.
