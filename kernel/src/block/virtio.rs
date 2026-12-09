@@ -259,6 +259,24 @@ impl BlockDevice for VirtioBlockWrapper {
         block_driver::max_write_window_bytes(self.device_index)
     }
 
+    fn start_write(&self, start_block: u64, buf: &[u8]) -> Result<Option<crate::block::WriteTicket>, BlockError> {
+        if buf.is_empty() || buf.len() % self.block_size != 0 { return Err(BlockError::IoError); }
+        let count = (buf.len() / self.block_size) as u64;
+        if start_block.checked_add(count).is_none_or(|end| end > self.num_blocks()) {
+            return Err(BlockError::OutOfBounds);
+        }
+        block_driver::start_write(self.device_index, start_block, buf).map_err(|_| BlockError::IoError)
+    }
+
+    fn finish_write(&self, ticket: crate::block::WriteTicket) -> Result<(), BlockError> {
+        block_driver::finish_write(self.device_index, ticket).map_err(|_| BlockError::IoError)
+    }
+
+    /// One chain: `start_write` keeps at most one chain per call.
+    fn max_started_write_bytes(&self) -> usize {
+        block_driver::max_single_write_bytes(self.device_index)
+    }
+
     fn block_size(&self) -> usize {
         self.block_size
     }
