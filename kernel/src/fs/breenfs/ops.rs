@@ -1413,6 +1413,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         while done < len {
             let range = done..len.min(done + size);
             let count = range.len();
+            // An apply error returns without `done`: the transaction is
+            // poisoned then (`Transaction::result`), so the parts already
+            // made are never published and need no replay record (#3661
+            // review Nit 1).
             match self.batch(|files| op(files, range))? {
                 Batched::Made => done += count,
                 Batched::Full if count > 1 => size = count.div_ceil(2),

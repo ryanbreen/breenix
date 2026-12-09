@@ -2599,6 +2599,82 @@ fn front_end_creates_settle_in_leaf_batches() {
     assert!(f > e, "a create after remount reused inode {f}");
 }
 
+/// #3661 review Minor 4: 64 deferred creates of 255-byte names, more than
+/// one planned leaf group holds, settle through `Files::batches`' halving
+/// while N is frozen. Each name lands under the inode number the front end
+/// gave it, N+1's replay log takes the 64 creates in order, and the mount is
+/// not latched: a later create and checkpoint succeed and a remount finds
+/// every name.
+#[test]
+fn deferred_creates_of_long_names_settle_in_halved_batches_and_log_in_order() {
+    const FILES: usize = 64;
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 3_661_004_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    // Something for N to hold, then N frozen and paused, so N+1 keeps a
+    // replay log of each change it settles.
+    fs.create(2, b"seed", NewNode::Regular { attrs }).unwrap();
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    let names: Vec<Vec<u8>> = (0..FILES).map(|i| {
+        let mut name = alloc::format!("{i:02}-").into_bytes();
+        name.resize(255, b'n');
+        name
+    }).collect();
+    let inos: Vec<u64> = names.iter().map(|name| {
+        let mut node = None;
+        fs.create_open(dir, name, NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) })
+            .unwrap();
+        let node = node.unwrap();
+        assert_eq!(fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: true }, b"x")
+            .unwrap().bytes, 1);
+        node.ino
+    }).collect();
+    let logged = {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), FILES, "the front end did not take the creates");
+        state.files.log.as_ref().expect("N+1 keeps a replay log while N is frozen").len()
+    };
+    btree::measurement::take_changes();
+    // A mkdir's tree edit settles the front end first.
+    let e = fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let walks = btree::measurement::take_changes().len();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), 0, "the mkdir did not settle the creates");
+        let log = state.files.log.as_ref().unwrap();
+        let born: Vec<(&[u8], u64)> = log.pages.iter().flatten().skip(logged)
+            .filter_map(|change| match change {
+                Change::Born { name, ino, .. } => Some((&name[..], *ino)),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<(&[u8], u64)> = names.iter().map(|name| &name[..]).zip(inos.iter().copied()).collect();
+        assert_eq!(born, expected, "the replay log does not hold the 64 creates in order");
+        for (name, &ino) in names.iter().zip(&inos) {
+            assert_eq!(state.files.files.lookup(dir, name), Ok(ino));
+        }
+    }
+    println!("LONG_NAME_BATCH creates={FILES} mkdir_walks={walks}");
+    // Halved batches, not one create at a time after the first refusal.
+    assert!(walks * 2 < FILES, "the creates' settlement took {walks} tree walks for {FILES} creates");
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    let after = fs.create(dir, b"after", NewNode::Regular { attrs }).unwrap();
+    assert!(after > e, "a create after the settlement reused inode {after}");
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    drop(fs);
+    let fs = mount(disk, true, 3_661_004_002);
+    let state = fs.inner.state.lock();
+    for (name, &ino) in names.iter().zip(&inos) {
+        assert_eq!(state.files.files.lookup(dir, name), Ok(ino));
+    }
+}
+
 /// #3653 review Major: a batch's later removals look up their cookies
 /// against the staged list. In a directory over the cookie cache's 512
 /// names, that lookup must stream the index and stop at the name, as an
