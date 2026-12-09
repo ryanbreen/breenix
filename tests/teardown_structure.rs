@@ -4020,7 +4020,7 @@ const TERMINATE_CALLS: &[(&str, &str, usize)] = &[
 ];
 #[rustfmt::skip]
 const TERMINATE_MINIMAL_CALLS: &[(&str, &str, usize)] = &[
-    ("kernel/src/task/process_task.rs", "impl ProcessScheduler::fn handle_thread_exit", 1),
+    ("kernel/src/task/process_task.rs", "impl ProcessScheduler::fn thread_exit", 1),
     // P6a PR-2: the join oracle's fixture has to reach the real zombie state, so it terminates its rows through the production helper rather than storing `state` directly.
     ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn tombstone_join_oracle_test::fn stage_zombie", 1),
     ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn clone_admission_oracle_test", 1),
@@ -4228,6 +4228,9 @@ const JOIN_REAP_ARM_CALLS: &[(&str, &str, usize)] = &[
 const JOIN_RETIRE_ARM_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/task/process_task.rs", "fn reclaim_deferred_process_resources_for_pass", 1),
     ("kernel/src/task/process_task.rs", "fn settle_abandoned_retirement", 1),
+    // DEV-320: an address space retired at its own exit (or the roots an
+    // exec superseded) with no deferral settles its receipt here.
+    ("kernel/src/task/process_task.rs", "#[cfg(target_arch=aarch64)] fn retire_now_or_queue", 1),
 ];
 #[rustfmt::skip]
 const RECLAIM_ENQUEUE_CALLS: &[(&str, &str, usize)] = &[
@@ -4242,7 +4245,10 @@ const RECLAIM_ENQUEUE_CALLS: &[(&str, &str, usize)] = &[
     // exec-detach oracle's fixture execs the same way.
     ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "fn sys_exec_aarch64", 1),
     ("kernel/src/syscall/handlers.rs", "#[cfg(target_arch=x86_64)] fn sys_execv_with_frame", 2),
-    ("kernel/src/task/process_task.rs", "impl ProcessScheduler::fn handle_thread_exit", 1),
+    ("kernel/src/task/process_task.rs", "impl ProcessScheduler::fn thread_exit", 1),
+    // DEV-320: what an own-exit retirement could not finish, queued once PM
+    // is released.
+    ("kernel/src/task/process_task.rs", "#[cfg(target_arch=aarch64)] fn retire_own_space", 1),
     ("kernel/src/task/process_task.rs", "#[cfg(feature=boot_tests)] fn reclaim_progress_gate_test", 2),
     // Ruling S26: the busy-CPU reclaim oracle (boot_tests; module gated in
     // kernel/src/task/mod.rs) retires its two fixture rows through the exit
@@ -4535,6 +4541,10 @@ const PROCESS_PAGE_TABLE_RETIRE_SITES: &[(&str, &str, usize)] = &[
 #[rustfmt::skip]
 const PENDING_RECLAIM_BOUNDED_SITES: &[(&str, &str, usize)] = &[
     ("kernel/src/task/process_task.rs", "fn reclaim_deferred_process_resources_for_pass", 1),
+    // DEV-320: retirement at exit, only after `exit_root_proof` shows the
+    // roots bound on no other CPU and named by no shadow, cached root or live
+    // row, and after their ASIDs are invalidated in the inner-shareable domain.
+    ("kernel/src/task/process_task.rs", "#[cfg(target_arch=aarch64)] fn retire_now_or_queue", 1),
     ("kernel/src/task/process_task.rs", "#[cfg(feature=boot_tests)] fn reclaim_progress_gate_test", 1),
 ];
 #[rustfmt::skip]
@@ -4631,7 +4641,7 @@ const DESIGNATED_INIT_READS: &[(&str, &str, usize)] = &[
     // designation read used for both caller authorization and survivor checks.
     ("kernel/src/syscall/reboot.rs", "fn sys_reboot", 1),
     ("kernel/src/syscall/signal.rs", "fn send_signal_to_all_processes", 1),
-    ("kernel/src/task/process_task.rs", "impl ProcessScheduler::fn handle_thread_exit", 1),
+    ("kernel/src/task/process_task.rs", "impl ProcessScheduler::fn thread_exit", 1),
     ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn init_designation_oracle_test", 10),
     ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn init_group_refusal_oracle_test", 2),
     ("kernel/src/tracing/providers/teardown.rs", "#[cfg(feature=boot_tests)] fn init_group_walk_census", 1),
@@ -5989,7 +5999,9 @@ fn validate_clear_child_tid_exit_paths(
         let read = clear_child_tid_read_offsets(body, &mask);
         let copy = call_offsets(body, &mask, "copy_to_user");
         let wake = call_offsets(body, &mask, "futex_wake_cleared_tid");
-        let teardown = call_offsets(body, &mask, "handle_thread_exit");
+        // DEV-320: the ARM64 exit system call takes the own-exit entry.
+        let mut teardown = call_offsets(body, &mask, "handle_thread_exit");
+        teardown.extend(call_offsets(body, &mask, "handle_own_exit"));
         let raw_write = call_offsets(body, &mask, "write_volatile");
         let manager = call_offsets(body, &mask, "manager");
         let snapshot_end = code_offsets(body, &mask, "};");
@@ -7446,11 +7458,12 @@ fn validate_frame_ledger_counter_inventory(provider: &str) -> Result<(), ()> {
     // #653 adds RECLAIM_PASS_SELECTION_CAPPED, the production drain's
     // selection-cap counter, for 87. G35 adds PT_RECLAIM_NONEMPTY, for 88.
     // E1-3 removes FRAME_LOST_CONTENDED with LostContended, for 87.
+    // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     (declared == expected
         && EXPECTED
             .iter()
             .all(|counter| inventory.contains(&format!("&{counter},")))
-        && provider.contains("pub const COUNTER_COUNT: usize = 87;"))
+        && provider.contains("pub const COUNTER_COUNT: usize = 91;"))
     .then_some(())
     .ok_or(())
 }
@@ -7725,11 +7738,12 @@ fn validate_process_page_table_counter_inventory(sources: &[(String, String)]) -
     // #653 adds RECLAIM_PASS_SELECTION_CAPPED, the production drain's
     // selection-cap counter, for 87. G35 adds PT_RECLAIM_NONEMPTY, for 88.
     // E1-3 removes FRAME_LOST_CONTENDED with LostContended, for 87.
+    // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     if declared != expected
         || !EXPECTED
             .iter()
             .all(|counter| inventory.contains(&format!("&{counter},")))
-        || !provider.contains("pub const COUNTER_COUNT: usize = 87;")
+        || !provider.contains("pub const COUNTER_COUNT: usize = 91;")
     {
         return Err(());
     }
@@ -9855,10 +9869,11 @@ fn frame_ledger_return_and_initialization_ratchets_are_exact() {
     // #653 adds RECLAIM_PASS_SELECTION_CAPPED, the production drain's
     // selection-cap counter, for 87. G35 adds PT_RECLAIM_NONEMPTY, for 88.
     // E1-3 removes FRAME_LOST_CONTENDED with LostContended, for 87.
+    // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
     check(
         &mut failures,
-        "COUNTER_COUNT is no longer 87",
-        provider.contains("pub const COUNTER_COUNT: usize = 87;"),
+        "COUNTER_COUNT is no longer 91",
+        provider.contains("pub const COUNTER_COUNT: usize = 91;"),
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -11307,7 +11322,8 @@ fn all_phase_zero_counters_have_registered_readers_and_honest_runtime_gates() {
     // #653 adds RECLAIM_PASS_SELECTION_CAPPED, the production drain's
     // selection-cap counter, for 87. G35 adds PT_RECLAIM_NONEMPTY, for 88.
     // E1-3 removes FRAME_LOST_CONTENDED with LostContended, for 87.
-    assert_eq!(declarations.len(), 87);
+    // DEV-320 adds the four EXIT_RETIRE_* counters of exit-time retirement, for 91.
+    assert_eq!(declarations.len(), 91);
     assert_eq!(
         readers, declarations,
         "every counter must have an inventory reader"

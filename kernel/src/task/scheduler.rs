@@ -2363,6 +2363,30 @@ pub(crate) fn any_cached_root_matches(matches: impl FnMut(u64) -> bool) -> bool 
     with_scheduler(|scheduler| scheduler.any_cached_ttbr0_matches(matches)).unwrap_or(false)
 }
 
+/// aarch64: for a thread retiring its own address space on its way out
+/// (`process_task::retire_now_or_queue`), forget the root `thread_id` caches
+/// when `matches` accepts it, then say whether any thread that has not
+/// terminated still caches a root `matches` accepts. One scheduler hold.
+///
+/// The caller is `thread_id` itself, running on this CPU with preemption
+/// disabled and TTBR0 already off the root; an exiting thread is never
+/// dispatched again and an exec'ing one caches its new root, so the cleared
+/// word is never installed. True, so the caller defers, when the scheduler
+/// is not available.
+/// claim-lint:ok: kernel/src/arch_impl/aarch64/syscall_entry.rs `sys_exit_aarch64` and `sys_exec_aarch64` are its 2 callers' paths.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn forget_retiring_root(thread_id: u64, mut matches: impl FnMut(u64) -> bool) -> bool {
+    with_scheduler(|scheduler| {
+        if let Some(thread) = scheduler.get_thread_mut(thread_id) {
+            if thread.cached_ttbr0 != 0 && matches(thread.cached_ttbr0) {
+                thread.set_dispatch_root(0);
+            }
+        }
+        scheduler.any_cached_ttbr0_matches(matches)
+    })
+    .unwrap_or(true)
+}
+
 /// The first thread that has not terminated and caches a page-table root
 /// `matches` accepts, with its state: what holds a reclaim receipt on its
 /// cached-root leg, for that receipt's row in `/proc/breenix/frames`. Takes

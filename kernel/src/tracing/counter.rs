@@ -254,8 +254,8 @@ fn current_cpu_id() -> usize {
 /// Counted from the `init()` functions the provider registry calls
 /// (`kernel/src/tracing/providers/mod.rs`): counters.rs registers 19 named
 /// counters plus its 37-entry `DISPATCH_SAVE_CENSUS_COUNTERS` array = 56, and
-/// net_rx.rs 12 + virtgpu.rs 38 + xhci.rs 3 + teardown.rs `COUNTER_COUNT` 87
-/// brings the total to 196 on both x86_64 and aarch64, 200 when the optional
+/// net_rx.rs 12 + virtgpu.rs 38 + xhci.rs 3 + teardown.rs `COUNTER_COUNT` 91
+/// brings the total to 200 on both x86_64 and aarch64, 204 when the optional
 /// `btrt` feature adds its four. The named count was 18 until
 /// `WAIT_LOOP_PARK_TOTAL` stopped being a whole-machine `AtomicU64` and became
 /// a per-CPU counter registered like the rest. The census array grew from 16 to 37 when the

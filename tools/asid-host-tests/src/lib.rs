@@ -200,6 +200,31 @@ impl Model {
         roots[rng.below(roots.len() as u64) as usize]
     }
 
+    /// The registry's record of the CPUs that bound a root covers every CPU
+    /// that names it: in its register, in either shadow word, or in a bind not
+    /// yet published. Exit-time retirement (`ttbr0::root_bound_only_on`)
+    /// rests on this: a root only its own CPU bound is walked by no other.
+    /// claim-lint:ok: kernel/src/arch_impl/aarch64/ttbr0.rs `bind_process_root` is the only TTBR0 install of a process root.
+    fn check_bound_cpus(&self) {
+        for (index, cpu) in self.cpus.iter().enumerate() {
+            let bound = match cpu.mode {
+                Mode::DispatchBound(t) | Mode::RestoreBound(t) => Some(t),
+                _ => None,
+            };
+            for word in [cpu.register, cpu.saved, cpu.next, bound].into_iter().flatten() {
+                let cpus = self
+                    .asids
+                    .bound_cpus(word.root)
+                    .expect("a root a CPU names is registered");
+                assert!(
+                    cpus & (1 << index) != 0,
+                    "cpu {index} names root {:#x}, which the registry says it never bound ({cpus:#b})",
+                    word.root
+                );
+            }
+        }
+    }
+
     fn runs_own_thread(&self, cpu: usize) -> bool {
         let c = &self.cpus[cpu];
         c.register.is_some_and(|t| Some(t.root) == c.thread)
@@ -307,6 +332,7 @@ impl Model {
                 }
             },
         }
+        self.check_bound_cpus();
     }
 }
 
@@ -454,6 +480,34 @@ fn a_reissued_root_does_not_inherit_the_retired_space_asid() {
     assert_eq!(asids.current_asid(root), None);
     let new = asids.bind(0, root, &idle).asid;
     assert_ne!(new, old);
+}
+
+/// The registry records each CPU that binds a root, and forgets them when the
+/// root is registered again for a new address space; an unregistered root
+/// has no record, so exit-time retirement leaves it to the queue.
+#[test]
+fn bound_cpus_records_each_binding_cpu_and_resets_on_reissue() {
+    let mut asids = AsidSpace::new(8, 4);
+    let idle = |_: usize| [KERNEL_ASID, KERNEL_ASID];
+    let root = ROOT_BASE;
+    assert_eq!(asids.bound_cpus(root), None);
+    while let Err(need) = asids.register(root) {
+        drop(asids.grow(Vec::with_capacity(need.capacity)));
+    }
+    assert_eq!(asids.bound_cpus(root), Some(0));
+    asids.bind(1, root, &idle);
+    asids.bind(1, root, &idle);
+    assert_eq!(asids.bound_cpus(root), Some(0b0010));
+    asids.bind(3, root, &idle);
+    assert_eq!(asids.bound_cpus(root), Some(0b1010));
+    // Registered again in place (the frame was reissued without an unregister).
+    asids.register(root).unwrap();
+    assert_eq!(asids.bound_cpus(root), Some(0));
+    asids.bind(2, root, &idle);
+    asids.unregister(root);
+    assert_eq!(asids.bound_cpus(root), None);
+    asids.register(root).unwrap();
+    assert_eq!(asids.bound_cpus(root), Some(0));
 }
 
 /// Both ASID sizes the architecture defines.
