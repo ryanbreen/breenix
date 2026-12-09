@@ -788,7 +788,8 @@ const EXIT_RETIRE_FRAME_BUDGET: u32 = 1024;
 enum ExitDefer {
     /// A root is not registered, so the CPUs that bound it are not recorded.
     Unregistered,
-    /// Another CPU bound one of the roots and did not reach the receipt's
+    /// Another CPU bound one of the roots: for an exit, at all; for an exec,
+    /// and it did not reach the receipt's
     /// epoch fence, which shows it has finished the exception return that
     /// left the root, within `EXIT_FENCE_WAIT_NS`; or a CPU the fence did not
     /// cover bound one while the other legs were checked.
@@ -829,7 +830,7 @@ pub(crate) enum RetireOrigin {
 static RETIRE_OUTCOMES: [[AtomicU64; 10]; 2] =
     [const { [const { AtomicU64::new(0) }; 10] }; 2];
 
-/// How long an exit or exec waits for the retirement fence on the other CPUs
+/// How long an exec waits for the retirement fence on the other CPUs
 /// that bound its roots (`await_fence_on`) before it leaves them to the
 /// queue. A CPU needs at most two kicked entries; under HVF a reschedule SGI
 /// costs its sender about 2.3 us, plus the target's exit from WFI. The wait
@@ -960,7 +961,8 @@ impl PendingProcessReclaim {
     /// `Ok(true)` when that took a wait for other CPUs. The drain's proof
     /// (`lock_free_root_proof` and its scheduler and row legs) with its epoch
     /// fence narrowed: the fence is required only on the other CPUs the ASID
-    /// registry shows bound a root, and waited for here.
+    /// registry shows bound a root, and waited for here by an exec (an exit
+    /// bound elsewhere is queued, as the comment in the body says).
     /// claim-lint:ok: the registry leg's record is checked on every step of tools/asid-host-tests/src/lib.rs (`Model::check_bound_cpus`, 6 tests).
     ///
     /// A CPU outside a root's bound mask (`root_bound_cpus`) has never held
@@ -980,7 +982,17 @@ impl PendingProcessReclaim {
     fn exit_root_proof(&self, thread_id: u64, origin: RetireOrigin) -> Result<bool, ExitDefer> {
         let cpu = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
         let others = self.cpus_bound_besides(cpu)?;
-        if others != 0 && !await_fence_on(&self.after_epoch, others, origin) {
+        // Only an exec waits for other CPUs: its superseded root was bound
+        // elsewhere when the thread migrated before its exec, and those CPUs
+        // pass the fence in microseconds. An exit's space bound elsewhere is
+        // a thread group's, and the CPU that ran an exited sibling showed no
+        // scheduler entry in the whole wait (10 of 10 rustc-version profile
+        // samples at the fence-wait diagnostics' head), so it goes to the queue.
+        // claim-lint:ok: the 10 of 10 count is `retire_fence_short` idle_still=10 with fence_timeouts=10 in that profile run, cited in the PR body.
+        if others != 0
+            && (matches!(origin, RetireOrigin::Exit)
+                || !await_fence_on(&self.after_epoch, others, origin))
+        {
             return Err(ExitDefer::OtherCpu);
         }
         let online = scheduler::RetirementSnapshot::capture().online_mask;
