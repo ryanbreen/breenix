@@ -1953,6 +1953,20 @@ impl ProcessPageTable {
         let offset = crate::memory::physical_memory_offset();
         let root = self.level_4_frame.start_address().as_u64();
         while *budget > 0 && *frame_budget > 0 {
+            // Most of a dead table's descriptors are empty: pass over a run of
+            // them in one tight scan, one unit each, as the step below would
+            // one entry at a time (a fork-exec child's two tables have about
+            // 9,900 descriptors to its 130 leaves; DEV-315 profile).
+            self.leaves.audit.skip_vacant(root, budget, |table_phys, index| {
+                // SAFETY: the audit's tables remain owned until it completes,
+                // as for the read below.
+                let table = unsafe { &*((offset + table_phys).as_ptr() as *const PageTable) };
+                let entry = &table[index];
+                entry.is_unused() || !entry.flags().contains(PageTableFlags::PRESENT)
+            });
+            if *budget == 0 {
+                break;
+            }
             let Some((table_phys, index, address, shift)) = self.leaves.audit.next_entry(root) else {
                 break;
             };
