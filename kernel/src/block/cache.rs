@@ -229,15 +229,22 @@ pub(crate) mod frames {
 
         /// A direct-map block without reclaim, as `try_copy_no_reclaim`,
         /// whose `len` bytes `fill` writes in place: the caller's one copy
-        /// of its source. `fill` must initialize each of the `len` bytes.
+        /// of its source. `fill` returns the bytes it initialized; when they
+        /// are not the `len` bytes it was given, the block is cleared to 0,
+        /// so a byte nobody wrote cannot be read through it.
         #[track_caller]
-        pub(crate) fn try_fill_no_reclaim(len: usize, fill: impl FnOnce(&mut [core::mem::MaybeUninit<u8>]))
-            -> Option<Self>
-        {
+        pub(crate) fn try_fill_no_reclaim(
+            len: usize,
+            fill: impl for<'x> FnOnce(&'x mut [core::mem::MaybeUninit<u8>]) -> &'x mut [u8],
+        ) -> Option<Self> {
             let mut block = Self::try_new_in(order(len), crate::memory::kmem::Ctx::NoReclaim)?;
             // SAFETY: the new block owns at least `len` bytes at `bytes`, which
             // no other reference reaches; MaybeUninit admits their contents.
-            fill(unsafe { core::slice::from_raw_parts_mut(block.bytes.cast(), len) });
+            let back = fill(unsafe { core::slice::from_raw_parts_mut(block.bytes.cast(), len) });
+            if !core::ptr::eq(back.as_ptr(), block.bytes) || back.len() != len {
+                // SAFETY: as above; this initializes the `len` bytes.
+                unsafe { core::ptr::write_bytes(block.bytes, 0, len) };
+            }
             block.len = len;
             Some(block)
         }

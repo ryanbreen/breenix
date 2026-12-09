@@ -23,7 +23,7 @@ pub mod memory;
 #[path = "../../../kernel/src/fs/breenfs/ordered.rs"]
 pub mod ordered;
 pub mod format {
-    pub use breenfs_host_tests::format::BLOCK_SIZE;
+    pub use breenfs_host_tests::format::{filled_into, RunFill, BLOCK_SIZE};
 }
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -116,4 +116,33 @@ fn contiguous_reservation_projection_does_not_walk_the_dirty_pages() {
                 "existing={existing:?} offset={offset} length={length}");
         }
     }
+}
+
+// Defect caught: a staging fill that leaves bytes unwritten exposing
+// whatever the run's memory held (#3639's review Minor).
+#[test]
+fn a_run_fill_cannot_expose_bytes_nobody_wrote() {
+    let mut memory = [core::mem::MaybeUninit::new(0xaau8); 12];
+    let elsewhere: &'static mut [u8] = Box::leak(Box::new([7u8; 4]));
+    let mut run = format::RunFill::new(&mut memory);
+    assert_eq!(run.put_with(4, |chunk| {
+        for byte in chunk.iter_mut() { byte.write(1); }
+        // SAFETY: the loop above initialized the chunk.
+        unsafe { &mut *(chunk as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]) }
+    }), 4);
+    // Other memory handed back is not taken as the next bytes.
+    assert_eq!(run.put_with(4, |_| elsewhere), 0);
+    assert_eq!(run.finish(), &[1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+    // The drain's fill, cut at EOF, stages each page's bytes.
+    let mut pages = dirty::DirtyPages::default();
+    pages.write(0, &[0x5a; 2 * format::BLOCK_SIZE], |_, _| unreachable!()).unwrap();
+    let size = (format::BLOCK_SIZE + 100) as u64;
+    let mut staged = Vec::new();
+    pages.stage_runs_shared(size, |offset, length, fill| {
+        assert_eq!((offset, length), (0, size as usize));
+        format::filled_into(&mut staged, length, fill).unwrap();
+        Ok(())
+    }).unwrap();
+    assert_eq!(staged, vec![0x5a; size as usize]);
 }

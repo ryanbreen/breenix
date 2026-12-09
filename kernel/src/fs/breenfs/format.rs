@@ -71,6 +71,65 @@ pub fn zeroed(len: usize) -> Result<Vec<u8>, Error> {
     b.resize(len, 0);
     Ok(b)
 }
+/// The bytes of a staged run, which a fill writes front to back without a
+/// copy between (#3639's review Minor). Safe code can add only initialized
+/// bytes: `put_with` accepts the next bytes only when its closure hands them
+/// back as `&mut [u8]` at the same address and length, which only
+/// initialized memory can be. `finish` zeroes whatever the fill left, so no
+/// byte nobody wrote can be read through a run.
+pub struct RunFill<'a> {
+    out: &'a mut [core::mem::MaybeUninit<u8>],
+    filled: usize,
+}
+impl<'a> RunFill<'a> {
+    /// A fill of `out`, whose bytes need not be initialized.
+    pub fn new(out: &'a mut [core::mem::MaybeUninit<u8>]) -> Self {
+        Self { out, filled: 0 }
+    }
+    /// Bytes the fill has not reached.
+    pub fn remaining(&self) -> usize {
+        self.out.len() - self.filled
+    }
+    /// Offer the next `len` bytes (at most what remains) to `write`, which
+    /// initializes them and returns them. Returns the bytes accepted, which
+    /// is 0 when `write` returned other memory.
+    pub fn put_with(
+        &mut self,
+        len: usize,
+        write: impl for<'x> FnOnce(&'x mut [core::mem::MaybeUninit<u8>]) -> &'x mut [u8],
+    ) -> usize {
+        let len = len.min(self.remaining());
+        let chunk = &mut self.out[self.filled..self.filled + len];
+        let at = chunk.as_ptr().cast::<u8>();
+        let back = write(chunk);
+        if !core::ptr::eq(back.as_ptr(), at) || back.len() != len {
+            return 0;
+        }
+        self.filled += len;
+        len
+    }
+    /// Write 0 over the bytes no `put_with` accepted, then return the run.
+    pub fn finish(self) -> &'a mut [u8] {
+        for byte in &mut self.out[self.filled..] {
+            byte.write(0);
+        }
+        // SAFETY: each byte below `filled` was handed back as a `&mut [u8]`
+        // over itself, so it is initialized, and the loop above wrote the rest.
+        unsafe { &mut *(self.out as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]) }
+    }
+}
+/// `buffer` holding the `len` bytes `fill` writes, each byte a `put_with`
+/// did not reach zeroed; its capacity is reused, or NoMemory.
+pub fn filled_into(buffer: &mut Vec<u8>, len: usize, fill: impl FnOnce(&mut RunFill<'_>)) -> Result<(), Error> {
+    buffer.clear();
+    buffer.try_reserve_exact(len).map_err(|_| Error::NoMemory)?;
+    let mut run = RunFill::new(&mut buffer.spare_capacity_mut()[..len]);
+    fill(&mut run);
+    run.finish();
+    // SAFETY: `finish` initialized the first `len` bytes of the capacity.
+    unsafe { buffer.set_len(len) };
+    Ok(())
+}
 fn need(b: &[u8], n: usize) -> Result<(), Error> {
     if b.len() < n {
         Err(Error::Truncated)
