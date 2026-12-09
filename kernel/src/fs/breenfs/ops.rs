@@ -56,6 +56,21 @@ struct Orphan {
     service: bool,
     deferred: bool,
 }
+/// The most items one `reclaim_run` batch deletes, which bounds the run's
+/// key and extent lists.
+const ORPHAN_BATCH: usize = 1024;
+/// Checked orphans of one tree whose deletions wait for one batch.
+#[derive(Default)]
+struct OrphanRun {
+    /// The tree's tag (`Files::tag`).
+    tag: u64,
+    /// Each orphan, and whether it has a TRIM item.
+    inos: Vec<(u64, bool)>,
+    /// Their items, ORPHAN records and TRIM items.
+    keys: Vec<Key>,
+    /// The data references of their EXTENT items.
+    extents: Vec<(u64, u64)>,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     EIO,
@@ -803,6 +818,15 @@ struct Staged {
 }
 /// Edits `Files::prepare` planned and reserved, for `apply_prepared`.
 pub(super) struct Prepared(Staged);
+/// How one `Files::batch` ended.
+enum Batched {
+    /// Its edits were made.
+    Made,
+    /// Its plan found a full leaf group; the transaction is as it was.
+    Full,
+    /// Its first pass or plan refused; the transaction is as it was.
+    Refused,
+}
 /// One tree's run of a sorted staged list, as a B-tree batch.
 struct SortedRun<'a>(&'a [StagedEdit]);
 impl btree::Batch for SortedRun<'_> {
@@ -1338,19 +1362,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// plan stays in the transaction's pool for `apply_prepared`; the next
     /// `prepare` drops a plan left unapplied.
     pub(super) fn prepare<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<(T, Prepared), Error> {
-        self.prepare_with(op, false)
+        self.prepare_with(op, None)
     }
     /// Remove each name in turn, as one operation whose edits are planned
     /// and made as B-tree batches: the staged list keeps each key's last
     /// edit, in key order, and each leaf takes its group of them in one walk
     /// (DEV-316(3)). The tree ends as the removals one at a time leave it.
-    /// Returns false, with the transaction unchanged, when the first pass or
-    /// the plan refuses (a failed removal, a refused allocation, or a count
-    /// or EXTENT edit a batch does not take); the caller then removes them
-    /// one at a time, which meets the same refusal at the same removal.
-    pub fn remove_batch(&mut self, removals: &[Removal<'_>]) -> Result<bool, Error> {
-        self.batch(|files| {
-            for removal in removals {
+    /// Returns how many of the leading removals it made, each batch with the
+    /// transaction unchanged when its first pass or plan refuses (a failed
+    /// removal, a refused allocation, or a count or EXTENT edit a batch does
+    /// not take); the caller then removes the next one on its own, which
+    /// meets the same refusal at the same removal. A batch whose plan finds
+    /// a full leaf group is made as two halves (`batches`).
+    pub fn remove_batch(&mut self, removals: &[Removal<'_>]) -> Result<usize, Error> {
+        self.batches(removals.len(), |files, range| {
+            for removal in &removals[range] {
                 preemption_point();
                 if removal.directory {
                     files.rmdir_edits(removal.dir, removal.name, removal.at)?;
@@ -1364,22 +1390,44 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Create each file in turn, as `create_born` does, as one batch
     /// (`remove_batch`; DEV-318(2)). Each create's first pass reads the
     /// inode number the creates before it staged (`next_inode`), so the
-    /// batch assigns the numbers one at a time would. Returns false, with
-    /// the transaction unchanged, when `remove_batch` would; the caller then
-    /// creates them one at a time.
-    pub fn create_batch(&mut self, births: &[Birth<'_>]) -> Result<bool, Error> {
-        self.batch(|files| {
-            for birth in births {
+    /// batch assigns the numbers one at a time would. Returns how many of
+    /// the leading creates it made, as `remove_batch` does.
+    pub fn create_batch(&mut self, births: &[Birth<'_>]) -> Result<usize, Error> {
+        self.batches(births.len(), |files, range| {
+            for birth in &births[range] {
                 preemption_point();
                 files.born_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
             }
             Ok(())
         })
     }
+    /// Make `op` over `0..len` as batches (`batch`), and return how many
+    /// leading entries were made. A batch whose plan has a full leaf group
+    /// is retried as its first half, and the rest follow in batches of that
+    /// size (#3660 review: one plan cannot size a leaf an earlier group of
+    /// the same batch split). Another refusal ends it.
+    fn batches(&mut self, len: usize, op: impl Fn(&mut Self, core::ops::Range<usize>) -> Result<(), Error>)
+        -> Result<usize, Error>
+    {
+        let (mut done, mut size) = (0, len);
+        while done < len {
+            let range = done..len.min(done + size);
+            let count = range.len();
+            match self.batch(|files| op(files, range))? {
+                Batched::Made => done += count,
+                Batched::Full if count > 1 => size = count.div_ceil(2),
+                Batched::Full | Batched::Refused => break,
+            }
+        }
+        Ok(done)
+    }
     /// `op`'s edits, staged, sorted, planned and made as B-tree batches.
-    fn batch(&mut self, op: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<bool, Error> {
-        let prepared = self.prepare_with(op, true);
-        let Ok(((), Prepared(staged))) = prepared else { return Ok(false) };
+    fn batch(&mut self, op: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<Batched, Error> {
+        let mut full = false;
+        let prepared = self.prepare_with(op, Some(&mut full));
+        let Ok(((), Prepared(staged))) = prepared else {
+            return Ok(if full { Batched::Full } else { Batched::Refused });
+        };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let mut lap = crate::profile::ReplayLap::start();
         let applied = self.whole(|files| {
@@ -1399,7 +1447,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.txn.end_planned();
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         lap.lap(crate::profile::DR_APPLY);
-        applied.map(|()| true)
+        applied.map(|()| Batched::Made)
     }
     /// The staged list in (tree, key) order with each key's last edit only,
     /// for `remove_batch`'s plan. Refused when the operation staged a count
@@ -1426,9 +1474,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(sorted)
     }
-    fn prepare_with<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>, batch: bool)
+    /// `prepare`, or with `full` given, its batch form (`batch`): the edits
+    /// planned as B-tree batches, and `full` set when a plan refuses because
+    /// a leaf group is full.
+    fn prepare_with<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>, mut full: Option<&mut bool>)
         -> Result<(T, Prepared), Error>
     {
+        let batch = full.is_some();
         if self.staged.is_some() {
             return Err(Error::EIO);
         }
@@ -1456,7 +1508,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                     let tag = staged.edits[start].tag;
                     let end = start + staged.edits[start..].iter().take_while(|edit| edit.tag == tag).count();
                     let root = self.tree(staged.edits[start].ino).root;
-                    self.txn.plan_batch(root, &SortedRun(&staged.edits[start..end]))?;
+                    if !self.txn.plan_batch(root, &SortedRun(&staged.edits[start..end]))? {
+                        if let Some(full) = full.as_deref_mut() {
+                            *full = true;
+                        }
+                        return Err(Error::ENOMEM);
+                    }
                     start = end;
                 }
             }
@@ -2883,6 +2940,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // Walk the orphans by cursor: a copy of them would be one allocation
         // proportional to the unlinked inodes, at commit. Each entry, with or
         // without work, is one item between points.
+        // The deletions go as runs of one tree's orphans, each one batch of
+        // at most ORPHAN_BATCH items (`reclaim_run`), so a sync's deletes
+        // walk each leaf once rather than once per item (DEV-319(3)).
+        let mut run = OrphanRun::default();
         let mut cursor = 0;
         while let Some((&ino, &Orphan { work, service, deferred, .. })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
@@ -2897,6 +2958,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             // (DEV-266(2)).
             if service || deferred { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            let check = crate::profile::Step::enter(crate::profile::CK_OR_CHECK);
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino));
             let value = btree::search(&self.txn.view(), self.tree(ino).root, k)?.ok_or(Error::EIO)?;
             if !value.is_empty() { return Err(Error::EIO); }
@@ -2912,12 +2975,68 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 }
                 continue;
             }
-            self.delete_inode(ino)?;
-            self.delete(ino, k)?;
-            // A trim still pending on the file goes with it.
-            self.set_trim(ino, None)?;
+            #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+            drop(check);
+            let items = {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                let _step = crate::profile::Step::enter(crate::profile::CK_OR_ITEMS);
+                self.range(ino, self.inode_key(ino, 0, 0), self.inode_key(ino, u8::MAX, u64::MAX))?
+            };
+            // The inode's items, as delete_inode deletes them, its ORPHAN
+            // record and a trim still pending on the file, as set_trim
+            // deletes it.
+            let trim = self.trims.contains_key(&ino);
+            let tag = self.tag(ino);
+            let more = items.len() + 1 + usize::from(trim);
+            if !run.inos.is_empty() && (run.tag != tag || run.keys.len() + more > ORPHAN_BATCH) {
+                self.reclaim_run(&mut run)?;
+            }
+            run.tag = tag;
+            run.keys.try_reserve(more).map_err(|_| Error::ENOMEM)?;
+            run.inos.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            for (item, value) in items {
+                if item.item_type == format::EXTENT {
+                    run.extents.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                    run.extents.push(txn::extent_ref(&value)?);
+                }
+                run.keys.push(item);
+            }
+            run.keys.push(k);
+            if trim {
+                run.keys.push(key(ORPHAN_OBJECT, format::TRIM, ino ^ tag));
+            }
+            run.inos.push((ino, trim));
+        }
+        if !run.inos.is_empty() {
+            self.reclaim_run(&mut run)?;
+        }
+        Ok(())
+    }
+    /// Delete a run of one tree's checked orphans (`reclaim_orphans`): their
+    /// items in key order as one batch, then their Files records. The run is
+    /// left empty, its buffers kept.
+    fn reclaim_run(&mut self, run: &mut OrphanRun) -> Result<(), Error> {
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        let _edit = crate::profile::Step::enter(crate::profile::CK_OR_EDIT);
+        if self.staged.is_some() {
+            return Err(Error::EIO);
+        }
+        let &(first, _) = run.inos.first().ok_or(Error::EIO)?;
+        run.keys.sort_unstable();
+        for &(ino, _) in &run.inos {
+            self.extent_maps.get_mut().invalidate(ino);
+        }
+        let (txn, root) = self.tree_mut(first);
+        txn.delete_batch(&mut root.root, &run.keys, &run.extents)?;
+        for &(ino, trim) in &run.inos {
+            if trim {
+                self.follow(Follow::Trim { ino, end: None })?;
+            }
             self.orphans.remove(&ino);
         }
+        run.inos.clear();
+        run.keys.clear();
+        run.extents.clear();
         Ok(())
     }
     fn range(&self, ino: u64, lower: Key, upper: Key) -> Result<Vec<(Key, Vec<u8>)>, Error> {

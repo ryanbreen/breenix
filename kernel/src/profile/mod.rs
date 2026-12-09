@@ -345,8 +345,13 @@ pub const WORK_CK_REPLAY: usize = WORK_FM_TOTAL + 1;
 /// then the next view, retiring overwritten decodings, the wait for the
 /// device's publication slot, staging node images, submitting data, the
 /// waits for the node and data writes to complete, the data FLUSH, the
-/// superblock writes and their FLUSH, and the install. `CK_CHECKSUM` is
-/// every CRC32C call the checkpoint makes, nested in the step that makes it.
+/// superblock writes and their FLUSH, and the install. `CK_CHECKSUM` times
+/// the CRC32C calls the checkpoint makes, nested in the step that makes them.
+/// DEV-319(3) splits two steps, nested in them: orphan reclaim's checks of
+/// the ORPHAN record and inode, its read of the inode's items, and its
+/// edits; and the space fixpoint's promotion, ROOT records, FREE claims, REF
+/// reads, REF and DEAD edits and quarantine runs. `CK_COUNT` is each
+/// reference count read from the space tree, nested in the step that reads it.
 pub const WORK_CK_STEP: usize = WORK_CK_REPLAY + 1;
 pub const CK_FREEZE: usize = 0;
 pub const CK_TOUCHES: usize = 1;
@@ -370,7 +375,17 @@ pub const CK_SB_WRITE: usize = 18;
 pub const CK_SB_FLUSH: usize = 19;
 pub const CK_INSTALL: usize = 20;
 pub const CK_CHECKSUM: usize = 21;
-const CK_STEPS: usize = 22;
+pub const CK_OR_CHECK: usize = 22;
+pub const CK_OR_ITEMS: usize = 23;
+pub const CK_OR_EDIT: usize = 24;
+pub const CK_COUNT: usize = 25;
+pub const CK_SET_PROMOTE: usize = 26;
+pub const CK_SET_ROOTS: usize = 27;
+pub const CK_SET_CLAIM: usize = 28;
+pub const CK_SET_READ: usize = 29;
+pub const CK_SET_REF: usize = 30;
+pub const CK_SET_RUNS: usize = 31;
+const CK_STEPS: usize = 32;
 const WORK_SLOTS: usize = WORK_CK_STEP + CK_STEPS;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
@@ -643,6 +658,16 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "ck.sb_flush",
     "ck.install",
     "ck.checksum",
+    "ck.or.check",
+    "ck.or.items",
+    "ck.or.edit",
+    "ck.count",
+    "ck.set.promote",
+    "ck.set.roots",
+    "ck.set.claim",
+    "ck.set.read",
+    "ck.set.ref",
+    "ck.set.runs",
 ];
 const _: () = {
     let mut slot = 0;

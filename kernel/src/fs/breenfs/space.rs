@@ -132,6 +132,22 @@ pub fn put_reference<S: NodeStore>(
     Ok(())
 }
 
+/// The key of the REF for `[start, start + length)`.
+pub(super) fn ref_key(start: u64, length: u64) -> Key {
+    key(start, format::REF, length)
+}
+/// The key of the DEAD record for the FS node at `addr`.
+pub(super) fn dead_key(addr: u64) -> Key {
+    key(addr, format::DEAD, 4)
+}
+/// `r` encoded as `put_reference` stores it, for a batch of space edits.
+pub(super) fn encoded_reference(length: u64, r: &Ref) -> Result<Vec<u8>, Error> {
+    if !valid_ref(length, r) {
+        return Err(Error::Invalid);
+    }
+    Ok(r.encode()?)
+}
+
 /// Remove a REF whose count reached 0. `dead` keeps an FS node's outgoing
 /// references for the reaper (design 2.6); otherwise the caller quarantines it.
 pub fn drop_reference<S: NodeStore>(
@@ -260,17 +276,57 @@ pub fn claim<S: NodeStore>(
     start: u64,
     length: u64,
 ) -> Result<(), Error> {
-    let stop = end(start, length)?;
-    let mut found = None;
-    btree::visit_range_reverse(store, *root, free_key(0), free_key(start), &mut |key, bytes| {
-        found = Some(free_record(key, bytes)?);
-        Ok::<_, Error>(false)
-    })?;
-    let (addr, available) = found.ok_or(Error::Invalid)?;
-    let item_end = end(addr, available)?;
-    if item_end < stop {
-        return Err(Error::Invalid);
+    claim_all(store, root, &[(start, length)])
+}
+
+/// Claim allocations, in ascending order and disjoint, as `claim` claims
+/// each: each must lie inside one FREE item. Adjacent allocations inside
+/// the same item are one edit of it (DEV-319(3)).
+pub fn claim_all<S: NodeStore>(
+    store: &mut S,
+    root: &mut BlockPtr,
+    claims: &[(u64, u64)],
+) -> Result<(), Error> {
+    let mut i = 0;
+    while let Some(&(start, length)) = claims.get(i) {
+        preemption_point();
+        let mut stop = end(start, length)?;
+        let mut found = None;
+        btree::visit_range_reverse(store, *root, free_key(0), free_key(start), &mut |key, bytes| {
+            found = Some(free_record(key, bytes)?);
+            Ok::<_, Error>(false)
+        })?;
+        let (addr, available) = found.ok_or(Error::Invalid)?;
+        let item_end = end(addr, available)?;
+        if item_end < stop {
+            return Err(Error::Invalid);
+        }
+        i += 1;
+        while let Some(&(next, length)) = claims.get(i) {
+            let next_stop = end(next, length)?;
+            if next < stop {
+                return Err(Error::Invalid);
+            }
+            if next != stop || next_stop > item_end {
+                break;
+            }
+            stop = next_stop;
+            i += 1;
+        }
+        claim_range(store, root, start, stop, addr, item_end)?;
     }
+    Ok(())
+}
+
+/// Take `[start, stop)` out of the FREE item `[addr, item_end)` holding it.
+fn claim_range<S: NodeStore>(
+    store: &mut S,
+    root: &mut BlockPtr,
+    start: u64,
+    stop: u64,
+    addr: u64,
+    item_end: u64,
+) -> Result<(), Error> {
     if addr < start {
         btree::insert(store, root, free_key(addr), &Free { length: start - addr }.encode())?;
     } else {
