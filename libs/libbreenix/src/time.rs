@@ -100,7 +100,7 @@ mod user_clock {
     #[cold]
     fn discover() -> *mut ClockPage {
         unsafe extern "C" {
-            fn getauxval(kind: u64) -> usize;
+            fn getauxval(kind: u64) -> u64;
             fn __errno_location() -> *mut i32;
         }
         let address = unsafe {
@@ -110,7 +110,7 @@ mod user_clock {
             errno.write(saved);
             address
         };
-        cache_address(address)
+        cache_address(address as usize)
     }
 
     #[inline]
