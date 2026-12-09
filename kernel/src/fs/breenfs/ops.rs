@@ -3312,7 +3312,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         bytes: &[u8],
         at: Time,
     ) -> Result<usize, Error> {
-        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), at, false))
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), Some(at), false))
     }
 
     /// The frozen drain owns its private copies until publish or retry.
@@ -3326,7 +3326,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         at: Time,
         funded: bool,
     ) -> Result<usize, Error> {
-        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), at, !funded))
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Copy(bytes), Some(at), !funded))
     }
     /// `write_checkpoint` for a drained run of `length` bytes at `offset`
     /// that `fill` writes: a run of whole blocks is staged once, in place,
@@ -3350,7 +3350,31 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             return self.write_checkpoint(device, ino, offset, &bytes, at, funded);
         }
         let run = StagedRun::filled(length, !funded, fill)?;
-        self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), at, !funded))
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), Some(at), !funded))
+    }
+    /// A frozen generation's drain of one dirty run of `ino`: `length` bytes
+    /// at `offset` that `fill` writes, cut at EOF (`DirtyPages::stage_runs_shared`).
+    /// Only the inode's nblocks changes; its size and stamps stay as stored.
+    /// The run starts at a block boundary and spans at most 256 blocks, as
+    /// each run `stage_runs_shared` hands out does (EIO otherwise). It is
+    /// staged as whole blocks, the bytes past `length` in its last block
+    /// written as 0, so the drain neither reads the block it replaces nor
+    /// copies the run a second time, and makes one inode edit (DEV-318(2)).
+    pub fn drain_filled(
+        &mut self,
+        device: &dyn BlockDevice,
+        ino: u64,
+        offset: u64,
+        length: usize,
+        fill: &dyn Fn(&mut format::RunFill<'_>),
+        funded: bool,
+    ) -> Result<(), Error> {
+        let padded = length.div_ceil(BLOCK_SIZE) * BLOCK_SIZE;
+        if offset % BLOCK_SIZE as u64 != 0 || length == 0 || padded > EXTENT_RUN_BYTES {
+            return Err(Error::EIO);
+        }
+        let run = StagedRun::filled(padded, !funded, &|out| { out.put_fill(length, fill); })?;
+        self.whole(|files| files.write_edits(device, ino, offset, Placed::Staged(run), None, !funded)).map(drop)
     }
     /// Record the data runs placed from now on (`take_placed`), or stop
     /// recording (DEV-312(3)): a checkpoint's drain starts their writes.
@@ -3374,12 +3398,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         ino: u64,
         offset: u64,
         source: Placed<'_>,
-        at: Time,
+        // The write's time, or None for a drain, which leaves the size and
+        // stamps as stored (`drain_filled`).
+        at: Option<Time>,
         checkpoint: bool,
     ) -> Result<usize, Error> {
         self.require_writable()?;
         let mut inode = self.regular(ino)?;
-        valid_time(at)?;
+        if let Some(at) = at {
+            valid_time(at)?;
+        }
         let length = source.bytes().len();
         if length == 0 {
             return Ok(0);
@@ -3433,9 +3461,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 removed
             }
         };
-        inode.size = inode.size.max(end);
-        inode.mtime = at;
-        inode.ctime = at;
+        if let Some(at) = at {
+            inode.size = inode.size.max(end);
+            inode.mtime = at;
+            inode.ctime = at;
+        }
         // nblocks is the extents' sum (F7): the write unmapped `removed` of
         // them and maps the blocks of [start, rounded), so the file's other
         // extents need not be read (review M4).

@@ -769,6 +769,101 @@ fn a_staged_checkpoint_run_splits_across_fragmented_free_space() {
     drain_fragmented(true);
 }
 
+// A frozen generation drains a small file's last, partial block without
+// reading the block it replaces, keeps the inode's size and stamps, and
+// writes the block's bytes past EOF as 0 (DEV-318(2)).
+#[test]
+fn a_drain_of_a_partial_block_keeps_size_and_stamps_and_zeroes_the_tail() {
+    use disk::BLOCK_SIZE;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Counted<'a> {
+        device: &'a RecordingDevice,
+        reads: AtomicUsize,
+    }
+    impl block::BlockDevice for Counted<'_> {
+        fn read_block(
+            &self,
+            block: u64,
+            bytes: &mut [u8],
+        ) -> std::result::Result<(), block::BlockError> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            self.device.read_block(block, bytes)
+        }
+        fn write_block(
+            &self,
+            block: u64,
+            bytes: &[u8],
+        ) -> std::result::Result<(), block::BlockError> {
+            self.device.write_block(block, bytes)
+        }
+        fn block_size(&self) -> usize {
+            self.device.block_size()
+        }
+        fn num_blocks(&self) -> u64 {
+            self.device.num_blocks()
+        }
+        fn flush(&self) -> std::result::Result<(), block::BlockError> {
+            self.device.flush()
+        }
+    }
+    let device = RecordingDevice::new(test_image::image()).unwrap();
+    let sb = recover::recover(&device, false).unwrap();
+    let mut committer = commit::Committer::new(sb.clone());
+    let mut files = ops::Files::new(commit::DeviceStore(&device), &sb, 1, true).unwrap();
+    let written = disk::Time {
+        seconds: 100,
+        nanos: 5,
+    };
+    let ino = files.create(2, b"small", 0o644, written).unwrap();
+    files.write(&device, ino, 0, &[7; 128], written).unwrap();
+    let sb = files.fsync(&device, &mut committer).unwrap();
+    let mut files = ops::Files::new(commit::DeviceStore(&device), &sb, 1, true).unwrap();
+    let stored = files.inode(ino).unwrap();
+    assert_eq!((stored.size, stored.nblocks), (128, 1));
+
+    // The page holds new bytes below EOF and stale ones past it.
+    let mut page = vec![0xee; BLOCK_SIZE];
+    page[..128].fill(9);
+    let mut pages = dirty::DirtyPages::default();
+    pages.write(0, &page, |_, _| unreachable!("whole-page write")).unwrap();
+    let counted = Counted {
+        device: &device,
+        reads: AtomicUsize::new(0),
+    };
+    pages
+        .stage_runs_shared(stored.size, |offset, length, fill| {
+            assert_eq!((offset, length), (0, 128));
+            files
+                .drain_filled(&counted, ino, offset, length, fill, true)
+                .map_err(|_| errno::Errno(syscall_errno::EIO))
+        })
+        .unwrap();
+    assert_eq!(counted.reads.load(Ordering::Relaxed), 0);
+    let drained = files.inode(ino).unwrap();
+    assert_eq!(
+        (drained.size, drained.nblocks, drained.mtime, drained.ctime),
+        (128, 1, stored.mtime, stored.ctime)
+    );
+    files.fsync(&device, &mut committer).unwrap();
+    drop(files);
+    let remounted = recover::recover(&device, false).unwrap();
+    let files = ops::Files::new(commit::DeviceStore(&device), &remounted, 1, true).unwrap();
+    let mut read = vec![0; 256];
+    assert_eq!(files.read(&device, ino, 0, &mut read).unwrap(), 128);
+    assert_eq!(read[..128], [9; 128]);
+    let extent = files
+        .items()
+        .unwrap()
+        .into_iter()
+        .find(|(k, _)| k.object == ino && k.item_type == disk::EXTENT)
+        .map(|(_, v)| disk::Extent::decode(&v).unwrap())
+        .unwrap();
+    let image = device.durable_image();
+    let start = extent.phys_start as usize * BLOCK_SIZE;
+    assert_eq!(image[start..start + 128], [9; 128]);
+    assert!(image[start + 128..start + BLOCK_SIZE].iter().all(|&b| b == 0));
+}
+
 fn drain_fragmented(staged: bool) {
     use disk::{Free, Pending, Ref, BLOCK_SIZE};
     use ops::Files;

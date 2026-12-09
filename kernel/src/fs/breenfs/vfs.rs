@@ -5296,20 +5296,18 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
             #[cfg(test)] publication_phases::visit(0);
             let Some(node) = self.pages.nodes.get(&ino) else { continue; };
             if node.pages.bytes() == 0 { continue; }
-            let mut inode = match files.inode(ino) {
-                Ok(inode) => inode,
+            let size = match files.inode(ino) {
+                Ok(inode) => inode.size,
                 // Closed orphans are reclaimed by preparation below.
                 Err(ops::Error::ENOENT) => continue,
                 Err(e) => return Err(errno(e)),
             };
-            node.pages.stage_runs_shared(inode.size, |offset, length, fill| {
-                files.write_checkpoint_filled(device, ino, offset, length, fill, inode.mtime, self.credits.is_some())
-                    .map_err(errno)?;
+            // Each run's drain changes only the inode's nblocks.
+            node.pages.stage_runs_shared(size, |offset, length, fill| {
+                files.drain_filled(device, ino, offset, length, fill, self.credits.is_some()).map_err(errno)?;
                 files.take_placed(|addr, bytes| stream.start_run(addr, bytes));
                 Ok(())
             })?;
-            inode.nblocks = files.inode(ino).map_err(errno)?.nblocks;
-            files.put_inode(ino, inode).map_err(errno)?;
         }
         Ok(())
     }
