@@ -649,6 +649,14 @@ fn walk_in(
             return edit.map(|()| None);
         }
     }
+    if let (Some(unlink), Some(WorkingDir::Fs { dir, .. })) = (unlink, start) {
+        if mode == Mode::Entry {
+            if let Some(edit) = unlink_held_name(view, dir, path, cred, unlink) {
+                *edited = true;
+                return edit.map(|()| None);
+            }
+        }
+    }
     let (cwd, root) = if confined {
         try_current_dirs()?
     } else if absolute || start.is_some() {
@@ -1047,6 +1055,43 @@ fn unlink_cached_prefix(
         return None;
     }
     unlink(&parent, name).map(|result| result.map_err(Into::into))
+}
+
+/// Plain unlink of one name in a held directory, `unlinkat(dirfd, name, 0)`.
+/// The full walk starts by rebuilding the directory's ancestry (`ancestry`),
+/// which names each ancestor by opening its parent and reading the parent's
+/// entries, to make frames that one name neither pops nor joins. The edit
+/// needs only the directory, its search permission and the name's cover, so
+/// it takes them from the held directory itself. POSIX bounds ENAMETOOLONG
+/// by the pathname given, here one name within NAME_MAX, so the directory's
+/// own depth adds no limit. A name a virtual filesystem may cover, a name
+/// that is not one ordinary component, or an edit the backend declines
+/// returns to the full walk.
+fn unlink_held_name(
+    view: &mounts::NamespaceView,
+    dir: &Arc<VNode>,
+    name: &[u8],
+    cred: &super::permissions::Credentials,
+    unlink: &TerminalUnlink<'_>,
+) -> Option<Result<(), u64>> {
+    if name.is_empty() || name.len() > NAME_MAX || name.contains(&b'/') || matches!(name, b"." | b"..")
+        || view.virtual_parent(dir.ino)
+    {
+        return None;
+    }
+    let searched = path_cache::OpenCache::FillNames
+        .attrs(dir.filesystem.as_ref(), dir.ino)
+        .map_err(u64::from)
+        .and_then(live_directory)
+        .and_then(|attrs| if cred.may(attrs.attrs, 1) { Ok(()) } else { Err(crate::syscall::errno::EACCES as u64) });
+    if let Err(error) = searched {
+        return Some(Err(error));
+    }
+    // Edit only on the table as it still is, as the full walk does.
+    if view.stale() {
+        return None;
+    }
+    unlink(dir, name).map(|result| result.map_err(Into::into))
 }
 
 fn walk_cached_prefix(
