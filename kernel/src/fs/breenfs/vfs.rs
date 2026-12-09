@@ -1663,7 +1663,10 @@ pub(crate) const RETAIN_OPEN_STEPS: usize = 8;
 /// The front end's bound on one generation's deferred changes (design 7,
 /// 4.2): at it, a create or unlink waits for the next freeze, which moves
 /// the list to the frozen generation, and then takes the front path again.
-const FRONT_MAX: usize = 16384;
+/// 32,768 (rig check 14): at 16,384 the request at half froze a 10,000-file
+/// create burst at file 8,192, and the checkpoint wrote and then replayed
+/// the deletion of files an unlink in the same burst would have cancelled.
+const FRONT_MAX: usize = 32768;
 /// Deferred changes at which the front end asks for a checkpoint: half the
 /// bound, so the list rarely reaches it while a checkpoint runs.
 const FRONT_REQUEST: usize = FRONT_MAX / 2;
@@ -2081,7 +2084,8 @@ fn replay_removals<'c, W: Wait + 'static>(
     let _stage = crate::profile::Stage::enter(crate::profile::TAG_REPLAY_UNLINK);
     files.remove_batch(&removals)
 }
-/// Replay the run of front-end creates (`Born`) that starts `changes`, at
+/// Replay the run of front-end creates (`Born`, and `Create` of an empty
+/// regular file) that starts `changes`, at
 /// most REMOVAL_BATCH, as one batch (`Files::create_batch`, DEV-318(2)), and
 /// return how many it replayed, 0 as `replay_removals` returns it.
 fn replay_births<'c, W: Wait + 'static>(
@@ -2090,11 +2094,18 @@ fn replay_births<'c, W: Wait + 'static>(
 ) -> Result<usize, ops::Error> {
     let mut births = Vec::new();
     for change in changes.take(REMOVAL_BATCH) {
-        let Change::Born { dir, ref name, at, ino, after } = *change else { break };
+        // A plain create of an empty regular file (an open with O_CREAT and
+        // no write) joins the run as well (rig check 14).
+        let birth = match *change {
+            Change::Born { dir, ref name, at, ino, after } => ops::Birth { dir, name, ino, at, after, plain: false },
+            Change::Create { dir, ref name, inode, target: None, at, ino } if inode.mode & 0o170000 == 0o100000 =>
+                ops::Birth { dir, name, ino, at, after: inode, plain: true },
+            _ => break,
+        };
         if births.try_reserve(1).is_err() {
             break;
         }
-        births.push(ops::Birth { dir, name, ino, at, after });
+        births.push(birth);
     }
     if births.len() < 2 {
         return Ok(0);

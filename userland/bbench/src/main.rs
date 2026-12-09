@@ -16,7 +16,7 @@ use std::time::Instant;
 type Metrics = BTreeMap<&'static str, u64>;
 
 const MIB: usize = 1024 * 1024;
-const PROBE_VERSION: u32 = 5;
+const PROBE_VERSION: u32 = 6;
 
 /// /proc/stat as it read just before and just after each named phase of a
 /// workload, so each phase's CPU over the guest's vCPUs is known on both systems,

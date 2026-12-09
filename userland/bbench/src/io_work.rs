@@ -131,7 +131,12 @@ pub fn walk(
         for path in make_paths(dir, count, true)? {
             File::create(path)?;
         }
-        // The walk and the teardown each time only their own work.
+        // The walk and the teardown each time only their own work. The
+        // second sync makes the fixture quiescent, not only durable: on
+        // Breenix the first returns when the generation holding the creates
+        // is installed, and the next one finishes landing it first (RIG.md,
+        // disk.walk). On Linux the first sync already wrote the fixture.
+        settle();
         settle();
         Ok(())
     })?;

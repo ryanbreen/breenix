@@ -935,6 +935,50 @@ Rig check 9 (`rig-check-9.md`, 6 pairs): disk.sequential-write 1.096 [1.054, 1.1
 0.984 [0.948, 1.050] after, moved down; sequential-read, fsync and create no change. The
 Breenix side's median fell about 9%, short of the simulator's third.
 
+## Next design item: land a frozen generation once (design 6.1, DEV-325(2))
+
+Rig check 14 (`rig-check-14.md`) found a cost in the install and replay protocol of design
+6.1. It is the next design item.
+
+**What happens.** A checkpoint of generation N installs N and wakes N's sync receipts
+(`finish_publication`). When N+1 logged records while N was frozen, the commit worker then
+replays them onto N's next view without the mount lock and swaps that view in
+(`replay_off_lock`). Until the swap, the open view is N+1's scratch fork, which lacks N's
+front-end list (`front_in_flight`). A foreground call that settles the front end in that window
+applies N's whole frozen list to the scratch fork (`front_apply_frozen`), although N's next
+view already holds it, and the swap then throws that work away with the fork.
+
+**What it costs, measured.**
+
+- In the walk fixture, the sync freezes 10,000 plain creates. In sitting a's profile boot,
+  5 of 8 teardowns replayed 10,002 creates in the foreground as 10,002 one-create batches,
+  about 42 ms with apply, and waited 98-102 ms for the mount lock; the 3 fast ones waited
+  26-28 ms. Fix 3 made that replay batches.
+- In sitting b, after fix 3, 7 of 24 teardowns still applied the list, at 95.7-101.1 ms;
+  rig-check-14 estimates the list at about 25 ms of that. In the other 17 samples the walk
+  ran beside the landing and took 3.1-3.8 ms against 1.0-1.2 ms.
+- Sync returns before the swap. Round c's instrument therefore syncs the walk fixture twice
+  (RIG.md, disk.walk). Whether a quiescence row's own final sync leaves a landing outside its
+  timer depends on whether the next generation logged records while the last one was frozen.
+  This round did not measure that for small-files-sync or walk-teardown.
+
+**What the change would save.** One application of each frozen list instead of two whenever a
+foreground settle lands between install and swap: for a 10,000-create list, about 25 ms of
+foreground time, by sitting b's split. It also ends the window in which readers run beside the
+worker's landing (the walk's 2 ms in sitting b). Candidate shapes, to be chosen from a reading
+of the worker's swap and wake-ups, with the simulator's crash set before any boot:
+
+1. A settle that finds the replay is the worker's (`replay_away`) and N's list is unapplied
+   waits for the swap's wake, as a `ReleaseViewBusy` caller does, rather than applying the
+   list to the fork.
+2. When N+1's record at install is at most `REPLAY_TAIL` records, the install applies it
+   under its own hold and swaps at once, so a record of that size opens no window.
+3. Sync's receipt wakes at the swap rather than at install, so sync(2) means the generation
+   is landed as well as durable.
+
+Shape 1 keeps the worker's replay off the lock and removes the duplicate. Shape 3 changes what
+a sync waits for and needs its own measurement on the fsync row.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

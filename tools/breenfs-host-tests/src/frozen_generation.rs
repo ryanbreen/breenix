@@ -381,10 +381,13 @@ fn create_during_publication(
         let state = fs.inner.state.lock();
         let free = state.durable.free_blocks;
         // A refusal on this one-ROOT volume reports D10-1R's allowance
-        // (DEV-225(4e)): main's, or less where FREE units bind.
-        let available = state.single_root(Operation::Allocate)
-            .map(|contract| state.reservations.available_single_root(free, contract))
-            .expect("one ROOT");
+        // (DEV-225(4e)): main's, or less where FREE units bind. The
+        // expected value is d10_allowance's, from the definition.
+        assert_eq!(state.roots.len(), 1, "the fixture holds one ROOT");
+        let stock = state.files.live_free().unwrap_or((free, state.durable_units));
+        let floor_units = state.files.single_root_floor().expect("a priceable geometry").units;
+        let available = d10_allowance(free, state.durable.global_reserve, state.reservations.charged(),
+            stock, floor_units);
         (state.durable.generation, free, state.durable.global_reserve,
             if state.pending.is_some() { frozen_grants } else { 0 }, state.grants.blocks, available)
     };
@@ -678,8 +681,25 @@ struct ShortageWait {
     outstanding: u64,
     grants_next: u64,
     pending: (u64, u64),
-    /// D10-1R's allowance at the wait (DEV-225(4e)).
-    allowance: u64,
+    /// D10-1R's inputs at the wait: the ledger's charged blocks, the open
+    /// view's live FREE stock (blocks, units) and the floor R's units.
+    charged: u64,
+    live: (u64, u64),
+    floor_units: u64,
+}
+
+/// D10-1R's ordinary allowance on a one-ROOT volume (DEV-225(4e),
+/// DEV-250(2a)), written out from its definition rather than read from the
+/// ledger: main's block formula `free - G - charged`, bounded by the FREE
+/// units above the hold H = max(G/4, R) at four blocks a unit, less the
+/// charged blocks the live stock has not yet spent.
+fn d10_allowance(free: u64, reserve: u64, charged: u64, live: (u64, u64), floor_units: u64) -> u64 {
+    let main = free.saturating_sub(reserve).saturating_sub(charged);
+    let hold = (reserve / 4).max(floor_units);
+    let spent = free.saturating_sub(live.0);
+    let unspent = charged.saturating_sub(spent);
+    let units = live.1.saturating_sub(hold).saturating_mul(4).saturating_sub(unspent);
+    main.min(units)
 }
 
 fn report_receipts(fs: &Fs) -> Vec<(u64, Receipt)> {
@@ -719,6 +739,8 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
     let mut expected = Vec::new();
     let mut in_window = (0, 0);
     let (mut publications, mut refusals, mut write_refusals, mut retries) = (0, 0, 0, 0);
+    // Refusals where FREE units, not main's block formula, set the allowance.
+    let mut units_bound = 0;
     let (mut peak_pending, mut max_replay, mut since_publication) = (0, 0, 0);
     let mut files_per_publication = Vec::new();
     let (mut create_requests, mut create_retained, mut write_grants) = (Vec::new(), Vec::new(), Vec::new());
@@ -737,21 +759,22 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
             context::observer(Some(Box::new(move |event| {
                 let Event::CommitWait { signal, .. } = event else { return };
                 if signal != signal_id { return; }
-                let (generation, free, reserve, outstanding, grants_next, pending, allowance) = {
+                let (generation, free, reserve, outstanding, grants_next, pending, charged, stock, floor_units) = {
                     let state = live.inner.state.try_lock().expect("admission waited with mount exclusion held");
                     let free = state.durable.free_blocks;
-                    let allowance = state.single_root(Operation::Allocate)
-                        .map(|contract| state.reservations.available_single_root(free, contract))
-                        .expect("one ROOT");
+                    assert_eq!(state.roots.len(), 1, "the fixture holds one ROOT");
+                    let stock = state.files.live_free().unwrap_or((free, state.durable_units));
+                    let floor_units = state.files.single_root_floor().expect("a priceable geometry").units;
                     (state.durable.generation, free, state.durable.global_reserve,
-                        state.reservations.outstanding(), state.grants.blocks, state.pending.is_some(), allowance)
+                        state.reservations.outstanding(), state.grants.blocks, state.pending.is_some(),
+                        state.reservations.charged(), stock, floor_units)
                 };
                 assert!(pending, "{op} waited with no publication in flight");
                 let census = pending_census(&live);
                 let Publisher { paused, thread, generation: named, .. } =
                     owner.borrow_mut().take().expect("wait without the worker's publication");
                 observed.borrow_mut().push(ShortageWait { generation, named, free, reserve,
-                    outstanding, grants_next, pending: census, allowance });
+                    outstanding, grants_next, pending: census, charged, live: stock, floor_units });
                 // The install this refusal named: resume the worker and let it finish.
                 paused.install();
                 thread.join().unwrap();
@@ -803,9 +826,15 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
                 // outstanding equals frozen N's grants plus open N+1's.
                 assert_eq!(outstanding, frozen + wait.grants_next, "{op} {i}");
                 // A refusal on this one-ROOT volume reports D10-1R's allowance
-                // (DEV-225(4e)): main's, or less where FREE units bind.
-                assert_eq!(available, wait.allowance, "{op} {i}");
-                assert!(available <= free.saturating_sub(reserve).saturating_sub(frozen + wait.grants_next));
+                // (DEV-225(4e)): main's, or less where FREE units bind. The
+                // expected value is d10_allowance's, from the definition.
+                assert_eq!(wait.charged, frozen + wait.grants_next, "{op} {i}: nothing retired mid-publication");
+                let main_formula = free.saturating_sub(reserve).saturating_sub(wait.charged);
+                let expected_allowance = d10_allowance(free, reserve, wait.charged, wait.live, wait.floor_units);
+                assert_eq!(available, expected_allowance, "{op} {i}");
+                if expected_allowance < main_formula {
+                    units_bound += 1;
+                }
                 assert!(available < request, "{op} {i} waited with {available} for {request}");
                 assert_eq!(Some(wait.named), named);
                 assert_eq!(wait.named, wait.generation + 1);
@@ -839,6 +868,10 @@ fn create_shortage_waits_only_for_the_install_that_frees_it() {
         files_per_publication.get(1..).unwrap_or(&[]), range(&create_requests), range(&create_retained), range(&write_grants),
         started.elapsed().as_secs_f64());
     assert!(publications > 1 && refusals + write_refusals > 0, "the replay reached no real shortage");
+    // At least one refusal separates D10-1R's allowance from main's formula,
+    // so the exact-value check above tests the unit guard.
+    println!("SHORTAGE_UNITS_BOUND {units_bound} of {}", refusals + write_refusals);
+    assert!(units_bound > 0, "no refusal had FREE units binding below main's block formula");
 
     // 621(y2) receipt: the first eight refusals per installed generation,
     // emitted with the x10 mutation_cost records, newest RECEIPT_RING kept.
@@ -2488,11 +2521,17 @@ fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
     }
     assert_eq!(fs.inner.state.lock().files.front_live(), FILES, "the front end did not take the unlinks");
     btree::measurement::take_changes();
+    btree::measurement::take_publication();
     let parent = fs.getattr(2).unwrap().attrs;
     fs.remove(2, b"d", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
     let walks = btree::measurement::take_changes().len();
-    println!("REMOVAL_BATCH unlinks={FILES} rmdir_walks={walks}");
+    // Stored items each unlink's replay found by point lookup: the name's
+    // bucket, its DIR_INDEX item and the victim's inode, read once each
+    // (rig check 14; the parent's inode comes from the staged edits).
+    let found = btree::measurement::take_publication()[0][0];
+    println!("REMOVAL_BATCH unlinks={FILES} rmdir_walks={walks} point_finds={found}");
     assert!(walks * 8 < FILES, "the rmdir's settlement took {walks} tree walks for {FILES} unlinks");
+    assert!(found <= 3 * FILES as u64 + 16, "the settlement found {found} stored items for {FILES} unlinks");
     let objects = |state: &Fs| -> std::collections::BTreeSet<(u64, u8)> {
         state.inner.state.lock().files.files.items().unwrap().into_iter()
             .map(|(key, _)| (key.object, key.item_type)).collect()
@@ -2558,6 +2597,168 @@ fn front_end_creates_settle_in_leaf_batches() {
     check(&fs);
     let f = fs.create(dir, b"after", NewNode::Regular { attrs }).unwrap();
     assert!(f > e, "a create after remount reused inode {f}");
+}
+
+/// Rig check 14: front-end creates of empty regular files (`Change::Create`,
+/// no write to fold into a `Born`) settle in leaf batches too, each under
+/// the inode number the front end gave it. The walk case's tree is such a
+/// list; replayed one create per tree walk, its 10,000 creates cost the
+/// rig's teardown about 70 ms whenever it had to apply them itself.
+#[test]
+fn plain_front_end_creates_settle_in_leaf_batches() {
+    const FILES: usize = 300;
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 3_662_014_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let names: Vec<Vec<u8>> = (0..FILES).map(|i| alloc::format!("p-{i:04}").into_bytes()).collect();
+    // An open with O_CREAT and no write, as the walk's fixture makes them.
+    let inos: Vec<u64> = names.iter().map(|name| {
+        let mut node = None;
+        fs.create_open(dir, name, NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) })
+            .unwrap();
+        node.unwrap().ino
+    }).collect();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), FILES, "the front end did not take the creates");
+        assert!(state.files.front_deferred.iter().all(|change| matches!(change, Change::Create { .. })),
+            "the creates were not deferred as plain creates");
+    }
+    btree::measurement::take_changes();
+    // A mkdir's tree edit settles the front end first.
+    let e = fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let walks = btree::measurement::take_changes().len();
+    println!("PLAIN_CREATE_BATCH creates={FILES} mkdir_walks={walks}");
+    assert_eq!(fs.inner.state.lock().files.front_live(), 0, "the mkdir did not settle the creates");
+    assert!(walks * 8 < FILES, "the creates' settlement took {walks} tree walks for {FILES} creates");
+    assert!(inos.iter().all(|&ino| ino < e), "the mkdir reused an inode number a batch created");
+    let check = |fs: &Fs| {
+        let state = fs.inner.state.lock();
+        for (name, &ino) in names.iter().zip(&inos) {
+            assert_eq!(state.files.files.lookup(dir, name), Ok(ino));
+            let inode = state.files.files.inode(ino).unwrap();
+            assert_eq!((inode.nlink, inode.mode, inode.size), (1, 0o100644, 0));
+        }
+    };
+    check(&fs);
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    drop(fs);
+    let fs = mount(disk, true, 3_662_014_002);
+    check(&fs);
+}
+
+/// #3661 review Minor 4, and #3671 review Minor: 64 deferred creates of
+/// 255-byte names settle in the foreground while N is frozen, so N+1's replay
+/// log takes each one. The foreground hands `Files::batches` at most one
+/// replay page (`REPLAY_PAGE_RECORDS`, 15) at a time. `PREFILL` committed
+/// long names leave the leaf the creates land in nearly full, so one
+/// page's leaf group is full and the foreground itself halves that batch
+/// (`btree::measurement::take_halvings` counts this thread's halvings; the
+/// publisher's replay runs on its own thread). Then each name lands under
+/// the inode number the front end gave it, the log holds the 64 creates in
+/// order, the mount is not latched (a later create and checkpoint succeed),
+/// and a remount finds each of the 64 names.
+#[test]
+fn deferred_creates_of_long_names_settle_in_halved_batches_and_log_in_order() {
+    const FILES: usize = 64;
+    let LongNameSettle { halvings, walks } = settle_long_names(LONG_NAME_PREFILL, FILES);
+    println!("LONG_NAME_BATCH prefill={LONG_NAME_PREFILL} creates={FILES} mkdir_walks={walks} halvings={halvings}");
+    assert!(halvings > 0, "no foreground page met a full leaf group: re-ground LONG_NAME_PREFILL");
+    // Halved batches, not one create at a time after the first refusal.
+    assert!(walks * 2 < FILES, "the creates' settlement took {walks} tree walks for {FILES} creates");
+}
+
+/// Committed long names in the creates' directory before the test freezes N
+/// (`deferred_creates_of_long_names_settle_in_halved_batches_and_log_in_order`).
+/// Of 61 prefills probed (0 to 60), 2 made the foreground halve a batch: 6
+/// and 21. At 0, the earlier fixture, the foreground halved 0 batches and
+/// the halving ran on the publisher's replay (#3671 review).
+const LONG_NAME_PREFILL: usize = 6;
+
+struct LongNameSettle {
+    /// Batches the foreground settlement halved.
+    halvings: u64,
+    /// Tree walks the settlement made.
+    walks: usize,
+}
+
+fn long_name(prefix: &str, i: usize) -> Vec<u8> {
+    let mut name = alloc::format!("{prefix}{i:03}-").into_bytes();
+    name.resize(255, b'n');
+    name
+}
+
+/// `prefill` committed names, then `files` front-end creates (each with a
+/// one-byte write) while N is frozen, settled by a mkdir on this thread.
+fn settle_long_names(prefill: usize, files: usize) -> LongNameSettle {
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 3_661_004_001);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    for i in 0..prefill {
+        fs.create(dir, &long_name("p", i), NewNode::Regular { attrs }).unwrap();
+    }
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    // Something for N to hold, then N frozen and paused, so N+1 keeps a
+    // replay log of each change it settles.
+    fs.create(2, b"seed", NewNode::Regular { attrs }).unwrap();
+    fs.inner.signal.requested.store(true, Ordering::Release);
+    let publisher = start_publisher(&fs);
+    let names: Vec<Vec<u8>> = (0..files).map(|i| long_name("c", i)).collect();
+    let inos: Vec<u64> = names.iter().map(|name| {
+        let mut node = None;
+        fs.create_open(dir, name, NodeKind::Regular, &|_| Ok(attrs), &mut |opened| { node = Some(opened); Ok(()) })
+            .unwrap();
+        let node = node.unwrap();
+        assert_eq!(fs.write(&node, WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: true }, b"x")
+            .unwrap().bytes, 1);
+        node.ino
+    }).collect();
+    let logged = {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), files, "the front end did not take the creates");
+        state.files.log.as_ref().expect("N+1 keeps a replay log while N is frozen").len()
+    };
+    btree::measurement::take_changes();
+    btree::measurement::take_halvings();
+    // A mkdir's tree edit settles the front end first, on this thread.
+    let e = fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let halvings = btree::measurement::take_halvings();
+    let walks = btree::measurement::take_changes().len();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), 0, "the mkdir did not settle the creates");
+        let log = state.files.log.as_ref().unwrap();
+        let born: Vec<(&[u8], u64)> = log.pages.iter().flatten().skip(logged)
+            .filter_map(|change| match change {
+                Change::Born { name, ino, .. } => Some((&name[..], *ino)),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<(&[u8], u64)> = names.iter().map(|name| &name[..]).zip(inos.iter().copied()).collect();
+        assert_eq!(born, expected, "the replay log does not hold the creates in order");
+        for (name, &ino) in names.iter().zip(&inos) {
+            assert_eq!(state.files.files.lookup(dir, name), Ok(ino));
+        }
+    }
+    publisher.paused.install();
+    publisher.thread.join().unwrap();
+    let after = fs.create(dir, b"after", NewNode::Regular { attrs }).unwrap();
+    assert!(after > e, "a create after the settlement reused inode {after}");
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    drop(fs);
+    let fs = mount(disk, true, 3_661_004_002);
+    let state = fs.inner.state.lock();
+    for (name, &ino) in names.iter().zip(&inos) {
+        assert_eq!(state.files.files.lookup(dir, name), Ok(ino));
+    }
+    LongNameSettle { halvings, walks }
 }
 
 /// #3653 review Major: a batch's later removals look up their cookies

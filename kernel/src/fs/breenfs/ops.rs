@@ -842,13 +842,16 @@ pub struct Removal<'a> {
     pub directory: bool,
     pub at: Time,
 }
-/// One file `Files::create_batch` creates: `create_born`'s arguments.
+/// One file `Files::create_batch` creates: `create_born`'s arguments, or
+/// with `plain`, a regular file's `create_node_prepared` arguments with no
+/// symlink target, `after` being the inode given to the create.
 pub struct Birth<'a> {
     pub dir: u64,
     pub name: &'a [u8],
     pub ino: u64,
     pub at: Time,
     pub after: Inode,
+    pub plain: bool,
 }
 impl Staged {
     fn latest(&self, tag: u64, key: Key) -> Option<Option<&[u8]>> {
@@ -1387,16 +1390,22 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             Ok(())
         })
     }
-    /// Create each file in turn, as `create_born` does, as one batch
-    /// (`remove_batch`; DEV-318(2)). Each create's first pass reads the
-    /// inode number the creates before it staged (`next_inode`), so the
-    /// batch assigns the numbers one at a time would. Returns how many of
+    /// Create each file in turn, as `create_born` (or for a plain birth,
+    /// `create_node_prepared`) does, as one batch (`remove_batch`;
+    /// DEV-318(2)). Each create's first pass reads the inode number the
+    /// creates before it staged (`next_inode`), so the batch assigns the
+    /// numbers one at a time would; a number other than the birth's refuses
+    /// the batch, as the one-at-a-time replay refuses it. Returns how many of
     /// the leading creates it made, as `remove_batch` does.
     pub fn create_batch(&mut self, births: &[Birth<'_>]) -> Result<usize, Error> {
         self.batches(births.len(), |files, range| {
             for birth in &births[range] {
                 preemption_point();
-                files.born_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
+                if birth.plain {
+                    files.plain_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
+                } else {
+                    files.born_edits(birth.dir, birth.name, birth.ino, birth.at, birth.after)?;
+                }
             }
             Ok(())
         })
@@ -1413,9 +1422,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         while done < len {
             let range = done..len.min(done + size);
             let count = range.len();
+            // An apply error returns without `done`: the transaction is
+            // poisoned then (`Transaction::result`), so the parts already
+            // made are not published and need no replay record (#3661
+            // review Nit 1).
             match self.batch(|files| op(files, range))? {
                 Batched::Made => done += count,
-                Batched::Full if count > 1 => size = count.div_ceil(2),
+                Batched::Full if count > 1 => {
+                    #[cfg(test)]
+                    btree::measurement::halving();
+                    size = count.div_ceil(2);
+                }
                 Batched::Full | Batched::Refused => break,
             }
         }
@@ -2596,8 +2613,20 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
 
     fn remove_entry(&mut self, dir: u64, name: &[u8], at: Time) -> Result<DirRecord, Error> {
-        let mut parent = self.directory(dir)?;
-        let (k, mut records) = self.bucket(dir, name)?;
+        let parent = self.directory(dir)?;
+        let (k, records) = self.bucket(dir, name)?;
+        self.remove_found(dir, parent, name, (k, records), at)
+    }
+    /// `remove_entry` with the directory's inode and the name's bucket
+    /// already read, as `unlink_edits`'s lookup read them.
+    fn remove_found(
+        &mut self,
+        dir: u64,
+        mut parent: Inode,
+        name: &[u8],
+        (k, mut records): (Key, Vec<DirRecord>),
+        at: Time,
+    ) -> Result<DirRecord, Error> {
         let pos = records
             .iter()
             .position(|r| r.name == name)
@@ -2688,6 +2717,19 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// starts as the created inode.
     pub fn create_born(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, after: Inode) -> Result<(), Error> {
         self.staged_whole(|files| files.born_edits(dir, name, ino, at, after))
+    }
+    /// A regular file's create with no target, as `create_node_prepared`
+    /// makes it from `inode`, under the inode number `ino`.
+    fn plain_edits(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, inode: Inode) -> Result<(), Error> {
+        if inode.mode & 0o170000 != 0o100000 {
+            return Err(Error::EINVAL);
+        }
+        self.create_node_prepared_edits(dir, name, inode, None, at, |assigned, created| {
+            if assigned != ino {
+                return Err(Error::EIO);
+            }
+            Ok(created)
+        }).map(|_| ())
     }
     fn born_edits(&mut self, dir: u64, name: &[u8], ino: u64, at: Time, after: Inode) -> Result<(), Error> {
         let template = Inode { mode: after.mode, uid: after.uid, gid: after.gid, ..Inode::default() };
@@ -2814,7 +2856,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(())
     }
     fn drop_link(&mut self, ino: u64, at: Time) -> Result<(), Error> {
-        let mut inode = self.inode(ino)?;
+        let inode = self.inode(ino)?;
+        self.drop_inode_link(ino, inode, at)
+    }
+    /// `drop_link` with `ino`'s inode already read.
+    fn drop_inode_link(&mut self, ino: u64, mut inode: Inode, at: Time) -> Result<(), Error> {
         if inode_kind(inode.mode)? == 2 {
             return self.delete_inode(ino);
         }
@@ -2830,15 +2876,25 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn unlink(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.staged_whole(|files| files.unlink_edits(dir, name, at))
     }
+    /// An unlink's edits. It reads the directory's inode, the name's bucket
+    /// and the victim's inode once each, as `lookup`, `remove_entry` and
+    /// `drop_link` would read them in turn: removing the entry changes only
+    /// the directory's inode and the bucket, and the victim is not a
+    /// directory, so the victim's inode is the one `drop_link` would read.
     fn unlink_edits(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
-        let ino = self.lookup(dir, name)?;
-        if inode_kind(self.inode(ino)?.mode)? == 2 {
+        valid_name(name)?;
+        let parent = self.directory(dir)?;
+        let bucket = self.bucket(dir, name)?;
+        let local = bucket.1.iter().find(|r| r.name == name).ok_or(Error::ENOENT)?.ino;
+        let ino = self.namespace_ino(dir, local)?;
+        let inode = self.inode(ino)?;
+        if inode_kind(inode.mode)? == 2 {
             return Err(Error::EISDIR);
         }
         valid_time(at)?;
-        self.remove_entry(dir, name, at)?;
-        self.drop_link(ino, at)
+        self.remove_found(dir, parent, name, bucket, at)?;
+        self.drop_inode_link(ino, inode, at)
     }
     pub fn rmdir(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.staged_whole(|files| files.rmdir_edits(dir, name, at))
