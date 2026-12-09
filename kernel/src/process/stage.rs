@@ -19,7 +19,10 @@ pub(crate) use crate::profile::{
     WORK_RECLAIM_SHADOW as RECLAIM_SHADOW, WORK_RECLAIM_STEP as RECLAIM_STEP,
     WORK_FORK_PAGES as FORK_PAGES, WORK_RETIRE_ENTRIES as RETIRE_ENTRIES,
     WORK_RETIRE_LEAF as RETIRE_LEAF, WORK_RETIRE_LEAVES as RETIRE_LEAVES,
-    WORK_RETIRE_TABLES as RETIRE_TABLES,
+    WORK_RETIRE_TABLES as RETIRE_TABLES, WORK_RETIRE_SCAN as RETIRE_SCAN,
+    WORK_RETIRE_CLEAR as RETIRE_CLEAR, WORK_COPY_VMAS as COPY_VMAS, WORK_COPY_PAGES as COPY_PAGES,
+    WORK_FIN_FDS as FIN_FDS, WORK_FIN_KSTACK as FIN_KSTACK, WORK_FIN_THREAD as FIN_THREAD,
+    WORK_FIN_PUBLISH as FIN_PUBLISH,
 };
 
 /// Count `count` events in `slot`, with no time.
@@ -64,6 +67,14 @@ mod unprofiled {
     pub(crate) const RETIRE_LEAF: usize = 0;
     pub(crate) const RETIRE_TABLES: usize = 0;
     pub(crate) const FORK_PAGES: usize = 0;
+    pub(crate) const RETIRE_SCAN: usize = 0;
+    pub(crate) const RETIRE_CLEAR: usize = 0;
+    pub(crate) const COPY_VMAS: usize = 0;
+    pub(crate) const COPY_PAGES: usize = 0;
+    pub(crate) const FIN_FDS: usize = 0;
+    pub(crate) const FIN_KSTACK: usize = 0;
+    pub(crate) const FIN_THREAD: usize = 0;
+    pub(crate) const FIN_PUBLISH: usize = 0;
 }
 #[cfg(not(all(target_arch = "aarch64", feature = "profile")))]
 pub(crate) use unprofiled::*;

@@ -305,7 +305,21 @@ pub const WORK_RETIRE_LEAF: usize = WORK_CAL_PREEMPT + 107;
 pub const WORK_RETIRE_TABLES: usize = WORK_CAL_PREEMPT + 108;
 /// A fork's copy: the pages it shared and the child's table frames (counts).
 pub const WORK_FORK_PAGES: usize = WORK_CAL_PREEMPT + 109;
-const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 110;
+/// Inside the leaf audit: the descriptor scan, then the custody tree's drain.
+pub const WORK_RETIRE_SCAN: usize = WORK_CAL_PREEMPT + 110;
+pub const WORK_RETIRE_CLEAR: usize = WORK_CAL_PREEMPT + 111;
+/// Inside a fork's copy: the VMA and file-binding copy, then the page share
+/// with its flush.
+pub const WORK_COPY_VMAS: usize = WORK_CAL_PREEMPT + 112;
+pub const WORK_COPY_PAGES: usize = WORK_CAL_PREEMPT + 113;
+/// Inside a fork's publication (`complete_fork_aarch64`): up to the private
+/// descriptor table, the kernel stack, the thread, and the process state,
+/// scheduler copy and insertion.
+pub const WORK_FIN_FDS: usize = WORK_CAL_PREEMPT + 114;
+pub const WORK_FIN_KSTACK: usize = WORK_CAL_PREEMPT + 115;
+pub const WORK_FIN_THREAD: usize = WORK_CAL_PREEMPT + 116;
+pub const WORK_FIN_PUBLISH: usize = WORK_CAL_PREEMPT + 117;
+const WORK_SLOTS: usize = WORK_CAL_PREEMPT + 118;
 
 /// Per-CPU tallies of fixed-cost work, kept only in this diagnostic kernel and
 /// read around a syscall (`SyscallScope`): preempt_disable calls, IRQ-mask
@@ -509,6 +523,14 @@ const WORK_NAMES: [&str; WORK_SLOTS] = [
     "retire.leaf",
     "retire.tables",
     "fork.pages",
+    "retire.scan",
+    "retire.clear",
+    "copy.vmas",
+    "copy.pages",
+    "fin.fds",
+    "fin.kstack",
+    "fin.thread",
+    "fin.publish",
 ];
 const _: () = {
     let mut slot = 0;

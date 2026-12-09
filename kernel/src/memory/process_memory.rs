@@ -1943,6 +1943,8 @@ impl ProcessPageTable {
         #[cfg(target_arch = "aarch64")]
         let mut lap = crate::process::stage::Lap::start();
         #[cfg(target_arch = "aarch64")]
+        let mut part = crate::process::stage::Lap::start();
+        #[cfg(target_arch = "aarch64")]
         let frames_before = *budget;
         let frame_budget = budget;
         let mut audit_budget = (*frame_budget).min(RETIRE_FRAME_BUDGET)
@@ -2014,6 +2016,7 @@ impl ProcessPageTable {
             use crate::process::stage;
             stage::work_add(stage::RETIRE_ENTRIES, u64::from(audit_before - *budget));
             stage::work_add(stage::RETIRE_LEAF, u64::from(frames_before - *frame_budget));
+            part.lap(stage::RETIRE_SCAN);
         }
         // Finish ascending even when the last entry used the last unit;
         // no descriptor is read here and retirement retains its own budget.
@@ -2024,7 +2027,10 @@ impl ProcessPageTable {
             RetireProgress::Budgeted
         };
         #[cfg(target_arch = "aarch64")]
-        lap.lap(crate::process::stage::RETIRE_LEAVES);
+        {
+            part.lap(crate::process::stage::RETIRE_CLEAR);
+            lap.lap(crate::process::stage::RETIRE_LEAVES);
+        }
         progress
     }
 
