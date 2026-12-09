@@ -200,6 +200,14 @@ mod per_cpu {
 mod output_accounting {
     pub fn count(_: usize, _: bool) {}
 }
+/// The kernel's tick count, which the cases move by hand.
+mod time {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub static TICKS: AtomicU64 = AtomicU64::new(1_000);
+    pub fn get_ticks() -> u64 {
+        TICKS.load(Ordering::Relaxed)
+    }
+}
 mod tracing {
     pub mod providers {
         pub mod output {

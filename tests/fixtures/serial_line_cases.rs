@@ -264,14 +264,37 @@ fn serial_lifecycle_census_precedes_every_writer() {
 }
 
 /// The idle loop writes a due census: the last exit before a gate's cutoff
-/// may be followed by no record at all.
+/// may be followed by no record at all. It waits `CENSUS_IDLE_WAIT_TICKS`
+/// from the oldest unanswered ask first, so a burst of exits shares one line
+/// rather than putting one on the UART per exit (DEV-328(3): on ARM64 QEMU an
+/// idle CPU wrote about 77 bytes with interrupts masked after each fork-exec
+/// child's exit, and a wake posted to it waited for its next timer interrupt).
 #[test]
 fn serial_lifecycle_idle_loop_writes_a_due_census() {
+    use crate::time::TICKS;
     lifecycle_reset(crate::LevelFilter::Info);
-    crate::arch_impl::aarch64::ttbr0::TAGGED.store(11, Ordering::Relaxed);
+    let tagged = &crate::arch_impl::aarch64::ttbr0::TAGGED;
+    tagged.store(11, Ordering::Relaxed);
+    let asked_at = TICKS.load(Ordering::Relaxed);
     census_due();
     write_notices_from_thread();
-    assert_eq!(wire(), census(11), "a due census waited for a record that may never come");
+    assert_eq!(wire(), "", "the idle loop wrote the census at once, one line per exit");
+    // A later ask in the burst does not put the line off.
+    TICKS.store(asked_at + CENSUS_IDLE_WAIT_TICKS - 1, Ordering::Relaxed);
+    tagged.store(12, Ordering::Relaxed);
+    census_due();
+    write_notices_from_thread();
+    assert_eq!(wire(), "", "the idle loop wrote the census before its wait");
+    TICKS.store(asked_at + CENSUS_IDLE_WAIT_TICKS, Ordering::Relaxed);
+    write_notices_from_thread();
+    assert_eq!(wire(), census(12), "a due census waited for a record that may never come");
+    write_notices_from_thread();
+    assert_eq!(wire(), census(12), "one census written twice for one burst");
+    // A record still writes a due census ahead of itself without waiting.
+    tagged.store(13, Ordering::Relaxed);
+    census_due();
+    emit::<true, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
+    assert_eq!(wire(), census(12) + &census(13) + "next\n");
 }
 
 /// An owner stalls before its census reaches the wire, and a waiter skips it
