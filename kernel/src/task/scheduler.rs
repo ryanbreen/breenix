@@ -3760,6 +3760,10 @@ impl Scheduler {
                         Self::current_cpu_id(),
                         self.cpu_load(Self::current_cpu_id()),
                         self.cpu_accepts_wakeups(Self::current_cpu_id()),
+                        POLICIES_IN_USE.load(Ordering::Acquire)
+                            && self.cpu_state[Self::current_cpu_id()]
+                                .current_thread
+                                .is_some_and(|parent| self.sched_rank(parent) > SchedPolicy::DEFAULT.rank()),
                         || self.least_loaded_cpu(),
                     )
                 } else {
