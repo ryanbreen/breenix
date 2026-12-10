@@ -1049,6 +1049,14 @@ fn windows_capture_across_destroy() -> CaseResult {
     for r in 0..3 {
         round(r)?;
     }
+    // The frames and kmem reports just outside the MemFree reads, for a failure to say
+    // what moved; their buffers are reserved before both.
+    let kmem_bytes = report_bytes(kmem_into).cite("17.3")?;
+    let mut sites = [(); 2].map(|_| vec![0xA5u8; 1 << 16]);
+    let mut slabs = [(); 2].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
+    let mut moved = String::with_capacity(160);
+    let sites_before = frames_into(&mut sites[0]).cite("17.3")?;
+    let slabs_before = kmem_into(&mut slabs[0]).cite("17.3")?;
     let _ = mem_free_kb();
     let free_before = mem_free_kb().cite("17.3")?;
     let mut outcome_of_rounds = Ok(());
@@ -1059,13 +1067,20 @@ fn windows_capture_across_destroy() -> CaseResult {
         }
     }
     let free_after = mem_free_kb().cite("17.3")?;
+    let sites_after = frames_into(&mut sites[1]).cite("17.3")?;
+    let slabs_after = kmem_into(&mut slabs[1]).cite("17.3")?;
     let _ = libbreenix::test_control::disarm_all();
     drop(to_reader);
     let _ = reader.join();
     outcome_of_rounds?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
+    if free_after + 64 < free_before {
+        note_moved(&mut moved, true, &sites[0][..sites_before], &sites[1][..sites_after]);
+        note_moved(&mut moved, false, &slabs[0][..slabs_before], &slabs[1][..slabs_after]);
+    }
     ensure(free_after + 64 >= free_before, "17.3", format!(
-        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free; the buffers are freed when the copy ends", free_before - free_after))?;
+        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free (first moved:{moved}); the buffers \
+         are freed when the copy ends", free_before.saturating_sub(free_after)))?;
     capture_across_resize()
 }
 
