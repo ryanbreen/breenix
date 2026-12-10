@@ -62,7 +62,8 @@ class DisplayEvidence(unittest.TestCase):
                      'pub(in crate::gk208) fn present(')
         process=process.replace('pub(in crate::gk208) fn present(', 'fn process_present(')
         process=process.replace('super::super::','').replace('&mut Registers(s.registers)','regs')
-        process=process.replace('surface:present::Surface)', 'surface:present::Surface, regs:&mut Registers)')
+        process=process.replace('surface:present::Surface, restoring: bool)',
+                                'surface:present::Surface, restoring: bool, regs:&mut Registers)')
         completion=item((ROOT/'kernel/src/gpu/gk208/ce/process.rs').read_text(),
                         'pub(in crate::gk208) fn present_complete(')
         completion=completion.replace('pub(in crate::gk208) fn present_complete(', 'fn process_present_complete(')

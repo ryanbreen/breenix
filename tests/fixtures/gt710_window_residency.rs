@@ -10,38 +10,49 @@ thread_local! {
     static BACKEND:Cell<u32>=const {Cell::new(6)};
     static OWNER:RefCell<(gk208::resource::Resources<gpu::dma::Pages>,gk208::memory::allocator::Allocator,Model)>=
         RefCell::new((gk208::resource::Resources::new(),gk208::memory::allocator::Allocator::new(1<<30,&[]).unwrap(),Model::default()));
-    static CORE:RefCell<Core>=RefCell::new(Core{quota:Default::default()});
-    static PROCESS:RefCell<process::ProcessManager>=RefCell::new(process::ProcessManager(process::Process {
-        limits:Arc::new(process::limits::Limits::default()),tree:Cell::new(0),limit:Cell::new(u64::MAX)}));
+    static CORE:RefCell<Core>=RefCell::new(Core{procs:BTreeMap::new()});
+    static SPACE:Arc<memory::address_space::AddressSpace>=Arc::new(memory::address_space::AddressSpace {
+        limits:Arc::new(process::limits::Limits::default()),tree:Cell::new(0),limit:Cell::new(u64::MAX)});
     static BACKINGS:RefCell<BTreeMap<u32,Arc<gpu::dma::Pages>>>=RefCell::default();
     static NEXT:Cell<u32>=const {Cell::new(1)};
 }
-struct Core{quota:gpu::quota::Quota}
-impl Core {fn proc_mut(&mut self,owner:u64)->&mut Self{assert_eq!(owner,7);self}}
+#[derive(Default)]
+struct Proc{quota:gpu::quota::Quota}
+struct Core{procs:BTreeMap<u64,Proc>}
+impl Core {
+    fn create_proc(&mut self,owner:u64)->Result<&mut Proc,i64>{
+        assert_eq!(owner,7);
+        Ok(self.procs.entry(owner).or_default())
+    }
+}
 fn with_core<T>(f:impl FnOnce(&mut Core)->T)->Option<T>{Some(CORE.with(|c|f(&mut c.borrow_mut())))}
 mod tracing {pub mod providers {pub mod gpu {
     pub static GPU_RESOURCE_BYTES:()=(); pub fn gauge(_: &(),_:i64){}
 }}}
 mod process {
     use super::*;
-    pub struct ProcessId(u64);
-    impl ProcessId{pub fn new(id:u64)->Self{Self(id)}}
     pub mod limits {
         use super::*;
         #[derive(Default)] pub struct Limits{pub gpu_bytes:AtomicU64}
         impl Limits {pub fn release_gpu_bytes(&self,bytes:u64){self.gpu_bytes.fetch_sub(bytes,Ordering::AcqRel);}}
     }
-    pub struct Process{pub limits:Arc<limits::Limits>,pub tree:Cell<u64>,pub limit:Cell<u64>}
-    impl Process {
-        pub fn mapped_bytes(&self)->u64{self.tree.get()+self.limits.gpu_bytes.load(Ordering::Acquire)}
-        pub fn reserve_gpu_bytes(&self,bytes:u64)->bool{
-            if self.mapped_bytes().saturating_add(bytes)>self.limit.get(){return false;}
-            self.limits.gpu_bytes.fetch_add(bytes,Ordering::AcqRel);true
+}
+mod memory {
+    pub mod address_space {
+        use crate::{process::limits::Limits,Arc,Cell,Ordering,SPACE};
+        pub struct AddressSpace{pub limits:Arc<Limits>,pub tree:Cell<u64>,pub limit:Cell<u64>}
+        impl AddressSpace {
+            pub fn mapped_bytes(&self)->u64{self.tree.get()+self.limits.gpu_bytes.load(Ordering::Acquire)}
+        }
+        pub fn space_of(owner:u64)->Option<Arc<AddressSpace>>{
+            (owner==7).then(||SPACE.with(Arc::clone))
+        }
+        pub fn reserve_gpu_bytes(space:&AddressSpace,bytes:u64)->Option<Arc<Limits>>{
+            if space.mapped_bytes().saturating_add(bytes)>space.limit.get(){return None;}
+            space.limits.gpu_bytes.fetch_add(bytes,Ordering::AcqRel);
+            Some(space.limits.clone())
         }
     }
-    pub struct ProcessManager(pub Process);
-    impl ProcessManager {pub fn get_process(&self,id:ProcessId)->Option<&Process>{(id.0==7).then_some(&self.0)}}
-    pub fn with_process_manager<T>(f:impl FnOnce(&ProcessManager)->T)->Option<T>{Some(PROCESS.with(|p|f(&p.borrow())))}
 }
 mod abi {pub mod backend {pub const GK208:u32=6;}}
 mod kind {pub const BUFFER:u32=3;pub const TARGET:u32=1;}
@@ -49,6 +60,8 @@ mod format {pub const B8G8R8A8:u32=0;pub fn bytes(f:u32)->u32{if f==2{1}else{4}}
 #[path="ROOT/kernel/src/gpu/quota.rs"] pub(crate) mod quota;
 mod gpu {
     pub(crate) use crate::quota;
+    #[allow(dead_code)] // Census uses Text and render; digest formatting uses Hex elsewhere.
+    #[path="ROOT/kernel/src/gpu/text.rs"] pub(crate) mod text;
     pub mod dev {
         pub struct Tag;
         pub fn backend()->u32{crate::BACKEND.with(|b|b.get())}
@@ -124,7 +137,7 @@ mod gk208 {
     }
 }
 fn usage()->(u64,u64){
-    (PROCESS.with(|p|p.borrow().0.mapped_bytes()),with_core(|c|c.quota.resource_bytes()).unwrap())
+    (SPACE.with(|s|s.mapped_bytes()),with_core(|c|c.procs.get(&7).map_or(0,|p|p.quota.resource_bytes())).unwrap())
 }
 fn unref(id:u32)->Option<gk208::adapter::Request>{
     let backing=BACKINGS.with(|b|b.borrow_mut().remove(&id));
@@ -135,11 +148,11 @@ fn hundred_window_cycles_return_native_census_and_charges_after_unref(){
     let baseline=gk208::resource::try_ownership_census().unwrap();
     let baseline_usage=usage();
     for cycle in 0..100 {
-        PROCESS.with(|p|p.borrow().0.tree.set(3*64*1024));
+        SPACE.with(|s|s.tree.set(3*64*1024));
         let ids:Vec<_>=(0..3).map(|_|make(128,64).unwrap()).collect();
         let holds:Vec<_>=ids.iter().map(|&id|gk208::ce::with_resources(|r,_,_|r.hold(id)).unwrap()).collect();
         let receipts:Vec<_>=ids.into_iter().map(|id|unref(id).unwrap()).collect();
-        PROCESS.with(|p|p.borrow().0.tree.set(0));
+        SPACE.with(|s|s.tree.set(0));
         drop(receipts);
         assert_eq!(usage().0,baseline_usage.0+98_304,"cycle {cycle}: device holds lost their charge");
         drop(holds);
@@ -150,14 +163,14 @@ fn hundred_window_cycles_return_native_census_and_charges_after_unref(){
 }
 #[test]
 fn b12_split_and_native_census_keep_vram_out_of_vmsize(){
-    PROCESS.with(|p|p.borrow().0.tree.set(3*64*1024));
+    SPACE.with(|s|s.tree.set(3*64*1024));
     let ids:Vec<_>=(0..3).map(|_|make(128,64).unwrap()).collect();
     assert_eq!(usage(),(294_912,98_304));
     let vram=gk208::ce::with_resources(|r,a,_|{assert_eq!(r.vram_bytes(),a.stats().charged);Ok(r.vram_bytes())}).unwrap();
     assert!(vram>=98_304,"native images and their page tables must be counted additionally");
     let census=gk208::resource::try_ownership_census().unwrap();
     let receipts:Vec<_>=ids.into_iter().map(|id|unref(id).unwrap()).collect();
-    PROCESS.with(|p|p.borrow().0.tree.set(0));
+    SPACE.with(|s|s.tree.set(0));
     assert_eq!(usage(),(98_304,98_304),"unreaped unref receipts still own guest backing");
     drop(receipts);
     assert_eq!(usage(),(0,0));
@@ -197,9 +210,9 @@ fn window_pitch_and_guest_extent_match_native_targets(){
 }
 #[test]
 fn denied_rlimit_or_quota_reservation_leaves_no_charge(){
-    PROCESS.with(|p|p.borrow().0.limit.set(32_767));
+    SPACE.with(|s|s.limit.set(32_767));
     assert!(device_frames(7,32_768).is_err());assert_eq!(usage(),(0,0));
-    PROCESS.with(|p|p.borrow().0.limit.set(u64::MAX));
+    SPACE.with(|s|s.limit.set(u64::MAX));
     let full=Charge::new(7,MEMORY_QUOTA,false).unwrap();
     assert!(device_frames(7,1).is_err());assert_eq!(usage(),(MEMORY_QUOTA,MEMORY_QUOTA));
     drop(full);assert_eq!(usage(),(0,0));

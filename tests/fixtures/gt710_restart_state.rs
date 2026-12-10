@@ -4,14 +4,33 @@ use std::{cell::RefCell, collections::BTreeMap};
 mod gpu {pub mod panic {pub struct Access;impl Access {pub fn enter()->Self{Self}}}}
 mod gk208 {pub fn thermal_halted()->bool {crate::STATE.with(|s|s.borrow().halted)}}
 const COMMAND: u64 = 0x1000000;
-struct State { halted:bool, vram: BTreeMap<u64,u32>, health: Result<(u32,u64,bool), &'static str>, reasons: Vec<String>, accessible: bool, refuse_access: bool }
+struct State { halted:bool, vram: BTreeMap<u64,u32>, traps: Result<[u32;4], &'static str>, reasons: Vec<String>, accessible: bool, refuse_access: bool, ce_status:u32 }
 thread_local! { static STATE: RefCell<State> = RefCell::new(State {
-    halted:false, vram: BTreeMap::new(), health: Ok((0,0,false)), reasons: vec![], accessible:false, refuse_access:false }); }
+    halted:false, vram: BTreeMap::new(), traps: Ok([0;4]), reasons: vec![], accessible:false, refuse_access:false, ce_status:0 }); }
 struct Registers(usize);
 impl Registers {
     fn mask(&mut self, _:usize, _:u32, _:u32) { assert_eq!(self.0, 7); }
     fn write(&mut self, _:usize, _:u32) {}
-    fn read(&mut self, _:usize)->u32 { u32::MAX }
+    fn read(&mut self, address:usize)->u32 {
+        match address {
+            0x200 => 1 << 22,
+            0x259c | 0x42108 | 0x42148 => 0,
+            0x106908 => STATE.with(|s|s.borrow().ce_status),
+            _ => panic!("unexpected restart MMIO read at {address:#x}"),
+        }
+    }
+}
+mod error {
+    pub fn read_traps(_: &mut super::Registers, initial:Option<[u32;4]>)->Result<[u32;4], &'static str> {
+        assert!(initial.is_none());
+        super::STATE.with(|s|s.borrow().traps)
+    }
+    pub fn read_traps_now(_: &mut super::Registers, _:Option<[u32;4]>)->Result<[u32;4], &'static str> {
+        panic!("restart must use the retrying PRI check")
+    }
+}
+mod binding {
+    // CHECK_TRAPS
 }
 fn words(_: &mut Registers, _:u64, address:u64, values:&[u32])->Result<(), &'static str> {
     STATE.with(|s| { let mut s=s.borrow_mut(); for (i,v) in values.iter().enumerate() { s.vram.insert(address+i as u64*4,*v); } }); Ok(())
@@ -43,7 +62,7 @@ impl Pages { fn va(&self,_:usize)->u64 { self.0.as_ptr() as u64 } fn publish(&se
 struct Session {
     second:Option<Box<Session>>, pristine:Vec<u8>,
     image:Allocation, commands:Allocation, userd:u64, report:Report, context:Context,
-    admitted:bool, quiesced:bool, copy:Option<Copy>, next_sequence:u32, pages:Pages,
+    admitted:bool, quiesced:bool, copy:Option<Copy>, next_sequence:u32, pages:Pages, pbdma:usize,
 }
 impl Session {
     fn activate_regs(&mut self, _: &mut Registers, _:u64)->Result<(), &'static str> {
@@ -54,15 +73,9 @@ struct NativeChannel {
     confirmed:bool, initial:Vec<u8>, session:Session, registers:usize, total:u64,
     topology:[[u32;2];3], mmu:[u64;2], put:u32,
 }
-struct Monitor<'a> {
-    session:&'a Session, regs:&'a mut Registers, total:u64, sequence:u32,
-    stop_on_trap:bool, retry_traps:bool, release_slot:usize, queued_put:Option<u32>,
-}
+// MONITOR
 impl Monitor<'_> {
-    fn snapshot(&mut self)->Result<(u32,u64,bool), &'static str> {
-        let _=(self.session,self.regs.0,self.total,self.sequence,self.stop_on_trap,self.retry_traps,self.release_slot,self.queued_put);
-        STATE.with(|s| s.borrow().health)
-    }
+    // CHECK_HEALTH
 }
 // INITIALIZER
 impl NativeChannel {
@@ -74,7 +87,7 @@ fn channel()->NativeChannel {
     NativeChannel { confirmed:true, initial:[5u32,0x1234,0,0].into_iter().flat_map(u32::to_le_bytes).collect(), registers:7, total:1<<30, topology:[[0;2];3], mmu:[0;2], put:6481,
         session:Session { second:None, pristine:vec![], image:Allocation {range:Range {start:0x400000}}, commands:Allocation {range:Range {start:0x100000}},
             userd:0x102200, report:Report {identity:Identity {instance:0x300000,epoch:17,id:1}}, context:Context,
-            admitted:true, quiesced:true, copy:Some(Copy {base:0x106000,reset:22}), next_sequence:6482, pages:Pages(Box::new([85;4096])) } }
+            admitted:true, quiesced:true, copy:Some(Copy {base:0x106000,reset:22}), next_sequence:6482, pages:Pages(Box::new([85;4096])), pbdma:1 } }
 }
 fn constructor(c:&NativeChannel)->Result<(), &'static str> {
     let mut regs=Registers(c.registers);
@@ -112,9 +125,14 @@ fn constructor(c:&NativeChannel)->Result<(), &'static str> {
 }
 #[test] fn restart_returns_and_records_the_health_refusal() {
     let mut c=channel();
-    STATE.with(|s|s.borrow_mut().health=Err("injected post-restart health failure"));
+    STATE.with(|s|s.borrow_mut().traps=Err("injected post-restart health failure"));
     assert_eq!(c.restart(),Err("injected post-restart health failure"));
     STATE.with(|s|assert_eq!(s.borrow().reasons,["injected post-restart health failure"]));
+
+    let mut c=channel();
+    STATE.with(|s| {let mut s=s.borrow_mut();s.traps=Ok([0;4]);s.ce_status=1;s.reasons.clear();});
+    assert_eq!(c.restart(),Err("draw FIFO/CE fault; backing retained"));
+    STATE.with(|s|assert_eq!(s.borrow().reasons,["draw FIFO/CE fault; backing retained"]));
 }
 
 #[test] fn inaccessible_gr_forbids_firmware_upload_and_channel_restart() {

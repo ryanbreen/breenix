@@ -78,7 +78,7 @@ fn snapshot_covers_inactive_paths_and_restore_reinstates_post_pll() {
     let mut d=Device::default();
     for (a,v) in [(0x137100,0x85),(0x137000,0x30015),(0x137004,0x20412),
                   (0x137160,0x103),(0x1371d0,0x80000b02)] {d.regs.insert(a,v);}
-    let post=capture(&mut d);
+    let post=capture(&mut d).unwrap();
     for a in [0xe800,0xe804,0xe820,0xe824,0x101000,0x132000,0x132004,0x132020,
               0x132024,0x132030,0x137000,0x137004,0x137008,0x137100,0x137320,0x137330,0x1373f4] {
         assert!(post.iter().any(|p|p.0==a),"missing {a:x}");
@@ -101,7 +101,7 @@ fn snapshot_covers_inactive_paths_and_restore_reinstates_post_pll() {
     assert!(coef>0 && coef<source);
     assert!(d.writes.iter().position(|p|*p==(0x1371d0,0x80000b02)).unwrap()>source,
             "restore inactive alternate path only after PLL is selected");
-    assert!(differences(&post,&capture(&mut d)).unwrap().is_empty());
+    assert!(differences(&post,&capture(&mut d).unwrap()).unwrap().is_empty());
     d.stuck=true;d.regs.insert(0x137100,0x85);d.writes.clear();
     assert!(restore(&mut d,&post).is_err());
     assert_eq!(d.writes,[(0x137100,0x84)],"failed source switch must stop before PLL writes");

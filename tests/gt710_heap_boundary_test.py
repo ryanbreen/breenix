@@ -1,6 +1,7 @@
 """Heap evidence covers each actual GPU case boundary in the final G12 upload."""
 from pathlib import Path
 import subprocess,sys,tempfile,unittest
+from gt710_gr_live_unwind_test import item
 ROOT=Path(__file__).resolve().parents[1]
 class Boundaries(unittest.TestCase):
     def test_case_hooks_bracket_the_manifest_and_attach_only_to_final_upload(self):
@@ -9,11 +10,19 @@ class Boundaries(unittest.TestCase):
         self.assertIn('observe(0, total, "")',runner)
         self.assertIn('observe(done, total, &name)',runner)
         self.assertLess(runner.index('observe(0, total, "")'),runner.index('let mut outcome = run_case('))
-        self.assertGreater(runner.index('observe(done, total, &name)'),runner.index('emit(&line);',runner.index('let mut outcome = run_case(')))
+        publish = runner.index('states[c][k] = publish_outcome(')
+        self.assertLess(runner.index('let mut outcome = run_case('), publish)
+        self.assertGreater(runner.index('observe(done, total, &name)'), publish)
+        self.assertIn('&mut counts, &line, outcome,', runner[publish:runner.index('done += 1;', publish)])
+        self.assertIn('emit,', runner[publish:runner.index('done += 1;', publish)])
+        outcome = (ROOT/'libs/libbreenix/src/suite_outcome.rs').read_text()
+        self.assertIn('emit(line);', item(outcome, 'pub(super) fn publish_outcome('))
         self.assertIn('.with_case_observer(heap_boundary)',gpu)
         self.assertIn('gt710_heap::encode()',gpu)
         self.assertIn('upload_slot_with(',gpu)
         self.assertIn('data.extend_from_slice(extra)',transport)
+        self.assertLess(transport.index('if !final_slot { return Err("case heap evidence'),
+                        transport.index('data.extend_from_slice(extra)'))
         self.assertLess(transport.index('data.extend_from_slice(extra)'),transport.index('sha256(&data)'))
 
     def test_heap_transport_requires_complete_ordered_rows_and_its_digest(self):

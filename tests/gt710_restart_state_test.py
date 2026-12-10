@@ -15,6 +15,11 @@ class RestartState(unittest.TestCase):
         source = (ROOT / 'kernel/src/gpu/gk208/gr/channel.rs').read_text()
         restart = item(source, '        pub(crate) fn restart(&mut self)')
         health = item(source, '        fn health(&self,')
+        monitor = item(source, "    struct Monitor<'a>")
+        check_health = item(source, '        fn check_health(&mut self)')
+        check_health = check_health.replace('super::super::', 'crate::')
+        binding = (ROOT / 'kernel/src/gpu/gk208/gr/binding.rs').read_text()
+        check_traps = item(binding, 'pub fn check_traps(')
         for old, new in [('super::super::topology', 'topology'),
                          ('super::super::ctxctl', 'ctxctl'),
                          ('super::super::hardware_error', 'hardware_error')]:
@@ -31,7 +36,8 @@ class RestartState(unittest.TestCase):
             construct = construct.replace('h.regs, h.total', '&mut regs, c.total')
         harness = (ROOT / 'tests/fixtures/gt710_restart_state.rs').read_text()
         for key, value in [('INITIALIZER', initializer), ('CONSTRUCT', construct),
-                           ('RESTART', restart), ('HEALTH', health)]:
+                           ('RESTART', restart), ('HEALTH', health), ('MONITOR', monitor),
+                           ('CHECK_HEALTH', check_health), ('CHECK_TRAPS', check_traps)]:
             harness = harness.replace('// ' + key, value)
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
