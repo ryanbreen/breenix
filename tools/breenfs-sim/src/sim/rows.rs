@@ -215,6 +215,28 @@ pub fn walk(world: &mut World, name: &str, count: usize, out: &mut Sample) {
     world.remove_all(dir.as_bytes()).expect("remove sample");
 }
 
+/// What a full-row sitting's compile rows leave on the root (`sitting`'s
+/// `artifacts` case): Cargo target directories that stay for the rest of the
+/// sitting (rig.py names each `{data}/{sample}-artifacts`, beside the sample
+/// directory bbench removes). Each call leaves `trees` of them, each of 16
+/// directories and 22 files of 24 KiB: the profile rig's census after one
+/// headline pair's compile rows read 1,681 files and 1,217 directories for 75
+/// target directories, and Breenix's Cached grew about 78 MiB a pair.
+pub fn artifacts(world: &mut World, name: &str, trees: usize) {
+    let bytes = vec![0x5a; 24 * 1024];
+    for tree in 0..trees {
+        let root = format!("{DATA}/{name}-{tree}-artifacts/release");
+        for dir in 0..16 {
+            let parent = format!("{root}/d{dir:02}");
+            world.mkdir_all(parent.as_bytes());
+            let files = if dir < 6 { 2 } else { 1 };
+            for file in 0..files {
+                fs_write(world, &path(&[&parent, &format!("f{file}")]), &bytes);
+            }
+        }
+    }
+}
+
 /// Design 6.1, land once (`breenfs-sim land-once`): bbench's walk fixture,
 /// frozen as generation N by a checkpoint the worker runs in the
 /// background. While N is frozen, another reader's touch is a record in

@@ -42,6 +42,14 @@ pub fn drain_thread() {
         add("tree.items_visited", items);
         add("tree.fs_reservation_walks", fs_walks);
         add("tree.space_reservation_walks", space_walks);
+        for (name, levels) in ["fs", "space"].iter().zip(tree::take_read_levels()) {
+            for (level, count) in levels.iter().enumerate().filter(|(_, c)| **c != 0) {
+                add(&format!("tree.reads.{name}.l{level}"), *count);
+            }
+        }
+        let [finger_hits, finger_misses] = tree::take_fingers();
+        add("tree.finger_hits", finger_hits);
+        add("tree.finger_misses", finger_misses);
         let [lookups, misses] = tree::take_node_cache();
         add("tree.node_cache_lookups", lookups);
         add("tree.node_cache_misses", misses);

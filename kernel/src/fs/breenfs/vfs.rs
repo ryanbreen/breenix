@@ -740,6 +740,10 @@ mod d2_publication;
 mod ordered_map;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/search_fingers.rs"]
+mod search_fingers;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/extent_runs.rs"]
 mod extent_runs;
 

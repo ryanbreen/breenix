@@ -1355,6 +1355,134 @@ captures stayed slow, for causes this change does not reach:
 - Sample 11 (sync 99 ms): 16 entries and 18 fsyncs, 2 entries that did not fit (`sf.rq.full`), 2
   fsyncs that fell back to a generation sync for `records`, 2,850 cancellations.
 
+## DEV-334(3)A: walk-teardown on an aged volume, and search fingers
+
+### What grows with the volume's state
+
+In headline i, Breenix's walk teardown climbs from 49.2 ms (pair 1) to 58.0 ms (pair 4). Over the
+same pairs Cached grows from 356 to 590 MiB and the kernel heap peak from 191 to 315 MiB. From pair
+5 to pair 16 the pair medians stay at 53.4-61.8 ms (no trend) while Cached grows from 658 to 858
+MiB. Pairs 17-21 read 64-70 ms (106 at pair 20) and overlap the host-load episode that section
+"Host load at each pair's start" of `docs/plans/headline-i-20261209.md` records. Linux stays at
+29.3-35.1 ms throughout. Teardown 6's main attribution boot (profile kernel, 11 aging rounds, 22
+captures) agrees: 60.4-60.8 ms after the first aging round, 64.0 after the second, then 64.2-68.3 ms
+through round 11. Its three outlier rounds (3, 5 and 9, at 72-107 ms) are slower by the same
+factor in each part (unlinks, rmdirs, settle), which a per-operation structure does not explain.
+So the teardown cost steps up over the first rounds of compile-row aging and then holds. It does
+not grow in proportion to Cached, files or directories: each round adds 1,680 files and 1,215
+directories (the profile boot's census), and rounds 4-11 add 13,000 files with no climb.
+
+**The structure: the FS B-tree's height.** The simulator runs the kernel's BreenFS on the rig's
+root image of 326974eca (kernel-identical to main 5562e1eed). Its sitting gains an `artifacts`
+case that leaves each sample 38 target directories of 16 directories and 22 files of 24 KiB, the
+shape of the profile census, and the teardown phase now reports the B-tree's counters. Cases
+`artifacts,fsync,small-files,walk` against `fsync,small-files,walk`, 8 rounds of 2 samples. Node
+reads per teardown (`tree.node_reads`), and FS-tree reads by node level, are exact counts:
+
+| teardown | control, rounds 1-8 | aged, round 1 | round 2 | round 3 | rounds 4-8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| node reads | 127,077 | 127,102 | 162,272 | 177,938 | 189,913-189,968 |
+| FS reads at level 2 | 0 | 0 | 35,152 | 50,852 | 62,840-62,850 |
+| FS reads at level 1 | 62,842 | 62,844 | 62,844 | 62,842 | 62,840-62,849 |
+| FS reads at level 0 | 63,157 | 63,179 | 63,181 | 63,150 | 63,136-63,178 |
+
+The image's FS tree has two levels: a root at level 1 over up to 441 leaves. The compile rows'
+items give it a third level, and each of the teardown's 62,800 FS descents (52,400 point searches,
+5.2 per removal, and 10,500 range visits) reads one more node. In rounds 2 and 3 only part of
+the descents read a third level; this lane did not attribute that split. The next level needs 441
+times as many leaves, so further aging adds no reads, which matches the rig's plateau after pair 4.
+The extra reads are point-search work: between teardown 6's round 1 (2 captures) and its rounds
+6-8 and 10 (7 captures) the medians of the profile's sampled `btree::search` grew by 1.75 ms, `memcmp` by 1.0 and `check_bounds` by 0.5 (4
+kHz samples, so a coarse reading). The paired sitting below tests whether removing them removes
+the climb.
+
+Each descent starts at the open transaction's private root (in 62,366 of 62,842 control
+descents), which `take_decoded` and `put_decoded` edit in place at the same pointer. So a cache
+keyed by the root's pointer alone cannot skip levels.
+
+### The change: search fingers
+
+`btree::Fingers`: a transaction keeps four search fingers. A finger names the lowest internal node
+(level 1) a point search passed through under one root, and the bounds `lower..upper` the
+descent checked that node against. A key in those bounds routes to that node from the same
+root, since each ancestor's chosen entry key is at most `lower` and `upper` is the nearest next key
+on the path. A later `search`, `search_in`, or `visit_range` whose keys lie inside a finger's bounds
+under the same root starts at that node. It still reads the node through the store with the same
+bounds check, so the descent reads two nodes at any height.
+
+A finger is followed only at the node stamp it was taken at. `Transaction::node_stamp` moves at
+each of these changes to a node the view resolves: an insert into or removal from the private node map
+(`put_decoded_arc`, `take_decoded`), an in-place reservation of a private node (`reserve_owned`), a
+freeze, a replaced base store (`base_mut`), and construction. Durable nodes are named by address,
+generation and checksum, so their contents cannot change under a pointer. A finger holds a pointer
+and no reference, so a private node's `Arc` count, which decides whether an edit copies it, is
+unchanged. Fingers are off for the metered recovery store (`METER_POINT_LOOKUPS`), whose work
+charges count levels. Durability is unchanged: the change is on the read path only and alters no
+write, record or ordering.
+
+**Check first.** `search_fingers::a_point_search_reads_as_many_nodes_on_a_taller_tree` builds a
+two-level and a three-level tree in a transaction and counts the node reads of 200 point searches
+of consecutive keys: 400 on both trees with fingers, while on main the three-level tree reads 600.
+With fingers off (`View::fingers` returning no fingers) the test fails at that assertion.
+`a_finger_is_not_followed_after_the_tree_changes` fills and empties a cluster of keys on a
+three-level tree, searching between each edit, and checks each point search and range visit
+against a model. With the stamp held still, it fails with a wrong result at the first check.
+
+**Simulator after the change** (same runs as above): aged node reads 127,629-127,950 per teardown
+against 127,077 for the control, with 62,110 of 62,862 finger lookups found. The remaining
+FS level-2 reads are 730-851 per teardown.
+
+### Paired sittings
+
+Before is main 5562e1eed (its own build-breenix); after is c8844f6f5 (this change) with its
+kernel staged on 5562e1eed's image and probes, so the halves differ only by this change. Each half
+is one paired sitting with its own Linux guest: 6 pairs of round size 12, cases `bobj, bld, bmake,
+yes-dev-box, yes-release, fsync, small-files, walk` in the rig's order. Deviation: #3687 (the
+#3685 boot-stack fix, no BreenFS change) merged between the halves, so the comparison pairs on
+5562e1eed rather than the newer main; the branch merges it afterwards. The first after sitting
+stopped at pair 1 when a 90-minute host hold outlasted an SSH call's timeout in the rig; the host
+gate was fixed and the half was rerun (suffix b).
+
+Breenix walk teardown against accumulated state, the median of each pair's 12 samples (ms), with
+`/proc/meminfo` Cached at the pair's first walk sample (MiB):
+
+| pair | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| before, teardown | 50.1 | 52.3 | 54.9 | 57.2 | 57.3 | 55.2 |
+| after, teardown | 46.5 | 47.4 | 48.5 | 48.8 | 48.9 | 49.5 |
+| Cached, both halves | 346 | 421 | 497 | 573 | 648 | 724 |
+| Linux before / after | 35.6 / 31.5 | 31.4 / 30.0 | 30.2 / 28.2 | 32.0 / 31.1 | 33.2 / 28.7 | 30.7 / 31.3 |
+
+Before climbs 7.1 ms over pairs 1-4 and then holds, as in headline i; after climbs 3.0 ms over the
+six pairs. Distributions (72 samples each, ms): before min 48.3, q1 52.2, median 54.8, q3 56.6,
+max 61.7; after min 46.0, q1 47.2, median 48.4, q3 49.2, max 55.3.
+
+The rig's paired medians (Breenix over Linux) with 95% bootstrap intervals (`geomean.py --before`):
+
+| row | before | after | moved? |
+| --- | --- | --- | --- |
+| disk.walk-teardown | 1.757 [1.536, 1.806] | 1.579 [1.523, 1.711] | no change |
+| disk.walk | 0.791 [0.769, 0.830] | 0.756 [0.723, 0.784] | no change |
+| disk.small-files-sync | 1.213 [1.089, 1.257] | 1.144 [1.087, 1.179] | no change |
+| disk.fsync | 0.278 [0.192, 0.309] | 0.256 [0.183, 0.294] | no change |
+| disk.create | 1.272 [1.192, 1.301] | 1.197 [1.158, 1.211] | no change |
+| disk.unlink | 0.754 [0.693, 0.798] | 0.723 [0.696, 0.756] | no change |
+| disk.stat | 1.180 [1.051, 1.310] | 1.072 [1.032, 1.139] | no change |
+| compile.yes-dev-box | 1.074 [1.027, 1.121] | 1.072 [1.019, 1.100] | no change |
+| compile.yes-release | 0.313 [0.312, 0.319] | 0.327 [0.319, 0.336] | moved up |
+| compile.bobj | 1.095 [1.053, 1.140] | 1.043 [1.023, 1.106] | no change |
+| compile.bld | 1.008 [0.987, 1.029] | 1.030 [1.017, 1.062] | no change |
+| compile.bmake | 0.999 [0.980, 1.021] | 1.030 [1.012, 1.043] | no change |
+
+Walk-teardown's intervals overlap: in the simulator the first aging round adds no level-2 reads
+(table above), so the early pairs have few extra reads to remove, and a 6-round bootstrap draws
+them. The per-pair table shows the climb reduced from 7.1 to 3.0 ms.
+`compile.yes-release` moved up on the ratio while its Breenix pooled median fell from 0.358 to
+0.334 s: the after half's Linux guest ran faster (1.137 to 1.023 s; `compile.bld` 2.766 to 2.454 s)
+at a lower host load (1-minute load at its rounds' starts 4.0-7.7, against 5.5-8.3 before). The change alters only the B-tree read path,
+which a compile reaches through file lookups and creates; this lane did not attribute the ratio
+move further.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
