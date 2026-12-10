@@ -189,8 +189,9 @@ pub fn receive_counters() -> ReceiveCounters {
 }
 
 /// Set when some connection holds output it could not send: data or a FIN that IP
-/// output refused, or data a newly opened peer window lets out. `drain_deferred_tx`
-/// takes it and runs each such connection's output again.
+/// output refused, or data a newly opened peer window lets out, or owes an ACK
+/// at the end of the receive pass. `drain_deferred_tx` takes it and runs each
+/// such connection's output again.
 static TX_RETRY: AtomicBool = AtomicBool::new(false);
 
 pub fn tcp_wake_rejected() -> u64 {
@@ -206,6 +207,11 @@ pub fn drain_deferred_tx() {
             for conn in connections.values_mut() {
                 if conn.has_output() && !conn.output() {
                     stalled = true;
+                }
+                // Data just sent carried the ACK and cleared the flag. A
+                // refused ACK keeps its delay-timer deadline.
+                if core::mem::take(&mut conn.ack_after_rx) && conn.ack_deadline_ms.is_some() {
+                    conn.try_send_ack();
                 }
             }
             stalled
@@ -1007,6 +1013,9 @@ pub struct TcpConnection {
     sack_permitted: bool,
     pending_rx: receive::Pending,
     ack_deadline_ms: Option<u64>,
+    /// The delayed ACK is owed when the current receive pass ends:
+    /// `drain_deferred_tx` sends it, and the delay timer if that fails.
+    ack_after_rx: bool,
     /// Pending data to receive.
     ///
     /// #693: private, and written only by `publish_rx`. The instant bytes enter
@@ -1259,6 +1268,7 @@ impl TcpConnection {
             sack_permitted: false,
             pending_rx: receive::Pending::default(),
             ack_deadline_ms: None,
+            ack_after_rx: false,
             incarnation: NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed),
             rx_buffer: Stream::default(),
             rx_fragment_limit: RX_FRAGMENTS_PER_CONNECTION,
@@ -1397,6 +1407,7 @@ impl TcpConnection {
         }
         if seg.flags.ack {
             self.ack_deadline_ms = None;
+            self.ack_after_rx = false;
         }
     }
 
@@ -3654,7 +3665,7 @@ fn handle_tcp_for_connection<'a>(
     // Uncomplicated in-order data is acknowledged per second segment: a unit
     // that joined two or more segments is acknowledged now, once, since ACKs
     // for its earlier segments would leave in the same instant as the last.
-    // A lone segment shorter than the MSS is acknowledged now too: its sender
+    // A lone segment shorter than the MSS skips the delay too: its sender
     // is usually waiting on it, either for a reply or with its next small
     // segment held by Nagle until this one is acknowledged, and the delay
     // timer would stall it for the whole delay (an SSH key exchange lost
@@ -3665,10 +3676,13 @@ fn handle_tcp_for_connection<'a>(
     // change (the server effort); the ARM64 catch-up drops the architecture
     // condition.
     let in_order = !had_gap && seq == start && advanced as usize == payload.len();
+    // The short segment's ACK still waits for the end of this receive pass,
+    // which the x86-64 drain closes with `drain_deferred_tx`: a segment behind
+    // it in the same pass then shares the ACK (RFC 9293 3.10.7.4), and so does
+    // data this end sends in that drain. The delay timer is its fallback.
     let full_sized =
         !cfg!(any(target_arch = "x86_64", test)) || payload.len() >= usize::from(conn.recv_mss);
     if in_order
-        && full_sized
         && segments < 2
         && !header.flags.fin
         && !header.flags.urg
@@ -3676,6 +3690,10 @@ fn handle_tcp_for_connection<'a>(
         && conn.ack_deadline_ms.is_none()
     {
         conn.schedule_ack();
+        if !full_sized {
+            conn.ack_after_rx = true;
+            TX_RETRY.store(true, Ordering::Release);
+        }
     } else if len != 0 && seq != start {
         // RFC 5681 §4.2: each out-of-order segment draws an immediate duplicate
         // ACK, so a unit queued above RCV.NXT sends one per segment it joined;

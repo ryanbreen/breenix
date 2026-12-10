@@ -46,6 +46,25 @@ fn a_short_segment_is_short_against_the_mss_this_end_advertised() {
     assert_eq!(acks, vec![next], "a 912-byte segment under a 1460-byte receive MSS is ACKed at once");
 }
 
+/// Segments taken in one receive pass draw one ACK after the pass, not one
+/// each (RFC 9293 3.10.7.4, MUST-58): two 1360-byte segments, short against
+/// the 1460-byte MSS as on a 1400-byte path, then one more on its own pass.
+#[test]
+fn short_segments_in_one_receive_pass_draw_one_ack() {
+    let _serial = harness::lock(9_030_000);
+    let mut flow = Flow::connect(40904);
+    flow.sent();
+    let base = flow.peer_next();
+
+    flow.send_pass(&[1360, 1360]);
+    let pair: Vec<u32> = flow.sent().iter().map(|ack| ack.ack.wrapping_sub(base)).collect();
+    flow.send_pass(&[1360]);
+    let lone: Vec<u32> = flow.sent().iter().map(|ack| ack.ack.wrapping_sub(base)).collect();
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    assert_eq!(pair, vec![2720], "one ACK for the pass, after its last segment");
+    assert_eq!(lone, vec![4080], "a lone short segment's ACK leaves when its pass ends");
+}
+
 #[test]
 fn a_lone_full_sized_segment_still_waits_for_the_delayed_ack_timer() {
     let _serial = harness::lock(9_010_000);
