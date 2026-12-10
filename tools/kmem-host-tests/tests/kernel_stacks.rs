@@ -240,7 +240,7 @@ impl Space for World {
         }
     }
     fn release(&mut self, allocation: Allocation) {
-        self.window.unmap::<X86, _>(&self.tables, self.root, &allocation).unwrap();
+        self.window.unmap::<X86, _>(&self.tables, self.root, &allocation, || 0).unwrap();
     }
 }
 

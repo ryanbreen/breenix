@@ -28,7 +28,7 @@ use spin::Mutex;
 use super::kmem::{self, AllocError, Ctx};
 use super::kva_extent::{Allocation, ExtentError};
 use super::kva_map::{self, MapError, TableMemory, TablePages};
-use super::kva_window::{self, FlushPolicy, KernelTlb, Placement, PlaceError, Window};
+use super::kva_window::{self, Batch, FlushPolicy, KernelTlb, Placement, PlaceError, Window};
 use super::tlb::KernelUnmapFlush;
 pub use super::kva_window::WindowId;
 
@@ -410,12 +410,10 @@ pub fn remap(
 /// flush like `release`'s, and its frames stay with the range they moved to.
 pub fn forward(id: WindowId, allocation: Allocation, ctx: Ctx) {
     let Some(windows) = windows() else { return };
-    let now = crate::time::get_ticks();
     let pending = with_window(id, |window| {
-        window.forward::<Fmt, _>(&KernelTables, windows.root, &allocation).map(|_| {
-            window.note_pending(now);
-            window.extents.retired_bytes()
-        })
+        window
+            .forward::<Fmt, _>(&KernelTables, windows.root, &allocation, crate::time::get_ticks)
+            .map(|_| window.extents.retired_bytes())
     })
     .expect("windows are set up")
     .unwrap_or_else(|error| panic!("kernel window {} forward: {:?}", id.name(), error));
@@ -449,14 +447,14 @@ pub fn placement(id: WindowId) -> Option<Placement> {
 /// finds the list's oldest unmap `PENDING_FLUSH_TICKS` old (`flush_aged`).
 pub fn release(id: WindowId, allocation: Allocation, ctx: Ctx) {
     let Some(windows) = windows() else { return };
-    let now = crate::time::get_ticks();
     // The allocation's own node retires it, so this takes no memory; an
     // error is a release of an allocation this window did not hand out.
+    // An unmap that starts the pending list reads the tick for its age
+    // after retiring its extent, under the window's lock (`Window::unmap`).
     let pending = with_window(id, |window| {
-        window.unmap::<Fmt, _>(&KernelTables, windows.root, &allocation).map(|_| {
-            window.note_pending(now);
-            window.extents.retired_bytes()
-        })
+        window
+            .unmap::<Fmt, _>(&KernelTables, windows.root, &allocation, crate::time::get_ticks)
+            .map(|_| window.extents.retired_bytes())
     })
     .expect("windows are set up")
     .unwrap_or_else(|error| panic!("kernel window {} release: {:?}", id.name(), error));
@@ -481,15 +479,13 @@ fn flush_if_due(id: WindowId, pending: u64, ctx: Ctx) {
 pub fn try_release(id: WindowId, allocation: Allocation) -> Result<usize, Allocation> {
     let Some(windows) = windows() else { return Err(allocation) };
     let mutex = &windows.windows[id as usize];
-    let now = crate::time::get_ticks();
     crate::arch_without_interrupts(|| {
         let Some(mut window) = mutex.try_lock() else {
             return Err(allocation);
         };
         window
-            .unmap::<Fmt, _>(&KernelTables, windows.root, &allocation)
+            .unmap::<Fmt, _>(&KernelTables, windows.root, &allocation, crate::time::get_ticks)
             .unwrap_or_else(|error| panic!("kernel window {} release: {:?}", id.name(), error));
-        window.note_pending(now);
         Ok(())
     })?;
     Ok(if POLICY == FlushPolicy::Chunked { flush_window(id, true) } else { 0 })
@@ -507,7 +503,7 @@ pub fn flush(id: WindowId) -> usize {
 /// busy. An x86 shootdown waited for with interrupts masked still completes:
 /// its requests are NMIs.
 fn flush_window(id: WindowId, try_only: bool) -> usize {
-    flush_window_counting(id, try_only, |_| true, |_| true)
+    flush_window_counting(id, try_only, |window| Some(window.take_pending()), |_| true)
 }
 
 /// x86's idle loop: flush each window whose oldest pending unmap has waited
@@ -519,17 +515,17 @@ fn flush_window(id: WindowId, try_only: bool) -> usize {
 pub fn flush_aged(now: u64) -> usize {
     WindowId::ALL
         .into_iter()
-        .map(|id| flush_window_counting(id, true, |window| window.flush_due(now), |_| true))
+        .map(|id| flush_window_counting(id, true, |window| window.take_aged(now), |_| true))
         .sum()
 }
 
-/// `flush_window` when `due` accepts the window, read in the same hold of
-/// its lock, returning only the frames given back whose frame number
-/// `counts` accepts.
+/// `flush_window` of the batch `take` takes from the window in the same
+/// hold of its lock (no batch: no flush), returning only the frames given
+/// back whose frame number `counts` accepts.
 fn flush_window_counting(
     id: WindowId,
     try_only: bool,
-    due: impl Fn(&Window) -> bool,
+    take: impl FnOnce(&mut Window) -> Option<Batch>,
     counts: impl Fn(u64) -> bool,
 ) -> usize {
     let Some(windows) = windows() else { return 0 };
@@ -543,10 +539,9 @@ fn flush_window_counting(
         } else {
             mutex.lock()
         };
-        if !due(&window) {
+        let Some(batch) = take(&mut window) else {
             return 0;
-        }
-        let batch = window.take_pending();
+        };
         if batch.is_empty() {
             return 0;
         }
@@ -608,7 +603,10 @@ fn flush_pending(target: usize, _ctx: kmem::ReclaimCtx) -> usize {
 /// either architecture. Returns the frames given back whose frame number
 /// `usable` accepts: those in a zone the waiting request can use.
 pub fn flush_pending_for(usable: impl Fn(u64) -> bool) -> usize {
-    WindowId::ALL.into_iter().map(|id| flush_window_counting(id, true, |_| true, &usable)).sum()
+    WindowId::ALL
+        .into_iter()
+        .map(|id| flush_window_counting(id, true, |window| Some(window.take_pending()), &usable))
+        .sum()
 }
 
 /// What `self_check` did.

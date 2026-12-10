@@ -172,11 +172,15 @@ impl Window {
         Self { placement, extents: Extents::new(granule), pending_since: None }
     }
 
-    /// Note at tick `now` that an unmap may have joined the pending list.
-    /// The list's age runs from its oldest unmap, so a later one leaves it.
-    pub fn note_pending(&mut self, now: u64) {
+    /// Start the pending list's age at `now()` if an unmap has just put its
+    /// first extent on it. The list's age runs from its oldest unmap, so a
+    /// later one leaves it, and reads no clock. Called by `unmap` and
+    /// `forward` after they retire the extent, in the same hold of the
+    /// window, so the age cannot include time spent waiting for the lock
+    /// (the review of #3701).
+    fn note_pending(&mut self, now: impl FnOnce() -> u64) {
         if self.pending_since.is_none() && self.extents.retired_bytes() != 0 {
-            self.pending_since = Some(now);
+            self.pending_since = Some(now());
         }
     }
 
@@ -184,6 +188,13 @@ impl Window {
     /// `PENDING_FLUSH_TICKS`.
     pub fn flush_due(&self, now: u64) -> bool {
         self.pending_since.is_some_and(|since| now.saturating_sub(since) >= PENDING_FLUSH_TICKS)
+    }
+
+    /// The pending batch, taken only when at tick `now` its oldest unmap
+    /// has waited `PENDING_FLUSH_TICKS` (`flush_due`): x86's idle drain
+    /// (`kva::flush_aged`).
+    pub fn take_aged(&mut self, now: u64) -> Option<Batch> {
+        self.flush_due(now).then(|| self.take_pending())
     }
 
     /// Make the whole window free. Needs one spare node.
@@ -201,19 +212,23 @@ impl Window {
 
     /// Unmap `allocation`: invalidate each leaf it mapped and hold its extent
     /// back until a flush covers it. An allocation with no leaf goes straight
-    /// back to the free trees. Returns the leaves invalidated. Needs no
-    /// spare node: the allocation has held one since `reserve`.
+    /// back to the free trees. An extent that starts the pending list starts
+    /// its age at `now()`, the tick read after it is retired (`note_pending`).
+    /// Returns the leaves invalidated. Needs no spare node: the allocation
+    /// has held one since `reserve`.
     pub fn unmap<F: Format, M: TableMemory>(
         &mut self,
         mem: &M,
         root: u64,
         allocation: &Allocation,
+        now: impl FnOnce() -> u64,
     ) -> Result<usize, ExtentError> {
         let leaves = kva_map::invalidate_range::<F, M>(mem, root, allocation.start, allocation.len, |_| {});
         if leaves == 0 {
             self.extents.give_back(allocation.extent)?;
         } else {
             self.extents.retire(allocation.extent)?;
+            self.note_pending(now);
         }
         Ok(leaves)
     }
@@ -246,19 +261,21 @@ impl Window {
 
     /// Unmap `allocation` after its pages have moved to another range
     /// (`remap`): each leaf is forwarded rather than invalidated, so it waits
-    /// for the flush like an unmap's and gives no frame back. Returns the
-    /// leaves forwarded.
+    /// for the flush like an unmap's, ages the pending list as `unmap` does,
+    /// and gives no frame back. Returns the leaves forwarded.
     pub fn forward<F: Format, M: TableMemory>(
         &mut self,
         mem: &M,
         root: u64,
         allocation: &Allocation,
+        now: impl FnOnce() -> u64,
     ) -> Result<usize, ExtentError> {
         let leaves = kva_map::forward_range::<F, M>(mem, root, allocation.start, allocation.len);
         if leaves == 0 {
             self.extents.give_back(allocation.extent)?;
         } else {
             self.extents.retire(allocation.extent)?;
+            self.note_pending(now);
         }
         Ok(leaves)
     }
