@@ -26,7 +26,7 @@ class TwoChannels(unittest.TestCase):
         methods = methods.replace('super::super::ctxctl', 'ctxctl').replace('super::super::hardware_error', 'hardware_error')
         state = state.replace('pub(in crate::gk208::gr)', 'pub(crate)')
         constants = native[native.index('    const COMMAND:'):native.index('    pub(in crate::gk208::gr) struct Session')]
-        # Timing telemetry shares the declaration block but is never used by pair setup.
+        # Timing telemetry shares the declaration block; pair setup does not call it.
         constants = constants.replace(item(native, 'fn device_time_now('), '')
         native_display = (ROOT / 'kernel/src/gpu/gk208/native.rs').read_text()
         console_offset = item(native_display, 'fn console_bar_offset(')

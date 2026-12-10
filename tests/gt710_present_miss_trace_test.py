@@ -19,7 +19,7 @@ class PresentMissTrace(unittest.TestCase):
             item(native, 'pub(in crate::gk208) fn take_raster_late(')
             .replace('pub(in crate::gk208)', 'pub(super)'),
         ])
-        # Execute all existing Rust cases with the same production trace module.
+        # Execute the existing Rust cases with the same production trace module.
         cases = (ROOT / 'tools/gpu-host-tests/tests/gk208_present_trace.rs').read_text()
         cases = cases.replace('../../../kernel/src/gpu/gk208/presentation_trace.rs',
                               str(gk208 / 'presentation_trace.rs'))
