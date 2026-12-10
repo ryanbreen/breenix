@@ -499,7 +499,9 @@ fn presentation_sample(regs: &Registers, head: u32, patience_ns: u64)
     let base = 0x616340 + head as usize * 0x800;
     let mut miss = RasterMiss::default();
     let stamp = crate::time::tsc::read_tsc_serialized;
-    let began = crate::signal::monotonic_nanos();
+    // When the first round ended: the first round itself reads no clock beyond its
+    // brackets', so a sample that settles at once costs what it did before the retry.
+    let mut began = None;
     let mut round = 0u64;
     loop {
         for attempt in 0..64 {
@@ -513,7 +515,7 @@ fn presentation_sample(regs: &Registers, head: u32, patience_ns: u64)
             let second = stamp();
             let after = regs.read(base);
             if after == before {
-                if round > 0 { raster_late(round, end.saturating_sub(began)); }
+                if let Some(began) = began { raster_late(round, end.saturating_sub(began).max(1)); }
                 return Ok((start + (end - start) / 2, before, pixel));
             }
             let closed = stamp();
@@ -522,7 +524,8 @@ fn presentation_sample(regs: &Registers, head: u32, patience_ns: u64)
                     before, after);
             }
         }
-        if crate::signal::monotonic_nanos().saturating_sub(began) >= patience_ns {
+        let now = crate::signal::monotonic_nanos();
+        if now.saturating_sub(*began.get_or_insert(now)) >= patience_ns {
             if round > 0 { raster_late(round + 1, 0); }
             miss.publish();
             return Err(RASTER_UNSTABLE);
@@ -543,7 +546,7 @@ const RASTER_UNSTABLE: &str = "native presentation raster did not stabilize";
 const RASTER_PATIENCE_NS: u64 = 20_000_000;
 
 /// Samples that needed more than one round: how many settled and the longest one
-/// took, and how many ran out of patience (`take_raster_late`).
+/// took after its first round, and how many ran out of patience (`take_raster_late`).
 static RASTER_LATE: [core::sync::atomic::AtomicU64; 4] = [const { core::sync::atomic::AtomicU64::new(0) }; 4];
 
 fn raster_late(rounds: u64, settled_ns: u64) {

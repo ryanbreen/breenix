@@ -58,7 +58,7 @@ mod native{
 }
 #[test]fn expensive_raster_reads_calibrate(){native::exercise();}
 '''
-        fixture = fixture.replace('CLOCK', clock).replace('SAMPLE', item(native, 'fn presentation_sample('))
+        fixture = fixture.replace('CLOCK', clock).replace('SAMPLE', timing.sample(native))
         fixture = fixture.replace('METHODS', '\n'.join(item(native, m) for m in ['fn presentation_attempts(', 'fn start_clock(']))
         self.run_fixture(fixture)
 
