@@ -1355,6 +1355,71 @@ captures stayed slow, for causes this change does not reach:
 - Sample 11 (sync 99 ms): 16 entries and 18 fsyncs, 2 entries that did not fit (`sf.rq.full`), 2
   fsyncs that fell back to a generation sync for `records`, 2,850 cancellations.
 
+## DEV-332(3): walk-teardown on an aged volume, and an rmdir the front end takes
+
+### Why the headline read 1.821 and #3678's sitting 1.422
+
+Both measured the same teardown code (#3678's head is the code on main). The difference is the
+state of the Breenix volume when the row runs, not the round size, the row's position or the
+sample count:
+
+- **Round size and position.** Headline i ran round size 12, #3678 round size 4. Within headline
+  i's rounds the Breenix teardown does not depend on the sample's position: the per-position
+  medians over its 21 pairs are 57.8-59.5 ms for positions 1 to 12. In both sittings walk runs
+  after fsync and small-files in the rig's case order.
+- **What changes across the sitting.** #3678's halves ran only walk, small-files and fsync; each
+  sample removes everything it made, and its Breenix teardown is flat at 46.6-48.9 ms per pair
+  (median 47.4). Headline i ran every row. The compile rows build into
+  `{data}/{sample}-artifacts`, which bbench never removes, so each pair leaves about 75 directories
+  and their files on Breenix's root (a census after one pair's worth of compile rows: 1,681 files,
+  1,217 directories, 650 MB with the sequential file). Over the 21 pairs Breenix's `Cached` grows
+  from 356 to 1,030 MiB (about 78 MiB a pair), `MemFree` falls from 1,376 to 669 MiB and the kernel
+  heap peak from 191 to 373 MiB. The teardown climbs with it: pair medians 49.2, 53.4, 55.6, 58.0
+  for pairs 1-4, 56-61 for pairs 5-16 and 64-70 after (106 at pair 20). Linux stays at 29.3-35.1.
+- **Reproduced.** The profile attribution below ages one Breenix guest the same way (each round runs
+  the compile rows, fsync and small-files before two profiled teardowns): the teardown goes from
+  62.4 ms (median, rounds 1-2) to 67.1 ms (rounds 10-11), with every part of it (unlinks, rmdirs,
+  their settle) a little slower. The simulator with the compile rows' directories added each round
+  gives 70.5 ms against 62.6 without them.
+
+The fix is judged under the headline's conditions: the proof runs the compile rows with the disk
+rows, in the rig's case order, at round size 12. Its 6 pairs cover headline i's pairs 1-6, where
+main's teardown was 49-58 ms.
+
+### Attribution on main 326974eca (9 December, 18:48-19:14 ET)
+
+One boot of main's profile kernel in one hold of the sitting lock. Each of 11 rounds runs, in the
+rig's case order, 15 samples of bobj, bld, bmake, yes-dev-box, yes-release, fsync and small-files
+(their target directories stay, as in a sitting), then two walk samples whose teardown window (the
+10,000 unlinks, 106 rmdirs and the sync) is captured by the profiler. Medians of the 22 captures
+(rounds 1-2 and 10-11 in brackets):
+
+| walk teardown part | main, ms |
+| --- | ---: |
+| wall (the row's window) | 66.4 [62.4, 67.1] |
+| unlinkat syscalls (10,000 files and 106 directories) | 61.2 |
+| file unlinks (front end, `unl.walk`) | 23.4 |
+| of which the front-end step under the mount lock, journal record and grant included (`re.front`) | 20.0 |
+| rmdirs (`rmd.remove`) | 25.8 |
+| of which the settle of deferred unlinks (`fm.total`, 100 settles) | 23.0 |
+| of which replayed unlink edits (`dr.unl.op`: plan 4.7, apply 3.3) | 14.2 |
+| of which the rmdirs' tree-path reservations (`re.reserve`) | 1.2 |
+| the final sync | 2.0 |
+| of which checkpoint work (`ck.*`: data flush 0.6, node wait 0.3, reap 0.2) | 1.6 |
+| getdents and openat of the walk | 1.2 |
+
+Linux's own teardown in headline i has a median of 32.7 ms. The free-space bookkeeping is small:
+the front-end unlinks' grants are inside their front step, the rmdirs' reservations take 1.2 ms and
+the checkpoint's space work is inside its 1.6 ms. The largest Breenix-only cost is the rmdirs' settle: each rmdir is a tree
+operation, so it applies the front end's deferred unlinks of its directory (about 100) under the
+mount lock before it removes the directory, 100 times per teardown. The sampled functions are
+memcpy (10 ms over the window), `btree::search` 4.5, memcmp 2.6, `Files::search` 1.8, `leaf_group`
+1.5 and the allocator.
+
+The profile kernel took an EL1 translation fault on direct-map addresses (memset_zva/memcpy) when
+the aging rounds included `sequential`; the production kernel ran headline i's 252 sequential
+samples without it. The attribution above leaves `sequential` out of the rounds.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

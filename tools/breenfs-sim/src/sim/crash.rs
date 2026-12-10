@@ -75,6 +75,8 @@ pub enum Op {
     Rename(&'static str, &'static str),
     Link(&'static str, &'static str),
     Unlink(&'static str),
+    /// An empty directory's removal.
+    Rmdir(&'static str),
     Truncate(&'static str, u64),
     Chmod(&'static str, u16),
     /// A timestamp touch (a FIFO-style write's mtime) at a clock the
@@ -150,6 +152,13 @@ pub fn apply(fs: &Arc<Fs>, op: Op, seq: usize) -> Result<(), Errno> {
             let victim = dynfs.getattr(ino)?;
             let parent = dynfs.getattr(dir)?;
             dynfs.remove(dir, name, Remove { directory: false, expected: ino, owner: victim.attrs.uid, parent: parent.attrs })
+        }
+        Op::Rmdir(path) => {
+            let (dir, name) = split(dynfs, path)?;
+            let ino = dynfs.lookup(dir, name)?;
+            let victim = dynfs.getattr(ino)?;
+            let parent = dynfs.getattr(dir)?;
+            dynfs.remove(dir, name, Remove { directory: true, expected: ino, owner: victim.attrs.uid, parent: parent.attrs })
         }
         Op::Truncate(path, size) => {
             let node = dynfs.open(walk(dynfs, path)?)?;
@@ -413,6 +422,24 @@ const CANCEL: [&[Op]; 12] = [
     &[Op::Create("c"), Op::Chmod("c", 0o600), Op::Unlink("c"), Op::Create("e"), Op::Fsync("e")],
 ];
 
+/// Teardowns (DEV-332(3)): an empty directory's rmdir after front-end
+/// unlinks of its stored files takes the front end, so the deferred list
+/// holds the unlinks and the rmdir until a checkpoint; crashes before,
+/// across and after that checkpoint, a name re-made after the rmdir (a mkdir
+/// settles the list first), and an rmdir the tree path keeps (a directory
+/// with a subdirectory left, then emptied).
+const TEARDOWN: [&[Op]; 6] = [
+    &[Op::Mkdir("e"), Op::Create("e/f"), Op::Background, Op::Unlink("e/f"), Op::Rmdir("e"), Op::Fsync("d/x")],
+    &[Op::Mkdir("e"), Op::Create("e/f"), Op::Create("e/g"), Op::Background, Op::Unlink("e/f"), Op::Unlink("e/g"),
+        Op::Rmdir("e"), Op::Background, Op::Fsync("d/x")],
+    &[Op::Mkdir("e"), Op::Background, Op::Rmdir("e"), Op::Mkdir("e"), Op::Create("e/f"), Op::Fsync("e/f")],
+    &[Op::Mkdir("e"), Op::Create("e/f"), Op::Background, Op::Unlink("e/f"), Op::Rmdir("e"), Op::Create("e"),
+        Op::Append("e", 4096), Op::Fsync("e")],
+    &[Op::Mkdir("e"), Op::Create("e/f"), Op::Unlink("e/f"), Op::Rmdir("e"), Op::Append("a", 4096), Op::Fsync("a")],
+    &[Op::Mkdir("e"), Op::Mkdir("e/s"), Op::Create("e/f"), Op::Background, Op::Unlink("e/f"), Op::Rmdir("e/s"),
+        Op::Rmdir("e"), Op::Fsync("d/x")],
+];
+
 /// A core operation followed by an fsync of its file, of an unrelated file, or no fsync.
 fn steps(op: Op, persist: usize) -> Vec<Op> {
     match (persist, op.target()) {
@@ -458,6 +485,7 @@ fn workloads(set: &str) -> Vec<Vec<Op>> {
 fn all_workloads(set: &str) -> Vec<(Vec<Op>, bool)> {
     let mut out: Vec<(Vec<Op>, bool)> = workloads(set).into_iter().map(|w| (w, false)).collect();
     out.extend(CANCEL.iter().map(|w| (w.to_vec(), true)));
+    out.extend(TEARDOWN.iter().map(|w| (w.to_vec(), true)));
     out
 }
 
@@ -633,6 +661,7 @@ pub fn run(set: &str) -> Value {
     let cancelled_before = crate::breenfs::front::counters::CANCELLED.load(std::sync::atomic::Ordering::Relaxed);
     let front_before = crate::breenfs::front::counters::CREATES.load(std::sync::atomic::Ordering::Relaxed);
     let renames_before = crate::breenfs::front::counters::RENAMES.load(std::sync::atomic::Ordering::Relaxed);
+    let rmdirs_before = crate::breenfs::front::counters::RMDIRS.load(std::sync::atomic::Ordering::Relaxed);
     let inode_edits_before = crate::breenfs::front::counters::INODE_EDITS.load(std::sync::atomic::Ordering::Relaxed);
     let base = match base_volume() {
         Ok(base) => base,
@@ -770,6 +799,7 @@ pub fn run(set: &str) -> Value {
         "front_cancelled": crate::breenfs::front::counters::CANCELLED.load(std::sync::atomic::Ordering::Relaxed) - cancelled_before,
         "front_creates": crate::breenfs::front::counters::CREATES.load(std::sync::atomic::Ordering::Relaxed) - front_before,
         "front_renames": crate::breenfs::front::counters::RENAMES.load(std::sync::atomic::Ordering::Relaxed) - renames_before,
+        "front_rmdirs": crate::breenfs::front::counters::RMDIRS.load(std::sync::atomic::Ordering::Relaxed) - rmdirs_before,
         "front_inode_edits": crate::breenfs::front::counters::INODE_EDITS.load(std::sync::atomic::Ordering::Relaxed) - inode_edits_before,
         "run": images,
         "rename_cases": renames,

@@ -116,8 +116,16 @@ impl Snapshot {
                 ("front.frozen_early", &front::FROZEN_EARLY),
                 ("front.frozen_landing", &front::FROZEN_LANDING),
                 ("front.landing_waits", &front::LANDING_WAITS),
+                ("front.unlinks", &front::UNLINKS),
+                ("front.rmdirs", &front::RMDIRS),
+                ("front.materialized", &front::MATERIALIZED),
+                ("front.materialized_changes", &front::MATERIALIZED_CHANGES),
+                ("front.applied_changes", &front::APPLIED_CHANGES),
             ] {
                 values.insert(name.into(), counter.load(Relaxed));
+            }
+            for (i, decline) in front::DECLINES.iter().enumerate() {
+                values.insert(format!("front.decline.{i}"), decline.load(Relaxed));
             }
         }
         values.insert("syscalls".into(), world.syscalls);

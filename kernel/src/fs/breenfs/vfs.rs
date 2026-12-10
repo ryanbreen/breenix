@@ -1730,6 +1730,12 @@ const FRONT_MAX: usize = 32768;
 /// Deferred changes at which the front end asks for a checkpoint: half the
 /// bound, so the list rarely reaches it while a checkpoint runs.
 const FRONT_REQUEST: usize = FRONT_MAX / 2;
+/// Deferred removals at which the front end asks for a checkpoint
+/// (DEV-332(3)). A removal is never cancelled by a later operation, so
+/// freezing a run of them loses nothing, and the worker then applies the
+/// run on its own CPU while the unlinks and rmdirs go on, instead of the
+/// whole teardown waiting in the final sync.
+const FRONT_REMOVE_REQUEST: usize = 1024;
 /// Tree items a create changes (INODE, DIR_ENTRY, DIR_INDEX, the parent's
 /// INODE) and an unlink (those, the victim's INODE and its ORPHAN item).
 const FRONT_CREATE_KEYS: u64 = 4;
@@ -1775,6 +1781,9 @@ struct OpenFiles<W: Wait + 'static> {
     // Entries of `front_deferred` a cancellation emptied (`Cancelled`),
     // which the list's bound does not count (design 7.2).
     front_cancelled: usize,
+    // Removals in `front_deferred`, which ask for a checkpoint at
+    // FRONT_REMOVE_REQUEST (DEV-332(3)).
+    front_removes: usize,
     // A frozen generation N carries front-end changes. The open view is the
     // scratch fork of N's frozen view until N's install (and N+1's replay
     // after it) swaps N's next view in, and the fork lacks them. Settling
@@ -2325,6 +2334,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     /// edit at the checkpoint (or at materialization). The room was reserved.
     fn front_defer(&mut self, change: Change) {
         self.front_journal(&change);
+        self.front_removes += usize::from(matches!(change, Change::Remove { .. }));
         self.front_deferred.push(change);
     }
     /// A front-end change's journal record, timed and counted by kind for
@@ -2450,6 +2460,37 @@ impl<W: Wait + 'static> OpenFiles<W> {
         front.set_inode(dir, parent);
         super::front::counters::add(&super::front::counters::UNLINKS, 1);
         self.front_defer(Change::Remove { dir, name: copy, directory: false, at });
+        Ok(())
+    }
+    /// An empty directory's rmdir through the front end (DEV-332(3)): the
+    /// overlay takes the name's removal, the directory's nlink 0 and the
+    /// parent's new size, link count and times, as the tree's
+    /// `remove_entry` sets them. The caller checked the victim (an unheld
+    /// directory with no entries and two links). `inode` and `parent` are
+    /// the victim's and the directory's inodes as read under the same lock.
+    #[allow(clippy::too_many_arguments)]
+    fn front_rmdir(&mut self, dir: u64, name: &[u8], victim: u64, mut inode: Inode, mut parent: Inode, at: Time)
+        -> Result<(), ops::Error>
+    {
+        if inode.mode & 0o170000 != 0o040000 || inode.size != 0 || inode.nlink != 2 {
+            return Err(ops::Error::EINVAL);
+        }
+        super::ops::valid_name(name)?;
+        inode.nlink = 0;
+        inode.ctime = at;
+        parent.size = parent.size.checked_sub(1).ok_or(ops::Error::EIO)?;
+        parent.nlink = parent.nlink.checked_sub(1).ok_or(ops::Error::EIO)?;
+        parent.mtime = at;
+        parent.ctime = at;
+        let key = super::front::Namespace::name_key(dir, name).map_err(|_| ops::Error::ENOMEM)?;
+        let copy = self.copy(name)?;
+        self.front_reserve(1, 2)?;
+        let front = self.front.as_mut().ok_or(ops::Error::EINVAL)?;
+        front.set_name(key, None, 0, 0);
+        front.set_inode(victim, inode);
+        front.set_inode(dir, parent);
+        super::front::counters::add(&super::front::counters::RMDIRS, 1);
+        self.front_defer(Change::Remove { dir, name: copy, directory: true, at });
         Ok(())
     }
     /// Where `ino`'s create sits in the deferred list, when an edit of it
@@ -2812,6 +2853,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
             }
         }
         self.front_cancelled = list.iter().filter(|change| matches!(change, Change::Cancelled)).count();
+        self.front_removes = list.iter().filter(|change| matches!(change, Change::Remove { .. })).count();
         self.front_deferred = Vec::from(list);
         super::front::counters::add(&super::front::counters::MATERIALIZED_CHANGES, applied as u64);
         result?;
@@ -4652,7 +4694,9 @@ impl<W: Wait> MountState<W> {
     /// or when the open generation's grants pass half the space above the
     /// reserve (`open_grants_due`).
     fn front_requests_publication(&self) {
-        if self.files.front_live() >= FRONT_REQUEST || self.open_grants_due() {
+        if self.files.front_live() >= FRONT_REQUEST || self.files.front_removes >= FRONT_REMOVE_REQUEST
+            || self.open_grants_due()
+        {
             cause_count(cause::RQ_FRONT, 1);
             self.signal.requested.store(true, Ordering::Release);
         }
@@ -6130,6 +6174,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     front: front_namespace,
                     front_deferred: Vec::new(),
                     front_cancelled: 0,
+                    front_removes: 0,
                     front_in_flight: false,
                     front_frozen: None,
                     front_frozen_applied: 0,
@@ -6898,7 +6943,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 Err(gate) => _exact = gate,
             }
             self.drain_deferred()?
-        } else if !directory && !staged(dir) {
+        } else if !staged(dir) {
             loop {
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 let mut lap = crate::profile::Lap::start();
@@ -6908,7 +6953,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 };
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 lap.lap(crate::profile::WORK_RE_LOCK);
-                let step = self.front_unlink(state, dir, name, &check)?;
+                let step = if directory {
+                    self.front_rmdir(state, dir, name, &check)?
+                } else {
+                    self.front_unlink(state, dir, name, &check)?
+                };
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 lap.lap(crate::profile::WORK_RE_FRONT);
                 match step {
@@ -7265,6 +7314,86 @@ impl<W: Wait + 'static> BreenFs<W> {
         state.front_requests_publication();
         drop(signal_piece);
         let _finish_piece = piece!(self, Unlink, FrontFinish);
+        let orphan = Self::take_orphan_cache_pin(&mut state, victim);
+        state.forget_unlinked_cache(victim);
+        drop(state);
+        drop(orphan);
+        Ok(FrontStep::Done(Ok(())))
+    }
+    /// An empty directory's rmdir through the front end (DEV-332(3)): the
+    /// overlay takes the name's removal, the directory's nlink 0 and the
+    /// parent's new size, link count and times, the journal its record, and
+    /// the deferred list the `Remove`, so an rmdir after front-end unlinks
+    /// does not apply the deferred list under the mount lock first. The
+    /// checkpoint applies the removal in order after the unlinks that
+    /// emptied the directory. Declined, with the exclusion, for anything but
+    /// an unheld directory with no entries and two links, so the tree path
+    /// keeps its answers (ENOTDIR, ENOTEMPTY, EBUSY) for the rest.
+    fn front_rmdir<'a>(
+        &'a self,
+        mut state: MountGuard<'a, MountState<W>>,
+        dir: u64,
+        name: &[u8],
+        check: &dyn Fn(NodeAttrs, u64, u32) -> Result<(), Errno>,
+    ) -> Result<FrontStep<'a, W>, Errno> {
+        match state.front_admits() {
+            Some(Ok(())) => (),
+            Some(Err(cause)) => {
+                super::front::counters::decline(cause);
+                return Ok(FrontStep::Declined(state));
+            }
+            None => return Ok(FrontStep::Declined(state)),
+        }
+        if state.front_full() {
+            return Ok(FrontStep::Full(state));
+        }
+        state.writable()?;
+        let parent_inode = state.directory_inode(dir)?;
+        let parent = attributes(dir, parent_inode)?;
+        if parent.kind != NodeKind::Directory {
+            return Err(Errno(ENOTDIR));
+        }
+        let victim = match state.files.front_lookup(dir, name) {
+            Ok(victim) => victim,
+            Err(ops::Error::ENOENT) => return Err(Errno(ENOENT)),
+            Err(_) => {
+                super::front::counters::decline(0);
+                return Ok(FrontStep::Declined(state));
+            }
+        };
+        let inode = state.inode(victim)?;
+        if kind(inode.mode)? != NodeKind::Directory || inode.size != 0 || inode.nlink != 2 {
+            super::front::counters::decline(2);
+            return Ok(FrontStep::Declined(state));
+        }
+        check(parent, victim, inode.uid)?;
+        // As the tree path does: the path cache's hold on the name goes
+        // before the held-directory test, which then sees only real holders.
+        state.path_cache.invalidate_name(dir, name, true);
+        if state.nodes.get(&victim).is_some_and(|entry| entry.vnode_count(None) != 0) {
+            super::front::counters::decline(2);
+            return Ok(FrontStep::Declined(state));
+        }
+        state.root_change(dir, &self.inner.root_frozen)?;
+        let grant = {
+            let _reservation = self.inner.costs.span(CostOp::Rmdir, CostPhase::Reservation);
+            match state.front_grant(FRONT_UNLINK_KEYS, &[dir, victim], None, Operation::Rmdir) {
+                Ok(grant) => grant,
+                Err(_) => {
+                    super::front::counters::decline(1);
+                    return Ok(FrontStep::Declined(state));
+                }
+            }
+        };
+        let _edit = self.inner.costs.span(CostOp::Rmdir, CostPhase::Edit);
+        if let Err(error) = state.files.front_rmdir(dir, name, victim, inode, parent_inode, now()) {
+            state.reservations.release(grant);
+            return Err(errno(error));
+        }
+        state.metadata_edits = state.metadata_edits.wrapping_add(1);
+        state.grants.push(grant);
+        state.edited(&[dir, victim], Ok(()))?;
+        state.front_requests_publication();
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
         state.forget_unlinked_cache(victim);
         drop(state);
@@ -9782,6 +9911,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // The freeze runs with no replay pending, so N-1's list has landed.
         *Arc::get_mut(&mut front).ok_or(Errno(EIO))? = core::mem::take(&mut state.files.front_deferred);
         state.files.front_cancelled = 0;
+        state.files.front_removes = 0;
         if !front.is_empty() {
             super::front::counters::add(&super::front::counters::FROZEN_LISTS, 1);
             state.files.front_in_flight = true;

@@ -34,6 +34,8 @@ pub mod counters {
     use core::sync::atomic::{AtomicU64, Ordering};
     pub static CREATES: AtomicU64 = AtomicU64::new(0);
     pub static UNLINKS: AtomicU64 = AtomicU64::new(0);
+    /// Empty directories' rmdirs the front end deferred (DEV-332(3)).
+    pub static RMDIRS: AtomicU64 = AtomicU64::new(0);
     pub static RENAMES: AtomicU64 = AtomicU64::new(0);
     /// Unlinks that cancelled their file's create in the open generation.
     pub static CANCELLED: AtomicU64 = AtomicU64::new(0);

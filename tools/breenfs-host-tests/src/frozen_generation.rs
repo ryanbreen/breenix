@@ -2611,14 +2611,16 @@ fn the_front_end_reports_an_existing_name_before_erofs() {
     assert_eq!(absent, Err(Errno(EROFS)), "an absent name is still refused");
 }
 
-/// DEV-316(3): the rmdir that settles a directory's front-end unlinks
-/// replays them as batches, one tree walk per leaf group of their sorted
-/// keys rather than five walks per unlink, and the tree they leave holds no
-/// name, entry or index of the directory. DEV-329(2): the files are closed
-/// and hold no data, so each unlink deletes its file's items itself; no
-/// orphan is left for the next checkpoint to reclaim.
+/// DEV-316(3): the settle of a directory's front-end unlinks replays them
+/// as batches, one tree walk per leaf group of their sorted keys rather than
+/// five walks per unlink, and the tree they leave holds no name, entry or
+/// index of the directory. DEV-329(2): the files are closed and hold no
+/// data, so each unlink deletes its file's items itself; no orphan is left
+/// for the next checkpoint to reclaim. DEV-332(3): the directory's rmdir
+/// takes the front end and settles nothing, so a mkdir's tree edit is the
+/// settle here.
 #[test]
-fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
+fn a_settle_applies_front_end_unlinks_in_leaf_batches() {
     const FILES: usize = 300;
     let disk = Arc::new(Disk::new(crate::test_image::image()));
     let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
@@ -2638,31 +2640,92 @@ fn rmdir_settles_front_end_unlinks_in_leaf_batches() {
     assert_eq!(fs.inner.state.lock().files.front_live(), FILES, "the front end did not take the unlinks");
     btree::measurement::take_changes();
     btree::measurement::take_publication();
-    let parent = fs.getattr(2).unwrap().attrs;
-    fs.remove(2, b"d", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
+    fs.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    assert_eq!(fs.inner.state.lock().files.front_live(), 0, "the mkdir did not settle the unlinks");
     let walks = btree::measurement::take_changes().len();
     // Stored items each unlink's replay found by point lookup: the name's
     // bucket, its DIR_INDEX item and the victim's inode, read once each
     // (rig check 14; the parent's inode comes from the staged edits).
     let found = btree::measurement::take_publication()[0][0];
-    println!("REMOVAL_BATCH unlinks={FILES} rmdir_walks={walks} point_finds={found}");
-    assert!(walks * 8 < FILES, "the rmdir's settlement took {walks} tree walks for {FILES} unlinks");
+    println!("REMOVAL_BATCH unlinks={FILES} settle_walks={walks} point_finds={found}");
+    assert!(walks * 8 < FILES, "the settlement took {walks} tree walks for {FILES} unlinks");
     assert!(found <= 3 * FILES as u64 + 16, "the settlement found {found} stored items for {FILES} unlinks");
     let objects = |state: &Fs| -> std::collections::BTreeSet<(u64, u8)> {
         state.inner.state.lock().files.files.items().unwrap().into_iter()
             .map(|(key, _)| (key.object, key.item_type)).collect()
     };
     let held = objects(&fs);
-    assert!(!held.iter().any(|&(object, _)| object == dir), "the directory's items survived its rmdir");
     let left = inos.iter().filter(|&&ino| held.iter().any(|&(object, _)| object == ino)).count();
     let orphans = fs.inner.state.lock().files.orphans_held();
     println!("REMOVAL_DIRECT unlinks={FILES} files_left={left} orphans={orphans}");
     assert_eq!((left, orphans), (0, 0), "the settled unlinks of closed, empty files left (files, orphans)");
+    let parent = fs.getattr(2).unwrap().attrs;
+    fs.remove(2, b"d", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
     assert_eq!(fs.lookup(2, b"d").err(), Some(Errno(ENOENT)));
     let visits = btree::measurement::orphan_visits();
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     assert_eq!(btree::measurement::orphan_visits() - visits, 0, "the checkpoint visited an orphan");
+    assert!(!objects(&fs).iter().any(|&(object, _)| object == dir), "the directory's items survived its rmdir");
     assert_eq!(fs.inner.state.lock().files.orphans_held(), 0);
+}
+
+/// DEV-332(3): an empty directory's rmdir after front-end unlinks of its
+/// files takes the front end as well. It applies none of the deferred
+/// unlinks first; the checkpoint applies them and the rmdir together, and
+/// before that the journal alone recovers the removal. Defect caught: an
+/// rmdir that settles the deferred list under the mount lock (about a third
+/// of the rig's walk teardown), or a deferred rmdir the journal loses.
+#[test]
+fn rmdir_after_front_end_unlinks_defers_the_removal() {
+    const FILES: usize = 300;
+    let disk = Arc::new(Disk::new(crate::test_image::image()));
+    let chosen = super::super::recover::recover(disk.as_ref(), true).unwrap();
+    super::super::journal_apply::add_region(disk.as_ref(), chosen, 2048).unwrap().unwrap();
+    let fs = mount(disk.clone(), true, 332_003_011);
+    let attrs = InodeAttrs::new(0o100644, 0, 0);
+    let dir = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    let names: Vec<Vec<u8>> = (0..FILES).map(|i| alloc::format!("f-{i:04}").into_bytes()).collect();
+    let inos: Vec<u64> = names.iter().map(|name| fs.create(dir, name, NewNode::Regular { attrs }).unwrap()).collect();
+    let mut opened = None;
+    fs.create_open(2, b"k", NodeKind::Regular, &|_| Ok(attrs), &mut |p| { opened = Some(p); Ok(()) }).unwrap();
+    let k = opened.unwrap();
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let root_links = fs.getattr(2).unwrap().nlink;
+    for (name, &ino) in names.iter().zip(&inos) {
+        let parent = fs.getattr(dir).unwrap().attrs;
+        fs.remove(dir, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
+    }
+    let parent = fs.getattr(2).unwrap().attrs;
+    fs.remove(2, b"d", Remove { directory: true, expected: dir, owner: 0, parent }).unwrap();
+    {
+        let state = fs.inner.state.lock();
+        assert_eq!(state.files.front_live(), FILES + 1, "the rmdir applied the deferred unlinks");
+        assert!(state.files.files.inode(inos[0]).is_ok(), "the tree lost a file before the checkpoint");
+    }
+    assert_eq!(fs.lookup(2, b"d").err(), Some(Errno(ENOENT)));
+    assert_eq!(fs.getattr(2).unwrap().nlink, root_links - 1, "the root kept the directory's link");
+    // An fsync makes the journal's records durable in order; a crash now
+    // recovers the removal from them.
+    write(&fs, &k, b'K');
+    fs.fsync(&k, false).unwrap();
+    let crashed = BreenFs::mount_writable(Arc::new(Disk::new(disk.image())), Arc::new(BufferCache::new(YieldWait)),
+        332_003_012, 1).unwrap();
+    assert_eq!(crashed.lookup(2, b"d").err(), Some(Errno(ENOENT)), "recovery linked the directory again");
+    assert_eq!(crashed.getattr(2).unwrap().nlink, root_links - 1, "recovery restored the root's link");
+    drop(crashed);
+    // The checkpoint applies the list: no item of the directory or its files
+    // stays, and no orphan.
+    assert_eq!(fs.commit_due(u64::MAX), Ok(true));
+    let held: std::collections::BTreeSet<u64> = fs.inner.state.lock().files.files.items().unwrap().into_iter()
+        .map(|(key, _)| key.object).collect();
+    assert!(!held.contains(&dir), "the directory's items survived the checkpoint");
+    assert!(!inos.iter().any(|ino| held.contains(ino)), "a file's items survived the checkpoint");
+    assert_eq!(fs.inner.state.lock().files.orphans_held(), 0);
+    drop(k);
+    drop(fs);
+    let fs = mount(disk, true, 332_003_013);
+    assert_eq!(fs.lookup(2, b"d").err(), Some(Errno(ENOENT)));
+    assert_eq!(fs.getattr(2).unwrap().nlink, root_links - 1);
 }
 
 /// DEV-318(2): front-end creates settle in batches of one tree walk per
