@@ -21,6 +21,12 @@ pub const SPAN_BYTES: u64 = 2 << 20;
 pub const FLUSH_LIST: usize = 32;
 /// Retired bytes past which a window's pending list is flushed (6.5).
 pub const PENDING_FLUSH_BYTES: u64 = 16 << 20;
+/// Ticks the oldest unmap on a window's pending list may wait before an
+/// idle CPU flushes the list (`Window::flush_due`): 10 ms at x86's 1 ms
+/// tick. Below `PENDING_FLUSH_BYTES` only the `kva-pending` shrinker and a
+/// waiting frame request flushed it, so up to 16 MiB of exited threads'
+/// kernel stacks kept their frames until a later release crossed it (#3696).
+pub const PENDING_FLUSH_TICKS: u64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -153,11 +159,28 @@ fn place_at(
 pub struct Window {
     pub placement: Placement,
     pub extents: Extents,
+    /// The tick the oldest unmap on the pending list was noted at
+    /// (`note_pending`), while the list holds one.
+    pending_since: Option<u64>,
 }
 
 impl Window {
     pub const fn new(placement: Placement, granule: u64) -> Self {
-        Self { placement, extents: Extents::new(granule) }
+        Self { placement, extents: Extents::new(granule), pending_since: None }
+    }
+
+    /// Note at tick `now` that an unmap may have joined the pending list.
+    /// The list's age runs from its oldest unmap, so a later one leaves it.
+    pub fn note_pending(&mut self, now: u64) {
+        if self.pending_since.is_none() && self.extents.retired_bytes() != 0 {
+            self.pending_since = Some(now);
+        }
+    }
+
+    /// Whether at tick `now` the pending list's oldest unmap has waited
+    /// `PENDING_FLUSH_TICKS`.
+    pub fn flush_due(&self, now: u64) -> bool {
+        self.pending_since.is_some_and(|since| now.saturating_sub(since) >= PENDING_FLUSH_TICKS)
     }
 
     /// Make the whole window free. Needs one spare node.
@@ -239,6 +262,7 @@ impl Window {
 
     /// Take the extents awaiting a flush.
     pub fn take_pending(&mut self) -> Batch {
+        self.pending_since = None;
         Batch { retired: self.extents.take_retired() }
     }
 
