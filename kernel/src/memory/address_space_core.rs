@@ -43,7 +43,7 @@ use crate::sync::lock_core::{LockCpu, SpinLock, SpinLockGuard};
 use crate::sync::sleep_lock::{Progress, ProgressEnd, SleepReadGuard, SleepRwLock, SleepWriteGuard};
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// How many times a fault tries the mapping lock before it refaults.
 pub const FAULT_LOCK_TRIES: u32 = 64;
@@ -56,6 +56,11 @@ pub struct AddressSpaceCore<M, T, C: LockCpu> {
     /// The page-table root, readable without a lock (0 until installed).
     root: AtomicU64,
     rows: AtomicUsize,
+    /// Set for good once a second row joins (`add_row`): from then on a CPU
+    /// other than the one running the last row may be dispatching a thread
+    /// onto this space's root, so its retirement waits for the reclaim
+    /// queue's epoch fence.
+    shared: AtomicBool,
     mapping: SleepRwLock<M>,
     /// Moves after each exclusive release of the mapping lock: what a fault
     /// that found the lock held, or a page still being installed, waits on.
@@ -152,6 +157,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
             id,
             root: AtomicU64::new(0),
             rows: AtomicUsize::new(1),
+            shared: AtomicBool::new(false),
             mapping: SleepRwLock::new(mapping),
             changes: Progress::new(),
             tables: SpinLock::new(tables),
@@ -181,7 +187,14 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
 
     /// Another row (a CLONE_VM sibling) runs on this space.
     pub fn add_row(&self) {
+        self.shared.store(true, Ordering::Release);
         self.rows.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Whether a second row has ever run on this space, even one that has
+    /// left it since.
+    pub fn ever_shared(&self) -> bool {
+        self.shared.load(Ordering::Acquire)
     }
 
     /// A row stops running on this space. Returns true for the last row,

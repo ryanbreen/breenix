@@ -1082,12 +1082,25 @@ fn validate_sys_execv_with_frame_releases_process_manager(handlers: &str) -> Res
     let mask = code_mask(body);
     let drops = code_offsets(body, &mask, "drop(manager_guard)");
     let applies = code_offsets(body, &mask, "commit.apply()");
-    let set_next_cr3 = code_offsets(body, &mask, "set_next_cr3(");
+    // DEV-338(2)c: each arm installs the new root through `install_exec_root`,
+    // which writes CR3 itself and clears the pending stub load; it is the
+    // only CR3 install either arm makes.
+    let set_next_cr3 = code_offsets(body, &mask, "install_exec_root(");
+    if !code_offsets(body, &mask, "set_next_cr3(").is_empty() {
+        return Err("sys_execv_with_frame installs a root outside install_exec_root".to_owned());
+    }
+    let install = function_body(handlers, "install_exec_root");
+    let install_mask = code_mask(install);
+    let writes = code_offsets(install, &install_mask, "Cr3::write(");
+    let clears = code_offsets(install, &install_mask, "set_next_cr3(0)");
+    if writes.len() != 1 || clears.len() != 1 || writes[0] > clears[0] {
+        return Err("install_exec_root must write CR3 once, then clear the pending stub load".to_owned());
+    }
 
     for (label, count) in [
         ("drop(manager_guard)", drops.len()),
         ("commit.apply()", applies.len()),
-        ("set_next_cr3(", set_next_cr3.len()),
+        ("install_exec_root(", set_next_cr3.len()),
     ] {
         if count != 2 {
             return Err(format!(

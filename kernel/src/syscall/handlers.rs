@@ -209,8 +209,9 @@ pub fn sys_exit(exit_code: i32) -> SyscallResult {
             super::futex::futex_wake_cleared_tid(tg_id, tid_addr);
         }
 
-        // Handle thread exit through ProcessScheduler
-        crate::task::process_task::ProcessScheduler::handle_thread_exit(thread_id, exit_code);
+        // The calling thread's own exit, in its system call: its address
+        // space is retired before its parent can reap it.
+        crate::task::process_task::ProcessScheduler::handle_own_exit(thread_id, exit_code);
 
         // Mark current thread as terminated
         crate::task::scheduler::with_current(|scheduler| {
@@ -1861,6 +1862,54 @@ fn load_elf_from_ext2(
 ///   ...
 ///   argv[n] -> NULL (end of array)
 ///
+/// Load an exec's new page-table root on this CPU now, and make it the root
+/// the system call's return restores (`saved_process_cr3`). The CPU then has
+/// left the roots the exec superseded, so they can be retired before the
+/// return (`retire_superseded_roots`); deferring the load to the return stub
+/// (`next_cr3`) would keep the old root in CR3 until then. One CR3 write, as
+/// before: the stub restores `saved_process_cr3` only when CR3 differs.
+#[cfg(target_arch = "x86_64")]
+fn install_exec_root(new_cr3: u64) {
+    use x86_64::registers::control::{Cr3, Cr3Flags};
+    use x86_64::structures::paging::PhysFrame;
+    use x86_64::PhysAddr;
+
+    crate::memory::tlb::note_root_load(new_cr3);
+    // SAFETY: the committed root is a `ProcessPageTable` root, which maps the
+    // kernel half this code runs on, and its user half is the new image this
+    // thread runs next.
+    unsafe {
+        Cr3::write(PhysFrame::containing_address(PhysAddr::new(new_cr3)), Cr3Flags::empty());
+        core::arch::asm!(
+            "mov gs:[80], {}",
+            in(reg) new_cr3,
+            options(nostack, preserves_flags)
+        );
+    }
+    crate::per_cpu::set_next_cr3(0);
+}
+
+/// Retire the roots a committed exec superseded here, in the exec, when
+/// `retire_now_or_queue` finds that no CPU still holds them; otherwise queue
+/// them into the room reserved before the commit. Called once the commit's
+/// masked section has ended, with no lock held.
+#[cfg(target_arch = "x86_64")]
+fn retire_superseded_roots(
+    superseded: Option<crate::task::process_task::PendingProcessReclaim>,
+    thread_id: u64,
+    room: Option<crate::task::process_task::ReclaimRoom>,
+) {
+    if let Some(reclaim) = superseded.and_then(|reclaim| {
+        crate::task::process_task::retire_now_or_queue(
+            reclaim,
+            thread_id,
+            crate::task::process_task::RetireOrigin::Exec,
+        )
+    }) {
+        crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, room);
+    }
+}
+
 /// Returns: Never returns on success (frame is modified to jump to new program)
 /// Returns: Error code on failure
 #[cfg(target_arch = "x86_64")]
@@ -1873,6 +1922,9 @@ pub fn sys_execv_with_frame(
     // The FD_CLOEXEC descriptors a committed exec closed, closed as the
     // last step, outside PROCESS_MANAGER.
     let mut closed: Option<crate::ipc::fd::DeferredFdCloses> = None;
+    // The roots a committed exec superseded, retired or queued once the
+    // commit's masked section has ended (`retire_superseded_roots`).
+    let mut superseded_roots: Option<crate::task::process_task::PendingProcessReclaim> = None;
     // IMPORTANT: Do NOT wrap the entire function in without_interrupts()!
     // ELF loading from ext2 filesystem requires interrupts for VirtIO I/O.
     // Only the final frame manipulation needs to be interrupt-safe.
@@ -2063,20 +2115,12 @@ pub fn sys_execv_with_frame(
             frame.r15 = 0;
 
             // Set up CR3 for the new process page table, off the commit receipt.
-            log::debug!("sys_execv: Setting next_cr3 to {:#x}", new_cr3);
-            unsafe {
-                crate::per_cpu::set_next_cr3(new_cr3);
-                core::arch::asm!(
-                    "mov gs:[80], {}",
-                    in(reg) new_cr3,
-                    options(nostack, preserves_flags)
-                );
-            }
+            log::debug!("sys_execv: installing root {:#x}", new_cr3);
+            install_exec_root(new_cr3);
 
-            // The roots exec superseded retire once no CPU can still walk them.
-            if let Some(reclaim) = superseded.and_then(|mut receipt| receipt.take_contents()) {
-                crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
-            }
+            // The roots exec superseded retire once no CPU can still walk
+            // them, after this masked section (`retire_superseded_roots`).
+            superseded_roots = superseded.and_then(|mut receipt| receipt.take_contents());
 
             log::debug!(
                 "sys_execv: Frame updated - RIP={:#x}, RSP={:#x}",
@@ -2089,14 +2133,18 @@ pub fn sys_execv_with_frame(
         });
         // The room the commit takes is made before the other threads are
         // ended; past that kill a refusal ends the process (DEV-98(2)).
-        let result = match super::exec_point::run(
+        let result = super::exec_point::run(
             current_pid,
             |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
             |pid, room| super::exec::kill_other_threads(pid, room),
             |pid| super::exec::wait_for_other_threads(pid),
             attempt,
             |pid| super::exec::end_exec_past_point_of_no_return(pid, reclaim_room.take()),
-        ) {
+        );
+        // Only a commit sets the superseded roots, so whatever `run` returns
+        // they are retired or queued here.
+        retire_superseded_roots(superseded_roots.take(), current_thread_id, reclaim_room.take());
+        let result = match result {
             Ok(result) => result,
             Err(errno) => return SyscallResult::Err(errno),
         };
@@ -2272,20 +2320,12 @@ pub fn sys_execv_with_frame(
 
             // Set up CR3 for the new process page table, off the commit receipt (K3: never
             // read the process manager after drop).
-            log::debug!("sys_execv: Setting next_cr3 to {:#x}", new_cr3);
-            unsafe {
-                crate::per_cpu::set_next_cr3(new_cr3);
-                core::arch::asm!(
-                    "mov gs:[80], {}",
-                    in(reg) new_cr3,
-                    options(nostack, preserves_flags)
-                );
-            }
+            log::debug!("sys_execv: installing root {:#x}", new_cr3);
+            install_exec_root(new_cr3);
 
-            // The roots exec superseded retire once no CPU can still walk them.
-            if let Some(reclaim) = superseded.and_then(|mut receipt| receipt.take_contents()) {
-                crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
-            }
+            // The roots exec superseded retire once no CPU can still walk
+            // them, after this masked section (`retire_superseded_roots`).
+            superseded_roots = superseded.and_then(|mut receipt| receipt.take_contents());
 
             log::debug!(
                 "sys_execv: Frame updated - RIP={:#x}, RSP={:#x}",
@@ -2298,14 +2338,18 @@ pub fn sys_execv_with_frame(
         });
         // The room the commit takes is made before the other threads are
         // ended; past that kill a refusal ends the process (DEV-98(2)).
-        let result = match super::exec_point::run(
+        let result = super::exec_point::run(
             current_pid,
             |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
             |pid, room| super::exec::kill_other_threads(pid, room),
             |pid| super::exec::wait_for_other_threads(pid),
             attempt,
             |pid| super::exec::end_exec_past_point_of_no_return(pid, reclaim_room.take()),
-        ) {
+        );
+        // Only a commit sets the superseded roots, so whatever `run` returns
+        // they are retired or queued here.
+        retire_superseded_roots(superseded_roots.take(), current_thread_id, reclaim_room.take());
+        let result = match result {
             Ok(result) => result,
             Err(errno) => return SyscallResult::Err(errno),
         };

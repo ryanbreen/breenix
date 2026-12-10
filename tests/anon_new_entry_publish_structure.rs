@@ -58,6 +58,21 @@ fn the_zero_fill_publishes_new_entries_with_barriers_on_arm64() {
     assert!(!arm64.contains("tlbi") && !arm64.contains("tlb::"), "ARM64 publish invalidates:\n{arm64}");
 }
 
+/// DEV-338(2)d: on x86-64 the publish invalidates nothing. The Intel SDM
+/// (Vol. 3A, 4.10.4.3, "Optional Invalidation"): a change of the P flag from
+/// 0 to 1 needs no invalidation, because no TLB or paging-structure cache
+/// entry is created from an entry whose P flag is 0. Main ran `invlpg` per
+/// page here (`flush_new_mapping`).
+/// claim-lint:ok: Intel SDM Vol. 3A 4.10.4.3, quoted in kernel/src/memory/anon_map.rs at `publish_new_entries`.
+#[test]
+fn the_zero_fill_publishes_new_entries_without_invalidation_on_x86() {
+    let anon = code(&source("kernel/src/memory/anon_map.rs"));
+    let x86 = item(&anon, "#[cfg(target_arch = \"x86_64\")]\nfn publish_new_entries(");
+    for invalidation in ["flush_new_mapping", "flush_tlb", "tlb::", "invlpg", "Cr3"] {
+        assert!(!x86.contains(invalidation), "x86 publish invalidates ({invalidation}):\n{x86}");
+    }
+}
+
 #[test]
 fn the_fill_flushes_only_after_an_install_over_an_absent_entry() {
     let fill = code(&source("kernel/src/memory/fault_ahead.rs"));
