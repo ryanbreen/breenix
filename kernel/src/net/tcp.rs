@@ -3660,10 +3660,13 @@ fn handle_tcp_for_connection<'a>(
     // timer would stall it for the whole delay (an SSH key exchange lost
     // ~9 ms per connection). Full-sized segments, a bulk stream, keep the
     // delay. This end negotiates no TCP timestamps, so a full-sized peer
-    // segment carries exactly the MSS. x86-64 leads this change (the server
-    // effort); the ARM64 catch-up drops the architecture condition.
+    // segment carries exactly the MSS this end advertised (`recv_mss`); the
+    // peer's own MSS (`mss`) bounds the other direction. x86-64 leads this
+    // change (the server effort); the ARM64 catch-up drops the architecture
+    // condition.
     let in_order = !had_gap && seq == start && advanced as usize == payload.len();
-    let full_sized = !cfg!(any(target_arch = "x86_64", test)) || payload.len() >= usize::from(conn.mss);
+    let full_sized =
+        !cfg!(any(target_arch = "x86_64", test)) || payload.len() >= usize::from(conn.recv_mss);
     if in_order
         && full_sized
         && segments < 2

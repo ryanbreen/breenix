@@ -30,6 +30,22 @@ fn a_short_segment_is_acknowledged_at_once() {
     }
 }
 
+/// "Short" is measured against the MSS this end advertised, which bounds the
+/// peer's segments, not the peer's own MSS, which bounds ours: a peer offering
+/// 896 may still send up to 1460, and its 912-byte segment is short.
+#[test]
+fn a_short_segment_is_short_against_the_mss_this_end_advertised() {
+    let _serial = harness::lock(9_020_000);
+    let mut flow = Flow::open(40903, 896, false);
+    flow.sent();
+
+    flow.send(912);
+    let acks: Vec<u32> = flow.sent().iter().map(|ack| ack.ack).collect();
+    let next = flow.peer_next();
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    assert_eq!(acks, vec![next], "a 912-byte segment under a 1460-byte receive MSS is ACKed at once");
+}
+
 #[test]
 fn a_lone_full_sized_segment_still_waits_for_the_delayed_ack_timer() {
     let _serial = harness::lock(9_010_000);
