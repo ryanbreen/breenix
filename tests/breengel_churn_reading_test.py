@@ -149,7 +149,7 @@ names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "m
                       "class_changes", "slab_site", "sample_point", "slab_kinds", "release_stamp_counts",
                       "same_slab_pages", "slab_page_words", "slab_class_pages", "report_bytes",
                       "same_frame_sites", "site_frame_words", "cow_site", "status_cow_copies",
-                      "measurer_copies", "moved_note", "note_moved"]
+                      "measurer_copies", "moved_note", "note_moved", "reclaim_settled"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
 # The most VALUE and WAIT records a case process prints; the rest are dropped.
@@ -212,6 +212,10 @@ thread_local! {
     /// and its runner counted (`CowCopies:`).
     static COW_KEPT: Cell<i64> = const { Cell::new(0) };
     static COPIES: Cell<i64> = const { Cell::new(0) };
+    /// `reclaiming`: the retirement receipts still outstanding (one until the drain ends),
+    /// and the CoW copies the exited process's drain has freed so far.
+    static RECLAIM_LEFT: Cell<u32> = const { Cell::new(0) };
+    static TORN_COPIES: Cell<i64> = const { Cell::new(0) };
     /// Everything the case read of memory, in order: each op 6 answer, MemFree sample and
     /// report, as the case received it (DEV-166(3): a clean run and its leak twin compared).
     static OBSERVED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -312,7 +316,7 @@ struct Scenario {
     owned_until_report: bool, owned_after_report: bool, owned_free_at: u64, owned_leak_at: u64,
     free_baseline_late: bool, slab_return_before_report: bool, census_cancel: bool, arena_rows: usize,
     teardowns: bool, reclaimed_first_half: bool, leak_after_stamp: bool,
-    copies_kept: i64, copies_counted: i64, copy_at_release: u32,
+    copies_kept: i64, copies_counted: i64, copy_at_release: u32, reclaiming: u32,
 }
 impl Scenario {
     const CLEAN: Scenario = Scenario {
@@ -323,7 +327,7 @@ impl Scenario {
         owned_until_report: false, owned_after_report: false, owned_free_at: 0, owned_leak_at: 0,
         free_baseline_late: false, slab_return_before_report: false, census_cancel: false, arena_rows: 0,
         teardowns: false, reclaimed_first_half: false, leak_after_stamp: false,
-        copies_kept: 0, copies_counted: 0, copy_at_release: u32::MAX,
+        copies_kept: 0, copies_counted: 0, copy_at_release: u32::MAX, reclaiming: 0,
     };
 }
 
@@ -449,6 +453,13 @@ fn vm_size() -> Result<u64, String> { Ok(1 << 30) }
 /// (`/proc/<parent pid>/status`, 2 plus the scenario's counted copies), each with its
 /// `CowCopies:` row. Another path is an error.
 fn proc_into(path: &str, buf: &mut [u8]) -> Result<usize, String> {
+    if path == "/proc/breenix/reclaim" {
+        let left = RECLAIM_LEFT.with(|c| { let n = c.get(); c.set(n.saturating_sub(1)); n });
+        let text = format!("outstanding {}\n", u32::from(left > 0)).into_bytes();
+        if text.len() > buf.len() { return Err(format!("{path} is larger than its buffer")); }
+        buf[..text.len()].copy_from_slice(&text);
+        return Ok(text.len());
+    }
     let copies = if path == "/proc/self/status" {
         5
     } else if path == format!("/proc/{}/status", std::os::unix::process::parent_id()) {
@@ -514,7 +525,12 @@ fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
     // `teardowns`: the page-table site's mapped frames and the process owner's count move
     // between any two reports; the site's frames do not.
     let torn = if s.teardowns { FRAMES_READS.with(|c| c.get()) } else { 0 };
-    let cow = 3 + COW_KEPT.with(|c| c.get());
+    if RECLAIM_LEFT.with(|c| c.get()) > 0 {
+        TORN_COPIES.with(|c| c.set(c.get() + 1));
+        FREE.with(|f| f.set(f.get() + 4));
+    }
+    let draining = if s.reclaiming > 0 { 40 - TORN_COPIES.with(|c| c.get()).min(40) } else { 0 };
+    let cow = 3 + draining + COW_KEPT.with(|c| c.get());
     let mut text = format!("owner process {}\nsite {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n\
                             site {tables} {torn} 0 memory/paging.rs:77\nsite {cow} {cow} 0 memory/cow_stats.rs:30\n", 50 + torn).into_bytes();
     text.resize(s.report_bytes.max(text.len()), b' ');
@@ -665,6 +681,8 @@ fn run(s: Scenario) -> CaseResult {
     LATE_LEAKED.with(|c| c.set(false));
     COW_KEPT.with(|c| c.set(0));
     COPIES.with(|c| c.set(0));
+    RECLAIM_LEFT.with(|c| c.set(s.reclaiming));
+    TORN_COPIES.with(|c| c.set(0));
     OBSERVED.with(|o| o.borrow_mut().clear());
     VALUES.with(|v| v.borrow_mut().clear());
     // A `slab_return_before_report` slab is held from the start.
@@ -1009,6 +1027,20 @@ fn teardowns_between_two_frames_reads_pass() {
     if let Err(e) = run(s) {
         panic!("100 cycles that retain nothing failed beside teardowns that moved only mapped counts: {e:?}");
     }
+}
+
+/// R240 boot 20261210T201140Z: the case before churn exited, and its receipt's drain was
+/// still freeing that process's copy-on-write copies when the first point sampled. Each
+/// frames report saw the copy site fall and MemFree rise, so no try held still. The case
+/// waits for the outstanding receipts first, as the suite's memory reading does; nothing
+/// is kept, so it passes. Red before `reclaim_settled`: 16 tries that never held still.
+#[test]
+fn a_draining_exit_receipt_is_waited_for() {
+    let s = Scenario { reclaiming: 30, ..Scenario::CLEAN };
+    if let Err(e) = run(s) {
+        panic!("100 cycles that retain nothing failed while an earlier exit's receipt drained: {e:?}");
+    }
+    assert_eq!(RECLAIM_LEFT.with(|c| c.get()), 0, "the case sampled before the receipt settled");
 }
 
 /// The review of e4a8b6b46, Major 3: a class empty at the baseline holds 25 live objects

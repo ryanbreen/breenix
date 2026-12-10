@@ -1049,6 +1049,14 @@ fn windows_capture_across_destroy() -> CaseResult {
     for r in 0..3 {
         round(r)?;
     }
+    // The frames and kmem reports just outside the MemFree reads, for a failure to say
+    // what moved; their buffers are reserved before both.
+    let kmem_bytes = report_bytes(kmem_into).cite("17.3")?;
+    let mut sites = [(); 2].map(|_| vec![0xA5u8; 1 << 16]);
+    let mut slabs = [(); 2].map(|_| vec![0xA5u8; (2 * kmem_bytes).max(1 << 14)]);
+    let mut moved = String::with_capacity(160);
+    let sites_before = frames_into(&mut sites[0]).cite("17.3")?;
+    let slabs_before = kmem_into(&mut slabs[0]).cite("17.3")?;
     let _ = mem_free_kb();
     let free_before = mem_free_kb().cite("17.3")?;
     let mut outcome_of_rounds = Ok(());
@@ -1059,13 +1067,20 @@ fn windows_capture_across_destroy() -> CaseResult {
         }
     }
     let free_after = mem_free_kb().cite("17.3")?;
+    let sites_after = frames_into(&mut sites[1]).cite("17.3")?;
+    let slabs_after = kmem_into(&mut slabs[1]).cite("17.3")?;
     let _ = libbreenix::test_control::disarm_all();
     drop(to_reader);
     let _ = reader.join();
     outcome_of_rounds?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
+    if free_after + 64 < free_before {
+        note_moved(&mut moved, true, &sites[0][..sites_before], &sites[1][..sites_after]);
+        note_moved(&mut moved, false, &slabs[0][..slabs_before], &slabs[1][..slabs_after]);
+    }
     ensure(free_after + 64 >= free_before, "17.3", format!(
-        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free; the buffers are freed when the copy ends", free_before - free_after))?;
+        "after 20 windows of 2 MiB were destroyed under captures, {} kB fewer are free (first moved:{moved}); the buffers \
+         are freed when the copy ends", free_before.saturating_sub(free_after)))?;
     capture_across_resize()
 }
 
@@ -1653,6 +1668,7 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
     let mut moved = String::with_capacity(160);
     releases(3, kmem)?;
     for try_number in 1..=POINT_TRIES {
+        reclaim_settled()?;
         let copies_first = measurer_copies(status_paths, status)?;
         let free_first = mem_free_kb()?;
         let frames_read = frames_into(frames)?;
@@ -1688,6 +1704,30 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
     Err(format!(
         "not still in {POINT_TRIES} tries (last moved:{moved}): the frames and kmem reports across two reads, with MemFree \
          and the copies counted"))
+}
+
+/// Wait, 1 ms at a time for up to 2 s, until no retirement receipt is outstanding
+/// (`/proc/breenix/reclaim`). An exited process's frames go back through its receipt's
+/// drain after the reap, so the case before this one can still be freeing them; the suite's
+/// memory reading waits for the same (`suite_memory::settled`).
+fn reclaim_settled() -> Result<(), String> {
+    const RECLAIM_WAIT_MS: u64 = 2_000;
+    let mut row = [0u8; 64];
+    let start = now_ms();
+    loop {
+        let n = proc_into("/proc/breenix/reclaim", &mut row)?;
+        let outstanding = core::str::from_utf8(&row[..n]).ok()
+            .and_then(|text| text.trim().strip_prefix("outstanding "))
+            .and_then(|count| count.parse::<u64>().ok())
+            .ok_or_else(|| format!("/proc/breenix/reclaim has no outstanding count: {:?}", String::from_utf8_lossy(&row[..n])))?;
+        if outstanding == 0 {
+            return Ok(());
+        }
+        if since(start) >= RECLAIM_WAIT_MS {
+            return Err(format!("{outstanding} retirement receipt(s) still outstanding after {RECLAIM_WAIT_MS} ms"));
+        }
+        let _ = time::sleep_ms(1);
+    }
 }
 
 /// Append `text` to `moved` within the capacity `sample_point` reserved, dropping what
