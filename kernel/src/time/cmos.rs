@@ -35,7 +35,8 @@ pub(crate) fn snapshot(mut read: impl FnMut(u8) -> u8) -> Option<[u8; 7]> {
 /// update cycle starts for at least 244 us (MC146818A, register A). An update that
 /// completes between the two reads leaves seconds and minutes each true when read; if
 /// it wrapped the seconds, the minute differs from the cached one and `advance_cached`
-/// refuses the pair.
+/// refuses the pair. The pair is true only if both reads end inside those 244 us;
+/// `attempt` measures that and otherwise takes a full snapshot.
 pub(crate) fn live_time(mut read: impl FnMut(u8) -> u8) -> Option<(u8, u8)> {
     if read(STATUS_A) & UIP != 0 {
         return None;
@@ -114,7 +115,7 @@ pub(crate) struct Cached {
 pub(crate) struct Timing {
     /// 244 us: after a status A read with UIP clear, no update cycle starts for at
     /// least this long (MC146818A, register A), so the RTC still shows the calendar
-    /// read then. A value of 0 turns the reuse off.
+    /// read then. A value of 0 turns the reuse and the live seconds/minutes pair off.
     pub(crate) quiet: u64,
     /// A reading whose accesses span this long is refused, and a cached calendar
     /// older than this is read again whole.
@@ -146,7 +147,13 @@ pub(crate) fn attempt(
         Some(cached) if before.wrapping_sub(cached.sampled) < timing.quiet => return Some(cached.raw),
         Some(cached) if before.wrapping_sub(cached.sampled) < timing.budget => {
             live_time(&mut read).and_then(|(second, minute)| {
-                let age = now().wrapping_sub(cached.sampled);
+                let read_at = now();
+                // A stall that ends the pair outside the quiet window may have put it
+                // inside the update, when the calendar bytes are undefined.
+                if read_at.wrapping_sub(before) >= timing.quiet {
+                    return snapshot(&mut read);
+                }
+                let age = read_at.wrapping_sub(cached.sampled);
                 advance_cached(cached.raw, second, minute, age, timing.budget)
                     .or_else(|| snapshot(&mut read))
             })
@@ -437,6 +444,33 @@ mod tests {
                 poll_back_to_back(cost, phase);
             }
         }
+    }
+
+    #[test]
+    fn a_stall_after_the_uip_read_never_publishes_calendar_bytes_read_during_the_update() {
+        // Status A reads clear 1 us before UIP rises, then a 550 us stall pushes the
+        // seconds and minutes reads into the update, when the calendar RAM is
+        // disconnected (MC146818A register A; Intel C240 28.5.1) and its bytes are
+        // undefined: here they look valid and one second ahead of the cache.
+        let timing = Timing { quiet: UIP_LEAD, budget: SECOND / 2, gap: 100_000, timeout: SECOND / 100 };
+        let mut cache = Some(Cached { raw: [10, 7, 8, 10, 12, 26, 6], sampled: 0 });
+        let now = core::cell::Cell::new(300_000);
+        let raw = attempt(&mut cache, &timing, &mut || now.get(), |reg| {
+            let t = now.get();
+            match reg {
+                STATUS_A => {
+                    now.set(t + 550_000);
+                    if (301_000..2_773_000).contains(&t) { UIP | 0x26 } else { 0x26 }
+                }
+                SECONDS | MINUTES => {
+                    assert!((789_000..2_773_000).contains(&t));
+                    now.set(t + 28_000);
+                    if reg == SECONDS { 11 } else { 7 }
+                }
+                _ => panic!("unexpected register {reg:#x}"),
+            }
+        });
+        assert_eq!(raw, None);
     }
 
     #[test]
