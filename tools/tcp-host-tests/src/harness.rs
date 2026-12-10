@@ -363,7 +363,32 @@ impl Flow {
         self.deliver_payload(seq, ack, flags, options, &[], 0);
     }
 
+    /// The peer's in-order segments of `lens` bytes, taken in one receive
+    /// pass: deferred output runs once, after the last, as the x86-64 receive
+    /// drain runs it.
+    pub fn send_pass(&mut self, lens: &[usize]) {
+        for &len in lens {
+            let payload = vec![0xa5; len];
+            self.handle_payload(self.peer_seq, self.data_start, ACK | PSH, &[], &payload, 0);
+            self.peer_seq = self.peer_seq.wrapping_add(len as u32);
+        }
+        tcp::drain_deferred_tx();
+    }
+
     fn deliver_payload(
+        &self,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        options: &[u8],
+        payload: &[u8],
+        urgent: u16,
+    ) {
+        self.handle_payload(seq, ack, flags, options, payload, urgent);
+        tcp::drain_deferred_tx();
+    }
+
+    fn handle_payload(
         &self,
         seq: u32,
         ack: u32,
@@ -392,7 +417,6 @@ impl Flow {
             payload: &segment,
         };
         tcp::handle_tcp(&ip, segment.as_slice());
-        tcp::drain_deferred_tx();
     }
 }
 
