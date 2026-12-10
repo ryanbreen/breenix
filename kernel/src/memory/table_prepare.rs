@@ -114,3 +114,44 @@ fn make<O: BuildOps>(ops: &mut O, table: O::Table, level: u8, range: Range<u64>)
 pub fn build<O: BuildOps>(ops: &mut O, root: O::Table, range: Range<u64>) {
     make(ops, root, ROOT_LEVEL, range);
 }
+
+/// The last-level table `address` maps through under `root`, or `None` if an
+/// entry above it is absent or one the address space may not build under.
+pub fn last_level<O: BuildOps>(ops: &O, root: O::Table, address: u64) -> Option<O::Table> {
+    let mut table = root;
+    for level in (1..=ROOT_LEVEL).rev() {
+        table = match ops.child(table, level, index(address, level)) {
+            Child::Table(child) => child,
+            Child::Absent | Child::Blocked => return None,
+        };
+    }
+    Some(table)
+}
+
+/// The last-level table of the last span a run of mappings walked to, so the
+/// next mapping in that span (one last-level table's reach, 2 MiB) finds its
+/// entry without a walk. A fork's copy maps its parent's pages in address
+/// order, so most pages fall in the span before them.
+pub struct LeafSpan<T> {
+    cached: Option<(u64, T)>,
+}
+
+impl<T: Copy> LeafSpan<T> {
+    pub const fn new() -> Self {
+        Self { cached: None }
+    }
+
+    /// The table and entry index for `address`, if it lies in the span.
+    pub fn slot(&self, address: u64) -> Option<(T, usize)> {
+        match self.cached {
+            Some((base, table)) if address & !(span(1) - 1) == base => Some((table, index(address, 0))),
+            _ => None,
+        }
+    }
+
+    /// Keep `table`, the walk's answer for `address`, for its span; a walk
+    /// that found none forgets the span.
+    pub fn remember(&mut self, address: u64, table: Option<T>) {
+        self.cached = table.map(|table| (address & !(span(1) - 1), table));
+    }
+}

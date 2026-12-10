@@ -722,6 +722,22 @@ const AUDIT_ENTRIES_PER_FRAME: u32 = 1024;
 
 /// `table_prepare` over an address space's tree: tables are linked from
 /// frames taken, with room to record them, before the build starts.
+/// A fork copy's run of `map_copied_leaf` calls into one child table: the
+/// last-level span it last walked to, and whether a descriptor was written
+/// without its barrier (`finish_copied_leaves`).
+#[cfg(target_arch = "aarch64")]
+pub(crate) struct CopiedLeaves {
+    span: crate::memory::table_prepare::LeafSpan<PhysAddr>,
+    written: bool,
+}
+
+#[cfg(target_arch = "aarch64")]
+impl CopiedLeaves {
+    pub(crate) const fn new() -> Self {
+        Self { span: crate::memory::table_prepare::LeafSpan::new(), written: false }
+    }
+}
+
 struct PrepareTables<'a> {
     table: &'a mut ProcessPageTable,
     frames: Vec<FrameLease>,
@@ -1799,6 +1815,82 @@ impl ProcessPageTable {
                     };
                     Err(error_msg)
                 }
+            }
+        }
+    }
+
+    /// `map_page` for a fork's copy into this, the child's unpublished table,
+    /// which maps the parent's pages in address order. A user page in the
+    /// span of the last-level table the copy last walked to is written
+    /// straight into its empty descriptor, with the custody record
+    /// `map_page` makes, and without `map_page`'s table walks; the barrier
+    /// that makes the descriptors visible to a table walker is issued once,
+    /// by `finish_copied_leaves`, before the table can be published. Any other
+    /// page, or one whose descriptor is not empty, goes through `map_page`,
+    /// which then names the span for the pages after it.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn map_copied_leaf(
+        &mut self,
+        copied: &mut CopiedLeaves,
+        page: Page<Size4KiB>,
+        frame: PhysFrame<Size4KiB>,
+        flags: PageTableFlags,
+    ) -> Result<(), &'static str> {
+        let page_addr = page.start_address().as_u64();
+        let user_page =
+            flags.contains(PageTableFlags::USER_ACCESSIBLE) && page_addr < USER_STACK_REGION_END;
+        if let (true, Some((table, index))) = (user_page, copied.span.slot(page_addr)) {
+            self.assert_not_copying();
+            // SAFETY: `table` is the last-level table of this address space
+            // that `last_level` walked to from its own root, through slots it
+            // owns, and the copy neither unlinks nor frees tables.
+            let descriptor = &(unsafe { descriptors(table) })[index];
+            if descriptor.load(Ordering::Relaxed) == 0 {
+                if self.leaves.search(page_addr).is_some() {
+                    crate::trace_count!(
+                        crate::tracing::providers::teardown::LEAF_CUSTODY_REFUSED
+                    );
+                    return Err("Leaf custody record exists without a mapped descriptor");
+                }
+                self.leaves.try_reserve_page(page_addr)?;
+                let mapping = match acquire_leaf_mapping(frame)? {
+                    LeafMappingClass::Owned => LeafMapping::Owned,
+                    LeafMappingClass::External => LeafMapping::External,
+                };
+                let recorded = self.leaves.insert(LeafRecord {
+                    page: page_addr,
+                    mapping,
+                });
+                debug_assert!(recorded, "leaf custody chunk reserved above");
+                let mut entry = PageTableEntry::new();
+                entry.set_frame(frame, flags);
+                descriptor.store(descriptor_value(entry), Ordering::Relaxed);
+                copied.written = true;
+                self.leaves.released = false;
+                crate::trace_count!(crate::tracing::providers::teardown::LEAF_MAPPINGS_RECORDED);
+                return Ok(());
+            }
+        }
+        self.map_page(page, frame, flags)?;
+        if user_page {
+            let root = self.level_4_frame.start_address();
+            let table = crate::memory::table_prepare::last_level(
+                &PrepareTables { table: self, frames: Vec::new() },
+                root,
+                page_addr,
+            );
+            copied.span.remember(page_addr, table);
+        }
+        Ok(())
+    }
+
+    /// Make the descriptors `map_copied_leaf` wrote visible to a table walker.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn finish_copied_leaves(&self, copied: CopiedLeaves) {
+        if copied.written {
+            // SAFETY: a barrier only.
+            unsafe {
+                core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
             }
         }
     }

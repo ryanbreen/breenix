@@ -178,7 +178,11 @@ pub fn setup_cow_pages_with_vmas(
     skip: &[(u64, u64)],
 ) -> Result<usize, &'static str> {
     let mut pages_shared = 0;
-    parent_page_table.share_user_leaves(|virt_addr, phys_addr, flags| {
+    // The child's table is unpublished, so its descriptors are written in
+    // the walk's order with one barrier at the end (`map_copied_leaf`).
+    #[cfg(target_arch = "aarch64")]
+    let mut copied = crate::memory::process_memory::CopiedLeaves::new();
+    let shared = parent_page_table.share_user_leaves(|virt_addr, phys_addr, flags| {
         // Only process user-accessible pages
         if !flags.contains(PageTableFlags::USER_ACCESSIBLE) {
             return Ok(None);
@@ -201,13 +205,17 @@ pub fn setup_cow_pages_with_vmas(
 
         let page = Page::<Size4KiB>::containing_address(virt_addr);
         let frame = PhysFrame::containing_address(phys_addr);
+        let mut map = |flags| {
+            #[cfg(target_arch = "aarch64")]
+            return child_page_table.map_copied_leaf(&mut copied, page, frame, flags);
+            #[cfg(not(target_arch = "aarch64"))]
+            child_page_table.map_page(page, frame, flags)
+        };
 
         // MAP_SHARED pages: share directly with full write permissions preserved.
         // Both parent and child write to the SAME physical frame — no CoW.
         if is_in_shared_vma(virt_addr, vmas) {
-            child_page_table
-                .map_page(page, frame, flags)
-                .map_err(|_| "Failed to share MAP_SHARED page")?;
+            map(flags).map_err(|_| "Failed to share MAP_SHARED page")?;
             pages_shared += 1;
             return Ok(None);
         }
@@ -217,21 +225,20 @@ pub fn setup_cow_pages_with_vmas(
             // maps the frame first; the walk then write-protects the parent's
             // descriptor and flushes the parent's translations of it.
             let cow_flags = make_cow_flags(flags);
-            child_page_table
-                .map_page(page, frame, cow_flags)
-                .map_err(|_| "Failed to map CoW page in child")?;
+            map(cow_flags).map_err(|_| "Failed to map CoW page in child")?;
             pages_shared += 1;
             return Ok(Some(cow_flags));
         }
 
         // Read-only page (e.g., code) - share directly without CoW flag
         // These pages can never be written, so no fault handling needed
-        child_page_table
-            .map_page(page, frame, flags)
-            .map_err(|_| "Failed to share read-only page")?;
+        map(flags).map_err(|_| "Failed to share read-only page")?;
         pages_shared += 1;
         Ok(None)
-    })?;
+    });
+    #[cfg(target_arch = "aarch64")]
+    child_page_table.finish_copied_leaves(copied);
+    shared?;
     Ok(pages_shared)
 }
 

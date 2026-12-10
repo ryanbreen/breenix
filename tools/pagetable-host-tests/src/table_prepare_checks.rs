@@ -1,6 +1,6 @@
 //! `table_prepare`: the count `missing` gives is exactly what `build` makes,
 //! so a caller that takes that many frames first has enough for the build.
-use crate::table_prepare::{build, missing, BuildOps, Blocked, Child};
+use crate::table_prepare::{build, last_level, missing, BuildOps, Blocked, Child, LeafSpan};
 use std::collections::BTreeMap;
 
 const M2: u64 = 1 << 21;
@@ -117,4 +117,96 @@ fn a_block_or_foreign_entry_refuses_before_anything_is_made() {
         assert_eq!(missing(&tree, 0, 0x4000_0000..0x4000_0000 + 4 * M2), Err(Blocked));
         assert_eq!(tree.installed, 0);
     }
+}
+
+/// `Tree`, counting the entries a walk reads.
+struct Counted {
+    tree: Tree,
+    reads: std::cell::Cell<usize>,
+}
+
+impl BuildOps for Counted {
+    type Table = usize;
+
+    fn child(&self, table: usize, level: u8, index: usize) -> Child<usize> {
+        self.reads.set(self.reads.get() + 1);
+        self.tree.child(table, level, index)
+    }
+
+    fn install(&mut self, _parent: usize, _level: u8, _index: usize) -> usize {
+        unreachable!("a lookup makes no table")
+    }
+}
+
+#[test]
+fn last_level_finds_the_table_a_mapped_page_uses_and_nothing_else() {
+    let mut tree = Tree::new();
+    tree.map(0x4000_0000);
+    let level2 = match tree.tables[&0][&0] {
+        Slot::Table(id) => id,
+        _ => unreachable!(),
+    };
+    let Slot::Table(level1) = tree.tables[&level2][&1] else { unreachable!() };
+    let Slot::Table(leaf) = tree.tables[&level1][&0] else { unreachable!() };
+    assert_eq!(last_level(&tree, 0, 0x4000_0000), Some(leaf));
+    assert_eq!(last_level(&tree, 0, 0x4000_0000 + M2 - 4096), Some(leaf));
+    // The next 2 MiB entry is absent; a block or foreign entry is refused.
+    assert_eq!(last_level(&tree, 0, 0x4000_0000 + M2), None);
+    for slot in [Slot::Block, Slot::Foreign] {
+        tree.tables.get_mut(&level1).unwrap().insert(1, slot);
+        assert_eq!(last_level(&tree, 0, 0x4000_0000 + M2), None);
+    }
+    tree.tables.get_mut(&0).unwrap().insert(0, Slot::Foreign);
+    assert_eq!(last_level(&tree, 0, 0x4000_0000), None);
+}
+
+/// A fork's copy maps the parent's pages in address order. Within one 2 MiB
+/// span every page uses the same last-level table, so the walk is taken once
+/// per span, not once per page, and each cached slot is the one a walk gives.
+#[test]
+fn a_leaf_span_walks_once_per_span_and_gives_the_walked_slot() {
+    let mut tree = Tree::new();
+    // Text and data straddling a 2 MiB boundary, then a stack far above.
+    let pages: Vec<u64> = (0..40u64)
+        .map(|n| 0x40_0000 + M2 - 20 * 4096 + n * 4096)
+        .chain((0..30u64).map(|n| 0x7fff_f000_0000 + n * 4096))
+        .collect();
+    for &page in &pages {
+        tree.map(page);
+    }
+    let ops = Counted { tree, reads: std::cell::Cell::new(0) };
+    let mut span = LeafSpan::new();
+    let mut walks = 0;
+    for &page in &pages {
+        let slot = match span.slot(page) {
+            Some(slot) => slot,
+            None => {
+                walks += 1;
+                let table = last_level(&ops, 0, page);
+                span.remember(page, table);
+                span.slot(page).expect("a walked span is cached")
+            }
+        };
+        let reads = ops.reads.get();
+        assert_eq!(slot, (last_level(&ops, 0, page).unwrap(), ((page >> 12) & 511) as usize));
+        ops.reads.set(reads);
+    }
+    assert_eq!(walks, 3, "one walk for each of the three 2 MiB spans");
+    assert_eq!(ops.reads.get(), 3 * 3, "three levels read per walk");
+}
+
+#[test]
+fn a_leaf_span_misses_outside_its_span_and_after_a_failed_walk() {
+    let mut span = LeafSpan::new();
+    assert_eq!(span.slot(0x40_0000), None);
+    span.remember(0x40_1000, Some(7usize));
+    assert_eq!(span.slot(0x40_0000), Some((7, 0)));
+    assert_eq!(span.slot(0x40_0000 + M2 - 4096), Some((7, 511)));
+    assert_eq!(span.slot(0x40_0000 - 4096), None);
+    assert_eq!(span.slot(0x40_0000 + M2), None);
+    // The same index one 1 GiB entry over is another table.
+    assert_eq!(span.slot(0x40_0000 + G1), None);
+    // A walk that found no table forgets the span.
+    span.remember(0x40_1000, None);
+    assert_eq!(span.slot(0x40_1000), None);
 }
