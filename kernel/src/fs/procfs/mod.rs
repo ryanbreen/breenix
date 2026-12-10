@@ -1768,6 +1768,13 @@ fn generate_stat() -> Result<String, i32> {
         crate::task::process_task::reclaim_queued_total(),
     ).map_err(oom)?;
     crate::task::process_task::write_retire_outcomes(&mut out).map_err(oom)?;
+    // x86_64 reschedule requests: interrupts sent through the reschedule
+    // vector (and where their target was), requests to an awake idle CPU not
+    // sent, and idle polls, under aarch64's names.
+    #[cfg(target_arch = "x86_64")]
+    for (name, value) in crate::task::scheduler::resched_sgi_counts() {
+        writeln!(out, "{} {}", name, value).map_err(oom)?;
+    }
     #[cfg(target_arch = "aarch64")]
     {
         write!(
@@ -2102,7 +2109,8 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
          CpuTimeUs:\t{}\n\
          CpuSampleTicks:\t{}\n\
          CpuCapacityTicks:\t{}\n\
-         CpuOnline:\t{}\n",
+         CpuOnline:\t{}\n\
+         CowCopies:\t{}\n",
         pid_path::command_name(&process.name),
         pid,
         ppid,
@@ -2132,6 +2140,8 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
         cpu_sample_ticks,
         cpu_capacity_ticks,
         cpu_online,
+        // Pages copy-on-write faults copied into the space since it was built.
+        memory.cow_copies,
     ))
 }
 

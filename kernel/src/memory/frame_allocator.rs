@@ -1330,9 +1330,9 @@ impl FrameOwner {
         const STACKS: [&str; 3] = ["memory/kernel_stack.rs", "memory/per_cpu_stack.rs", "memory/stack.rs"];
         const BUFFERS: [&str; 4] = ["drivers/", "gpu/", "console/", "syscall/graphics.rs"];
         const TABLES: [&str; 3] = ["memory/process_memory.rs", "memory/kernel_page_table.rs", "/structures/paging/"];
-        const USER: [&str; 7] = [
+        const USER: [&str; 8] = [
             "memory/anon_map.rs", "elf.rs", "process/fork.rs", "process/manager.rs", "syscall/memory",
-            "ipc/shmem/", "interrupts.rs",
+            "ipc/shmem/", "interrupts.rs", "memory/cow_stats.rs",
         ];
         if file == "memory/file_map.rs" {
             FrameOwner::PageCache
