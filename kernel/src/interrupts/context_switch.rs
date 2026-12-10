@@ -1539,8 +1539,12 @@ pub fn idle_loop() -> ! {
         crate::task::scheduler::set_idle_housekeeping(false);
         // Lines logged by callers that could not wait on the UART, holding a
         // lock or with interrupts masked, are written out here, until this
-        // CPU has something to run.
-        crate::serial::drain_log_while(|| !crate::task::scheduler::is_need_resched());
+        // CPU has something to run. A request posted here counts: this CPU is
+        // awake, so a thread queued here was not sent the interrupt that would
+        // have ended the drain (`scheduler::resched_elided_x86`).
+        crate::serial::drain_log_while(|| {
+            !crate::task::scheduler::is_need_resched() && !crate::task::scheduler::resched_requested_here()
+        });
         // With interrupts enabled, poll the lock-free signs of work for a
         // while before halting: a request posted here, a wake inbox entry or
         // a thread queued here as of its queue's last release.

@@ -21,6 +21,12 @@ delivery and its interrupt publishes the CPU leaving idle through
 must end with the woken thread run, or with an interrupt pending at its CPU.
 Six seeded defects must each be caught, and the x86-64 idle loop and the
 inbox kick must keep the order this model assumes.
+
+A second, single-threaded case compiles the idle loop's log drain
+(`serial::drain_log_while` with the predicate the idle loop passes) against
+the x86-64 delivery: a thread queued on an awake idle CPU during its drain has
+its interrupt elided, so the drain must stop at the next burst on the posted
+request itself (review of #3697).
 """
 
 import importlib.util
@@ -180,6 +186,90 @@ def inbox_kick_order():
     return 0 <= post < elide < send
 
 
+SERIAL = ROOT / "kernel/src/serial.rs"
+
+# The idle loop's log drain, as it is, against the x86-64 delivery as it is:
+# CPU 1 is idle and awake, its drain has a 300-burst backlog, and during the
+# first burst CPU 0 queues a thread there. The request is elided, so the
+# drain itself must stop at the next burst boundary, as the interrupt the
+# request used to send stopped it.
+DRAIN_MOCKS = r"""
+use core::cell::Cell;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+const MAX_CPUS: usize = 8;
+static RESCHED_REQUESTED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+static LOG_IDLE_DRAIN: AtomicBool = AtomicBool::new(false);
+static SENT: AtomicBool = AtomicBool::new(false);
+const SHORT_BURST: usize = 1;
+const BACKLOG: u32 = 300;
+thread_local! {
+    static CPU: Cell<usize> = const { Cell::new(1) };
+    static BURSTS: Cell<u32> = const { Cell::new(0) };
+}
+fn current_cpu_id_raw() -> usize { CPU.with(Cell::get) }
+mod rq { pub fn idle_published(cpu: usize) -> bool { cpu == 1 } }
+/// The local flag and the IRQ inbox: neither is written by a remote enqueue.
+fn is_need_resched() -> bool { false }
+fn send_reschedule_vector_x86(_target: usize) { SENT.store(true, Ordering::SeqCst); }
+fn write_notices() {}
+#[allow(dead_code)]
+enum Burst { Empty, Wrote, Busy }
+fn write_burst(_limit: usize) -> Burst {
+    let n = BURSTS.with(|b| { b.set(b.get() + 1); b.get() });
+    if n == 1 {
+        CPU.with(|c| c.set(0));
+        deliver_resched_ipi_x86(1, true);
+        CPU.with(|c| c.set(1));
+    }
+    if n >= BACKLOG { Burst::Empty } else { Burst::Wrote }
+}
+#[test]
+fn the_idle_drain_stops_for_a_request_whose_interrupt_was_elided() {
+    idle_mark_awake(1);
+    idle_drain();
+    assert!(!SENT.load(Ordering::SeqCst), "the request was sent, not elided: the case is vacuous");
+    let bursts = BURSTS.with(Cell::get);
+    assert_eq!(bursts, 1, "the drain wrote {bursts} bursts with a thread queued here and its request posted");
+}
+"""
+
+DRAIN_SCHEDULER_ITEMS = [
+    "static IDLE_AWAKE:",
+    "static RESCHED_SGI_SENT:",
+    "static RESCHED_SGI_TO_SLEEPING_IDLE:",
+    "static RESCHED_SGI_ELIDED:",
+    "pub(crate) fn idle_mark_awake(cpu: usize) {",
+    "fn deliver_resched_ipi_x86(target: usize, elidable: bool) {",
+    "fn resched_elided_x86(target: usize) -> bool {",
+    "pub fn resched_requested_here() -> bool {",
+]
+
+
+def call_argument(source, head):
+    """The text of the single argument of the call that starts at `head`."""
+    start = source.index(head) + len(head)
+    depth = 1
+    for at in range(start, len(source)):
+        depth += {"(": 1, ")": -1}.get(source[at], 0)
+        if depth == 0:
+            return source[start:at]
+    raise SystemExit(f"unbalanced call at '{head}'")
+
+
+def drain_model():
+    scheduler = SCHEDULER.read_text()
+    for head in DRAIN_SCHEDULER_ITEMS:
+        if scheduler.count(head) != 1:
+            raise SystemExit(f"anchor '{head}' is not unique in {SCHEDULER.name}")
+    items = "\n".join(item(scheduler, head) for head in DRAIN_SCHEDULER_ITEMS)
+    drain = item(SERIAL.read_text(), "pub fn drain_log_while(go_on: impl Fn() -> bool) {")
+    loop = body(SWITCH.read_text(), "pub fn idle_loop() -> ! {")
+    predicate = call_argument(loop, "crate::serial::drain_log_while(")
+    caller = f"fn idle_drain() {{\n    drain_log_while({predicate});\n}}\n"
+    text = strip_cfg(items + "\n" + drain + "\n" + caller)
+    return DRAIN_MOCKS + text.replace("crate::task::scheduler::", "").replace("core::sync::atomic::Ordering", "Ordering")
+
+
 def build(text, tmp, name):
     source = Path(tmp) / f"{name}.rs"
     binary = Path(tmp) / name
@@ -201,6 +291,10 @@ def main():
     section = extract()
     model = harness()
     with tempfile.TemporaryDirectory(prefix="resched-ipi-x86-") as tmp:
+        drain = build(drain_model(), tmp, "drain")
+        if subprocess.run([str(drain), "--test-threads=1"]).returncode != 0:
+            print("FAIL: the idle loop's log drain runs on with an elided reschedule request posted")
+            failed = True
         binary = build(model + section, tmp, "model")
         if subprocess.run([str(binary), "--test-threads=1", "--nocapture"]).returncode != 0:
             print("FAIL: a reschedule request was lost")
