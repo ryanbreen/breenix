@@ -2102,7 +2102,8 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
          CpuTimeUs:\t{}\n\
          CpuSampleTicks:\t{}\n\
          CpuCapacityTicks:\t{}\n\
-         CpuOnline:\t{}\n",
+         CpuOnline:\t{}\n\
+         CowCopies:\t{}\n",
         pid_path::command_name(&process.name),
         pid,
         ppid,
@@ -2132,6 +2133,8 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
         cpu_sample_ticks,
         cpu_capacity_ticks,
         cpu_online,
+        // Pages copy-on-write faults copied into the space since it was built.
+        memory.cow_copies,
     ))
 }
 

@@ -283,6 +283,8 @@ pub struct MemorySnapshot {
     pub resident_pages: u64,
     pub table_frames: usize,
     pub locked: u64,
+    /// Pages copy-on-write faults copied into the space (`ProcessPageTable::cow_copies`).
+    pub cow_copies: u64,
 }
 
 impl MemorySnapshot {
@@ -314,6 +316,7 @@ impl MemorySnapshot {
             resident_pages,
             table_frames: tables.table.as_ref().map_or(0, |table| table.table_frames()),
             locked: tables.memory_locks.bytes(),
+            cow_copies: tables.table.as_ref().map_or(0, |table| table.cow_copies()),
         }
     }
 

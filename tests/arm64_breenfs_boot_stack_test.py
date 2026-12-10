@@ -112,13 +112,65 @@ def frame_size(disassembly, required=True):
     for line in disassembly.splitlines():
         if match := re.search(r"\bsub\s+sp, sp, #(0x[0-9a-f]+|\d+)(, lsl #12)?", line):
             size += int(match[1], 0) << (12 if match[2] else 0)
-        elif match := re.search(r"\bstp\s+[^\[]+\[sp, #-(0x[0-9a-f]+|\d+)\]!", line):
+        elif match := re.search(r"\bst[pr]\s+[^\[]+\[sp, #-(0x[0-9a-f]+|\d+)\]!", line):
+            # A pre-indexed stp or str moves SP down before its store (#3687
+            # review: str x30, [sp, #-0x50]! opened four frames on the boot path).
             size += int(match[1], 0)
         elif re.search(r"\b(?:bl|blr|ret)\s", line):
             break
     if required and not size:
         raise ValueError("expected a stack frame in the function prologue")
     return size
+
+
+BOOT_ENTRY = "kernel_main"
+
+
+def handoff_sp(disassembly, read_quad, entry):
+    """The SP boot.S installs before it branches to `entry` (#3687 review).
+
+    Walks .text.boot's disassembly in address order, tracking the x registers
+    the handoff writes: a literal load (`read_quad` gives the 8 bytes at the
+    literal's address), a move, an immediate and an add. A `bl` clobbers them
+    and keeps SP, which the callee restores. Returns SP at the first `br` or
+    `b` whose target is `entry`; raises if that SP is not known.
+    """
+    regs, sp = {}, None
+    for line in disassembly.splitlines():
+        match = re.match(r"^\s*[0-9a-f]+:\s+(\S+)\s*(.*?)\s*(?://.*)?$", line)
+        if not match:
+            continue
+        op, args = match[1], [arg.strip() for arg in re.split(r",\s*", match[2])] if match[2] else []
+        if op == "ldr" and len(args) == 2 and (m := re.match(r"(0x[0-9a-f]+)", args[1])) and args[0][0] == "x":
+            regs[args[0]] = read_quad(int(m[1], 16))
+        elif op == "mov" and len(args) == 2 and args[0] == "sp":
+            sp = regs.get(args[1])
+        elif op == "mov" and len(args) == 2 and args[1].startswith("#"):
+            regs[args[0]] = int(args[1][1:], 0)
+        elif op == "mov" and len(args) == 2:
+            regs[args[0]] = regs.get(args[1])
+        elif op == "add" and len(args) == 3 and args[0][0] == "x":
+            left = regs.get(args[1])
+            right = int(args[2][1:], 0) if args[2].startswith("#") else regs.get(args[2])
+            regs[args[0]] = None if left is None or right is None else (left + right) & (1 << 64) - 1
+        elif op == "bl":
+            regs = {}
+        elif op == "br" and regs.get(args[0]) == entry or op == "b" and args and args[0].startswith(hex(entry)):
+            if sp is None:
+                raise ValueError(f"the SP boot.S installs before {hex(entry)} is not a known value")
+            return sp
+        elif args and re.fullmatch(r"[xw]\d+", args[0]):
+            regs.pop("x" + args[0][1:], None)
+    raise ValueError(f"no branch to {hex(entry)} in .text.boot")
+
+
+def handoff_stack(sp, stacks):
+    """The (name, bottom, top) in `stacks` whose top `sp` is, or an error naming SP."""
+    for name, bottom, top in stacks:
+        if sp == top:
+            return name, bottom, top
+    raise ValueError(f"boot.S hands kernel_main SP {sp:#x}, the top of no known stack: "
+                     + ", ".join(f"{name} {top:#x}" for name, _, top in stacks))
 
 
 def call_graph(disassembly):
@@ -380,12 +432,33 @@ def check(kernel, objdump, path):
     if path in ("both", "boot"):
         # #3685: kernel_main runs on per-CPU slot 0's idle/exception half
         # (linker.ld __boot_thread_stack_*). A kernel linked before that ran
-        # it on the 64 KiB .bss.boot stack, so an older ELF is checked
-        # against the stack it really used.
+        # it on the 64 KiB .bss.boot stack, at its high alias. The budget is
+        # the stack whose top boot.S really loads into SP before it branches
+        # to kernel_main, read from the code and its literal, not the
+        # stack whose symbols exist (#3687 review: a handoff patched back to
+        # the old stack passed with both new symbols in place).
+        boot_bytes = {}
+        for line in dump("-s", "--section=.text.boot").splitlines():
+            if match := re.match(r"^ ([0-9a-f]+) ((?:[0-9a-f]{2,8} ?){1,4})", line):
+                data = bytes.fromhex(match[2].replace(" ", ""))
+                boot_bytes.update((int(match[1], 16) + i, byte) for i, byte in enumerate(data))
+
+        def read_quad(at):
+            return int.from_bytes(bytes(boot_bytes[at + i] for i in range(8)), "little")
+
+        virt_base = next(int(line.split()[0], 16) for line in symbols if line.endswith(" KERNEL_VIRT_BASE"))
+        stacks = []
         if any(line.endswith("__boot_thread_stack_top") for line in symbols):
-            boot_size = address("__boot_thread_stack_top") - address("__boot_thread_stack_bottom")
-        else:
-            boot_size = address("__boot_stack_top") - address("__boot_stack_bottom")
+            stacks.append(("__boot_thread_stack", address("__boot_thread_stack_bottom"),
+                           address("__boot_thread_stack_top")))
+        low = (address("__boot_stack_bottom"), address("__boot_stack_top"))
+        stacks.append(("__boot_stack (high alias)", low[0] + virt_base, low[1] + virt_base))
+        stacks.append(("__boot_stack", *low))
+        sp = handoff_sp(dump("--disassemble", "--no-show-raw-insn", "--section=.text.boot"), read_quad,
+                        address(" kernel_main"))
+        stack_name, bottom, top = handoff_stack(sp, stacks)
+        boot_size = top - bottom
+        print(f"boot.S hands kernel_main SP {sp:#x}: {stack_name}, {boot_size} bytes")
         # The whole boot thread, not one leaf: the deepest direct-call path
         # below kernel_main must fit too. At 326974eca that path (the BreenFS
         # mount's journal replay) was about 80 KB, past the 64 KiB stack,

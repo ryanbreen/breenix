@@ -2474,16 +2474,14 @@ fn fcntl_lock_efault() -> CaseResult {
         0,
     )?;
     memory::munmap(page, 4096)?;
-    expect_errno(
-        io::fcntl(f.fd(), F_GETLK, page as i64),
-        14,
-        "F_GETLK with an unmapped struct flock",
-    )?;
-    expect_errno(
-        io::fcntl(f.fd(), F_SETLK, page as i64),
-        14,
-        "F_SETLK with an unmapped struct flock",
-    )?;
+    // Both calls run before anything that can allocate. munmap frees the
+    // address for reuse (POSIX munmap), and mmap places top-down into the
+    // highest free gap, so a mapping the allocator makes while checking the
+    // first answer ends on this page and puts data where the second call reads.
+    let get = io::fcntl(f.fd(), F_GETLK, page as i64);
+    let set = io::fcntl(f.fd(), F_SETLK, page as i64);
+    expect_errno(get, 14, "F_GETLK with an unmapped struct flock")?;
+    expect_errno(set, 14, "F_SETLK with an unmapped struct flock")?;
     // A zeroed page reads as an F_RDLCK request, so F_GETLK must write the
     // F_UNLCK answer back into a page it may not write.
     let read_only = memory::mmap(

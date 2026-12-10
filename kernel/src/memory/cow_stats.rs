@@ -16,6 +16,21 @@ pub static PAGES_COPIED: AtomicU64 = AtomicU64::new(0);
 /// Pages made writable without copy (sole owner optimization)
 pub static SOLE_OWNER_OPT: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(not(target_arch = "x86_64"))]
+use crate::memory::arch_stub::PhysFrame;
+#[cfg(target_arch = "x86_64")]
+use x86_64::structures::paging::PhysFrame;
+
+/// The frame a copy-on-write fault copies a shared page into, on both
+/// architectures. `allocate_frame` records its caller as the frame's site, so
+/// the frames census (`/proc/breenix/frames`) names each copy at this one line
+/// whatever path took it, and a reader can tell the copies a process took
+/// (each address space counts its own, `ProcessPageTable::cow_copies`) from the
+/// other user pages.
+pub(crate) fn allocate_copy() -> Option<PhysFrame> {
+    crate::memory::frame_allocator::allocate_frame()
+}
+
 /// The profiling instrument's stopwatch over a copy-on-write fault's stages
 /// (`profile::Lap`). Without the ARM64 `profile` feature it is an empty type
 /// whose methods are inline and empty.
