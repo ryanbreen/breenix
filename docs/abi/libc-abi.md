@@ -40,9 +40,39 @@ the [kernel user ABI](kernel-user-abi.md).
 - Code a thread runs on a stack it switched to itself (rustc's `stacker`
   segments, `sigaltstack` handlers) is still that thread and keeps its
   cache.
-- On x86-64 libc does not read a thread register for this: the cache is
-  guarded by an acquire compare-exchange and a release store, and a fork
-  child recovers idle sibling caches.
+
+## x86-64: the malloc cache can have multiple callers
+
+PR #3468 kept the acquire compare-exchange and release store on x86-64
+because the kernel installed a separate, read-only thread ID only on
+AArch64. The x86-64 cache lookup reads the descriptor from `fs:8`
+(`pthread::descriptor_from_tp`). `clone` without `CLONE_SETTLS` inherits the
+creator's FS base and can run concurrently in the same address space.
+`CLONE_SETTLS` and `ARCH_SET_FS` can also select an existing base. The FS
+base and the ID stored in the descriptor therefore identify the cache and
+can be the same for two different calling threads. A stack-range check
+cannot distinguish the callers either. The clone can start on a stack
+inside the recorded range, and the owner can switch to a stack outside it.
+
+With the AArch64 flag sequence, two callers can both read `IDLE` before
+either stores `BUSY`. Both then enter the same bin and can return the same
+slot. Compiler fences and x86 store ordering provide no atomic ownership
+transition for that sequence. The acquire compare-exchange allows only one
+caller to take `IDLE`, and the release store publishes the edit to the next
+caller. x86-64 `GETTID` distinguishes the callers, but using it to authorize
+each hit adds a system call to the warm path.
+
+The fork path also depends on this distinction. The child inherits the
+saved FS base and its descriptor while it gets a new kernel thread ID.
+libbreenix's `fork` records the real forking thread's ID through `GETTID`,
+which the x86 cache hook uses for waiter bookkeeping. The copied descriptor
+alone cannot establish that the forking caller owned the cache, or that an
+inherited central heap hold belonged to its interrupted frame (issue
+#3471). The x86 cache registry also lets a prepared fork recover idle sibling
+caches using the state those caches publish. An owner-only replacement
+needs a cheap, independently sourced thread ID on the cache path and must
+account for fork rebind, isolation from borrowed caches and sibling
+reservation recovery.
 
 ## BREENIX_MALLOC_STATS: why calls took the central heap
 
