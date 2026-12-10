@@ -1293,10 +1293,11 @@ fn windows_churn() -> CaseResult {
             }
             drain()?;
         }
-        (points[point], tries[point]) =
-            sample_point(&mut sites[point], &mut slabs[point], &mut stamps[point], &mut scratch, &mut incomplete)
-                .cite("17.2")?;
-        copies[point] = measurer_copies(&status_paths, &mut status).cite("17.2")?;
+        (points[point], tries[point], copies[point]) = sample_point(
+            &mut sites[point], &mut slabs[point], &mut stamps[point], &mut scratch, &status_paths, &mut status,
+            &mut incomplete,
+        )
+        .cite("17.2")?;
     }
     // Diagnostics, recorded on each run: the incomplete releases the points waited out,
     // the tries each point took to read its reports twice alike (DEV-166(5)), and the
@@ -1335,10 +1336,12 @@ fn windows_churn() -> CaseResult {
     // midpoint too (the round 2 review of #3443, Major 6). The copy-on-write copy site
     // (`cow_site`) may end above its fewest by no more than the copies this process and
     // its runner took from the last point that held the fewest to the end, each count
-    // read just after its point's sample. A copy taken during a point's releases, before
-    // its census, is then in both that census and that count (the review of 509c76f69,
-    // Major 2: read before the end's releases, such a copy failed a clean run). A frame
-    // at that site beyond those copies, or a frame at any other site, still fails.
+    // read with its point's census (`sample_point`), so a copy is in a census exactly when
+    // it is in that census's count. Read before the end's releases, a copy taken during
+    // them failed a clean run (the review of 509c76f69, Major 2); read after the stamp's
+    // op 6, a copy taken during it failed a clean run at the midpoint and credited a kept
+    // frame at the end (the review of 519f1a4c1, Major). A frame at that site beyond
+    // those copies, or a frame at any other site, still fails.
     let kept: Vec<(&String, [i64; 3], i64, i64)> = site_rows[end].iter().filter(|(site, _)| !slab_site(site))
         .filter_map(|(site, pages)| {
             let at = [warm, base, mid].map(|p| count(&site_rows[p], site));
@@ -1605,8 +1608,15 @@ fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(
 /// e4a8b6b46, Major 1: 50 objects in 3 new slabs passed). The objects the reads
 /// themselves took and freed are given back by that op 6 and are not live in its stamp.
 /// Returns the stamp's kmem bytes as the fourth part.
-fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &mut [u8], incomplete: &mut i64)
-    -> Result<((usize, usize, u64, usize), usize), String>
+///
+/// The copy-on-write copies the case and its runner took (`measurer_copies` over
+/// `status_paths`, read into `status`) are read before the first MemFree sample and after
+/// the last, and a try holds still only when both read the same, so the count returned
+/// is the one the census holds: a copy taken after it, by the stamp's op 6 or later, is
+/// in neither.
+fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &mut [u8], status_paths: &[String; 2],
+                status: &mut [u8], incomplete: &mut i64)
+    -> Result<((usize, usize, u64, usize), usize, i64), String>
 {
     const POINT_TRIES: usize = 16;
     const RELEASE_CALLS: usize = 200;
@@ -1640,6 +1650,7 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
     };
     releases(3, kmem)?;
     for try_number in 1..=POINT_TRIES {
+        let copies_first = measurer_copies(status_paths, status)?;
         let free_first = mem_free_kb()?;
         let frames_read = frames_into(frames)?;
         let kmem_read = kmem_into(kmem)?;
@@ -1649,13 +1660,18 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
         let again = kmem_into(scratch)?;
         let kmem_held = same_slab_pages(&kmem[..kmem_read], &scratch[..again]);
         let free_last = mem_free_kb()?;
-        if free_first == free_between && free_between == free_last && frames_held && kmem_held {
+        let copies_last = measurer_copies(status_paths, status)?;
+        if free_first == free_between && free_between == free_last && frames_held && kmem_held
+            && copies_first == copies_last
+        {
             releases(1, stamp)?;
             let stamp_read = kmem_into(stamp)?;
-            return Ok(((kmem_read, frames_read, free_last, stamp_read), try_number));
+            return Ok(((kmem_read, frames_read, free_last, stamp_read), try_number, copies_last));
         }
     }
-    Err(format!("the frames and kmem reports did not hold still across two reads, with MemFree, in {POINT_TRIES} tries"))
+    Err(format!(
+        "the frames and kmem reports did not hold still across two reads, with MemFree and the copies counted, in \
+         {POINT_TRIES} tries"))
 }
 
 /// The bytes a report `read` gives now, read into buffers from 16 KiB, each twice the

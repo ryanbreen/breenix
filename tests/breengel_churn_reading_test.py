@@ -1056,6 +1056,27 @@ fn a_copy_the_runner_took_during_the_end_releases_passes() {
     assert_eq!(COW_KEPT.with(|c| c.get()), 1, "the scenario took its copy");
 }
 
+/// The review of 519f1a4c1, Major: the runner copies a page while the case waits on the
+/// midpoint's stamp op 6 (call 11), after the midpoint's census. A count read after that
+/// op 6 held the copy the census did not, so this clean run failed (`copied 0`). Each count
+/// is now read with its census.
+#[test]
+fn a_copy_the_runner_took_after_the_midpoint_census_passes() {
+    let s = Scenario { copy_at_release: 11, ..Scenario::CLEAN };
+    if let Err(CaseError::Fail(msg)) = run(s) {
+        panic!("a copy the runner took after the midpoint's census failed the case: {msg}");
+    }
+}
+
+/// The same review's second schedule: the cycles keep an uncounted copy, and the runner
+/// takes a counted one on the end's stamp op 6 (call 15), after the end's census. Read
+/// after that op 6, the count credited the kept frame with a copy no census held.
+#[test]
+fn a_copy_after_the_end_census_credits_no_kept_frame() {
+    let s = Scenario { copies_kept: 1, copy_at_release: 15, ..Scenario::CLEAN };
+    assert!(run(s).is_err(), "a copy the runner took after the end's census credited a frame the cycles kept");
+}
+
 /// A frame at the copy site that neither the case process nor its runner copied: another
 /// process's copy kept by the cycles, or a frame the copy path lost. It fails, naming the
 /// site and the copies counted.
