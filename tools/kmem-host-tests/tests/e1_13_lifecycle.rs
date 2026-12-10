@@ -1012,7 +1012,7 @@ fn an_exit_logs_its_process_name_without_allocating() {
     let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
     let mut failures = Vec::new();
     for (label, body) in [
-        ("handle_thread_exit", function(&task, "handle_thread_exit")),
+        ("thread_exit", function(&task, "thread_exit")),
         ("sys_exit_aarch64", function(&arm, "sys_exit_aarch64")),
         ("exit_by_signal_aarch64", function(&arm, "exit_by_signal_aarch64")),
     ] {
