@@ -58,6 +58,11 @@ impl DeadlineHeap {
         self.heap.len()
     }
 
+    /// Diagnostic (#3703 census).
+    pub(crate) fn census_capacity(&self) -> usize {
+        self.heap.capacity()
+    }
+
     #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         self.heap.capacity()

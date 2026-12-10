@@ -526,6 +526,12 @@ pub fn allocate(layout: Layout, ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
 }
 
 fn span_allocate(layout: Layout, ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
+    let ptr = span_allocate_inner(layout, ctx)?;
+    super::span_census::add(ptr.as_ptr() as usize, layout.size());
+    Ok(ptr)
+}
+
+fn span_allocate_inner(layout: Layout, ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
     let ctx = kva::lowered(ctx);
     let wait = ctx.may_wait();
     let id = crate::arch_without_interrupts(local_arena);
@@ -571,6 +577,7 @@ pub unsafe fn deallocate(ptr: NonNull<u8>, layout: Layout) {
 }
 
 unsafe fn span_free(ptr: NonNull<u8>, layout: Layout) {
+    super::span_census::remove(ptr.as_ptr() as usize);
     let id = unsafe { span_arena::owner::<Allocation>(ptr) };
     // A span the free takes from the arena begins its unmap in the same
     // lock hold, so no reading release stamps the arena between the two.
@@ -608,7 +615,10 @@ pub unsafe fn reallocate(ptr: NonNull<u8>, layout: Layout, new_size: usize, ctx:
             let resized = with_arena(id, true, |arena| unsafe { arena.resize(ptr, layout.size(), new_size) })
                 .expect("a waiting arena lock is always taken");
             match resized {
-                Ok(true) => return Ok(ptr),
+                Ok(true) => {
+                    super::span_census::resize(ptr.as_ptr() as usize, new_size);
+                    return Ok(ptr);
+                }
                 Ok(false) => {}
                 Err(mismatch) => panic!(
                     "span arena: block {:#x} holds {} bytes, resized from {} bytes",

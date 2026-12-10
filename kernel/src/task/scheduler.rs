@@ -3759,6 +3759,7 @@ impl Scheduler {
             "thread admitted past its reserved room"
         );
         self.threads.push(thread);
+        CENSUS_PEAK_LISTED.fetch_max(self.threads.len() as u64, Ordering::Relaxed);
     }
 
     /// Grow the thread list, the MAX_CPUS per-CPU ready queues and timer
@@ -3768,6 +3769,7 @@ impl Scheduler {
     fn reserve_admission_capacity(&mut self) -> Result<(), super::fallible::NoMemory> {
         use super::fallible::NoMemory;
         let total = self.threads.len() + ADMISSION_RESERVED.load(Ordering::Acquire) + 1;
+        CENSUS_PEAK_TOTAL.fetch_max(total as u64, Ordering::Relaxed);
         self.threads
             .try_reserve(total - self.threads.len())
             .map_err(|_| NoMemory)?;
@@ -8675,6 +8677,71 @@ fn spawn_x86(
 /// heaps hold room for the listed threads plus this many (DEV-68(2), #3369), so
 /// admitting a thread, queueing it and pushing its deadline do not allocate.
 static ADMISSION_RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Diagnostic (#3703 census): the most threads listed, and the largest
+/// admission total, since the last census read.
+static CENSUS_PEAK_LISTED: AtomicU64 = AtomicU64::new(0);
+static CENSUS_PEAK_TOTAL: AtomicU64 = AtomicU64::new(0);
+
+/// Diagnostic (#3703 census): `span_owner` rows for the scheduler's
+/// admission-sized vectors, their lengths, capacities and bytes.
+pub fn write_admission_census(out: &mut impl core::fmt::Write) -> core::fmt::Result {
+    let peak_listed = CENSUS_PEAK_LISTED.swap(0, Ordering::Relaxed);
+    let peak_total = CENSUS_PEAK_TOTAL.swap(0, Ordering::Relaxed);
+    let Some(rows) = with_scheduler(|scheduler| {
+        let terminated = scheduler.threads.iter().filter(|thread| thread.state == ThreadState::Terminated).count();
+        let queue_caps: [usize; MAX_CPUS] = core::array::from_fn(|cpu| scheduler.per_cpu_queues[cpu].capacity());
+        let queue_lens: usize = scheduler.per_cpu_queues.iter().map(|queue| queue.len()).sum();
+        let heap_caps: [usize; MAX_CPUS] = core::array::from_fn(|cpu| scheduler.timer_heap.heaps[cpu].census_capacity());
+        (
+            (scheduler.threads.len(), scheduler.threads.capacity(), terminated),
+            queue_caps,
+            queue_lens,
+            heap_caps,
+            (scheduler.signal_timer_groups.len(), scheduler.signal_timer_groups.capacity()),
+            (scheduler.retirement_grace.len(), scheduler.retirement_grace.capacity()),
+            (scheduler.unpinned_free.len(), scheduler.unpinned_free.capacity()),
+        )
+    }) else {
+        return writeln!(out, "span_owner scheduler=none");
+    };
+    let ((listed, listed_cap, terminated), queue_caps, queue_lens, heap_caps, groups, graces, unpinned) = rows;
+    let queue_bytes: usize = queue_caps.iter().sum::<usize>() * core::mem::size_of::<u64>();
+    let heap_bytes: usize = heap_caps.iter().sum::<usize>() * core::mem::size_of::<deadline_heap::Entry>();
+    let list_bytes = listed_cap * core::mem::size_of::<Box<Thread>>();
+    let group_bytes = groups.1 * core::mem::size_of::<(alloc::sync::Weak<crate::signal::IntervalTimers>, alloc::sync::Weak<super::thread::CpuAccount>)>();
+    let grace_bytes = graces.1 * core::mem::size_of::<RetirementGrace>();
+    let unpinned_bytes = unpinned.1 * core::mem::size_of::<Box<Thread>>();
+    writeln!(
+        out,
+        "span_owner scheduler bytes={} list={}/{} terminated={} peak_listed={} peak_total={} reserved={}",
+        queue_bytes + heap_bytes + list_bytes + group_bytes + grace_bytes + unpinned_bytes,
+        listed,
+        listed_cap,
+        terminated,
+        peak_listed,
+        peak_total,
+        ADMISSION_RESERVED.load(Ordering::Acquire)
+    )?;
+    writeln!(
+        out,
+        "span_owner ready_queues bytes={queue_bytes} queued={queue_lens} caps={:?}",
+        queue_caps
+    )?;
+    writeln!(out, "span_owner timer_heaps bytes={heap_bytes} caps={:?}", heap_caps)?;
+    writeln!(out, "span_owner signal_groups bytes={group_bytes} len={} cap={}", groups.0, groups.1)?;
+    writeln!(
+        out,
+        "span_owner retirement_grace bytes={grace_bytes} len={} cap={} entry={}",
+        graces.0,
+        graces.1,
+        core::mem::size_of::<RetirementGrace>()
+    )?;
+    writeln!(out, "span_owner unpinned_free bytes={unpinned_bytes} len={} cap={}", unpinned.0, unpinned.1)?;
+    #[cfg(target_arch = "x86_64")]
+    writeln!(out, "span_owner terminated_unreclaimed={}", TERMINATED_UNRECLAIMED.load(Ordering::Acquire))?;
+    Ok(())
+}
 
 /// Interval-timer groups `Scheduler::register_signal_timers` found no room for
 /// even after admission's reservation and pruning (E1-13).

@@ -38,6 +38,7 @@ pub mod kva_extent;
 pub mod kva_map;
 pub mod kva_window;
 pub mod large;
+pub mod span_census;
 mod large_check;
 pub mod magazine;
 /// The slab window oracle's private cache. Boot-tests only.
