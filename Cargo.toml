@@ -1210,6 +1210,9 @@ name = "x86_breakpoint"
 name = "x86_gate_verdict_test"
 
 [[test]]
+name = "x86_idle_flush_aged_structure"
+
+[[test]]
 name = "x86_ioapic_routing"
 
 [[test]]
