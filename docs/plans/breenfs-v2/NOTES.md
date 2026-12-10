@@ -1417,9 +1417,14 @@ mount lock before it removes the directory, 100 times per teardown. The sampled 
 memcpy (10 ms over the window), `btree::search` 4.5, memcmp 2.6, `Files::search` 1.8, `leaf_group`
 1.5 and the allocator.
 
-The profile kernel took an EL1 translation fault on direct-map addresses (memset_zva/memcpy) when
-the aging rounds included `sequential`; the production kernel ran headline i's 252 sequential
-samples without it. The attribution above leaves `sequential` out of the rounds.
+The profile kernel takes an EL1 level-2 translation fault on the direct-map page of physical
+0x6c817000 (ESR 0x96000046). With `sequential` in the aging rounds it came in that row's first
+sample, so the attribution leaves `sequential` out. Without it, main's run and the head's run
+(below) each took the fault once, in round 10's compile rows after capture 18, in different
+callers (`SlabCache::take_locked` on main, `KernelVmap::map_fresh` on the head); the rig rebooted
+the guest on the same disk, and captures 19-22 (rounds 10-11) come from that second boot. Headline
+i's production kernel ran 252 `sequential` samples and the same compile rows with no fault. Filed
+as #3685.
 
 ### The change: an empty directory's rmdir through the front end
 
@@ -1484,6 +1489,29 @@ and the final sync waited for the checkpoint in flight and then its own (12.3 ms
 window grew by 32 ms. On this rig a teardown gains from the front-end rmdir only if the worker's
 replay and per-checkpoint costs come down, or the foreground's unlinks stop slowing while it runs:
 the next items, not this lane's.
+
+### Result: paired runs against main (9 December, 20:38-21:34 ET)
+
+Before is main 326974eca, after is the head 5a007e52f (its kernel on main's image and probes), 6
+pairs a half at round size 12, the compile rows, fsync, small-files and walk in the rig's case
+order, each half with its own Linux guest. The rig's paired medians with 95% bootstrap intervals:
+
+| row | before | after | verdict |
+| --- | --- | --- | --- |
+| disk.walk-teardown | 1.871 [1.451, 2.495] | 1.668 [1.558, 1.906] | no change |
+| disk.walk | 0.912 [0.662, 1.172] | 0.852 [0.735, 0.894] | no change |
+| disk.small-files-sync | 1.343 [1.106, 1.654] | 1.213 [1.016, 1.302] | no change |
+| disk.fsync | 0.340 [0.201, 0.363] | 0.248 [0.194, 0.338] | no change |
+| disk.create | 1.484 [1.203, 1.784] | 1.280 [1.156, 1.408] | no change |
+| disk.unlink | 0.897 [0.686, 1.089] | 0.777 [0.691, 0.843] | no change |
+
+Breenix walk teardown, 72 samples a half: before 48.1 / 53.7 / 56.9 / 79.3 / 88.7 ms (min, q1,
+median, q3, max), after 44.2 / 49.8 / 54.8 / 59.0 / 70.8; Linux 33.5 and 31.6 ms medians. The
+before half's Breenix guest ran 24 of its 72 teardowns at 76-89 ms, the 24 samples of pairs 4 and
+6, where its create and small-files-sync ratios are highest as well; that widens the before
+intervals. The after half's slowest teardown is 70.8 ms. Neither half's intervals separate, so the change is recorded as no change, as the head's
+attribution predicts. The ARM64 service-sequence gate passed once at the head (structure preflight
+110/110).
 
 ## Findings carried from closed issues
 
