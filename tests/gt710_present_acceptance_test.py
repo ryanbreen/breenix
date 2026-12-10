@@ -18,20 +18,25 @@ class PresentAcceptance(unittest.TestCase):
         methods = '\n'.join(item(source, marker) for source, marker in [
             (display, 'pub(super) fn present_accepted('),
             (display, 'pub(super) fn presented('),
+            (display, '    fn unhold_scanouts_except('),
             (core, '    fn publish('),
             (core, '    fn submit_returned('),
             (core.replace('#[cfg(target_arch = "x86_64")]', ''), '    fn retire_if_done('),
-        ]).replace('pub(super)', 'pub(crate)')
+        ]).replace('pub(super)', 'pub(crate)').replace('#[cfg(target_arch = "x86_64")]', '')
         # These are the actual return and zero-timeout WAIT predicates, with the
         # scheduler represented by a single poll of the fixture core.
         present = item(display, 'pub(super) fn present_as(')
         answer = present[present.index('    let outcome = wait_for'):present.index('    let outcome = match outcome')]
         answer = answer.replace('#[cfg(target_arch = "x86_64")]', '')
         wait = item(core, 'fn op_wait(')
-        poll = wait[wait.index('    let outcome = wait_for('):wait.index('    match outcome')]
+        poll = wait[wait.index('    let outcome = wait_for_completion('):wait.index('    match outcome')]
+        policy = '#[derive(Clone, Copy, PartialEq, Debug)]\n' + item(core, 'enum CompletionWait {')
         watchdog = item(core, '    fn watchdog(')
-        hung = watchdog[watchdog.index('        let hung:'):watchdog.index('        for (serial, ctx, sent) in hung')]
-        fixture = fixture.replace('// WATCHDOG', hung)
+        start = watchdog.index('        use core::ops::Bound::{Excluded, Unbounded};')
+        first_scan = watchdog.index('        let mut after = Unbounded;', start)
+        hung = watchdog[start:watchdog.index('        let mut after = Unbounded;', first_scan + 1)]
+        fixture = (fixture.replace('// WATCHDOG', hung).replace('// WAIT_POLICY', policy)
+                   .replace('@ROOT@', str(ROOT)))
         fixture = fixture.replace('// METHODS', methods).replace('// PRESENT_ANSWER', answer).replace('// WAIT_POLL', poll)
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as tmp:

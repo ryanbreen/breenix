@@ -18,25 +18,33 @@ class Present(unittest.TestCase):
     def test_retained_state_and_console_restore(self):
         native = (ROOT / 'kernel/src/gpu/gk208/native.rs').read_text()
         gr = (ROOT / 'kernel/src/gpu/gk208/gr/mod.rs').read_text()
-        handle = item(native, 'pub struct Evo {') + '\n' + item(native, 'pub struct FlipSnapshot {') + '\n' + item(native, 'impl Evo {')
-        # Terminal panic display has a separate hardware surface and harness;
-        # this fixture exercises the retained EVO flip and restore path.
-        handle = handle.replace(item(native, '    pub(in crate::gk208) fn terminal_display('), '')
+        handle = '\n'.join([
+            '#[allow(dead_code)]',  # Other EVO fields are used by the runtime modeset path.
+            item(native, 'pub struct Evo {'),
+            item(native, 'pub struct FlipSnapshot {'),
+            'impl Evo {\n' + item(native, '    pub fn flip(&mut self,') + '\n}',
+        ])
         flip = item(native, '\nfn flip(')
         flow = item(gr, 'fn present_probe(').replace('super::native::', 'native::').replace('super::copy::', 'copy::').replace('super::hash(', 'hash(').replace('super::modeset::', 'modeset::')
+        flow = item(gr, 'fn pixel_runs(') + '\n' + flow
         fixture = (ROOT / 'tests/fixtures/gt710_present.rs').read_text()
-        fixture = fixture.replace('// HANDLE', handle + '\n' + flip).replace('// FLOW', flow)
+        text = (ROOT / 'kernel/src/gpu/text.rs').read_text()
+        formatting = text[:text.index('pub(crate) struct Hex')]
+        fixture = (fixture.replace('// FORMATTING', formatting)
+                   .replace('// HANDLE', handle + '\n' + flip).replace('// FLOW', flow))
         channel = (ROOT / 'kernel/src/gpu/gk208/gr/channel.rs').read_text()
         readback = item(channel, '        pub(in crate::gk208::gr) fn readback(').replace('pub(in crate::gk208::gr)', 'pub(crate)')
         fixture = fixture.replace('// READBACK', readback)
         fixture = fixture.replace('const READBACK_BYTES:usize=65536;', next(line.strip() for line in channel.splitlines() if 'const READBACK_BYTES:' in line))
-        self.assertIn('1 + READBACK_BYTES / 4096', channel)
-        # G2: u4 split optional ownership (pages) from its borrowed DMA view.
-        # The mapped addresses must still come from the retained readback pages.
-        self.assertIn('let dma = pages.as_ref().unwrap();', channel)
-        self.assertIn('(0..1 + READBACK_BYTES / 4096).map(|i| dma.address(i))', channel)
+        self.assertIn('const REPORT_PAGES: usize = 1 + READBACK_BYTES / 4096;', channel)
+        # The retained DMA allocation supplies the full report and readback prefix.
+        # The primary channel's separate command suffix must not enter TARGET.
+        start = channel.index('let dma = pages.as_ref().unwrap();')
+        report = channel[start:channel.index('if id == 0 {', start)]
+        self.assertIn('dma_pages.extend((0..REPORT_PAGES).map(|i| dma.address(i)));', report)
+        self.assertIn('TARGET,\n                    &dma_pages,', report)
         # The takeover returns its final cursor, rather than a fresh channel.
-        takeover = item(native, 'pub fn takeover(')
+        takeover = item(native, 'pub(super) fn takeover(')
         self.assertIn('Result<(ConsoleSurface, Evo)', takeover)
         self.assertIn('Ok((console, Evo {', takeover)
         self.assertIn('push: evo, put, notifier', takeover)

@@ -31,11 +31,11 @@ use gpu_abi as abi;use gpu_abi::Plain;
 #[derive(Clone,Copy,Debug,PartialEq)]
 struct Binding {id:u32}
 struct Caps {max_width:u32,max_height:u32}
-struct Display {mode:u32,owner_sequence:u64,holds:BTreeSet<u32>,binding:Option<Binding>,outstanding:u32,known:bool,latest_ok:bool,stack:Vec<u64>,changing:bool}
+struct Display {modes:[abi::Mode;2],mode:u32,owner_sequence:u64,holds:BTreeSet<u32>,binding:Option<Binding>,outstanding:u32,known:bool,latest_ok:bool,stack:Vec<u64>,changing:bool}
 struct Core {caps:Caps,display:Display,released:Vec<u32>}
 impl Core {fn unhold(&mut self,id:u32){self.released.push(id);} // METHOD
 }
-thread_local! {static CORE:RefCell<Core>=RefCell::new(Core{caps:Caps{max_width:2560,max_height:1600},display:Display{mode:0,owner_sequence:0,holds:[731].into_iter().collect(),binding:Some(Binding{id:731}),outstanding:0,known:true,latest_ok:true,stack:vec![],changing:false},released:vec![]});}
+thread_local! {static CORE:RefCell<Core>=RefCell::new(Core{caps:Caps{max_width:2560,max_height:1600},display:Display{modes:MODES,mode:0,owner_sequence:0,holds:[731].into_iter().collect(),binding:Some(Binding{id:731}),outstanding:0,known:true,latest_ok:true,stack:vec![],changing:false},released:vec![]});}
 fn with_core<R>(f:impl FnOnce(&mut Core)->R)->Option<R>{Some(CORE.with(|c|f(&mut c.borrow_mut())))}
 fn notify(){NOTIFIED.fetch_add(1,Ordering::Relaxed);}
 static NOTIFIED:AtomicU64=AtomicU64::new(0);
@@ -106,7 +106,15 @@ fn main(){
         source=(ROOT/'kernel/src/gpu/display.rs').read_text()
         method=item(source,'fn native_console_restored(')
         restore=item(source,'pub(super) fn restore()')
-        self.assertIn('native_console_restored()',restore)
+        self.assertLess(restore.index('activate_mode(mode)?;'),
+                        restore.index('None => super::screen::restore(),'))
+        activate=item(source,'pub(super) fn activate_mode(')
+        self.assertIn('activate_mode_report(mode).map(|_| ())',activate)
+        report=item(source,'fn activate_mode_report(')
+        self.assertLess(report.index('crate::gk208::set_mode(mode)'),
+                        report.index('c.native_console_restored();'))
+        refusal=report[report.index('Err(report) => {'):report.index('c.native_console_restored();')]
+        self.assertIn('return Err(report);',refusal)
         harness=r'''
 use std::collections::BTreeSet;
 struct Display {holds:BTreeSet<u32>,binding:Option<u32>,outstanding:u32,known:bool,latest_ok:bool}
