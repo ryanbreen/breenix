@@ -10,7 +10,11 @@ impl Registers {fn read(&self,r:usize)->u32{self.0[&r]}}
 #[path="@ROOT@/kernel/src/gpu/gk208/display_evidence.rs"] mod display_evidence;
 #[path="@ROOT@/kernel/src/gpu/gk208/history.rs"] mod history;
 mod block {pub mod install {#[path="@ROOT@/libs/libbreenix/src/crypto/sha256.rs"] pub mod sha256;}}
-mod gpu {pub fn display_active()->bool{true}pub mod console {pub fn active()->bool{true}}}
+mod gpu {
+ pub fn display_active()->bool{true}
+ pub mod console {pub fn active()->bool{true}}
+ #[path="@ROOT@/kernel/src/gpu/text.rs"] pub(crate) mod text;
+}
 mod signal {
  static NS:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
  pub fn monotonic_nanos()->u64 { NS.fetch_add(16_661_000,std::sync::atomic::Ordering::SeqCst) }
@@ -32,6 +36,11 @@ mod native {
  pub fn present_accepted(_: &mut super::Evo,_:&mut super::Registers,_:super::present::Surface,_:u32)
  ->Result<Option<super::present::Receipt>,&'static str>{
   Ok(RETAINED.load(std::sync::atomic::Ordering::SeqCst).then_some(super::present::Receipt{notifier:0xcafe0001,active:[7;5],armed:[7;5]}))
+ }
+ pub fn restore_accepted(_: &mut super::Evo,_:&mut super::Registers,surface:super::present::Surface,mode:u32)
+ ->Result<Option<super::present::Receipt>,&'static str>{
+  assert_eq!((surface.width,surface.height,mode),(1024,768,0));
+  Ok(Some(super::present::Receipt{notifier:0xcafe0003,active:[9;5],armed:[9;5]}))
  }
  pub fn wait_present(e: &mut super::Evo,r:&mut super::Registers,s:super::present::Surface,mode:u32)
  ->Result<super::present::Receipt,&'static str>{present_latched(e,r,s,mode).map(|v|v.unwrap())}
@@ -58,7 +67,7 @@ mod native {
  display_evidence::sample(0,64,0x12345678,0xdeadbeef);
  display_evidence::sample(0,128,0,0); // Preserve the first mismatch.
  display_evidence::sample(1,256,0xaabbccdd,0x11223344);
- let exported=display_evidence::export();assert_eq!(exported.len(),4);
+ let exported=display_evidence::export().unwrap();assert_eq!(exported.len(),4);
  assert!(exported[2].0.contains("\"stage\":0,\"offset\":64,\"expected\":305419896,\"actual\":3735928559"));
  assert!(exported[3].0.contains("\"stage\":1,\"offset\":256,\"expected\":2864434397,\"actual\":287454020"));
  for ((text,anchor),seq) in exported.iter().zip([499,500]) {
@@ -70,7 +79,7 @@ mod native {
   assert_eq!(anchor,&format!("GT710_DISPLAY_BULK sequence={seq} bytes={} sha256={}",text.len(),hex(&block::install::sha256::sha256(text.as_bytes()))));
  }
  display_evidence::sample(0,999,0,0);display_evidence::sample(1,999,0,0);
- assert!(display_evidence::export().is_empty(),"sample repeated in the final upload slot");
+ assert!(display_evidence::export().unwrap().is_empty(),"sample repeated in the final upload slot");
  let surface=present::Surface{resource:u32::MAX,address:0x30000000,width:1280,height:1024,pitch:5120,block_height:0,format:0,dma:1};
  let receipt=present::Receipt{notifier:1,active:[0x300000,2,3,4,5],armed:[0x400000,2,3,4,5]};
  for event in ["handoff","mode","flip","receipt"] {
@@ -95,12 +104,12 @@ mod native {
  *SESSION.lock()=Some(Session{resources:Resources,evo:Evo{head:0},
   console:Console{vram:0x30000000,bytes:16384000},scanout:vec![],mode:0,pending_present:None,ready_present:None});
  for _ in 0..4097 {
-  process_present(surface,&mut regs).unwrap();
+  process_present(surface,false,&mut regs).unwrap();
   assert!(process_present_complete(surface,&mut regs).unwrap());
  }
  assert_eq!(SESSION.lock().as_ref().unwrap().mode,0,"present changed the owner's chosen mode");
  let small=present::Surface{width:1024,height:768,pitch:4096,..surface};
- process_present(small,&mut regs).unwrap();
+ process_present(small,false,&mut regs).unwrap();
  assert!(process_present_complete(small,&mut regs).unwrap());
  assert_eq!(SESSION.lock().as_ref().unwrap().mode,0);
  let ring=display_evidence::export_transitions().unwrap();assert_eq!(ring.len(),2048);
@@ -110,11 +119,17 @@ mod native {
  assert!(ring[2047].0.contains("\"mode\":0"));
  assert!(display_evidence::export_transitions().unwrap().is_empty());
  native::RETAINED.store(true,std::sync::atomic::Ordering::SeqCst);
- process_present(surface,&mut regs).unwrap();
+ process_present(surface,false,&mut regs).unwrap();
  assert!(process_present_complete(surface,&mut regs).unwrap());
  assert_eq!(SESSION.lock().as_ref().unwrap().scanout.len(),1);
  assert!(SESSION.lock().as_ref().unwrap().pending_present.is_none());
  let refreshed=display_evidence::export_transitions().unwrap();
  assert_eq!(refreshed.len(),1);
  assert!(refreshed[0].0.contains("\"notifier\":3405643777"));
+ process_present(small,true,&mut regs).unwrap();
+ assert!(process_present_complete(small,&mut regs).unwrap());
+ assert_eq!(SESSION.lock().as_ref().unwrap().mode,0);
+ let restored=display_evidence::export_transitions().unwrap();
+ assert_eq!(restored.len(),1);
+ assert!(restored[0].0.contains("\"notifier\":3405643779"));
 }

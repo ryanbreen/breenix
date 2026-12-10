@@ -39,7 +39,7 @@ class WindowResidency(unittest.TestCase):
         fixture = fixture.replace('// STORAGE_CONSTRUCTOR', item(adapter, '    pub(crate) fn storage('))
         entry_points = '\n'.join(item(native, marker) for marker in (
             '    pub fn resource_create(', '    pub fn attach_backing(',
-            '    pub fn resource_unref(', '    pub(crate) fn ownership_census('))
+            '    pub fn resource_unref(', '    pub(crate) fn try_ownership_census('))
         with tempfile.TemporaryDirectory(prefix='gt710-window-') as tmp:
             p = Path(tmp)
             resource = native.replace('#[path = "present.rs"]',

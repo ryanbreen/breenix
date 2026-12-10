@@ -1,14 +1,27 @@
 #![allow(dead_code)] // Production slices include diagnostic APIs beyond this fixture.
 extern crate alloc;
-use std::{cell::RefCell, collections::{BTreeMap,BTreeSet}, ops::Range,
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, ops::Range,
     sync::{Arc,atomic::{AtomicU64,Ordering}}};
 use gpu_abi as abi;
 use abi::{Plain,backend};
 use display::owner;
+// SCANOUT_HOLDS_IMPORT
+#[path="@ROOT@/kernel/src/gpu/rows.rs"] mod rows;
+use rows::Rows;
+#[path="@ROOT@/kernel/src/gpu/gk208/mode_attempt.rs"] mod mode_attempt;
+#[macro_export] macro_rules! serial_println { ($($arg:tt)*) => {{ let _ = format!($($arg)*); }}; }
+fn now_ns() -> u64 { 100 }
+fn write_arg<T: abi::Plain>(arg: u64, value: &T) -> Result<(), i64> {
+    assert_ne!(arg, 0);
+    unsafe { (arg as *mut T).write(*value); }
+    Ok(())
+}
+const EINTR:i64=abi::errno::EINTR;
 const EIO:i64=5;const ENODEV:i64=19;const EPERM:i64=1;
-#[derive(Clone,Copy)] struct LastWrite {ctx:u32,device_ctx:u32,fence:u64,serial:u64,answer:u32,kind:u32}
+#[derive(Clone,Copy)] struct LastWrite {ctx:u32,device_ctx:Option<u32>,fence:u64,serial:u64,answer:u32,kind:u32}
 struct Resource {width:u32,height:u32,lost:bool,holds:usize,last:Option<LastWrite>,generation:u64,invalid:bool}
-struct Context {issued:u32,done_upto:u32,ns:u32,early:BTreeSet<u32>}
+struct Context {issued:u32,done_upto:u32,ns:u32,early:Rows<u32,()>,outcomes:Rows<u32,(u32,u32)>}
+// RESERVE_FENCE
 struct Core {contexts:BTreeMap<u32,Context>,display:display::State,resources:BTreeMap<u32,Resource>,released:Vec<u32>,next:u64}
 impl Core {
  fn unhold(&mut self,id:u32){self.released.push(id);self.resources.get_mut(&id).unwrap().holds-=1;}
@@ -46,7 +59,8 @@ mod gk208 {
  }
  pub fn restore_console()->Result<(),&'static str>{crate::event("legacy-restore",0);Ok(())}
  pub struct ConsoleSurface{pub pointer:usize,pub width:usize,pub height:usize,pub pitch:usize}
- pub fn set_mode(index:u32)->Result<(),&'static str>{crate::HOST.with(|h|h.borrow_mut().mode=index);crate::event("mode",index);Ok(())}
+ fn switch_mode(index:u32){crate::HOST.with(|h|h.borrow_mut().mode=index);crate::event("mode",index);}
+ // NATIVE_MODE
  struct Surface{width:u32,height:u32}
  struct Resources;
  impl Resources {fn scanout(&self,id:u32)->Option<Surface>{crate::with_core(|c|c.resources.get(&id).map(|r|Surface{width:r.width,height:r.height})).flatten()}}
@@ -112,13 +126,13 @@ mod dev {
  use super::*;
  fn backend()->u32{abi::backend::GK208}
  pub fn resource_id(id:u32)->Option<u32>{(id!=0).then_some(id+1000)}
- pub fn context_id(c:u32)->u32{c+1000}pub fn upload_kind()->u32{1}pub fn ok(a:u32)->bool{a==0x60000000}
+ pub fn context_id(c:u32)->Option<u32>{Some(c+1000)}pub fn upload_kind()->u32{1}pub fn ok(a:u32)->bool{a==0x60000000}
  pub fn transfer_to_host(_:Tag,_:u32,fence:u64,id:u32,_:Arc<Pages>,_:u32,y:u32,w:u32,h:u32,offset:u64,pitch:u32)->Option<Request>{HOST.with(|host|host.borrow_mut().transfers.push((y,w,h,offset,pitch)));Some(Request::Gk208(Command{kind:"upload",id,fence}))}
  pub fn set_scanout(_:Tag,_:u32,id:u32,_:u32,_:u32)->Option<Request>{Some(Request::Gk208(Command{kind:"bind",id,fence:0}))}
  pub fn flush_resource(_:Tag,_:u32,fence:u64,id:u32,_:u32,_:u32)->Option<Request>{Some(Request::Gk208(Command{kind:"flip",id,fence}))}
  // FLUSH_RECT
  mod svga {use super::*;pub fn flush_rect(_:Tag,_:u32,fence:u64,_:u32,_:u32,_:u32,_:u32)->Option<Command>{Some(Command{kind:"svga",id:0,fence})}}
- mod virgl {use super::*;pub fn flush_rect(_:Tag,_:u32,fence:u64,id:u32,_:u32,_:u32,_:u32,_:u32)->Command{Command{kind:"virgl",id,fence}}}
+ mod virgl {use super::*;pub fn flush_rect(_:Tag,_:u32,fence:u64,id:u32,_:u32,_:u32,_:u32,_:u32)->Option<Command>{Some(Command{kind:"virgl",id,fence})}}
 }
 mod screen {
  use super::*;use display::Binding;
@@ -138,10 +152,11 @@ mod screen {
 }
 fn reset(){
  syscall::display::DISPLAY_OWNER_GROUP.store(2,Ordering::Release);
- with_core(|c|{c.contexts.clear();c.contexts.insert(7,Context{issued:0,done_upto:0,ns:1,early:BTreeSet::new()});c.display=display::State::new();c.resources.clear();c.released.clear();
+ with_core(|c|{c.contexts.clear();c.contexts.insert(7,Context{issued:0,done_upto:0,ns:1,early:Default::default(),outcomes:Rows::new()});c.display=display::State::new();c.resources.clear();c.released.clear();
   for id in [11,22,50]{c.resources.insert(id,Resource{width:2560,height:1600,lost:false,holds:4,last:None,generation:0,invalid:false});}
   c.display.stack=vec![display::Owner{group:1,pid:1,mode:1,last:Some(display::Binding{id:11,fence:41,answer:0x60000000})},display::Owner{group:2,pid:2,mode:0,last:Some(display::Binding{id:22,fence:42,answer:0x60000000})}];
-  c.display.binding=Some(display::Binding{id:22,fence:42,answer:0x60000000});c.display.holds.insert(22);
+  c.display.binding=Some(display::Binding{id:22,fence:42,answer:0x60000000});
+  // RESET_SCANOUT_HOLD
  });
  HOST.with(|h|*h.borrow_mut()=Host{mode:0,firmware:[0x5a;32],..Host::default()});screen::reset_presents();
 }
@@ -222,7 +237,9 @@ fn readback_denied(tgid:u64,a:&abi::Readback,observer:Observer)->Result<(),Refus
 #[test] fn admitted_kernel_mode_sets_upload_extent_and_pitch(){
  for (width,height,scale) in [(1280,1024,1),(2560,1600,2)] {
   reset();with_core(|c|{
-   c.display.modes[1]=abi::Mode{width,height,scale,reserved:0};
+   let mut modes = c.display.modes.to_vec();
+   modes[1] = abi::Mode { width, height, scale, reserved: 0 };
+   c.display.modes = modes.into();
    c.display.stack.clear();
    let r=c.resources.get_mut(&50).unwrap();r.width=width;r.height=height;
   });

@@ -1,10 +1,19 @@
 extern crate alloc;
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use std::{cell::RefCell, collections::BTreeMap};
+#[path="ROOT/kernel/src/gpu/text.rs"] mod text;
+mod sha256 {
+// SHA256
+}
+mod gpu { pub(crate) use crate::text; }
+use text::{Text,render};
+// ROWS
 #[path="ROOT/kernel/src/gpu/gk208/gr/channel.rs"] pub mod channel;
 #[path="ROOT/kernel/src/gpu/gk208/gr/shaders.rs"] pub mod shaders;
 #[path="ROOT/kernel/src/gpu/gk208/gr/draw.rs"] pub mod draw;
 #[path="ROOT/kernel/src/gpu/gk208/gr/binding.rs"] pub mod binding;
+#[allow(dead_code)] // Only the checked trap read is used by the draw.
+#[path="ROOT/kernel/src/gpu/gk208/gr/error.rs"] mod error;
 use channel::{Observation,receipt_nonce};
 const BOUND_US:u64=2_000_000;
 const TARGET:u64=0x600000;
@@ -31,7 +40,14 @@ mod ctxctl {
     }
 }
 fn hardware_error(s:&'static str)->&'static str{s}
-fn checked_traps(_:&mut Registers, words:[u32;4])->Result<(),&'static str>{binding::check_traps(words)}
+impl error::Io for Registers {
+    fn read(&mut self,address:usize)->u32 { Registers::read(self,address) }
+    fn write(&mut self,address:usize,value:u32) { Registers::write(self,address,value) }
+    fn now_us(&mut self)->u64 { 0 }
+    fn delay_us(&mut self,_:u64) { panic!("genuine trap status must not retry") }
+    fn refuse_trap(&mut self,words:[u32;4])->Result<(),&'static str> { save_refusal(self,words);Ok(()) }
+}
+// CHECKED_TRAPS
 fn register_wait(r:&mut Registers,a:usize,_:u32,_:u32,_:u64)->Result<(),&'static str>{
     r.write(0xf00000+a,0);
     if a==0x2634 && (r.stuck || r.read(0x400100)!=0 || r.read(0x400500)!=0x10001) {return Err("preempt timeout");}
@@ -57,11 +73,15 @@ impl Session {
     }
     // METHODS
 }
-fn hash(_:&[u8])->String {"00".repeat(32)}
-fn hex(b:&[u8])->String {b.iter().map(|v|format!("{v:02x}")).collect()}
+fn hash(bytes:&[u8])->String {text::Hex(&sha256::sha256(bytes)).to_string()}
 macro_rules! serial_println {($($arg:tt)*)=>{println!($($arg)*)};}
 pub(crate) use serial_println;
-mod bulk {pub fn used()->usize{0} pub fn line(_:String)->Result<(),&'static str>{Ok(())}}
+mod bulk {
+    use super::String;
+    pub fn used()->usize{0}
+    pub fn line(s:String)->Result<(),&'static str>{line_text(&s)}
+    pub fn line_text(s:&str)->Result<(),&'static str>{println!("{s}");Ok(())}
+}
 // EVIDENCE
 struct ShaderBuffer {va:u64}
 fn draw_probe(h:&mut Hardware<'_>,s:&mut Session,_:u64,e:&mut DrawEvidence)->Result<(),&'static str>{
@@ -90,10 +110,13 @@ fn run(trap:bool,stuck:bool,reset_fails:bool){
         assert!(!log.iter().any(|&(a,v)|a==0x200&&v&0x1000==0),"acknowledged FECS preempt needed a reset");
     }
     if reset_fails {
-        assert!(result.is_err());
+        assert_eq!(result,Err("reset failed"));
         // A failed reset may not free a live channel, but runlist removal,
         // unbind and restores must still be attempted for a stopped model.
+    } else if stuck {
+        assert_eq!(result,Err("preempt timeout"),"fallback reset cannot confirm a refused preempt");
     } else {assert!(result.is_ok(),"{result:?}");}
+    assert_eq!(hardware.graphics.as_ref().unwrap().quiesced,!stuck);
     assert_eq!(hardware.regs.read(0x800000),0,"channel 0 still bound");
     assert_eq!(hardware.regs.read(0x2274)&0xfffff,0);
     assert!(SAVED.iter().all(|&(a,v)|hardware.regs.read(a)==v),"saved state not restored");

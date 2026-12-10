@@ -54,8 +54,9 @@ fn candidate(c:&mut Core,a:Arg)->Option<Result<(),i64>>{let tgid=7;CODE
                     if 'pub(super) fn present_accepted(' in source else
                     'pub(super) fn present_accepted(&mut self, _:u64) {}')
         presented = item(source, 'pub(super) fn presented(')
+        unhold_scanouts = item(source, 'fn unhold_scanouts_except(')
         harness = r'''
-use std::collections::{BTreeMap,BTreeSet};
+use std::collections::BTreeMap;
 mod fence_status{pub const OK:u32=0;}
 mod abi{pub mod backend{pub const GK208:u32=6;}}
 mod dev{pub fn backend()->u32{6}pub fn success()->u32{0x60000000}}
@@ -63,7 +64,7 @@ fn notify(){}
 #[derive(Clone,Copy)]struct Binding{id:u32,fence:u64,answer:u32}
 #[derive(Clone,Copy)]struct Presenting{id:u32,seq:u64,owner:u64}
 struct Owner{group:u64,last:Option<Binding>}
-struct Display{holds:BTreeSet<u32>,outstanding:u32,sent:u64,accepted:u64,latest_ok:bool,known:bool,binding:Option<Binding>,stack:Vec<Owner>}
+struct Display{holds:Vec<u32>,outstanding:u32,sent:u64,accepted:u64,latest_ok:bool,known:bool,binding:Option<Binding>,stack:Vec<Owner>}
 struct Resource{holds:u32}struct Proc{presents:u64}
 #[derive(Default)]struct Answers{values:BTreeMap<u32,u32>}
 impl Answers{fn complete(&mut self,n:u32,a:u32){self.values.insert(n,a);}}
@@ -76,6 +77,7 @@ impl Core{
  fn unhold(&mut self,id:u32){self.resources.get_mut(&id).unwrap().holds-=1;self.released.push(id);}
  ACCEPTED
  PRESENTED
+ UNHOLD_SCANOUTS
 }
 #[test]fn submit_waits_for_the_next_latch_and_acceptance_completes_the_context_fence(){
  let p=Presenting{id:72,seq:2,owner:1};
@@ -96,10 +98,12 @@ impl Core{
  assert!(c.released.is_empty());assert!(display::write_blocked(&c,&[71]));
  c.presented(p,true,(7<<32)|2,dev::success());
  assert_eq!(c.display.outstanding,0);assert_eq!(c.released,[71,71]);
+ assert_eq!(c.display.holds,[72]);assert_eq!(c.resources[&72].holds,2);
  assert!(!display::write_blocked(&c,&[71]),"A stays blocked after B's actual latch");
  assert!(!display::write_blocked(&c,&[72]),"single-buffered B cannot redraw after its latch with no flip pending");
 }
-'''.replace('METHOD', method).replace('ACCEPTED', accepted).replace('PRESENTED', presented).replace('pub(super)', 'pub(crate)')
+'''.replace('METHOD', method).replace('ACCEPTED', accepted).replace('PRESENTED', presented).replace(
+            'UNHOLD_SCANOUTS', unhold_scanouts).replace('pub(super)', 'pub(crate)')
         self.run_rust(harness)
         submit = item((ROOT / 'kernel/src/gpu/mod.rs').read_text(), 'fn submit_stream(')
         self.assertIn('display::write_blocked(c, &written)', submit)
@@ -130,26 +134,36 @@ impl Transition{ACQUIRE}
     def test_mutations_wait_for_the_pending_flip_to_retire(self):
         source = (ROOT / 'kernel/src/gpu/display.rs').read_text()
         acquire = item(source, '    fn acquire(deadline: Option<u64>) -> Result<Self, i64>')
+        mutation = item(source, 'pub(super) fn for_mutation(').replace('pub(super)', 'pub(crate)')
         harness = r'''
 mod abi{pub mod backend{pub const GK208:u32=6;}}
 mod dev{pub fn backend()->u32{6}}
-const EINTR:i64=4;const ETIMEDOUT:i64=110;
+const EINTR:i64=4;const ETIMEDOUT:i64=110;const EPERM:i64=1;
+fn owner(group:u64)->bool{group==7}
 enum Stop{Timeout,Interrupted}
 struct Display{changing:bool,outstanding:u32,known:bool,accepted:u64,sent:u64}
 struct Core{display:Display}
 thread_local!{static CORE:std::cell::RefCell<Core>=const{std::cell::RefCell::new(Core{display:Display{changing:false,outstanding:1,known:true,accepted:2,sent:2}})};}
 fn wait_for<T>(_:Option<u64>,_:bool,f:impl FnOnce(&mut Core)->Option<T>)->Result<T,Stop>{CORE.with(|c|f(&mut c.borrow_mut()).ok_or(Stop::Interrupted))}
 struct Transition;
-impl Transition{ACQUIRE}
+impl Transition{ACQUIRE MUTATION}
 #[test]fn accepted_flip_cannot_be_consumed_behind_the_adapter_by_a_mutation(){
  assert!(Transition::acquire(None).is_err(),"mode/ownership mutation entered with adapter flip still outstanding");
+ assert!(matches!(Transition::for_mutation(7),Err(EINTR)));
  CORE.with(|c|{assert!(!c.borrow().display.changing);c.borrow_mut().display.outstanding=0;});
  assert!(Transition::acquire(None).is_ok());
  CORE.with(|c|assert!(c.borrow().display.changing));
+ CORE.with(|c|c.borrow_mut().display.changing=false);
+ assert!(Transition::for_mutation(7).is_ok());
+ CORE.with(|c|assert!(c.borrow().display.changing));
 }
-'''.replace('ACQUIRE', acquire)
+'''.replace('ACQUIRE', acquire).replace('MUTATION', mutation)
         self.run_rust(harness)
-        self.assertIn('Transition::for_mutation(tgid)?', item(source, 'pub(super) fn set_mode('))
+        set_mode = item(source, 'pub(super) fn set_mode(')
+        guard = item(set_mode, 'let _transition = Transition::for_mutation(tgid).map_err(|errno| {')
+        self.assertTrue(set_mode[set_mode.index(guard) + len(guard):].startswith(')?;'))
+        self.assertIn('abi::mode_phase::SHARED_TRANSITION', guard)
+        self.assertLess(set_mode.index(guard), set_mode.index('activate_mode_report(a.index)?'))
         for marker in ['pub(super) fn back(', 'pub(super) fn restore_pending(']:
             self.assertIn('Transition::acquire(None)?', item(source, marker))
 

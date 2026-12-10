@@ -66,6 +66,9 @@ mod native {
  pub fn present_accepted(_: &mut Evo,r:&mut Registers,_:present::Surface,_:u32)->Result<Option<present::Receipt>,&'static str>{
   assert_eq!(r.0,0);Ok(READY.with(Cell::get).then(receipt))
  }
+ pub fn restore_accepted(_: &mut Evo,_:&mut Registers,_:present::Surface,_:u32)->Result<Option<present::Receipt>,&'static str>{
+  panic!("ordinary CRC setup unexpectedly took the saved-frame restore path")
+ }
  pub fn present_latched(_: &mut Evo,_:&mut Registers,_:present::Surface,_:u32)->Result<Option<present::Receipt>,&'static str>{
   Ok((POLLS.with(Cell::get)>=COMPLETE_AT.with(Cell::get)).then(receipt))
  }
@@ -149,7 +152,7 @@ fn setup(ready:bool){
  READY.with(|r|r.set(ready));POLLS.with(|p|p.set(0));CAPTURES.with(|c|c.set(0));COMPLETE_AT.with(|n|n.set(3));
  *SESSION.lock()=Some(Session{pending_present:None,ready_present:None,work:None,scanout:vec![6],evo:native::Evo{head:0},registers:0,
   resources:Resources,mode:1,console:Console{vram:0,bytes:4096},layout:Layout{objects:vec![Object{name:"dma",range:Range{start:4096,size:4096}}]},output_perturbation:display_crc::Perturbation});
- present(present::Surface{resource:7}).unwrap();
+ present(present::Surface{resource:7},false).unwrap();
  assert!(SESSION.lock().as_ref().unwrap().pending_present.is_some());
  assert_eq!(SESSION.lock().as_ref().unwrap().ready_present.is_some(),ready);
  with_core(|c|{c.display.outstanding=1;c.display.changing=false;});

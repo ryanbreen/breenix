@@ -140,6 +140,7 @@ use std::collections::BTreeMap;
  (0x1373f4,1),(0x132000,1),(0x132004,0x10000201),(0x132020,1),(0x132024,0x11401),(0x132030,0xf0000000)]);
  let (raw,d)=clock::sample_domains(|a|*r.get(&a).unwrap_or(&0));
  assert!(raw.contains(&(0x137024,0x11401)));
+ assert_eq!(clock::gpc_reference(|a|*r.get(&a).unwrap_or(&0)),Ok(27000));
  for (n,f) in [("crystal",27000),("href",100000),("gpc",810000),("rop",540000),("hubk07",270000),("hubk06",27000),("hubk01",27000),("pmu",27000),("vdec",27000),("memory",540000),("mpll",540000)] {assert_eq!(d.iter().find(|v|v.0==n).unwrap().1,Ok(f),"{}",n);}
  r.insert(0x13717c,0x40000103);r.insert(0xe820,1);r.insert(0xe824,0x11e01);
  r.insert(0x1370e0,1);r.insert(0x1370e4,0x11401);r.insert(0x13726c,0x80000200);
@@ -166,7 +167,7 @@ use std::collections::BTreeMap;
 '''.replace('CLOCK',str(ROOT/'kernel/src/gpu/gk208/clock.rs')).replace('SENSOR',str(ROOT/'kernel/src/gpu/gk208/sensor.rs'))
         with tempfile.TemporaryDirectory() as t:
             p=Path(t); (p/'c.rs').write_text(source)
-            subprocess.run((['taskpolicy','-b'] if sys.platform=='darwin' else [])+['rustc','--edition=2021','--test',str(p/'c.rs'),'-o',str(p/'c')],check=True)
+            subprocess.run((['taskpolicy','-b'] if sys.platform=='darwin' else [])+['rustc','--edition=2021','--test','-Dwarnings',str(p/'c.rs'),'-o',str(p/'c')],check=True)
             subprocess.run([str(p/'c')],check=True)
 
     def test_benchmark_work_and_completeness(self):
@@ -256,28 +257,41 @@ use std::collections::BTreeMap;
         harness=r'''use std::sync::atomic::{AtomicBool,Ordering};
 static CAPS:AtomicBool=AtomicBool::new(false);
 static POST:AtomicBool=AtomicBool::new(false);
+static UPLOADED:AtomicBool=AtomicBool::new(false);
+static BENCH:AtomicBool=AtomicBool::new(false);
 mod libbreenix {pub mod gpu {
  pub mod abi {pub mod backend {pub const GK208:u32=6;}pub mod status {pub const ADMITTED:u32=0;}}
  pub struct Caps {pub backend:u32,pub status:u32}
  pub fn caps()->(i32,Caps) {assert!(crate::POST.load(crate::Ordering::SeqCst));crate::CAPS.store(true,crate::Ordering::SeqCst);(0,Caps{backend:6,status:0})}
 }}
 mod gt710_artifacts {pub fn upload()->Result<(),String> {
- assert!(!crate::CAPS.load(crate::Ordering::SeqCst),"VBIOS upload waited for native startup/benchmarks");Ok(())
+ assert!(!crate::CAPS.load(crate::Ordering::SeqCst),"VBIOS upload waited for native startup/benchmarks");
+ assert!(!crate::UPLOADED.swap(true,crate::Ordering::SeqCst),"VBIOS uploaded twice");Ok(())
 }}
 mod probe_gpu_bench {
  pub enum ClockPhase {Post,Low,Restore}
- pub fn run_c2(mut observe:impl FnMut(ClockPhase)->Result<(),String>)->Result<(),String> {
-  for p in [ClockPhase::Post,ClockPhase::Low,ClockPhase::Restore] {observe(p)?;}Ok(())
+ pub fn run_c2(_:impl FnMut(ClockPhase)->Result<(),String>)->Result<(),String> {
+  let _=[ClockPhase::Post,ClockPhase::Low,ClockPhase::Restore];
+  panic!("thermal probe entered C2")
  }
+ pub fn run_c3(_:impl FnMut(&str,u32)->Result<(),String>)->Result<(),String> {panic!("thermal probe entered C3")}
+ pub fn run_c4(_:impl FnMut(&str,u32)->Result<(),String>)->Result<(),String> {panic!("thermal probe entered C4")}
+ pub fn run_c5e(_:impl FnMut(&str,u32)->Result<(),String>)->Result<(),String> {panic!("thermal probe entered C5e")}
+ pub fn run_c6(_:impl FnMut(&str,u32)->Result<(),String>)->Result<(),String> {panic!("thermal probe entered C6")}
+ pub fn console_c5e(_:&str)->Result<(),String> {panic!("thermal probe entered C5e console")}
  pub fn temperature_record(_: &str,phase:&str,_:u32)->Result<(),String> {
-  if phase=="post" {assert!(!crate::CAPS.load(crate::Ordering::SeqCst));crate::POST.store(true,crate::Ordering::SeqCst);}
+  if phase=="post" {
+   assert!(crate::UPLOADED.load(crate::Ordering::SeqCst));
+   assert!(!crate::CAPS.load(crate::Ordering::SeqCst));crate::POST.store(true,crate::Ordering::SeqCst);
+  }
   else {assert!(crate::CAPS.load(crate::Ordering::SeqCst));}Ok(())
  }
  pub fn run_c3a(mut observe:impl FnMut(&str,u32)->Result<(),String>)->Result<(),String> {
-  assert!(crate::CAPS.load(crate::Ordering::SeqCst));observe("post",0)?;observe("bench",1)
+  assert!(crate::CAPS.load(crate::Ordering::SeqCst));observe("post",0)?;observe("bench",1)?;
+  crate::BENCH.store(true,crate::Ordering::SeqCst);Ok(())
  }
 }
-fn reap_forever()->! {assert!(CAPS.load(Ordering::SeqCst));std::process::exit(0)}
+fn reap_forever()->! {assert!(CAPS.load(Ordering::SeqCst));assert!(BENCH.load(Ordering::SeqCst));std::process::exit(0)}
 fn main() {BLOCK}
 '''.replace('BLOCK',block)
         with tempfile.TemporaryDirectory() as t:

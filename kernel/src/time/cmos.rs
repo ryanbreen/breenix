@@ -31,17 +31,18 @@ pub(crate) fn snapshot(mut read: impl FnMut(u8) -> u8) -> Option<[u8; 7]> {
     Some(time)
 }
 
-/// Sample live seconds and minutes between seconds/UIP checks.
+/// Live seconds and minutes after a status A read with UIP clear. UIP clear means no
+/// update cycle starts for at least 244 us (MC146818A, register A). An update that
+/// completes between the two reads leaves seconds and minutes each true when read; if
+/// it wrapped the seconds, the minute differs from the cached one and `advance_cached`
+/// refuses the pair. The pair is true only if both reads end inside those 244 us;
+/// `attempt` measures that and otherwise takes a full snapshot.
 pub(crate) fn live_time(mut read: impl FnMut(u8) -> u8) -> Option<(u8, u8)> {
-    let second = read(SECONDS);
     if read(STATUS_A) & UIP != 0 {
         return None;
     }
-    let minute = read(MINUTES);
-    if read(STATUS_A) & UIP != 0 || read(SECONDS) != second {
-        return None;
-    }
-    Some((second, minute))
+    let second = read(SECONDS);
+    Some((second, read(MINUTES)))
 }
 
 /// Reuse the calendar when the live minute matches and the observation gap
@@ -99,6 +100,98 @@ pub(crate) fn utc_status(status: u8) -> u8 {
 /// A deschedule after one rejected sample should leave room to retry.
 pub(crate) fn retry_exhausted(elapsed: u64, timeout: u64, attempts: u32) -> bool {
     elapsed >= timeout && attempts >= 8
+}
+
+/// The calendar the driver read last, and the counter just before that reading's
+/// first CMOS access. `attempt` accepts a reading only when a status A read after
+/// `sampled` found UIP clear.
+#[derive(Clone, Copy)]
+pub(crate) struct Cached {
+    pub(crate) raw: [u8; 7],
+    pub(crate) sampled: u64,
+}
+
+/// The driver's bounds, in counts of the processor counter.
+pub(crate) struct Timing {
+    /// 244 us: after a status A read with UIP clear, no update cycle starts for at
+    /// least this long (MC146818A, register A), so the RTC still shows the calendar
+    /// read then. A value of 0 turns the reuse and the live seconds/minutes pair off.
+    pub(crate) quiet: u64,
+    /// A reading whose accesses span this long is refused, and a cached calendar
+    /// older than this is read again whole.
+    pub(crate) budget: u64,
+    /// The wait between attempts while an update is in progress.
+    pub(crate) gap: u64,
+    /// How long `read` keeps retrying a reading refused during an update.
+    pub(crate) timeout: u64,
+}
+
+/// One reading, with the CMOS index/data pair serialized and interrupts masked by the
+/// caller. A VM pause or NMI lasting a full minute can hide a seconds wrap; the
+/// half-second budget keeps that and multiple updates out of any accepted reading,
+/// and the time is still read from the RTC.
+///
+/// Within `timing.quiet` of the last reading's start the RTC cannot have begun an
+/// update, so that reading is returned again without touching the CMOS. On the R240 a
+/// CMOS register read took about 25 us, so a caller polling RTC_RD_TIME back to back
+/// kept the CMOS busy for most of its window (the model test measures that share);
+/// the GT710's late raster samples and #3705's raster faults came during that polling.
+pub(crate) fn attempt(
+    cache: &mut Option<Cached>,
+    timing: &Timing,
+    now: &mut impl FnMut() -> u64,
+    mut read: impl FnMut(u8) -> u8,
+) -> Option<[u8; 7]> {
+    let before = now();
+    let raw = match *cache {
+        Some(cached) if before.wrapping_sub(cached.sampled) < timing.quiet => return Some(cached.raw),
+        Some(cached) if before.wrapping_sub(cached.sampled) < timing.budget => {
+            live_time(&mut read).and_then(|(second, minute)| {
+                let read_at = now();
+                // A stall that ends the pair outside the quiet window may have put it
+                // inside the update, when the calendar bytes are undefined.
+                if read_at.wrapping_sub(before) >= timing.quiet {
+                    return snapshot(&mut read);
+                }
+                let age = read_at.wrapping_sub(cached.sampled);
+                advance_cached(cached.raw, second, minute, age, timing.budget)
+                    .or_else(|| snapshot(&mut read))
+            })
+        }
+        _ => snapshot(&mut read),
+    };
+    let elapsed = now().wrapping_sub(before);
+    if timing.budget != 0 && elapsed < timing.budget {
+        if let Some(raw) = raw {
+            *cache = Some(Cached { raw, sampled: before });
+        }
+        raw
+    } else {
+        *cache = None;
+        None
+    }
+}
+
+/// Retry `attempt` until it reads a calendar or `timing.timeout` has passed,
+/// calling `pause` between attempts.
+pub(crate) fn read(
+    timing: &Timing,
+    mut now: impl FnMut() -> u64,
+    mut attempt: impl FnMut() -> Option<[u8; 7]>,
+    mut pause: impl FnMut(),
+) -> Option<[u8; 7]> {
+    let started = now();
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        if let Some(raw) = attempt() {
+            return Some(raw);
+        }
+        if retry_exhausted(now().wrapping_sub(started), timing.timeout, attempts) {
+            return None;
+        }
+        pause();
+    }
 }
 
 #[cfg(test)]
@@ -168,20 +261,36 @@ mod tests {
     }
 
     #[test]
-    fn live_time_rejects_uip_and_completed_updates() {
-        assert_eq!(live_time(|reg| register(OLD, reg)), Some((OLD[0], OLD[1])));
+    fn live_time_rejects_uip_and_never_advances_a_cache_to_a_torn_time() {
+        let mut accesses = 0;
+        assert_eq!(live_time(|reg| { accesses += 1; register(OLD, reg) }), Some((OLD[0], OLD[1])));
+        assert_eq!(accesses, 3);
         assert_eq!(
             live_time(|reg| if reg == STATUS_A { UIP } else { OLD[0] }),
             None
         );
-        let mut accesses = 0;
-        assert_eq!(
-            live_time(|reg| {
-                accesses += 1;
-                register(if accesses < 5 { OLD } else { NEW }, reg)
-            }),
-            None
-        );
+        // An update completing at each of the reads' boundaries, the minute rolling
+        // over (OLD to NEW) or not (10 to 11 seconds): the cache advances only to a
+        // time the RTC showed, or refuses and a full snapshot follows.
+        let mut tick = OLD;
+        tick[0] = 0x10;
+        let mut tock = tick;
+        tock[0] = 0x11;
+        for (before, after) in [(OLD, NEW), (tick, tock)] {
+            for boundary in 0..=3 {
+                let mut accesses = 0;
+                let advanced = live_time(|reg| {
+                    let time = if accesses < boundary { before } else { after };
+                    accesses += 1;
+                    register(time, reg)
+                })
+                .and_then(|(second, minute)| advance_cached(before, second, minute, 1, 10));
+                assert!(
+                    advanced.is_none() || advanced == Some(before) || advanced == Some(after),
+                    "boundary {boundary}: {advanced:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -242,6 +351,126 @@ mod tests {
             }),
             None
         );
+    }
+
+    /// A CMOS RTC beside a counter of one count a nanosecond. Each second's update
+    /// cycle starts at `phase` past the second and completes `UPDATE` later, when the
+    /// calendar advances; UIP is set from 244 us before the update starts until it
+    /// completes (MC146818A, register A). A register read takes `cost` and sees
+    /// the RTC as it is when the read starts.
+    struct Rtc {
+        now: core::cell::Cell<u64>,
+        cost: u64,
+        phase: u64,
+        busy: core::cell::Cell<u64>,
+    }
+
+    const SECOND: u64 = 1_000_000_000;
+    const UPDATE: u64 = 1_984_000;
+    const UIP_LEAD: u64 = 244_000;
+    /// Binary data and 24-hour mode.
+    const BINARY_24H: u8 = 0x06;
+
+    impl Rtc {
+        /// The seconds since midnight the RTC shows at `t`.
+        fn shown(&self, t: u64) -> u64 {
+            (t + SECOND - self.phase - UPDATE) / SECOND
+        }
+        fn uip(&self, t: u64) -> bool {
+            let into = (t + SECOND - self.phase) % SECOND;
+            into >= SECOND - UIP_LEAD || into < UPDATE
+        }
+        fn read(&self, reg: u8) -> u8 {
+            let t = self.now.get();
+            self.now.set(t + self.cost);
+            self.busy.set(self.busy.get() + self.cost);
+            let s = self.shown(t);
+            match reg {
+                SECONDS => (s % 60) as u8,
+                MINUTES => (s / 60 % 60) as u8,
+                0x04 => (s / 3600 % 24) as u8,
+                0x07 => 10,
+                0x08 => 12,
+                0x09 => 26,
+                STATUS_A => if self.uip(t) { UIP | 0x26 } else { 0x26 },
+                STATUS_B => BINARY_24H,
+                _ => panic!("unexpected CMOS register {reg:#x}"),
+            }
+        }
+    }
+
+    /// The driver's bounds on a 1 GHz counter, as `rtc.rs` sets them.
+    fn timing() -> Timing {
+        Timing { quiet: UIP_LEAD, budget: SECOND / 2, gap: 100_000, timeout: SECOND / 100 }
+    }
+
+    /// Call `read` back to back for four seconds against an RTC whose register reads
+    /// take `cost`, as the time suite's clocks/rate-counter polls RTC_RD_TIME. Each
+    /// call returns the calendar the RTC showed at some instant inside the call, and
+    /// the RTC's registers are idle at least half of the time.
+    fn poll_back_to_back(cost: u64, phase: u64) {
+        let rtc = Rtc { now: core::cell::Cell::new(57 * SECOND + 400_000_000), cost, phase, busy: core::cell::Cell::new(0) };
+        let timing = timing();
+        let mut cache = None;
+        let started = rtc.now.get();
+        let mut calls = 0u64;
+        while rtc.now.get() - started < 4 * SECOND {
+            let entered = rtc.now.get();
+            let mut clock = || { let t = rtc.now.get(); rtc.now.set(t + 20); t };
+            let raw = read(&timing, || rtc.now.get(),
+                || attempt(&mut cache, &timing, &mut clock, |reg| rtc.read(reg)),
+                || rtc.now.set(rtc.now.get() + timing.gap)).expect("the RTC reads");
+            let left = rtc.now.get();
+            let seconds = u64::from(raw[2]) * 3600 + u64::from(raw[1]) * 60 + u64::from(raw[0]);
+            assert!(seconds == rtc.shown(entered) || seconds == rtc.shown(left),
+                "cost {cost} phase {phase}: call {calls} over {entered}..{left} read {seconds}, the RTC showed {}..{}",
+                rtc.shown(entered), rtc.shown(left));
+            assert_eq!(raw[6], BINARY_24H);
+            calls += 1;
+            // The caller's own time between calls.
+            rtc.now.set(rtc.now.get() + 1_000);
+        }
+        let elapsed = rtc.now.get() - started;
+        assert!(rtc.busy.get() * 2 <= elapsed,
+            "cost {cost} phase {phase}: {calls} calls kept the RTC's registers busy {} of {elapsed} ns",
+            rtc.busy.get());
+    }
+
+    #[test]
+    fn a_back_to_back_reader_gets_exact_seconds_and_leaves_the_cmos_idle_half_the_time() {
+        // 28 us a register read: the R240's ~259 us for a full snapshot (#3705).
+        for cost in [1_000, 28_000] {
+            for phase in [0, 123_456_789, 999_000_000 - UPDATE] {
+                poll_back_to_back(cost, phase);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stall_after_the_uip_read_never_publishes_calendar_bytes_read_during_the_update() {
+        // Status A reads clear 1 us before UIP rises, then a 550 us stall pushes the
+        // seconds and minutes reads into the update, when the calendar RAM is
+        // disconnected (MC146818A register A; Intel C240 28.5.1) and its bytes are
+        // undefined: here they look valid and one second ahead of the cache.
+        let timing = Timing { quiet: UIP_LEAD, budget: SECOND / 2, gap: 100_000, timeout: SECOND / 100 };
+        let mut cache = Some(Cached { raw: [10, 7, 8, 10, 12, 26, 6], sampled: 0 });
+        let now = core::cell::Cell::new(300_000);
+        let raw = attempt(&mut cache, &timing, &mut || now.get(), |reg| {
+            let t = now.get();
+            match reg {
+                STATUS_A => {
+                    now.set(t + 550_000);
+                    if (301_000..2_773_000).contains(&t) { UIP | 0x26 } else { 0x26 }
+                }
+                SECONDS | MINUTES => {
+                    assert!((789_000..2_773_000).contains(&t));
+                    now.set(t + 28_000);
+                    if reg == SECONDS { 11 } else { 7 }
+                }
+                _ => panic!("unexpected register {reg:#x}"),
+            }
+        });
+        assert_eq!(raw, None);
     }
 
     #[test]

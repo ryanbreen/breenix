@@ -20,8 +20,11 @@ class ContextsOrchestration(unittest.TestCase):
         methods = '\n'.join(item(source, marker) for marker in [
             '        fn sequence(', '        pub(in crate::gk208::gr) fn context_draw('])
         methods = methods.replace('pub(in crate::gk208::gr)', 'pub(crate)').replace('super::super::', 'crate::')
+        capture = source[source.index('    const REFUSAL_REGISTERS:'):source.index('    /// Keep the words')]
+        traps = item(source, 'fn checked_traps(').replace('super::super::', 'crate::')
         fixture = (ROOT / 'tests/fixtures/gt710_contexts_submission.rs').read_text()
-        fixture = fixture.replace('ROOT', str(ROOT)).replace('// METHODS', methods)
+        fixture = (fixture.replace('ROOT', str(ROOT)).replace('// METHODS', methods)
+                   .replace('// CHECKED_TRAPS', capture + traps))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'submission.rs').write_text(fixture)
@@ -33,11 +36,18 @@ class ContextsOrchestration(unittest.TestCase):
     def test_alternation_and_state_free_restore(self):
         source = (ROOT / 'kernel/src/gpu/gk208/gr/mod.rs').read_text()
         flow = item(source, 'fn contexts_sequence(').replace('super::hash', 'hash')
+        gk208 = (ROOT / 'kernel/src/gpu/gk208/mod.rs').read_text()
+        helpers = gk208[gk208.index('struct Digest('):gk208.index('// Command publication')]
+        helpers = helpers.replace('crate::block::install::sha256::sha256', 'sha256::sha256')
+        empty_pixels = next(line for line in source.splitlines() if line.startswith('const EMPTY_PIXELS:'))
+        helpers += '\n'.join([empty_pixels, item(source, 'fn digest_pair(').replace('super::hash', 'hash'),
+                              item(source, 'fn pixel_runs(')])
         evidence = source[source.index('#[derive(Default)]\nstruct ContextsEvidence'):source.index('#[derive(Default)]\nstruct DrawEvidence')]
-        for old, new in [('super::bulk', 'bulk'), ('super::hash', 'hash')]:
+        for old, new in [('super::bulk', 'bulk'), ('super::hash', 'hash'), ('super::Rows', 'Rows')]:
             evidence = evidence.replace(old, new)
         fixture = (ROOT / 'tests/fixtures/gt710_contexts_orchestration.rs').read_text()
-        fixture = fixture.replace('ROOT', str(ROOT)).replace('// FLOW', flow).replace('// EVIDENCE', evidence)
+        fixture = (fixture.replace('ROOT', str(ROOT)).replace('// HELPERS', helpers)
+                   .replace('// FLOW', flow).replace('// EVIDENCE', evidence))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             for variant, data in [('v1', triangle(V1)), ('v2', triangle(V2))]:

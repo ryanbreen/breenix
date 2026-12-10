@@ -15,17 +15,26 @@ class StallSnapshot(unittest.TestCase):
         source = (ROOT / 'kernel/src/gpu/gk208/gr/channel.rs').read_text()
         capture = source[source.index('    const REFUSAL_REGISTERS:'):source.index('    /// Keep the words')]
         harness = r'''
-struct Registers([u32;7]);
-impl Registers {fn read(&mut self,r:usize)->u32 {self.0[REFUSAL_REGISTERS.iter().position(|&v|v==r).unwrap()]}}
+struct Registers { words:[u32;7], pri:[u32;4] }
+impl Registers {
+    fn read(&mut self,r:usize)->u32 {
+        match r {
+            0x400704 => self.words[0], 0x400708 => self.words[1], 0x400700 => self.words[2],
+            0x409c18 => self.words[3], 0x2634 => self.words[4], 0x2640 => self.words[5], 0x262c => self.words[6],
+            0x400100 => self.pri[0], 0x200 => self.pri[1], 0x409614 => self.pri[2], 0x404170 => self.pri[3],
+            _ => panic!("unexpected refusal register {r:#x}"),
+        }
+    }
+}
 // CAPTURE
 fn main(){
- let mut regs=Registers([10,11,12,13,14,15,16]);
+ let mut regs=Registers{words:[10,11,12,13,14,15,16],pri:[30,31,32,33]};
  save_refusal(&mut regs,[1,2,3,4]);
- regs.0=[0;7];save_refusal(&mut regs,[0;4]);
- assert_eq!(take_refusal(),Some(([1,2,3,4],[10,11,12,13,14,15,16])));
+ regs.words=[0;7];regs.pri=[0;4];save_refusal(&mut regs,[0;4]);
+ assert_eq!(take_refusal(),Some(([1,2,3,4],[10,11,12,13,14,15,16],[30,31,32,33])));
  assert_eq!(take_refusal(),None);
- regs.0=[20;7];save_refusal(&mut regs,[5,6,7,8]);
- assert_eq!(take_refusal(),Some(([5,6,7,8],[20;7])));
+ regs.words=[20;7];regs.pri=[40,41,42,43];save_refusal(&mut regs,[5,6,7,8]);
+ assert_eq!(take_refusal(),Some(([5,6,7,8],[20;7],[40,41,42,43])));
 }
 '''.replace('// CAPTURE', capture)
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
@@ -45,13 +54,19 @@ fn main(){
         methods = '\n'.join([reap, begin, item(adapter, '    pub fn fault_reason('),
                              item(adapter, '    fn retry_error_trap(')])
         methods = methods.replace('#[cfg(target_os = "none")]', '')
+        abi = (ROOT / 'libs/gpu-abi/src/lib.rs').read_text()
+        success = next(line.strip() for line in item(abi, 'pub mod gk208 {').splitlines()
+                       if 'pub const SUCCESS:' in line)
         harness = r'''
 use std::{cell::RefCell, rc::Rc, collections::VecDeque};
+mod gpu_abi { pub mod gk208 { // SUCCESS
+} }
 macro_rules! serial_println {($($arg:tt)*)=>{let _=format_args!($($arg)*);};}
 pub(crate) use serial_println;
 pub struct Done {pub tag:u32,pub fence:Option<u64>,pub native_fence:Option<u64>,pub answer:u32,pub echoed:u64,pub fenced:bool}
 pub enum Reap { Empty, Fault, Done(Done), Reset(u32) }
-struct Request {tag:u32}
+#[derive(Clone,Copy)] struct Surface;
+struct Request {tag:u32,scanout:Option<Surface>}
 #[derive(Default)]
 struct State { in_core:bool, records:Vec<(u64,u32,bool,String)>, resets:usize }
 struct Channel { state:Rc<RefCell<State>>, epoch:u64, put:u32, fault:bool }
@@ -65,6 +80,7 @@ impl Channel {
         s.records.push((self.epoch,self.put,locked,reason.into()));
     }
     fn acknowledge_error(&mut self,_:(),_:u32)->Result<(), &'static str>{panic!("generic health test has no attributed MMU fault")}
+    fn present_complete(&mut self,_:Surface)->Result<bool,&'static str>{panic!("generic health test has no flip in flight")}
     fn reset(&mut self)->Result<(), &'static str> {
         let mut s=self.state.borrow_mut();
         assert_eq!(s.records.last().map(|r|(r.0,r.1)),Some((self.epoch,self.put)),
@@ -72,15 +88,17 @@ impl Channel {
         s.resets+=1;Ok(())
     }
 }
-#[derive(Clone,Copy)] struct Identity { sequence:u32, epoch:u64 }
-struct Sent { identity:Option<Identity> }
+#[derive(Clone,Copy)] struct Identity { sequence:u32, epoch:u64, caller:u64 }
+struct Sample { sequence:u32 }
+struct Sent { request:Request,identity:Option<Identity> }
 struct Trace {
     sequence:u32,epoch:u64,tag:u32,channel:u64,caller:u64,kind:&'static str,
     target:u64,frame:u32,address:u64,command:u32,
 }
 struct Device {
     retired:VecDeque<(Request,Option<u32>)>,attributed:Option<((),u32)>,channel:Channel,pri_pending:bool,fault:bool,first_error:Option<&'static str>,
-    resetting:Option<Result<(), &'static str>>,recent:Vec<Trace>,pending:Vec<Sent>,
+    resetting:Option<Result<(), &'static str>>,recent:Vec<Trace>,pending:VecDeque<Sent>,
+    flipping:Option<(Sent,Sample)>,
 }
 impl Device {
     // This fixture injects generic channel health failures, with no submitted
@@ -95,7 +113,8 @@ fn main() {
     let state=Rc::new(RefCell::new(State::default()));
     for (epoch,put,fault) in [(17,23,true),(18,23,true),(19,24,false)] {
         let mut d=Device { retired:VecDeque::new(),attributed:None,channel:Channel {state:state.clone(),epoch,put,fault},
-            pri_pending:false,fault:false,first_error:None,resetting:None,recent:vec![],pending:vec![] };
+            pri_pending:false,fault:false,first_error:None,resetting:None,recent:vec![],pending:VecDeque::new(),
+            flipping:None };
         state.borrow_mut().in_core=true;
         for _ in 0..2 {
             assert_eq!(matches!(d.reap(),Reap::Fault),fault);
@@ -112,7 +131,7 @@ fn main() {
                ["injected engine fault","injected engine fault","shared core requested reset"]);
     assert_eq!(s.resets,3);
 }
-'''.replace('// METHODS', methods)
+'''.replace('// METHODS', methods).replace('// SUCCESS', success)
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

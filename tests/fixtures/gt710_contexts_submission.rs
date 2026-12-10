@@ -4,12 +4,25 @@ pub use alloc::vec::Vec;
 #[path="ROOT/kernel/src/gpu/gk208/gr/shaders.rs"] pub mod shaders;
 #[path="ROOT/kernel/src/gpu/gk208/gr/draw.rs"] pub mod draw;
 #[path="ROOT/kernel/src/gpu/gk208/gr/binding.rs"] pub mod binding;
+#[allow(dead_code)] // Only the checked trap read is used by submission.
+#[path="ROOT/kernel/src/gpu/gk208/gr/error.rs"] mod error;
 use channel::{Observation,receipt_nonce};
 use std::cell::RefCell;
 const TARGET:u64=0x2000000;
 const BOUND_US:u64=2_000_000;
 struct Registers{events:RefCell<Vec<String>>,current:u32}
 impl Registers{fn read(&self,a:usize)->u32{self.events.borrow_mut().push(format!("read-{a:x}"));if a==0x409b00{self.current}else{0}}}
+impl error::Io for Registers {
+    fn read(&mut self,address:usize)->u32 { Registers::read(self,address) }
+    fn write(&mut self,_:usize,_:u32) { panic!("checking status must not acknowledge it") }
+    fn now_us(&mut self)->u64 { 0 }
+    fn delay_us(&mut self,_:u64) { panic!("clean submission has no PRI retry") }
+    fn refuse_trap(&mut self,words:[u32;4])->Result<(),&'static str> { save_refusal(self,words);Ok(()) }
+}
+// CHECKED_TRAPS
+fn emit_refusal(status:[u32;4],values:[u32;7],pri:[u32;4])->Result<(),&'static str> {
+    panic!("unexpected trap in clean context submission: {status:x?} {values:x?} {pri:x?}")
+}
 struct Hardware<'a>{regs:&'a mut Registers}
 struct Pages;
 impl Pages{fn address(&self,i:usize)->u64{assert_eq!(i,0);0x800000}}
@@ -34,6 +47,7 @@ impl Session {
         let mut current=[0;2];
         let result=s.context_draw(&mut Hardware{regs:&mut regs},request,full,suppressed,&mut receipt,&mut current);
         assert_eq!(result,match reject{1=>Err("context activation release not observed"),2=>Err("context draw release not observed"),_=>Ok(())});
+        assert_eq!((receipt.before,receipt.after),([0;4],[0;4]));
         let active=draw::Draw{report_va:TARGET,epoch:42,nonce:receipt_nonce(42,true).wrapping_add(6),..request};
         let activation=draw::release_commands(active).unwrap();
         assert_eq!(&s.streams[0][..s.streams[0].len()-2],activation);

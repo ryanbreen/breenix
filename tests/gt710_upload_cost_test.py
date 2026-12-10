@@ -49,14 +49,17 @@ mod syscall {pub mod userptr {
     pub fn read_user_bytes(_:*mut u8,_:u64,n:usize)->Result<(),()>{assert_eq!(n,4096);crate::tick(5);Ok(())}
 }}
 struct Args{resource:u64,pixels:u64}
-struct Resource{reading:bool,writers:u32}
+struct Resource{reading:bool,cpu_reading:bool,writers:u32}
 struct Sub{ctx:u32,held:Vec<u32>}
 struct Core{resources:BTreeMap<u32,Resource>,subs:BTreeMap<u32,Sub>}
 impl Core{fn res_of(&self,_:u64,handle:u64)->Option<u32>{(handle==2).then_some(2)}}
 fn wait_for<T>(_:Option<u64>,interruptible:bool,f:impl FnOnce(&mut Core)->Option<T>)->Result<T,()>{
     assert!(interruptible);tick(31);
-    let mut c=Core{resources:BTreeMap::from([(2,Resource{reading:false,writers:0})]),subs:BTreeMap::new()};
-    let out=f(&mut c).unwrap();assert!(c.resources[&2].reading);Ok(out)
+    let mut c=Core{resources:BTreeMap::from([(2,Resource{reading:false,cpu_reading:false,writers:0})]),subs:BTreeMap::new()};
+    let out=f(&mut c).unwrap();
+    assert!(c.resources[&2].reading);
+    assert!(c.resources[&2].cpu_reading,"upload must mark the CPU owner while writing backing");
+    Ok(out)
 }
 fn upload()->Result<(),i64>{
     let (tgid,ctx,id)=(1,1,2);

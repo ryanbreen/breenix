@@ -18,9 +18,11 @@ class ImageInitialization(unittest.TestCase):
                       'native creation publishes uninitialized VRAM')
         self.assertLess(create.index('dev::attach_backing'), create.index('initialize_native_image('))
         self.assertLess(create.index('initialize_native_image('), create.index('let handle ='))
-        admission = create[create.index('dev::attach_backing'):create.index('let ctxs:')]
-        self.assertIn('dev::backend() == abi::backend::GK208', admission)
-        self.assertIn('a.kind != kind::BUFFER', admission)
+        admission = create[create.index('dev::attach_backing'):create.index('let handle =')]
+        self.assertIn('if outcome.is_ok() && dev::backend() == abi::backend::GK208 && a.kind != kind::BUFFER {\n'
+                      '        outcome = initialize_native_image(', admission)
+        self.assertIn('let publish = outcome.is_ok() && c.procs.contains_key(&tgid);', create)
+        self.assertLess(create.index('if publish {'), create.index('resources.insert_reserved(h, id)'))
         helper = item(source, 'fn initialize_native_image(')
         code = r'''
 extern crate alloc;

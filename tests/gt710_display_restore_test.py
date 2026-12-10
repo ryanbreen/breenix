@@ -28,14 +28,20 @@ def fixture_source():
     definitions += '\n' + item(display, 'pub(super) struct State')
     definitions += '\n' + item(display, 'impl State')
     methods = '\n'.join(item(display, marker) for marker in [
-        'pub(super) fn native_console_restored(',
-    ])
+        'pub(super) fn native_console_restored(', 'pub(super) fn hold_scanout(',
+        'fn unhold_scanouts_except(',
+    ] if marker in display)
+    methods = methods.replace('map_err(|_| ENOMEM)', 'map_err(|_| abi::errno::ENOMEM)')
     functions = '\n'.join(item(display, marker) for marker in [
         'pub(super) fn owner(', 'fn publish_owner(', 'pub(super) fn back(',
         'pub(super) fn ended(', 'pub(super) fn restore()', 'pub(super) fn restored(',
         'pub(super) fn readable(', 'pub(super) fn binding(',
         'pub(super) fn activate_mode(',
     ])
+    if 'fn activate_mode_report(' in display:
+        functions += '\n' + item(display, 'fn activate_mode_report(')
+        functions = functions.replace('    { activate_mode_report(mode).map(|_| ()).map_err(|report| report.errno) }',
+                                      '    activate_mode_report(mode).map(|_| ()).map_err(|report| report.errno)')
     screen_methods = '\n'.join(item(screen, marker) for marker in [
         'fn fenced(', 'fn upload(', 'fn flush(', 'fn bind(', 'fn show(',
     ])
@@ -48,11 +54,13 @@ def fixture_source():
     present = item(display, 'pub(super) fn present_as(')
     present = present[present.index('    if !owner(tgid)'):present.index('    // Wait for')]
     mode = item(display, 'pub(super) fn set_mode(')
-    mode = mode[mode.index('    let tgid = caller()?;'):mode.index('    let a: abi::SetMode')]
+    mode = mode[mode.index('    let tgid = caller()?;'):mode.index('    let ', mode.index('    if !owner(tgid)') + 1)]
     readback = item(source, 'fn read_back_impl(')
     readback = (readback[readback.index('    let window ='):readback.index('    let deadline =')]
         + readback[readback.index('    let _presentation ='):readback.index('    let _scanout =')])
     replacements = {
+        '@ROOT@': str(ROOT),
+        '// SCANOUT_HOLDS_IMPORT': 'use std::collections::BTreeSet;' if 'BTreeSet<u32>' in definitions else '',
         '// DEFINITIONS': definitions, '// CORE_METHODS': methods.replace('pub(super)', 'pub(crate)'),
         '// DISPLAY_FUNCTIONS': functions, '// SCREEN_METHODS': screen_methods,
         '// SCREEN_FUNCTIONS': screen_functions,
@@ -66,10 +74,34 @@ def fixture_source():
         ]] + ([item(linear, 'pub fn uses_gpu('), item(linear, 'pub fn begin_pass('), item(linear, 'fn gpu(')] if 'fn gpu(' in linear else [])),
         '// PRESENT_PERMISSION': present, '// MODE_PERMISSION': mode,
         '// READBACK_PERMISSION': readback,
+        '// RESET_SCANOUT_HOLD': 'c.display.holds.push(22);' if 'pub holds: Vec<u32>' in definitions
+            else 'c.display.holds.insert(22);',
+        '// NATIVE_MODE': (
+            'pub(crate) use crate::mode_attempt::ModeAttempt;\n'
+            'pub(crate) fn set_mode(index: u32) -> Result<ModeAttempt, crate::abi::ModeReport> {\n'
+            '    switch_mode(index);\n'
+            '    Ok(ModeAttempt::new(index, crate::abi::mode_phase::RECORD, crate::now_ns(), [0; 4]))\n'
+            '}' if 'fn activate_mode_report(' in display else
+            "pub fn set_mode(index: u32) -> Result<(), &'static str> { switch_mode(index); Ok(()) }"
+        ),
     }
     for marker, text in replacements.items():
         fixture = fixture.replace(marker, text)
+    if 'ctx.early.insert_reserved(' in screen_methods:
+        reserve = item(source, 'fn reserve_fence(').replace('map_err(|_| ENOMEM)', 'map_err(|_| abi::errno::ENOMEM)')
+        fixture = fixture.replace('// RESERVE_FENCE', f'impl Context {{ {reserve} }}')
+    else:
+        fixture = fixture.replace('early:Rows<u32,()>', 'early:std::collections::BTreeSet<u32>')
+    if 'Cow<' not in definitions:
+        fixture = fixture.replace('borrow::Cow, ', '')
+    if 'pub fn context_id(ctx: u32) -> u32' in device:
+        fixture = fixture.replace('device_ctx:Option<u32>', 'device_ctx:u32')
+        fixture = fixture.replace('fn context_id(c:u32)->Option<u32>{Some(c+1000)}', 'fn context_id(c:u32)->u32{c+1000}')
+    if '.map(Request::Virgl)' not in replacements['// FLUSH_RECT']:
+        fixture = fixture.replace('->Option<Command>{Some(Command{kind:"virgl",id,fence})}',
+                                  '->Command{Command{kind:"virgl",id,fence}}')
     fixture = fixture.replace('#[cfg(target_arch = "x86_64")]', '')
+    fixture = fixture.replace('    #[cfg(target_arch = "aarch64")]\n    { with_core(|c| c.display.mode = mode).ok_or(ENODEV) }', '')
     fixture = fixture.replace('#[cfg(target_arch = "aarch64")]\n        { true }', '')
     fixture = fixture.replace('{ !self.disabled.load(Ordering::Acquire) }', '!self.disabled.load(Ordering::Acquire)')
     return fixture

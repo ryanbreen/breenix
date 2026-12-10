@@ -22,6 +22,10 @@
  */
 extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
+mod text {
+// FORMATTING
+}
+use text::{Text, render};
 use std::cell::RefCell;
 thread_local! {static EVENTS: RefCell<Vec<String>>=const {RefCell::new(Vec::new())}; static FAIL:RefCell<&'static str>=const {RefCell::new("")};}
 fn event(s:String){EVENTS.with(|e|e.borrow_mut().push(s));}
@@ -57,9 +61,14 @@ fn complete(r:&mut Registers,_:u64,notifier:u64,_:&modeset::PllLimits,_:&modeset
 }
 struct ConsoleSurface {vram:u64,width:usize,height:usize,pitch:usize,firmware_baseline:u64}
 fn console_binding(c:&ConsoleSurface)->Result<(),&'static str>{event(format!("console-binding-{:x}",c.vram));Ok(())}
+mod vblank_clock {pub struct VblankClock;}
 mod native {use super::*;
+ struct ModeTrace;
+ struct RasterMode;
+ struct PendingPresentation;
  // HANDLE
- pub fn fixture()->Evo {Evo{head:0,sor:0,total:1<<30,push:0xa00000,put:1200,notifier:0xb00000,surfaces:[memory::Range{start:0x400000,size:5120*1024},memory::Range{start:0x800000,size:5120*1024}],limits:modeset::PllLimits,coefficients:modeset::Pll,scripts:core::array::from_fn(|_|vec![])}}
+ pub fn fixture()->Evo {Evo{head:0,sor:0,total:1<<30,push:0xa00000,put:1200,notifier:0xb00000,surfaces:[memory::Range{start:0x400000,size:5120*1024},memory::Range{start:0x800000,size:5120*1024}],limits:modeset::PllLimits,coefficients:modeset::Pll,scripts:core::array::from_fn(|_|vec![]),
+ raster_known:true,mode_trace:None,modes:vec![],rasters:vec![],protocol:0,frame_pixels:0,pixel_hz:0,clock:None,vblank_line:0,latch_phase:None,last_presentation:None,pending_presentation:None}}
  pub fn cursor(e:&Evo)->u32{e.put}
  pub fn console_binding(c:&ConsoleSurface)->Result<(),&'static str>{super::console_binding(c)}
 }
