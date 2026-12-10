@@ -1368,9 +1368,10 @@ sample count:
   medians over its 21 pairs are 57.8-59.5 ms for positions 1 to 12. In both sittings walk runs
   after fsync and small-files in the rig's case order.
 - **What changes across the sitting.** #3678's halves ran only walk, small-files and fsync; each
-  sample removes everything it made, and its Breenix teardown is flat at 46.6-48.9 ms per pair
-  (median 47.4). Headline i ran every row. The compile rows build into
-  `{data}/{sample}-artifacts`, which bbench never removes, so each pair leaves about 75 directories
+  of those samples removes the files and directories it made, and its Breenix teardown is flat at
+  46.6-48.9 ms per pair (median 47.4). Headline i also ran the compile rows. The compile rows build into
+  `{data}/{sample}-artifacts` (userland/bbench/rig.py, `yes-dev-box` and `yes-release`), which
+  no row removes, so each pair leaves about 75 directories
   and their files on Breenix's root (a census after one pair's worth of compile rows: 1,681 files,
   1,217 directories, 650 MB with the sequential file). Over the 21 pairs Breenix's `Cached` grows
   from 356 to 1,030 MiB (about 78 MiB a pair), `MemFree` falls from 1,376 to 669 MiB and the kernel
@@ -1378,11 +1379,11 @@ sample count:
   for pairs 1-4, 56-61 for pairs 5-16 and 64-70 after (106 at pair 20). Linux stays at 29.3-35.1.
 - **Reproduced.** The profile attribution below ages one Breenix guest the same way (each round runs
   the compile rows, fsync and small-files before two profiled teardowns): the teardown goes from
-  62.4 ms (median, rounds 1-2) to 67.1 ms (rounds 10-11), with every part of it (unlinks, rmdirs,
-  their settle) a little slower. The simulator with the compile rows' directories added each round
+  62.4 ms (median, rounds 1-2) to 67.1 ms (rounds 10-11), with each of its three parts (unlinks,
+  rmdirs, their settle) a little slower. The simulator with the compile rows' directories added each round
   gives 70.5 ms against 62.6 without them.
 
-The fix is judged under the headline's conditions: the proof runs the compile rows with the disk
+The fix is judged under the headline's conditions: the paired runs include the compile rows with the disk
 rows, in the rig's case order, at round size 12. Its 6 pairs cover headline i's pairs 1-6, where
 main's teardown was 49-58 ms.
 
@@ -1419,6 +1420,70 @@ memcpy (10 ms over the window), `btree::search` 4.5, memcmp 2.6, `Files::search`
 The profile kernel took an EL1 translation fault on direct-map addresses (memset_zva/memcpy) when
 the aging rounds included `sequential`; the production kernel ran headline i's 252 sequential
 samples without it. The attribution above leaves `sequential` out of the rounds.
+
+### The change: an empty directory's rmdir through the front end
+
+`BreenFs::remove_entry` on main sends each rmdir down the tree path, whose admission settles the open
+generation's deferred list first. An rmdir of a directory the front end can describe now takes a
+front step (`BreenFs::front_rmdir`, `OpenFiles::front_rmdir`): the directory is a directory with
+size 0 and nlink 2 in the overlay's view, not held (the path cache's hold on the name is dropped
+first, as the tree path does), and the caller passes the same permission check. The overlay records
+the name's removal, the directory's nlink 0 and the parent's size, nlink and times; the journal
+records the same `Remove { directory: true }` the tree path records, and the checkpoint applies it
+in the deferred list's order, after the unlinks that emptied it, through the same removal batches.
+Anything else (a non-empty or held directory, a directory with subdirectories) declines to the
+tree path as before, and a full list waits for the next freeze, as an unlink does. Durability is
+unchanged: the record and its replay are the tree path's.
+
+With no rmdir settling the list, the whole teardown's 10,106 removals would wait in the final sync,
+so `FRONT_REMOVE_REQUEST` (1,024 deferred removals) asks for a checkpoint and the worker applies
+each run while the unlinks go on. A later operation cannot cancel a removal (`front_cancel` empties
+only a create and its inode edits), so freezing a run of them loses no cancellation (the reason `FRONT_REQUEST` is half of `FRONT_MAX`).
+
+**Check first.** `rmdir_after_front_end_unlinks_defers_the_removal` (300 front-end unlinks of
+checkpointed files, then the directory's rmdir) requires the list to hold 301 changes after the
+rmdir and the tree to still hold the files, the root's link count to drop, an fsync-then-crash image
+to recover without the directory, and the checkpoint to leave no item of the directory or its files
+and no orphan. On main it fails at "the rmdir applied the deferred unlinks"; on the head it passes.
+`rmdir_settles_front_end_unlinks_in_leaf_batches` became `a_settle_applies_front_end_unlinks_in_leaf_batches`:
+its subject, the leaf-batched settle, now runs from a mkdir (a tree edit), since the rmdir no longer
+settles. Five frozen-generation tests used an empty directory's rmdir as their tree edit (bbench's
+rmdir of its sample directory, which settled the list); they now use a mkdir, a mkdir of an
+existing name (a refused tree edit) or, where the edit's grant must not be replay-priced, a
+directory's rename. The simulator's crash corpus gains `Rmdir` and six teardown workloads (crash before, across
+and after the checkpoint, a name re-made after the rmdir, a directory emptied of a subdirectory).
+
+**Simulator.** Interleaved runs of main, the head and the head without `FRONT_REMOVE_REQUEST` (3
+repetitions each, fsync, small-files and walk, 6 samples a case): walk teardown medians 46.5, 46.4
+and 64.7 ms. The simulator's native timing drifts between runs (main's three repetitions: 57.8,
+42.7, 46.5 ms), so only interleaved runs compare. Full crash set on the head: 11,226 checks, 0
+failures (14 front-end rmdirs).
+
+### Attribution on the head 71b6e63cc (9 December, 19:31-20:09 ET)
+
+The same boot shape as main's (11 aging rounds, 22 captures), the head's profile kernel:
+
+| walk teardown part | main, ms | head, ms |
+| --- | ---: | ---: |
+| wall | 66.4 | 66.5 |
+| unlinkat syscalls | 61.2 | 51.2 |
+| file unlinks (`unl.walk`) | 23.4 | 33.5 |
+| of which the front-end step (`re.front`) | 20.0 | 28.3 |
+| rmdirs (`rmd.remove`) | 25.8 | 0.4 |
+| of which the settle (`fm.total`) | 23.0 | 0.0 |
+| the final sync | 2.0 | 12.3 |
+| checkpoints in the window (`ck.freeze`) | 1 | 5 |
+| worker replay of the deferred list (`ck.replay`) | 0.0 | 27.8 |
+| checkpoint data flushes (`ck.data_flush`) | 0.6 | 13.5 |
+| kernel CPU sampled in the window | 65.4 | 97.6 |
+
+The settle left the foreground, but the teardown did not get shorter. The worker's replay of the
+same 10,106 removals took 27.8 ms against the foreground settle's 23.0, each of the 5 checkpoints
+paid a device flush, the front-end unlinks took 1 us more each while the worker ran beside them,
+and the final sync waited for the checkpoint in flight and then its own (12.3 ms). Kernel CPU in the
+window grew by 32 ms. On this rig a teardown gains from the front-end rmdir only if the worker's
+replay and per-checkpoint costs come down, or the foreground's unlinks stop slowing while it runs:
+the next items, not this lane's.
 
 ## Findings carried from closed issues
 

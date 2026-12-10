@@ -1731,8 +1731,9 @@ const FRONT_MAX: usize = 32768;
 /// bound, so the list rarely reaches it while a checkpoint runs.
 const FRONT_REQUEST: usize = FRONT_MAX / 2;
 /// Deferred removals at which the front end asks for a checkpoint
-/// (DEV-332(3)). A removal is never cancelled by a later operation, so
-/// freezing a run of them loses nothing, and the worker then applies the
+/// (DEV-332(3)). A later operation cannot cancel a removal (`front_cancel`
+/// empties only a create and its inode edits), so freezing a run of them
+/// loses no cancellation, and the worker then applies the
 /// run on its own CPU while the unlinks and rmdirs go on, instead of the
 /// whole teardown waiting in the final sync.
 const FRONT_REMOVE_REQUEST: usize = 1024;

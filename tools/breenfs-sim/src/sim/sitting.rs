@@ -132,7 +132,7 @@ pub fn run(base: &SimDisk, scale: rows::Scale, plan: &Sitting) -> Result<Value, 
                     "walk" => rows::walk(&mut world, &name, scale.walk_files, &mut sample),
                     "file-map" => rows::file_map(&mut world, &name, scale.map_mib, &mut sample),
                     // Half a headline pair's compile-row target directories per
-                    // sample; it times nothing, so it reports no sample.
+                    // sample; it is untimed, so it reports no sample.
                     "artifacts" => {
                         rows::artifacts(&mut world, &name, 38);
                         engine::idle(costs::RIG_DISPATCH_GAP_NS);

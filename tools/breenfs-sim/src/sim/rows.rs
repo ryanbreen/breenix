@@ -216,8 +216,8 @@ pub fn walk(world: &mut World, name: &str, count: usize, out: &mut Sample) {
 }
 
 /// What a full-row sitting's compile rows leave on the root (`sitting`'s
-/// `artifacts` case): Cargo target directories that the rig never removes
-/// (rig.py names each `{data}/{sample}-artifacts`, beside the sample
+/// `artifacts` case): Cargo target directories that stay on the root for
+/// the rest of the sitting (rig.py names each `{data}/{sample}-artifacts`, beside the sample
 /// directory bbench removes). Each sample leaves `trees` of them, each of
 /// 16 directories and 22 files of 8 KiB, the shape the profile rig's census
 /// read after one headline pair's compile rows (1,681 files and 1,217

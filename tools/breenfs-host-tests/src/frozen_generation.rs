@@ -2120,19 +2120,20 @@ fn a_write_reserves_its_deferred_slot_before_its_page_edit() {
 }
 
 /// DEV-307: while N is frozen with front-end unlinks, a tree edit of the open
-/// generation (bbench's rmdir of its sample directory) first settles N's list
-/// onto the scratch fork. The debt that list adds there, each unlink's orphan
-/// at the fork's per-orphan estimate, is N's, and N's grants carry it.
-/// Charged to the rmdir, it lifted the open generation's grants past half of
-/// free space between samples, which asked for a checkpoint of a near-empty
-/// generation that the next sample's creates queued behind. The rmdir keeps
-/// its own debt only, and N's share leaves the reserved count when N lands.
-/// Before the fix the rmdir's charge exceeded this volume's free space, and
-/// it waited for N's publication.
+/// generation (then bbench's rmdir of its sample directory; since DEV-332(3)
+/// an empty directory's rmdir takes the front end, so a mkdir here) first
+/// settles N's list onto the scratch fork. The debt that list adds there,
+/// each unlink's orphan at the fork's per-orphan estimate, is N's, and N's
+/// grants carry it. Charged to the tree edit, it lifted the open
+/// generation's grants past half of free space between samples, which asked
+/// for a checkpoint of a near-empty generation that the next sample's
+/// creates queued behind. The edit keeps its own debt only, and N's share
+/// leaves the reserved count when N lands. Before the fix the edit's charge
+/// exceeded this volume's free space, and it waited for N's publication.
 #[test]
 fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
     let (fs, names, inos, _node) = orphan_backlog_mount(307_000_001, true);
-    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
@@ -2142,23 +2143,22 @@ fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
     fs.inner.signal.requested.store(true, Ordering::Release);
     let publisher = start_publisher(&fs);
     let before = fs.inner.state.lock().grants.blocks;
-    // Charged N's debt, the rmdir is refused space on this volume and waits
+    // Charged N's debt, the mkdir is refused space on this volume and waits
     // for N's publication, which is paused here.
     let (done_tx, done) = mpsc::channel();
-    let remover = fs.clone();
+    let editor = fs.clone();
     thread::spawn(move || {
-        let parent = remover.getattr(2).unwrap().attrs;
-        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+        let _ = done_tx.send(editor.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }));
     });
-    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the mkdir waited for N's publication").unwrap();
     {
         let state = fs.inner.state.lock();
         assert!(state.files.front_frozen.as_ref().is_some_and(|list| state.files.front_frozen_applied == list.len()),
-            "the rmdir did not settle N's list onto the fork");
+            "the mkdir did not settle N's list onto the fork");
         // One level of the per-orphan estimate for N's orphans: below what
-        // they add to the fork at any height, above an rmdir's own debt.
+        // they add to the fork at any height, above a mkdir's own debt.
         let charged = state.grants.blocks - before;
-        assert!(charged < 12 * names.len() as u64, "the rmdir was charged {charged} blocks for N's {} unlinks", names.len());
+        assert!(charged < 12 * names.len() as u64, "the mkdir was charged {charged} blocks for N's {} unlinks", names.len());
         assert!(state.fork_reserved > 0);
     }
     publisher.paused.install();
@@ -2167,13 +2167,13 @@ fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
     let state = fs.inner.state.lock();
     assert!(!state.failed);
     assert_eq!(state.fork_reserved, 0, "N's share stayed reserved after N landed");
-    assert!(state.files.files.lookup(2, b"d").is_err());
+    assert!(state.files.files.lookup(2, b"e").is_ok());
     assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
 }
 
 /// #3628 review Minor: a settle books the whole rise in the fork's debt from
 /// N's list as N's, so an N+1 tree edit of a node only N's list copied there
-/// (directory 2's inode: N's unlinks and the rmdir both edit it) is priced
+/// (directory 2's inode: N's unlinks and the mkdir both edit it) is priced
 /// without that node. Once N lands, N+1's replay onto N's view copies the
 /// node in N+1's own transaction while N's share has left the reserved
 /// count. N+1, frozen with no edit after that, still holds a grant for each
@@ -2183,7 +2183,7 @@ fn a_tree_edit_is_not_charged_the_frozen_front_lists_debt() {
 #[test]
 fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
     let (fs, names, inos, _node) = orphan_backlog_mount(3_628_000_001, true);
-    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     for (name, &ino) in names.iter().zip(&inos) {
         let parent = fs.getattr(2).unwrap().attrs;
@@ -2193,16 +2193,15 @@ fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
     fs.inner.signal.requested.store(true, Ordering::Release);
     let publisher = start_publisher(&fs);
     let (done_tx, done) = mpsc::channel();
-    let remover = fs.clone();
+    let editor = fs.clone();
     thread::spawn(move || {
-        let parent = remover.getattr(2).unwrap().attrs;
-        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+        let _ = done_tx.send(editor.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }));
     });
-    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the mkdir waited for N's publication").unwrap();
     {
         let state = fs.inner.state.lock();
         assert!(state.files.front_frozen.as_ref().is_some_and(|list| state.files.front_frozen_applied == list.len()),
-            "the rmdir did not settle N's list onto the fork");
+            "the mkdir did not settle N's list onto the fork");
         assert!(state.fork_reserved > 0);
     }
     publisher.paused.install();
@@ -2227,7 +2226,7 @@ fn the_next_generation_holds_grants_for_a_node_the_frozen_list_copied() {
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     let state = fs.inner.state.lock();
     assert!(!state.failed);
-    assert!(state.files.files.lookup(2, b"d").is_err());
+    assert!(state.files.files.lookup(2, b"e").is_ok());
 }
 
 /// The scenario above up to N's install: N frozen with front-end unlinks of
@@ -2300,10 +2299,10 @@ fn landing_does_not_charge_again_what_a_replay_priced_grant_holds() {
 /// front-end grant collects it instead.
 #[test]
 fn a_front_end_grant_collects_a_refused_landing_shortfall() {
-    let (fs, publisher) = frozen_list_settled(3_628_000_003, measurement::ReplayMode::Deferred, |fs, made| {
-        let parent = fs.getattr(2)?.attrs;
-        fs.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent })
-    });
+    // A directory's rename: a tree edit whose grant is not replay-priced (the
+    // rmdir of an empty directory was, before DEV-332(3) gave it a front step).
+    let (fs, publisher) = frozen_list_settled(3_628_000_003, measurement::ReplayMode::Deferred,
+        |fs, _| fs.rename(2, b"d", 2, b"e", RenameMode::Replace, &|_, _, _, _| Ok(())));
     publisher.paused.install();
     publisher.thread.join().unwrap();
     assert!(fs.inner.state.lock().replaying(), "N's install did not leave N+1's replay to this thread");
@@ -2337,18 +2336,18 @@ fn a_front_end_grant_collects_a_refused_landing_shortfall() {
 }
 
 /// DEV-308(3): while N is frozen, the open generation's own front-end
-/// unlinks go to its list, and a tree edit (bbench's rmdir of its sample
-/// directory) settles that list onto the scratch fork. The fork prices each
-/// unlink's orphan at the per-orphan estimate, which the front end's grants
-/// had priced on the nodes it can copy; charged to the rmdir, the rig's
-/// open generation held 0.9-1.0 M blocks of grant while N prepared, and
-/// creates were refused space until N installed. The rmdir keeps its own
-/// debt only; once N lands, the open generation holds grants for what N's
-/// installed trees say it owes.
+/// unlinks go to its list, and a tree edit (then bbench's rmdir of its
+/// sample directory; since DEV-332(3) a mkdir here) settles that list onto
+/// the scratch fork. The fork prices each unlink's orphan at the per-orphan
+/// estimate, which the front end's grants had priced on the nodes it can
+/// copy; charged to the tree edit, the rig's open generation held 0.9-1.0 M
+/// blocks of grant while N prepared, and creates were refused space until N
+/// installed. The edit keeps its own debt only; once N lands, the open
+/// generation holds grants for what N's installed trees say it owes.
 #[test]
 fn a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks() {
     let (fs, names, inos, _node) = orphan_backlog_mount(308_300_001, true);
-    let made = fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
+    fs.create(2, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).unwrap();
     let attrs = InodeAttrs::new(0o100644, 0, 0);
     fs.create(2, b"n", NewNode::Regular { attrs }).unwrap();
     fs.inner.signal.requested.store(true, Ordering::Release);
@@ -2363,20 +2362,19 @@ fn a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks() {
         state.grants.blocks
     };
     let (done_tx, done) = mpsc::channel();
-    let remover = fs.clone();
+    let editor = fs.clone();
     thread::spawn(move || {
-        let parent = remover.getattr(2).unwrap().attrs;
-        let _ = done_tx.send(remover.remove(2, b"d", Remove { directory: true, expected: made, owner: 0, parent }));
+        let _ = done_tx.send(editor.create(2, b"e", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }));
     });
-    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the rmdir waited for N's publication").unwrap();
+    done.recv_timeout(CREATE_REPLAY_WATCHDOG).expect("the mkdir waited for N's publication").unwrap();
     {
         let state = fs.inner.state.lock();
-        assert_eq!(state.files.front_live(), 0, "the rmdir did not settle the open list onto the fork");
+        assert_eq!(state.files.front_live(), 0, "the mkdir did not settle the open list onto the fork");
         // One level of the per-orphan estimate for the open list's orphans:
-        // below what they add to the fork at any height, above an rmdir's
+        // below what they add to the fork at any height, above a mkdir's
         // own debt.
         let charged = state.grants.blocks - before;
-        assert!(charged < 12 * names.len() as u64, "the rmdir was charged {charged} blocks for {} unlinks", names.len());
+        assert!(charged < 12 * names.len() as u64, "the mkdir was charged {charged} blocks for {} unlinks", names.len());
         assert!(state.fork_reserved > 0);
     }
     publisher.paused.install();
@@ -2395,7 +2393,7 @@ fn a_tree_edit_is_not_charged_the_fork_price_of_the_open_lists_unlinks() {
     assert_eq!(fs.commit_due(u64::MAX), Ok(true));
     let state = fs.inner.state.lock();
     assert!(!state.failed);
-    assert!(state.files.files.lookup(2, b"d").is_err());
+    assert!(state.files.files.lookup(2, b"e").is_ok());
     assert!(names.iter().all(|name| state.files.files.lookup(2, name).is_err()));
     assert!(inos.iter().all(|&ino| state.files.files.stored_inode(ino).is_err()), "an unlinked file was not reclaimed");
 }
@@ -2415,8 +2413,9 @@ fn a_refused_landing_walk_does_not_price_the_next_admission() {
         let parent = fs.getattr(2).unwrap().attrs;
         fs.remove(2, name, Remove { directory: false, expected: ino, owner: 0, parent }).unwrap();
     }
-    let parent = fs.getattr(2).unwrap().attrs;
-    assert_eq!(fs.remove(2, b"missing", Remove { directory: true, expected: 0, owner: 0, parent }), Err(Errno(ENOENT)));
+    // A refused tree edit settles the list first (an rmdir of a missing name
+    // did before DEV-332(3) gave rmdir a front step).
+    assert_eq!(fs.create(2, b"n", NewNode::Directory { attrs: InodeAttrs::new(0o040755, 0, 0) }).err(), Some(Errno(EEXIST)));
     assert!(fs.inner.state.lock().fork_reserved > 0, "the open list was not settled onto the fork");
     publisher.paused.install();
     publisher.thread.join().unwrap();
@@ -2617,8 +2616,8 @@ fn the_front_end_reports_an_existing_name_before_erofs() {
 /// index of the directory. DEV-329(2): the files are closed and hold no
 /// data, so each unlink deletes its file's items itself; no orphan is left
 /// for the next checkpoint to reclaim. DEV-332(3): the directory's rmdir
-/// takes the front end and settles nothing, so a mkdir's tree edit is the
-/// settle here.
+/// takes the front end and does not settle the list, so a mkdir's tree edit
+/// is the settle here.
 #[test]
 fn a_settle_applies_front_end_unlinks_in_leaf_batches() {
     const FILES: usize = 300;
@@ -2670,11 +2669,11 @@ fn a_settle_applies_front_end_unlinks_in_leaf_batches() {
 }
 
 /// DEV-332(3): an empty directory's rmdir after front-end unlinks of its
-/// files takes the front end as well. It applies none of the deferred
-/// unlinks first; the checkpoint applies them and the rmdir together, and
-/// before that the journal alone recovers the removal. Defect caught: an
-/// rmdir that settles the deferred list under the mount lock (about a third
-/// of the rig's walk teardown), or a deferred rmdir the journal loses.
+/// files takes the front end as well. It leaves the 300 deferred unlinks in
+/// the list; the checkpoint applies them and the rmdir together, and before
+/// that the journal alone recovers the removal. Defect caught: an rmdir that
+/// settles the deferred list under the mount lock (about a third of the
+/// rig's walk teardown), or a deferred rmdir the journal loses.
 #[test]
 fn rmdir_after_front_end_unlinks_defers_the_removal() {
     const FILES: usize = 300;
