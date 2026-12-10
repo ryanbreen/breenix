@@ -1432,6 +1432,57 @@ against a model. With the stamp held still, it fails with a wrong result at the 
 against 127,077 for the control, with 62,110 of 62,862 finger lookups found. The remaining
 FS level-2 reads are 730-851 per teardown.
 
+### Paired sittings
+
+Before is main 5562e1eed (its own build-breenix); after is c8844f6f5 (this change) with its
+kernel staged on 5562e1eed's image and probes, so the halves differ only by this change. Each half
+is one paired sitting with its own Linux guest: 6 pairs of round size 12, cases `bobj, bld, bmake,
+yes-dev-box, yes-release, fsync, small-files, walk` in the rig's order. Deviation: #3687 (the
+#3685 boot-stack fix, no BreenFS change) merged between the halves, so the comparison pairs on
+5562e1eed rather than the newer main; the branch merges it afterwards. The first after sitting
+stopped at pair 1 when a 90-minute host hold outlasted an SSH call's timeout in the rig; the host
+gate was fixed and the half was rerun (suffix b).
+
+Breenix walk teardown against accumulated state, the median of each pair's 12 samples (ms), with
+`/proc/meminfo` Cached at the pair's first walk sample (MiB):
+
+| pair | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| before, teardown | 50.1 | 52.3 | 54.9 | 57.2 | 57.3 | 55.2 |
+| after, teardown | 46.5 | 47.4 | 48.5 | 48.8 | 48.9 | 49.5 |
+| Cached, both halves | 346 | 421 | 497 | 573 | 648 | 724 |
+| Linux before / after | 35.6 / 31.5 | 31.4 / 30.0 | 30.2 / 28.2 | 32.0 / 31.1 | 33.2 / 28.7 | 30.7 / 31.3 |
+
+Before climbs 7.1 ms over pairs 1-4 and then holds, as in headline i; after climbs 3.0 ms over the
+six pairs. Distributions (72 samples each, ms): before min 48.3, q1 52.2, median 54.8, q3 56.6,
+max 61.7; after min 46.0, q1 47.2, median 48.4, q3 49.2, max 55.3.
+
+The rig's paired medians (Breenix over Linux) with 95% bootstrap intervals (`geomean.py --before`):
+
+| row | before | after | moved? |
+| --- | --- | --- | --- |
+| disk.walk-teardown | 1.757 [1.536, 1.806] | 1.579 [1.523, 1.711] | no change |
+| disk.walk | 0.791 [0.769, 0.830] | 0.756 [0.723, 0.784] | no change |
+| disk.small-files-sync | 1.213 [1.089, 1.257] | 1.144 [1.087, 1.179] | no change |
+| disk.fsync | 0.278 [0.192, 0.309] | 0.256 [0.183, 0.294] | no change |
+| disk.create | 1.272 [1.192, 1.301] | 1.197 [1.158, 1.211] | no change |
+| disk.unlink | 0.754 [0.693, 0.798] | 0.723 [0.696, 0.756] | no change |
+| disk.stat | 1.180 [1.051, 1.310] | 1.072 [1.032, 1.139] | no change |
+| compile.yes-dev-box | 1.074 [1.027, 1.121] | 1.072 [1.019, 1.100] | no change |
+| compile.yes-release | 0.313 [0.312, 0.319] | 0.327 [0.319, 0.336] | moved up |
+| compile.bobj | 1.095 [1.053, 1.140] | 1.043 [1.023, 1.106] | no change |
+| compile.bld | 1.008 [0.987, 1.029] | 1.030 [1.017, 1.062] | no change |
+| compile.bmake | 0.999 [0.980, 1.021] | 1.030 [1.012, 1.043] | no change |
+
+Walk-teardown's intervals overlap: in the simulator the first aging round adds no level-2 reads
+(table above), so the early pairs have few extra reads to remove, and a 6-round bootstrap draws
+them. The per-pair table shows the climb reduced from 7.1 to 3.0 ms.
+`compile.yes-release` moved up on the ratio while its Breenix pooled median fell from 0.358 to
+0.334 s: the after half's Linux guest ran faster (1.137 to 1.023 s; `compile.bld` 2.766 to 2.454 s)
+at a lower host load (1-minute load at its rounds' starts 4.0-7.7, against 5.5-8.3 before). The change alters only the B-tree read path,
+which a compile reaches through file lookups and creates; this lane did not attribute the ratio
+move further.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare
