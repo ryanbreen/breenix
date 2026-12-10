@@ -8,6 +8,7 @@ struct Registers(BTreeMap<usize,u32>);
 impl Registers {fn read(&self,r:usize)->u32{self.0[&r]}}
 #[path="@ROOT@/kernel/src/gpu/gk208/present.rs"] mod present;
 #[path="@ROOT@/kernel/src/gpu/gk208/display_evidence.rs"] mod display_evidence;
+#[path="@ROOT@/kernel/src/gpu/gk208/history.rs"] mod history;
 mod block {pub mod install {#[path="@ROOT@/libs/libbreenix/src/crypto/sha256.rs"] pub mod sha256;}}
 mod gpu {pub fn display_active()->bool{true}pub mod console {pub fn active()->bool{true}}}
 mod signal {

@@ -1,15 +1,17 @@
 //! Bounded post-update EVO snapshots for published logical modes.
 //! Register semantics are the in-tree native/modeset encodings; no new hardware
 //! methods are introduced. Formatting and digest output run at upload time.
-use super::{present::{Receipt, Surface}, Registers};
-use alloc::{string::String, vec::Vec, collections::VecDeque};
+use super::{history::History, present::{Receipt, Surface}, Registers};
+use alloc::{string::String, vec::Vec};
 use crate::gpu::text::{Hex, render};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+/// Transitions kept until the next upload.
+const TRANSITIONS: usize = 2048;
 static BASELINE: AtomicU64 = AtomicU64::new(u64::MAX);
-static STATE: spin::Mutex<State> = spin::Mutex::new(State { sequence: 0, modes: [None; 10], samples: [None; 2], sampled: [false; 2], dropped: 0, transitions: VecDeque::new() });
-struct State { sequence: u64, modes: [Option<Snapshot>; 10], samples: [Option<Sample>; 2], sampled: [bool; 2], dropped: u64, transitions: VecDeque<Transition> }
+static STATE: spin::Mutex<State> = spin::Mutex::new(State { sequence: 0, modes: [None; 10], samples: [None; 2], sampled: [false; 2], transitions: History::new(TRANSITIONS) });
+struct State { sequence: u64, modes: [Option<Snapshot>; 10], samples: [Option<Sample>; 2], sampled: [bool; 2], transitions: History<Transition> }
 struct Transition { snapshot: Snapshot, allocation: [u64; 2], console: [u64; 2], event: &'static str }
 #[derive(Clone, Copy)]
 struct Sample { offset: usize, expected: u32, actual: u32 }
@@ -62,16 +64,14 @@ pub(super) fn transition(regs: &mut Registers, head: u32, surface: Surface, rece
     let mut state = STATE.lock();
     state.sequence += 1;
     snapshot.sequence = state.sequence;
-    if state.transitions.len() == 2048 {
-        state.transitions.pop_front();
-        state.dropped = state.dropped.saturating_add(1);
-    }
-    if state.transitions.try_reserve(1).is_err() {
-        state.dropped = state.dropped.saturating_add(1);
-        return Ok(state.sequence);
-    }
-    state.transitions.push_back(Transition { snapshot, allocation, console, event });
+    state.transitions.push(Transition { snapshot, allocation, console, event });
     Ok(state.sequence)
+}
+
+/// Reserve the transition history at console bring-up, before the console
+/// draws, so recording a transition does not grow the heap (#3703).
+pub(super) fn reserve() {
+    STATE.lock().transitions.reserve();
 }
 
 pub(super) fn sample(stage: usize, offset: usize, expected: u32, actual: u32) {
@@ -118,9 +118,14 @@ pub(super) fn export() -> Result<Vec<(String, String)>, &'static str> {
 
 /// Format the bounded history at upload time, outside the display transaction.
 pub(super) fn export_transitions() -> Result<Vec<(String, String)>, &'static str> {
-    let (transitions, dropped) = {
+    // The records move out into a list of their own, so the history keeps
+    // the room `reserve` took at bring-up.
+    let mut transitions = Vec::new();
+    transitions.try_reserve_exact(TRANSITIONS).map_err(|_| "console evidence export allocation")?;
+    let dropped = {
         let mut state = STATE.lock();
-        (core::mem::take(&mut state.transitions), state.dropped)
+        state.transitions.drain_into(&mut transitions);
+        state.transitions.dropped()
     };
     let mut result = Vec::new();
     result.try_reserve_exact(transitions.len()).map_err(|_| "console evidence export allocation")?;
