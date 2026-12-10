@@ -5,7 +5,7 @@
 //! small segment until this one is acknowledged. Delaying that ACK for the
 //! 10 ms timer stalls the peer for the whole delay; an SSH key exchange lost
 //! about 9 ms per connection to it. A full-sized segment keeps the delay, so a
-//! bulk stream is still acknowledged every second segment.
+//! bulk stream keeps its second-segment ACKs (window_checks covers those).
 
 use crate::harness::{self, Flow, SMSS};
 use crate::net::tcp;
