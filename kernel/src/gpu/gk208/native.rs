@@ -491,16 +491,64 @@ fn presentation_sample(regs: &Registers, head: u32)
     -> Result<(u64, u32, u32), &'static str> {
     if head >= 4 { return Err("invalid native display head"); }
     let base = 0x616340 + head as usize * 0x800;
-    for _ in 0..64 {
+    let mut miss = RasterMiss::default();
+    for attempt in 0..64 {
+        let opened = crate::time::tsc::read_tsc();
         let before = regs.read(base);
+        let read = crate::time::tsc::read_tsc().wrapping_sub(opened);
         let start = crate::signal::monotonic_nanos();
         let pixel = regs.read(base + 4) & 0xffff;
         let end = crate::signal::monotonic_nanos();
-        if regs.read(base) == before {
+        let after = regs.read(base);
+        if after == before {
             return Ok((start + (end - start) / 2, before, pixel));
         }
+        miss.note(attempt, crate::time::tsc::read_tsc().wrapping_sub(opened), read, before, after);
     }
+    miss.publish();
     Err("native presentation raster did not stabilize")
+}
+
+/// The brackets of the last sample that did not stabilize, written out with its
+/// fault (`take_raster_miss`): the fastest and slowest bracket and the slowest
+/// first VERT read in TSC cycles, the fewest and most lines VLINE moved in one
+/// bracket, and the first bracket's and the last bracket's VERT pair.
+static RASTER_MISS: [core::sync::atomic::AtomicU64; 8] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 8];
+
+#[derive(Default)]
+struct RasterMiss { min: u64, max: u64, read: u64, lines_min: u32, lines_max: u32, first: (u32, u32), last: (u32, u32) }
+impl RasterMiss {
+    fn note(&mut self, attempt: u32, cycles: u64, read: u64, before: u32, after: u32) {
+        let lines = (after & 0xffff).wrapping_sub(before & 0xffff) & 0xffff;
+        if attempt == 0 {
+            (self.min, self.lines_min, self.first) = (cycles, lines, (before, after));
+        }
+        self.min = self.min.min(cycles);
+        self.max = self.max.max(cycles);
+        self.read = self.read.max(read);
+        self.lines_min = self.lines_min.min(lines);
+        self.lines_max = self.lines_max.max(lines);
+        self.last = (before, after);
+    }
+    fn publish(&self) {
+        use core::sync::atomic::Ordering::Relaxed;
+        let pair = |(before, after): (u32, u32)| u64::from(before) << 32 | u64::from(after);
+        for (slot, value) in RASTER_MISS.iter().zip([1, self.min, self.max, self.read,
+            u64::from(self.lines_min), u64::from(self.lines_max), pair(self.first), pair(self.last)]) {
+            slot.store(value, Relaxed);
+        }
+    }
+}
+
+/// `GT710_RASTER_MISS ...` for the last unstabilized sample, once, if there is one.
+pub(in crate::gk208) fn take_raster_miss() {
+    use core::sync::atomic::Ordering::Relaxed;
+    if RASTER_MISS[0].swap(0, Relaxed) == 0 { return; }
+    let [_, min, max, read, lines_min, lines_max, first, last] = RASTER_MISS.each_ref().map(|slot| slot.load(Relaxed));
+    crate::serial_println!("GT710_RASTER_MISS cycles={}..{} first_read_max={} lines={}..{} first={:#x}->{:#x} last={:#x}->{:#x} tsc_hz={}",
+        min, max, read, lines_min, lines_max, first >> 32, first as u32, last >> 32, last as u32,
+        crate::time::tsc::frequency_hz());
 }
 
 struct ModeTrace {

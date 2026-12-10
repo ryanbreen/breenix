@@ -149,7 +149,7 @@ names += [n for n in ["settled_free_kb", "settled_free_kb_then", "slab_rows", "m
                       "class_changes", "slab_site", "sample_point", "slab_kinds", "release_stamp_counts",
                       "same_slab_pages", "slab_page_words", "slab_class_pages", "report_bytes",
                       "same_frame_sites", "site_frame_words", "cow_site", "status_cow_copies",
-                      "measurer_copies"]
+                      "measurer_copies", "moved_note", "note_moved"]
           if "fn " + n + "(" in windows_rs]
 case = "\n\n".join(block(windows_rs, "fn " + n + "(") for n in names)
 # The most VALUE and WAIT records a case process prints; the rest are dropped.
