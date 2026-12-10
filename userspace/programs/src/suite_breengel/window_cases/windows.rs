@@ -1668,6 +1668,7 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
     let mut moved = String::with_capacity(160);
     releases(3, kmem)?;
     for try_number in 1..=POINT_TRIES {
+        reclaim_settled()?;
         let copies_first = measurer_copies(status_paths, status)?;
         let free_first = mem_free_kb()?;
         let frames_read = frames_into(frames)?;
@@ -1703,6 +1704,30 @@ fn sample_point(frames: &mut [u8], kmem: &mut [u8], stamp: &mut [u8], scratch: &
     Err(format!(
         "not still in {POINT_TRIES} tries (last moved:{moved}): the frames and kmem reports across two reads, with MemFree \
          and the copies counted"))
+}
+
+/// Wait, 1 ms at a time for up to 2 s, until no retirement receipt is outstanding
+/// (`/proc/breenix/reclaim`). An exited process's frames go back through its receipt's
+/// drain after the reap, so the case before this one can still be freeing them; the suite's
+/// memory reading waits for the same (`suite_memory::settled`).
+fn reclaim_settled() -> Result<(), String> {
+    const RECLAIM_WAIT_MS: u64 = 2_000;
+    let mut row = [0u8; 64];
+    let start = now_ms();
+    loop {
+        let n = proc_into("/proc/breenix/reclaim", &mut row)?;
+        let outstanding = core::str::from_utf8(&row[..n]).ok()
+            .and_then(|text| text.trim().strip_prefix("outstanding "))
+            .and_then(|count| count.parse::<u64>().ok())
+            .ok_or_else(|| format!("/proc/breenix/reclaim has no outstanding count: {:?}", String::from_utf8_lossy(&row[..n])))?;
+        if outstanding == 0 {
+            return Ok(());
+        }
+        if since(start) >= RECLAIM_WAIT_MS {
+            return Err(format!("{outstanding} retirement receipt(s) still outstanding after {RECLAIM_WAIT_MS} ms"));
+        }
+        let _ = time::sleep_ms(1);
+    }
 }
 
 /// Append `text` to `moved` within the capacity `sample_point` reserved, dropping what
