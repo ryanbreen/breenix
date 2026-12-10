@@ -372,19 +372,26 @@ static PURGED_FRAMES: AtomicU64 = AtomicU64::new(0);
 static RECOMMITS: AtomicU64 = AtomicU64::new(0);
 static RECOMMITTED_FRAMES: AtomicU64 = AtomicU64::new(0);
 
-/// Give the whole free pages inside `arena`'s spans back to the frame
-/// allocator (`SpanArena::purge`), under the arena's lock, which the caller
-/// holds until this returns: each pass holds up to `PURGE_RUNS` runs, then
-/// unmaps and flushes them and frees their frames (`kva::purge`) before the
-/// next pass or the lock's release, so no allocation reaches a run whose
-/// frame is gone and no recommit maps over a leaf still awaiting its flush.
-/// Returns the frames freed.
-fn purge_arena(arena: &mut SpanArena) -> usize {
+/// The slack a reading release leaves an arena: one span's pages, the most
+/// a suite's verdict lets an arena's slack grow (`SPAN_SLACK_GROWTH_LIMIT_PAGES`
+/// in libs/libbreenix/src/suite_memory.rs). An arena at or under it keeps its
+/// pages mapped as before; one over it, which holds spans its live blocks no
+/// longer fill, gives the excess back (#3705).
+const READING_SLACK_PAGES: usize = SPAN_FRAMES as usize;
+
+/// Give whole free pages inside `arena`'s spans back to the frame allocator
+/// until its slack is at most `keep` pages (`SpanArena::purge`), under the
+/// arena's lock, which the caller holds until this returns: each pass holds
+/// up to `PURGE_RUNS` runs, then unmaps and flushes them and frees their
+/// frames (`kva::purge`) before the next pass or the lock's release, so no
+/// allocation reaches a run whose frame is gone and no recommit maps over a
+/// leaf still awaiting its flush. Returns the frames freed.
+fn purge_arena(arena: &mut SpanArena, keep: usize) -> usize {
     let mut freed = 0;
     loop {
         let mut runs = [(0u64, 0u64); PURGE_RUNS];
         let mut listed = 0;
-        let held = arena.purge(PURGE_RUNS, |token, offset, len| {
+        let held = arena.purge(PURGE_RUNS, keep, |token, offset, len| {
             runs[listed] = (token.start + offset as u64, len as u64);
             listed += 1;
         });
@@ -421,7 +428,7 @@ fn drain_retained() -> usize {
                 None => 0,
             };
             let _op = SpanOp::begin();
-            kept + purge_arena(arena)
+            kept + purge_arena(arena, 0)
         })
         .unwrap_or(0);
     }
@@ -457,19 +464,19 @@ fn recommit_allocate(id: usize, layout: Layout, ctx: Ctx) -> Result<Option<NonNu
     let _op = SpanOp::begin();
     let mut frames = Frames::take(pages as u64)?;
     let served = with_arena(id, true, |arena| {
-        let mapped = arena.recommit(pages, |token, offset, len| {
+        let mapped = arena.recommit(layout, pages, |token, offset, len| {
             kva::map_at(token, offset as u64, len as u64, |_| frames.pop(), ctx).is_ok()
         });
-        mapped.then(|| arena.allocate(layout).ok())
+        mapped.map(|mapped| (mapped, arena.allocate(layout).ok()))
     })
     .expect("a waiting arena lock is always taken");
-    if served.is_some() {
-        kmem::note_heap_frames(pages as isize);
+    if let Some((mapped, _)) = served {
+        kmem::note_heap_frames(mapped as isize);
         RECOMMITS.fetch_add(1, Ordering::Relaxed);
-        RECOMMITTED_FRAMES.fetch_add(pages as u64, Ordering::Relaxed);
+        RECOMMITTED_FRAMES.fetch_add(mapped as u64, Ordering::Relaxed);
     }
     frames.give_back();
-    Ok(served.flatten())
+    Ok(served.and_then(|(_, block)| block))
 }
 
 /// Each arena's kept empty span back to the span window, and the window's
@@ -528,9 +535,10 @@ pub fn release_kept_spans() -> bool {
                 own += 1;
                 try_unmap_kept(span).map(|_| ())
             });
-            // The free pages inside the spans that stay, in the same hold
-            // as the stamp: their frames are free before the free count.
-            purge_arena(&mut locked.arena);
+            // The free pages past one span's slack inside the spans that
+            // stay, in the same hold as the stamp: their frames are free
+            // before the free count.
+            purge_arena(&mut locked.arena, READING_SLACK_PAGES);
             if done {
                 let arena = &locked.arena;
                 locked.released = Released { epoch, spans: arena.spans(), used: arena.block_bytes(), slack: arena.slack_pages() };

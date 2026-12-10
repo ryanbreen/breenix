@@ -85,7 +85,7 @@ if not any(name == "RELEASE_LAST" for name, _, _ in statics):
     sys.exit("large.rs no longer counts release epochs in RELEASE_LAST; revisit this test")
 declared = "\n".join(f'static {name}: {kind} = {kind}::named("{name}", {init});' for name, kind, init in statics)
 reset = "\n".join(f"    {name}.reset({init});" for name, _, init in statics)
-consts = "\n".join(re.findall(r"^const (?:SPAN_FRAMES|SHARED|SLAB_STAMP_TRIES|SLAB_SETTLE_SPINS|PURGE_RUNS): [^;]+;$", large_rs, re.M))
+consts = "\n".join(re.findall(r"^const (?:SPAN_FRAMES|SHARED|SLAB_STAMP_TRIES|SLAB_SETTLE_SPINS|PURGE_RUNS|READING_SLACK_PAGES): [^;]+;$", large_rs, re.M))
 released = "#[derive(Clone, Copy)]\n" + item(large_rs, "struct Released {")
 functions = "\n\n".join(function(name) for name in [
     "map_span", "unmap_span", "try_unmap_kept", "drain_retained", "release_kept_spans",
@@ -588,14 +588,14 @@ impl SimArena {
     pub fn held_pages(&self) -> usize {
         0
     }
-    pub fn purge(&mut self, _: usize, _: impl FnMut(&Allocation, usize, usize)) -> usize {
+    pub fn purge(&mut self, _: usize, _: usize, _: impl FnMut(&Allocation, usize, usize)) -> usize {
         0
     }
     pub fn recommit_pages(&self, _: Layout) -> Option<usize> {
         None
     }
-    pub fn recommit(&mut self, _: usize, _: impl FnOnce(&Allocation, usize, usize) -> bool) -> bool {
-        false
+    pub fn recommit(&mut self, _: Layout, _: usize, _: impl FnOnce(&Allocation, usize, usize) -> bool) -> Option<usize> {
+        None
     }
 }
 

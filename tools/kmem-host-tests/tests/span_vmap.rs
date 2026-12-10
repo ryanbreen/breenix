@@ -1344,15 +1344,16 @@ fn a_vmap_block_shrunk_in_place_is_freed_to_vmap_with_its_new_layout() {
 const HELD_POISON: u8 = 0xa5;
 
 impl World {
-    /// `large.rs`'s `purge_arena` over this world: hold up to 4 runs at a
-    /// time, poison their host bytes, invalidate their leaves, flush them
-    /// on each CPU with x86's kernel-unmap flush (`flush_runs`), and only
-    /// then clear the leaves and offer their frames back. Returns the frames.
-    fn purge(&self, arena: &mut SpanArena) -> usize {
+    /// `large.rs`'s `purge_arena` over this world down to `keep` pages of
+    /// slack: hold up to 4 runs at a time, poison their host bytes,
+    /// invalidate their leaves, flush them on each CPU with x86's
+    /// kernel-unmap flush (`flush_runs`), and only then clear the leaves and
+    /// offer their frames back. Returns the frames.
+    fn purge(&self, arena: &mut SpanArena, keep: usize) -> usize {
         let mut frames = 0;
         loop {
             let mut runs = Vec::new();
-            let held = arena.purge(4, |&(allocation, host), offset, len| {
+            let held = arena.purge(4, keep, |&(allocation, host), offset, len| {
                 assert!(offset % PAGE as usize == 0 && len % PAGE as usize == 0 && len != 0);
                 unsafe { std::ptr::write_bytes((host + offset) as *mut u8, HELD_POISON, len) };
                 runs.push((allocation.start + offset as u64, len as u64));
@@ -1380,12 +1381,12 @@ impl World {
     }
 
     /// `large.rs`'s `recommit_allocate` before a new span: map fresh frames
-    /// over the start of a held run long enough for `layout`, checking the
-    /// heap left its bytes alone while it was held.
+    /// over the whole of the held run `recommit_pages` names for `layout`,
+    /// checking the heap left its bytes alone while it was held.
     fn recommit(&self, arena: &mut SpanArena, layout: Layout) -> bool {
         let Some(pages) = arena.recommit_pages(layout) else { return false };
         let frames = self.take_frames(pages as u64).unwrap();
-        arena.recommit(pages, |&(allocation, host), offset, len| {
+        arena.recommit(layout, pages, |&(allocation, host), offset, len| {
             assert_eq!(len, pages * PAGE as usize);
             let bytes = unsafe { std::slice::from_raw_parts((host + offset) as *const u8, len) };
             assert!(bytes.iter().all(|&byte| byte == HELD_POISON), "the heap wrote a held page");
@@ -1395,6 +1396,7 @@ impl World {
             self.touch(va, len as u64);
             true
         })
+        .is_some()
     }
 
     /// The data frames this world has handed out and not had back.
@@ -1415,17 +1417,40 @@ fn span_alloc_recommitting(world: &World, arena: &mut SpanArena, layout: Layout,
     span_alloc(world, arena, layout, mapped)
 }
 
+/// The slack `large.rs`'s reading release leaves an arena (`READING_SLACK_PAGES`).
+const READING_SLACK: usize = 512;
+
 /// A suite's reading release as `large.rs` runs it on one arena: the kept
-/// empty span goes, then the free pages inside the spans that stay, then
-/// the window's flush. Returns the arena's slack after it.
-fn reading_release(world: &World, arena: &mut SpanArena) -> usize {
+/// empty span goes, then the free pages past one span's slack inside the
+/// spans that stay, then the window's flush. Returns the arena's stamp:
+/// its spans, slack and mapped pages.
+fn reading_release(world: &World, arena: &mut SpanArena) -> Stamp {
     assert!(arena.release_retained(|span| {
         world.unmap_span(span);
         Ok(())
     }));
-    world.purge(arena);
+    world.purge(arena, READING_SLACK);
     world.flush();
-    arena.slack_pages()
+    Stamp { spans: arena.spans(), slack: arena.slack_pages(), mapped: arena.spans() * 512 - arena.held_pages() }
+}
+
+/// One arena's side of a suite's memory reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stamp {
+    spans: usize,
+    slack: usize,
+    mapped: usize,
+}
+
+/// The pages libs/libbreenix/src/suite_memory.rs's verdict counts for one
+/// arena between two readings: the mapped pages it took (the free count's
+/// part) less its span credit, the slack growth up to the pages of the
+/// spans it newly mapped (`span_credit`); and whether its slack grew by more
+/// than one span (`span_slack_problem`).
+fn counted(before: Stamp, after: Stamp) -> (i64, bool) {
+    let grown = after.slack as i64 - before.slack as i64;
+    let newly = (after.spans as i64 - before.spans as i64) * 512;
+    (after.mapped as i64 - before.mapped as i64 - grown.min(newly.max(0)), grown > 512)
 }
 
 /// One preparation of the native panic screen (`gpu/panic/native.rs`
@@ -1470,12 +1495,12 @@ fn free_all(arena: &mut SpanArena, blocks: &[(NonNull<u8>, usize)], world: &Worl
 /// this change the rebuilt screen's long-lived blocks kept each span its
 /// transients filled (3 more spans), and the stale arena kept its spans for
 /// the other blocks beside the freed screen: 1,305 to 1,322 pages of slack
-/// grew in one arena on the R240. A reading release now gives back the free
-/// pages inside each span, so neither arena keeps a span's worth of pages
-/// no block holds, the slack the verdict bounds (512 pages) does not grow by
-/// that, and the frames still held are the live blocks' pages and the pages
-/// at the edges of their free extents. Held runs map again before a span is
-/// asked for, and a held page's poison is intact when it maps again.
+/// grew in one arena on the R240, and the verdict counted the moved screen
+/// once in the arena that took it and did not give it back in the one it
+/// left. A reading release now gives back an arena's slack past one span,
+/// so the verdict's own arithmetic (`counted`) over both arenas counts the
+/// live pages the suite gained, not the screen that moved, and no arena's
+/// slack grows by more than a span.
 #[test]
 fn a_cross_arena_rebuild_strands_no_span_after_a_reading_release() {
     let world = World::new(WindowId::Span, 304, 24 * 512);
@@ -1483,12 +1508,13 @@ fn a_cross_arena_rebuild_strands_no_span_after_a_reading_release() {
     let mut new = SpanArena::new(1);
     let mut mapped = 0;
     let mut others = Vec::new();
+    let live = |old: &SpanArena, new: &SpanArena| (old.used_bytes() + new.used_bytes()).div_ceil(PAGE as usize) as i64;
 
     // Boot: the first screen in arena 0, beside other work.
     let (screen, transient) = prepare(&world, &mut old, &mut others, &mut mapped);
     free_all(&mut old, &transient, &world);
     let before = [reading_release(&world, &mut old), reading_release(&world, &mut new)];
-    let held_before = world.frames_held();
+    let live_before = live(&old, &new);
 
     // The recovery: the rebuild runs on CPU 1, then the stale screen goes.
     let mut others_new = Vec::new();
@@ -1496,27 +1522,25 @@ fn a_cross_arena_rebuild_strands_no_span_after_a_reading_release() {
     free_all(&mut new, &transient, &world);
     free_all(&mut old, &screen, &world);
     let after = [reading_release(&world, &mut old), reading_release(&world, &mut new)];
+    let gained = live(&old, &new) - live_before;
 
-    for (arena, (&slack_before, &slack_after)) in before.iter().zip(&after).enumerate() {
-        assert!(slack_after < 512, "arena {arena} strands a span: {slack_after} pages no block holds");
-        assert!(slack_after <= slack_before + 64, "arena {arena}'s slack grew {slack_before} to {slack_after}");
+    let mut total = 0;
+    for (arena, (&b, &a)) in before.iter().zip(&after).enumerate() {
+        let (pages, problem) = counted(b, a);
+        assert!(!problem, "arena {arena}'s slack grew by more than a span: {b:?} to {a:?}");
+        assert!(a.slack <= READING_SLACK, "arena {arena} keeps {} pages no block holds", a.slack);
+        total += pages;
     }
-    // The frames held are each arena's mapped pages, which the live blocks
-    // and their extents' edges need: the screen moved arenas, so they hold
-    // about what the reading before held.
+    // Each arena may round its live bytes up by a page at each reading.
+    assert!(total <= gained + 4, "the verdict counts {total} pages for {gained} live pages gained");
     let mapped_pages = |arena: &SpanArena| arena.spans() * 512 - arena.held_pages();
     assert_eq!(world.frames_held(), mapped_pages(&old) + mapped_pages(&new));
-    let live = |arena: &SpanArena| arena.used_bytes().div_ceil(PAGE as usize);
-    assert!(
-        world.frames_held() <= live(&old) + live(&new) + 64,
-        "{} frames held for {} live pages",
-        world.frames_held(),
-        live(&old) + live(&new)
-    );
-    assert!(world.frames_held().abs_diff(held_before) <= 64, "{held_before} frames before, {} after", world.frames_held());
 
-    // The old arena's held runs map again before it asks for a span: a
-    // block too large for any free extent left there takes pages of a run.
+    // Under reclaim (the span-empty drain) a purge keeps no slack; the old
+    // arena's held runs then map again, whole, before it asks for a span:
+    // a block too large for any free extent left there takes a run.
+    world.purge(&mut old, 0);
+    world.flush();
     let (spans, held_pages, frames) = (old.spans(), old.held_pages(), world.frames_held());
     let big = Layout::from_size_align(300 << 10, 8).unwrap();
     assert!(old.allocate(big).is_err(), "the fixture left a free extent that fits the block");
@@ -1536,4 +1560,73 @@ fn a_cross_arena_rebuild_strands_no_span_after_a_reading_release() {
     reading_release(&world, &mut new);
     assert_eq!((old.spans(), new.spans(), old.held_pages(), new.held_pages()), (0, 0, 0, 0));
     assert_eq!(world.frames_held(), 0, "a frame of a purged or given-back span was not offered back");
+}
+
+/// The R240 boot of the first version of this change (20261210T232412Z):
+/// a reading needs the free count to hold still across releases, and each
+/// release moved it by one frame, because a recommit mapped part of a held
+/// run, the freed part could not join the rest still held, and the next
+/// purge kept one more page mapped for the second run's header. A run now
+/// maps again whole, so after each release the arena is as it was: the
+/// same frames, slack and held pages, however often a transient between
+/// releases needs a held run.
+#[test]
+fn readings_hold_still_when_transients_map_held_runs_between_them() {
+    let world = World::new(WindowId::Span, 304, 24 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    let mut others = Vec::new();
+    let (screen, transient) = prepare(&world, &mut arena, &mut others, &mut mapped);
+    free_all(&mut arena, &transient, &world);
+    // Under reclaim a purge keeps no slack, so the reading's transients need held runs.
+    world.purge(&mut arena, 0);
+    world.flush();
+    let first = (reading_release(&world, &mut arena), world.frames_held());
+    let mut recommits = 0;
+    for size in [5 << 10, 40 << 10, 300 << 10, 12 << 10, 96 << 10, 5 << 10] {
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        let needs_run = arena.allocate(layout).map(|ptr| free_all(&mut arena, &[(ptr, size)], &world)).is_err();
+        if needs_run {
+            let ptr = span_alloc_recommitting(&world, &mut arena, layout, &mut mapped);
+            free_all(&mut arena, &[(ptr, size)], &world);
+            recommits += 1;
+        }
+        world.purge(&mut arena, 0);
+        world.flush();
+        let again = (reading_release(&world, &mut arena), world.frames_held());
+        assert_eq!(again, first, "a release after a {size}-byte transient moved the arena");
+    }
+    assert!(recommits >= 3, "only {recommits} transients needed a held run");
+    free_all(&mut arena, &screen, &world);
+    free_all(&mut arena, &others, &world);
+    reading_release(&world, &mut arena);
+    assert_eq!((arena.spans(), world.frames_held()), (0, 0));
+}
+
+/// The ARM64 QEMU boot of the first version of this change: an arena whose
+/// slack is at most one span keeps its pages mapped across a reading
+/// release, so where its blocks sit in its spans moves no frame and the
+/// verdict counts its live bytes alone, as before the purge. Purging such an
+/// arena too counted its fragmentation (slack 7 to 21 pages with the same
+/// span and fewer live bytes).
+#[test]
+fn an_arena_within_one_span_of_slack_keeps_its_pages_mapped() {
+    let world = World::new(WindowId::Span, 304, 8 * 512);
+    let mut arena = SpanArena::new(0);
+    let mut mapped = 0;
+    let small = Layout::from_size_align(3000, 8).unwrap();
+    let blocks: Vec<(NonNull<u8>, usize)> =
+        (0..200).map(|_| (span_alloc(&world, &mut arena, small, &mut mapped), small.size())).collect();
+    let before = reading_release(&world, &mut arena);
+    assert!(before.slack <= READING_SLACK && arena.held_pages() == 0);
+    // Free the odd-numbered blocks: the same span, half the live bytes, scattered holes.
+    let (kept, freed): (Vec<_>, Vec<_>) = blocks.iter().enumerate().partition(|(i, _)| i % 2 == 0);
+    let freed: Vec<_> = freed.into_iter().map(|(_, &block)| block).collect();
+    free_all(&mut arena, &freed, &world);
+    let after = reading_release(&world, &mut arena);
+    assert_eq!((after.spans, after.mapped, arena.held_pages()), (before.spans, before.mapped, 0));
+    let (pages, problem) = counted(before, after);
+    assert!(!problem && pages <= 0, "the verdict counts {pages} pages for blocks freed");
+    let kept: Vec<_> = kept.into_iter().map(|(_, &block)| block).collect();
+    free_all(&mut arena, &kept, &world);
 }
