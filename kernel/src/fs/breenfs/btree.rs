@@ -46,6 +46,24 @@ pub mod measurement {
         static TREE_EDITS: core::cell::Cell<[u64; 2]> = const { core::cell::Cell::new([0; 2]) };
         static RECORDING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
         static HALVINGS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+        static READ_LEVELS: core::cell::Cell<[[u64; 8]; 2]> = const { core::cell::Cell::new([[0; 8]; 2]) };
+    }
+    std::thread_local! {
+        static FINGER: core::cell::Cell<[u64; 2]> = const { core::cell::Cell::new([0; 2]) };
+    }
+    /// Finger lookups that found a finger and that did not (`Fingers::find`).
+    pub fn take_fingers() -> [u64; 2] { FINGER.with(|n| n.replace([0; 2])) }
+    pub(super) fn finger(hit: bool) {
+        FINGER.with(|n| { let [hits, misses] = n.get(); n.set([hits + u64::from(hit), misses + u64::from(!hit)]); });
+    }
+    /// Traversal reads by tree (FS, SPACE) and node level (`read_node`).
+    pub fn take_read_levels() -> [[u64; 8]; 2] { READ_LEVELS.with(|n| n.replace([[0; 8]; 2])) }
+    pub(super) fn read_level(tree: u8, level: u8) {
+        READ_LEVELS.with(|n| {
+            let mut counts = n.get();
+            counts[usize::from(tree.clamp(1, 2) - 1)][usize::from(level.min(7))] += 1;
+            n.set(counts);
+        });
     }
     /// Batches this thread retried as their first half because a plan found
     /// a full leaf group (`Files::batches`).
@@ -280,6 +298,8 @@ pub trait NodeStore {
     fn fetch_work(&self) -> Result<(), Error> { Ok(()) }
     fn memory_work(&self, _: usize) -> Result<(), Error> { Ok(()) }
     fn edit_work(&mut self, _: u8) -> Result<(), Error> { self.item_work(1) }
+    /// The store's search fingers (`Fingers`), if it keeps them.
+    fn fingers(&self) -> Option<Fingers<'_>> { None }
 
     /// In-memory transaction stores stage nodes with checksum-free pointers.
     /// Publication resolves these pointers and encodes each final node once.
@@ -475,6 +495,8 @@ fn read_node<S: NodeStore>(
     #[cfg(test)]
     { measurement::mutation(6, 1); measurement::edit_cost(|c| c.reads += 1); }
     let node = store.read_node(ptr)?;
+    #[cfg(test)]
+    measurement::read_level(node.header.tree, node.header.level);
     check_bounds(&node, root, lower, upper)?;
     Ok(node)
 }
@@ -811,9 +833,85 @@ pub fn create<S: NodeStore>(
     Ok(ptr)
 }
 
+/// Fingers a store keeps for each transaction (DEV-334(3)A).
+pub const FINGERS: usize = 4;
+
+/// A search finger: the lowest internal node a descent from `root` passed
+/// through, and the bounds the descent checked it against. A descent from
+/// the same root reaches that node for any key in `lower..upper` (each
+/// ancestor routed by keys at or below `lower`, and `upper` is the nearest
+/// next key on the path), so while the nodes under the root are unchanged a
+/// search for such a key starts there. It names the node by pointer and
+/// holds no reference to it, so a private node's owner sees it unshared.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Finger {
+    root: BlockPtr,
+    /// The store's node stamp when the descent ran (`Fingers::stamp`).
+    stamp: u64,
+    node: BlockPtr,
+    lower: Option<Key>,
+    upper: Option<Key>,
+}
+
+impl Finger {
+    fn covers(&self, first: Key, last: Key) -> bool {
+        self.lower.is_none_or(|lower| lower <= first) && self.upper.is_none_or(|upper| last < upper)
+    }
+}
+
+/// A transaction's search fingers (`Finger`), replaced oldest first.
+#[derive(Default)]
+pub struct FingerSlots {
+    slots: core::cell::Cell<[Option<Finger>; FINGERS]>,
+    next: core::cell::Cell<usize>,
+}
+
+/// The fingers of a store whose nodes change only with `stamp`: a store
+/// moves its stamp whenever a node it resolves changes, so a finger taken
+/// at another stamp is not followed.
+pub struct Fingers<'a> {
+    pub slots: &'a FingerSlots,
+    pub stamp: u64,
+}
+
+impl Fingers<'_> {
+    /// A finger under `root` whose node holds the keys `first..=last`.
+    fn find(&self, root: BlockPtr, first: Key, last: Key) -> Option<Finger> {
+        let found = self.slots.slots.get().into_iter().flatten()
+            .find(|finger| finger.root == root && finger.stamp == self.stamp && finger.covers(first, last));
+        #[cfg(test)]
+        measurement::finger(found.is_some());
+        found
+    }
+    fn record(&self, root: BlockPtr, node: BlockPtr, lower: Option<Key>, upper: Option<Key>) {
+        let finger = Finger { root, stamp: self.stamp, node, lower, upper };
+        let mut slots = self.slots.slots.get();
+        if slots.contains(&Some(finger)) {
+            return;
+        }
+        let next = self.slots.next.get() % FINGERS;
+        slots[next] = Some(finger);
+        self.slots.slots.set(slots);
+        self.slots.next.set(next + 1);
+    }
+}
+
+/// Where a point search starts: at a finger's node, or at the root.
+fn search_start<S: NodeStore>(
+    store: &S,
+    fingers: Option<&Fingers<'_>>,
+    root: BlockPtr,
+    key: Key,
+) -> Result<(Arc<Node>, Option<Key>), Error> {
+    if let Some(finger) = fingers.and_then(|fingers| fingers.find(root, key, key)) {
+        return Ok((read_node(store, finger.node, false, finger.lower, finger.upper)?, finger.upper));
+    }
+    Ok((read_node(store, root, true, None, None)?, None))
+}
+
 pub fn search<S: NodeStore>(store: &S, root: BlockPtr, key: Key) -> Result<Option<Vec<u8>>, Error> {
-    let mut node = read_node(store, root, true, None, None)?;
-    let mut upper = None;
+    let fingers = store.fingers();
+    let (mut node, mut upper) = search_start(store, fingers.as_ref(), root, key)?;
     while node.header.level > 0 {
         if S::METER_POINT_LOOKUPS {
             store.item_work(u64::from(node.len().max(1).ilog2()) + 2)?;
@@ -827,6 +925,9 @@ pub fn search<S: NodeStore>(store: &S, root: BlockPtr, key: Key) -> Result<Optio
         let ptr = node.child(i);
         let child = read_node(store, ptr, false, lower, upper)?;
         same_tree(&node, &child)?;
+        if child.header.level == 1 {
+            if let Some(fingers) = &fingers { fingers.record(root, ptr, lower, upper); }
+        }
         node = child;
     }
     if S::METER_POINT_LOOKUPS {
@@ -848,9 +949,9 @@ pub fn search_in<S: NodeStore, R>(
     key: Key,
     found: impl FnOnce(u8, Option<&Value>) -> R,
 ) -> Result<R, Error> {
-    let mut node = read_node(store, root, true, None, None)?;
+    let fingers = store.fingers();
+    let (mut node, mut upper) = search_start(store, fingers.as_ref(), root, key)?;
     let tree = node.header.tree;
-    let mut upper = None;
     while node.header.level > 0 {
         if S::METER_POINT_LOOKUPS {
             store.item_work(u64::from(node.len().max(1).ilog2()) + 2)?;
@@ -861,8 +962,12 @@ pub fn search_in<S: NodeStore, R>(
         }
         let lower = Some(node.key(i));
         upper = node.children.get(i + 1).map(|e| e.key).or(upper);
-        let child = read_node(store, node.child(i), false, lower, upper)?;
+        let ptr = node.child(i);
+        let child = read_node(store, ptr, false, lower, upper)?;
         same_tree(&node, &child)?;
+        if child.header.level == 1 {
+            if let Some(fingers) = &fingers { fingers.record(root, ptr, lower, upper); }
+        }
         node = child;
     }
     if S::METER_POINT_LOOKUPS {
@@ -1156,9 +1261,14 @@ fn visit_range_ordered<S: NodeStore, E: From<Error>>(
         true
     }
     if lower <= upper {
-        let node = read_node(store, root, true, None, None)?;
+        // A range inside one finger's node is the walk below that node.
+        let finger = store.fingers().and_then(|fingers| fingers.find(root, lower, upper));
+        let (node, bound) = match finger {
+            Some(finger) => (read_node(store, finger.node, false, finger.lower, finger.upper)?, finger.upper),
+            None => (read_node(store, root, true, None, None)?, None),
+        };
         let mut failed = None;
-        walk(store, node, None, lower, upper, reverse, visit, &mut failed);
+        walk(store, node, bound, lower, upper, reverse, visit, &mut failed);
         if let Some(error) = failed {
             return Err(error);
         }

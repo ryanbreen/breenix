@@ -1355,6 +1355,83 @@ captures stayed slow, for causes this change does not reach:
 - Sample 11 (sync 99 ms): 16 entries and 18 fsyncs, 2 entries that did not fit (`sf.rq.full`), 2
   fsyncs that fell back to a generation sync for `records`, 2,850 cancellations.
 
+## DEV-334(3)A: walk-teardown on an aged volume, and search fingers
+
+### What grows with the volume's state
+
+In headline i, Breenix's walk teardown climbs from 49.2 ms (pair 1) to 58.0 ms (pair 4). Over the
+same pairs Cached grows from 356 to 590 MiB and the kernel heap peak from 191 to 315 MiB. From pair
+5 to pair 16 the pair medians stay at 53.4-61.8 ms (no trend) while Cached grows from 658 to 858
+MiB. Pairs 17-21 read 64-70 ms (106 at pair 20) and overlap the host-load episode that section
+"Host load at each pair's start" of `docs/plans/headline-i-20261209.md` records. Linux stays at
+29.3-35.1 ms throughout. Teardown 6's main attribution boot (profile kernel, 11 aging rounds, 22
+captures) agrees: 60.4-60.8 ms after the first aging round, 64.0 after the second, then 64.2-68.3 ms
+through round 11. Its three outlier rounds (3, 5 and 9, at 72-107 ms) are slower by the same
+factor in each part (unlinks, rmdirs, settle), which a per-operation structure does not explain.
+So the teardown cost steps up over the first rounds of compile-row aging and then holds. It does
+not grow in proportion to Cached, files or directories: each round adds 1,680 files and 1,215
+directories (the profile boot's census), and rounds 4-11 add 13,000 files with no climb.
+
+**The structure: the FS B-tree's height.** The simulator runs the kernel's BreenFS on the rig's
+root image of 326974eca (kernel-identical to main 5562e1eed). Its sitting gains an `artifacts`
+case that leaves each sample 38 target directories of 16 directories and 22 files of 24 KiB, the
+shape of the profile census, and the teardown phase now reports the B-tree's counters. Cases
+`artifacts,fsync,small-files,walk` against `fsync,small-files,walk`, 8 rounds of 2 samples. Node
+reads per teardown (`tree.node_reads`), and FS-tree reads by node level, are exact counts:
+
+| teardown | control, rounds 1-8 | aged, round 1 | round 2 | round 3 | rounds 4-8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| node reads | 127,077 | 127,102 | 162,272 | 177,938 | 189,913-189,968 |
+| FS reads at level 2 | 0 | 0 | 35,152 | 50,852 | 62,840-62,850 |
+| FS reads at level 1 | 62,842 | 62,844 | 62,844 | 62,842 | 62,840-62,849 |
+| FS reads at level 0 | 63,157 | 63,179 | 63,181 | 63,150 | 63,136-63,178 |
+
+The image's FS tree has two levels: a root at level 1 over up to 441 leaves. The compile rows'
+items give it a third level, and each of the teardown's 62,800 FS descents (52,400 point searches,
+5.2 per removal, and 10,500 range visits) reads one more node. In rounds 2 and 3 only part of
+the descents read a third level; this lane did not attribute that split. The next level needs 441
+times as many leaves, so further aging adds no reads, which matches the rig's plateau after pair 4.
+The extra reads are point-search work: between teardown 6's round 1 (2 captures) and its rounds
+6-8 and 10 (7 captures) the medians of the profile's sampled `btree::search` grew by 1.75 ms, `memcmp` by 1.0 and `check_bounds` by 0.5 (4
+kHz samples, so a coarse reading). The paired sitting below tests whether removing them removes
+the climb.
+
+Each descent starts at the open transaction's private root (in 62,366 of 62,842 control
+descents), which `take_decoded` and `put_decoded` edit in place at the same pointer. So a cache
+keyed by the root's pointer alone cannot skip levels.
+
+### The change: search fingers
+
+`btree::Fingers`: a transaction keeps four search fingers. A finger names the lowest internal node
+(level 1) a point search passed through under one root, and the bounds `lower..upper` the
+descent checked that node against. A key in those bounds routes to that node from the same
+root, since each ancestor's chosen entry key is at most `lower` and `upper` is the nearest next key
+on the path. A later `search`, `search_in`, or `visit_range` whose keys lie inside a finger's bounds
+under the same root starts at that node. It still reads the node through the store with the same
+bounds check, so the descent reads two nodes at any height.
+
+A finger is followed only at the node stamp it was taken at. `Transaction::node_stamp` moves at
+each of these changes to a node the view resolves: an insert into or removal from the private node map
+(`put_decoded_arc`, `take_decoded`), an in-place reservation of a private node (`reserve_owned`), a
+freeze, a replaced base store (`base_mut`), and construction. Durable nodes are named by address,
+generation and checksum, so their contents cannot change under a pointer. A finger holds a pointer
+and no reference, so a private node's `Arc` count, which decides whether an edit copies it, is
+unchanged. Fingers are off for the metered recovery store (`METER_POINT_LOOKUPS`), whose work
+charges count levels. Durability is unchanged: the change is on the read path only and alters no
+write, record or ordering.
+
+**Check first.** `search_fingers::a_point_search_reads_as_many_nodes_on_a_taller_tree` builds a
+two-level and a three-level tree in a transaction and counts the node reads of 200 point searches
+of consecutive keys: 400 on both trees with fingers, while on main the three-level tree reads 600.
+With fingers off (`View::fingers` returning no fingers) the test fails at that assertion.
+`a_finger_is_not_followed_after_the_tree_changes` fills and empties a cluster of keys on a
+three-level tree, searching between each edit, and checks each point search and range visit
+against a model. With the stamp held still, it fails with a wrong result at the first check.
+
+**Simulator after the change** (same runs as above): aged node reads 127,629-127,950 per teardown
+against 127,077 for the control, with 62,110 of 62,862 finger lookups found. The remaining
+FS level-2 reads are 730-851 per teardown.
+
 ## Findings carried from closed issues
 
 - **#3590** (closed, superseded by v2): a namespace operation's B-tree plan rebuilt its spare

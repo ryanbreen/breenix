@@ -269,6 +269,8 @@ pub struct View<'a, S> {
     // A planned operation's copies of shared nodes, identical to the nodes
     // they copy, so its own reads need no device read (DEV-79(3b)).
     pool: Option<&'a EditPool>,
+    // The transaction's search fingers at its node stamp (`Transaction::view`).
+    fingers: Option<(&'a btree::FingerSlots, u64)>,
 }
 impl<S> View<'_, S> {
     fn private(&self, addr: u64) -> Option<&Arc<Node>> {
@@ -308,6 +310,9 @@ impl<S: NodeStore> NodeStore for View<'_, S> {
         self.base.get(addr)
     }
     fn item_work(&self, count: u64) -> Result<(), btree::Error> { self.base.item_work(count) }
+    fn fingers(&self) -> Option<btree::Fingers<'_>> {
+        self.fingers.map(|(slots, stamp)| btree::Fingers { slots, stamp })
+    }
     fn put(&mut self, _: u64, _: Vec<u8>) -> Result<(), btree::Error> {
         Err(btree::Error::Store)
     }
@@ -341,6 +346,12 @@ pub struct Transaction<'a, S> {
     reads: PublicationReads,
     free_delta: i64,
     nodes: Nodes,
+    // Moves whenever a node `view` resolves can change: an insert into or
+    // removal from `nodes`, an in-place change of one of its nodes, a
+    // freeze, or a replaced base. A search finger taken at another stamp is
+    // not followed (btree::Fingers).
+    node_stamp: u64,
+    fingers: btree::FingerSlots,
     allocated: OrderedSet<u64>,
     allocated_blocks: u64,
     space_allocated_blocks: u64,
@@ -433,6 +444,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             reads: RefCell::new(None),
             free_delta: 0,
             nodes: OrderedMap::new(),
+            node_stamp: 0,
+            fingers: btree::FingerSlots::default(),
             allocated: OrderedSet::new(),
             allocated_blocks: 0,
             space_allocated_blocks: 0,
@@ -501,6 +514,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         state.free.insert(24, total - 28)?;
         let mut txn = Self::blank(Backing::Owned(base), 1, root, state);
         txn.nodes.put(20, node).map_err(no_memory)?;
+        txn.nodes_changed();
         txn.allocated.try_insert(20).map_err(no_memory)?;
         txn.allocated_blocks = 4;
         txn.counts.put((20, 4), 1).map_err(no_memory)?;
@@ -576,7 +590,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub fn base(&self) -> &S {
         self.base.get()
     }
+    /// A node `view` resolves may change (`node_stamp`).
+    fn nodes_changed(&mut self) {
+        self.node_stamp = self.node_stamp.wrapping_add(1);
+    }
     pub fn base_mut(&mut self) -> &mut S {
+        self.nodes_changed();
         match &mut self.base {
             Backing::Owned(base) => base,
             Backing::Borrowed(_) => panic!("only an owned transaction can replace its store"),
@@ -589,6 +608,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             reads: &self.reads,
             frozen: self.frozen.as_deref().map(|frozen| &frozen.nodes),
             pool: self.pool.as_ref(),
+            fingers: (!S::METER_POINT_LOOKUPS).then_some((&self.fingers, self.node_stamp)),
         }
     }
     pub fn generation(&self) -> u64 {
@@ -611,6 +631,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let mut frozen = Arc::try_new(Frozen::default()).map_err(no_memory)?;
         let layer = Arc::get_mut(&mut frozen).expect("a new frozen layer is unshared");
         layer.nodes = core::mem::take(&mut self.nodes);
+        self.nodes_changed();
         layer.counts = core::mem::take(&mut self.counts);
         layer.allocated = core::mem::take(&mut self.allocated);
         layer.data_allocations = core::mem::take(&mut self.data_allocations);
@@ -914,7 +935,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             return Ok(count);
         }
         let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
-            frozen: None, reads: &self.reads, pool: None };
+            frozen: None, reads: &self.reads, pool: None, fingers: None };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _step = crate::profile::Step::enter(crate::profile::CK_COUNT);
         let r = space::reference(&original, self.original_space, start, length)?
@@ -1011,7 +1032,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             return Ok(());
         }
         let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
-            frozen: None, reads: &self.reads, pool: None };
+            frozen: None, reads: &self.reads, pool: None, fingers: None };
         let shared = self.state.reuse_bound.as_ref()
             .map_or(u64::MAX, |bound| bound.load(core::sync::atomic::Ordering::SeqCst));
         // A refused promotion leaves FREE and the quarantine as they were
@@ -1282,6 +1303,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if self.known_count(ptr.addr, 4) != Some(1) {
             return Ok(false);
         }
+        self.nodes_changed();
         let Some(node) = self.nodes.get_mut(&ptr.addr) else { return Ok(false); };
         if node.private_ptr() != ptr {
             return Ok(false);
@@ -2077,6 +2099,7 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
     fn take_decoded(&mut self, ptr: BlockPtr) -> Result<Arc<Node>, btree::Error> {
         if self.txn.known_count(ptr.addr, 4) == Some(1) {
             if let Some(node) = self.txn.nodes.remove(&ptr.addr) {
+                self.txn.nodes_changed();
                 self.txn.base.get().fetch_work()?;
                 read_private(&node, ptr)?;
                 return Ok(node);
@@ -2101,6 +2124,7 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
         }
         #[cfg(test)]
         btree::measurement::mutation(5, 1);
+        self.txn.nodes_changed();
         if self.txn.nodes.put(h.addr, node).is_err() {
             return self.bridge(Err(Error::Tree(btree::Error::allocation(h.addr))));
         }

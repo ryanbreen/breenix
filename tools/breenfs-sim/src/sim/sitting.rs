@@ -81,7 +81,9 @@ fn per_sample(case: &str, sample: &rows::Sample) -> Value {
         let detail: serde_json::Map<String, Value> = d
             .iter()
             .filter(|(k, v)| **v > 0 && (k.starts_with("holds.") || k.starts_with("locks.")
-                || k.starts_with("commit.") || (k.starts_with("span.") && k.ends_with(".ns"))))
+                || k.starts_with("commit.") || k.starts_with("tree.") || k.starts_with("path_cache.")
+                || k.starts_with("front.") || k.starts_with("ordered.")
+                || (k.starts_with("span.") && k.ends_with(".ns"))))
             .map(|(k, v)| (k.clone(), json!(v)))
             .collect();
         out[format!("{phase}_detail")] = Value::Object(detail);
@@ -131,6 +133,14 @@ pub fn run(base: &SimDisk, scale: rows::Scale, plan: &Sitting) -> Result<Value, 
                     "sequential" => rows::sequential(&mut world, &name, scale.sequential_mib, &mut sample),
                     "walk" => rows::walk(&mut world, &name, scale.walk_files, &mut sample),
                     "file-map" => rows::file_map(&mut world, &name, scale.map_mib, &mut sample),
+                    // Half a headline pair's compile-row target directories per
+                    // sample, untimed, so it reports no sample.
+                    "artifacts" => {
+                        rows::artifacts(&mut world, &name, 38);
+                        engine::idle(costs::RIG_DISPATCH_GAP_NS);
+                        world.service();
+                        continue;
+                    }
                     other => return Err(format!("sitting: case {other} is not modeled")),
                 }
                 if std::env::var_os("BREENFS_SIM_REPORT_FSYNC").is_some() {
