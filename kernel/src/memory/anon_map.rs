@@ -212,7 +212,24 @@ impl super::fault_ahead::ZeroFill for Anon<'_> {
 /// 619 to 762 ns on the profile kernel (desc-attr-before-b5e91f5fc, three
 /// samples).
 ///
-/// x86: each page's entry on this CPU, as `flush_new_mapping` drops it.
+/// x86_64: nothing (DEV-338(2)d). The Intel SDM (Vol. 3A, 4.10.4.3,
+/// "Optional Invalidation") says: "If a paging-structure entry is modified to
+/// change the P flag from 0 to 1, no invalidation is necessary. This is
+/// because no TLB entry or paging-structure cache entry is created with
+/// information from a paging-structure entry in which the P flag is 0." Each
+/// entry here, the leaf and any table `prepare_user_range` added on the way
+/// to it, replaced one whose P flag was 0, so no CPU holds a translation or a
+/// paging-structure cache entry made from it. A translation of an earlier
+/// mapping of the page is already gone: each x86 path that clears a user
+/// leaf invalidates it on every CPU that may hold it (`tlb::flush_user_page`
+/// and `flush_user_pages`, this CPU's `invlpg` included) before the page
+/// can be mapped again, and the `invlpg` this replaces reached this CPU only.
+/// The faulting access is retried after the exception's `iret`, which is
+/// serializing, so it walks the tables with the new entry in them; another
+/// CPU's walk that misses the store takes a page fault, which
+/// `fault_ahead::fill` finds mapped and resolves (`absent`). Main ran one
+/// `invlpg` per page published.
+/// claim-lint:ok: Intel SDM Vol. 3A 4.10.4.3 (quoted above); tests/anon_new_entry_publish_structure.rs pins the x86 body.
 #[cfg(target_arch = "aarch64")]
 fn publish_new_entries(_first: u64, _pages: usize) {
     // SAFETY: barriers only.
@@ -222,10 +239,8 @@ fn publish_new_entries(_first: u64, _pages: usize) {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn publish_new_entries(first: u64, pages: usize) {
-    for index in 0..pages as u64 {
-        crate::syscall::memory_common::flush_new_mapping(VirtAddr::new(first + index * super::fault_ahead::PAGE));
-    }
+fn publish_new_entries(_first: u64, _pages: usize) {
+    // No invalidation: each entry replaced one whose P flag was 0 (above).
 }
 
 /// A process page table as `install_absent` sees it, mapping with `flags`.

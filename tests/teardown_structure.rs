@@ -4230,7 +4230,7 @@ const JOIN_RETIRE_ARM_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/task/process_task.rs", "fn settle_abandoned_retirement", 1),
     // DEV-320: an address space retired at its own exit (or the roots an
     // exec superseded) with no deferral settles its receipt here.
-    ("kernel/src/task/process_task.rs", "#[cfg(target_arch=aarch64)] fn retire_now_or_queue", 1),
+    ("kernel/src/task/process_task.rs", "fn retire_now_or_queue", 1),
 ];
 #[rustfmt::skip]
 const RECLAIM_ENQUEUE_CALLS: &[(&str, &str, usize)] = &[
@@ -4244,11 +4244,13 @@ const RECLAIM_ENQUEUE_CALLS: &[(&str, &str, usize)] = &[
     // the commit (`enqueue_reserved_process_reclaim`, E1-13), and by the
     // exec-detach oracle's fixture execs the same way.
     ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "fn sys_exec_aarch64", 1),
-    ("kernel/src/syscall/handlers.rs", "#[cfg(target_arch=x86_64)] fn sys_execv_with_frame", 2),
+    // DEV-338(2)c: both x86 exec arms hand the superseded roots to one
+    // helper, which retires them in the exec or queues what it cannot.
+    ("kernel/src/syscall/handlers.rs", "#[cfg(target_arch=x86_64)] fn retire_superseded_roots", 1),
     ("kernel/src/task/process_task.rs", "impl ProcessScheduler::fn thread_exit", 1),
     // DEV-320: what an own-exit retirement could not finish, queued once PM
     // is released.
-    ("kernel/src/task/process_task.rs", "#[cfg(target_arch=aarch64)] fn retire_own_space", 1),
+    ("kernel/src/task/process_task.rs", "fn retire_own_space", 1),
     ("kernel/src/task/process_task.rs", "#[cfg(feature=boot_tests)] fn reclaim_progress_gate_test", 2),
     // Ruling S26: the busy-CPU reclaim oracle (boot_tests; module gated in
     // kernel/src/task/mod.rs) retires its two fixture rows through the exit
@@ -4544,7 +4546,7 @@ const PENDING_RECLAIM_BOUNDED_SITES: &[(&str, &str, usize)] = &[
     // DEV-320: retirement at exit, only after `exit_root_proof` shows the
     // roots bound on no other CPU and named by no shadow, cached root or live
     // row, and after their ASIDs are invalidated in the inner-shareable domain.
-    ("kernel/src/task/process_task.rs", "#[cfg(target_arch=aarch64)] fn retire_now_or_queue", 1),
+    ("kernel/src/task/process_task.rs", "fn retire_now_or_queue", 1),
     ("kernel/src/task/process_task.rs", "#[cfg(feature=boot_tests)] fn reclaim_progress_gate_test", 1),
 ];
 #[rustfmt::skip]
@@ -19394,4 +19396,41 @@ fn exit_retirement_fences_the_other_cpus_that_bound_a_root() {
     assert!(wait.contains("snapshot.short_of_on(fence, cpus)") && wait.contains("EXIT_FENCE_WAIT_NS"));
     let scheduler = repo_text("kernel/src/task/scheduler.rs");
     assert!(function_body(&scheduler, "short_of_on").contains("retire_fence::short_of("));
+}
+
+/// DEV-338(2)c: x86-64 retires an exiting or exec'ing thread's address space
+/// in its own system call. Without the epoch fence, the check holds only
+/// when this CPU has left the roots first, only for a space no other row
+/// ran on, and only when each other CPU still on a root is moved off it
+/// after the shadow, cached-root and live-row legs find no way to load it
+/// again. Each order below is one of those conditions.
+#[test]
+fn x86_own_retirement_leaves_the_root_and_refuses_a_shared_space() {
+    let task = repo_text("kernel/src/task/process_task.rs");
+    let proof = function_body(&task, "own_root_proof");
+    let position = |needle: &str| proof.find(needle).unwrap_or_else(|| panic!("own_root_proof lost {needle}"));
+    let shared = position("space_was_shared()");
+    let register = position("local_hardware_root()");
+    let shadow = position("shadow_root_is_live(self, online)");
+    let forget = position("scheduler::forget_retiring_root(thread_id");
+    let row = position("self.live_row_names_root()");
+    let release = position("release_root_on_other_cpus(");
+    assert!(shared < register && register < shadow, "a shared space queues before any leg");
+    assert!(shadow < forget && forget < row && row < release, "release only once nothing can load a root again");
+    assert!(proof.rfind("shadow_root_is_live(self, online)").unwrap() > release, "shadows retaken after the release");
+    let retire = function_body(&task, "retire_now_or_queue");
+    assert!(retire.contains("reclaim.own_root_proof(thread_id)"));
+    let exit = function_body(&task, "thread_exit");
+    let kernel_root = exit.find("load_kernel_root(").expect("x86 exit leaves its root");
+    assert!(kernel_root < exit.find("retire_own_space(thread_id)").unwrap(), "the root is left before the proof");
+    let handlers = repo_text("kernel/src/syscall/handlers.rs");
+    assert!(function_body(&handlers, "sys_exit").contains("ProcessScheduler::handle_own_exit("));
+    let exec = function_body(&handlers, "sys_execv_with_frame");
+    assert_eq!(exec.matches("install_exec_root(new_cr3)").count(), 2, "both exec arms load the new root");
+    assert_eq!(exec.matches("set_next_cr3(new_cr3)").count(), 0, "no arm leaves the old root in CR3");
+    assert_eq!(exec.matches("retire_superseded_roots(superseded_roots.take()").count(), 2);
+    let install = function_body(&handlers, "install_exec_root");
+    assert!(install.find("note_root_load(new_cr3)").unwrap() < install.find("Cr3::write(").unwrap());
+    let space = repo_text("kernel/src/memory/address_space.rs");
+    assert!(function_body(&space, "retire_tables").contains("note_space_shared(self.ever_shared())"));
 }

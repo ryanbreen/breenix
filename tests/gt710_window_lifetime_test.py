@@ -25,7 +25,7 @@ class WindowLifetimes(unittest.TestCase):
         handlers = (ROOT / 'kernel/src/syscall/handlers.rs').read_text()
         for source, marker, hook in (
             (process, 'pub fn exit_process_and_retire(', 'crate::window::row_exit(pid);'),
-            (task, '    pub fn handle_thread_exit(', 'crate::window::thread_exit(thread_id);'),
+            (task, '    fn thread_exit(thread_id: u64, exit_code: i32, own_exit: bool)', 'crate::window::thread_exit(thread_id);'),
         ):
             body = item(source, marker)
             self.assertEqual(body.count(hook), 1)
