@@ -42,6 +42,11 @@ impl<T> History<T> {
         true
     }
 
+    /// Records kept now, awaiting the next drain.
+    pub fn queued(&self) -> usize {
+        self.items.len()
+    }
+
     pub fn dropped(&self) -> u64 {
         self.dropped
     }

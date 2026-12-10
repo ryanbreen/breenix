@@ -52,13 +52,16 @@ fn a_reserved_history_keeps_and_drains_its_records_without_allocating() {
     let refused = (0..3 * LIMIT as u64).filter(|&n| !history.push(record(n))).count();
     let dropped = history.dropped();
     history.drain_into(&mut upload);
+    let queued_after_drain = history.queued();
     // The upload drains the history; the next suite's flips refill it in the same room.
     let refused_after_drain = (0..LIMIT as u64).filter(|&n| !history.push(record(n))).count();
     REFUSE.set(false);
 
     assert_eq!(refused, 0, "pushes needed the heap after the reservation");
     assert_eq!(dropped, 2 * LIMIT as u64);
+    assert_eq!(queued_after_drain, 0, "the drain left records behind");
     assert_eq!(refused_after_drain, 0, "pushes after the drain needed the heap");
+    assert_eq!(history.queued(), LIMIT);
     assert_eq!(upload.len(), LIMIT);
     assert!(upload.iter().zip(2 * LIMIT as u64..).all(|(r, n)| r.0[0] == n), "drained oldest first");
     assert_eq!(history.dropped(), 2 * LIMIT as u64);

@@ -119,9 +119,11 @@ pub(super) fn export() -> Result<Vec<(String, String)>, &'static str> {
 /// Format the bounded history at upload time, outside the display transaction.
 pub(super) fn export_transitions() -> Result<Vec<(String, String)>, &'static str> {
     // The records move out into a list of their own, so the history keeps
-    // the room `reserve` took at bring-up.
+    // the room `reserve` took at bring-up. The list is sized to the records
+    // queued now; any recorded after this count wait for the next upload.
+    let queued = STATE.lock().transitions.queued();
     let mut transitions = Vec::new();
-    transitions.try_reserve_exact(TRANSITIONS).map_err(|_| "console evidence export allocation")?;
+    transitions.try_reserve_exact(queued).map_err(|_| "console evidence export allocation")?;
     let dropped = {
         let mut state = STATE.lock();
         state.transitions.drain_into(&mut transitions);
