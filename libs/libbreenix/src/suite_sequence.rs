@@ -21,7 +21,10 @@
 //!   left it in [`BASELINE`]: each path's type, permission bits, owner and size, with a
 //!   content hash for symlinks and regular files of at most [`HASHED_BYTES`] and the
 //!   modification time for larger files. `/proc` and `/dev` are left out, except the
-//!   POSIX shared memory and message queue names in `/dev/shm` and `/dev/mqueue`.
+//!   POSIX shared memory and message queue names in `/dev/shm` and `/dev/mqueue`. When a
+//!   later suite's own boot starts after init's boot work (users) and this boot's PID 1
+//!   is a suite, the first suite does that work (empty /tmp and /run, reconcile /etc)
+//!   before it records the baseline.
 //! - Before each later suite's START it puts the root back: what earlier suites created
 //!   is removed, and a recorded path that is missing or differs is named in RESET (the
 //!   runner kept no copy to restore it from). Verified appends to pre-existing regular
@@ -62,6 +65,12 @@ use crate::types::Fd;
 
 /// The suite ids, comma-separated, in the order they run.
 pub const LIST: &str = "/etc/breenix/suite-sequence";
+/// Suites whose own boot starts after init's boot work: the kernel runs them as
+/// `/sbin/init suite <path>` (kernel/src/main.rs, kernel/src/main_aarch64.rs), and init,
+/// as PID 1, empties /tmp and /run and reconciles /etc before it execs them
+/// (`etc_reconcile::prepare`). A desktop sequence entry is init's own `sequence` mode,
+/// which does no boot work, so gui-apps is not listed.
+const AFTER_BOOT_WORK: [&str; 1] = ["users"];
 /// The root filesystem as the first suite found it.
 pub const BASELINE: &str = "/etc/breenix/suite-baseline";
 pub(super) const DISK_ONLY_MARKER: &str = "retention.disk-only";
@@ -196,12 +205,30 @@ pub fn activate_desktop_shares() -> Result<(), String> {
         .map_err(|e| std::format!("activate desktop shares: {e}"))
 }
 
+/// Each suite starts from the state its own boot gives it. When this boot's PID 1 was
+/// a suite rather than init, a later suite in [`AFTER_BOOT_WORK`] would find what init
+/// clears in its own boot (the image's `/run` and `/tmp` fixtures), and the baseline
+/// would keep it there. So the first owner does init's boot work before it records the
+/// baseline. Only a PID 1 runner does ([`RUNNER_PID`], set by [`prepare`]): a scoped
+/// sequence shares a running system's /tmp, /run and /etc, which init's own rule leaves
+/// alone for a child, and init's desktop owner (RUNNER_PID 0) did this work itself.
+fn boot_work(ids: &[String], root: &Path) -> Result<(), String> {
+    let later = ids.get(1..).unwrap_or(&[]);
+    if !later.iter().any(|id| AFTER_BOOT_WORK.contains(&id.as_str())) { return Ok(()); }
+    if RUNNER_PID.load(Ordering::Relaxed) != 1 { return Ok(()); }
+    crate::etc_reconcile::prepare(root).map(|_| ()).map_err(|why| std::format!("init boot work: {why}"))
+}
+
 /// Prepare the filesystem as the PID 1 owner, before starting services.
 pub fn prepare_owner(ids: &[String], index: usize) {
     configure(ids, index);
     let failed_memory = take_memory_failure(&ids[index]);
     if index == 0 {
         if let Err(error) = park_desktop_shares() {
+            emit(&std::format!("SUITE_SEQUENCE RESET {} FAIL {error}", ids[index]));
+            return;
+        }
+        if let Err(error) = boot_work(ids, Path::new("/")) {
             emit(&std::format!("SUITE_SEQUENCE RESET {} FAIL {error}", ids[index]));
             return;
         }
