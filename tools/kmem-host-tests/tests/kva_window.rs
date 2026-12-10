@@ -498,6 +498,57 @@ fn pending_unmaps_give_frames_back_only_after_a_flush_on_each_cpu() {
     }
 }
 
+/// #3696: a pending list far short of `PENDING_FLUSH_BYTES` is still due for
+/// a flush once its oldest unmap has waited `PENDING_FLUSH_TICKS`, timed from
+/// that oldest unmap however many follow it. Without the age, three exited
+/// threads' stacks (and up to 16 MiB of them) kept their frames until some
+/// later release crossed the byte threshold. A flushed list is not due, the
+/// next unmap starts a new age, and an allocation with no mapped page, which
+/// goes straight back to the free trees, starts no age.
+#[test]
+fn a_pending_list_short_of_the_byte_threshold_is_due_once_its_oldest_unmap_ages() {
+    let mut tables = Tables::new();
+    let slot = 312;
+    let root = x86_root(&mut tables, slot);
+    let mut nodes = vec![0u64; 512];
+    let mut window = open_window(WindowId::Stack, slot, &mut nodes);
+    let stack_bytes = 32 * PAGE;
+    let mut next_frame = 0x8000_0000u64;
+    let mut stack = |window: &mut Window, tables: &mut Tables| {
+        let allocation = window.reserve(stack_bytes, PAGE).unwrap();
+        let frames: Vec<u64> = (0..32).map(|page| next_frame + page * PAGE).collect();
+        next_frame += 32 * PAGE;
+        map_window_range(tables, root, allocation.start, allocation.len, &frames);
+        allocation
+    };
+    let ticks = kva_window::PENDING_FLUSH_TICKS;
+    assert!(!window.flush_due(0) && !window.flush_due(u64::MAX), "an empty list is never due");
+
+    let unmapped = window.reserve(PAGE, PAGE).unwrap();
+    assert_eq!(window.unmap::<X86, _>(&tables, root, &unmapped), Ok(0));
+    window.note_pending(50);
+    assert!(!window.flush_due(50 + ticks), "a release with no leaf pends nothing");
+
+    for at in [100, 100 + ticks / 2, 100 + ticks - 1] {
+        let allocation = stack(&mut window, &mut tables);
+        assert_eq!(window.unmap::<X86, _>(&tables, root, &allocation), Ok(32));
+        window.note_pending(at);
+    }
+    assert!(window.extents.retired_bytes() < kva_window::PENDING_FLUSH_BYTES);
+    assert!(!window.flush_due(100 + ticks - 1));
+    assert!(window.flush_due(100 + ticks), "due from the oldest unmap, not the newest");
+
+    let batch = window.take_pending();
+    assert!(!batch.is_empty());
+    assert!(!window.flush_due(100 + 10 * ticks), "a taken list is not due");
+
+    let allocation = stack(&mut window, &mut tables);
+    window.unmap::<X86, _>(&tables, root, &allocation).unwrap();
+    window.note_pending(500);
+    assert!(!window.flush_due(500 + ticks - 1));
+    assert!(window.flush_due(500 + ticks), "the next unmap starts a new age");
+}
+
 /// Address space (E1-2x): the vmap window for 512 GiB of RAM is 4 × 512 GiB,
 /// so it takes four PML4 slots of its own, each with its own PDPT from the
 /// migration. Pages mapped at the same offset in each slot translate to

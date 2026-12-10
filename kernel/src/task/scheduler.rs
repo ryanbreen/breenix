@@ -9146,12 +9146,22 @@ fn reclaim_x86() -> Option<alloc::vec::Vec<Box<Thread>>> {
 
 /// x86_64: the idle loop's reclamation, while a thread waits to be
 /// reclaimed, at most once a tick per CPU, and only when no other CPU is
-/// reclaiming (`reclaim_x86`).
+/// reclaiming (`reclaim_x86`). Then the flush of the kernel windows' pending
+/// unmaps once the oldest has waited `PENDING_FLUSH_TICKS` (`kva::flush_aged`):
+/// a freed kernel stack's frames come back only after a flush, and short of
+/// 16 MiB pending only memory pressure made one, so exited threads' stacks
+/// outlasted a suite's memory reading (#3696).
 #[cfg(target_arch = "x86_64")]
 pub fn reclaim_terminated_threads_from_idle() {
-    if TERMINATED_UNRECLAIMED.load(Ordering::Acquire) == 0 {
-        return;
+    if TERMINATED_UNRECLAIMED.load(Ordering::Acquire) != 0 {
+        reclaim_terminated_threads_from_idle_pass();
     }
+    crate::memory::kva::flush_aged(crate::time::get_ticks());
+}
+
+/// x86_64: one idle reclamation pass, at most once a tick per CPU.
+#[cfg(target_arch = "x86_64")]
+fn reclaim_terminated_threads_from_idle_pass() {
     let cpu = current_cpu_id_raw();
     let tick = crate::time::get_ticks();
     if cpu < MAX_CPUS && IDLE_RECLAIM_TICK[cpu].swap(tick, Ordering::Relaxed) == tick {
