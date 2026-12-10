@@ -203,10 +203,12 @@ bss_done:
     // Set up MMU and enable high-half mapping
     bl setup_mmu
 
-    // Switch to high-half boot stack
-    ldr x0, =__boot_stack_top
-    ldr x1, =KERNEL_VIRT_BASE
-    add x0, x0, x1
+    // Switch to CPU 0's high-half kernel stack: per-CPU slot 0's
+    // idle/exception half (linker.ld), the stack init_idle gives swapper/0.
+    // The low boot stack above serves only the MMU-off code: it sits directly
+    // above the boot page tables with no guard, and kernel_main's mount path
+    // is deeper than its 64 KiB (#3685).
+    ldr x0, =__boot_thread_stack_top
     mov sp, x0
 
     // Switch to runtime exception vectors (high)

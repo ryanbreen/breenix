@@ -22,6 +22,20 @@ KERNEL_VIRT_BASE = 0xFFFF000000000000; /* HHDM base */
 VMLINUX_OFFSET   = KERNEL_VIRT_BASE;
 L2_BLOCK_SIZE    = 2M;
 
+/* CPU 0's kernel_main stack on QEMU: the idle/exception half of per-CPU stack
+ * slot 0 (constants.rs percpu_kernel_stack_top(0) and
+ * percpu_kernel_stack_bottom(0), RAM at 0x4000_0000), the stack init_idle
+ * gives swapper/0. Its lowest 32 bytes hold the custody canary, record and
+ * sentinel (percpu_custody RESERVED_HALF_BOTTOM_BYTES). kernel_main used to
+ * run on the 64 KiB .bss.boot stack directly above the boot page tables,
+ * while its deepest direct-call path (the BreenFS mount's journal replay) is
+ * about 80 KB, so it could write into ttbr1_l2_ram (#3685). */
+PERCPU_STACK_REGION_PHYS = 0x43000000;
+PERCPU_STACK_STRIDE      = 0x200000;
+PERCPU_SCHED_STACK_SIZE  = 0x100000;
+__boot_thread_stack_top    = KERNEL_VIRT_BASE + PERCPU_STACK_REGION_PHYS + PERCPU_STACK_STRIDE;
+__boot_thread_stack_bottom = KERNEL_VIRT_BASE + PERCPU_STACK_REGION_PHYS + PERCPU_SCHED_STACK_SIZE + 32;
+
 SECTIONS
 {
     /* Low physical boot code (executes before MMU is enabled) */
@@ -143,6 +157,8 @@ SECTIONS
            "kernel writable image overlaps the fixed loader boot stack")
     ASSERT(__kernel_writable_phys_end <= 0x50000000,
            "kernel writable image overlaps the fixed DMA region")
+    ASSERT(__boot_thread_stack_bottom - KERNEL_VIRT_BASE >= KERNEL_IMAGE_LIMIT_PHYS,
+           "CPU 0's kernel_main stack overlaps the kernel image")
 
     /* DMA buffers - placed in Non-Cacheable region at physical 0x50000000.
      * The loader maps this 2MB block with MAIR index 2 (NC) so the xHC
