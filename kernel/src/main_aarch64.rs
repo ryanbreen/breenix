@@ -2198,8 +2198,7 @@ fn assert_boot_thread_stack() {
     let sp: u64;
     // SAFETY: reads SP; no memory access.
     unsafe { core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
-    // SAFETY: only the linker symbol's address is taken.
-    let linked_top = unsafe { core::ptr::addr_of!(__boot_thread_stack_top) } as u64;
+    let linked_top = core::ptr::addr_of!(__boot_thread_stack_top) as u64;
     let (bottom, top) = (percpu_kernel_stack_bottom(0), percpu_kernel_stack_top(0));
     assert!(
         linked_top == top && sp > bottom && sp <= top,
