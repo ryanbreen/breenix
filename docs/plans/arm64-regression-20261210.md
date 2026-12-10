@@ -100,8 +100,9 @@ Fix:
 - 85842b423: drops the module import that the copy site replaced (an x86-64 build warning).
 - 509c76f69 and d90ec2c99 (case): the copy site may end above its fewest earlier frames
   by no more than the copies the case process and its runner counted, from the last
-  point that held the fewest to the end, each count read just after its point's sample.
-  Frames at that site beyond those copies, and frames at any other site, fail as before.
+  point that held the fewest to the end. Frames at that site beyond those copies, and
+  frames at any other site, fail as before. Since 2387e68e2 each count is read with its
+  point's census (below).
 - `tests/breengel_churn_reading_test.py`: a counted copy passes (red on the case at
   da7e96932), an uncounted copy fails, two copies with one counted fail, a copy the
   runner takes during the end's releases passes (red on 509c76f69), and the status row is
@@ -124,6 +125,21 @@ Other-family review (gpt-6.2-sol, high) of 80a268b20 and 509c76f69, answered in 
   the unused import (fixed, 85842b423); a first write to an absent private file page takes
   its frame at memory/anon_map.rs without a count, which the reviewer found no churn path
   reaching (noted, no change).
+
+Review of 519f1a4c1 on the PR, answered in one round (DEV-295(5)):
+
+- Major, fixed in 2387e68e2: the copy count was read after `sample_point` returned, which
+  is after the stamp's op 6 that follows the census, so the count and the census it
+  adjusts came from different instants. `sample_point` now reads the count before the
+  first MemFree sample and after the last, and takes a try only when both agree, as it
+  does for MemFree. Check first: the reviewer's two schedules (a runner copy on the
+  midpoint's stamp op 6, which failed a clean run; a kept uncounted copy beside a runner
+  copy on the end's stamp op 6, which passed) were red on 519f1a4c1 and pass here; the
+  host test is 39 of 39.
+- Six Minors and two Nits: not changed in this round.
+- Not re-booted: the fix changes when the case reads a counter, not what any kernel path
+  does, and lands on its deterministic host test (DEV-339(3)). The breengel verdict below
+  is boot 3's, at d90ec2c99.
 
 Builds at the final code: x86-64 kernel, production profile 0 warnings; x86-64 kernel with
 boot_tests, testing and external_test_bins, 1 warning (dead code: method `has_waiters`, in
