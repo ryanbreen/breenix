@@ -5,10 +5,13 @@ thread_local! {static EVENTS:RefCell<Vec<String>>=const{RefCell::new(Vec::new())
 fn event(s:String){EVENTS.with(|v|v.borrow_mut().push(s));}
 fn fails(s:&str)->bool{FAIL.with(|f|*f.borrow()==s)}
 #[path="ROOT/libs/libbreenix/src/crypto/sha256.rs"] pub mod sha256;
-fn hash(data:&[u8])->String{sha256::sha256(data).iter().map(|v|format!("{v:02x}")).collect()}
+#[path="ROOT/kernel/src/gpu/text.rs"] mod text;
+mod gpu { pub(crate) use crate::text; }
+use text::{Hex, Text, render};
+// HELPERS
 macro_rules! serial_println {($($arg:tt)*)=>{println!($($arg)*)};}
 pub(crate) use serial_println;
-mod bulk {pub fn line(s:String)->Result<(),&'static str>{println!("{s}");Ok(())} pub fn used()->usize{1_326_749}}
+mod bulk {pub fn line_text(s:&str)->Result<(),&'static str>{println!("{s}");Ok(())} pub fn used()->usize{1_326_749}}
 #[path="ROOT/kernel/src/gpu/gk208/gr/channel.rs"] pub mod wire;
 #[path="ROOT/kernel/src/gpu/gk208/gr/shaders.rs"] pub mod shaders;
 #[path="ROOT/kernel/src/gpu/gk208/gr/draw.rs"] pub mod draw;

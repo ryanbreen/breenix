@@ -31,11 +31,11 @@ mod svga {
 }
 mod virgl {
  use super::Tag;
- pub fn set_scanout(_:Tag,_:u32,_:u32,_:u32,_:u32)->u32{panic!("VirGL scanout")}
- pub fn flush_resource(_:Tag,_:u32,_:u64,_:u32,_:u32,_:u32)->u32{panic!("VirGL flush")}
+ pub fn set_scanout(_:Tag,_:u32,_:u32,_:u32,_:u32)->Option<u32>{panic!("VirGL scanout")}
+ pub fn flush_resource(_:Tag,_:u32,_:u64,_:u32,_:u32,_:u32)->Option<u32>{panic!("VirGL flush")}
  pub fn ctx_create(_:Tag,_:u32)->u32{panic!("VirGL context")}
  pub fn ctx_destroy(_:Tag,_:u32)->u32{panic!("VirGL context")}
- pub fn ctx_attach(_:Tag,_:u32,_:u32)->u32{panic!("VirGL attachment")}
+ pub fn ctx_attach(_:Tag,_:u32,_:u32)->Option<u32>{panic!("VirGL attachment")}
 }
 mod gk208 {
  pub fn set_scanout(_:crate::Tag,c:u32,r:u32,w:u32,h:u32)->Option<u32>{assert_eq!((c,r,w,h),(7,19,1280,1024));Some(300)}

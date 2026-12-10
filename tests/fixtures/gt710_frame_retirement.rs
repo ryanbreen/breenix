@@ -85,10 +85,11 @@ mod gk208 {
             pub struct Session { pub context: Context, pub report: Report, pub pages: Pages }
             pub struct NativeChannel { pub session: Session, pub quarantine: u64, pub sent: Vec<u32>, pub parking: Vec<u32>, pub draw_groups: [Option<(u32, Vec<crate::gk208::timing::gpu_groups::State>)>; 4] }
             impl NativeChannel {
-                pub fn new() -> Self {
+                pub fn new(parking: Vec<u32>) -> Self {
                     Self { session: Session { context: Context { space: Space { directory: Directory { range: Range { start: 0x100000 } } } },
                         report: Report { identity: Identity { instance: 0x851c000, epoch: 17 } }, pages: Pages },
-                        quarantine: 0x18000000, sent: Vec::new(), parking: crate::retained_bindings() }
+                        quarantine: 0x18000000, sent: Vec::new(), parking,
+                        draw_groups: core::array::from_fn(|_| None) }
                 }
                 // PUBLISH_DRAW
                 fn publish_encoded_traced(&mut self, sequence: u32, command: &mut Vec<u32>, _: Option<&crate::gk208::timing::Submit>) -> Result<(), &'static str> {
@@ -100,26 +101,10 @@ mod gk208 {
     }
 }
 
-// Retained channel storage supplied at the publisher boundary. Use the real
-// sampled encoder to seed its bindings, including the descriptor's image VA.
 const PARK: u64 = 0x19000000;
+const PARK_STORAGE: u64 = PARK+(1<<20);
 const IMAGE: u64 = 0x19200000;
-fn retained_bindings() -> Vec<u32> {
-    let t = encode::Target { id: 1, address: IMAGE, width: 1, height: 1,
-        format: gpu_abi::format::B8G8R8A8, tile_mode: 0 };
-    let mut frame = encode::warm_frame(t, encode::Target { id: 2, address: IMAGE+4096, ..t }, None, None, gpu_abi::pipeline::COPY).unwrap();
-    frame.relocate(PARK).unwrap();
-    let words = encode::channel_words(&frame.chunks[0].words, 0x18000000).unwrap();
-    let (mut at, mut parked) = (0, Vec::new());
-    while at < words.len() {
-        let count = ((words[at] >> 16) & 0x1fff) as usize;
-        if !matches!((words[at] & 0x1fff)*4, 0x1618 | 0xd74 | 0x1614) {
-            parked.extend_from_slice(&words[at..at+count+1]);
-        }
-        at += count+1;
-    }
-    parked
-}
+const QUARANTINE: u64 = 0x18000000;
 
 #[test]
 fn frame_release_retires_every_bound_region_across_sampled_solid_and_clipped_frames() {
@@ -138,20 +123,27 @@ fn frame_release_retires_every_bound_region_across_sampled_solid_and_clipped_fra
     let t = encode::Target { id: 19, address: 0x200000000, width: 64, height: 64,
         format: format::B8G8R8A8, tile_mode: 0x30 };
     let source = encode::Target { id: 20, address: 0x200100000, ..t };
-    let mut channel = gk208::gr::channel::NativeChannel::new();
-    assert!(!channel.parking.is_empty());
     let parked_target = encode::Target { id: 1, address: IMAGE, width: 1, height: 1,
         format: format::B8G8R8A8, tile_mode: 0 };
     let parked_source = encode::Target { id: 2, address: IMAGE+4096, ..parked_target };
     let (bytes, words) = encode::parking_frame(parked_target, parked_source,
-        PARK+(1<<20), channel.quarantine).unwrap();
-    assert!(bytes.len() <= 16384);
-    assert_eq!(words, channel.parking, "production parking must match the retained sampled state");
-    // The TIC in the retained input buffer points only at the retained image.
-    let tic = 8192+512;
-    let image_va = u64::from(u32::from_le_bytes(bytes[tic+4..tic+8].try_into().unwrap()))
-        | (u64::from(u32::from_le_bytes(bytes[tic+8..tic+12].try_into().unwrap()) & 0xff)<<32);
-    assert_eq!(image_va, IMAGE+4096);
+        PARK_STORAGE, QUARANTINE).unwrap();
+    assert_eq!(bytes.len(), encode::parking_bytes(parked_target, parked_source).unwrap());
+    assert!(bytes.len() - shaders::CATALOGUE_CODE_SIZE <= 16384);
+    let mut uploaded = Vec::new();
+    encode::upload_parking(PARK_STORAGE, &bytes, |va, chunk| {
+        assert_eq!(va, PARK_STORAGE + uploaded.len() as u64);
+        assert!(!chunk.is_empty() && chunk.len() <= 16384);
+        uploaded.extend_from_slice(chunk);
+        Ok(())
+    }).unwrap();
+    assert_eq!(uploaded, bytes);
+    let mut channel = gk208::gr::channel::NativeChannel::new(words.clone());
+    assert!(!channel.parking.is_empty());
+    let mut published_parking = words;
+    encode::retain_resident_instruction_cache(&mut published_parking).unwrap();
+    assert_eq!(&published_parking[..2], &[0x20010044, 0]);
+    assert_eq!(&published_parking[published_parking.len()-2..], &[0x20010044, 0]);
     let (mut regs, mut bound) = (BTreeMap::<u32,u32>::new(), [false;16]);
     for (n, pipe) in [Some(pipeline::COPY), Some(pipeline::SOLID),
         Some(pipeline::NEAREST_SCALED), None].into_iter().enumerate() {
@@ -182,6 +174,8 @@ fn frame_release_retires_every_bound_region_across_sampled_solid_and_clipped_fra
                 0x110 => idle=true,
                 0x2490 => bound[(data[0]>>4) as usize]=data[0]&1!=0,
                 0x10f4 if data[0]&0x100!=0 => {
+                    assert_eq!(&words[at-published_parking.len()..at], published_parking,
+                               "published parking must match the retained sampled state");
                     assert!(idle); bound.fill(false); unbound=true;
                 }
                 0x1b00 => {
@@ -194,9 +188,14 @@ fn frame_release_retires_every_bound_region_across_sampled_solid_and_clipped_fra
                             || address==IMAGE || address==0x18000000 || address==0x02000100;
                         assert!(retained, "release leaves {name} binding at {address:#x} outside retained channel storage (frame {base:#x})");
                     }
-                    // TIC now resides in retained storage and its image address
-                    // is IMAGE, not the caller's texture. The parked command
-                    // must replace stage offsets too, not just the code base.
+                    // Decode the descriptor at the actual parked TIC binding.
+                    let tic_address = (u64::from(regs[&0x1574]) << 32) | u64::from(regs[&0x1578]);
+                    let tic = usize::try_from(tic_address.checked_sub(PARK_STORAGE).unwrap()).unwrap();
+                    assert_eq!(tic, shaders::CATALOGUE_CODE_SIZE + 512);
+                    let image_va = u64::from(u32::from_le_bytes(uploaded[tic+4..tic+8].try_into().unwrap()))
+                        | (u64::from(u32::from_le_bytes(uploaded[tic+8..tic+12].try_into().unwrap()) & 0xff)<<32);
+                    assert_eq!(image_va, parked_source.address);
+                    assert_eq!((u64::from(regs[&0x1608])<<32)|u64::from(regs[&0x160c]), PARK_STORAGE);
                     assert_eq!(regs[&0x2044], 0x30);
                     assert_eq!(regs[&0x2144], 0x2b0);
                     assert_eq!(regs[&0x2388], 0x02000100);

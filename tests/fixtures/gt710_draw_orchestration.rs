@@ -1,14 +1,20 @@
 extern crate alloc;
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use std::cell::RefCell;
+#[path="ROOT/kernel/src/gpu/text.rs"] mod text;
+mod sha256 {
+// SHA256
+}
+mod gpu { pub(crate) use crate::text; }
+use text::{Text, render};
+// HELPERS
 thread_local! { static EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; static FAILURE: RefCell<&'static str> = const { RefCell::new("") }; }
 fn event(s: &str) { EVENTS.with(|v| v.borrow_mut().push(s.into())); }
 fn fail(s: &str) -> bool { FAILURE.with(|v| *v.borrow()==s) }
-fn hash(_: &[u8]) -> String { "00".repeat(32) }
-fn hex(b: &[u8]) -> String { b.iter().map(|v|format!("{v:02x}")).collect() }
+fn hash(bytes: &[u8]) -> String { text::Hex(&sha256::sha256(bytes)).to_string() }
 macro_rules! serial_println { ($($arg:tt)*) => { println!($($arg)*) }; }
 pub(crate) use serial_println;
-mod bulk { pub fn line(s:String)->Result<(),&'static str>{println!("{s}");Ok(())} pub fn used()->usize{865396} }
+mod bulk { pub fn line_text(s:&str)->Result<(),&'static str>{println!("{s}");Ok(())} pub fn used()->usize{865396} }
 mod context { #[derive(Clone,Copy)] pub struct Buffer {pub va:u64} }
 mod shaders {
     pub const SEGMENT_SIZE:usize=0x280; pub const CODE_REGION_SIZE:usize=0x480;

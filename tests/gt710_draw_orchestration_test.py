@@ -3,8 +3,9 @@
 The host checks ownership/order and emitted bytes; it does not emulate shaders
 or claim GPU execution. The metal scorer remains the colour oracle.
 """
-from pathlib import Path
+import hashlib
 import json
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
@@ -22,18 +23,24 @@ class DrawOrchestration(unittest.TestCase):
         flow = item(source, 'fn draw_probe(')
         evidence = source[source.index('#[derive(Default)]\nstruct DrawEvidence'):source.index('struct ShaderUpload')]
         finish = item(source, '    fn finish(mut self)').replace('super::channel::VmIo', 'VmIo')
-        for old, new in [('super::bulk', 'bulk'), ('super::hash', 'hash'), ('super::hex', 'hex')]:
+        for old, new in [('super::bulk', 'bulk'), ('super::hash', 'hash'), ('super::Rows', 'Rows')]:
             evidence = evidence.replace(old, new)
+        gk208 = (ROOT / 'kernel/src/gpu/gk208/mod.rs').read_text()
+        rows = gk208[gk208.index("struct Rows<'a, T>"):gk208.index('// Command publication')]
+        helpers = rows + item(source, 'fn filled_bytes(')
+        sha256 = (ROOT / 'libs/libbreenix/src/crypto/sha256.rs').read_text().split('\n#[cfg(test)]', 1)[0]
         fixture = (ROOT / 'tests/fixtures/gt710_draw_orchestration.rs').read_text()
         fixture = fixture.replace('// TRAP_CAPTURE', item((ROOT / 'kernel/src/gpu/gk208/gr/binding.rs').read_text(), 'pub struct TrapCapture'))
-        fixture = fixture.replace('// FLOW', flow).replace('// EVIDENCE', evidence).replace('// FINISH', finish)
+        fixture = (fixture.replace('ROOT', str(ROOT)).replace('// SHA256', sha256)
+                   .replace('// HELPERS', helpers).replace('// FLOW', flow)
+                   .replace('// EVIDENCE', evidence).replace('// FINISH', finish))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'draw.rs').write_text(fixture)
             priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
             subprocess.run(priority + ['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'draw.rs'), '-o', str(path / 'draw')], check=True, cwd=ROOT)
             result = subprocess.run([str(path / 'draw'), '--nocapture'], check=True, capture_output=True, text=True)
-            print(result.stdout)
+            print('\n'.join(line for line in result.stdout.splitlines() if not line.startswith('GT710_DRAW_IMAGE ')))
             rows = [line for line in result.stdout.splitlines() if line.startswith('GT710_DRAW_IMAGE ')]
             self.assertEqual([row.split()[1:3] for row in rows[::64]],
                              [[name, str(poison)] for name in ['triangle', 'vertex-control', 'after-vertex', 'fragment-control', 'after-fragment'] for poison in [85, 170]])
@@ -45,6 +52,9 @@ class DrawOrchestration(unittest.TestCase):
             self.assertEqual(report['trap_before'], [0]*4)
             self.assertEqual(report['trap_after'], [0]*4)
             self.assertEqual(len(report['readbacks']), 10)
+            body = ''.join(row + '\n' for row in rows).encode()
+            anchor = next(line.split() for line in result.stdout.splitlines() if line.startswith('GT710_DRAW_BULK '))
+            self.assertEqual(anchor[1:], [str(len(body)), hashlib.sha256(body).hexdigest()])
             # Include measured prior boot bulk plus a conservative allowance for
             # presentation rows (the later unit supplies those).
             self.assertLess(865396 + sum(len(row)+1 for row in rows) + 128*1024, 2*1024*1024)
@@ -52,6 +62,7 @@ class DrawOrchestration(unittest.TestCase):
                 data = bytes.fromhex(''.join(row.split()[4] for row in rows if row.split()[1:3] == [r['case'], str(r['poison'])]))
                 self.assertEqual(len(data), 16384)
                 self.assertEqual(r['bytes'], len(data))
+                self.assertEqual(r['sha256'], hashlib.sha256(data).hexdigest())
         channel = (ROOT / 'kernel/src/gpu/gk208/gr/channel.rs').read_text()
         self.assertNotIn('self.quiesce(', item(channel, '        pub(in crate::gk208::gr) fn bind_shaders('))
         # The production caller must return the same session to cleanup before

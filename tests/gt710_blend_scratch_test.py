@@ -16,7 +16,7 @@ class BlendScratch(unittest.TestCase):
         self.assertTrue('fn native_blend_scratch(' in core,
                       'native submit still skips plan.scratch')
         ownership = '\n'.join(item(core, marker) for marker in (
-            'struct NativeScratch {', 'impl Drop for NativeScratch {',
+            'struct RetiredPins {', 'struct NativeScratch {', 'impl Drop for NativeScratch {',
             'fn native_blend_scratch(', 'fn native_spans('))
         if 'fn native_cached_blend_scratch(' in core:
             ownership += '\n' + item(core, 'fn native_cached_blend_scratch(')
