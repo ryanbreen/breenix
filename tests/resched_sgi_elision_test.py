@@ -237,6 +237,12 @@ mod arch_impl {
     }
 }
 
+/// `kick_scheduling_epoch` (exit-time retirement), extracted with the section,
+/// sends through this; it is no part of the wake protocol modeled here.
+fn send_sgi_outside_scheduler_lock(_: u32, _: usize) {
+    unreachable!("kick_scheduling_epoch is outside the modeled protocol");
+}
+
 /// The scheduler's idle-state publication (`set_cpu_idle`, extracted below).
 static CPU_IS_IDLE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
@@ -451,7 +457,7 @@ fn another_wake_survives_the_cpu_leaving_idle() {
 }
 """
 
-START = "/// aarch64: per CPU, set while its idle loop"
+START = "/// Per CPU, set while its idle loop"
 END_FN = "pub fn resched_sgi_counts()"
 # Functions outside that section the protocol also uses, extracted whole.
 EXTRA_FNS = ["fn post_resched_arm64(cpu: usize) {", "pub fn is_cpu_idle(cpu_id: usize) -> bool {",

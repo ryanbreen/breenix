@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Model-check the x86-64 reschedule-vector elision for lost wakes.
+
+x86-64 takes ARM64's elision (tests/resched_sgi_elision_test.py): an elidable
+reschedule request (a thread queued under the target's run-queue lock, or a
+wake inbox entry) to an idle CPU whose idle loop is awake is posted and not
+sent. Its parts are `deliver_resched_ipi_x86`, `resched_elided_x86` and the
+x86-64 `note_cpu_left_idle` in kernel/src/task/scheduler.rs, the shared
+`IDLE_AWAKE`, `idle_mark_asleep`, `idle_mark_awake` and `idle_poll_for_work`
+there, and `publish_idle` in kernel/src/task/scheduler/rq.rs, which publishes
+a CPU's idle state at each release of its run-queue lock and makes a CPU
+published leaving idle check its wake inbox.
+
+This test compiles those functions as they are into the ARM64 test's harness:
+a memory model in which each thread's plain stores wait in a store buffer
+until a fence, a sequentially consistent store or a read-modify-write drains
+it, under a deterministic scheduler that explores every interleaving and
+drain order within a preemption bound. The harness's waker calls the x86-64
+delivery and its interrupt publishes the CPU leaving idle through
+`publish_idle`; `rq::idle_published` reads the modeled idle flag. Every run
+must end with the woken thread run, or with an interrupt pending at its CPU.
+Six seeded defects must each be caught, and the x86-64 idle loop and the
+inbox kick must keep the order this model assumes.
+"""
+
+import importlib.util
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEDULER = ROOT / "kernel/src/task/scheduler.rs"
+RQ = ROOT / "kernel/src/task/scheduler/rq.rs"
+SWITCH = ROOT / "kernel/src/interrupts/context_switch.rs"
+
+
+def arm64_test():
+    spec = importlib.util.spec_from_file_location("resched_sgi_elision_test",
+                                                  ROOT / "tests/resched_sgi_elision_test.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The x86-64 delivery stands where the harness calls ARM64's; the inbox kick
+# (`kick_irq_wake_x86`) is modeled by the same elidable delivery, whose order
+# `inbox_kick_order` checks.
+HARNESS_EDITS = [
+    ("            deliver_resched_sgi(IDLE, true);\n", "            deliver_resched_ipi_x86(IDLE, true);\n", 2),
+    ("            deliver_resched_sgi(IDLE, false);\n", "            deliver_resched_ipi_x86(IDLE, false);\n", 1),
+    ("        set_cpu_idle(IDLE, false);\n", "        publish_idle(IDLE, false);\n", 1),
+]
+
+X86_MOCKS = r"""
+/// The reschedule vector to the idle CPU: pending, and it ends a halt.
+fn send_reschedule_vector_x86(target: usize) {
+    assert_eq!(target, IDLE);
+    step(|state, _| {
+        state.sgi_pending = true;
+        if state.status[IDLE] == Status::Wfi {
+            state.status[IDLE] = Status::Runnable;
+        }
+    });
+}
+"""
+
+# Items extracted whole, by the line that starts each.
+SCHEDULER_ITEMS = [
+    "static IDLE_AWAKE:",
+    "static RESCHED_SGI_SENT:",
+    "static RESCHED_SGI_TO_SLEEPING_IDLE:",
+    "static RESCHED_SGI_ELIDED:",
+    "static RESCHED_SGI_SELF:",
+    "static IDLE_POLLS:",
+    "static IDLE_POLL_HITS:",
+    "static IDLE_POLL_FIRST_HITS:",
+    "const IDLE_POLL_NS:",
+    "pub(crate) fn idle_mark_asleep(cpu: usize) {",
+    "pub(crate) fn idle_mark_awake(cpu: usize) {",
+    "pub(crate) fn idle_poll_for_work(cpu: usize, has_work: impl Fn() -> bool) -> bool {",
+    "fn deliver_resched_ipi_x86(target: usize, elidable: bool) {",
+    "fn resched_elided_x86(target: usize) -> bool {",
+    "pub(super) fn note_cpu_left_idle(cpu: usize) {",
+    "pub fn is_cpu_idle(cpu_id: usize) -> bool {",
+]
+RQ_ITEMS = ["fn publish_idle(cpu: usize, idle: bool) {"]
+
+MUTANTS = [
+    ("the sender reads the idle loop's state without a fence",
+     "    model_fence(Ordering::SeqCst);\n    let awake = IDLE_AWAKE[target]",
+     "    let awake = IDLE_AWAKE[target]",
+     "a_queued_wake_of_an_awake_idle_cpu_is_never_lost"),
+    ("the idle loop checks the gate without a fence after marking itself asleep",
+     "        IDLE_AWAKE[cpu].store(false, Ordering::Relaxed);\n        model_fence(Ordering::SeqCst);\n",
+     "        IDLE_AWAKE[cpu].store(false, Ordering::Relaxed);\n",
+     "a_queued_wake_of_an_awake_idle_cpu_is_never_lost"),
+    ("the sender elides to any idle CPU, awake or not",
+     "    if awake && idle {",
+     "    if (awake || idle) && idle {",
+     "a_queued_wake_of_an_awake_idle_cpu_is_never_lost"),
+    ("a CPU leaving idle does not check its wake inbox",
+     "    if wake_inbox_pending(cpu) {",
+     "    if false && wake_inbox_pending(cpu) {",
+     "an_inbox_wake_survives_the_cpu_leaving_idle"),
+    ("the run queue's publication does not report a CPU leaving idle",
+     "    if was && !idle {",
+     "    if false && was && !idle {",
+     "an_inbox_wake_survives_the_cpu_leaving_idle"),
+    ("the sender elides a request that is not elidable",
+     "    if elidable && resched_elided_x86(target) {",
+     "    if (elidable || true) && resched_elided_x86(target) {",
+     "another_wake_survives_the_cpu_leaving_idle"),
+]
+
+
+def item(source, head):
+    at = source.index(head)
+    line_start = source.rindex("\n", 0, at) + 1
+    if head.startswith(("static ", "const ")):
+        return source[line_start:source.index(";\n", at) + 2]
+    return source[line_start:source.index("\n}\n", at) + 3]
+
+
+def strip_cfg(text):
+    return re.sub(r'(?m)^[ \t]*#\[cfg\(target_arch = "(?:x86_64|aarch64)"\)\]\n', "", text)
+
+
+def extract():
+    scheduler = SCHEDULER.read_text()
+    rq = RQ.read_text()
+    for head in SCHEDULER_ITEMS:
+        if scheduler.count(head) != 1:
+            raise SystemExit(f"anchor '{head}' is not unique in {SCHEDULER.name}")
+    text = "\n".join(item(scheduler, head) for head in SCHEDULER_ITEMS)
+    text += "\n" + item(rq, RQ_ITEMS[0]).replace("CPU_IDLE[", "CPU_IS_IDLE[").replace("super::", "")
+    text = (strip_cfg(text).replace("pub(super) fn", "fn")
+            .replace("rq::idle_published(", "is_cpu_idle(")
+            .replace("core::sync::atomic::fence(", "model_fence("))
+    return text
+
+
+def harness():
+    text = arm64_test().HARNESS
+    for old, new, count in HARNESS_EDITS:
+        if text.count(old) != count:
+            raise SystemExit(f"harness anchor {old.strip()!r} found {text.count(old)} times, expected {count}")
+        text = text.replace(old, new)
+    return text + X86_MOCKS
+
+
+def body(source, head):
+    start = source.index(head)
+    return source[start:source.index("\n}\n", start)]
+
+
+def idle_loop_order():
+    """The idle loop marks itself awake, polls, masks interrupts, marks itself
+    asleep, checks the gate (the posted request among it) and then halts."""
+    loop = body(SWITCH.read_text(), "pub fn idle_loop() -> ! {")
+    awake = loop.find("idle_mark_awake(")
+    poll = loop.find("idle_poll_for_work(")
+    mask = loop.find("interrupts::disable()", poll)
+    asleep = loop.find("idle_mark_asleep(", mask)
+    gate = loop.find("if crate::task::scheduler::is_need_resched()", asleep)
+    requested = loop.find("resched_requested_here()", gate)
+    queued = loop.find("has_queued_work_here()", gate)
+    halt = loop.find("enable_and_hlt()", gate)
+    return 0 <= awake < poll < mask < asleep < gate < requested < halt and gate < queued < halt
+
+
+def inbox_kick_order():
+    """`kick_irq_wake_x86` posts the request, then decides elision, then sends."""
+    kick = body(SCHEDULER.read_text(), "fn kick_irq_wake_x86(cpu: usize) {")
+    post = kick.find("RESCHED_REQUESTED[cpu].store(true")
+    elide = kick.find("if resched_elided_x86(cpu) {")
+    send = kick.find("try_send_reschedule(")
+    return 0 <= post < elide < send
+
+
+def build(text, tmp, name):
+    source = Path(tmp) / f"{name}.rs"
+    binary = Path(tmp) / name
+    source.write_text(text)
+    subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2021", "--test", "-O", "-Dwarnings",
+                    str(source), "-o", str(binary)], check=True)
+    return binary
+
+
+def main():
+    failed = False
+    if not idle_loop_order():
+        print("FAIL: the x86-64 idle_loop no longer marks itself awake, polls, masks, marks itself asleep, "
+              "checks the gate with the posted request and halts, in that order")
+        failed = True
+    if not inbox_kick_order():
+        print("FAIL: kick_irq_wake_x86 no longer posts, then decides elision, then sends")
+        failed = True
+    section = extract()
+    model = harness()
+    with tempfile.TemporaryDirectory(prefix="resched-ipi-x86-") as tmp:
+        binary = build(model + section, tmp, "model")
+        if subprocess.run([str(binary), "--test-threads=1", "--nocapture"]).returncode != 0:
+            print("FAIL: a reschedule request was lost")
+            failed = True
+        for index, (label, old, new, test) in enumerate(MUTANTS):
+            if section.count(old) != 1:
+                raise SystemExit(f"mutant '{label}': its anchor is not unique in the source")
+            binary = build(model + section.replace(old, new), tmp, f"mutant{index}")
+            result = subprocess.run([str(binary), "--test-threads=1", "--exact", test],
+                                    capture_output=True, text=True)
+            caught = result.returncode != 0 and "lost wake" in result.stdout + result.stderr
+            print(f"mutant '{label}': {'caught' if caught else 'NOT CAUGHT'} by {test}")
+            failed |= not caught
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
