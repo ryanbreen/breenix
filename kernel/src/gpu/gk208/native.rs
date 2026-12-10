@@ -487,20 +487,145 @@ pub(in crate::gk208) fn vblank_counter(regs: &Registers, head: u32)
 /// MIT rnndb NV_HEAD_STAT: VERT contains VLINE and VBLANK_COUNT; HORZ
 /// contains HLINE. Bracket HLINE with an unchanged VERT so neither a line
 /// transition nor a counter wrap can mix the phase of two different frames.
-fn presentation_sample(regs: &Registers, head: u32)
+///
+/// The R240's GT710 has stretches of a few milliseconds in which each of these
+/// register reads takes up to a scanline (boot 20261210T201140Z: reads of
+/// 0.7-15 us, brackets of 25-40 us, VLINE one or two lines on in each of 64),
+/// so no bracket can hold one line. Within `patience_ns` a sample waits 100 us
+/// and tries another 64; the brackets it takes are unchanged.
+fn presentation_sample(regs: &Registers, head: u32, patience_ns: u64)
     -> Result<(u64, u32, u32), &'static str> {
     if head >= 4 { return Err("invalid native display head"); }
     let base = 0x616340 + head as usize * 0x800;
-    for _ in 0..64 {
-        let before = regs.read(base);
-        let start = crate::signal::monotonic_nanos();
-        let pixel = regs.read(base + 4) & 0xffff;
-        let end = crate::signal::monotonic_nanos();
-        if regs.read(base) == before {
-            return Ok((start + (end - start) / 2, before, pixel));
+    let mut miss = RasterMiss::default();
+    let stamp = crate::time::tsc::read_tsc_serialized;
+    // When the first round ended: the first round itself reads no clock beyond its
+    // brackets', so a sample that settles at once costs what it did before the retry.
+    let mut began = None;
+    let mut round = 0u64;
+    loop {
+        for attempt in 0..64 {
+            // Serialized stamps close each interval after its register read completes.
+            let opened = stamp();
+            let before = regs.read(base);
+            let first = stamp();
+            let start = crate::signal::monotonic_nanos();
+            let pixel = regs.read(base + 4) & 0xffff;
+            let end = crate::signal::monotonic_nanos();
+            let second = stamp();
+            let after = regs.read(base);
+            if after == before {
+                if let Some(began) = began { raster_late(round, end.saturating_sub(began).max(1)); }
+                return Ok((start + (end - start) / 2, before, pixel));
+            }
+            let closed = stamp();
+            if round == 0 {
+                miss.note(attempt, [first.wrapping_sub(opened), second.wrapping_sub(first), closed.wrapping_sub(second)],
+                    before, after);
+            }
+        }
+        let now = crate::signal::monotonic_nanos();
+        if now.saturating_sub(*began.get_or_insert(now)) >= patience_ns {
+            if round > 0 { raster_late(round + 1, 0); }
+            miss.publish();
+            return Err(RASTER_UNSTABLE);
+        }
+        // Each round after the first starts 100 us after the last ended.
+        let pause = crate::signal::monotonic_nanos();
+        while crate::signal::monotonic_nanos().saturating_sub(pause) < 100_000 { core::hint::spin_loop(); }
+        round += 1;
+    }
+}
+
+const RASTER_UNSTABLE: &str = "native presentation raster did not stabilize";
+
+/// How long a sample taken with interrupts enabled keeps trying rounds of 64
+/// brackets, 100 us apart, before the presentation fails: the longest stretch
+/// seen settled in 3.7 ms (GT710_RASTER_LATE), and a presentation's own bound
+/// is three frames and 1 ms (`presentation_attempts`).
+const RASTER_PATIENCE_NS: u64 = 20_000_000;
+
+/// Samples that needed more than one round: how many settled and the longest one
+/// took after its first round, and how many ran out of patience (`take_raster_late`).
+static RASTER_LATE: [core::sync::atomic::AtomicU64; 4] = [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn raster_late(rounds: u64, settled_ns: u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    if settled_ns == 0 {
+        RASTER_LATE[2].fetch_add(1, Relaxed);
+    } else {
+        RASTER_LATE[0].fetch_add(1, Relaxed);
+        RASTER_LATE[1].fetch_max(settled_ns, Relaxed);
+    }
+    RASTER_LATE[3].fetch_max(rounds, Relaxed);
+}
+
+/// `GT710_RASTER_LATE ...` when a sample needed more than one round since the last report.
+pub(in crate::gk208) fn take_raster_late() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let [settled, longest, expired, rounds] = RASTER_LATE.each_ref().map(|slot| slot.swap(0, Relaxed));
+    if settled == 0 && expired == 0 { return; }
+    crate::serial_println!("GT710_RASTER_LATE settled={} longest_ns={} expired={} rounds_max={}",
+        settled, longest, expired, rounds);
+}
+
+/// The brackets of the last sample that did not stabilize, written out with its
+/// fault (`take_raster_miss`). Each bracket is three serialized intervals, one
+/// register read in each: VERT, HORZ (with the two clock reads), VERT. A stall of
+/// the whole processor lands in one interval of a bracket and leaves the others
+/// short; a slow register read lengthens each of the three. Kept: the shortest and the
+/// longest bracket and interval in TSC cycles, how often each interval was its
+/// bracket's longest, the fewest and most lines VLINE moved in a bracket, and the
+/// first and last brackets' VERT pairs.
+static RASTER_MISS: [core::sync::atomic::AtomicU64; 10] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 10];
+
+#[derive(Default)]
+struct RasterMiss {
+    bracket: (u64, u64),
+    interval: (u64, u64),
+    widest: [u64; 3],
+    lines: (u32, u32),
+    first: (u32, u32),
+    last: (u32, u32),
+}
+impl RasterMiss {
+    fn note(&mut self, attempt: u32, intervals: [u64; 3], before: u32, after: u32) {
+        let lines = (after & 0xffff).wrapping_sub(before & 0xffff) & 0xffff;
+        let total: u64 = intervals.iter().sum();
+        let (shortest, longest) = (intervals.iter().min().copied().unwrap_or(0), intervals.iter().max().copied().unwrap_or(0));
+        if attempt == 0 {
+            (self.bracket, self.interval, self.lines, self.first) = ((total, total), (shortest, longest), (lines, lines), (before, after));
+        }
+        self.bracket = (self.bracket.0.min(total), self.bracket.1.max(total));
+        self.interval = (self.interval.0.min(shortest), self.interval.1.max(longest));
+        if let Some(widest) = intervals.iter().position(|&interval| interval == longest) {
+            self.widest[widest] += 1;
+        }
+        self.lines = (self.lines.0.min(lines), self.lines.1.max(lines));
+        self.last = (before, after);
+    }
+    fn publish(&self) {
+        use core::sync::atomic::Ordering::Relaxed;
+        let pair = |(before, after): (u32, u32)| u64::from(before) << 32 | u64::from(after);
+        let widest = self.widest[0] | self.widest[1] << 16 | self.widest[2] << 32;
+        for (slot, value) in RASTER_MISS.iter().zip([1, self.bracket.0, self.bracket.1, self.interval.0, self.interval.1,
+            widest, u64::from(self.lines.0), u64::from(self.lines.1), pair(self.first), pair(self.last)]) {
+            slot.store(value, Relaxed);
         }
     }
-    Err("native presentation raster did not stabilize")
+}
+
+/// `GT710_RASTER_MISS ...` for the last unstabilized sample, once, if there is one.
+pub(in crate::gk208) fn take_raster_miss() {
+    use core::sync::atomic::Ordering::Relaxed;
+    if RASTER_MISS[0].swap(0, Relaxed) == 0 { return; }
+    let [_, short, long, fastest, slowest, widest, lines_min, lines_max, first, last] =
+        RASTER_MISS.each_ref().map(|slot| slot.load(Relaxed));
+    crate::serial_println!("GT710_RASTER_MISS bracket={}..{} interval={}..{} widest={}/{}/{} lines={}..{} first={:#x}->{:#x} last={:#x}->{:#x} tsc_hz={}",
+        short, long, fastest, slowest, widest & 0xffff, widest >> 16 & 0xffff, widest >> 32,
+        lines_min, lines_max, first >> 32, first as u32, last >> 32, last as u32,
+        crate::time::tsc::frequency_hz());
 }
 
 struct ModeTrace {
@@ -707,11 +832,25 @@ impl Evo {
         // A retained ordinary PRESENT has already returned its fresh ACK.
         // A later submission supersedes that optional content-time candidate;
         // an actual flip still owns its pending slot until it latches.
-        let (accepted_ns, vert, pixel) = presentation_sample(regs, self.head)?;
+        // GET has returned, so the UPDATE was accepted before this one VERT read,
+        // which carries line and counter together. A sample that retries can settle
+        // after the edge that latches the flip, or past its deadline; then this read
+        // names the acceptance's frame and phase, to the line.
+        if self.head >= 4 { return Err("invalid native display head"); }
+        let opened_ns = crate::signal::monotonic_nanos();
+        let opened = regs.read(0x616340 + self.head as usize * 0x800);
+        let (mut accepted_ns, mut vert, mut pixel) = presentation_sample(regs, self.head, RASTER_PATIENCE_NS)?;
         let height = regs.read(0x640414 + self.head as usize * 0x300) >> 16;
         if height == 0 { return Err("native presentation raster height absent"); }
+        let edges = |vert: u32| {
+            let phase = ((vert & 0xffff) + height - u32::from(self.vblank_line)) % height;
+            self.latch_phase.map(|deadline| if phase < u32::from(deadline) { 1 } else { 2 })
+        };
+        if vert >> 16 != opened >> 16 || edges(vert) != edges(opened) {
+            (accepted_ns, vert, pixel) = (opened_ns, opened, 0);
+        }
         let phase = ((vert & 0xffff) + height - u32::from(self.vblank_line)) % height;
-        let accepted_edges = self.latch_phase.map(|deadline| if phase < u32::from(deadline) { 1 } else { 2 });
+        let accepted_edges = edges(vert);
         let width = self.frame_pixels / u64::from(height);
         if self.pixel_hz == 0 || width == 0 || u64::from(pixel) >= width {
             return Err("native presentation prediction extent mismatch");
@@ -736,7 +875,7 @@ impl Evo {
     fn finish_presentation(&mut self, regs: &Registers, resource: u32)
         -> Result<bool, &'static str> {
         let result = (|| {
-        let (sampled_ns, vert, pixel) = presentation_sample(regs, self.head)?;
+        let (sampled_ns, vert, pixel) = presentation_sample(regs, self.head, RASTER_PATIENCE_NS)?;
         let pending = self.pending_presentation.as_mut().ok_or("native presentation not armed")?;
         if pending.resource != resource { return Err("native presentation identity mismatch"); }
         let completed = *pending.completed.get_or_insert((sampled_ns, vert, pixel));
@@ -868,13 +1007,19 @@ impl Evo {
                     previous = (at, vert);
                     if candidate {
                         let start = crate::signal::monotonic_nanos();
-                        let sample = presentation_sample(regs, self.head);
+                        let sample = presentation_sample(regs, self.head, 0);
                         let elapsed = crate::signal::monotonic_nanos().saturating_sub(start);
                         costs[1][0] = costs[1][0].min(elapsed);
                         costs[1][1] += elapsed;
                         costs[1][2] = costs[1][2].max(elapsed);
                         costs[1][3] += 1;
-                        let sample = sample?;
+                        let sample = match sample {
+                            // Slow raster reads: this edge goes unsampled, and the hunt
+                            // takes a later one, with interrupts allowed in between,
+                            // before its deadline.
+                            Err(RASTER_UNSTABLE) => break,
+                            other => other?,
+                        };
                         // The full observation must still name the very same
                         // edge line/count; reject a later line.
                         if sample.1 == vert && sample.2 < width && sample.0 < deadline {
@@ -904,7 +1049,7 @@ impl Evo {
 
     pub(in crate::gk208) fn record_presentation(&mut self, regs: &Registers, resource: u32)
         -> Result<(), &'static str> {
-        let (sampled_ns, vert, pixel) = presentation_sample(regs, self.head)?;
+        let (sampled_ns, vert, pixel) = presentation_sample(regs, self.head, RASTER_PATIENCE_NS)?;
         let total = regs.read(0x640414 + self.head as usize * 0x300);
         let (width, height) = (total & 0xffff, total >> 16);
         let line = vert & 0xffff;
@@ -1109,7 +1254,7 @@ pub(in crate::gk208) fn present_latched(evo: &mut Evo, regs: &mut Registers,
     surface: super::present::Surface, mode: u32,
 ) -> Result<Option<super::present::Receipt>, &'static str> {
         let result = (|| {
-    let before_notifier = presentation_sample(regs, evo.head)?;
+    let before_notifier = presentation_sample(regs, evo.head, RASTER_PATIENCE_NS)?;
     let value = match evo.pending_presentation.and_then(|p| p.acknowledged) {
         Some(value) => value,
         None => completion(regs, evo.total, evo.notifier, &evo.limits, &evo.coefficients,
@@ -1234,7 +1379,7 @@ fn present_inner(evo: &mut Evo, regs: &mut Registers,
             let value=if e.latch_phase.is_none() {
                 let start=crate::signal::monotonic_nanos();
                 loop {
-                    let before=presentation_sample(self.regs,self.evo.head)?;
+                    let before=presentation_sample(self.regs,self.evo.head,RASTER_PATIENCE_NS)?;
                     let e=&self.evo;
                     let value=completion(self.regs,e.total,e.notifier,&e.limits,&e.coefficients,
                         (e.head,e.sor,true,true),&e.scripts,false)?;

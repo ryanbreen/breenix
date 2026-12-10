@@ -101,7 +101,7 @@ fn apply(e:&mut Evo,r:&mut Registers,next:&RasterMode){
  assert!(e.latch_phase.is_some());
 }
 '''.replace('CLOCK',clock).replace('PENDING',item(native,'#[derive(Clone, Copy)]\nstruct PendingPresentation {'))
-        fixture = fixture.replace('SAMPLE',item(native,'fn presentation_sample('))
+        fixture = fixture.replace('SAMPLE',timing.sample(native))
         methods = '\n'.join(item(native,m) for m in ['fn presentation_attempts(', 'fn start_clock(', 'fn arm_presentation(', 'fn finish_presentation('])
         fixture = fixture.replace('COMPLETE',complete).replace('METHODS',methods).replace('super::vblank_clock','vblank_clock').replace('super::presentation_trace','presentation_trace').replace('pub(in crate::gk208)','pub(crate)')
         self.run_fixture(fixture)

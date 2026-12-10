@@ -10,7 +10,7 @@ class SubmittedReceipt(unittest.TestCase):
     def test_early_completion_and_late_reaps_name_the_submission_edge(self):
         native = timing.source('kernel/src/gpu/gk208/native.rs')
         clock = timing.source('kernel/src/gpu/gk208/vblank_clock.rs').replace('//!', '//')
-        sample = item(native, 'fn presentation_sample(')
+        sample = timing.sample(native)
         schedule = item(native, 'pub(in crate::gk208) fn presentation_schedule(')
         record = item(native, 'pub(in crate::gk208) fn record_presentation(')
         pending = item(native, '#[derive(Clone, Copy)]\nstruct PendingPresentation {') if 'struct PendingPresentation {' in native else ''
@@ -31,20 +31,39 @@ const EPOCH:u64=2_000_000_000;
 const PIXELS:u64=1688*1066;
 const HZ:u64=108_000_000;
 fn nanos(p:u64)->u64{(u128::from(p)*1_000_000_000/u128::from(HZ))as u64}
-thread_local!{static NOW:Cell<u64>=const{Cell::new(EPOCH)};}
-mod signal{pub fn monotonic_nanos()->u64{super::NOW.with(Cell::get)}use std::cell::Cell;}
+thread_local!{static NOW:Cell<u64>=const{Cell::new(EPOCH)};
+ // SLOW: HEAD_STAT reads left that each take 15 us. DRIFT: each clock read takes 1 us.
+ static SLOW:Cell<u32>=const{Cell::new(0)};static DRIFT:Cell<bool>=const{Cell::new(false)};}
+mod signal{pub fn monotonic_nanos()->u64{
+ let at=super::NOW.with(Cell::get);if super::DRIFT.with(Cell::get){super::NOW.with(|n|n.set(at+1000));}at}
+ use std::cell::Cell;}
 mod vblank_clock{ CLOCK }
 mod rate{ RATE }
 mod window {pub mod pipeline {pub fn at(_:u64,_:u64,_:u64,_:u64,_:u64){}}}
-mod presentation_trace {pub fn record<const N:usize>(row:[u64;N],period:u64){assert!(period>0);assert!(row[7]>=row[1]);assert_ne!(row[2]>>16,row[9]>>16);}}
+mod presentation_trace {pub fn record<const N:usize>(row:[u64;N],period:u64,_predicted:u64){assert!(period>0);assert!(row[7]>=row[1]);assert_ne!(row[2]>>16,row[9]>>16);}}
 mod native{
  use super::*;
  pub struct Registers{pub base:u16}
  impl Registers{pub fn read(&self,r:usize)->u32{
-  let p=(u128::from(signal::monotonic_nanos()-EPOCH)*u128::from(HZ)/1_000_000_000)as u64;
+  let p=(u128::from(NOW.with(Cell::get)-EPOCH)*u128::from(HZ)/1_000_000_000)as u64;
+  if matches!(r,0x616340|0x616344)&&SLOW.with(Cell::get)>0{
+   SLOW.with(|s|s.set(s.get()-1));NOW.with(|n|n.set(n.get()+15_000));
+  }
   match r{0x616340=>u32::from(self.base.wrapping_add((p/PIXELS)as u16))<<16|((1047+p/1688)%1066)as u32,
    0x616344=>(p%1688)as u32,0x640414=>1066<<16|1688,0x64041c=>41<<16|359,0x640420=>1065<<16|1639,_=>panic!("reg {r:x}")}
  }}
+ // GET accepts the flip 0.85 ms before its +1 latch deadline; the next 192 HEAD_STAT
+ // reads take 15 us each, so the first round of brackets fails and the sample
+ // settles after the edge that latches the flip.
+ pub fn retry_across_edge(){
+  let regs=Registers{base:0};let mut e=setup(0);
+  NOW.with(|n|n.set(EPOCH+15_800_000));SLOW.with(|s|s.set(192));DRIFT.with(|d|d.set(true));
+  e.arm_presentation(&regs,7).unwrap();
+  SLOW.with(|s|s.set(0));DRIFT.with(|d|d.set(false));
+  NOW.with(|n|n.set(EPOCH+nanos(PIXELS)+100_000));
+  assert!(e.finish_presentation(&regs,7).unwrap(),"a retried acceptance sample moved the flip past its latching edge");
+  assert!(e.last_presentation.unwrap().1.abs_diff(EPOCH+nanos(PIXELS))<1000,"the receipt named a later edge");
+ }
  PENDING
  pub struct Evo{head:u32,clock:Option<vblank_clock::VblankClock>,frame_pixels:u64,pixel_hz:u64,
   vblank_line:u16,latch_phase:Option<u16>,last_presentation:Option<(u32,u64)>,PENDING_FIELD}
@@ -113,7 +132,7 @@ mod native{
   let regs=Registers{base:0};let mut e=setup(0);e.latch_phase=None;
   NOW.with(|n|n.set(EPOCH+1_000_000));e.arm_presentation(&regs,7).unwrap();
   NOW.with(|n|n.set(EPOCH+nanos(950*1688)+1000));
-  e.pending_presentation.as_mut().unwrap().last_negative=Some(presentation_sample(&regs,0).unwrap());
+  e.pending_presentation.as_mut().unwrap().last_negative=Some(presentation_sample(&regs,0,RASTER_PATIENCE_NS).unwrap());
   NOW.with(|n|n.set(EPOCH+nanos(952*1688)+1000));
   assert!(!e.finish_presentation(&regs,7).unwrap());
   assert_eq!(e.latch_phase,Some(950),"deadline must use the conservative negative side of the measured transition");
@@ -159,6 +178,7 @@ mod native{
 #[test]fn late_acceptances_and_boundary_band_use_the_second_edge(){native::late_accept();}
 #[test]fn submitted_frame_is_independent_of_completion_poll_delay(){native::check();}
 #[test]fn a_late_reap_keeps_the_accepted_frame(){native::late();}
+#[test]fn a_retried_acceptance_sample_keeps_the_latching_edge(){native::retry_across_edge();}
 #[test]fn reaper_schedule_does_not_change_the_presentation_rate(){native::stream();}
 '''.replace('CLOCK', clock).replace('RATE', rate).replace('PENDING_FIELD', 'pending_presentation:Option<PendingPresentation>,' if pending else '').replace('PENDING_INIT', 'pending_presentation:None,' if pending else '').replace('PENDING', pending).replace('SAMPLE', sample).replace('SCHEDULE',schedule).replace('RECORD', record).replace('ARM', arm).replace('FINISH', finish).replace('CONTENT', content)
         self.run_fixture(fixture.replace('pub(in crate::gk208)', 'pub(crate)'))

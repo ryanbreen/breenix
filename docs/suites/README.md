@@ -625,7 +625,11 @@ Each suite starts from the state its own boot gives it:
   `/etc/breenix/suite-baseline`: each path's type, permission bits, owner and size, with a
   content hash for symlinks and for files of at most 64 KiB and the modification time for
   larger files; `/proc` and `/dev` are left out, but for the POSIX shared memory and message
-  queue names in `/dev/shm` and `/dev/mqueue`. Before each later suite's START the runner
+  queue names in `/dev/shm` and `/dev/mqueue`. The kernel starts users through
+  `/sbin/init suite`, whose boot work empties `/tmp` and `/run` and reconciles `/etc`;
+  when users runs later in a boot whose first suite is PID 1 itself, the first suite does
+  that boot work before it records the baseline, so users starts as its own boot starts it.
+  Before each later suite's START the runner
   removes whatever earlier suites created and prints RESET. A recorded path that is missing
   or otherwise differs (a fixture an earlier suite changed) cannot be put back, since no copy was
   kept: RESET names it, and that suite is scored NOT-ISOLATED, its own verdict alongside.

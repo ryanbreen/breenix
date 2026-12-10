@@ -77,7 +77,7 @@ mod native {
 #[test]fn interrupted_edges_calibrate(){native::exercise(false);}
 #[test]fn stationary_raster_refuses(){native::exercise(true);}
 '''
-        fixture = fixture.replace('CLOCK', clock).replace('SAMPLE', item(native, 'fn presentation_sample('))
+        fixture = fixture.replace('CLOCK', clock).replace('SAMPLE', timing.sample(native))
         fixture = fixture.replace('METHODS', '\n'.join(item(native, m) for m in ['fn presentation_attempts(', 'fn start_clock(']))
         self.run_fixture(fixture)
 
