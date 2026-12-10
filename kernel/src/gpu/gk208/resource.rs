@@ -232,6 +232,21 @@ impl<B> Resources<B> {
             self.space.as_ref().map_or(0, |s| s.heap_vector_bytes()), self.contexts.len(),
             self.alias_indices.capacity() * core::mem::size_of::<u64>()]
     }
+    /// Op 6 (RELEASE_CACHES): keep room for the live entries and no more, so a suite's memory
+    /// readings count the entries held, not the most held at once between them.
+    /// `reserve_entry` and the insertion it reserves for run in one call, under
+    /// the session lock the caller holds, so no entry reservation is outstanding. The
+    /// retirement history keeps the room it reserves for retiring with the heap exhausted.
+    /// False when the smaller allocation fails; the entries then keep their storage.
+    #[cfg(target_os="none")]
+    pub(in crate::gk208) fn release_spare(&mut self) -> bool {
+        if self.entries.capacity() == self.entries.len() { return true; }
+        let mut exact = Vec::new();
+        if exact.try_reserve_exact(self.entries.len()).is_err() { return false; }
+        exact.append(&mut self.entries);
+        self.entries = exact;
+        true
+    }
     pub fn vram_bytes(&self) -> u64 { self.vram_bytes }
     pub fn layout(&self, id: u32) -> Option<Layout> { self.entry(id)?.layout }
     pub fn address(&self, id: u32) -> Option<u64> { Some(self.entry(id)?.va) }

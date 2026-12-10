@@ -341,6 +341,42 @@ impl Registry {
         self.next_uid += 1;
         uid
     }
+
+    /// The rows each table keeps room for through op 6's release, when either holds more:
+    /// `windows` its rows, since a window's creation reserves its row and inserts it in one
+    /// hold; `remnants` its rows and one per live window, the room each window's creation
+    /// reserved for the remnant its holder's exit inserts without allocating.
+    fn spare_room(&self) -> Option<(usize, usize)> {
+        let windows = self.windows.len();
+        let remnants = self.remnants.len() + windows;
+        (self.windows.capacity() > windows || self.remnants.capacity() > remnants).then_some((windows, remnants))
+    }
+
+    /// Move both tables into the rooms `release_spare` made; answers the storage that leaves.
+    fn swap_rooms(&mut self, (windows, remnants): (usize, usize), rooms: (Rows<u64, Window>, Rows<u64, Remnant>))
+        -> (Rows<u64, Window>, Rows<u64, Remnant>) {
+        (self.windows.swap_room(rooms.0, windows), self.remnants.swap_room(rooms.1, remnants))
+    }
+}
+
+/// Op 6 (RELEASE_CACHES): give back the room a peak of windows left in the registry's tables,
+/// so a suite's memory readings count the windows and remnants held, not the most a case
+/// held at once. The rooms are allocated before the registry is taken and the old storage
+/// is freed after it, as the registry's rule requires. False when an allocation fails or the
+/// tables changed in between: the release is incomplete, and op 6 answers EAGAIN.
+pub fn release_spare() -> bool {
+    let Some(keep) = REGISTRY.lock().spare_room() else { return true };
+    let (Ok(windows), Ok(remnants)) = (Rows::with_room(keep.0), Rows::with_room(keep.1)) else { return false };
+    let mut reg = REGISTRY.lock();
+    if reg.spare_room() != Some(keep) {
+        drop(reg);
+        return false;
+    }
+    let left = reg.swap_rooms(keep, (windows, remnants));
+    let complete = reg.spare_room().is_none();
+    drop(reg);
+    drop(left);
+    complete
 }
 
 /// The registry. Taken for short sections only: no user copy, allocation of frames, wait or

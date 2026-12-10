@@ -86,6 +86,27 @@ impl<K: Ord, V> Rows<K, V> {
         true
     }
 
+    /// An empty table with room for `rows` rows, made before taking the lock that guards
+    /// the table `swap_room` moves into it.
+    pub fn with_room(rows: usize) -> Result<Self, TryReserveError> {
+        let mut room = Vec::new();
+        room.try_reserve_exact(rows)?;
+        Ok(Self(room))
+    }
+
+    /// Move the rows into `room` (from `with_room`) when it is empty, holds `keep` rows or the
+    /// rows held if more, and is smaller than this table's storage. Answers the table that
+    /// leaves: the old storage, now empty, or `room` unused. Moving does not allocate, so a
+    /// caller can do it under a lock that forbids allocation and drop the answer after it.
+    pub fn swap_room(&mut self, mut room: Self, keep: usize) -> Self {
+        let keep = keep.max(self.0.len());
+        if !room.0.is_empty() || room.0.capacity() < keep || room.0.capacity() >= self.0.capacity() {
+            return room;
+        }
+        room.0.append(&mut self.0);
+        core::mem::replace(self, room)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
