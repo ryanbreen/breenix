@@ -139,6 +139,8 @@ pub struct ProcessPageTable {
     leaves: OwnedLeafFrames,
     /// Never-reused identity of this address space (see `address_space`).
     space: u64,
+    /// Pages copy-on-write faults copied into this space (`cow_copies`).
+    cow_copies: u64,
     /// Superseded VMAs keep shared writer custody until this root retires.
     retired_vmas: super::vma_index::VmaIndex,
 }
@@ -1000,6 +1002,7 @@ impl ProcessPageTable {
             owned_root_slots: RootSlotOwnership::new(),
             leaves: OwnedLeafFrames::new(),
             space: next_address_space(),
+            cow_copies: 0,
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
@@ -1149,6 +1152,7 @@ impl ProcessPageTable {
             owned_root_slots,
             leaves: OwnedLeafFrames::new(),
             space: next_address_space(),
+            cow_copies: 0,
             retired_vmas: super::vma_index::VmaIndex::new(),
         };
 
@@ -1186,6 +1190,20 @@ impl ProcessPageTable {
     /// PID, it is never reused by a later table.
     pub(crate) fn address_space(&self) -> u64 {
         self.space
+    }
+
+    /// The pages copy-on-write faults copied into this address space since it
+    /// was built (`/proc/<pid>/status` `CowCopies:`). A copy holds its frame
+    /// while the space maps it, so a reader measuring frames can count the
+    /// copies its own processes took apart from frames anything else kept.
+    pub(crate) fn cow_copies(&self) -> u64 {
+        self.cow_copies
+    }
+
+    /// Count one page a copy-on-write fault copied into this space. The fault
+    /// holds the page-table lock, as the snapshot that reads the count does.
+    pub(crate) fn note_cow_copy(&mut self) {
+        self.cow_copies += 1;
     }
 
     #[cfg(feature = "boot_tests")]
@@ -2329,7 +2347,7 @@ impl ProcessPageTable {
         }
 
         // Need to copy the page
-        let new_frame = match allocate_frame() {
+        let new_frame = match cow_stats::allocate_copy() {
             Some(f) => f,
             None => {
                 return false;
@@ -2386,6 +2404,7 @@ impl ProcessPageTable {
         }
 
         cow_stats::PAGES_COPIED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        self.note_cow_copy();
         crate::tracing::providers::process::trace_cow_copy(pid as u16, (far >> 12) as u16);
 
         true
