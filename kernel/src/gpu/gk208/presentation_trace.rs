@@ -126,6 +126,7 @@ pub(super) fn dump() { export(snapshot()); }
 pub(super) fn export(snapshot: Snapshot) {
     let [requests, irqs, late] = snapshot.wakeup;
     crate::serial_println!("TIMER_WAKE requests={} irqs={} late_max_ns={}", requests, irqs, late);
+    super::native::take_raster_late();
     let Some(trace) = snapshot.trace else { return; };
     crate::serial_println!("GT710_PRESENT_TIMELINE count={} early={} completion_same_count={} min_after_ns={}",
         trace.count, trace.early, trace.same_count, trace.min_after_ns);

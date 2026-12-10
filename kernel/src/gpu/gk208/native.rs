@@ -492,50 +492,112 @@ fn presentation_sample(regs: &Registers, head: u32)
     if head >= 4 { return Err("invalid native display head"); }
     let base = 0x616340 + head as usize * 0x800;
     let mut miss = RasterMiss::default();
-    for attempt in 0..64 {
-        let opened = crate::time::tsc::read_tsc();
-        let before = regs.read(base);
-        let read = crate::time::tsc::read_tsc().wrapping_sub(opened);
-        let start = crate::signal::monotonic_nanos();
-        let pixel = regs.read(base + 4) & 0xffff;
-        let end = crate::signal::monotonic_nanos();
-        let after = regs.read(base);
-        if after == before {
-            return Ok((start + (end - start) / 2, before, pixel));
+    let stamp = crate::time::tsc::read_tsc_serialized;
+    let began = crate::signal::monotonic_nanos();
+    let mut round = 0u64;
+    loop {
+        for attempt in 0..64 {
+            // Serialized stamps close each interval after its register read completes.
+            let opened = stamp();
+            let before = regs.read(base);
+            let first = stamp();
+            let start = crate::signal::monotonic_nanos();
+            let pixel = regs.read(base + 4) & 0xffff;
+            let end = crate::signal::monotonic_nanos();
+            let second = stamp();
+            let after = regs.read(base);
+            if after == before {
+                if round > 0 { raster_late(round, end.saturating_sub(began)); }
+                return Ok((start + (end - start) / 2, before, pixel));
+            }
+            let closed = stamp();
+            if round == 0 {
+                miss.note(attempt, [first.wrapping_sub(opened), second.wrapping_sub(first), closed.wrapping_sub(second)],
+                    before, after);
+            }
         }
-        miss.note(attempt, crate::time::tsc::read_tsc().wrapping_sub(opened), read, before, after);
+        if round == 0 { miss.publish(); }
+        if crate::signal::monotonic_nanos().saturating_sub(began) >= RASTER_PATIENCE_NS {
+            raster_late(round + 1, 0);
+            return Err("native presentation raster did not stabilize");
+        }
+        // Each round after the first starts 100 us after the last ended.
+        let pause = crate::signal::monotonic_nanos();
+        while crate::signal::monotonic_nanos().saturating_sub(pause) < 100_000 { core::hint::spin_loop(); }
+        round += 1;
     }
-    miss.publish();
-    Err("native presentation raster did not stabilize")
+}
+
+/// How long a sample keeps trying rounds of 64 brackets, 100 us apart, before the
+/// presentation fails. (Diagnostic boot: measures whether the stretched brackets pass.)
+const RASTER_PATIENCE_NS: u64 = 20_000_000;
+
+/// Samples that needed more than one round: how many settled and the longest one
+/// took, and how many ran out of patience (`take_raster_late`).
+static RASTER_LATE: [core::sync::atomic::AtomicU64; 4] = [const { core::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn raster_late(rounds: u64, settled_ns: u64) {
+    use core::sync::atomic::Ordering::Relaxed;
+    if settled_ns == 0 {
+        RASTER_LATE[2].fetch_add(1, Relaxed);
+    } else {
+        RASTER_LATE[0].fetch_add(1, Relaxed);
+        RASTER_LATE[1].fetch_max(settled_ns, Relaxed);
+    }
+    RASTER_LATE[3].fetch_max(rounds, Relaxed);
+}
+
+/// `GT710_RASTER_LATE ...` when a sample needed more than one round since the last report.
+pub(in crate::gk208) fn take_raster_late() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let [settled, longest, expired, rounds] = RASTER_LATE.each_ref().map(|slot| slot.swap(0, Relaxed));
+    if settled == 0 && expired == 0 { return; }
+    crate::serial_println!("GT710_RASTER_LATE settled={} longest_ns={} expired={} rounds_max={}",
+        settled, longest, expired, rounds);
 }
 
 /// The brackets of the last sample that did not stabilize, written out with its
-/// fault (`take_raster_miss`): the fastest and slowest bracket and the slowest
-/// first VERT read in TSC cycles, the fewest and most lines VLINE moved in one
-/// bracket, and the first bracket's and the last bracket's VERT pair.
-static RASTER_MISS: [core::sync::atomic::AtomicU64; 8] =
-    [const { core::sync::atomic::AtomicU64::new(0) }; 8];
+/// fault (`take_raster_miss`). Each bracket is three serialized intervals, one
+/// register read in each: VERT, HORZ (with the two clock reads), VERT. A stall of
+/// the whole processor lands in one interval of a bracket and leaves the others
+/// short; a slow register read lengthens each of the three. Kept: the shortest and the
+/// longest bracket and interval in TSC cycles, how often each interval was its
+/// bracket's longest, the fewest and most lines VLINE moved in a bracket, and the
+/// first and last brackets' VERT pairs.
+static RASTER_MISS: [core::sync::atomic::AtomicU64; 10] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 10];
 
 #[derive(Default)]
-struct RasterMiss { min: u64, max: u64, read: u64, lines_min: u32, lines_max: u32, first: (u32, u32), last: (u32, u32) }
+struct RasterMiss {
+    bracket: (u64, u64),
+    interval: (u64, u64),
+    widest: [u64; 3],
+    lines: (u32, u32),
+    first: (u32, u32),
+    last: (u32, u32),
+}
 impl RasterMiss {
-    fn note(&mut self, attempt: u32, cycles: u64, read: u64, before: u32, after: u32) {
+    fn note(&mut self, attempt: u32, intervals: [u64; 3], before: u32, after: u32) {
         let lines = (after & 0xffff).wrapping_sub(before & 0xffff) & 0xffff;
+        let total: u64 = intervals.iter().sum();
+        let (shortest, longest) = (intervals.iter().min().copied().unwrap_or(0), intervals.iter().max().copied().unwrap_or(0));
         if attempt == 0 {
-            (self.min, self.lines_min, self.first) = (cycles, lines, (before, after));
+            (self.bracket, self.interval, self.lines, self.first) = ((total, total), (shortest, longest), (lines, lines), (before, after));
         }
-        self.min = self.min.min(cycles);
-        self.max = self.max.max(cycles);
-        self.read = self.read.max(read);
-        self.lines_min = self.lines_min.min(lines);
-        self.lines_max = self.lines_max.max(lines);
+        self.bracket = (self.bracket.0.min(total), self.bracket.1.max(total));
+        self.interval = (self.interval.0.min(shortest), self.interval.1.max(longest));
+        if let Some(widest) = intervals.iter().position(|&interval| interval == longest) {
+            self.widest[widest] += 1;
+        }
+        self.lines = (self.lines.0.min(lines), self.lines.1.max(lines));
         self.last = (before, after);
     }
     fn publish(&self) {
         use core::sync::atomic::Ordering::Relaxed;
         let pair = |(before, after): (u32, u32)| u64::from(before) << 32 | u64::from(after);
-        for (slot, value) in RASTER_MISS.iter().zip([1, self.min, self.max, self.read,
-            u64::from(self.lines_min), u64::from(self.lines_max), pair(self.first), pair(self.last)]) {
+        let widest = self.widest[0] | self.widest[1] << 16 | self.widest[2] << 32;
+        for (slot, value) in RASTER_MISS.iter().zip([1, self.bracket.0, self.bracket.1, self.interval.0, self.interval.1,
+            widest, u64::from(self.lines.0), u64::from(self.lines.1), pair(self.first), pair(self.last)]) {
             slot.store(value, Relaxed);
         }
     }
@@ -545,9 +607,11 @@ impl RasterMiss {
 pub(in crate::gk208) fn take_raster_miss() {
     use core::sync::atomic::Ordering::Relaxed;
     if RASTER_MISS[0].swap(0, Relaxed) == 0 { return; }
-    let [_, min, max, read, lines_min, lines_max, first, last] = RASTER_MISS.each_ref().map(|slot| slot.load(Relaxed));
-    crate::serial_println!("GT710_RASTER_MISS cycles={}..{} first_read_max={} lines={}..{} first={:#x}->{:#x} last={:#x}->{:#x} tsc_hz={}",
-        min, max, read, lines_min, lines_max, first >> 32, first as u32, last >> 32, last as u32,
+    let [_, short, long, fastest, slowest, widest, lines_min, lines_max, first, last] =
+        RASTER_MISS.each_ref().map(|slot| slot.load(Relaxed));
+    crate::serial_println!("GT710_RASTER_MISS bracket={}..{} interval={}..{} widest={}/{}/{} lines={}..{} first={:#x}->{:#x} last={:#x}->{:#x} tsc_hz={}",
+        short, long, fastest, slowest, widest & 0xffff, widest >> 16 & 0xffff, widest >> 32,
+        lines_min, lines_max, first >> 32, first as u32, last >> 32, last as u32,
         crate::time::tsc::frequency_hz());
 }
 
